@@ -57,47 +57,44 @@ export const STARHIVE_CROSS_TASK_SKILL: SystemSkillDefinition = {
   id: STARHIVE_CROSS_TASK_SKILL_ID,
   name: STARHIVE_CROSS_TASK_SKILL_ID,
   description:
-    '当前任务涉及其他 Starhive 托管项目的代码修改或联调时使用；通过内置 starhive-tasks MCP 发现目标项目、创建严格只读跨项目 Subtask 并追踪进度与交付状态。',
-  body: `# starhive-cross-task — 跨项目 Subtask 编排与追踪规范
+    '当前任务涉及其他 Starhive 托管项目的代码修改、联调或端到端修复与生产验证闭环时使用；通过内置 starhive-tasks MCP 创建严格只读跨项目 Subtask、接收生命周期事件自动唤醒，并通过受控自唤醒原语完成发版等待与生产复验。',
+  body: `# starhive-cross-task — 跨项目 Subtask 编排与端到端验证闭环规范
 
-当当前 Task 的改动需要联动修改**当前仓库以外的其他 Starhive 托管项目**（例如共享协议、后端服务、前端控制台、基础设施脚本）时，不要直接越界编辑其他项目的目录，应通过内置 MCP \`starhive-tasks\` 在目标项目创建严格只读的跨项目 \`Subtask\` 并持续追踪。
+当当前 Task 需要联动修改**当前仓库以外的其他 Starhive 托管项目**时，不要越界编辑其他项目目录，应通过内置 MCP \`starhive-tasks\` 在目标项目创建严格只读的跨项目 \`Subtask\`，并遵循事件驱动的异步闭环推进。
 
-## 1. 何时创建 Subtask vs 何时不创建
+## 1. 端到端闭环状态机（Diagnose → Delegate Fix → Await Merge → Verify Production → Done）
 
-- **需要创建 Subtask**：需要在其他项目修改代码、新增/调整测试、建立独立 Git worktree/分支或提交 PR。
-- **无需创建 Subtask**：仅只读查阅其他项目的接口定义或文档作为参考。
+1. **Diagnose**：完成根因定位与影响面确认（仅只读查阅其他项目参考代码时无需创建 Subtask）。
+2. **Delegate Fix**：先调 \`list_projects\` 核对 \`nodeId\` / \`projectPath\`，再调 \`create_subtask\`（提供清晰 \`title\`、\`goal\`、自包含 \`prompt\` 与稳定 \`idempotencyKey\`）：
+   - \`prompt\` 须交代背景、改动范围与禁区、契约、本地验证命令及 PR 托管策略（如要求 \`--auto-merge --auto-fix-ci --auto-resolve-conflict\`）。
+   - \`create_subtask\` 默认开启 \`autoNotifyParent: true\`，Broker 自动挂载双槽位生命周期唤醒：**终态**（\`pr_merged\` / \`archived\`）与**异常态**（\`delivery_paused\` / \`ci_failed\` / \`error\` / \`decision_needed\`），可通过 \`notifyOn\` 覆写。
+   - **派发后立即结束本轮释放会话**，严禁使用 shell \`sleep\` 轮询等待 Subtask 或 CI。
+3. **Await Merge（事件驱动）**：
+   - 托管 Subtask 的 PR 冲突与 CI 失败在预算内由 Broker \`DeliveryAutopilot\` 直驱自愈；仅超限/阻塞/错误或达到终态时自动唤醒父任务（前缀 \`[Starhive Subtask 生命周期通知]\`）。
+   - 收到异常通知时，调 \`get_subtask_detail\` 核查原因：可自主纠偏的调 \`send_to_subtask\`（支持 \`queue\`/\`steer\`/\`interrupt\`，下发后自动重武装异常监听器，上限 5 次）并再次释放会话；高风险或需拍板的通过原生问题卡请示用户。
+   - 收到 \`pr_merged\` 终态通知时，确认子任务已回收（未归档则调 \`archive_subtask\`，默认 \`force: false\` 校验合并门禁；废弃未合并改动可传 \`force: true\`，中断运行中调 \`stop_subtask\`）。
+4. **Verify Production（受控自唤醒）**：
+   - 若 PR 合并后需等待 CI 发版或节点自动更新重启再验证生产，调 \`schedule_self_wakeup\` 并结束本轮释放会话（禁止 \`sleep\`）：
+     - \`mode: "node_version"\`（优先）：监听本机或指定 \`nodeId\` 的 Broker 版本跃迁（支持 \`expectedMinVersion\` 与 \`timeoutSeconds\` 60s~24h 超时兜底），升级重启后自动精确唤醒 1 次；
+     - \`mode: "timer"\`：按 \`delaySeconds\`（30s~24h）延迟自唤醒。
+   - 硬性安全边界：仅允许唤醒自身，单会话并发上限 \`2\`、累计上限 \`6\` 次；人工插话、中断或会话关闭时自动清理挂起自唤醒（可用 \`list_self_wakeups\` / \`cancel_self_wakeup\` 管理）。若预算耗尽仍未生效，立即收口上报用户。
+5. **Done**：汇总根因、Subtask PR 链接、发版版本与生产验证证据，完成收口。
 
-## 2. 标准协作流程（内置 MCP \`starhive-tasks\`）
+## 2. 作为 Subtask 执行时的硬性约束
 
-1. **发现目标项目**：先调用 \`list_projects\` 核对集群中已托管的项目列表、\`nodeId\`、\`projectPath\` 与在线状态。
-2. **创建跨项目 Subtask**：调用 \`create_subtask\`（提供清晰的 \`title\`、\`goal\`、\`prompt\` 与稳定 \`idempotencyKey\` 防重复创建）：
-   - \`prompt\` 必须自包含：交代来源父任务背景、明确改动范围与禁区、接口/类型契约、预期本地验证命令与完成标准。
-   - 目标项目的 Subtask 为**严格只读托管任务**（用户不直接与它对话），所有纠偏与补充需求由你统一调度。
-3. **持续追踪进度**：
-   - 调用 \`list_subtasks\` 查看全部下属 Subtask 的运行态（\`running / waiting / idle\`）、分支、PR 与 CI 状态。
-   - 调用 \`get_subtask_detail\` 按需拉取指定 Subtask 的最新结论、Plan 进度与改动文件清单，避免无关细节淹没上下文。
-4. **纠偏、停止与归档收口**：
-   - 若接口契约变更或用户提出修改意见，调用 \`send_to_subtask\` 向对应 Subtask 下达精确修正指令；即使 Subtask 处于 \`running\` 运行态也可直接投递（默认 \`delivery: "queue"\` 排队等本轮结束执行；可传 \`delivery: "steer"\` 原地插话，不支持 \`steer\` 的引擎自动回退 \`queue\`；或传 \`delivery: "interrupt"\` 立即打断当前轮并执行新指令）。
-   - 若子任务走偏或需先暂停，调用 \`stop_subtask\` 立即中断正在运行的 Subtask。
-   - 若子任务已合并可回收，或不再需要/需废弃重来，调用 \`archive_subtask\` 归档并清理其 Worktree 与分支（默认 \`force: false\` 会校验合并门禁且拒绝归档运行中子任务；需立即停止并放弃未合并改动时传 \`force: true\`）。
-   - 在父 Task 宣布完成前，核对全部 Subtask 的验证结果、PR 与 CI 状态并在最终回复中汇总。
+当运行环境存在 \`$STARHIVE_SUBTASK_PARENT\`（当前自身即为跨项目 Subtask）时：
+- **禁止递归与自唤醒**：全部 \`starhive-tasks\` 工具（含 \`create_subtask\` 与 \`schedule_self_wakeup\`）均不可用。
+- **禁止反问终端用户**：Subtask 对用户严格只读；遇契约缺失或歧义直接在本轮输出待决问题与建议方案并结束本轮，由父 Task 裁决后通过 \`send_to_subtask\` 下达指令。
 
-## 3. 作为 Subtask 执行时的硬性约束
+## 3. 调度分工与工作区边界
 
-当运行环境存在 \`$STARHIVE_SUBTASK_PARENT\`（表明当前自身就是由父 Task 派发的跨项目 Subtask）时：
-- **禁止递归派发**：不得再次调用 \`create_subtask\`，避免循环依赖与任务扩散。
-- **禁止反问终端用户**：Subtask 对用户严格只读；若遇到契约缺失或需求歧义，直接在当前轮输出里清晰列出待决问题与建议方案并结束本轮，由父 Task 汇总裁决后再下达下一步指令。
-
-## 4. 与 Host Agent 跨设备调度及工作区模式的边界
-
-- **跨设备调度分工**：Coding Task 内联动其他项目代码使用 \`starhive-tasks\` MCP；Host Agent 跨设备操控已有项目/任务时，优先直连带 \`deviceId\` 的控制面工具（\`list_devices\` / \`list_projects(deviceId)\` / \`create_task\` / \`send_to_task\` / \`stop_task\` / \`archive_task\` / \`answer_task_decision\`），仅在需要结合远端项目记忆做多步自治编排时才调用 \`delegate_to_remote_host\`（委托深度上限 1，写操作仅 \`root\`/\`trusted\` 节点可用）。
-- **工作区载体与归档门禁**：Git 仓库使用独立 \`worktree\`；非 Git 目录支持 \`inplace\`（写租约，回收严禁删项目目录）或 \`copy\`（受控副本，需回写 \`applyCopy\` 后才允许 \`force: false\` 归档）。
-- **结构化决策卡**：需要用户拍板方案分支、破坏性变更或交付策略时，优先调用引擎原生问题卡（总字节 \`<= 8 KiB\`），让待决项进入 Host Agent 待决策队列一键提交。
+- **跨设备调度**：Coding Task 联动修改其他项目用 \`starhive-tasks\` MCP；Host Agent 跨设备操控已有项目/任务优先直连带 \`deviceId\` 的控制面工具，仅需远端自治编排时调 \`delegate_to_remote_host\`（深度上限 1，写操作仅 \`root\`/\`trusted\`）。
+- **工作区载体与决策卡**：Git 用独立 \`worktree\`，非 Git 支持 \`inplace\` / \`copy\`；需用户拍板方案或高风险决策时，优先调用引擎原生问题卡（总字节 \`<= 8 KiB\`）。
 `,
   renderBrief(): string {
     return (
       '## Starhive 跨项目 Subtask（内置 skill：`starhive-cross-task`）\n' +
-      '涉及修改其他托管项目时勿越界编辑，按 `starhive-cross-task` 走 `starhive-tasks` MCP 编排；存在 `$STARHIVE_SUBTASK_PARENT` 时禁递归创建，遇歧义直接输出给父任务裁决。'
+      '涉及修改其他托管项目时勿越界编辑，按 `starhive-cross-task` 走 `starhive-tasks` MCP 派发并释放会话等待自动唤醒；发版/延迟复验用 `schedule_self_wakeup`（禁 `sleep` 轮询）；存在 `$STARHIVE_SUBTASK_PARENT` 时禁递归与反问用户。'
     )
   },
 }

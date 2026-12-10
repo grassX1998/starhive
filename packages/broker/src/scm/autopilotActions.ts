@@ -40,6 +40,16 @@ export interface AutopilotActionDeps {
   logger: Logger
 }
 
+function isNonRecoverableAutopilotSendError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code)
+      : ''
+  if (code === 'SUBTASK_READ_ONLY' || code === 'NOT_FOUND') return true
+  const msg = error instanceof Error ? error.message : String(error)
+  return /已归档|已关闭|SUBTASK_READ_ONLY|不存在/.test(msg)
+}
+
 export async function resolveAutoMergeSetup(
   deps: Pick<AutopilotActionDeps, 'brokerRoot' | 'scm' | 'logger'>,
   params: {
@@ -239,9 +249,18 @@ export async function triggerConflictResolution(params: {
     await writeTaskDeliveryState(deps.brokerRoot, chatId, resolving)
     return { ...baseResult, delivery: resolving }
   } catch (error) {
-    deps.logger.warn(
-      `failed to trigger auto conflict resolution for ${chatId}: ${(error as Error).message}`,
-    )
+    const errMsg = error instanceof Error ? error.message : String(error)
+    deps.logger.warn(`failed to trigger auto conflict resolution for ${chatId}: ${errMsg}`)
+    if (isNonRecoverableAutopilotSendError(error)) {
+      const paused: TaskDeliveryState = {
+        ...state,
+        phase: 'paused',
+        pausedReason: `无法唤醒会话执行自动解冲突：${errMsg.slice(0, 260)}`,
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+      return { ...baseResult, delivery: paused }
+    }
     if (origin === 'merge_api') {
       const watching: TaskDeliveryState = {
         ...state,
@@ -460,7 +479,18 @@ export async function triggerCiFix(params: {
     await writeTaskDeliveryState(deps.brokerRoot, chatId, fixing)
     return { ...incoming, delivery: fixing }
   } catch (error) {
-    deps.logger.warn(`failed to trigger auto CI fix for ${chatId}: ${(error as Error).message}`)
+    const errMsg = error instanceof Error ? error.message : String(error)
+    deps.logger.warn(`failed to trigger auto CI fix for ${chatId}: ${errMsg}`)
+    if (isNonRecoverableAutopilotSendError(error)) {
+      const paused: TaskDeliveryState = {
+        ...state,
+        phase: 'paused',
+        pausedReason: `无法唤醒会话执行自动修 CI：${errMsg.slice(0, 260)}`,
+        updatedAt: deps.now().toISOString(),
+      }
+      await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+      return { ...incoming, delivery: paused }
+    }
     return { ...incoming, delivery: state }
   }
 }

@@ -24,6 +24,18 @@ import { silentLogger, type Logger } from '../log.js'
 import { ChatOpError } from './errors.js'
 import { listChatMetas, readChatMeta } from './log.js'
 import { ensureSocketDir, isNamedPipePath, windowsNamedPipePath } from './socket-path.js'
+import {
+  attachSubtaskLifecycleTriggers,
+  cleanupSubtaskTriggers,
+  handleCancelSelfWakeup,
+  handleListSelfWakeups,
+  handleScheduleSelfWakeup,
+  parseNotifyOnEvents,
+  rearmSubtaskAlertTrigger,
+  type SubtaskTriggerBackend,
+} from './subtaskTriggers.js'
+
+export type { SubtaskTriggerBackend }
 
 /**
  * 分布式解耦边界：Broker 跨项目 Subtask 编排只依赖这两个无状态原语。
@@ -57,6 +69,9 @@ export interface SubtaskIpcRequest {
     | 'send_to_subtask'
     | 'stop_subtask'
     | 'archive_subtask'
+    | 'schedule_self_wakeup'
+    | 'list_self_wakeups'
+    | 'cancel_self_wakeup'
   args?: Record<string, unknown>
 }
 
@@ -100,6 +115,7 @@ export function createSubtaskIpcServer(options: {
   root: string
   local: SubtaskIpcLocalAdapter
   transport: ClusterTransport
+  getTriggers?: () => SubtaskTriggerBackend | null
   logger?: Logger
   socketPath?: string
 }): SubtaskIpcServer {
@@ -165,6 +181,27 @@ export function createSubtaskIpcServer(options: {
       throw new ChatOpError('NOT_FOUND', '当前父对话元数据不存在')
     }
 
+    if (
+      req.tool === 'schedule_self_wakeup' ||
+      req.tool === 'list_self_wakeups' ||
+      req.tool === 'cancel_self_wakeup'
+    ) {
+      if (parentMeta.parentTask !== undefined || parentMeta.cronScout === true) {
+        throw new ChatOpError('BAD_REQUEST', '当前受限子会话禁止调用自唤醒触发器工具')
+      }
+      const triggers = options.getTriggers?.() ?? null
+      if (triggers === null) {
+        throw new ChatOpError('INTERNAL', '当前节点未启用 TaskTrigger 引擎，无法管理自唤醒触发器')
+      }
+      if (req.tool === 'schedule_self_wakeup') {
+        return handleScheduleSelfWakeup(triggers, parentChatId, args)
+      }
+      if (req.tool === 'list_self_wakeups') {
+        return handleListSelfWakeups(triggers, parentChatId)
+      }
+      return handleCancelSelfWakeup(triggers, parentChatId, args)
+    }
+
     if (req.tool === 'create_subtask') {
       if (parentMeta.parentTask !== undefined) {
         throw new ChatOpError(
@@ -174,6 +211,11 @@ export function createSubtaskIpcServer(options: {
       }
       if ((parentMeta.subtasks?.length ?? 0) >= MAX_SUBTASKS_PER_TASK) {
         throw new ChatOpError('BAD_REQUEST', `单个父任务最多关联 ${MAX_SUBTASKS_PER_TASK} 个 Subtask`)
+      }
+      const autoNotifyParent = args.autoNotifyParent !== false
+      if (autoNotifyParent && args.notifyOn !== undefined) {
+        // 提前校验 notifyOn 参数合法性，避免先创建子任务再因参数报错。
+        parseNotifyOnEvents(args.notifyOn)
       }
 
       const targetNodeId = asOptionalString(args.nodeId) ?? options.transport.selfNodeId
@@ -238,6 +280,27 @@ export function createSubtaskIpcServer(options: {
         },
       }
       await options.local.attachSubtaskLink(parentChatId, link)
+      let notifyTriggers:
+        | { triggerIds: string[]; terminalEvents: string[]; alertEvents: string[] }
+        | undefined
+      const triggers = options.getTriggers?.() ?? null
+      if (autoNotifyParent && triggers !== null) {
+        notifyTriggers = await attachSubtaskLifecycleTriggers(triggers, {
+          parentChatId,
+          linkId: link.linkId,
+          childChatId: created.chatId,
+          targetNodeId,
+          selfNodeId: options.transport.selfNodeId,
+          projectPath,
+          title: created.title ?? title,
+          ...(args.notifyOn !== undefined ? { notifyOn: args.notifyOn } : {}),
+        }).catch(error => {
+          logger.warn(
+            `failed to attach lifecycle triggers for subtask ${link.linkId}: ${(error as Error).message}`,
+          )
+          return undefined
+        })
+      }
       return {
         linkId: link.linkId,
         nodeId: targetNodeId,
@@ -248,6 +311,7 @@ export function createSubtaskIpcServer(options: {
           ? { baseBranch: created.worktree.baseBranch }
           : {}),
         ...(created.workspace !== undefined ? { workspaceMode: created.workspace.mode } : {}),
+        ...(notifyTriggers !== undefined ? { notifyTriggers } : {}),
         reused: created.reused,
       }
     }
@@ -350,13 +414,34 @@ export function createSubtaskIpcServer(options: {
         }
         delivery = parsedDelivery.data
       }
-      return callTargetNode<SubtaskDispatchResponse>(matched.target.nodeId, 'subtask.dispatch', {
-        chatId: matched.target.chatId,
-        parentNodeId: options.transport.selfNodeId,
-        parentChatId,
-        instruction,
-        ...(delivery !== undefined ? { delivery } : {}),
-      })
+      const dispatchRes = await callTargetNode<SubtaskDispatchResponse>(
+        matched.target.nodeId,
+        'subtask.dispatch',
+        {
+          chatId: matched.target.chatId,
+          parentNodeId: options.transport.selfNodeId,
+          parentChatId,
+          instruction,
+          ...(delivery !== undefined ? { delivery } : {}),
+        },
+      )
+      const triggers = options.getTriggers?.() ?? null
+      if (triggers !== null) {
+        await rearmSubtaskAlertTrigger(triggers, {
+          parentChatId,
+          linkId: matched.linkId,
+          childChatId: matched.target.chatId,
+          targetNodeId: matched.target.nodeId,
+          selfNodeId: options.transport.selfNodeId,
+          projectPath: matched.target.projectPath,
+          title: matched.snapshot?.title ?? matched.goal,
+        }).catch(error => {
+          logger.warn(
+            `failed to rearm alert trigger for subtask ${matched.linkId}: ${(error as Error).message}`,
+          )
+        })
+      }
+      return dispatchRes
     }
 
     if (req.tool === 'stop_subtask') {
@@ -390,6 +475,17 @@ export function createSubtaskIpcServer(options: {
         },
       )
       if (res.archived) {
+        const triggers = options.getTriggers?.() ?? null
+        if (triggers !== null) {
+          cleanupSubtaskTriggers(triggers, {
+            parentChatId,
+            linkId: matched.linkId,
+            targetNodeId: matched.target.nodeId,
+            selfNodeId: options.transport.selfNodeId,
+            childChatId: matched.target.chatId,
+            reason: 'Subtask 已归档，自动清理生命周期监听器',
+          })
+        }
         await options.local
           .updateSubtaskLinkSnapshot?.(parentChatId, matched.linkId, {
             archived: true,

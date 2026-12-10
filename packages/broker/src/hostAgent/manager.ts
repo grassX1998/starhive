@@ -35,7 +35,7 @@ import { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
-import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus } from './triggerWiring.js'
+import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
 import type { TaskTriggerEngine } from './triggerEngine.js'
 import type { HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -46,6 +46,7 @@ export interface HostAgentManagerOptions {
   homeDir?: string
   extraAllowedProjectRoots?: readonly string[]
   hostname?: string
+  brokerVersion?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
   getScm?: () => ScmManager | null
@@ -193,7 +194,7 @@ export class HostAgentManager {
       { ...this.helperDeps(), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), logger: this.logger },
       options.idleCompression,
     )
-    this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), publishWakeControlEvent: ev => this.publishControlEvent(ev), now: this.now, logger: this.logger })
+    this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), now: this.now, logger: this.logger })
   }
 
   private get stopped(): boolean { return this.lifecycle.stopped }
