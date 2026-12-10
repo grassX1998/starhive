@@ -2,12 +2,19 @@ import {
   DEFAULT_TASK_TRIGGER_GRACE_SECONDS,
   MIN_TASK_TRIGGER_DELAY_SECONDS,
   taskTriggerConditionSchema,
+  type TaskTriggerAction,
   type TaskTriggerBaseline,
+  type TaskTriggerCategory,
   type TaskTriggerCondition,
   type TaskTriggerEvent,
+  type TaskTriggerRecord,
   type TaskTriggerSourceSnapshot,
   type TaskTriggerTargetRef,
 } from '@starhive/protocol'
+
+import type { Logger } from '../log.js'
+import type { TaskTriggerStore } from './triggerStore.js'
+import type { HostTurnOrigin } from './types.js'
 
 const MAX_RENDERED_CONTEXT_CHARS = 4_000
 
@@ -16,6 +23,87 @@ export interface TaskTriggerSignal {
   chatId: string
   event: TaskTriggerEvent
   at?: string
+}
+
+export interface TaskTriggerWakeEvent {
+  triggerId: string
+  triggerName: string
+  summary: string
+  instruction: string
+  severity: 'low' | 'medium' | 'high'
+  chainId: string
+  chainDepth: number
+  chatId?: string
+  deviceId?: string
+}
+
+export interface TaskTriggerDirectActionResult {
+  affectedChatId?: string
+  summary: string
+}
+
+export interface TaskTriggerEngineDeps {
+  store: TaskTriggerStore
+  getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown>>
+  executeDirectAction: (
+    action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
+    renderedText: string,
+  ) => Promise<TaskTriggerDirectActionResult>
+  publishWakeEvent: (ev: TaskTriggerWakeEvent) => void
+  /** 可选：读取本机或指定远端节点当前运行的 Broker 版本号（供 node_version 触发器 0-Token 检测）。 */
+  getNodeVersion?: (nodeId?: string) => string | null
+  now?: () => Date
+  tickIntervalMs?: number
+  reconcileIntervalMs?: number
+  maxFiresPerMinute?: number
+  logger?: Logger
+}
+
+export interface UpsertTaskTriggerInput {
+  triggerId?: string
+  name: string
+  when:
+    | {
+        kind: 'timer'
+        delaySeconds?: number
+        delayMinutes?: number
+        at?: string
+        misfirePolicy?: 'fire_if_within_grace' | 'fire_immediately' | 'skip_and_notify'
+        graceSeconds?: number
+      }
+    | {
+        kind: 'task_event'
+        target: TaskTriggerTargetRef
+        on: TaskTriggerEvent[]
+        afterDelaySeconds?: number
+      }
+    | {
+        kind: 'task_barrier'
+        targets: TaskTriggerTargetRef[]
+        on: TaskTriggerEvent[]
+        mode?: 'all' | 'any'
+        afterDelaySeconds?: number
+      }
+    | {
+        kind: 'node_version'
+        nodeId?: string
+        baselineVersion?: string
+        expectedMinVersion?: string
+      }
+  then: TaskTriggerAction
+  expiresInHours?: number
+  expiresInSeconds?: number
+  onExpire?: 'silent' | 'wake_bot' | 'send_to_task'
+  idempotencyKey?: string
+  ownerChatId?: string
+  category?: TaskTriggerCategory
+  subtaskLinkId?: string
+}
+
+export interface UpsertTaskTriggerContext {
+  origin: HostTurnOrigin
+  triggerChainId?: string
+  triggerDepth?: number
 }
 
 function asStr(v: unknown): string | undefined {
@@ -37,7 +125,7 @@ export function extractBaselineFromDetail(
   const remote = asRec(detail.remoteStatus)
   const pr = asRec(remote?.pr)
   const ci = asRec(remote?.ci)
-  const delivery = asRec(detail.delivery)
+  const delivery = asRec(detail.delivery) ?? asRec(remote?.delivery)
   const lastSeq = asNum(detail.lastSeq)
   const turnState = asStr(detail.turnState)
   const prState = asStr(pr?.state)
@@ -63,10 +151,15 @@ export function buildSnapshotFromDetail(
   const remote = asRec(detail.remoteStatus)
   const prObj = asRec(remote?.pr)
   const ciObj = asRec(remote?.ci)
+  const deliveryObj = asRec(detail.delivery) ?? asRec(remote?.delivery)
   const prNum = asNum(prObj?.number)
   const prState = asStr(prObj?.state)
   const prUrl = asStr(prObj?.url)
   const ciState = asStr(ciObj?.state)
+  const deliveryPhase = asStr(deliveryObj?.phase)
+  const pausedReason = asStr(deliveryObj?.pausedReason)
+  const conflictRounds = asNum(deliveryObj?.conflictRounds)
+  const ciFixRounds = asNum(deliveryObj?.ciFixRounds)
   const rawSummary = asStr(detail.lastAssistantText)
   const changedRaw = Array.isArray(detail.changedFiles)
     ? detail.changedFiles.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 30)
@@ -87,6 +180,16 @@ export function buildSnapshotFromDetail(
       ? { pr: { number: prNum, state: prState, ...(prUrl !== undefined ? { url: prUrl } : {}) } }
       : {}),
     ...(ciState !== undefined ? { ci: { state: ciState } } : {}),
+    ...(deliveryPhase !== undefined
+      ? {
+          delivery: {
+            phase: deliveryPhase,
+            ...(pausedReason !== undefined ? { pausedReason: pausedReason.slice(0, 400) } : {}),
+            ...(conflictRounds !== undefined ? { conflictRounds } : {}),
+            ...(ciFixRounds !== undefined ? { ciFixRounds } : {}),
+          },
+        }
+      : {}),
     ...(rawSummary !== undefined ? { lastAssistantText: rawSummary.slice(0, 1500) } : {}),
     ...(changedRaw !== undefined && changedRaw.length > 0 ? { changedFiles: changedRaw } : {}),
   }
@@ -103,6 +206,18 @@ export function formatSnapshotBlock(snapshots: readonly TaskTriggerSourceSnapsho
       lines.push(`  PR：#${snap.pr.number} (${snap.pr.state})${snap.pr.url ? ` ${snap.pr.url}` : ''}`)
     }
     if (snap.ci !== undefined) lines.push(`  CI：${snap.ci.state}`)
+    if (snap.delivery !== undefined) {
+      const rounds: string[] = []
+      if (snap.delivery.conflictRounds !== undefined) {
+        rounds.push(`conflictRounds=${snap.delivery.conflictRounds}`)
+      }
+      if (snap.delivery.ciFixRounds !== undefined) {
+        rounds.push(`ciFixRounds=${snap.delivery.ciFixRounds}`)
+      }
+      const suffix = rounds.length > 0 ? ` (${rounds.join(', ')})` : ''
+      const reason = snap.delivery.pausedReason ? ` — ${snap.delivery.pausedReason}` : ''
+      lines.push(`  交付托管：${snap.delivery.phase}${suffix}${reason}`)
+    }
     if (snap.changedFiles !== undefined && snap.changedFiles.length > 0) {
       lines.push(`  变更文件：${snap.changedFiles.slice(0, 15).join(', ')}`)
     }
@@ -147,7 +262,7 @@ export function detectReconciledEvent(
   const remote = asRec(detail.remoteStatus)
   const pr = asRec(remote?.pr)
   const ci = asRec(remote?.ci)
-  const delivery = asRec(detail.delivery)
+  const delivery = asRec(detail.delivery) ?? asRec(remote?.delivery)
   const prState = asStr(pr?.state)
   const ciState = asStr(ci?.state)
   const deliveryPhase = asStr(delivery?.phase)
@@ -219,4 +334,112 @@ export function normalizeTimerCondition(
     misfirePolicy: when.misfirePolicy ?? 'fire_if_within_grace',
     graceSeconds: when.graceSeconds ?? DEFAULT_TASK_TRIGGER_GRACE_SECONDS,
   })
+}
+
+function parseSemverParts(version: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim())
+  if (m === null) return null
+  return [Number(m[1]), Number(m[2]), Number(m[3])]
+}
+
+/** 比较版本号：返回 >0 表示 a > b，0 表示相等，<0 表示 a < b；非标准 semver 返回 null。 */
+export function compareSemverish(a: string, b: string): number | null {
+  const pa = parseSemverParts(a)
+  const pb = parseSemverParts(b)
+  if (pa === null || pb === null) return null
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i]! !== pb[i]!) return pa[i]! - pb[i]!
+  }
+  return 0
+}
+
+/** 判断节点版本是否已满足 node_version 触发条件。 */
+export function hasNodeVersionAdvanced(
+  cond: { baselineVersion: string; expectedMinVersion?: string },
+  currentVersion: string | null | undefined,
+): boolean {
+  if (typeof currentVersion !== 'string') return false
+  const cur = currentVersion.trim()
+  if (cur.length === 0) return false
+  if (cond.expectedMinVersion !== undefined) {
+    const cmp = compareSemverish(cur, cond.expectedMinVersion)
+    if (cmp !== null) return cmp >= 0
+    return cur === cond.expectedMinVersion.trim()
+  }
+  return cur !== cond.baselineVersion.trim()
+}
+
+/** 构造 node_version 自唤醒命中/超时时的结构化上下文前缀。 */
+export function formatNodeVersionWakePrefix(input: {
+  nodeId?: string
+  baselineVersion: string
+  currentVersion?: string | null
+  expectedMinVersion?: string
+  timedOut?: boolean
+  reason?: string
+}): string {
+  const nodeLabel = input.nodeId ?? '本机节点'
+  const lines = [
+    input.timedOut === true
+      ? '[Starhive 自唤醒通知 · 节点版本等待超时]'
+      : '[Starhive 自唤醒通知 · 节点版本已更新]',
+    `- 目标节点：${nodeLabel}`,
+    `- 基线版本：${input.baselineVersion}`,
+    `- 当前版本：${input.currentVersion ?? '未知（节点可能离线）'}`,
+  ]
+  if (input.expectedMinVersion !== undefined) {
+    lines.push(`- 期望最低版本：${input.expectedMinVersion}`)
+  }
+  if (input.reason !== undefined) {
+    lines.push(`- 说明：${input.reason}`)
+  }
+  return lines.join('\n')
+}
+
+export function renderDirectActionText(
+  action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
+  snapshots: readonly TaskTriggerSourceSnapshot[],
+  nodeVersionPrefix?: string,
+): string {
+  const rawText =
+    action.kind === 'send_to_task'
+      ? action.text
+      : action.kind === 'create_task'
+        ? action.prompt
+        : action.kind === 'restart_task'
+          ? (action.prompt ?? '请继续并重新执行当前任务。')
+          : ''
+  if (rawText.length === 0) return ''
+  const includeCtx =
+    action.kind === 'send_to_task' ||
+    action.kind === 'create_task' ||
+    action.kind === 'restart_task'
+      ? action.includeSourceContext
+      : false
+  const body = renderTriggerText(rawText, snapshots, includeCtx)
+  return nodeVersionPrefix !== undefined && nodeVersionPrefix.length > 0
+    ? `${nodeVersionPrefix}\n\n${body}`
+    : body
+}
+
+export function buildExpiredSendText(
+  trigger: TaskTriggerRecord,
+  reason: string,
+  currentNodeVersion?: string | null,
+): string {
+  const baseText = trigger.then.kind === 'send_to_task' ? trigger.then.text : ''
+  if (trigger.when.kind === 'node_version') {
+    const prefix = formatNodeVersionWakePrefix({
+      ...(trigger.when.nodeId !== undefined ? { nodeId: trigger.when.nodeId } : {}),
+      baselineVersion: trigger.when.baselineVersion,
+      ...(currentNodeVersion !== undefined ? { currentVersion: currentNodeVersion } : {}),
+      ...(trigger.when.expectedMinVersion !== undefined
+        ? { expectedMinVersion: trigger.when.expectedMinVersion }
+        : {}),
+      timedOut: true,
+      reason,
+    })
+    return `${prefix}\n\n${baseText}`
+  }
+  return `[Starhive 自唤醒通知 · 触发器已超时]\n- 名称：${trigger.name}\n- 原因：${reason}\n\n${baseText}`
 }

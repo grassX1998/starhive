@@ -321,6 +321,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               tags={props.botTags ?? { version: 1, deviceTags: {}, projectTags: {} }}
               devices={ws.devices}
               projects={ws.projects}
+              {...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {})}
               api={props.api}
               connection={props.connection}
               connectionOpen={state.connection === 'open'}
@@ -329,6 +330,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
               {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+              {...(props.onArchiveChat !== undefined
+                ? { onArchiveProjectChat: props.onArchiveChat }
+                : {})}
               {...(props.onOpenBotProjectChat !== undefined
                 ? { onOpenProjectChat: props.onOpenBotProjectChat }
                 : {})}

@@ -113,14 +113,28 @@ export interface ChatManagerOptions {
   ) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null>
   /** 用户手动中断对话回调（用于 DeliveryAutopilot 人工接管立即暂停）。 */
   onChatInterrupt?: (chatId: string) => void | Promise<void>
-  /** 对话关闭回调（用于吊销该会话的 Task Bridge 令牌）。 */
+  /** 用户手动向对话发送新消息回调（用于清理挂起的自唤醒触发器，不含内部系统/Host 投递）。 */
+  onUserChatSend?: (chatId: string) => void
+  /** 对话关闭回调（用于吊销该会话的 Task Bridge 令牌与清理触发器）。 */
   onChatClosed?: (chatId: string) => void
+}
+
+export interface SendSystemPromptInput {
+  chatId: string
+  clientMessageId: string
+  text: string
+  delivery?: 'queue' | 'steer'
 }
 
 export interface ChatManager {
   start(): Promise<void>
   stop(): Promise<void>
   dispatch(op: string, body: unknown): Promise<unknown>
+  /**
+   * 进程内受信任系统消息通道（仅供 DeliveryAutopilot 等 Broker 内部托管引擎调用，不暴露给公共 RPC）：
+   * 跳过 SUBTASK_READ_ONLY 守卫，但仍强校验会话未关闭且未归档。
+   */
+  sendSystemPrompt?(input: SendSystemPromptInput): Promise<void>
   /** agentConfig.apply 同步密钥后通知：补发延迟的 runtime 并触发待回收的旧版 host。 */
   onAgentConfigApplied(): void
   /** 检查指定工作区目录是否存在运行中的对话（共享 Checkout 切分支保护）。 */
@@ -221,6 +235,7 @@ export interface ChatManagerOpsContext {
   isProjectScmBound?: (projectPath: string) => Promise<boolean>
   worktreesDir?: string
   onChatInterrupt?: (chatId: string) => void | Promise<void>
+  onUserChatSend?: (chatId: string) => void
   onChatClosed?: (chatId: string) => void
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>

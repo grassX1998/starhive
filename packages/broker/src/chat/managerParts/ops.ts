@@ -161,7 +161,7 @@ export function createChatOpDispatcher(
     }
   }
 
-  const handleSend = forwardHostOp<{ chatId: string }>({
+  const forwardSend = forwardHostOp<{ chatId: string }>({
     name: 'chat.send',
     hostOp: 'send',
     rejectReadOnlySubtask: true,
@@ -177,6 +177,17 @@ export function createChatOpDispatcher(
     notifyChatsChanged: true,
     emptyResponse: true,
   })
+
+  async function handleSend(body: unknown): Promise<Record<string, never>> {
+    const res = await forwardSend(body)
+    if (isRecord(body) && typeof body.chatId === 'string') {
+      const cid = typeof body.clientMessageId === 'string' ? body.clientMessageId : ''
+      const isInternal =
+        cid.startsWith('host-send-') || cid.startsWith('autopilot-') || cid.startsWith('trigger-')
+      if (!isInternal) ctx.onUserChatSend?.(body.chatId)
+    }
+    return res
+  }
 
   const handleAnswer = forwardHostOp<{ chatId: string }>({
     name: 'chat.answer',

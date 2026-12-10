@@ -16,6 +16,7 @@ import type {
   ChatManagerOptions,
   ChatManagerSink,
   ChatRuntime,
+  SendSystemPromptInput,
 } from './managerParts/types.js'
 import { KeyedLock } from './shared/keyed-lock.js'
 
@@ -141,6 +142,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
       : {}),
     ...(options.worktreesDir !== undefined ? { worktreesDir: options.worktreesDir } : {}),
     ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
+    ...(options.onUserChatSend !== undefined ? { onUserChatSend: options.onUserChatSend } : {}),
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     notifyChatsChanged,
     runtimes,
@@ -184,10 +186,31 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     return runtimes.get(chatId)?.connected ?? false
   }
 
+  async function sendSystemPrompt(input: SendSystemPromptInput): Promise<void> {
+    const existing = await requireMeta(input.chatId)
+    if (existing.archived === true) {
+      throw new ChatOpError('BAD_REQUEST', '该对话已归档，无法发送系统托管指令')
+    }
+    if (existing.closedAt !== undefined) {
+      throw new ChatOpError('BAD_REQUEST', '该对话已关闭，无法发送系统托管指令')
+    }
+    const ensured = await hostPool.ensureHost(input.chatId)
+    const runtime = hostPool.runtimeFor(ensured.chatId)
+    await hostPool.requestHost(runtime, 'send', {
+      chatId: ensured.chatId,
+      clientMessageId: input.clientMessageId,
+      input: { kind: 'prompt', text: input.text },
+      ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+      clientProto: 3,
+    })
+    notifyChatsChanged()
+  }
+
   return {
     start: hostPool.start,
     stop: hostPool.stop,
     dispatch,
+    sendSystemPrompt,
     onAgentConfigApplied: hostPool.onAgentConfigApplied,
     hasRunningChatInCheckout,
     syncWorktreeBranch,

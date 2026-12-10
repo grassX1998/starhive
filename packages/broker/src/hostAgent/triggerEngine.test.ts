@@ -370,4 +370,97 @@ describe('TaskTriggerEngine', () => {
       ),
     ).toBe('分支 feat/x 结论 OK')
   })
+
+  it('node_version 触发器支持升级重启精确唤醒、超时 send_to_task 兜底，以及 subtask_terminal 自动清理 subtask_alert', async () => {
+    const store = makeStore()
+    let nowMs = Date.parse('2026-12-10T10:00:00.000Z')
+    let currentVersion = '0.50.0'
+    const sentTexts: Array<{ chatId: string; text: string }> = []
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getNodeVersion: () => currentVersion,
+      getTaskDetail: async chatId => ({
+        title: '子修复任务',
+        branch: 'task/fix',
+        remoteStatus: { pr: { number: 190, state: 'merged', url: 'https://example/pr/190' }, ci: { state: 'passed' } },
+        delivery: { phase: 'paused', pausedReason: '冲突超限', conflictRounds: 3, ciFixRounds: 1 },
+        lastAssistantText: `detail-${chatId}`,
+      }),
+      executeDirectAction: async (action, text) => {
+        if (action.kind === 'send_to_task') sentTexts.push({ chatId: action.target.chatId, text })
+        return { affectedChatId: action.kind === 'send_to_task' ? action.target.chatId : undefined, summary: 'ok' }
+      },
+      publishWakeEvent: () => undefined,
+    })
+
+    // 1) node_version 升级后经 reconcileOnStart 精确唤醒 1 次
+    const { trigger: nvTrigger } = await engine.upsertTrigger(
+      {
+        name: '等待发版',
+        when: { kind: 'node_version', expectedMinVersion: '0.51.0' },
+        then: { kind: 'send_to_task', target: { chatId: 'parent-1' }, text: '开始生产复验', delivery: 'queue', includeSourceContext: false },
+        expiresInSeconds: 600,
+        onExpire: 'send_to_task',
+        ownerChatId: 'parent-1',
+        category: 'self_wakeup',
+      },
+      { origin: 'user' },
+    )
+    expect(nvTrigger.when).toMatchObject({ kind: 'node_version', baselineVersion: '0.50.0' })
+    expect(await engine.tick()).toBe(0)
+    currentVersion = '0.51.0'
+    await engine.reconcileOnStart()
+    expect(store.get(nvTrigger.id)?.status).toBe('fired')
+    expect(sentTexts[0]?.text).toContain('节点版本已更新')
+    expect(sentTexts[0]?.text).toContain('0.51.0')
+    expect(store.countRuns({ ownerChatId: 'parent-1', category: 'self_wakeup', outcomes: ['fired'] })).toBe(1)
+
+    // 2) node_version 未升级且超时 -> onExpire='send_to_task' 兜底唤醒
+    const { trigger: nvTimeout } = await engine.upsertTrigger(
+      {
+        name: '等待远端发版超时',
+        when: { kind: 'node_version', nodeId: 'dev-remote', baselineVersion: '0.51.0' },
+        then: { kind: 'send_to_task', target: { chatId: 'parent-1' }, text: '检查发布流水线', delivery: 'queue', includeSourceContext: false },
+        expiresInSeconds: 120,
+        onExpire: 'send_to_task',
+        ownerChatId: 'parent-1',
+        category: 'self_wakeup',
+      },
+      { origin: 'user' },
+    )
+    nowMs += 130_000
+    await engine.tick()
+    expect(store.get(nvTimeout.id)?.status).toBe('expired')
+    expect(sentTexts[1]?.text).toContain('节点版本等待超时')
+
+    // 3) subtask_terminal 命中时注入 delivery 快照并自动清理同 linkId 的 subtask_alert
+    const { trigger: termTrg } = await engine.upsertTrigger(
+      {
+        name: 'Subtask终态',
+        when: { kind: 'task_event', target: { chatId: 'child-1' }, on: ['pr_merged'] },
+        then: { kind: 'send_to_task', target: { chatId: 'parent-1' }, text: '合并了', delivery: 'queue', includeSourceContext: true },
+        ownerChatId: 'parent-1',
+        category: 'subtask_terminal',
+        subtaskLinkId: 'sub_1',
+      },
+      { origin: 'user' },
+    )
+    const { trigger: alertTrg } = await engine.upsertTrigger(
+      {
+        name: 'Subtask告警',
+        when: { kind: 'task_event', target: { chatId: 'child-1' }, on: ['delivery_paused'] },
+        then: { kind: 'send_to_task', target: { chatId: 'parent-1' }, text: '暂停了', delivery: 'queue', includeSourceContext: true },
+        ownerChatId: 'parent-1',
+        category: 'subtask_alert',
+        subtaskLinkId: 'sub_1',
+      },
+      { origin: 'user' },
+    )
+    await engine.onTaskSignal({ chatId: 'child-1', event: 'pr_merged' })
+    expect(store.get(termTrg.id)?.status).toBe('fired')
+    expect(store.get(alertTrg.id)?.status).toBe('cancelled')
+    expect(sentTexts[2]?.text).toContain('交付托管：paused (conflictRounds=3, ciFixRounds=1) — 冲突超限')
+  })
 })
