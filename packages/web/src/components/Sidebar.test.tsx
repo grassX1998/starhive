@@ -177,13 +177,19 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(botItems[0]).toHaveAttribute('data-testid', `bot-queue-item-${STARHIVE_BOT_ID}`)
     expect(botItems[1]).toHaveAttribute('data-testid', 'bot-queue-item-bot:scn_older')
     expect(botItems[2]).toHaveAttribute('data-testid', 'bot-queue-item-bot:scn_newer')
-    expect(botItems[1]).toHaveTextContent('需拍板 1')
-    expect(botItems[1]).toHaveTextContent('新回复')
-    expect(botItems[2]).toHaveTextContent('宿主离线')
+    // 固定两行结构：无撑高胶囊行，状态以头像角标与第二行尾部轻量化徽标呈现
+    for (const card of botItems) {
+      expect(card.querySelector('.hq-pills')).toBeNull()
+      expect(card.querySelector('.hq-top')).not.toBeNull()
+      expect(card.querySelector('.hq-snip-row')).not.toBeNull()
+    }
+    expect(within(botItems[1]!).getByLabelText('需拍板 1')).toHaveTextContent('1')
+    expect(within(botItems[1]!).getByLabelText('新回复')).toBeInTheDocument()
+    expect(within(botItems[2]!).getByLabelText('宿主离线')).toBeInTheDocument()
 
     fireEvent.click(botItems[1]!)
     expect(onActivateBot).toHaveBeenCalledWith('bot:scn_older')
-    expect(within(botItems[1]!).queryByText('新回复')).toBeNull()
+    expect(within(botItems[1]!).queryByLabelText('新回复')).toBeNull()
 
     expect(screen.queryByTestId('sidebar-create-bot-btn')).toBeNull()
     fireEvent.click(within(botItems[1]!).getByRole('button', { name: '编辑 NAS 管家' }))
@@ -258,7 +264,8 @@ describe('Sidebar：Scenario | Host 导航', () => {
     const alphaCard = screen.getByTestId('host-queue-item-d-1')
     const offlineCard = screen.getByTestId('host-queue-item-d-2')
     expect(alphaCard).toHaveClass('sel')
-    expect(within(alphaCard).getByText('2 项目')).toBeInTheDocument()
+    expect(within(alphaCard).getByText(/2 个项目/)).toBeInTheDocument()
+    expect(alphaCard).toHaveAttribute('title', expect.stringContaining('2 项目'))
     expect(offlineCard).toHaveClass('dis')
 
     fireEvent.click(alphaCard)
@@ -413,12 +420,16 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(hostTab).toHaveTextContent('1')
 
     const queue = screen.getByRole('region', { name: 'Host 与设备列表' })
-    expect(within(queue).getByText('2 待拍板')).toBeInTheDocument()
-    expect(within(queue).getByText('1 待确认')).toBeInTheDocument()
-    expect(within(queue).getByText('1 提案')).toBeInTheDocument()
-    expect(within(queue).getByText('2 项目')).toBeInTheDocument()
-
     const cards = within(queue).getAllByRole('listitem')
+    for (const card of cards) {
+      expect(card.querySelector('.hq-pills')).toBeNull()
+      expect(card.querySelector('.hq-top')).not.toBeNull()
+      expect(card.querySelector('.hq-snip-row')).not.toBeNull()
+    }
+    const alphaCard = screen.getByTestId('host-queue-item-d-1')
+    expect(within(alphaCard).getByLabelText('2 待拍板 · 1 待确认 · 1 提案')).toHaveTextContent('4')
+    expect(alphaCard).toHaveAttribute('title', expect.stringContaining('2 项目'))
+
     expect(cards.map(c => c.getAttribute('data-testid'))).toEqual([
       'host-queue-item-d-2',
       'host-queue-item-d-1',
@@ -426,6 +437,124 @@ describe('Sidebar：Scenario | Host 导航', () => {
 
     fireEvent.click(within(queue).getByText('alpha-box'))
     expect(onActivateDevice).toHaveBeenCalledWith('d-1')
+  })
+
+  it('Bot 与 Host 卡片在运行中与异常态下使用头像角标与尾部轻量化指示器，不渲染第三行胶囊', () => {
+    window.localStorage.clear()
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'alpha-box', caps: ['fs', 'git', 'chat'] })
+    const runningBot: BotDefinition = {
+      id: 'bot:scn_run',
+      kind: 'scenario',
+      name: 'CI 值守',
+      avatar: '⚙️',
+      description: '流水线巡检',
+      personaPrompt: '',
+      scope: { mode: 'scoped', deviceIds: ['d-1'] },
+      hostDeviceId: 'd-1',
+      attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
+      createdAt: 1000,
+      updatedAt: 3000,
+    }
+    const errBot: BotDefinition = {
+      id: 'bot:scn_err',
+      kind: 'scenario',
+      name: '告警值班',
+      avatar: '🚨',
+      description: '异常排查',
+      personaPrompt: '',
+      scope: { mode: 'scoped', deviceIds: ['d-1'] },
+      hostDeviceId: 'd-1',
+      attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
+      createdAt: 1000,
+      updatedAt: 2000,
+    }
+    const baseComp = {
+      estimatedTokens: 0,
+      softBudgetTokens: 80000,
+      hardBudgetTokens: 120000,
+      compressedSpans: 0,
+      prunedToolResults: 0,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    }
+    const botSummaries: Record<string, HostAgentSummary> = {
+      'bot:scn_run': {
+        hostId: 'bot:scn_run',
+        scope: { kind: 'device' },
+        title: 'CI 值守',
+        turnState: 'running',
+        modelSelection: {},
+        lastSeq: 2,
+        pendingDecisionsCount: 0,
+        pendingProposalsCount: 0,
+        activeTasksCount: 1,
+        enabledCronsCount: 0,
+        compression: baseComp,
+        updatedAt: '2026-12-09T09:00:00.000Z',
+        previewText: '正在检查构建日志…',
+      },
+      'bot:scn_err': {
+        hostId: 'bot:scn_err',
+        scope: { kind: 'device' },
+        title: '告警值班',
+        turnState: 'error',
+        modelSelection: {},
+        lastSeq: 2,
+        pendingDecisionsCount: 0,
+        pendingProposalsCount: 0,
+        activeTasksCount: 0,
+        enabledCronsCount: 0,
+        compression: baseComp,
+        updatedAt: '2026-12-09T08:00:00.000Z',
+        previewText: '模型调用超时',
+      },
+    }
+    const hostAgentsByDevice = {
+      'd-1': [
+        {
+          hostId: 'device:self',
+          scope: { kind: 'device' as const },
+          singleHostMode: true,
+          title: 'alpha-box Host Agent',
+          turnState: 'running' as const,
+          modelSelection: {},
+          lastSeq: 5,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          activeTasksCount: 1,
+          enabledCronsCount: 0,
+          compression: baseComp,
+          updatedAt: '2026-12-09T09:00:00.000Z',
+          previewText: '正在调度任务…',
+        },
+      ],
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(d1, {
+          sidebarTab: 'scenarios',
+          bots: [runningBot, errBot],
+          botSummaries,
+          hostAgentsByDevice,
+        })}
+      />,
+    )
+
+    const runCard = screen.getByTestId('bot-queue-item-bot:scn_run')
+    expect(runCard.querySelector('.hq-pills')).toBeNull()
+    expect(runCard.querySelector('.hq-av-dot.running')).not.toBeNull()
+    expect(within(runCard).getByLabelText('运行中')).toBeInTheDocument()
+
+    const errCard = screen.getByTestId('bot-queue-item-bot:scn_err')
+    expect(errCard.querySelector('.hq-pills')).toBeNull()
+    expect(errCard).toHaveClass('err')
+    expect(within(errCard).getByLabelText('异常')).toBeInTheDocument()
+
+    const hostCard = screen.getByTestId('host-queue-item-d-1')
+    expect(hostCard.querySelector('.hq-pills')).toBeNull()
+    expect(hostCard.querySelector('.hq-av-dot.running')).not.toBeNull()
+    expect(within(hostCard).getByLabelText('思考中')).toBeInTheDocument()
   })
 
   it('Bot 列表卡片按归属展示托管中任务数、运行态呼吸灯与待拍板叠加提示，0 任务或离线时不冗余展示', () => {
@@ -520,33 +649,39 @@ describe('Sidebar：Scenario | Host 导航', () => {
 
     const botQueue = screen.getByTestId('sidebar-bot-queue')
 
-    // 1. 总控 Starhive Bot：2 托管中 + 运行态呼吸灯
-    const starhivePill = within(botQueue).getByTestId(`bot-managed-tasks-${STARHIVE_BOT_ID}`)
-    expect(starhivePill).toHaveTextContent('2 托管中')
-    expect(starhivePill).toHaveAttribute('data-running', 'true')
-    expect(starhivePill.className).toContain('run')
-    expect(starhivePill.querySelector('.hq-pulse-dot')).not.toBeNull()
+    // 1. 总控 Starhive Bot：2 托管中 + 运行态呼吸灯（融入第二行尾部轻量化徽标，无第三行胶囊）
+    const starhiveCard = within(botQueue).getByTestId(`bot-queue-item-${STARHIVE_BOT_ID}`)
+    expect(starhiveCard.querySelector('.hq-pills')).toBeNull()
+    const starhiveBadge = within(starhiveCard).getByTestId(`bot-managed-tasks-${STARHIVE_BOT_ID}`)
+    expect(starhiveBadge).toHaveTextContent('2')
+    expect(starhiveBadge).toHaveAttribute('aria-label', '2 托管中')
+    expect(starhiveBadge).toHaveAttribute('data-running', 'true')
+    expect(starhiveBadge.className).toContain('run')
+    expect(starhiveBadge.querySelector('.hq-pulse-dot')).not.toBeNull()
 
-    // 2. 研发 Bot：3 托管中（运行态）且叠加「需拍板 1」警告徽标
+    // 2. 研发 Bot：3 托管中（运行态）且叠加「需拍板 1」警告数字徽标
     const runCard = within(botQueue).getByTestId(`bot-queue-item-${runBot.id}`)
-    expect(within(runCard).getByText('需拍板 1')).toBeInTheDocument()
-    const runPill = within(runCard).getByTestId(`bot-managed-tasks-${runBot.id}`)
-    expect(runPill).toHaveTextContent('3 托管中')
-    expect(runPill).toHaveAttribute('data-running', 'true')
-    expect(runPill.querySelector('.hq-pulse-dot')).not.toBeNull()
+    expect(runCard.querySelector('.hq-pills')).toBeNull()
+    expect(within(runCard).getByLabelText('需拍板 1')).toHaveTextContent('1')
+    const runBadge = within(runCard).getByTestId(`bot-managed-tasks-${runBot.id}`)
+    expect(runBadge).toHaveTextContent('3')
+    expect(runBadge).toHaveAttribute('aria-label', '3 托管中')
+    expect(runBadge).toHaveAttribute('data-running', 'true')
+    expect(runBadge.querySelector('.hq-pulse-dot')).not.toBeNull()
 
     // 3. 巡检 Bot：2 托管中（全部空闲/非运行态，中性样式且无呼吸灯）
-    const idlePill = within(botQueue).getByTestId(`bot-managed-tasks-${idleBot.id}`)
-    expect(idlePill).toHaveTextContent('2 托管中')
-    expect(idlePill).toHaveAttribute('data-running', 'false')
-    expect(idlePill.className).toContain('neutral')
-    expect(idlePill.querySelector('.hq-pulse-dot')).toBeNull()
+    const idleBadge = within(botQueue).getByTestId(`bot-managed-tasks-${idleBot.id}`)
+    expect(idleBadge).toHaveTextContent('2')
+    expect(idleBadge).toHaveAttribute('aria-label', '2 托管中')
+    expect(idleBadge).toHaveAttribute('data-running', 'false')
+    expect(idleBadge.className).toContain('neutral')
+    expect(idleBadge.querySelector('.hq-pulse-dot')).toBeNull()
 
     // 4. 空闲 Bot（0 任务）与离线宿主 Bot：不渲染托管中徽标
     expect(within(botQueue).queryByTestId(`bot-managed-tasks-${zeroBot.id}`)).toBeNull()
     expect(within(botQueue).queryByTestId(`bot-managed-tasks-${offlineBot.id}`)).toBeNull()
     const offlineCard = within(botQueue).getByTestId(`bot-queue-item-${offlineBot.id}`)
-    expect(within(offlineCard).getByText('宿主离线')).toBeInTheDocument()
+    expect(within(offlineCard).getByLabelText('宿主离线')).toBeInTheDocument()
   })
 
   it('底部待处理面板默认展开占 36%（含空态），支持手动折叠、键盘/拖拽调高与双击恢复默认', () => {

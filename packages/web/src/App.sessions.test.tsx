@@ -39,7 +39,7 @@ describe('侧栏项目分组与 shell', () => {
     await subscribe(sockets, [online, offline])
 
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    expect(await within(sidebar).findByText('2 项目')).toBeInTheDocument()
+    expect(await within(sidebar).findByText(/2 个项目/)).toBeInTheDocument()
     expect(within(sidebar).getByText('离线 · 5 分钟前')).toBeInTheDocument()
     expect(within(sidebar).getByTestId('host-queue-item-d-2')).toHaveClass('dis')
 

@@ -41,13 +41,29 @@ export function SidebarBotQueue({
           : item.unread
             ? ' unread'
             : ''
-    const hasPills =
-      item.actionCount > 0 ||
-      item.managedTaskCount > 0 ||
-      item.unread ||
-      item.isRunning ||
-      item.hasError ||
-      item.hostOffline
+    const hasActions = !pinned && onEditBot !== undefined
+    const showRunning = !item.hostOffline && item.isRunning
+    const hasManagedTasks = !item.hostOffline && item.managedTaskCount > 0
+    const hasBadges =
+      showRunning || hasManagedTasks || item.hasError || item.actionCount > 0 || item.unread
+    const statusHints: string[] = []
+    if (item.actionCount > 0) statusHints.push(`需拍板 ${item.actionCount} 项`)
+    if (item.hasError) statusHints.push('运行异常')
+    if (hasManagedTasks) {
+      statusHints.push(
+        item.runningTaskCount > 0
+          ? `${item.managedTaskCount} 个任务托管中（${item.runningTaskCount} 个运行中）`
+          : `${item.managedTaskCount} 个任务托管中`,
+      )
+    }
+    if (showRunning) statusHints.push('运行中')
+    if (item.unread) statusHints.push('有新回复')
+    if (item.hostOffline) statusHints.push('宿主离线')
+    const cardTitle = [
+      item.bot.name,
+      `宿主: ${item.hostLabel}${item.hostOffline ? '（离线）' : ''}`,
+      ...statusHints,
+    ].join(' · ')
 
     return (
       <div
@@ -57,7 +73,7 @@ export function SidebarBotQueue({
         aria-current={selected ? 'true' : undefined}
         className={`hq-card${toneClass}${selected ? ' sel' : ''}${item.hostOffline ? ' dis' : ''}`}
         data-testid={`bot-queue-item-${item.bot.id}`}
-        title={`${item.bot.name} · 宿主: ${item.hostLabel}${item.hostOffline ? '（离线）' : ''}`}
+        title={cardTitle}
         onClick={() => activateItem(item)}
         onKeyDown={event => {
           if (event.target !== event.currentTarget) return
@@ -68,14 +84,31 @@ export function SidebarBotQueue({
         }}
       >
         <div className="hq-top">
-          <span className="hq-ico" aria-hidden="true" style={{ fontSize: 13, lineHeight: 1 }}>
-            {item.bot.avatar || (pinned ? '✦' : '🧭')}
+          <span className="hq-avatar">
+            <span className="hq-ico hq-ico-emoji" aria-hidden="true">
+              {item.bot.avatar || (pinned ? '✦' : '🧭')}
+            </span>
+            {item.hostOffline ? (
+              <span
+                className="hq-av-dot offline"
+                title="宿主离线"
+                aria-label="宿主离线"
+              />
+            ) : showRunning ? (
+              <span
+                className="hq-av-dot running"
+                title="运行中"
+                aria-hidden="true"
+              />
+            ) : null}
           </span>
           <span className="hq-name">
             {item.bot.name}
           </span>
-          {timeLabel !== null ? <span className="hq-time">{timeLabel}</span> : null}
-          {!pinned && onEditBot !== undefined ? (
+          {timeLabel !== null ? (
+            <span className={`hq-time${hasActions ? ' hide' : ''}`}>{timeLabel}</span>
+          ) : null}
+          {hasActions ? (
             <span className="hq-acts">
               <IconButton
                 label={`编辑 ${item.bot.name}`}
@@ -92,42 +125,52 @@ export function SidebarBotQueue({
           ) : null}
         </div>
 
-        {hasPills ? (
-          <div className="hq-pills">
-            {item.actionCount > 0 ? (
-              <span className="hq-pill warn">需拍板 {item.actionCount}</span>
-            ) : null}
-            {item.hasError ? <span className="hq-pill err">异常</span> : null}
-            {item.managedTaskCount > 0 ? (
-              <span
-                className={`hq-pill ${item.runningTaskCount > 0 ? 'run' : 'neutral'}`}
-                data-testid={`bot-managed-tasks-${item.bot.id}`}
-                data-running={item.runningTaskCount > 0 ? 'true' : 'false'}
-                title={
-                  item.runningTaskCount > 0
-                    ? `当前有 ${item.managedTaskCount} 个任务托管中（${item.runningTaskCount} 个运行中）`
-                    : `当前有 ${item.managedTaskCount} 个任务托管中`
-                }
-              >
-                {item.runningTaskCount > 0 ? (
-                  <span className="hq-pulse-dot" aria-hidden="true" />
-                ) : null}
-                {item.managedTaskCount} 托管中
-              </span>
-            ) : null}
-            {item.unread ? <span className="hq-pill run">新回复</span> : null}
-            {item.isRunning ? (
-              <span className="hq-pill run">
-                <span className="spin" aria-hidden="true" />
-                运行中
-              </span>
-            ) : null}
-            {item.hostOffline ? <span className="hq-pill neutral">宿主离线</span> : null}
-          </div>
-        ) : null}
-
         <div className="hq-snip-row">
-          <span className="hq-snip">{item.snippet}</span>
+          <span className="hq-snip">{item.snippet || '\u00a0'}</span>
+          {hasBadges ? (
+            <span className="hq-badges">
+              {showRunning ? (
+                <span className="hq-ind run" title="运行中" aria-label="运行中">
+                  <span className="spin" aria-hidden="true" />
+                </span>
+              ) : null}
+              {hasManagedTasks ? (
+                <span
+                  className={`hq-badge ${item.runningTaskCount > 0 ? 'run' : 'neutral'}`}
+                  data-testid={`bot-managed-tasks-${item.bot.id}`}
+                  data-running={item.runningTaskCount > 0 ? 'true' : 'false'}
+                  title={
+                    item.runningTaskCount > 0
+                      ? `当前有 ${item.managedTaskCount} 个任务托管中（${item.runningTaskCount} 个运行中）`
+                      : `当前有 ${item.managedTaskCount} 个任务托管中`
+                  }
+                  aria-label={`${item.managedTaskCount} 托管中`}
+                >
+                  {item.runningTaskCount > 0 ? (
+                    <span className="hq-pulse-dot" aria-hidden="true" />
+                  ) : null}
+                  {item.managedTaskCount > 99 ? '99+' : item.managedTaskCount}
+                </span>
+              ) : null}
+              {item.hasError ? (
+                <span className="hq-ind err" title="运行异常" aria-label="异常">
+                  <Icon name="alert" />
+                </span>
+              ) : null}
+              {item.actionCount > 0 ? (
+                <span
+                  className="hq-badge warn"
+                  title={`需拍板 ${item.actionCount} 项`}
+                  aria-label={`需拍板 ${item.actionCount}`}
+                >
+                  {item.actionCount > 99 ? '99+' : item.actionCount}
+                </span>
+              ) : null}
+              {item.unread ? (
+                <span className="hq-dot unread" title="有新回复" aria-label="新回复" />
+              ) : null}
+            </span>
+          ) : null}
         </div>
       </div>
     )

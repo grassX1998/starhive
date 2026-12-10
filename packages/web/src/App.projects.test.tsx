@@ -86,7 +86,7 @@ describe('项目列表与迁移', () => {
     // 旧键只读保留；迁移后侧栏 Host 卡片展示该项目计数且主区已激活 starhive 工作区。
     expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    expect(await within(sidebar).findByText('1 项目')).toBeInTheDocument()
+    expect(await within(sidebar).findByText(/1 个项目/)).toBeInTheDocument()
   })
 
   it('hub 不支持项目列表时不迁移、不写现场', async () => {
