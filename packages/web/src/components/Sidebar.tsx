@@ -91,7 +91,6 @@ export interface SidebarProps {
   orphans: OrphanWorkspace[]
   onToggleDevice?: (deviceId: string) => void
   onActivateBot?: (botId: string) => void
-  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onActivateDevice?: (deviceId: string, focusProjectPath?: string) => void
   onActivateProject: (key: string) => void
@@ -307,37 +306,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <span>搜索或运行命令…</span>
         <kbd>{MOD}K</kbd>
       </button>
-      <SidebarAttentionInbox
-        items={effectiveAttention}
-        canWrite={props.canWrite}
-        {...(props.canManageWorkspace !== undefined
-          ? { canManageWorkspace: props.canManageWorkspace }
-          : {})}
-        {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
-        {...(props.onCreateTask !== undefined ? { onCreateTask: props.onCreateTask } : {})}
-        {...(props.onActivateProjectChat !== undefined
-          ? { onActivateProjectChat: props.onActivateProjectChat }
-          : {})}
-        onActivateProject={props.onActivateProject}
-        {...(props.onActivateDevice !== undefined
-          ? { onActivateDevice: props.onActivateDevice }
-          : {})}
-        {...(props.onOpenWorkspaceSettings !== undefined
-          ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
-          : {})}
-        {...(props.onApproveProposal !== undefined
-          ? { onApproveProposal: props.onApproveProposal }
-          : {})}
-        {...(props.onRejectProposal !== undefined
-          ? { onRejectProposal: props.onRejectProposal }
-          : {})}
-        {...(props.onApproveJoinRequest !== undefined
-          ? { onApproveJoinRequest: props.onApproveJoinRequest }
-          : {})}
-        {...(props.onRejectJoinRequest !== undefined
-          ? { onRejectJoinRequest: props.onRejectJoinRequest }
-          : {})}
-      />
       <div
         className="side-tabs"
         role="tablist"
@@ -410,6 +378,37 @@ export function Sidebar(props: SidebarProps): ReactNode {
           ) : null}
         </button>
       </div>
+      <SidebarAttentionInbox
+        items={effectiveAttention}
+        canWrite={props.canWrite}
+        {...(props.canManageWorkspace !== undefined
+          ? { canManageWorkspace: props.canManageWorkspace }
+          : {})}
+        {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
+        {...(props.onCreateTask !== undefined ? { onCreateTask: props.onCreateTask } : {})}
+        {...(props.onActivateProjectChat !== undefined
+          ? { onActivateProjectChat: props.onActivateProjectChat }
+          : {})}
+        onActivateProject={props.onActivateProject}
+        {...(props.onActivateDevice !== undefined
+          ? { onActivateDevice: props.onActivateDevice }
+          : {})}
+        {...(props.onOpenWorkspaceSettings !== undefined
+          ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
+          : {})}
+        {...(props.onApproveProposal !== undefined
+          ? { onApproveProposal: props.onApproveProposal }
+          : {})}
+        {...(props.onRejectProposal !== undefined
+          ? { onRejectProposal: props.onRejectProposal }
+          : {})}
+        {...(props.onApproveJoinRequest !== undefined
+          ? { onApproveJoinRequest: props.onApproveJoinRequest }
+          : {})}
+        {...(props.onRejectJoinRequest !== undefined
+          ? { onRejectJoinRequest: props.onRejectJoinRequest }
+          : {})}
+      />
       <div className="side-body">
         <div
           id="sidebar-panel-scenarios"
@@ -424,7 +423,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
             now={props.now}
             canWrite={props.canWrite}
             onActivateBot={botId => props.onActivateBot?.(botId)}
-            {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
             {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
           />
         </div>

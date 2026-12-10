@@ -127,10 +127,12 @@ setInterval(() => {}, 1000)
     const v1Ref = 'releases/v1'
     const v2Ref = 'releases/v2'
     writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
-    // 模拟旧版 broker 在发送 ready 前把 update-txn.json 覆写为 prepared，但未切换 current。
+    // 模拟旧版 broker 在发送 ready 前把 update-txn.json 覆写为 prepared，但未切换 current（保持原子写避免读到截断空文件）。
     const overwriteBeforeReady = `
+const txnFile = path.join(root, 'state', 'update-txn.json')
+const tmpFile = txnFile + '.tmp.' + process.pid
 fs.writeFileSync(
-  path.join(root, 'state', 'update-txn.json'),
+  tmpFile,
   JSON.stringify({
     txnId: 'txn-reentrant-old-broker',
     from: 'releases/v2',
@@ -140,6 +142,7 @@ fs.writeFileSync(
     startedAt: new Date().toISOString(),
   }) + '\\n',
 )
+fs.renameSync(tmpFile, txnFile)
 ready()
 event('ready_sent')
 setInterval(() => {}, 1000)
@@ -169,8 +172,10 @@ setInterval(() => {}, 1000)
     const v2Ref = 'releases/v2'
     writeRelease(root, 'v1', BEHAVIOR.readyAndStay)
     const corruptToRolledBack = `
+const txnFile = path.join(root, 'state', 'update-txn.json')
+const tmpFile = txnFile + '.tmp.' + process.pid
 fs.writeFileSync(
-  path.join(root, 'state', 'update-txn.json'),
+  tmpFile,
   JSON.stringify({
     txnId: 'txn-conflict',
     from: 'releases/v1',
@@ -180,6 +185,7 @@ fs.writeFileSync(
     startedAt: new Date().toISOString(),
   }) + '\\n',
 )
+fs.renameSync(tmpFile, txnFile)
 ready()
 event('ready_sent')
 setInterval(() => {}, 1000)

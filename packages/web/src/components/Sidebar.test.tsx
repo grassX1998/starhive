@@ -98,7 +98,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
       updatedAt: 5000,
     }
     const onActivateBot = vi.fn()
-    const onCreateBot = vi.fn()
     const onEditBot = vi.fn()
     window.localStorage.setItem('starhive.v2.botSeenSeq', JSON.stringify({ 'bot:scn_older': 2 }))
     const baseComp = {
@@ -148,12 +147,19 @@ describe('Sidebar：Scenario | Host 导航', () => {
       bots: [olderBot, newerBot, starhive],
       botSummaries,
       onActivateBot,
-      onCreateBot,
       onEditBot,
     })
     delete props.sidebarTab
 
     const { container } = render(<Sidebar {...props} />)
+    const searchBtn = screen.getByRole('button', { name: '搜索或运行命令' })
+    const tabList = screen.getByRole('tablist', { name: '侧栏视图' })
+    const attentionInbox = screen.getByRole('region', { name: '全局待处理收件箱' })
+    const sideBody = container.querySelector('.side-body') as HTMLDivElement
+    expect(Boolean(searchBtn.compareDocumentPosition(tabList) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(tabList.compareDocumentPosition(attentionInbox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(attentionInbox.compareDocumentPosition(sideBody) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+
     const scenarioTab = screen.getByRole('tab', { name: /Scenario/ })
     const hostTab = screen.getByRole('tab', { name: /Host/ })
     expect(screen.queryByRole('tab', { name: /任务/ })).toBeNull()
@@ -177,8 +183,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(onActivateBot).toHaveBeenCalledWith('bot:scn_older')
     expect(within(botItems[1]!).queryByText('新回复')).toBeNull()
 
-    fireEvent.click(screen.getByTestId('sidebar-create-bot-btn'))
-    expect(onCreateBot).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('sidebar-create-bot-btn')).toBeNull()
     fireEvent.click(within(botItems[1]!).getByRole('button', { name: '编辑 NAS 管家' }))
     expect(onEditBot).toHaveBeenCalledWith(olderBot)
 

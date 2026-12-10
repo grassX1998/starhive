@@ -403,7 +403,6 @@ export function App(props: AppProps): ReactNode {
           botSummaries={botShell.summaries}
           offlineBotIds={botShell.offlineBotIds}
           onActivateBot={botShell.activateBot}
-          onCreateBot={botShell.openCreateModal}
           onEditBot={botShell.openEditModal}
           loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
