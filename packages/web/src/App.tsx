@@ -32,11 +32,13 @@ import type { ConnectionPhase } from './copy'
 import { useAppConnection } from './hooks/useAppConnection'
 import { useAppHotkeysAndMenus } from './hooks/useAppHotkeysAndMenus'
 import { useAppShellActions } from './hooks/useAppShellActions'
+import { useAttentionNotifications } from './hooks/useAttentionNotifications'
 import { useDeviceChats } from './hooks/useDeviceChats'
 import { useDeviceHostAgents } from './hooks/useDeviceHostAgents'
 import { useDesktopClientUpdate } from './hooks/useDesktopClientUpdate'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
+import { useHostAgentInbox } from './hooks/useHostAgentInbox'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
 import { useViewportMode } from './hooks/useViewportMode'
@@ -286,6 +288,10 @@ export function App(props: AppProps): ReactNode {
     connectionOpen: state.connection === 'open',
     devices: ws.devices,
   })
+  const inbox = useHostAgentInbox({
+    api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
+    devices: ws.devices, hostAgentsByDevice, onToast: showToast,
+  })
   const worktreePathsByDevice = useMemo(() => {
     const map: Record<string, string[]> = {}
     for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
@@ -316,54 +322,33 @@ export function App(props: AppProps): ReactNode {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const {
-    showAgentConfig,
-    showNetworkPolicy,
-    activePath,
-    activeDeviceId,
-    looseSession,
-    looseDevice,
-    sessionLabels,
-    sessionsMap,
-    projectMarksByKey,
-    projectOrder,
-    sessionEntries,
-    sessionOrder,
-    mountedKeys,
+    showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
+    sessionLabels, sessionsMap, projectMarksByKey, projectOrder, sessionEntries, sessionOrder,
+    unifiedAttention, mountedKeys,
   } = useWorkspaceViewModel({
-    state,
-    ws,
-    groupsCache,
-    projectChatsByKey,
-    chatsByDevice,
-    loadedChatDevices,
-    sidebarTab,
-    taskQueueScope,
-    terminalRuntime,
+    state, ws, groupsCache, projectChatsByKey, chatsByDevice, loadedChatDevices,
+    sidebarTab, taskQueueScope, pendingProposals: inbox.pendingProposals,
+    pendingJoinRequests: inbox.pendingJoinRequests, terminalRuntime,
   })
+  const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
+  const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
+  const { jumpToNextAttention } = useAttentionNotifications({
+    items: unifiedAttention, onOpenProjectChat: chatActions.openProjectChat,
+    onOpenProject: openProject, onOpenDeviceHost: handleActivateDevice,
+    onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,
+  })
+  const handleCreateTask = useCallback((): void => {
+    const activeKey = wsRef.current.active?.type === 'project' ? wsRef.current.active.key : undefined
+    const targetKey = activeKey ?? groupsCache.find(g => g.device.status === 'online')?.groups[0]?.key
+    if (targetKey !== undefined) chatActions.handleStartTaskDraft(targetKey)
+    else openFolderDialog()
+  }, [chatActions, groupsCache, openFolderDialog])
   const { deviceMenu, projectMenu, shellMenu } = useAppHotkeysAndMenus({
-    state,
-    projectOrder,
-    sessionEntries,
-    menu,
-    setMenu,
-    canWrite,
-    stateRef,
-    wsRef,
-    dispatch,
-    availableVersionFor,
-    getActiveHandle,
-    activateProject,
-    onActivateProjectChat: chatActions.openProjectChat,
-    closeLayers,
-    openPalette,
-    openSettings,
-    openFolderDialog,
-    togglePanel,
-    copyText,
-    requestRemoveProject,
-    onNewSession: ops.newSession,
-    onCreateProjectShell: ops.createProjectShell,
-    onDeviceUpdate: ops.deviceUpdate,
+    state, projectOrder, sessionEntries, menu, setMenu, canWrite, stateRef, wsRef, dispatch,
+    availableVersionFor, getActiveHandle, activateProject, onActivateProjectChat: chatActions.openProjectChat,
+    onNextAttention: jumpToNextAttention, closeLayers, openPalette, openSettings, openFolderDialog,
+    togglePanel, copyText, requestRemoveProject, onNewSession: ops.newSession,
+    onCreateProjectShell: ops.createProjectShell, onDeviceUpdate: ops.deviceUpdate,
   })
 
   const registerWorkspaceHandle = useCallback(
@@ -374,7 +359,6 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const openProject = (key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }
   const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
   const connectionPhase: ConnectionPhase = state.connection
   const gated = renderAppEntryGate({
@@ -447,6 +431,15 @@ export function App(props: AppProps): ReactNode {
           onNetworkPolicy={openNetworkDefault}
           onPalette={openPalette}
           onUnsupported={showToast}
+          unifiedAttention={unifiedAttention}
+          canManageWorkspace={inbox.canManageWorkspace}
+          inboxBusyIds={inbox.busyIds}
+          onCreateTask={handleCreateTask}
+          onOpenWorkspaceSettings={openWorkspaceSettings}
+          onApproveProposal={item => void inbox.approveProposal(item)}
+          onRejectProposal={item => void inbox.rejectProposal(item)}
+          onApproveJoinRequest={(id, role, host) => void inbox.approveJoinRequest(id, role, host)}
+          onRejectJoinRequest={(id, host) => void inbox.rejectJoinRequest(id, host)}
         />
 
         <AppMainContent
@@ -557,10 +550,16 @@ export function App(props: AppProps): ReactNode {
               devices={ws.devices}
               sessions={sessionsMap}
               projects={ws.projects}
+              projectChats={projectChatsByKey}
+              pendingProposals={inbox.pendingProposals}
+              pendingJoinRequests={inbox.pendingJoinRequests}
               connection={connectionPhase}
               activeDeviceId={activeDeviceId}
               onClose={() => dispatch({ type: 'palette', open: false })}
               onActivateProject={activateProject}
+              onOpenProjectChat={chatActions.openProjectChat}
+              onOpenDeviceHost={handleActivateDevice}
+              onNextAttention={jumpToNextAttention}
               onOpenSession={ops.openSessionAnywhere}
               onQuickCreate={ops.quickCreate}
               onOpenFolder={openFolderDialog}

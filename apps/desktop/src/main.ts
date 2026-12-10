@@ -2,52 +2,19 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import {
-  BrowserWindow,
-  Menu,
-  Tray,
-  app,
-  ipcMain,
-  nativeImage,
-  net,
-  protocol,
-  safeStorage,
-  session,
-  shell,
-  type IpcMainInvokeEvent,
-} from 'electron'
+import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, net, protocol, safeStorage, session, shell, type IpcMainInvokeEvent } from 'electron'
 
-import {
-  DesktopBundleManager,
-  createDesktopBundleUpdater,
-  loadDesktopBundleTrust,
-  type DesktopRuntimePaths,
-} from './bundleManager.js'
+import { applyDesktopAttentionBadge, sanitizeNotificationPayload } from './attentionBridge.js'
+
+import { DesktopBundleManager, createDesktopBundleUpdater, loadDesktopBundleTrust, type DesktopRuntimePaths } from './bundleManager.js'
 import { DesktopHostManager } from './hostManager.js'
 import { DesktopIdentityVault } from './identityVault.js'
-import {
-  attachToLocalBroker,
-  probeLocalBroker,
-  type AttachedLocalBrokerHandle,
-} from './localBrokerProbe.js'
+import { attachToLocalBroker, probeLocalBroker, type AttachedLocalBrokerHandle } from './localBrokerProbe.js'
 import { HotBundleStabilityMonitor, createSerialQueue } from './mainLifecycle.js'
 import { DesktopPreferencesStore } from './preferences.js'
-import {
-  DESKTOP_APP_ORIGIN,
-  DESKTOP_APP_SCHEME,
-  DESKTOP_SESSION_COOKIE,
-  DESKTOP_SPLASH_PATH,
-  handleDesktopProtocolRequest,
-  isAllowedDesktopPermission,
-  isAllowedNavigationUrl,
-  rewriteDesktopBackendHeaders,
-} from './protocolHandler.js'
+import { DESKTOP_APP_ORIGIN, DESKTOP_APP_SCHEME, DESKTOP_SESSION_COOKIE, DESKTOP_SPLASH_PATH, handleDesktopProtocolRequest, isAllowedDesktopPermission, isAllowedNavigationUrl, rewriteDesktopBackendHeaders } from './protocolHandler.js'
 import { bootstrapDesktopBackend } from './startup.js'
-import {
-  buildApplicationMenuTemplate,
-  buildTrayMenuTemplate,
-  isSafeExternalUrl,
-} from './trayAndMenu.js'
+import { buildApplicationMenuTemplate, buildTrayMenuTemplate, isSafeExternalUrl } from './trayAndMenu.js'
 import type { DesktopBackendTarget, DesktopBridgePublicInfo } from './types.js'
 import { UPDATER_SESSION_PARTITION, createDesktopUpdateFetch } from './updateProxy.js'
 import { createDesktopUpdater } from './updater.js'
@@ -547,19 +514,37 @@ async function bootstrap(): Promise<void> {
     })
   })
 
-  ipcMain.handle('starhive:getUpdateState', event => {
+  ipcMain.handle('starhive:getUpdateState', event => { assertMainSender(event); return updater.getState() })
+  ipcMain.handle('starhive:checkForUpdates', async event => { assertMainSender(event); return updater.checkForUpdates() })
+  ipcMain.handle('starhive:installUpdate', async event => { assertMainSender(event); await updater.installAndRestart() })
+  ipcMain.handle('starhive:setAttentionBadge', (event, rawCount: unknown) => {
     assertMainSender(event)
-    return updater.getState()
+    return applyDesktopAttentionBadge(
+      {
+        platform: process.platform,
+        setDockBadge: text => app.dock?.setBadge(text),
+        setAppBadgeCount: count => { app.setBadgeCount(count) },
+        updateTray: (tooltip, count) => {
+          tray?.setToolTip(tooltip)
+          tray?.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(menuCallbacks, count)))
+        },
+      },
+      rawCount,
+    )
   })
-
-  ipcMain.handle('starhive:checkForUpdates', async event => {
+  ipcMain.handle('starhive:showNotification', (event, rawPayload: unknown) => {
     assertMainSender(event)
-    return updater.checkForUpdates()
-  })
-
-  ipcMain.handle('starhive:installUpdate', async event => {
-    assertMainSender(event)
-    await updater.installAndRestart()
+    const payload = sanitizeNotificationPayload(rawPayload)
+    if (payload === null || !Notification.isSupported()) return false
+    const notification = new Notification({ title: payload.title, body: payload.body })
+    notification.on('click', () => {
+      showWindow()
+      if (mainWin !== null && !mainWin.isDestroyed()) {
+        mainWin.webContents.send('starhive:notificationClick', payload.target)
+      }
+    })
+    notification.show()
+    return true
   })
 
   const menuCallbacks = {

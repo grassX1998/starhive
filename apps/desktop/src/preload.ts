@@ -1,6 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
-import type { DesktopBridgePublicInfo, DesktopUpdateState } from './types.js'
+import type {
+  DesktopAttentionNotificationPayload,
+  DesktopBridgePublicInfo,
+  DesktopNotificationTarget,
+  DesktopUpdateState,
+} from './types.js'
 
 /**
  * 极窄白名单 Preload 桥接（`contextIsolation: true`, `sandbox: true`）：
@@ -55,6 +60,19 @@ const desktopBridge = {
     }
     ipcRenderer.on('starhive:hostRevoked', handler)
     return () => ipcRenderer.removeListener('starhive:hostRevoked', handler)
+  },
+  setAttentionBadge(count: number): Promise<number> {
+    return ipcRenderer.invoke('starhive:setAttentionBadge', count) as Promise<number>
+  },
+  showNotification(payload: DesktopAttentionNotificationPayload): Promise<boolean> {
+    return ipcRenderer.invoke('starhive:showNotification', payload) as Promise<boolean>
+  },
+  onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {
+    const handler = (_event: unknown, target: unknown): void => {
+      listener(target as DesktopNotificationTarget | undefined)
+    }
+    ipcRenderer.on('starhive:notificationClick', handler)
+    return () => ipcRenderer.removeListener('starhive:notificationClick', handler)
   },
 }
 

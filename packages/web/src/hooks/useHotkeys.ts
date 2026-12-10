@@ -22,6 +22,8 @@ export interface HotkeyContext {
   onNewTerminal: () => void
   /** ⌥W：焦点在 shell 时收起当前 shell 标签，否则关闭当前文件子标签。 */
   onCloseActive: () => void
+  /** ⌥A：跳转到下一个待处理审批/提案/入域请求。 */
+  onNextAttention?: () => void
 }
 
 function targetTag(target: EventTarget | null): string {
@@ -100,6 +102,12 @@ export function useHotkeys(context: HotkeyContext): void {
           return
         }
         switch (event.code) {
+          case 'KeyA':
+            if (ctx.onNextAttention !== undefined) {
+              event.preventDefault()
+              ctx.onNextAttention()
+            }
+            return
           case 'KeyB':
             event.preventDefault()
             ctx.onToggleSidebar()

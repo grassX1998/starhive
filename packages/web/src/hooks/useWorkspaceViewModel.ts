@@ -5,8 +5,9 @@ import { readChatSeenSeqRecord, subscribeChatSeenSeq } from '../components/chat/
 import { isAutoMergeWaitingCi } from '../components/chat/SessionStatusIcon'
 import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
 import {
-  hotkeyIdForChat,
   selectSidebarTaskQueue,
+  type InboxJoinRequestItem,
+  type InboxProposalItem,
   type SidebarTab,
   type TaskQueueScope,
 } from '../components/sidebar/taskQueue'
@@ -33,6 +34,8 @@ export interface UseWorkspaceViewModelParams {
   projectOpen?: Record<string, boolean>
   sidebarTab?: SidebarTab
   taskQueueScope?: TaskQueueScope
+  pendingProposals?: readonly InboxProposalItem[]
+  pendingJoinRequests?: readonly InboxJoinRequestItem[]
   terminalRuntime: Record<string, TerminalRuntime>
 }
 
@@ -51,6 +54,8 @@ export function useWorkspaceViewModel({
   chatsByDevice,
   loadedChatDevices,
   taskQueueScope = 'tasks',
+  pendingProposals,
+  pendingJoinRequests,
   terminalRuntime,
 }: UseWorkspaceViewModelParams) {
   const activeSelection = ws.active
@@ -154,31 +159,42 @@ export function useWorkspaceViewModel({
     return chosen.flatMap(group => group.groups.map(item => item.key))
   }, [groupsCache, state.expanded])
 
-  const sessionEntries = useMemo<SessionHotkeyEntry[]>(() => {
-    const queue = selectSidebarTaskQueue({
-      groups: groupsCache,
-      ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
-      ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
-      ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
-      scope: taskQueueScope,
+  const taskQueue = useMemo(
+    () =>
+      selectSidebarTaskQueue({
+        groups: groupsCache,
+        ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
+        ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
+        ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
+        ...(pendingProposals === undefined ? {} : { pendingProposals }),
+        ...(pendingJoinRequests === undefined ? {} : { pendingJoinRequests }),
+        scope: taskQueueScope,
+        activeChatKey,
+      }),
+    [
       activeChatKey,
-    })
-    return queue.items
-      .filter(item => !item.offline)
-      .map(item => ({
-        hotkeyId: item.hotkeyId,
-        projectKey: item.projectKey,
-        chatId: item.chat.chatId,
-      }))
-  }, [
-    activeChatKey,
-    chatsByDevice,
-    groupsCache,
-    loadedChatDevices,
-    projectChatsByKey,
-    seenVersion,
-    taskQueueScope,
-  ])
+      chatsByDevice,
+      groupsCache,
+      loadedChatDevices,
+      pendingJoinRequests,
+      pendingProposals,
+      projectChatsByKey,
+      seenVersion,
+      taskQueueScope,
+    ],
+  )
+
+  const sessionEntries = useMemo<SessionHotkeyEntry[]>(
+    () =>
+      taskQueue.items
+        .filter(item => !item.offline)
+        .map(item => ({
+          hotkeyId: item.hotkeyId,
+          projectKey: item.projectKey,
+          chatId: item.chat.chatId,
+        })),
+    [taskQueue.items],
+  )
 
   const sessionOrder = useMemo(() => sessionEntries.map(entry => entry.hotkeyId), [sessionEntries])
 
@@ -213,6 +229,7 @@ export function useWorkspaceViewModel({
     projectOrder,
     sessionEntries,
     sessionOrder,
+    unifiedAttention: taskQueue.unifiedAttention,
     mountedKeys,
   }
 }

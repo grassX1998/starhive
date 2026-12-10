@@ -1,10 +1,14 @@
-import type { ChatSummary, Project } from '@starhive/protocol'
+import type { ChatSummary, HostProposal, Project } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { projectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { makeDevice } from '../../test/fixtures'
-import { selectSidebarTaskQueue } from './taskQueue'
+import {
+  selectSidebarTaskQueue,
+  type InboxJoinRequestItem,
+  type InboxProposalItem,
+} from './taskQueue'
 
 function makeProject(deviceId: string, path: string): Project {
   return { deviceId, path, addedAt: '2026-11-25T00:00:00.000Z' }
@@ -327,5 +331,91 @@ describe('selectSidebarTaskQueue', () => {
     const allScope = selectSidebarTaskQueue({ groups, projectChats, scope: 'all' })
     expect(allScope.items).toHaveLength(1)
     expect(allScope.items[0]?.subtaskRollup?.total).toBe(1)
+  })
+
+  it('统一注意力收件箱按 Chat审批 > 入域SAS > 高危提案 > CI失败 > 中低风险提案 聚合排序', () => {
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'hub-node', status: 'online' })
+    const k1 = projectKey('d-1', '/work/starhive')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/work/starhive', project: makeProject('d-1', '/work/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+
+    const makeProposal = (id: string, severity: HostProposal['severity'], updatedAt: string): InboxProposalItem => ({
+      id,
+      deviceId: 'd-1',
+      hostname: 'hub-node',
+      hostId: 'device',
+      scope: { kind: 'device' },
+      proposal: {
+        id,
+        hostId: 'device',
+        scope: { kind: 'device' },
+        status: 'pending',
+        title: `提案 ${id}`,
+        category: 'security',
+        severity,
+        fingerprint: `fp-${id}`,
+        summary: `摘要 ${id}`,
+        context: 'ctx',
+        proposedPlan: 'plan',
+        affectedFiles: [],
+        createdAt: updatedAt,
+        updatedAt,
+      },
+    })
+
+    const joinReq: InboxJoinRequestItem = {
+      requestId: 'req-1',
+      deviceId: 'd-new',
+      hostname: 'mac-pro',
+      os: 'darwin',
+      arch: 'arm64',
+      deviceKind: 'client',
+      sasCode: '482910',
+      createdAt: Date.parse('2026-11-27T01:00:00Z'),
+    }
+
+    const result = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [k1]: [
+          makeChat({
+            chatId: 't-ci',
+            updatedAt: '2026-11-27T02:00:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/starhive',
+              branch: 'task/t-ci',
+              baseBranch: 'main',
+              mergedIntoBase: false,
+              ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+              syncedAt: '2026-11-27T02:00:00Z',
+            },
+          }),
+          makeChat({ chatId: 't-wait', pendingApprovals: 1, updatedAt: '2026-11-27T01:00:00Z' }),
+        ],
+      },
+      pendingProposals: [
+        makeProposal('p-med', 'medium', '2026-11-27T03:00:00Z'),
+        makeProposal('p-high', 'high', '2026-11-27T01:30:00Z'),
+      ],
+      pendingJoinRequests: [joinReq],
+    })
+
+    expect(result.attentionCount).toBe(5)
+    expect(result.unifiedAttention.map(entry => entry.id)).toEqual([
+      `chat:${k1}\u0000t-wait`,
+      'join:req-1',
+      'proposal:p-high',
+      `chat:${k1}\u0000t-ci`,
+      'proposal:p-med',
+    ])
   })
 })

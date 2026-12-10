@@ -92,9 +92,28 @@ export function buildApplicationMenuTemplate(
   return template
 }
 
+/** 根据待处理数量生成托盘提示文案。 */
+export function formatTrayTooltip(attentionCount: number): string {
+  const safe = Number.isFinite(attentionCount) && attentionCount > 0 ? Math.floor(attentionCount) : 0
+  return safe > 0 ? `Starhive (${safe} 项待处理)` : 'Starhive'
+}
+
 /** 生成系统托盘右键菜单模板。 */
-export function buildTrayMenuTemplate(callbacks: DesktopMenuCallbacks): MenuItemConstructorOptions[] {
+export function buildTrayMenuTemplate(
+  callbacks: DesktopMenuCallbacks,
+  attentionCount = 0,
+): MenuItemConstructorOptions[] {
+  const safe = Number.isFinite(attentionCount) && attentionCount > 0 ? Math.floor(attentionCount) : 0
   return [
+    ...(safe > 0
+      ? [
+          {
+            label: `待处理事项 (${safe})`,
+            click: callbacks.onShowWindow,
+          },
+          { type: 'separator' as const },
+        ]
+      : []),
     { label: '打开 Starhive', click: callbacks.onShowWindow },
     { type: 'separator' },
     { label: '检查更新…', click: callbacks.onCheckUpdates },

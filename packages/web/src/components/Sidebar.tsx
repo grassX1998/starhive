@@ -36,14 +36,18 @@ import {
   subscribeHostSeenSeq,
   writeHostSeenSeq,
 } from './sidebar/hostAgentQueue'
+import { SidebarAttentionInbox } from './sidebar/SidebarAttentionInbox'
 import { SidebarBotQueue } from './sidebar/SidebarBotQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
 import {
   readSidebarTab,
+  selectSidebarTaskQueue,
   writeSidebarTab,
+  type InboxProposalItem,
   type SidebarTab,
   type TaskQueueScope,
+  type UnifiedAttentionItem,
 } from './sidebar/taskQueue'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -111,6 +115,15 @@ export interface SidebarProps {
   onSettings: () => void
   onPalette: () => void
   onUnsupported: (message: string) => void
+  unifiedAttention?: readonly UnifiedAttentionItem[]
+  canManageWorkspace?: boolean
+  inboxBusyIds?: ReadonlySet<string>
+  onCreateTask?: () => void
+  onOpenWorkspaceSettings?: () => void
+  onApproveProposal?: (item: InboxProposalItem) => void
+  onRejectProposal?: (item: InboxProposalItem) => void
+  onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
+  onRejectJoinRequest?: (requestId: string, hostname: string) => void
 }
 
 export function Sidebar(props: SidebarProps): ReactNode {
@@ -216,6 +229,28 @@ export function Sidebar(props: SidebarProps): ReactNode {
     }
   }, [botQueue.items, props.active])
 
+  const effectiveAttention = useMemo<readonly UnifiedAttentionItem[]>(() => {
+    if (props.unifiedAttention !== undefined) return props.unifiedAttention
+    return selectSidebarTaskQueue({
+      groups: effectiveGroups,
+      ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
+      ...(props.deviceChats === undefined ? {} : { deviceChats: props.deviceChats }),
+      ...(props.loadedChatDevices === undefined
+        ? {}
+        : { loadedChatDevices: props.loadedChatDevices }),
+      scope: props.taskQueueScope ?? 'tasks',
+      activeChatKey,
+    }).unifiedAttention
+  }, [
+    activeChatKey,
+    effectiveGroups,
+    props.deviceChats,
+    props.loadedChatDevices,
+    props.projectChats,
+    props.taskQueueScope,
+    props.unifiedAttention,
+  ])
+
   const availableFor = (device: DeviceSummary): string | undefined => {
     const update = latestUpdateFor(props.updates, device.deviceId)
     const availableVersion = props.availableVersionFor(device)
@@ -272,6 +307,37 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <span>搜索或运行命令…</span>
         <kbd>{MOD}K</kbd>
       </button>
+      <SidebarAttentionInbox
+        items={effectiveAttention}
+        canWrite={props.canWrite}
+        {...(props.canManageWorkspace !== undefined
+          ? { canManageWorkspace: props.canManageWorkspace }
+          : {})}
+        {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
+        {...(props.onCreateTask !== undefined ? { onCreateTask: props.onCreateTask } : {})}
+        {...(props.onActivateProjectChat !== undefined
+          ? { onActivateProjectChat: props.onActivateProjectChat }
+          : {})}
+        onActivateProject={props.onActivateProject}
+        {...(props.onActivateDevice !== undefined
+          ? { onActivateDevice: props.onActivateDevice }
+          : {})}
+        {...(props.onOpenWorkspaceSettings !== undefined
+          ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
+          : {})}
+        {...(props.onApproveProposal !== undefined
+          ? { onApproveProposal: props.onApproveProposal }
+          : {})}
+        {...(props.onRejectProposal !== undefined
+          ? { onRejectProposal: props.onRejectProposal }
+          : {})}
+        {...(props.onApproveJoinRequest !== undefined
+          ? { onApproveJoinRequest: props.onApproveJoinRequest }
+          : {})}
+        {...(props.onRejectJoinRequest !== undefined
+          ? { onRejectJoinRequest: props.onRejectJoinRequest }
+          : {})}
+      />
       <div
         className="side-tabs"
         role="tablist"
