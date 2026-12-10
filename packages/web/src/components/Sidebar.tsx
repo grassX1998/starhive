@@ -109,6 +109,8 @@ export interface SidebarProps {
   onClearNew: (deviceId: string) => void
   onAddDevice: () => void
   onAgentConfig: () => void
+  /** Agent 配置或引擎异常提示（非空时在侧栏底部 Agent 图标上浮异常徽标）。 */
+  agentConfigAlert?: string
   onNetworkPolicy?: () => void
   onSettings: () => void
   onPalette: () => void
@@ -270,6 +272,29 @@ export function Sidebar(props: SidebarProps): ReactNode {
           return version === undefined ? [] : [{ deviceId: device.deviceId, version }]
         })
       : []
+
+  const agentConfigAlert = useMemo(() => {
+    if (props.agentConfigAlert !== undefined && props.agentConfigAlert.trim() !== '') {
+      return props.agentConfigAlert
+    }
+    const onlineWithEngines = props.devices.filter(
+      d => d.status === 'online' && d.engines !== undefined,
+    )
+    if (onlineWithEngines.length === 0) return undefined
+    const hasFailed = onlineWithEngines.some(d =>
+      Object.values(d.engines ?? {}).some(
+        e => e?.status === 'failed' && e.activeVersion === undefined,
+      ),
+    )
+    if (hasFailed) return '部分 Agent 引擎异常，点击前往 Agent 配置排查'
+    const anyReady = onlineWithEngines.some(d =>
+      Object.values(d.engines ?? {}).some(
+        e => e?.status === 'ready' || (e?.status === 'failed' && e.activeVersion !== undefined),
+      ),
+    )
+    if (!anyReady) return '暂无就绪的 Agent 引擎，点击前往 Agent 配置'
+    return undefined
+  }, [props.agentConfigAlert, props.devices])
 
   return (
     <aside className="side" aria-label="设备与会话">
@@ -444,12 +469,24 @@ export function Sidebar(props: SidebarProps): ReactNode {
         </Button>
         <IconButton
           label={AGENT_SIDEBAR_LABEL}
+          title={
+            agentConfigAlert !== undefined
+              ? `${AGENT_SIDEBAR_LABEL} · ${agentConfigAlert}`
+              : AGENT_SIDEBAR_LABEL
+          }
           active={props.active?.type === 'agent-config'}
-          style={{ width: 30, height: 30 }}
+          style={{ position: 'relative', width: 30, height: 30 }}
           aria-current={props.active?.type === 'agent-config' ? 'page' : undefined}
           onClick={props.onAgentConfig}
         >
           <Icon name="agent" />
+          {agentConfigAlert !== undefined ? (
+            <span
+              className="sfoot-alert-dot"
+              data-testid="sidebar-agent-config-alert"
+              aria-hidden="true"
+            />
+          ) : null}
         </IconButton>
         {props.onNetworkPolicy !== undefined ? (
           <IconButton

@@ -198,9 +198,13 @@ export class BotManager {
       throw new BrokerRequestError('INTERNAL', `bot runtime factory is not configured for ${bot.id}`)
     }
     const stateDir = this.store.dirFor(bot.id)
-    const runtime = this.deps.createBotHostAgent(bot, stateDir, event =>
-      this.deps.publishBotEvent?.(bot.id, event) ?? false,
-    )
+    const runtime = this.deps.createBotHostAgent(bot, stateDir, event => {
+      const normalized =
+        event.type === 'summary_updated'
+          ? { ...event, summary: { ...event.summary, hostId: bot.id, title: bot.name } }
+          : event
+      return this.deps.publishBotEvent?.(bot.id, normalized) ?? false
+    })
     // 若本地尚无 memory.md 但 NS2 有迁移记忆快照，自动预热到本地存储
     if (runtime.store.readMemory('device:self').length === 0) {
       const snap = this.deps.registry.readMemorySnapshot(bot.id)
@@ -302,14 +306,40 @@ export class BotManager {
     }
     const runtime = this.getOrCreateRuntime(bot.id)
     const body = { scope: DEVICE_HOST_SCOPE, ...payload }
-    const result = await runtime.dispatch(`hostAgent.${action}`, body)
+    const rawResult = await runtime.dispatch(`hostAgent.${action}`, body)
     if (action === 'send') {
       this.store.touchInteraction(bot.id, this.now().getTime())
     }
     if (action === 'configure' && typeof payload.memory === 'string' && this.deps.registry.canWrite()) {
       await this.deps.registry.writeMemorySnapshot(bot.id, payload.memory).catch(() => undefined)
     }
-    return result
+    return this.normalizeBotRpcResult(bot, rawResult)
+  }
+
+  /** 将隔离 HostAgentManager 返回的 `device:self` 标识归一化为当前 Bot 的 `bot.id` / `bot.name`。 */
+  private normalizeBotRpcResult(bot: BotDefinition, result: unknown): unknown {
+    if (result === null || typeof result !== 'object' || Array.isArray(result)) return result
+    const record = result as Record<string, unknown>
+    let patched: Record<string, unknown> | null = null
+    if (typeof record.hostId === 'string' && record.hostId !== bot.id) {
+      patched = { ...record, hostId: bot.id }
+    }
+    const rawSummary = record.summary
+    if (
+      rawSummary !== null &&
+      typeof rawSummary === 'object' &&
+      !Array.isArray(rawSummary) &&
+      typeof (rawSummary as Record<string, unknown>).hostId === 'string'
+    ) {
+      const summary = rawSummary as Record<string, unknown>
+      if (summary.hostId !== bot.id || summary.title !== bot.name) {
+        patched = {
+          ...(patched ?? record),
+          summary: { ...summary, hostId: bot.id, title: bot.name },
+        }
+      }
+    }
+    return patched ?? result
   }
 
   private async dispatchFlowRpc(

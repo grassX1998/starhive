@@ -1,0 +1,228 @@
+import { join } from 'node:path'
+
+import type {
+  TaskRemoteStatus,
+  TaskTriggerAction,
+  TaskTriggerEvent,
+} from '@starhive/protocol'
+
+import type { Logger } from '../log.js'
+import type { HostControlEvent } from './eventBus.js'
+import { DEVICE_HOST_SCOPE } from './storeHelpers.js'
+import type { HostToolsBackend, HostTriggerToolsBridge } from './toolsShared.js'
+import {
+  TaskTriggerEngine,
+  type TaskTriggerDirectActionResult,
+} from './triggerEngine.js'
+import { TaskTriggerStore } from './triggerStore.js'
+
+export type { HostTriggerToolsBridge }
+
+export function createTriggerToolsBridge(engine: TaskTriggerEngine): HostTriggerToolsBridge {
+  return {
+    upsertTrigger: (input, ctx) => engine.upsertTrigger(input, ctx),
+    listTriggers: filter => ({
+      triggers: engine.store.list(filter),
+      recentRuns: engine.store.listRecentRuns(Math.min(20, filter?.limit ?? 20)),
+    }),
+    cancelTriggers: input => engine.cancelTriggers(input),
+  }
+}
+
+export function mapControlEventToTriggerEvent(
+  source: HostControlEvent['source'],
+): TaskTriggerEvent | null {
+  switch (source) {
+    case 'task.completed':
+      return 'completed'
+    case 'task.pr_merged':
+      return 'pr_merged'
+    case 'task.ci_failed':
+      return 'ci_failed'
+    case 'task.error':
+      return 'error'
+    case 'task.decision_needed':
+      return 'decision_needed'
+    case 'task.delivery_paused':
+      return 'delivery_paused'
+    default:
+      return null
+  }
+}
+
+export function notifyTriggersFromControlEvent(
+  engine: TaskTriggerEngine,
+  event: HostControlEvent,
+): void {
+  if (event.chatId === undefined) return
+  const mapped = mapControlEventToTriggerEvent(event.source)
+  if (mapped === null) return
+  void engine
+    .onTaskSignal({
+      ...(event.deviceId !== undefined ? { deviceId: event.deviceId } : {}),
+      chatId: event.chatId,
+      event: mapped,
+      at: event.at,
+    })
+    .catch(() => undefined)
+}
+
+export function notifyTriggersFromRemoteStatus(
+  engine: TaskTriggerEngine,
+  chatId: string,
+  status: TaskRemoteStatus,
+  deviceId?: string,
+): void {
+  if (status.ci?.state === 'passed') {
+    void engine
+      .onTaskSignal({
+        ...(deviceId !== undefined ? { deviceId } : {}),
+        chatId,
+        event: 'ci_passed',
+      })
+      .catch(() => undefined)
+  }
+  if (status.pr?.state === 'merged') {
+    void engine
+      .onTaskSignal({
+        ...(deviceId !== undefined ? { deviceId } : {}),
+        chatId,
+        event: 'pr_merged',
+      })
+      .catch(() => undefined)
+  }
+}
+
+async function waitForTaskIdle(
+  backend: HostToolsBackend,
+  chatId: string,
+  deviceId?: string,
+  maxWaitMs = 10_000,
+): Promise<void> {
+  const deadline = Date.now() + maxWaitMs
+  while (Date.now() < deadline) {
+    try {
+      const detail = await backend.getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId)
+      if (detail.turnState !== 'running') return
+    } catch {
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 400))
+  }
+}
+
+export async function executeDirectTriggerAction(
+  backend: HostToolsBackend,
+  action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
+  renderedText: string,
+): Promise<TaskTriggerDirectActionResult> {
+  if (action.kind === 'send_to_task') {
+    await backend.sendToTask({
+      ...(action.target.deviceId !== undefined ? { deviceId: action.target.deviceId } : {}),
+      chatId: action.target.chatId,
+      scope: DEVICE_HOST_SCOPE,
+      text: renderedText,
+      delivery: action.delivery,
+    })
+    return {
+      affectedChatId: action.target.chatId,
+      summary: `已向任务 ${action.target.chatId} 发送联动指令`,
+    }
+  }
+  if (action.kind === 'create_task') {
+    const created = await backend.createTask({
+      ...(action.deviceId !== undefined ? { deviceId: action.deviceId } : {}),
+      projectPath: action.projectPath,
+      title: action.title,
+      prompt: renderedText,
+      ...(action.baseRef !== undefined ? { baseRef: action.baseRef } : {}),
+      ...(action.branch !== undefined ? { branch: action.branch } : {}),
+      ...(action.engine !== undefined ? { engine: action.engine } : {}),
+      ...(action.model !== undefined ? { model: action.model } : {}),
+      ...(action.workspaceMode !== undefined ? { workspaceMode: action.workspaceMode } : {}),
+    })
+    return {
+      affectedChatId: created.chatId,
+      summary: `已自动创建下游任务 ${created.chatId}（${action.title}）`,
+    }
+  }
+  if (action.kind === 'stop_task') {
+    await backend.stopTask(action.target.chatId, DEVICE_HOST_SCOPE, action.target.deviceId)
+    return {
+      affectedChatId: action.target.chatId,
+      summary: `已停止任务 ${action.target.chatId}`,
+    }
+  }
+  if (action.kind === 'restart_task') {
+    const detail = await backend
+      .getTaskDetail(action.target.chatId, DEVICE_HOST_SCOPE, action.target.deviceId)
+      .catch(() => null)
+    if (detail !== null && detail.turnState === 'running') {
+      await backend.stopTask(action.target.chatId, DEVICE_HOST_SCOPE, action.target.deviceId)
+      await waitForTaskIdle(backend, action.target.chatId, action.target.deviceId)
+    }
+    await backend.sendToTask({
+      ...(action.target.deviceId !== undefined ? { deviceId: action.target.deviceId } : {}),
+      chatId: action.target.chatId,
+      scope: DEVICE_HOST_SCOPE,
+      text: renderedText,
+      delivery: action.delivery,
+    })
+    return {
+      affectedChatId: action.target.chatId,
+      summary: `已重启/恢复任务 ${action.target.chatId}`,
+    }
+  }
+  // archive_task (强制 force: false)
+  const res = await backend.archiveTask(
+    action.target.chatId,
+    DEVICE_HOST_SCOPE,
+    false,
+    'event',
+    action.target.deviceId,
+  )
+  if (!res.ok) {
+    throw new Error(`安全归档失败：${res.reason ?? '任务尚未合并或存在未提交改动'}`)
+  }
+  return {
+    affectedChatId: action.target.chatId,
+    summary: `已安全归档任务 ${action.target.chatId}`,
+  }
+}
+
+export function createTriggerEngineForManager(input: {
+  brokerRoot: string
+  stateDir?: string
+  getBackend: () => HostToolsBackend
+  publishWakeControlEvent: (event: HostControlEvent) => void
+  now: () => Date
+  logger: Logger
+}): TaskTriggerEngine {
+  const storeDir =
+    input.stateDir !== undefined
+      ? join(input.stateDir, 'triggers')
+      : join(input.brokerRoot, 'state', 'host-agents', 'device')
+  const store = new TaskTriggerStore(storeDir)
+  return new TaskTriggerEngine({
+    store,
+    getTaskDetail: (chatId, deviceId) =>
+      input.getBackend().getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId),
+    executeDirectAction: (action, renderedText) =>
+      executeDirectTriggerAction(input.getBackend(), action, renderedText),
+    publishWakeEvent: wake => {
+      input.publishWakeControlEvent({
+        scope: DEVICE_HOST_SCOPE,
+        source: 'trigger.fired',
+        summary: `${wake.summary}\n${wake.instruction}`,
+        dedupeKey: `trigger:${wake.triggerId}`,
+        ...(wake.chatId !== undefined ? { chatId: wake.chatId } : {}),
+        ...(wake.deviceId !== undefined ? { deviceId: wake.deviceId } : {}),
+        triggerChainId: wake.chainId,
+        triggerDepth: wake.chainDepth,
+        at: input.now().toISOString(),
+      })
+    },
+    now: input.now,
+    logger: input.logger,
+  })
+}

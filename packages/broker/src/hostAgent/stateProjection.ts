@@ -6,6 +6,7 @@ import type {
   HostAgentScope,
   HostAgentStateBoard,
   HostProposal,
+  TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
@@ -139,9 +140,10 @@ export function renderLayer2LiveStateBoard(input: {
   board: HostAgentStateBoard
   pendingProposals: readonly HostProposal[]
   crons: readonly CronJob[]
+  pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
 }): string {
-  const { board, pendingProposals, crons, deviceWorkspace } = input
+  const { board, pendingProposals, crons, pendingTriggers, deviceWorkspace } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -354,6 +356,22 @@ export function renderLayer2LiveStateBoard(input: {
     }
     if (crons.length > 20) {
       lines.push(`- …其余 ${crons.length - 20} 个定时任务省略`)
+    }
+  }
+
+  if (pendingTriggers !== undefined && pendingTriggers.length > 0) {
+    lines.push(`### 待触发任务联动与定时 (${pendingTriggers.length})`)
+    for (const tr of pendingTriggers.slice(0, 10)) {
+      const cond =
+        tr.when.kind === 'timer'
+          ? `timer@${tr.when.fireAt}`
+          : tr.when.kind === 'task_event'
+            ? `event:${tr.when.target.chatId}[${tr.when.on.join(',')}]`
+            : `barrier(${tr.when.mode}):${Object.keys(tr.when.satisfied).length}/${tr.when.targets.length}`
+      lines.push(`- ${tr.id} | ${oneLine(tr.name, 80)} (${tr.status}, ${cond} -> ${tr.then.kind})`)
+    }
+    if (pendingTriggers.length > 10) {
+      lines.push(`- …其余 ${pendingTriggers.length - 10} 条挂起触发器省略，可用 list_task_triggers 查询`)
     }
   }
 

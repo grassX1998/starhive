@@ -1068,4 +1068,103 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     await waitFor(() => exitCode === 75, 5_000)
     expect(readlinkSync(join(root, 'current'))).toBe('releases/0.31.0')
   })
+
+  it('caps concurrent peer dispatches, staggers within a batch, and schedules next batch automatically', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-stagger-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases?')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.69.3',
+              name: 'v0.69.3',
+              body: '',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.69.3',
+              draft: false,
+              prerelease: false,
+              published_at: '2026-12-10T01:50:00Z',
+              assets: [
+                {
+                  name: 'starhive-broker-0.69.3-linux-x64.tgz',
+                  size: 1024,
+                  browser_download_url: `${server.url}/assets/b.tgz`,
+                  url: `${server.url}/api/b.tgz`,
+                },
+                {
+                  name: 'starhive-broker-0.69.3-linux-x64.manifest.json',
+                  size: 128,
+                  browser_download_url: `${server.url}/assets/b.manifest.json`,
+                  url: `${server.url}/api/b.manifest.json`,
+                },
+                {
+                  name: 'starhive-broker-0.69.3-linux-x64.manifest.sig',
+                  size: 64,
+                  browser_download_url: `${server.url}/assets/b.manifest.sig`,
+                  url: `${server.url}/api/b.manifest.sig`,
+                },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+
+    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    for (const id of ['peer-1', 'peer-2', 'peer-3']) {
+      await svc.setAutoUpdate(id, true)
+    }
+    await svc.sync()
+
+    const peerVersions: Record<string, string> = {
+      'peer-1': '0.69.1',
+      'peer-2': '0.69.1',
+      'peer-3': '0.69.1',
+    }
+    const dispatched: Array<{ deviceId: string; at: number }> = []
+    const controller = new BrokerAutoUpdateController({
+      selfDeviceId: 'self-node',
+      getSelfSummary: () => makeSummary({ deviceId: 'self-node', version: '0.69.3' }),
+      directReleases: svc,
+      updater: null,
+      maxConcurrentDispatches: 2,
+      staggerDelayMs: 40,
+      batchRetryDelayMs: 40,
+      getPeerTransport: () => ({
+        listRemoteOnlineSummaries: () =>
+          (['peer-1', 'peer-2', 'peer-3'] as const).map(id =>
+            makeSummary({
+              deviceId: id,
+              hostname: id,
+              os: 'linux',
+              arch: 'x64',
+              version: peerVersions[id]!,
+            }),
+          ),
+        dispatchDirectUpdate: async deviceId => {
+          dispatched.push({ deviceId, at: Date.now() })
+        },
+        notifyUpdateStatus: () => {},
+      }),
+      logger: silentLogger,
+    })
+    cleanups.push(() => controller.close())
+
+    await controller.evaluate('release_synced')
+    // 第一批最多派发 2 台，且第 2 台经过错峰延迟
+    expect(dispatched.map(d => d.deviceId)).toEqual(['peer-1', 'peer-2'])
+    expect(dispatched[1]!.at - dispatched[0]!.at).toBeGreaterThanOrEqual(25)
+
+    // 模拟 peer-1 升级完成释放并发配额，后续批次应自动派发 peer-3
+    peerVersions['peer-1'] = '0.69.3'
+    svc.reconcileDeviceVersion('peer-1', '0.69.3')
+    await waitFor(() => dispatched.length === 3, 2_000)
+    expect(dispatched.map(d => d.deviceId)).toEqual(['peer-1', 'peer-2', 'peer-3'])
+  })
 })

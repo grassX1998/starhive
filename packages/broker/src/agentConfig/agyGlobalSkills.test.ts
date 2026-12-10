@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   AGY_GLOBAL_SKILLS_JSON,
+  AGY_GLOBAL_SKILLS_OPT_IN_ENV,
   CURRENT_AGY_SKILLS_LINK,
   STARHIVE_AGY_SKILLS_JSON,
+  isAgyGlobalSkillsOptInEnabled,
   syncAgyGlobalSkills,
 } from './agyGlobalSkills.js'
 
@@ -25,8 +27,26 @@ afterEach(async () => {
   }
 })
 
+describe('isAgyGlobalSkillsOptInEnabled', () => {
+  it.each([
+    [undefined, false],
+    ['', false],
+    ['0', false],
+    ['false', false],
+    ['no', false],
+    ['1', true],
+    ['true', true],
+    [' YES ', true],
+    ['on', true],
+  ])('parses %s -> %s', (value, expected) => {
+    const env: NodeJS.ProcessEnv =
+      value === undefined ? {} : { [AGY_GLOBAL_SKILLS_OPT_IN_ENV]: value }
+    expect(isAgyGlobalSkillsOptInEnabled(env)).toBe(expected)
+  })
+})
+
 describe('syncAgyGlobalSkills', () => {
-  it('creates current-agy-skills symlink, writes starhive-skills.json with builtin excludes, and merges skills.json idempotently', async () => {
+  it('is disabled by default (opt-in): updates current-agy-skills symlink without touching ~/.gemini/config', async () => {
     const root = await makeTempDir()
     const stateDir = join(root, 'state', 'agent-config')
     const home = join(root, 'home')
@@ -34,6 +54,87 @@ describe('syncAgyGlobalSkills', () => {
     await mkdir(rev1Skills, { recursive: true })
 
     await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true })
+
+    expect(await readlink(join(stateDir, CURRENT_AGY_SKILLS_LINK))).toBe(rev1Skills)
+    await expect(lstat(join(home, '.gemini', 'config', STARHIVE_AGY_SKILLS_JSON))).rejects.toThrow()
+    await expect(lstat(join(home, '.gemini', 'config', AGY_GLOBAL_SKILLS_JSON))).rejects.toThrow()
+  })
+
+  it('clears legacy starhive-skills.json entries and removes Starhive inherits when optIn is off', async () => {
+    const root = await makeTempDir()
+    const stateDir = join(root, 'state', 'agent-config')
+    const home = join(root, 'home')
+    const rev1Skills = join(stateDir, '1', 'agy', '.agents', 'skills')
+    await mkdir(rev1Skills, { recursive: true })
+    const geminiConfigDir = join(home, '.gemini', 'config')
+    await mkdir(geminiConfigDir, { recursive: true })
+    const userSkillsPath = join(geminiConfigDir, AGY_GLOBAL_SKILLS_JSON)
+    const starhiveJsonPath = join(geminiConfigDir, STARHIVE_AGY_SKILLS_JSON)
+
+    // 先以 optIn=true 模拟历史版本写入的全局配置
+    await writeFile(
+      userSkillsPath,
+      JSON.stringify({
+        inherits: [{ path: '/opt/shared/skills.json' }],
+        entries: [{ path: '~/personal-skills' }],
+        customFlag: true,
+      }),
+      'utf8',
+    )
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true, optIn: true })
+
+    // 关闭 optIn：清空 starhive-skills.json 导出项并从 skills.json 中剔除 Starhive 继承，保留用户自有字段
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true, optIn: false })
+
+    expect(JSON.parse(await readFile(starhiveJsonPath, 'utf8'))).toEqual({ entries: [] })
+    expect(JSON.parse(await readFile(userSkillsPath, 'utf8'))).toEqual({
+      inherits: [{ path: '/opt/shared/skills.json' }],
+      entries: [{ path: '~/personal-skills' }],
+      customFlag: true,
+    })
+
+    // 若 skills.json 仅含 Starhive inherits，清理后移除空 inherits 字段且不破坏 JSON
+    await writeFile(userSkillsPath, JSON.stringify({ inherits: [{ path: starhiveJsonPath }] }), 'utf8')
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true })
+    expect(JSON.parse(await readFile(userSkillsPath, 'utf8'))).toEqual({})
+  })
+
+  it('clears starhive-skills.json and preserves malformed skills.json when optIn is off', async () => {
+    const root = await makeTempDir()
+    const stateDir = join(root, 'state', 'agent-config')
+    const home = join(root, 'home')
+    await mkdir(join(stateDir, '1', 'agy', '.agents', 'skills'), { recursive: true })
+    const geminiConfigDir = join(home, '.gemini', 'config')
+    await mkdir(geminiConfigDir, { recursive: true })
+    const starhiveJsonPath = join(geminiConfigDir, STARHIVE_AGY_SKILLS_JSON)
+    const userSkillsPath = join(geminiConfigDir, AGY_GLOBAL_SKILLS_JSON)
+    await writeFile(starhiveJsonPath, JSON.stringify({ entries: [{ path: '/old' }] }), 'utf8')
+    const brokenContent = '{ "inherits": [ broken'
+    await writeFile(userSkillsPath, brokenContent, 'utf8')
+
+    const warn = vi.fn()
+    await syncAgyGlobalSkills({
+      stateDir,
+      rev: 1,
+      home,
+      agyEnabled: true,
+      optIn: false,
+      logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
+    })
+
+    expect(JSON.parse(await readFile(starhiveJsonPath, 'utf8'))).toEqual({ entries: [] })
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(await readFile(userSkillsPath, 'utf8')).toBe(brokenContent)
+  })
+
+  it('creates current-agy-skills symlink, writes starhive-skills.json with builtin excludes, and merges skills.json idempotently when optIn=true', async () => {
+    const root = await makeTempDir()
+    const stateDir = join(root, 'state', 'agent-config')
+    const home = join(root, 'home')
+    const rev1Skills = join(stateDir, '1', 'agy', '.agents', 'skills')
+    await mkdir(rev1Skills, { recursive: true })
+
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true, optIn: true })
 
     const linkTarget = await readlink(join(stateDir, CURRENT_AGY_SKILLS_LINK))
     expect(linkTarget).toBe(rev1Skills)
@@ -66,7 +167,7 @@ describe('syncAgyGlobalSkills', () => {
     // 切到 rev 2 再次调用：软链原子更新，skills.json 幂等不重复追加
     const rev2Skills = join(stateDir, '2', 'agy', '.agents', 'skills')
     await mkdir(rev2Skills, { recursive: true })
-    await syncAgyGlobalSkills({ stateDir, rev: 2, home, agyEnabled: true })
+    await syncAgyGlobalSkills({ stateDir, rev: 2, home, agyEnabled: true, optIn: true })
     expect(await readlink(join(stateDir, CURRENT_AGY_SKILLS_LINK))).toBe(rev2Skills)
     const userJson2 = JSON.parse(await readFile(userSkillsPath, 'utf8')) as {
       inherits: Array<{ path: string }>
@@ -74,7 +175,7 @@ describe('syncAgyGlobalSkills', () => {
     expect(userJson2.inherits).toHaveLength(1)
   })
 
-  it('preserves existing user skills.json entries and inherits', async () => {
+  it('preserves existing user skills.json entries and inherits when optIn=true', async () => {
     const root = await makeTempDir()
     const stateDir = join(root, 'state', 'agent-config')
     const home = join(root, 'home')
@@ -98,7 +199,7 @@ describe('syncAgyGlobalSkills', () => {
       'utf8',
     )
 
-    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true })
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true, optIn: true })
 
     const merged = JSON.parse(await readFile(userSkillsPath, 'utf8')) as {
       inherits: Array<{ path: string }>
@@ -113,13 +214,13 @@ describe('syncAgyGlobalSkills', () => {
     ])
   })
 
-  it('writes empty entries when agy is disabled globally', async () => {
+  it('writes empty entries when agy is disabled globally with optIn=true', async () => {
     const root = await makeTempDir()
     const stateDir = join(root, 'state', 'agent-config')
     const home = join(root, 'home')
     await mkdir(join(stateDir, '1', 'agy', '.agents', 'skills'), { recursive: true })
 
-    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: false })
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: false, optIn: true })
 
     const starhiveJson = JSON.parse(
       await readFile(join(home, '.gemini', 'config', STARHIVE_AGY_SKILLS_JSON), 'utf8'),
@@ -127,7 +228,7 @@ describe('syncAgyGlobalSkills', () => {
     expect(starhiveJson).toEqual({ entries: [] })
   })
 
-  it('skips malformed user skills.json with warning and never overwrites it', async () => {
+  it('skips malformed user skills.json with warning and never overwrites it when optIn=true', async () => {
     const root = await makeTempDir()
     const stateDir = join(root, 'state', 'agent-config')
     const home = join(root, 'home')
@@ -145,6 +246,7 @@ describe('syncAgyGlobalSkills', () => {
       rev: 1,
       home,
       agyEnabled: true,
+      optIn: true,
       logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
     })
 
@@ -159,11 +261,11 @@ describe('syncAgyGlobalSkills', () => {
     const rev1Skills = join(stateDir, '1', 'agy', '.agents', 'skills')
     await mkdir(rev1Skills, { recursive: true })
 
-    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true })
+    await syncAgyGlobalSkills({ stateDir, rev: 1, home, agyEnabled: true, optIn: true })
     expect(await readlink(join(stateDir, CURRENT_AGY_SKILLS_LINK))).toBe(rev1Skills)
 
     // rev 2 未生成 .agents/skills 目录：应清理旧软链避免悬链，并清空 starhive-skills.json entries
-    await syncAgyGlobalSkills({ stateDir, rev: 2, home, agyEnabled: true })
+    await syncAgyGlobalSkills({ stateDir, rev: 2, home, agyEnabled: true, optIn: true })
     await expect(lstat(join(stateDir, CURRENT_AGY_SKILLS_LINK))).rejects.toThrow()
     const starhiveJson = JSON.parse(
       await readFile(join(home, '.gemini', 'config', STARHIVE_AGY_SKILLS_JSON), 'utf8'),

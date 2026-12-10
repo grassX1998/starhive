@@ -80,6 +80,9 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
+    // Prompt-First：默认折叠高级选项抽屉，展开后可见基线分支与 fetch 开关
+    expect(screen.queryByRole('combobox')).toBeNull()
+    fireEvent.click(screen.getByTestId('draft-advanced-toggle'))
     const baseSelect = await screen.findByRole('combobox')
     expect(baseSelect).toHaveValue('main')
     const fetchRemoteCheckbox = screen.getByRole('checkbox', { name: '从远端最新拉起' })
@@ -157,6 +160,9 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
+    // Prompt-First：默认折叠高级选项抽屉，展开后可见基线分支与 fetch 开关
+    expect(screen.queryByRole('combobox')).toBeNull()
+    fireEvent.click(screen.getByTestId('draft-advanced-toggle'))
     const baseSelect = await screen.findByRole('combobox')
     expect(baseSelect).toHaveValue('main')
   })
@@ -196,6 +202,9 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
+    // Prompt-First：默认折叠高级选项抽屉，展开后可见基线分支与 fetch 开关
+    expect(screen.queryByRole('combobox')).toBeNull()
+    fireEvent.click(screen.getByTestId('draft-advanced-toggle'))
     const baseSelect = await screen.findByRole('combobox')
     expect(baseSelect).toHaveValue('develop')
     expect(within(baseSelect).getByRole('option', { name: 'develop' })).toBeInTheDocument()
@@ -238,6 +247,9 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
+    // Prompt-First：默认折叠高级选项抽屉，展开后可见基线分支与 fetch 开关
+    expect(screen.queryByRole('combobox')).toBeNull()
+    fireEvent.click(screen.getByTestId('draft-advanced-toggle'))
     const baseSelect = await screen.findByRole('combobox')
     expect(baseSelect).toHaveValue('master')
     expect(within(baseSelect).getByRole('option', { name: 'master' })).toBeInTheDocument()
@@ -278,6 +290,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
+    fireEvent.click(screen.getByTestId('draft-advanced-toggle'))
     await screen.findByRole('combobox')
     const fetchRemoteCheckbox = screen.getByRole('checkbox', { name: '从远端最新拉起' })
     expect(fetchRemoteCheckbox).toBeChecked()
@@ -357,6 +370,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
+    fireEvent.click(screen.getByTestId('draft-advanced-toggle'))
     await screen.findByRole('combobox')
     fireEvent.change(screen.getByPlaceholderText(/描述这项任务的目标/), {
       target: { value: '异常恢复测试' },
@@ -488,8 +502,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
-    await screen.findByRole('combobox')
-    const textarea = screen.getByPlaceholderText(/描述这项任务的目标/)
+    const textarea = await screen.findByPlaceholderText(/描述这项任务的目标/)
     const sendBtn = screen.getByRole('button', { name: '发送并创建 Task' })
     expect(sendBtn).toBeDisabled()
 
@@ -594,8 +607,7 @@ describe('TaskDraftView & WorktreeSetupCard', () => {
       />,
     )
 
-    await screen.findByRole('combobox')
-    const textarea = screen.getByPlaceholderText(/描述这项任务的目标/)
+    const textarea = await screen.findByPlaceholderText(/描述这项任务的目标/)
     const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'bug.png', {
       type: 'image/png',
     })

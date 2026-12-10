@@ -28,6 +28,8 @@ export interface TaskDraftWorkspaceSectionProps {
   allowSharedInplace: boolean
   onAllowSharedInplaceChange: (value: boolean) => void
   formLocked: boolean
+  /** 是否展开高级选项（基线分支 / fetch / 分支名 / setupCommand）；默认 true。 */
+  showAdvancedFields?: boolean
   onOpenTask?: (chatId: string) => void
   onGitInit: (createInitialCommit: boolean) => Promise<void>
 }
@@ -51,6 +53,7 @@ export function TaskDraftWorkspaceSection({
   allowSharedInplace,
   onAllowSharedInplaceChange,
   formLocked,
+  showAdvancedFields = true,
   onOpenTask,
   onGitInit,
 }: TaskDraftWorkspaceSectionProps): ReactNode {
@@ -249,74 +252,78 @@ export function TaskDraftWorkspaceSection({
         ) : null
       ) : null}
 
-      {showWorktreeFields ? (
-        <>
-          <div className="task-draft-row">
-            <label className="task-draft-field grow">
-              <span>{TASK_UI.baseBranchLabel}</span>
-              {branches.length > 0 ? (
-                <select
-                  className="input"
-                  value={baseRef}
-                  disabled={formLocked}
-                  onChange={event => onBaseRefChange(event.target.value)}
-                >
-                  {branches.map(item => (
-                    <option key={item.name} value={item.name}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  className="input"
-                  value={baseRef}
-                  disabled={formLocked || branchesLoading}
-                  placeholder={branchesLoading ? TASK_UI.loadingBranches : 'main'}
-                  onChange={event => onBaseRefChange(event.target.value)}
-                />
-              )}
-            </label>
-            {isGitRemote ? (
-              <label className="task-draft-check">
-                <input
-                  type="checkbox"
-                  checked={fetchRemote}
-                  disabled={formLocked}
-                  onChange={event => onFetchRemoteChange(event.target.checked)}
-                />
-                <span>{TASK_UI.fetchRemoteLabel}</span>
-              </label>
-            ) : null}
-          </div>
+      {showAdvancedFields ? (
+        <div className="task-draft-advanced-body" data-testid="task-draft-advanced-drawer">
+          {showWorktreeFields ? (
+            <>
+              <div className="task-draft-row">
+                <label className="task-draft-field grow">
+                  <span>{TASK_UI.baseBranchLabel}</span>
+                  {branches.length > 0 ? (
+                    <select
+                      className="input"
+                      value={baseRef}
+                      disabled={formLocked}
+                      onChange={event => onBaseRefChange(event.target.value)}
+                    >
+                      {branches.map(item => (
+                        <option key={item.name} value={item.name}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="input"
+                      value={baseRef}
+                      disabled={formLocked || branchesLoading}
+                      placeholder={branchesLoading ? TASK_UI.loadingBranches : 'main'}
+                      onChange={event => onBaseRefChange(event.target.value)}
+                    />
+                  )}
+                </label>
+                {isGitRemote ? (
+                  <label className="task-draft-check">
+                    <input
+                      type="checkbox"
+                      checked={fetchRemote}
+                      disabled={formLocked}
+                      onChange={event => onFetchRemoteChange(event.target.checked)}
+                    />
+                    <span>{TASK_UI.fetchRemoteLabel}</span>
+                  </label>
+                ) : null}
+              </div>
+
+              <div className="task-draft-row">
+                <label className="task-draft-field grow">
+                  <span>{TASK_UI.branchNameLabel}</span>
+                  <input
+                    className="input"
+                    value={branchName}
+                    disabled={formLocked}
+                    placeholder={TASK_UI.branchNamePlaceholder}
+                    onChange={event => onBranchNameChange(event.target.value)}
+                  />
+                </label>
+              </div>
+            </>
+          ) : null}
 
           <div className="task-draft-row">
             <label className="task-draft-field grow">
-              <span>{TASK_UI.branchNameLabel}</span>
+              <span>{TASK_UI.setupCommandLabel}</span>
               <input
-                className="input"
-                value={branchName}
+                className="input mono"
+                value={setupCommand}
                 disabled={formLocked}
-                placeholder={TASK_UI.branchNamePlaceholder}
-                onChange={event => onBranchNameChange(event.target.value)}
+                placeholder={TASK_UI.setupCommandPlaceholder}
+                onChange={event => onSetupCommandChange(event.target.value)}
               />
             </label>
           </div>
-        </>
+        </div>
       ) : null}
-
-      <div className="task-draft-row">
-        <label className="task-draft-field grow">
-          <span>{TASK_UI.setupCommandLabel}</span>
-          <input
-            className="input mono"
-            value={setupCommand}
-            disabled={formLocked}
-            placeholder={TASK_UI.setupCommandPlaceholder}
-            onChange={event => onSetupCommandChange(event.target.value)}
-          />
-        </label>
-      </div>
     </>
   )
 }
