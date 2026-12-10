@@ -236,7 +236,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   let chatRef: ChatManager | null = null
   let scmRef: ScmManager | null = null
-  let hostAgentRef: HostAgentManager | null = null
+  let hostAgentRef: HostAgentManager | null = null, botManagerRef: BotManager | null = null
   const git = createGitManager({
     env: toolsEnv,
     home,
@@ -391,7 +391,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           sendBatch: records => params.request('usage.report', { records }),
         })
   const publishTaskRemoteStatus = (body: BrokerEvtBody<'task.remoteStatus'>): boolean => {
-    hostAgentRef?.onTaskRemoteStatus(body.chatId, body.status)
+    if (botManagerRef !== null) void botManagerRef.onTaskRemoteStatus(body.chatId, body.status).catch(() => undefined); else hostAgentRef?.onTaskRemoteStatus(body.chatId, body.status)
     const hubSent = hasScmV1(params.getNegotiated()) ? params.sendEvent('task.remoteStatus', body) : false
     const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
     return hubSent || peerSent
@@ -536,7 +536,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           env: toolsEnv,
           sink: {
             sendEvent: body => {
-              hostAgentRef?.onChatEvent(body)
+              if (botManagerRef !== null) void botManagerRef.onChatEvent(body).catch(() => undefined); else hostAgentRef?.onChatEvent(body)
               const finalBody = projectChatEventForFeatures(
                 body,
                 params.getNegotiated(),
@@ -645,6 +645,6 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent
   const wsForBots = params.getWorkspace?.() ?? null
-  const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, localProjects: params.localProjects ?? null, ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null
+  const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, localProjects: params.localProjects ?? null, ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null; botManagerRef = botManager
   return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, botManager, cron, sudo }
 }

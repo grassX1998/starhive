@@ -408,6 +408,11 @@ export class HostTaskBridge {
       ...commonBody,
       initialInput: { clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText },
     })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
+    if (this.deps.botOwnership !== undefined) {
+      const bo = this.deps.botOwnership
+      await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
+      chat.invalidateChatSummary?.(res.chatId)
+    }
     if (hasModel) {
       await chat
         .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
@@ -418,10 +423,6 @@ export class HostTaskBridge {
         input: { kind: 'prompt', text: initialText },
         clientProto: 3,
       })
-    }
-    if (this.deps.botOwnership !== undefined) {
-      const bo = this.deps.botOwnership
-      await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
     }
     const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode)
     return {

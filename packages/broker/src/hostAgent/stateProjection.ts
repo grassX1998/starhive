@@ -77,6 +77,7 @@ export interface HostAgentBotContext {
   name: string
   description: string
   personaPrompt: string
+  hostDeviceId?: string
 }
 
 /**

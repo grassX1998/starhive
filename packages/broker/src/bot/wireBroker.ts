@@ -76,6 +76,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           name: bot.name,
           description: bot.description,
           personaPrompt: bot.personaPrompt,
+          hostDeviceId: bot.hostDeviceId,
         },
         listActiveScenarioBotIds: () =>
           new Set(
