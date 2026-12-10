@@ -14,6 +14,8 @@ import {
 
 import type { WorkspaceStore } from './store.js'
 
+const DEFAULT_SNAPSHOT_REQ_TIMEOUT_MS = 60_000
+
 function compareEpochAndHlc(
   aEpoch: number | undefined,
   aHlc: { pt: number; lc: number; nodeId: string },
@@ -46,30 +48,24 @@ export interface SyncEngineOptions {
   transport: SyncTransport
   callbacks?: SyncEngineCallbacks
   random?: () => number
+  now?: () => number
+  snapshotReqTimeoutMs?: number
 }
 
-/**
- * Zero-Hub Workspace 双轨同步引擎（Eager Push + 分桶 Anti-Entropy + Anti-Loop）：
- * - 传输无关（可直连 `:8445` mTLS PeerPool，也可运行于纯内存多节点仿真网络）；
- * - 严格按 `NS1 → NS2 → NS3 → NS4` 顺序对账，确保成员与吊销表始终先于配置生效；
- * - 内置 Blob-Before-Commit 延迟提交与 90 天超长离线 Snapshot Reset 机制。
- */
+/** Zero-Hub Workspace 双轨同步引擎（Eager Push + 分桶 Anti-Entropy + Anti-Loop）。 */
 export class WorkspaceSyncEngine {
   readonly store: WorkspaceStore
   private readonly transport: SyncTransport
   private readonly callbacks: SyncEngineCallbacks
   private readonly random: () => number
-  /** 等待缺失 Blob 拉齐后再提交的 NS2 条目（按来源 peer 分组）。 */
+  private readonly now: () => number
+  private readonly snapshotReqTimeoutMs: number
   private readonly pendingNs2ByPeer = new Map<string, Ns2Entry[]>()
-  /** 等待缺失 Blob 拉齐后再应用的 Snapshot Reset。 */
   private readonly pendingSnapshotByPeer = new Map<string, WorkspaceSnapshot>()
-  /** 本机主动向对端发出过 `sync.snapshotReq` 的 peer 集合（拒绝未经请求的 `sync.snapshotRes`）。 */
-  private readonly pendingSnapshotRequests = new Set<string>()
-  /** 本机主动向对端请求拉取的 Blob sha256 集合（拒绝未经请求的 `sync.getBlobsRes` 洪泛 DoS）。 */
+  /** 本机主动向对端发出 `sync.snapshotReq` 的过期时间戳（ms），拒收未请求或超时的 `sync.snapshotRes`。 */
+  private readonly pendingSnapshotReqPeers = new Map<string, number>()
   private readonly requestedBlobsByPeer = new Map<string, Set<string>>()
-  /** 记录已确认超长离线的对端，拒绝接收其陈旧增量直到其完成 Snapshot Reset。 */
   private readonly stalePeers = new Set<string>()
-  /** 记录不发 epochs 的旧版对端，向其回发 keyIndexRes 时省略 epochs 以兼容旧版 strict 校验。 */
   private readonly legacyKeyIndexPeers = new Set<string>()
 
   constructor(options: SyncEngineOptions) {
@@ -77,6 +73,8 @@ export class WorkspaceSyncEngine {
     this.transport = options.transport
     this.callbacks = options.callbacks ?? {}
     this.random = options.random ?? Math.random
+    this.now = options.now ?? (() => Date.now())
+    this.snapshotReqTimeoutMs = options.snapshotReqTimeoutMs ?? DEFAULT_SNAPSHOT_REQ_TIMEOUT_MS
   }
 
   /** 构造当前节点的 sync.hello 摘要帧（< 300B）。 */
@@ -100,15 +98,12 @@ export class WorkspaceSyncEngine {
     await this.transport.send(peerId, this.buildHello())
   }
 
-  /**
-   * 兼容存量严格校验 `z.enum(BROKER_FEATURES)` 的旧版节点（未声明 `tasks.v2`）：
-   * 仅当对端声明的特性集合已知、缺少 `tasks.v2`，且 NS4 presence 含对端未声明特性时返回 false，
-   * 避免发送该 NS4 触发旧端 `1002 BAD_REQUEST` 断链死循环。
-   */
+  /** 兼容未声明 `tasks.v2` 的旧版节点，避免推送其无法解析的 NS4 特性位导致断链循环。 */
   private isNs4CompatibleWithPeer(peerId: string, presence: SignedPeerPresence): boolean {
     const peerFeatures = this.transport.getPeerFeatures?.(peerId)
-    if (peerFeatures === undefined || peerFeatures.size === 0) return true
-    if (peerFeatures.has('tasks.v2')) return true
+    if (peerFeatures === undefined || peerFeatures.size === 0 || peerFeatures.has('tasks.v2')) {
+      return true
+    }
     return presence.data.features.every(feature => peerFeatures.has(feature))
   }
 
@@ -117,17 +112,10 @@ export class WorkspaceSyncEngine {
     const compatibleNs4 = delta.ns4.filter(item => this.isNs4CompatibleWithPeer(peerId, item))
     if (compatibleNs4.length === delta.ns4.length) return delta
     const { ns4: _dropped, ...rest } = delta
-    const next: WorkspaceDelta =
-      compatibleNs4.length > 0 ? { ...rest, ns4: compatibleNs4 } : rest
-    if (
-      next.ns1 === undefined &&
-      next.ns2 === undefined &&
-      next.ns3 === undefined &&
-      next.ns4 === undefined
-    ) {
-      return null
-    }
-    return next
+    const next: WorkspaceDelta = compatibleNs4.length > 0 ? { ...rest, ns4: compatibleNs4 } : rest
+    const empty =
+      next.ns1 === undefined && next.ns2 === undefined && next.ns3 === undefined && next.ns4 === undefined
+    return empty ? null : next
   }
 
   private filterSnapshotForPeer(peerId: string, snapshot: WorkspaceSnapshot): WorkspaceSnapshot {
@@ -231,7 +219,9 @@ export class WorkspaceSyncEngine {
 
     // 1. 若本机超长离线（落后于对端 GC 基准线），强制执行全量 Snapshot Reset，杜绝僵尸配置复活。
     if (!isZeroHlc(msg.gcFloorHlc) && compareHlc(localLast, msg.gcFloorHlc) < 0) {
-      this.pendingSnapshotRequests.add(fromPeerId)
+      const nowMs = this.now()
+      this.pruneExpiredSnapshotReqs(nowMs)
+      this.pendingSnapshotReqPeers.set(fromPeerId, nowMs + this.snapshotReqTimeoutMs)
       await this.transport.send(fromPeerId, {
         type: 'sync.snapshotReq',
         workspaceId: this.store.workspaceId,
@@ -302,10 +292,7 @@ export class WorkspaceSyncEngine {
     })
   }
 
-  private async handleBucketDiffRes(
-    fromPeerId: string,
-    differingBuckets: readonly Ns2BucketName[],
-  ): Promise<void> {
+  private async handleBucketDiffRes(fromPeerId: string, differingBuckets: readonly Ns2BucketName[]): Promise<void> {
     if (differingBuckets.length === 0) return
     await this.transport.send(fromPeerId, {
       type: 'sync.keyIndexReq',
@@ -539,7 +526,8 @@ export class WorkspaceSyncEngine {
       this.callbacks.onRejected?.(fromPeerId, ['blobs:unsolicited'])
     }
 
-    // 1. 优先重试等待中的 Snapshot Reset。
+    // 1. 优先重试等待中的 Snapshot Reset（先清理已超时的等待态）。
+    this.pruneExpiredSnapshotReqs(this.now())
     const pendingSnap = this.pendingSnapshotByPeer.get(fromPeerId)
     if (pendingSnap !== undefined) {
       try {
@@ -568,11 +556,9 @@ export class WorkspaceSyncEngine {
     }
   }
 
-  private async handleSnapshotRes(
-    fromPeerId: string,
-    snapshot: WorkspaceSnapshot,
-  ): Promise<void> {
-    if (!this.pendingSnapshotRequests.has(fromPeerId)) {
+  private async handleSnapshotRes(fromPeerId: string, snapshot: WorkspaceSnapshot): Promise<void> {
+    this.pruneExpiredSnapshotReqs(this.now())
+    if (!this.pendingSnapshotReqPeers.has(fromPeerId)) {
       this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:unsolicited'])
       return
     }
@@ -596,6 +582,15 @@ export class WorkspaceSyncEngine {
     }
   }
 
+  private pruneExpiredSnapshotReqs(nowMs: number): void {
+    for (const [peerId, expiresAt] of this.pendingSnapshotReqPeers) {
+      if (nowMs > expiresAt) {
+        this.pendingSnapshotReqPeers.delete(peerId)
+        this.pendingSnapshotByPeer.delete(peerId)
+      }
+    }
+  }
+
   private notifyKickedDevices(kickedDevices: readonly string[]): void {
     for (const kicked of kickedDevices) {
       this.transport.disconnectPeer(kicked, 'device_revoked')
@@ -604,14 +599,14 @@ export class WorkspaceSyncEngine {
   }
 
   private finalizeSnapshotReset(fromPeerId: string, kickedDevices: readonly string[]): void {
-    this.pendingSnapshotRequests.delete(fromPeerId)
+    this.pendingSnapshotReqPeers.delete(fromPeerId)
     this.pendingSnapshotByPeer.delete(fromPeerId)
     this.notifyKickedDevices(kickedDevices)
     this.callbacks.onSnapshotReset?.(fromPeerId)
   }
 
   private abortSnapshotReset(fromPeerId: string): void {
-    this.pendingSnapshotRequests.delete(fromPeerId)
+    this.pendingSnapshotReqPeers.delete(fromPeerId)
     this.pendingSnapshotByPeer.delete(fromPeerId)
     this.callbacks.onRejected?.(fromPeerId, ['snapshot_reset:invalid_integrity'])
   }

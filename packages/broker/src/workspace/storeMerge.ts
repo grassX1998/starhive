@@ -443,42 +443,28 @@ export function applyWorkspaceSnapshotReset(input: {
   if (!verifyNs1StateIntegrity(parsed.ns1, workspaceId)) {
     return { ok: false, reason: 'Remote snapshot NS1 integrity failed' }
   }
-  // 防回滚单调性校验：拒绝历史快照回退 checkpoint epoch、gcFloor 或 webAuth epoch。
+  // 防回滚单调性校验：拒绝历史快照回退 checkpoint epoch、gcFloor 或 webAuth（epoch/hlc）。
   if (parsed.ns1.checkpoint.data.epoch < state.ns1.checkpoint.data.epoch) {
     return { ok: false, reason: 'Remote snapshot checkpoint epoch rollback rejected' }
   }
   if (compareHlc(parsed.ns1.gcFloor.data.floorHlc, state.ns1.gcFloor.data.floorHlc) < 0) {
     return { ok: false, reason: 'Remote snapshot gcFloor rollback rejected' }
   }
-  if (parsed.ns1.webAuth.data.epoch < state.ns1.webAuth.data.epoch) {
-    return { ok: false, reason: 'Remote snapshot webAuth epoch rollback rejected' }
+  if (
+    parsed.ns1.webAuth.data.epoch < state.ns1.webAuth.data.epoch ||
+    (parsed.ns1.webAuth.data.epoch === state.ns1.webAuth.data.epoch &&
+      compareHlc(parsed.ns1.webAuth.data.hlc, state.ns1.webAuth.data.hlc) < 0)
+  ) {
+    return { ok: false, reason: 'Remote snapshot webAuth rollback rejected' }
+  }
+  // Revoke-Wins 防回滚校验：本地所有已吊销设备必须保留在 incoming 快照中，拒绝通过历史快照复活已吊销设备。
+  for (const id of Object.keys(state.ns1.revoked)) {
+    if (parsed.ns1.revoked[id] === undefined) {
+      return { ok: false, reason: `Remote snapshot revocation rollback rejected for ${id}` }
+    }
   }
 
-  // Revoke-Wins 并集保留：合并本地已有合法吊销记录，杜绝历史快照复活已吊销设备。
   const mergedNs1: Ns1State = structuredClone(parsed.ns1)
-  for (const [id, localRev] of Object.entries(state.ns1.revoked)) {
-    if (mergedNs1.revoked[id] !== undefined) continue
-    if (isSignedByRoot(mergedNs1, WORKSPACE_DOMAIN_SEP.revoke, localRev.data, localRev.signature)) {
-      mergedNs1.revoked[id] = structuredClone(localRev)
-      continue
-    }
-    const localMem = state.ns1.members[id]
-    if (
-      mergedNs1.members[id] === undefined &&
-      localMem !== undefined &&
-      mergedNs1.delegations[id] === undefined &&
-      id !== mergedNs1.rootDeviceId &&
-      verifyMemberRecord(mergedNs1, localMem)
-    ) {
-      mergedNs1.members[id] = structuredClone(localMem)
-    }
-    if (verifyRevokeRecord(mergedNs1, localRev)) {
-      mergedNs1.revoked[id] = structuredClone(localRev)
-    }
-  }
-  if (!verifyNs1StateIntegrity(mergedNs1, workspaceId)) {
-    return { ok: false, reason: 'Merged snapshot NS1 integrity failed' }
-  }
 
   const missingBlobs = new Set<string>()
   const validNs2: Record<string, Ns2Entry> = {}
