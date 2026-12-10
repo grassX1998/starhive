@@ -494,6 +494,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             return clusterTransportRef.callNode(targetNodeId, op, body)
           },
           subtaskRuntimeFor: (chatId, meta) => {
+            if (meta.cronScout === true) {
+              return { env: { STARHIVE_CRON_SCOUT: '1' } }
+            }
             if (subtaskIpcRef === null) return null
             const token = subtaskIpcRef.issueToken(chatId)
             const env: Record<string, string> = {

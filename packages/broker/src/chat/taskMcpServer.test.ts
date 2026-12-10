@@ -2,7 +2,9 @@ import { PassThrough } from 'node:stream'
 
 import { describe, expect, it } from 'vitest'
 
+import { enrichRuntimeWithSubtaskIpc } from './managerParts/subtaskHelpers.js'
 import {
+  isCronScoutContext,
   isSubtaskContext,
   runTaskMcpServer,
   visibleTaskMcpTools,
@@ -97,5 +99,58 @@ describe('taskMcpServer Subtask 工具过滤', () => {
       expect(content?.[0]?.text).toContain('Subtask')
       expect(content?.[0]?.text).toContain('禁止调用')
     }
+  })
+
+  it('Cron Scout 上下文（STARHIVE_CRON_SCOUT=1）隐藏全部工具、拒绝 tools/call 且 AGY 不挂载 starhive-tasks MCP', async () => {
+    const env: NodeJS.ProcessEnv = {
+      STARHIVE_CRON_SCOUT: '1',
+      STARHIVE_TASK_IPC: '/nonexistent/subtask-ipc.sock',
+      STARHIVE_TASK_TOKEN: 'dummy-token',
+    }
+    expect(isCronScoutContext(env)).toBe(true)
+    expect(isCronScoutContext({})).toBe(false)
+    expect(visibleTaskMcpTools(env)).toEqual([])
+
+    const responses = await sendRpcMessages(env, [
+      { id: 1, method: 'tools/list', params: {} },
+      { id: 2, method: 'tools/call', params: { name: 'list_projects', arguments: {} } },
+    ])
+    expect(responses[0]?.result?.tools).toEqual([])
+    expect(responses[1]?.result?.isError).toBe(true)
+    const content = responses[1]?.result?.content as Array<{ text: string }> | undefined
+    expect(content?.[0]?.text).toContain('Cron Scout')
+    expect(content?.[0]?.text).toContain('禁止调用')
+
+    const baseRuntime = {
+      engine: 'agy' as const,
+      version: '1.0.0',
+      binPath: '/usr/bin/agy',
+      configDir: '/tmp/agy',
+      configRev: 1,
+      env: {},
+      mcpServers: [{ name: 'user-mcp', command: 'node', args: [], env: [] }],
+    }
+    const enriched = enrichRuntimeWithSubtaskIpc(
+      baseRuntime,
+      {
+        chatId: 'cron-1',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        configRev: 1,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+        cronScout: true,
+      },
+      () => ({
+        env: { STARHIVE_TASK_IPC: '/tmp/ipc.sock', STARHIVE_TASK_TOKEN: 'tok' },
+        acpMcpServer: { name: 'starhive-tasks', command: 'node', args: [], env: [] },
+      }),
+    )
+    expect(enriched.env.STARHIVE_CRON_SCOUT).toBe('1')
+    expect(enriched.mcpServers?.map(s => s.name)).toEqual(['user-mcp'])
   })
 })

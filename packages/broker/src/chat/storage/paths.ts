@@ -92,6 +92,8 @@ export interface ChatMeta {
   opRecords?: Record<string, unknown>
   /** 本会话关联的引擎原生计划文件路径（例如 Claude Plan 模式写入的文件）。 */
   planFiles?: string[]
+  /** 标记该会话由 Cron Scout 调度创建（不挂载 starhive-tasks MCP）。 */
+  cronScout?: boolean
 }
 
 export interface LoggedChatEvent {

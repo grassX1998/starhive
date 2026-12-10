@@ -10,10 +10,12 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { chatPaths } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
+import { ProposalStore } from '../hostAgent/proposalStore.js'
 import { runCronGate } from './gateRunner.js'
 import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
 import {
+  MAX_PROMPT_DISMISSED_FINGERPRINTS,
   buildScoutPrompt,
   defaultModeForEngine,
   extractProposalsFromText,
@@ -173,6 +175,43 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(prompt).not.toContain('严禁修改任何代码')
     expect(prompt).toContain('refactor:old')
     expect(prompt).toContain('严禁自动合并 PR')
+
+    // 超过 15 条 dismissed 时 Prompt 仅注入最近 15 条，全量去重由 ProposalStore 机械化兜底
+    const manyDismissed = Array.from({ length: 20 }, (_, i) => ({
+      fingerprint: `fp:${i + 1}`,
+      title: `已驳回项 ${i + 1}`,
+      dismissedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:00.000Z`,
+    }))
+    const cappedPrompt = buildScoutPrompt({
+      job: makeCronJob(),
+      gate: { pass: true, reason: 'ok' },
+      memory: '',
+      dismissed: manyDismissed,
+    })
+    expect(MAX_PROMPT_DISMISSED_FINGERPRINTS).toBe(15)
+    expect(cappedPrompt).not.toContain('- fp:1 ')
+    expect(cappedPrompt).not.toContain('- fp:5 ')
+    expect(cappedPrompt).toContain('- fp:6 ')
+    expect(cappedPrompt).toContain('- fp:20 ')
+
+    const storeRoot = makeRoot()
+    const proposals = new ProposalStore(storeRoot)
+    proposals.importLegacy([], manyDismissed)
+    const dupOlder = proposals.create(
+      {
+        scope: { kind: 'project', projectPath: '/repo/demo' },
+        title: '旧驳回项复发',
+        category: 'bug',
+        severity: 'medium',
+        fingerprint: 'fp:1',
+        summary: 's',
+        context: 'c',
+        proposedPlan: 'p',
+        affectedFiles: ['a.ts'],
+      },
+      '2026-12-10T00:00:00.000Z',
+    )
+    expect(dupOlder).toBeNull()
   })
 
   it('interrupts without force-archiving worktree when scheduled task aborts', async () => {
@@ -202,6 +241,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     const createBody = ops.find(item => item.op === 'task.create')?.body as Record<string, unknown>
     expect(createBody?.readonly).toBeUndefined()
     expect(createBody?.mode).toBe('bypassPermissions')
+    expect(createBody?.cronScout).toBe(true)
     expect(ops.some(item => item.op === 'chat.interrupt')).toBe(true)
     expect(ops.some(item => item.op === 'task.archive')).toBe(false)
   })
