@@ -4,9 +4,6 @@ import {
   MAX_HOST_MEMORY_CHARS,
   type ChatApprovalDecision,
   type ChatSummary,
-  type CronJob,
-  type CronJobUpsertInput,
-  type CronRunRecord,
   type DeviceSummary,
   type EngineName,
   type HostAgentPendingDecision,
@@ -22,10 +19,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, KIND_LABEL } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
-import { CronPanel } from './CronPanel'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
-import { HostCronDetailView } from './HostCronDetailView'
 import {
   HostOverviewPanel,
   type HostCanvasTabId,
@@ -58,8 +53,6 @@ export interface HostCanvasViewProps {
   decisions: readonly HostAgentPendingDecision[]
   confirmations?: readonly HostAgentTaskConfirmation[]
   proposals: readonly HostProposal[]
-  jobs: readonly CronJob[]
-  recentRuns: readonly CronRunRecord[]
   memoryDraft: string
   projectMemories?: Readonly<Record<string, string>>
   initialMemoryProject?: string | null
@@ -102,10 +95,6 @@ export interface HostCanvasViewProps {
   ) => Promise<void>
   onMemoryChange: (next: string, projectPath?: string) => void
   onSaveMemory: (projectPath?: string) => Promise<void>
-  onUpsertCron: (job: CronJobUpsertInput) => Promise<boolean>
-  onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
-  onDeleteCron: (jobId: string) => Promise<boolean>
-  onRunCronNow: (jobId: string) => Promise<boolean>
   /** 可选：非阻塞文件预览内嵌画布内容（activeTab === 'file' 时渲染）。 */
   filePreviewSlot?: ReactNode
 }
@@ -116,17 +105,10 @@ function viewTitleOf(
   tab: HostCanvasTabId,
   tasks: readonly HostAgentTaskDigest[],
   proposals: readonly HostProposal[],
-  jobs: readonly CronJob[],
 ): string {
   if (tab === 'overview') return '态势总览'
   if (tab === 'memory') return '长期记忆 · memory.md'
-  if (tab === 'crons') return '定时任务配置'
   if (tab === 'file') return '文件预览'
-  if (tab.startsWith('cron:')) {
-    const id = tab.slice('cron:'.length)
-    const j = jobs.find(item => item.id === id)
-    return j ? `定时任务 · ${j.name}` : '定时任务详情'
-  }
   if (tab.startsWith('proposal:')) {
     const id = tab.slice('proposal:'.length)
     const p = proposals.find(item => item.id === id)
@@ -157,7 +139,6 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
 
   const pendingProposals = props.proposals.filter(p => p.status === 'pending')
   const pendingConfirmations = (props.confirmations ?? []).filter(c => c.state === 'pending')
-  const enabledCrons = props.jobs.filter(j => j.enabled).length
 
   const isEmbeddedFilePreview = props.activeTab === 'file' && props.filePreviewSlot !== undefined
 
@@ -477,65 +458,6 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       )
     }
 
-    if (props.activeTab.startsWith('cron:')) {
-      const jobId = props.activeTab.slice('cron:'.length)
-      const job = props.jobs.find(j => j.id === jobId)
-      if (job === undefined) {
-        return (
-          <div className={styles.docShell}>
-            <div className={styles.emptyCard}>该定时任务已不存在或已被删除。</div>
-          </div>
-        )
-      }
-      return (
-        <HostCronDetailView
-          job={job}
-          tasks={props.tasks}
-          confirmations={props.confirmations ?? []}
-          proposals={props.proposals}
-          recentRuns={props.recentRuns}
-          disabled={props.disabled}
-          onToggle={props.onToggleCron}
-          onRunNow={props.onRunCronNow}
-          onManageCrons={() => props.onSelectTab('crons')}
-          onPreviewTask={chatId => props.onSelectTab(`task:${chatId}`)}
-          onEnterTask={props.onEnterTask}
-          onInspectProposal={id => props.onSelectTab(`proposal:${id}`)}
-          {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
-        />
-      )
-    }
-
-    if (props.activeTab === 'crons') {
-      return (
-        <div className={styles.docShell} data-testid="host-canvas-crons">
-          <div className={styles.docHead}>
-            <div>
-              <h2 className={styles.docTitle}>定时任务配置 · {props.projectName}</h2>
-              <div className={styles.docSub}>
-                <span>统一管理本设备与所有托管项目的定时/事件触发任务，按引擎默认可读写权限作为常规任务运行</span>
-              </div>
-            </div>
-          </div>
-          <CronPanel
-            scope={props.scope}
-            {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
-            {...(props.focusedProjectPath !== undefined
-              ? { focusedProjectPath: props.focusedProjectPath }
-              : {})}
-            jobs={props.jobs}
-            recentRuns={props.recentRuns}
-            disabled={props.disabled}
-            onUpsert={props.onUpsertCron}
-            onToggle={props.onToggleCron}
-            onDelete={props.onDeleteCron}
-            onRunNow={props.onRunCronNow}
-            onInspect={jobId => props.onSelectTab(`cron:${jobId}`)}
-          />
-        </div>
-      )
-    }
-
     // 默认：设备态势总览
     return (
       <HostOverviewPanel
@@ -552,7 +474,6 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
         decisions={props.decisions}
         pendingConfirmations={pendingConfirmations}
         pendingProposals={pendingProposals}
-        enabledCrons={enabledCrons}
         {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
         {...(props.onSelectProjectFilter !== undefined
           ? { onSelectProjectFilter: props.onSelectProjectFilter }
@@ -588,7 +509,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
               whiteSpace: 'nowrap',
             }}
           >
-            {viewTitleOf(props.activeTab, props.tasks, props.proposals, props.jobs)}
+            {viewTitleOf(props.activeTab, props.tasks, props.proposals)}
           </span>
           <button
             type="button"

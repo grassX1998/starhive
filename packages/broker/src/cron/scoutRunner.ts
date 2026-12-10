@@ -13,7 +13,7 @@ import {
   type ProposalSeverity,
 } from '@starhive/protocol'
 
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
@@ -44,6 +44,14 @@ export interface ScoutExecutionResult {
   aborted: boolean
 }
 
+export interface ScoutOrchestratorMeta {
+  deviceId: string
+  hostId: string
+  botId: string
+  botName: string
+  hostname: string
+}
+
 export interface RunScoutSubtaskInput {
   brokerRoot: string
   job: CronJob
@@ -56,6 +64,8 @@ export interface RunScoutSubtaskInput {
   pollIntervalMs?: number
   signal?: AbortSignal
   logger?: Logger
+  /** 可选归属 Scenario Bot 编排元信息，写入后所有任务事件与待决策自动回流该 Bot 会话。 */
+  orchestrator?: ScoutOrchestratorMeta
   onScoutRegistered?: (chatId: string) => void
   onScoutCleaned?: (chatId: string, cleaned?: boolean) => void
 }
@@ -363,6 +373,16 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
       scoutChatId = created.chatId
     }
     signal?.removeEventListener('abort', onAbortDuringCreate)
+    if (input.orchestrator !== undefined) {
+      await patchChatMeta(brokerRoot, scoutChatId, {
+        orchestrator: {
+          ...input.orchestrator,
+          boundAt: new Date().toISOString(),
+        },
+      }).catch(error => {
+        logger?.warn(`cron task patch orchestrator failed (${scoutChatId}): ${String(error)}`)
+      })
+    }
     input.onScoutRegistered?.(scoutChatId)
 
     if (signal?.aborted) {

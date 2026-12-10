@@ -1,3 +1,4 @@
+export { resolveLegacyCronOwnerBotId } from './botMigration.js'
 export { runCronGate } from './gateRunner.js'
 export type { GateCheckResult } from './gateRunner.js'
 export {
@@ -8,7 +9,7 @@ export {
 } from './parser.js'
 export type { ParsedCronExpression } from './parser.js'
 export { CronScheduler } from './scheduler.js'
-export type { CronSchedulerOptions } from './scheduler.js'
+export type { CronBotResolver, CronSchedulerOptions } from './scheduler.js'
 export {
   buildScoutPrompt,
   extractProposalsFromText,

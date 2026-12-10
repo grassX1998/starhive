@@ -309,6 +309,84 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(onSideTabChange).toHaveBeenCalledWith('scope')
   })
 
+  it('在 Scenario Bot 的「Flow 与定时任务」视图中展示定时任务卡片、详情页与配置面板', () => {
+    const dev = makeDevice({ deviceId: 'hk-gw', hostname: 'hk-gw', status: 'online' })
+    const proj: Project = { deviceId: 'hk-gw', path: '/srv/caddy', addedAt: '2026-12-01T00:00:00Z' }
+    const scenarioBot = makeScenarioBot({
+      id: 'bot:scn_ops',
+      name: '运维值守',
+      hostDeviceId: 'hk-gw',
+      scope: { mode: 'scoped', projects: [{ deviceId: 'hk-gw', projectPath: '/srv/caddy' }] },
+    })
+    const onToggleCron = vi.fn(async () => true)
+    const onRunCronNow = vi.fn(async () => true)
+    const cronJob = {
+      id: 'cron-bot-1',
+      botId: scenarioBot.id,
+      scope: { kind: 'project' as const, projectPath: '/srv/caddy' },
+      name: '每日回归巡检',
+      enabled: true,
+      trigger: { kind: 'schedule' as const, expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
+      action: { mode: 'proposal' as const, engine: 'claude' as const, promptTemplate: '检查核心回归问题' },
+      guardrails: { maxConcurrent: 1 as const, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
+      createdAt: '2026-04-14T00:00:00.000Z',
+      updatedAt: '2026-04-14T00:00:00.000Z',
+      consecutiveFailures: 0,
+    }
+
+    render(
+      <BotWorkspaceRightPane
+        bot={scenarioBot}
+        allBots={[scenarioBot]}
+        tags={emptyTags}
+        devices={[dev]}
+        projects={[proj]}
+        hostOffline={false}
+        sideTab="flow"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        subtasks={{ tasks: [], decisions: [], confirmations: [] }}
+        crons={[cronJob]}
+        recentRuns={[]}
+        memoryDraft=""
+        onMemoryDraftChange={vi.fn()}
+        onSaveMemory={vi.fn(async () => true)}
+        onCompressNow={vi.fn(async () => {})}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onUpsertCron={vi.fn(async () => true)}
+        onToggleCron={onToggleCron}
+        onDeleteCron={vi.fn(async () => true)}
+        onRunCronNow={onRunCronNow}
+        busyAction={false}
+      />,
+    )
+
+    expect(screen.getByTestId('bot-cron-list-card')).toHaveTextContent('定时任务（1/1）')
+
+    // 开关与立即运行隔离冒泡
+    fireEvent.click(screen.getByRole('switch', { name: '切换定时任务 每日回归巡检' }))
+    expect(onToggleCron).toHaveBeenCalledWith('cron-bot-1', false)
+    expect(screen.queryByTestId('host-canvas-cron-detail')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
+    expect(onRunCronNow).toHaveBeenCalledWith('cron-bot-1')
+    expect(screen.queryByTestId('host-canvas-cron-detail')).toBeNull()
+
+    // 点击卡片打开右侧详情视图
+    fireEvent.click(screen.getByTestId('bot-cron-card-cron-bot-1'))
+    expect(screen.getByTestId('host-canvas-cron-detail')).toBeTruthy()
+    expect(screen.getByTestId('cron-detail-prompt')).toHaveTextContent('检查核心回归问题')
+
+    // 点击管理按钮打开配置表单面板
+    fireEvent.click(screen.getByTestId('bot-cron-manage-btn'))
+    expect(screen.getByTestId('bot-canvas-crons')).toBeTruthy()
+  })
+
   it('BotWorkspace 在底层 subscribe/summary_updated 返回 device:self 时仍能实时渲染新消息与流式回复', async () => {
     const rootDevice = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
     const starhiveBot = makeScenarioBot({

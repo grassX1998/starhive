@@ -394,11 +394,11 @@ describe('HostAgentView', () => {
     })
   })
 
-  it('通过右上角轻量菜单按需打开定时任务、长期记忆并触发上下文压缩', async () => {
+  it('Host 视图隐藏定时任务入口，仅在开启 showCronMenu（Scenario Bot）时按需打开定时任务弹层', async () => {
     const mock = createMockConnection()
     const onToast = vi.fn()
 
-    render(
+    const { rerender } = render(
       <HostAgentView
         variant="page"
         deviceId="dev-1"
@@ -414,17 +414,11 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId('device-host-agent-view')).toBeTruthy()
 
-    // 打开轻量菜单 -> 定时任务弹层，新建表单默认选中 agy
+    // Host Device 默认不展示定时任务菜单项
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: /定时任务/ }))
-    expect(screen.getByTestId('host-agent-modal-crons')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
-    expect((screen.getByLabelText('执行引擎') as HTMLSelectElement).value).toBe('agy')
-    expect((screen.getByLabelText('产出模式') as HTMLSelectElement).value).toBe('task')
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(screen.queryByRole('menuitem', { name: /定时任务/ })).toBeNull()
 
     // 打开轻量菜单 -> 长期记忆弹层
-    fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /长期记忆/ }))
     expect(screen.getByTestId('host-agent-modal-memory')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '保存记忆' }))
@@ -435,6 +429,28 @@ describe('HostAgentView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     fireEvent.click(screen.getByRole('menuitem', { name: /压缩上下文/ }))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledWith('dev-1', DEVICE_SCOPE))
+
+    // Scenario Bot 开启 showCronMenu 时展示定时任务入口，新建表单默认选中 agy
+    rerender(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="alpha-bot"
+        connection={mock.connection}
+        connectionOpen
+        showCronMenu
+        onToast={onToast}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /定时任务/ }))
+    expect(screen.getByTestId('host-agent-modal-crons')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
+    expect((screen.getByLabelText('执行引擎') as HTMLSelectElement).value).toBe('agy')
+    expect((screen.getByLabelText('产出模式') as HTMLSelectElement).value).toBe('task')
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
   })
 
   it('在设备不支持 hostAgent.v1 时优雅降级展示升级提示', async () => {

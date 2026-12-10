@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { botIdSchema } from './bot.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
@@ -115,6 +116,8 @@ export type CronRunStatus = z.infer<typeof cronRunStatusSchema>
 export const cronJobSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
+    /** 归属 Bot ID（Scenario Bot 或创世总控 `bot:starhive`）；旧数据迁移前可能为空。 */
+    botId: botIdSchema.optional(),
     scope: cronScopeSchema,
     name: nonEmptyStringSchema.max(120),
     description: z.string().max(1000).optional(),
@@ -140,6 +143,8 @@ export type CronJob = z.infer<typeof cronJobSchema>
 export const cronJobUpsertInputSchema = z
   .object({
     id: nonEmptyStringSchema.max(64).optional(),
+    /** 可选归属 Bot ID（由 Scenario Bot 上下文调用时后端自动绑定并校验隔离）。 */
+    botId: botIdSchema.optional(),
     scope: cronScopeSchema,
     name: nonEmptyStringSchema.max(120),
     description: z.string().max(1000).optional(),
@@ -157,6 +162,7 @@ export const cronRunRecordSchema = z
   .object({
     runId: nonEmptyStringSchema.max(64),
     jobId: nonEmptyStringSchema.max(64),
+    botId: botIdSchema.optional(),
     scope: cronScopeSchema,
     triggerSource: z.enum(['schedule', 'event', 'manual']),
     status: cronRunStatusSchema,

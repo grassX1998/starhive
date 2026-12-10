@@ -152,7 +152,7 @@ export function buildHostControlTools(
     },
     {
       name: 'list_crons',
-      description: '查看本机全部或指定项目的定时/事件触发任务与最近触发记录。',
+      description: '查看当前 Bot 归属的全部或指定项目的定时/事件触发任务与最近触发记录。',
       inputSchema: {
         type: 'object',
         properties: {
@@ -171,7 +171,7 @@ export function buildHostControlTools(
     {
       name: 'upsert_cron',
       description:
-        '新增或更新定时/事件触发任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，按引擎默认可读写权限执行，支持 task / proposal / report_only 模式）。',
+        '新增或更新归属当前 Bot 的定时/事件触发任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，按引擎默认可读写权限执行，支持 task / proposal / report_only 模式）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'promptTemplate'],
@@ -281,7 +281,7 @@ export function buildHostControlTools(
     },
     {
       name: 'toggle_cron',
-      description: '启用或暂停本机指定定时任务。',
+      description: '启用或暂停当前 Bot 归属的指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId', 'enabled'],
@@ -302,7 +302,7 @@ export function buildHostControlTools(
     },
     {
       name: 'delete_cron',
-      description: '删除本机指定定时任务。',
+      description: '删除当前 Bot 归属的指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId'],
@@ -321,7 +321,7 @@ export function buildHostControlTools(
     },
     {
       name: 'run_cron_now',
-      description: '手动立即触发一次本机指定定时任务。',
+      description: '手动立即触发一次当前 Bot 归属的指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId'],

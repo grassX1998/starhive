@@ -119,50 +119,21 @@ describe('resolveCronActiveTasks', () => {
 })
 
 describe('HostGovernancePanel', () => {
-  it('使用「定时任务」文案，支持点击卡片查看详情且开关与立即运行按钮隔离冒泡', () => {
-    const onInspectCron = vi.fn()
-    const onToggleCron = vi.fn(async () => undefined)
-    const onRunCronNow = vi.fn(async () => undefined)
-
+  it('彻底隐藏定时任务入口，仅展示长期记忆与上下文压缩', () => {
     render(
       <HostGovernancePanel
-        jobs={[makeJob(), makeJob({ id: 'cron-2', name: '周度依赖清理', enabled: false })]}
-        tasks={[makeTask()]}
-        proposals={[makeProposal()]}
-        recentRuns={[makeRun()]}
-        activeCanvasId="cron:cron-1"
         memoryDraft=""
         compression={undefined}
         disabled={false}
         isRunning={false}
-        onInspectCron={onInspectCron}
-        onToggleCron={onToggleCron}
-        onRunCronNow={onRunCronNow}
-        onManageCrons={vi.fn()}
         onOpenMemoryEditor={vi.fn()}
         onCompressContext={vi.fn(async () => undefined)}
       />,
     )
 
-    expect(screen.getByText('定时任务与记忆')).toBeTruthy()
-    expect(screen.getByText('定时任务（1/2）')).toBeTruthy()
-    expect(screen.getByText('1 个未归档任务')).toBeTruthy()
-    expect(screen.queryByText(/巡检任务/)).toBeNull()
-    expect(screen.queryByRole('button', { name: '立即巡检' })).toBeNull()
-
-    // 点击开关不应触发卡片详情查看
-    fireEvent.click(screen.getByRole('switch', { name: '切换定时任务 每日凌晨架构检查' }))
-    expect(onToggleCron).toHaveBeenCalledWith('cron-1', false)
-    expect(onInspectCron).not.toHaveBeenCalled()
-
-    // 点击「立即运行」不应触发卡片详情查看
-    fireEvent.click(screen.getAllByRole('button', { name: '立即运行' })[0]!)
-    expect(onRunCronNow).toHaveBeenCalledWith('cron-1')
-    expect(onInspectCron).not.toHaveBeenCalled()
-
-    // 点击卡片主体触发详情查看
-    fireEvent.click(screen.getByTestId('governance-cron-card-cron-1'))
-    expect(onInspectCron).toHaveBeenCalledWith('cron-1')
+    expect(screen.getByText('长期记忆与上下文')).toBeTruthy()
+    expect(screen.queryByText(/定时任务/)).toBeNull()
+    expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull()
   })
 })
 

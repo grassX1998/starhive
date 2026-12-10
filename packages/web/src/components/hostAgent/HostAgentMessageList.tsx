@@ -139,7 +139,7 @@ const PROJECT_QUICK_PROMPTS = [
 const DEVICE_QUICK_PROMPTS = [
   '汇总当前设备全部托管项目态势',
   '检查哪些项目有阻塞待拍板或待审提案',
-  '查看所有启用中的定时任务',
+  '总结当前所有活跃任务的进展',
 ] as const
 
 export interface HostAgentMessageListProps {

@@ -3,6 +3,8 @@ import type { BrokerEvtBody, FlowRemoteCheckResponse, HostAgentStreamEvent } fro
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
+import { resolveLegacyCronOwnerBotId } from '../cron/botMigration.js'
+import type { CronScheduler } from '../cron/scheduler.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import type { GitManager } from '../git/runner.js'
@@ -32,6 +34,7 @@ export interface CreateBrokerBotBundleInput {
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
   getDeviceHostAgent: () => HostAgentManager | null
+  cron?: CronScheduler | null
   getPeerPool: () => HostRemotePeerPool | null
   remote?: HostRemoteBridgeOptions
   sharedBoardCache?: SharedStateBoardCache
@@ -113,9 +116,50 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ...(input.remote !== undefined ? { remote: input.remote } : {}),
         ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
         ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
+        getCronBridge: () => input.cron?.forBot(bot.id) ?? null,
+        onCronEventTrigger: (event, scope) => {
+          void input.cron?.triggerByEvent(event, scope, bot.id)
+        },
         logger: input.logger,
       }),
   })
+
+  if (input.cron !== undefined && input.cron !== null) {
+    input.cron.attachBotResolver({
+      selfDeviceId: input.selfDeviceId,
+      hostname: input.hostname,
+      resolveBot: botId => registry.getBot(botId) ?? null,
+      getBotRuntime: botId => {
+        const bot = registry.getBot(botId)
+        if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) {
+          return null
+        }
+        try {
+          return manager.getOrCreateRuntime(botId)
+        } catch {
+          return null
+        }
+      },
+      resolveLegacyOwnerBotId: job =>
+        resolveLegacyCronOwnerBotId(
+          job,
+          input.selfDeviceId,
+          registry.listBots({ includeBuiltinHosts: false, includeArchived: false }),
+          registry.readTagsRecord(),
+        ),
+      onBotCronsChanged: (botId, jobs) => {
+        const bot = registry.getBot(botId)
+        if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) {
+          return
+        }
+        try {
+          manager.getOrCreateRuntime(botId).broadcastCronsChanged({ kind: 'device' }, jobs)
+        } catch {
+          // 忽略暂未就绪的 Bot 运行时
+        }
+      },
+    })
+  }
 
   const flowStore = new ScenarioFlowStore({
     brokerRoot: input.root,

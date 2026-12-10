@@ -22,14 +22,14 @@ export interface HostAgentHeaderProps {
   onToggleMenu: () => void
   onCloseMenu: () => void
   menuRef: Ref<HTMLDivElement>
-  enabledCronsCount: number
-  cronsCount: number
+  enabledCronsCount?: number
+  cronsCount?: number
   memoryConfigured: boolean
   proposalsCount: number
   estimatedTokens: number
   hardBudgetTokens: number
   clusterDevices?: readonly HostAgentDeviceOverview[]
-  onOpenCrons: () => void
+  onOpenCrons?: () => void
   onOpenMemory: () => void
   onOpenProposals: () => void
   onCompress: () => void
@@ -159,7 +159,7 @@ export function HostAgentHeader({
           onClick={onToggleMenu}
         >
           <span>···</span>
-          {enabledCronsCount > 0 ? (
+          {onOpenCrons !== undefined && (enabledCronsCount ?? 0) > 0 ? (
             <span className={styles.menuBadge} title={`${enabledCronsCount} 个定时任务启用中`}>
               {enabledCronsCount}
             </span>
@@ -168,18 +168,20 @@ export function HostAgentHeader({
 
         {menuOpen ? (
           <div className={styles.popover} role="menu" data-testid="host-agent-menu">
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.popoverItem}
-              onClick={() => {
-                onCloseMenu()
-                onOpenCrons()
-              }}
-            >
-              <span>定时任务</span>
-              <span className={styles.popoverMeta}>{cronsCount}</span>
-            </button>
+            {onOpenCrons !== undefined ? (
+              <button
+                type="button"
+                role="menuitem"
+                className={styles.popoverItem}
+                onClick={() => {
+                  onCloseMenu()
+                  onOpenCrons()
+                }}
+              >
+                <span>定时任务</span>
+                <span className={styles.popoverMeta}>{cronsCount ?? 0}</span>
+              </button>
+            ) : null}
             <button
               type="button"
               role="menuitem"

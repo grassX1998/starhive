@@ -26,6 +26,7 @@ import { createBotConnectionAdapter } from './botConnectionAdapter'
 import {
   BotWorkspaceRightPane,
   filterBotDispatchedSubtasks,
+  type BotRightCanvasTab,
   type BotSideTab,
 } from './BotWorkspaceRightPane'
 import { StarhiveOnboardingCards } from './OnboardingCards'
@@ -75,6 +76,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const ready = connection !== null && connectionOpen && !hostOffline
 
   const [sideTab, setSideTab] = useState<BotSideTab>('tasks')
+  const [canvasTab, setCanvasTab] = useState<BotRightCanvasTab>(null)
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
   const [treeCollapsed, setTreeCollapsed] = useState(false)
@@ -286,11 +288,12 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     async (jobId: string): Promise<boolean> => {
       if (adaptedConn === null || !ready) return false
       return session.runAction(async () => {
-        await adaptedConn.hostAgent.runCronNow(bot.hostDeviceId, jobId)
+        const res = await adaptedConn.hostAgent.runCronNow(bot.hostDeviceId, jobId)
         await session.reloadAll({ fetchMeta: true })
-      }, '已触发立即执行')
+        onToast(`定时任务执行完成：${res.run.status}`)
+      })
     },
-    [adaptedConn, bot.hostDeviceId, ready, session],
+    [adaptedConn, bot.hostDeviceId, onToast, ready, session],
   )
 
   const handleUpsertFlow = useCallback(
@@ -524,8 +527,14 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                   botName: bot.name,
                 })
               }}
+              showCronMenu
               onOpenGovernance={target => {
-                setSideTab(target === 'crons' ? 'flow' : 'scope')
+                if (target === 'crons') {
+                  setSideTab('flow')
+                  setCanvasTab('crons')
+                } else {
+                  setSideTab('scope')
+                }
                 setTreeCollapsed(false)
                 if (narrow) setMobilePane('panel')
               }}
@@ -562,8 +571,12 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onToggleTree={() => setTreeCollapsed(v => !v)}
               onShowTree={() => setTreeCollapsed(false)}
               subtasks={subtasks}
+              proposals={session.proposals}
               crons={session.crons}
               recentRuns={session.recentRuns}
+              canvasTab={canvasTab}
+              onCanvasTabChange={setCanvasTab}
+              onToast={onToast}
               flows={flows}
               flowRuns={flowRuns}
               memoryDraft={session.memoryDraft}
