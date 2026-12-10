@@ -367,7 +367,9 @@ export function renderLayer2LiveStateBoard(input: {
           ? `timer@${tr.when.fireAt}`
           : tr.when.kind === 'task_event'
             ? `event:${tr.when.target.chatId}[${tr.when.on.join(',')}]`
-            : `barrier(${tr.when.mode}):${Object.keys(tr.when.satisfied).length}/${tr.when.targets.length}`
+            : tr.when.kind === 'node_version'
+              ? `node_version:${tr.when.nodeId ?? 'local'}(>${tr.when.baselineVersion})`
+              : `barrier(${tr.when.mode}):${Object.keys(tr.when.satisfied).length}/${tr.when.targets.length}`
       lines.push(`- ${tr.id} | ${oneLine(tr.name, 80)} (${tr.status}, ${cond} -> ${tr.then.kind})`)
     }
     if (pendingTriggers.length > 10) {

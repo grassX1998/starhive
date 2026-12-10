@@ -7,8 +7,8 @@ import {
   taskTriggerActionSchema,
   taskTriggerConditionSchema,
   taskTriggerTargetKey,
-  type TaskTriggerAction,
   type TaskTriggerBaseline,
+  type TaskTriggerCategory,
   type TaskTriggerCondition,
   type TaskTriggerEvent,
   type TaskTriggerRecord,
@@ -18,91 +18,38 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import {
+  buildExpiredSendText,
   buildSnapshotFromDetail,
   detectReconciledEvent,
   extractBaselineFromDetail,
+  formatNodeVersionWakePrefix,
+  hasNodeVersionAdvanced,
   matchesTriggerTarget,
   normalizeTimerCondition,
+  renderDirectActionText,
   renderTriggerText,
+  type TaskTriggerDirectActionResult,
+  type TaskTriggerEngineDeps,
   type TaskTriggerSignal,
+  type TaskTriggerWakeEvent,
+  type UpsertTaskTriggerContext,
+  type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
 import { TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
-import type { HostTurnOrigin } from './types.js'
 
-export { renderTriggerText, type TaskTriggerSignal }
+export {
+  renderTriggerText,
+  type TaskTriggerDirectActionResult,
+  type TaskTriggerEngineDeps,
+  type TaskTriggerSignal,
+  type TaskTriggerWakeEvent,
+  type UpsertTaskTriggerContext,
+  type UpsertTaskTriggerInput,
+}
 
 const DEFAULT_TICK_INTERVAL_MS = 15_000
 const DEFAULT_RECONCILE_INTERVAL_MS = 60_000
 const DEFAULT_MAX_FIRES_PER_MINUTE = 10
-
-export interface TaskTriggerWakeEvent {
-  triggerId: string
-  triggerName: string
-  summary: string
-  instruction: string
-  severity: 'low' | 'medium' | 'high'
-  chainId: string
-  chainDepth: number
-  chatId?: string
-  deviceId?: string
-}
-
-export interface TaskTriggerDirectActionResult {
-  affectedChatId?: string
-  summary: string
-}
-
-export interface TaskTriggerEngineDeps {
-  store: TaskTriggerStore
-  getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown>>
-  executeDirectAction: (
-    action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
-    renderedText: string,
-  ) => Promise<TaskTriggerDirectActionResult>
-  publishWakeEvent: (ev: TaskTriggerWakeEvent) => void
-  now?: () => Date
-  tickIntervalMs?: number
-  reconcileIntervalMs?: number
-  maxFiresPerMinute?: number
-  logger?: Logger
-}
-
-export interface UpsertTaskTriggerInput {
-  triggerId?: string
-  name: string
-  when:
-    | {
-        kind: 'timer'
-        delaySeconds?: number
-        delayMinutes?: number
-        at?: string
-        misfirePolicy?: 'fire_if_within_grace' | 'fire_immediately' | 'skip_and_notify'
-        graceSeconds?: number
-      }
-    | {
-        kind: 'task_event'
-        target: TaskTriggerTargetRef
-        on: TaskTriggerEvent[]
-        afterDelaySeconds?: number
-      }
-    | {
-        kind: 'task_barrier'
-        targets: TaskTriggerTargetRef[]
-        on: TaskTriggerEvent[]
-        mode?: 'all' | 'any'
-        afterDelaySeconds?: number
-      }
-  then: TaskTriggerAction
-  expiresInHours?: number
-  onExpire?: 'silent' | 'wake_bot'
-  idempotencyKey?: string
-}
-
-export interface UpsertTaskTriggerContext {
-  origin: HostTurnOrigin
-  triggerChainId?: string
-  triggerDepth?: number
-}
 
 export class TaskTriggerEngine {
   private readonly now: () => Date
@@ -196,11 +143,12 @@ export class TaskTriggerEngine {
 
     const when = await this.normalizeCondition(input.when, nowDate)
     const then = taskTriggerActionSchema.parse(input.then)
-    const expiresInHours = input.expiresInHours ?? DEFAULT_TASK_TRIGGER_EXPIRES_HOURS
+    const expiresMs =
+      input.expiresInSeconds !== undefined
+        ? Math.max(5, Math.trunc(input.expiresInSeconds)) * 1000
+        : Math.max(1, input.expiresInHours ?? DEFAULT_TASK_TRIGGER_EXPIRES_HOURS) * 3_600_000
     const expiresAt =
-      when.kind === 'timer'
-        ? undefined
-        : new Date(nowDate.getTime() + Math.max(1, expiresInHours) * 3_600_000).toISOString()
+      when.kind === 'timer' ? undefined : new Date(nowDate.getTime() + expiresMs).toISOString()
 
     const nextDepth = ctx.origin === 'event' ? currentDepth + 1 : 0
     const chainId =
@@ -219,6 +167,9 @@ export class TaskTriggerEngine {
       ...(expiresAt !== undefined ? { expiresAt } : {}),
       onExpire: input.onExpire ?? 'wake_bot',
       ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+      ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
+      category: input.category ?? 'host',
+      ...(input.subtaskLinkId !== undefined ? { subtaskLinkId: input.subtaskLinkId } : {}),
       chainId,
       chainDepth: nextDepth,
       createdOrigin: ctx.origin,
@@ -233,12 +184,28 @@ export class TaskTriggerEngine {
     return { trigger: saved, ...(warning !== undefined ? { warning } : {}) }
   }
 
-  cancelTriggers(input: { triggerId?: string; chatId?: string; reason?: string }): string[] {
+  cancelTriggers(input: {
+    triggerId?: string
+    chatId?: string
+    ownerChatId?: string
+    category?: TaskTriggerCategory
+    subtaskLinkId?: string
+    reason?: string
+  }): string[] {
     const nowIso = this.now().toISOString()
+    const hasFilter =
+      input.triggerId !== undefined ||
+      input.chatId !== undefined ||
+      input.ownerChatId !== undefined ||
+      input.subtaskLinkId !== undefined
+    if (!hasFilter) return []
     const targets = this.deps.store.listPending().filter(t => {
-      if (input.triggerId !== undefined) return t.id === input.triggerId
-      if (input.chatId !== undefined) return triggerInvolvesChatId(t, input.chatId)
-      return false
+      if (input.triggerId !== undefined && t.id !== input.triggerId) return false
+      if (input.chatId !== undefined && !triggerInvolvesChatId(t, input.chatId)) return false
+      if (input.ownerChatId !== undefined && t.ownerChatId !== input.ownerChatId) return false
+      if (input.category !== undefined && t.category !== input.category) return false
+      if (input.subtaskLinkId !== undefined && t.subtaskLinkId !== input.subtaskLinkId) return false
+      return true
     })
     const cancelledIds: string[] = []
     for (const item of targets) {
@@ -333,6 +300,24 @@ export class TaskTriggerEngine {
     let firedCount = 0
 
     for (const item of this.deps.store.listPending()) {
+      if (item.when.kind === 'node_version') {
+        const curVer = this.deps.getNodeVersion?.(item.when.nodeId) ?? null
+        if (hasNodeVersionAdvanced(item.when, curVer)) {
+          if (this.consumeRateLimit(nowMs)) {
+            const prefix = formatNodeVersionWakePrefix({
+              ...(item.when.nodeId !== undefined ? { nodeId: item.when.nodeId } : {}),
+              baselineVersion: item.when.baselineVersion,
+              currentVersion: curVer,
+              ...(item.when.expectedMinVersion !== undefined
+                ? { expectedMinVersion: item.when.expectedMinVersion }
+                : {}),
+            })
+            await this.fireTrigger(item, [], prefix)
+            firedCount += 1
+          }
+          continue
+        }
+      }
       if (item.expiresAt !== undefined && Date.parse(item.expiresAt) <= nowMs) {
         this.markExpired(item, nowIso, '等待超时已过期')
         continue
@@ -410,6 +395,17 @@ export class TaskTriggerEngine {
     nowDate: Date,
   ): Promise<TaskTriggerCondition> {
     if (when.kind === 'timer') return normalizeTimerCondition(when, nowDate)
+    if (when.kind === 'node_version') {
+      const baseline = when.baselineVersion ?? this.deps.getNodeVersion?.(when.nodeId) ?? 'unknown'
+      return taskTriggerConditionSchema.parse({
+        kind: 'node_version',
+        ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}),
+        baselineVersion: baseline,
+        ...(when.expectedMinVersion !== undefined
+          ? { expectedMinVersion: when.expectedMinVersion }
+          : {}),
+      })
+    }
     const nowIso = nowDate.toISOString()
     if (when.kind === 'task_event') {
       const detail = await this.safeGetTaskDetail(when.target)
@@ -479,6 +475,7 @@ export class TaskTriggerEngine {
   private async fireTrigger(
     trigger: TaskTriggerRecord,
     snapshots: readonly TaskTriggerSourceSnapshot[],
+    nodeVersionPrefix?: string,
   ): Promise<void> {
     if (this.firingIds.has(trigger.id)) return
     this.firingIds.add(trigger.id)
@@ -510,21 +507,7 @@ export class TaskTriggerEngine {
         })
         summary = `已唤醒 Bot（chainDepth=${locked.chainDepth}）`
       } else {
-        const rawText =
-          action.kind === 'send_to_task'
-            ? action.text
-            : action.kind === 'create_task'
-              ? action.prompt
-              : action.kind === 'restart_task'
-                ? (action.prompt ?? '请继续并重新执行当前任务。')
-                : ''
-        const includeCtx =
-          action.kind === 'send_to_task' ||
-          action.kind === 'create_task' ||
-          action.kind === 'restart_task'
-            ? action.includeSourceContext
-            : false
-        const rendered = rawText.length > 0 ? renderTriggerText(rawText, snapshots, includeCtx) : ''
+        const rendered = renderDirectActionText(action, snapshots, nodeVersionPrefix)
         const result = await this.deps.executeDirectAction(action, rendered)
         affectedChatId = result.affectedChatId
         summary = result.summary
@@ -538,6 +521,18 @@ export class TaskTriggerEngine {
         updatedAt: doneIso,
       }))
       this.recordRun(locked, 'fired', summary, doneIso, affectedChatId)
+      if (
+        locked.category === 'subtask_terminal' &&
+        locked.ownerChatId !== undefined &&
+        locked.subtaskLinkId !== undefined
+      ) {
+        this.cancelTriggers({
+          ownerChatId: locked.ownerChatId,
+          subtaskLinkId: locked.subtaskLinkId,
+          category: 'subtask_alert',
+          reason: 'Subtask 已到达终态，自动清理异常监听器',
+        })
+      }
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
       const failIso = this.now().toISOString()
@@ -572,6 +567,15 @@ export class TaskTriggerEngine {
         chainId: updated.chainId,
         chainDepth: updated.chainDepth,
       })
+    } else if (updated.onExpire === 'send_to_task' && updated.then.kind === 'send_to_task') {
+      const curVer =
+        updated.when.kind === 'node_version'
+          ? (this.deps.getNodeVersion?.(updated.when.nodeId) ?? null)
+          : undefined
+      const text = buildExpiredSendText(updated, reason, curVer)
+      void this.deps.executeDirectAction(updated.then, text).catch(err => {
+        this.logger.warn(`expired trigger send_to_task failed for ${updated.id}: ${String(err)}`)
+      })
     }
   }
 
@@ -592,6 +596,8 @@ export class TaskTriggerEngine {
       actionKind: trigger.then.kind,
       summary,
       ...(affectedChatId !== undefined ? { affectedChatId } : {}),
+      ...(trigger.ownerChatId !== undefined ? { ownerChatId: trigger.ownerChatId } : {}),
+      ...(trigger.category !== undefined ? { category: trigger.category } : {}),
       ...(error !== undefined ? { error } : {}),
       chainId: trigger.chainId,
       chainDepth: trigger.chainDepth,

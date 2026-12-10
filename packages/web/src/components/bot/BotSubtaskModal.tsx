@@ -1,0 +1,453 @@
+import {
+  DEFAULT_ENGINE,
+  type ChatApprovalDecision,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentPendingDecision,
+  type HostAgentReplyContext,
+  type HostAgentStateBoard,
+  type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
+} from '@starhive/protocol'
+import { useCallback, useState, type ReactNode } from 'react'
+
+import type { UiConnection } from '../../conn/UiConnection'
+import { humanError } from '../../lib/errors'
+import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
+import { Button } from '../../ui'
+import { loadChatImagePreview } from '../chat/chatImages'
+import { CenteredModal } from '../hostAgent/CenteredModal'
+import { HostCanvasTaskPreview } from '../hostAgent/HostCanvasTaskPreview'
+import {
+  HostAgentFilePreviewModal,
+  type HostAgentPreviewTarget,
+} from '../hostAgent/HostAgentFilePreviewModal'
+import hostStyles from '../hostAgent/HostWorkspace.module.css'
+import styles from './BotSubtaskModal.module.css'
+
+export interface BotInspectedTaskRef {
+  chatId: string
+  projectPath?: string
+  deviceId?: string
+}
+
+/**
+ * 将被点击的子 Task 引用解析为 `HostAgentTaskDigest`：
+ * 优先复用当前 Bot 派发子任务或宿主状态板中的实时摘要；若来自历史消息卡片，则由 `chatsByDevice` 或最小占位信息兜底，
+ * 确保弹窗仍能通过 `useTaskPreviewSession` 订阅并展示完整 Task Chat。
+ */
+export function resolveBotSubtaskDigest(params: {
+  target: BotInspectedTaskRef
+  subtaskList: readonly HostAgentTaskDigest[]
+  board: HostAgentStateBoard | null
+  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
+  defaultDeviceId: string
+  devices: readonly DeviceSummary[]
+}): { task: HostAgentTaskDigest; liveSummary: ChatSummary | undefined } {
+  const { target, subtaskList, board, chatsByDevice, defaultDeviceId, devices } = params
+  const fromBoard =
+    subtaskList.find(t => t.chatId === target.chatId) ??
+    board?.activeTasks.find(t => t.chatId === target.chatId)
+
+  const resolvedDeviceId = target.deviceId ?? fromBoard?.deviceId ?? defaultDeviceId
+  const liveSummary = chatsByDevice?.[resolvedDeviceId]?.find(c => c.chatId === target.chatId)
+
+  if (fromBoard !== undefined) {
+    return { task: fromBoard, liveSummary }
+  }
+
+  const device = devices.find(d => d.deviceId === resolvedDeviceId)
+  const fallback: HostAgentTaskDigest = {
+    chatId: target.chatId,
+    title: liveSummary?.title ?? `任务 ${target.chatId.slice(0, 8)}`,
+    engine: liveSummary?.engine ?? DEFAULT_ENGINE,
+    projectPath: target.projectPath ?? liveSummary?.projectPath ?? liveSummary?.cwd ?? '',
+    turnState: liveSummary?.turnState ?? 'idle',
+    updatedAt: liveSummary?.updatedAt ?? new Date().toISOString(),
+    deviceId: resolvedDeviceId,
+    ...(device?.hostname !== undefined ? { deviceHostname: device.hostname } : {}),
+    ...(liveSummary?.worktree?.branch !== undefined ? { branch: liveSummary.worktree.branch } : {}),
+  }
+  return { task: fallback, liveSummary }
+}
+
+export interface BotSubtaskModalProps {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  canWrite: boolean
+  hostDeviceId: string
+  hostDeviceHome?: string
+  hostOffline: boolean
+  task: HostAgentTaskDigest
+  liveSummary?: ChatSummary
+  decisions: readonly HostAgentPendingDecision[]
+  confirmation: HostAgentTaskConfirmation | undefined
+  onReloadBoard: () => Promise<void>
+  onFocusDecision: (decisionKey: string) => void
+  onLocateReport?: (seq: number) => void
+  onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
+  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onOpenFile?: (path: string, line?: number, projectPath?: string) => void
+  onClose: () => void
+  onToast: (message: string) => void
+}
+
+/**
+ * Scenario Bot 子 Task 居中模态弹窗：
+ * - 复用 `CenteredModal`（base 层，文档预览弹窗可自然叠于其上）与 `HostCanvasTaskPreview`；
+ * - 支持查看完整实时 Task Chat、原位处理待拍板审批/提问、发送补充指令/插话、停止与归档，以及查看 PR/CI 与改动文件；
+ * - 头部保留可选「进入任务会话 ↗」跳转逃生舱与「关闭」按钮。
+ */
+export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
+  const {
+    connection,
+    connectionOpen,
+    canWrite,
+    hostDeviceId,
+    hostOffline,
+    task,
+    onReloadBoard,
+    onClose,
+    onToast,
+  } = props
+
+  const [draft, setDraft] = useState('')
+  const [sending, setSending] = useState(false)
+  const [stopping, setStopping] = useState(false)
+
+  const targetDeviceId = task.deviceId ?? hostDeviceId
+  const deviceOnline = task.isRemote === true ? task.turnState !== 'offline' : !hostOffline
+  const actionDisabled = connection === null || !connectionOpen || !deviceOnline || !canWrite
+
+  const handleAnswerApproval = useCallback(
+    async (
+      chatId: string,
+      requestId: string,
+      decision: ChatApprovalDecision,
+      message?: string,
+      overrideDeviceId?: string,
+    ): Promise<boolean> => {
+      if (connection === null || !connectionOpen) return false
+      try {
+        await connection.approveChat(
+          overrideDeviceId ?? targetDeviceId,
+          chatId,
+          requestId,
+          decision,
+          message !== undefined ? { message } : {},
+        )
+        await onReloadBoard()
+        onToast(decision === 'reject' ? '已拒绝审批请求' : '已提交审批决定')
+        return true
+      } catch (error) {
+        onToast(humanError(error))
+        return false
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
+  const handleAnswerQuestion = useCallback(
+    async (
+      chatId: string,
+      requestId: string,
+      answers: Record<string, string[]>,
+      overrideDeviceId?: string,
+    ): Promise<boolean> => {
+      if (connection === null || !connectionOpen) return false
+      try {
+        await connection.chatAnswer(overrideDeviceId ?? targetDeviceId, chatId, requestId, {
+          answers,
+        })
+        await onReloadBoard()
+        onToast('已提交回答')
+        return true
+      } catch (error) {
+        onToast(humanError(error))
+        return false
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
+  const handleCancelQuestion = useCallback(
+    async (chatId: string, requestId: string, overrideDeviceId?: string): Promise<boolean> => {
+      if (connection === null || !connectionOpen) return false
+      try {
+        await connection.chatAnswer(overrideDeviceId ?? targetDeviceId, chatId, requestId, {
+          cancel: true,
+        })
+        await onReloadBoard()
+        onToast('已跳过提问')
+        return true
+      } catch (error) {
+        onToast(humanError(error))
+        return false
+      }
+    },
+    [connection, connectionOpen, onReloadBoard, onToast, targetDeviceId],
+  )
+
+  const handleSendInstruction = useCallback(async (): Promise<void> => {
+    const text = draft.trim()
+    if (text === '' || connection === null || actionDisabled || sending) return
+    setSending(true)
+    try {
+      await connection.sendChat(targetDeviceId, task.chatId, text)
+      setDraft('')
+      onToast('已向子任务发送指令')
+      void onReloadBoard()
+    } catch (error) {
+      onToast(humanError(error))
+    } finally {
+      setSending(false)
+    }
+  }, [actionDisabled, connection, draft, onReloadBoard, onToast, sending, targetDeviceId, task.chatId])
+
+  const handleStopTask = useCallback(async (): Promise<void> => {
+    if (connection === null || actionDisabled || stopping) return
+    setStopping(true)
+    try {
+      await connection.interruptChat(targetDeviceId, task.chatId)
+      onToast('已请求停止当前子任务')
+      void onReloadBoard()
+    } catch (error) {
+      onToast(humanError(error))
+    } finally {
+      setStopping(false)
+    }
+  }, [actionDisabled, connection, onReloadBoard, onToast, stopping, targetDeviceId, task.chatId])
+
+  return (
+    <CenteredModal
+      size="task"
+      layer="base"
+      label={`子任务详情 · ${task.title}`}
+      testId="bot-subtask-modal"
+      onClose={onClose}
+    >
+      <HostCanvasTaskPreview
+        interactive
+        deviceId={hostDeviceId}
+        {...(props.hostDeviceHome !== undefined ? { deviceHome: props.hostDeviceHome } : {})}
+        connection={connection}
+        connectionOpen={connectionOpen}
+        deviceOnline={deviceOnline}
+        task={task}
+        {...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {})}
+        decisions={props.decisions}
+        confirmation={props.confirmation}
+        disabled={actionDisabled}
+        onFocusDecision={key => {
+          onClose()
+          props.onFocusDecision(key)
+        }}
+        onAnswerApproval={handleAnswerApproval}
+        onAnswerQuestion={handleAnswerQuestion}
+        onCancelQuestion={handleCancelQuestion}
+        {...(props.onLocateReport !== undefined
+          ? {
+              onLocateReport: seq => {
+                onClose()
+                props.onLocateReport?.(seq)
+              },
+            }
+          : {})}
+        {...(props.onQuickReplyTask !== undefined
+          ? {
+              onQuickReplyTask: replyTo => {
+                onClose()
+                props.onQuickReplyTask?.(replyTo)
+              },
+            }
+          : {})}
+        onEnterTask={(chatId, projectPath, devId) => {
+          onClose()
+          props.onEnterTask(chatId, projectPath, devId)
+        }}
+        {...(props.onArchiveTask !== undefined
+          ? {
+              onArchiveTask: (chatId, projectPath, devId) => {
+                onClose()
+                props.onArchiveTask?.(chatId, projectPath, devId)
+              },
+            }
+          : {})}
+        {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+        onToast={onToast}
+        extraHeaderActions={({ isRunning }) => (
+          <>
+            {isRunning ? (
+              <button
+                type="button"
+                className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnDanger}`}
+                disabled={actionDisabled || stopping}
+                data-testid="bot-subtask-stop-btn"
+                onClick={() => void handleStopTask()}
+              >
+                {stopping ? '停止中…' : '停止'}
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`${hostStyles.btn} ${hostStyles.btnXs}`}
+              data-testid="bot-subtask-close-btn"
+              onClick={onClose}
+            >
+              关闭
+            </button>
+          </>
+        )}
+        customFooter={({ isRunning }) => (
+          <div className={styles.composer} data-testid="bot-subtask-composer">
+            <textarea
+              className={styles.input}
+              rows={1}
+              value={draft}
+              disabled={actionDisabled || sending}
+              aria-label="向子任务发送补充指令"
+              placeholder={
+                actionDisabled
+                  ? '当前离线或无写权限，暂不可发送指令'
+                  : isRunning
+                    ? '任务运行中，输入补充指令（Enter 发送，Shift+Enter 换行）…'
+                    : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
+              }
+              onChange={event => setDraft(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  void handleSendInstruction()
+                }
+              }}
+            />
+            <div className={styles.composerActions}>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={actionDisabled || sending || draft.trim() === ''}
+                data-testid="bot-subtask-send-btn"
+                onClick={() => void handleSendInstruction()}
+              >
+                {sending ? '发送中…' : isRunning ? '插话发送' : '发送指令'}
+              </Button>
+            </div>
+          </div>
+        )}
+      />
+    </CenteredModal>
+  )
+}
+
+export interface BotWorkspaceModalsProps {
+  connection: UiConnection | null
+  connectionOpen: boolean
+  canWrite: boolean
+  hostDeviceId: string
+  hostDeviceHome?: string
+  hostOffline: boolean
+  devices: readonly DeviceSummary[]
+  subtaskList: readonly HostAgentTaskDigest[]
+  board: HostAgentStateBoard | null
+  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
+  inspectedTaskRef: BotInspectedTaskRef | null
+  filePreview: {
+    active: HostAgentPreviewTarget | undefined
+    canGoBack: boolean
+    openFile: (path: string, line?: number, projectPath?: string) => void
+    goBack: () => void
+    close: () => void
+  }
+  onReloadBoard: () => Promise<void>
+  onFocusDecision: (decisionKey: string) => void
+  onLocateReport?: (seq: number) => void
+  onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
+  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onCloseTask: () => void
+  onToast: (message: string) => void
+}
+
+/** Scenario Bot 工作区统一弹窗层：底层的子 Task 弹窗与可自然叠开的顶层文档预览弹窗。 */
+export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
+  const { connection, connectionOpen, hostDeviceId, inspectedTaskRef, filePreview } = props
+
+  const resolved =
+    inspectedTaskRef !== null
+      ? resolveBotSubtaskDigest({
+          target: inspectedTaskRef,
+          subtaskList: props.subtaskList,
+          board: props.board,
+          ...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {}),
+          defaultDeviceId: hostDeviceId,
+          devices: props.devices,
+        })
+      : null
+
+  const previewDeviceId = resolved?.task.deviceId ?? hostDeviceId
+  const loadImage = useCallback(
+    (path: string, mimeType: string): Promise<string> => {
+      if (connection === null || !connectionOpen) {
+        return Promise.reject(new Error('not connected'))
+      }
+      return loadChatImagePreview(
+        connection,
+        previewDeviceId,
+        path,
+        mimeType,
+        MAX_PREVIEW_IMAGE_BYTES,
+      )
+    },
+    [connection, connectionOpen, previewDeviceId],
+  )
+
+  return (
+    <>
+      {resolved !== null ? (
+        <BotSubtaskModal
+          connection={connection}
+          connectionOpen={connectionOpen}
+          canWrite={props.canWrite}
+          hostDeviceId={hostDeviceId}
+          {...(props.hostDeviceHome !== undefined ? { hostDeviceHome: props.hostDeviceHome } : {})}
+          hostOffline={props.hostOffline}
+          task={resolved.task}
+          {...(resolved.liveSummary !== undefined ? { liveSummary: resolved.liveSummary } : {})}
+          decisions={(props.board?.pendingDecisions ?? []).filter(
+            d => d.chatId === resolved.task.chatId,
+          )}
+          confirmation={(props.board?.pendingTaskConfirmations ?? []).find(
+            c => c.taskRef.chatId === resolved.task.chatId && c.state !== 'resolved',
+          )}
+          onReloadBoard={props.onReloadBoard}
+          onFocusDecision={props.onFocusDecision}
+          {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
+          {...(props.onQuickReplyTask !== undefined
+            ? { onQuickReplyTask: props.onQuickReplyTask }
+            : {})}
+          onEnterTask={props.onEnterTask}
+          {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+          onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
+          onClose={props.onCloseTask}
+          onToast={props.onToast}
+        />
+      ) : null}
+
+      {filePreview.active !== undefined ? (
+        <HostAgentFilePreviewModal
+          connection={connection}
+          connectionOpen={connectionOpen}
+          deviceId={previewDeviceId}
+          target={filePreview.active}
+          canGoBack={filePreview.canGoBack}
+          loadImage={loadImage}
+          onOpenFile={(path, line) => filePreview.openFile(path, line)}
+          onGoBack={filePreview.goBack}
+          onClose={filePreview.close}
+          onToast={props.onToast}
+        />
+      ) : null}
+    </>
+  )
+}

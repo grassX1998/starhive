@@ -48,6 +48,12 @@ export interface HostCanvasTaskPreviewProps {
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast?: (message: string) => void
+  /** 可选：开启可交互模式（用于 Scenario 子 Task 弹窗，允许发指令与停止/归档）。 */
+  interactive?: boolean
+  /** 可选：注入额外头部操作（如停止、关闭弹窗）。 */
+  extraHeaderActions?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
+  /** 可选：替换底部只读条为自定义可交互输入区。 */
+  customFooter?: (ctx: { isRunning: boolean; disabled: boolean }) => ReactNode
 }
 
 function pillClassForStatus(
@@ -114,6 +120,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
     deviceId: effectiveDeviceId,
     task,
     liveSummary: props.liveSummary,
+    ...(props.interactive === true ? { interactive: true } : {}),
     ...(props.onToast !== undefined ? { onNotice: props.onToast } : {}),
   })
 
@@ -140,7 +147,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
   const confBadgeLabel = secondaryConfirmationBadgeOf(status, confirmation)
   const bgDetail = taskBackgroundDetail(task)
   const ciBadge = secondaryCiBadgeOf(task)
-  const canArchive = isTaskMerged(task)
+  const canArchive = isTaskMerged(task) || (props.interactive === true && status === 'idle')
   const cwd =
     session.effectiveSummary.worktree?.path ?? session.effectiveSummary.cwd ?? task.projectPath
 
@@ -310,6 +317,7 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
         >
           进入任务会话 ↗
         </button>
+        {props.extraHeaderActions?.({ isRunning: isLiveRunning, disabled })}
       </div>
     </header>
   )
@@ -493,35 +501,39 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
   )
 
   const footerNode = showStreamPane ? (
-    <ReadOnlyChatFooter
-      className={previewStyles.streamFooter}
-      running={isLiveRunning}
-      statusText={footerStatusText}
-      actions={
-        <>
-          {props.onQuickReplyTask !== undefined ? (
+    props.customFooter !== undefined ? (
+      props.customFooter({ isRunning: isLiveRunning, disabled })
+    ) : (
+      <ReadOnlyChatFooter
+        className={previewStyles.streamFooter}
+        running={isLiveRunning}
+        statusText={footerStatusText}
+        actions={
+          <>
+            {props.onQuickReplyTask !== undefined ? (
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
+                onClick={handleQuickReply}
+              >
+                引用回复
+              </button>
+            ) : null}
             <button
               type="button"
               className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-              onClick={handleQuickReply}
+              onClick={() =>
+                task.deviceId !== undefined
+                  ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+                  : props.onEnterTask(task.chatId, task.projectPath)
+              }
             >
-              引用回复
+              进会话交互 ↗
             </button>
-          ) : null}
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-            onClick={() =>
-              task.deviceId !== undefined
-                ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
-                : props.onEnterTask(task.chatId, task.projectPath)
-            }
-          >
-            进会话交互 ↗
-          </button>
-        </>
-      }
-    />
+          </>
+        }
+      />
+    )
   ) : undefined
 
   const sideRailNode = showStatusPane ? (

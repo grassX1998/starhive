@@ -154,11 +154,13 @@ describe('Sidebar：Scenario | Host 导航', () => {
     const { container } = render(<Sidebar {...props} />)
     const searchBtn = screen.getByRole('button', { name: '搜索或运行命令' })
     const tabList = screen.getByRole('tablist', { name: '侧栏视图' })
-    const attentionInbox = screen.getByRole('region', { name: '全局待处理收件箱' })
     const sideBody = container.querySelector('.side-body') as HTMLDivElement
+    const attentionInbox = screen.getByRole('region', { name: '全局待处理收件箱' })
+    const sfoot = container.querySelector('.sfoot') as HTMLDivElement
     expect(Boolean(searchBtn.compareDocumentPosition(tabList) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-    expect(Boolean(tabList.compareDocumentPosition(attentionInbox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
-    expect(Boolean(attentionInbox.compareDocumentPosition(sideBody) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(tabList.compareDocumentPosition(sideBody) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(sideBody.compareDocumentPosition(attentionInbox) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+    expect(Boolean(attentionInbox.compareDocumentPosition(sfoot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
 
     const scenarioTab = screen.getByRole('tab', { name: /Scenario/ })
     const hostTab = screen.getByRole('tab', { name: /Host/ })
@@ -553,5 +555,64 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(hostCard.querySelector('.hq-pills')).toBeNull()
     expect(hostCard.querySelector('.hq-av-dot.running')).not.toBeNull()
     expect(within(hostCard).getByLabelText('思考中')).toBeInTheDocument()
+  })
+
+  it('底部待处理面板默认展开占 36%（含空态），支持手动折叠、键盘/拖拽调高与双击恢复默认', () => {
+    window.localStorage.clear()
+    const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
+    const onCreateTask = vi.fn()
+    const { container } = render(
+      <Sidebar
+        {...makeProps(device, {
+          sidebarTab: 'scenarios',
+          onCreateTask,
+        })}
+      />,
+    )
+
+    const inbox = screen.getByTestId('sidebar-attention-inbox')
+    const toggle = screen.getByTestId('attention-inbox-toggle')
+    const resizer = screen.getByTestId('attention-inbox-resizer')
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('36%')
+    expect(within(inbox).getByText('暂无待处理审批或提案')).toBeInTheDocument()
+
+    // 键盘调高并持久化，双击恢复默认 36%
+    fireEvent.keyDown(resizer, { key: 'ArrowUp' })
+    expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('40%')
+    expect(window.localStorage.getItem('starhive.v2.attentionInboxRatio')).toBe('0.400')
+
+    // 模拟拖拽调整高度
+    const splitEl = container.querySelector('.side-split') as HTMLDivElement
+    vi.spyOn(splitEl, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 260,
+      bottom: 500,
+      width: 260,
+      height: 500,
+      toJSON: () => ({}),
+    })
+    fireEvent.pointerDown(resizer, { button: 0, clientY: 300 })
+    fireEvent.pointerMove(window, { clientY: 250 })
+    fireEvent.pointerUp(window)
+    expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('50%')
+    expect(window.localStorage.getItem('starhive.v2.attentionInboxRatio')).toBe('0.500')
+
+    fireEvent.doubleClick(resizer)
+    expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('36%')
+    expect(window.localStorage.getItem('starhive.v2.attentionInboxRatio')).toBe('0.360')
+
+    // 手动折叠与展开并持久化
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(inbox).toHaveClass('collapsed')
+    expect(screen.queryByTestId('attention-inbox-resizer')).toBeNull()
+    expect(window.localStorage.getItem('starhive.v2.attentionInboxCollapsed')).toBe('1')
+
+    fireEvent.click(screen.getByTestId('sidebar-new-task-btn'))
+    expect(onCreateTask).toHaveBeenCalledTimes(1)
   })
 })

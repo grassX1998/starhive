@@ -29,6 +29,7 @@ export interface CreateBrokerHostAgentInput {
   homeDir?: string
   extraAllowedProjectRoots?: readonly string[]
   hostname?: string
+  brokerVersion?: string
   getChat: () => ChatManager | null
   git: GitManager
   getScm?: () => ScmManager | null
@@ -64,6 +65,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       ? { extraAllowedProjectRoots: input.extraAllowedProjectRoots }
       : {}),
     ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
+    ...(input.brokerVersion !== undefined ? { brokerVersion: input.brokerVersion } : {}),
     getChat: input.getChat,
     getGit: () => input.git,
     ...(input.getScm !== undefined ? { getScm: input.getScm } : {}),

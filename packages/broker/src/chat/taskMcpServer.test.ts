@@ -39,10 +39,10 @@ async function sendRpcMessages(
 }
 
 describe('taskMcpServer Subtask 工具过滤', () => {
-  it('非 Subtask 上下文（未设置或仅空白 STARHIVE_SUBTASK_PARENT）暴露全部 7 个工具', async () => {
+  it('非 Subtask 上下文（未设置或仅空白 STARHIVE_SUBTASK_PARENT）暴露全部 10 个工具', async () => {
     expect(isSubtaskContext({})).toBe(false)
     expect(isSubtaskContext({ STARHIVE_SUBTASK_PARENT: '   ' })).toBe(false)
-    expect(visibleTaskMcpTools({}).map(tool => tool.name)).toEqual([
+    const expectedTools = [
       'list_projects',
       'create_subtask',
       'list_subtasks',
@@ -50,22 +50,18 @@ describe('taskMcpServer Subtask 工具过滤', () => {
       'send_to_subtask',
       'stop_subtask',
       'archive_subtask',
-    ])
+      'schedule_self_wakeup',
+      'list_self_wakeups',
+      'cancel_self_wakeup',
+    ]
+    expect(visibleTaskMcpTools({}).map(tool => tool.name)).toEqual(expectedTools)
 
     const responses = await sendRpcMessages(
       { STARHIVE_SUBTASK_PARENT: '  ' },
       [{ id: 1, method: 'tools/list', params: {} }],
     )
     const tools = (responses[0]?.result?.tools as Array<{ name: string }>) ?? []
-    expect(tools.map(t => t.name)).toEqual([
-      'list_projects',
-      'create_subtask',
-      'list_subtasks',
-      'get_subtask_detail',
-      'send_to_subtask',
-      'stop_subtask',
-      'archive_subtask',
-    ])
+    expect(tools.map(t => t.name)).toEqual(expectedTools)
   })
 
   it('Subtask 上下文（非空 STARHIVE_SUBTASK_PARENT）隐藏全部工具并拒绝 tools/call', async () => {
@@ -89,10 +85,18 @@ describe('taskMcpServer Subtask 工具过滤', () => {
         },
       },
       { id: 4, method: 'tools/call', params: { name: 'list_subtasks', arguments: {} } },
+      {
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'schedule_self_wakeup',
+          arguments: { delaySeconds: 60, reason: 'wait', prompt: 'verify' },
+        },
+      },
     ])
 
     expect(responses[0]?.result?.tools).toEqual([])
-    for (const id of [2, 3, 4]) {
+    for (const id of [2, 3, 4, 5]) {
       const res = responses.find(item => item.id === id)
       expect(res?.result?.isError).toBe(true)
       const content = res?.result?.content as Array<{ text: string }> | undefined

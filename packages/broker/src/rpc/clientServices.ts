@@ -24,6 +24,7 @@ import { createBrokerBotBundle } from '../bot/wireBroker.js'
 import type { BotManager } from '../bot/manager.js'
 import { createChatManager, type ChatManager } from '../chat/manager.js'
 import { createSubtaskIpcServer, type ClusterTransport, type SubtaskIpcServer } from '../chat/subtaskIpc.js'
+import { cleanupChatTriggersOnClose, cleanupSelfWakeupsOnUserActivity } from '../chat/subtaskTriggers.js'
 import { createEngineLoginManager, createEngineManager, type EngineLoginManager, type EngineManager } from '../engines/index.js'
 import { createSystemEngineProbe, type SystemEngineProbe } from '../engines/system.js'
 import type { Credentials } from '../enroll.js'
@@ -33,6 +34,7 @@ import type { CronScheduler } from '../cron/scheduler.js'
 import { createGitManager, GitError, type GitManager } from '../git/runner.js'
 import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
+import { createSubtaskTriggerBackendFromHost, resolveNodeVersionFromRemote } from '../hostAgent/triggerWiring.js'
 import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -418,12 +420,12 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               : {
                   isChatIdleAndReady: chatId => isChatDiskStateIdle(root, chatId),
                   sendAutopilotPrompt: async (chatId, prompt) => {
-                    await chatRef?.dispatch('chat.send', {
-                      chatId,
-                      clientMessageId: createAutopilotClientMessageId(),
-                      input: { kind: 'prompt', text: prompt },
-                      clientProto: 3,
-                    })
+                    const clientMessageId = createAutopilotClientMessageId()
+                    if (chatRef?.sendSystemPrompt !== undefined) {
+                      await chatRef.sendSystemPrompt({ chatId, clientMessageId, text: prompt })
+                      return
+                    }
+                    await chatRef?.dispatch('chat.send', { chatId, clientMessageId, input: { kind: 'prompt', text: prompt }, clientProto: 3 })
                   },
                   invalidateChatSummary: chatId => {
                     chatRef?.invalidateChatSummary?.(chatId)
@@ -472,6 +474,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(options.chat?.nodePath !== undefined ? { nodePath: options.chat.nodePath } : {}),
           logger,
         })
+  const getSubtaskTriggers = () => createSubtaskTriggerBackendFromHost(() => hostAgentRef, nodeId => resolveNodeVersionFromRemote(params.hostAgentRemote, nodeId) ?? (nodeId === undefined || nodeId === credentials.deviceId ? version : null))
   const chat =
     root === null
       ? null
@@ -561,10 +564,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             : {}),
           worktreesDir: join(root, 'worktrees'),
           resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge, sudoBridge: sudo?.sudoBridge ?? null }),
-          ...(deliveryAutopilot !== null
-            ? { onChatInterrupt: chatId => deliveryAutopilot.onUserInterrupt(chatId) }
-            : {}),
-          onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId) },
+          onChatInterrupt: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId, '用户中断对话，自动取消自唤醒'); return deliveryAutopilot?.onUserInterrupt(chatId) },
+          onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId) },
+          onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId) },
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
@@ -608,25 +610,18 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           root,
           local: {
             dispatch: (op, body) => chat.dispatch(op, body),
-            attachSubtaskLink: (parentChatId, link) => {
-              if (chat.attachSubtaskLink === undefined) {
-                throw new Error('chat manager does not support attachSubtaskLink')
-              }
-              return chat.attachSubtaskLink(parentChatId, link)
-            },
-            updateSubtaskLinkSnapshot: (parentChatId, linkId, patch) => {
-              if (chat.updateSubtaskLinkSnapshot === undefined) return Promise.resolve()
-              return chat.updateSubtaskLinkSnapshot(parentChatId, linkId, patch)
-            },
+            attachSubtaskLink: (parentChatId, link) => { if (chat.attachSubtaskLink === undefined) throw new Error('chat manager does not support attachSubtaskLink'); return chat.attachSubtaskLink(parentChatId, link) },
+            updateSubtaskLinkSnapshot: (parentChatId, linkId, patch) => chat.updateSubtaskLinkSnapshot === undefined ? Promise.resolve() : chat.updateSubtaskLinkSnapshot(parentChatId, linkId, patch),
           },
           transport: clusterTransport,
+          getTriggers: getSubtaskTriggers,
           logger,
         })
   subtaskIpcRef = subtaskIpc
 
   const sharedBoardCache = root !== null ? new SharedStateBoardCache() : undefined
   const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
-    root, homeDir: params.home, getChat: () => chatRef, git, getScm: () => scmRef,
+    root, homeDir: params.home, brokerVersion: version, getChat: () => chatRef, git, getScm: () => scmRef,
     onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, logger, getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}),
     localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
     ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}),

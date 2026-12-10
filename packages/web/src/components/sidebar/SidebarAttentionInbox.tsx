@@ -1,13 +1,27 @@
 import type { ProposalSeverity } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 
 import { KIND_LABEL, basename } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
 import { Icon } from '../../icons'
 import { writeChatSeenSeq } from '../chat/chatCache'
 import {
+  DEFAULT_ATTENTION_INBOX_RATIO,
+  MAX_ATTENTION_INBOX_RATIO,
+  MIN_ATTENTION_INBOX_RATIO,
+  clampAttentionInboxRatio,
   readAttentionInboxCollapsed,
+  readAttentionInboxRatio,
   writeAttentionInboxCollapsed,
+  writeAttentionInboxRatio,
   type InboxProposalItem,
   type UnifiedAttentionItem,
 } from './taskQueue'
@@ -32,6 +46,7 @@ export interface SidebarAttentionInboxProps {
   canWrite: boolean
   canManageWorkspace?: boolean
   busyIds?: ReadonlySet<string>
+  splitContainerRef?: RefObject<HTMLDivElement | null>
   onCreateTask?: () => void
   onActivateProjectChat?: (projectKey: string, chatId: string) => void
   onActivateProject: (projectKey: string) => void
@@ -44,16 +59,17 @@ export interface SidebarAttentionInboxProps {
 }
 
 /**
- * 侧栏顶部常驻可折叠「全局待处理收件箱」面板：
+ * 侧栏底部常驻停靠「全局待处理收件箱」面板：
  * - 统一聚合 Chat 审批/CI 失败、Host 提案与工作区入域 SAS 审批；
- * - 支持摘要预览与原地快捷决策（批准/忽略提案、批准/拒绝入域）；
- * - 顶部提供「+ 新建任务」快捷入口。
+ * - 默认占侧栏主体约 36% 高度（支持顶部分隔条拖拽调高、双击恢复默认与手动折叠）；
+ * - 支持摘要预览、原地快捷决策与「+ 新建任务」快捷入口。
  */
 export function SidebarAttentionInbox({
   items,
   canWrite,
   canManageWorkspace = false,
   busyIds,
+  splitContainerRef,
   onCreateTask,
   onActivateProjectChat,
   onActivateProject,
@@ -64,16 +80,61 @@ export function SidebarAttentionInbox({
   onApproveJoinRequest,
   onRejectJoinRequest,
 }: SidebarAttentionInboxProps): ReactNode {
-  const [storedCollapsed, setStoredCollapsed] = useState<boolean | null>(() =>
-    readAttentionInboxCollapsed(),
-  )
-  // 未手动折叠时：有待处理项自动展开，空列表默认收起以节省侧栏空间
-  const collapsed = storedCollapsed ?? items.length === 0
+  const [collapsed, setCollapsed] = useState<boolean>(() => readAttentionInboxCollapsed() ?? false)
+  const [ratio, setRatio] = useState<number>(() => readAttentionInboxRatio())
+  const [resizing, setResizing] = useState<boolean>(false)
+  const sectionRef = useRef<HTMLElement | null>(null)
+  const dragCleanupRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.()
+    }
+  }, [])
 
   const toggleCollapsed = (): void => {
     const next = !collapsed
-    setStoredCollapsed(next)
+    setCollapsed(next)
     writeAttentionInboxCollapsed(next)
+  }
+
+  const updateRatio = (next: number, persist: boolean): void => {
+    const clamped = clampAttentionInboxRatio(next)
+    setRatio(clamped)
+    if (persist) writeAttentionInboxRatio(clamped)
+  }
+
+  const startResize = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (collapsed || event.button !== 0) return
+    const container = splitContainerRef?.current ?? sectionRef.current?.parentElement ?? null
+    const containerHeight = container?.getBoundingClientRect().height ?? 0
+    if (containerHeight <= 0) return
+    event.preventDefault()
+    dragCleanupRef.current?.()
+
+    const startY = event.clientY
+    const startRatio = ratio
+    let latestRatio = startRatio
+    setResizing(true)
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      const deltaY = startY - moveEvent.clientY
+      latestRatio = clampAttentionInboxRatio(startRatio + deltaY / containerHeight)
+      setRatio(latestRatio)
+    }
+    const finish = (): void => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', finish)
+      window.removeEventListener('pointercancel', finish)
+      dragCleanupRef.current = null
+      setResizing(false)
+      writeAttentionInboxRatio(latestRatio)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', finish)
+    window.addEventListener('pointercancel', finish)
+    dragCleanupRef.current = finish
   }
 
   const renderEntry = (entry: UnifiedAttentionItem): ReactNode => {
@@ -255,12 +316,47 @@ export function SidebarAttentionInbox({
     )
   }
 
+  const ratioPercent = Math.round(ratio * 1000) / 10
+  const dockStyle = collapsed
+    ? undefined
+    : ({ '--ainbox-ratio': `${ratioPercent}%` } as CSSProperties)
+
   return (
     <section
-      className={`ainbox${collapsed ? ' collapsed' : ''}${items.length > 0 ? ' has-items' : ''}`}
+      ref={sectionRef}
+      className={`ainbox${collapsed ? ' collapsed' : ''}${items.length > 0 ? ' has-items' : ''}${resizing ? ' resizing' : ''}`}
+      style={dockStyle}
       aria-label="全局待处理收件箱"
       data-testid="sidebar-attention-inbox"
     >
+      {!collapsed ? (
+        <div
+          className="ainbox-resizer"
+          role="separator"
+          tabIndex={0}
+          aria-orientation="horizontal"
+          aria-label="调整待处理面板高度"
+          aria-valuemin={Math.round(MIN_ATTENTION_INBOX_RATIO * 100)}
+          aria-valuemax={Math.round(MAX_ATTENTION_INBOX_RATIO * 100)}
+          aria-valuenow={Math.round(ratio * 100)}
+          data-testid="attention-inbox-resizer"
+          title="拖拽调整待处理面板高度（双击恢复默认）"
+          onPointerDown={startResize}
+          onDoubleClick={() => updateRatio(DEFAULT_ATTENTION_INBOX_RATIO, true)}
+          onKeyDown={event => {
+            if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              updateRatio(ratio + 0.04, true)
+            } else if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              updateRatio(ratio - 0.04, true)
+            } else if (event.key === 'Home') {
+              event.preventDefault()
+              updateRatio(DEFAULT_ATTENTION_INBOX_RATIO, true)
+            }
+          }}
+        />
+      ) : null}
       <div className="ainbox-head">
         <button
           type="button"
@@ -294,10 +390,17 @@ export function SidebarAttentionInbox({
         ) : null}
       </div>
       {!collapsed ? (
-        <div className="ainbox-list" role="list" aria-label="待处理列表">
+        <div
+          className={`ainbox-list${items.length === 0 ? ' empty' : ''}`}
+          role="list"
+          aria-label="待处理列表"
+        >
           {items.length === 0 ? (
             <div className="ainbox-empty">
-              暂无待处理审批或提案 · <kbd>{ALT}A</kbd> 快速跳转
+              <span>暂无待处理审批或提案</span>
+              <span className="ainbox-empty-hint">
+                <kbd>{ALT}A</kbd> 快速跳转下一待处理
+              </span>
             </div>
           ) : (
             items.map(renderEntry)

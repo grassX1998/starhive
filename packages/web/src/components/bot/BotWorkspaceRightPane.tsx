@@ -85,7 +85,9 @@ export interface BotWorkspaceRightPaneProps {
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
+  onInspectTask?: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onEditBot?: () => void
   onUpsertCron: (job: CronJobUpsertInput) => Promise<boolean>
   onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
@@ -163,6 +165,10 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   }
 
   const handleOpenTaskById = (chatId: string): void => {
+    if (props.onInspectTask !== undefined) {
+      props.onInspectTask(chatId)
+      return
+    }
     const task = subtasks.tasks.find(t => t.chatId === chatId)
     if (task === undefined) return
     props.onEnterTask(task.chatId, task.projectPath, task.deviceId ?? bot.hostDeviceId)
@@ -256,6 +262,9 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   : {})}
                 onPreviewTask={handleOpenTaskById}
                 onEnterTask={props.onEnterTask}
+                {...(props.onArchiveTask !== undefined
+                  ? { onArchiveTask: props.onArchiveTask }
+                  : {})}
                 footer={overlapHintNode}
               />
             ) : null}
