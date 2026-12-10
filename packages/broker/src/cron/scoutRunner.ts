@@ -208,10 +208,31 @@ export function extractProposalsFromText(text: string): ParsedScoutProposal[] {
   return []
 }
 
-async function detectBaseRef(git: GitManager | undefined, projectPath: string): Promise<string> {
+export async function detectBaseRef(
+  git: GitManager | undefined,
+  projectPath: string,
+): Promise<string> {
   if (git === undefined) return 'HEAD'
   try {
+    if (typeof git.remoteInfo === 'function') {
+      const remote = await git.remoteInfo({ root: projectPath })
+      if (remote.defaultBranch && remote.defaultBranch.trim().length > 0) {
+        return remote.defaultBranch.trim()
+      }
+    }
+  } catch {
+    // ignore and fall back to branches inspection
+  }
+  try {
     const info = await git.branches({ root: projectPath })
+    const localNames = new Set(info.branches.filter(b => b.remote !== true).map(b => b.name))
+    for (const candidate of ['main', 'master']) {
+      if (localNames.has(candidate)) return candidate
+    }
+    const remoteNames = new Set(info.branches.filter(b => b.remote === true).map(b => b.name))
+    for (const candidate of ['main', 'master']) {
+      if (remoteNames.has(`origin/${candidate}`)) return candidate
+    }
     if (info.current && info.current.trim().length > 0) return info.current.trim()
   } catch {
     // ignore

@@ -30,6 +30,7 @@ export interface GitExecOptions {
   maxOutputBytes?: number
   envOverrides?: Record<string, string | undefined>
   redactSecretsList?: readonly string[]
+  signal?: AbortSignal
 }
 
 export interface WorktreeOpsDeps {
@@ -169,10 +170,14 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
                   timeoutMs: deps.fetchTimeoutMs,
                   envOverrides: gitAuth.envOverrides,
                   redactSecretsList: gitAuth.secrets,
+                  ...(hooks?.signal !== undefined ? { signal: hooks.signal } : {}),
                 },
               )
             })
           } catch (fetchError) {
+            if (isSignalAborted(hooks?.signal)) {
+              throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+            }
             if (isMissingRemoteRef(fetchError)) {
               const localCandidate =
                 input.baseRef === 'HEAD'
@@ -313,7 +318,10 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
             targetPath,
             resolvedStartSha,
           ],
-          { write: true },
+          {
+            write: true,
+            ...(hooks?.signal !== undefined ? { signal: hooks.signal } : {}),
+          },
         )
         createdWorktree = true
         createdBranch = true

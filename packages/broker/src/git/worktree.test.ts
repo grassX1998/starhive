@@ -607,4 +607,63 @@ describe('GitManager worktree lifecycle & guards', () => {
     await gitMgr.worktreeRemove({ root: repo, path: created.path, force: true })
     await expect(lstat(created.path)).rejects.toThrow()
   })
+
+  it('aborts blocking git fetch within hundreds of ms when AbortSignal fires without leaving child process', async () => {
+    const remoteRepo = await newDir('starhive-slow-remote-')
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    const localRepo = await createRepo()
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-q', '-u', 'origin', 'main'])
+
+    const scriptDir = await newDir('starhive-slow-uploadpack-')
+    const pidFile = join(scriptDir, 'uploadpack.pid')
+    const slowUploadPack = join(scriptDir, 'slow-upload-pack.sh')
+    await writeFile(slowUploadPack, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`, 'utf8')
+    await chmod(slowUploadPack, 0o755)
+    await git(localRepo, ['config', 'remote.origin.uploadpack', slowUploadPack])
+
+    const wtRoot = await newDir('starhive-wt-abort-fetch-')
+    const gitMgr = createGitManager({ home: localRepo, worktreesDir: wtRoot, logger: silentLogger })
+    const ctrl = new AbortController()
+
+    const startedAt = Date.now()
+    const promise = gitMgr.worktreeCreate(
+      { root: localRepo, baseRef: 'main', branch: 'task/abort-fetch', fetchRemote: true },
+      { signal: ctrl.signal },
+    )
+
+    // 等待 slow-upload-pack 启动并写入 PID
+    let childPid = 0
+    for (let i = 0; i < 100; i += 1) {
+      const raw = await readFile(pidFile, 'utf8').catch(() => '')
+      const parsed = Number.parseInt(raw.trim(), 10)
+      if (Number.isInteger(parsed) && parsed > 0) {
+        childPid = parsed
+        break
+      }
+      await new Promise(r => setTimeout(r, 20))
+    }
+    expect(childPid).toBeGreaterThan(0)
+
+    const abortAt = Date.now()
+    ctrl.abort()
+    await expect(promise).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '已取消创建 Worktree' })
+    expect(Date.now() - abortAt).toBeLessThan(1_000)
+    expect(Date.now() - startedAt).toBeLessThan(5_000)
+
+    // 等待内核回收子进程后确认无残留
+    await new Promise(r => setTimeout(r, 100))
+    const alive = (() => {
+      try {
+        process.kill(childPid, 0)
+        return true
+      } catch {
+        return false
+      }
+    })()
+    if (alive) {
+      try { process.kill(childPid, 'SIGKILL') } catch { /* ignore */ }
+    }
+    expect(alive).toBe(false)
+  })
 })
