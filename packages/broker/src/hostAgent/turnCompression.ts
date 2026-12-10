@@ -216,7 +216,13 @@ export async function compressDeviceHostContextImpl(
     const endIdx = Math.max(0, entries.length - 5)
     const targetEndSeq = entries[endIdx]!.seq
     const existingSpans = deps.store.readCompressions(DEVICE_HOST_ID)
-    const uncovered = findUncoveredSeqRanges(entries, existingSpans, targetEndSeq)
+    const lastCompressedEndSeq = existingSpans.reduce((max, s) => Math.max(max, s.endSeq), 0)
+    const uncovered = findUncoveredSeqRanges(
+      entries,
+      existingSpans,
+      targetEndSeq,
+      lastCompressedEndSeq + 1,
+    )
     if (uncovered.length > 0) {
       const shellProxy =
         deps.getProxyEnv !== undefined

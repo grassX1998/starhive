@@ -8,7 +8,9 @@ import type {
   HostProposal,
 } from '@starhive/protocol'
 
-import { LAYER0_ARCHIVE_DIGEST_COUNT, type ArchiveDigestRecord } from './storeHelpers.js'
+import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
+
+export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 
 const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一工程研发控制面代理）。
 
@@ -32,7 +34,19 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一�
 
 function oneLine(text: string, maxChars: number): string {
   const collapsed = text.replace(/[\r\n]+/g, ' ').trim()
-  return collapsed.length > maxChars ? `${collapsed.slice(0, maxChars - 1)}…` : collapsed
+  return collapsed.length > maxChars ? `${safeSliceChars(collapsed, maxChars - 1)}…` : collapsed
+}
+
+/** 提取项目 memory.md 的极简规则摘要（单行 ≤300 字，跨轮次字节稳定）。 */
+function summarizeProjectMemory(content: string, maxChars = MAX_PROJECT_MEMORY_SUMMARY_CHARS): string {
+  const lines = content
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(line => line.length > 0 && !/^[-=_*]{3,}$/.test(line))
+    .map(line => line.replace(/^#+\s*/, '').replace(/^[-*+]\s+/, '').trim())
+    .filter(line => line.length > 0)
+  const joined = lines.join('；')
+  return joined.length <= maxChars ? joined : `${safeSliceChars(joined, maxChars - 1)}…`
 }
 
 function projectTag(projectPath: string): string {
@@ -94,11 +108,11 @@ export function buildLayer0SystemPrefix(input: {
     .sort((a, b) => a[0].localeCompare(b[0]))
   if (projMemEntries.length > 0) {
     const indexLines = projMemEntries.map(([projPath, content]) => {
-      const firstLine = oneLine(content.split('\n').find(l => l.trim().length > 0) ?? '', 80)
-      return `- ${projPath} (${Buffer.byteLength(content, 'utf8')}B): ${firstLine}`
+      const summary = summarizeProjectMemory(content, MAX_PROJECT_MEMORY_SUMMARY_CHARS)
+      return `- ${projPath} (${Buffer.byteLength(content, 'utf8')}B): ${summary}`
     })
     parts.push(
-      `## 项目专属记忆索引（按需调用 get_memory(projectPath) 读取全文）\n${indexLines.join('\n')}`,
+      `## 项目专属记忆摘要（每项目 ≤300 字；按需调用 get_memory(projectPath) 读取全文）\n${indexLines.join('\n')}`,
     )
   }
 

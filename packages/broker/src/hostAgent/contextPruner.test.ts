@@ -281,10 +281,12 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       { seq: 2, at: '2026-12-02T01:00:05.000Z', kind: 'assistant', text: '答1 ' + '文'.repeat(1500), origin: 'user' },
       { seq: 3, at: '2026-12-02T01:01:00.000Z', kind: 'user', text: '轮2 ' + '中'.repeat(1500) },
       { seq: 4, at: '2026-12-02T01:01:05.000Z', kind: 'assistant', text: '答2 ' + '文'.repeat(1500), origin: 'user' },
-      { seq: 5, at: '2026-12-02T01:02:00.000Z', kind: 'user', text: '轮3' },
-      { seq: 6, at: '2026-12-02T01:02:05.000Z', kind: 'assistant', text: '答3', origin: 'user' },
-      { seq: 7, at: '2026-12-02T01:03:00.000Z', kind: 'user', text: '轮4' },
-      { seq: 8, at: '2026-12-02T01:03:05.000Z', kind: 'assistant', text: '答4', origin: 'user' },
+      { seq: 5, at: '2026-12-02T01:01:30.000Z', kind: 'user', text: '轮3 ' + '中'.repeat(600) },
+      { seq: 6, at: '2026-12-02T01:01:35.000Z', kind: 'assistant', text: '答3 ' + '文'.repeat(600), origin: 'user' },
+      { seq: 7, at: '2026-12-02T01:02:00.000Z', kind: 'user', text: '轮4' },
+      { seq: 8, at: '2026-12-02T01:02:05.000Z', kind: 'assistant', text: '答4', origin: 'user' },
+      { seq: 9, at: '2026-12-02T01:03:00.000Z', kind: 'user', text: '轮5' },
+      { seq: 10, at: '2026-12-02T01:03:05.000Z', kind: 'assistant', text: '答5', origin: 'user' },
     ]
 
     // 1. All-Chinese liveTailMessage stays strictly within hardBudget without lone surrogates
@@ -314,7 +316,7 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       memoryBytes: 0,
     })
     expect(softPruned.shouldAutoCompress).toBe(true)
-    expect(softPruned.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 4 })
+    expect(softPruned.suggestedCompressRange).toEqual({ startSeq: 1, endSeq: 6 })
 
     // 3. excludeSeqs excludes queued pending user seq without dropping higher-seq assistant reply
     const concurrentTranscript: HostAgentTranscriptEntry[] = [
@@ -371,5 +373,46 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     if (sysEntry.kind === 'system_event') {
       expect(sysEntry.summary.length).toBe(8_000)
     }
+  })
+
+  it('prevents <6-entry micro-fragment compression and marks cacheBreakpoint at end of compressed spans', () => {
+    // 1. 已有压缩段 [1..12] 后新增 4 轮（仅 4 条未压缩条目在保留窗口外，<6 条）且夹杂高频事件，绝不产生微碎片
+    const transcript: HostAgentTranscriptEntry[] = []
+    let seq = 0
+    for (let turn = 1; turn <= 10; turn += 1) {
+      transcript.push({
+        seq: ++seq,
+        at: '2026-12-10T01:00:00.000Z',
+        kind: 'user',
+        text: `第 ${turn} 轮需求：` + '详细上下文说明'.repeat(180),
+      })
+      transcript.push({
+        seq: ++seq,
+        at: '2026-12-10T01:00:02.000Z',
+        kind: 'assistant',
+        text: `第 ${turn} 轮回复：` + '执行结论'.repeat(120),
+        origin: 'user',
+      })
+    }
+    const microPruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript,
+      compressions: [
+        { startSeq: 1, endSeq: 12, summary: '前 6 轮已完成压缩', createdAt: '2026-12-10T01:05:00.000Z' },
+      ],
+      liveTailMessage: '继续',
+      softBudgetTokens: 1_500,
+      hardBudgetTokens: 40_000,
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    // 保留最近 2 轮（seq 17..20）后，剩余未压缩区间仅 seq 13..16（4 条 < 6），不可触发微碎片压缩
+    expect(microPruned.shouldAutoCompress).toBe(false)
+    expect(JSON.stringify(microPruned.messages)).not.toContain('早期对话确定性摘要')
+
+    // 2. 存在已压缩段时，在最后一条压缩段消息上标注 cacheBreakpoint: true
+    const bpMessages = microPruned.messages.filter(m => m.role !== 'user_tool_results' && m.cacheBreakpoint === true)
+    expect(bpMessages).toHaveLength(1)
+    expect(bpMessages[0]?.role).toBe('assistant')
   })
 })

@@ -23,6 +23,7 @@ import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.j
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
+import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
@@ -275,7 +276,7 @@ export async function rejectDeviceProposal(
 export async function processDeviceEventBatch(
   deps: Pick<
     ManagerHelperDeps,
-    'store' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary'
+    'store' | 'confirmations' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary'
   > & {
     ensureMeta: () => HostAgentMetaRecord
     addPendingSeq: (hostId: string, seq: number) => void
@@ -289,24 +290,56 @@ export async function processDeviceEventBatch(
   suppressedOnly = false,
 ): Promise<void> {
   const meta = deps.ensureMeta()
-  const summaryText = formatEventBatchSummary(batch.events)
-  const first = batch.events[0]
-  const entrySummary =
-    batch.events.length === 1 && first !== undefined ? first.summary : summaryText
+  const fetchBoard = (): Promise<HostAgentStateBoard> =>
+    deps.buildStateBoard
+      ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
+      : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE)
+  let board = await fetchBoard()
+
+  let effectiveEvents = batch.events
+  if (!suppressedOnly && !batch.circuitBrokenOnly) {
+    const gate = await evaluateEventBatchAttentionGate(batch.events, board, async ev => {
+      if (ev.chatId === undefined) return { archived: false }
+      const res = await deps.taskBridge.archiveTask(ev.chatId, DEVICE_HOST_SCOPE, false, 'event')
+      if (!res.ok) return { archived: false }
+      const at = deps.now().toISOString()
+      deps.confirmations.resolve(ev.chatId, at)
+      const label = `任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
+      deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+        at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
+        ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
+      })
+      return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
+    })
+    if (gate.autoArchivedSummaries.length > 0) board = await fetchBoard()
+    if (gate.wakeEvents.length === 0) {
+      if (gate.autoArchivedSummaries.length > 0) {
+        const entry = deps.store.appendTranscriptEntry(meta, {
+          at: deps.now().toISOString(), kind: 'system_event', source: 'task.pr_merged',
+          summary: gate.autoArchivedSummaries.join('\n'),
+        })
+        deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+      }
+      deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
+      deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary: await deps.buildSummary(meta, board) })
+      return
+    }
+    effectiveEvents = gate.wakeEvents
+  }
+
+  const summaryText = formatEventBatchSummary(effectiveEvents)
+  const first = effectiveEvents[0]
   const entry = deps.store.appendTranscriptEntry(meta, {
     at: deps.now().toISOString(),
     kind: 'system_event',
     source: first?.source ?? 'system',
-    summary: entrySummary,
-    ...(batch.events.length === 1 && first?.projectPath !== undefined ? { projectPath: first.projectPath } : {}),
-    ...(batch.events.length === 1 && first?.chatId !== undefined ? { chatId: first.chatId } : {}),
-    ...(batch.events.length === 1 && first?.deviceId !== undefined ? { deviceId: first.deviceId } : {}),
-    ...(batch.events.length === 1 && first?.deviceHostname !== undefined ? { deviceHostname: first.deviceHostname } : {}),
+    summary: effectiveEvents.length === 1 && first !== undefined ? first.summary : summaryText,
+    ...(effectiveEvents.length === 1 && first?.projectPath !== undefined ? { projectPath: first.projectPath } : {}),
+    ...(effectiveEvents.length === 1 && first?.chatId !== undefined ? { chatId: first.chatId } : {}),
+    ...(effectiveEvents.length === 1 && first?.deviceId !== undefined ? { deviceId: first.deviceId } : {}),
+    ...(effectiveEvents.length === 1 && first?.deviceHostname !== undefined ? { deviceHostname: first.deviceHostname } : {}),
   })
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
-  const board = await (deps.buildStateBoard
-    ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
-    : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
 
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
@@ -321,7 +354,7 @@ export async function processDeviceEventBatch(
   await deps.runEventTurn({
     payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请基于实时状态板自主判断下一步：对已合并且符合安全条件的隔离任务可调用 archive_task(force=false) 回收并标记 resolved；待确认采用显式登记制（任务完成不会自动挂待验收），仅当确需用户验收最终成果、拍板或确认时，才给出简洁汇报并调用 set_task_confirmation_state(state="awaiting_confirmation") 登记待确认摘要，阶段性完成无需登记。`,
     currentSeq: entry.seq,
-    triggerEvents: batch.events,
+    triggerEvents: effectiveEvents,
   })
 }
 

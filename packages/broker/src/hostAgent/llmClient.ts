@@ -105,8 +105,21 @@ function appendAnthropicUserContent(
   last.content = [...prev, ...next]
 }
 
+function attachAnthropicCacheControl(target: AnthropicMessage): void {
+  if (typeof target.content === 'string') {
+    target.content = [{ type: 'text', text: target.content, cache_control: { type: 'ephemeral' } }]
+  } else if (target.content.length > 0) {
+    const lastIdx = target.content.length - 1
+    target.content = [
+      ...target.content.slice(0, lastIdx),
+      { ...target.content[lastIdx]!, cache_control: { type: 'ephemeral' } },
+    ]
+  }
+}
+
 function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
   const out: AnthropicMessage[] = []
+  let compressedBreakpointIdx = -1
   for (const msg of messages) {
     if (msg.role === 'user') {
       if (msg.images !== undefined && msg.images.length > 0) {
@@ -121,6 +134,7 @@ function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
       } else {
         appendAnthropicUserContent(out, msg.content.length > 0 ? msg.content : ' ')
       }
+      if (msg.cacheBreakpoint) compressedBreakpointIdx = out.length - 1
     } else if (msg.role === 'user_tool_results') {
       appendAnthropicUserContent(
         out,
@@ -148,21 +162,16 @@ function buildAnthropicMessages(messages: readonly LlmMessage[]): unknown[] {
         blocks.push({ type: 'text', text: '(no output)' })
       }
       out.push({ role: 'assistant', content: blocks })
+      if (msg.cacheBreakpoint) compressedBreakpointIdx = out.length - 1
     }
   }
-  // 在倒数第二条稳定消息末尾加 Anthropic 缓存断点（配合 system + tools 共 3 个断点，上限 4 个），
-  // 使高频多轮交互与单轮多步工具循环的历史前缀可完整命中 Prompt Cache；单条消息请求（如独立摘要）不加。
-  if (out.length >= 2) {
-    const target = out[out.length - 2]!
-    if (typeof target.content === 'string') {
-      target.content = [{ type: 'text', text: target.content, cache_control: { type: 'ephemeral' } }]
-    } else if (target.content.length > 0) {
-      const lastIdx = target.content.length - 1
-      target.content = [
-        ...target.content.slice(0, lastIdx),
-        { ...target.content[lastIdx]!, cache_control: { type: 'ephemeral' } },
-      ]
-    }
+  // Anthropic 最多支持 4 个断点：system + tools + 压缩段末尾 + 倒数第二条稳定消息
+  const penultimateIdx = out.length >= 2 ? out.length - 2 : -1
+  if (compressedBreakpointIdx >= 0 && compressedBreakpointIdx < out.length - 1 && compressedBreakpointIdx !== penultimateIdx) {
+    attachAnthropicCacheControl(out[compressedBreakpointIdx]!)
+  }
+  if (penultimateIdx >= 0) {
+    attachAnthropicCacheControl(out[penultimateIdx]!)
   }
   return out
 }

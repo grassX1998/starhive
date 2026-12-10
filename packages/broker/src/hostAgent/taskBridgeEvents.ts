@@ -1,6 +1,12 @@
 import type { BrokerEvtBody, TaskRemoteStatus } from '@starhive/protocol'
 
 import { loadChatState, readChatMeta } from '../chat/log.js'
+import { readTaskDeliveryState } from '../scm/deliveryStore.js'
+import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import {
+  isCiFailureHandledByAutopilot,
+  isTaskAutoHandledByDeliveryOrCi,
+} from './attentionGate.js'
 import type { HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 
@@ -101,6 +107,7 @@ export class TaskBridgeEventTranslator {
       return {
         ...base,
         source: 'task.decision_needed',
+        requestId: ev.requestId,
         summary: `任务「${title}」(${meta.chatId}) 需要你决策${multiSuffix}：${qText.slice(0, 240)}`,
         dedupeKey: `q:${meta.chatId}:${ev.requestId}`,
       }
@@ -110,6 +117,7 @@ export class TaskBridgeEventTranslator {
       return {
         ...base,
         source: 'task.decision_needed',
+        requestId: ev.requestId,
         summary: `任务「${title}」(${meta.chatId}) 等待审批：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
         dedupeKey: `ap:${meta.chatId}:${ev.requestId}`,
       }
@@ -126,6 +134,14 @@ export class TaskBridgeEventTranslator {
       if (this.activeDecisionRequests.has(body.chatId)) return null
       const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
       if (loaded !== null && (loaded.state.questions.size > 0 || loaded.state.pending.size > 0)) {
+        return null
+      }
+      // 0-Token AttentionGate：PR 自动合并/CI 运行中或 DeliveryAutopilot 自动处理中时仅刷新状态板，不唤醒 LLM
+      const [remote, delivery] = await Promise.all([
+        readTaskRemoteStatus(this.deps.brokerRoot, body.chatId).catch(() => null),
+        readTaskDeliveryState(this.deps.brokerRoot, body.chatId).catch(() => null),
+      ])
+      if (isTaskAutoHandledByDeliveryOrCi(remote, delivery)) {
         return null
       }
     }
@@ -187,7 +203,11 @@ export class TaskBridgeEventTranslator {
       eventSignature = `merged|${prNumber}`
     } else if (deliveryPhase === 'paused') {
       eventSignature = `paused|${pausedReason}`
-    } else if (prState === 'open' && ciState === 'failed') {
+    } else if (
+      prState === 'open' &&
+      ciState === 'failed' &&
+      !isCiFailureHandledByAutopilot(status.delivery)
+    ) {
       eventSignature = `ci_failed|${prNumber}|${status.headSha ?? ''}`
     }
     const eventChanged = this.rememberSignature(
