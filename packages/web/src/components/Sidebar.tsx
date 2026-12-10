@@ -7,7 +7,7 @@ import type {
   UpdateRecord,
 } from '@starhive/protocol'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { AGENT_UI, type ConnectionPhase } from '../copy'
 import { isMac } from '../hooks/useHotkeys'
@@ -129,6 +129,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
   const [localSidebarTab, setLocalSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [hostSeenVersion, setHostSeenVersion] = useState(0)
   const [botSeenVersion, setBotSeenVersion] = useState(0)
+  const splitRef = useRef<HTMLDivElement | null>(null)
   const sidebarTab = props.sidebarTab ?? localSidebarTab
 
   useEffect(() => subscribeHostSeenSeq(() => setHostSeenVersion(version => version + 1)), [])
@@ -306,159 +307,164 @@ export function Sidebar(props: SidebarProps): ReactNode {
         <span>搜索或运行命令…</span>
         <kbd>{MOD}K</kbd>
       </button>
-      <div
-        className="side-tabs"
-        role="tablist"
-        aria-label="侧栏视图"
-        onKeyDown={event => {
-          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-          event.preventDefault()
-          const next: SidebarTab = sidebarTab === 'scenarios' ? 'hosts' : 'scenarios'
-          setSidebarTab(next)
-          event.currentTarget
-            .querySelector<HTMLButtonElement>(`#sidebar-tab-${next}`)
-            ?.focus()
-        }}
-      >
-        <button
-          type="button"
-          role="tab"
-          id="sidebar-tab-scenarios"
-          aria-selected={sidebarTab === 'scenarios'}
-          aria-controls="sidebar-panel-scenarios"
-          tabIndex={sidebarTab === 'scenarios' ? 0 : -1}
-          className={`side-tab${sidebarTab === 'scenarios' ? ' on' : ''}`}
-          onClick={() => setSidebarTab('scenarios')}
-        >
-          <span>Scenario</span>
-          {botQueue.actionCount > 0 ? (
-            <span className="tq-badge warn" title={`${botQueue.actionCount} 个 Bot 待拍板`}>
-              {botQueue.actionCount}
-            </span>
-          ) : botQueue.unreadCount > 0 ? (
-            <span className="tq-badge unread" title={`${botQueue.unreadCount} 个 Bot 有新回复`}>
-              {botQueue.unreadCount}
-            </span>
-          ) : botQueue.runningCount > 0 ? (
-            <span className="tq-cnt" title={`${botQueue.runningCount} 个 Bot 运行中`}>
-              {botQueue.runningCount}
-            </span>
-          ) : null}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          id="sidebar-tab-hosts"
-          aria-selected={sidebarTab === 'hosts'}
-          aria-controls="sidebar-panel-hosts"
-          tabIndex={sidebarTab === 'hosts' ? 0 : -1}
-          className={`side-tab${sidebarTab === 'hosts' ? ' on' : ''}`}
-          onClick={() => setSidebarTab('hosts')}
-        >
-          <span>Host</span>
-          {hostQueue.actionCount > 0 ? (
-            <span className="tq-badge warn" title={`${hostQueue.actionCount} 个 Host Agent 待拍板或审阅`}>
-              {hostQueue.actionCount}
-            </span>
-          ) : hostQueue.respondCount > 0 ? (
-            <span className="tq-badge unread" title={`${hostQueue.respondCount} 个 Host Agent 有新回复或异常`}>
-              {hostQueue.respondCount}
-            </span>
-          ) : hostQueue.runningCount > 0 ? (
-            <span className="tq-cnt" title={`${hostQueue.runningCount} 个 Host Agent 思考中`}>
-              {hostQueue.runningCount}
-            </span>
-          ) : null}
-          {updatableDevices.length > 0 ? (
-            <span
-              className="side-tab-dot"
-              title={`有 ${updatableDevices.length} 台设备可更新`}
-              aria-label={`${updatableDevices.length} 台设备可更新`}
-            />
-          ) : null}
-        </button>
-      </div>
-      <SidebarAttentionInbox
-        items={effectiveAttention}
-        canWrite={props.canWrite}
-        {...(props.canManageWorkspace !== undefined
-          ? { canManageWorkspace: props.canManageWorkspace }
-          : {})}
-        {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
-        {...(props.onCreateTask !== undefined ? { onCreateTask: props.onCreateTask } : {})}
-        {...(props.onActivateProjectChat !== undefined
-          ? { onActivateProjectChat: props.onActivateProjectChat }
-          : {})}
-        onActivateProject={props.onActivateProject}
-        {...(props.onActivateDevice !== undefined
-          ? { onActivateDevice: props.onActivateDevice }
-          : {})}
-        {...(props.onOpenWorkspaceSettings !== undefined
-          ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
-          : {})}
-        {...(props.onApproveProposal !== undefined
-          ? { onApproveProposal: props.onApproveProposal }
-          : {})}
-        {...(props.onRejectProposal !== undefined
-          ? { onRejectProposal: props.onRejectProposal }
-          : {})}
-        {...(props.onApproveJoinRequest !== undefined
-          ? { onApproveJoinRequest: props.onApproveJoinRequest }
-          : {})}
-        {...(props.onRejectJoinRequest !== undefined
-          ? { onRejectJoinRequest: props.onRejectJoinRequest }
-          : {})}
-      />
-      <div className="side-body">
-        <div
-          id="sidebar-panel-scenarios"
-          role="tabpanel"
-          aria-labelledby="sidebar-tab-scenarios"
-          className="side-panel"
-          hidden={sidebarTab !== 'scenarios'}
-        >
-          <SidebarBotQueue
-            queue={botQueue}
-            active={props.active}
-            now={props.now}
-            canWrite={props.canWrite}
-            onActivateBot={botId => props.onActivateBot?.(botId)}
-            {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
-          />
+      <div className="side-split" ref={splitRef}>
+        <div className="side-upper">
+          <div
+            className="side-tabs"
+            role="tablist"
+            aria-label="侧栏视图"
+            onKeyDown={event => {
+              if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+              event.preventDefault()
+              const next: SidebarTab = sidebarTab === 'scenarios' ? 'hosts' : 'scenarios'
+              setSidebarTab(next)
+              event.currentTarget
+                .querySelector<HTMLButtonElement>(`#sidebar-tab-${next}`)
+                ?.focus()
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              id="sidebar-tab-scenarios"
+              aria-selected={sidebarTab === 'scenarios'}
+              aria-controls="sidebar-panel-scenarios"
+              tabIndex={sidebarTab === 'scenarios' ? 0 : -1}
+              className={`side-tab${sidebarTab === 'scenarios' ? ' on' : ''}`}
+              onClick={() => setSidebarTab('scenarios')}
+            >
+              <span>Scenario</span>
+              {botQueue.actionCount > 0 ? (
+                <span className="tq-badge warn" title={`${botQueue.actionCount} 个 Bot 待拍板`}>
+                  {botQueue.actionCount}
+                </span>
+              ) : botQueue.unreadCount > 0 ? (
+                <span className="tq-badge unread" title={`${botQueue.unreadCount} 个 Bot 有新回复`}>
+                  {botQueue.unreadCount}
+                </span>
+              ) : botQueue.runningCount > 0 ? (
+                <span className="tq-cnt" title={`${botQueue.runningCount} 个 Bot 运行中`}>
+                  {botQueue.runningCount}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="sidebar-tab-hosts"
+              aria-selected={sidebarTab === 'hosts'}
+              aria-controls="sidebar-panel-hosts"
+              tabIndex={sidebarTab === 'hosts' ? 0 : -1}
+              className={`side-tab${sidebarTab === 'hosts' ? ' on' : ''}`}
+              onClick={() => setSidebarTab('hosts')}
+            >
+              <span>Host</span>
+              {hostQueue.actionCount > 0 ? (
+                <span className="tq-badge warn" title={`${hostQueue.actionCount} 个 Host Agent 待拍板或审阅`}>
+                  {hostQueue.actionCount}
+                </span>
+              ) : hostQueue.respondCount > 0 ? (
+                <span className="tq-badge unread" title={`${hostQueue.respondCount} 个 Host Agent 有新回复或异常`}>
+                  {hostQueue.respondCount}
+                </span>
+              ) : hostQueue.runningCount > 0 ? (
+                <span className="tq-cnt" title={`${hostQueue.runningCount} 个 Host Agent 思考中`}>
+                  {hostQueue.runningCount}
+                </span>
+              ) : null}
+              {updatableDevices.length > 0 ? (
+                <span
+                  className="side-tab-dot"
+                  title={`有 ${updatableDevices.length} 台设备可更新`}
+                  aria-label={`${updatableDevices.length} 台设备可更新`}
+                />
+              ) : null}
+            </button>
+          </div>
+          <div className="side-body">
+            <div
+              id="sidebar-panel-scenarios"
+              role="tabpanel"
+              aria-labelledby="sidebar-tab-scenarios"
+              className="side-panel"
+              hidden={sidebarTab !== 'scenarios'}
+            >
+              <SidebarBotQueue
+                queue={botQueue}
+                active={props.active}
+                now={props.now}
+                canWrite={props.canWrite}
+                onActivateBot={botId => props.onActivateBot?.(botId)}
+                {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+              />
+            </div>
+            <div
+              id="sidebar-panel-hosts"
+              role="tabpanel"
+              aria-labelledby="sidebar-tab-hosts"
+              className="side-panel"
+              hidden={sidebarTab !== 'hosts'}
+            >
+              <SidebarHostQueue
+                queue={hostQueue}
+                active={props.active}
+                {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
+                connection={props.connection}
+                now={props.now}
+                canWrite={props.canWrite}
+                newDeviceIds={props.newDeviceIds}
+                updates={props.updates}
+                ackedUpdates={props.ackedUpdates}
+                availableVersionFor={availableFor}
+                updatableDevices={updatableDevices}
+                orphans={props.orphans}
+                {...(props.onActivateDevice === undefined
+                  ? {}
+                  : { onActivateDevice: props.onActivateDevice })}
+                onActivateProject={props.onActivateProject}
+                onClearNew={props.onClearNew}
+                onOpenFolder={props.onOpenFolder}
+                onDeviceInfo={props.onDeviceInfo}
+                onDeviceMenu={props.onDeviceMenu}
+                onDeviceUpdate={props.onDeviceUpdate}
+                onAddDevice={props.onAddDevice}
+                onUnsupported={props.onUnsupported}
+              />
+            </div>
+          </div>
         </div>
-        <div
-          id="sidebar-panel-hosts"
-          role="tabpanel"
-          aria-labelledby="sidebar-tab-hosts"
-          className="side-panel"
-          hidden={sidebarTab !== 'hosts'}
-        >
-          <SidebarHostQueue
-            queue={hostQueue}
-            active={props.active}
-            {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
-            connection={props.connection}
-            now={props.now}
-            canWrite={props.canWrite}
-            newDeviceIds={props.newDeviceIds}
-            updates={props.updates}
-            ackedUpdates={props.ackedUpdates}
-            availableVersionFor={availableFor}
-            updatableDevices={updatableDevices}
-            orphans={props.orphans}
-            {...(props.onActivateDevice === undefined
-              ? {}
-              : { onActivateDevice: props.onActivateDevice })}
-            onActivateProject={props.onActivateProject}
-            onClearNew={props.onClearNew}
-            onOpenFolder={props.onOpenFolder}
-            onDeviceInfo={props.onDeviceInfo}
-            onDeviceMenu={props.onDeviceMenu}
-            onDeviceUpdate={props.onDeviceUpdate}
-            onAddDevice={props.onAddDevice}
-            onUnsupported={props.onUnsupported}
-          />
-        </div>
+        <SidebarAttentionInbox
+          items={effectiveAttention}
+          canWrite={props.canWrite}
+          splitContainerRef={splitRef}
+          {...(props.canManageWorkspace !== undefined
+            ? { canManageWorkspace: props.canManageWorkspace }
+            : {})}
+          {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
+          {...(props.onCreateTask !== undefined ? { onCreateTask: props.onCreateTask } : {})}
+          {...(props.onActivateProjectChat !== undefined
+            ? { onActivateProjectChat: props.onActivateProjectChat }
+            : {})}
+          onActivateProject={props.onActivateProject}
+          {...(props.onActivateDevice !== undefined
+            ? { onActivateDevice: props.onActivateDevice }
+            : {})}
+          {...(props.onOpenWorkspaceSettings !== undefined
+            ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
+            : {})}
+          {...(props.onApproveProposal !== undefined
+            ? { onApproveProposal: props.onApproveProposal }
+            : {})}
+          {...(props.onRejectProposal !== undefined
+            ? { onRejectProposal: props.onRejectProposal }
+            : {})}
+          {...(props.onApproveJoinRequest !== undefined
+            ? { onApproveJoinRequest: props.onApproveJoinRequest }
+            : {})}
+          {...(props.onRejectJoinRequest !== undefined
+            ? { onRejectJoinRequest: props.onRejectJoinRequest }
+            : {})}
+        />
       </div>
       <div className="sfoot">
         <Button onClick={props.onAddDevice} disabled={!props.canWrite}>
