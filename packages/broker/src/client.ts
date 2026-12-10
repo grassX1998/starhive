@@ -228,6 +228,7 @@ export class BrokerClient {
     this.runtime.setWorkspaceAgentConfig(this.zh.workspaceAgentConfig)
 
     this.localProjects?.onChange(projects => {
+      this.services.hostAgent?.invalidateProjectVcsCache()
       this.runtime.fanoutProjectsChanged(projects)
       if (this.hasFeature('mesh.v1')) {
         this.transport.sendEvent('projects.changed', { projects })

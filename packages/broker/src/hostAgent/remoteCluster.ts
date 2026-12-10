@@ -148,6 +148,7 @@ export class HostRemoteCluster {
   get selfHostname(): string { return this.deps.getSelfHostname() }
   get selfRole(): PeerEffectiveRole { return this.deps.getSelfRole?.() ?? 'root' }
   canDispatchRemoteWrite(): boolean { return isTrustedRole(this.selfRole) }
+  private canProbePeerOverview(): boolean { return isTrustedRole(this.selfRole) }
 
   invalidatePeerCache(deviceId: string): void {
     this.overviewCache.delete(deviceId)
@@ -203,8 +204,9 @@ export class HostRemoteCluster {
     summary: DeviceSummary,
     force = false,
   ): Promise<CachedPeerOverview | null> {
-    const nowMs = this.now().getTime()
     const cached = this.overviewCache.get(summary.deviceId)
+    if (!this.canProbePeerOverview()) return cached ?? null
+    const nowMs = this.now().getTime()
     if (!force && cached !== undefined && nowMs - cached.fetchedAt < OVERVIEW_CACHE_TTL_MS) {
       return cached
     }
@@ -331,9 +333,9 @@ export class HostRemoteCluster {
 
   async listDevices(
     includeOffline = true,
-    opts?: { backgroundRefresh?: boolean },
+    opts?: { backgroundRefresh?: boolean; localBoard?: HostAgentStateBoard },
   ): Promise<HostAgentDeviceOverview[]> {
-    const localBoard = await this.deps.getLocalDeviceBoard()
+    const localBoard = opts?.localBoard ?? (await this.deps.getLocalDeviceBoard())
     const selfSummary = this.deps.getSelfSummary?.()
     const selfRole = this.selfRole
     const selfEngines = extractEngines(selfSummary)
@@ -358,6 +360,7 @@ export class HostRemoteCluster {
 
     const summaries = pool.listSummaries()
     const selfCanWrite = this.canDispatchRemoteWrite()
+    const canProbeOverview = this.canProbePeerOverview()
     const backgroundRefresh = opts?.backgroundRefresh === true
     const nowMs = this.now().getTime()
     const peers = await Promise.all(
@@ -366,18 +369,13 @@ export class HostRemoteCluster {
         if (!online && !includeOffline) return null
         let ov: CachedPeerOverview | null = null
         if (online) {
-          if (backgroundRefresh) {
+          if (!canProbeOverview) {
+            ov = this.overviewCache.get(summary.deviceId) ?? null
+          } else if (backgroundRefresh) {
             ov = this.overviewCache.get(summary.deviceId) ?? null
             const stale = ov === null || nowMs - ov.fetchedAt >= OVERVIEW_CACHE_TTL_MS
-            const canProbe =
-              pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1') ||
-              pool.hasFeature(summary.deviceId, 'mesh.v1')
-            if (
-              stale &&
-              canProbe &&
-              !this.isOverviewInCooldown(summary.deviceId, nowMs) &&
-              !this.overviewInflight.has(summary.deviceId)
-            ) {
+            const canProbe = pool.hasFeature(summary.deviceId, 'hostAgent.remote.v1') || pool.hasFeature(summary.deviceId, 'mesh.v1')
+            if (stale && canProbe && !this.isOverviewInCooldown(summary.deviceId, nowMs) && !this.overviewInflight.has(summary.deviceId)) {
               this.triggerBackgroundOverviewRefresh(pool, summary, ov)
             }
           } else {

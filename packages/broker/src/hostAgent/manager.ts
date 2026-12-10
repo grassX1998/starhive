@@ -29,6 +29,7 @@ import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrch
 import { HostAgentLifecycle, type HostAgentDrainOptions } from './recovery.js'
 import { createRemoteCoordinatorForManager, type HostRemoteBridgeOptions, type HostRemoteCoordinator } from './remoteCoordinator.js'
 import { dispatchHostAgentRpc, type HostCronBridge } from './rpcDispatch.js'
+import { CoalescedBroadcaster, type SharedStateBoardCache } from './stateBoardCache.js'
 import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
@@ -76,6 +77,8 @@ export interface HostAgentManagerOptions {
   stateDir?: string
   botContext?: HostAgentBotContext
   listActiveScenarioBotIds?: () => ReadonlySet<string>
+  sharedBoardCache?: SharedStateBoardCache
+  broadcastDebounceMs?: number
 }
 
 export class HostAgentManager {
@@ -99,6 +102,7 @@ export class HostAgentManager {
   private readonly failedTurns: FailedHostTurnStore
   private readonly pendingSeqs = new HostPendingSeqs()
   private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
+  private readonly stateBroadcaster: CoalescedBroadcaster
   private abortGeneration = 0
   private activeTurnPromise: Promise<unknown> | null = null
   private readonly now: () => Date
@@ -130,8 +134,9 @@ export class HostAgentManager {
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
       checkArchiveOwnership: (meta, origin) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
-      ...(botOwnership !== undefined ? { botOwnership } : {}), now: this.now,
+      ...(botOwnership !== undefined ? { botOwnership } : {}), ...(options.sharedBoardCache !== undefined ? { sharedBoardCache: options.sharedBoardCache } : {}), now: this.now,
     })
+    this.stateBroadcaster = new CoalescedBroadcaster(() => this.broadcastDeviceStateNow(), options.broadcastDebounceMs, () => this.now().getTime())
     this.remote = createRemoteCoordinatorForManager({
       brokerRoot: options.brokerRoot, ...(sd ? { stateDir: sd } : {}), hostname: options.hostname ?? 'local', store: this.store,
       taskBridge: this.taskBridge, confirmations: this.confirmations, listManagedProjects: options.listManagedProjects,
@@ -206,27 +211,21 @@ export class HostAgentManager {
   onAgentConfigApplied(): void { this.lifecycle.onAgentConfigApplied() }
   recoverPending(): Promise<number> { return this.lifecycle.recoverPending() }
   beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.idleCompressor.cancel(); this.lifecycle.beginDrain(reason) }
-  drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.idleCompressor.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); return Promise.all([this.lifecycle.drainAndStop(opts), waitForDeviceWorkspaceWarmup(this.options.brokerRoot)]).then(() => undefined) }
+  drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.stateBroadcaster.stop(); this.idleCompressor.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); return Promise.all([this.lifecycle.drainAndStop(opts), waitForDeviceWorkspaceWarmup(this.options.brokerRoot)]).then(() => undefined) }
+  invalidateStateBoardCache(): void { this.taskBridge.invalidateStateBoardCache() }
+  invalidateProjectVcsCache(projectPath?: string): void { this.taskBridge.invalidateProjectVcsCache(projectPath) }
 
   private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void { this.options.publishEvent({ hostId, scope, event }) }
-  private isManagedProject(projectPath: string): boolean {
-    return this.options.listManagedProjects().map(normalizeProjectPath).includes(normalizeProjectPath(projectPath))
-  }
+  private isManagedProject(projectPath: string): boolean { return this.options.listManagedProjects().map(normalizeProjectPath).includes(normalizeProjectPath(projectPath)) }
   private assertManagedScope(scope: HostAgentScope): HostAgentScope {
     if (scope.kind === 'device') return DEVICE_HOST_SCOPE
     const norm = normalizeProjectPath(scope.projectPath)
     if (!this.isManagedProject(norm)) throw new Error(`项目路径 "${norm}" 不在当前设备已托管项目白名单中`)
     return { kind: 'project', projectPath: norm }
   }
-  private projectFilterFor(scope: HostAgentScope): string | undefined {
-    return scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
-  }
-  private ensureDeviceMeta(): HostAgentMetaRecord {
-    return this.store.ensureMeta(DEVICE_HOST_SCOPE, this.now().toISOString(), this.options.hostname)
-  }
-  private buildSummary(meta: HostAgentMetaRecord, existingBoard?: HostAgentStateBoard, projectFilter?: string): Promise<HostAgentSummary> {
-    return buildDeviceHostSummary(this.helperDeps(), meta, existingBoard, projectFilter)
-  }
+  private projectFilterFor(scope: HostAgentScope): string | undefined { return scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined }
+  private ensureDeviceMeta(): HostAgentMetaRecord { return this.store.ensureMeta(DEVICE_HOST_SCOPE, this.now().toISOString(), this.options.hostname) }
+  private buildSummary(meta: HostAgentMetaRecord, existingBoard?: HostAgentStateBoard, projectFilter?: string): Promise<HostAgentSummary> { return buildDeviceHostSummary(this.helperDeps(), meta, existingBoard, projectFilter) }
 
   /** 单机单 Host Agent：仅返回本设备唯一 device:self 实例。 */
   async listAgents(): Promise<HostAgentListResponse> {
@@ -418,12 +417,13 @@ export class HostAgentManager {
     if (targetDeviceId !== undefined && targetDeviceId !== this.remote.selfDeviceId && this.remote.cluster.canDispatchRemoteWrite()) {
       await this.remote.cluster.setRemoteConfirmationState(targetDeviceId, { chatId, state: 'resolved' }).catch(() => undefined)
     }
-    if (dismissed) await this.broadcastDeviceState()
+    if (dismissed) { this.taskBridge.invalidateStateBoardCache(); await this.broadcastDeviceState() }
     return { dismissed }
   }
 
   createProposal(input: CreateProposalInput): HostProposal | null {
     const scope = this.assertManagedScope(input.scope)
+    this.taskBridge.invalidateStateBoardCache()
     return createDeviceProposal({ ...this.helperDeps(), publishControlEvent: ev => this.eventBus.publish(ev) }, input, scope)
   }
 
@@ -435,16 +435,17 @@ export class HostAgentManager {
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
   async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean }): Promise<HostAgentProposalApproveResponse> {
-    this.assertManagedScope(input.scope)
+    this.assertManagedScope(input.scope); this.taskBridge.invalidateStateBoardCache()
     return approveDeviceProposal(this.helperDeps(), input)
   }
 
   async rejectProposal(input: { scope: HostAgentScope; proposalId: string; reason?: string; dismissPermanently?: boolean }): Promise<HostAgentProposalRejectResponse> {
-    this.assertManagedScope(input.scope)
+    this.assertManagedScope(input.scope); this.taskBridge.invalidateStateBoardCache()
     return rejectDeviceProposal(this.helperDeps(), input)
   }
 
-  private async broadcastDeviceState(): Promise<void> {
+  private broadcastDeviceState(): Promise<void> { return this.stopped ? Promise.resolve() : this.stateBroadcaster.schedule() }
+  private async broadcastDeviceStateNow(): Promise<void> {
     if (this.stopped) return
     const meta = this.ensureDeviceMeta()
     const board = await this.remote.buildEnrichedBoard(DEVICE_HOST_SCOPE)
@@ -454,10 +455,9 @@ export class HostAgentManager {
 
   onChatEvent(body: BrokerEvtBody<'chat.event'>): void {
     if (this.stopped) return
+    this.taskBridge.invalidateStateBoardCache()
     forwardChatEventToDeviceHost({
-      ...this.helperDeps(),
-      brokerRoot: this.options.brokerRoot,
-      summaryTracker: this.chatSummaryTracker,
+      ...this.helperDeps(), brokerRoot: this.options.brokerRoot, summaryTracker: this.chatSummaryTracker,
       ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
       isManagedProject: p => this.isManagedProject(p),
       publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
@@ -466,16 +466,15 @@ export class HostAgentManager {
 
   onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): void {
     if (this.stopped) return
-    notifyTriggersFromRemoteStatus(this.triggers, chatId, status)
+    this.taskBridge.invalidateStateBoardCache(); notifyTriggersFromRemoteStatus(this.triggers, chatId, status)
     forwardRemoteStatusToDeviceHost({
-      ...this.helperDeps(),
-      isManagedProject: p => this.isManagedProject(p),
+      ...this.helperDeps(), isManagedProject: p => this.isManagedProject(p),
       publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)
   }
 
-  broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
+  broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
 
   publishControlEvent(event: HostControlEvent): void {
     if (this.stopped) return
@@ -512,7 +511,7 @@ export class HostAgentManager {
         ...(o.getGit !== undefined ? { getGit: o.getGit } : {}),
         ...(o.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: o.getWorkspaceAgentConfig } : {}),
         ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
-        onProjectRegistered: () => this.broadcastDeviceState(), getCronBridge: () => o.getCronBridge?.() ?? null,
+        onProjectRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() }, getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
         configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}),
       }, hooks),
@@ -643,5 +642,5 @@ export class HostAgentManager {
     )
   }
 
-  stop(): void { this.triggers.stop(); this.idleCompressor.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }
+  stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }
 }

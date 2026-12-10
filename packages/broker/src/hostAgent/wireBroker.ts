@@ -21,6 +21,7 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
+import type { SharedStateBoardCache } from './stateBoardCache.js'
 import { normalizeProjectPath } from './store.js'
 
 export interface CreateBrokerHostAgentInput {
@@ -40,6 +41,7 @@ export interface CreateBrokerHostAgentInput {
   sendEvent: (op: 'hostAgent.event', body: BrokerEvtBody<'hostAgent.event'>) => boolean
   onFanoutHostAgentEvent?: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
   remote?: HostRemoteBridgeOptions
+  sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   logger: Logger
 }
@@ -100,6 +102,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       return hubSent || peerSent
     },
     ...(input.remote !== undefined ? { remote: input.remote } : {}),
+    ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
     ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
     getCronBridge: () => cronRef,
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
