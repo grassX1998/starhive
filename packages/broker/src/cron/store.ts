@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  HOST_BOT_ID_PREFIX,
   cronJobSchema,
   cronRunRecordSchema,
   type CronJob,
@@ -72,7 +73,7 @@ export class CronStore {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 })
   }
 
-  listJobs(scope?: HostAgentScope): CronJob[] {
+  listJobs(scope?: HostAgentScope, botId?: string): CronJob[] {
     if (!existsSync(this.jobsPath)) return []
     let raw: unknown
     try {
@@ -81,13 +82,14 @@ export class CronStore {
       return []
     }
     if (!Array.isArray(raw)) return []
-    // 单机模式：scope 为 undefined 或 device 时返回本机全部（设备级 + 所有托管项目）定时任务
+    // 单机模式：scope 为 undefined 或 device 时返回匹配 botId 的全部（设备级 + 所有托管项目）定时任务
     const filterHostId =
       scope !== undefined && scope.kind === 'project' ? hostIdForScope(normalizeScope(scope)) : null
     const out: CronJob[] = []
     for (const item of raw) {
       const parsed = cronJobSchema.safeParse(item)
       if (!parsed.success) continue
+      if (botId !== undefined && parsed.data.botId !== botId) continue
       if (filterHostId !== null && hostIdForScope(parsed.data.scope) !== filterHostId) continue
       out.push(parsed.data)
     }
@@ -107,9 +109,14 @@ export class CronStore {
     input: CronJobUpsertInput,
     now: Date,
     callerScope?: HostAgentScope,
+    callerBotId?: string,
   ): CronJob {
     const scope = normalizeScope(input.scope)
     assertCronOwnedByScope(scope, callerScope)
+    if (callerBotId !== undefined && input.botId !== undefined && input.botId !== callerBotId) {
+      throw new Error('权限拒绝：不允许跨 Bot 创建或修改其他 Scenario Bot 的定时任务')
+    }
+    const effectiveBotId = callerBotId ?? input.botId
     if (
       scope.kind === 'project' &&
       this.isManagedProject !== undefined &&
@@ -138,12 +145,17 @@ export class CronStore {
     if (existingIdx >= 0) {
       const prev = jobs[existingIdx]!
       assertCronOwnedByScope(prev.scope, callerScope)
+      if (callerBotId !== undefined && prev.botId !== callerBotId) {
+        throw new Error('权限拒绝：不允许跨 Bot 修改其他 Scenario Bot 的定时任务')
+      }
       if (hostIdForScope(prev.scope) !== hostIdForScope(scope)) {
         throw new Error('不允许修改已有定时任务的所属作用域，请删除后新建')
       }
+      const nextBotId = effectiveBotId ?? prev.botId
       // 显式重建字段，允许清除可选的 description / gate
       const updated = cronJobSchema.parse({
         id: prev.id,
+        ...(nextBotId !== undefined ? { botId: nextBotId } : {}),
         scope: prev.scope,
         name: input.name,
         ...(input.description !== undefined ? { description: input.description } : {}),
@@ -175,6 +187,7 @@ export class CronStore {
 
     const created = cronJobSchema.parse({
       id: input.id ?? `cron-${randomUUID().slice(0, 8)}`,
+      ...(effectiveBotId !== undefined ? { botId: effectiveBotId } : {}),
       scope,
       name: input.name,
       ...(input.description !== undefined ? { description: input.description } : {}),
@@ -212,10 +225,14 @@ export class CronStore {
     enabled: boolean,
     now: Date,
     callerScope?: HostAgentScope,
+    callerBotId?: string,
   ): CronJob {
     const existing = this.getJob(jobId)
     if (existing === null) throw new Error(`未找到定时任务：${jobId}`)
     assertCronOwnedByScope(existing.scope, callerScope)
+    if (callerBotId !== undefined && existing.botId !== callerBotId) {
+      throw new Error('权限拒绝：不允许跨 Bot 启停其他 Scenario Bot 的定时任务')
+    }
     const nextRunAt =
       enabled && existing.trigger.kind === 'schedule'
         ? (computeNextRunAt(existing.trigger.expr, now, existing.trigger.timezone) ?? undefined)
@@ -236,15 +253,56 @@ export class CronStore {
     return updated
   }
 
-  deleteJob(jobId: string, callerScope?: HostAgentScope): HostAgentScope | null {
+  deleteJob(
+    jobId: string,
+    callerScope?: HostAgentScope,
+    callerBotId?: string,
+  ): HostAgentScope | null {
     const jobs = this.listJobs()
     const idx = jobs.findIndex(j => j.id === jobId)
     if (idx === -1) return null
     const target = jobs[idx]!
     assertCronOwnedByScope(target.scope, callerScope)
+    if (callerBotId !== undefined && target.botId !== callerBotId) {
+      throw new Error('权限拒绝：不允许跨 Bot 删除其他 Scenario Bot 的定时任务')
+    }
     jobs.splice(idx, 1)
     this.saveJobs(jobs)
     return target.scope
+  }
+
+  /**
+   * 幂等迁移存量未归属（无 `botId` 或仍挂在 `bot:host:*`）的定时任务到对应 Scenario Bot 或 `bot:starhive`。
+   */
+  migrateUnassignedJobs(
+    resolveBotId: (job: CronJob) => string,
+    now = new Date(),
+  ): { migratedCount: number; assignments: Array<{ jobId: string; botId: string }> } {
+    const jobs = this.listJobs()
+    if (jobs.length === 0) return { migratedCount: 0, assignments: [] }
+    const nowIso = now.toISOString()
+    const assignments: Array<{ jobId: string; botId: string }> = []
+    let changed = false
+
+    const nextJobs = jobs.map(job => {
+      if (job.botId !== undefined && !job.botId.startsWith(HOST_BOT_ID_PREFIX)) {
+        return job
+      }
+      const assignedBotId = resolveBotId(job)
+      if (assignedBotId === job.botId) return job
+      changed = true
+      assignments.push({ jobId: job.id, botId: assignedBotId })
+      return cronJobSchema.parse({
+        ...job,
+        botId: assignedBotId,
+        updatedAt: nowIso,
+      })
+    })
+
+    if (changed) {
+      this.saveJobs(nextJobs)
+    }
+    return { migratedCount: assignments.length, assignments }
   }
 
   private readAllRuns(): CronRunRecord[] {
@@ -288,14 +346,22 @@ export class CronStore {
     }
   }
 
-  listRuns(scope?: HostAgentScope, limit = 50): CronRunRecord[] {
+  listRuns(scope?: HostAgentScope, limit = 50, botId?: string): CronRunRecord[] {
     const all = this.readAllRuns()
     const filterHostId =
       scope !== undefined && scope.kind === 'project' ? hostIdForScope(normalizeScope(scope)) : null
-    const filtered =
-      filterHostId === null
-        ? all
-        : all.filter(item => hostIdForScope(item.scope) === filterHostId)
+    const jobBotMap =
+      botId !== undefined
+        ? new Map(this.listJobs().map(j => [j.id, j.botId] as const))
+        : null
+    const filtered = all.filter(item => {
+      if (botId !== undefined) {
+        const ownerBotId = item.botId ?? jobBotMap?.get(item.jobId)
+        if (ownerBotId !== botId) return false
+      }
+      if (filterHostId !== null && hostIdForScope(item.scope) !== filterHostId) return false
+      return true
+    })
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(Math.floor(limit), MAX_RUN_RECORDS)) : 50
     return filtered.slice(-safeLimit)
   }

@@ -66,7 +66,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
         decisions={[]}
         pendingConfirmations={[]}
         pendingProposals={[]}
-        enabledCrons={2}
         deviceOps={deviceOps}
         onSelectProjectFilter={onSelectProjectFilter}
         onEnterProject={onEnterProject}
@@ -136,7 +135,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
         decisions={[]}
         pendingConfirmations={[]}
         pendingProposals={[]}
-        enabledCrons={0}
         deviceOps={{
           connectionPhase: 'open',
           canWrite: true,
@@ -185,7 +183,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
         decisions={[]}
         pendingConfirmations={[]}
         pendingProposals={[]}
-        enabledCrons={0}
         deviceOps={{
           connectionPhase: 'open',
           canWrite: true,

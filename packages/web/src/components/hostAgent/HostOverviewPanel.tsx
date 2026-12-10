@@ -31,8 +31,6 @@ import styles from './HostWorkspace.module.css'
 export type HostCanvasTabId =
   | 'overview'
   | 'memory'
-  | 'crons'
-  | `cron:${string}`
   | `proposal:${string}`
   | `task:${string}`
 
@@ -75,7 +73,6 @@ export interface HostOverviewPanelProps {
   decisions: readonly HostAgentPendingDecision[]
   pendingConfirmations: readonly HostAgentTaskConfirmation[]
   pendingProposals: readonly HostProposal[]
-  enabledCrons: number
   deviceOps?: HostDeviceOperations
   onSelectProjectFilter?: (projectPath: string | null) => void
   onEnterProject?: (projectPath: string) => void
@@ -282,13 +279,6 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
           <div className={styles.overviewBig}>{props.pendingProposals.length}</div>
           <div className={styles.overviewHint}>点选提案可在此展开完整 Markdown 方案</div>
         </div>
-        <div className={styles.docSec}>
-          <h4 className={styles.docSecTitle}>启用中的定时任务</h4>
-          <div className={`${styles.overviewBig} ${props.enabledCrons > 0 ? styles.kpiOk : ''}`}>
-            {props.enabledCrons}
-          </div>
-          <div className={styles.overviewHint}>覆盖本机与各托管项目，提案先行</div>
-        </div>
       </div>
 
       {isDeviceScope || mergedProjects.length > 0 ? (
@@ -378,7 +368,6 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
                         · 待确认 {item.attention}
                       </span>
                       <span>· 提案 {item.pendingProposals}</span>
-                      <span>· 定时任务 {item.enabledCrons}</span>
                     </div>
 
                     <div className={styles.projCardActs}>
@@ -510,10 +499,10 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
             className={styles.btn}
             onClick={() => {
               props.onOpenGovernance()
-              props.onSelectTab('crons')
+              props.onSelectTab('memory')
             }}
           >
-            配置定时任务与上下文压缩
+            长期记忆与上下文压缩
           </button>
         </div>
       </div>

@@ -54,6 +54,8 @@ export interface HostAgentViewProps {
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
+  /** 仅 Scenario Bot 视图开放头部定时任务快捷入口；Host Device 视图彻底隐藏。 */
+  showCronMenu?: boolean
   onOpenGovernance?: (target: 'crons' | 'memory') => void
   deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
@@ -408,17 +410,15 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onToggleMenu={() => setMenuOpen(open => !open)}
           onCloseMenu={() => setMenuOpen(false)}
           menuRef={menuRef}
-          enabledCronsCount={enabledCronsCount}
-          cronsCount={state.crons.length}
+          {...(props.showCronMenu === true ? {
+            enabledCronsCount, cronsCount: state.crons.length,
+            onOpenCrons: () => { if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') },
+          } : {})}
           memoryConfigured={state.memoryDraft.trim().length > 0}
           proposalsCount={state.proposals.length}
           estimatedTokens={state.summary?.compression.estimatedTokens ?? 0}
           hardBudgetTokens={state.summary?.compression.hardBudgetTokens ?? 24000}
           clusterDevices={state.board?.clusterDevices ?? []}
-          onOpenCrons={() => {
-            if (props.onOpenGovernance) props.onOpenGovernance('crons')
-            else setExtrasModal('crons')
-          }}
           onOpenMemory={() => {
             if (props.onOpenGovernance) props.onOpenGovernance('memory')
             else setExtrasModal('memory')
