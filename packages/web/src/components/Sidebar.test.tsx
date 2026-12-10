@@ -425,4 +425,125 @@ describe('Sidebar：Scenario | Host 导航', () => {
     fireEvent.click(within(queue).getByText('alpha-box'))
     expect(onActivateDevice).toHaveBeenCalledWith('d-1')
   })
+
+  it('Bot 列表卡片按归属展示托管中任务数、运行态呼吸灯与待拍板叠加提示，0 任务或离线时不冗余展示', () => {
+    window.localStorage.clear()
+    const onlineDev = makeDevice({ deviceId: 'd-1', hostname: 'alpha-box', status: 'online' })
+    const offlineDev = makeDevice({ deviceId: 'd-2', hostname: 'beta-box', status: 'offline' })
+    const starhiveBot = createGenesisStarhiveBot('d-1')
+    const baseBot = (id: string, name: string, hostDeviceId = 'd-1'): BotDefinition => ({
+      ...starhiveBot,
+      id,
+      kind: 'scenario',
+      name,
+      avatar: '🧭',
+      description: `${name} 场景`,
+      personaPrompt: '',
+      hostDeviceId,
+      scope: { mode: 'scoped' },
+    })
+    const runBot = baseBot('bot:scn_run', '研发 Bot')
+    const idleBot = baseBot('bot:scn_idle', '巡检 Bot')
+    const zeroBot = baseBot('bot:scn_zero', '空闲 Bot')
+    const offlineBot = baseBot('bot:scn_off', '离线 Bot', 'd-2')
+
+    const makeSummary = (
+      hostId: string,
+      title: string,
+      overrides: Partial<HostAgentSummary> = {},
+    ): HostAgentSummary => ({
+      hostId,
+      scope: { kind: 'device' },
+      title,
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 0,
+      runningTasksCount: 0,
+      pendingDecisionsCount: 0,
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 80000,
+        hardBudgetTokens: 120000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 1,
+      previewText: `${title} 最近消息`,
+      updatedAt: '2026-12-10T09:00:00.000Z',
+      ...overrides,
+    })
+
+    render(
+      <Sidebar
+        {...makeProps(onlineDev, {
+          devices: [onlineDev, offlineDev],
+          groups: [makeGroups(onlineDev), makeGroups(offlineDev)],
+          bots: [starhiveBot, runBot, idleBot, zeroBot, offlineBot],
+          botSummaries: {
+            [STARHIVE_BOT_ID]: makeSummary(STARHIVE_BOT_ID, 'Starhive', {
+              activeTasksCount: 2,
+              runningTasksCount: 1,
+              updatedAt: '2026-12-10T09:05:00.000Z',
+            }),
+            [runBot.id]: makeSummary(runBot.id, runBot.name, {
+              activeTasksCount: 3,
+              runningTasksCount: 2,
+              pendingDecisionsCount: 1,
+              updatedAt: '2026-12-10T09:04:00.000Z',
+            }),
+            [idleBot.id]: makeSummary(idleBot.id, idleBot.name, {
+              activeTasksCount: 2,
+              runningTasksCount: 0,
+              updatedAt: '2026-12-10T09:03:00.000Z',
+            }),
+            [zeroBot.id]: makeSummary(zeroBot.id, zeroBot.name, {
+              activeTasksCount: 0,
+              runningTasksCount: 0,
+              updatedAt: '2026-12-10T09:02:00.000Z',
+            }),
+            [offlineBot.id]: makeSummary(offlineBot.id, offlineBot.name, {
+              activeTasksCount: 4,
+              runningTasksCount: 1,
+              updatedAt: '2026-12-10T09:01:00.000Z',
+            }),
+          },
+          sidebarTab: 'hosts',
+        })}
+      />,
+    )
+
+    const botQueue = screen.getByTestId('sidebar-bot-queue')
+
+    // 1. 总控 Starhive Bot：2 托管中 + 运行态呼吸灯
+    const starhivePill = within(botQueue).getByTestId(`bot-managed-tasks-${STARHIVE_BOT_ID}`)
+    expect(starhivePill).toHaveTextContent('2 托管中')
+    expect(starhivePill).toHaveAttribute('data-running', 'true')
+    expect(starhivePill.className).toContain('run')
+    expect(starhivePill.querySelector('.hq-pulse-dot')).not.toBeNull()
+
+    // 2. 研发 Bot：3 托管中（运行态）且叠加「需拍板 1」警告徽标
+    const runCard = within(botQueue).getByTestId(`bot-queue-item-${runBot.id}`)
+    expect(within(runCard).getByText('需拍板 1')).toBeInTheDocument()
+    const runPill = within(runCard).getByTestId(`bot-managed-tasks-${runBot.id}`)
+    expect(runPill).toHaveTextContent('3 托管中')
+    expect(runPill).toHaveAttribute('data-running', 'true')
+    expect(runPill.querySelector('.hq-pulse-dot')).not.toBeNull()
+
+    // 3. 巡检 Bot：2 托管中（全部空闲/非运行态，中性样式且无呼吸灯）
+    const idlePill = within(botQueue).getByTestId(`bot-managed-tasks-${idleBot.id}`)
+    expect(idlePill).toHaveTextContent('2 托管中')
+    expect(idlePill).toHaveAttribute('data-running', 'false')
+    expect(idlePill.className).toContain('neutral')
+    expect(idlePill.querySelector('.hq-pulse-dot')).toBeNull()
+
+    // 4. 空闲 Bot（0 任务）与离线宿主 Bot：不渲染托管中徽标
+    expect(within(botQueue).queryByTestId(`bot-managed-tasks-${zeroBot.id}`)).toBeNull()
+    expect(within(botQueue).queryByTestId(`bot-managed-tasks-${offlineBot.id}`)).toBeNull()
+    const offlineCard = within(botQueue).getByTestId(`bot-queue-item-${offlineBot.id}`)
+    expect(within(offlineCard).getByText('宿主离线')).toBeInTheDocument()
+  })
 })

@@ -1814,6 +1814,14 @@ button.row {
   width: 9px;
   height: 9px;
 }
+.hq-pill .hq-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+  animation: p 1.4s ease-in-out infinite;
+}
 .hq-snip-row {
   display: flex;
   align-items: center;

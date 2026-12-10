@@ -43,6 +43,7 @@ export function SidebarBotQueue({
             : ''
     const hasPills =
       item.actionCount > 0 ||
+      item.managedTaskCount > 0 ||
       item.unread ||
       item.isRunning ||
       item.hasError ||
@@ -97,6 +98,23 @@ export function SidebarBotQueue({
               <span className="hq-pill warn">需拍板 {item.actionCount}</span>
             ) : null}
             {item.hasError ? <span className="hq-pill err">异常</span> : null}
+            {item.managedTaskCount > 0 ? (
+              <span
+                className={`hq-pill ${item.runningTaskCount > 0 ? 'run' : 'neutral'}`}
+                data-testid={`bot-managed-tasks-${item.bot.id}`}
+                data-running={item.runningTaskCount > 0 ? 'true' : 'false'}
+                title={
+                  item.runningTaskCount > 0
+                    ? `当前有 ${item.managedTaskCount} 个任务托管中（${item.runningTaskCount} 个运行中）`
+                    : `当前有 ${item.managedTaskCount} 个任务托管中`
+                }
+              >
+                {item.runningTaskCount > 0 ? (
+                  <span className="hq-pulse-dot" aria-hidden="true" />
+                ) : null}
+                {item.managedTaskCount} 托管中
+              </span>
+            ) : null}
             {item.unread ? <span className="hq-pill run">新回复</span> : null}
             {item.isRunning ? (
               <span className="hq-pill run">

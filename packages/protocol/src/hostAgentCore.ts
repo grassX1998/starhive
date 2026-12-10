@@ -115,6 +115,32 @@ export const hostAgentTaskDigestSchema = z
 
 export type HostAgentTaskDigest = z.infer<typeof hostAgentTaskDigestSchema>
 
+/** 判定托管任务摘要当前是否处于非阻塞的活跃运行态（主 Turn 运行中或存在活跃子代理/后台任务）。 */
+export function isHostAgentTaskRunning(
+  task: Pick<HostAgentTaskDigest, 'turnState' | 'blockedKind' | 'runningSubagents' | 'runningBgTasks'>,
+): boolean {
+  if (task.blockedKind !== undefined) return false
+  return (
+    task.turnState === 'running' ||
+    (task.runningSubagents ?? 0) > 0 ||
+    (task.runningBgTasks ?? 0) > 0
+  )
+}
+
+/** 统计状态板活跃任务中当前处于非阻塞运行态的任务数。 */
+export function countRunningHostAgentTasks(
+  tasks: readonly Pick<
+    HostAgentTaskDigest,
+    'turnState' | 'blockedKind' | 'runningSubagents' | 'runningBgTasks'
+  >[],
+): number {
+  let count = 0
+  for (const task of tasks) {
+    if (isHostAgentTaskRunning(task)) count += 1
+  }
+  return count
+}
+
 /** 对未协商 `hostAgent.v2` 的旧端剥离新增任务摘要字段，兼容严格 `.strict()` 校验。 */
 export function projectHostAgentTaskDigestWithoutV2(
   digest: HostAgentTaskDigest,
@@ -390,6 +416,7 @@ export const hostAgentSummarySchema = z
     resolvedProviderId: nonEmptyStringSchema.max(64).optional(),
     resolvedModel: nonEmptyStringSchema.max(200).optional(),
     activeTasksCount: z.number().int().nonnegative(),
+    runningTasksCount: z.number().int().nonnegative().optional(),
     pendingDecisionsCount: z.number().int().nonnegative(),
     unconfirmedTasksCount: z.number().int().nonnegative().optional(),
     pendingProposalsCount: z.number().int().nonnegative(),
