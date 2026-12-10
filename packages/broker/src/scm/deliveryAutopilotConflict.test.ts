@@ -598,4 +598,38 @@ describe('DeliveryAutopilot mergeState=unknown & Merge API 冲突恢复', () => 
     expect(merged.delivery?.phase).toBe('merged')
     expect(merged.mergedIntoBase).toBe(true)
   })
+
+  it('sendAutopilotPrompt 遇到不可恢复错误（如 SUBTASK_READ_ONLY / 会话已关闭）时立即转 paused 而非静默吞错', async () => {
+    const { root, chatId } = await createTempBroker()
+    const autopilot = createDeliveryAutopilot({
+      brokerRoot: root,
+      scm: makeFallbackScm(),
+      getGit: () => makeGit(() => 'base-sha-err'),
+      getChatBridge: () => ({
+        isChatIdleAndReady: async () => true,
+        sendAutopilotPrompt: async () => {
+          throw Object.assign(new Error('该跨项目 Subtask 为严格只读托管任务'), {
+            code: 'SUBTASK_READ_ONLY',
+          })
+        },
+      }),
+      sendTaskRemoteStatus: () => true,
+    })
+    await writeTaskRemoteStatus(root, chatId, makeRemoteStatus({ headSha: 'sha-1' }))
+    await autopilot.configureAfterPr(chatId, {
+      autoMerge: true,
+      autoResolveConflict: true,
+      prNumber: 42,
+      headSha: 'sha-1',
+    })
+    const res = await autopilot.onRemoteStatus(
+      chatId,
+      makeRemoteStatus({
+        headSha: 'sha-1',
+        pr: { ...makeRemoteStatus().pr!, mergeable: false, hasConflicts: true, mergeState: 'dirty' },
+      }),
+    )
+    expect(res.delivery?.phase).toBe('paused')
+    expect(res.delivery?.pausedReason).toContain('无法唤醒会话执行自动解冲突')
+  })
 })

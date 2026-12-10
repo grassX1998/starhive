@@ -41,6 +41,27 @@ const TOOLS = [
           description: '关联类型（默认 subtask）',
         },
         idempotencyKey: { type: 'string', description: '幂等键' },
+        autoNotifyParent: {
+          type: 'boolean',
+          description: '是否自动挂载生命周期事件唤醒父任务（默认 true：终态 pr_merged/archived + 异常态 delivery_paused/ci_failed/error/decision_needed）',
+        },
+        notifyOn: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: [
+              'completed',
+              'pr_merged',
+              'ci_passed',
+              'ci_failed',
+              'error',
+              'decision_needed',
+              'delivery_paused',
+              'archived',
+            ],
+          },
+          description: '可选：自定义要监听的 Subtask 生命周期事件集合（覆盖默认双槽位事件集）',
+        },
       },
       additionalProperties: false,
     },
@@ -111,6 +132,63 @@ const TOOLS = [
           type: 'boolean',
           description: '默认 false（校验合并门禁且拒绝归档运行中）；true 强制停止并删除未合并改动',
         },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'schedule_self_wakeup',
+    description:
+      '为当前会话注册受控的异步自唤醒触发器（仅允许唤醒自身，单会话并发上限 2、累计上限 6 次）；用于释放会话等待发版/节点更新/延迟复验，替代 shell sleep 轮询。',
+    inputSchema: {
+      type: 'object',
+      required: ['reason', 'prompt'],
+      properties: {
+        mode: {
+          type: 'string',
+          enum: ['timer', 'node_version'],
+          description: '触发模式：timer（默认，按秒延迟自唤醒）| node_version（监听节点 Broker 版本升级后自动唤醒，支持超时兜底）',
+        },
+        delaySeconds: {
+          type: 'number',
+          description: 'timer 模式必填：延迟秒数（30 ~ 86400，最长 24 小时）',
+        },
+        nodeId: {
+          type: 'string',
+          description: 'node_version 模式可选：目标节点 ID（省略表示本机）',
+        },
+        expectedMinVersion: {
+          type: 'string',
+          description: 'node_version 模式可选：期望最低版本号（省略表示版本发生任意变化即唤醒）',
+        },
+        timeoutSeconds: {
+          type: 'number',
+          description: 'node_version 模式可选：超时兜底秒数（默认 900，范围 60 ~ 86400）',
+        },
+        reason: { type: 'string', description: '等待原因简述' },
+        prompt: { type: 'string', description: '唤醒后交给自己的上下文与生产验证检查清单' },
+        idempotencyKey: { type: 'string', description: '可选幂等键（同键挂起中时复用）' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_self_wakeups',
+    description: '列出当前会话挂起及最近的自唤醒触发器与剩余唤醒预算。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'cancel_self_wakeup',
+    description: '取消当前会话挂起的自唤醒触发器（按 triggerId 精准取消，省略则取消当前会话全部挂起自唤醒）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        triggerId: { type: 'string', description: '可选：要取消的自唤醒 triggerId' },
+        reason: { type: 'string', description: '可选取消原因' },
       },
       additionalProperties: false,
     },

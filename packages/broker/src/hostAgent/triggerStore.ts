@@ -5,6 +5,7 @@ import {
   taskTriggerRecordSchema,
   taskTriggerRunRecordSchema,
   taskTriggerTargetKey,
+  type TaskTriggerCategory,
   type TaskTriggerRecord,
   type TaskTriggerRunRecord,
   type TaskTriggerStatus,
@@ -20,6 +21,7 @@ export function isActiveTriggerStatus(status: TaskTriggerStatus): boolean {
 }
 
 export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string): boolean {
+  if (record.ownerChatId === chatId) return true
   if (record.when.kind === 'task_event' && record.when.target.chatId === chatId) return true
   if (record.when.kind === 'task_barrier' && record.when.targets.some(t => t.chatId === chatId)) {
     return true
@@ -71,6 +73,9 @@ export class TaskTriggerStore {
   list(filter?: {
     status?: TaskTriggerStatus | 'all'
     chatId?: string
+    ownerChatId?: string
+    category?: TaskTriggerCategory
+    subtaskLinkId?: string
     limit?: number
   }): TaskTriggerRecord[] {
     let items = this.listAll()
@@ -81,11 +86,36 @@ export class TaskTriggerStore {
       const targetChatId = filter.chatId
       items = items.filter(t => triggerInvolvesChatId(t, targetChatId))
     }
+    if (filter?.ownerChatId !== undefined) {
+      items = items.filter(t => t.ownerChatId === filter.ownerChatId)
+    }
+    if (filter?.category !== undefined) {
+      items = items.filter(t => t.category === filter.category)
+    }
+    if (filter?.subtaskLinkId !== undefined) {
+      items = items.filter(t => t.subtaskLinkId === filter.subtaskLinkId)
+    }
     items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     if (filter?.limit !== undefined && filter.limit > 0) {
       return items.slice(0, filter.limit)
     }
     return items
+  }
+
+  countRuns(filter: {
+    ownerChatId?: string
+    category?: TaskTriggerCategory
+    outcomes?: readonly TaskTriggerRunRecord['outcome'][]
+  }): number {
+    const runs = this.listRecentRuns(MAX_RUN_RECORDS)
+    let count = 0
+    for (const run of runs) {
+      if (filter.ownerChatId !== undefined && run.ownerChatId !== filter.ownerChatId) continue
+      if (filter.category !== undefined && run.category !== filter.category) continue
+      if (filter.outcomes !== undefined && !filter.outcomes.includes(run.outcome)) continue
+      count += 1
+    }
+    return count
   }
 
   listPending(): TaskTriggerRecord[] {
