@@ -21,7 +21,11 @@ import { createGitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { LocalProjectsStore } from '../mesh/localProjects.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
-import { deviceWorkspacePathFor, ensureDeviceWorkspace } from './deviceWorkspace.js'
+import {
+  deviceWorkspacePathFor,
+  ensureDeviceWorkspace,
+  waitForDeviceWorkspaceWarmup,
+} from './deviceWorkspace.js'
 import { HostAgentManager } from './manager.js'
 import {
   registerManagedProject,
@@ -42,9 +46,11 @@ function makeTempDir(prefix: string): string {
   return dir
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+    const dir = tempDirs.pop()!
+    await waitForDeviceWorkspaceWarmup(dir)
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 
@@ -362,6 +368,7 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
       { timeout: 3_000 },
     )
     wired.hostAgent.stop()
+    await waitForDeviceWorkspaceWarmup(wiredRoot)
     expect(wiredProjects.list()).toHaveLength(0)
 
     // Security: register_project and create_device_task remain forbidden in event turns
