@@ -96,6 +96,7 @@ class AgentHostRuntime {
   private socket: Socket | null = null
   private writeChain: Promise<void> = Promise.resolve()
   private opChain: Promise<void> = Promise.resolve()
+  private readonly cancelledOpIds = new Set<string>()
   private closed = false
   private hardStopped = false
 
@@ -410,6 +411,11 @@ class AgentHostRuntime {
       void this.reportRuntimeUnavailable(value.unavailable as EngineRuntimeUnavailable)
       return
     }
+    if (value.t === 'cancel_op' && typeof value.id === 'string' && value.id.length > 0) {
+      this.cancelledOpIds.add(value.id)
+      if (this.cancelledOpIds.size > 256) this.cancelledOpIds.delete(this.cancelledOpIds.values().next().value!)
+      return
+    }
     if (value.t === 'op') {
       const id = typeof value.id === 'string' ? value.id : ''
       const op = value.op
@@ -571,12 +577,13 @@ class AgentHostRuntime {
         endSocket: () => this.socket?.end(),
         respond: (reqId, resBody) => this.respond(reqId, resBody),
         respondError: (reqId, code, msg) => this.respondError(reqId, code, msg),
+        isCancelled: () => this.cancelledOpIds.has(id),
       },
       id,
       op,
       body,
       deadlineMs,
-    )
+    ).finally(() => { this.cancelledOpIds.delete(id) })
   }
 
   private async opClose(): Promise<void> {

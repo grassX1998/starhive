@@ -119,6 +119,7 @@ export type BrokerToHostMessage =
   | { t: 'runtime'; runtime: EngineRuntime }
   | { t: 'runtime_unavailable'; unavailable: EngineRuntimeUnavailable }
   | { t: 'op'; id: string; op: ChatHostOp; body: unknown; deadlineMs?: number }
+  | { t: 'cancel_op'; id: string }
 
 /**
  * 行解码器：按 `\n` 切分、丢弃空行，单行超过 8 MiB 视为协议错误。
