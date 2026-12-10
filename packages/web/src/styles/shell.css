@@ -1026,6 +1026,202 @@ button.row {
   color: var(--warn);
   border: 1px solid var(--warnbd);
 }
+.tq-badge.muted {
+  background: color-mix(in srgb, var(--line) 45%, transparent);
+  color: var(--faint);
+}
+
+/* 侧栏顶部常驻可折叠全局待处理收件箱 */
+.ainbox {
+  margin: 0 12px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  flex: none;
+  overflow: hidden;
+}
+.ainbox.has-items {
+  border-color: var(--warnbd);
+  background: color-mix(in srgb, var(--warnbg) 45%, var(--bg));
+}
+.ainbox-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+}
+.ainbox-toggle {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  padding: 2px;
+  text-align: left;
+}
+.ainbox-toggle .chev {
+  width: 12px;
+  height: 12px;
+  color: var(--muted);
+  transition: transform 0.12s ease;
+}
+.ainbox-toggle .chev.open {
+  transform: rotate(90deg);
+}
+.ainbox-head-lbl {
+  white-space: nowrap;
+}
+.ainbox-new-task {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+.ainbox-new-task:hover:not(:disabled) {
+  border-color: var(--pri);
+  color: var(--pri);
+}
+.ainbox-new-task:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ainbox-new-task svg {
+  width: 11px;
+  height: 11px;
+}
+.ainbox-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 6px 6px;
+  max-height: 268px;
+  overflow-y: auto;
+}
+.ainbox-empty {
+  font-size: 11px;
+  color: var(--faint);
+  padding: 3px 4px 2px;
+}
+.ainbox-empty kbd {
+  font-size: 10px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.ainbox-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  cursor: pointer;
+}
+.ainbox-card:hover {
+  border-color: color-mix(in srgb, var(--pri) 55%, var(--line));
+}
+.ainbox-card.high {
+  border-color: color-mix(in srgb, var(--err) 55%, var(--line));
+}
+.ainbox-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.ainbox-ico {
+  width: 13px;
+  height: 13px;
+  flex: none;
+  color: var(--muted);
+}
+.ainbox-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ainbox-pill {
+  flex: none;
+  font-size: 10px;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.ainbox-pill.warn {
+  background: var(--warnbg);
+  color: var(--warn);
+}
+.ainbox-pill.err {
+  background: var(--errbg);
+  color: var(--err);
+}
+.ainbox-sas {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--warnbg);
+  color: var(--warn-tx);
+  border: 1px solid var(--warnbd);
+}
+.ainbox-snip {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ainbox-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--faint);
+  min-width: 0;
+}
+.ainbox-meta code {
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ainbox-acts {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+.ainbox-acts .btn.xs {
+  height: 21px;
+  padding: 0 7px;
+  font-size: 11px;
+}
 .tq-badge.unread {
   background: color-mix(in srgb, var(--ok) 14%, transparent);
   color: var(--ok);

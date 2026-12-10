@@ -1,9 +1,11 @@
 import type { ChatApprovalDecision } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatApprovalState } from '../../state/chatStore'
+
+export type ApprovalRiskLevel = 'high' | 'medium' | 'low'
 
 export interface ApprovalBarProps {
   approvals: readonly ChatApprovalState[]
@@ -23,10 +25,61 @@ const DECISION_CLASS: Record<ChatApprovalDecision, string> = {
   reject: 'btn sm danger',
 }
 
-/** 权限审批条：锚定在消息流底部、输入区上方；断线时保持可见但整体禁用。 */
+const DECISION_HOTKEY: Record<ChatApprovalDecision, string> = {
+  once: 'Y',
+  session: 'A',
+  reject: 'N',
+}
+
+const RISK_LABEL: Record<ApprovalRiskLevel, string> = {
+  high: '高风险',
+  medium: '中风险',
+  low: '低风险',
+}
+
+const HIGH_RISK_CMD_RE =
+  /\b(rm\s+-[^\s]*[rf]|sudo\b|mkfs\b|dd\s+if=|chmod\s+777\b|chown\b|kill\s+-9\b|shutdown\b|reboot\b|git\s+push\s+[^\n]*(--force|-f)\b|git\s+reset\s+--hard\b|drop\s+(table|database)\b|delete\s+from\b)\b|(\bcurl\b|\bwget\b)[^\n]*\|\s*(ba|z)?sh\b/i
+
+/** 根据审批类型与命令/目标评估风险等级，辅助用户快速决策。 */
+export function classifyApprovalRisk(request: ChatApprovalState['request']): ApprovalRiskLevel {
+  const haystack = `${request.command ?? ''}\n${request.target ?? ''}\n${request.summary}`
+  if (HIGH_RISK_CMD_RE.test(haystack)) return 'high'
+  if (request.kind === 'other' && request.command === undefined) return 'low'
+  return 'medium'
+}
+
+function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.closest('.terminal-pane') !== null) return true
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+/** 权限审批条：锚定在消息流底部、输入区上方；支持风险分级与 Y/A/N 快捷键快速决策。 */
 export function ApprovalBar(props: ApprovalBarProps): ReactNode {
   const current = props.approvals[0]
-  if (current === undefined) {
+  const request = current?.request
+  const submitting = request !== undefined && props.submittingRequestId === request.requestId
+  const canHotkey = request !== undefined && !props.disabled && !submitting
+
+  useEffect(() => {
+    if (!canHotkey || request === undefined) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (isEditableOrTerminalTarget(event.target)) return
+      let decision: ChatApprovalDecision | null = null
+      if (event.code === 'KeyY' && request.choices.includes('once')) decision = 'once'
+      else if (event.code === 'KeyA' && request.choices.includes('session')) decision = 'session'
+      else if (event.code === 'KeyN' && request.choices.includes('reject')) decision = 'reject'
+      if (decision === null) return
+      event.preventDefault()
+      props.onDecide(request.requestId, decision)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canHotkey, props.onDecide, request])
+
+  if (current === undefined || request === undefined) {
     if (props.expired === undefined) return null
     return (
       <div className="capprove expired" role="status" aria-live="polite">
@@ -36,13 +89,24 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
       </div>
     )
   }
-  const request = current.request
-  const submitting = props.submittingRequestId === request.requestId
+
+  const risk = classifyApprovalRisk(request)
+  const kbdHint = request.choices
+    .map(choice => `${DECISION_HOTKEY[choice]} ${CHAT_UI.approvalChoices[choice]}`)
+    .join(' · ')
+
   return (
-    <div className="capprove" role="region" aria-live="polite" aria-label={CHAT_UI.approvalTitle}>
+    <div
+      className={`capprove risk-${risk}`}
+      data-risk={risk}
+      role="region"
+      aria-live="polite"
+      aria-label={CHAT_UI.approvalTitle}
+    >
       <div className="capprove-title">
         <Icon name="warn" />
         <b>{CHAT_UI.approvalTitle}</b>
+        <span className={`capprove-risk ${risk}`}>{RISK_LABEL[risk]}</span>
         <span className="tag">{CHAT_UI.approvalKinds[request.kind]}</span>
         {props.reconnected ? <span className="tag">{CHAT_UI.approvalReconnected}</span> : null}
         {props.approvals.length > 1 ? (
@@ -60,6 +124,7 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
             key={choice}
             type="button"
             className={DECISION_CLASS[choice]}
+            title={`${CHAT_UI.approvalChoices[choice]}（快捷键 ${DECISION_HOTKEY[choice]}）`}
             disabled={props.disabled || submitting}
             onClick={() => props.onDecide(request.requestId, choice)}
           >
@@ -67,7 +132,11 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
           </button>
         ))}
         <span className="grow" />
-        {props.disabled ? <span className="capprove-hint">{CHAT_UI.approvalOffline}</span> : null}
+        {props.disabled ? (
+          <span className="capprove-hint">{CHAT_UI.approvalOffline}</span>
+        ) : (
+          <span className="capprove-kbd-hint">快捷键：{kbdHint}</span>
+        )}
       </div>
     </div>
   )

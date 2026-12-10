@@ -14,6 +14,18 @@ export interface DesktopUpdateState {
   mode?: 'hot' | 'shell'
 }
 
+export type DesktopNotificationTarget =
+  | { kind: 'chat'; projectKey: string; chatId: string }
+  | { kind: 'host'; deviceId: string; projectKey?: string }
+  | { kind: 'workspace-settings' }
+
+export interface DesktopAttentionNotificationPayload {
+  id: string
+  title: string
+  body: string
+  target?: DesktopNotificationTarget
+}
+
 export interface TailnetProbeInfo {
   checked: boolean
   reachable: boolean
@@ -50,6 +62,9 @@ interface RawDesktopBridge {
   installUpdate(): Promise<void>
   onUpdateState?(listener: (state: DesktopUpdateState) => void): () => void
   onHostRevoked?(listener: (reason: string) => void): () => void
+  setAttentionBadge?(count: number): Promise<number>
+  showNotification?(payload: DesktopAttentionNotificationPayload): Promise<boolean>
+  onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
 }
 
 interface RawAndroidBridge {
@@ -103,6 +118,9 @@ export interface ClientBridge {
   onBackButton(listener: () => boolean): () => void
   onAppResume(listener: () => void): () => void
   onHostRevoked(listener: (reason: string) => void): () => void
+  setAttentionBadge(count: number): void
+  showNotification(payload: DesktopAttentionNotificationPayload): void
+  onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void
   exitApp(): void
 }
 
@@ -288,6 +306,19 @@ export function getClientBridge(): ClientBridge {
     onHostRevoked(listener: (reason: string) => void): () => void {
       if (desktop?.onHostRevoked) return desktop.onHostRevoked(listener)
       if (android?.onHostRevoked) return android.onHostRevoked(listener)
+      return () => undefined
+    },
+
+    setAttentionBadge(count: number): void {
+      void desktop?.setAttentionBadge?.(count)
+    },
+
+    showNotification(payload: DesktopAttentionNotificationPayload): void {
+      void desktop?.showNotification?.(payload)
+    },
+
+    onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {
+      if (desktop?.onNotificationClick) return desktop.onNotificationClick(listener)
       return () => undefined
     },
 

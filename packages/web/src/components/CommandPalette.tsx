@@ -1,4 +1,4 @@
-import type { DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
+import type { ChatSummary, DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
@@ -18,6 +18,7 @@ import { isMac } from '../hooks/useHotkeys'
 import { OverlayPortal } from '../layout'
 import type { PrefsPane } from '../state/appState'
 import { keyForProject } from '../state/workspaceState'
+import type { InboxJoinRequestItem, InboxProposalItem } from './sidebar/taskQueue'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -36,11 +37,17 @@ export interface CommandPaletteProps {
   devices: DeviceSummary[]
   sessions: Record<string, SessionInfo[]>
   projects?: Project[]
+  projectChats?: Record<string, ChatSummary[]>
+  pendingProposals?: readonly InboxProposalItem[]
+  pendingJoinRequests?: readonly InboxJoinRequestItem[]
   connection: ConnectionPhase
   /** 快速创建会落到哪个设备（与 ⌥T 的逻辑一致），用于判断工具可用性。 */
   activeDeviceId?: string
   onClose: () => void
   onActivateProject?: (key: string) => void
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
+  onOpenDeviceHost?: (deviceId: string) => void
+  onNextAttention?: () => void
   onOpenSession: (deviceId: string, session: SessionInfo) => void
   onQuickCreate: (kind: SessionKind) => void
   onOpenFolder: (deviceId?: string) => void
@@ -75,6 +82,75 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       online.find(
         device => device.deviceId === props.activeDeviceId && deviceCapAvailable(device, 'fs'),
       ) ?? online.find(device => deviceCapAvailable(device, 'fs'))
+    const deviceById = new Map(props.devices.map(device => [device.deviceId, device]))
+    const projectByKey = new Map((props.projects ?? []).map(p => [keyForProject(p), p]))
+
+    for (const req of props.pendingJoinRequests ?? []) {
+      result.push({
+        group: '待处理',
+        icon: 'shield',
+        title: `入域审批 · ${req.hostname}`,
+        meta: `SAS ${req.sasCode} · ${req.os}/${req.arch}`,
+        run: () => props.onSettings('workspace'),
+      })
+    }
+    for (const prop of props.pendingProposals ?? []) {
+      if (prop.proposal.status !== 'pending') continue
+      const scopeLabel =
+        prop.projectPath !== undefined
+          ? `${basename(prop.projectPath)}@${prop.hostname}`
+          : prop.hostname
+      result.push({
+        group: '待处理',
+        icon: 'agent',
+        title: `提案 · ${prop.proposal.title}`,
+        meta: `${scopeLabel} · ${prop.proposal.severity}`,
+        run: () => {
+          if (prop.projectKey !== undefined) props.onActivateProject?.(prop.projectKey)
+          else props.onOpenDeviceHost?.(prop.deviceId)
+        },
+      })
+    }
+
+    if (props.projectChats !== undefined) {
+      for (const [pKey, chats] of Object.entries(props.projectChats)) {
+        const proj = projectByKey.get(pKey)
+        const dev = proj !== undefined ? deviceById.get(proj.deviceId) : undefined
+        const projLabel =
+          proj !== undefined
+            ? `${basename(proj.path)}${dev !== undefined ? `@${dev.hostname}` : ''}`
+            : pKey
+        const offline = dev !== undefined && dev.status !== 'online'
+        for (const chat of chats) {
+          if (chat.archived === true) continue
+          const title = chat.title ?? KIND_LABEL[chat.engine]
+          const isAttention =
+            !offline &&
+            (chat.pendingApprovals > 0 ||
+              (chat.turnState !== 'running' && chat.remoteStatus?.ci.state === 'failed'))
+          const statusLabel =
+            chat.pendingApprovals > 0
+              ? '待审批'
+              : chat.remoteStatus?.ci.state === 'failed'
+                ? 'CI 失败'
+                : chat.turnState === 'running'
+                  ? '运行中'
+                  : chat.worktree?.branch ?? '主目录'
+          result.push({
+            group: isAttention ? '待处理' : 'AI 任务',
+            icon: chat.engine,
+            title,
+            meta: `${projLabel} · ${statusLabel}`,
+            disabled: offline,
+            run: () => {
+              if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(pKey, chat.chatId)
+              else props.onActivateProject?.(pKey)
+            },
+          })
+        }
+      }
+    }
+
     for (const project of props.projects ?? []) {
       const hostname =
         props.devices.find(device => device.deviceId === project.deviceId)?.hostname ??
@@ -159,6 +235,17 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         shortcut: `${ALT}B`,
         run: props.onToggleSidebar,
       },
+      ...(props.onNextAttention !== undefined
+        ? [
+            {
+              group: '操作',
+              icon: 'warn' as const,
+              title: '跳转到下一待处理',
+              shortcut: `${ALT}A`,
+              run: props.onNextAttention,
+            },
+          ]
+        : []),
       { group: '操作', icon: 'out', title: '退出登录', run: props.onLogout },
     )
     for (const device of props.devices) {
@@ -209,7 +296,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         <input
           ref={inputRef}
           value={query}
-          placeholder="搜索会话、设备，或输入命令…"
+          placeholder="搜索任务、提案、会话、设备，或输入命令…"
           aria-label="搜索"
           onChange={event => {
             setQuery(event.target.value)

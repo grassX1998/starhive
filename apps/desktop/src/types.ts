@@ -82,6 +82,18 @@ export interface DesktopUpdateState {
   mode?: 'hot' | 'shell'
 }
 
+export type DesktopNotificationTarget =
+  | { kind: 'chat'; projectKey: string; chatId: string }
+  | { kind: 'host'; deviceId: string; projectKey?: string }
+  | { kind: 'workspace-settings' }
+
+export interface DesktopAttentionNotificationPayload {
+  id: string
+  title: string
+  body: string
+  target?: DesktopNotificationTarget
+}
+
 export interface DesktopBridgePublicInfo {
   platform: NodeJS.Platform
   arch: string

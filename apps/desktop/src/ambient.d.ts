@@ -111,13 +111,25 @@ declare module 'electron' {
 
   export const app: {
     readonly isPackaged: boolean
+    readonly dock?: { setBadge(text: string): void }
     getVersion(): string
     getPath(name: 'userData' | 'logs' | 'home'): string
     requestSingleInstanceLock(): boolean
     whenReady(): Promise<void>
+    setBadgeCount(count: number): boolean
     quit(): void
     exit(exitCode?: number): void
     on(event: string, listener: (...args: unknown[]) => void): void
+  }
+
+  export interface Notification {
+    show(): void
+    on(event: 'click' | 'close', listener: () => void): void
+  }
+
+  export const Notification: {
+    new (options: { title: string; body?: string }): Notification
+    isSupported(): boolean
   }
 
   export interface IpcMainInvokeEvent {
