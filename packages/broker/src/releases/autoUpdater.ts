@@ -29,6 +29,12 @@ export interface BrokerAutoUpdateControllerOptions {
   confirmRetryDelayMs?: number
   /** 本机 confirming 态冲突的最大延迟重试次数（默认 5 次）。 */
   maxConfirmRetries?: number
+  /** 单批次最大并发更新设备数（含远端与本机，默认 3；防止多节点同时打满共享代理带宽）。 */
+  maxConcurrentDispatches?: number
+  /** 同批次派发多台设备时的错峰间隔毫秒数（默认 3s，0 表示不错峰）。 */
+  staggerDelayMs?: number
+  /** 因并发上限延后派发后，自动检查下一批次的间隔毫秒数（默认 15s）。 */
+  batchRetryDelayMs?: number
   logger?: Logger
 }
 
@@ -65,10 +71,14 @@ export class BrokerAutoUpdateController {
   private readonly disconnectCooldownMs: number
   private readonly confirmRetryDelayMs: number
   private readonly maxConfirmRetries: number
+  private readonly maxConcurrentDispatches: number
+  private readonly staggerDelayMs: number
+  private readonly batchRetryDelayMs: number
   private readonly logger: Logger
   private readonly unsubscribers: Array<() => void> = []
   private readonly peerCooldownUntil = new Map<string, number>()
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private batchRetryTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryCount = 0
   private closing = false
   private inflight: Promise<void> | null = null
@@ -87,6 +97,9 @@ export class BrokerAutoUpdateController {
     this.disconnectCooldownMs = options.disconnectCooldownMs ?? 10_000
     this.confirmRetryDelayMs = options.confirmRetryDelayMs ?? 1_500
     this.maxConfirmRetries = options.maxConfirmRetries ?? 5
+    this.maxConcurrentDispatches = Math.max(1, options.maxConcurrentDispatches ?? 3)
+    this.staggerDelayMs = Math.max(0, options.staggerDelayMs ?? 3_000)
+    this.batchRetryDelayMs = Math.max(10, options.batchRetryDelayMs ?? 15_000)
     this.logger = options.logger ?? silentLogger
 
     const selfSummary = this.getSelfSummary()
@@ -152,6 +165,18 @@ export class BrokerAutoUpdateController {
     }
 
     const policy = this.directReleases.getAutoUpdateState()
+    const activeTargets = this.collectActiveUpdateTargets()
+    let dispatchedInBatch = 0
+    let deferredDueToConcurrency = false
+
+    const waitStaggerIfNeeded = async (): Promise<boolean> => {
+      if (dispatchedInBatch === 0 || this.staggerDelayMs <= 0) return !this.closing
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, this.staggerDelayMs)
+        timer.unref?.()
+      })
+      return !this.closing
+    }
 
     // 1. 若当前为管理节点且连有在线 Peer，先向远端在线设备派发（避免本机先重启导致远端延迟）。
     const canOrchestratePeers =
@@ -161,13 +186,85 @@ export class BrokerAutoUpdateController {
       for (const peer of peers) {
         if (this.closing) return
         if (peer.deviceId === this.selfDeviceId || peer.status !== 'online') continue
-        await this.tryDispatchRemotePeer(peer, policy.devices[peer.deviceId] === true, transport, reason)
+        if (!this.isRemotePeerEligible(peer, policy.devices[peer.deviceId] === true)) continue
+        if (activeTargets.size >= this.maxConcurrentDispatches) {
+          deferredDueToConcurrency = true
+          continue
+        }
+        if (!(await waitStaggerIfNeeded())) return
+        const dispatched = await this.tryDispatchRemotePeer(
+          peer,
+          policy.devices[peer.deviceId] === true,
+          transport,
+          reason,
+        )
+        if (dispatched) {
+          activeTargets.add(peer.deviceId)
+          dispatchedInBatch += 1
+        }
       }
     }
 
     // 2. 评估本机节点自主热更新（任意节点独立自治，不依赖中心或 Web UI）。
     if (this.closing) return
-    this.tryUpdateSelf(policy.devices[this.selfDeviceId] === true, transport, reason)
+    if (this.isSelfEligible(policy.devices[this.selfDeviceId] === true)) {
+      if (activeTargets.size >= this.maxConcurrentDispatches) {
+        deferredDueToConcurrency = true
+      } else {
+        if (!(await waitStaggerIfNeeded())) return
+        const started = this.tryUpdateSelf(policy.devices[this.selfDeviceId] === true, transport, reason)
+        if (started) {
+          activeTargets.add(this.selfDeviceId)
+          dispatchedInBatch += 1
+        }
+      }
+    }
+
+    if (deferredDueToConcurrency) {
+      this.scheduleBatchRetry()
+    } else {
+      this.clearBatchRetryTimer()
+    }
+  }
+
+  private collectActiveUpdateTargets(): Set<string> {
+    const active = new Set<string>()
+    for (const record of this.directReleases.listUpdates()) {
+      if (record.status === 'running' || record.status === 'pending') {
+        active.add(record.target)
+      }
+    }
+    if (this.updater?.isUpdating() === true) {
+      active.add(this.selfDeviceId)
+    }
+    return active
+  }
+
+  private isRemotePeerEligible(peer: DeviceSummary, enabled: boolean): boolean {
+    if (!enabled) return false
+    this.directReleases.clearSkippedIfReached(peer.deviceId, peer.version)
+    if (this.directReleases.hasActiveUpdate(peer.deviceId)) return false
+    const available = this.directReleases.getUpdateAvailable(peer.os, peer.arch, peer.version)
+    if (available === undefined || !isNewerVersion(available.version, peer.version)) {
+      this.peerCooldownUntil.delete(peer.deviceId)
+      return false
+    }
+    if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return false
+    const nowMs = this.now().getTime()
+    const cooldownUntil = this.peerCooldownUntil.get(peer.deviceId)
+    if (cooldownUntil !== undefined && nowMs < cooldownUntil) return false
+    return this.directReleases.resolveBrokerDirectUpdate(available.version, peer.os, peer.arch) !== undefined
+  }
+
+  private isSelfEligible(enabled: boolean): boolean {
+    if (!enabled || this.updater === null) return false
+    const self = this.getSelfSummary()
+    this.directReleases.clearSkippedIfReached(this.selfDeviceId, self.version)
+    if (this.updater.isUpdating() || this.directReleases.hasActiveUpdate(this.selfDeviceId)) return false
+    const available = this.directReleases.getUpdateAvailable(self.os, self.arch, self.version)
+    if (available === undefined || !isNewerVersion(available.version, self.version)) return false
+    if (this.directReleases.isVersionSkipped(this.selfDeviceId, available.version)) return false
+    return this.directReleases.resolveBrokerDirectUpdate(available.version, self.os, self.arch) !== undefined
   }
 
   private async tryDispatchRemotePeer(
@@ -175,21 +272,21 @@ export class BrokerAutoUpdateController {
     enabled: boolean,
     transport: PeerAutoUpdateTransport,
     reason: string,
-  ): Promise<void> {
-    if (!enabled) return
+  ): Promise<boolean> {
+    if (!enabled) return false
     this.directReleases.clearSkippedIfReached(peer.deviceId, peer.version)
-    if (this.directReleases.hasActiveUpdate(peer.deviceId)) return
+    if (this.directReleases.hasActiveUpdate(peer.deviceId)) return false
 
     const available = this.directReleases.getUpdateAvailable(peer.os, peer.arch, peer.version)
     if (available === undefined || !isNewerVersion(available.version, peer.version)) {
       this.peerCooldownUntil.delete(peer.deviceId)
-      return
+      return false
     }
-    if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return
+    if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return false
 
     const nowMs = this.now().getTime()
     const cooldownUntil = this.peerCooldownUntil.get(peer.deviceId)
-    if (cooldownUntil !== undefined && nowMs < cooldownUntil) return
+    if (cooldownUntil !== undefined && nowMs < cooldownUntil) return false
     this.peerCooldownUntil.delete(peer.deviceId)
 
     const resolved = this.directReleases.resolveBrokerDirectUpdate(
@@ -197,7 +294,7 @@ export class BrokerAutoUpdateController {
       peer.os,
       peer.arch,
     )
-    if (resolved === undefined) return
+    if (resolved === undefined) return false
 
     const record = this.directReleases.recordUpdate({
       target: peer.deviceId,
@@ -214,6 +311,7 @@ export class BrokerAutoUpdateController {
         updateId: record.updateId,
         ...resolved,
       })
+      return true
     } catch (error) {
       const code = errorCodeOf(error)
       if (code === 'CONFLICT') {
@@ -223,7 +321,7 @@ export class BrokerAutoUpdateController {
         this.logger.info(
           `auto-update (${reason}): peer ${peer.deviceId} already updating; skipping duplicate dispatch`,
         )
-        return
+        return false
       }
       const msg = errorMessageOf(error)
       const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
@@ -238,6 +336,7 @@ export class BrokerAutoUpdateController {
       this.logger.warn(
         `auto-update (${reason}): failed to dispatch ${peer.deviceId} -> ${resolved.version}: ${msg}`,
       )
+      return false
     }
   }
 
@@ -245,23 +344,23 @@ export class BrokerAutoUpdateController {
     enabled: boolean,
     transport: PeerAutoUpdateTransport | null,
     reason: string,
-  ): void {
-    if (!enabled || this.updater === null) return
+  ): boolean {
+    if (!enabled || this.updater === null) return false
     const self = this.getSelfSummary()
     this.directReleases.clearSkippedIfReached(this.selfDeviceId, self.version)
-    if (this.updater.isUpdating() || this.directReleases.hasActiveUpdate(this.selfDeviceId)) return
+    if (this.updater.isUpdating() || this.directReleases.hasActiveUpdate(this.selfDeviceId)) return false
 
     const available = this.directReleases.getUpdateAvailable(self.os, self.arch, self.version)
-    if (available === undefined) return
-    if (!isNewerVersion(available.version, self.version)) return
-    if (this.directReleases.isVersionSkipped(this.selfDeviceId, available.version)) return
+    if (available === undefined) return false
+    if (!isNewerVersion(available.version, self.version)) return false
+    if (this.directReleases.isVersionSkipped(this.selfDeviceId, available.version)) return false
 
     const resolved = this.directReleases.resolveBrokerDirectUpdate(
       available.version,
       self.os,
       self.arch,
     )
-    if (resolved === undefined) return
+    if (resolved === undefined) return false
 
     const record = this.directReleases.recordUpdate({
       target: this.selfDeviceId,
@@ -281,6 +380,7 @@ export class BrokerAutoUpdateController {
       })
       this.confirmRetryCount = 0
       this.clearConfirmRetryTimer()
+      return true
     } catch (error) {
       this.directReleases.clearSelfAttempt(this.selfDeviceId)
       const code = errorCodeOf(error)
@@ -289,7 +389,7 @@ export class BrokerAutoUpdateController {
         if (!this.updater.isUpdating()) {
           this.scheduleConfirmRetry(reason)
         }
-        return
+        return false
       }
       const msg = errorMessageOf(error)
       const failed = this.directReleases.updateRecordStatus(record.updateId, 'failed', msg)
@@ -298,7 +398,24 @@ export class BrokerAutoUpdateController {
       this.logger.warn(
         `auto-update (${reason}): self update -> ${resolved.version} failed to start: ${msg}`,
       )
+      return false
     }
+  }
+
+  private clearBatchRetryTimer(): void {
+    if (this.batchRetryTimer !== null) {
+      clearTimeout(this.batchRetryTimer)
+      this.batchRetryTimer = null
+    }
+  }
+
+  private scheduleBatchRetry(): void {
+    if (this.closing || this.batchRetryTimer !== null) return
+    this.batchRetryTimer = setTimeout(() => {
+      this.batchRetryTimer = null
+      this.scheduleEvaluate('batch_next')
+    }, this.batchRetryDelayMs)
+    this.batchRetryTimer.unref?.()
   }
 
   private clearConfirmRetryTimer(): void {
@@ -330,6 +447,7 @@ export class BrokerAutoUpdateController {
   close(): void {
     this.closing = true
     this.clearConfirmRetryTimer()
+    this.clearBatchRetryTimer()
     while (this.unsubscribers.length > 0) {
       this.unsubscribers.pop()?.()
     }

@@ -1,7 +1,12 @@
 import type { DeviceSummary, UpdateRecord } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import { isUpdateStaleForDevice, relativeTime, type ConnectionPhase } from '../../copy'
+import {
+  isUpdateStaleForDevice,
+  relativeTime,
+  updateHeadline,
+  type ConnectionPhase,
+} from '../../copy'
 import { Icon } from '../../icons'
 import { IconButton, Spinner } from '../../ui'
 
@@ -56,8 +61,11 @@ export function SidebarDeviceMarker({
       )
     }
     if (activeUpdate.status === 'rolled_back' || activeUpdate.status === 'failed') {
+      const headline = updateHeadline(activeUpdate)
+      const detail = activeUpdate.detail?.trim()
+      const tooltip = detail !== undefined && detail !== '' ? `${headline}：${detail}` : headline
       return (
-        <span className="meta mark-warn hide" title={`更新失败，已自动恢复到 ${activeUpdate.from}`}>
+        <span className="meta mark-warn hide" title={tooltip}>
           <Icon name="warn" />
         </span>
       )

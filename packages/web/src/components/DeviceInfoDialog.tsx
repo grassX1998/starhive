@@ -202,12 +202,18 @@ export function DeviceInfoDialog(props: DeviceInfoDialogProps): ReactNode {
     !acked &&
     (update.status === 'rolled_back' || update.status === 'failed')
   ) {
+    const failureDetail = update.detail?.trim()
     updateSection = (
       <div className="note warn" role="alert">
         <Icon name="warn" />
         <div>
           <b>{updateHeadline(update, device.hostname)}</b>
           <p>{updateDetail(update)}</p>
+          {failureDetail !== undefined && failureDetail !== '' ? (
+            <p className="small muted" data-testid="device-update-detail" style={{ marginTop: 4 }}>
+              失败原因：{failureDetail}
+            </p>
+          ) : null}
           <p style={{ marginTop: 8 }}>
             <button
               type="button"
