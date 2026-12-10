@@ -13,7 +13,6 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
-import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -30,7 +29,6 @@ export function buildDeviceToolsBackend(
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
     remote?: HostRemoteCoordinator
-    botContext?: HostAgentBotContext
     now: () => Date
     listManagedProjects: () => string[]
     localProjects?: LocalProjectsStore | null
@@ -66,6 +64,7 @@ export function buildDeviceToolsBackend(
       memory?: string
       memoryTarget?: HostAgentScope
     }) => Promise<unknown>
+    botContext?: { id: string; name: string }
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -84,7 +83,6 @@ export function buildDeviceToolsBackend(
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
     ...(deps.remote !== undefined ? { remote: deps.remote } : {}),
-    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     now: deps.now,
     listManagedProjects: deps.listManagedProjects,
     localProjects: deps.localProjects ?? null,
@@ -111,5 +109,6 @@ export function buildDeviceToolsBackend(
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),
+    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
   })
 }

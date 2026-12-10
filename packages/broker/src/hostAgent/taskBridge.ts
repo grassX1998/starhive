@@ -14,11 +14,10 @@ import {
   type HostAgentTaskRef,
   type HostProposal,
   type TaskArchiveResponse,
-  type TaskOrchestratorRef,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, patchChatMeta, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
@@ -38,19 +37,10 @@ import {
 } from './storeHelpers.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
-  collectTaskPendingDecisions,
-  deriveProjectDeliveryMode,
-  detectBaseRef,
-  evaluateEventTurnLocalMergeGate,
-  formatDecisionAnswers,
-  inspectProjectsVcsMap,
-  inspectProjectVcsStatus,
-  matchesScope,
-  normalizeApprovalDecision,
-  taskProjectOf,
-  upgradeLocalTaskToRemoteIfNeeded,
-  type HostCreateTaskInput,
-  type HostMergeTaskLocalInput,
+  bindTaskBotOrchestrator, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectsVcsMap, inspectProjectVcsStatus,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput,
 } from './taskBridgeHelpers.js'
 
 export { normalizeApprovalDecision }
@@ -68,7 +58,7 @@ export interface HostTaskBridgeDeps {
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
-  buildLocalOrchestrator?: () => TaskOrchestratorRef | undefined
+  botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   now?: () => Date
 }
 
@@ -159,6 +149,7 @@ export class HostTaskBridge {
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
+      if (this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
       const proj = taskProjectOf(meta)
       if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
       allActiveChatIds.add(meta.chatId)
@@ -417,9 +408,9 @@ export class HostTaskBridge {
       ...commonBody,
       initialInput: { clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText },
     })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
-    const localOrchestrator = this.deps.buildLocalOrchestrator?.()
-    if (localOrchestrator !== undefined) {
-      await patchChatMeta(this.deps.brokerRoot, res.chatId, { orchestrator: localOrchestrator }).catch(() => undefined)
+    if (this.deps.botOwnership !== undefined) {
+      const bo = this.deps.botOwnership
+      await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
       chat.invalidateChatSummary?.(res.chatId)
     }
     if (hasModel) {

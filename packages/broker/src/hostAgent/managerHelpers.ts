@@ -85,8 +85,11 @@ export async function buildDeviceHostSummary(
   const pendingProposals = deps.proposals.list(DEVICE_HOST_ID, 'pending', projectFilter)
   const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1 }).entries[0]
   const previewText = buildHostPreviewText(board, pendingProposals, tailEntry)
+  const decisionChatIds = new Set(board.pendingDecisions.map(d => d.chatId))
   const unconfirmedTasksCount = (board.pendingTaskConfirmations ?? []).filter(
-    c => c.state === 'pending',
+    c =>
+      c.state === 'pending' &&
+      !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
   ).length
   return {
     hostId: meta.hostId,

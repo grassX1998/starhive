@@ -27,7 +27,6 @@ import {
   upsertSkillSourceAdmin,
 } from './skillSourcesAdmin.js'
 import type { HostAgentStore } from './store.js'
-import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
@@ -41,7 +40,6 @@ export interface CreateToolsBackendDeps {
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
   remote?: HostRemoteCoordinator
-  botContext?: HostAgentBotContext
   now: () => Date
   listManagedProjects: () => string[]
   localProjects?: LocalProjectsStore | null
@@ -66,6 +64,7 @@ export interface CreateToolsBackendDeps {
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
+  botContext?: { id: string; name: string }
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {

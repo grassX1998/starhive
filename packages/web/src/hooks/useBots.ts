@@ -111,6 +111,44 @@ export function useBots(
           })
           return
         }
+        if (streamEv.type === 'summary_updated') {
+          setSummaries(prev => {
+            const cur = prev[botId]
+            return {
+              ...prev,
+              [botId]: {
+                ...streamEv.summary,
+                hostId: botId,
+                title: cur?.title ?? streamEv.summary.title,
+              },
+            }
+          })
+          return
+        }
+        if (streamEv.type === 'state_board') {
+          setSummaries(prev => {
+            const cur = prev[botId]
+            if (cur === undefined) return prev
+            const decisionChatIds = new Set(streamEv.board.pendingDecisions.map(d => d.chatId))
+            const unconfirmedTasksCount = (streamEv.board.pendingTaskConfirmations ?? []).filter(
+              c =>
+                c.state === 'pending' &&
+                !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
+            ).length
+            return {
+              ...prev,
+              [botId]: {
+                ...cur,
+                activeTasksCount: streamEv.board.activeTasks.length,
+                pendingDecisionsCount: streamEv.board.pendingDecisions.length,
+                unconfirmedTasksCount,
+                pendingProposalsCount: streamEv.board.pendingProposalsCount,
+                enabledCronsCount: streamEv.board.enabledCronsCount,
+              },
+            }
+          })
+          return
+        }
         if (streamEv.type === 'entry_appended') {
           setSummaries(prev => {
             const cur = prev[botId]
