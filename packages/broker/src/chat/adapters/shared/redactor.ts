@@ -16,7 +16,7 @@ export const PROXY_ENV_NAMES: ReadonlySet<string> = new Set([
   'ALL_PROXY',
 ])
 
-/** Starhive 会话非敏感元数据环境变量：路径/ID 永不当作密钥脱敏（注意：不含 BRIDGE_TOKEN）。 */
+/** Starhive 会话非敏感元数据环境变量：路径/ID/模式等永不当作密钥脱敏（注意：不含 *_TOKEN / *_SECRET / *_KEY）。 */
 export const NON_SECRET_STARHIVE_ENV_NAMES: ReadonlySet<string> = new Set([
   'STARHIVE_CHAT_ID',
   'STARHIVE_PLAN_DIR',
@@ -25,11 +25,34 @@ export const NON_SECRET_STARHIVE_ENV_NAMES: ReadonlySet<string> = new Set([
   'STARHIVE_TASK_IPC',
   'STARHIVE_SUBTASK_PARENT',
   'STARHIVE_TASK_MODE',
+  'STARHIVE_TASK_WORKSPACE_MODE',
+  'STARHIVE_TASK_VCS',
   'STARHIVE_TASK_BRANCH',
   'STARHIVE_TASK_BASE_BRANCH',
+  'STARHIVE_TASK_DELIVERY_MODE',
+  'STARHIVE_TASK_SCM_BOUND',
   'STARHIVE_TASK_DELIVERY_PROMPT',
   'STARHIVE_TASK_BRIDGE_SOCKET',
+  'STARHIVE_SUDO_BRIDGE_SOCKET',
+  'STARHIVE_SUDOD_SOCKET',
+  'STARHIVE_SUPERVISOR',
+  'STARHIVE_BROKER_VERSION',
+  'STARHIVE_AGY_BRAIN_ROOT',
 ])
+
+const EXPLICIT_SECRET_ENV_PREFIXES = ['STARHIVE_SECRET_', 'STARHIVE_PROVIDER_KEY_'] as const
+const NON_SECRET_ENV_SUFFIX_RE =
+  /(?:_SOCK|_SOCKET|_PATH|_DIR|_FILE|_HOST|_PORT|_MODE|_VERSION|_NAME|_ID|_BRANCH|_VCS)$/i
+const SECRET_ENV_NAME_RE =
+  /(?:^|_)(?:API_?KEY|ACCESS_?KEY|PRIVATE_?KEY|SECRET_?KEY|SIGNING_?KEY|ENCRYPTION_?KEY|MASTER_?KEY|APP_?KEY|PROVIDER_?KEY|KEY|AUTH_?TOKEN|ACCESS_?TOKEN|REFRESH_?TOKEN|ID_?TOKEN|SESSION_?TOKEN|BEARER_?TOKEN|TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIAL|CREDENTIALS|AUTHORIZATION|COOKIE|PAT)(?:$|_)/i
+
+/** 判断环境变量名是否为显式密钥/凭据变量，避免将 worktree 等普通元数据值误判为密钥。 */
+export function isSecretEnvName(name: string): boolean {
+  if (NON_SECRET_STARHIVE_ENV_NAMES.has(name) || PROXY_ENV_NAMES.has(name)) return false
+  if (EXPLICIT_SECRET_ENV_PREFIXES.some(prefix => name.startsWith(prefix))) return true
+  if (NON_SECRET_ENV_SUFFIX_RE.test(name)) return false
+  return SECRET_ENV_NAME_RE.test(name)
+}
 
 /** 把额外目录安全地前置到 PATH（去重且不覆盖原 PATH）。 */
 export function prependPathDirs(
@@ -88,9 +111,9 @@ function extractUrlCredentialSecrets(raw: string, out: Set<string>, minLength: n
 }
 
 /**
- * 统一构造密钥脱敏列表：过滤非敏感 Starhive 路径变量与过短值（默认 >= 8 字符），
- * 对代理环境变量与代理 URL 始终提取其中的认证密码/凭据子串，
- * 去重并按长度降序排列，避免短值误伤普通报错文本，也避免短串先匹配导致长密钥截断残留。
+ * 统一构造密钥脱敏列表：仅按显式密钥变量名/特征模式采集敏感环境变量值（默认 >= 8 字符），
+ * 跳过全部非敏感 Starhive 元数据变量，对代理环境变量与任意含密码 URL 始终提取其中的认证凭据子串，
+ * 去重并按长度降序排列，避免普通词（如 worktree）被误伤，也避免短串先匹配导致长密钥截断残留。
  */
 export function collectSecretValues(
   env: Readonly<Record<string, string>>,
@@ -110,10 +133,11 @@ export function collectSecretValues(
       if (!NO_PROXY_ENV_NAMES.has(name)) {
         extractUrlCredentialSecrets(value, unique, minLength)
       }
-      if (skipProxy) continue
+      if (!skipProxy && value.length >= minLength) unique.add(value)
+      continue
     }
-    if (value.length >= minLength) unique.add(value)
     extractUrlCredentialSecrets(value, unique, minLength)
+    if (isSecretEnvName(name) && value.length >= minLength) unique.add(value)
   }
   for (const value of extraSecrets) {
     if (value.length >= minLength) unique.add(value)

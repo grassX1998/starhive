@@ -33,6 +33,8 @@ const DETAIL_TOOL_NAMES = new Set([
 ])
 
 export const ACTIVE_WINDOW_TURNS = 8
+export const MIN_AUTO_COMPRESS_ENTRIES = 6
+export const MIN_AUTO_COMPRESS_TOKENS = 2_000
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
 const MAX_HISTORY_EVENT_CHARS = 320
 const HARD_DROP_NOTICE_TOKENS_RESERVE = 80
@@ -248,6 +250,7 @@ function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessag
       prev.content = `${prev.content}\n\n${msg.content}`
       const mergedImages = [...(prev.images ?? []), ...(msg.images ?? [])]
       if (mergedImages.length > 0) prev.images = mergedImages
+      if (msg.cacheBreakpoint) prev.cacheBreakpoint = true
       continue
     }
     if (
@@ -258,6 +261,7 @@ function coalesceAlternatingMessages(messages: readonly LlmMessage[]): LlmMessag
       msg.toolCalls.length === 0
     ) {
       prev.text = `${prev.text}\n\n${msg.text}`.trim()
+      if (msg.cacheBreakpoint) prev.cacheBreakpoint = true
       continue
     }
     out.push(
@@ -286,6 +290,13 @@ function foldOverflowRunsInPlace(
 
   const flushRun = (): void => {
     if (run.length === 0) return
+    const runTokens = run.reduce((sum, c) => sum + c.tokens, 0)
+    // 最小批量门禁：不足 6 条或不足 2,000 tokens 时不折叠，杜绝 1-4 seq 微碎片并保持缓存前缀稳定
+    if (run.length < MIN_AUTO_COMPRESS_ENTRIES || runTokens < MIN_AUTO_COMPRESS_TOKENS) {
+      folded.push(...run)
+      run = []
+      return
+    }
     const startSeq = run[0]!.startSeq
     const endSeq = run[run.length - 1]!.endSeq
     if (suggestedRange === undefined) {
@@ -335,6 +346,12 @@ function foldOverflowRunsInPlace(
   return { folded, ...(suggestedRange !== undefined ? { suggestedRange } : {}) }
 }
 
+function qualifiesForAutoCompress(target: readonly RenderedChunk[]): boolean {
+  if (target.length < MIN_AUTO_COMPRESS_ENTRIES) return false
+  const tokens = target.reduce((sum, c) => sum + c.tokens, 0)
+  return tokens >= MIN_AUTO_COMPRESS_TOKENS
+}
+
 function findFallbackSoftRange(
   chunks: readonly RenderedChunk[],
   userTurnBySeq: ReadonlyMap<number, number>,
@@ -345,7 +362,7 @@ function findFallbackSoftRange(
     const oldUncompressed = chunks.filter(
       c => !c.isCompressed && (userTurnBySeq.get(c.endSeq) ?? totalUserTurns) <= oldCutoff,
     )
-    if (oldUncompressed.length > 0) {
+    if (qualifiesForAutoCompress(oldUncompressed)) {
       return {
         startSeq: oldUncompressed[0]!.startSeq,
         endSeq: oldUncompressed[oldUncompressed.length - 1]!.endSeq,
@@ -355,9 +372,11 @@ function findFallbackSoftRange(
   const uncompressed = chunks.filter(c => !c.isCompressed)
   if (uncompressed.length > 4) {
     const target = uncompressed.slice(0, uncompressed.length - 4)
-    return {
-      startSeq: target[0]!.startSeq,
-      endSeq: target[target.length - 1]!.endSeq,
+    if (qualifiesForAutoCompress(target)) {
+      return {
+        startSeq: target[0]!.startSeq,
+        endSeq: target[target.length - 1]!.endSeq,
+      }
     }
   }
   return undefined
@@ -549,10 +568,23 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     )
   }
 
-  const finalMessages = coalesceAlternatingMessages([
-    ...activeChunks.flatMap(c => c.messages),
-    tailMessage,
-  ])
+  // 在最后一个压缩段末尾标注缓存断点，供 Anthropic 协议放置 cache_control
+  let lastCompressedChunkIdx = -1
+  for (let i = activeChunks.length - 1; i >= 0; i -= 1) {
+    if (activeChunks[i]!.isCompressed) {
+      lastCompressedChunkIdx = i
+      break
+    }
+  }
+  const projectedHistory = activeChunks.flatMap((chunk, chunkIdx) => {
+    if (chunkIdx !== lastCompressedChunkIdx || chunk.messages.length === 0) return chunk.messages
+    const lastIdx = chunk.messages.length - 1
+    const tail = chunk.messages[lastIdx]!
+    const marked: LlmMessage =
+      tail.role === 'user_tool_results' ? tail : { ...tail, cacheBreakpoint: true }
+    return [...chunk.messages.slice(0, lastIdx), marked]
+  })
+  const finalMessages = coalesceAlternatingMessages([...projectedHistory, tailMessage])
   while (finalMessages.length > 1 && finalMessages[0]?.role !== 'user') {
     finalMessages.shift()
   }

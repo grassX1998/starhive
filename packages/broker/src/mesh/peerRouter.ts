@@ -36,6 +36,7 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
   if (base < 5_000) return base
   switch (op) {
     case 'task.create':
+    case 'subtask.create':
     case 'hostAgent.compress':
     case 'hostAgent.proposals.approve':
     case 'hostAgent.cron.runNow':
@@ -43,6 +44,17 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'hostAgent.remote.delegate':
     case 'bot.rpc':
       return Math.max(base, 180_000)
+    case 'chat.send':
+    case 'chat.catalog':
+    case 'chat.setModel':
+    case 'chat.setMode':
+    case 'chat.compact':
+    case 'chat.mcp':
+    case 'chat.fork':
+    case 'chat.rewindFiles':
+    case 'chat.revert':
+    case 'subtask.dispatch':
+      return Math.max(base, 120_000)
     case 'task.archive':
     case 'task.mergeLocal':
     case 'task.applyCopy':

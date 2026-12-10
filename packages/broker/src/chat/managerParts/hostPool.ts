@@ -516,6 +516,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     return new Promise<unknown>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (runtime.pendingOps.delete(id)) {
+          sendHostMessage(runtime, { t: 'cancel_op', id })
           reject(new ChatOpError('TIMEOUT', `chat host op ${op} timed out`))
         }
       }, effectiveTimeoutMs)

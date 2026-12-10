@@ -235,6 +235,27 @@ export class HostAgentStore {
     return bounded
   }
 
+  /** 安全追加提案规则到对应作用域的 memory.md（幂等防重，不覆盖已有记忆）。 */
+  appendScopedMemoryBlock(
+    scope: HostAgentScope,
+    heading: string,
+    body: string,
+    userNote?: string,
+  ): string {
+    const existing =
+      scope.kind === 'project'
+        ? this.readProjectMemory(scope.projectPath)
+        : this.readMemory(DEVICE_HOST_ID)
+    if (existing.includes(heading)) return existing
+    const noteLine =
+      userNote !== undefined && userNote.trim().length > 0 ? `\n- 备注：${userNote.trim()}` : ''
+    const block = `${heading}\n${body.trim()}${noteLine}`
+    const next = existing.trim().length > 0 ? `${existing.trim()}\n\n${block}` : block
+    return scope.kind === 'project'
+      ? this.writeProjectMemory(scope.projectPath, next)
+      : this.writeMemory(DEVICE_HOST_ID, next)
+  }
+
   listProjectMemories(managedProjects: readonly string[]): Record<string, string> {
     const out: Record<string, string> = {}
     const seen = new Set<string>()

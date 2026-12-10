@@ -63,6 +63,8 @@ export type LlmMessage =
       role: 'user'
       content: string
       images?: readonly LlmImageBlock[]
+      /** 标记压缩段末尾等稳定前缀边界，供 Anthropic 协议注入 cache_control 断点。 */
+      cacheBreakpoint?: boolean
     }
   | {
       role: 'user_tool_results'
@@ -72,6 +74,8 @@ export type LlmMessage =
       role: 'assistant'
       text: string
       toolCalls: LlmToolCall[]
+      /** 标记压缩段末尾等稳定前缀边界，供 Anthropic 协议注入 cache_control 断点。 */
+      cacheBreakpoint?: boolean
     }
 
 export interface LlmStreamRequest {

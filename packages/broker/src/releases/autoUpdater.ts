@@ -25,6 +25,10 @@ export interface BrokerAutoUpdateControllerOptions {
   conflictCooldownMs?: number
   /** 对端断连/超时后的派发冷却时间（默认 10s），防止闪断时持续刷出失败记录。 */
   disconnectCooldownMs?: number
+  /** 本机事务尚在 confirming 未落盘 committed 时的延迟重试间隔（默认 1.5s）。 */
+  confirmRetryDelayMs?: number
+  /** 本机 confirming 态冲突的最大延迟重试次数（默认 5 次）。 */
+  maxConfirmRetries?: number
   logger?: Logger
 }
 
@@ -59,9 +63,13 @@ export class BrokerAutoUpdateController {
   private readonly now: () => Date
   private readonly conflictCooldownMs: number
   private readonly disconnectCooldownMs: number
+  private readonly confirmRetryDelayMs: number
+  private readonly maxConfirmRetries: number
   private readonly logger: Logger
   private readonly unsubscribers: Array<() => void> = []
   private readonly peerCooldownUntil = new Map<string, number>()
+  private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private confirmRetryCount = 0
   private closing = false
   private inflight: Promise<void> | null = null
   private rerunRequested = false
@@ -77,6 +85,8 @@ export class BrokerAutoUpdateController {
     this.now = options.now ?? (() => new Date())
     this.conflictCooldownMs = options.conflictCooldownMs ?? 30_000
     this.disconnectCooldownMs = options.disconnectCooldownMs ?? 10_000
+    this.confirmRetryDelayMs = options.confirmRetryDelayMs ?? 1_500
+    this.maxConfirmRetries = options.maxConfirmRetries ?? 5
     this.logger = options.logger ?? silentLogger
 
     const selfSummary = this.getSelfSummary()
@@ -269,11 +279,16 @@ export class BrokerAutoUpdateController {
         updateId: record.updateId,
         ...resolved,
       })
+      this.confirmRetryCount = 0
+      this.clearConfirmRetryTimer()
     } catch (error) {
       this.directReleases.clearSelfAttempt(this.selfDeviceId)
       const code = errorCodeOf(error)
       if (code === 'CONFLICT') {
         this.directReleases.discardUpdate(record.updateId)
+        if (!this.updater.isUpdating()) {
+          this.scheduleConfirmRetry(reason)
+        }
         return
       }
       const msg = errorMessageOf(error)
@@ -286,8 +301,35 @@ export class BrokerAutoUpdateController {
     }
   }
 
+  private clearConfirmRetryTimer(): void {
+    if (this.confirmRetryTimer !== null) {
+      clearTimeout(this.confirmRetryTimer)
+      this.confirmRetryTimer = null
+    }
+  }
+
+  private scheduleConfirmRetry(reason: string): void {
+    if (this.closing || this.confirmRetryTimer !== null) return
+    if (this.confirmRetryCount >= this.maxConfirmRetries) {
+      this.logger.info(
+        `auto-update (${reason}): self update still blocked by in-flight txn after ${this.confirmRetryCount} retries; deferring to next sync`,
+      )
+      return
+    }
+    this.confirmRetryCount += 1
+    this.logger.info(
+      `auto-update (${reason}): deferring self update while update transaction is confirming (retry ${this.confirmRetryCount}/${this.maxConfirmRetries})`,
+    )
+    this.confirmRetryTimer = setTimeout(() => {
+      this.confirmRetryTimer = null
+      this.scheduleEvaluate('post_confirm')
+    }, this.confirmRetryDelayMs)
+    this.confirmRetryTimer.unref?.()
+  }
+
   close(): void {
     this.closing = true
+    this.clearConfirmRetryTimer()
     while (this.unsubscribers.length > 0) {
       this.unsubscribers.pop()?.()
     }

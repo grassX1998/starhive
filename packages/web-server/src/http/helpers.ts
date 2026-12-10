@@ -38,12 +38,19 @@ export const WS_PER_MESSAGE_DEFLATE = {
 export class WebHttpError extends Error {
   readonly status: number
   readonly code: ErrorCode
+  readonly headers: Record<string, string> | undefined
 
-  constructor(status: number, code: ErrorCode, message: string) {
+  constructor(
+    status: number,
+    code: ErrorCode,
+    message: string,
+    headers?: Record<string, string>,
+  ) {
     super(message)
     this.name = 'WebHttpError'
     this.status = status
     this.code = code
+    this.headers = headers
   }
 }
 

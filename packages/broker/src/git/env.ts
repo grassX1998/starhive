@@ -1,7 +1,10 @@
+import { spawn } from 'node:child_process'
+import { lstat } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 
 import type { ErrorCode } from '@starhive/protocol'
 
+import type { Logger } from '../log.js'
 import { redactSecrets } from '../shared/redact.js'
 
 /** git.* 操作失败：`code` 直接作为 res 帧 error.code。 */
@@ -116,4 +119,127 @@ export function isMissingRemoteRef(error: unknown): boolean {
   return /couldn't find remote ref|remote ref does not exist|no such ref was fetched|remote branch .* not found/i.test(
     raw,
   )
+}
+
+export interface RunGitChildOptions {
+  binary: string
+  args: string[]
+  cwd: string
+  env: NodeJS.ProcessEnv
+  platform: NodeJS.Platform
+  timeoutMs: number
+  maxOutputBytes: number
+  signal?: AbortSignal
+  redactSecretsList?: readonly string[]
+  logger: Logger
+}
+
+/**
+ * 以独立进程组运行 git 子进程：支持 AbortSignal 与超时即时终止整个进程组，
+ * 避免 git fetch 派生的 upload-pack / ssh / remote-https 孙进程残留。
+ */
+export function runGitChild(
+  opts: RunGitChildOptions,
+): Promise<{ stdout: Buffer; stderr: string; exitCode: number | null }> {
+  const { binary, args, cwd, env, platform, timeoutMs, maxOutputBytes, signal, logger } = opts
+  if (signal?.aborted) return Promise.reject(new GitError('BAD_REQUEST', 'git 操作已取消'))
+
+  return new Promise((resolvePromise, reject) => {
+    let settled = false
+    let timedOut = false
+    const stdoutChunks: Buffer[] = []
+    const stderrChunks: Buffer[] = []
+    let stdoutBytes = 0
+    let stderrBytes = 0
+
+    const child = spawn(binary, args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: platform !== 'win32',
+    })
+
+    const killTree = (): void => {
+      if (platform !== 'win32' && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, 'SIGKILL')
+          return
+        } catch {
+          // fall back to direct child kill
+        }
+      }
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // ignore if already exited
+      }
+    }
+
+    const done = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      fn()
+    }
+
+    const onAbort = (): void => {
+      killTree()
+      done(() => reject(new GitError('BAD_REQUEST', 'git 操作已取消')))
+    }
+
+    const timer = setTimeout(() => {
+      timedOut = true
+      killTree()
+      logger.warn(`git ${args[2] ?? args[0] ?? ''} timed out after ${timeoutMs}ms`)
+      done(() => reject(new GitError('TIMEOUT', 'git 操作超时')))
+    }, timeoutMs)
+
+    if (signal?.aborted) {
+      onAbort()
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.byteLength
+      if (stdoutBytes > maxOutputBytes) {
+        killTree()
+        done(() => reject(new GitError('BAD_REQUEST', 'git 输出过大')))
+        return
+      }
+      stdoutChunks.push(chunk)
+    })
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      stderrBytes += chunk.byteLength
+      if (stderrBytes > maxOutputBytes) {
+        killTree()
+        done(() => reject(new GitError('BAD_REQUEST', 'git 输出过大')))
+        return
+      }
+      stderrChunks.push(chunk)
+    })
+
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      if (signal?.aborted) return done(() => reject(new GitError('BAD_REQUEST', 'git 操作已取消')))
+      if (error.code === 'ENOENT') {
+        void lstat(cwd).then(
+          () => done(() => reject(new GitError('SERVICE_UNAVAILABLE', '找不到 git 可执行文件'))),
+          () => done(() => reject(new GitError('NOT_FOUND', `工作区目录不存在：${cwd}`))),
+        )
+        return
+      }
+      const stderrText = Buffer.concat(stderrChunks).toString('utf8')
+      done(() => reject(classifyFailure(stderrText, error.code ?? null, opts.redactSecretsList)))
+    })
+
+    child.on('close', code => {
+      if (signal?.aborted) return done(() => reject(new GitError('BAD_REQUEST', 'git 操作已取消')))
+      if (timedOut) return done(() => reject(new GitError('TIMEOUT', 'git 操作超时')))
+      const stdout = Buffer.concat(stdoutChunks)
+      const stderr = Buffer.concat(stderrChunks).toString('utf8')
+      done(() => resolvePromise({ stdout, stderr, exitCode: code }))
+    })
+  })
 }
