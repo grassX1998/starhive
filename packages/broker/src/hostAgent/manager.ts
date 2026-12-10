@@ -23,7 +23,7 @@ import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
-import { cancelDeviceWorkspaceWarmup, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'
+import { cancelDeviceWorkspaceWarmup, deviceWorkspacePathFor, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
 import type { HostLlmFetch } from './llmClient.js'
@@ -135,10 +135,11 @@ export class HostAgentManager {
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
       checkArchiveOwnership: (meta, origin) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
+      ...(options.botContext !== undefined ? { buildLocalOrchestrator: () => ({ deviceId: options.remote?.selfDeviceId ?? options.botContext!.hostDeviceId ?? 'local-self', hostId: options.botContext!.id, botId: options.botContext!.id, botName: options.botContext!.name, ...(options.hostname !== undefined ? { hostname: options.hostname } : {}), boundAt: this.now().toISOString() }) } : {}),
       now: this.now,
     })
     this.remote = createRemoteCoordinatorForManager({
-      brokerRoot: options.brokerRoot, hostname: options.hostname ?? 'local', store: this.store,
+      brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), hostname: options.hostname ?? 'local', store: this.store,
       taskBridge: this.taskBridge, confirmations: this.confirmations,
       listManagedProjects: options.listManagedProjects,
       publishControlEvent: ev => this.publishControlEvent(ev),
@@ -168,6 +169,7 @@ export class HostAgentManager {
     })
     this.lifecycle = new HostAgentLifecycle({
       brokerRoot: options.brokerRoot,
+      ...(sd !== undefined ? { checkpointBaseDir: join(sd, 'agent') } : {}),
       eventBus: this.eventBus,
       now: this.now,
       logger: this.logger,
@@ -216,9 +218,8 @@ export class HostAgentManager {
   drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.idleCompressor.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); return Promise.all([this.lifecycle.drainAndStop(opts), waitForDeviceWorkspaceWarmup(this.options.brokerRoot)]).then(() => undefined) }
 
   private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void { this.options.publishEvent({ hostId, scope, event }) }
-  private isManagedProject(projectPath: string): boolean {
-    return this.options.listManagedProjects().map(normalizeProjectPath).includes(normalizeProjectPath(projectPath))
-  }
+  private isManagedProject(projectPath: string): boolean { return this.options.listManagedProjects().map(normalizeProjectPath).includes(normalizeProjectPath(projectPath)) }
+  private isManagedTaskProject(projectPath: string): boolean { return this.isManagedProject(projectPath) || normalizeProjectPath(projectPath) === deviceWorkspacePathFor(this.options.brokerRoot) }
   private assertManagedScope(scope: HostAgentScope): HostAgentScope {
     if (scope.kind === 'device') return DEVICE_HOST_SCOPE
     const norm = normalizeProjectPath(scope.projectPath)
@@ -466,7 +467,7 @@ export class HostAgentManager {
       brokerRoot: this.options.brokerRoot,
       summaryTracker: this.chatSummaryTracker,
       ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
-      isManagedProject: p => this.isManagedProject(p),
+      isManagedProject: p => this.isManagedTaskProject(p),
       publishControlEvent: ev => this.eventBus.publish(ev),
     }, body)
   }
@@ -475,7 +476,7 @@ export class HostAgentManager {
     if (this.stopped) return
     forwardRemoteStatusToDeviceHost({
       ...this.helperDeps(),
-      isManagedProject: p => this.isManagedProject(p),
+      isManagedProject: p => this.isManagedTaskProject(p),
       publishControlEvent: ev => this.eventBus.publish(ev),
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)
@@ -486,7 +487,7 @@ export class HostAgentManager {
   publishControlEvent(event: HostControlEvent): void {
     if (this.stopped) return
     const projectPath = event.projectPath ?? (event.scope.kind === 'project' ? event.scope.projectPath : undefined)
-    if (event.deviceId === undefined && projectPath !== undefined && !this.isManagedProject(projectPath)) return
+    if (event.deviceId === undefined && projectPath !== undefined && !this.isManagedTaskProject(projectPath)) return
     this.eventBus.publish({ ...event, scope: DEVICE_HOST_SCOPE, ...(projectPath !== undefined ? { projectPath } : {}) })
   }
 
@@ -510,7 +511,7 @@ export class HostAgentManager {
   }): HostToolsBackend {
     const o = this.options
     return buildDeviceToolsBackend({
-      ...this.helperDeps(), brokerRoot: o.brokerRoot, localProjects: o.localProjects ?? null,
+      ...this.helperDeps(), brokerRoot: o.brokerRoot, localProjects: o.localProjects ?? null, ...(o.botContext !== undefined ? { botContext: o.botContext } : {}),
       ...(o.homeDir !== undefined ? { homeDir: o.homeDir } : {}),
       ...(o.extraAllowedProjectRoots !== undefined ? { extraAllowedProjectRoots: o.extraAllowedProjectRoots } : {}),
       ...(o.getGit !== undefined ? { getGit: o.getGit } : {}),

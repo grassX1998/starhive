@@ -13,6 +13,7 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
+import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -29,6 +30,7 @@ export function buildDeviceToolsBackend(
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
     remote?: HostRemoteCoordinator
+    botContext?: HostAgentBotContext
     now: () => Date
     listManagedProjects: () => string[]
     localProjects?: LocalProjectsStore | null
@@ -82,6 +84,7 @@ export function buildDeviceToolsBackend(
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
     ...(deps.remote !== undefined ? { remote: deps.remote } : {}),
+    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     now: deps.now,
     listManagedProjects: deps.listManagedProjects,
     localProjects: deps.localProjects ?? null,

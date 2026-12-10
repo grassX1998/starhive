@@ -42,6 +42,7 @@ export interface HostRemoteBridgeOptions {
 
 export interface HostRemoteCoordinatorDeps {
   brokerRoot: string
+  stateDir?: string
   hostname: string
   taskBridge: HostTaskBridge
   confirmations: TaskConfirmationStore
@@ -107,6 +108,7 @@ export class HostRemoteCoordinator {
 
     this.tracker = new RemoteTaskTracker({
       brokerRoot: deps.brokerRoot,
+      ...(deps.stateDir !== undefined ? { stateDir: deps.stateDir } : {}),
       cluster: this.cluster,
       getPeerPool,
       onControlEvent: ev => deps.publishControlEvent(ev),
@@ -251,6 +253,7 @@ export class HostRemoteCoordinator {
 /** 供 HostAgentManager 构造跨设备协调器的瘦身辅助工厂。 */
 export function createRemoteCoordinatorForManager(input: {
   brokerRoot: string
+  stateDir?: string
   hostname: string
   store: HostAgentStore
   taskBridge: HostTaskBridge
@@ -265,6 +268,7 @@ export function createRemoteCoordinatorForManager(input: {
 }): HostRemoteCoordinator {
   return new HostRemoteCoordinator({
     brokerRoot: input.brokerRoot,
+    ...(input.stateDir !== undefined ? { stateDir: input.stateDir } : {}),
     hostname: input.hostname,
     taskBridge: input.taskBridge,
     confirmations: input.confirmations,

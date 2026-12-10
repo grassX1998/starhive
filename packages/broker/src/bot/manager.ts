@@ -9,10 +9,12 @@ import {
   scenarioFlowUpsertInputSchema,
   type BotDefinition,
   type BotRpcAction,
+  type BrokerEvtBody,
   type EngineName,
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentStreamEvent,
   type HostAgentSummary,
+  type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -224,6 +226,65 @@ export class BotManager {
     for (const botId of [...this.runtimes.keys()]) {
       if (!activeIds.has(botId)) this.evictRuntime(botId)
     }
+  }
+
+  /** 将已活跃与存在持久化远端追踪表的托管 Bot 挂载到 PeerPool，确保重启后远端回调精准回流。 */
+  attachRemotePool(): void {
+    for (const rt of this.runtimes.values()) rt.attachRemotePool()
+    if (this.deps.createBotHostAgent === undefined) return
+    const selfHostBotId = hostBotIdForDevice(this.deps.selfDeviceId)
+    for (const bot of this.listHostedBots()) {
+      if (bot.id === selfHostBotId) continue
+      if (!existsSync(join(this.store.dirFor(bot.id), 'tracked-remote-tasks.json'))) continue
+      try {
+        this.getOrCreateRuntime(bot.id).attachRemotePool()
+      } catch {
+        // 单个 Bot 初始化失败时跳过，不阻塞其余 Bot 挂载
+      }
+    }
+  }
+
+  /** 解析本地任务事件的目标运行时：归属本机活跃 Scenario/Starhive Bot 时路由至该 Bot，否则兜底设备级 Host Agent。 */
+  private async resolveLocalEventTarget(chatId: string): Promise<HostAgentManager | null> {
+    const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+    const botId = meta?.orchestrator?.botId?.trim()
+    if (
+      botId !== undefined &&
+      botId.length > 0 &&
+      botId !== hostBotIdForDevice(this.deps.selfDeviceId)
+    ) {
+      const bot = this.deps.registry.getBot(botId)
+      if (bot !== undefined && bot.archived !== true && bot.hostDeviceId === this.deps.selfDeviceId) {
+        try {
+          return this.getOrCreateRuntime(bot.id)
+        } catch {
+          // 未配置独立 Bot 运行时工厂时兜底回退到设备级 Host Agent
+        }
+      }
+    }
+    return this.deps.getDeviceHostAgent?.() ?? null
+  }
+
+  /** 路由本地 Task 实时流事件到发起方 Bot（或兜底设备级 Host Agent）。 */
+  async onChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<void> {
+    if (body.subscriptionId !== undefined) return
+    const evType = body.event.type
+    if (
+      evType === 'text_delta' ||
+      evType === 'reasoning_delta' ||
+      evType === 'usage' ||
+      evType === 'tool_output'
+    ) {
+      return
+    }
+    const target = await this.resolveLocalEventTarget(body.chatId)
+    target?.onChatEvent(body)
+  }
+
+  /** 路由本地 Task PR/CI/Delivery 远端状态变化到发起方 Bot（或兜底设备级 Host Agent）。 */
+  async onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<void> {
+    const target = await this.resolveLocalEventTarget(chatId)
+    target?.onTaskRemoteStatus(chatId, status)
   }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
@@ -446,7 +507,7 @@ export class BotManager {
     if (pool === null) {
       throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer pool is unavailable for remote dispatch')
     }
-    const res = await pool.request(input.targetDeviceId, 'hostAgent.remote.taskCreate', {
+    const created = (await pool.request(input.targetDeviceId, 'hostAgent.remote.taskCreate', {
       projectPath: input.projectPath,
       title: input.title,
       prompt: input.prompt,
@@ -462,8 +523,22 @@ export class BotManager {
       callerBotId: bot.id,
       callerBotName: bot.name,
       ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}),
-    })
-    return res as HostAgentRemoteTaskCreateResponse
+    })) as HostAgentRemoteTaskCreateResponse
+    if (this.deps.createBotHostAgent !== undefined || this.runtimes.has(bot.id)) {
+      try {
+        this.getOrCreateRuntime(bot.id).remote.tracker.track({
+          deviceId: input.targetDeviceId,
+          chatId: created.chatId,
+          projectPath: created.projectPath,
+          title: input.title,
+          ...(input.engine !== undefined ? { engine: input.engine } : {}),
+          relation: 'owner',
+        })
+      } catch {
+        // 运行时不可用时不阻塞派发结果返回
+      }
+    }
+    return created
   }
 
   private async enrichLocalInplaceConflictError(error: unknown): Promise<unknown> {

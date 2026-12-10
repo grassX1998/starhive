@@ -27,6 +27,7 @@ import {
   upsertSkillSourceAdmin,
 } from './skillSourcesAdmin.js'
 import type { HostAgentStore } from './store.js'
+import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
@@ -40,6 +41,7 @@ export interface CreateToolsBackendDeps {
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
   remote?: HostRemoteCoordinator
+  botContext?: HostAgentBotContext
   now: () => Date
   listManagedProjects: () => string[]
   localProjects?: LocalProjectsStore | null
@@ -157,7 +159,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
-          callerHostId: DEVICE_HOST_ID,
+          callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
+          ...(deps.botContext !== undefined
+            ? { callerBotId: deps.botContext.id, callerBotName: deps.botContext.name }
+            : {}),
         })
         const deviceHostname = deps.remote!.cluster.resolveHostname(input.deviceId)
         deps.remote!.tracker.track({

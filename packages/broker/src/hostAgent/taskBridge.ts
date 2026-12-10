@@ -14,10 +14,11 @@ import {
   type HostAgentTaskRef,
   type HostProposal,
   type TaskArchiveResponse,
+  type TaskOrchestratorRef,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { listChatMetas, loadChatState, patchChatMeta, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
@@ -67,6 +68,7 @@ export interface HostTaskBridgeDeps {
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
+  buildLocalOrchestrator?: () => TaskOrchestratorRef | undefined
   now?: () => Date
 }
 
@@ -415,6 +417,11 @@ export class HostTaskBridge {
       ...commonBody,
       initialInput: { clientMessageId: `host-msg-${randomUUID().slice(0, 12)}`, text: initialText },
     })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
+    const localOrchestrator = this.deps.buildLocalOrchestrator?.()
+    if (localOrchestrator !== undefined) {
+      await patchChatMeta(this.deps.brokerRoot, res.chatId, { orchestrator: localOrchestrator }).catch(() => undefined)
+      chat.invalidateChatSummary?.(res.chatId)
+    }
     if (hasModel) {
       await chat
         .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
