@@ -124,9 +124,14 @@ export function isSubtaskContext(env: NodeJS.ProcessEnv): boolean {
   return typeof env.STARHIVE_SUBTASK_PARENT === 'string' && env.STARHIVE_SUBTASK_PARENT.trim().length > 0
 }
 
-/** 根据会话上下文过滤暴露给模型的 MCP 工具列表：Subtask 隐藏全部跨项目编排工具。 */
+/** 判断当前 MCP 进程是否运行在 Cron Scout 上下文中。 */
+export function isCronScoutContext(env: NodeJS.ProcessEnv): boolean {
+  return env.STARHIVE_CRON_SCOUT === '1'
+}
+
+/** 根据会话上下文过滤暴露给模型的 MCP 工具列表：Subtask 与 Cron Scout 隐藏全部跨项目编排工具。 */
 export function visibleTaskMcpTools(env: NodeJS.ProcessEnv): readonly (typeof TOOLS)[number][] {
-  return isSubtaskContext(env) ? [] : TOOLS
+  return isSubtaskContext(env) || isCronScoutContext(env) ? [] : TOOLS
 }
 
 function isSubtaskIpcTool(name: string): name is SubtaskIpcRequest['tool'] {
@@ -204,6 +209,7 @@ export async function runTaskMcpServer(
   const stdin = io.stdin ?? process.stdin
   const stdout = io.stdout ?? process.stdout
   const subtaskContext = isSubtaskContext(env)
+  const cronScoutContext = isCronScoutContext(env)
   const visibleTools = visibleTaskMcpTools(env)
 
   const writeResponse = (msg: Record<string, unknown>): void => {
@@ -243,7 +249,7 @@ export async function runTaskMcpServer(
     }
 
     if (method === 'tools/call') {
-      if (subtaskContext) {
+      if (subtaskContext || cronScoutContext) {
         writeResponse({
           id: req.id,
           result: {
@@ -251,7 +257,9 @@ export async function runTaskMcpServer(
             content: [
               {
                 type: 'text',
-                text: '当前会话为跨项目 Subtask（STARHIVE_SUBTASK_PARENT 已设置），禁止调用 starhive-tasks 工具',
+                text: subtaskContext
+                  ? '当前会话为跨项目 Subtask（STARHIVE_SUBTASK_PARENT 已设置），禁止调用 starhive-tasks 工具'
+                  : '当前会话为 Cron Scout（STARHIVE_CRON_SCOUT=1），禁止调用 starhive-tasks 工具',
               },
             ],
           },

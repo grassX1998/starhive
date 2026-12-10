@@ -57,6 +57,8 @@ export interface RunScoutSubtaskInput {
 
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
 const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
+/** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
+export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
   const entry = CHAT_ENGINE_MODES[engine]
@@ -97,9 +99,9 @@ export function buildScoutPrompt(input: {
   }
   if (dismissed.length > 0) {
     const lines = dismissed
-      .slice(-50)
+      .slice(-MAX_PROMPT_DISMISSED_FINGERPRINTS)
       .map(d => `- ${d.fingerprint} (${d.title})${d.reason ? ` — 驳回原因: ${d.reason}` : ''}`)
-    sections.push(`## 已忽略指纹清单（禁止重复提）\n${lines.join('\n')}`)
+    sections.push(`## 已忽略指纹清单（最近 ${Math.min(dismissed.length, MAX_PROMPT_DISMISSED_FINGERPRINTS)} 条，禁止重复提）\n${lines.join('\n')}`)
   }
 
   if (job.action.mode === 'proposal') {
@@ -294,6 +296,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         mode: engineMode,
         workspaceMode: useWorktree ? 'worktree' : 'inplace',
         ...(baseRef !== undefined ? { baseRef } : {}),
+        cronScout: true,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -303,6 +306,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         mode: engineMode,
         cwd: input.homeDir ?? homedir(),
         title: `[定时任务] ${job.name}`,
+        cronScout: true,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId

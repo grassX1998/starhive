@@ -130,6 +130,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       baseSeq: 0,
       hostInstances: [],
       pendingNativeConfirms: [],
+      ...(body.cronScout === true ? { cronScout: true } : {}),
       ...(engine === 'opencode' ? { familyRoot: chatId } : {}),
     }
     await ensureChatDir(root, chatId)
