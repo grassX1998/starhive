@@ -38,14 +38,17 @@ export interface HostControlPanelProps {
   proposals: readonly HostProposal[]
   activeCanvasId: string
   disabled: boolean
-  onOpenOverview: () => void
+  onOpenOverview?: () => void
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onPreviewTask: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
-  onInspectProposal: (proposalId: string) => void
+  onInspectProposal?: (proposalId: string) => void
+  showProposals?: boolean
+  emptyTasksText?: string
+  footer?: ReactNode
 }
 
 function normalizePath(p: string): string {
@@ -154,9 +157,11 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     <>
       <div className={styles.sideHead}>
         <span>{props.title ?? '设备总控'}</span>
-        <button type="button" className={`${styles.btn} ${styles.btnXs}`} onClick={props.onOpenOverview}>
-          全景
-        </button>
+        {props.onOpenOverview !== undefined ? (
+          <button type="button" className={`${styles.btn} ${styles.btnXs}`} onClick={props.onOpenOverview}>
+            全景
+          </button>
+        ) : null}
       </div>
 
       <div className={styles.sideScroll} data-testid="host-control-panel">
@@ -229,7 +234,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           {shownTasks.length === 0 ? (
             <div className={styles.emptyCard}>
               {filteredTasks.length === 0
-                ? '暂无活跃子任务，可在左侧直接向 Host Agent 下达派发指令。'
+                ? (props.emptyTasksText ?? '暂无活跃子任务，可在左侧直接向 Host Agent 下达派发指令。')
                 : '当前筛选条件下暂无任务。'}
             </div>
           ) : (
@@ -438,44 +443,48 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           )}
         </div>
 
-        <div className={styles.card}>
-          <div className={styles.cardHead}>
-            <span>待审提案（{pendingProposals.length}）</span>
-            <span className={styles.cardHint}>点开审阅</span>
+        {props.showProposals !== false ? (
+          <div className={styles.card}>
+            <div className={styles.cardHead}>
+              <span>待审提案（{pendingProposals.length}）</span>
+              <span className={styles.cardHint}>点开审阅</span>
+            </div>
+            {pendingProposals.length === 0 ? (
+              <div className={styles.emptyCard}>
+                暂无待审提案。启用定时任务后，诊断方案会沉淀在这里等你确认派发。
+              </div>
+            ) : (
+              <div>
+                {pendingProposals.map(prop => (
+                  <div
+                    key={prop.id}
+                    className={`${styles.taskRow} ${props.activeCanvasId === `proposal:${prop.id}` ? styles.taskRowSel : ''}`}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => props.onInspectProposal?.(prop.id)}
+                  >
+                    <div className={styles.rowTop}>
+                      <span className={styles.rowTitle} title={prop.title}>
+                        {prop.title}
+                      </span>
+                      <span className={styles.pill}>{prop.severity}</span>
+                    </div>
+                    <div className={styles.rowMeta}>
+                      <span className={styles.pill}>
+                        {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}
+                      </span>
+                      <span>{prop.category}</span>
+                      {prop.affectedFiles.length > 0 ? (
+                        <span>· {prop.affectedFiles.length} 个文件</span>
+                      ) : null}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          {pendingProposals.length === 0 ? (
-            <div className={styles.emptyCard}>
-              暂无待审提案。启用定时任务后，诊断方案会沉淀在这里等你确认派发。
-            </div>
-          ) : (
-            <div>
-              {pendingProposals.map(prop => (
-                <div
-                  key={prop.id}
-                  className={`${styles.taskRow} ${props.activeCanvasId === `proposal:${prop.id}` ? styles.taskRowSel : ''}`}
-                  style={{ cursor: 'pointer' }}
-                  onClick={() => props.onInspectProposal(prop.id)}
-                >
-                  <div className={styles.rowTop}>
-                    <span className={styles.rowTitle} title={prop.title}>
-                      {prop.title}
-                    </span>
-                    <span className={styles.pill}>{prop.severity}</span>
-                  </div>
-                  <div className={styles.rowMeta}>
-                    <span className={styles.pill}>
-                      {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}
-                    </span>
-                    <span>{prop.category}</span>
-                    {prop.affectedFiles.length > 0 ? (
-                      <span>· {prop.affectedFiles.length} 个文件</span>
-                    ) : null}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        ) : null}
+
+        {props.footer ?? null}
       </div>
     </>
   )
