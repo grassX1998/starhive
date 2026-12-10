@@ -1133,7 +1133,7 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
     // 切到「Host」Tab 展示全量设备卡片与项目数，顶栏不再暴露底层「任务」Tab
     const hostQueue = screen.getByTestId('sidebar-host-queue')
     expect(within(hostQueue).getByText('alpha')).toBeInTheDocument()
-    expect(within(hostQueue).getByText('1 项目')).toBeInTheDocument()
+    expect(within(hostQueue).getByText(/1 个项目/)).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /任务/ })).toBeNull()
   })
 })

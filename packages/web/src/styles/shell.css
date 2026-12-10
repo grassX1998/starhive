@@ -1667,20 +1667,23 @@ button.row {
   gap: 5px;
 }
 .hq-card {
+  --hq-card-bg: var(--card);
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--card);
+  background: var(--hq-card-bg);
   padding: 7px 9px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  justify-content: center;
+  gap: 3px;
+  min-height: 57px;
   cursor: pointer;
   user-select: none;
   transition: border-color 0.12s ease, background 0.12s ease;
 }
 .hq-card:hover {
+  --hq-card-bg: var(--sub);
   border-color: var(--line-strong);
-  background: var(--sub);
 }
 .hq-card.sel {
   border-color: var(--pri);
@@ -1704,8 +1707,62 @@ button.row {
 .hq-top {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+  height: 20px;
+}
+.hq-avatar {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.hq-ico-emoji {
+  font-size: 13px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.hq-av-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -1.5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 1;
+}
+.hq-av-dot.running {
+  background: var(--run);
+  box-shadow: 0 0 0 1.6px var(--hq-card-bg);
+  animation: hq-dot-pulse 1.6s ease-in-out infinite;
+}
+.hq-av-dot.offline {
+  background: var(--hq-card-bg);
+  box-shadow:
+    inset 0 0 0 1.4px var(--faint),
+    0 0 0 1.5px var(--hq-card-bg);
+}
+@keyframes hq-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hq-av-dot.running {
+    animation: none;
+  }
 }
 .hq-top > .meta {
   margin-left: auto;
@@ -1716,6 +1773,9 @@ button.row {
   gap: 3px;
   flex: none;
   white-space: nowrap;
+}
+.hq-top > .meta + .hq-time {
+  display: none;
 }
 .hq-acts {
   margin-left: auto;
@@ -1729,7 +1789,9 @@ button.row {
   display: inline-flex;
 }
 .hq-card:hover .hq-top > .meta.hide,
-.hq-card:focus-within .hq-top > .meta.hide {
+.hq-card:focus-within .hq-top > .meta.hide,
+.hq-card:hover .hq-top > .hq-time.hide,
+.hq-card:focus-within .hq-top > .hq-time.hide {
   display: none;
 }
 .hq-acts .ib {
@@ -1737,14 +1799,15 @@ button.row {
   height: 20px;
 }
 .hq-ico {
-  width: 13px;
-  height: 13px;
+  width: 14px;
+  height: 14px;
   color: var(--muted);
   flex: none;
 }
 .hq-name {
   font-size: 12.5px;
   font-weight: 600;
+  line-height: 20px;
   color: var(--text);
   flex: 1 1 auto;
   min-width: 0;
@@ -1768,15 +1831,11 @@ button.row {
 .hq-time {
   margin-left: auto;
   font-size: 10.5px;
+  line-height: 16px;
   color: var(--faint);
   flex: none;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
-}
-.hq-pills {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
 }
 .hq-pill {
   display: inline-flex;
@@ -1819,15 +1878,73 @@ button.row {
   align-items: center;
   gap: 6px;
   min-width: 0;
+  height: 18px;
 }
 .hq-snip {
   font-size: 11.5px;
+  line-height: 18px;
   color: var(--muted);
   flex: 1 1 auto;
   min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.hq-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.hq-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.hq-badge.warn {
+  background: var(--warnbg);
+  border: 1px solid var(--warnbd);
+  color: var(--warn);
+}
+.hq-ind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.hq-ind.run {
+  color: var(--run);
+}
+.hq-ind.run .spin {
+  width: 10px;
+  height: 10px;
+}
+.hq-ind.err {
+  color: var(--err);
+}
+.hq-ind.err svg.i {
+  width: 12px;
+  height: 12px;
+}
+.hq-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+.hq-dot.unread {
+  background: var(--run);
 }
 .hq-all-clear {
   display: flex;

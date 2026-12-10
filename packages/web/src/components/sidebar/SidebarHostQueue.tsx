@@ -58,7 +58,7 @@ export interface SidebarHostQueueProps {
   onUnsupported?: (message: string) => void
 }
 
-function defaultSnippet(item: HostQueueItem): string | undefined {
+function defaultSnippet(item: HostQueueItem): string {
   const s = item.summary
   if (s.previewText && s.previewText.trim().length > 0) return s.previewText
   if (item.offline) {
@@ -72,9 +72,11 @@ function defaultSnippet(item: HostQueueItem): string | undefined {
   }
   if (s.enabledCronsCount > 0) return `${s.enabledCronsCount} 个定时任务启用中`
   if (item.scopeKind === 'device') {
-    return item.projectCount > 0 ? '暂无活跃任务' : '尚无托管项目，点 + 打开文件夹'
+    return item.projectCount > 0
+      ? `${item.projectCount} 个项目 · 暂无活跃任务`
+      : '尚无托管项目，点 + 打开文件夹'
   }
-  return undefined
+  return '暂无动态'
 }
 
 /** 侧栏「Host」Tab 统一列表：融合全量设备状态、设备运维快捷入口与按最后交互时间倒序排列的扁平列表。 */
@@ -132,16 +134,26 @@ export function SidebarHostQueue({
     const availableVersion = isDevice ? availableVersionFor?.(item.device) : undefined
     const isNew = isDevice && newDeviceIds.includes(item.deviceId)
     const folderReason = isDevice ? folderEntryUnavailableText(item.device, connection) : undefined
-    const hasPills =
-      s.pendingDecisionsCount > 0 ||
-      (s.unconfirmedTasksCount ?? 0) > 0 ||
-      s.pendingProposalsCount > 0 ||
-      item.hasError ||
-      item.unread ||
-      item.isRunning ||
-      s.activeTasksCount > 0 ||
-      s.enabledCronsCount > 0 ||
-      (isDevice && item.projectCount > 0)
+    const hasDeviceActs = isDevice && (onOpenFolder !== undefined || onDeviceInfo !== undefined)
+    const showRunning = !item.offline && item.isRunning
+    const actionCount =
+      s.pendingDecisionsCount + (s.unconfirmedTasksCount ?? 0) + s.pendingProposalsCount
+    const actionParts: string[] = []
+    if (s.pendingDecisionsCount > 0) actionParts.push(`${s.pendingDecisionsCount} 待拍板`)
+    if ((s.unconfirmedTasksCount ?? 0) > 0) actionParts.push(`${s.unconfirmedTasksCount} 待确认`)
+    if (s.pendingProposalsCount > 0) actionParts.push(`${s.pendingProposalsCount} 提案`)
+    const actionTooltip = actionParts.join(' · ')
+    const hasBadges = showRunning || item.hasError || actionCount > 0 || item.unread
+
+    const cardTitleParts: string[] = isDevice
+      ? [`${item.device.hostname} · ${deviceStatusText(item.device, connection, now)}`]
+      : [`${item.name} (${item.device.hostname}) · ${item.projectPath ?? ''}`]
+    if (isDevice && item.projectCount > 0) cardTitleParts.push(`${item.projectCount} 项目`)
+    if (s.activeTasksCount > 0) cardTitleParts.push(`${s.activeTasksCount} 任务`)
+    if (s.enabledCronsCount > 0) cardTitleParts.push(`${s.enabledCronsCount} 定时任务`)
+    if (actionTooltip !== '') cardTitleParts.push(actionTooltip)
+    if (item.hasError) cardTitleParts.push('运行异常')
+    if (showRunning) cardTitleParts.push('思考中')
 
     return (
       <div
@@ -151,11 +163,7 @@ export function SidebarHostQueue({
         aria-current={selected ? 'true' : undefined}
         className={`hq-card${toneClass}${selected ? ' sel' : ''}${item.offline ? ' dis' : ''}`}
         data-testid={`host-queue-item-${isDevice ? item.deviceId : item.projectKey}`}
-        title={
-          isDevice
-            ? `${item.device.hostname} · ${deviceStatusText(item.device, connection, now)}`
-            : `${item.name} (${item.device.hostname}) · ${item.projectPath ?? ''}`
-        }
+        title={cardTitleParts.join(' · ')}
         onClick={() => activateItem(item)}
         onDoubleClick={
           isDevice && onDeviceInfo !== undefined ? () => onDeviceInfo(item.deviceId) : undefined
@@ -174,31 +182,43 @@ export function SidebarHostQueue({
         }}
       >
         <div className="hq-top">
-          {isDevice ? (
-            <DeviceIcon device={item.device} connection={connection} />
-          ) : (
-            <Icon name="agent" className="hq-ico" />
-          )}
+          <span className="hq-avatar">
+            {isDevice ? (
+              <DeviceIcon device={item.device} connection={connection} surface="card" />
+            ) : (
+              <Icon name="agent" className="hq-ico" />
+            )}
+            {showRunning ? (
+              <span className="hq-av-dot running" title="思考中" aria-hidden="true" />
+            ) : !isDevice && item.offline ? (
+              <span className="hq-av-dot offline" title="设备离线" aria-label="设备离线" />
+            ) : null}
+          </span>
           <span className="hq-name">
             {item.name}
             {item.duplicateName ? <small>@{item.device.hostname}</small> : null}
           </span>
           {!isDevice ? <span className="hq-scope">项目</span> : null}
           {isDevice ? (
-            <SidebarDeviceMarker
-              device={item.device}
-              connection={connection}
-              update={update}
-              acked={acked}
-              newTag={isNew}
-              availableVersion={availableVersion}
-              now={now}
-              onUpdate={version => onDeviceUpdate?.(item.deviceId, version)}
-            />
+            <>
+              <SidebarDeviceMarker
+                device={item.device}
+                connection={connection}
+                update={update}
+                acked={acked}
+                newTag={isNew}
+                availableVersion={availableVersion}
+                now={now}
+                onUpdate={version => onDeviceUpdate?.(item.deviceId, version)}
+              />
+              {timeLabel !== null ? (
+                <span className={`hq-time${hasDeviceActs ? ' hide' : ''}`}>{timeLabel}</span>
+              ) : null}
+            </>
           ) : timeLabel !== null ? (
             <span className="hq-time">{timeLabel}</span>
           ) : null}
-          {isDevice && (onOpenFolder !== undefined || onDeviceInfo !== undefined) ? (
+          {hasDeviceActs ? (
             <span className="hq-acts">
               {onOpenFolder !== undefined ? (
                 <IconButton
@@ -237,43 +257,35 @@ export function SidebarHostQueue({
           ) : null}
         </div>
 
-        {hasPills ? (
-          <div className="hq-pills">
-            {s.pendingDecisionsCount > 0 ? (
-              <span className="hq-pill warn">{s.pendingDecisionsCount} 待拍板</span>
-            ) : null}
-            {(s.unconfirmedTasksCount ?? 0) > 0 ? (
-              <span className="hq-pill warn">{s.unconfirmedTasksCount} 待确认</span>
-            ) : null}
-            {s.pendingProposalsCount > 0 ? (
-              <span className="hq-pill warn">{s.pendingProposalsCount} 提案</span>
-            ) : null}
-            {item.hasError ? <span className="hq-pill err">异常</span> : null}
-            {item.unread ? <span className="hq-pill run">新回复</span> : null}
-            {item.isRunning ? (
-              <span className="hq-pill run">
-                <span className="spin" aria-hidden="true" />
-                思考中
-              </span>
-            ) : null}
-            {isDevice && item.projectCount > 0 ? (
-              <span className="hq-pill neutral">{item.projectCount} 项目</span>
-            ) : null}
-            {s.activeTasksCount > 0 ? (
-              <span className="hq-pill neutral">{s.activeTasksCount} 任务</span>
-            ) : null}
-            {s.enabledCronsCount > 0 ? (
-              <span className="hq-pill neutral">{s.enabledCronsCount} 定时任务</span>
-            ) : null}
-          </div>
-        ) : null}
-
-        {snippet !== undefined ? (
-          <div className="hq-snip-row">
-            <span className="hq-snip">{snippet}</span>
-            {isDevice && timeLabel !== null ? <span className="hq-time">{timeLabel}</span> : null}
-          </div>
-        ) : null}
+        <div className="hq-snip-row">
+          <span className="hq-snip">{snippet}</span>
+          {hasBadges ? (
+            <span className="hq-badges">
+              {showRunning ? (
+                <span className="hq-ind run" title="思考中" aria-label="思考中">
+                  <span className="spin" aria-hidden="true" />
+                </span>
+              ) : null}
+              {item.hasError ? (
+                <span className="hq-ind err" title="运行异常" aria-label="异常">
+                  <Icon name="alert" />
+                </span>
+              ) : null}
+              {actionCount > 0 ? (
+                <span
+                  className="hq-badge warn"
+                  title={actionTooltip}
+                  aria-label={actionTooltip}
+                >
+                  {actionCount > 99 ? '99+' : actionCount}
+                </span>
+              ) : null}
+              {item.unread ? (
+                <span className="hq-dot unread" title="有新回复" aria-label="新回复" />
+              ) : null}
+            </span>
+          ) : null}
+        </div>
       </div>
     )
   }
