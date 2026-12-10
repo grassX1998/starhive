@@ -20,7 +20,10 @@ export interface ResolvedProxyRoute {
 export interface BrokerReleaseHttpRequest {
   url: string
   headers?: Record<string, string>
+  /** 请求总超时毫秒数（含建连、重定向与完整响应体下载，默认 30s）。 */
   timeoutMs?: number
+  /** 响应流无数据流动时的空闲超时毫秒数（缺省回退 timeoutMs；大包下载可设短空闲超时 + 长总超时）。 */
+  idleTimeoutMs?: number
   maxBytes?: number
   /** 显式出口代理地址（支持 http/https/socks5/socks5h）；省略时回退 env → 登录 shell → OS 系统代理。 */
   proxyUrl?: string
