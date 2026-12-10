@@ -1947,6 +1947,14 @@ button.row {
   width: 9px;
   height: 9px;
 }
+.hq-pill .hq-pulse-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+  animation: p 1.4s ease-in-out infinite;
+}
 .hq-snip-row {
   display: flex;
   align-items: center;
@@ -1974,6 +1982,7 @@ button.row {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 3px;
   min-width: 16px;
   height: 16px;
   padding: 0 4px;
@@ -1988,6 +1997,23 @@ button.row {
   background: var(--warnbg);
   border: 1px solid var(--warnbd);
   color: var(--warn);
+}
+.hq-badge.run {
+  background: color-mix(in srgb, var(--run) 12%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--run) 32%, var(--line));
+  color: var(--run);
+}
+.hq-badge.neutral {
+  background: var(--bar);
+  color: var(--muted);
+}
+.hq-badge .hq-pulse-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+  animation: p 1.4s ease-in-out infinite;
 }
 .hq-ind {
   display: inline-flex;

@@ -545,12 +545,14 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       expect(devRes.board.activeTasks.map(t => t.chatId)).toEqual(['chat-dev-created'])
       expect(devRes.board.pendingDecisions.map(d => d.chatId)).toEqual(['chat-dev-created'])
       expect(devRes.summary.activeTasksCount).toBe(1)
+      expect(devRes.summary.runningTasksCount).toBe(0)
       expect(devRes.summary.pendingDecisionsCount).toBe(1)
       expect(devRes.summary.unconfirmedTasksCount).toBe(0)
 
       expect(opsRes.board.activeTasks).toEqual([])
       expect(opsRes.board.pendingDecisions).toEqual([])
       expect(opsRes.summary.activeTasksCount).toBe(0)
+      expect(opsRes.summary.runningTasksCount).toBe(0)
       expect(opsRes.summary.pendingDecisionsCount).toBe(0)
       expect(opsRes.summary.unconfirmedTasksCount).toBe(0)
 
@@ -565,6 +567,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         'chat-starhive',
       ])
       expect(starhiveRes.summary.activeTasksCount).toBe(3)
+      expect(starhiveRes.summary.runningTasksCount).toBe(0)
       expect(starhiveRes.summary.pendingDecisionsCount).toBe(3)
       expect(starhiveRes.summary.unconfirmedTasksCount).toBe(0)
 

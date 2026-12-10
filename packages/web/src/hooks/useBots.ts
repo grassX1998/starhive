@@ -1,11 +1,12 @@
-import type {
-  BotDefinition,
-  BotTagsPutRequest,
-  BotTagsRecord,
-  BotUpsertInput,
-  HostAgentSummary,
+import {
+  countRunningHostAgentTasks,
+  type BotDefinition,
+  type BotTagsPutRequest,
+  type BotTagsRecord,
+  type BotUpsertInput,
+  type HostAgentSummary,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
@@ -39,6 +40,7 @@ export function useBots(
   const [summaries, setSummaries] = useState<Record<string, HostAgentSummary>>({})
   const [offlineBotIds, setOfflineBotIds] = useState<ReadonlySet<string>>(() => new Set())
   const [loading, setLoading] = useState(false)
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const refreshSummaries = useCallback(async (conn: UiConnection | null) => {
     if (conn === null) return
@@ -50,6 +52,17 @@ export function useBots(
       // 旧端或离线状态静默容错
     }
   }, [])
+
+  const scheduleRefreshSummaries = useCallback(
+    (conn: UiConnection, delayMs = 240) => {
+      if (refreshTimerRef.current !== null) clearTimeout(refreshTimerRef.current)
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null
+        void refreshSummaries(conn)
+      }, delayMs)
+    },
+    [refreshSummaries],
+  )
 
   const refresh = useCallback(async () => {
     if (auth !== 'authed') return
@@ -82,7 +95,7 @@ export function useBots(
   useEffect(() => {
     if (connection === null || !connectionOpen) return
     void refreshSummaries(connection)
-    return connection.subscribe(event => {
+    const unsubscribe = connection.subscribe(event => {
       if (event.type === 'bots-changed') {
         setBots(event.bots)
         setTags(event.tags)
@@ -90,7 +103,11 @@ export function useBots(
         return
       }
       if (event.type === 'device') {
-        void refreshSummaries(connection)
+        scheduleRefreshSummaries(connection, 120)
+        return
+      }
+      if (event.type === 'chats-changed' || event.type === 'task-remote-status') {
+        scheduleRefreshSummaries(connection, 240)
         return
       }
       if (event.type === 'bot-event') {
@@ -140,6 +157,7 @@ export function useBots(
               [botId]: {
                 ...cur,
                 activeTasksCount: streamEv.board.activeTasks.length,
+                runningTasksCount: countRunningHostAgentTasks(streamEv.board.activeTasks),
                 pendingDecisionsCount: streamEv.board.pendingDecisions.length,
                 unconfirmedTasksCount,
                 pendingProposalsCount: streamEv.board.pendingProposalsCount,
@@ -170,7 +188,14 @@ export function useBots(
         }
       }
     })
-  }, [connection, connectionOpen, refreshSummaries])
+    return () => {
+      unsubscribe()
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
+    }
+  }, [connection, connectionOpen, refreshSummaries, scheduleRefreshSummaries])
 
   const upsertBot = useCallback(
     async (input: BotUpsertInput): Promise<BotDefinition> => {

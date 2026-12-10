@@ -43,10 +43,19 @@ export function SidebarBotQueue({
             : ''
     const hasActions = !pinned && onEditBot !== undefined
     const showRunning = !item.hostOffline && item.isRunning
-    const hasBadges = showRunning || item.hasError || item.actionCount > 0 || item.unread
+    const hasManagedTasks = !item.hostOffline && item.managedTaskCount > 0
+    const hasBadges =
+      showRunning || hasManagedTasks || item.hasError || item.actionCount > 0 || item.unread
     const statusHints: string[] = []
     if (item.actionCount > 0) statusHints.push(`需拍板 ${item.actionCount} 项`)
     if (item.hasError) statusHints.push('运行异常')
+    if (hasManagedTasks) {
+      statusHints.push(
+        item.runningTaskCount > 0
+          ? `${item.managedTaskCount} 个任务托管中（${item.runningTaskCount} 个运行中）`
+          : `${item.managedTaskCount} 个任务托管中`,
+      )
+    }
     if (showRunning) statusHints.push('运行中')
     if (item.unread) statusHints.push('有新回复')
     if (item.hostOffline) statusHints.push('宿主离线')
@@ -123,6 +132,24 @@ export function SidebarBotQueue({
               {showRunning ? (
                 <span className="hq-ind run" title="运行中" aria-label="运行中">
                   <span className="spin" aria-hidden="true" />
+                </span>
+              ) : null}
+              {hasManagedTasks ? (
+                <span
+                  className={`hq-badge ${item.runningTaskCount > 0 ? 'run' : 'neutral'}`}
+                  data-testid={`bot-managed-tasks-${item.bot.id}`}
+                  data-running={item.runningTaskCount > 0 ? 'true' : 'false'}
+                  title={
+                    item.runningTaskCount > 0
+                      ? `当前有 ${item.managedTaskCount} 个任务托管中（${item.runningTaskCount} 个运行中）`
+                      : `当前有 ${item.managedTaskCount} 个任务托管中`
+                  }
+                  aria-label={`${item.managedTaskCount} 托管中`}
+                >
+                  {item.runningTaskCount > 0 ? (
+                    <span className="hq-pulse-dot" aria-hidden="true" />
+                  ) : null}
+                  {item.managedTaskCount > 99 ? '99+' : item.managedTaskCount}
                 </span>
               ) : null}
               {item.hasError ? (

@@ -231,6 +231,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   let chatRef: ChatManager | null = null
   let scmRef: ScmManager | null = null
   let hostAgentRef: HostAgentManager | null = null, botManagerRef: BotManager | null = null
+  const sharedBoardCache = root !== null ? new SharedStateBoardCache() : undefined
   const git = createGitManager({
     env: toolsEnv,
     home,
@@ -548,7 +549,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               const peerSent = params.onFanoutTaskSetupProgress?.(body) ?? false
               return hubSent || peerSent
             },
-            ...(params.onChatsChanged !== undefined ? { onChatsChanged: params.onChatsChanged } : {}),
+            onChatsChanged: () => { sharedBoardCache?.invalidateBoard(); params.onChatsChanged?.() },
           },
           systemEnginesAllowed: () => hasEnginesV2(params.getNegotiated()),
           lazyEventsAllowed: () => hasChatLazyV1(params.getNegotiated()),
@@ -619,7 +620,6 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
   subtaskIpcRef = subtaskIpc
 
-  const sharedBoardCache = root !== null ? new SharedStateBoardCache() : undefined
   const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
     root, homeDir: params.home, brokerVersion: version, getChat: () => chatRef, git, getScm: () => scmRef,
     onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, logger, getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}),
