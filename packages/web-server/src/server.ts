@@ -190,6 +190,11 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
         }
         if (error instanceof WebHttpError) {
           if (error.status === 413) res.setHeader('connection', 'close')
+          if (error.headers !== undefined) {
+            for (const [k, v] of Object.entries(error.headers)) {
+              res.setHeader(k, v)
+            }
+          }
           sendJson(req, res, error.status, { error: { code: error.code, message: error.message } })
           return
         }
@@ -299,8 +304,11 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     if (pathname === '/api/login') {
       assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      if (!loginLimiter.allow(clientIpOf(req))) {
-        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests')
+      const rate = loginLimiter.consume(clientIpOf(req))
+      if (!rate.allowed) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login requests', {
+          'retry-after': String(rate.retryAfterSec),
+        })
       }
       const body = parsePayload(loginRequestSchema, await readJsonBody(req, 4 * 1024))
       const session = await deps.auth.login(body.token)
@@ -320,8 +328,11 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     if (pathname === '/api/login/ticket') {
       assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      if (!ticketLoginLimiter.allow(clientIpOf(req))) {
-        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login ticket requests')
+      const rate = ticketLoginLimiter.consume(clientIpOf(req))
+      if (!rate.allowed) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many login ticket requests', {
+          'retry-after': String(rate.retryAfterSec),
+        })
       }
       const body = parsePayload(loginTicketRequestSchema, await readJsonBody(req, 4 * 1024))
       const session = deps.auth.loginWithTicket?.(body.ticket)
@@ -343,8 +354,11 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     if (pathname === '/api/login/device/challenge') {
       assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      if (!deviceLoginLimiter.allow(clientIpOf(req))) {
-        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many device login requests')
+      const rate = deviceLoginLimiter.consume(clientIpOf(req))
+      if (!rate.allowed) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many device login requests', {
+          'retry-after': String(rate.retryAfterSec),
+        })
       }
       const body = parsePayload(deviceLoginChallengeRequestSchema, await readJsonBody(req, 16 * 1024))
       const challenge = deps.auth.issueDeviceLoginChallenge?.(body.deviceId)
@@ -358,8 +372,11 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
     if (pathname === '/api/login/device/verify') {
       assertManagementWebAllowed(deps.getWorkspaceInfo?.())
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      if (!deviceLoginLimiter.allow(clientIpOf(req))) {
-        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many device login requests')
+      const rate = deviceLoginLimiter.consume(clientIpOf(req))
+      if (!rate.allowed) {
+        throw new WebHttpError(429, 'UNAUTHORIZED', 'too many device login requests', {
+          'retry-after': String(rate.retryAfterSec),
+        })
       }
       const body = parsePayload(deviceLoginVerifyRequestSchema, await readJsonBody(req, 16 * 1024))
       const session = deps.auth.verifyDeviceLoginChallenge?.(body)
