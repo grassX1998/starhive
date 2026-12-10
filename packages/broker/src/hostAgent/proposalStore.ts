@@ -7,6 +7,7 @@ import {
   type EngineName,
   type HostAgentScope,
   type HostProposal,
+  type ProposalApplyAction,
   type ProposalSeverity,
   type ProposalStatus,
 } from '@starhive/protocol'
@@ -46,6 +47,27 @@ export interface CreateProposalInput {
   suggestedEngine?: EngineName
   sourceCronJobId?: string
   sourceScoutChatId?: string
+  occurrenceCount?: number
+  evidenceRefs?: string[]
+  applyAction?: ProposalApplyAction
+}
+
+function mergeEvidenceRefs(
+  existing: readonly string[] | undefined,
+  incoming: readonly string[] | undefined,
+): string[] | undefined {
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const list of [existing ?? [], incoming ?? []]) {
+    for (const raw of list) {
+      const cleaned = safeSliceChars(raw.trim(), 256)
+      if (cleaned.length === 0 || seen.has(cleaned)) continue
+      seen.add(cleaned)
+      merged.push(cleaned)
+      if (merged.length >= 50) return merged
+    }
+  }
+  return merged.length > 0 ? merged : undefined
 }
 
 function normalizeScope(scope: HostAgentScope): HostAgentScope {
@@ -218,23 +240,46 @@ export class ProposalStore {
   }
 
   /**
-   * 写入新提案：按 `(scope, fingerprint)` 自动过滤已永久驳回或已有同指纹 pending/approved 提案。
+   * 写入或聚重新提案：
+   * - 已永久驳回或存在同指纹 approved 提案时返回 null；
+   * - 存在同指纹 pending 提案时不重复建卡，原地累加 occurrenceCount 并合并 evidenceRefs，返回 `{ proposal, created: false }`；
+   * - 否则新建提案并返回 `{ proposal, created: true }`。
    */
-  create(input: CreateProposalInput, nowIso: string): HostProposal | null {
+  createOrAccumulate(
+    input: CreateProposalInput,
+    nowIso: string,
+  ): { proposal: HostProposal; created: boolean } | null {
     const normScope = normalizeScope(input.scope)
     const scopeKey = hostIdForScope(normScope)
     const normFp = input.fingerprint.trim().toLowerCase()
     if (this.isDismissed(scopeKey, normFp)) return null
 
     const all = this.readAllRaw()
-    const duplicate = all.find(
+    const dupIdx = all.findIndex(
       item =>
         hostIdForScope(item.scope) === scopeKey &&
         (item.status === 'pending' || item.status === 'approved') &&
         item.fingerprint.trim().toLowerCase() === normFp,
     )
-    if (duplicate !== undefined) return null
+    if (dupIdx !== -1) {
+      const existing = all[dupIdx]!
+      if (existing.status === 'approved') return null
+      const inc = Math.max(1, Math.floor(input.occurrenceCount ?? 1))
+      const nextCount = Math.min(10_000, (existing.occurrenceCount ?? 1) + inc)
+      const mergedRefs = mergeEvidenceRefs(existing.evidenceRefs, input.evidenceRefs)
+      const updated = hostProposalSchema.parse({
+        ...existing,
+        occurrenceCount: nextCount,
+        ...(mergedRefs !== undefined ? { evidenceRefs: mergedRefs } : {}),
+        updatedAt: nowIso,
+      })
+      all[dupIdx] = updated
+      this.writeAllRaw(all)
+      return { proposal: updated, created: false }
+    }
 
+    const initialRefs = mergeEvidenceRefs(undefined, input.evidenceRefs)
+    const initialCount = Math.max(1, Math.min(10_000, Math.floor(input.occurrenceCount ?? 1)))
     const proposal = hostProposalSchema.parse({
       id: `prop-${randomUUID().slice(0, 8)}`,
       hostId: DEVICE_HOST_ID,
@@ -254,12 +299,24 @@ export class ProposalStore {
       ...(input.suggestedEngine !== undefined ? { suggestedEngine: input.suggestedEngine } : {}),
       ...(input.sourceCronJobId !== undefined ? { sourceCronJobId: input.sourceCronJobId } : {}),
       ...(input.sourceScoutChatId !== undefined ? { sourceScoutChatId: input.sourceScoutChatId } : {}),
+      occurrenceCount: initialCount,
+      ...(initialRefs !== undefined ? { evidenceRefs: initialRefs } : {}),
+      ...(input.applyAction !== undefined ? { applyAction: input.applyAction } : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     })
 
     this.writeAllRaw([...all, proposal])
-    return proposal
+    return { proposal, created: true }
+  }
+
+  /**
+   * 写入新提案：按 `(scope, fingerprint)` 自动过滤已永久驳回或已有同指纹 pending/approved 提案；
+   * 命中同指纹 pending 时静默累加 occurrenceCount 与 evidenceRefs 并返回 null（不重复建卡）。
+   */
+  create(input: CreateProposalInput, nowIso: string): HostProposal | null {
+    const res = this.createOrAccumulate(input, nowIso)
+    return res !== null && res.created ? res.proposal : null
   }
 
   /** 预占提案为 approved 状态，防止并发双击重复派发 Worktree Task。 */
@@ -325,6 +382,34 @@ export class ProposalStore {
       ...all[idx]!,
       status: 'dispatched',
       dispatchedTaskChatId: taskChatId,
+      adoptedAt: nowIso,
+      ...(userNote !== undefined && userNote.trim().length > 0
+        ? { userNote: safeSliceChars(userNote.trim(), 4000) }
+        : {}),
+      updatedAt: nowIso,
+    }
+    all[idx] = updated
+    this.writeAllRaw(all)
+    return updated
+  }
+
+  /** 将已预占的 append_memory 提案标记为已采纳生效，记录 adoptedAt 供下周期效果闭环对比。 */
+  markAdopted(
+    filterHostId: string,
+    proposalId: string,
+    nowIso: string,
+    userNote?: string,
+  ): HostProposal | null {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
+    if (idx === -1) return null
+    if (all[idx]!.status !== 'approved') return null
+    const updated: HostProposal = {
+      ...all[idx]!,
+      status: 'dispatched',
+      adoptedAt: nowIso,
       ...(userNote !== undefined && userNote.trim().length > 0
         ? { userNote: safeSliceChars(userNote.trim(), 4000) }
         : {}),

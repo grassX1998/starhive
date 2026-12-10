@@ -64,6 +64,8 @@ export const cronGateSchema = z
     command: nonEmptyStringSchema.max(1024).optional(),
     /** 命令判定模式：non_zero（默认，失败/有告警才触发）或 zero（成功才触发）。 */
     commandTriggerOn: z.enum(['non_zero', 'zero']).optional(),
+    /** 启用 SessionReviewer 增量会话复盘门控（无异常信号时 0-Token 静默跳过）。 */
+    sessionReview: z.boolean().optional(),
     timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
   })
   .strict()

@@ -235,7 +235,7 @@ export const hostAgentProposalApproveBodySchema = z
 export const hostAgentProposalApproveResponseSchema = z
   .object({
     proposal: hostProposalSchema,
-    taskChatId: nonEmptyStringSchema.max(64),
+    taskChatId: nonEmptyStringSchema.max(64).optional(),
   })
   .strict()
 export type HostAgentProposalApproveResponse = z.infer<typeof hostAgentProposalApproveResponseSchema>
