@@ -16,6 +16,7 @@ import { CronScheduler } from './scheduler.js'
 import {
   buildScoutPrompt,
   defaultModeForEngine,
+  detectBaseRef,
   extractProposalsFromText,
   runScoutSubtask,
 } from './scoutRunner.js'
@@ -645,5 +646,39 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
     await scheduler.stop()
     hostAgent.stop()
+  })
+
+  it('detectBaseRef prefers origin/HEAD or default main/master over checked-out feature branch', async () => {
+    const mockGitWithRemote = {
+      remoteInfo: async () => ({ remotes: [], defaultBranch: 'master' }),
+      branches: async () => ({
+        current: 'fix/agy-session-init-timeout',
+        branches: [
+          { name: 'fix/agy-session-init-timeout', current: true },
+          { name: 'master', current: false },
+        ],
+      }),
+    }
+    expect(await detectBaseRef(mockGitWithRemote as never, '/repo/demo')).toBe('master')
+
+    const mockGitBranchesOnly = {
+      branches: async () => ({
+        current: 'fix/agy-session-init-timeout',
+        branches: [
+          { name: 'fix/agy-session-init-timeout', current: true },
+          { name: 'main', current: false },
+        ],
+      }),
+    }
+    expect(await detectBaseRef(mockGitBranchesOnly as never, '/repo/demo')).toBe('main')
+
+    const mockGitFallbackCurrent = {
+      remoteInfo: async () => ({ remotes: [] }),
+      branches: async () => ({
+        current: 'develop',
+        branches: [{ name: 'develop', current: true }],
+      }),
+    }
+    expect(await detectBaseRef(mockGitFallbackCurrent as never, '/repo/demo')).toBe('develop')
   })
 })
