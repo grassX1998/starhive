@@ -107,6 +107,9 @@ export interface HostToolExecutionContext {
   signal: AbortSignal
   /** 当前轮的用户消息序号（用于 compress_history 校验 endSeq < currentSeq，防止压缩吞噬当前或未来消息）。 */
   currentSeq?: number
+  /** taskTrigger.v1：后台触发器唤醒轮次的链标识与深度。 */
+  triggerChainId?: string
+  triggerDepth?: number
 }
 
 interface HostToolBase extends LlmToolDefinition {

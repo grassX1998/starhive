@@ -299,10 +299,12 @@ export async function executeHostTurn(
       onTaskSent: chatId => wokenChats.add(chatId),
     })
     const deviceWorkspace = toolsBackend.getDeviceWorkspaceView?.()
+    const pendingTriggers = toolsBackend.triggers?.listTriggers({ status: 'pending', limit: 10 }).triggers
     const boardText = renderLayer2LiveStateBoard({
       board,
       pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: deps.listCrons(scope),
+      ...(pendingTriggers !== undefined && pendingTriggers.length > 0 ? { pendingTriggers } : {}),
       ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
     })
     const { blocks: liveTailImages, missingNotes } = await loadHostImageBlocks(attachments)
@@ -368,6 +370,16 @@ export async function executeHostTurn(
       shellProxy !== undefined && Object.keys(shellProxy).length > 0
         ? { ...shellProxy, ...process.env }
         : undefined
+    let activeTriggerChainId: string | undefined
+    let activeTriggerDepth: number | undefined
+    if (triggerEvents !== undefined) {
+      for (const ev of triggerEvents) {
+        if (ev.triggerDepth !== undefined && (activeTriggerDepth === undefined || ev.triggerDepth >= activeTriggerDepth)) {
+          activeTriggerDepth = ev.triggerDepth
+          activeTriggerChainId = ev.triggerChainId
+        }
+      }
+    }
     const loopRes = await runHostAgentLoop({
       hostId,
       scope,
@@ -378,6 +390,8 @@ export async function executeHostTurn(
       tools,
       signal: abortController.signal,
       currentSeq,
+      ...(activeTriggerChainId !== undefined ? { triggerChainId: activeTriggerChainId } : {}),
+      ...(activeTriggerDepth !== undefined ? { triggerDepth: activeTriggerDepth } : {}),
       hardBudgetTokens,
       ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       ...(priorMutation ? { disallowMutationTools: true } : {}),
