@@ -558,6 +558,47 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+.capprove.risk-high {
+  border-color: color-mix(in srgb, var(--err) 65%, var(--line));
+  background: var(--errbg);
+  color: var(--err);
+}
+.capprove.risk-high .capprove-title .tag,
+.capprove.risk-high .capprove-pre {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--line));
+}
+.capprove.risk-low {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--card) 92%, var(--bg));
+  color: var(--text);
+}
+.capprove.risk-low .capprove-title .tag,
+.capprove.risk-low .capprove-pre {
+  border-color: var(--line);
+}
+.capprove-risk {
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+.capprove-risk.high {
+  background: color-mix(in srgb, var(--err) 18%, transparent);
+  color: var(--err);
+}
+.capprove-risk.medium {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  color: var(--warn);
+}
+.capprove-risk.low {
+  background: color-mix(in srgb, var(--line) 60%, transparent);
+  color: var(--muted);
+}
+.capprove-kbd-hint {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 .capprove-hint {
   font-size: 11.5px;
 }

@@ -1,4 +1,10 @@
-import { isSubtaskSummary, type ChatSummary, type DeviceSummary } from '@starhive/protocol'
+import {
+  isSubtaskSummary,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentScope,
+  type HostProposal,
+} from '@starhive/protocol'
 
 import { basename } from '../../copy'
 import { parseProjectKey } from '../../state/projects'
@@ -37,9 +43,56 @@ export interface TaskQueueSection {
   items: TaskQueueItem[]
 }
 
+export interface InboxProposalItem {
+  id: string
+  deviceId: string
+  hostname: string
+  hostId: string
+  scope: HostAgentScope
+  projectKey?: string
+  projectPath?: string
+  proposal: HostProposal
+}
+
+export interface InboxJoinRequestItem {
+  requestId: string
+  deviceId: string
+  hostname: string
+  os: string
+  arch: string
+  deviceKind?: 'node' | 'client'
+  sasCode: string
+  createdAt: number
+}
+
+export type UnifiedAttentionItem =
+  | {
+      kind: 'chat'
+      id: string
+      priority: number
+      updatedAtMs: number
+      item: TaskQueueItem
+    }
+  | {
+      kind: 'join_request'
+      id: string
+      priority: number
+      updatedAtMs: number
+      request: InboxJoinRequestItem
+    }
+  | {
+      kind: 'proposal'
+      id: string
+      priority: number
+      updatedAtMs: number
+      proposal: InboxProposalItem
+    }
+
 export interface TaskQueueResult {
   items: TaskQueueItem[]
   sections: TaskQueueSection[]
+  /** 统一待处理收件箱条目：聚合 Chat 审批/CI 失败、入域 SAS 审批与 Host 提案并按优先级排序。 */
+  unifiedAttention: UnifiedAttentionItem[]
   attentionCount: number
   unreadCount: number
   totalCount: number
@@ -50,6 +103,7 @@ export interface TaskQueueResult {
 export const SIDEBAR_TAB_KEY = 'starhive.v2.sidebarTab'
 export const SIDEBAR_TASK_SCOPE_KEY = 'starhive.v2.sidebarTaskScope'
 export const SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY = 'starhive.v2.sidebarTaskSubtasksExpanded'
+export const SIDEBAR_ATTENTION_COLLAPSED_KEY = 'starhive.v2.attentionInboxCollapsed'
 
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
   attention: '待处理',
@@ -135,6 +189,95 @@ export function writeSidebarTaskSubtasksExpanded(map: Record<string, boolean>): 
   }
 }
 
+export function readAttentionInboxCollapsed(): boolean | null {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_ATTENTION_COLLAPSED_KEY)
+    if (raw === '1') return true
+    if (raw === '0') return false
+    return null
+  } catch {
+    return null
+  }
+}
+
+export function writeAttentionInboxCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(SIDEBAR_ATTENTION_COLLAPSED_KEY, collapsed ? '1' : '0')
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
+
+function parseIsoMs(iso: string): number {
+  const parsed = Date.parse(iso)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+/**
+ * 将 Chat 待处理、工作区入域 SAS 审批与 Host 提案合并为统一待处理收件箱并按优先级排序：
+ * 0. Chat 审批/提问（waiting）
+ * 1. 工作区入域 SAS 审批（join_request）
+ * 2. 高危/紧急 Host 提案（critical / high）
+ * 3. 子任务待处理（subtask_attention）
+ * 4. CI 失败（ci_failed）
+ * 5. 中/低风险 Host 提案（medium / low）
+ * 同优先级按更新时间倒序，ID 字典序兜底。
+ */
+export function selectUnifiedAttentionItems(options: {
+  chatItems: readonly TaskQueueItem[]
+  pendingProposals?: readonly InboxProposalItem[]
+  pendingJoinRequests?: readonly InboxJoinRequestItem[]
+}): UnifiedAttentionItem[] {
+  const entries: UnifiedAttentionItem[] = []
+
+  for (const item of options.chatItems) {
+    if (item.bucket !== 'attention') continue
+    const priority =
+      item.attentionKind === 'waiting'
+        ? 0
+        : item.attentionKind === 'subtask_attention'
+          ? 3
+          : 4
+    entries.push({
+      kind: 'chat',
+      id: `chat:${item.projectKey}\u0000${item.chat.chatId}`,
+      priority,
+      updatedAtMs: parseIsoMs(item.chat.updatedAt),
+      item,
+    })
+  }
+
+  for (const request of options.pendingJoinRequests ?? []) {
+    entries.push({
+      kind: 'join_request',
+      id: `join:${request.requestId}`,
+      priority: 1,
+      updatedAtMs: request.createdAt,
+      request,
+    })
+  }
+
+  for (const proposalItem of options.pendingProposals ?? []) {
+    if (proposalItem.proposal.status !== 'pending') continue
+    const sev = proposalItem.proposal.severity
+    const priority = sev === 'critical' || sev === 'high' ? 2 : 5
+    entries.push({
+      kind: 'proposal',
+      id: `proposal:${proposalItem.id}`,
+      priority,
+      updatedAtMs: parseIsoMs(proposalItem.proposal.updatedAt),
+      proposal: proposalItem,
+    })
+  }
+
+  entries.sort((left, right) => {
+    if (left.priority !== right.priority) return left.priority - right.priority
+    if (right.updatedAtMs !== left.updatedAtMs) return right.updatedAtMs - left.updatedAtMs
+    return left.id.localeCompare(right.id)
+  })
+  return entries
+}
+
 function isMergedTask(chat: ChatSummary): boolean {
   return chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
 }
@@ -209,6 +352,10 @@ export function selectSidebarTaskQueue(options: {
   activeChatKey?: string | null
   /** 可选自定义已读游标读取器（默认读取本地 localStorage 持久化记录）。 */
   readSeenSeq?: (chatId: string) => number | null
+  /** 全局待审批 Host 提案（并入统一待处理收件箱）。 */
+  pendingProposals?: readonly InboxProposalItem[]
+  /** 全局待审批工作区入域 SAS 请求（并入统一待处理收件箱）。 */
+  pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): TaskQueueResult {
   const {
     groups,
@@ -218,12 +365,20 @@ export function selectSidebarTaskQueue(options: {
     scope,
     activeChatKey = null,
     readSeenSeq = readChatSeenSeqRecord,
+    pendingProposals,
+    pendingJoinRequests,
   } = options
   if (projectChats === undefined) {
+    const unifiedAttention = selectUnifiedAttentionItems({
+      chatItems: [],
+      ...(pendingProposals !== undefined ? { pendingProposals } : {}),
+      ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
+    })
     return {
       items: [],
       sections: [],
-      attentionCount: 0,
+      unifiedAttention,
+      attentionCount: unifiedAttention.length,
       unreadCount: 0,
       totalCount: 0,
       hasAnyTask: false,
@@ -358,11 +513,17 @@ export function selectSidebarTaskQueue(options: {
     }
   }
 
-  const attentionCount = items.filter(item => item.bucket === 'attention').length
+  const unifiedAttention = selectUnifiedAttentionItems({
+    chatItems: items,
+    ...(pendingProposals !== undefined ? { pendingProposals } : {}),
+    ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
+  })
+  const attentionCount = unifiedAttention.length
   const unreadCount = items.filter(item => item.unread).length
   return {
     items,
     sections,
+    unifiedAttention,
     attentionCount,
     unreadCount,
     totalCount: items.length,

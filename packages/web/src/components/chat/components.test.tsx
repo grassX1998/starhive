@@ -108,6 +108,42 @@ describe('ApprovalBar', () => {
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.approvalChoices.once }))
     expect(onDecide).toHaveBeenCalledWith('host1234-1', 'once')
   })
+
+  it('根据命令内容分级高危/中危并支持 Y/A/N 快捷键（输入框内不误触发）', () => {
+    const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
+    const dangerReq: Extract<ChatEvent, { type: 'approval_req' }> = {
+      type: 'approval_req',
+      requestId: 'danger-1',
+      kind: 'command',
+      tool: 'bash',
+      summary: '执行危险清理命令',
+      command: 'rm -rf /tmp/demo',
+      choices: ['once', 'session', 'reject'],
+    }
+    const { container } = render(
+      <>
+        <input aria-label="draft-input" />
+        <ApprovalBar approvals={[{ request: dangerReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+      </>,
+    )
+    expect(container.querySelector('.capprove')?.getAttribute('data-risk')).toBe('high')
+    expect(screen.getByText('高风险')).toBeInTheDocument()
+
+    // 输入框聚焦时不触发快捷键
+    const input = screen.getByLabelText('draft-input')
+    fireEvent.keyDown(input, { code: 'KeyY' })
+    expect(onDecide).not.toHaveBeenCalled()
+
+    // 非输入区域按 Y / A / N 分别对应 once / session / reject
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    fireEvent.keyDown(window, { code: 'KeyA' })
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide.mock.calls).toEqual([
+      ['danger-1', 'once'],
+      ['danger-1', 'session'],
+      ['danger-1', 'reject'],
+    ])
+  })
 })
 
 describe('ChatComposer', () => {

@@ -25,6 +25,7 @@ export interface UseAppHotkeysAndMenusParams {
   getActiveHandle: () => ProjectWorkspaceHandle | undefined
   activateProject: (key: string) => void
   onActivateProjectChat?: (key: string, chatId: string) => void
+  onNextAttention?: () => void
   closeLayers: () => void
   openPalette: () => void
   openSettings: (pane?: PrefsPane) => void
@@ -57,6 +58,7 @@ export function useAppHotkeysAndMenus({
   getActiveHandle,
   activateProject,
   onActivateProjectChat,
+  onNextAttention,
   closeLayers,
   openPalette,
   openSettings,
@@ -119,6 +121,7 @@ export function useAppHotkeysAndMenus({
       if (inShell) getActiveHandle()?.hideActiveShell()
       else getActiveHandle()?.requestCloseActive()
     },
+    ...(onNextAttention !== undefined ? { onNextAttention } : {}),
   })
 
   const deviceMenu = (event: ReactMouseEvent, deviceId: string): void => {
