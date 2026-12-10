@@ -67,4 +67,36 @@ describe('AddDeviceDialog', () => {
     expect(await screen.findByText('sh1.sg.net')).toBeInTheDocument()
     expect(screen.getByText(/可直接通过内网访问此页面/)).toBeInTheDocument()
   })
+
+  it('支持切换至客户端扫码配对标签页并展示配对二维码与邀请码', async () => {
+    const createToken = vi.fn<(options?: CreateJoinTokenRequest) => Promise<CreateJoinTokenResponse>>(
+      async () => ({
+        token: 'tok-1',
+        expiresAt: EXPIRES,
+        installCommand: 'curl -fsS https://hub/i/tok-1 | sh',
+      }),
+    )
+    const createClientInvite = vi.fn(async () => ({
+      workspaceId: 'ws_demo',
+      inviteCode: 'INV-QR-1234',
+      inviteHash: 'a'.repeat(64),
+      expiresAt: EXPIRES,
+      pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ0IjoiZGVtbyJ9',
+    }))
+
+    render(
+      <AddDeviceDialog
+        devices={[]}
+        createToken={createToken}
+        createClientInvite={createClientInvite}
+        onClose={() => {}}
+        onStartSession={() => {}}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('add-device-tab-client'))
+    expect(await screen.findByTestId('add-device-client-qr')).toBeInTheDocument()
+    expect(screen.getByText('INV-QR-1234')).toBeInTheDocument()
+    expect(createClientInvite).toHaveBeenCalledTimes(1)
+  })
 })

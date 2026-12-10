@@ -458,6 +458,11 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         (ws.active?.type === 'loose' && props.looseSession !== undefined) ? null : (
           <EmptyState
             devices={ws.devices}
+            projects={ws.projects}
+            {...(props.enabledEnginesByDevice !== undefined
+              ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+              : {})}
+            api={props.api}
             sessions={props.sessionsMap}
             connection={props.connectionPhase}
             canWrite={props.canWrite}
@@ -469,6 +474,10 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             onOpenSession={props.onOpenSessionAnywhere}
             onCreate={props.onCreateFromEmpty}
             onAddDevice={props.onAddDevice}
+            onOpenFolder={props.onOpenFolder}
+            onActivateProject={props.onActivateProject}
+            onOpenAgentConfig={props.onOpenEngineSettings}
+            onToast={props.onToast}
             onShowSidebar={props.onShowSidebar}
             onMoreOptions={props.onMoreSessionOptions}
           />

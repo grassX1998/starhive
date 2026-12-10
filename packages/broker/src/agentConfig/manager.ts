@@ -35,7 +35,7 @@ import type { SystemEngineProbe } from '../engines/system.js'
 import { silentLogger, type Logger } from '../log.js'
 import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
-import { syncAgyGlobalSkills } from './agyGlobalSkills.js'
+import { isAgyGlobalSkillsOptInEnabled, syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
@@ -87,6 +87,8 @@ export interface AgentConfigManagerOptions {
   /** 扫描结果与 scan blob 的有效期，默认 10 分钟。 */
   scanTtlMs?: number
   now?: () => number
+  /** 测试注入：是否显式开启 `agy` 全局 Skills 同步（默认读取 `STARHIVE_SYNC_AGY_GLOBAL_SKILLS`）。 */
+  syncAgyGlobalSkills?: boolean
   /** 测试注入：模型连通测试的 fetch。 */
   modelTestFetch?: typeof fetch
   modelTestTimeoutMs?: number
@@ -255,11 +257,19 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         }
       }
 
+      const syncAgyGlobal = () =>
+        syncAgyGlobalSkills({
+          stateDir, rev, ...(home !== undefined ? { home } : {}),
+          agyEnabled: isSystemEngineEnabled(config, 'agy'),
+          optIn: options.syncAgyGlobalSkills ?? isAgyGlobalSkillsOptInEnabled(),
+          logger,
+        }).catch(error => { logger.warn(`sync agy global skills failed: ${describeError(error)}`) })
       const fingerprint = fingerprintOf(config)
       if (currentRev === rev && currentConfig !== null && currentFingerprint === fingerprint) {
         secrets = incoming
         secretsSynced = true
         currentConfig = config
+        await syncAgyGlobal()
         options.onApplied?.()
         return { deliveryId: body.deliveryId, rev, ok: true }
       }
@@ -317,15 +327,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       currentFingerprint = fingerprint
       secrets = incoming
       secretsSynced = true
-      await syncAgyGlobalSkills({
-        stateDir,
-        rev,
-        ...(home !== undefined ? { home } : {}),
-        agyEnabled: isSystemEngineEnabled(config, 'agy'),
-        logger,
-      }).catch(error => {
-        logger.warn(`sync agy global skills failed: ${describeError(error)}`)
-      })
+      await syncAgyGlobal()
       await gcRevs().catch(error => { logger.warn(`agent config gc failed: ${describeError(error)}`) })
       options.onApplied?.()
       return { deliveryId: body.deliveryId, rev, ok: true }

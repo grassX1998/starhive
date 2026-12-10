@@ -27,9 +27,32 @@ import type {
   UpsertSkillSourceInput,
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
+import type {
+  UpsertTaskTriggerContext,
+  UpsertTaskTriggerInput,
+} from './triggerEngine.js'
+import type {
+  TaskTriggerRecord,
+  TaskTriggerRunRecord,
+  TaskTriggerStatus,
+} from '@starhive/protocol'
+
+export interface HostTriggerToolsBridge {
+  upsertTrigger(
+    input: UpsertTaskTriggerInput,
+    ctx: UpsertTaskTriggerContext,
+  ): Promise<{ trigger: TaskTriggerRecord; warning?: string }>
+  listTriggers(filter?: {
+    status?: TaskTriggerStatus | 'all'
+    chatId?: string
+    limit?: number
+  }): { triggers: TaskTriggerRecord[]; recentRuns: TaskTriggerRunRecord[] }
+  cancelTriggers(input: { triggerId?: string; chatId?: string; reason?: string }): string[]
+}
 
 export interface HostToolsBackend {
   listManagedProjects(): string[]
+  triggers?: HostTriggerToolsBridge
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(

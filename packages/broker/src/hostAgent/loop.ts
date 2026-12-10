@@ -62,6 +62,8 @@ export interface RunHostAgentLoopOptions {
   maxTokens?: number
   timeoutMs?: number
   currentSeq?: number
+  triggerChainId?: string
+  triggerDepth?: number
   /** 单轮多步循环的硬水位预算保护（默认按 route.contextWindow 动态计算）。 */
   hardBudgetTokens?: number
   proxyEnv?: Readonly<Record<string, string | undefined>>
@@ -467,6 +469,8 @@ export async function runHostAgentLoop(
             origin: options.origin,
             signal: options.signal,
             ...(options.currentSeq !== undefined ? { currentSeq: options.currentSeq } : {}),
+            ...(options.triggerChainId !== undefined ? { triggerChainId: options.triggerChainId } : {}),
+            ...(options.triggerDepth !== undefined ? { triggerDepth: options.triggerDepth } : {}),
           })
           outputText = truncateToolOutput(execRes.text)
           isError = execRes.isError === true

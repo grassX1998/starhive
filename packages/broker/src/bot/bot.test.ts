@@ -585,4 +585,88 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       opsMgr.stop()
     }
   })
+
+  it('normalizes hostId and title on dispatchBotRpc and summary_updated bot events', async () => {
+    const { rootDir, rootWs } = setupThreeNodeCluster()
+    const published: Array<{ botId: string; event: unknown }> = []
+    let capturedPublish: ((event: unknown) => boolean) | null = null
+
+    const rawSummary = {
+      hostId: 'device:self',
+      scope: { kind: 'device' as const },
+      title: 'root-box · Host Agent',
+      turnState: 'idle' as const,
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 18000,
+        hardBudgetTokens: 32000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 1,
+      updatedAt: '2026-12-10T00:00:00.000Z',
+    }
+
+    const fakeRuntime = {
+      store: { readMemory: () => '', writeMemory: vi.fn() },
+      dispatch: vi.fn(async () => ({
+        hostId: 'device:self',
+        summary: rawSummary,
+        board: {
+          generatedAt: '2026-12-10T00:00:00.000Z',
+          scope: { kind: 'device' },
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        },
+        entries: [],
+        hasMore: false,
+      })),
+      stop: vi.fn(),
+    }
+
+    const manager = new BotManager({
+      brokerRoot: rootDir,
+      selfDeviceId: 'dev-root',
+      hostname: 'root-box',
+      registry: new WorkspaceBotRegistryService(rootWs),
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+      publishBotEvent: (botId, event) => {
+        published.push({ botId, event })
+        return true
+      },
+      createBotHostAgent: (_bot, _stateDir, publishBotEvent) => {
+        capturedPublish = publishBotEvent as (event: unknown) => boolean
+        return fakeRuntime as unknown as import('../hostAgent/manager.js').HostAgentManager
+      },
+    })
+
+    const sub = (await manager.dispatchBotRpc('bot:starhive', 'subscribe', {})) as {
+      hostId: string
+      summary: { hostId: string; title: string }
+    }
+    expect(sub.hostId).toBe('bot:starhive')
+    expect(sub.summary.hostId).toBe('bot:starhive')
+    expect(sub.summary.title).toBe('Starhive')
+
+    expect(capturedPublish).not.toBeNull()
+    capturedPublish!({ type: 'summary_updated', summary: rawSummary })
+    expect(published).toHaveLength(1)
+    expect(published[0]).toEqual({
+      botId: 'bot:starhive',
+      event: {
+        type: 'summary_updated',
+        summary: expect.objectContaining({ hostId: 'bot:starhive', title: 'Starhive' }),
+      },
+    })
+  })
 })

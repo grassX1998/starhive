@@ -1,0 +1,209 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  taskTriggerRecordSchema,
+  taskTriggerRunRecordSchema,
+  taskTriggerTargetKey,
+  type TaskTriggerRecord,
+  type TaskTriggerRunRecord,
+  type TaskTriggerStatus,
+} from '@starhive/protocol'
+
+import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+
+const MAX_TERMINAL_TRIGGERS = 200
+const MAX_RUN_RECORDS = 500
+
+export function isActiveTriggerStatus(status: TaskTriggerStatus): boolean {
+  return status === 'pending' || status === 'delayed' || status === 'firing'
+}
+
+export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string): boolean {
+  if (record.when.kind === 'task_event' && record.when.target.chatId === chatId) return true
+  if (record.when.kind === 'task_barrier' && record.when.targets.some(t => t.chatId === chatId)) {
+    return true
+  }
+  const then = record.then
+  if (
+    (then.kind === 'send_to_task' ||
+      then.kind === 'stop_task' ||
+      then.kind === 'restart_task' ||
+      then.kind === 'archive_task') &&
+    then.target.chatId === chatId
+  ) {
+    return true
+  }
+  return false
+}
+
+export class TaskTriggerStore {
+  private readonly triggersPath: string
+  private readonly runsPath: string
+  private approxRunLines = 0
+
+  constructor(private readonly dir: string) {
+    this.triggersPath = join(dir, 'triggers.json')
+    this.runsPath = join(dir, 'trigger-runs.jsonl')
+  }
+
+  private ensureDir(): void {
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 })
+  }
+
+  listAll(): TaskTriggerRecord[] {
+    if (!existsSync(this.triggersPath)) return []
+    let raw: unknown
+    try {
+      raw = JSON.parse(readFileSync(this.triggersPath, 'utf8'))
+    } catch {
+      return []
+    }
+    if (!Array.isArray(raw)) return []
+    const out: TaskTriggerRecord[] = []
+    for (const item of raw) {
+      const parsed = taskTriggerRecordSchema.safeParse(item)
+      if (parsed.success) out.push(parsed.data)
+    }
+    return out
+  }
+
+  list(filter?: {
+    status?: TaskTriggerStatus | 'all'
+    chatId?: string
+    limit?: number
+  }): TaskTriggerRecord[] {
+    let items = this.listAll()
+    if (filter?.status !== undefined && filter.status !== 'all') {
+      items = items.filter(t => t.status === filter.status)
+    }
+    if (filter?.chatId !== undefined) {
+      const targetChatId = filter.chatId
+      items = items.filter(t => triggerInvolvesChatId(t, targetChatId))
+    }
+    items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    if (filter?.limit !== undefined && filter.limit > 0) {
+      return items.slice(0, filter.limit)
+    }
+    return items
+  }
+
+  listPending(): TaskTriggerRecord[] {
+    return this.listAll().filter(t => t.status === 'pending' || t.status === 'delayed')
+  }
+
+  get(triggerId: string): TaskTriggerRecord | null {
+    return this.listAll().find(t => t.id === triggerId) ?? null
+  }
+
+  findByIdempotencyKey(key: string): TaskTriggerRecord | null {
+    return (
+      this.listAll().find(t => t.idempotencyKey === key && t.status !== 'cancelled') ?? null
+    )
+  }
+
+  hasPendingForTarget(chatId: string, deviceId?: string): boolean {
+    const key = taskTriggerTargetKey({
+      chatId,
+      ...(deviceId !== undefined ? { deviceId } : {}),
+    })
+    return this.listPending().some(record => {
+      if (record.then.kind === 'wake_bot') return false
+      if (record.when.kind === 'task_event') {
+        return taskTriggerTargetKey(record.when.target) === key || record.when.target.chatId === chatId
+      }
+      if (record.when.kind === 'task_barrier') {
+        return record.when.targets.some(
+          t => taskTriggerTargetKey(t) === key || t.chatId === chatId,
+        )
+      }
+      return false
+    })
+  }
+
+  save(record: TaskTriggerRecord): TaskTriggerRecord {
+    const parsed = taskTriggerRecordSchema.parse(record)
+    const all = this.listAll()
+    const idx = all.findIndex(item => item.id === parsed.id)
+    if (idx >= 0) {
+      all[idx] = parsed
+    } else {
+      all.push(parsed)
+    }
+    this.writeAll(all)
+    return parsed
+  }
+
+  update(
+    triggerId: string,
+    updater: (prev: TaskTriggerRecord) => TaskTriggerRecord,
+  ): TaskTriggerRecord | null {
+    const all = this.listAll()
+    const idx = all.findIndex(item => item.id === triggerId)
+    if (idx < 0) return null
+    const updated = taskTriggerRecordSchema.parse(updater(all[idx]!))
+    all[idx] = updated
+    this.writeAll(all)
+    return updated
+  }
+
+  private writeAll(items: TaskTriggerRecord[]): void {
+    this.ensureDir()
+    const active = items.filter(t => isActiveTriggerStatus(t.status))
+    const terminal = items
+      .filter(t => !isActiveTriggerStatus(t.status))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, MAX_TERMINAL_TRIGGERS)
+    atomicWriteJsonSync(this.triggersPath, [...active, ...terminal], 0o600)
+  }
+
+  appendRun(record: TaskTriggerRunRecord): void {
+    const parsed = taskTriggerRunRecordSchema.parse(record)
+    this.ensureDir()
+    appendFileSync(this.runsPath, `${JSON.stringify(parsed)}\n`, { mode: 0o600 })
+    this.approxRunLines += 1
+    if (this.approxRunLines > MAX_RUN_RECORDS + 50) {
+      this.trimRuns()
+    }
+  }
+
+  listRecentRuns(limit = 20): TaskTriggerRunRecord[] {
+    if (!existsSync(this.runsPath)) return []
+    let raw: string
+    try {
+      raw = readFileSync(this.runsPath, 'utf8')
+    } catch {
+      return []
+    }
+    const lines = raw.split('\n').filter(Boolean)
+    this.approxRunLines = lines.length
+    const out: TaskTriggerRunRecord[] = []
+    for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
+      try {
+        const parsed = taskTriggerRunRecordSchema.safeParse(JSON.parse(lines[i]!))
+        if (parsed.success) out.push(parsed.data)
+      } catch {
+        // 忽略损坏行
+      }
+    }
+    return out
+  }
+
+  private trimRuns(): void {
+    if (!existsSync(this.runsPath)) return
+    let raw: string
+    try {
+      raw = readFileSync(this.runsPath, 'utf8')
+    } catch {
+      return
+    }
+    const lines = raw.split('\n').filter(Boolean)
+    if (lines.length <= MAX_RUN_RECORDS) {
+      this.approxRunLines = lines.length
+      return
+    }
+    const kept = lines.slice(-MAX_RUN_RECORDS)
+    atomicWriteFileSync(this.runsPath, `${kept.join('\n')}\n`, 0o600)
+    this.approxRunLines = kept.length
+  }
+}

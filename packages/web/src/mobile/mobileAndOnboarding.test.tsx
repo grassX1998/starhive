@@ -209,9 +209,10 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     } as unknown as ApiClient
 
     render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    expect(screen.getByTestId('onboarding-stepper')).toBeInTheDocument()
     const textarea = await screen.findByLabelText('配对令牌')
     fireEvent.change(textarea, { target: { value: 'starhive-pair-v1:eyJ2IjoxfQ' } })
-    fireEvent.click(screen.getByRole('button', { name: '提交入域配对申请' }))
+    fireEvent.click(screen.getByRole('button', { name: '提交配对申请' }))
 
     const sasEl = await screen.findByTestId('sas-code-display')
     expect(sasEl.textContent).toBe('482 910')
@@ -493,6 +494,9 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     } as unknown as ApiClient
 
     render(<ClientOnboarding api={api} onPaired={vi.fn()} />)
+    // 检测到本机 Broker 时首屏仅展示一键接入主卡，不展开远程配对表单
+    expect(await screen.findByTestId('onboarding-local-card')).toBeInTheDocument()
+    expect(screen.queryByLabelText('配对令牌')).toBeNull()
     const attachBtn = await screen.findByRole('button', { name: '挂载本机节点' })
     fireEvent.click(attachBtn)
 
@@ -500,6 +504,11 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     expect(alert.textContent).toContain('端口已被占用')
     expect(alert.textContent).toContain('EADDRINUSE')
     expect(alert.textContent).not.toContain('无法连接 starhive 服务')
+
+    // 可按需切换至远程 3 步向导
+    fireEvent.click(screen.getByTestId('onboarding-switch-remote'))
+    expect(screen.getByTestId('onboarding-stepper')).toBeInTheDocument()
+    expect(screen.getByLabelText('配对令牌')).toBeInTheDocument()
   })
 
   it('SubtaskViewer 忽略过期文件 Diff 响应；MobileChatPage 禁用只读 Subtask 编辑与离线输入；MobileInboxView 选中设备离线后回退', async () => {

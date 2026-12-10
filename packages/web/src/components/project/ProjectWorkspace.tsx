@@ -475,7 +475,9 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 {banner}
               </div>
             )}
-            {isTaskScope || (props.projectChats?.some(chat => chat.kind === 'task') ?? false) ? (
+            {/* 当左侧 ChatColumn 展开且当前是 Task Worktree 时，左侧 TaskContextBar 已展示分支与任务上下文，右侧不再重复渲染作用域条 */}
+            {(isTaskScope && chatCollapsed) ||
+            (!isTaskScope && (props.projectChats?.some(chat => chat.kind === 'task') ?? false)) ? (
               <div
                 className={`ws-scope-bar${isTaskScope ? ' task' : ''}`}
                 role="status"
@@ -508,7 +510,7 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                   </button>
                 ) : null}
               </div>
-            ) : props.onOpenDeviceHost !== undefined ? (
+            ) : !isTaskScope && props.onOpenDeviceHost !== undefined ? (
               <div className="ws-scope-bar" role="status" aria-label="项目快捷栏">
                 <span className="ws-scope-badge">
                   <Icon name="project" />

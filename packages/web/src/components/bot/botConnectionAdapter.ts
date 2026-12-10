@@ -1,4 +1,8 @@
-import type { HostAgentScope } from '@starhive/protocol'
+import type {
+  HostAgentScope,
+  HostAgentStreamEvent,
+  HostAgentSummary,
+} from '@starhive/protocol'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { HostAgentRpcClient } from '../../conn/hostAgentClient'
@@ -6,10 +10,22 @@ import type { ConnectionEvent } from '../../conn/types'
 
 const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
+function normalizeBotSummary(summary: HostAgentSummary, botId: string): HostAgentSummary {
+  return summary.hostId === botId ? summary : { ...summary, hostId: botId }
+}
+
+function normalizeBotStreamEvent(event: HostAgentStreamEvent, botId: string): HostAgentStreamEvent {
+  if (event.type === 'summary_updated') {
+    return { ...event, summary: normalizeBotSummary(event.summary, botId) }
+  }
+  return event
+}
+
 /**
  * 将 `UiConnection` 适配为面向单个 Scenario Bot 的透明路由连接代理：
  * - 所有 `hostAgent.*` 调用透明转为 `connection.bot.*(botId, ...)`（由 web-server 按 NS2 `hostDeviceId` 1 跳路由至对应宿主）；
- * - 将 `bot-event`（仅限当前 `botId`）映射为 `host-agent-event`，使 `useHostAgentSession` 与 `HostAgentView` 零重复代码全量复用。
+ * - 将 `bot-event`（仅限当前 `botId`）映射为 `host-agent-event`，并统一将 `summary.hostId` / `hostId` 归一化为 `botId`，
+ *   防止底层隔离 `HostAgentManager` 返回的 `device:self` 与 `bot-event` 的 `botId` 不一致导致实时事件被 `useHostAgentSession` 过滤丢弃。
  */
 export function createBotConnectionAdapter(
   connection: UiConnection | null,
@@ -22,20 +38,44 @@ export function createBotConnectionAdapter(
   const hostAgentProxy: { [K in keyof HostAgentRpcClient]: HostAgentRpcClient[K] } = {
     list: () =>
       botClient.listSummaries().then(res => ({
-        agents: res.summaries[botId] !== undefined ? [res.summaries[botId]] : [],
+        agents:
+          res.summaries[botId] !== undefined
+            ? [normalizeBotSummary(res.summaries[botId], botId)]
+            : [],
         models: [],
       })),
-    get: () => botClient.get(botId),
+    get: () =>
+      botClient.get(botId).then(res => ({
+        ...res,
+        summary: normalizeBotSummary(res.summary, botId),
+      })),
     configure: (_deviceId, input) =>
-      botClient.configure(botId, {
-        ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
-        ...(input.memory !== undefined ? { memory: input.memory } : {}),
-      }),
-    subscribe: (_deviceId, _scope, fromSeq) => botClient.subscribe(botId, fromSeq),
+      botClient
+        .configure(botId, {
+          ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+          ...(input.memory !== undefined ? { memory: input.memory } : {}),
+        })
+        .then(res => ({
+          ...res,
+          summary: normalizeBotSummary(res.summary, botId),
+        })),
+    subscribe: (_deviceId, _scope, fromSeq) =>
+      botClient.subscribe(botId, fromSeq).then(res => ({
+        ...res,
+        hostId: botId,
+        summary: normalizeBotSummary(res.summary, botId),
+      })),
     unsubscribe: () => botClient.unsubscribe(botId),
-    history: (_deviceId, _scope, options) => botClient.history(botId, options),
+    history: (_deviceId, _scope, options) =>
+      botClient.history(botId, options).then(res => ({
+        ...res,
+        hostId: botId,
+      })),
     send: (_deviceId, _scope, text, attachments, replyTo, options) =>
-      botClient.send(botId, text, attachments, replyTo, options),
+      botClient.send(botId, text, attachments, replyTo, options).then(res => ({
+        ...res,
+        hostId: botId,
+      })),
     queueEdit: (_deviceId, input) =>
       botClient.queueEdit(botId, {
         clientMessageId: input.clientMessageId,
@@ -84,7 +124,7 @@ export function createBotConnectionAdapter(
                 deviceId: hostDeviceId,
                 hostId: botId,
                 scope: DEVICE_SCOPE,
-                event: event.event,
+                event: normalizeBotStreamEvent(event.event, botId),
               })
               return
             }
