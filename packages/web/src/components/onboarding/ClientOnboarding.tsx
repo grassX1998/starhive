@@ -35,11 +35,10 @@ function remainingSeconds(expiresAt: string, nowMs: number): number {
 }
 
 /**
- * 桌面端（macOS / Windows）与 Android 共用的 Zero-Hub 无密码入域引导页：
- * - 步骤 1：Tailnet 私有网络连通性预检；
- * - 步骤 2：Android 原生扫码或粘贴 `starhive-pair-v1:<token>` 提交入域申请；
- * - 步骤 3：展示大号 6 位 SAS 验证码等待管理端审批，批准后无缝进入主界面；
- * - 兜底支持离线导入 `member-bundle.json` 与桌面端一键挂载本机常驻 Broker。
+ * 桌面端（macOS / Windows）与 Android 共用的无密码连接引导页：
+ * - 检测到本机常驻 Broker 时，首屏仅展示「一键接入本机」主卡；
+ * - 远程配对拆分为 3 步向导：1. 检查私有网络 → 2. 扫码或粘贴配对码 → 3. 核对 6 位确认码；
+ * - 兜底支持离线导入成员配置文件（member-bundle.json）。
  */
 export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const { api, onPaired, onToast } = props
@@ -52,6 +51,8 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const [localBroker, setLocalBroker] = useState<{ available: boolean; deviceId?: string }>({
     available: false,
   })
+  const [forceRemoteMode, setForceRemoteMode] = useState(false)
+  const [networkStepDismissed, setNetworkStepDismissed] = useState(false)
   const [pairingToken, setPairingToken] = useState('')
   const [deviceLabel, setDeviceLabel] = useState('')
   const [bundleJson, setBundleJson] = useState('')
@@ -212,65 +213,105 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
 
   const pending = status?.pairing.phase === 'pending' ? status.pairing : null
   const secsLeft = pending !== null ? remainingSeconds(pending.expiresAt, nowMs) : 0
+  const hasLocalBroker = (localBroker.available || status?.localBrokerAvailable === true) && pending === null
+
+  // 检测到本机运行中的 Broker 且用户未主动切换远程配对时，首屏仅展示一键接入主卡
+  if (hasLocalBroker && !forceRemoteMode) {
+    return (
+      <div className="login" data-testid="client-onboarding">
+        <div className="card" data-testid="onboarding-local-card" style={{ maxWidth: 440, width: '100%', padding: 28 }}>
+          <h2 style={{ margin: '0 0 8px' }}>一键接入本机 Starhive</h2>
+          <p className="muted small" style={{ margin: '0 0 18px', lineHeight: 1.6 }}>
+            检测到本机正在运行 Starhive 服务
+            {localBroker.deviceId ? `（${localBroker.deviceId}）` : ''}
+            ，可直接免密连接工作区，无需手动配对。
+          </p>
+
+          {errorText !== null ? (
+            <div className="mark-err" role="alert" style={{ marginBottom: 14, fontSize: 13 }}>
+              {errorText}
+            </div>
+          ) : null}
+
+          <Button
+            variant="primary"
+            style={{ width: '100%', minHeight: 44 }}
+            loading={busy}
+            onClick={() => void handleAttachLocal()}
+          >
+            挂载本机节点
+          </Button>
+
+          <div style={{ marginTop: 16, textAlign: 'center' }}>
+            <button
+              type="button"
+              className="link small muted"
+              data-testid="onboarding-switch-remote"
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+              onClick={() => {
+                setErrorText(null)
+                setForceRemoteMode(true)
+              }}
+            >
+              需要连接其他设备的远程工作区？改用远程配对 →
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const needsNetworkStep =
+    pending === null && tailnet !== null && tailnet.checked && !tailnet.reachable && !networkStepDismissed
+  const activeStep: 1 | 2 | 3 = pending !== null ? 3 : needsNetworkStep ? 1 : 2
+  const steps: ReadonlyArray<{ num: 1 | 2 | 3; label: string }> = [
+    { num: 1, label: '检查网络' },
+    { num: 2, label: '输入配对码' },
+    { num: 3, label: '核对确认码' },
+  ]
 
   return (
     <div className="login" data-testid="client-onboarding">
       <div className="card" style={{ maxWidth: 480, width: '100%', padding: 24 }}>
-        <h2 style={{ margin: '0 0 6px' }}>接入 Starhive 工作区</h2>
+        <h2 style={{ margin: '0 0 6px' }}>连接 Starhive 工作区</h2>
         <p className="muted small" style={{ margin: '0 0 16px' }}>
-          Zero-Hub 免密配对：私钥由本机安全钥匙串硬件加密保存，经 6 位 SAS 验证码核对后直连工作区节点。
+          密钥保存在本机安全钥匙串中，确认 6 位验证码后即可加密直连你的开发设备。
         </p>
 
-        {/* 步骤 1：Tailnet 私有网络预检 */}
+        {/* 3 步向导进度条 */}
         <div
-          className="grp"
-          style={{ marginBottom: 14, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10 }}
+          data-testid="onboarding-stepper"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, 1fr)',
+            gap: 6,
+            marginBottom: 16,
+            fontSize: 12,
+          }}
         >
-          <div style={{ flex: 1 }}>
-            <div style={{ fontWeight: 600, fontSize: 13 }}>
-              {tailnet === null
-                ? '正在检测私有网络连通性…'
-                : !tailnet.checked
-                  ? '私有网络（Tailnet）接入提示'
-                  : tailnet.reachable
-                    ? '私有网络（Tailnet）就绪'
-                    : '未检测到 Tailnet 私有网络'}
-            </div>
-            <small className="muted">
-              {tailnet?.hint ??
-                (tailnet?.tailnetIp
-                  ? `本机 Tailnet IP：${tailnet.tailnetIp}`
-                  : '请确保已开启 Tailscale 并接入 Starhive 私有网络')}
-            </small>
-          </div>
-          {tailnet !== null && !tailnet.reachable ? (
-            <Button size="sm" onClick={() => void bridge.openTailscaleApp()}>
-              打开 Tailscale
-            </Button>
-          ) : (
-            <Button size="sm" onClick={() => void runNetworkCheck()}>
-              重检
-            </Button>
-          )}
+          {steps.map(step => {
+            const done = step.num < activeStep
+            const current = step.num === activeStep
+            return (
+              <div
+                key={step.num}
+                aria-current={current ? 'step' : undefined}
+                style={{
+                  padding: '6px 8px',
+                  borderRadius: 8,
+                  textAlign: 'center',
+                  fontWeight: current ? 600 : 400,
+                  border: `1px solid ${current ? 'var(--pri, #6366f1)' : 'var(--line, rgba(128,128,128,0.22))'}`,
+                  color: current ? 'var(--text)' : done ? 'var(--ok, #16a34a)' : 'var(--muted)',
+                  background: current ? 'color-mix(in srgb, var(--pri, #6366f1) 10%, transparent)' : 'transparent',
+                }}
+              >
+                {done ? '✓ ' : `${step.num}. `}
+                {step.label}
+              </div>
+            )
+          })}
         </div>
-
-        {/* 桌面端探测到本机常驻 Broker 时，提供一键免密挂载 */}
-        {(localBroker.available || status?.localBrokerAvailable) && pending === null ? (
-          <div
-            className="grp"
-            style={{ marginBottom: 14, padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 10 }}
-          >
-            <div style={{ flex: 1 }}>
-              <div style={{ fontWeight: 600, fontSize: 13 }}>检测到本机运行中的 Starhive 节点</div>
-              <small className="muted">
-                {localBroker.deviceId ? `节点 ${localBroker.deviceId} · ` : ''}可直接复用本机节点免密接入
-              </small>
-            </div>
-            <Button variant="primary" size="sm" loading={busy} onClick={() => void handleAttachLocal()}>
-              挂载本机节点
-            </Button>
-          </div>
-        ) : null}
 
         {errorText !== null ? (
           <div className="mark-err" role="alert" style={{ marginBottom: 12, fontSize: 13 }}>
@@ -278,7 +319,27 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
           </div>
         ) : null}
 
-        {pending !== null ? (
+        {activeStep === 1 ? (
+          <div data-testid="onboarding-step-network">
+            <div className="grp" style={{ marginBottom: 14, padding: '14px 16px' }}>
+              <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 6 }}>未检测到私有网络连接</div>
+              <p className="muted small" style={{ margin: '0 0 12px', lineHeight: 1.5 }}>
+                {tailnet?.hint ?? '请先打开 Tailscale 并连入你的私有网络，以便安全访问远程开发设备。'}
+              </p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <Button variant="primary" size="sm" onClick={() => void bridge.openTailscaleApp()}>
+                  打开 Tailscale
+                </Button>
+                <Button size="sm" onClick={() => void runNetworkCheck()}>
+                  重新检测
+                </Button>
+                <Button size="sm" onClick={() => setNetworkStepDismissed(true)}>
+                  跳过，直接输入配对码
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : activeStep === 3 && pending !== null ? (
           <div
             data-testid="onboarding-sas-view"
             style={{
@@ -290,7 +351,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
             }}
           >
             <div className="muted small" style={{ marginBottom: 8 }}>
-              请在管理端「设置 → 工作区与角色」核对下方 6 位验证码并点击批准
+              请在已登录的 Starhive「设置 → 工作区成员」核对下方 6 位确认码并点击批准
             </div>
             <div
               data-testid="sas-code-display"
@@ -312,7 +373,32 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
             </Button>
           </div>
         ) : (
-          <>
+          <div data-testid="onboarding-step-pair">
+            <div
+              className="grp"
+              style={{
+                marginBottom: 14,
+                padding: '8px 12px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12,
+              }}
+            >
+              <span className="muted" style={{ flex: 1 }}>
+                {tailnet === null
+                  ? '正在检查私有网络…'
+                  : tailnet.reachable
+                    ? `私有网络已就绪${tailnet.tailnetIp ? `（${tailnet.tailnetIp}）` : ''}`
+                    : !tailnet.checked
+                      ? '请确认已连接私有网络（Tailscale）'
+                      : '已跳过网络预检'}
+              </span>
+              <Button size="sm" onClick={() => void runNetworkCheck()}>
+                重检
+              </Button>
+            </div>
+
             {bridge.supportsQrScan ? (
               <Button
                 variant="primary"
@@ -320,13 +406,13 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 loading={busy}
                 onClick={() => void handleScanQr()}
               >
-                扫描管理端二维码入域
+                扫描二维码连接
               </Button>
             ) : null}
 
             <label style={{ display: 'block', marginBottom: 10 }}>
               <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-                配对令牌（在管理端「设置 → 工作区与角色」生成）
+                配对码（在已登录的 Starhive「添加设备 → 客户端扫码」中生成）
               </span>
               <textarea
                 aria-label="配对令牌"
@@ -358,20 +444,20 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
               loading={busy}
               onClick={() => void submitToken(pairingToken)}
             >
-              提交入域配对申请
+              提交配对申请
             </Button>
 
-            <div style={{ marginTop: 14 }}>
+            <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <button
                 type="button"
                 className="link small muted"
-                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+                style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
                 onClick={() => setShowAdvanced(v => !v)}
               >
-                {showAdvanced ? '收起离线导入成员包 ▲' : '或者：导入离线成员包（member-bundle.json）▼'}
+                {showAdvanced ? '收起离线导入配置文件 ▲' : '或者：离线导入成员配置文件（member-bundle.json）▼'}
               </button>
               {showAdvanced ? (
-                <div style={{ marginTop: 10 }}>
+                <div style={{ marginTop: 2 }}>
                   <textarea
                     aria-label="离线成员包 JSON"
                     rows={4}
@@ -381,12 +467,25 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                     style={{ width: '100%', fontFamily: 'monospace', fontSize: 12, marginBottom: 8 }}
                   />
                   <Button size="sm" loading={busy} onClick={() => void handleImportBundle()}>
-                    导入成员包并激活
+                    导入配置并激活
                   </Button>
                 </div>
               ) : null}
+              {hasLocalBroker ? (
+                <button
+                  type="button"
+                  className="link small muted"
+                  style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
+                  onClick={() => {
+                    setErrorText(null)
+                    setForceRemoteMode(false)
+                  }}
+                >
+                  ← 返回一键接入本机节点
+                </button>
+              ) : null}
             </div>
-          </>
+          </div>
         )}
       </div>
     </div>

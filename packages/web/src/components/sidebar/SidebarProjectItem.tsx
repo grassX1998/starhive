@@ -5,7 +5,7 @@ import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
 import { projectKey, type ProjectSessionGroup } from '../../state/projects'
 import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
-import { SessionStatusIcon } from '../chat/SessionStatusIcon'
+import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from '../ProjectStatusDot'
 import { writeHostSeenSeq, type HostQueueItem } from './hostAgentQueue'
 
@@ -52,7 +52,6 @@ export function SidebarProjectItem({
   onArchiveProjectChat,
   onJumpToParentTask,
   onProjectMenu,
-  onOpenDeviceHost,
   onStartTaskDraft,
 }: SidebarProjectItemProps): ReactNode {
   const name = basename(item.path)
@@ -143,21 +142,6 @@ export function SidebarProjectItem({
         ) : (
           <ProjectStatusDot marks={marks} />
         )}
-        {onOpenDeviceHost !== undefined && !offline ? (
-          <button
-            type="button"
-            className="ib prj-add"
-            data-testid={`sidebar-project-open-host-${item.key}`}
-            title={`前往本机 Host Agent（聚焦 ${name}）↗`}
-            aria-label={`前往本机 Host Agent（聚焦 ${name}）`}
-            onClick={event => {
-              event.stopPropagation()
-              onOpenDeviceHost()
-            }}
-          >
-            <Icon name="agent" />
-          </button>
-        ) : null}
         {onStartTaskDraft !== undefined ? (
           <button
             type="button"
@@ -207,6 +191,12 @@ export function SidebarProjectItem({
                 chat.lastSeq > 0 &&
                 seenSeq !== null &&
                 chat.lastSeq > seenSeq
+              const hasActiveStatusSignal = sessionStatusOf(chat) !== 'ready' || chatUnread
+              const showJumpBtn =
+                parentLink !== undefined &&
+                parentProjectKey !== undefined &&
+                onJumpToParentTask !== undefined
+              const showArchiveBtn = !showJumpBtn && !offline && onArchiveProjectChat !== undefined
               const activateChat = (): void => {
                 if (offline) return
                 if (chat.lastSeq > 0) writeChatSeenSeq(chat.chatId, chat.lastSeq)
@@ -248,9 +238,6 @@ export function SidebarProjectItem({
                           <>
                             <Icon name="branch" />
                             <code>{chat.worktree.branch}</code>
-                            {chat.workspace?.vcsKind === 'git-local' ? (
-                              <span className="prj-task-pill">仅本地</span>
-                            ) : null}
                           </>
                         ) : (
                           <span className="prj-task-pill">
@@ -270,14 +257,9 @@ export function SidebarProjectItem({
                               </span>
                             ) : null}
                             {chat.remoteStatus.ci.state === 'failed' ||
-                            chat.remoteStatus.ci.state === 'running' ||
-                            chat.remoteStatus.ci.state === 'passed' ? (
+                            chat.remoteStatus.ci.state === 'running' ? (
                               <span className={`prj-task-pill ${chat.remoteStatus.ci.state}`}>
-                                {chat.remoteStatus.ci.state === 'failed'
-                                  ? 'CI✕'
-                                  : chat.remoteStatus.ci.state === 'running'
-                                    ? 'CI…'
-                                    : 'CI✓'}
+                                {chat.remoteStatus.ci.state === 'failed' ? 'CI✕' : 'CI…'}
                               </span>
                             ) : null}
                           </>
@@ -287,9 +269,7 @@ export function SidebarProjectItem({
                   ) : (
                     <span className="lbl">{chatLabel}</span>
                   )}
-                  {parentLink !== undefined &&
-                  parentProjectKey !== undefined &&
-                  onJumpToParentTask !== undefined ? (
+                  {showJumpBtn ? (
                     <button
                       type="button"
                       className="ib ses-jump"
@@ -302,8 +282,7 @@ export function SidebarProjectItem({
                     >
                       <Icon name="up" />
                     </button>
-                  ) : null}
-                  {!offline && onArchiveProjectChat !== undefined ? (
+                  ) : showArchiveBtn ? (
                     <button
                       type="button"
                       className={`ib ses-arch${isRecyclableTask ? ' recyclable' : ''}`}
@@ -321,8 +300,9 @@ export function SidebarProjectItem({
                       <Icon name={isRecyclableTask ? 'recycle' : 'archive'} />
                     </button>
                   ) : null}
-                  <SessionStatusIcon chat={chat} unread={chatUnread} />
-                  {sesIndex >= 0 && sesIndex < 9 ? (
+                  {hasActiveStatusSignal ? (
+                    <SessionStatusIcon chat={chat} unread={chatUnread} />
+                  ) : sesIndex >= 0 && sesIndex < 9 ? (
                     <kbd className="alt-num">
                       {altPrefix}
                       {sesIndex + 1}

@@ -3,7 +3,14 @@ import type { ReactNode } from 'react'
 import { PROJECT_UI } from '../copy'
 import { Icon } from '../icons'
 
-export type ProjectMarkTone = 'pending' | 'disconnected' | 'dirty' | 'running' | 'subrunning' | 'automerge'
+export type ProjectMarkTone =
+  | 'pending'
+  | 'disconnected'
+  | 'dirty'
+  | 'running'
+  | 'subrunning'
+  | 'automerge'
+  | 'unread'
 
 export interface ProjectMarksInput {
   /** 有对话等待确认（Phase C 接通后使用）。 */
@@ -18,6 +25,8 @@ export interface ProjectMarksInput {
   subrunning?: boolean
   /** 有 Task 正在托管自动合并并等待 CI。 */
   automerge?: boolean
+  /** 有会话收到新回复且尚未查看。 */
+  unread?: boolean
 }
 
 export interface ProjectMark {
@@ -32,6 +41,7 @@ const TONE_ORDER: readonly ProjectMarkTone[] = [
   'running',
   'subrunning',
   'automerge',
+  'unread',
 ]
 
 const TONE_TITLE: Record<ProjectMarkTone, string> = {
@@ -41,6 +51,7 @@ const TONE_TITLE: Record<ProjectMarkTone, string> = {
   running: PROJECT_UI.statusRunning,
   subrunning: '有子 Agent 或后台任务运行中',
   automerge: '有 Task 托管自动合并并等待 CI',
+  unread: '有新回复，待查看',
 }
 
 /** 按 §8.3 的优先级返回全部命中的状态；显示只用第一个，title 合并其余。 */
@@ -69,6 +80,8 @@ function markDot(mark: ProjectMark): ReactNode {
           <Icon name="autoMergeCi" />
         </span>
       )
+    case 'unread':
+      return <span className="dot unread" title={mark.title} aria-label={mark.title} />
   }
 }
 

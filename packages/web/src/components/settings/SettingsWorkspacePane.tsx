@@ -186,7 +186,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
         </Button>
       </div>
       <p className="muted small">
-        Zero-Hub 去中心化工作区：成员身份、角色权限、Agent 配置与加密密钥经 mTLS 对等同步，仅 Root / Trusted 管理角色可修改权威配置与成员。
+        管理工作区成员权限、生成桌面/手机客户端配对二维码，以及审批新设备的连接申请（仅管理员可修改）。
       </p>
 
       {errorText !== null ? (
