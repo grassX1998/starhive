@@ -336,6 +336,7 @@ export async function emitShutdownInterruptState(input: {
 
 export interface HostLifecycleHooks {
   brokerRoot: string
+  checkpointBaseDir?: string
   eventBus: HostEventBus
   now: () => Date
   logger: Logger
@@ -364,7 +365,7 @@ export class HostAgentLifecycle {
   private recoveryPromise: Promise<number> | null = null
 
   constructor(private readonly hooks: HostLifecycleHooks) {
-    this.checkpoints = new HostCheckpointStore(hooks.brokerRoot)
+    this.checkpoints = new HostCheckpointStore(hooks.brokerRoot, hooks.checkpointBaseDir)
   }
 
   get stopped(): boolean {

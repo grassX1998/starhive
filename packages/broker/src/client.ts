@@ -275,6 +275,7 @@ export class BrokerClient {
       this.runtime.setWebController(this.localWebService)
     }
     this.services.hostAgent?.attachRemotePool()
+    this.services.botManager?.attachRemotePool()
 
     this.tmuxProbe = new TmuxProbe({
       tmux: this.services.tmux,

@@ -130,24 +130,59 @@ async function reclaimStaleMetaLock(
   lockPath: string,
   expectedOwnerToken: string | undefined,
   staleMs: number,
-): Promise<void> {
-  const stalePath = `${lockPath}.stale-${process.pid}-${randomUUID()}`
+): Promise<boolean> {
+  const reclaimGuardPath = `${lockPath}.reclaim`
   try {
-    await rename(lockPath, stalePath)
+    const handle = await open(reclaimGuardPath, 'wx', 0o600)
+    try {
+      await handle.writeFile(
+        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+        'utf8',
+      )
+    } finally {
+      await handle.close()
+    }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
-    return
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      const guardState = await inspectMetaLock(reclaimGuardPath, staleMs)
+      if (guardState?.stale === true) {
+        await unlink(reclaimGuardPath).catch(() => undefined)
+      }
+    }
+    return false
   }
-  const isolated = await inspectMetaLock(stalePath, staleMs)
-  if (
-    isolated !== null &&
-    !isolated.stale &&
-    (expectedOwnerToken === undefined || isolated.ownerToken !== expectedOwnerToken)
-  ) {
-    // 极端调度下 rename 碰巧移走了新持有者刚建的活锁：尝试原位无覆盖恢复后再清理隔离名。
-    await link(stalePath, lockPath).catch(() => undefined)
+
+  try {
+    // 持有回收守卫后复查目标锁，避免在多竞争者同时检测到陈旧锁时误将新持有者的活锁 rename 移走。
+    const rechecked = await inspectMetaLock(lockPath, staleMs)
+    if (
+      rechecked === null ||
+      !rechecked.stale ||
+      (expectedOwnerToken !== undefined && rechecked.ownerToken !== expectedOwnerToken)
+    ) {
+      return false
+    }
+    const stalePath = `${lockPath}.stale-${process.pid}-${randomUUID()}`
+    try {
+      await rename(lockPath, stalePath)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      return false
+    }
+    const isolated = await inspectMetaLock(stalePath, staleMs)
+    if (
+      isolated !== null &&
+      !isolated.stale &&
+      (expectedOwnerToken === undefined || isolated.ownerToken !== expectedOwnerToken)
+    ) {
+      // 极端调度下 rename 碰巧移走了新持有者刚建的活锁：尝试原位无覆盖恢复后再清理隔离名。
+      await link(stalePath, lockPath).catch(() => undefined)
+    }
+    await unlink(stalePath).catch(() => undefined)
+    return true
+  } finally {
+    await unlink(reclaimGuardPath).catch(() => undefined)
   }
-  await unlink(stalePath).catch(() => undefined)
 }
 
 export async function acquireMetaFileLock(
@@ -194,8 +229,8 @@ export async function acquireMetaFileLock(
       const inspected = await inspectMetaLock(lockPath, staleMs)
       if (inspected === null) continue
       if (inspected.stale) {
-        await reclaimStaleMetaLock(lockPath, inspected.ownerToken, staleMs)
-        continue
+        const reclaimed = await reclaimStaleMetaLock(lockPath, inspected.ownerToken, staleMs)
+        if (reclaimed) continue
       }
       if (performance.now() >= deadline) {
         throw new Error(`timed out acquiring chat meta lock: ${lockPath}`)

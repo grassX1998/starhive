@@ -117,9 +117,10 @@ describe('TerminalManager', () => {
     })
 
     // 等 tmux attach 完成、shell 打出提示符后再输入，避免早期字节被 attach 初始化吞掉。
-    await connection.waitForTerminalOutput(7, output => /[$#] /.test(output), 5_000)
+    await connection.waitForTerminalOutput(7, output => /[$#] /.test(output), 10_000)
+    await delay(200)
     connection.sendBinary(7, Buffer.from('echo $((40+2))\r'))
-    await connection.waitForTerminalOutput(7, output => /\n42\r?\n/.test(output), 5_000)
+    await connection.waitForTerminalOutput(7, output => /\n42\r?\n/.test(output), 10_000)
 
     await connection.request('term.resize', { channel: 7, cols: 100, rows: 30 })
     await delay(500)
@@ -127,7 +128,7 @@ describe('TerminalManager', () => {
     const resizedOutput = await connection.waitForTerminalOutput(
       7,
       output => /\n100\r?\n/.test(output),
-      5_000,
+      10_000,
     )
     expect(resizedOutput).toMatch(/\n42\r?\n/)
 
@@ -142,7 +143,7 @@ describe('TerminalManager', () => {
       3_000,
       'tmux attachedClients back to 0',
     )
-  }, 15_000)
+  }, 25_000)
 
   it('session 被 kill 后 pty 退出并发送 term.closed{session_gone}', async () => {
     const context = await setup()

@@ -4,6 +4,7 @@ import {
   type BotTagsRecord,
   type CronJobUpsertInput,
   type DeviceSummary,
+  type HostAgentReplyContext,
   type HostAgentScope,
   type Project,
   type ScenarioFlow,
@@ -11,17 +12,22 @@ import {
   type ScenarioFlowUpsertInput,
   type SessionReviewSuggestion,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
-import { keyForProject } from '../../state/workspaceState'
+import { Splitter } from '../../layout'
+import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import { Button } from '../../ui'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
-import { BotRightDrawer, type BotDrawerTab } from './BotRightDrawer'
+import {
+  BotWorkspaceRightPane,
+  filterBotDispatchedSubtasks,
+  type BotSideTab,
+} from './BotWorkspaceRightPane'
 import { StarhiveOnboardingCards } from './OnboardingCards'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
@@ -40,16 +46,24 @@ export interface BotWorkspaceProps {
   onShowSidebar: () => void
   onOpenUpdates: () => void
   onEditBot?: (bot: BotDefinition) => void
-  onOpenProjectChat?: (projectKey: string, chatId: string, fromBot: { botId: string; botName: string }) => void
-  onOpenProject?: (projectPath: string, deviceId: string, fromBot: { botId: string; botName: string }) => void
+  onOpenProjectChat?: (
+    projectKey: string,
+    chatId: string,
+    fromBot: { botId: string; botName: string },
+  ) => void
+  onOpenProject?: (
+    projectPath: string,
+    deviceId: string,
+    fromBot: { botId: string; botName: string },
+  ) => void
   onToast: (message: string) => void
 }
 
 /**
- * Scenario Bot / Starhive Bot 主工作区：
- * - 顶部场景栏展示 Bot 头像/名称、宿主设备在线状态、领地摘要、编辑/迁移宿主入口与右侧抽屉切换；
- * - 主对话区完整复用 `HostAgentView`（`UnifiedChatSurface` + `DelegationToolCard` + `DecisionDeck` + `ActivityStrip`）；
- * - 右侧按需抽屉提供 `任务` / `Flow` / `领地与记忆` 3 个 Tab，并支持一键下钻至 `ProjectWorkspace`。
+ * Scenario Bot / Starhive Bot 三栏联动工作区（与 `DeviceHostWorkspace` 布局对齐）：
+ * - 顶部场景栏：展示 Bot 头像/名称、宿主设备在线状态、领地摘要与编辑领地入口；
+ * - 左栏：复用 `HostAgentView`（column 形态，含对话流、待确认锚点条与 DecisionDeck）；
+ * - 右栏：`BotWorkspaceRightPane`（Activity Bar + 可拖拽/可折叠中栏：本 Bot 派发的子任务/Flow/领地与记忆 + 最右侧留空扩展展示区）。
  */
 export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const { bot, devices, projects, connection, connectionOpen, onToast } = props
@@ -60,10 +74,36 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const hostOffline = hostDevice === undefined || hostDevice.status !== 'online'
   const ready = connection !== null && connectionOpen && !hostOffline
 
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [drawerTab, setDrawerTab] = useState<BotDrawerTab>('tasks')
+  const [sideTab, setSideTab] = useState<BotSideTab>('tasks')
+  const [chatWidth, setChatWidth] = useState<number>(440)
+  const [treeWidth, setTreeWidth] = useState<number>(280)
+  const [treeCollapsed, setTreeCollapsed] = useState(false)
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 960 : false,
+  )
+  const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
+
+  const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(
+    null,
+  )
+  const [externalReply, setExternalReply] = useState<{
+    replyTo: HostAgentReplyContext
+    seq: number
+  } | null>(null)
+  const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(
+    null,
+  )
+  const seqRef = useRef(0)
+
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = (): void => setNarrow(window.innerWidth < 960)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
 
   const reloadFlows = useCallback(async () => {
     if (connection === null || !ready || connection.bot?.listFlows === undefined) return
@@ -93,6 +133,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     onToast,
   })
 
+  const subtasks = useMemo(
+    () => filterBotDispatchedSubtasks(session.board, bot.id),
+    [session.board, bot.id],
+  )
+
   const scopedProjects = useMemo(
     () =>
       projects.filter(p =>
@@ -121,9 +166,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const handleEnterTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string) => {
-      const taskDigest = session.board?.activeTasks.find(t => t.chatId === chatId)
+      const taskDigest =
+        subtasks.tasks.find(t => t.chatId === chatId) ??
+        session.board?.activeTasks.find(t => t.chatId === chatId)
       const resolvedDeviceId = targetDeviceId ?? taskDigest?.deviceId ?? bot.hostDeviceId
-      const resolvedPath = projectPath.trim() !== '' ? projectPath : taskDigest?.projectPath ?? ''
+      const resolvedPath = projectPath.trim() !== '' ? projectPath : (taskDigest?.projectPath ?? '')
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
       const fromBot = { botId: bot.id, botName: bot.name }
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
@@ -134,7 +181,43 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
       }
     },
-    [bot.hostDeviceId, bot.id, bot.name, findProjectKey, onToast, props, session.board?.activeTasks],
+    [
+      bot.hostDeviceId,
+      bot.id,
+      bot.name,
+      findProjectKey,
+      onToast,
+      props,
+      session.board?.activeTasks,
+      subtasks.tasks,
+    ],
+  )
+
+  const triggerFocusDecision = useCallback(
+    (key: string) => {
+      seqRef.current += 1
+      setFocusedDecisionKey({ key, seq: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
+  const triggerLocateReport = useCallback(
+    (seq: number) => {
+      seqRef.current += 1
+      setExternalJumpSeq({ seq, nonce: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
+  const triggerQuickReply = useCallback(
+    (replyTo: HostAgentReplyContext) => {
+      seqRef.current += 1
+      setExternalReply({ replyTo, seq: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
   )
 
   const handleSaveMemory = useCallback(
@@ -159,7 +242,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     await session.runAction(async isStillCurrent => {
       const res = await adaptedConn.hostAgent.compress(bot.hostDeviceId, BOT_DEVICE_SCOPE)
       if (isStillCurrent()) {
-        session.setSummary(prev => (prev !== null ? { ...prev, compression: res.compression } : prev))
+        session.setSummary(prev =>
+          prev !== null ? { ...prev, compression: res.compression } : prev,
+        )
       }
     }, '上下文压缩已完成')
   }, [adaptedConn, bot.hostDeviceId, ready, session])
@@ -261,21 +346,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     return res.suggestions
   }, [bot.id, connection, onToast, ready])
 
-  const openDrawerTab = (tab: BotDrawerTab): void => {
-    if (drawerOpen && drawerTab === tab) {
-      setDrawerOpen(false)
-    } else {
-      setDrawerTab(tab)
-      setDrawerOpen(true)
-    }
-  }
-
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
-  const taskCount = session.board?.activeTasks.length ?? 0
 
   return (
     <section
-      className="proj-ws"
+      className={`proj-ws${narrow ? ' narrow' : ''}`}
       data-testid="bot-workspace"
       data-bot-id={bot.id}
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
@@ -288,7 +363,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
           justifyContent: 'space-between',
           gap: 12,
           padding: '8px 14px',
-          borderBottom: '1px solid var(--border-subtle, rgba(255,255,255,0.08))',
+          borderBottom: '1px solid var(--line)',
           flexShrink: 0,
         }}
       >
@@ -347,24 +422,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               编辑领地
             </Button>
           ) : null}
-          <Button
-            onClick={() => openDrawerTab('tasks')}
-            data-testid="bot-toggle-drawer-tasks"
-          >
-            任务 ({taskCount})
-          </Button>
-          <Button
-            onClick={() => openDrawerTab('flow')}
-            data-testid="bot-toggle-drawer-flow"
-          >
-            Flow ({flows.length + session.crons.length})
-          </Button>
-          <Button
-            onClick={() => openDrawerTab('scope')}
-            data-testid="bot-toggle-drawer-scope"
-          >
-            领地与记忆
-          </Button>
         </div>
       </header>
 
@@ -397,78 +454,139 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         </div>
       ) : null}
 
+      {narrow ? (
+        <div className="seg" role="tablist" aria-label="Scenario Bot 工作区视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === 'chat'}
+            className={mobilePane === 'chat' ? 'on' : ''}
+            onClick={() => setMobilePane('chat')}
+          >
+            对话与待确认
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === 'panel'}
+            className={mobilePane === 'panel' ? 'on' : ''}
+            onClick={() => setMobilePane('panel')}
+          >
+            子任务与配置
+          </button>
+        </div>
+      ) : null}
+
       <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
-        <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          {bot.kind === 'starhive' && props.api !== undefined ? (
-            <StarhiveOnboardingCards
-              botsApi={props.api.bots}
-              rootDeviceId={bot.hostDeviceId}
-              devices={devices}
-              projects={projects}
-              canWrite={props.canWrite}
+        {!narrow || mobilePane === 'chat' ? (
+          <div
+            style={{
+              width: narrow ? '100%' : chatWidth,
+              minWidth: narrow ? 0 : WORKSPACE_LIMITS.chatWidth.min,
+              maxWidth: narrow ? '100%' : '56%',
+              flexShrink: 0,
+              display: 'flex',
+              flexDirection: 'column',
+              minHeight: 0,
+              overflow: 'hidden',
+              borderRight: narrow ? 'none' : '1px solid var(--line)',
+            }}
+          >
+            {bot.kind === 'starhive' && props.api !== undefined ? (
+              <StarhiveOnboardingCards
+                botsApi={props.api.bots}
+                rootDeviceId={bot.hostDeviceId}
+                devices={devices}
+                projects={projects}
+                canWrite={props.canWrite}
+                onToast={onToast}
+              />
+            ) : null}
+            <HostAgentView
+              variant="column"
+              deviceId={bot.hostDeviceId}
+              device={hostDevice}
+              scope={BOT_DEVICE_SCOPE}
+              title={bot.name}
+              connection={adaptedConn}
+              connectionOpen={ready}
+              session={session}
+              focusedDecisionKey={focusedDecisionKey}
+              externalReply={externalReply}
+              externalJumpSeq={externalJumpSeq}
+              sidebarVisible={props.sidebarVisible}
+              onShowSidebar={props.onShowSidebar}
+              onOpenUpdates={props.onOpenUpdates}
+              onOpenTask={handleEnterTask}
+              onOpenProject={(projectPath, nodeId) => {
+                props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, {
+                  botId: bot.id,
+                  botName: bot.name,
+                })
+              }}
+              onOpenGovernance={target => {
+                setSideTab(target === 'crons' ? 'flow' : 'scope')
+                setTreeCollapsed(false)
+                if (narrow) setMobilePane('panel')
+              }}
               onToast={onToast}
             />
-          ) : null}
-          <HostAgentView
-            variant="page"
-            deviceId={bot.hostDeviceId}
-            device={hostDevice}
-            scope={BOT_DEVICE_SCOPE}
-            title={bot.name}
-            connection={adaptedConn}
-            connectionOpen={ready}
-            session={session}
-            sidebarVisible={props.sidebarVisible}
-            onShowSidebar={props.onShowSidebar}
-            onOpenUpdates={props.onOpenUpdates}
-            onOpenTask={handleEnterTask}
-            onOpenProject={(projectPath, nodeId) => {
-              props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, {
-                botId: bot.id,
-                botName: bot.name,
-              })
-            }}
-            onOpenGovernance={target => {
-              setDrawerTab(target === 'crons' ? 'flow' : 'scope')
-              setDrawerOpen(true)
-            }}
-            onToast={onToast}
-          />
-        </div>
+          </div>
+        ) : null}
 
-        {drawerOpen ? (
-          <BotRightDrawer
-            bot={bot}
-            allBots={props.allBots}
-            tags={props.tags}
-            devices={devices}
-            projects={projects}
-            hostOffline={hostOffline}
-            activeTab={drawerTab}
-            onTabChange={setDrawerTab}
-            onClose={() => setDrawerOpen(false)}
-            board={session.board}
-            crons={session.crons}
-            recentRuns={session.recentRuns}
-            flows={flows}
-            flowRuns={flowRuns}
-            memoryDraft={session.memoryDraft}
-            onMemoryDraftChange={session.setMemoryDraft}
-            onSaveMemory={handleSaveMemory}
-            onCompressNow={handleCompressNow}
-            onEnterTask={handleEnterTask}
-            {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
-            onUpsertCron={handleUpsertCron}
-            onToggleCron={handleToggleCron}
-            onDeleteCron={handleDeleteCron}
-            onRunCronNow={handleRunCronNow}
-            onUpsertFlow={handleUpsertFlow}
-            onToggleFlow={handleToggleFlow}
-            onDeleteFlow={handleDeleteFlow}
-            onRunFlowNow={handleRunFlowNow}
-            onReviewSessionNow={handleReviewSessionNow}
-            busyAction={session.busyAction}
+        {!narrow ? (
+          <Splitter
+            orientation="vertical"
+            value={chatWidth}
+            min={WORKSPACE_LIMITS.chatWidth.min}
+            max={WORKSPACE_LIMITS.chatWidth.max}
+            onChange={setChatWidth}
+            label="调整 Bot 对话列宽度"
           />
+        ) : null}
+
+        {!narrow || mobilePane === 'panel' ? (
+          <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
+            <BotWorkspaceRightPane
+              bot={bot}
+              allBots={props.allBots}
+              tags={props.tags}
+              devices={devices}
+              projects={projects}
+              hostOffline={hostOffline}
+              sideTab={sideTab}
+              treeCollapsed={treeCollapsed}
+              treeWidth={treeWidth}
+              onSideTabChange={setSideTab}
+              onTreeWidth={setTreeWidth}
+              onToggleTree={() => setTreeCollapsed(v => !v)}
+              onShowTree={() => setTreeCollapsed(false)}
+              subtasks={subtasks}
+              crons={session.crons}
+              recentRuns={session.recentRuns}
+              flows={flows}
+              flowRuns={flowRuns}
+              memoryDraft={session.memoryDraft}
+              onMemoryDraftChange={session.setMemoryDraft}
+              onSaveMemory={handleSaveMemory}
+              onCompressNow={handleCompressNow}
+              onFocusDecision={triggerFocusDecision}
+              onLocateReport={triggerLocateReport}
+              onQuickReplyTask={triggerQuickReply}
+              onEnterTask={handleEnterTask}
+              {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
+              onUpsertCron={handleUpsertCron}
+              onToggleCron={handleToggleCron}
+              onDeleteCron={handleDeleteCron}
+              onRunCronNow={handleRunCronNow}
+              onUpsertFlow={handleUpsertFlow}
+              onToggleFlow={handleToggleFlow}
+              onDeleteFlow={handleDeleteFlow}
+              onRunFlowNow={handleRunFlowNow}
+              onReviewSessionNow={handleReviewSessionNow}
+              busyAction={session.busyAction}
+            />
+          </div>
         ) : null}
       </div>
     </section>

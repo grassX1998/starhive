@@ -282,8 +282,8 @@ function isEmptyRecovery(state: HostRecoveryState): boolean {
 export class HostCheckpointStore {
   private readonly baseDir: string
 
-  constructor(brokerRoot: string) {
-    this.baseDir = join(brokerRoot, 'state', 'host-agents')
+  constructor(brokerRoot: string, baseDir?: string) {
+    this.baseDir = baseDir ?? join(brokerRoot, 'state', 'host-agents')
   }
 
   private dirFor(hostId: string): string {
