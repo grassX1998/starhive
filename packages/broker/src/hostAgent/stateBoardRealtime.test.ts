@@ -528,9 +528,10 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
     expect(localBoard.projectOverviews?.[0]?.vcsKind).toBe('git-local')
     expect(renderLayer2LiveStateBoard({ board: localBoard, pendingProposals: [], crons: [] })).toContain('纯本地Git')
 
-    // 2) 运行期添加 GitHub remote 并绑定 SCM：状态板立即刷新，既有 git-local 任务自动升级并唤醒 monitor
+    // 2) 运行期添加 GitHub remote 并绑定 SCM：失效 VCS 缓存后状态板立即刷新，既有 git-local 任务自动升级并唤醒 monitor
     hasRemote = true
     scmBound = true
+    bridge.invalidateProjectVcsCache(proj)
     const remoteBoard = await bridge.buildStateBoard({ kind: 'device' })
     expect(remoteBoard.projectOverviews?.[0]).toMatchObject({
       vcsKind: 'git-remote',

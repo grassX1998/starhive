@@ -8,6 +8,7 @@ import { ScenarioFlowStore } from '../flow/store.js'
 import type { GitManager } from '../git/runner.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
+import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { ScmManager } from '../scm/manager.js'
@@ -33,6 +34,7 @@ export interface CreateBrokerBotBundleInput {
   getDeviceHostAgent: () => HostAgentManager | null
   getPeerPool: () => HostRemotePeerPool | null
   remote?: HostRemoteBridgeOptions
+  sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   onFanoutBotEvent?: (body: BrokerEvtBody<'bot.event'>) => boolean
   logger: Logger
@@ -109,6 +111,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         isLlmConfigPendingSync: () => input.agentConfig?.isPendingInitialSync?.() ?? false,
         publishEvent: body => publishBotEvent(body.event),
         ...(input.remote !== undefined ? { remote: input.remote } : {}),
+        ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
         ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
         logger: input.logger,
       }),

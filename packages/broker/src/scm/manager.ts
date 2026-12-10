@@ -84,7 +84,7 @@ export interface ScmManager {
     defaultTaskMode?: ProjectScmConfig['defaultTaskMode']
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
-  isProjectScmBound(projectPath: string): Promise<boolean>
+  isProjectScmBound(projectPath: string, opts?: { detected?: GitRemoteInfoResponse; mainRepoRoot?: string | null }): Promise<boolean>
   resolveTaskRemote(meta: {
     cwd: string
     projectPath?: string
@@ -146,19 +146,19 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     return git
   }
 
-  async function resolveProjectConfigForRoot(rootPath: string): Promise<{
-    config: ProjectScmConfig | null
-    detected: GitRemoteInfoResponse
-  }> {
-    const git = requireGit()
-    const detected = await git.remoteInfo({ root: rootPath })
+  async function resolveProjectConfigForRoot(
+    rootPath: string,
+    opts?: { detected?: GitRemoteInfoResponse; mainRepoRoot?: string | null },
+  ): Promise<{ config: ProjectScmConfig | null; detected: GitRemoteInfoResponse }> {
+    const git = opts?.detected !== undefined ? deps.getGit() : requireGit()
+    const detected = opts?.detected ?? (await git!.remoteInfo({ root: rootPath }))
     const hasRemotes = detected.remotes.length > 0
     let config = await store.getProjectConfig(rootPath, { hasRemotes })
-    if (config === null && git.resolveMainRepoRoot !== undefined) {
-      const mainRoot = await git.resolveMainRepoRoot(rootPath).catch(() => null)
-      if (mainRoot !== null && mainRoot !== rootPath) {
-        config = await store.getProjectConfig(mainRoot, { hasRemotes })
-      }
+    if (config === null) {
+      const mainRoot = opts?.mainRepoRoot !== undefined
+        ? opts.mainRepoRoot
+        : git?.resolveMainRepoRoot !== undefined ? await git.resolveMainRepoRoot(rootPath).catch(() => null) : null
+      if (mainRoot !== null && mainRoot !== rootPath) config = await store.getProjectConfig(mainRoot, { hasRemotes })
     }
     return { config, detected }
   }
@@ -311,16 +311,16 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     }
   }
 
-  async function isProjectScmBound(projectPath: string): Promise<boolean> {
+  async function isProjectScmBound(
+    projectPath: string,
+    opts?: { detected?: GitRemoteInfoResponse; mainRepoRoot?: string | null },
+  ): Promise<boolean> {
     try {
-      const { config, detected } = await resolveProjectConfigForRoot(projectPath)
+      const { config, detected } = await resolveProjectConfigForRoot(projectPath, opts)
       const targetRemote = pickRemote(detected, config?.remoteName)
       if (targetRemote === undefined || targetRemote.ownerRepo === undefined) return false
-      const matched = await resolveAccountForRemote(targetRemote, config?.accountId)
-      return matched !== null
-    } catch {
-      return false
-    }
+      return (await resolveAccountForRemote(targetRemote, config?.accountId)) !== null
+    } catch { return false }
   }
 
   async function resolveChatPrContext(chatId: string, baseBranchOverride?: string) {
