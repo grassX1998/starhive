@@ -200,6 +200,7 @@ describe('web-server HTTP/Upgrade hardening & login rate limit', () => {
     const origin = `http://127.0.0.1:${port}`
 
     let login429 = false
+    let loginRetryAfter: string | null = null
     for (let i = 0; i < 25; i += 1) {
       const res = await fetch(`${origin}/api/login`, {
         method: 'POST',
@@ -211,13 +212,16 @@ describe('web-server HTTP/Upgrade hardening & login rate limit', () => {
       })
       if (res.status === 429) {
         login429 = true
+        loginRetryAfter = res.headers.get('retry-after')
         break
       }
       expect(res.status).toBe(401)
     }
     expect(login429).toBe(true)
+    expect(Number(loginRetryAfter)).toBeGreaterThanOrEqual(1)
 
     let ticket429 = false
+    let ticketRetryAfter: string | null = null
     for (let i = 0; i < 25; i += 1) {
       const ticketRes = await fetch(`${origin}/api/login/ticket`, {
         method: 'POST',
@@ -229,10 +233,12 @@ describe('web-server HTTP/Upgrade hardening & login rate limit', () => {
       })
       if (ticketRes.status === 429) {
         ticket429 = true
+        ticketRetryAfter = ticketRes.headers.get('retry-after')
         break
       }
       expect(ticketRes.status).toBe(401)
     }
     expect(ticket429).toBe(true)
+    expect(Number(ticketRetryAfter)).toBeGreaterThanOrEqual(1)
   })
 })
