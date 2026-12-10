@@ -607,5 +607,35 @@ describe('streamHostLlm', () => {
       },
       { role: 'user', content: '本轮动态状态板与新提问' },
     ])
+
+    // 3. 含压缩段标记（cacheBreakpoint: true）：在压缩段末尾与倒数第二条分别放置 cache_control 断点
+    await streamHostLlm(
+      route,
+      {
+        systemPrefix: 'SYS',
+        messages: [
+          { role: 'user', content: '[历史阶段折叠 seq:1-10] 阶段一摘要' },
+          { role: 'assistant', text: '已记录阶段一摘要', toolCalls: [], cacheBreakpoint: true },
+          { role: 'user', content: '活跃窗口提问' },
+          { role: 'assistant', text: '活跃窗口回复', toolCalls: [] },
+          { role: 'user', content: '本轮动态状态板与新提问' },
+        ],
+        tools: [],
+      },
+      mockFetch,
+    )
+    expect(captured[2]!.messages).toEqual([
+      { role: 'user', content: '[历史阶段折叠 seq:1-10] 阶段一摘要' },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '已记录阶段一摘要', cache_control: { type: 'ephemeral' } }],
+      },
+      { role: 'user', content: '活跃窗口提问' },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '活跃窗口回复', cache_control: { type: 'ephemeral' } }],
+      },
+      { role: 'user', content: '本轮动态状态板与新提问' },
+    ])
   })
 })

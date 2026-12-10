@@ -31,6 +31,8 @@ export interface HostControlEvent {
   dedupeKey?: string
   projectPath?: string
   chatId?: string
+  /** task.decision_needed 对应的提问/审批请求 ID，供唤醒前复核是否已被用户解决。 */
+  requestId?: string
   taskTitle?: string
   branch?: string
   /** hostAgent.remote.v1：若事件来自远端节点，标记来源设备 ID 与主机名。 */
