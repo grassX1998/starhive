@@ -1,0 +1,345 @@
+import type { HostProposal, ProposalSeverity } from '@starhive/protocol'
+
+export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs'
+
+export type ReviewSignalKind =
+  | 'error_or_crash'
+  | 'host_restart'
+  | 'consecutive_failures'
+  | 'high_correction'
+  | 'zero_cache_hit'
+  | 'useless_wakeup'
+  | 'redacted_pollution'
+
+export type ReviewCategory =
+  | 'prompt_skill'
+  | 'dcp_memory'
+  | 'engine_adapter'
+  | 'ux_attention'
+
+export interface SessionTelemetryMetrics {
+  turnCount: number
+  userTurnCount: number
+  errorCount: number
+  hostRestartCount: number
+  maxConsecutiveFailures: number
+  correctionCount: number
+  interruptedCount: number
+  cacheEligibleTurns: number
+  totalInputTokens: number
+  totalCacheReadTokens: number
+  eventTurnCount: number
+  uselessEventTurnCount: number
+  redactedCount: number
+  cronFailedCount: number
+  cronTimedOutCount: number
+}
+
+/** 经脱敏与 1.5KB 硬上限裁剪后的单会话/批次遥测摘要。 */
+export interface SessionTelemetryDigest {
+  sourceKind: ReviewSourceKind
+  refId: string
+  evidenceRef: string
+  projectPath?: string
+  engine?: string
+  title?: string
+  updatedAt: string
+  closed: boolean
+  metrics: SessionTelemetryMetrics
+  /** 脱敏后的关键异常片段（严格受 1.5KB 预算约束）。 */
+  snippets: string[]
+}
+
+export interface SignalMatch {
+  kind: ReviewSignalKind
+  category: ReviewCategory
+  severity: ProposalSeverity
+  score: number
+  detail: string
+}
+
+export interface SignalGateResult {
+  passed: boolean
+  score: number
+  signals: SignalMatch[]
+  suggestedCategory: ReviewCategory
+}
+
+export interface EvaluatedDigest {
+  digest: SessionTelemetryDigest
+  gate: SignalGateResult
+}
+
+const SEVERITY_SCORE: Record<ProposalSeverity, number> = {
+  low: 10,
+  medium: 25,
+  high: 50,
+  critical: 80,
+}
+
+export const ZERO_CACHE_MIN_TURNS = 2
+export const ZERO_CACHE_MIN_INPUT_TOKENS = 4_000
+export const USELESS_WAKEUP_MIN_TURNS = 3
+export const USELESS_WAKEUP_RATIO_THRESHOLD = 0.3
+
+/**
+ * 纯确定性 SignalGate：仅基于结构化指标判定会话是否具备高优化信号。
+ * 无任何信号命中时返回 `passed: false`，调用方 0-Token 静默跳过。
+ */
+export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateResult {
+  const m = digest.metrics
+  const signals: SignalMatch[] = []
+
+  if (m.errorCount >= 1 || m.cronFailedCount >= 1 || m.cronTimedOutCount >= 1) {
+    const totalErrs = m.errorCount + m.cronFailedCount + m.cronTimedOutCount
+    const severity: ProposalSeverity = totalErrs >= 3 ? 'high' : 'medium'
+    signals.push({
+      kind: 'error_or_crash',
+      category: 'engine_adapter',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, totalErrs * 4),
+      detail: `异常/失败累计 ${totalErrs} 次（errors=${m.errorCount}, cronFail=${m.cronFailedCount}, timeout=${m.cronTimedOutCount}）`,
+    })
+  }
+
+  if (m.hostRestartCount >= 1) {
+    const severity: ProposalSeverity = m.hostRestartCount >= 2 ? 'high' : 'medium'
+    signals.push({
+      kind: 'host_restart',
+      category: 'engine_adapter',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, m.hostRestartCount * 8),
+      detail: `会话期间发生 ${m.hostRestartCount} 次 host 实例重启`,
+    })
+  }
+
+  if (m.maxConsecutiveFailures >= 2) {
+    const severity: ProposalSeverity = m.maxConsecutiveFailures >= 4 ? 'critical' : 'high'
+    signals.push({
+      kind: 'consecutive_failures',
+      category: 'engine_adapter',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(25, m.maxConsecutiveFailures * 5),
+      detail: `连续工具/执行失败峰值 ${m.maxConsecutiveFailures} 次`,
+    })
+  }
+
+  const correctionRatio = m.userTurnCount > 0 ? m.correctionCount / m.userTurnCount : 0
+  if (
+    m.correctionCount >= 2 ||
+    m.interruptedCount >= 2 ||
+    (m.userTurnCount >= 4 && correctionRatio >= 0.4)
+  ) {
+    const severity: ProposalSeverity =
+      m.correctionCount >= 4 || m.interruptedCount >= 3 ? 'high' : 'medium'
+    signals.push({
+      kind: 'high_correction',
+      category: 'prompt_skill',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(25, (m.correctionCount + m.interruptedCount) * 5),
+      detail: `高频用户纠偏/中断（corrections=${m.correctionCount}, interrupts=${m.interruptedCount}, userTurns=${m.userTurnCount}）`,
+    })
+  }
+
+  if (
+    m.cacheEligibleTurns >= ZERO_CACHE_MIN_TURNS &&
+    m.totalInputTokens >= ZERO_CACHE_MIN_INPUT_TOKENS &&
+    m.totalCacheReadTokens === 0
+  ) {
+    signals.push({
+      kind: 'zero_cache_hit',
+      category: 'dcp_memory',
+      severity: 'high',
+      score: SEVERITY_SCORE.high + 15,
+      detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens, cacheRead=0）`,
+    })
+  }
+
+  if (m.eventTurnCount >= USELESS_WAKEUP_MIN_TURNS) {
+    const ratio = m.uselessEventTurnCount / m.eventTurnCount
+    if (ratio > USELESS_WAKEUP_RATIO_THRESHOLD) {
+      const pct = Math.round(ratio * 100)
+      signals.push({
+        kind: 'useless_wakeup',
+        category: 'ux_attention',
+        severity: ratio >= 0.6 ? 'high' : 'medium',
+        score: SEVERITY_SCORE[ratio >= 0.6 ? 'high' : 'medium'] + Math.round(ratio * 20),
+        detail: `无效事件唤醒占比 ${pct}%（${m.uselessEventTurnCount}/${m.eventTurnCount}）`,
+      })
+    }
+  }
+
+  if (m.redactedCount >= 1) {
+    const severity: ProposalSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
+    signals.push({
+      kind: 'redacted_pollution',
+      category: 'engine_adapter',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, m.redactedCount * 6),
+      detail: `检测到 [REDACTED] 输出污染 ${m.redactedCount} 处`,
+    })
+  }
+
+  if (signals.length === 0) {
+    return {
+      passed: false,
+      score: 0,
+      signals: [],
+      suggestedCategory: 'prompt_skill',
+    }
+  }
+
+  signals.sort((a, b) => b.score - a.score)
+  const totalScore = signals.reduce((sum, s) => sum + s.score, 0)
+  return {
+    passed: true,
+    score: totalScore,
+    signals,
+    suggestedCategory: signals[0]!.category,
+  }
+}
+
+/** 批量过滤并按信号总分降序返回高信号摘要。 */
+export function filterHighSignalDigests(
+  digests: readonly SessionTelemetryDigest[],
+): EvaluatedDigest[] {
+  const out: EvaluatedDigest[] = []
+  for (const digest of digests) {
+    const gate = evaluateSignalGate(digest)
+    if (gate.passed) out.push({ digest, gate })
+  }
+  out.sort((a, b) => b.gate.score - a.gate.score)
+  return out
+}
+
+/** 按信号类型统计本周期命中次数（供 Phase C 效果闭环归档）。 */
+export function aggregateSignalCounts(
+  evaluated: readonly EvaluatedDigest[],
+): Partial<Record<ReviewSignalKind, number>> {
+  const counts: Partial<Record<ReviewSignalKind, number>> = {}
+  for (const item of evaluated) {
+    for (const sig of item.gate.signals) {
+      counts[sig.kind] = (counts[sig.kind] ?? 0) + 1
+    }
+  }
+  return counts
+}
+
+/** 将提案归因分类映射到关联的异常信号种类（供 Phase C 采纳前后频次对比）。 */
+export function signalKindsForCategory(category: string): readonly ReviewSignalKind[] {
+  switch (category) {
+    case 'prompt_skill':
+      return ['high_correction']
+    case 'dcp_memory':
+      return ['zero_cache_hit', 'high_correction']
+    case 'engine_adapter':
+      return ['error_or_crash', 'host_restart', 'consecutive_failures', 'redacted_pollution']
+    case 'ux_attention':
+      return ['useless_wakeup']
+    default:
+      return [
+        'error_or_crash',
+        'host_restart',
+        'consecutive_failures',
+        'high_correction',
+        'zero_cache_hit',
+        'useless_wakeup',
+        'redacted_pollution',
+      ]
+  }
+}
+
+export interface SignalHistoryPoint {
+  at: string
+  counts: Partial<Record<ReviewSignalKind, number>>
+  scannedCount: number
+}
+
+export interface ProposalEffectReport {
+  proposalId: string
+  title: string
+  category: string
+  adoptedAt: string
+  beforeCount: number
+  afterCount: number
+  delta: number
+  status: 'improved' | 'unchanged' | 'regressed' | 'insufficient_data'
+}
+
+/** Phase C 效果闭环：自动对比已采纳提案（adoptedAt）前后同类异常信号频次变化。 */
+export function evaluateAdoptedProposalEffects(
+  proposals: readonly HostProposal[],
+  signalHistory: readonly SignalHistoryPoint[],
+): ProposalEffectReport[] {
+  const reports: ProposalEffectReport[] = []
+  for (const proposal of proposals) {
+    if (proposal.adoptedAt === undefined) continue
+    const adoptedMs = Date.parse(proposal.adoptedAt)
+    if (!Number.isFinite(adoptedMs)) continue
+    const targetKinds = signalKindsForCategory(proposal.category)
+    let beforePoints = 0
+    let afterPoints = 0
+    let beforeCount = 0
+    let afterCount = 0
+    for (const point of signalHistory) {
+      const pointMs = Date.parse(point.at)
+      if (!Number.isFinite(pointMs)) continue
+      const sum = targetKinds.reduce((acc, kind) => acc + (point.counts[kind] ?? 0), 0)
+      if (pointMs <= adoptedMs) {
+        beforePoints += 1
+        beforeCount += sum
+      } else {
+        afterPoints += 1
+        afterCount += sum
+      }
+    }
+    const delta = afterCount - beforeCount
+    const status: ProposalEffectReport['status'] =
+      beforePoints > 0 && afterPoints > 0
+        ? delta < 0
+          ? 'improved'
+          : delta > 0
+            ? 'regressed'
+            : 'unchanged'
+        : 'insufficient_data'
+    reports.push({
+      proposalId: proposal.id,
+      title: proposal.title,
+      category: proposal.category,
+      adoptedAt: proposal.adoptedAt,
+      beforeCount,
+      afterCount,
+      delta,
+      status,
+    })
+  }
+  return reports
+}
+
+/** 将高信号摘要与 Phase C 效果闭环报告渲染为供 Scout Prompt 使用的紧凑脱敏上下文。 */
+export function formatSessionReviewContext(
+  highSignal: readonly EvaluatedDigest[],
+  effectReports: readonly ProposalEffectReport[] = [],
+): string {
+  const lines: string[] = [
+    `### 高信号会话遥测摘要（共 ${highSignal.length} 条，已脱敏且单条 ≤1.5KB）`,
+  ]
+  for (const item of highSignal.slice(0, 12)) {
+    const sigText = item.gate.signals.map(s => `${s.kind}(${s.severity}): ${s.detail}`).join('; ')
+    lines.push(
+      `- [${item.digest.evidenceRef}] score=${item.gate.score} cat=${item.gate.suggestedCategory} | ${sigText}`,
+    )
+    if (item.digest.snippets.length > 0) {
+      lines.push(`  snippets: ${item.digest.snippets.join(' | ')}`)
+    }
+  }
+  if (effectReports.length > 0) {
+    lines.push('', '### 已采纳提案效果闭环对比（adoptedAt 前后同类异常频次）')
+    for (const rep of effectReports.slice(0, 10)) {
+      lines.push(
+        `- ${rep.proposalId} [${rep.category}] 「${rep.title}」: before=${rep.beforeCount} -> after=${rep.afterCount} (delta=${rep.delta}, status=${rep.status})`,
+      )
+    }
+  }
+  return lines.join('\n')
+}

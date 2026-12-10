@@ -205,7 +205,7 @@ describe('LocalWebAuth & cookies', () => {
     ).toBeUndefined()
   })
 
-  it('enforces async scrypt concurrency cap and recovers slots after completion', async () => {
+  it('enforces async scrypt concurrency cap, does not block event loop timers, and recovers slots', async () => {
     const verifier = makeVerifier('concurrency-secret')
     const results = await Promise.all([
       verifyScryptAdminPassword('concurrency-secret', verifier, { maxConcurrent: 1, maxQueued: 0 }),
@@ -214,6 +214,23 @@ describe('LocalWebAuth & cookies', () => {
     ])
     expect(results.filter(Boolean)).toHaveLength(1)
     expect(results.filter(v => !v)).toHaveLength(2)
+
+    // Concurrent async scrypt must yield the main event loop so timers fire before all hashes finish
+    let timerTicks = 0
+    const interval = setInterval(() => {
+      timerTicks += 1
+    }, 5)
+    try {
+      const batch = await Promise.all(
+        Array.from({ length: 4 }, (_, i) =>
+          verifyScryptAdminPassword(i === 0 ? 'concurrency-secret' : `wrong-${i}`, verifier),
+        ),
+      )
+      expect(batch).toEqual([true, false, false, false])
+    } finally {
+      clearInterval(interval)
+    }
+    expect(timerTicks).toBeGreaterThanOrEqual(1)
 
     // After in-flight verification completes, subsequent calls succeed normally
     expect(await verifyScryptAdminPassword('concurrency-secret', verifier)).toBe(true)

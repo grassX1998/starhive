@@ -139,6 +139,7 @@ export interface HostOpDispatchContext {
   endSocket: () => void
   respond: (id: string, body: unknown) => void
   respondError: (id: string, code: ErrorCode, message: string) => void
+  isCancelled?: () => boolean
 }
 
 const OPS_WITHOUT_ADAPTER_WAIT = new Set<ChatHostOp>(['snapshot', 'state', 'close'])
@@ -168,16 +169,17 @@ export async function dispatchHostOp(
   body: unknown,
   deadlineMs?: number,
 ): Promise<void> {
+  const isCancelled = (): boolean => op !== 'close' && ctx.isCancelled?.() === true
   const isExpired = (): boolean =>
     op !== 'close' && deadlineMs !== undefined && Number.isFinite(deadlineMs) && Date.now() >= deadlineMs
   try {
-    if (isExpired()) {
+    if (isCancelled() || isExpired()) {
       ctx.respondError(id, 'TIMEOUT', `chat host op ${op} expired before execution`)
       return
     }
     if (!OPS_WITHOUT_ADAPTER_WAIT.has(op)) {
       await ctx.ensureAdapterReady(OPS_ALLOW_ADAPTER_RESTART.has(op))
-      if (isExpired()) {
+      if (isCancelled() || isExpired()) {
         ctx.respondError(id, 'TIMEOUT', `chat host op ${op} expired while waiting for adapter`)
         return
       }

@@ -3,7 +3,13 @@ import { existsSync } from 'node:fs'
 import { computeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import { homedir } from 'node:os'
 
-import type { CronJob } from '@starhive/protocol'
+import type { CronJob, HostProposal } from '@starhive/protocol'
+
+import {
+  collectSessionTelemetry,
+  evaluateAdoptedProposalEffects,
+  formatSessionReviewContext,
+} from '../sessionReview/collector.js'
 
 export interface GateCheckResult {
   pass: boolean
@@ -11,6 +17,7 @@ export interface GateCheckResult {
   headSha?: string
   recentChanges?: string
   gateCommandOutput?: string
+  sessionReviewContext?: string
 }
 
 const SENSITIVE_ENV_RE =
@@ -114,11 +121,41 @@ function runProcessGroupCmd(
  */
 export async function runCronGate(
   job: CronJob,
-  options: { isManual?: boolean; homeDir?: string; signal?: AbortSignal } = {},
+  options: {
+    isManual?: boolean
+    homeDir?: string
+    brokerRoot?: string
+    adoptedProposals?: readonly HostProposal[]
+    signal?: AbortSignal
+  } = {},
 ): Promise<GateCheckResult> {
   const gate = job.gate
   const safeEnv = buildSanitizedGateEnv()
   const { signal } = options
+
+  if (gate?.sessionReview === true && options.brokerRoot !== undefined) {
+    const collected = collectSessionTelemetry({
+      brokerRoot: options.brokerRoot,
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+      ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
+    })
+    const effects = evaluateAdoptedProposalEffects(
+      options.adoptedProposals ?? [],
+      collected.watermark.signalHistory,
+    )
+    if (collected.highSignal.length === 0 && options.isManual !== true) {
+      return {
+        pass: false,
+        reason: `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 个会话，未命中高信号异常，跳过（0 Token）`,
+      }
+    }
+    const sessionReviewContext = formatSessionReviewContext(collected.highSignal, effects)
+    return {
+      pass: true,
+      reason: `SessionReviewer 命中 ${collected.highSignal.length}/${collected.scannedDigests.length} 个高信号会话`,
+      sessionReviewContext,
+    }
+  }
 
   if (job.scope.kind === 'device') {
     if (gate?.command === undefined) {

@@ -24,14 +24,16 @@ export class SlidingWindowRateLimiter {
     this.clock = options.clock ?? Date.now
   }
 
-  allow(key: string): boolean {
+  consume(key: string): { allowed: boolean; retryAfterSec: number } {
     const now = this.clock()
     const cutoff = now - this.windowMs
     const existing = this.buckets.get(key)
     const fresh = existing !== undefined ? existing.filter(ts => ts > cutoff) : []
     if (fresh.length >= this.maxRequests) {
       this.buckets.set(key, fresh)
-      return false
+      const oldest = fresh[0] ?? now
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + this.windowMs - now) / 1000))
+      return { allowed: false, retryAfterSec }
     }
     fresh.push(now)
     this.buckets.delete(key)
@@ -39,7 +41,11 @@ export class SlidingWindowRateLimiter {
     if (this.buckets.size > this.maxBuckets) {
       this.evict(cutoff)
     }
-    return true
+    return { allowed: true, retryAfterSec: 0 }
+  }
+
+  allow(key: string): boolean {
+    return this.consume(key).allowed
   }
 
   private evict(cutoff: number): void {

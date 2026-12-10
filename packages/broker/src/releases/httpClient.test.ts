@@ -4,7 +4,7 @@ import net, { type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { switchCurrent } from '@starhive/launcher/txn'
+import { setCurrentLink } from '@starhive/launcher/txn'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
@@ -375,7 +375,7 @@ describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
     const root = mkdtempSync(join(tmpdir(), 'starhive-upd-tok-'))
     try {
       mkdirSync(join(root, 'releases', 'broker-0.1.0'), { recursive: true })
-      switchCurrent({ root, to: 'releases/broker-0.1.0', txnId: 'init-1' })
+      setCurrentLink(root, 'releases/broker-0.1.0')
       const seenAuthHeaders: Array<{ url: string; auth: string | undefined }> = []
       const failed = new Promise<void>(resolve => {
         const updater = createUpdater({

@@ -5,9 +5,11 @@ import {
   CHAT_ENGINE_MODES,
   DEFAULT_ENGINE,
   ENGINE_NAMES,
+  PROPOSAL_APPLY_ACTIONS,
   type ChatMode,
   type CronJob,
   type EngineName,
+  type ProposalApplyAction,
   type ProposalSeverity,
 } from '@starhive/protocol'
 
@@ -29,6 +31,9 @@ export interface ParsedScoutProposal {
   affectedFiles: string[]
   verificationPlan?: string
   suggestedEngine?: EngineName
+  occurrenceCount?: number
+  evidenceRefs?: string[]
+  applyAction?: ProposalApplyAction
 }
 
 export interface ScoutExecutionResult {
@@ -57,6 +62,31 @@ export interface RunScoutSubtaskInput {
 
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
 const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
+const VALID_APPLY_ACTIONS = new Set<ProposalApplyAction>(PROPOSAL_APPLY_ACTIONS)
+/** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
+export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
+const SEVERITY_RANK: Record<ProposalSeverity, number> = {
+  critical: 4,
+  high: 3,
+  medium: 2,
+  low: 1,
+}
+
+/** 按严重度与触发频次排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
+export function selectTopRoiProposals(
+  proposals: readonly ParsedScoutProposal[],
+  maxCount = 3,
+): ParsedScoutProposal[] {
+  const limit = Math.max(0, Math.floor(maxCount))
+  if (proposals.length <= limit) return [...proposals]
+  return [...proposals]
+    .sort((a, b) => {
+      const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]
+      if (sevDiff !== 0) return sevDiff
+      return (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1)
+    })
+    .slice(0, limit)
+}
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
   const entry = CHAT_ENGINE_MODES[engine]
@@ -95,11 +125,20 @@ export function buildScoutPrompt(input: {
   if (gate.gateCommandOutput !== undefined && gate.gateCommandOutput.length > 0) {
     sections.push(`## 预检命令输出\n\`\`\`\n${gate.gateCommandOutput}\n\`\`\``)
   }
+  if (gate.sessionReviewContext !== undefined && gate.sessionReviewContext.length > 0) {
+    sections.push(
+      `## SessionReviewer 增量高信号遥测与效果闭环\n${gate.sessionReviewContext}`,
+      `## SessionReviewer 归因与输出约束\n` +
+        `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
+        `2. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\`）与 \`applyAction\`（代码改造选 \`dispatch_task\`，规则/偏好沉淀选 \`append_memory\`）。\n` +
+        `3. 每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
+    )
+  }
   if (dismissed.length > 0) {
     const lines = dismissed
-      .slice(-50)
+      .slice(-MAX_PROMPT_DISMISSED_FINGERPRINTS)
       .map(d => `- ${d.fingerprint} (${d.title})${d.reason ? ` — 驳回原因: ${d.reason}` : ''}`)
-    sections.push(`## 已忽略指纹清单（禁止重复提）\n${lines.join('\n')}`)
+    sections.push(`## 已忽略指纹清单（最近 ${Math.min(dismissed.length, MAX_PROMPT_DISMISSED_FINGERPRINTS)} 条，禁止重复提）\n${lines.join('\n')}`)
   }
 
   if (job.action.mode === 'proposal') {
@@ -151,6 +190,17 @@ function normalizeProposalItem(raw: unknown): ParsedScoutProposal | null {
     `${category}:${title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').slice(0, 64)}:${affectedFiles[0] ?? 'repo'}`
   const verificationPlan = str(obj.verificationPlan)
   const rawEngine = str(obj.suggestedEngine) as EngineName
+  const rawAction = str(obj.applyAction) as ProposalApplyAction
+  const evidenceRefs = Array.isArray(obj.evidenceRefs)
+    ? obj.evidenceRefs
+        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+        .map(r => r.trim())
+        .slice(0, 50)
+    : []
+  const rawOcc =
+    typeof obj.occurrenceCount === 'number' && Number.isFinite(obj.occurrenceCount)
+      ? Math.max(1, Math.min(10_000, Math.floor(obj.occurrenceCount)))
+      : undefined
 
   return {
     title,
@@ -163,6 +213,9 @@ function normalizeProposalItem(raw: unknown): ParsedScoutProposal | null {
     affectedFiles,
     ...(verificationPlan.length > 0 ? { verificationPlan } : {}),
     ...(VALID_ENGINES.has(rawEngine) ? { suggestedEngine: rawEngine } : {}),
+    ...(rawOcc !== undefined ? { occurrenceCount: rawOcc } : {}),
+    ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}),
+    ...(VALID_APPLY_ACTIONS.has(rawAction) ? { applyAction: rawAction } : {}),
   }
 }
 
@@ -208,10 +261,31 @@ export function extractProposalsFromText(text: string): ParsedScoutProposal[] {
   return []
 }
 
-async function detectBaseRef(git: GitManager | undefined, projectPath: string): Promise<string> {
+export async function detectBaseRef(
+  git: GitManager | undefined,
+  projectPath: string,
+): Promise<string> {
   if (git === undefined) return 'HEAD'
   try {
+    if (typeof git.remoteInfo === 'function') {
+      const remote = await git.remoteInfo({ root: projectPath })
+      if (remote.defaultBranch && remote.defaultBranch.trim().length > 0) {
+        return remote.defaultBranch.trim()
+      }
+    }
+  } catch {
+    // ignore and fall back to branches inspection
+  }
+  try {
     const info = await git.branches({ root: projectPath })
+    const localNames = new Set(info.branches.filter(b => b.remote !== true).map(b => b.name))
+    for (const candidate of ['main', 'master']) {
+      if (localNames.has(candidate)) return candidate
+    }
+    const remoteNames = new Set(info.branches.filter(b => b.remote === true).map(b => b.name))
+    for (const candidate of ['main', 'master']) {
+      if (remoteNames.has(`origin/${candidate}`)) return candidate
+    }
     if (info.current && info.current.trim().length > 0) return info.current.trim()
   } catch {
     // ignore
@@ -273,6 +347,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         mode: engineMode,
         workspaceMode: useWorktree ? 'worktree' : 'inplace',
         ...(baseRef !== undefined ? { baseRef } : {}),
+        cronScout: true,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -282,6 +357,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         mode: engineMode,
         cwd: input.homeDir ?? homedir(),
         title: `[定时任务] ${job.name}`,
+        cronScout: true,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -435,5 +511,10 @@ export function toCreateProposalInput(
     suggestedEngine: parsed.suggestedEngine ?? job.action.engine,
     sourceCronJobId: job.id,
     sourceScoutChatId: scoutChatId,
+    ...(parsed.occurrenceCount !== undefined ? { occurrenceCount: parsed.occurrenceCount } : {}),
+    ...(parsed.evidenceRefs !== undefined && parsed.evidenceRefs.length > 0
+      ? { evidenceRefs: parsed.evidenceRefs }
+      : {}),
+    ...(parsed.applyAction !== undefined ? { applyAction: parsed.applyAction } : {}),
   }
 }

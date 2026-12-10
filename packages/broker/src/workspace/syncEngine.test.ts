@@ -919,4 +919,148 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       devices: { [res.store.identity.deviceId]: true },
     })
   })
+
+  it('14. 安全对抗：拒绝未请求/超时的 sync.snapshotRes，并拦截旧快照吊销复活与 epoch/gcFloor/webAuth 倒退', async () => {
+    const { net, nowMs, mba, glu, res } = await createBaseCluster()
+
+    // 拍摄历史快照（此时尚未吊销任何设备、epoch=1、gcFloor=ZERO）
+    const oldSnapshotBeforeRevoke = mba.store.getSnapshot()
+
+    // 1. 吊销 res 并写入新配置
+    nowMs.value += 1_000
+    const { delta: revokeResDelta } = mba.store.revokeDevice({
+      deviceId: res.store.identity.deviceId,
+      reason: 'compromised_worker',
+    })
+    const { delta: cfgDelta } = mba.store.putConfig('security.policy', { strict: true })
+    await mba.broadcastLocalDelta({ ...revokeResDelta, ns2: cfgDelta.ns2 })
+    await net.drain()
+    expect(mba.store.isRevoked(res.store.identity.deviceId)).toBe(true)
+    expect(glu.store.isRevoked(res.store.identity.deviceId)).toBe(true)
+
+    // 对抗用例 ①：untrusted 节点 glu 未收到 snapshotReq 时主动推送旧快照给 Root -> 必须拒收且状态不变
+    const mbaDigestBefore = mba.store.getDigests()
+    await mba.handleMessage(glu.store.identity.deviceId, {
+      type: 'sync.snapshotRes',
+      workspaceId: mba.store.workspaceId,
+      snapshot: oldSnapshotBeforeRevoke,
+    })
+    expect(
+      net.rejected.some(
+        r =>
+          r.node === mba.store.identity.deviceId &&
+          r.from === glu.store.identity.deviceId &&
+          r.reasons.includes('snapshot_reset:unsolicited'),
+      ),
+    ).toBe(true)
+    expect(mba.store.isRevoked(res.store.identity.deviceId)).toBe(true)
+    expect(mba.store.getConfigValue('security.policy')).toEqual({ strict: true })
+    expect(mba.store.getDigests()).toEqual(mbaDigestBefore)
+
+    // 对抗用例 ②：pendingSnapshotReqPeers 超时清理验证
+    let engineNow = nowMs.value
+    const sentMsgs: WorkspaceSyncMessage[] = []
+    const timeoutRejected: string[] = []
+    const victimEngine = new WorkspaceSyncEngine({
+      store: new WorkspaceStore({
+        identity: mba.store.identity,
+        snapshot: mba.store.getSnapshot(),
+        now: () => engineNow,
+      }),
+      transport: {
+        listOnlinePeers: () => [glu.store.identity.deviceId],
+        send: (_peerId, msg) => {
+          sentMsgs.push(msg)
+        },
+        disconnectPeer: () => {},
+      },
+      callbacks: {
+        onRejected: (_from, reasons) => timeoutRejected.push(...reasons),
+      },
+      now: () => engineNow,
+      snapshotReqTimeoutMs: 5_000,
+    })
+    // 通过更高 gcFloor 的 hello 触发本机发出 sync.snapshotReq
+    await victimEngine.handleMessage(glu.store.identity.deviceId, {
+      ...glu.buildHello(),
+      gcFloorHlc: { pt: engineNow + 10_000, lc: 0, nodeId: '' },
+    })
+    expect(sentMsgs.some(m => m.type === 'sync.snapshotReq')).toBe(true)
+    // 超过 snapshotReqTimeoutMs 后再回发 snapshotRes -> 应按未请求拒收
+    engineNow += 6_000
+    await victimEngine.handleMessage(glu.store.identity.deviceId, {
+      type: 'sync.snapshotRes',
+      workspaceId: mba.store.workspaceId,
+      snapshot: mba.store.getSnapshot(),
+    })
+    expect(timeoutRejected).toContain('snapshot_reset:unsolicited')
+
+    // 对抗用例 ③：在有效 snapshotReq 窗口内返回缺少已吊销设备的快照 -> 抛错拒绝且本地状态不变
+    const snapBeforeResRevoke = oldSnapshotBeforeRevoke
+    const gluDigestBefore = glu.store.getDigests()
+    expect(() => glu.store.applySnapshotReset(snapBeforeResRevoke)).toThrow(WorkspaceStoreError)
+    expect(glu.store.isRevoked(res.store.identity.deviceId)).toBe(true)
+    expect(glu.store.getDigests()).toEqual(gluDigestBefore)
+
+    // 通过同步引擎完整路径验证：发出 snapshotReq 后收到缺少吊销记录的 snapshotRes 被拒收
+    const revRejected: string[] = []
+    const guardedEngine = new WorkspaceSyncEngine({
+      store: new WorkspaceStore({
+        identity: glu.store.identity,
+        snapshot: glu.store.getSnapshot(),
+        now: () => engineNow,
+      }),
+      transport: {
+        listOnlinePeers: () => [mba.store.identity.deviceId],
+        send: () => {},
+        disconnectPeer: () => {},
+      },
+      callbacks: {
+        onRejected: (_from, reasons) => revRejected.push(...reasons),
+      },
+      now: () => engineNow,
+    })
+    await guardedEngine.handleMessage(mba.store.identity.deviceId, {
+      ...mba.buildHello(),
+      gcFloorHlc: { pt: engineNow + 10_000, lc: 0, nodeId: '' },
+    })
+    await guardedEngine.handleMessage(mba.store.identity.deviceId, {
+      type: 'sync.snapshotRes',
+      workspaceId: mba.store.workspaceId,
+      snapshot: snapBeforeResRevoke,
+    })
+    expect(revRejected).toContain('snapshot_reset:invalid_integrity')
+    expect(guardedEngine.store.isRevoked(res.store.identity.deviceId)).toBe(true)
+
+    // 对抗用例 ④：checkpoint.epoch / webAuth / gcFloor 倒退均抛错拒绝且本地状态不变
+    const snapAtEpoch1 = mba.store.getSnapshot()
+    const subTrustedId = generateDeviceIdentity('dev_sub_rollback')
+    mba.store.approveDevice({
+      deviceId: subTrustedId.deviceId,
+      signPubKey: subTrustedId.sign.pubKey,
+      boxPubKey: subTrustedId.box.pubKey,
+      role: 'trusted',
+      label: 'Sub Trusted',
+    })
+    nowMs.value += 1_000
+    // 吊销特权设备推进 checkpoint.epoch=2 且推进 webAuth HLC
+    mba.store.revokeDevice({ deviceId: subTrustedId.deviceId, reason: 'epoch_bump' })
+    expect(mba.store.configEpoch).toBe(2)
+
+    const snapBeforeGc = mba.store.getSnapshot()
+    // 同 epoch 下构造 webAuth HLC 倒退（用 snapAtEpoch1 的 webAuth 替换当前快照会导致签名仍有效但 HLC 更旧）
+    const webAuthRollbackSnap = structuredClone(snapBeforeGc)
+    webAuthRollbackSnap.ns1.webAuth = structuredClone(snapAtEpoch1.ns1.webAuth)
+    expect(() => mba.store.applySnapshotReset(webAuthRollbackSnap)).toThrow(/webAuth rollback/i)
+
+    // checkpoint.epoch 倒退拒绝
+    expect(() => mba.store.applySnapshotReset(snapAtEpoch1)).toThrow(/checkpoint epoch rollback/i)
+
+    // 推进 gcFloor 后，旧 gcFloor 快照被拒绝
+    nowMs.value += 1_000
+    mba.store.advanceGcFloor({ pt: nowMs.value - 1_000, lc: 0, nodeId: '' })
+    const mbaDigestAfterGc = mba.store.getDigests()
+    expect(() => mba.store.applySnapshotReset(snapBeforeGc)).toThrow(/gcFloor rollback/i)
+    expect(mba.store.getDigests()).toEqual(mbaDigestAfterGc)
+  })
 })

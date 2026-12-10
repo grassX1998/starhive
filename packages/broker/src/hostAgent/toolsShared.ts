@@ -116,7 +116,7 @@ export interface HostToolsBackend {
     engine?: EngineName
     model?: string
     allowSharedInplace?: boolean
-  }): Promise<{ proposal: HostProposal; taskChatId: string }>
+  }): Promise<{ proposal: HostProposal; taskChatId?: string }>
   rejectProposal(input: {
     scope: HostAgentScope
     proposalId: string

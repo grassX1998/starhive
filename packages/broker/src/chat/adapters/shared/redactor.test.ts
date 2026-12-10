@@ -91,4 +91,41 @@ describe('redactor: proxy credential extraction & tool event redaction', () => {
     )
     expect(webDetail).toEqual({ url: 'https://example.com?token=[REDACTED]' })
   })
+
+  it('不误伤 worktree 等非敏感环境变量值，同时严格脱敏显式密钥与含密码连接串', () => {
+    const secrets = collectSecretValues({
+      STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
+      STARHIVE_TASK_VCS: 'git-remote',
+      STARHIVE_TASK_DELIVERY_MODE: 'local-merge',
+      STARHIVE_SUDO_BRIDGE_SOCKET: '/tmp/starhive-sudo.sock',
+      STARHIVE_TASK_BRIDGE_TOKEN: 'bridge-tok-987654321',
+      STARHIVE_SUDO_BRIDGE_TOKEN: 'sudo-tok-123456789',
+      STARHIVE_SECRET_CUSTOM: 'custom-secret-value-001',
+      STARHIVE_PROVIDER_KEY_ALT: 'prov-key-abcdef1234',
+      ANTHROPIC_API_KEY: 'sk-ant-real-key-9999',
+      SSH_AUTH_SOCK: '/tmp/ssh-agent-worktree.sock',
+      CUSTOM_LABEL: 'worktree',
+      DATABASE_URL: 'postgres://admin:DbP4ssw0rd99@db.local:5432/app',
+    })
+
+    const text =
+      'cwd=/data/worktrees/starhive/task-1 mode=worktree vcs=git-remote delivery=local-merge ' +
+      'sock=/tmp/starhive-sudo.sock ssh=/tmp/ssh-agent-worktree.sock ' +
+      'b=bridge-tok-987654321 s=sudo-tok-123456789 c=custom-secret-value-001 ' +
+      'p=prov-key-abcdef1234 a=sk-ant-real-key-9999 db=DbP4ssw0rd99'
+    const redacted = redactSecrets(text, secrets)
+
+    expect(redacted).toContain('/data/worktrees/starhive/task-1')
+    expect(redacted).toContain('mode=worktree')
+    expect(redacted).toContain('vcs=git-remote')
+    expect(redacted).toContain('delivery=local-merge')
+    expect(redacted).toContain('sock=/tmp/starhive-sudo.sock')
+    expect(redacted).toContain('ssh=/tmp/ssh-agent-worktree.sock')
+    expect(redacted).not.toContain('bridge-tok-987654321')
+    expect(redacted).not.toContain('sudo-tok-123456789')
+    expect(redacted).not.toContain('custom-secret-value-001')
+    expect(redacted).not.toContain('prov-key-abcdef1234')
+    expect(redacted).not.toContain('sk-ant-real-key-9999')
+    expect(redacted).not.toContain('DbP4ssw0rd99')
+  })
 })

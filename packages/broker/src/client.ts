@@ -36,11 +36,8 @@ import {
 } from './rpc/clientLifecycle.js'
 import { createBrokerServices, type BrokerServices } from './rpc/clientServices.js'
 import {
-  normalizeBrokerClientConfig,
-  type BrokerClientOptions,
-  type BrokerClientState,
-  type ConfigParams,
-  type NormalizedBrokerClientConfig,
+  normalizeBrokerClientConfig, type BrokerClientOptions, type BrokerClientState,
+  type ConfigParams, type NormalizedBrokerClientConfig, type ReadyInfo,
 } from './rpc/clientTypes.js'
 import {
   HeartbeatController,
@@ -94,6 +91,7 @@ export class BrokerClient {
   private controlServer: LocalControlServer | null = null
   private webController: WebConfigController | null = null
   private peerStartPromise: Promise<void> | null = null
+  private startupAutoUpdateScheduled = false
   private lastTailnet: TailnetInfo | null = null
   private pendingUpdateReceipt: PendingUpdateReceipt | null
 
@@ -430,7 +428,6 @@ export class BrokerClient {
     )
     startBrokerBackgroundServices(this.services, this.cfg.tmuxManaged, this.tmuxProbe, this.cfg.logger)
     if (this.cfg.meshOptions?.releaseAutoCheck === true) this.zh.directReleases?.start()
-    this.zh.autoUpdater?.scheduleEvaluate('startup')
     if (this.cfg.root !== null && this.cfg.meshOptions?.controlSocket === true) {
       this.controlServer = new LocalControlServer({
         root: this.cfg.root,
@@ -485,9 +482,7 @@ export class BrokerClient {
       onPeerServerCreated: server => {
         this.peerServer = server
       },
-      onZeroHubReady: () => {
-        this.cfg.onReady?.({ connGen: 1, configRev: this.configRev })
-      },
+      onZeroHubReady: () => { this.handleBrokerReady({ connGen: 1, configRev: this.configRev }) },
       logger: this.cfg.logger,
     }).finally(() => {
       this.peerStartPromise = null
@@ -582,25 +577,27 @@ export class BrokerClient {
         this.applyConfig()
       },
       hasFeature: feature => this.hasFeature(feature),
-      ...(this.cfg.onUpdateReceiptReported !== undefined
-        ? { onUpdateReceiptReported: this.cfg.onUpdateReceiptReported }
-        : {}),
-      ...(this.cfg.onReady !== undefined ? { onReady: this.cfg.onReady } : {}),
-      ...(this.cfg.onHandshakeRejected !== undefined
-        ? { onHandshakeRejected: this.cfg.onHandshakeRejected }
-        : {}),
+      ...(this.cfg.onUpdateReceiptReported !== undefined ? { onUpdateReceiptReported: this.cfg.onUpdateReceiptReported } : {}),
+      onReady: info => { this.handleBrokerReady(info) },
+      ...(this.cfg.onHandshakeRejected !== undefined ? { onHandshakeRejected: this.cfg.onHandshakeRejected } : {}),
       sendEvent: (op, body) => this.transport.sendEvent(op, body),
       logger: this.cfg.logger,
     })
+  }
+
+  private handleBrokerReady(info: ReadyInfo): void {
+    this.cfg.onReady?.(info)
+    if (!this.startupAutoUpdateScheduled) {
+      this.startupAutoUpdateScheduled = true
+      this.zh.autoUpdater?.scheduleEvaluate('startup')
+    }
   }
 
   private onConnectionClosed(): void {
     this.heartbeat.clear()
     this.services.exec.killAll('broker_offline')
     this.services.terminal.closeAll('broker_offline')
-    void this.services.fs.reset().catch(error => {
-      this.cfg.logger.warn(`fs reset failed: ${(error as Error).message}`)
-    })
+    void this.services.fs.reset().catch(error => { this.cfg.logger.warn(`fs reset failed: ${(error as Error).message}`) })
   }
 
   private async handleRequest(frame: BrokerRequestFrame): Promise<void> {

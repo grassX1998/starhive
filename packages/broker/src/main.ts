@@ -18,17 +18,14 @@ import { notifyReady } from '@starhive/launcher/txn'
 import { startAgentHost } from './chat/agent-host.js'
 import { runTaskMcpServer } from './chat/taskMcpServer.js'
 import {
-  DEFAULT_ROOT,
-  parseCliArgs,
-  printUsage,
-  type CliCommand,
-  type CliIo,
+  DEFAULT_ROOT, parseCliArgs, printUsage, type CliCommand, type CliIo,
 } from './cli/args.js'
 import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
 import { createConsoleLogger, type Logger } from './log.js'
 import { sendControlCommand } from './mesh/controlSocket.js'
 import { atomicWriteFileSync } from './shared/atomicFs.js'
+import { repairStarhiveSystemdUserUnits } from './shared/systemdUserUnitFix.js'
 import { runSudoCommand, runSudodCommand } from './cli/sudoCli.js'
 import { runNetFrontCommand } from './tailnet/netFrontCli.js'
 import { addTrustKeyFile } from './trust.js'
@@ -557,6 +554,9 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   }
 
   let readySent = false
+  if (process.platform === 'linux' && command.tmuxManaged === true) {
+    repairStarhiveSystemdUserUnits({ logger })
+  }
   const pendingUpdateReceipt = loadPendingUpdateReceipt(command.root)
   const broker = createBroker({
     root: command.root,

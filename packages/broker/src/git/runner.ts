@@ -30,6 +30,7 @@ import {
   isMissingBase,
   isUnbornHead,
   normalizeGitPath,
+  runGitChild,
 } from './env.js'
 import type { ResolvedGitAuth } from './gitAuth.js'
 import {
@@ -193,63 +194,21 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     args: string[],
     exec: GitExecOptions = {},
   ): Promise<{ stdout: Buffer; stderr: string; exitCode: number | null }> {
+    if (exec.signal?.aborted) throw new GitError('BAD_REQUEST', 'git 操作已取消')
     const binary = await locateGit()
+    if (exec.signal?.aborted) throw new GitError('BAD_REQUEST', 'git 操作已取消')
     const write = exec.write === true
-    const timeoutMs = exec.timeoutMs ?? (write ? writeTimeoutMs : readTimeoutMs)
-    const maxOutputBytes = exec.maxOutputBytes ?? READ_MAX_OUTPUT_BYTES
-    const commandEnv = buildGitEnv(env, platform, !write, exec.envOverrides)
-    const commandArgs = ['-c', 'core.quotepath=false', ...args]
-
-    return new Promise((resolvePromise, reject) => {
-      execFile(
-        binary,
-        commandArgs,
-        {
-          cwd: root,
-          env: commandEnv,
-          timeout: timeoutMs,
-          killSignal: 'SIGKILL',
-          maxBuffer: maxOutputBytes,
-          encoding: 'buffer',
-        },
-        (error, stdout, stderr) => {
-          const stderrText = Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr)
-          if (error !== null) {
-            const err = error as NodeJS.ErrnoException & { killed?: boolean }
-            if (err.code === 'ENOENT') {
-              void lstat(root).then(
-                () => reject(new GitError('SERVICE_UNAVAILABLE', '找不到 git 可执行文件')),
-                () => reject(new GitError('NOT_FOUND', `工作区目录不存在：${root}`)),
-              )
-              return
-            }
-            if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-              reject(new GitError('BAD_REQUEST', 'git 输出过大'))
-              return
-            }
-            if (err.killed === true) {
-              logger.warn(`git ${args[0] ?? ''} timed out after ${timeoutMs}ms`)
-              reject(new GitError('TIMEOUT', 'git 操作超时'))
-              return
-            }
-            if (typeof err.code === 'number') {
-              resolvePromise({
-                stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout ?? '')),
-                stderr: stderrText,
-                exitCode: err.code,
-              })
-              return
-            }
-            reject(classifyFailure(stderrText, err.code ?? null, exec.redactSecretsList))
-            return
-          }
-          resolvePromise({
-            stdout: Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout)),
-            stderr: stderrText,
-            exitCode: 0,
-          })
-        },
-      )
+    return runGitChild({
+      binary,
+      args: ['-c', 'core.quotepath=false', ...args],
+      cwd: root,
+      env: buildGitEnv(env, platform, !write, exec.envOverrides),
+      platform,
+      timeoutMs: exec.timeoutMs ?? (write ? writeTimeoutMs : readTimeoutMs),
+      maxOutputBytes: exec.maxOutputBytes ?? READ_MAX_OUTPUT_BYTES,
+      ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+      ...(exec.redactSecretsList !== undefined ? { redactSecretsList: exec.redactSecretsList } : {}),
+      logger,
     })
   }
 

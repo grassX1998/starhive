@@ -1,0 +1,263 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import type {
+  BrokerEvtBody,
+  HostAgentStateBoard,
+  TaskDeliveryState,
+  TaskRemoteStatus,
+} from '@starhive/protocol'
+
+import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
+import type { ChatManager } from '../chat/manager.js'
+import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
+import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import {
+  areTriggerEventsStale,
+  isCiFailureHandledByAutopilot,
+  isTaskAutoHandledByDeliveryOrCi,
+} from './attentionGate.js'
+import { HostAgentManager } from './manager.js'
+import { buildLayer0SystemPrefix, MAX_PROJECT_MEMORY_SUMMARY_CHARS } from './stateProjection.js'
+import { useTempRoots } from './testFixtures.js'
+
+const makeRoot = useTempRoots('starhive-host-gate-')
+
+const MOCK_ROUTE = {
+  providerId: 'mock',
+  providerName: 'Mock',
+  model: 'mock-1',
+  protocol: 'anthropic-messages' as const,
+  endpointUrl: 'http://127.0.0.1:1/v1/messages',
+  apiKey: 'sk-test',
+}
+
+async function seedWorktreeTask(root: string, chatId: string, projectPath: string, title: string): Promise<void> {
+  await ensureChatDir(root, chatId)
+  await writeChatMeta(root, {
+    chatId,
+    engine: 'agy',
+    cwd: projectPath,
+    mode: 'bypassPermissions',
+    kind: 'task',
+    projectPath,
+    title,
+    worktree: { path: `${projectPath}/.wt/${chatId}`, branch: `task/${chatId}`, baseBranch: 'master', managed: true },
+    createdAt: '2026-12-10T01:00:00.000Z',
+    updatedAt: '2026-12-10T01:00:00.000Z',
+    configRev: 0,
+    baseSeq: 0,
+    hostInstances: [],
+    pendingNativeConfirms: [],
+  })
+}
+
+function makeDelivery(phase: TaskDeliveryState['phase'], autoFixCi = true): TaskDeliveryState {
+  return {
+    phase,
+    policy: {
+      autoMerge: true,
+      mergeMethod: 'squash',
+      autoFixCi,
+      autoResolveConflict: true,
+      conflictStrategy: 'merge',
+      maxCiFixRounds: 3,
+      maxConflictRounds: 2,
+    },
+    ciFixRounds: 0,
+    conflictRounds: 0,
+    updatedAt: '2026-12-10T01:01:00.000Z',
+  }
+}
+
+function makeRemote(overrides: Partial<TaskRemoteStatus> = {}): TaskRemoteStatus {
+  return {
+    provider: 'github',
+    host: 'github.com',
+    ownerRepo: 'org/starhive',
+    branch: 'task/t-1',
+    baseBranch: 'master',
+    headSha: 'abc123',
+    pr: {
+      number: 188,
+      title: 'feat: gate',
+      url: 'https://github.com/org/starhive/pull/188',
+      state: 'open',
+      draft: false,
+      autoMergeEnabled: false,
+    },
+    ci: { state: 'running', total: 2, passed: 1, failed: 0, pending: 1, checks: [] },
+    mergedIntoBase: false,
+    syncedAt: '2026-12-10T01:01:00.000Z',
+    ...overrides,
+  }
+}
+
+describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 project memory', () => {
+  it.each([
+    ['CI running on open PR', makeRemote({ ci: { state: 'running', total: 1, passed: 0, failed: 0, pending: 1, checks: [] } }), null, true],
+    ['autoMerge enabled on open PR', makeRemote({ pr: { ...makeRemote().pr!, autoMergeEnabled: true }, ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] } }), null, true],
+    ['DeliveryAutopilot fixing_ci', null, makeDelivery('fixing_ci'), true],
+    ['DeliveryAutopilot paused (needs human)', makeRemote({ ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] } }), makeDelivery('paused'), false],
+    ['Draft PR without autopilot', makeRemote({ pr: { ...makeRemote().pr!, draft: true } }), null, false],
+  ])('classifies auto-handled state (%s)', (_label, remote, delivery, expected) => {
+    expect(isTaskAutoHandledByDeliveryOrCi(remote, delivery)).toBe(expected)
+  })
+
+  it('suppresses task.completed during CI/autopilot, skips resolved decision_needed, and deterministically archives merged tasks with 0 LLM calls', async () => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    await seedWorktreeTask(root, 't-ci', projectPath, 'CI 运行中任务')
+    await seedWorktreeTask(root, 't-dec', projectPath, '用户已快速答复任务')
+    await seedWorktreeTask(root, 't-merged', projectPath, 'PR 已合并任务')
+
+    const archivedCalls: Array<{ chatId: string; force: boolean }> = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          archivedCalls.push({ chatId: String(body.chatId), force: Boolean(body.force) })
+          return { archived: true }
+        }
+        return {}
+      }),
+    } as unknown as ChatManager
+
+    const streamImpl = vi.fn()
+    const events: BrokerEvtBody<'hostAgent.event'>[] = []
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: body => {
+        events.push(body)
+        return true
+      },
+      eventCoalesceWindowMs: 25,
+      streamImpl,
+    })
+
+    // 1. CI 运行中 + DeliveryAutopilot 处理中：task.completed 与自动修复中的 ci_failed 均 0 次唤醒 LLM
+    await writeTaskRemoteStatus(root, 't-ci', makeRemote())
+    await writeTaskDeliveryState(root, 't-ci', makeDelivery('watching', true))
+    expect(isCiFailureHandledByAutopilot(makeDelivery('watching', true))).toBe(true)
+    manager.onChatEvent({ chatId: 't-ci', seq: 1, event: { type: 'turn_state', state: 'idle' } })
+    manager.onTaskRemoteStatus(
+      't-ci',
+      makeRemote({
+        ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+        delivery: makeDelivery('fixing_ci', true),
+      }),
+    )
+
+    // 2. decision_needed 在防抖窗口内被用户快速解决：复核 requestId 已不在 pendingDecisions 中，0 次唤醒 LLM
+    await appendChatEvents(root, 't-dec', [
+      {
+        seq: 1,
+        event: {
+          type: 'question_req',
+          requestId: 'req-fast-1',
+          ownerRef: 'main',
+          questions: [{ key: 'k', question: '确认提交？', multiSelect: false, allowOther: true, required: true, options: [] }],
+        },
+      },
+    ])
+    manager.onChatEvent({
+      chatId: 't-dec',
+      seq: 1,
+      event: {
+        type: 'question_req',
+        requestId: 'req-fast-1',
+        ownerRef: 'main',
+        questions: [{ key: 'k', question: '确认提交？', multiSelect: false, allowOther: true, required: true, options: [] }],
+      },
+    })
+    await appendChatEvents(root, 't-dec', [
+      { seq: 2, event: { type: 'question_res', requestId: 'req-fast-1', status: 'answered', by: 'user', summary: '提交' } },
+    ])
+    manager.onChatEvent({
+      chatId: 't-dec',
+      seq: 2,
+      event: { type: 'question_res', requestId: 'req-fast-1', status: 'answered', by: 'user', summary: '提交' },
+    })
+
+    // 3. PR 已合并：由确定性逻辑直接调用 task.archive(force=false) 归档并记录归档里程碑，0 次唤醒 LLM
+    manager.onTaskRemoteStatus(
+      't-merged',
+      makeRemote({
+        pr: { ...makeRemote().pr!, number: 199, state: 'merged' },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: true,
+      }),
+    )
+
+    await vi.waitFor(
+      () => {
+        expect(archivedCalls).toEqual([{ chatId: 't-merged', force: false }])
+      },
+      { timeout: 1_500, interval: 15 },
+    )
+    await new Promise(resolve => setTimeout(resolve, 80))
+
+    expect(streamImpl).not.toHaveBeenCalled()
+    expect(events.some(e => e.event.type === 'state_board')).toBe(true)
+    const digests = manager.store.readArchiveDigests('device:self')
+    expect(digests.some(d => d.refId === 't-merged')).toBe(true)
+
+    // 4. executeHostTurn 前复核函数直接校验：requestId 已不在 pendingDecisions 则判定 stale
+    const emptyBoard: HostAgentStateBoard = {
+      generatedAt: '2026-12-10T01:02:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    expect(
+      areTriggerEventsStale(
+        [
+          {
+            scope: { kind: 'device' },
+            source: 'task.decision_needed',
+            chatId: 't-dec',
+            requestId: 'req-fast-1',
+            summary: '等待确认',
+            at: '2026-12-10T01:01:00.000Z',
+          },
+        ],
+        emptyBoard,
+      ),
+    ).toBe(true)
+
+    manager.stop()
+  })
+
+  it('projects compact project memory.md rule summaries (<=300 chars each) into Device Host Agent Layer 0', () => {
+    const longRule = '规则项：'.concat('禁止越界修改宿主目录与凭据文件，').repeat(30)
+    const prefix = buildLayer0SystemPrefix({
+      scope: { kind: 'device' },
+      memory: '设备全局规范',
+      projectMemories: {
+        '/workspace/starhive': [
+          '# starhive 项目记忆',
+          '---',
+          '- 默认开发引擎必须使用 agy，禁止误派 claude',
+          '- 提交前运行 pnpm verify',
+        ].join('\n'),
+        '/workspace/long-proj': `# 长记忆项目\n${longRule}`,
+      },
+      archiveDigests: [],
+    })
+
+    // 必须透出第 2+ 行关键规则（如 agy），而不仅仅是第 1 行标题
+    expect(prefix).toContain('默认开发引擎必须使用 agy，禁止误派 claude')
+    expect(prefix).toContain('提交前运行 pnpm verify')
+
+    // 每项目摘要严格 <= 300 字符
+    const longLine = prefix.split('\n').find(line => line.startsWith('- /workspace/long-proj '))
+    expect(longLine).toBeDefined()
+    const summaryPart = longLine!.slice(longLine!.indexOf('): ') + 3)
+    expect(summaryPart.length).toBeLessThanOrEqual(MAX_PROJECT_MEMORY_SUMMARY_CHARS)
+    expect(summaryPart.endsWith('…')).toBe(true)
+  })
+})

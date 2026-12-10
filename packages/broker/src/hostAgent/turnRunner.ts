@@ -7,6 +7,7 @@ import type {
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { errorMessageOf } from '../shared/retry.js'
 import { loadHostImageBlocks } from './attachments.js'
+import { areTriggerEventsStale } from './attentionGate.js'
 import type {
   HostPendingTurnRecord,
   HostTurnCheckpoint,
@@ -270,6 +271,15 @@ export async function executeHostTurn(
       : deps.taskBridge.buildStateBoard(scope))
     latestBoardSnapshot = board
     deps.emit(hostId, scope, { type: 'state_board', board })
+    // 0-Token 竞态复核：事件排队/等待锁期间若 decision_needed 已被解决或全部触发事件已失效，直接跳过 LLM 调用
+    if (origin === 'event' && areTriggerEventsStale(triggerEvents, board)) {
+      deps.clearCheckpoint?.(hostId, currentSeq)
+      deps.setTurnState(hostId, 'idle')
+      deps.clearPendingSeq?.(hostId, currentSeq)
+      deps.emit(hostId, scope, { type: 'turn_end' })
+      deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(meta, board) })
+      return { ok: true, text: '' }
+    }
 
     const memory = deps.store.readMemory(hostId)
     const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())

@@ -10,11 +10,19 @@ export function enrichRuntimeWithSubtaskIpc(
   subtaskRuntimeFor: ChatManagerOptions['subtaskRuntimeFor'],
 ): EngineRuntime {
   const extra = subtaskRuntimeFor?.(meta.chatId, meta) ?? null
-  if (extra === null) return result
+  if (extra === null) {
+    return meta.cronScout === true
+      ? { ...result, env: { ...result.env, STARHIVE_CRON_SCOUT: '1' } }
+      : result
+  }
   return {
     ...result,
-    env: { ...result.env, ...extra.env },
-    ...(extra.acpMcpServer !== undefined && meta.engine === 'agy'
+    env: {
+      ...result.env,
+      ...extra.env,
+      ...(meta.cronScout === true ? { STARHIVE_CRON_SCOUT: '1' } : {}),
+    },
+    ...(extra.acpMcpServer !== undefined && meta.engine === 'agy' && meta.cronScout !== true
       ? {
           mcpServers: [
             ...(result.mcpServers ?? []).filter(item => item.name !== extra.acpMcpServer?.name),

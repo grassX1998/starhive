@@ -38,6 +38,18 @@ export const TXN_PHASES = [
 
 export type TxnPhase = (typeof TXN_PHASES)[number]
 
+/** Phases representing an in-flight update transaction that must not be overwritten. */
+export const IN_FLIGHT_TXN_PHASES = [
+  'prepared',
+  'switched',
+  'confirming',
+  'rolling_back',
+] as const
+
+export function isInFlightTxnPhase(phase: TxnPhase): boolean {
+  return (IN_FLIGHT_TXN_PHASES as readonly string[]).includes(phase)
+}
+
 /** Shape of `<root>/state/update-txn.json`. */
 export interface UpdateTxn {
   txnId: string
@@ -61,6 +73,20 @@ export class TxnCorruptError extends Error {
 
   constructor(message: string, options?: { cause?: unknown }) {
     super(message, options)
+  }
+}
+
+/** Thrown when attempting to overwrite an in-flight update transaction. */
+export class TxnInProgressError extends Error {
+  override readonly name = 'TxnInProgressError'
+  readonly existing: UpdateTxn
+
+  constructor(existing: UpdateTxn, message?: string) {
+    super(
+      message ??
+        `update transaction ${existing.txnId} is still in progress (phase=${existing.phase})`,
+    )
+    this.existing = existing
   }
 }
 
@@ -420,6 +446,10 @@ function resolveGen(gen: number | undefined): number {
  */
 export function prepareSwitch(options: PrepareSwitchOptions): UpdateTxn {
   if (!options.txnId) throw new Error('prepareSwitch requires a non-empty txnId')
+  const existing = readTxn(options.root)
+  if (existing !== null && isInFlightTxnPhase(existing.phase)) {
+    throw new TxnInProgressError(existing)
+  }
   const startedAt = new Date().toISOString()
   const txn: UpdateTxn = {
     txnId: options.txnId,
@@ -452,6 +482,14 @@ export function switchCurrent(options: SwitchCurrentOptions): UpdateTxn {
   const existing = readTxn(options.root)
   const txnId = options.txnId ?? existing?.txnId
   if (!txnId) throw new Error('switchCurrent requires a txnId when no transaction exists')
+  if (
+    existing !== null &&
+    (existing.phase === 'confirming' ||
+      existing.phase === 'rolling_back' ||
+      (existing.phase === 'switched' && existing.txnId !== txnId))
+  ) {
+    throw new TxnInProgressError(existing)
+  }
   const from = options.from !== undefined ? options.from : (existing?.from ?? null)
   const gen = options.gen !== undefined ? resolveGen(options.gen) : (existing?.gen ?? resolveGen(undefined))
   const startedAt = existing?.txnId === txnId ? existing.startedAt : new Date().toISOString()
