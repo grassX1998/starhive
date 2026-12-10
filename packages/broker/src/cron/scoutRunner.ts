@@ -63,6 +63,8 @@ export interface RunScoutSubtaskInput {
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
 const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
 const VALID_APPLY_ACTIONS = new Set<ProposalApplyAction>(PROPOSAL_APPLY_ACTIONS)
+/** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
+export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
 const SEVERITY_RANK: Record<ProposalSeverity, number> = {
   critical: 4,
   high: 3,
@@ -134,9 +136,9 @@ export function buildScoutPrompt(input: {
   }
   if (dismissed.length > 0) {
     const lines = dismissed
-      .slice(-50)
+      .slice(-MAX_PROMPT_DISMISSED_FINGERPRINTS)
       .map(d => `- ${d.fingerprint} (${d.title})${d.reason ? ` — 驳回原因: ${d.reason}` : ''}`)
-    sections.push(`## 已忽略指纹清单（禁止重复提）\n${lines.join('\n')}`)
+    sections.push(`## 已忽略指纹清单（最近 ${Math.min(dismissed.length, MAX_PROMPT_DISMISSED_FINGERPRINTS)} 条，禁止重复提）\n${lines.join('\n')}`)
   }
 
   if (job.action.mode === 'proposal') {
@@ -259,10 +261,31 @@ export function extractProposalsFromText(text: string): ParsedScoutProposal[] {
   return []
 }
 
-async function detectBaseRef(git: GitManager | undefined, projectPath: string): Promise<string> {
+export async function detectBaseRef(
+  git: GitManager | undefined,
+  projectPath: string,
+): Promise<string> {
   if (git === undefined) return 'HEAD'
   try {
+    if (typeof git.remoteInfo === 'function') {
+      const remote = await git.remoteInfo({ root: projectPath })
+      if (remote.defaultBranch && remote.defaultBranch.trim().length > 0) {
+        return remote.defaultBranch.trim()
+      }
+    }
+  } catch {
+    // ignore and fall back to branches inspection
+  }
+  try {
     const info = await git.branches({ root: projectPath })
+    const localNames = new Set(info.branches.filter(b => b.remote !== true).map(b => b.name))
+    for (const candidate of ['main', 'master']) {
+      if (localNames.has(candidate)) return candidate
+    }
+    const remoteNames = new Set(info.branches.filter(b => b.remote === true).map(b => b.name))
+    for (const candidate of ['main', 'master']) {
+      if (remoteNames.has(`origin/${candidate}`)) return candidate
+    }
     if (info.current && info.current.trim().length > 0) return info.current.trim()
   } catch {
     // ignore
@@ -324,6 +347,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         mode: engineMode,
         workspaceMode: useWorktree ? 'worktree' : 'inplace',
         ...(baseRef !== undefined ? { baseRef } : {}),
+        cronScout: true,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId
@@ -333,6 +357,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         mode: engineMode,
         cwd: input.homeDir ?? homedir(),
         title: `[定时任务] ${job.name}`,
+        cronScout: true,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId

@@ -2,19 +2,12 @@ import type { X509Certificate } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
 import {
-  STARHIVE_BOT_ID, WORKSPACE_BOTS_REGISTRY_KEY,
+  STARHIVE_BOT_ID, WORKSPACE_BOTS_REGISTRY_KEY, botRegistryRecordSchema,
   buildDeviceLoginSigningPayload, createGenesisStarhiveBot, toAnnouncedFeatures,
-  type AdminAuthVerifier, type BotRegistryRecord,
-  type DeviceKind,
-  type PeerDirectoryDocument,
-  type PeerDirectoryEntry,
-  type PeerPresenceData,
-  type SignedJoinRequest,
-  type SyncDigests,
-  type WorkspaceDelta,
-  type WorkspaceRole,
-  type WorkspaceSnapshot,
-  type WorkspaceSyncMessage,
+  type AdminAuthVerifier, type BotRegistryRecord, type DeviceKind,
+  type PeerDirectoryDocument, type PeerDirectoryEntry, type PeerPresenceData,
+  type SignedJoinRequest, type SyncDigests, type WorkspaceDelta,
+  type WorkspaceRole, type WorkspaceSnapshot, type WorkspaceSyncMessage,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
@@ -52,6 +45,14 @@ import {
 } from './tls.js'
 
 const DEFAULT_ANTI_ENTROPY_MS = 30_000
+
+function ensureGenesisStarhiveBotInStore(store: WorkspaceStore, deviceId: string, nowMs = Date.now()): void {
+  if (store.getRole(deviceId) !== 'root') return
+  const parsed = botRegistryRecordSchema.safeParse(store.getConfigValue(WORKSPACE_BOTS_REGISTRY_KEY))
+  const existing = parsed.success ? parsed.data.bots : {}
+  if (existing[STARHIVE_BOT_ID] !== undefined) return
+  store.putConfig(WORKSPACE_BOTS_REGISTRY_KEY, { version: 1, bots: { ...existing, [STARHIVE_BOT_ID]: createGenesisStarhiveBot(deviceId, nowMs) } } satisfies BotRegistryRecord)
+}
 
 export {
   ensureLocalDeviceIdentity,
@@ -234,8 +235,7 @@ export class WorkspaceRuntime {
       ...(input.now !== undefined ? { now: input.now } : {}),
     })
     writeWorkspaceRootKey(input.root, rootKey.privKey)
-    const genesisBot = createGenesisStarhiveBot(identity.deviceId, input.now?.() ?? Date.now())
-    store.putConfig(WORKSPACE_BOTS_REGISTRY_KEY, { version: 1, bots: { [STARHIVE_BOT_ID]: genesisBot } } satisfies BotRegistryRecord)
+    ensureGenesisStarhiveBotInStore(store, identity.deviceId, input.now?.())
     const runtime = new WorkspaceRuntime({
       root: input.root,
       store,
@@ -295,6 +295,7 @@ export class WorkspaceRuntime {
       stateDir: workspaceStateDir(options.root),
       ...(rootPrivKey !== undefined ? { rootPrivKey } : {}),
     })
+    ensureGenesisStarhiveBotInStore(store, identity.deviceId)
     return new WorkspaceRuntime({
       root: options.root,
       store,

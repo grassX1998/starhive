@@ -5,11 +5,13 @@ import { unlinkSync } from 'node:fs'
 
 import {
   getCurrentRef,
+  isInFlightTxnPhase,
   prepareSwitch,
   readTxn,
   releasesDir,
   sameRelease,
   switchCurrent,
+  TxnInProgressError,
   txnPath,
 } from '@starhive/launcher/txn'
 import {
@@ -604,32 +606,29 @@ export function createUpdater(options: UpdaterOptions): Updater {
     if (!VERSION_PATTERN.test(input.version)) {
       throw new UpdateInvalidError(`invalid update version: ${input.version}`)
     }
-
-    const from = getCurrentRef(options.root)
-    if (from === null) {
-      throw new UpdateInvalidError('cannot determine current release (no current symlink)')
+    try {
+      const existingTxn = readTxn(options.root)
+      if (existingTxn !== null && isInFlightTxnPhase(existingTxn.phase)) {
+        throw new UpdateInProgressError(existingTxn.txnId)
+      }
+    } catch (error) {
+      if (error instanceof UpdateInProgressError) throw error
+      throw new UpdateInvalidError(`cannot read update transaction: ${describeError(error)}`)
     }
+    const from = getCurrentRef(options.root)
+    if (from === null) throw new UpdateInvalidError('cannot determine current release (no current symlink)')
     const to = artifactRef(input.version)
-
     const state: UpdateState = {
-      updateId: input.updateId,
-      version: input.version,
-      from,
-      to,
-      phase: 'prepared',
-      finished: false,
+      updateId: input.updateId, version: input.version, from, to, phase: 'prepared', finished: false,
       ...(direct !== undefined ? { direct } : {}),
     }
-
     try {
       prepareSwitch({
-        root: options.root,
-        from,
-        to,
-        txnId: input.updateId,
+        root: options.root, from, to, txnId: input.updateId,
         meta: { updateId: input.updateId, version: input.version },
       })
     } catch (error) {
+      if (error instanceof TxnInProgressError) throw new UpdateInProgressError(error.existing.txnId)
       throw new UpdateInvalidError(`cannot prepare update transaction: ${describeError(error)}`)
     }
     current = state

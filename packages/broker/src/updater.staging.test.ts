@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { switchCurrent } from '@starhive/launcher/txn'
+import { setCurrentLink } from '@starhive/launcher/txn'
 import { normalizePlatform } from '@starhive/protocol'
 import { generateSigningKey, packTarGz, sha256Hex, signManifest } from '@starhive/release'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -26,7 +26,7 @@ describe('updater atomic staging & env proxy password redaction', () => {
     const v1Dir = join(root, 'releases', '1.0.0')
     mkdirSync(v1Dir, { recursive: true })
     writeFileSync(join(v1Dir, 'main.mjs'), 'export {}\n')
-    switchCurrent({ root, to: 'releases/1.0.0', txnId: 'init' })
+    setCurrentLink(root, 'releases/1.0.0')
 
     const keyPath = join(root, 'signing.key')
     const key = await generateSigningKey(keyPath)
@@ -101,7 +101,7 @@ describe('updater atomic staging & env proxy password redaction', () => {
     const v1Dir = join(root, 'releases', '1.0.0')
     mkdirSync(v1Dir, { recursive: true })
     writeFileSync(join(v1Dir, 'main.mjs'), 'export {}\n')
-    switchCurrent({ root, to: 'releases/1.0.0', txnId: 'init' })
+    setCurrentLink(root, 'releases/1.0.0')
 
     const prevHttpsProxy = process.env.https_proxy
     process.env.https_proxy = 'http://alice:SuperSecretEnvPwd99@127.0.0.1:9999'
@@ -152,7 +152,7 @@ describe('updater atomic staging & env proxy password redaction', () => {
     const v1Dir = join(root, 'releases', '1.0.0')
     mkdirSync(v1Dir, { recursive: true })
     writeFileSync(join(v1Dir, 'main.mjs'), 'export {}\n')
-    switchCurrent({ root, to: 'releases/1.0.0', txnId: 'init' })
+    setCurrentLink(root, 'releases/1.0.0')
 
     const keyPath = join(root, 'signing.key')
     const key = await generateSigningKey(keyPath)

@@ -252,7 +252,7 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     expect(rootStore.configEpoch).toBeGreaterThan(historicalSnapshot.ns1.checkpoint.data.epoch)
     expect(() => rootStore.applySnapshotReset(historicalSnapshot)).toThrow(/rollback/i)
 
-    // 3. Direct applySnapshotReset with same epoch but missing local revocation preserves Revoke-Wins union
+    // 3. Direct applySnapshotReset with same epoch but missing local revocation MUST be rejected
     untrustedStore.mergeDelta({
       ns1: {
         members: [snapBeforeRevoke.ns1.members[victimWorker.deviceId]!],
@@ -260,8 +260,9 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       },
     })
     expect(untrustedStore.isRevoked(victimWorker.deviceId)).toBe(true)
-    const applied = untrustedStore.applySnapshotReset(snapBeforeRevoke)
-    expect(applied.applied).toBe(true)
+    expect(() => untrustedStore.applySnapshotReset(snapBeforeRevoke)).toThrow(
+      /revocation rollback/i,
+    )
     expect(untrustedStore.isRevoked(victimWorker.deviceId)).toBe(true)
   })
 
