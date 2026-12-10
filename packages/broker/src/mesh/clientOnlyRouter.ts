@@ -19,33 +19,9 @@ import {
 import type { PeerRouter } from '@starhive/web-server'
 
 import type { MtlsPeerPool } from './peerPool.js'
+import { defaultTimeoutForMeshOp } from './peerRouter.js'
 
 const DEFAULT_TIMEOUT_MS = 10_000
-
-function timeoutForOp(op: BrokerReqOp, base = DEFAULT_TIMEOUT_MS): number {
-  if (base < 5_000) return base
-  switch (op) {
-    case 'task.create':
-    case 'hostAgent.proposals.approve':
-    case 'hostAgent.cron.runNow':
-    case 'bot.rpc':
-      return Math.max(base, 180_000)
-    case 'task.archive':
-    case 'subtask.archive':
-    case 'git.worktreeRemove':
-    case 'git.worktreeCreate':
-    case 'git.fetch':
-    case 'git.push':
-      return Math.max(base, 65_000)
-    case 'git.mergeCheck':
-    case 'git.status':
-    case 'git.diffBranch':
-    case 'git.diffBase':
-      return Math.max(base, 20_000)
-    default:
-      return base
-  }
-}
 
 /**
  * 纯客户端 Mesh 路由器（实现 `@starhive/web-server` 的 `PeerRouter`）：
@@ -118,7 +94,7 @@ export class ClientOnlyPeerRouter implements PeerRouter {
     if (this.pool === null) {
       throw protocolError('BROKER_DISCONNECTED', 'desktop client is not paired to any workspace')
     }
-    return this.pool.request(deviceId, op, body, timeoutForOp(op, timeoutMs))
+    return this.pool.request(deviceId, op, body, defaultTimeoutForMeshOp(op, timeoutMs))
   }
 
   async startExec(
