@@ -152,12 +152,14 @@ export function createDeviceProposal(
   input: CreateProposalInput,
   scope: HostAgentScope,
 ): HostProposal | null {
-  const created = deps.proposals.create({ ...input, scope }, deps.now().toISOString())
-  if (created === null) return null
+  const res = deps.proposals.createOrAccumulate({ ...input, scope }, deps.now().toISOString())
+  if (res === null) return null
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
     type: 'proposals_changed',
     proposals: deps.proposals.list(DEVICE_HOST_ID),
   })
+  if (!res.created) return null
+  const created = res.proposal
   deps.publishControlEvent({
     scope: DEVICE_HOST_SCOPE,
     ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
@@ -209,6 +211,37 @@ export async function approveDeviceProposal(
       input.userNote,
     ),
   )
+
+  if (reserved.applyAction === 'append_memory') {
+    try {
+      const heading = `### [${reserved.category}] ${reserved.title}`
+      const body = reserved.proposedPlan.trim() || reserved.summary.trim()
+      deps.store.appendScopedMemoryBlock(reserved.scope, heading, body, input.userNote)
+    } catch (error) {
+      await deps.runWithProposalLock(async () => {
+        deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
+      })
+      throw error
+    }
+    const nowIso = deps.now().toISOString()
+    const updated = await deps.runWithProposalLock(async () =>
+      deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote),
+    )
+    if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
+    deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+      at: nowIso,
+      kind: 'proposal',
+      refId: updated.id,
+      line: `已采纳提案「${updated.title}」并安全写入 memory.md`,
+      ...(updated.scope.kind === 'project' ? { projectPath: updated.scope.projectPath } : {}),
+    })
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+      type: 'proposals_changed',
+      proposals: deps.proposals.list(DEVICE_HOST_ID),
+    })
+    await deps.broadcastDeviceState()
+    return { proposal: updated }
+  }
 
   let createdTask: { chatId: string; branch?: string; projectPath: string }
   try {

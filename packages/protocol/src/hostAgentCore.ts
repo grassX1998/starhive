@@ -188,6 +188,10 @@ export const PROPOSAL_SEVERITIES = ['low', 'medium', 'high', 'critical'] as cons
 export const proposalSeveritySchema = z.enum(PROPOSAL_SEVERITIES)
 export type ProposalSeverity = z.infer<typeof proposalSeveritySchema>
 
+export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'append_memory'] as const
+export const proposalApplyActionSchema = z.enum(PROPOSAL_APPLY_ACTIONS)
+export type ProposalApplyAction = z.infer<typeof proposalApplyActionSchema>
+
 export const hostProposalSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
@@ -209,6 +213,14 @@ export const hostProposalSchema = z
     dispatchedTaskChatId: nonEmptyStringSchema.max(64).optional(),
     userNote: z.string().max(4000).optional(),
     rejectedReason: z.string().max(2000).optional(),
+    /** 同指纹触发累计次数（缺省视为 1）。 */
+    occurrenceCount: z.number().int().positive().max(10_000).optional(),
+    /** 脱敏证据引用（如 chat:<id>、host:seq-<n>、cron:<runId>）。 */
+    evidenceRefs: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
+    /** 采纳动作：默认派发任务（dispatch_task），或安全追加写入 memory.md（append_memory）。 */
+    applyAction: proposalApplyActionSchema.optional(),
+    /** 提案采纳时间戳（ISO8601），用于下周期自动对比同类异常信号频次变化。 */
+    adoptedAt: timestampSchema.optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })

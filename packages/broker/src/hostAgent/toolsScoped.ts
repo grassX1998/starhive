@@ -475,7 +475,15 @@ export function buildScopedControlTools(
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
         })
-        return { text: JSON.stringify({ proposalId: res.proposal.id, taskChatId: res.taskChatId }) }
+        return {
+          text: JSON.stringify({
+            proposalId: res.proposal.id,
+            ...(res.taskChatId !== undefined ? { taskChatId: res.taskChatId } : {}),
+            ...(res.proposal.applyAction !== undefined
+              ? { applyAction: res.proposal.applyAction }
+              : {}),
+          }),
+        }
       },
     },
     {

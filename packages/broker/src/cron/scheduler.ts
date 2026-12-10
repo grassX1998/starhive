@@ -7,18 +7,20 @@ import {
   type CronJobUpsertInput,
   type CronRunRecord,
   type HostAgentScope,
+  type HostProposal,
 } from '@starhive/protocol'
 
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
-import { DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import {
   runScoutSubtask,
+  selectTopRoiProposals,
   toCreateProposalInput,
   type RunScoutSubtaskInput,
   type ScoutExecutionResult,
@@ -44,7 +46,13 @@ export interface CronSchedulerOptions {
   /** 测试可注入 gate 与 scout 执行器。 */
   gateImpl?: (
     job: CronJob,
-    options?: { isManual?: boolean; homeDir?: string; signal?: AbortSignal },
+    options?: {
+      isManual?: boolean
+      homeDir?: string
+      brokerRoot?: string
+      adoptedProposals?: readonly HostProposal[]
+      signal?: AbortSignal
+    },
   ) => Promise<GateCheckResult>
   scoutImpl?: (input: RunScoutSubtaskInput) => Promise<ScoutExecutionResult>
 }
@@ -295,8 +303,15 @@ export class CronScheduler implements HostCronBridge {
 
     try {
       const gateFn = this.options.gateImpl ?? runCronGate
+      const adoptedProposals =
+        this.options
+          .getHostAgent()
+          ?.proposals.list(DEVICE_HOST_ID)
+          .filter(p => p.adoptedAt !== undefined) ?? []
       const gate = await gateFn(job, {
         isManual: triggerSource === 'manual',
+        brokerRoot: this.options.brokerRoot,
+        adoptedProposals,
         ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
         signal: abortCtrl.signal,
       })
@@ -396,7 +411,11 @@ export class CronScheduler implements HostCronBridge {
 
       const createdProposalIds: string[] = []
       if (job.action.mode === 'proposal' && hostAgent !== null) {
-        for (const item of scoutRes.proposals.slice(0, 50)) {
+        const candidates =
+          job.gate?.sessionReview === true
+            ? selectTopRoiProposals(scoutRes.proposals, 3)
+            : scoutRes.proposals.slice(0, 50)
+        for (const item of candidates) {
           const created = hostAgent.createProposal(
             toCreateProposalInput(job, scoutRes.scoutChatId, item),
           )
