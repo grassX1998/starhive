@@ -683,6 +683,48 @@
   border-color: var(--ok);
   color: var(--on-accent);
 }
+.task-review-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: color-mix(in srgb, var(--pri) 6%, var(--card));
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.task-review-card.merged {
+  background: color-mix(in srgb, var(--ok) 7%, var(--card));
+}
+.task-review-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.task-review-summary svg.i {
+  width: 14px;
+  height: 14px;
+  color: var(--pri);
+  flex: none;
+}
+.task-review-card.merged .task-review-summary svg.i {
+  color: var(--ok);
+}
+.task-review-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-review-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
 
 /* Task Draft 延迟创建面板 */
 .task-draft {
@@ -808,6 +850,62 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.task-draft-composer.prompt-first {
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.task-draft-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.task-draft-modes.compact {
+  display: inline-flex;
+  grid-template-columns: none;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.task-draft-inline-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.task-draft-adv-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.task-draft-adv-btn:hover {
+  background: var(--hover);
+}
+.task-draft-adv-btn small {
+  font-size: 11px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.task-draft-advanced-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
 }
 .task-draft-input {
   width: 100%;

@@ -128,9 +128,6 @@ export function SessionStatusIcon({
       </span>
     )
   }
-  return (
-    <span className="sst ready" title={label} aria-label={label}>
-      <Icon name="standby" />
-    </span>
-  )
+  // 空闲静默态：不常驻占位图标，降低侧栏与标题栏视觉噪音
+  return null
 }

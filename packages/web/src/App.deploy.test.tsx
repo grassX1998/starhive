@@ -63,7 +63,7 @@ describe('终端入口', () => {
     expect(within(dialog).getByText('这台设备上没有安装 Codex')).toBeInTheDocument()
   })
 
-  it('空状态卡片与命令面板同样列出所有 tmux 会话类型并按工具可用性禁用', async () => {
+  it('空状态展示 3 步引导且命令面板列出所有 tmux 会话类型并按工具可用性禁用', async () => {
     const device = makeDevice({
       deviceId: 'd-1',
       hostname: 'alpha',
@@ -74,12 +74,10 @@ describe('终端入口', () => {
     await waitForMain()
     await subscribe(sockets, [device])
 
-    expect(screen.getByRole('button', { name: '新建终端' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '新建 Claude 会话' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '新建 Antigravity 会话' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: '新建 OpenCode 会话' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: '新建 Codex 会话' })).toBeDisabled()
-    expect(screen.getByText('这台设备上没有安装 Codex')).toBeInTheDocument()
+    expect(screen.getByTestId('empty-step-device')).toHaveClass('done')
+    expect(screen.getByTestId('empty-step-project')).not.toHaveClass('done')
+    expect(screen.getByTestId('empty-step-engine')).toHaveClass('done')
+    expect(screen.getByTestId('empty-step-engine').textContent).toContain('Claude')
 
     fireEvent.keyDown(document.body, { key: 'F1', code: 'F1' })
     const palette = await screen.findByRole('dialog', { name: '命令面板' })

@@ -28,8 +28,68 @@ export interface CronPanelProps {
   onInspect?: (jobId: string) => void
 }
 
+interface CronPreset {
+  id: string
+  label: string
+  name: string
+  triggerKind: 'schedule' | 'event'
+  expr?: string
+  eventOn?: CronEventTrigger
+  mode: CronActionMode
+  requireGitChanges: boolean
+  promptTemplate: string
+}
+
+const CRON_PRESETS: readonly CronPreset[] = [
+  {
+    id: 'nightly-review',
+    label: '每日架构与 Bug 巡检',
+    name: '每日凌晨架构与 Bug 定时检查',
+    triggerKind: 'schedule',
+    expr: '0 3 * * *',
+    mode: 'proposal',
+    requireGitChanges: true,
+    promptTemplate:
+      '检查最近代码变更中的架构合理性、边界 Bug 与潜在并发风险，定好修复方案与验证计划供确认。',
+  },
+  {
+    id: 'ci-auto-triage',
+    label: 'CI 失败自动排查',
+    name: 'CI 失败自动排查与修复',
+    triggerKind: 'event',
+    eventOn: 'ci_failed',
+    mode: 'task',
+    requireGitChanges: false,
+    promptTemplate:
+      '读取最新失败的 CI 日志，定位根因并在独立任务分支中修复验证。',
+  },
+  {
+    id: 'weekly-deps',
+    label: '每周依赖与安全审计',
+    name: '每周一依赖与安全审计',
+    triggerKind: 'schedule',
+    expr: '0 9 * * 1',
+    mode: 'report_only',
+    requireGitChanges: false,
+    promptTemplate:
+      '扫描项目依赖漏洞、过期包与潜在配置风险，输出按优先级排序的升级建议清单。',
+  },
+  {
+    id: 'changelog-sync',
+    label: 'PR 合入同步变更日志',
+    name: 'PR 合入后同步变更说明',
+    triggerKind: 'event',
+    eventOn: 'task_merged',
+    mode: 'proposal',
+    requireGitChanges: false,
+    promptTemplate:
+      '根据最新合入主分支的提交摘要，整理用户可见的变更说明与文档更新提案。',
+  },
+]
+
 export function CronPanel(props: CronPanelProps): ReactNode {
   const [showForm, setShowForm] = useState(false)
+  const [activePresetId, setActivePresetId] = useState<string>('nightly-review')
   const [targetProject, setTargetProject] = useState<string>(() =>
     props.scope.kind === 'project'
       ? props.scope.projectPath
@@ -102,6 +162,34 @@ export function CronPanel(props: CronPanelProps): ReactNode {
 
       {showForm ? (
         <div className={styles.card} data-testid="cron-create-form">
+          <div
+            data-testid="cron-presets"
+            style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 10 }}
+          >
+            <span className={styles.muted} style={{ fontSize: 12 }}>
+              常用预设：
+            </span>
+            {CRON_PRESETS.map(preset => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`${styles.btn}${activePresetId === preset.id ? ` ${styles.btnPrimary}` : ''}`}
+                data-testid={`cron-preset-${preset.id}`}
+                onClick={() => {
+                  setActivePresetId(preset.id)
+                  setName(preset.name)
+                  setTriggerKind(preset.triggerKind)
+                  if (preset.expr !== undefined) setExpr(preset.expr)
+                  if (preset.eventOn !== undefined) setEventOn(preset.eventOn)
+                  setMode(preset.mode)
+                  setRequireGitChanges(preset.requireGitChanges)
+                  setPromptTemplate(preset.promptTemplate)
+                }}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
           <div className={styles.formGrid}>
             {props.scope.kind === 'device' ? (
               <select

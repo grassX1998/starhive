@@ -1,7 +1,7 @@
 import type { ChatSummary, SessionInfo } from '@starhive/protocol'
 import { useEffect, useMemo, useState } from 'react'
 
-import { subscribeChatSeenSeq } from '../components/chat/chatCache'
+import { readChatSeenSeqRecord, subscribeChatSeenSeq } from '../components/chat/chatCache'
 import { isAutoMergeWaitingCi } from '../components/chat/SessionStatusIcon'
 import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
 import {
@@ -91,6 +91,15 @@ export function useWorkspaceViewModel({
     return map
   }, [ws.devices, ws.sessions])
 
+  const [seenVersion, setSeenVersion] = useState(0)
+  useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
+
+  const activeChatKey = useMemo(() => {
+    if (ws.active?.type !== 'project') return null
+    const chatId = ws.workspaces[ws.active.key]?.activeChatId ?? null
+    return chatId === null ? null : `${ws.active.key}\u0000${chatId}`
+  }, [ws.active, ws.workspaces])
+
   const projectMarksByKey = useMemo(() => {
     const result: Record<string, ProjectMark[]> = {}
     for (const device of ws.devices) {
@@ -114,6 +123,14 @@ export function useWorkspaceViewModel({
             chat.worktree?.cleanedAt === undefined &&
             isAutoMergeWaitingCi(chat.remoteStatus),
         )
+        const unread =
+          device.status === 'online' &&
+          chats.some(chat => {
+            if (chat.archived === true) return false
+            if (`${group.key}\u0000${chat.chatId}` === activeChatKey) return false
+            const seenSeq = readChatSeenSeqRecord(chat.chatId)
+            return chat.lastSeq > 0 && seenSeq !== null && chat.lastSeq > seenSeq
+          })
         result[group.key] = projectMarks({
           pending,
           disconnected,
@@ -121,6 +138,7 @@ export function useWorkspaceViewModel({
           running,
           subrunning,
           automerge,
+          unread,
         })
       }
     }
@@ -128,22 +146,13 @@ export function useWorkspaceViewModel({
       result[orphan.key] = projectMarks({ dirty: orphan.workspace.dirty })
     }
     return result
-  }, [ws, terminalRuntime, projectChatsByKey])
+  }, [ws, terminalRuntime, projectChatsByKey, activeChatKey, seenVersion])
 
   const projectOrder = useMemo(() => {
     const groups = groupsCache.filter(group => state.expanded[group.device.deviceId] === true)
     const chosen = groups.length > 0 ? groups : groupsCache
     return chosen.flatMap(group => group.groups.map(item => item.key))
   }, [groupsCache, state.expanded])
-
-  const [seenVersion, setSeenVersion] = useState(0)
-  useEffect(() => subscribeChatSeenSeq(() => setSeenVersion(version => version + 1)), [])
-
-  const activeChatKey = useMemo(() => {
-    if (ws.active?.type !== 'project') return null
-    const chatId = ws.workspaces[ws.active.key]?.activeChatId ?? null
-    return chatId === null ? null : `${ws.active.key}\u0000${chatId}`
-  }, [ws.active, ws.workspaces])
 
   const sessionEntries = useMemo<SessionHotkeyEntry[]>(() => {
     const queue = selectSidebarTaskQueue({

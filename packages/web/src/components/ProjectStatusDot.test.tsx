@@ -46,4 +46,14 @@ describe('项目状态点', () => {
     expect(container.querySelector('.prj-amc .amc-arc')).not.toBeNull()
     expect(screen.getByLabelText('有 Task 托管自动合并并等待 CI')).toBeInTheDocument()
   })
+
+  it('补齐 unread 未读状态且优先级低于 running/automerge', () => {
+    const marks = projectMarks({ unread: true })
+    expect(marks.map(m => m.tone)).toEqual(['unread'])
+    const { container } = render(<ProjectStatusDot marks={marks} />)
+    expect(container.querySelector('.dot.unread')).not.toBeNull()
+
+    const combined = projectMarks({ running: true, unread: true })
+    expect(combined.map(m => m.tone)).toEqual(['running', 'unread'])
+  })
 })

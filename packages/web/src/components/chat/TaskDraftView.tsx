@@ -35,19 +35,11 @@ export interface TaskDraftViewProps {
   onNotice: (message: string) => void
 }
 
-export function TaskDraftView({
-  connection,
-  connectionOpen,
-  deviceId,
-  projectPath,
-  device,
-  enabledEngines,
-  onOpenEngineSettings,
-  onDismiss,
-  onCreated,
-  onOpenTask,
-  onNotice,
-}: TaskDraftViewProps): ReactNode {
+export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
+  const {
+    connection, connectionOpen, deviceId, projectPath, device,
+    enabledEngines, onOpenEngineSettings, onDismiss, onCreated, onOpenTask, onNotice,
+  } = props
   const engines = useMemo(() => pickerEngines(device, enabledEngines), [device, enabledEngines])
   const defaultEngine = useMemo<ChatEngine>(() => {
     const saved = readLastEngine()
@@ -71,6 +63,7 @@ export function TaskDraftView({
   const [emptyRepoStrategy, setEmptyRepoStrategy] = useState<TaskEmptyRepoStrategy>('init-commit')
   const [nonGitMode, setNonGitMode] = useState<TaskWorkspaceMode>('inplace')
   const [allowSharedInplace, setAllowSharedInplace] = useState(false)
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [draftImageScope] = useState(() => `draft-${makeUniqueId()}`)
 
@@ -82,13 +75,7 @@ export function TaskDraftView({
   const activeOpRef = useRef<string | null>(null)
   activeOpRef.current = activeOpId
 
-  const images = useChatImages({
-    connection,
-    deviceId,
-    chatId: draftImageScope,
-    home: device?.home,
-    onNotice,
-  })
+  const images = useChatImages({ connection, deviceId, chatId: draftImageScope, home: device?.home, onNotice })
   const prevDeviceIdRef = useRef(deviceId)
   useEffect(() => {
     if (prevDeviceIdRef.current !== deviceId) {
@@ -151,7 +138,6 @@ export function TaskDraftView({
         }
         return
       }
-
       if (branchResult !== null) {
         const { options, preferred } = resolveBaseBranchOptions(branchResult, projectInfo)
         setBranches(options)
@@ -177,7 +163,6 @@ export function TaskDraftView({
         setGitHint(null)
         return
       }
-
       setBranches([])
       setTaskSupported(false)
       setMode('session')
@@ -233,6 +218,17 @@ export function TaskDraftView({
           },
         })
       } catch (err) {
+        const reportSendErr = (cause: unknown): void => {
+          const isImgUnsupported =
+            attachments.length > 0 &&
+            cause instanceof ConnectionError &&
+            cause.code === 'UNSUPPORTED_BY_DEVICE'
+          onNotice(
+            isImgUnsupported
+              ? CHAT_UI.imageUnsupportedDevice
+              : apiErrorText(0, cause instanceof ConnectionError ? cause.code : undefined),
+          )
+        }
         if (err instanceof ConnectionError && err.code === 'PROTOCOL_UNSUPPORTED') {
           try {
             await connection.sendChat(
@@ -242,22 +238,10 @@ export function TaskDraftView({
               attachments.length > 0 ? attachments : undefined,
             )
           } catch (v2Err) {
-            const msg =
-              attachments.length > 0 &&
-              v2Err instanceof ConnectionError &&
-              v2Err.code === 'UNSUPPORTED_BY_DEVICE'
-                ? CHAT_UI.imageUnsupportedDevice
-                : apiErrorText(0, v2Err instanceof ConnectionError ? v2Err.code : undefined)
-            onNotice(msg)
+            reportSendErr(v2Err)
           }
         } else {
-          const msg =
-            attachments.length > 0 &&
-            err instanceof ConnectionError &&
-            err.code === 'UNSUPPORTED_BY_DEVICE'
-              ? CHAT_UI.imageUnsupportedDevice
-              : apiErrorText(0, err instanceof ConnectionError ? err.code : undefined)
-          onNotice(msg)
+          reportSendErr(err)
         }
       }
       onCreated(created.chatId, engine)
@@ -411,6 +395,13 @@ export function TaskDraftView({
     void connection.cancelTaskSetup(deviceId, activeOpId).catch(() => setCancelling(false))
   }
 
+  const advancedSummary =
+    inspect?.vcsKind === 'non-git'
+      ? nonGitMode === 'copy'
+        ? '副本隔离'
+        : '主目录执行'
+      : `基于 ${baseRef}${branchName.trim() !== '' ? ` · ${branchName.trim()}` : ''}${setupCommand.trim() !== '' ? ' · 含初始化脚本' : ''}`
+
   return (
     <div className="task-draft" aria-label={TASK_UI.draftTitle} onPaste={handlePaste}>
       <div className="task-draft-scroll">
@@ -430,51 +421,141 @@ export function TaskDraftView({
             <Icon name="x" />
           </button>
         </div>
-        <p className="task-draft-desc">{TASK_UI.draftHint}</p>
 
-        <div className="task-draft-modes" role="radiogroup" aria-label="创建模式">
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'task'}
-            className={`task-mode-btn${mode === 'task' ? ' on' : ''}`}
-            disabled={!taskSupported || formLocked}
-            data-testid="draft-mode-task"
-            onClick={() => setMode('task')}
-          >
-            <Icon name="worktree" />
-            <span>
-              <strong>
+        {/* Prompt-First 主输入区 */}
+        <div className="task-draft-composer prompt-first" data-testid="task-draft-prompt-first">
+          <ComposerAttachments
+            images={images.images}
+            attachments={[]}
+            disabled={formLocked}
+            onRemoveImage={images.remove}
+            onRemoveAttachment={() => undefined}
+          />
+          <textarea
+            className="input task-draft-input"
+            data-chat-focus
+            rows={4}
+            disabled={!ready || formLocked}
+            placeholder={
+              inspect?.vcsKind === 'non-git' ||
+              (inspect?.vcsKind === 'git-empty' && emptyRepoStrategy === 'inplace')
+                ? '描述这项任务的目标，按 Enter 发送并启动任务...'
+                : TASK_UI.draftPromptPlaceholder
+            }
+            value={prompt}
+            onChange={event => setPrompt(event.target.value)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                handleSubmit()
+              }
+            }}
+          />
+          <div className="task-draft-bar">
+            <div className="task-draft-modes compact" role="radiogroup" aria-label="创建模式">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={mode === 'task'}
+                className={`chip${mode === 'task' ? ' on' : ''}`}
+                disabled={!taskSupported || formLocked}
+                data-testid="draft-mode-task"
+                title={
+                  inspect?.vcsKind === 'non-git'
+                    ? '带任务生命周期、写锁防护与变更回滚'
+                    : inspect?.vcsKind === 'git-local'
+                      ? '独立本地分支与 Worktree，支持本地合并'
+                      : TASK_UI.modeTaskDesc
+                }
+                onClick={() => setMode('task')}
+              >
+                <Icon name="worktree" />
                 {inspect?.vcsKind === 'non-git'
                   ? nonGitMode === 'copy'
                     ? 'Task · 副本隔离'
                     : 'Task · 主目录任务'
                   : TASK_UI.modeTask}
-              </strong>
-              <small>
-                {inspect?.vcsKind === 'non-git'
-                  ? '带任务生命周期、写锁防护与变更回滚'
-                  : inspect?.vcsKind === 'git-local'
-                    ? '独立本地分支与 Worktree，支持本地合并'
-                    : TASK_UI.modeTaskDesc}
-              </small>
-            </span>
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={mode === 'session'}
-            className={`task-mode-btn${mode === 'session' ? ' on' : ''}`}
-            disabled={formLocked}
-            data-testid="draft-mode-session"
-            onClick={() => setMode('session')}
-          >
-            <Icon name={engine} />
-            <span>
-              <strong>{TASK_UI.modeSession}</strong>
-              <small>{TASK_UI.modeSessionDesc}</small>
-            </span>
-          </button>
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={mode === 'session'}
+                className={`chip${mode === 'session' ? ' on' : ''}`}
+                disabled={formLocked}
+                data-testid="draft-mode-session"
+                title={TASK_UI.modeSessionDesc}
+                onClick={() => setMode('session')}
+              >
+                <Icon name={engine} />
+                {TASK_UI.modeSession}
+              </button>
+            </div>
+
+            <div className="task-draft-actions">
+              <button type="button" className="btn sm" disabled={runningSetup} onClick={onDismiss}>
+                {TASK_UI.draftCancel}
+              </button>
+              <button
+                type="button"
+                className="btn sm pri"
+                title={images.uploading ? CHAT_UI.imageWaitUpload : undefined}
+                disabled={!canSubmit}
+                onClick={handleSubmit}
+              >
+                {busy ? <span className="spin" aria-hidden="true" /> : null}
+                {mode === 'task' ? TASK_UI.draftSend : TASK_UI.draftSendSession}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 引擎快速选择 + 高级选项折叠开关 */}
+        <div className="task-draft-inline-meta">
+          {engines.length === 0 ? (
+            <div className="cnotice warn" role="status" style={{ width: '100%' }}>
+              <Icon name="warn" />
+              <span className="grow">当前设备已停用全部 Agent，请先在 Agent 配置中启用。</span>
+              {onOpenEngineSettings !== undefined ? (
+                <button type="button" className="btn sm" onClick={onOpenEngineSettings}>
+                  {CHAT_UI.openEngineSettings}
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <div id="draft-engine" className="task-engine-chips" aria-label="Agent 引擎">
+              {engines.map(item => {
+                const st = engineState(device, item)
+                const disabled = st !== 'ready' || formLocked
+                return (
+                  <button
+                    key={item}
+                    type="button"
+                    className={`chip${engine === item ? ' on' : ''}`}
+                    disabled={disabled}
+                    title={st === 'ready' ? KIND_LABEL[item] : engineStateHint(st, item)}
+                    onClick={() => setEngine(item)}
+                  >
+                    <Icon name={item} />
+                    {KIND_LABEL[item]}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {mode === 'task' ? (
+            <button
+              type="button"
+              className="task-draft-adv-btn"
+              data-testid="draft-advanced-toggle"
+              aria-expanded={advancedOpen}
+              onClick={() => setAdvancedOpen(open => !open)}
+            >
+              <Icon name="chev" className={`chev${advancedOpen ? ' open' : ''}`} />
+              <span>高级选项</span>
+              <small className="muted">{advancedSummary}</small>
+            </button>
+          ) : null}
         </div>
 
         {gitHint !== null ? (
@@ -484,43 +565,8 @@ export function TaskDraftView({
           </div>
         ) : null}
 
-        <div className="task-draft-fields">
-          <div className="task-draft-field">
-            <label htmlFor="draft-engine">Agent 引擎</label>
-            {engines.length === 0 ? (
-              <div className="cnotice warn" role="status">
-                <Icon name="warn" />
-                <span className="grow">当前设备已停用全部 Agent，请先在 Agent 配置中启用。</span>
-                {onOpenEngineSettings !== undefined ? (
-                  <button type="button" className="btn sm" onClick={onOpenEngineSettings}>
-                    {CHAT_UI.openEngineSettings}
-                  </button>
-                ) : null}
-              </div>
-            ) : (
-              <div id="draft-engine" className="task-engine-chips">
-                {engines.map(item => {
-                  const st = engineState(device, item)
-                  const disabled = st !== 'ready' || formLocked
-                  return (
-                    <button
-                      key={item}
-                      type="button"
-                      className={`chip${engine === item ? ' on' : ''}`}
-                      disabled={disabled}
-                      title={st === 'ready' ? KIND_LABEL[item] : engineStateHint(st, item)}
-                      onClick={() => setEngine(item)}
-                    >
-                      <Icon name={item} />
-                      {KIND_LABEL[item]}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </div>
-
-          {mode === 'task' ? (
+        {mode === 'task' ? (
+          <div className="task-draft-fields">
             <TaskDraftWorkspaceSection
               inspect={inspect}
               branches={branches}
@@ -540,6 +586,7 @@ export function TaskDraftView({
               allowSharedInplace={allowSharedInplace}
               onAllowSharedInplaceChange={setAllowSharedInplace}
               formLocked={formLocked}
+              showAdvancedFields={advancedOpen}
               {...(onOpenTask !== undefined ? { onOpenTask } : {})}
               onGitInit={async createInitialCommit => {
                 if (connection === null) return
@@ -558,8 +605,8 @@ export function TaskDraftView({
                 }
               }}
             />
-          ) : null}
-        </div>
+          </div>
+        ) : null}
 
         {activeOpId !== null ? (
           <WorktreeSetupCard
@@ -587,56 +634,6 @@ export function TaskDraftView({
             <span>{errorMsg}</span>
           </div>
         ) : null}
-      </div>
-
-      <div className="task-draft-composer">
-        <ComposerAttachments
-          images={images.images}
-          attachments={[]}
-          disabled={formLocked}
-          onRemoveImage={images.remove}
-          onRemoveAttachment={() => undefined}
-        />
-        <textarea
-          className="input task-draft-input"
-          data-chat-focus
-          rows={3}
-          disabled={!ready || formLocked}
-          placeholder={
-            inspect?.vcsKind === 'non-git' ||
-            (inspect?.vcsKind === 'git-empty' && emptyRepoStrategy === 'inplace')
-              ? '描述这项任务的目标，按 Enter 发送并启动任务...'
-              : TASK_UI.draftPromptPlaceholder
-          }
-          value={prompt}
-          onChange={event => setPrompt(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault()
-              handleSubmit()
-            }
-          }}
-        />
-        <div className="task-draft-actions">
-          <button
-            type="button"
-            className="btn sm"
-            disabled={runningSetup}
-            onClick={onDismiss}
-          >
-            {TASK_UI.draftCancel}
-          </button>
-          <button
-            type="button"
-            className="btn sm pri"
-            title={images.uploading ? CHAT_UI.imageWaitUpload : undefined}
-            disabled={!canSubmit}
-            onClick={handleSubmit}
-          >
-            {busy ? <span className="spin" aria-hidden="true" /> : null}
-            {mode === 'task' ? TASK_UI.draftSend : TASK_UI.draftSendSession}
-          </button>
-        </div>
       </div>
     </div>
   )

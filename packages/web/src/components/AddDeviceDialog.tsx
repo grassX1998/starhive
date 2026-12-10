@@ -2,8 +2,9 @@ import type {
   CreateJoinTokenRequest,
   CreateJoinTokenResponse,
   DeviceSummary,
+  WorkspaceInviteResponse,
 } from '@starhive/protocol'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { isApiError } from '../api/client'
 import type { GatewayTailnetEntry } from '../api/types'
@@ -11,6 +12,8 @@ import { apiErrorText } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
 import { copyTextToClipboard } from '../lib/clipboard'
+import { humanError } from '../lib/errors'
+import { buildQrSvgData } from '../lib/qrSvg'
 import { Modal } from './Modal'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -30,6 +33,11 @@ export interface AddDeviceDialogProps {
   devices: DeviceSummary[]
   tailnetEntries?: GatewayTailnetEntry[]
   createToken: (options?: CreateJoinTokenRequest) => Promise<CreateJoinTokenResponse>
+  /** 生成桌面/手机客户端配对二维码与令牌（不传时在扫码标签页展示引导提示）。 */
+  createClientInvite?: () => Promise<WorkspaceInviteResponse>
+  /** 跳转到「设置 → 工作区成员」审批待处理申请。 */
+  onOpenWorkspaceSettings?: () => void
+  initialTab?: 'node' | 'client'
   onClose: () => void
   onStartSession: (deviceId: string) => void
 }
@@ -37,6 +45,7 @@ export interface AddDeviceDialogProps {
 export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
   const entries = props.tailnetEntries ?? []
   const hasTailnet = entries.length > 0
+  const [tab, setTab] = useState<'node' | 'client'>(props.initialTab ?? 'node')
   const [entry, setEntry] = useState<string>(() => entries[0]?.name ?? '')
   const [netOnly, setNetOnly] = useState(false)
   const [token, setToken] = useState<CreateJoinTokenResponse | null>(null)
@@ -46,10 +55,41 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
   const [copiedAccess, setCopiedAccess] = useState('复制')
   const [baseline, setBaseline] = useState<string[]>(() => props.devices.map(d => d.deviceId))
   const [creating, setCreating] = useState(false)
+  const [clientInvite, setClientInvite] = useState<WorkspaceInviteResponse | null>(null)
+  const [clientBusy, setClientBusy] = useState(false)
+  const [clientError, setClientError] = useState('')
+  const [copiedClientToken, setCopiedClientToken] = useState('复制配对码')
   const codeRef = useRef<HTMLElement>(null)
   const accessRef = useRef<HTMLElement>(null)
   const reqSeqRef = useRef(0)
   const [newDeviceId, setNewDeviceId] = useState<string | undefined>(undefined)
+
+  const clientQrSvg = useMemo(() => {
+    if (!clientInvite?.pairingToken) return null
+    try {
+      return buildQrSvgData(clientInvite.pairingToken)
+    } catch {
+      return null
+    }
+  }, [clientInvite?.pairingToken])
+
+  const requestClientInvite = (): void => {
+    if (props.createClientInvite === undefined) return
+    setClientBusy(true)
+    setClientError('')
+    setCopiedClientToken('复制配对码')
+    props
+      .createClientInvite()
+      .then(issued => setClientInvite(issued))
+      .catch((cause: unknown) => setClientError(humanError(cause)))
+      .finally(() => setClientBusy(false))
+  }
+
+  useEffect(() => {
+    if (tab === 'client' && clientInvite === null && !clientBusy && props.createClientInvite !== undefined) {
+      requestClientInvite()
+    }
+  }, [tab])
 
   const requestToken = (nextEntry = entry, nextNetOnly = netOnly): void => {
     const seq = ++reqSeqRef.current
@@ -146,7 +186,134 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
         </button>
       </div>
       <div className="db" id="joinb">
-        {newDeviceId !== undefined ? (
+        <div
+          className="seg"
+          role="tablist"
+          aria-label="添加设备方式"
+          style={{ marginBottom: 14 }}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'node'}
+            className={tab === 'node' ? 'on' : ''}
+            data-testid="add-device-tab-node"
+            onClick={() => setTab('node')}
+          >
+            计算节点 CLI
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'client'}
+            className={tab === 'client' ? 'on' : ''}
+            data-testid="add-device-tab-client"
+            onClick={() => setTab('client')}
+          >
+            客户端扫码配对
+          </button>
+        </div>
+
+        {tab === 'client' ? (
+          <div data-testid="add-device-client-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <p style={{ margin: 0 }}>
+              在桌面端（macOS / Windows）或 Android 客户端扫描下方二维码，或复制配对码粘贴；提交后在「工作区成员」核对 6 位确认码即可批准接入。
+            </p>
+            {props.createClientInvite === undefined ? (
+              <div className="note info">
+                <Icon name="info" />
+                <div style={{ flex: 1 }}>请前往「设置 → 工作区与角色」生成一次性配对二维码并审批新设备。</div>
+                {props.onOpenWorkspaceSettings !== undefined ? (
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    onClick={() => {
+                      props.onClose()
+                      props.onOpenWorkspaceSettings?.()
+                    }}
+                  >
+                    前往工作区设置
+                  </button>
+                ) : null}
+              </div>
+            ) : clientError !== '' ? (
+              <div className="note err" role="alert">
+                <Icon name="alert" />
+                <div style={{ flex: 1 }}>{clientError}</div>
+                <button type="button" className="btn sm" disabled={clientBusy} onClick={requestClientInvite}>
+                  重试
+                </button>
+              </div>
+            ) : clientBusy || clientInvite === null ? (
+              <div className="note info">
+                <span className="spin" aria-hidden="true" />
+                <div>正在生成客户端配对二维码…</div>
+              </div>
+            ) : (
+              <div style={{ textAlign: 'center' }}>
+                {clientQrSvg !== null ? (
+                  <div
+                    style={{
+                      background: '#ffffff',
+                      padding: 12,
+                      borderRadius: 10,
+                      display: 'inline-block',
+                      marginBottom: 10,
+                    }}
+                  >
+                    <svg
+                      data-testid="add-device-client-qr"
+                      width={196}
+                      height={196}
+                      viewBox={`0 0 ${clientQrSvg.viewBoxSize} ${clientQrSvg.viewBoxSize}`}
+                      shapeRendering="crispEdges"
+                      role="img"
+                      aria-label="Starhive 客户端配对二维码"
+                    >
+                      <rect width={clientQrSvg.viewBoxSize} height={clientQrSvg.viewBoxSize} fill="#ffffff" />
+                      <path d={clientQrSvg.path} fill="#000000" />
+                    </svg>
+                  </div>
+                ) : null}
+                <div className="muted small" style={{ marginBottom: 10 }}>
+                  邀请码：<code>{clientInvite.inviteCode}</code> · 有效期至{' '}
+                  {new Date(clientInvite.expiresAt).toLocaleTimeString()}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {clientInvite.pairingToken ? (
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      onClick={() => {
+                        void copyTextToClipboard(clientInvite.pairingToken ?? '').then(ok => {
+                          setCopiedClientToken(ok ? '已复制配对码' : '复制失败')
+                        })
+                      }}
+                    >
+                      <Icon name="copy" />
+                      <span>{copiedClientToken}</span>
+                    </button>
+                  ) : null}
+                  <button type="button" className="btn sm" disabled={clientBusy} onClick={requestClientInvite}>
+                    重新生成
+                  </button>
+                  {props.onOpenWorkspaceSettings !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      onClick={() => {
+                        props.onClose()
+                        props.onOpenWorkspaceSettings?.()
+                      }}
+                    >
+                      查看待审批申请
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : newDeviceId !== undefined ? (
           <>
             <div className="note info" style={{ margin: 0 }}>
               <Icon name="check" />

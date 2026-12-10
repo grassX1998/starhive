@@ -574,15 +574,16 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     expect(iconContainer.querySelector('.sst.ready')).toBeNull()
     expect(screen.getByLabelText('托管自动合并 · 等待 CI (1/4)')).toBeInTheDocument()
 
-    // 未合并且空闲时展示静止待命环 ready；传入 unread 时展示亮核双环；仅已合并时展示绿色对号 done
+    // 未合并且空闲时静默不展示常驻图标；传入 unread 时展示亮核双环；仅已合并时展示绿色对号 done
     const idleUnmerged = makeTask({
       ...waitingCiStatus,
       ci: { ...waitingCiStatus.ci, state: 'passed', passed: 4, pending: 0 },
     })
     expect(sessionStatusOf(idleUnmerged)).toBe('ready')
     rerenderIcon(<SessionStatusIcon chat={idleUnmerged} />)
-    expect(iconContainer.querySelector('.sst.ready:not(.unread)')).not.toBeNull()
+    expect(iconContainer.querySelector('.sst.ready')).toBeNull()
     expect(iconContainer.querySelector('.sst.done')).toBeNull()
+    expect(iconContainer).toBeEmptyDOMElement()
 
     rerenderIcon(<SessionStatusIcon chat={idleUnmerged} unread />)
     expect(iconContainer.querySelector('.sst.ready.unread')).not.toBeNull()
@@ -594,5 +595,38 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     expect(sessionStatusOf(mergedTask)).toBe('done')
     rerenderIcon(<SessionStatusIcon chat={mergedTask} />)
     expect(iconContainer.querySelector('.sst.done')).not.toBeNull()
+  })
+
+  it('TaskContextBar 在空闲且有待审阅改动时展示轻量交付审阅摘要卡并支持收起', async () => {
+    const conn = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: true,
+        dirtyFiles: 2,
+        unpushedCommits: 1,
+        headSha: 'abc123',
+      })),
+    } as unknown as UiConnection
+    const onOpenTaskPanel = vi.fn()
+    render(
+      <TaskContextBar
+        connection={conn}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={makeTask(undefined)}
+        onOpenTaskPanel={onOpenTaskPanel}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    const card = await screen.findByTestId('task-review-summary-card')
+    expect(card.textContent).toContain('待审阅交付')
+    expect(card.textContent).toContain('2 个未提交改动')
+    fireEvent.click(screen.getByTestId('task-review-open-diff'))
+    expect(onOpenTaskPanel).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '收起审阅摘要' }))
+    expect(screen.queryByTestId('task-review-summary-card')).toBeNull()
   })
 })
