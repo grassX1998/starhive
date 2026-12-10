@@ -95,19 +95,31 @@ describe('设备更新', () => {
     expect(within(dialog).getByText('在设备上查看')).toBeInTheDocument()
   })
 
-  it('更新没有成功时提示设备仍在原版本', async () => {
+  it('更新没有成功时提示设备仍在原版本并在侧栏 Tooltip 与设备信息中展示具体失败原因', async () => {
     const api = createFakeApi({ devices: [UPDATE_DEVICE] })
     const { sockets } = renderApp(api)
     await waitForMain()
     const socket = await subscribe(sockets, [UPDATE_DEVICE])
 
+    const failDetail = 'direct download failed: HTTP request timed out after 60000ms'
     await clickDeviceUpdate(api)
     act(() =>
       socket.event('update.status', {
-        update: makeUpdate({ status: 'failed', from: '0.1.1', to: '0.1.2' }),
+        update: makeUpdate({ status: 'failed', from: '0.1.1', to: '0.1.2', detail: failDetail }),
       }),
     )
     expect(await screen.findByText('更新没有成功，设备仍在 0.1.1')).toBeInTheDocument()
+    expect(
+      screen.getByTitle(`更新没有成功，设备仍在 0.1.1：${failDetail}`),
+    ).toBeInTheDocument()
+
+    fireEvent.doubleClick(
+      within(screen.getByRole('complementary', { name: '设备与会话' })).getByText('alpha'),
+    )
+    const dialog = await screen.findByRole('dialog', { name: 'alpha 的设备信息' })
+    expect(within(dialog).getByTestId('device-update-detail')).toHaveTextContent(
+      `失败原因：${failDetail}`,
+    )
   })
 
   it('设置里更新 starhive 服务，完成后提示刷新页面', async () => {

@@ -407,4 +407,66 @@ describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('distinguishes idleTimeoutMs from total timeoutMs during streaming and retries on idle timeout', async () => {
+    let stallAttempts = 0
+    const server = http.createServer((req, res) => {
+      if (req.url === '/slow-stream') {
+        res.statusCode = 200
+        let sent = 0
+        const timer = setInterval(() => {
+          sent += 1
+          res.write(`chunk-${sent};`)
+          if (sent >= 4) {
+            clearInterval(timer)
+            res.end('done')
+          }
+        }, 45)
+        req.on('close', () => clearInterval(timer))
+        return
+      }
+      if (req.url === '/stall-then-ok') {
+        stallAttempts += 1
+        res.statusCode = 200
+        if (stallAttempts === 1) {
+          res.write('partial-')
+          // 故意停滞不发送后续字节以触发空闲超时
+          return
+        }
+        res.end('recovered-after-retry')
+        return
+      }
+      res.statusCode = 404
+      res.end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    servers.push(server)
+    const { port } = server.address() as AddressInfo
+    const originUrl = `http://127.0.0.1:${port}`
+
+    // 总时长 ~180ms > idleTimeoutMs(110ms) 但 < timeoutMs(2000ms)，应持续重置空闲定时器并成功下载
+    const streamed = await fetchBrokerReleaseHttp({
+      url: `${originUrl}/slow-stream`,
+      timeoutMs: 2_000,
+      idleTimeoutMs: 110,
+      proxyEnv: {},
+      useSystemProxy: false,
+    })
+    expect(streamed.status).toBe(200)
+    expect(streamed.body.toString('utf8')).toBe('chunk-1;chunk-2;chunk-3;chunk-4;done')
+
+    // 首次请求中途停滞超过 idleTimeoutMs(90ms)，应触发空闲超时并通过 maxRetries 自动重试成功
+    const retried = await fetchBrokerReleaseHttp({
+      url: `${originUrl}/stall-then-ok`,
+      timeoutMs: 2_000,
+      idleTimeoutMs: 90,
+      maxRetries: 1,
+      retryDelayMs: 20,
+      proxyEnv: {},
+      useSystemProxy: false,
+    })
+    expect(stallAttempts).toBe(2)
+    expect(retried.status).toBe(200)
+    expect(retried.body.toString('utf8')).toBe('recovered-after-retry')
+  })
 })

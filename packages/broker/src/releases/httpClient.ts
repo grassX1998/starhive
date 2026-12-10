@@ -135,12 +135,13 @@ async function performSingleGet(
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error(`unsupported URL protocol: ${parsed.protocol}`)
   }
-  const timeoutMs = Math.max(1, req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const totalTimeoutMs = Math.max(1, req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const idleTimeoutMs = Math.max(1, Math.min(req.idleTimeoutMs ?? totalTimeoutMs, totalTimeoutMs))
   const maxBytes = req.maxBytes ?? DEFAULT_MAX_BYTES
   const headers: Record<string, string> = { ...(req.headers ?? {}) }
   const isHttps = parsed.protocol === 'https:'
   const targetPort = parsed.port !== '' ? Number(parsed.port) : isHttps ? 443 : 80
-  const deadline = Date.now() + timeoutMs
+  const deadline = Date.now() + totalTimeoutMs
   const proxyUrl = route.proxyUrl
 
   // 1. HTTPS over HTTP(S) CONNECT 隧道，或任意 HTTP/HTTPS over SOCKS5(h) 隧道
@@ -149,16 +150,16 @@ async function performSingleGet(
       1,
       connectTimeoutOverrideMs !== undefined
         ? Math.min(connectTimeoutOverrideMs, deadline - Date.now())
-        : deadline - Date.now(),
+        : Math.min(idleTimeoutMs, deadline - Date.now()),
     )
     const rawSocket = await connectViaProxy(proxyUrl, parsed.hostname, targetPort, connectBudget)
     const remainingAfterConnect = deadline - Date.now()
     if (remainingAfterConnect <= 0) {
       rawSocket.destroy()
-      throw new BrokerReleaseHttpError(`HTTP request timed out after ${timeoutMs}ms`, {
+      throw new BrokerReleaseHttpError(`HTTP request timed out after ${totalTimeoutMs}ms`, {
         route,
         timedOut: true,
-        timeoutMs,
+        timeoutMs: totalTimeoutMs,
       })
     }
     let transportSocket: ReturnType<typeof tlsConnect> | typeof rawSocket
@@ -185,7 +186,7 @@ async function performSingleGet(
         if (!rawSocket.destroyed) rawSocket.destroy()
       }
 
-      const fail = (err: Error, timedOut = false): void => {
+      const fail = (err: Error, timedOut = false, reportedTimeoutMs = totalTimeoutMs): void => {
         if (settled) return
         settled = true
         timers.clear()
@@ -200,7 +201,7 @@ async function performSingleGet(
           new BrokerReleaseHttpError(err.message, {
             route,
             timedOut,
-            ...(timedOut ? { timeoutMs } : {}),
+            ...(timedOut ? { timeoutMs: reportedTimeoutMs } : {}),
             ...(typeof code === 'string' ? { code } : {}),
             cause: err,
           }),
@@ -217,15 +218,20 @@ async function performSingleGet(
 
       const resetIdle = (): void => {
         if (!settled) {
-          timers.resetIdle(timeoutMs, () => {
-            fail(new Error(`HTTP response stream idle timed out after ${timeoutMs}ms`), true)
+          timers.resetIdle(idleTimeoutMs, () => {
+            fail(
+              new Error(`HTTP response stream idle timed out after ${idleTimeoutMs}ms`),
+              true,
+              idleTimeoutMs,
+            )
           })
         }
       }
 
       timers.armTotal(deadline - Date.now(), () => {
-        fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true)
+        fail(new Error(`HTTP request timed out after ${totalTimeoutMs}ms`), true, totalTimeoutMs)
       })
+      resetIdle()
 
       if (transportSocket !== rawSocket) {
         rawSocket.on('error', err => fail(err instanceof Error ? err : new Error(String(err))))
@@ -243,7 +249,7 @@ async function performSingleGet(
             path: `${parsed.pathname}${parsed.search}`,
             method: 'GET',
             headers: tunnelHeaders,
-            timeout: timeoutMs,
+            timeout: idleTimeoutMs,
             agent: tunnelAgent,
           },
           res => {
@@ -251,7 +257,13 @@ async function performSingleGet(
             collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
           },
         )
-        request.on('timeout', () => fail(new Error(`HTTP request timed out after ${timeoutMs}ms`), true))
+        request.on('timeout', () =>
+          fail(
+            new Error(`HTTP response stream idle timed out after ${idleTimeoutMs}ms`),
+            true,
+            idleTimeoutMs,
+          ),
+        )
         request.on('error', err => fail(err))
         request.end()
       } catch (err) {
@@ -263,10 +275,11 @@ async function performSingleGet(
   // 2. 明文 HTTP over HTTP(S) 代理，或直连 HTTP/HTTPS
   return new Promise<BrokerReleaseHttpResponse>((resolvePromise, rejectPromise) => {
     let settled = false
+    let receivedResponse = false
     let request: http.ClientRequest | null = null
     const timers = createRequestTimers()
 
-    const fail = (err: Error, timedOut = false): void => {
+    const fail = (err: Error, timedOut = false, reportedTimeoutMs = totalTimeoutMs): void => {
       if (settled) return
       settled = true
       timers.clear()
@@ -280,7 +293,7 @@ async function performSingleGet(
         new BrokerReleaseHttpError(err.message, {
           route,
           timedOut,
-          ...(timedOut ? { timeoutMs } : {}),
+          ...(timedOut ? { timeoutMs: reportedTimeoutMs } : {}),
           ...(typeof code === 'string' ? { code } : {}),
           cause: err,
         }),
@@ -295,10 +308,10 @@ async function performSingleGet(
     }
 
     const usingExplicitHttpProxy = proxyUrl !== undefined && !isHttps
-    const effectiveTimeout =
+    const connectOrFirstByteTimeout =
       usingExplicitHttpProxy && connectTimeoutOverrideMs !== undefined
-        ? Math.min(connectTimeoutOverrideMs, timeoutMs)
-        : timeoutMs
+        ? Math.min(connectTimeoutOverrideMs, idleTimeoutMs)
+        : idleTimeoutMs
     let requestOptions: http.RequestOptions & {
       autoSelectFamily?: boolean
       autoSelectFamilyAttemptTimeout?: number
@@ -322,7 +335,7 @@ async function performSingleGet(
         path: parsed.toString(),
         method: 'GET',
         headers: proxyHeaders,
-        timeout: effectiveTimeout,
+        timeout: connectOrFirstByteTimeout,
         autoSelectFamily: true,
         autoSelectFamilyAttemptTimeout: 300,
       }
@@ -334,28 +347,39 @@ async function performSingleGet(
         path: `${parsed.pathname}${parsed.search}`,
         method: 'GET',
         headers,
-        timeout: timeoutMs,
+        timeout: idleTimeoutMs,
         autoSelectFamily: true,
         autoSelectFamilyAttemptTimeout: 300,
       }
     }
 
-    const timeoutError = (): Error =>
-      usingExplicitHttpProxy
-        ? new ProxyTransportError(`proxy HTTP request timed out after ${effectiveTimeout}ms`)
-        : new Error(`HTTP request timed out after ${timeoutMs}ms`)
+    const totalTimeoutError = (): Error =>
+      usingExplicitHttpProxy && !receivedResponse
+        ? new ProxyTransportError(`proxy HTTP request timed out after ${connectOrFirstByteTimeout}ms`)
+        : new Error(`HTTP request timed out after ${totalTimeoutMs}ms`)
+
+    const idleTimeoutError = (): Error =>
+      usingExplicitHttpProxy && !receivedResponse
+        ? new ProxyTransportError(`proxy HTTP request timed out after ${connectOrFirstByteTimeout}ms`)
+        : new Error(`HTTP response stream idle timed out after ${idleTimeoutMs}ms`)
 
     const resetIdle = (): void => {
-      if (!settled) timers.resetIdle(timeoutMs, () => fail(timeoutError(), true))
+      if (!settled) {
+        timers.resetIdle(idleTimeoutMs, () => fail(idleTimeoutError(), true, idleTimeoutMs))
+      }
     }
 
-    timers.armTotal(effectiveTimeout, () => fail(timeoutError(), true))
+    timers.armTotal(totalTimeoutMs, () => fail(totalTimeoutError(), true, totalTimeoutMs))
+    timers.resetIdle(connectOrFirstByteTimeout, () =>
+      fail(idleTimeoutError(), true, connectOrFirstByteTimeout),
+    )
 
     request = transport.request(requestOptions, res => {
+      receivedResponse = true
       resetIdle()
       collectResponse(res, maxBytes, route, succeed, err => fail(err), resetIdle)
     })
-    request.on('timeout', () => fail(timeoutError(), true))
+    request.on('timeout', () => fail(idleTimeoutError(), true, idleTimeoutMs))
     request.on('error', err => {
       fail(
         usingExplicitHttpProxy && !(err instanceof ProxyTransportError)

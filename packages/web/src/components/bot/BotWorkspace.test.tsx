@@ -1,15 +1,21 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import type {
-  BotDefinition,
-  BotTagsRecord,
-  HostAgentStateBoard,
-  Project,
+import {
+  STARHIVE_BOT_ID,
+  type BotDefinition,
+  type BotTagsRecord,
+  type HostAgentStateBoard,
+  type HostAgentSummary,
+  type HostAgentTranscriptEntry,
+  type Project,
 } from '@starhive/protocol'
 
+import type { ConnectionEvent } from '../../conn/types'
+import type { UiConnection } from '../../conn/UiConnection'
 import { makeDevice } from '../../test/fixtures'
 import { BotEditorModal } from './BotEditorModal'
+import { BotWorkspace } from './BotWorkspace'
 import {
   BotWorkspaceRightPane,
   filterBotDispatchedSubtasks,
@@ -301,5 +307,182 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     // 点击 scope tab 切换侧栏
     fireEvent.click(screen.getByTestId('bot-side-tab-scope'))
     expect(onSideTabChange).toHaveBeenCalledWith('scope')
+  })
+
+  it('BotWorkspace 在底层 subscribe/summary_updated 返回 device:self 时仍能实时渲染新消息与流式回复', async () => {
+    const rootDevice = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
+    const starhiveBot = makeScenarioBot({
+      id: STARHIVE_BOT_ID,
+      kind: 'starhive',
+      name: 'Starhive',
+      avatar: '✦',
+      hostDeviceId: 'root-node',
+      scope: { mode: 'cluster' },
+    })
+
+    const listeners = new Set<(ev: ConnectionEvent) => void>()
+    const emit = (ev: ConnectionEvent): void => {
+      for (const fn of listeners) fn(ev)
+    }
+
+    const legacySummary = (turnState: HostAgentSummary['turnState'] = 'idle'): HostAgentSummary => ({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      title: 'root-box · Host Agent',
+      turnState,
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 200,
+        softBudgetTokens: 14000,
+        hardBudgetTokens: 24000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 1,
+      updatedAt: '2026-12-10T05:00:00.000Z',
+    })
+
+    const initialEntries: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-10T05:00:00.000Z', kind: 'assistant', text: '上一条历史回复', origin: 'user' },
+    ]
+
+    const board = {
+      generatedAt: '2026-12-10T05:00:00.000Z',
+      scope: { kind: 'device' as const },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    const botClient = {
+      listSummaries: vi.fn(async () => ({ summaries: { [STARHIVE_BOT_ID]: legacySummary() }, offlineBotIds: [] })),
+      get: vi.fn(async () => ({
+        summary: legacySummary(),
+        board,
+        memory: '',
+        projectMemories: {},
+        models: [],
+      })),
+      configure: vi.fn(async () => ({ summary: legacySummary() })),
+      subscribe: vi.fn(async () => ({
+        hostId: 'device:self',
+        summary: legacySummary(),
+        board,
+        entries: initialEntries,
+        hasMore: false,
+        queue: [],
+      })),
+      unsubscribe: vi.fn(async () => ({})),
+      history: vi.fn(async () => ({ hostId: 'device:self', entries: [], hasMore: false })),
+      send: vi.fn(async (_botId: string, text: string) => {
+        emit({
+          type: 'bot-event',
+          botId: STARHIVE_BOT_ID,
+          hostDeviceId: 'root-node',
+          event: {
+            type: 'entry_appended',
+            entry: { seq: 2, at: '2026-12-10T05:01:00.000Z', kind: 'user', text },
+          },
+        })
+        emit({
+          type: 'bot-event',
+          botId: STARHIVE_BOT_ID,
+          hostDeviceId: 'root-node',
+          event: { type: 'turn_start', origin: 'user' },
+        })
+        return { hostId: 'device:self', acceptedSeq: 2 }
+      }),
+      listProposals: vi.fn(async () => ({ proposals: [] })),
+      listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
+      listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
+    }
+
+    const connection = {
+      bot: botClient,
+      subscribe: (listener: (ev: ConnectionEvent) => void) => {
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+    } as unknown as UiConnection
+
+    render(
+      <BotWorkspace
+        bot={starhiveBot}
+        allBots={[starhiveBot]}
+        tags={emptyTags}
+        devices={[rootDevice]}
+        projects={[]}
+        connection={connection}
+        connectionOpen
+        canWrite
+        sidebarVisible
+        onShowSidebar={vi.fn()}
+        onOpenUpdates={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    const messagesEl = await screen.findByTestId('host-agent-messages')
+    await waitFor(() => expect(messagesEl).toHaveTextContent('上一条历史回复'))
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '帮我检查一下当前集群状态' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送' }))
+
+    // 1. 新发送的用户消息应立即渲染，且进入运行态
+    await waitFor(() => expect(messagesEl).toHaveTextContent('帮我检查一下当前集群状态'))
+    expect(botClient.send).toHaveBeenCalledWith(STARHIVE_BOT_ID, '帮我检查一下当前集群状态', undefined, undefined, undefined)
+
+    // 2. 即使中途收到携带 device:self 的 summary_updated，后续流式增量与最终回复仍正常渲染
+    act(() => {
+      emit({
+        type: 'bot-event',
+        botId: STARHIVE_BOT_ID,
+        hostDeviceId: 'root-node',
+        event: { type: 'summary_updated', summary: legacySummary('running') },
+      })
+      emit({
+        type: 'bot-event',
+        botId: STARHIVE_BOT_ID,
+        hostDeviceId: 'root-node',
+        event: { type: 'text_delta', delta: '正在汇总节点状态…' },
+      })
+    })
+    await waitFor(() => expect(messagesEl).toHaveTextContent('正在汇总节点状态…'))
+
+    act(() => {
+      emit({
+        type: 'bot-event',
+        botId: STARHIVE_BOT_ID,
+        hostDeviceId: 'root-node',
+        event: {
+          type: 'entry_appended',
+          entry: {
+            seq: 3,
+            at: '2026-12-10T05:01:05.000Z',
+            kind: 'assistant',
+            text: '集群全部节点运行正常。',
+            origin: 'user',
+          },
+        },
+      })
+      emit({
+        type: 'bot-event',
+        botId: STARHIVE_BOT_ID,
+        hostDeviceId: 'root-node',
+        event: { type: 'turn_end', aborted: false },
+      })
+    })
+    await waitFor(() => expect(messagesEl).toHaveTextContent('集群全部节点运行正常。'))
   })
 })

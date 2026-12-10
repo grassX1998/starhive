@@ -347,9 +347,30 @@ describe('ProjectWorkspace：布局与折叠', () => {
     const editor = screen.getByTestId('editor-ws')
     expect(editor).toHaveAttribute('data-root', wtA)
     expect(editor).toHaveAttribute('data-base-branch', 'main')
+    // 左侧 ChatColumn 展开时已由 TaskContextBar 展示 Worktree 上下文，右侧不重复渲染作用域条
+    expect(screen.queryByRole('status', { name: '当前工作区作用域' })).toBeNull()
+
+    // 折叠对话列后，右侧作用域条显式补位展示 Task Worktree 与分支
+    rerender(
+      <ProjectWorkspace
+        {...baseProps}
+        ref={wsRef}
+        scene={createWorkspaceState({ activeChatId: 't-a', layout: { chatCollapsed: true } })}
+      />,
+    )
+    await flush()
     const scopeBar = screen.getByRole('status', { name: '当前工作区作用域' })
     expect(scopeBar.textContent).toContain('Task Worktree')
     expect(scopeBar.textContent).toContain('feat/a')
+
+    rerender(
+      <ProjectWorkspace
+        {...baseProps}
+        ref={wsRef}
+        scene={createWorkspaceState({ activeChatId: 't-a' })}
+      />,
+    )
+    await flush()
 
     let shellTabs = screen.getByRole('tablist', { name: '项目终端' })
     expect(shellTabs.textContent).toContain('shell-a')

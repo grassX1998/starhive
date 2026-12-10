@@ -23,6 +23,7 @@ export type HostControlEventSource =
   | 'proposal.created'
   | 'cron.failed'
   | 'cron.reported'
+  | 'trigger.fired'
 
 export interface HostControlEvent {
   scope: HostAgentScope
@@ -40,6 +41,9 @@ export interface HostControlEvent {
   deviceHostname?: string
   /** hostAgent.remote.v1：若事件来自被外部主控调度的本地任务，透传其主控归属用于抑制双端唤醒。 */
   orchestrator?: TaskOrchestratorRef
+  /** taskTrigger.v1：由触发器唤醒时透传的链标识与链深度（用于事件轮次防环门禁）。 */
+  triggerChainId?: string
+  triggerDepth?: number
   at: string
 }
 
@@ -89,6 +93,7 @@ const SOURCE_PRIORITY: Record<HostControlEventSource, number> = {
   'proposal.created': 30,
   'cron.failed': 40,
   'cron.reported': 15,
+  'trigger.fired': 42,
 }
 
 function isHighFreqGuardSource(source: HostControlEventSource): boolean {

@@ -43,8 +43,10 @@ import { brokerArtifactUrls } from './url.js'
 export interface UpdaterTimeouts {
   /** drain 阶段等待进行中 exec 的上限，默认 60s（architecture.md §3）。 */
   drainMs: number
-  /** 单个制品下载的上限，默认 60s。 */
+  /** 单个制品下载的总超时上限，默认 5 分钟（避免低速或共享代理大包下载被误杀）。 */
   downloadMs: number
+  /** 单个制品下载响应流无数据流动时的空闲超时上限，默认 60s。 */
+  downloadIdleMs: number
   /** drain 轮询间隔。 */
   pollMs: number
   /** drain 超时后 killAll 再等待 exec 真正退出的上限。 */
@@ -55,7 +57,8 @@ export interface UpdaterTimeouts {
 
 export const DEFAULT_UPDATER_TIMEOUTS: UpdaterTimeouts = {
   drainMs: 60_000,
-  downloadMs: 60_000,
+  downloadMs: 5 * 60_000,
+  downloadIdleMs: 60_000,
   pollMs: 25,
   killWaitMs: 5_000,
   flushMs: 20,
@@ -326,6 +329,8 @@ export function createUpdater(options: UpdaterOptions): Updater {
           url,
           headers,
           timeoutMs: timeouts.downloadMs,
+          idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
+          maxRetries: 2,
           maxBytes: MAX_DOWNLOAD_BYTES,
           ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
         })

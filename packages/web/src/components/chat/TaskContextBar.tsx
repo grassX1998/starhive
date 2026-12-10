@@ -15,6 +15,7 @@ import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
+import { TaskReviewSummaryCard } from './TaskReviewSummaryCard'
 
 export interface TaskContextBarProps {
   connection: UiConnection | null
@@ -106,6 +107,7 @@ export function TaskContextBar({
   const [localMergeOpen, setLocalMergeOpen] = useState(false)
   const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
   const [updatingDelivery, setUpdatingDelivery] = useState(false)
+  const [reviewDismissed, setReviewDismissed] = useState(false)
 
   const onRemoteUpdatedRef = useRef(onRemoteUpdated)
   onRemoteUpdatedRef.current = onRemoteUpdated
@@ -118,6 +120,7 @@ export function TaskContextBar({
     setLocalMergeOpen(false)
     setNonGitChangesOpen(false)
     setChecking(false)
+    setReviewDismissed(false)
   }, [chat.chatId])
 
   useEffect(() => {
@@ -311,6 +314,15 @@ export function TaskContextBar({
     mergeCheck !== null &&
     (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)
   const canLocalMerge = !cleaned && !merged && (isLocalGitOnly || pr === undefined)
+  const showReviewCard =
+    !cleaned &&
+    !reviewDismissed &&
+    chat.turnState === 'idle' &&
+    chat.pendingApprovals === 0 &&
+    (merged ||
+      pr !== undefined ||
+      (mergeCheck !== null &&
+        (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)))
 
   const updateDelivery = async (
     body: Omit<Parameters<NonNullable<UiConnection['scm']>['taskDeliveryUpdate']>[1], 'chatId'>,
@@ -492,6 +504,30 @@ export function TaskContextBar({
           </button>
         </div>
       </div>
+
+      {showReviewCard ? (
+        <TaskReviewSummaryCard
+          baseBranch={worktree.baseBranch}
+          mergeCheck={mergeCheck}
+          {...(pr !== undefined ? { pr } : {})}
+          {...(ci !== undefined ? { ci } : {})}
+          merged={merged}
+          canLocalMerge={canLocalMerge}
+          hasPendingChanges={hasPendingChanges}
+          disabled={!connectionOpen || !deviceOnline}
+          {...(onOpenTaskPanel !== undefined ? { onReviewChanges: onOpenTaskPanel } : {})}
+          onOpenLocalMerge={() => {
+            setChecksOpen(false)
+            setDeliveryOpen(false)
+            setLocalMergeOpen(true)
+          }}
+          {...(onFixCi !== undefined
+            ? { onDeliverNow: () => onFixCi(TASK_CI_UI.deliverNowPrompt) }
+            : {})}
+          onArchive={() => onRequestArchive(chat)}
+          onDismiss={() => setReviewDismissed(true)}
+        />
+      ) : null}
 
       {deliveryOpen && showDeliveryPill ? (
         <div className="task-checks-pop task-delivery-pop" role="dialog" aria-label={TASK_CI_UI.deliveryPopoverTitle}>
