@@ -126,6 +126,7 @@ function makeManager(options: {
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
   pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   blobs?: Map<string, Buffer>
+  syncAgyGlobalSkills?: boolean
   modelTestFetch?: typeof fetch
 }): { manager: AgentConfigManager; calls: { sha256: string; offset: number; length: number }[] } {
   const { getter, calls } = blobGetterFrom(options.blobs ?? new Map())
@@ -135,6 +136,9 @@ function makeManager(options: {
     engines: options.engines ?? readyEngines(),
     ...(options.system !== undefined ? { system: options.system } : {}),
     ...(options.pinnedRevs !== undefined ? { pinnedRevs: options.pinnedRevs } : {}),
+    ...(options.syncAgyGlobalSkills !== undefined
+      ? { syncAgyGlobalSkills: options.syncAgyGlobalSkills }
+      : {}),
     requestBlob: getter,
     logger: silentLogger,
     ...(options.modelTestFetch !== undefined ? { modelTestFetch: options.modelTestFetch } : {}),
@@ -573,6 +577,36 @@ describe('system engine runtime (agy, A5)', () => {
     expect(await manager.resolve('agy', { configRev: 5 })).toEqual({
       unavailable: { reason: 'no-config', message: 'Antigravity 已被 Agent 配置停用' },
     })
+  })
+
+  it('agy 全局 Skills 同步默认关闭且不影响 --add-dir 隔离目录，同 rev 重启可清理旧版残留', async () => {
+    const root = await tempDir()
+    const home = await tempDir()
+    const cfg = agyConfig(1, { mcp: [] })
+    const starhiveJson = join(home, '.gemini', 'config', 'starhive-skills.json')
+    const userSkillsJson = join(home, '.gemini', 'config', 'skills.json')
+
+    // 1. 默认关闭：不写入 ~/.gemini/config，但 resolve('agy') 仍提供隔离 configDir 供 --add-dir 挂载
+    const { manager: defaultMgr } = makeManager({ root, home, system: fakeSystem() })
+    await defaultMgr.apply({ deliveryId: 'd1', config: cfg, secrets: {} })
+    await expect(readFile(starhiveJson, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    const runtime = await defaultMgr.resolve('agy')
+    if ('unavailable' in runtime) throw new Error(runtime.unavailable.message)
+    expect(runtime.configDir).toBe(join(root, 'state', 'agent-config', '1', 'agy'))
+
+    // 2. 显式 opt-in 开启后写入全局配置，随后关闭并以同 rev 重启 apply：自动清空残留导出项并剔除 inherits
+    const { manager: optInMgr } = makeManager({
+      root, home, system: fakeSystem(), syncAgyGlobalSkills: true,
+    })
+    await optInMgr.apply({ deliveryId: 'd2', config: cfg, secrets: {} })
+    expect((JSON.parse(await readFile(starhiveJson, 'utf8')) as { entries: unknown[] }).entries).toHaveLength(1)
+
+    const { manager: afterRestart } = makeManager({
+      root, home, system: fakeSystem(), syncAgyGlobalSkills: false,
+    })
+    await afterRestart.apply({ deliveryId: 'd3', config: cfg, secrets: {} })
+    expect(JSON.parse(await readFile(starhiveJson, 'utf8'))).toEqual({ entries: [] })
+    expect(JSON.parse(await readFile(userSkillsJson, 'utf8'))).toEqual({})
   })
 
   it('pinnedRevs 跨 broker 重启保活未关闭对话引用的 rev，且读取异常时不误删', async () => {

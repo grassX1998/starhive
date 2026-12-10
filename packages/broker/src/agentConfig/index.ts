@@ -32,9 +32,11 @@ export type {
 } from './render.js'
 export {
   AGY_GLOBAL_SKILLS_JSON,
+  AGY_GLOBAL_SKILLS_OPT_IN_ENV,
   CURRENT_AGY_SKILLS_LINK,
   STARHIVE_AGY_SKILLS_JSON,
   builtinSkillExcludePatterns,
+  isAgyGlobalSkillsOptInEnabled,
   syncAgyGlobalSkills,
 } from './agyGlobalSkills.js'
 export type { SyncAgyGlobalSkillsOptions } from './agyGlobalSkills.js'
