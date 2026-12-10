@@ -520,6 +520,8 @@ export class HostRemoteCluster {
       allowSharedInplace?: boolean
       idempotencyKey?: string
       callerHostId?: string
+      callerBotId?: string
+      callerBotName?: string
     },
   ): Promise<HostAgentRemoteTaskCreateResponse> {
     this.assertSelfCanWriteRemote()
