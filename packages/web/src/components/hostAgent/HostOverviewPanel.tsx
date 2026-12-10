@@ -32,7 +32,6 @@ export type HostCanvasTabId =
   | 'overview'
   | 'memory'
   | 'crons'
-  | 'file'
   | `cron:${string}`
   | `proposal:${string}`
   | `task:${string}`

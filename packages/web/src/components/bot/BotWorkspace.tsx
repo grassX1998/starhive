@@ -2,6 +2,7 @@ import {
   isTargetInBotScope,
   type BotDefinition,
   type BotTagsRecord,
+  type ChatSummary,
   type CronJobUpsertInput,
   type DeviceSummary,
   type HostAgentReplyContext,
@@ -20,9 +21,11 @@ import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import { Button } from '../../ui'
+import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
+import { BotWorkspaceModals, type BotInspectedTaskRef } from './BotSubtaskModal'
 import {
   BotWorkspaceRightPane,
   filterBotDispatchedSubtasks,
@@ -38,6 +41,7 @@ export interface BotWorkspaceProps {
   tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
   api?: ApiClient
   connection: UiConnection | null
   connectionOpen: boolean
@@ -46,6 +50,7 @@ export interface BotWorkspaceProps {
   onShowSidebar: () => void
   onOpenUpdates: () => void
   onEditBot?: (bot: BotDefinition) => void
+  onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
   onOpenProjectChat?: (
     projectKey: string,
     chatId: string,
@@ -97,6 +102,12 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+  const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
+
+  const preview = useHostAgentFilePreview({
+    resetKey: bot.id,
+    resolveBaseDir: projectPath => projectPath ?? hostDevice?.home,
+  })
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -166,11 +177,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const handleEnterTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string) => {
-      const taskDigest =
+      const digest =
         subtasks.tasks.find(t => t.chatId === chatId) ??
         session.board?.activeTasks.find(t => t.chatId === chatId)
-      const resolvedDeviceId = targetDeviceId ?? taskDigest?.deviceId ?? bot.hostDeviceId
-      const resolvedPath = projectPath.trim() !== '' ? projectPath : (taskDigest?.projectPath ?? '')
+      const resolvedDeviceId = targetDeviceId ?? digest?.deviceId ?? bot.hostDeviceId
+      const resolvedPath = projectPath.trim() !== '' ? projectPath : (digest?.projectPath ?? '')
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
       const fromBot = { botId: bot.id, botName: bot.name }
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
@@ -181,16 +192,31 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
       }
     },
-    [
-      bot.hostDeviceId,
-      bot.id,
-      bot.name,
-      findProjectKey,
-      onToast,
-      props,
-      session.board?.activeTasks,
-      subtasks.tasks,
-    ],
+    [bot.hostDeviceId, bot.id, bot.name, findProjectKey, onToast, props, session.board?.activeTasks, subtasks.tasks],
+  )
+
+  const handleInspectTask = useCallback(
+    (chatId: string, projectPath?: string, targetDeviceId?: string): void => {
+      setInspectedTaskRef({
+        chatId,
+        ...(projectPath !== undefined && projectPath.trim() !== '' ? { projectPath } : {}),
+        ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
+      })
+    },
+    [],
+  )
+  const handleArchiveTask = useCallback(
+    (chatId: string, projectPath: string, targetDeviceId?: string): void => {
+      const effectiveDeviceId = targetDeviceId ?? bot.hostDeviceId
+      const key = findProjectKey(projectPath, effectiveDeviceId)
+      const chat = props.chatsByDevice?.[effectiveDeviceId]?.find(c => c.chatId === chatId)
+      if (key !== undefined && chat !== undefined && props.onArchiveProjectChat !== undefined) {
+        props.onArchiveProjectChat(key, chat)
+      } else {
+        onToast('未找到可归档的任务上下文，请进入项目工作区操作')
+      }
+    },
+    [bot.hostDeviceId, findProjectKey, onToast, props],
   )
 
   const triggerFocusDecision = useCallback(
@@ -201,7 +227,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     },
     [narrow],
   )
-
   const triggerLocateReport = useCallback(
     (seq: number) => {
       seqRef.current += 1
@@ -210,7 +235,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     },
     [narrow],
   )
-
   const triggerQuickReply = useCallback(
     (replyTo: HostAgentReplyContext) => {
       seqRef.current += 1
@@ -443,11 +467,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
             宿主设备 <strong>{hostLabel}</strong> 当前离线，无法发起新对话或任务。你可以等待设备恢复，或将该 Bot 迁移至其他在线宿主继续运行。
           </span>
           {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
-            <Button
-              disabled={!props.canWrite}
-              onClick={() => props.onEditBot?.(bot)}
-              data-testid="bot-offline-migrate-btn"
-            >
+            <Button disabled={!props.canWrite} onClick={() => props.onEditBot?.(bot)} data-testid="bot-offline-migrate-btn">
               迁移宿主
             </Button>
           ) : null}
@@ -517,7 +537,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               sidebarVisible={props.sidebarVisible}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
-              onOpenTask={handleEnterTask}
+              onOpenFile={(path, line) => preview.openFile(path, line)}
+              onOpenTask={handleInspectTask}
               onOpenProject={(projectPath, nodeId) => {
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, {
                   botId: bot.id,
@@ -573,7 +594,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}
+              onInspectTask={chatId => handleInspectTask(chatId)}
               onEnterTask={handleEnterTask}
+              {...(props.onArchiveProjectChat !== undefined
+                ? { onArchiveTask: handleArchiveTask }
+                : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               onUpsertCron={handleUpsertCron}
               onToggleCron={handleToggleCron}
@@ -589,6 +614,29 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
           </div>
         ) : null}
       </div>
+
+      <BotWorkspaceModals
+        connection={connection}
+        connectionOpen={connectionOpen}
+        canWrite={props.canWrite}
+        hostDeviceId={bot.hostDeviceId}
+        {...(hostDevice?.home !== undefined ? { hostDeviceHome: hostDevice.home } : {})}
+        hostOffline={hostOffline}
+        devices={devices}
+        subtaskList={subtasks.tasks}
+        board={session.board}
+        {...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {})}
+        inspectedTaskRef={inspectedTaskRef}
+        filePreview={preview}
+        onReloadBoard={session.reloadAll}
+        onFocusDecision={triggerFocusDecision}
+        onLocateReport={triggerLocateReport}
+        onQuickReplyTask={triggerQuickReply}
+        onEnterTask={handleEnterTask}
+        {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
+        onCloseTask={() => setInspectedTaskRef(null)}
+        onToast={onToast}
+      />
     </section>
   )
 }

@@ -57,6 +57,7 @@ export interface UseTaskPreviewSessionParams {
   deviceId: string
   task: HostAgentTaskDigest
   liveSummary: ChatSummary | undefined
+  interactive?: boolean
   onNotice?: (message: string) => void
 }
 
@@ -137,6 +138,7 @@ export function useTaskPreviewSession({
   deviceId,
   task,
   liveSummary,
+  interactive = false,
   onNotice,
 }: UseTaskPreviewSessionParams) {
   const canSubscribe = supportsChatSubscription(connection)
@@ -161,7 +163,7 @@ export function useTaskPreviewSession({
     connectionOpen: canSubscribe && connectionOpen,
     deviceOnline,
     kind: 'task',
-    interactive: false,
+    interactive,
     onNotice: silentNotice,
   })
 
@@ -213,13 +215,14 @@ export function useTaskPreviewSession({
         synced: sub.synced,
         connectionOpen,
         deviceOnline,
-        readOnly: true,
+        readOnly: !interactive,
       }),
     [
       connectionOpen,
       deviceId,
       deviceOnline,
       effectiveSummary,
+      interactive,
       sub.catalog,
       sub.state,
       sub.synced,

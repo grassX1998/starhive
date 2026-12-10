@@ -65,8 +65,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   )
   const [sideTab, setSideTab] = useState<HostSideTab>('control')
   const [canvasTab, setCanvasTab] = useState<HostCanvasTabId>('overview')
-  const returnCanvasTabRef = useRef<HostCanvasTabId>('overview')
-  const returnMobilePaneRef = useRef<'chat' | 'panel'>('chat')
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
   const [treeCollapsed, setTreeCollapsed] = useState(false)
@@ -92,7 +90,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   }, [device.deviceId, props.initialFocusProjectPath])
 
   useEffect(() => {
-    returnCanvasTabRef.current = 'overview'
     setCanvasTab('overview')
   }, [device.deviceId])
 
@@ -172,54 +169,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     [connection, connectionOpen, device.deviceId],
   )
 
-  const handleCanvasTabChange = useCallback(
-    (nextTab: HostCanvasTabId): void => {
-      if (nextTab !== 'file') {
-        returnCanvasTabRef.current = nextTab
-        preview.close()
-      }
-      setCanvasTab(nextTab)
-    },
-    [preview.close],
-  )
-
-  const handleOpenFile = useCallback(
-    (rawPath: string, line?: number, projectPath?: string): void => {
-      if (canvasTab !== 'file') {
-        returnCanvasTabRef.current = canvasTab
-        returnMobilePaneRef.current = mobilePane
-      }
-      preview.openFile(rawPath, line, projectPath)
-      setCanvasTab('file')
-      if (narrow) setMobilePane('panel')
-    },
-    [canvasTab, mobilePane, narrow, preview.openFile],
-  )
-
-  const handleClosePreview = useCallback((): void => {
-    preview.close()
-    const restoreTab =
-      returnCanvasTabRef.current === 'file' ? 'overview' : returnCanvasTabRef.current
-    setCanvasTab(restoreTab)
-    if (narrow) setMobilePane(returnMobilePaneRef.current)
-  }, [narrow, preview.close])
-
-  const filePreviewSlot =
-    preview.active !== undefined ? (
-      <HostAgentFilePreviewModal
-        presentation="embedded"
-        connection={connection}
-        connectionOpen={connectionOpen}
-        deviceId={device.deviceId}
-        target={preview.active}
-        canGoBack={preview.canGoBack}
-        loadImage={loadImage}
-        onOpenFile={(path, line) => handleOpenFile(path, line)}
-        onGoBack={preview.goBack}
-        onClose={handleClosePreview}
-        onToast={onToast}
-      />
-    ) : undefined
+  const handleOpenFile = preview.openFile
 
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {
@@ -334,17 +284,17 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               onOpenFile={(path, line) => handleOpenFile(path, line)}
               onInspectTask={chatId => {
                 setSideTab('control')
-                handleCanvasTabChange(`task:${chatId}`)
+                setCanvasTab(`task:${chatId}`)
                 if (narrow) setMobilePane('panel')
               }}
               onInspectProposal={id => {
                 setSideTab('control')
-                handleCanvasTabChange(`proposal:${id}`)
+                setCanvasTab(`proposal:${id}`)
                 if (narrow) setMobilePane('panel')
               }}
               onOpenGovernance={target => {
                 setSideTab('governance')
-                handleCanvasTabChange(target)
+                setCanvasTab(target)
                 if (narrow) setMobilePane('panel')
               }}
               {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
@@ -391,7 +341,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               treeCollapsed={treeCollapsed}
               treeWidth={treeWidth}
               onSideTabChange={setSideTab}
-              onCanvasTabChange={handleCanvasTabChange}
+              onCanvasTabChange={setCanvasTab}
               onTreeWidth={setTreeWidth}
               onToggleTree={() => setTreeCollapsed(v => !v)}
               onShowTree={() => setTreeCollapsed(false)}
@@ -401,12 +351,26 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               onEnterTask={handleEnterTask}
               onArchiveTask={handleArchiveTask}
               onOpenFile={handleOpenFile}
-              {...(filePreviewSlot !== undefined ? { filePreviewSlot } : {})}
               onToast={onToast}
             />
           </div>
         ) : null}
       </div>
+
+      {preview.active !== undefined ? (
+        <HostAgentFilePreviewModal
+          connection={connection}
+          connectionOpen={connectionOpen}
+          deviceId={device.deviceId}
+          target={preview.active}
+          canGoBack={preview.canGoBack}
+          loadImage={loadImage}
+          onOpenFile={(path, line) => handleOpenFile(path, line)}
+          onGoBack={preview.goBack}
+          onClose={preview.close}
+          onToast={onToast}
+        />
+      ) : null}
     </section>
   )
 }
