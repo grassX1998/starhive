@@ -1,9 +1,13 @@
-import type {
-  ChatApprovalDecision,
-  HostAgentPendingDecision,
-  HostAgentScope,
-  ProjectVcsKind,
-  TaskLocalMergeStrategy,
+import {
+  parseHostBotDeviceId,
+  STARHIVE_BOT_ID,
+  type BotKind,
+  type ChatApprovalDecision,
+  type HostAgentPendingDecision,
+  type HostAgentScope,
+  type ProjectVcsKind,
+  type TaskLocalMergeStrategy,
+  type TaskOrchestratorRef,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
@@ -316,4 +320,55 @@ export function evaluateEventTurnLocalMergeGate(input: {
     }
   }
   return { allowed: true, strategy: configuredStrategy }
+}
+
+export interface BotTaskOwnershipFilter {
+  botId: string
+  botKind: BotKind
+  /** 返回当前活跃（未归档）Scenario Bot ID 集合；用于将已归档 Bot 的残留任务回落到 bot:starhive。 */
+  listActiveScenarioBotIds?: () => ReadonlySet<string>
+}
+
+/**
+ * 判定任务是否归属于指定 Bot：
+ * - Scenario Bot：严格仅匹配 `orchestrator.botId === filter.botId`；
+ * - 创世总控 `bot:starhive`：匹配自身、无 `botId` 的历史/普通任务、`bot:host:*` 单机 Host 派发任务，
+ *   以及原归属已归档（非活跃）Scenario Bot 的残留兜底任务。
+ */
+export function isTaskOwnedByBot(
+  orchestrator: TaskOrchestratorRef | undefined,
+  filter: BotTaskOwnershipFilter,
+): boolean {
+  const ownerBotId = orchestrator?.botId?.trim() || undefined
+  if (filter.botKind === 'starhive' || filter.botId === STARHIVE_BOT_ID) {
+    if (ownerBotId === undefined || ownerBotId === STARHIVE_BOT_ID) return true
+    if (parseHostBotDeviceId(ownerBotId) !== null) return true
+    if (filter.listActiveScenarioBotIds !== undefined) {
+      return !filter.listActiveScenarioBotIds().has(ownerBotId)
+    }
+    return false
+  }
+  return ownerBotId === filter.botId
+}
+
+/** 为本机由 Bot（Starhive / Scenario Bot）派发的任务写入 `meta.orchestrator.botId` 归属元信息。 */
+export async function bindTaskBotOrchestrator(input: {
+  brokerRoot: string
+  chatId: string
+  selfDeviceId: string
+  hostname?: string
+  botId: string
+  botName: string
+  boundAt: string
+}): Promise<void> {
+  await patchChatMeta(input.brokerRoot, input.chatId, {
+    orchestrator: {
+      deviceId: input.selfDeviceId,
+      hostId: input.botId,
+      botId: input.botId,
+      botName: input.botName,
+      ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
+      boundAt: input.boundAt,
+    },
+  }).catch(() => undefined)
 }

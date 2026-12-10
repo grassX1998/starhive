@@ -85,6 +85,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions
   stateDir?: string
   botContext?: HostAgentBotContext
+  listActiveScenarioBotIds?: () => ReadonlySet<string>
 }
 
 export class HostAgentManager {
@@ -124,28 +125,28 @@ export class HostAgentManager {
       const r = runSingleHostMigrationIfNeeded({ store: this.store, proposals: this.proposals, nowIso: this.now().toISOString() })
       if (!r.alreadyMigrated && (r.migratedProposals > 0 || r.migratedProjectMemories > 0 || r.migratedArchiveDigests > 0)) this.logger.info(`hostAgent migrated: memories=${r.migratedProjectMemories}, proposals=${r.migratedProposals}, digests=${r.migratedArchiveDigests}`)
     } catch (error) { this.logger.warn(`hostAgent single-host migration failed: ${String(error)}`) }
+    const botOwnership = options.botContext ? {
+      botId: options.botContext.id, botKind: options.botContext.kind, botName: options.botContext.name, selfDeviceId: options.remote?.selfDeviceId ?? 'local-self',
+      ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
+    } : undefined
     let remoteRef: HostRemoteCoordinator | null = null
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot, getChat: options.getChat,
-      ...(options.getGit ? { getGit: options.getGit } : {}),
-      ...(options.getScm ? { getScm: options.getScm } : {}),
+      ...(options.getGit ? { getGit: options.getGit } : {}), ...(options.getScm ? { getScm: options.getScm } : {}),
       ...(options.onTriggerTaskMonitorRepo ? { onTriggerTaskMonitorRepo: options.onTriggerTaskMonitorRepo } : {}),
       listManagedProjects: options.listManagedProjects, proposals: this.proposals, confirmations: this.confirmations,
       countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0,
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
       checkArchiveOwnership: (meta, origin) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
-      now: this.now,
+      ...(botOwnership !== undefined ? { botOwnership } : {}), now: this.now,
     })
     this.remote = createRemoteCoordinatorForManager({
-      brokerRoot: options.brokerRoot, hostname: options.hostname ?? 'local', store: this.store,
-      taskBridge: this.taskBridge, confirmations: this.confirmations,
-      listManagedProjects: options.listManagedProjects,
-      publishControlEvent: ev => this.publishControlEvent(ev),
-      broadcastDeviceState: () => this.broadcastDeviceState(),
+      brokerRoot: options.brokerRoot, ...(sd ? { stateDir: sd } : {}), hostname: options.hostname ?? 'local', store: this.store,
+      taskBridge: this.taskBridge, confirmations: this.confirmations, listManagedProjects: options.listManagedProjects,
+      publishControlEvent: ev => this.publishControlEvent(ev), broadcastDeviceState: () => this.broadcastDeviceState(),
       runDelegatedTurn: (scope, text) => this.sendUserMessageAndWait(scope, text, undefined, undefined, undefined, { isRemoteDelegatedTurn: true }),
-      ...(options.remote !== undefined ? { remote: options.remote } : {}),
-      now: this.now, logger: this.logger,
+      ...(botOwnership ? { taskOwnershipFilter: botOwnership } : {}), ...(options.remote ? { remote: options.remote } : {}), now: this.now, logger: this.logger,
     })
     remoteRef = this.remote
     this.eventBus = new HostEventBus({
@@ -518,7 +519,7 @@ export class HostAgentManager {
       ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
       onProjectRegistered: () => this.broadcastDeviceState(), getCronBridge: () => o.getCronBridge?.() ?? null,
       approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
-      configureAgent: input => this.configureAgent(input),
+      configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}),
     }, hooks)
   }
 

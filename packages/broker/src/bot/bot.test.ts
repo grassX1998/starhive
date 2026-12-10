@@ -9,11 +9,14 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { writeChatMeta } from '../chat/log.js'
+import { appendChatEvent, readChatMeta, writeChatMeta } from '../chat/log.js'
+import type { ChatManager } from '../chat/manager.js'
 import { TaskConfirmationStore } from '../hostAgent/confirmationStore.js'
+import { HostAgentManager } from '../hostAgent/manager.js'
 import { HostOwnerGuard } from '../hostAgent/ownerGuard.js'
 import { HostRemoteRpcHandler } from '../hostAgent/remoteRpcHandler.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
+import { isTaskOwnedByBot } from '../hostAgent/taskBridgeHelpers.js'
 import { dispatchBrokerControlAction } from '../mesh/clientMeshHelpers.js'
 import { assertPeerRequestAuthorized, verifyAuthorizedBotLateralCaller } from '../mesh/peerAuthz.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -431,5 +434,155 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     expect(wslBots).toContain('bot:scn_proxy')
     expect(wslBots).toContain('bot:host:ivo-wsl')
     expect(wslBots).not.toContain('bot:scn_nas')
+  })
+
+  it.each([
+    { label: 'starhive owns legacy task without orchestrator', filter: { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const }, orch: undefined, expected: true },
+    { label: 'starhive owns task without botId', filter: { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const }, orch: { deviceId: 'd1', hostId: 'device:self', boundAt: '2026-01-01T00:00:00.000Z' }, expected: true },
+    { label: 'starhive owns its own task', filter: { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const }, orch: { deviceId: 'd1', hostId: STARHIVE_BOT_ID, botId: STARHIVE_BOT_ID, boundAt: '2026-01-01T00:00:00.000Z' }, expected: true },
+    { label: 'starhive owns host bot task', filter: { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const }, orch: { deviceId: 'd1', hostId: 'bot:host:d1', botId: 'bot:host:d1', boundAt: '2026-01-01T00:00:00.000Z' }, expected: true },
+    { label: 'starhive excludes active scenario bot task', filter: { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, listActiveScenarioBotIds: () => new Set(['bot:scn_dev']) }, orch: { deviceId: 'd1', hostId: 'bot:scn_dev', botId: 'bot:scn_dev', boundAt: '2026-01-01T00:00:00.000Z' }, expected: false },
+    { label: 'starhive adopts archived scenario bot task', filter: { botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, listActiveScenarioBotIds: () => new Set(['bot:scn_dev']) }, orch: { deviceId: 'd1', hostId: 'bot:scn_old', botId: 'bot:scn_old', boundAt: '2026-01-01T00:00:00.000Z' }, expected: true },
+    { label: 'scenario bot owns matching task only', filter: { botId: 'bot:scn_dev', botKind: 'scenario' as const }, orch: { deviceId: 'd1', hostId: 'bot:scn_dev', botId: 'bot:scn_dev', boundAt: '2026-01-01T00:00:00.000Z' }, expected: true },
+    { label: 'scenario bot excludes legacy task', filter: { botId: 'bot:scn_dev', botKind: 'scenario' as const }, orch: undefined, expected: false },
+    { label: 'scenario bot excludes starhive task', filter: { botId: 'bot:scn_dev', botKind: 'scenario' as const }, orch: { deviceId: 'd1', hostId: STARHIVE_BOT_ID, botId: STARHIVE_BOT_ID, boundAt: '2026-01-01T00:00:00.000Z' }, expected: false },
+    { label: 'scenario bot excludes other scenario bot task', filter: { botId: 'bot:scn_dev', botKind: 'scenario' as const }, orch: { deviceId: 'd1', hostId: 'bot:scn_ops', botId: 'bot:scn_ops', boundAt: '2026-01-01T00:00:00.000Z' }, expected: false },
+  ])('isTaskOwnedByBot: $label', ({ filter, orch, expected }) => {
+    expect(isTaskOwnedByBot(orch, filter)).toBe(expected)
+  })
+
+  it('aggregates activeTasks and pendingDecisions strictly by bot ownership across overlapping scopes', async () => {
+    const brokerRoot = makeTempDir('sh-bot-own-')
+    const projectPath = '/srv/starhive'
+    const nowIso = '2026-06-01T00:00:00.000Z'
+
+    const seedBlockedTask = async (chatId: string, title: string, botId?: string) => {
+      await writeChatMeta(brokerRoot, {
+        chatId,
+        engine: 'claude',
+        mode: 'default',
+        kind: 'task',
+        projectPath,
+        cwd: projectPath,
+        title,
+        lastSeq: 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        ...(botId !== undefined
+          ? { orchestrator: { deviceId: 'dev-root', hostId: botId, botId, botName: botId, boundAt: nowIso } }
+          : {}),
+      } as never)
+      await appendChatEvent(brokerRoot, chatId, 1, {
+        type: 'question_req',
+        requestId: 'abcd1234-1',
+        ownerRef: 'main',
+        questions: [
+          {
+            key: 'confirm',
+            question: `确认 ${title}？`,
+            multiSelect: false,
+            allowOther: true,
+            required: true,
+            options: [{ label: '是', value: 'yes' }],
+          },
+        ],
+      })
+    }
+
+    await seedBlockedTask('chat-legacy', '历史任务')
+    await seedBlockedTask('chat-starhive', '总控任务', STARHIVE_BOT_ID)
+    await seedBlockedTask('chat-archived-bot', '已归档Bot残留任务', 'bot:scn_archived')
+
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string) => {
+        if (op === 'task.create') {
+          await seedBlockedTask('chat-dev-created', '研发Bot新派发任务')
+          return { chatId: 'chat-dev-created', workspace: { mode: 'worktree' } }
+        }
+        return {}
+      }),
+    } as unknown as ChatManager
+
+    const activeScenarios = () => new Set(['bot:scn_dev', 'bot:scn_ops'])
+    const makeBotMgr = (id: string, kind: 'starhive' | 'scenario', name: string) =>
+      new HostAgentManager({
+        brokerRoot,
+        stateDir: join(brokerRoot, 'state', 'bots', id.replace(/[^a-z0-9]/gi, '_')),
+        hostname: 'dev-root',
+        botContext: { id, kind, name, description: '', personaPrompt: '' },
+        listActiveScenarioBotIds: activeScenarios,
+        getChat: () => fakeChat,
+        listManagedProjects: () => [projectPath],
+        listLlmModels: () => [],
+        resolveLlmRoute: () => ({ ok: false, reason: 'test' }),
+        publishEvent: () => false,
+        remote: { selfDeviceId: 'dev-root' },
+      })
+
+    const starhiveMgr = makeBotMgr(STARHIVE_BOT_ID, 'starhive', 'Starhive')
+    const devMgr = makeBotMgr('bot:scn_dev', 'scenario', '研发 Bot')
+    const opsMgr = makeBotMgr('bot:scn_ops', 'scenario', '运维 Bot')
+
+    try {
+      // 1. 通过 Scenario Bot 的 taskBridge 创建任务时，自动写入 orchestrator.botId
+      const created = await (devMgr as unknown as { taskBridge: HostTaskBridge }).taskBridge.createTask({
+        projectPath,
+        title: '研发Bot新派发任务',
+        prompt: 'implement feature',
+      })
+      expect(created.chatId).toBe('chat-dev-created')
+      const createdMeta = await readChatMeta(brokerRoot, 'chat-dev-created')
+      expect(createdMeta?.orchestrator?.botId).toBe('bot:scn_dev')
+      expect(createdMeta?.orchestrator?.botName).toBe('研发 Bot')
+
+      // 2. 三个共享同一项目的 Bot 各自拉取 stateBoard 与 summary，红点与活跃任务不互相串味
+      const [starhiveRes, devRes, opsRes] = await Promise.all([
+        starhiveMgr.getAgent({ kind: 'device' }),
+        devMgr.getAgent({ kind: 'device' }),
+        opsMgr.getAgent({ kind: 'device' }),
+      ])
+
+      expect(devRes.board.activeTasks.map(t => t.chatId)).toEqual(['chat-dev-created'])
+      expect(devRes.board.pendingDecisions.map(d => d.chatId)).toEqual(['chat-dev-created'])
+      expect(devRes.summary.activeTasksCount).toBe(1)
+      expect(devRes.summary.pendingDecisionsCount).toBe(1)
+      expect(devRes.summary.unconfirmedTasksCount).toBe(0)
+
+      expect(opsRes.board.activeTasks).toEqual([])
+      expect(opsRes.board.pendingDecisions).toEqual([])
+      expect(opsRes.summary.activeTasksCount).toBe(0)
+      expect(opsRes.summary.pendingDecisionsCount).toBe(0)
+      expect(opsRes.summary.unconfirmedTasksCount).toBe(0)
+
+      expect(starhiveRes.board.activeTasks.map(t => t.chatId).sort()).toEqual([
+        'chat-archived-bot',
+        'chat-legacy',
+        'chat-starhive',
+      ])
+      expect(starhiveRes.board.pendingDecisions.map(d => d.chatId).sort()).toEqual([
+        'chat-archived-bot',
+        'chat-legacy',
+        'chat-starhive',
+      ])
+      expect(starhiveRes.summary.activeTasksCount).toBe(3)
+      expect(starhiveRes.summary.pendingDecisionsCount).toBe(3)
+      expect(starhiveRes.summary.unconfirmedTasksCount).toBe(0)
+
+      // 3. 远端追踪表按各 Bot stateDir 隔离，不互相污染
+      devMgr.remote.tracker.track({
+        deviceId: 'remote-node',
+        chatId: 'remote-chat-1',
+        projectPath: '/srv/remote',
+        title: 'Remote dev task',
+        relation: 'owner',
+      })
+      expect(devMgr.remote.tracker.list().map(t => t.chatId)).toEqual(['remote-chat-1'])
+      expect(opsMgr.remote.tracker.list()).toEqual([])
+      expect(starhiveMgr.remote.tracker.list()).toEqual([])
+    } finally {
+      starhiveMgr.stop()
+      devMgr.stop()
+      opsMgr.stop()
+    }
   })
 })

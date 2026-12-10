@@ -37,19 +37,10 @@ import {
 } from './storeHelpers.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
-  collectTaskPendingDecisions,
-  deriveProjectDeliveryMode,
-  detectBaseRef,
-  evaluateEventTurnLocalMergeGate,
-  formatDecisionAnswers,
-  inspectProjectsVcsMap,
-  inspectProjectVcsStatus,
-  matchesScope,
-  normalizeApprovalDecision,
-  taskProjectOf,
-  upgradeLocalTaskToRemoteIfNeeded,
-  type HostCreateTaskInput,
-  type HostMergeTaskLocalInput,
+  bindTaskBotOrchestrator, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectsVcsMap, inspectProjectVcsStatus,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput,
 } from './taskBridgeHelpers.js'
 
 export { normalizeApprovalDecision }
@@ -67,6 +58,7 @@ export interface HostTaskBridgeDeps {
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
+  botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   now?: () => Date
 }
 
@@ -157,6 +149,7 @@ export class HostTaskBridge {
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
+      if (this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
       const proj = taskProjectOf(meta)
       if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
       allActiveChatIds.add(meta.chatId)
@@ -425,6 +418,10 @@ export class HostTaskBridge {
         input: { kind: 'prompt', text: initialText },
         clientProto: 3,
       })
+    }
+    if (this.deps.botOwnership !== undefined) {
+      const bo = this.deps.botOwnership
+      await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
     }
     const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode)
     return {

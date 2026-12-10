@@ -36,6 +36,7 @@ export interface TrackedRemoteTask {
 
 export interface RemoteTaskTrackerDeps {
   brokerRoot: string
+  stateDir?: string
   cluster: HostRemoteCluster
   getPeerPool: () => HostRemotePeerPool | null
   onControlEvent: (event: HostControlEvent) => void
@@ -73,13 +74,10 @@ export class RemoteTaskTracker {
   private stopped = false
 
   constructor(private readonly deps: RemoteTaskTrackerDeps) {
-    this.storePath = join(
-      deps.brokerRoot,
-      'state',
-      'host-agents',
-      'device-self',
-      'tracked-remote-tasks.json',
-    )
+    this.storePath =
+      deps.stateDir !== undefined
+        ? join(deps.stateDir, 'tracked-remote-tasks.json')
+        : join(deps.brokerRoot, 'state', 'host-agents', 'device-self', 'tracked-remote-tasks.json')
     this.overlayRpcTimeoutMs = deps.overlayRpcTimeoutMs ?? OVERLAY_RPC_TIMEOUT_MS
     this.overlayFailureCooldownMs = deps.overlayFailureCooldownMs ?? OVERLAY_FAILURE_COOLDOWN_MS
     this.now = deps.now ?? (() => new Date())

@@ -15,6 +15,7 @@ import { RemoteTaskTracker, type TrackedRemoteTask } from './remoteTracker.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
+import { isTaskOwnedByBot, type BotTaskOwnershipFilter } from './taskBridgeHelpers.js'
 import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
 
 export interface HostRemoteBridgeOptions {
@@ -42,7 +43,9 @@ export interface HostRemoteBridgeOptions {
 
 export interface HostRemoteCoordinatorDeps {
   brokerRoot: string
+  stateDir?: string
   hostname: string
+  taskOwnershipFilter?: BotTaskOwnershipFilter
   taskBridge: HostTaskBridge
   confirmations: TaskConfirmationStore
   listManagedProjects: () => string[]
@@ -107,6 +110,7 @@ export class HostRemoteCoordinator {
 
     this.tracker = new RemoteTaskTracker({
       brokerRoot: deps.brokerRoot,
+      ...(deps.stateDir !== undefined ? { stateDir: deps.stateDir } : {}),
       cluster: this.cluster,
       getPeerPool,
       onControlEvent: ev => deps.publishControlEvent(ev),
@@ -175,14 +179,27 @@ export class HostRemoteCoordinator {
       this.tracker.collectBoardOverlay(),
     ])
     const normFilter = projectFilter !== undefined ? normalizeProjectPath(projectFilter) : undefined
+    const ownershipFilter = this.deps.taskOwnershipFilter
+    const ownedRemoteTasks =
+      ownershipFilter !== undefined
+        ? overlay.activeTasks.filter(
+            t => t.orchestrator === undefined || isTaskOwnedByBot(t.orchestrator, ownershipFilter),
+          )
+        : overlay.activeTasks
+    const ownedRemoteTaskIds =
+      ownershipFilter !== undefined ? new Set(ownedRemoteTasks.map(t => t.chatId)) : undefined
     const remoteTasks =
       normFilter !== undefined
-        ? overlay.activeTasks.filter(t => normalizeProjectPath(t.projectPath) === normFilter)
-        : overlay.activeTasks
+        ? ownedRemoteTasks.filter(t => normalizeProjectPath(t.projectPath) === normFilter)
+        : ownedRemoteTasks
+    const ownedRemoteDecisions =
+      ownedRemoteTaskIds !== undefined
+        ? overlay.pendingDecisions.filter(d => ownedRemoteTaskIds.has(d.chatId))
+        : overlay.pendingDecisions
     const remoteDecisions =
       normFilter !== undefined
-        ? overlay.pendingDecisions.filter(d => normalizeProjectPath(d.projectPath) === normFilter)
-        : overlay.pendingDecisions
+        ? ownedRemoteDecisions.filter(d => normalizeProjectPath(d.projectPath) === normFilter)
+        : ownedRemoteDecisions
     const activeTasks = [...localBoard.activeTasks, ...remoteTasks]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, 200)
@@ -251,7 +268,9 @@ export class HostRemoteCoordinator {
 /** 供 HostAgentManager 构造跨设备协调器的瘦身辅助工厂。 */
 export function createRemoteCoordinatorForManager(input: {
   brokerRoot: string
+  stateDir?: string
   hostname: string
+  taskOwnershipFilter?: BotTaskOwnershipFilter
   store: HostAgentStore
   taskBridge: HostTaskBridge
   confirmations: TaskConfirmationStore
@@ -265,7 +284,9 @@ export function createRemoteCoordinatorForManager(input: {
 }): HostRemoteCoordinator {
   return new HostRemoteCoordinator({
     brokerRoot: input.brokerRoot,
+    ...(input.stateDir !== undefined ? { stateDir: input.stateDir } : {}),
     hostname: input.hostname,
+    ...(input.taskOwnershipFilter !== undefined ? { taskOwnershipFilter: input.taskOwnershipFilter } : {}),
     taskBridge: input.taskBridge,
     confirmations: input.confirmations,
     listManagedProjects: input.listManagedProjects,

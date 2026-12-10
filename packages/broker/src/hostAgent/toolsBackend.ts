@@ -64,6 +64,7 @@ export interface CreateToolsBackendDeps {
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
+  botContext?: { id: string; name: string }
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -157,7 +158,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
-          callerHostId: DEVICE_HOST_ID,
+          callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
+          ...(deps.botContext !== undefined
+            ? { callerBotId: deps.botContext.id, callerBotName: deps.botContext.name }
+            : {}),
         })
         const deviceHostname = deps.remote!.cluster.resolveHostname(input.deviceId)
         deps.remote!.tracker.track({

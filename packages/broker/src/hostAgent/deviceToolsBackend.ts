@@ -64,6 +64,7 @@ export function buildDeviceToolsBackend(
       memory?: string
       memoryTarget?: HostAgentScope
     }) => Promise<unknown>
+    botContext?: { id: string; name: string }
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -108,5 +109,6 @@ export function buildDeviceToolsBackend(
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),
+    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
   })
 }

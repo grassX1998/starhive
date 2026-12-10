@@ -77,6 +77,13 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           description: bot.description,
           personaPrompt: bot.personaPrompt,
         },
+        listActiveScenarioBotIds: () =>
+          new Set(
+            registry
+              .listBots({ includeBuiltinHosts: false, includeArchived: false })
+              .filter(b => b.kind === 'scenario')
+              .map(b => b.id),
+          ),
         ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
         hostname: input.hostname,
         getChat: input.getChat,
