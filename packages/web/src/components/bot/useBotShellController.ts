@@ -56,10 +56,6 @@ export function useBotShellController(params: {
     [params.wsDispatch],
   )
 
-  const openCreateModal = useCallback(() => {
-    setEditor({ open: true })
-  }, [])
-
   const openEditModal = useCallback((bot: BotDefinition) => {
     setEditor({ open: true, editing: bot })
   }, [])
@@ -120,7 +116,6 @@ export function useBotShellController(params: {
     returnToBot,
     clearReturnToBot: () => setReturnToBot(null),
     activateBot,
-    openCreateModal,
     openEditModal,
     closeModal,
     handleSubmitBot,

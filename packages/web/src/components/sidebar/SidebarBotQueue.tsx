@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { formatMessageRelativeTime } from '../../copy'
 import { Icon } from '../../icons'
 import type { ActiveSelection } from '../../state/workspaceState'
-import { Button, IconButton } from '../../ui'
+import { IconButton } from '../../ui'
 import { writeBotSeenSeq, type BotQueueItem, type BotQueueResult } from './botQueue'
 
 export interface SidebarBotQueueProps {
@@ -13,7 +13,6 @@ export interface SidebarBotQueueProps {
   now: number
   canWrite: boolean
   onActivateBot: (botId: string) => void
-  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
 }
 
@@ -24,7 +23,6 @@ export function SidebarBotQueue({
   now,
   canWrite,
   onActivateBot,
-  onCreateBot,
   onEditBot,
 }: SidebarBotQueueProps): ReactNode {
   const activateItem = (item: BotQueueItem): void => {
@@ -151,20 +149,6 @@ export function SidebarBotQueue({
           </p>
         </div>
       )}
-
-      {onCreateBot !== undefined ? (
-        <div style={{ padding: '8px 6px 4px' }}>
-          <Button
-            onClick={onCreateBot}
-            disabled={!canWrite}
-            data-testid="sidebar-create-bot-btn"
-            style={{ width: '100%', justifyContent: 'center' }}
-          >
-            <Icon name="plus" />
-            新建 Scenario Bot
-          </Button>
-        </div>
-      ) : null}
     </section>
   )
 }
