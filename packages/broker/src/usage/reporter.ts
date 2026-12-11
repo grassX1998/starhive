@@ -61,6 +61,14 @@ function clampUsageInt(value: number): number {
   return Math.min(MAX_TOKEN_COUNT, Math.max(0, Math.floor(value)))
 }
 
+function isNotConnectedUsageError(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    if (String((error as { code?: unknown }).code) === 'BROKER_DISCONNECTED') return true
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  return /\bnot connected\b/i.test(msg)
+}
+
 async function writeFileAtomic(filePath: string, content: string): Promise<void> {
   await mkdir(dirname(filePath), { recursive: true, mode: 0o700 })
   const tmp = `${filePath}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`
@@ -263,7 +271,9 @@ export function createUsageReporter(options: UsageReporterOptions): UsageReporte
           await enqueueDiskRewrite()
           retryDelayMs = retryMinMs
         } catch (error) {
-          logger.warn(`usage batch report failed: ${String(error)}`)
+          if (!isNotConnectedUsageError(error)) {
+            logger.warn(`usage batch report failed: ${String(error)}`)
+          }
           if (!stopping && options.canReport() && queue.length > 0) {
             const delay = retryDelayMs
             retryDelayMs = Math.min(retryMaxMs, retryDelayMs * 2)

@@ -28,9 +28,12 @@ import {
   projectPathHash,
   safeSliceChars,
   sanitizeTranscriptDraft,
+  parseHostCacheDiagnostics,
+  updateHostCacheDiagnostics,
   type ArchiveDigestRecord,
   type CompressionSpan,
   type HostAgentMetaRecord,
+  type HostCacheDiagnostics,
   type TranscriptEntryDraft,
 } from './storeHelpers.js'
 
@@ -96,6 +99,10 @@ export class HostAgentStore {
 
   private archiveDigestPath(hostId: string): string {
     return join(this.dirFor(hostId), 'archive-digest.jsonl')
+  }
+
+  private cacheDiagnosticsPath(hostId: string): string {
+    return join(this.dirFor(hostId), 'cache-diagnostics.json')
   }
 
   private ensureDir(hostId: string): void {
@@ -494,5 +501,30 @@ export class HostAgentStore {
       `${trimmed.map(item => JSON.stringify(item)).join('\n')}\n`,
     )
     return trimmed
+  }
+
+  readCacheDiagnostics(hostId: string): HostCacheDiagnostics | null {
+    const file = this.cacheDiagnosticsPath(hostId)
+    if (!existsSync(file)) return null
+    try {
+      return parseHostCacheDiagnostics(JSON.parse(readFileSync(file, 'utf8')))
+    } catch {
+      return null
+    }
+  }
+
+  recordCacheUsage(
+    hostId: string,
+    sample: {
+      inputTokens?: number
+      cacheReadTokens?: number
+      routeProtocol?: 'anthropic-messages' | 'openai-chat'
+      at: string
+    },
+  ): HostCacheDiagnostics {
+    const next = updateHostCacheDiagnostics(this.readCacheDiagnostics(hostId), sample)
+    this.ensureDir(hostId)
+    atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
+    return next
   }
 }

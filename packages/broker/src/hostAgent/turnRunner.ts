@@ -304,6 +304,7 @@ export async function executeHostTurn(
       board,
       pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: deps.listCrons(scope),
+      ...(digests.length > 0 ? { archiveDigests: digests } : {}),
       ...(pendingTriggers !== undefined && pendingTriggers.length > 0 ? { pendingTriggers } : {}),
       ...(deviceWorkspace !== undefined ? { deviceWorkspace } : {}),
     })
@@ -494,6 +495,7 @@ export async function executeHostTurn(
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
     })
+    deps.store.recordCacheUsage(hostId, { ...loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso })
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
