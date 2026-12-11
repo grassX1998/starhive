@@ -109,6 +109,26 @@ export {
   type UntrustedFenceOptions,
   type UntrustedSourceKind,
 } from './shared/untrustedFence.js'
+export {
+  DEFAULT_SPEC_LOOP_DELIVERY_MODE,
+  DEFAULT_SPEC_LOOP_LOCK_TTL_MS,
+  FreshContextSpecLoopEngine,
+  SpecLoopSingleFlightLock,
+  buildSpecLoopLockKey,
+  consolidateSpecPlan,
+  dedupeSpecWorkItems,
+  resolveSpecLoopDeliveryMode,
+  type InFlightTaskSnapshot,
+  type ProjectSpecLoopPolicy,
+  type ResolvedSpecLoopDeliveryMode,
+  type SpecLoopDeliveryMode,
+  type SpecLoopEngineDeps,
+  type SpecLoopLockSnapshot,
+  type SpecLoopPhase,
+  type SpecLoopRunRequest,
+  type SpecLoopRunResult,
+  type SpecWorkItem,
+} from './flow/index.js'
 export { DeviceRuntime, PeerSession } from './mesh/peerSession.js'
 export type {
   DeviceRuntimeDeps,
