@@ -38,6 +38,7 @@ import {
 } from './editProposal.js'
 import { nowIso } from './helpers.js'
 import { HostQuestionStore } from './questions.js'
+import { evaluateShellPreCheck } from './shellPreCheck.js'
 import {
   CONFIRM_UNKNOWN_NOTE,
   HOST_EXIT_NOTE,
@@ -198,7 +199,65 @@ export class HostInteractionController {
       return
     }
 
-    const request = fitApprovalRequest(requestId, approval)
+    const commandText = approval.command?.trim()
+    const preCheck =
+      commandText !== undefined && commandText.length > 0
+        ? evaluateShellPreCheck(commandText, {
+            workspaceCwd: this.ctx.getMeta()?.cwd,
+            commandCwd: approval.target,
+          })
+        : null
+
+    if (preCheck !== null && preCheck.blocked) {
+      const blockedRequest = fitApprovalRequest(requestId, approval, {
+        reason: preCheck.summary,
+        defaultToNo: true,
+      })
+      this.ctx.logger.warn(
+        `shell pre-check blocked approval ${requestId} (${approval.tool}): ${preCheck.hits.map(hit => hit.ruleId).join(',')}`,
+      )
+      await this.ctx.record(blockedRequest)
+      await this.ctx.record({
+        type: 'approval_res',
+        requestId,
+        status: 'decided',
+        decision: 'reject',
+        by: 'host',
+        note: preCheck.summary.slice(0, MAX_CHAT_TEXT_CHARS),
+      })
+      await this.ctx.record({
+        type: 'notice',
+        level: 'warn',
+        code: 'shell_guard_blocked',
+        message: preCheck.summary.slice(0, MAX_CHAT_TEXT_CHARS),
+      })
+      await this.answerAdapter(approval.nativeRef, 'reject', {
+        message: preCheck.summary,
+      }).catch(error => this.recordAnswerFailure(error))
+      return
+    }
+
+    const effectiveApproval: AdapterApprovalEvent =
+      preCheck !== null && preCheck.category === 'high_risk'
+        ? {
+            ...approval,
+            summary: approval.summary.startsWith('[高风险]')
+              ? approval.summary
+              : `[高风险] ${approval.summary}`,
+            // 高风险命令移除「本会话都允许」，避免误授会话级放行
+            choices: approval.choices.includes('once')
+              ? approval.choices.filter(choice => choice !== 'session')
+              : approval.choices,
+          }
+        : approval
+
+    const request = fitApprovalRequest(
+      requestId,
+      effectiveApproval,
+      preCheck !== null && preCheck.category === 'high_risk'
+        ? { reason: preCheck.summary, defaultToNo: true }
+        : undefined,
+    )
     if (
       this.pending.size + this.questions.size >= MAX_PENDING_APPROVALS ||
       Buffer.byteLength(JSON.stringify(request), 'utf8') > MAX_APPROVAL_REQUEST_BYTES
