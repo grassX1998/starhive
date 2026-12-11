@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, readlink, stat, symlink, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readFile, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import { createServer as createNetServer } from 'node:net'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -14,7 +14,7 @@ import {
   stringField,
   truncateText,
 } from '../shared/parse.js'
-import { formatPrompt } from '../shared/prompt.js'
+import { formatPrompt, resolveTaskDeliveryBrief } from '../shared/prompt.js'
 import { prependPathDirs } from '../shared/redactor.js'
 import { dataArrayOf, type OpencodeModelRef } from './protocol.js'
 import type { QueueDelivery } from './types.js'
@@ -288,6 +288,35 @@ const PROXY_ENV_KEYS = [
   'no_proxy',
 ] as const
 
+/** 在 Task Worktree PR 交付模式下，为当前 OpenCode 会话生成含 taskDeliveryBrief 的临时 opencode.json。 */
+export async function prepareOpencodeTaskConfig(
+  runtime: EngineRuntime,
+  tempDir: string,
+): Promise<string | undefined> {
+  const brief = resolveTaskDeliveryBrief(runtime)
+  if (brief === undefined) return undefined
+  const briefPath = join(tempDir, 'task-delivery.md')
+  await writeFile(briefPath, `${brief}\n`, { encoding: 'utf8', mode: 0o600 })
+  let baseConfig: Record<string, unknown> = {}
+  try {
+    const raw = await readFile(join(runtime.configDir, 'opencode.json'), 'utf8')
+    const parsed: unknown = JSON.parse(raw)
+    if (isRecord(parsed)) baseConfig = { ...parsed }
+  } catch {
+    // 源配置不存在或非 JSON 时仍生成最小覆写配置
+  }
+  const existing = Array.isArray(baseConfig.instructions)
+    ? baseConfig.instructions.filter((item): item is string => typeof item === 'string')
+    : []
+  baseConfig.instructions = existing.includes(briefPath) ? existing : [...existing, briefPath]
+  const configPath = join(tempDir, 'opencode.json')
+  await writeFile(configPath, `${JSON.stringify(baseConfig, null, 2)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  })
+  return configPath
+}
+
 export function buildOpencodeSpawnEnv(params: {
   runtime: EngineRuntime
   tempDir: string
@@ -296,8 +325,9 @@ export function buildOpencodeSpawnEnv(params: {
   cacheDir: string
   serverPassword: string
   planEnv?: Partial<Record<string, string>>
+  configFile?: string
 }): NodeJS.ProcessEnv {
-  const { runtime, tempDir, storageDir, dataDir, cacheDir, serverPassword, planEnv } = params
+  const { runtime, tempDir, storageDir, dataDir, cacheDir, serverPassword, planEnv, configFile } = params
   const proxyEnv: Record<string, string> = {}
   for (const name of PROXY_ENV_KEYS) {
     const value = process.env[name]
@@ -319,7 +349,7 @@ export function buildOpencodeSpawnEnv(params: {
     XDG_STATE_HOME: join(storageDir, 'state'),
     XDG_CACHE_HOME: cacheDir,
     OPENCODE_CONFIG_DIR: runtime.configDir,
-    OPENCODE_CONFIG: join(runtime.configDir, 'opencode.json'),
+    OPENCODE_CONFIG: configFile ?? join(runtime.configDir, 'opencode.json'),
     OPENCODE_DB: join(storageDir, 'state', 'opencode.db'),
     OPENCODE_SERVER_PASSWORD: serverPassword,
     OPENCODE_DISABLE_CLAUDE_CODE: '1',

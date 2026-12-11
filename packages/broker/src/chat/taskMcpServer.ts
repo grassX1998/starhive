@@ -9,7 +9,7 @@ const PROTOCOL_VERSION = '2024-11-05'
 const TOOLS = [
   {
     name: 'list_projects',
-    description: '列出集群已托管项目（nodeId/hostname/online/path）。',
+    description: '列出集群已托管项目。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -18,22 +18,22 @@ const TOOLS = [
   },
   {
     name: 'create_subtask',
-    description: '在目标项目创建并启动只读跨项目 Subtask（独立 worktree/分支）；同 idempotencyKey 幂等。',
+    description: '在目标项目创建只读跨项目 Subtask（独立 worktree；同 idempotencyKey 幂等）。',
     inputSchema: {
       type: 'object',
       required: ['projectPath', 'title', 'prompt'],
       properties: {
         nodeId: { type: 'string', description: '目标节点 ID（默认本机）' },
-        projectPath: { type: 'string', description: '目标项目根目录绝对路径' },
-        title: { type: 'string', description: '简短标题' },
+        projectPath: { type: 'string', description: '项目绝对路径' },
+        title: { type: 'string', description: '标题' },
         goal: { type: 'string', description: '目标摘要（默认同 title）' },
-        prompt: { type: 'string', description: '自包含任务说明（背景、范围、契约、验证与完成标准）' },
-        baseRef: { type: 'string', description: '基准分支（默认自动探测主分支）' },
-        branch: { type: 'string', description: '目标分支名' },
+        prompt: { type: 'string', description: '自包含任务说明与验证标准' },
+        baseRef: { type: 'string', description: '基准分支' },
+        branch: { type: 'string', description: '目标分支' },
         engine: {
           type: 'string',
           enum: ['agy', 'claude', 'codex', 'opencode'],
-          description: '执行引擎（默认继承父任务）',
+          description: '执行引擎（默认继承）',
         },
         relation: {
           type: 'string',
@@ -43,7 +43,7 @@ const TOOLS = [
         idempotencyKey: { type: 'string', description: '幂等键' },
         autoNotifyParent: {
           type: 'boolean',
-          description: '是否自动挂载生命周期事件唤醒父任务（默认 true：终态 pr_merged/archived + 异常态 delivery_paused/ci_failed/error/decision_needed）',
+          description: '自动挂载生命周期事件唤醒父任务（默认 true）',
         },
         notifyOn: {
           type: 'array',
@@ -60,7 +60,7 @@ const TOOLS = [
               'archived',
             ],
           },
-          description: '可选：自定义要监听的 Subtask 生命周期事件集合（覆盖默认双槽位事件集）',
+          description: '自定义监听事件集合',
         },
       },
       additionalProperties: false,
@@ -68,22 +68,22 @@ const TOOLS = [
   },
   {
     name: 'list_subtasks',
-    description: '查看当前父任务下属 Subtask 的运行态、分支、PR、CI 与合并状态。',
+    description: '查看下属 Subtask 运行态、分支、PR/CI 与合并状态。',
     inputSchema: {
       type: 'object',
       properties: {
-        includeArchived: { type: 'boolean', description: '是否含已归档（默认 true）' },
+        includeArchived: { type: 'boolean', description: '含已归档（默认 true）' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'get_subtask_detail',
-    description: '获取指定 Subtask 的精简详情（最新结论、Plan、变更文件与失败检查）。',
+    description: '获取 Subtask 详情（结论、Plan、变更文件、失败检查）。',
     inputSchema: {
       type: 'object',
       properties: {
-        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 二选一）' },
         chatId: { type: 'string', description: '对话 ID' },
       },
       additionalProperties: false,
@@ -91,18 +91,18 @@ const TOOLS = [
   },
   {
     name: 'send_to_subtask',
-    description: '向指定 Subtask 转发纠偏或补充指令（支持运行中投递）。',
+    description: '向 Subtask 发送纠偏或补充指令。',
     inputSchema: {
       type: 'object',
       required: ['instruction'],
       properties: {
-        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 二选一）' },
         chatId: { type: 'string', description: '对话 ID' },
-        instruction: { type: 'string', description: '纠偏或补充指令' },
+        instruction: { type: 'string', description: '指令内容' },
         delivery: {
           type: 'string',
           enum: ['queue', 'steer', 'interrupt'],
-          description: '运行中投递方式：queue(默认排队)|steer(插话，不支持则退化为 queue)|interrupt(打断)',
+          description: '投递方式（默认 queue）',
         },
       },
       additionalProperties: false,
@@ -110,11 +110,11 @@ const TOOLS = [
   },
   {
     name: 'stop_subtask',
-    description: '中断运行中的指定 Subtask（空闲或已归档时幂等返回）。',
+    description: '中断运行中的 Subtask（幂等）。',
     inputSchema: {
       type: 'object',
       properties: {
-        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 二选一）' },
         chatId: { type: 'string', description: '对话 ID' },
       },
       additionalProperties: false,
@@ -122,15 +122,15 @@ const TOOLS = [
   },
   {
     name: 'archive_subtask',
-    description: '归档指定 Subtask 并清理其会话与 Worktree/分支。',
+    description: '归档 Subtask 并清理 Worktree/分支。',
     inputSchema: {
       type: 'object',
       properties: {
-        linkId: { type: 'string', description: '关联 ID（与 chatId 任选其一）' },
+        linkId: { type: 'string', description: '关联 ID（与 chatId 二选一）' },
         chatId: { type: 'string', description: '对话 ID' },
         force: {
           type: 'boolean',
-          description: '默认 false（校验合并门禁且拒绝归档运行中）；true 强制停止并删除未合并改动',
+          description: 'false 校验合并门禁；true 强停并删未合并改动',
         },
       },
       additionalProperties: false,
@@ -138,8 +138,7 @@ const TOOLS = [
   },
   {
     name: 'schedule_self_wakeup',
-    description:
-      '为当前会话注册受控的异步自唤醒触发器（仅允许唤醒自身，单会话并发上限 2、累计上限 6 次）；用于释放会话等待发版/节点更新/延迟复验，替代 shell sleep 轮询。',
+    description: '注册本会话异步自唤醒（并发 ≤2、累计 ≤6），替代 sleep 轮询。',
     inputSchema: {
       type: 'object',
       required: ['reason', 'prompt'],
@@ -147,34 +146,34 @@ const TOOLS = [
         mode: {
           type: 'string',
           enum: ['timer', 'node_version'],
-          description: '触发模式：timer（默认，按秒延迟自唤醒）| node_version（监听节点 Broker 版本升级后自动唤醒，支持超时兜底）',
+          description: 'timer(默认) | node_version(监听节点升级)',
         },
         delaySeconds: {
           type: 'number',
-          description: 'timer 模式必填：延迟秒数（30 ~ 86400，最长 24 小时）',
+          description: 'timer 必填：30~86400 秒',
         },
         nodeId: {
           type: 'string',
-          description: 'node_version 模式可选：目标节点 ID（省略表示本机）',
+          description: 'node_version 目标节点 ID（默认本机）',
         },
         expectedMinVersion: {
           type: 'string',
-          description: 'node_version 模式可选：期望最低版本号（省略表示版本发生任意变化即唤醒）',
+          description: '期望最低版本（省略则任意升级即唤醒）',
         },
         timeoutSeconds: {
           type: 'number',
-          description: 'node_version 模式可选：超时兜底秒数（默认 900，范围 60 ~ 86400）',
+          description: 'node_version 超时兜底秒数（默认 900，60~86400）',
         },
-        reason: { type: 'string', description: '等待原因简述' },
-        prompt: { type: 'string', description: '唤醒后交给自己的上下文与生产验证检查清单' },
-        idempotencyKey: { type: 'string', description: '可选幂等键（同键挂起中时复用）' },
+        reason: { type: 'string', description: '等待原因' },
+        prompt: { type: 'string', description: '唤醒后上下文与检查清单' },
+        idempotencyKey: { type: 'string', description: '幂等键' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'list_self_wakeups',
-    description: '列出当前会话挂起及最近的自唤醒触发器与剩余唤醒预算。',
+    description: '列出当前会话自唤醒触发器与剩余预算。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -183,12 +182,12 @@ const TOOLS = [
   },
   {
     name: 'cancel_self_wakeup',
-    description: '取消当前会话挂起的自唤醒触发器（按 triggerId 精准取消，省略则取消当前会话全部挂起自唤醒）。',
+    description: '取消本会话挂起自唤醒（省略 triggerId 则全部取消）。',
     inputSchema: {
       type: 'object',
       properties: {
-        triggerId: { type: 'string', description: '可选：要取消的自唤醒 triggerId' },
-        reason: { type: 'string', description: '可选取消原因' },
+        triggerId: { type: 'string', description: '触发器 ID' },
+        reason: { type: 'string', description: '取消原因' },
       },
       additionalProperties: false,
     },

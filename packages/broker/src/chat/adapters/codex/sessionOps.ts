@@ -8,6 +8,7 @@ import type {
   SetModelRequest,
 } from '../../contracts.js'
 import { isRecord } from '../shared/parse.js'
+import { resolveTaskDeliveryBrief } from '../shared/prompt.js'
 import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
 import { CLIENT_INFO, modeSettings, type CodexSkillEntry } from './helpers.js'
 import type { CodexCatalogManager } from './interactions.js'
@@ -62,6 +63,8 @@ export async function initializeCodexSession(
     }
     const model = host.getModel()
     if (model !== undefined) params.model = model
+    const taskDeliveryBrief = resolveTaskDeliveryBrief(options.runtime)
+    if (taskDeliveryBrief !== undefined) params.developerInstructions = taskDeliveryBrief
 
     const result =
       options.resumeId !== undefined

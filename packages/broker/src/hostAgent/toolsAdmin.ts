@@ -19,9 +19,17 @@ function asBooleanEngineMap(
   return out
 }
 
-/** 构建项目注册与 Skills 订阅源管理控制面工具（全作用域暴露；写操作严禁后台 event Turn）。 */
+/** 构建项目注册与 Skills 订阅源管理控制面工具（Skills 订阅源工具仅向具备写权限的管理节点 / 总控 Bot 暴露；写操作严禁后台 event Turn）。 */
 export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefinition[] {
-  return [
+  const allowSkillSources =
+    backend.canManageSkillSources !== undefined
+      ? backend.canManageSkillSources()
+      : backend.listSkillSources !== undefined ||
+        backend.upsertSkillSource !== undefined ||
+        backend.syncSkillSource !== undefined ||
+        backend.deleteSkillSource !== undefined
+
+  const tools: HostToolDefinition[] = [
     {
       name: 'list_projects',
       description:
@@ -122,6 +130,11 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
         return { text: JSON.stringify(res, null, 2) }
       },
     },
+  ]
+
+  if (!allowSkillSources) return tools
+
+  tools.push(
     {
       name: 'list_skill_sources',
       description:
@@ -287,5 +300,7 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
         return { text: JSON.stringify(res, null, 2) }
       },
     },
-  ]
+  )
+
+  return tools
 }

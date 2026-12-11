@@ -385,7 +385,7 @@ export async function processDeviceEventBatch(
   }
   deps.addPendingSeq(DEVICE_HOST_ID, entry.seq)
   await deps.runEventTurn({
-    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请基于实时状态板自主判断下一步：对已合并且符合安全条件的隔离任务可调用 archive_task(force=false) 回收并标记 resolved；待确认采用显式登记制（任务完成不会自动挂待验收），仅当确需用户验收最终成果、拍板或确认时，才给出简洁汇报并调用 set_task_confirmation_state(state="awaiting_confirmation") 登记待确认摘要，阶段性完成无需登记。`,
+    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。`,
     currentSeq: entry.seq,
     triggerEvents: effectiveEvents,
   })

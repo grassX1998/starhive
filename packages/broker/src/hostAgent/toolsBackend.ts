@@ -1,4 +1,5 @@
 import type {
+  BotKind,
   CronJob,
   HostAgentScope,
   HostAgentStreamEvent,
@@ -64,7 +65,7 @@ export interface CreateToolsBackendDeps {
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
-  botContext?: { id: string; name: string }
+  botContext?: { id: string; kind?: BotKind; name: string }
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -428,6 +429,12 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }),
       deviceWorkspaceReady: true,
     }),
+    canManageSkillSources: () => {
+      if (deps.botContext !== undefined && deps.botContext.kind !== 'starhive') {
+        return false
+      }
+      return deps.getWorkspaceAgentConfig?.()?.canWrite() === true
+    },
     listSkillSources: () => listSkillSourcesAdmin(skillDeps),
     upsertSkillSource: input => upsertSkillSourceAdmin(skillDeps, input),
     syncSkillSource: sourceId => syncSkillSourceAdmin(skillDeps, sourceId),

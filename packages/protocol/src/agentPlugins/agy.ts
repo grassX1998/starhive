@@ -65,7 +65,7 @@ export const AGY_AGENT_PLUGIN: SystemAgentPluginDescriptor<'agy'> = {
     instructions: {
       delivery: 'runtime-append',
       targetDisplay: 'ACP systemPrompt.append',
-      targetFiles: ['AGENTS.md'],
+      targetFiles: [],
       supportsPerAgentAppend: true,
     },
     skills: {

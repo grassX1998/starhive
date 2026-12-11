@@ -270,11 +270,11 @@ function renderOpencodeConfig(context: RenderContext): RenderedEngine {
   )
   if (instructions.length > 0) {
     files.push({
-      path: 'AGENTS.md',
+      path: 'instructions.md',
       data: Buffer.from(`${instructions}\n`, 'utf8'),
       executable: false,
     })
-    json.instructions = [`${configDir}/AGENTS.md`]
+    json.instructions = [`${configDir}/instructions.md`]
   }
 
   const enabledMcp = mergeBuiltinMcpServers(
