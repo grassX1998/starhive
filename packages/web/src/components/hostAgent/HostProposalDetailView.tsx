@@ -1,0 +1,201 @@
+import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  type EngineName,
+  type HostProposal,
+} from '@starhive/protocol'
+import { useState, type ReactNode } from 'react'
+
+import { basename, KIND_LABEL } from '../../copy'
+import { MarkdownView } from '../chat/MarkdownView'
+import styles from './HostWorkspace.module.css'
+
+const ENGINES: readonly EngineName[] = ENGINE_NAMES
+
+export interface HostProposalDetailViewProps {
+  deviceId: string
+  proposal: HostProposal | undefined
+  disabled: boolean
+  testId?: string
+  onOpenFile?: (path: string, line?: number, projectPath?: string) => void
+  loadImage?: (path: string, mimeType: string) => Promise<string>
+  onApproveProposal: (
+    proposalId: string,
+    opts: { userNote?: string; engine?: EngineName },
+  ) => Promise<boolean | void>
+  onRejectProposal: (
+    proposalId: string,
+    opts: { reason?: string; dismissPermanently: boolean },
+  ) => Promise<boolean | void>
+}
+
+/**
+ * 提案完整审阅详情视图（`HostCanvasView` 右侧画布与 Scenario Bot 居中模态弹窗共享）：
+ * 展示核心摘要、背景与诊断上下文、拟定修改方案、预计涉及文件、验证计划，以及引擎选择/派发/驳回操作栏。
+ */
+export function HostProposalDetailView(props: HostProposalDetailViewProps): ReactNode {
+  const [propNotes, setPropNotes] = useState<Record<string, string>>({})
+  const [propEngines, setPropEngines] = useState<Record<string, EngineName>>({})
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  const prop = props.proposal
+  if (prop === undefined) {
+    return (
+      <div className={styles.docShell}>
+        <div className={styles.emptyCard}>该提案已不存在或已被处理。</div>
+      </div>
+    )
+  }
+
+  const propBaseDir = prop.scope.kind === 'project' ? prop.scope.projectPath : undefined
+  const mdProps = {
+    imageCacheScope: props.deviceId,
+    ...(propBaseDir !== undefined ? { baseDir: propBaseDir } : {}),
+    ...(props.onOpenFile !== undefined
+      ? { onOpenFile: (path: string, line?: number) => props.onOpenFile?.(path, line, propBaseDir) }
+      : {}),
+    ...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {}),
+  }
+  const engine = propEngines[prop.id] ?? prop.suggestedEngine ?? DEFAULT_ENGINE
+  const busy = props.disabled || busyId === prop.id
+
+  return (
+    <div
+      className={styles.docShell}
+      data-testid={props.testId ?? `host-canvas-proposal-${prop.id}`}
+    >
+      <div className={styles.docHead}>
+        <div>
+          <h2 className={styles.docTitle}>{prop.title}</h2>
+          <div className={styles.docSub}>
+            <span
+              className={`${styles.pill} ${prop.status === 'pending' ? styles.pillWarn : styles.pillOk}`}
+            >
+              {prop.status === 'pending' ? '待审提案' : prop.status}
+            </span>
+            <span className={styles.pill}>
+              {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备全局'}
+            </span>
+            <span className={styles.pill}>{prop.severity}</span>
+            <span className={styles.pill}>{prop.category}</span>
+          </div>
+        </div>
+      </div>
+
+      <div className={styles.docSec}>
+        <h4 className={styles.docSecTitle}>核心摘要</h4>
+        <MarkdownView text={prop.summary} {...mdProps} />
+      </div>
+
+      <div className={styles.docSec}>
+        <h4 className={styles.docSecTitle}>背景与诊断上下文</h4>
+        <MarkdownView text={prop.context} {...mdProps} />
+      </div>
+
+      <div className={styles.docSec}>
+        <h4 className={styles.docSecTitle}>拟定修改方案</h4>
+        <MarkdownView text={prop.proposedPlan} {...mdProps} />
+      </div>
+
+      {prop.affectedFiles.length > 0 ? (
+        <div className={styles.docSec}>
+          <h4 className={styles.docSecTitle}>预计涉及文件（{prop.affectedFiles.length}）</h4>
+          <ul className={styles.fileList}>
+            {prop.affectedFiles.map(file => (
+              <li key={file}>
+                {props.onOpenFile !== undefined ? (
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
+                    style={{ padding: 0, height: 'auto' }}
+                    onClick={() => props.onOpenFile?.(file, undefined, propBaseDir)}
+                  >
+                    <span className={styles.codeInline}>{file}</span>
+                  </button>
+                ) : (
+                  <span className={styles.codeInline}>{file}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {prop.verificationPlan ? (
+        <div className={styles.docSec}>
+          <h4 className={styles.docSecTitle}>验证计划</h4>
+          <MarkdownView text={prop.verificationPlan} {...mdProps} />
+        </div>
+      ) : null}
+
+      {prop.status === 'pending' ? (
+        <div className={styles.actionDock}>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>拍板派发隔离 Worktree 任务</div>
+          <div className={styles.actionRow}>
+            <select
+              aria-label="选择执行引擎"
+              className={styles.selectSm}
+              value={engine}
+              disabled={busy}
+              onChange={e =>
+                setPropEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
+              }
+            >
+              {ENGINES.map(eng => (
+                <option key={eng} value={eng}>
+                  执行引擎：{KIND_LABEL[eng] ?? eng}
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="补充约束或驳回原因"
+              className={styles.inputSm}
+              placeholder="可选：补充约束条件或驳回原因…"
+              value={propNotes[prop.id] ?? ''}
+              disabled={busy}
+              onChange={e => setPropNotes(prev => ({ ...prev, [prop.id]: e.target.value }))}
+            />
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnDanger}`}
+              disabled={busy}
+              onClick={async () => {
+                setBusyId(prop.id)
+                try {
+                  const reason = propNotes[prop.id]?.trim()
+                  await props.onRejectProposal(prop.id, {
+                    dismissPermanently: true,
+                    ...(reason ? { reason } : {}),
+                  })
+                } finally {
+                  setBusyId(null)
+                }
+              }}
+            >
+              驳回并忽略
+            </button>
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnPri}`}
+              disabled={busy}
+              onClick={async () => {
+                setBusyId(prop.id)
+                try {
+                  const userNote = propNotes[prop.id]?.trim()
+                  await props.onApproveProposal(prop.id, {
+                    engine,
+                    ...(userNote ? { userNote } : {}),
+                  })
+                } finally {
+                  setBusyId(null)
+                }
+              }}
+            >
+              确认派发执行
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}

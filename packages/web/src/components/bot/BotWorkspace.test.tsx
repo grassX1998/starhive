@@ -801,4 +801,180 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(screen.queryByTestId('bot-subtask-modal')).toBeNull()
     expect(document.body.style.overflow).toBe('')
   })
+
+  it('点击右侧「待审提案」卡片弹出居中审阅弹窗，支持文件预览、确认派发与驳回', async () => {
+    const rootDevice = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
+    const proxyBot = makeScenarioBot({
+      id: 'bot:scn_proxy',
+      name: 'Proxy Ops',
+      hostDeviceId: 'root-node',
+      scope: { mode: 'scoped', deviceIds: ['root-node'] },
+    })
+    const proj: Project = { deviceId: 'root-node', path: '/srv/caddy', addedAt: '2026-12-09T00:00:00Z' }
+    const summary: HostAgentSummary = {
+      hostId: 'bot:scn_proxy',
+      scope: { kind: 'device' },
+      title: 'Proxy Ops',
+      turnState: 'idle',
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      pendingProposalsCount: 2,
+      enabledCronsCount: 1,
+      compression: {
+        estimatedTokens: 200,
+        softBudgetTokens: 14000,
+        hardBudgetTokens: 24000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 1,
+      updatedAt: '2026-12-10T05:00:00.000Z',
+    }
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-10T05:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      pendingProposalsCount: 2,
+      enabledCronsCount: 1,
+    }
+    const proposals = [
+      {
+        id: 'prop-tls-1',
+        hostId: 'bot:scn_proxy',
+        scope: { kind: 'project' as const, projectPath: '/srv/caddy' },
+        status: 'pending' as const,
+        severity: 'high' as const,
+        category: 'security',
+        title: '修复 Caddy TLS 1.2 弱套件配置',
+        summary: '巡检发现 Caddyfile 仍启用旧密码套件。',
+        context: '扫描 443 端口时检测到 TLS_RSA_WITH_AES_128_CBC_SHA。',
+        proposedPlan: '在 Caddyfile 中限制为 TLS 1.3 并重载服务。',
+        affectedFiles: ['Caddyfile'],
+        verificationPlan: '运行 caddy validate && openssl s_client 校验。',
+        suggestedEngine: 'codex' as const,
+        createdAt: '2026-12-10T05:00:00.000Z',
+        updatedAt: '2026-12-10T05:00:00.000Z',
+      },
+      {
+        id: 'prop-log-2',
+        hostId: 'bot:scn_proxy',
+        scope: { kind: 'project' as const, projectPath: '/srv/caddy' },
+        status: 'pending' as const,
+        severity: 'low' as const,
+        category: 'ops',
+        title: '收敛访问日志轮转保留天数',
+        summary: '日志保留 90 天占用过多磁盘。',
+        context: '磁盘使用率达到 78%。',
+        proposedPlan: '将 log roll_keep 调整为 14 天。',
+        affectedFiles: [],
+        createdAt: '2026-12-10T05:01:00.000Z',
+        updatedAt: '2026-12-10T05:01:00.000Z',
+      },
+    ]
+
+    const approveProposal = vi.fn(async () => ({ taskChatId: 'task-tls-fix' }))
+    const rejectProposal = vi.fn(async () => ({}))
+    const connection = {
+      bot: {
+        listSummaries: vi.fn(async () => ({ summaries: { 'bot:scn_proxy': summary }, offlineBotIds: [] })),
+        get: vi.fn(async () => ({ summary, board, memory: '', projectMemories: {}, models: [] })),
+        configure: vi.fn(async () => ({ summary })),
+        subscribe: vi.fn(async () => ({
+          hostId: 'bot:scn_proxy',
+          summary,
+          board,
+          entries: [],
+          hasMore: false,
+          queue: [],
+        })),
+        unsubscribe: vi.fn(async () => ({})),
+        history: vi.fn(async () => ({ hostId: 'bot:scn_proxy', entries: [], hasMore: false })),
+        listProposals: vi.fn(async () => ({ proposals })),
+        approveProposal,
+        rejectProposal,
+        listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
+        listFlows: vi.fn(async () => ({ flows: [], recentRuns: [] })),
+      },
+      subscribe: () => () => undefined,
+      statFile: vi.fn(async () => ({
+        type: 'file',
+        isBinary: false,
+        size: 32,
+        sha256: 'sha-caddy',
+      })),
+      readFile: vi.fn(async () => ({
+        content: ':443 {\n  tls internal\n}\n',
+        totalSize: 32,
+      })),
+    } as unknown as UiConnection
+
+    render(
+      <BotWorkspace
+        bot={proxyBot}
+        allBots={[proxyBot]}
+        tags={emptyTags}
+        devices={[rootDevice]}
+        projects={[proj]}
+        connection={connection}
+        connectionOpen
+        canWrite
+        sidebarVisible
+        onShowSidebar={vi.fn()}
+        onOpenUpdates={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 点击右侧「待审提案」卡片 -> 弹出居中模态审阅弹窗
+    const propCard = await screen.findByTestId('host-proposal-card-prop-tls-1')
+    fireEvent.click(propCard)
+    const modal = await screen.findByTestId('bot-proposal-modal')
+    expect(modal).toHaveAttribute('role', 'dialog')
+    expect(modal).toHaveAttribute('aria-modal', 'true')
+    expect(within(modal).getByText('修复 Caddy TLS 1.2 弱套件配置')).toBeTruthy()
+    expect(within(modal).getByText(/在 Caddyfile 中限制为 TLS 1.3/)).toBeTruthy()
+
+    // 2. 点击预计涉及文件 -> 叠开文档预览弹窗，按一次 Esc 仅关闭文档预览
+    fireEvent.click(within(modal).getByRole('button', { name: 'Caddyfile' }))
+    const docModal = await screen.findByTestId('host-agent-file-preview-modal')
+    expect(docModal).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
+    expect(screen.getByTestId('bot-proposal-modal')).toBeTruthy()
+
+    // 3. 填写补充约束并点击「确认派发执行」 -> 调用 bot.approveProposal 并自动关闭弹窗
+    fireEvent.change(within(modal).getByLabelText('补充约束或驳回原因'), {
+      target: { value: '保留向后兼容日志' },
+    })
+    fireEvent.click(within(modal).getByRole('button', { name: '确认派发执行' }))
+    await waitFor(() =>
+      expect(approveProposal).toHaveBeenCalledWith('bot:scn_proxy', {
+        proposalId: 'prop-tls-1',
+        engine: 'codex',
+        userNote: '保留向后兼容日志',
+      }),
+    )
+    await waitFor(() => expect(screen.queryByTestId('bot-proposal-modal')).toBeNull())
+
+    // 4. 点击第二条提案并点击「驳回并忽略」 -> 调用 bot.rejectProposal 并关闭弹窗
+    fireEvent.click(screen.getByTestId('host-proposal-card-prop-log-2'))
+    const modal2 = await screen.findByTestId('bot-proposal-modal')
+    fireEvent.change(within(modal2).getByLabelText('补充约束或驳回原因'), {
+      target: { value: '审计合规要求保留 90 天' },
+    })
+    fireEvent.click(within(modal2).getByRole('button', { name: '驳回并忽略' }))
+    await waitFor(() =>
+      expect(rejectProposal).toHaveBeenCalledWith('bot:scn_proxy', {
+        proposalId: 'prop-log-2',
+        dismissPermanently: true,
+        reason: '审计合规要求保留 90 天',
+      }),
+    )
+    await waitFor(() => expect(screen.queryByTestId('bot-proposal-modal')).toBeNull())
+  })
 })

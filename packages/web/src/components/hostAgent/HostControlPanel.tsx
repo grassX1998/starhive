@@ -458,9 +458,18 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 {pendingProposals.map(prop => (
                   <div
                     key={prop.id}
+                    data-testid={`host-proposal-card-${prop.id}`}
+                    role="button"
+                    tabIndex={0}
                     className={`${styles.taskRow} ${props.activeCanvasId === `proposal:${prop.id}` ? styles.taskRowSel : ''}`}
                     style={{ cursor: 'pointer' }}
                     onClick={() => props.onInspectProposal?.(prop.id)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        props.onInspectProposal?.(prop.id)
+                      }
+                    }}
                   >
                     <div className={styles.rowTop}>
                       <span className={styles.rowTitle} title={prop.title}>
