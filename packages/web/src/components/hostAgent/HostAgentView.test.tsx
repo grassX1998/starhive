@@ -537,6 +537,13 @@ describe('HostAgentView', () => {
             source: 'proposal.created',
             summary: '新自动化提案 prop-1：优化缓存策略',
           },
+          {
+            seq: 4,
+            at: '2026-12-03T08:09:20.000Z',
+            kind: 'system_event' as const,
+            source: 'task.auto_archived',
+            summary: '任务「每日代码巡检」(cron-scout-1) 为定时巡检任务（提案巡检）且无未合并改动，静置宽限期满已由 0-Token 规则自动安全归档回收 Worktree',
+          },
         ],
         hasMore: false,
       }),
@@ -561,6 +568,8 @@ describe('HostAgentView', () => {
     expect(strip.textContent).not.toContain('[task.completed]')
     expect(strip.textContent).toContain('已完成')
     expect(strip.textContent).toContain('新提案')
+    expect(strip.textContent).toContain('已自动回收')
+    expect(strip.textContent).toContain('每日代码巡检')
 
     // 2. 运行态且尚未吐字时依然显示「正在思考…」提示
     expect(screen.getByTestId('host-agent-streaming').textContent).toContain('正在思考…')
