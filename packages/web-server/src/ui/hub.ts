@@ -7,6 +7,7 @@ import {
   hasEnginesV2,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
+  hasHostAgentRemoteV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasMeshV1,
@@ -18,6 +19,7 @@ import {
   projectDeviceSummaryWithoutMesh,
   projectDeviceSummaryWithoutSystemEngines,
   projectHostAgentEventWithoutProjectVcsV1,
+  projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
   projectLegacyDeviceStatusBody,
   projectLegacyDeviceSummary,
@@ -350,6 +352,9 @@ export class MeshUiHub {
         : projectHostAgentEventWithoutV2(body)
       if (!hasHostAgentProjectVcsV1(conn.features)) {
         projected = projectHostAgentEventWithoutProjectVcsV1(projected)
+      }
+      if (!hasHostAgentRemoteV1(conn.features)) {
+        projected = projectHostAgentEventWithoutRemoteV1(projected)
       }
       this.sendEvent(conn, 'hostAgent.event', { deviceId, ...projected })
     }

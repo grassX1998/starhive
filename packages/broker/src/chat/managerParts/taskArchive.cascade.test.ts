@@ -412,4 +412,105 @@ describe('Task/Chat cascade archiving timeout budget, warning reporting, and mai
     expect(parentAfter?.archived).toBe(true)
     expect(parentAfter?.worktree?.cleanedAt).toBeDefined()
   })
+
+  it('marks non-git completed subtask snapshot as merged:true when cascading archive from parent git task', async () => {
+    const tmpBase = await mkdtemp(join(tmpdir(), 'starhive-archive-completed-sub-'))
+    dirs.push(tmpBase)
+    const root = join(tmpBase, 'broker')
+    await mkdir(root, { recursive: true })
+
+    const parentId = 'parentgit001'
+    const childId = 'childnongit1'
+    const wtParent = join(tmpBase, 'wt-parent')
+    await mkdir(wtParent, { recursive: true })
+    await ensureChatDir(root, parentId)
+
+    await writeChatMeta(root, {
+      chatId: parentId,
+      engine: 'claude',
+      cwd: wtParent,
+      mode: 'default',
+      kind: 'task',
+      projectPath: join(tmpBase, 'repo'),
+      worktree: { path: wtParent, branch: 'task/parent', baseBranch: 'main', managed: true },
+      subtasks: [
+        {
+          linkId: 'sub_nongit',
+          target: { nodeId: 'node-b', chatId: childId, projectPath: '/remote/nongit' },
+          relation: 'subtask',
+          goal: 'non-git completed subtask',
+          idempotencyKey: 'ng1',
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      ],
+      createdAt: '2026-12-11T00:00:00.000Z',
+      updatedAt: '2026-12-11T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const ctx = {
+      root,
+      selfNodeId: 'node-a',
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      now: () => new Date('2026-12-11T01:00:00.000Z'),
+      sink: { sendEvent: () => true },
+      launcher: { ensure: vi.fn(), stop: vi.fn(async () => undefined), isAlive: vi.fn(async () => false) },
+      git: {
+        status: vi.fn(async () => ({})),
+        mergeCheck: vi.fn(async () => ({ isAncestor: true, dirtyFiles: 0, unpushedCommits: 0, headSha: 'abc' })),
+        worktreeRemove: vi.fn(async () => undefined),
+        branchDelete: vi.fn(async () => undefined),
+      },
+      env: {},
+      setupScriptTimeoutMs: 5_000,
+      archiveRemoteCheckTimeoutMs: 1_000,
+      isStopping: () => false,
+      systemEnginesAllowed: () => true,
+      lazyEventsAllowed: () => true,
+      tasksAllowed: () => true,
+      callClusterNode: vi.fn(async () => ({
+        archived: true,
+        reason: 'completed',
+        cleanup: { worktreeRemoved: false, branchDeleted: false, terminalsKilled: 0, sharedByOthers: false },
+      })),
+      notifyChatsChanged: vi.fn(),
+      runtimes: new Map(),
+      listSummaryCache: new Map(),
+      withCwdLock: async <T>(_cwd: string, fn: () => Promise<T>) => fn(),
+      runtimeFor: (chatId: string) => ({ chatId, connected: false, stopping: false }) as never,
+      resolveChatCwd: async (cwd: string) => cwd,
+      allocateChatId: async () => 'unused000003',
+      requireMeta: async (chatId: string) => {
+        const meta = await readChatMeta(root, chatId)
+        if (meta === null) throw new Error(`missing ${chatId}`)
+        return meta
+      },
+      closeServer: vi.fn(async () => undefined),
+      ensureServer: vi.fn(async () => undefined),
+      waitForConnection: vi.fn(async () => undefined),
+      waitForAttach: vi.fn(async () => undefined),
+      recoverAfterHostDeath: vi.fn(async () => undefined),
+      ensureHost: vi.fn(),
+      recycleIfStale: vi.fn(async () => undefined),
+      requestHost: vi.fn(async () => ({})),
+      emit: vi.fn(),
+      handleLiveEvent: vi.fn(),
+    } as unknown as ChatManagerOpsContext
+
+    const { archiveTaskInternal } = await import('./taskArchive.js')
+    await archiveTaskInternal(
+      { ctx, closeChatInternal: async () => undefined },
+      { chatId: parentId, force: false },
+    )
+
+    const parentAfter = await readChatMeta(root, parentId)
+    expect(parentAfter?.archived).toBe(true)
+    expect(parentAfter?.subtasks?.[0]?.snapshot).toMatchObject({
+      archived: true,
+      merged: true,
+    })
+  })
 })

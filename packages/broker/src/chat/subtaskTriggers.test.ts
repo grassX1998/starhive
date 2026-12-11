@@ -406,19 +406,30 @@ describe('P0/P1 Subtask 自动唤醒、受信任自愈通道与受控自唤醒�
         }),
       ).rejects.toThrow(/上限（2）/)
 
-      // 4) 人工介入自动清理挂起自唤醒
+      // 4) 人工介入自动清理挂起自唤醒（cancelled 后同 idempotencyKey 允许重新预约）
       const cancelledByUser = cleanupSelfWakeupsOnUserActivity(triggerBackend, parentId)
       expect(cancelledByUser.sort()).toEqual([t1.triggerId, t2.triggerId].sort())
 
-      // 5) 累计预算上限 6 次校验
+      // 5) 累计预算上限 6 次校验 + 已终态 idempotencyKey 复用报错（不返回伪成功）
       for (let i = 0; i < 6; i += 1) {
         await callSubtaskIpc(ipc.socketPath, parentToken, 'schedule_self_wakeup', {
           delaySeconds: 60,
           reason: `第 ${i + 1} 次检查`,
           prompt: `check-${i + 1}`,
+          ...(i === 0 ? { idempotencyKey: 'daily-check' } : {}),
         })
         nowMs += 65_000
         await engine.tick()
+        if (i === 0) {
+          await expect(
+            callSubtaskIpc(ipc.socketPath, parentToken, 'schedule_self_wakeup', {
+              delaySeconds: 60,
+              reason: '重复使用已触发 key',
+              prompt: 'should conflict',
+              idempotencyKey: 'daily-check',
+            }),
+          ).rejects.toThrow(/已被历史自唤醒.*占用/)
+        }
       }
       expect(woken).toHaveLength(6)
       expect(woken.every(w => w.chatId === parentId)).toBe(true)
