@@ -1,22 +1,9 @@
 import {
-  isTargetInBotScope,
-  type BotDefinition,
-  type BotTagsRecord,
-  type CronJob,
-  type CronJobUpsertInput,
-  type CronRunRecord,
-  type DeviceSummary,
-  type HostAgentPendingDecision,
-  type HostAgentReplyContext,
-  type HostAgentStateBoard,
-  type HostAgentTaskConfirmation,
-  type HostAgentTaskDigest,
-  type HostProposal,
-  type Project,
-  type ScenarioFlow,
-  type ScenarioFlowRunRecord,
-  type ScenarioFlowUpsertInput,
-  type SessionReviewSuggestion,
+  isTargetInBotScope, type BotDefinition, type BotTagsRecord, type CronJob,
+  type CronJobUpsertInput, type CronRunRecord, type DeviceSummary, type HostAgentPendingDecision,
+  type HostAgentReplyContext, type HostAgentStateBoard, type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
+  type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -49,18 +36,12 @@ export function filterBotDispatchedSubtasks(
   board: HostAgentStateBoard | null,
   botId: string,
 ): BotScopedSubtasks {
-  if (board === null) {
-    return { tasks: [], decisions: [], confirmations: [] }
-  }
+  if (board === null) return { tasks: [], decisions: [], confirmations: [] }
   const tasks = board.activeTasks.filter(task => task.orchestrator?.botId === botId)
-  if (tasks.length === 0) {
-    return { tasks: [], decisions: [], confirmations: [] }
-  }
+  if (tasks.length === 0) return { tasks: [], decisions: [], confirmations: [] }
   const chatIds = new Set(tasks.map(task => task.chatId))
   const decisions = board.pendingDecisions.filter(d => chatIds.has(d.chatId))
-  const confirmations = (board.pendingTaskConfirmations ?? []).filter(c =>
-    chatIds.has(c.taskRef.chatId),
-  )
+  const confirmations = (board.pendingTaskConfirmations ?? []).filter(c => chatIds.has(c.taskRef.chatId))
   return { tasks, decisions, confirmations }
 }
 
@@ -616,20 +597,12 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             })()
           ) : (
             <BotRightCanvasOverview
-              bot={bot}
-              allBots={allBots}
-              devices={devices}
-              scopedProjects={scopedProjects}
-              taskCount={taskCount}
-              attentionCount={attentionCount}
-              enabledCronsCount={enabledCronsCount}
-              flowCount={flowCount}
+              bot={bot} allBots={allBots} devices={devices} scopedProjects={scopedProjects}
+              taskCount={taskCount} attentionCount={attentionCount}
+              enabledCronsCount={enabledCronsCount} flowCount={flowCount}
               canWrite={props.canWrite ?? true}
               onOpenCrons={() => setActiveCanvas('crons')}
-              onOpenScope={() => {
-                props.onSideTabChange('scope')
-                if (treeCollapsed) props.onShowTree()
-              }}
+              onOpenScope={() => { props.onSideTabChange('scope'); if (treeCollapsed) props.onShowTree() }}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
