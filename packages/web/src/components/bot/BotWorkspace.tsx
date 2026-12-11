@@ -105,6 +105,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
+  const [inspectedProposalId, setInspectedProposalId] = useState<string | null>(null)
+  useEffect(() => setInspectedProposalId(null), [bot.id])
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -529,6 +531,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onOpenUpdates={props.onOpenUpdates}
               onOpenFile={(path, line) => preview.openFile(path, line)}
               onOpenTask={handleInspectTask}
+              onInspectProposal={setInspectedProposalId}
               onOpenProject={(projectPath, nodeId) => {
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, {
                   botId: bot.id,
@@ -591,6 +594,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}
               onInspectTask={chatId => handleInspectTask(chatId)}
+              onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined
                 ? { onArchiveTask: handleArchiveTask }
@@ -613,6 +617,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
       <BotWorkspaceModals
         connection={connection}
+        adaptedConnection={adaptedConn}
         connectionOpen={connectionOpen}
         canWrite={props.canWrite}
         hostDeviceId={bot.hostDeviceId}
@@ -621,8 +626,12 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         devices={devices}
         subtaskList={subtasks.tasks}
         board={session.board}
+        proposals={session.proposals}
+        busyAction={session.busyAction}
+        runAction={session.runAction}
         {...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {})}
         inspectedTaskRef={inspectedTaskRef}
+        inspectedProposalId={inspectedProposalId}
         filePreview={preview}
         onReloadBoard={session.reloadAll}
         onFocusDecision={triggerFocusDecision}
@@ -631,6 +640,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onEnterTask={handleEnterTask}
         {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
         onCloseTask={() => setInspectedTaskRef(null)}
+        onCloseProposal={() => setInspectedProposalId(null)}
         onToast={onToast}
       />
     </section>
