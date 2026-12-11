@@ -4,7 +4,6 @@
  *  Command/argument conventions follow microsoft/vscode `extensions/git/src/git.ts`.
  *--------------------------------------------------------------------------------------------*/
 
-import { execFile } from 'node:child_process'
 import { lstat, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -41,6 +40,12 @@ import {
   parseStatus,
 } from './parser.js'
 import { createGitRemoteOps } from './remoteOps.js'
+import {
+  locateGitBinary,
+  mergePathIntoEnv,
+  type LocatedGit,
+  type WindowsRegistryPathReader,
+} from './locate.js'
 import {
   createGitLocalOps,
   type GitDirectoryInspection,
@@ -86,6 +91,10 @@ export interface GitManagerOptions {
   onBranchChanged?: (root: string, branch: string | null) => Promise<void> | void
   /** scm.v1：为 fetch / push 解析一次性认证与代理覆盖。 */
   resolveGitAuth?: (repoRoot: string, remoteName?: string) => Promise<ResolvedGitAuth | null>
+  /** 可选：自定义 Windows 注册表 PATH 读取（默认读取 HKLM/HKCU；测试可注入）。 */
+  readWindowsRegistryPath?: WindowsRegistryPathReader
+  /** 可选：覆盖 Windows 常见 Git 安装目录（测试可注入）。 */
+  windowsCommonGitDirs?: readonly string[]
 }
 
 export interface GitManager {
@@ -131,15 +140,11 @@ interface ExecResult {
   stderr: string
 }
 
-function shellOf(env: NodeJS.ProcessEnv): string {
-  return env.SHELL !== undefined && env.SHELL.length > 0 ? env.SHELL : '/bin/sh'
-}
-
 /**
  * git 服务。
  *
- * - git 绝对路径经登录 shell 解析一次后缓存，之后直接 execFile（避免每次拉 shell、
- *   也避免 shell rc 污染 stdout）。
+ * - git 绝对路径按平台解析（POSIX 经登录 shell，Windows 依次探测进程 PATH、注册表最新 PATH 与常见安装目录），
+ *   命中后缓存，失败不缓存以支持运行中安装 Git 后免重启自动恢复。
  * - 只读命令加 GIT_OPTIONAL_LOCKS=0；写命令按仓库根串行互斥。
  * - index.lock 错误映射 CONFLICT，绝不删除锁文件。
  */
@@ -154,38 +159,31 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   const worktreesDir = options.worktreesDir ?? join(home, '.starhive-worktrees')
   const fetchTimeoutMs = 60_000
 
-  let gitPath: string | null = null
-  let locating: Promise<string> | null = null
+  let locatedGit: LocatedGit | null = null
+  let locating: Promise<LocatedGit> | null = null
   const repoLocks = new KeyedLock()
 
-  function locateGit(): Promise<string> {
-    if (gitPath !== null) return Promise.resolve(gitPath)
+  function locateGit(): Promise<LocatedGit> {
+    if (locatedGit !== null) return Promise.resolve(locatedGit)
     if (locating !== null) return locating
-    locating = new Promise<string>((resolvePromise, reject) => {
-      execFile(
-        shellOf(env),
-        ['-lc', 'command -v git'],
-        { env, timeout: locateTimeoutMs, killSignal: 'SIGKILL', encoding: 'utf8' },
-        (error, stdout) => {
-          if (error !== null) {
-            reject(new GitError('SERVICE_UNAVAILABLE', '设备上未安装 git（登录 shell 中找不到）'))
-            return
-          }
-          const found = stdout
-            .split('\n')
-            .map(line => line.trim())
-            .find(line => line.length > 0)
-          if (found === undefined) {
-            reject(new GitError('SERVICE_UNAVAILABLE', '设备上未安装 git（登录 shell 中找不到）'))
-            return
-          }
-          gitPath = found
-          resolvePromise(found)
-        },
-      )
-    }).finally(() => {
-      locating = null
+    locating = locateGitBinary({
+      env,
+      platform,
+      timeoutMs: locateTimeoutMs,
+      ...(options.readWindowsRegistryPath !== undefined
+        ? { readWindowsRegistryPath: options.readWindowsRegistryPath }
+        : {}),
+      ...(options.windowsCommonGitDirs !== undefined
+        ? { windowsCommonGitDirs: options.windowsCommonGitDirs }
+        : {}),
     })
+      .then(result => {
+        locatedGit = result
+        return result
+      })
+      .finally(() => {
+        locating = null
+      })
     return locating
   }
 
@@ -195,21 +193,31 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     exec: GitExecOptions = {},
   ): Promise<{ stdout: Buffer; stderr: string; exitCode: number | null }> {
     if (exec.signal?.aborted) throw new GitError('BAD_REQUEST', 'git 操作已取消')
-    const binary = await locateGit()
+    const located = await locateGit()
     if (exec.signal?.aborted) throw new GitError('BAD_REQUEST', 'git 操作已取消')
     const write = exec.write === true
-    return runGitChild({
-      binary,
-      args: ['-c', 'core.quotepath=false', ...args],
-      cwd: root,
-      env: buildGitEnv(env, platform, !write, exec.envOverrides),
-      platform,
-      timeoutMs: exec.timeoutMs ?? (write ? writeTimeoutMs : readTimeoutMs),
-      maxOutputBytes: exec.maxOutputBytes ?? READ_MAX_OUTPUT_BYTES,
-      ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
-      ...(exec.redactSecretsList !== undefined ? { redactSecretsList: exec.redactSecretsList } : {}),
-      logger,
-    })
+    const childBaseEnv =
+      located.extraPathDirs.length > 0 ? mergePathIntoEnv(env, platform, located.extraPathDirs) : env
+    try {
+      return await runGitChild({
+        binary: located.binary,
+        args: ['-c', 'core.quotepath=false', ...args],
+        cwd: root,
+        env: buildGitEnv(childBaseEnv, platform, !write, exec.envOverrides),
+        platform,
+        timeoutMs: exec.timeoutMs ?? (write ? writeTimeoutMs : readTimeoutMs),
+        maxOutputBytes: exec.maxOutputBytes ?? READ_MAX_OUTPUT_BYTES,
+        ...(exec.signal !== undefined ? { signal: exec.signal } : {}),
+        ...(exec.redactSecretsList !== undefined ? { redactSecretsList: exec.redactSecretsList } : {}),
+        logger,
+      })
+    } catch (error) {
+      // 若已缓存的 git 可执行文件被移除或路径失效，清除正缓存以便下次重新探测。
+      if (error instanceof GitError && error.code === 'SERVICE_UNAVAILABLE') {
+        locatedGit = null
+      }
+      throw error
+    }
   }
 
   async function execGit(
@@ -546,7 +554,10 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     execGit,
     execGitWithStatus,
     runRead,
-    getBaseEnv: () => env,
+    getBaseEnv: () =>
+      locatedGit !== null && locatedGit.extraPathDirs.length > 0
+        ? mergePathIntoEnv(env, platform, locatedGit.extraPathDirs)
+        : env,
     fetchTimeoutMs,
     ...(options.resolveGitAuth !== undefined ? { resolveGitAuth: options.resolveGitAuth } : {}),
     createError: (code, message) => new GitError(code, message),
