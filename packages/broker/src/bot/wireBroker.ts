@@ -61,7 +61,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   const registry = new WorkspaceBotRegistryService(input.workspace)
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
 
-  const manager = new BotManager({
+  const manager: BotManager = new BotManager({
     brokerRoot: input.root,
     selfDeviceId: input.selfDeviceId,
     hostname: input.hostname,
@@ -82,7 +82,10 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           description: bot.description,
           personaPrompt: bot.personaPrompt,
           hostDeviceId: bot.hostDeviceId,
+          scope: bot.scope,
+          getBotTags: () => registry.readTagsRecord(),
         },
+        getBotCollaboration: () => manager.getCollaborationBridge(),
         listActiveScenarioBotIds: () =>
           new Set(
             registry

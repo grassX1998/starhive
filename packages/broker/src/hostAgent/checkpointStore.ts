@@ -68,6 +68,8 @@ const VALID_EVENT_SOURCES = new Set<HostControlEvent['source']>([
   'proposal.created',
   'cron.failed',
   'cron.reported',
+  'trigger.fired',
+  'bot.delegation_completed',
 ])
 
 const VALID_INTERRUPT_REASONS = new Set<HostTurnInterruptReason>([

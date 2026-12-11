@@ -61,7 +61,7 @@ export interface HostAgentMetaRecord {
 
 export interface ArchiveDigestRecord {
   at: string
-  kind: 'task' | 'proposal' | 'cron'
+  kind: 'task' | 'proposal' | 'cron' | 'bot_delegation'
   refId: string
   line: string
   projectPath?: string
@@ -266,7 +266,7 @@ export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | 
   if (
     typeof at !== 'string' ||
     at.length === 0 ||
-    (kind !== 'task' && kind !== 'proposal' && kind !== 'cron') ||
+    (kind !== 'task' && kind !== 'proposal' && kind !== 'cron' && kind !== 'bot_delegation') ||
     typeof refId !== 'string' ||
     refId.length === 0 ||
     typeof line !== 'string'

@@ -1,4 +1,5 @@
 import {
+  isTargetAllowedForBot,
   isTargetInBotScope,
   type BotDefinition,
   type BotTagsRecord,
@@ -125,7 +126,7 @@ async function execCheckOnDevice(
   signal: AbortSignal,
 ): Promise<FlowRemoteCheckResponse> {
   const tags = deps.getTags()
-  if (!isTargetInBotScope(bot, { deviceId }, tags)) {
+  if (!isTargetAllowedForBot(bot, { deviceId }, tags)) {
     throw new Error(`device ${deviceId} is outside bot ${bot.id} scope`)
   }
   if (deviceId === deps.selfDeviceId) {

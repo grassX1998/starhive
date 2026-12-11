@@ -67,6 +67,8 @@ export const botScopeSchema = z
     projects: z.array(botProjectRefSchema).max(500).optional(),
     tags: z.array(botTagSchema).max(64).optional(),
     excludeProjects: z.array(botProjectRefSchema).max(200).optional(),
+    /** 显式开启后才对控制面操作按 scope 执行硬拦截；默认 false/省略时 scope 仅作聚焦上下文与路由偏好提示。 */
+    enforceScope: z.boolean().optional(),
   })
   .strict()
 export type BotScope = z.infer<typeof botScopeSchema>
@@ -301,6 +303,28 @@ export function isTargetInBotScope(
   return false
 }
 
+/**
+ * 判断 Bot 是否显式开启了领地硬拦截（`scope.enforceScope === true`）。
+ * 默认关闭：所有 Scenario Bot 默认拥有完整控制面权限，`scope` 仅作为聚焦上下文与路由偏好提示。
+ */
+export function isBotScopeEnforced(bot: Pick<BotDefinition, 'scope'>): boolean {
+  return bot.scope.enforceScope === true
+}
+
+/**
+ * 权限校验用：判断 Bot 是否允许操作目标 `(deviceId, projectPath?)`。
+ * - 默认（`scope.enforceScope !== true`）放行全集群设备与托管项目；
+ * - 仅当显式配置 `scope.enforceScope === true` 时，按 `isTargetInBotScope` 执行硬拦截。
+ */
+export function isTargetAllowedForBot(
+  bot: Pick<BotDefinition, 'hostDeviceId' | 'scope'>,
+  target: { deviceId: string; projectPath?: string },
+  tags?: Pick<BotTagsRecord, 'deviceTags' | 'projectTags'>,
+): boolean {
+  if (!isBotScopeEnforced(bot)) return true
+  return isTargetInBotScope(bot, target, tags)
+}
+
 /** 创建集群初始化时的创世总控 `Starhive Bot`（固定宿主于 Root 节点）。 */
 export function createGenesisStarhiveBot(rootDeviceId: string, nowMs = Date.now()): BotDefinition {
   return {
@@ -368,6 +392,8 @@ export const BOT_RPC_ACTIONS = [
   'flow.runNow',
   'flow.runs',
   'session.reviewNow',
+  'delegate',
+  'delegationCallback',
 ] as const
 export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)

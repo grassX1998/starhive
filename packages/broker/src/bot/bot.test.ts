@@ -222,6 +222,17 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         mode: 'scoped',
         projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
         excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
+        enforceScope: true,
+      },
+    })
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_open',
+      kind: 'scenario',
+      name: 'Ivo Open Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
       },
     })
     syncAll()
@@ -256,7 +267,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       }),
     ).not.toThrow()
 
-    // C. 越界项目（领地外 / 排除列表）→ 拒绝
+    // C. 显式开启 enforceScope=true 的 Bot 访问越界项目 → 拒绝；默认未开启 enforceScope 的 Bot 放行全集群工作面 RPC 与跨 Bot 委托
     expect(() =>
       assertPeerRequestAuthorized({
         frame: makeFrame('hostAgent.remote.taskCreate', {
@@ -268,6 +279,41 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         workspace: nasWs,
       }),
     ).toThrow(/领地范围/)
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('hostAgent.remote.taskCreate', {
+          callerBotId: 'bot:scn_ivo_open',
+          projectPath: '/srv/other',
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).not.toThrow()
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('bot.rpc', {
+          botId: 'bot:starhive',
+          action: 'delegate',
+          payload: { callerBotId: 'bot:scn_ivo_open', instruction: 'help' },
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).not.toThrow()
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('bot.rpc', {
+          botId: 'bot:starhive',
+          action: 'configure',
+          payload: { callerBotId: 'bot:scn_ivo_open', memory: 'tamper' },
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).toThrow(/受控 Bot 横向鉴权拒绝/)
 
     // D. 冒充其他宿主上的 Bot（nas-box 冒充 ivo-wsl 的 Bot 访问 root）→ 拒绝
     expect(() =>
@@ -329,6 +375,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
         mode: 'scoped',
         deviceIds: ['nas-box'],
         excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
+        enforceScope: true,
       },
     })
     await rootReg.upsertBot({
@@ -339,6 +386,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       scope: {
         mode: 'scoped',
         projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
+        enforceScope: true,
       },
     })
     syncAll()

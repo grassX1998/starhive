@@ -25,6 +25,7 @@ export type HostControlEventSource =
   | 'cron.failed'
   | 'cron.reported'
   | 'trigger.fired'
+  | 'bot.delegation_completed'
 
 export interface HostControlEvent {
   scope: HostAgentScope
@@ -96,6 +97,7 @@ const SOURCE_PRIORITY: Record<HostControlEventSource, number> = {
   'cron.failed': 40,
   'cron.reported': 15,
   'trigger.fired': 42,
+  'bot.delegation_completed': 30,
 }
 
 function isHighFreqGuardSource(source: HostControlEventSource): boolean {
