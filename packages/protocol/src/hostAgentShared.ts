@@ -22,6 +22,14 @@ export const taskOrchestratorRefSchema = z
     botName: nonEmptyStringSchema.max(200).optional(),
     /** 若由 Scenario Flow 触发，记录对应的 Flow Run ID。 */
     flowRunId: nonEmptyStringSchema.max(128).optional(),
+    /** 若由 L2 Orchestrator Task 派发，记录父编排任务 chatId。 */
+    parentTaskId: nonEmptyStringSchema.max(128).optional(),
+    /** 若由跨设备 L2 Orchestrator Task 派发，记录父编排任务所在设备 ID。 */
+    parentDeviceId: nonEmptyStringSchema.max(128).optional(),
+    /** 父编排任务标题快照（用于 UI 展示与待决策透传）。 */
+    parentTaskTitle: nonEmptyStringSchema.max(200).optional(),
+    /** 关联父编排任务的阶段/里程碑 ID。 */
+    milestoneId: nonEmptyStringSchema.max(64).optional(),
     /** 发起方设备名快照（仅用于 UI 兜底展示）。 */
     hostname: nonEmptyStringSchema.max(200).optional(),
     /** 建立归属时间 ISO8601。 */

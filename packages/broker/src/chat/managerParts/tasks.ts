@@ -46,6 +46,7 @@ import {
 } from '../storage/workspaceLease.js'
 import { isRecord } from '../wire.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
+import { createOrchestratorTask } from './taskOrchestratorOps.js'
 import {
   killChildGroup,
   makeInitialStages,
@@ -112,6 +113,10 @@ export function createTaskOpHandlers(
     if (completed !== undefined) return completed
     const existing = inFlightCreates.get(input.opId)
     if (existing !== undefined) return existing.promise
+
+    if (input.taskKind === 'orchestrator') {
+      return createOrchestratorTask({ ctx, emitProgress, rememberCompleted }, input)
+    }
 
     const git = ctx.git
     const worktreesDir = ctx.worktreesDir ?? join(root, 'worktrees')
@@ -547,9 +552,9 @@ export function createTaskOpHandlers(
       ...(parsed.data.archiveSubtasks !== undefined
         ? { archiveSubtasks: parsed.data.archiveSubtasks }
         : {}),
-      ...(parsed.data.forceSubtasks !== undefined
-        ? { forceSubtasks: parsed.data.forceSubtasks }
-        : {}),
+      ...(parsed.data.forceSubtasks !== undefined ? { forceSubtasks: parsed.data.forceSubtasks } : {}),
+      ...(parsed.data.archiveChildren !== undefined ? { archiveChildren: parsed.data.archiveChildren } : {}),
+      ...(parsed.data.forceChildren !== undefined ? { forceChildren: parsed.data.forceChildren } : {}),
       ...(parsed.data.keepBranch !== undefined ? { keepBranch: parsed.data.keepBranch } : {}),
       ...(parsed.data.rollbackChanges !== undefined
         ? { rollbackChanges: parsed.data.rollbackChanges }

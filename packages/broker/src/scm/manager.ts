@@ -89,7 +89,7 @@ export interface ScmManager {
     cwd: string
     projectPath?: string
     worktree?: { path: string; branch: string; baseBranch: string }
-    workspace?: { mode: 'worktree' | 'inplace' | 'copy' }
+    workspace?: { mode: 'worktree' | 'inplace' | 'copy' | 'none' }
   }): Promise<ResolvedTaskRemoteContext | null>
   pollTaskRemote(
     ctx: ResolvedTaskRemoteContext,
@@ -492,7 +492,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     cwd: string
     projectPath?: string
     worktree?: { path: string; branch: string; baseBranch: string }
-    workspace?: { mode: 'worktree' | 'inplace' | 'copy' }
+    workspace?: { mode: 'worktree' | 'inplace' | 'copy' | 'none' }
   }): Promise<ResolvedTaskRemoteContext | null> {
     if (meta.workspace !== undefined && meta.workspace.mode !== 'worktree') return null
     const git = deps.getGit()

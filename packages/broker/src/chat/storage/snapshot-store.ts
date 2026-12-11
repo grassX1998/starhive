@@ -349,6 +349,7 @@ export function buildChatSummary(
   if (meta.closedAt !== undefined) summary.closedAt = meta.closedAt
   if (meta.archived !== undefined) summary.archived = meta.archived
   if (meta.kind !== undefined) summary.kind = meta.kind
+  if (meta.taskKind !== undefined) summary.taskKind = meta.taskKind
   if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
   if (meta.worktree !== undefined) summary.worktree = meta.worktree
   if (meta.workspace !== undefined) summary.workspace = meta.workspace

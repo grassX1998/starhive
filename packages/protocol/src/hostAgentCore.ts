@@ -25,7 +25,11 @@ import {
   hostAgentDeviceOverviewSchema,
   taskOrchestratorRefSchema,
 } from './hostAgentShared.js'
-import { taskLocalMergeStrategySchema } from './taskWorkspacePrimitives.js'
+import { missionProgressSchema, taskKindSchema } from './mission.js'
+import {
+  taskLocalMergeStrategySchema,
+  taskWorkspaceModeSchema,
+} from './taskWorkspacePrimitives.js'
 
 export const hostAgentScopeSchema = z.discriminatedUnion('kind', [
   z
@@ -84,7 +88,9 @@ export const hostAgentTaskDigestSchema = z
     /** 当前运行中的后台任务数量（hostAgent.v2，未协商旧端按需剥离）。 */
     runningBgTasks: z.number().int().nonnegative().optional(),
     branch: z.string().max(200).optional(),
-    workspaceMode: z.enum(['worktree', 'inplace', 'copy']).optional(),
+    workspaceMode: taskWorkspaceModeSchema.optional(),
+    taskKind: taskKindSchema.optional(),
+    missionProgress: missionProgressSchema.optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),
     prNumber: z.number().int().positive().optional(),
@@ -200,6 +206,9 @@ export const hostAgentPendingDecisionSchema = z
     deviceHostname: nonEmptyStringSchema.max(200).optional(),
     /** hostAgent.remote.v1：是否来自远端节点。 */
     isRemote: z.boolean().optional(),
+    /** 若决策来自挂靠在 L2 Orchestrator 下的 L3 子任务，透传父编排任务坐标。 */
+    parentTaskId: nonEmptyStringSchema.max(128).optional(),
+    parentTaskTitle: z.string().max(200).optional(),
     createdAt: timestampSchema,
   })
   .strict()
@@ -416,6 +425,7 @@ export const hostAgentSummarySchema = z
     resolvedProviderId: nonEmptyStringSchema.max(64).optional(),
     resolvedModel: nonEmptyStringSchema.max(200).optional(),
     activeTasksCount: z.number().int().nonnegative(),
+    activeOrchestratorsCount: z.number().int().nonnegative().optional(),
     runningTasksCount: z.number().int().nonnegative().optional(),
     pendingDecisionsCount: z.number().int().nonnegative(),
     unconfirmedTasksCount: z.number().int().nonnegative().optional(),

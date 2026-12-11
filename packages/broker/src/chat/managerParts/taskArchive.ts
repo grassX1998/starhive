@@ -14,6 +14,7 @@ import {
   type ChatMeta,
 } from '../log.js'
 import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
+import { archiveOrchestratorTask } from './taskArchiveOrchestrator.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const SUBTASK_ARCHIVE_RPC_TIMEOUT_MS = 20_000
@@ -23,6 +24,8 @@ export interface TaskArchiveInternalInput {
   force?: boolean
   archiveSubtasks?: boolean
   forceSubtasks?: boolean
+  archiveChildren?: boolean
+  forceChildren?: boolean
   keepBranch?: boolean
   rollbackChanges?: boolean
 }
@@ -262,6 +265,11 @@ export async function archiveTaskInternal(
   const meta = await ctx.requireMeta(input.chatId)
   if (meta.kind !== 'task') {
     throw new ChatOpError('BAD_REQUEST', '普通 Session 请使用 chat.archive')
+  }
+  if (meta.taskKind === 'orchestrator') {
+    return archiveOrchestratorTask(deps, input, childInput =>
+      archiveTaskInternal(deps, childInput),
+    )
   }
   if (meta.worktree === undefined) {
     if (meta.workspace === undefined) {

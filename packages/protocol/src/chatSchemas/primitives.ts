@@ -10,6 +10,7 @@ import {
 import { MAX_CHAT_TEXT_CHARS } from '../constants.js'
 import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
+import { missionProgressSchema, taskKindSchema } from '../mission.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
 import { chatTaskWorkspaceSchema } from '../taskWorkspacePrimitives.js'
 
@@ -530,6 +531,10 @@ const chatSummaryObjectSchema = z
     archived: z.boolean().optional(),
     /** tasks.v1：区分普通主目录会话与隔离 Worktree Task；缺省视为 session。 */
     kind: chatKindSchema.optional(),
+    /** 长程编排任务类型（execution | orchestrator）；缺省视为 execution。 */
+    taskKind: taskKindSchema.optional(),
+    /** 长程编排任务轻量进度摘要（仅 taskKind === 'orchestrator' 时存在）。 */
+    missionProgress: missionProgressSchema.optional(),
     /** tasks.v1：主项目根目录绝对路径（用于按项目归类）。 */
     projectPath: filePathSchema.optional(),
     /** tasks.v1：Task 关联的隔离 worktree 元数据。 */

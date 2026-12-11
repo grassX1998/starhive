@@ -49,6 +49,7 @@ const BROKER_OWNED_META_FIELDS = [
   'orchestrator',
   'remoteIdempotencyKey',
   'kind',
+  'taskKind',
   'projectPath',
   'configRev',
   'engineVersion',
@@ -471,6 +472,7 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof record.closedAt === 'string') meta.closedAt = record.closedAt
   if (typeof record.archived === 'boolean') meta.archived = record.archived
   if (record.kind === 'session' || record.kind === 'task') meta.kind = record.kind
+  if (record.taskKind === 'execution' || record.taskKind === 'orchestrator') meta.taskKind = record.taskKind
   if (typeof record.projectPath === 'string' && record.projectPath.length > 0) {
     meta.projectPath = record.projectPath
   }
