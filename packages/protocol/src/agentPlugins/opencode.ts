@@ -53,8 +53,8 @@ export const OPENCODE_AGENT_PLUGIN: ManagedAgentPluginDescriptor<'opencode'> = {
   capabilities: {
     instructions: {
       delivery: 'file',
-      targetDisplay: 'AGENTS.md（opencode.json）',
-      targetFiles: ['AGENTS.md'],
+      targetDisplay: 'instructions.md（opencode.json）',
+      targetFiles: ['instructions.md'],
       supportsPerAgentAppend: true,
     },
     skills: {

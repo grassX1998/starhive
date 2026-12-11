@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises'
 
 import type { ChatAttachment } from '@starhive/protocol'
 
+import type { EngineRuntime } from '../../contracts.js'
+
 export type ImageBlockFormat = 'anthropic' | 'acp'
 
 /**
@@ -87,4 +89,20 @@ export function formatPrompt(
     parts.push(`\n\n--- 附件：${attachment.path}${range} ---\n${body}`)
   }
   return parts.join('')
+}
+
+/** 仅在 Task Worktree PR 交付模式下返回待注入的 taskDeliveryBrief。 */
+export function resolveTaskDeliveryBrief(
+  runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief'>,
+): string | undefined {
+  if (
+    runtime.env.STARHIVE_TASK_MODE !== '1' ||
+    runtime.env.STARHIVE_TASK_DELIVERY_MODE === 'none' ||
+    runtime.env.STARHIVE_TASK_DELIVERY_MODE === 'local-merge' ||
+    runtime.env.STARHIVE_TASK_SCM_BOUND === '0'
+  ) {
+    return undefined
+  }
+  const brief = runtime.taskDeliveryBrief
+  return brief !== undefined && brief.length > 0 ? brief : undefined
 }

@@ -598,4 +598,45 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       expect(call?.outputText).toContain('权限拒绝')
     }
   })
+
+  it.each([
+    { label: 'untrusted/受限角色隐藏 4 个 skill_source 工具', allow: false, expected: false },
+    { label: '管理角色/总控 Bot 注册 4 个 skill_source 工具', allow: true, expected: true },
+  ])('$label', ({ allow, expected }) => {
+    const root = makeTempDir('starhive-skill-gate-')
+    const store = new HostAgentStore(root)
+    const backend = {
+      listManagedProjects: () => [],
+      getStateBoard: vi.fn(),
+      getTaskDetail: vi.fn(),
+      createTask: vi.fn(),
+      sendToTask: vi.fn(),
+      stopTask: vi.fn(),
+      archiveTask: vi.fn(),
+      answerDecision: vi.fn(),
+      setTaskConfirmationState: vi.fn(),
+      listProposals: vi.fn(() => []),
+      getProposal: vi.fn(() => null),
+      approveProposal: vi.fn(),
+      rejectProposal: vi.fn(),
+      listCrons: vi.fn(() => ({ jobs: [], recentRuns: [] })),
+      getMemory: vi.fn(() => ''),
+      updateMemory: vi.fn(),
+      compressHistory: vi.fn(() => ({ spans: 0 })),
+      canManageSkillSources: () => allow,
+      listSkillSources: vi.fn(),
+      upsertSkillSource: vi.fn(),
+      syncSkillSource: vi.fn(),
+      deleteSkillSource: vi.fn(),
+    } as unknown as HostToolsBackend
+    const names = buildHostControlTools({ kind: 'device' }, store, backend).map(t => t.name)
+    for (const toolName of [
+      'list_skill_sources',
+      'upsert_skill_source',
+      'sync_skill_source',
+      'delete_skill_source',
+    ]) {
+      expect(names.includes(toolName)).toBe(expected)
+    }
+  })
 })

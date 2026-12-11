@@ -55,7 +55,7 @@
   ```
 - **服务重启影响**：重启 `starhive-broker.service` 不影响会话（会话由 `starhive-tmux.service` 托管）；停止 `starhive-tmux.service` 会结束该设备的全部会话。
 - **排障访问**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，若宿主机配置了代理环境变量，`curl` 必须加 `--noproxy '*'`。
-- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted`、轮换既有成员公钥与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用管理面 RPC）、`untrusted`（只读 NS2，访问特权节点仅放行 8 个只读 op）。常用 CLI：`workspace {status,members,invite,revoke,export-member [--force],apply-bundle}`。
+- **Zero-Hub 角色边界**：`root`（持 `root.key`，唯一可批/吊销 `trusted`、轮换既有成员公钥与推进 `ConfigEpoch`）、`trusted`（可写 NS2 配置、批/吊销 `untrusted`、调用 16 个管理面 RPC）、`untrusted`（只读 NS2，禁止 16 个管理面 RPC 与无 `callerBotId` 裸横向调用；仅宿主上的 Scenario Bot 经 NS2 签名注册表四步校验放行领地内工作面白名单 RPC）。常用 CLI：`workspace {status,members,invite,revoke,export-member [--force],apply-bundle}`。
 - **受控免密 Sudo（本地与跨节点，对应内置 Skill `starhive-sudo-ops`）**：
   - 节点管理员一次性初始化（推荐默认 `starhive-sudod` 系统级 Helper Daemon，绕开 Linux `starhive-broker.service` 的 `NoNewPrivileges=true`；未安装时自动回退原生 `sudo -n`）：
     ```bash

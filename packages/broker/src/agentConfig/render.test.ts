@@ -225,7 +225,7 @@ describe('render Codex config', () => {
 })
 
 describe('render OpenCode config', () => {
-  it('生成 OPENCODE_CONFIG_DIR：providers、mcp.servers、agents 与 AGENTS.md', () => {
+  it('生成 OPENCODE_CONFIG_DIR：providers、mcp.servers、agents 与 instructions.md（单通道不写 AGENTS.md）', () => {
     const configDir = '/root/agent-config/7/opencode'
     const rendered = renderOpencode(context(configDir))
     const files = fileMap(rendered.files)
@@ -261,9 +261,10 @@ describe('render OpenCode config', () => {
     )
     expect(json.agent.oracle?.mode).toBe('subagent')
     expect(json.agent.oracle?.permission).toEqual({ '*': 'allow' })
-    expect(json.instructions).toEqual([`${configDir}/AGENTS.md`])
+    expect(json.instructions).toEqual([`${configDir}/instructions.md`])
     expect(json.skills.paths).toEqual([`${configDir}/skills`])
-    expect(files.get('AGENTS.md')).toContain('Blob global instructions.')
+    expect(files.get('instructions.md')).toContain('Blob global instructions.')
+    expect(files.has('AGENTS.md')).toBe(false)
     expect(files.get('agents/oracle.md')).toContain('mode: subagent')
     expect(rendered.env.MAGPIE_KEY).toBe(MAGPIE_SECRET)
     expect(rendered.model).toBe('group/opencode')
@@ -607,8 +608,9 @@ describe('render OpenCode config', () => {
     expect(opencodeFiles.get('skills/starhive-agent-cron-config/SKILL.md')).toContain(
       'name: "starhive-agent-cron-config"',
     )
-    expect(opencodeFiles.get('AGENTS.md')).toContain('STARHIVE_PLAN_DIR')
-    expect(opencodeFiles.get('AGENTS.md')).not.toContain('starhive-prompt-slimming')
+    expect(opencodeFiles.get('instructions.md')).toContain('STARHIVE_PLAN_DIR')
+    expect(opencodeFiles.get('instructions.md')).not.toContain('starhive-prompt-slimming')
+    expect(opencodeFiles.has('AGENTS.md')).toBe(false)
     const opencodeJson = JSON.parse(opencodeFiles.get('opencode.json') ?? '{}') as {
       skills?: { paths: string[] }
     }
