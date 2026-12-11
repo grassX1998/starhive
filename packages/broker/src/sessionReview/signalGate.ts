@@ -146,12 +146,16 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     m.totalInputTokens >= ZERO_CACHE_MIN_INPUT_TOKENS &&
     m.totalCacheReadTokens === 0
   ) {
+    const routeHint =
+      digest.sourceKind === 'host_transcript'
+        ? '；请排查 LLM 路由/代理是否正确透传 Prompt Cache 字段与 system 缓存断点'
+        : ''
     signals.push({
       kind: 'zero_cache_hit',
       category: 'dcp_memory',
       severity: 'high',
       score: SEVERITY_SCORE.high + 15,
-      detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens, cacheRead=0）`,
+      detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens, cacheRead=0${routeHint}）`,
     })
   }
 

@@ -82,14 +82,14 @@ export interface HostAgentBotContext {
 
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
- * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引 + 最近 30 条归档里程碑。
- * 不包含当前时间或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
+ * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引。
+ * 不包含当前时间、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
  */
 export function buildLayer0SystemPrefix(input: {
   scope: HostAgentScope
   memory: string
   projectMemories?: Readonly<Record<string, string>>
-  archiveDigests: readonly ArchiveDigestRecord[]
+  archiveDigests?: readonly ArchiveDigestRecord[]
   botContext?: HostAgentBotContext
 }): string {
   const scopeIntro =
@@ -118,13 +118,6 @@ export function buildLayer0SystemPrefix(input: {
     )
   }
 
-  const recentDigests = input.archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
-  if (recentDigests.length > 0) {
-    const lines = recentDigests.map(
-      item => `- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 240)}`,
-    )
-    parts.push(`## 已归档里程碑 (最近 ${recentDigests.length} 条)\n${lines.join('\n')}`)
-  }
   return parts.join('\n\n')
 }
 
@@ -142,8 +135,9 @@ export function renderLayer2LiveStateBoard(input: {
   crons: readonly CronJob[]
   pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
+  archiveDigests?: readonly ArchiveDigestRecord[]
 }): string {
-  const { board, pendingProposals, crons, pendingTriggers, deviceWorkspace } = input
+  const { board, pendingProposals, crons, pendingTriggers, deviceWorkspace, archiveDigests } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -374,6 +368,14 @@ export function renderLayer2LiveStateBoard(input: {
     }
     if (pendingTriggers.length > 10) {
       lines.push(`- …其余 ${pendingTriggers.length - 10} 条挂起触发器省略，可用 list_task_triggers 查询`)
+    }
+  }
+
+  if (archiveDigests !== undefined && archiveDigests.length > 0) {
+    const recentDigests = archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
+    lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
+    for (const item of recentDigests) {
+      lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 240)}`)
     }
   }
 
