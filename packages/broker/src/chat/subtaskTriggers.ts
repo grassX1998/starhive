@@ -417,19 +417,28 @@ export async function handleScheduleSelfWakeup(
 
   const existingAll = backend.listTriggers({ ownerChatId: callerChatId, category: 'self_wakeup' })
   if (scopedKey !== undefined) {
-    const existingHit = existingAll.find(
+    const existingPending = existingAll.find(
       t => t.idempotencyKey === scopedKey && isPendingStatus(t.status),
     )
-    if (existingHit !== undefined) {
+    if (existingPending !== undefined) {
       return {
         reused: true,
-        triggerId: existingHit.id,
-        mode: existingHit.when.kind,
-        status: existingHit.status,
-        ...(existingHit.when.kind === 'timer' ? { fireAt: existingHit.when.fireAt } : {}),
-        ...(existingHit.expiresAt !== undefined ? { expiresAt: existingHit.expiresAt } : {}),
+        triggerId: existingPending.id,
+        mode: existingPending.when.kind,
+        status: existingPending.status,
+        ...(existingPending.when.kind === 'timer' ? { fireAt: existingPending.when.fireAt } : {}),
+        ...(existingPending.expiresAt !== undefined ? { expiresAt: existingPending.expiresAt } : {}),
         budget: computeSelfWakeupBudget(backend, callerChatId),
       }
+    }
+    const existingTerminal = existingAll.find(
+      t => t.idempotencyKey === scopedKey && t.status !== 'cancelled',
+    )
+    if (existingTerminal !== undefined) {
+      throw new ChatOpError(
+        'CONFLICT',
+        `idempotencyKey="${rawKey}" 已被历史自唤醒（triggerId=${existingTerminal.id}，状态=${existingTerminal.status}）占用，请更换新的 idempotencyKey`,
+      )
     }
   }
 

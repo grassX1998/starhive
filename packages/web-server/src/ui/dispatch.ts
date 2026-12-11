@@ -5,6 +5,7 @@ import {
   hasEnginesV2,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
+  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
@@ -22,6 +23,7 @@ import {
   isTasksV2OnlyOp,
   projectChatListResponseWithoutSystemEngines,
   projectHostAgentRpcResultWithoutProjectVcsV1,
+  projectHostAgentRpcResultWithoutRemoteV1,
   projectHostAgentRpcResultWithoutV2,
   protocolError,
   stripHostAgentSubscribeQueue,
@@ -573,6 +575,12 @@ async function handleForwardedOp(
     !hasHostAgentProjectVcsV1(conn.features)
   ) {
     projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
+  }
+  if (
+    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
+    !hasHostAgentRemoteV1(conn.features)
+  ) {
+    projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
   }
   if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
     projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })

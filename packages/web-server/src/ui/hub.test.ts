@@ -471,4 +471,132 @@ describe('MeshUiHub protocol feature gates & events', () => {
     })
     hub.close()
   })
+
+  it('strips hostAgent.remote.v1 fields in hostAgent RPC responses and events for UI clients lacking hostAgent.remote.v1', async () => {
+    const board = {
+      generatedAt: '2026-12-11T00:00:00.000Z',
+      scope: { kind: 'device' as const },
+      clusterDevices: [
+        {
+          deviceId: 'dev-remote',
+          hostname: 'remote-box',
+          isSelf: false,
+          online: true,
+          role: 'trusted' as const,
+          supportsRemoteHost: true,
+          canDispatch: true,
+          managedProjectsCount: 1,
+          activeTasksCount: 1,
+          blockedDecisionsCount: 1,
+        },
+      ],
+      activeTasks: [
+        {
+          chatId: 't-remote',
+          title: 'Remote Task',
+          engine: 'claude' as const,
+          projectPath: '/workspace/remote',
+          turnState: 'idle',
+          updatedAt: '2026-12-11T00:00:00.000Z',
+          deviceId: 'dev-remote',
+          deviceHostname: 'remote-box',
+          isRemote: true,
+          orchestrator: {
+            deviceId: 'dev-1',
+            hostId: 'device:self',
+            hostname: 'dev-1',
+            boundAt: '2026-12-11T00:00:00.000Z',
+          },
+        },
+      ],
+      pendingDecisions: [
+        {
+          chatId: 't-remote',
+          taskTitle: 'Remote Task',
+          projectPath: '/workspace/remote',
+          kind: 'approval' as const,
+          requestId: 'req-approve-1',
+          summary: 'approve',
+          deviceId: 'dev-remote',
+          deviceHostname: 'remote-box',
+          isRemote: true,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      ],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    const router = makeRouter({
+      hasFeature: (_id, feature) =>
+        feature === 'chat.v3' ||
+        feature === 'tasks.v1' ||
+        feature === 'hostAgent.v1' ||
+        feature === 'hostAgent.v2' ||
+        feature === 'hostAgent.remote.v1',
+      request: vi.fn(async (_deviceId: string, op: string) => {
+        if (op === 'hostAgent.get' || op === 'hostAgent.subscribe') {
+          return { board, memory: '' } as never
+        }
+        return {} as never
+      }) as PeerRouter['request'],
+    })
+    const hub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 0 })
+    const wsRemote = new FakeWebSocket()
+    const wsLegacy = new FakeWebSocket()
+    const baseFeatures = ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2']
+    hub.attach(wsRemote as unknown as WebSocket, [...baseFeatures, 'hostAgent.remote.v1'])
+    hub.attach(wsLegacy as unknown as WebSocket, baseFeatures)
+
+    // 1) hostAgent.event 广播降级
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: { type: 'state_board', board },
+    })
+    const evtRemote = wsRemote.sent[0] as {
+      body: { event: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[]; pendingDecisions: Record<string, unknown>[] } } }
+    }
+    const evtLegacy = wsLegacy.sent[0] as {
+      body: { event: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[]; pendingDecisions: Record<string, unknown>[] } } }
+    }
+    expect(evtRemote.body.event.board.clusterDevices).toHaveLength(1)
+    expect(evtRemote.body.event.board.activeTasks[0]).toMatchObject({ deviceId: 'dev-remote' })
+    expect('clusterDevices' in evtLegacy.body.event.board).toBe(false)
+    expect('deviceId' in evtLegacy.body.event.board.activeTasks[0]!).toBe(false)
+    expect('orchestrator' in evtLegacy.body.event.board.activeTasks[0]!).toBe(false)
+    expect('deviceId' in evtLegacy.body.event.board.pendingDecisions[0]!).toBe(false)
+
+    // 2) hostAgent.get 与 hostAgent.subscribe RPC 响应降级
+    for (const [id, op] of [
+      ['req-get', 'hostAgent.get'],
+      ['req-sub', 'hostAgent.subscribe'],
+    ] as const) {
+      const payload = JSON.stringify({
+        t: 'req',
+        id,
+        op,
+        body: { deviceId: 'dev-1', scope: { kind: 'device' } },
+      })
+      wsRemote.emit('message', payload, false)
+      wsLegacy.emit('message', payload, false)
+    }
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    for (const id of ['req-get', 'req-sub']) {
+      const resRemote = wsRemote.sent.find(m => (m as { id?: string }).id === id) as {
+        ok: boolean
+        body: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[] } }
+      }
+      const resLegacy = wsLegacy.sent.find(m => (m as { id?: string }).id === id) as {
+        ok: boolean
+        body: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[] } }
+      }
+      expect(resRemote?.ok).toBe(true)
+      expect(resRemote.body.board.clusterDevices).toHaveLength(1)
+      expect(resLegacy?.ok).toBe(true)
+      expect('clusterDevices' in resLegacy.body.board).toBe(false)
+      expect('deviceId' in resLegacy.body.board.activeTasks[0]!).toBe(false)
+    }
+    hub.close()
+  })
 })

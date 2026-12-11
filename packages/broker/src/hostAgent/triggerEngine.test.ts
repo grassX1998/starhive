@@ -463,4 +463,117 @@ describe('TaskTriggerEngine', () => {
     expect(store.get(alertTrg.id)?.status).toBe('cancelled')
     expect(sentTexts[2]?.text).toContain('交付托管：paused (conflictRounds=3, ciFixRounds=1) — 冲突超限')
   })
+
+  it('tick() 具备互斥重入锁，慢 RPC 期间并发 tick 不会重入或重复执行', async () => {
+    let nowMs = Date.parse('2026-12-11T00:00:00.000Z')
+    const store = makeStore()
+    let resolveRpc!: () => void
+    let directCount = 0
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getTaskDetail: async () => ({}),
+      executeDirectAction: async () => {
+        directCount += 1
+        await new Promise<void>(resolve => {
+          resolveRpc = resolve
+        })
+        return { summary: 'slow-ok' }
+      },
+      publishWakeEvent: () => undefined,
+    })
+
+    const { trigger } = await engine.upsertTrigger(
+      {
+        name: '慢 RPC 定时触发',
+        when: { kind: 'timer', delaySeconds: 30 },
+        then: {
+          kind: 'send_to_task',
+          target: { chatId: 'task-slow' },
+          text: 'go',
+          delivery: 'queue',
+          includeSourceContext: false,
+        },
+      },
+      { origin: 'user' },
+    )
+
+    nowMs += 35_000
+    const firstTick = engine.tick()
+    // 慢 RPC 阻塞期间再次并发进入 tick()，应直接被 tickInFlight 互斥守卫跳过
+    const secondTickCount = await engine.tick()
+    expect(secondTickCount).toBe(0)
+    expect(store.get(trigger.id)?.status).toBe('firing')
+    expect(directCount).toBe(1)
+
+    resolveRpc()
+    expect(await firstTick).toBe(1)
+    expect(store.get(trigger.id)?.status).toBe('fired')
+    expect(directCount).toBe(1)
+  })
+
+  it('markExpired 与 handleEventMatch 强校验前置状态，绝不将 firing/fired 回退为 expired/delayed 或重复触发副作用', async () => {
+    let nowMs = Date.parse('2026-12-11T01:00:00.000Z')
+    const store = makeStore()
+    const wakeEvents: TaskTriggerWakeEvent[] = []
+    let releaseCapture!: () => void
+    let captureCount = 0
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      maxFiresPerMinute: 1,
+      getTaskDetail: async () => {
+        captureCount += 1
+        if (captureCount === 2) {
+          await new Promise<void>(resolve => {
+            releaseCapture = resolve
+          })
+        }
+        return { title: 'Race Task' }
+      },
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: ev => wakeEvents.push(ev),
+    })
+
+    // 1) afterDelay > 0 的事件触发器：若在 captureSnapshot 等待期间已被并发标记为 firing/fired，handleEventMatch 不可倒退为 delayed
+    const { trigger: delayTrg } = await engine.upsertTrigger(
+      {
+        name: '防状态倒退测试',
+        when: { kind: 'task_event', target: { chatId: 'race-1' }, on: ['completed'], afterDelaySeconds: 60 },
+        then: { kind: 'wake_bot', instruction: 'hi', includeSourceContext: false, severity: 'medium' },
+      },
+      { origin: 'user' },
+    )
+    const slowSignal = engine.onTaskSignal({ chatId: 'race-1', event: 'completed' })
+    // 模拟在 slowSignal 等待 captureSnapshot 期间状态已推进到 fired
+    store.update(delayTrg.id, prev => ({ ...prev, status: 'fired', firedAt: new Date(nowMs).toISOString() }))
+    releaseCapture()
+    await slowSignal
+    expect(store.get(delayTrg.id)?.status).toBe('fired')
+
+    // 2) markExpired 遇到 firing/fired 状态不得覆写为 expired，也不得重复 recordRun / publishWakeEvent
+    const { trigger: expTrg } = await engine.upsertTrigger(
+      {
+        name: '防过期回退测试',
+        when: { kind: 'timer', delaySeconds: 60 },
+        then: { kind: 'wake_bot', instruction: 'hi', includeSourceContext: false, severity: 'medium' },
+        expiresInSeconds: 120,
+        onExpire: 'wake_bot',
+      },
+      { origin: 'user' },
+    )
+    store.update(expTrg.id, prev => ({ ...prev, status: 'firing' }))
+    nowMs += 200_000
+    // 直接调用内部 markExpired 模拟 tick 列表快照滞后于并发状态迁移的竞态
+    ;(engine as unknown as { markExpired: (item: unknown, nowIso: string, reason: string) => void }).markExpired(
+      expTrg,
+      new Date(nowMs).toISOString(),
+      '等待超时已过期',
+    )
+    expect(store.get(expTrg.id)?.status).toBe('firing')
+    expect(wakeEvents).toHaveLength(0)
+    expect(store.countRuns({ outcomes: ['expired'] })).toBe(0)
+  })
 })
