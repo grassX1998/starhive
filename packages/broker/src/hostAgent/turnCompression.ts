@@ -147,6 +147,7 @@ export async function finalizeTurnCompression(
       board: latestBoard,
       pendingProposals: proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: listCrons(scope),
+      ...(latestDigests.length > 0 ? { archiveDigests: latestDigests } : {}),
     })
     const recomputed = buildPrunedLlmMessages({
       systemPrefix: latestSystemPrefix,
@@ -276,6 +277,7 @@ export async function compressDeviceHostContextImpl(
       board,
       pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending'),
       crons: deps.listCrons(),
+      ...(digests.length > 0 ? { archiveDigests: digests } : {}),
     }),
     ...(toolSchemas !== undefined ? { tools: toolSchemas } : {}),
     softBudgetTokens,

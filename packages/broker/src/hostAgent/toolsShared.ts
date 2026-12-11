@@ -165,6 +165,7 @@ export interface HostToolsBackend {
     baseRef?: string
   }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
   getDeviceWorkspaceView?(): DeviceWorkspaceStateView
+  canManageSkillSources?(): boolean
   listSkillSources?(): Promise<ListSkillSourcesResult> | ListSkillSourcesResult
   upsertSkillSource?(input: UpsertSkillSourceInput): Promise<UpsertSkillSourceResult>
   syncSkillSource?(sourceId: string): Promise<AgentConfigSkillSourceSyncResponse>

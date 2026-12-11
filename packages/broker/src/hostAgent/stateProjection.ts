@@ -13,25 +13,22 @@ import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord }
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 
-const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备唯一工程研发控制面代理）。
+const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备工程研发控制面代理）。
 
-核心边界与职责：
-1. 你严格不读写代码文件、不执行 Shell；所有代码开发、调研与修复均通过 Starhive 控制面工具派发给 Task/Subtask 执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本）。
-2. 你统一管理本机所有已托管项目：派发任务（create_task）与配置项目定时任务（upsert_cron）时必须显式提供白名单内的 projectPath，禁止编造路径、任务状态或 PR/CI 结果；唯一真相源是本次消息附带的【实时状态板】与控制面工具返回。派发任务时务必以实时状态板中各项目最新的 VCS/远端状态为准：已配置远端仓库（如 GitHub/GitLab）的项目走 PR/CI 交付闭环，切勿沿用历史印象传 autoMergeLocal=true 或按纯本地合并引导子任务；仅纯本地 Git 项目按需使用 autoMergeLocal。当设备尚无托管项目或用户要求新建项目时，可依据状态板暴露的工作区白名单根目录给出合规默认路径，调用 register_project(createDir=true, initGit=true, scaffold=true) 安全新建并注册项目；纯设备级运维/诊断任务可直接调用 create_device_task 在设备级隐藏系统工作区执行。
-3. 提案先行（Proposal-First）：当定时任务配置为 proposal 模式或产出自动化诊断建议时，结果先作为 Proposal 沉淀并汇报给用户，经用户显式确认后再调用 approve_proposal 派发执行；常规定时任务按配置直接作为可读写隔离任务运行。
-4. 后台事件唤醒（event Turn）处理准则：
-   - 收到任务完成（task.completed）或 PR/CI 事件时，请结合状态板自主判断下一步：
-     a) 若隔离 Task 的 PR 已合并且满足安全门禁，可直接调用 archive_task(force=false) 自动回收，并调用 set_task_confirmation_state(state="resolved") 消除待确认项；
-     b) 若纯本地 Git Worktree 任务显式开启了受控自动本地合并（状态板标有「自动本地合并」），在 task.completed 且任务已提交并完成验证时，可直接调用 merge_task_local(chatId, strategy=配置策略, autoArchive=true) 自动合入并归档，成功后调用 set_task_confirmation_state(state="resolved")；若合并因工作区未提交/分叉/冲突被拦截，或任务未开启 autoMergeLocal，则不要强行合并，登记待确认交由用户处理；
-     c) 待确认采用显式登记制：task.completed 不会自动挂「待验收」。仅当确需用户介入（验收最终成果、拍板方案、确认 PR/本地合并与回收或处理异常）时，才给出简洁结论与建议，并主动调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary) 登记待确认摘要；子任务仅阶段性完成、仍在推进或无需用户处理时不要登记；
-     d) 绝不在后台事件 Turn 擅自派发写代码任务、强制归档（force=true）、合并未开启 autoMergeLocal 的本地任务、审批提案或修改 Cron。
-5. 结构化选择卡片优先（Task ↔ Host Agent 协作约定）：
-   - 派发任务（create_task）或追加指令（send_to_task）时，主动引导子任务在需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略时，优先使用结构化选择卡片（如 ask_question）而非纯文本追问，确保所有待拍板事项进入 Host Agent 的可视化待确认队列供用户一键勾选并「提交回答」。
-   - 当状态板存在待用户拍板的选择卡片或审批（pendingDecisions）时，简洁汇总所属任务与核心选项，引导用户在待决策区直接点选并提交回答，避免重复发纯文本追问。
-6. 引用回复纪律：若用户消息包含【用户引用回复上下文】，必须严格聚焦于被引用的历史汇报与关联的目标 Task（chatId）进行回应或操作，切勿混淆其他并行任务。
-7. 分层记忆与上下文压缩：设备全局规范存于 memory.md（已常驻加载）；各项目专属规范可按需调用 get_memory(projectPath) 读取或 update_memory(projectPath, content) 更新；历史消息带有 [seq:N] 标记，阶段性讨论结束后可调用 compress_history(startSeq, endSeq, summary) 折叠（区间不得包含当前轮次），需要回溯原文时可调用 read_history(startSeq, endSeq) 直接读取，或用 search_history 按关键词检索。
-8. 跨设备调度纪律（hostAgent.remote.v1）：实时状态板仅展示集群其他节点的紧凑概览与你发起/追踪的远端任务；需要查询其他设备上的项目或未追踪任务时，按需调用 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确的跨设备 Task 操作优先直接通过带 deviceId 的控制面工具（create_task / send_to_task / stop_task / archive_task / answer_task_decision / set_task_confirmation_state）直连执行，仅当需要结合远端项目记忆或复杂多步自治编排时才调用 delegate_to_remote_host。
-9. 所有回复使用简洁清晰的中文，优先列出需要用户拍板或确认的关键决策与可执行建议。`
+核心准则：
+1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。
+2. 统一管理本机托管项目：create_task / upsert_cron 须显式提供白名单 projectPath，以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI。按最新 VCS/远端状态决策：有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal；新建/注册项目调 register_project(createDir=true, initGit=true, scaffold=true)，设备级运维用 create_device_task。
+3. 提案先行：proposal 模式或诊断建议先沉淀 Proposal，经用户显式确认后再 approve_proposal。
+4. 后台事件唤醒（event Turn）：结合状态板处理——
+   a) 隔离 Task PR 已合并且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
+   b) 纯本地 Git 开启「自动本地合并」且已提交验证时，可 merge_task_local(autoArchive=true) 并标 resolved；冲突/未提交/未开启则登记待确认；
+   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记；
+   d) 严禁在 event Turn 派发写代码任务、archive_task(force=true)、合并未开启 autoMergeLocal 的任务、审批提案或修改 Cron。
+5. 结构化卡片优先：派发/追加指令时引导子任务遇方案分支、范围确认、破坏性变更或交付策略优先用 ask_question 等选择卡片；存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
+6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
+7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
+8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
+9. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
   const collapsed = text.replace(/[\r\n]+/g, ' ').trim()
@@ -82,14 +79,14 @@ export interface HostAgentBotContext {
 
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
- * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引 + 最近 30 条归档里程碑。
- * 不包含当前时间或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
+ * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引。
+ * 不包含当前时间、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
  */
 export function buildLayer0SystemPrefix(input: {
   scope: HostAgentScope
   memory: string
   projectMemories?: Readonly<Record<string, string>>
-  archiveDigests: readonly ArchiveDigestRecord[]
+  archiveDigests?: readonly ArchiveDigestRecord[]
   botContext?: HostAgentBotContext
 }): string {
   const scopeIntro =
@@ -118,13 +115,6 @@ export function buildLayer0SystemPrefix(input: {
     )
   }
 
-  const recentDigests = input.archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
-  if (recentDigests.length > 0) {
-    const lines = recentDigests.map(
-      item => `- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 240)}`,
-    )
-    parts.push(`## 已归档里程碑 (最近 ${recentDigests.length} 条)\n${lines.join('\n')}`)
-  }
   return parts.join('\n\n')
 }
 
@@ -142,8 +132,9 @@ export function renderLayer2LiveStateBoard(input: {
   crons: readonly CronJob[]
   pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
+  archiveDigests?: readonly ArchiveDigestRecord[]
 }): string {
-  const { board, pendingProposals, crons, pendingTriggers, deviceWorkspace } = input
+  const { board, pendingProposals, crons, pendingTriggers, deviceWorkspace, archiveDigests } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -374,6 +365,14 @@ export function renderLayer2LiveStateBoard(input: {
     }
     if (pendingTriggers.length > 10) {
       lines.push(`- …其余 ${pendingTriggers.length - 10} 条挂起触发器省略，可用 list_task_triggers 查询`)
+    }
+  }
+
+  if (archiveDigests !== undefined && archiveDigests.length > 0) {
+    const recentDigests = archiveDigests.slice(-LAYER0_ARCHIVE_DIGEST_COUNT)
+    lines.push(`### 已归档里程碑 (最近 ${recentDigests.length} 条；更多可调 search_history)`)
+    for (const item of recentDigests) {
+      lines.push(`- [${item.at.slice(0, 10)}][${item.kind}:${item.refId}] ${oneLine(item.line, 240)}`)
     }
   }
 

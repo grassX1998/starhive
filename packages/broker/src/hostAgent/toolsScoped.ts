@@ -387,7 +387,7 @@ export function buildScopedControlTools(
     {
       name: 'set_task_confirmation_state',
       description:
-        '显式登记/消解本机或远端指定任务的「待用户确认」追踪状态（Opt-in）：任务完成不会自动挂待验收，仅当确需用户介入（验收最终成果、拍板方案、确认 PR 合并/回收、处理异常）时标为 awaiting_confirmation；已处理或无需打扰时标为 resolved。阶段性完成请勿登记。',
+        '显式登记（awaiting_confirmation）或消解（resolved）本机/远端任务的待用户确认状态；仅确需用户介入时登记。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'state'],

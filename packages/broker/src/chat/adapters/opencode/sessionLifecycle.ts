@@ -16,6 +16,7 @@ import {
   delay,
   normalizeOpencodeSessionTitle,
   parseOpencodeModelLimits,
+  prepareOpencodeTaskConfig,
   syncOpencodeSubscriptionAuth,
 } from './helpers.js'
 import type { OpencodeHttpClient, OpencodeHttpResponse } from './httpClient.js'
@@ -73,6 +74,7 @@ export async function spawnOpencodeServer(
   if (runtime.sharedCacheDir !== undefined) {
     await mkdir(runtime.sharedCacheDir, { recursive: true, mode: 0o700 })
   }
+  const configFile = await prepareOpencodeTaskConfig(runtime, tempDir)
   const env = buildOpencodeSpawnEnv({
     runtime,
     tempDir,
@@ -81,6 +83,7 @@ export async function spawnOpencodeServer(
     cacheDir,
     serverPassword: host.getServerPassword(),
     planEnv: buildPlanEnv(options.chatId, options.planDir),
+    ...(configFile !== undefined ? { configFile } : {}),
   })
 
   if (host.isClosing() || options.signal.aborted) {

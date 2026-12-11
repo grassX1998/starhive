@@ -1551,4 +1551,37 @@ describe('codex 引擎适配器', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('STARHIVE_TASK_MODE 下向 thread/start 注入 developerInstructions（非 PR 交付模式不注入）', async () => {
+    const context = await newFakeContext()
+    const adapter = createCodexAdapter()
+    const controller = new AbortController()
+    await adapter.start({
+      chatId: 'codex-task-brief',
+      cwd: context.cwd,
+      mode: 'full-access',
+      runtime: {
+        engine: 'codex',
+        version: '0.162.1',
+        binPath: context.binPath,
+        configDir: context.configDir,
+        configRev: 1,
+        model: 'group/main',
+        env: {
+          FAKE_CODEX_LOG: context.logPath,
+          STARHIVE_TASK_MODE: '1',
+          STARHIVE_TASK_DELIVERY_MODE: 'pr',
+        },
+        taskDeliveryBrief: '## Starhive Task 交付\n确认后执行 starhive-task push',
+      },
+      signal: controller.signal,
+    })
+    await eventCursor(adapter).until('engine_session')
+    const messages = await readMessages(context)
+    const threadStart = messages.find(message => message.method === 'thread/start')
+    expect(threadStart?.params).toMatchObject({
+      developerInstructions: '## Starhive Task 交付\n确认后执行 starhive-task push',
+    })
+    await adapter.close()
+  })
 })

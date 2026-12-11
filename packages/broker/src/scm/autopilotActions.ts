@@ -40,6 +40,13 @@ export interface AutopilotActionDeps {
   logger: Logger
 }
 
+const READ_ONLY_SUBTASK_AUTOPILOT_PAUSE_REASON =
+  '只读跨项目 Subtask 不支持自动冲突/CI 修复，已跳过'
+
+function isReadOnlySubtaskMeta(meta: ChatMeta): boolean {
+  return meta.parentTask !== undefined
+}
+
 function isNonRecoverableAutopilotSendError(error: unknown): boolean {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -163,6 +170,17 @@ export async function triggerConflictResolution(params: {
       : pr
   const baseResult: TaskRemoteStatus =
     origin === 'merge_api' ? { ...incoming, pr: conflictPr } : incoming
+
+  if (isReadOnlySubtaskMeta(meta)) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: READ_ONLY_SUBTASK_AUTOPILOT_PAUSE_REASON,
+      updatedAt: deps.now().toISOString(),
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...baseResult, delivery: paused }
+  }
 
   const bridge = deps.getChatBridge()
   if (origin === 'pr_status' && bridge === null) {
@@ -387,6 +405,16 @@ export async function triggerCiFix(params: {
   stamp: string
 }): Promise<TaskRemoteStatus> {
   const { deps, chatId, meta, incoming, pr, state, stamp } = params
+  if (isReadOnlySubtaskMeta(meta)) {
+    const paused: TaskDeliveryState = {
+      ...state,
+      phase: 'paused',
+      pausedReason: READ_ONLY_SUBTASK_AUTOPILOT_PAUSE_REASON,
+      updatedAt: stamp,
+    }
+    await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
+    return { ...incoming, delivery: paused }
+  }
   const bridge = deps.getChatBridge()
   if (bridge === null) return { ...incoming, delivery: state }
 

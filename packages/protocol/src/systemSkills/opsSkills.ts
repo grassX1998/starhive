@@ -71,8 +71,8 @@ export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
 | 写 NS2 全局配置（AgentConfig / SkillSource / Release源 / Tailnet策略） | 允许 | 允许 | 拒绝（仅只读） |
 | 审批新设备为 \`untrusted\` / 吊销 \`untrusted\` | 允许 | 允许 | 拒绝 |
 | 审批为 \`trusted\` / 吊销特权成员 / 推进 \`ConfigEpoch\` / 恢复短语重建 | 允许 | 拒绝（403） | 拒绝 |
-| 14 个管理面跨节点 RPC（\`node.webConfig.set\` / \`broker.directUpdate\` / \`agentConfig.apply\` / \`tailnet.policy.publish\` 等） | 允许 | 允许 | 拒绝 |
-| 跨节点访问特权节点（\`root\`/\`trusted\`） | 全量 | 全量 | 仅放行 7 个只读 op |
+| 17 个管理面跨节点 RPC（\`node.webConfig.set\` / \`broker.directUpdate\` / \`agentConfig.apply\` / \`tailnet.policy.publish\` / \`sudo.exec\` / \`flow.remoteCheck\` 等） | 允许 | 允许 | 拒绝 |
+| 跨节点访问其他节点（无 \`callerBotId\` 裸横向） | 全量 | 全量 | 禁止（仅宿主上的 Scenario Bot 经 NS2 签名注册表四步校验放行领地内工作面白名单 RPC） |
 
 Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话在 Root 节点上亦不可越权写入。
 
@@ -111,10 +111,10 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 
 ## 1. 引擎、AgentConfig 与渲染边界
 
-- **引擎分类**：系统默认引擎 \`agy\`（设备自管二进制与登录态）；托管引擎 \`claude\` / \`codex\` / \`opencode\`（受版本锁与 Provider 托管）。
+- **引擎分类**：4 个托管引擎 \`agy\`（系统默认，走 Manifest 自更新与订阅登录态）/ \`claude\` / \`codex\` / \`opencode\`（均由 Broker 统一托管版本与安装，支持 Provider 或订阅登录态）。
 - **核心配置域**（NS2 \`agent.config\`，仅 \`root\`/\`trusted\` 可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
 - **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Host Agent 控制面 \`list_skill_sources\` / \`upsert_skill_source\`。
-- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\` 或 \`<rev>/agy/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`，重复写入会导致全局指令双份加载）。
+- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\` 或 \`<rev>/opencode/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`，重复写入会导致全局指令双份加载）。
 - **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
 
 ## 2. 定时任务（Cron）模型与执行策略

@@ -1,6 +1,4 @@
 import {
-  DEFAULT_ENGINE,
-  ENGINE_NAMES,
   MAX_HOST_MEMORY_CHARS,
   type ChatApprovalDecision,
   type ChatSummary,
@@ -17,7 +15,7 @@ import {
 import { useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
-import { basename, KIND_LABEL } from '../../copy'
+import { basename } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
@@ -26,6 +24,7 @@ import {
   type HostCanvasTabId,
   type HostDeviceOperations,
 } from './HostOverviewPanel'
+import { HostProposalDetailView } from './HostProposalDetailView'
 import styles from './HostWorkspace.module.css'
 
 export type { HostCanvasTabId }
@@ -97,8 +96,6 @@ export interface HostCanvasViewProps {
   onSaveMemory: (projectPath?: string) => Promise<void>
 }
 
-const ENGINES: readonly EngineName[] = ENGINE_NAMES
-
 function viewTitleOf(
   tab: HostCanvasTabId,
   tasks: readonly HostAgentTaskDigest[],
@@ -122,9 +119,6 @@ function viewTitleOf(
  * - 点击任意任务直接替换当前预览内容，顶部提供一键返回「态势总览」。
  */
 export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
-  const [propNotes, setPropNotes] = useState<Record<string, string>>({})
-  const [propEngines, setPropEngines] = useState<Record<string, EngineName>>({})
-  const [busyId, setBusyId] = useState<string | null>(null)
   const [memoryMode, setMemoryMode] = useState<'edit' | 'preview' | 'split'>('split')
   const [memoryScopeProj, setMemoryScopeProj] = useState<string>(props.initialMemoryProject ?? '')
 
@@ -141,157 +135,16 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
     if (props.activeTab.startsWith('proposal:')) {
       const id = props.activeTab.slice('proposal:'.length)
       const prop = props.proposals.find(p => p.id === id)
-      if (prop === undefined) {
-        return (
-          <div className={styles.docShell}>
-            <div className={styles.emptyCard}>该提案已不存在或已被处理。</div>
-          </div>
-        )
-      }
-      const propBaseDir = prop.scope.kind === 'project' ? prop.scope.projectPath : undefined
-      const mdProps = {
-        imageCacheScope: props.deviceId,
-        ...(propBaseDir !== undefined ? { baseDir: propBaseDir } : {}),
-        ...(props.onOpenFile !== undefined
-          ? { onOpenFile: (path: string, line?: number) => props.onOpenFile?.(path, line, propBaseDir) }
-          : {}),
-        ...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {}),
-      }
-      const engine = propEngines[prop.id] ?? prop.suggestedEngine ?? DEFAULT_ENGINE
-      const busy = props.disabled || busyId === prop.id
       return (
-        <div className={styles.docShell} data-testid={`host-canvas-proposal-${prop.id}`}>
-          <div className={styles.docHead}>
-            <div>
-              <h2 className={styles.docTitle}>{prop.title}</h2>
-              <div className={styles.docSub}>
-                <span className={`${styles.pill} ${prop.status === 'pending' ? styles.pillWarn : styles.pillOk}`}>
-                  {prop.status === 'pending' ? '待审提案' : prop.status}
-                </span>
-                <span className={styles.pill}>
-                  {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备全局'}
-                </span>
-                <span className={styles.pill}>{prop.severity}</span>
-                <span className={styles.pill}>{prop.category}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>核心摘要</h4>
-            <MarkdownView text={prop.summary} {...mdProps} />
-          </div>
-
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>背景与诊断上下文</h4>
-            <MarkdownView text={prop.context} {...mdProps} />
-          </div>
-
-          <div className={styles.docSec}>
-            <h4 className={styles.docSecTitle}>拟定修改方案</h4>
-            <MarkdownView text={prop.proposedPlan} {...mdProps} />
-          </div>
-
-          {prop.affectedFiles.length > 0 ? (
-            <div className={styles.docSec}>
-              <h4 className={styles.docSecTitle}>预计涉及文件（{prop.affectedFiles.length}）</h4>
-              <ul className={styles.fileList}>
-                {prop.affectedFiles.map(file => (
-                  <li key={file}>
-                    {props.onOpenFile !== undefined ? (
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-                        style={{ padding: 0, height: 'auto' }}
-                        onClick={() => props.onOpenFile?.(file, undefined, propBaseDir)}
-                      >
-                        <span className={styles.codeInline}>{file}</span>
-                      </button>
-                    ) : (
-                      <span className={styles.codeInline}>{file}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-
-          {prop.verificationPlan ? (
-            <div className={styles.docSec}>
-              <h4 className={styles.docSecTitle}>验证计划</h4>
-              <MarkdownView text={prop.verificationPlan} {...mdProps} />
-            </div>
-          ) : null}
-
-          {prop.status === 'pending' ? (
-            <div className={styles.actionDock}>
-              <div style={{ fontSize: 12, fontWeight: 600 }}>拍板派发隔离 Worktree 任务</div>
-              <div className={styles.actionRow}>
-                <select
-                  aria-label="选择执行引擎"
-                  className={styles.selectSm}
-                  value={engine}
-                  disabled={busy}
-                  onChange={e =>
-                    setPropEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
-                  }
-                >
-                  {ENGINES.map(eng => (
-                    <option key={eng} value={eng}>
-                      执行引擎：{KIND_LABEL[eng] ?? eng}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  aria-label="补充约束或驳回原因"
-                  className={styles.inputSm}
-                  placeholder="可选：补充约束条件或驳回原因…"
-                  value={propNotes[prop.id] ?? ''}
-                  disabled={busy}
-                  onChange={e => setPropNotes(prev => ({ ...prev, [prop.id]: e.target.value }))}
-                />
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnDanger}`}
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusyId(prop.id)
-                    try {
-                      const reason = propNotes[prop.id]?.trim()
-                      await props.onRejectProposal(prop.id, {
-                        dismissPermanently: true,
-                        ...(reason ? { reason } : {}),
-                      })
-                    } finally {
-                      setBusyId(null)
-                    }
-                  }}
-                >
-                  驳回并忽略
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnPri}`}
-                  disabled={busy}
-                  onClick={async () => {
-                    setBusyId(prop.id)
-                    try {
-                      const userNote = propNotes[prop.id]?.trim()
-                      await props.onApproveProposal(prop.id, {
-                        engine,
-                        ...(userNote ? { userNote } : {}),
-                      })
-                    } finally {
-                      setBusyId(null)
-                    }
-                  }}
-                >
-                  确认派发执行
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
+        <HostProposalDetailView
+          deviceId={props.deviceId}
+          proposal={prop}
+          disabled={props.disabled}
+          {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+          {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+          onApproveProposal={props.onApproveProposal}
+          onRejectProposal={props.onRejectProposal}
+        />
       )
     }
 

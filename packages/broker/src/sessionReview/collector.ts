@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { parseHostCacheDiagnostics } from '../hostAgent/storeHelpers.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import {
   capDigestBytes,
@@ -401,6 +402,20 @@ function collectHostTranscriptDigests(
         if (snippets.length < 4 && msg.length > 0) {
           snippets.push(`err:${sanitizeReviewText(msg, sanitizeOpts).slice(0, 140)}`)
         }
+      }
+    }
+
+    const diagRaw = readAllowedFileLimited(brokerRoot, join(hostRoot, dirName, 'cache-diagnostics.json'))
+    if (diagRaw !== null) {
+      try {
+        const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
+        if (diag !== null && diag.zeroCacheAlertCount > 0) {
+          snippets.push(
+            `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
+          )
+        }
+      } catch {
+        // ignore invalid diagnostics
       }
     }
 

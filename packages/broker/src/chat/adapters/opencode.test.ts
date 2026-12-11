@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { AdapterConfirmError, type AdapterEvent, type EngineRuntime } from '../contracts.js'
 import { createOpenCodeAdapter, OpencodeStartError } from './opencode.js'
 import { OpencodeEventRouter } from './opencode/events.js'
-import { summariseTool } from './opencode/helpers.js'
+import { prepareOpencodeTaskConfig, summariseTool } from './opencode/helpers.js'
 import { OpencodeShellPoller } from './opencode/shellPoller.js'
 
 /**
@@ -2982,6 +2982,51 @@ describe('createOpenCodeAdapter', () => {
       await expect(startPromise).rejects.toThrow(/closed|aborted|取消/i)
       await new Promise(resolve => setTimeout(resolve, 60))
       await expect(readFile(marker, 'utf8')).rejects.toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('prepareOpencodeTaskConfig 仅在 STARHIVE_TASK_MODE PR 交付模式下追加 task-delivery.md', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-oc-brief-'))
+    const configDir = join(dir, 'cfg')
+    const tempDir = join(dir, 'tmp')
+    await mkdir(configDir, { recursive: true })
+    await mkdir(tempDir, { recursive: true })
+    await writeFile(
+      join(configDir, 'opencode.json'),
+      JSON.stringify({ instructions: [`${configDir}/instructions.md`] }),
+      'utf8',
+    )
+    try {
+      const baseRuntime: EngineRuntime = {
+        engine: 'opencode',
+        version: '2.2.0',
+        binPath: '/bin/true',
+        configDir,
+        configRev: 1,
+        env: {},
+        taskDeliveryBrief: '## Task 交付规则',
+      }
+      expect(await prepareOpencodeTaskConfig(baseRuntime, tempDir)).toBeUndefined()
+      expect(
+        await prepareOpencodeTaskConfig(
+          { ...baseRuntime, env: { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_DELIVERY_MODE: 'local-merge' } },
+          tempDir,
+        ),
+      ).toBeUndefined()
+
+      const configPath = await prepareOpencodeTaskConfig(
+        { ...baseRuntime, env: { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_DELIVERY_MODE: 'pr' } },
+        tempDir,
+      )
+      expect(configPath).toBe(join(tempDir, 'opencode.json'))
+      const parsed = JSON.parse(await readFile(configPath!, 'utf8')) as { instructions: string[] }
+      expect(parsed.instructions).toEqual([
+        `${configDir}/instructions.md`,
+        join(tempDir, 'task-delivery.md'),
+      ])
+      expect(await readFile(join(tempDir, 'task-delivery.md'), 'utf8')).toContain('## Task 交付规则')
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

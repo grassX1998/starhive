@@ -196,4 +196,41 @@ describe('UsageReporter', () => {
     expect(batches).toHaveLength(0)
     await reporter.stop()
   })
+
+  it('未连接错误（BROKER_DISCONNECTED / not connected）静默退避不刷 warn 日志，其他错误仍记录 warn', async () => {
+    const root = await tempRoot()
+    const warnings: string[] = []
+    const spyLogger = {
+      ...silentLogger,
+      warn: (msg: string) => {
+        warnings.push(msg)
+      },
+    }
+    let mode: 'disconnected' | 'other' = 'disconnected'
+    const reporter = createUsageReporter({
+      root,
+      logger: spyLogger,
+      canReport: () => true,
+      retryMinMs: 5_000,
+      sendBatch: async () => {
+        if (mode === 'disconnected') {
+          const err = new Error('not connected') as Error & { code?: string }
+          err.code = 'BROKER_DISCONNECTED'
+          throw err
+        }
+        throw new Error('500 internal error')
+      },
+    })
+
+    reporter.record(sampleRecord(10))
+    await reporter.flush()
+    expect(warnings).toHaveLength(0)
+    expect(reporter.pendingCount()).toBe(1)
+
+    mode = 'other'
+    await reporter.flush()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('500 internal error')
+    await reporter.stop()
+  })
 })

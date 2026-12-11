@@ -25,6 +25,21 @@ export const DEFAULT_SOFT_BUDGET_TOKENS = 18_000
 export const DEFAULT_HARD_BUDGET_TOKENS = 32_000
 export const MAX_ARCHIVE_DIGEST_LINES = 200
 export const LAYER0_ARCHIVE_DIGEST_COUNT = 30
+export const HOST_ZERO_CACHE_ALERT_MIN_TURNS = 3
+export const HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS = 20_000
+
+/** 脱敏后的 Prompt Cache 诊断计数（不含任何密钥、URL 或主机名）。 */
+export interface HostCacheDiagnostics {
+  eligibleTurns: number
+  totalInputTokens: number
+  totalCacheReadTokens: number
+  consecutiveZeroCacheTurns: number
+  consecutiveZeroCacheInputTokens: number
+  zeroCacheAlertCount: number
+  lastZeroCacheAlertAt?: string
+  routeProtocol?: 'anthropic-messages' | 'openai-chat'
+  updatedAt: string
+}
 
 export interface CompressionSpan {
   startSeq: number
@@ -133,6 +148,115 @@ export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | 
     compression: compression.data,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
+  }
+}
+
+export function parseHostCacheDiagnostics(value: unknown): HostCacheDiagnostics | null {
+  if (!isPlainRecord(value)) return null
+  const nonNegInt = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 0 ? v : null
+  const eligibleTurns = nonNegInt(value.eligibleTurns)
+  const totalInputTokens = nonNegInt(value.totalInputTokens)
+  const totalCacheReadTokens = nonNegInt(value.totalCacheReadTokens)
+  const consecutiveZeroCacheTurns = nonNegInt(value.consecutiveZeroCacheTurns)
+  const consecutiveZeroCacheInputTokens = nonNegInt(value.consecutiveZeroCacheInputTokens)
+  const zeroCacheAlertCount = nonNegInt(value.zeroCacheAlertCount)
+  if (
+    eligibleTurns === null ||
+    totalInputTokens === null ||
+    totalCacheReadTokens === null ||
+    consecutiveZeroCacheTurns === null ||
+    consecutiveZeroCacheInputTokens === null ||
+    zeroCacheAlertCount === null ||
+    typeof value.updatedAt !== 'string' ||
+    value.updatedAt.length === 0
+  ) {
+    return null
+  }
+  const routeProtocol =
+    value.routeProtocol === 'anthropic-messages' || value.routeProtocol === 'openai-chat'
+      ? value.routeProtocol
+      : undefined
+  const lastZeroCacheAlertAt =
+    typeof value.lastZeroCacheAlertAt === 'string' && value.lastZeroCacheAlertAt.length > 0
+      ? value.lastZeroCacheAlertAt
+      : undefined
+  return {
+    eligibleTurns,
+    totalInputTokens,
+    totalCacheReadTokens,
+    consecutiveZeroCacheTurns,
+    consecutiveZeroCacheInputTokens,
+    zeroCacheAlertCount,
+    ...(lastZeroCacheAlertAt !== undefined ? { lastZeroCacheAlertAt } : {}),
+    ...(routeProtocol !== undefined ? { routeProtocol } : {}),
+    updatedAt: value.updatedAt,
+  }
+}
+
+/**
+ * 更新脱敏 Prompt Cache 诊断计数：
+ * 当连续零命中轮次与累计 inputTokens 均达到阈值且 cacheReadTokens 仍为 0 时递增告警计数。
+ */
+export function updateHostCacheDiagnostics(
+  prev: HostCacheDiagnostics | null,
+  sample: {
+    inputTokens?: number
+    cacheReadTokens?: number
+    routeProtocol?: 'anthropic-messages' | 'openai-chat'
+    at: string
+  },
+  thresholds?: { minTurns?: number; minInputTokens?: number },
+): HostCacheDiagnostics {
+  const inputTokens = Math.max(0, Math.floor(sample.inputTokens ?? 0))
+  const cacheReadTokens = Math.max(0, Math.floor(sample.cacheReadTokens ?? 0))
+  const base: HostCacheDiagnostics = prev ?? {
+    eligibleTurns: 0,
+    totalInputTokens: 0,
+    totalCacheReadTokens: 0,
+    consecutiveZeroCacheTurns: 0,
+    consecutiveZeroCacheInputTokens: 0,
+    zeroCacheAlertCount: 0,
+    updatedAt: sample.at,
+  }
+  if (inputTokens <= 0) {
+    return {
+      ...base,
+      ...(sample.routeProtocol !== undefined ? { routeProtocol: sample.routeProtocol } : {}),
+      updatedAt: sample.at,
+    }
+  }
+  const minTurns = Math.max(1, thresholds?.minTurns ?? HOST_ZERO_CACHE_ALERT_MIN_TURNS)
+  const minInputTokens = Math.max(
+    1,
+    thresholds?.minInputTokens ?? HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS,
+  )
+  const consecutiveZeroCacheTurns =
+    cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheTurns + 1
+  const consecutiveZeroCacheInputTokens =
+    cacheReadTokens > 0 ? 0 : base.consecutiveZeroCacheInputTokens + inputTokens
+  const triggered =
+    cacheReadTokens === 0 &&
+    consecutiveZeroCacheTurns >= minTurns &&
+    consecutiveZeroCacheInputTokens >= minInputTokens
+  return {
+    eligibleTurns: base.eligibleTurns + 1,
+    totalInputTokens: base.totalInputTokens + inputTokens,
+    totalCacheReadTokens: base.totalCacheReadTokens + cacheReadTokens,
+    consecutiveZeroCacheTurns,
+    consecutiveZeroCacheInputTokens,
+    zeroCacheAlertCount: triggered ? base.zeroCacheAlertCount + 1 : base.zeroCacheAlertCount,
+    ...(triggered
+      ? { lastZeroCacheAlertAt: sample.at }
+      : base.lastZeroCacheAlertAt !== undefined
+        ? { lastZeroCacheAlertAt: base.lastZeroCacheAlertAt }
+        : {}),
+    ...(sample.routeProtocol !== undefined
+      ? { routeProtocol: sample.routeProtocol }
+      : base.routeProtocol !== undefined
+        ? { routeProtocol: base.routeProtocol }
+        : {}),
+    updatedAt: sample.at,
   }
 }
 

@@ -126,6 +126,7 @@ export async function runCronGate(
     homeDir?: string
     brokerRoot?: string
     adoptedProposals?: readonly HostProposal[]
+    now?: Date
     signal?: AbortSignal
   } = {},
 ): Promise<GateCheckResult> {
@@ -136,6 +137,7 @@ export async function runCronGate(
   if (gate?.sessionReview === true && options.brokerRoot !== undefined) {
     const collected = collectSessionTelemetry({
       brokerRoot: options.brokerRoot,
+      ...(options.now !== undefined ? { now: options.now } : {}),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
     })

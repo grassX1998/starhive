@@ -1,4 +1,5 @@
 import type {
+  BotKind,
   CronJob,
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
@@ -64,7 +65,7 @@ export function buildDeviceToolsBackend(
       memory?: string
       memoryTarget?: HostAgentScope
     }) => Promise<unknown>
-    botContext?: { id: string; name: string }
+    botContext?: { id: string; kind?: BotKind; name: string }
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void

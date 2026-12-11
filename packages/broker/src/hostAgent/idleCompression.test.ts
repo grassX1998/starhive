@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BrokerEvtBody, HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { HostIdleCompressor, selectIdleCompressionRanges } from './idleCompression.js'
+import {
+  HostIdleCompressor,
+  replaceMergedSpanGroup,
+  selectAdjacentMicroSpanGroups,
+  selectIdleCompressionRanges,
+} from './idleCompression.js'
 import { HostAgentManager } from './manager.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { useTempRoots } from './testFixtures.js'
@@ -417,6 +422,121 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(c2.hasPendingTimer()).toBe(false)
     } finally {
       c2.stop()
+    }
+  })
+
+  it('merges adjacent historical micro-spans (<=4 seq) during idle without modifying transcript.jsonl and respects minimum merge threshold', async () => {
+    const entries = makeTurnEntries(8, 120) // seq 1..16
+    // 仅 2 个连续微碎片：低于最小合并阈值（默认 3），不触发合并
+    const twoMicros = [
+      { startSeq: 1, endSeq: 3, summary: 'micro-1', createdAt: '2026-12-09T01:00:00.000Z' },
+      { startSeq: 4, endSeq: 6, summary: 'micro-2', createdAt: '2026-12-09T01:01:00.000Z' },
+    ]
+    expect(selectAdjacentMicroSpanGroups(twoMicros, entries)).toEqual([])
+
+    // 中间存在未覆盖 entry（seq 7）：阻断合并，保证不吞掉未压缩区间
+    const withGap = [
+      { startSeq: 1, endSeq: 3, summary: 'm1', createdAt: '2026-12-09T01:00:00.000Z' },
+      { startSeq: 4, endSeq: 6, summary: 'm2', createdAt: '2026-12-09T01:01:00.000Z' },
+      { startSeq: 8, endSeq: 10, summary: 'm3', createdAt: '2026-12-09T01:02:00.000Z' },
+    ]
+    expect(selectAdjacentMicroSpanGroups(withGap, entries)).toEqual([])
+
+    // 3 个连续微碎片 + 1 个正常大段：仅选中连续微碎片组 [1..10]，大段 [11..16] 保持独立
+    const mixedSpans = [
+      { startSeq: 1, endSeq: 4, summary: 'm1', createdAt: '2026-12-09T01:00:00.000Z' },
+      { startSeq: 5, endSeq: 7, summary: 'm2', createdAt: '2026-12-09T01:01:00.000Z' },
+      { startSeq: 8, endSeq: 10, summary: 'm3', createdAt: '2026-12-09T01:02:00.000Z' },
+      { startSeq: 11, endSeq: 16, summary: 'normal-span', createdAt: '2026-12-09T01:03:00.000Z' },
+    ]
+    const groups = selectAdjacentMicroSpanGroups(mixedSpans, entries)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({ startSeq: 1, endSeq: 10 })
+
+    const replaced = replaceMergedSpanGroup(mixedSpans, {
+      startSeq: 1,
+      endSeq: 10,
+      summary: '合并后的有序摘要 [1..10]',
+      createdAt: '2026-12-09T02:00:00.000Z',
+    })
+    expect(replaced.map(s => [s.startSeq, s.endSeq])).toEqual([
+      [1, 10],
+      [11, 16],
+    ])
+
+    // 端到端验证 HostIdleCompressor 空闲期自动合并微碎片，且原始 transcript.jsonl 字节完全不变
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z')
+    for (const entry of entries) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+    const transcriptBefore = store.readAllTranscript(DEVICE_HOST_ID)
+    store.writeCompressions(DEVICE_HOST_ID, mixedSpans)
+
+    let mergeLlmCalls = 0
+    const compressor = new HostIdleCompressor(
+      {
+        store,
+        proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
+        taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
+        buildStateBoard: async () => ({
+          scope: { kind: 'device' },
+          generatedAt: '2026-12-09T02:00:00.000Z',
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        }),
+        ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z'),
+        listManagedProjects: () => [],
+        listCrons: () => [],
+        resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+        now: () => new Date('2026-12-09T02:00:00.000Z'),
+        emit: () => undefined,
+        buildSummary: async m => ({
+          hostId: m.hostId,
+          scope: { kind: 'device' },
+          title: m.title,
+          turnState: 'idle',
+          modelSelection: m.modelSelection,
+          activeTasksCount: 0,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: m.compression,
+          lastSeq: m.lastSeq,
+          updatedAt: m.updatedAt,
+        }),
+        isStopped: () => false,
+        isDraining: () => false,
+        isBusy: () => false,
+        streamImpl: async () => {
+          mergeLlmCalls += 1
+          return {
+            text: '空闲微碎片合并摘要：完整覆盖 seq 1-10 的阶段决策与结论。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 120, outputTokens: 30 },
+          }
+        },
+      },
+      { idleAfterMs: 20, minEntries: 6, minTokens: 500, keepTailEntries: 4, keepTailUserTurns: 2 },
+    )
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => mergeLlmCalls === 1)
+      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 2)
+      const afterSpans = store.readCompressions(DEVICE_HOST_ID)
+      expect(afterSpans.map(s => [s.startSeq, s.endSeq])).toEqual([
+        [1, 10],
+        [11, 16],
+      ])
+      // 原始 transcript.jsonl 绝不被改写
+      expect(store.readAllTranscript(DEVICE_HOST_ID)).toEqual(transcriptBefore)
+    } finally {
+      compressor.stop()
     }
   })
 })

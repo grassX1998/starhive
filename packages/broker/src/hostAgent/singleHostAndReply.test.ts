@@ -381,7 +381,7 @@ describe('Single-Host Agent: migration, layered memory, anti-storm, reply & conf
     manager.onChatEvent({ chatId, seq: 5, event: { type: 'turn_state', state: 'idle' } })
     await vi.waitFor(
       async () => {
-        expect(capturedPayloads.some(p => p.includes('显式登记制'))).toBe(true)
+        expect(capturedPayloads.some(p => p.includes('显式登记'))).toBe(true)
         const stage = await manager.getAgent(DEVICE_HOST_SCOPE)
         expect(stage.summary.turnState).toBe('idle')
         expect(stage.board.pendingTaskConfirmations ?? []).toHaveLength(0)
