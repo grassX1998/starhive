@@ -12,6 +12,7 @@ import {
 } from '@starhive/protocol'
 
 import { runSanitizedShellCheck } from '../cron/gateRunner.js'
+import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { computeFlowFingerprint } from './attentionGate.js'
 
 export interface FlowDispatchTaskInput {
@@ -66,7 +67,12 @@ export function interpolateFlowTemplate(
 ): string {
   return template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
     const found = prevById.get(stepId)
-    return found !== undefined ? found.summary : `(missing step ${stepId})`
+    if (found === undefined) return `(missing step ${stepId})`
+    return fenceUntrustedContent(found.summary, {
+      source: 'flow_output',
+      label: stepId,
+      maxChars: 4000,
+    })
   })
 }
 
