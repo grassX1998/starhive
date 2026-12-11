@@ -101,6 +101,14 @@ export {
 } from './mesh/localProjects.js'
 export { LocalUsageStore } from './mesh/localUsage.js'
 export { extractDeviceIdFromCert, type DeviceTlsMaterial } from './shared/tlsMaterial.js'
+export {
+  UNTRUSTED_DATA_NOTICE,
+  fenceUntrustedContent,
+  sanitizeUntrustedText,
+  type SanitizeUntrustedOptions,
+  type UntrustedFenceOptions,
+  type UntrustedSourceKind,
+} from './shared/untrustedFence.js'
 export { DeviceRuntime, PeerSession } from './mesh/peerSession.js'
 export type {
   DeviceRuntimeDeps,
