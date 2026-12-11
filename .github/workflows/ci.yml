@@ -53,6 +53,12 @@ jobs:
       - name: Workflow YAML check
         run: pnpm check:workflows
 
+      - name: System skills token budget check
+        run: pnpm check:skills-budget
+
+      - name: System skills lightweight eval
+        run: pnpm eval:skills
+
       - name: PR diff size & test ratio summary (soft reminder)
         if: github.event_name == 'pull_request'
         env:
