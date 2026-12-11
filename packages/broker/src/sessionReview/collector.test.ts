@@ -1,0 +1,262 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { HostAgentTranscriptEntry } from '@starhive/protocol'
+
+import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
+import { collectSessionTelemetry, readSessionReviewWatermark } from './collector.js'
+import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
+import { isAllowedReviewPath } from './sanitizer.js'
+import { evaluateSignalGate, type ReviewSignalKind } from './signalGate.js'
+
+const tempDirs: string[] = []
+
+function makeTempRoot(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'starhive-collector-schema-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+function writeJson(filePath: string, value: unknown): void {
+  mkdirSync(join(filePath, '..'), { recursive: true })
+  writeFileSync(filePath, `${JSON.stringify(value)}\n`, 'utf8')
+}
+
+function writeJsonl(filePath: string, items: readonly unknown[]): void {
+  mkdirSync(join(filePath, '..'), { recursive: true })
+  writeFileSync(filePath, `${items.map(i => JSON.stringify(i)).join('\n')}\n`, 'utf8')
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+describe('sessionReview/collector 真实事件 Schema 解析与新信号触发', () => {
+  const now = new Date('2026-12-11T10:00:00.000Z')
+
+  it.each([
+    {
+      name: '嵌套 message + turn_state(interrupted) 准确统计 userTurn/correction/turn/interrupted',
+      meta: {
+        chatId: 'realmsg00001',
+        engineExt: { agy: { sessionId: 's-1' } },
+        updatedAt: '2026-12-11T09:00:00.000Z',
+        closedAt: '2026-12-11T09:00:00.000Z',
+      },
+      events: [
+        {
+          seq: 1,
+          event: {
+            type: 'message',
+            message: { role: 'user', text: '不对，重新来，你改错文件了', at: '2026-12-11T08:50:00.000Z' },
+          },
+        },
+        { seq: 2, event: { type: 'turn_state', state: 'running', turnId: 't1' } },
+        { seq: 3, event: { type: 'turn_state', state: 'interrupted', reason: 'user_interrupt', turnId: 't1' } },
+        {
+          seq: 4,
+          event: {
+            type: 'message',
+            message: { role: 'user', text: '不是这样，请撤回刚才的改动', at: '2026-12-11T08:52:00.000Z' },
+          },
+        },
+        { seq: 5, event: { type: 'turn_state', state: 'idle', turnId: 't2' } },
+      ],
+      expectedEngine: 'agy',
+      expectedMetrics: { userTurnCount: 2, correctionCount: 2, turnCount: 2, interruptedCount: 1 },
+      expectedSignals: ['high_correction'] as ReviewSignalKind[],
+    },
+    {
+      name: 'tool_call failed/running/succeeded 枚举准确计算 maxConsecutiveFailures',
+      meta: {
+        chatId: 'realtool0001',
+        engineExt: 'agy',
+        updatedAt: '2026-12-11T09:00:00.000Z',
+        closedAt: '2026-12-11T09:00:00.000Z',
+      },
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'c1', name: 'bash', status: 'running', summary: 'run' } },
+        { seq: 2, event: { type: 'tool_call', id: 'c1', name: 'bash', status: 'failed', summary: 'err1' } },
+        { seq: 3, event: { type: 'tool_call', id: 'c2', name: 'bash', status: 'failed', summary: 'err2' } },
+        { seq: 4, event: { type: 'tool_call', id: 'c3', name: 'bash', status: 'failed', summary: 'err3' } },
+        { seq: 5, event: { type: 'tool_call', id: 'c4', name: 'bash', status: 'succeeded', summary: 'ok' } },
+        { seq: 6, event: { type: 'tool_call', id: 'c5', name: 'bash', status: 'failed', summary: 'err4' } },
+      ],
+      expectedEngine: 'agy',
+      expectedMetrics: { maxConsecutiveFailures: 3 },
+      expectedSignals: ['consecutive_failures'] as ReviewSignalKind[],
+    },
+    {
+      name: 'usage 事件准确触发 zero_cache_hit 与 context_pressure',
+      meta: {
+        chatId: 'realuse00001',
+        engine: 'claude',
+        updatedAt: '2026-12-11T09:00:00.000Z',
+        closedAt: '2026-12-11T09:00:00.000Z',
+      },
+      events: [
+        {
+          seq: 1,
+          event: {
+            type: 'usage',
+            turn: { inputTokens: 6000, cacheReadTokens: 0 },
+            context: { usedTokens: 176_000, limitTokens: 200_000 },
+          },
+        },
+        {
+          seq: 2,
+          event: {
+            type: 'usage',
+            turn: { inputTokens: 7000, cacheReadTokens: 0 },
+            context: { usedTokens: 184_000, limitTokens: 200_000 },
+          },
+        },
+      ],
+      expectedEngine: 'claude',
+      expectedMetrics: { cacheEligibleTurns: 2, totalInputTokens: 13_000, totalCacheReadTokens: 0 },
+      expectedSignals: ['zero_cache_hit', 'context_pressure'] as ReviewSignalKind[],
+    },
+    {
+      name: '同签名 OpenCode 启动失败风暴 >=5 次触发 retry_storm',
+      meta: {
+        chatId: 'storm0000001',
+        engine: 'opencode',
+        updatedAt: '2026-12-11T09:00:00.000Z',
+        closedAt: '2026-12-11T09:00:00.000Z',
+      },
+      events: Array.from({ length: 7 }, (_, i) => ({
+        seq: i + 1,
+        event: {
+          type: 'error',
+          kind: 'engine',
+          message: `OpenCode server failed to start on port ${41000 + i} (attempt ${i + 1})`,
+        },
+      })),
+      expectedEngine: 'opencode',
+      expectedMetrics: { errorCount: 7, maxRepeatedErrorCount: 7 },
+      expectedSignals: ['retry_storm', 'error_or_crash'] as ReviewSignalKind[],
+    },
+    {
+      name: 'Cron 关联会话存在未决/过期 approval_req 触发 cron_approval_blocked',
+      meta: {
+        chatId: 'cronblk00001',
+        engine: 'claude',
+        cronJobId: 'job-nightly',
+        updatedAt: '2026-12-11T09:00:00.000Z',
+        closedAt: '2026-12-11T09:00:00.000Z',
+      },
+      events: [
+        { seq: 1, event: { type: 'approval_req', requestId: 'a1b2c3d4-1', kind: 'command', tool: 'bash' } },
+        { seq: 2, event: { type: 'approval_res', requestId: 'a1b2c3d4-1', status: 'expired', by: 'host' } },
+      ],
+      expectedEngine: 'claude',
+      expectedMetrics: { cronApprovalBlockedCount: 1 },
+      expectedSignals: ['cron_approval_blocked'] as ReviewSignalKind[],
+    },
+  ])('$name', ({ meta, events, expectedEngine, expectedMetrics, expectedSignals }) => {
+    const root = makeTempRoot()
+    const chatId = meta.chatId
+    writeJson(join(root, 'state', 'chats', chatId, 'meta.json'), meta)
+    writeJsonl(join(root, 'state', 'chats', chatId, 'events.jsonl'), events)
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res.scannedDigests).toHaveLength(1)
+    const digest = res.scannedDigests[0]!
+    expect(digest.engine).toBe(expectedEngine)
+    expect(digest.metrics).toMatchObject(expectedMetrics)
+    expect(res.highSignal).toHaveLength(1)
+    const kinds = res.highSignal[0]!.gate.signals.map(s => s.kind)
+    expect(kinds).toEqual(expect.arrayContaining(expectedSignals))
+  })
+
+  it('compressions.json 微碎片（<=4 seq）触发 dcp_fragmentation 且遵循白名单', () => {
+    const root = makeTempRoot()
+    const hostDir = join(root, 'state', 'host-agents', 'device-self')
+    const compPath = join(hostDir, 'compressions.json')
+    expect(isAllowedReviewPath(root, compPath)).toBe(true)
+
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '查看状态', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'assistant', text: '一切正常', at: '2026-12-11T08:01:00.000Z' },
+    ])
+    // 16 个 <=4 seq 微碎片 + 2 个正常跨度
+    const spans = [
+      ...Array.from({ length: 16 }, (_, i) => ({
+        startSeq: i * 4 + 1,
+        endSeq: i * 4 + 3,
+        summary: `s-${i}`,
+      })),
+      { startSeq: 100, endSeq: 130, summary: 'normal-1' },
+      { startSeq: 131, endSeq: 160, summary: 'normal-2' },
+    ]
+    writeJson(compPath, spans)
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res.highSignal).toHaveLength(1)
+    expect(res.highSignal[0]!.digest.metrics.compressionSpanCount).toBe(18)
+    expect(res.highSignal[0]!.digest.metrics.microCompressionSpanCount).toBe(16)
+    expect(res.highSignal[0]!.gate.signals.some(s => s.kind === 'dcp_fragmentation')).toBe(true)
+  })
+
+  it('BrokerDiagRingBuffer 严格脱敏并通过水位线增量采集（二次扫描不重复）', () => {
+    const root = makeTempRoot()
+    const diag = new BrokerDiagRingBuffer(64)
+
+    // 校验非法自由文本、IP 与路径均被清洗为 unknown
+    expect(sanitizeDiagCode('100.64.0.12')).toBe('unknown')
+    expect(sanitizeDiagCode('host=prod-01 /etc/passwd')).toBe('unknown')
+    expect(sanitizeDiagCode('OPENCODE_SPAWN_EADDRINUSE')).toBe('OPENCODE_SPAWN_EADDRINUSE')
+
+    for (let i = 0; i < 6; i += 1) {
+      diag.record('engine_spawn_failed', 'OPENCODE_SPAWN_TIMEOUT', now.getTime() - 1000 + i)
+    }
+    diag.record('cron_approval_blocked', 'CRON_WAIT_APPROVAL', now.getTime())
+
+    const res1 = collectSessionTelemetry({ brokerRoot: root, now, diagBuffer: diag })
+    const diagHit = res1.highSignal.find(item => item.digest.sourceKind === 'broker_diag')
+    expect(diagHit).toBeDefined()
+    expect(diagHit!.digest.metrics.brokerDiagErrorCount).toBe(7)
+    expect(diagHit!.digest.metrics.maxRepeatedErrorCount).toBe(6)
+    expect(diagHit!.digest.metrics.cronApprovalBlockedCount).toBe(1)
+    expect(diagHit!.gate.signals.map(s => s.kind)).toEqual(
+      expect.arrayContaining(['retry_storm', 'cron_approval_blocked', 'error_or_crash']),
+    )
+
+    const wm = readSessionReviewWatermark(root)
+    expect(wm.brokerDiagSeq).toBe(7)
+
+    // 二次扫描无新增诊断事件，0-Token 静默跳过
+    const res2 = collectSessionTelemetry({ brokerRoot: root, now, diagBuffer: diag })
+    expect(res2.scannedDigests).toHaveLength(0)
+    expect(res2.highSignal).toHaveLength(0)
+  })
+
+  it('flow/sessionReviewer 收敛至统一 sessionReview SignalGate 管线', () => {
+    const entries: HostAgentTranscriptEntry[] = [
+      { seq: 1, kind: 'user', text: '记住以后发布前先跑 verify', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'user', text: '不对，你搞错了目录，重新来', at: '2026-12-11T08:01:00.000Z' },
+      { seq: 3, kind: 'user', text: '不是这样，别这样处理', at: '2026-12-11T08:02:00.000Z' },
+      { seq: 4, kind: 'error', message: 'engine crashed: code 137', at: '2026-12-11T08:03:00.000Z' },
+    ]
+    const res = reviewSessionTranscript({
+      botId: 'bot:ops',
+      hostDeviceId: 'dev-1',
+      entries,
+      currentMemory: '',
+    })
+    expect(res.reviewedUpToSeq).toBe(4)
+    expect(res.suggestions.some(s => s.kind === 'memory_update')).toBe(true)
+    expect(res.digest).toBeDefined()
+    expect(res.signalGate?.passed).toBe(true)
+    expect(res.signalGate?.signals.map(s => s.kind)).toEqual(
+      expect.arrayContaining(['high_correction', 'error_or_crash']),
+    )
+    // 与直接调用 evaluateSignalGate 结果完全一致
+    expect(evaluateSignalGate(res.digest!)).toEqual(res.signalGate)
+  })
+})

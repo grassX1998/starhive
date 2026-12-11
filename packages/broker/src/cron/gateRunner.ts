@@ -10,6 +10,7 @@ import {
   evaluateAdoptedProposalEffects,
   formatSessionReviewContext,
 } from '../sessionReview/collector.js'
+import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 
 export interface GateCheckResult {
   pass: boolean
@@ -125,7 +126,9 @@ export async function runCronGate(
     isManual?: boolean
     homeDir?: string
     brokerRoot?: string
+    now?: Date
     adoptedProposals?: readonly HostProposal[]
+    diagBuffer?: BrokerDiagRingBuffer
     signal?: AbortSignal
   } = {},
 ): Promise<GateCheckResult> {
@@ -136,6 +139,8 @@ export async function runCronGate(
   if (gate?.sessionReview === true && options.brokerRoot !== undefined) {
     const collected = collectSessionTelemetry({
       brokerRoot: options.brokerRoot,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      diagBuffer: options.diagBuffer ?? brokerDiagBuffer,
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
     })

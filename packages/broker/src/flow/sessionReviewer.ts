@@ -6,6 +6,14 @@ import {
   type SessionReviewSuggestion,
 } from '@starhive/protocol'
 
+import { capDigestBytes } from '../sessionReview/sanitizer.js'
+import {
+  evaluateSignalGate,
+  type SessionTelemetryDigest,
+  type SignalGateResult,
+} from '../sessionReview/signalGate.js'
+import { summarizeHostTranscriptEntries } from '../sessionReview/transcriptMetrics.js'
+
 export interface SessionReviewerInput {
   botId: string
   hostDeviceId: string
@@ -18,6 +26,10 @@ export interface SessionReviewerInput {
 export interface SessionReviewRunResult {
   reviewedUpToSeq: number
   suggestions: SessionReviewSuggestion[]
+  /** 统一收敛至 sessionReview/signalGate 的确定性信号评估结果。 */
+  signalGate?: SignalGateResult
+  /** 本次复盘窗口对应的脱敏遥测摘要（供上层统一信号管线消费）。 */
+  digest?: SessionTelemetryDigest
 }
 
 const MEMORY_CUE_RE =
@@ -155,5 +167,21 @@ export function reviewSessionTranscript(input: SessionReviewerInput): SessionRev
     })
   }
 
-  return { reviewedUpToSeq, suggestions }
+  const { metrics, snippets } = summarizeHostTranscriptEntries(
+    recent as ReadonlyArray<Record<string, unknown>>,
+  )
+  const latestAt = recent[recent.length - 1]?.at ?? new Date().toISOString()
+  const digest = capDigestBytes<SessionTelemetryDigest>({
+    sourceKind: 'host_transcript',
+    refId: `${input.botId}:seq-${sinceSeq + 1}-${reviewedUpToSeq}`,
+    evidenceRef: `host:${input.botId}:seq-${sinceSeq + 1}-${reviewedUpToSeq}`,
+    title: `Bot ${input.botId} (seq ${sinceSeq + 1}..${reviewedUpToSeq})`,
+    updatedAt: latestAt,
+    closed: false,
+    metrics,
+    snippets,
+  })
+  const signalGate = evaluateSignalGate(digest)
+
+  return { reviewedUpToSeq, suggestions, signalGate, digest }
 }

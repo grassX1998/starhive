@@ -1,14 +1,18 @@
 import type { HostProposal, ProposalSeverity } from '@starhive/protocol'
 
-export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs'
+export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'broker_diag'
 
 export type ReviewSignalKind =
   | 'error_or_crash'
+  | 'retry_storm'
   | 'host_restart'
   | 'consecutive_failures'
   | 'high_correction'
   | 'zero_cache_hit'
+  | 'dcp_fragmentation'
+  | 'context_pressure'
   | 'useless_wakeup'
+  | 'cron_approval_blocked'
   | 'redacted_pollution'
 
 export type ReviewCategory =
@@ -33,6 +37,12 @@ export interface SessionTelemetryMetrics {
   redactedCount: number
   cronFailedCount: number
   cronTimedOutCount: number
+  maxRepeatedErrorCount?: number
+  compressionSpanCount?: number
+  microCompressionSpanCount?: number
+  cronApprovalBlockedCount?: number
+  maxContextRatio?: number
+  brokerDiagErrorCount?: number
 }
 
 /** 经脱敏与 1.5KB 硬上限裁剪后的单会话/批次遥测摘要。 */
@@ -81,6 +91,11 @@ export const ZERO_CACHE_MIN_TURNS = 2
 export const ZERO_CACHE_MIN_INPUT_TOKENS = 4_000
 export const USELESS_WAKEUP_MIN_TURNS = 3
 export const USELESS_WAKEUP_RATIO_THRESHOLD = 0.3
+export const RETRY_STORM_MIN_COUNT = 5
+export const DCP_MICRO_SPAN_MAX_SEQ = 4
+export const DCP_MICRO_SPAN_MIN_COUNT = 8
+export const DCP_MICRO_SPAN_RATIO_THRESHOLD = 0.3
+export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
 
 /**
  * 纯确定性 SignalGate：仅基于结构化指标判定会话是否具备高优化信号。
@@ -180,6 +195,61 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     })
   }
 
+  const maxRepeatedErr = m.maxRepeatedErrorCount ?? 0
+  if (maxRepeatedErr >= RETRY_STORM_MIN_COUNT) {
+    const severity: ProposalSeverity = maxRepeatedErr >= 20 ? 'critical' : 'high'
+    signals.push({
+      kind: 'retry_storm',
+      category: 'engine_adapter',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(25, maxRepeatedErr * 2),
+      detail: `同签名错误重试风暴（单签名重复 ${maxRepeatedErr} 次）`,
+    })
+  }
+
+  const spanCount = m.compressionSpanCount ?? 0
+  const microSpanCount = m.microCompressionSpanCount ?? 0
+  const microRatio = spanCount > 0 ? microSpanCount / spanCount : 0
+  if (
+    microSpanCount >= DCP_MICRO_SPAN_MIN_COUNT ||
+    (spanCount >= 2 && microRatio > DCP_MICRO_SPAN_RATIO_THRESHOLD)
+  ) {
+    const pct = Math.round(microRatio * 100)
+    const severity: ProposalSeverity = microSpanCount >= 12 || microRatio >= 0.6 ? 'high' : 'medium'
+    signals.push({
+      kind: 'dcp_fragmentation',
+      category: 'dcp_memory',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, microSpanCount * 2),
+      detail: `DCP 压缩微碎片化（≤${DCP_MICRO_SPAN_MAX_SEQ} seq 共 ${microSpanCount}/${spanCount} 个，占比 ${pct}%）`,
+    })
+  }
+
+  const cronApprovalBlocked = m.cronApprovalBlockedCount ?? 0
+  if (cronApprovalBlocked >= 1) {
+    const severity: ProposalSeverity = cronApprovalBlocked >= 2 ? 'high' : 'medium'
+    signals.push({
+      kind: 'cron_approval_blocked',
+      category: 'ux_attention',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, cronApprovalBlocked * 8),
+      detail: `Cron 无人值守任务因待审批阻塞 ${cronApprovalBlocked} 次`,
+    })
+  }
+
+  const maxContextRatio = m.maxContextRatio ?? 0
+  if (maxContextRatio >= CONTEXT_PRESSURE_RATIO_THRESHOLD) {
+    const pct = Math.round(maxContextRatio * 100)
+    const severity: ProposalSeverity = maxContextRatio >= 0.95 ? 'high' : 'medium'
+    signals.push({
+      kind: 'context_pressure',
+      category: 'dcp_memory',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, Math.round((maxContextRatio - 0.8) * 100)),
+      detail: `上下文窗口占用峰值 ${pct}%`,
+    })
+  }
+
   if (signals.length === 0) {
     return {
       passed: false,
@@ -231,19 +301,29 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
     case 'prompt_skill':
       return ['high_correction']
     case 'dcp_memory':
-      return ['zero_cache_hit', 'high_correction']
+      return ['zero_cache_hit', 'dcp_fragmentation', 'context_pressure', 'high_correction']
     case 'engine_adapter':
-      return ['error_or_crash', 'host_restart', 'consecutive_failures', 'redacted_pollution']
+      return [
+        'error_or_crash',
+        'retry_storm',
+        'host_restart',
+        'consecutive_failures',
+        'redacted_pollution',
+      ]
     case 'ux_attention':
-      return ['useless_wakeup']
+      return ['useless_wakeup', 'cron_approval_blocked']
     default:
       return [
         'error_or_crash',
+        'retry_storm',
         'host_restart',
         'consecutive_failures',
         'high_correction',
         'zero_cache_hit',
+        'dcp_fragmentation',
+        'context_pressure',
         'useless_wakeup',
+        'cron_approval_blocked',
         'redacted_pollution',
       ]
   }
