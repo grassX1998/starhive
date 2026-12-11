@@ -4,6 +4,9 @@ import { join } from 'node:path'
 import { parseHostCacheDiagnostics } from '../hostAgent/storeHelpers.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import {
+  type BrokerDiagRingBuffer,
+} from './diagBuffer.js'
+import {
   capDigestBytes,
   countRedactedMarkers,
   isAllowedReviewPath,
@@ -20,9 +23,14 @@ import {
   type ProposalEffectReport,
   type ReviewSignalKind,
   type SessionTelemetryDigest,
-  type SessionTelemetryMetrics,
   type SignalHistoryPoint,
 } from './signalGate.js'
+import {
+  emptyMetrics,
+  summarizeChatEventsJsonl,
+  summarizeCompressionSpans,
+  summarizeHostTranscriptEntries,
+} from './transcriptMetrics.js'
 
 export {
   evaluateAdoptedProposalEffects,
@@ -36,10 +44,8 @@ const MAX_READ_BYTES = 2 * 1024 * 1024
 const MAX_SIGNAL_HISTORY = 60
 const MAX_WATERMARK_CHATS = 2000
 
-const CORRECTION_RE =
-  /(?:不对|不是这样|错了|搞错了|重新来|别这样|不要这样|撤回|回滚|误判|误派|wrong|revert|undo|stop doing|not what i asked|don't do that)/i
-const USELESS_EVENT_REPLY_RE =
-  /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
+const APPROVAL_BLOCKED_RE =
+  /(?:approval_req|approval_blocked|待审批|等待审批|pending.*approval|waiting.*approval)/i
 
 export interface SessionReviewWatermark {
   version: 1
@@ -47,6 +53,7 @@ export interface SessionReviewWatermark {
   chats: Record<string, { updatedAt: string; closed: boolean; reviewedAt: string }>
   hostTranscriptSeq: Record<string, number>
   lastCronRunAt?: string
+  brokerDiagSeq?: number
   signalHistory: SignalHistoryPoint[]
 }
 
@@ -58,6 +65,8 @@ export interface CollectSessionTelemetryOptions {
   extraSecrets?: readonly string[]
   projectPathFilter?: string
   maxDigests?: number
+  /** 可选 Broker 脱敏诊断环形缓冲，供增量采集错误分类计数器。 */
+  diagBuffer?: BrokerDiagRingBuffer
   /** 为 true 时只读采集不回写 watermark.json。 */
   dryRun?: boolean
 }
@@ -69,24 +78,14 @@ export interface CollectSessionTelemetryResult {
   watermark: SessionReviewWatermark
 }
 
-function emptyMetrics(): SessionTelemetryMetrics {
-  return {
-    turnCount: 0,
-    userTurnCount: 0,
-    errorCount: 0,
-    hostRestartCount: 0,
-    maxConsecutiveFailures: 0,
-    correctionCount: 0,
-    interruptedCount: 0,
-    cacheEligibleTurns: 0,
-    totalInputTokens: 0,
-    totalCacheReadTokens: 0,
-    eventTurnCount: 0,
-    uselessEventTurnCount: 0,
-    redactedCount: 0,
-    cronFailedCount: 0,
-    cronTimedOutCount: 0,
+function resolveMetaEngine(meta: Record<string, unknown>): string | undefined {
+  if (typeof meta.engine === 'string' && meta.engine.length > 0) return meta.engine
+  if (typeof meta.engineExt === 'string' && meta.engineExt.length > 0) return meta.engineExt
+  if (meta.engineExt && typeof meta.engineExt === 'object' && !Array.isArray(meta.engineExt)) {
+    const firstKey = Object.keys(meta.engineExt as Record<string, unknown>)[0]
+    if (typeof firstKey === 'string' && firstKey.length > 0) return firstKey
   }
+  return undefined
 }
 
 export function watermarkPath(brokerRoot: string): string {
@@ -109,6 +108,9 @@ export function readSessionReviewWatermark(brokerRoot: string): SessionReviewWat
           ? { ...raw.hostTranscriptSeq }
           : {},
       ...(typeof raw.lastCronRunAt === 'string' ? { lastCronRunAt: raw.lastCronRunAt } : {}),
+      ...(typeof raw.brokerDiagSeq === 'number' && Number.isFinite(raw.brokerDiagSeq)
+        ? { brokerDiagSeq: raw.brokerDiagSeq }
+        : {}),
       signalHistory: Array.isArray(raw.signalHistory) ? raw.signalHistory.slice(-MAX_SIGNAL_HISTORY) : [],
     }
   } catch {
@@ -180,87 +182,19 @@ function collectChatDigest(
   const rawProject = typeof meta.projectPath === 'string' ? meta.projectPath : undefined
   if (projectPathFilter !== undefined && rawProject !== projectPathFilter) return null
 
-  const metrics = emptyMetrics()
-  const snippets: string[] = []
-  const hostInstances = Array.isArray(meta.hostInstances) ? meta.hostInstances : []
-  if (hostInstances.length > 1) metrics.hostRestartCount = hostInstances.length - 1
-
   const eventsPath = join(brokerRoot, 'state', 'chats', chatId, 'events.jsonl')
   const eventsRaw = readAllowedFileLimited(brokerRoot, eventsPath)
-  if (eventsRaw !== null) {
-    let consecutiveFail = 0
-    for (const line of eventsRaw.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0) continue
-      let ev: Record<string, unknown>
-      try {
-        const parsed = JSON.parse(trimmed) as { event?: Record<string, unknown> }
-        if (!parsed.event || typeof parsed.event !== 'object') continue
-        ev = parsed.event
-      } catch {
-        continue
-      }
-      const type = typeof ev.type === 'string' ? ev.type : ''
-      if (type === 'user_message' || type === 'message') {
-        const role = type === 'user_message' ? 'user' : ev.role
-        const text = typeof ev.text === 'string' ? ev.text : ''
-        if (role === 'user') {
-          metrics.userTurnCount += 1
-          if (CORRECTION_RE.test(text)) {
-            metrics.correctionCount += 1
-            if (snippets.length < 3) {
-              snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
-            }
-          }
-        }
-        metrics.redactedCount += countRedactedMarkers(text)
-      } else if (type === 'turn_end') {
-        metrics.turnCount += 1
-        if (ev.interrupted === true || ev.reason === 'interrupted') metrics.interruptedCount += 1
-        const usage = ev.usage as Record<string, unknown> | undefined
-        if (usage && typeof usage === 'object') {
-          const inp = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
-          const cacheRead = typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0
-          if (inp > 0) {
-            metrics.cacheEligibleTurns += 1
-            metrics.totalInputTokens += inp
-            metrics.totalCacheReadTokens += cacheRead
-          }
-        }
-      } else if (type === 'error') {
-        metrics.errorCount += 1
-        const msg = typeof ev.message === 'string' ? ev.message : ''
-        metrics.redactedCount += countRedactedMarkers(msg)
-        if (snippets.length < 4 && msg.length > 0) {
-          snippets.push(`err:${sanitizeReviewText(msg, sanitizeOpts).slice(0, 140)}`)
-        }
-      } else if (type === 'tool_output' || type === 'tool_call') {
-        const text =
-          typeof ev.text === 'string'
-            ? ev.text
-            : typeof ev.output === 'string'
-              ? ev.output
-              : typeof ev.input === 'string'
-                ? ev.input
-                : ''
-        const redactions = countRedactedMarkers(text)
-        if (redactions > 0) {
-          metrics.redactedCount += redactions
-          if (snippets.length < 4) {
-            snippets.push(`redacted:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
-          }
-        }
-        if (ev.isError === true || ev.status === 'error') {
-          consecutiveFail += 1
-          if (consecutiveFail > metrics.maxConsecutiveFailures) {
-            metrics.maxConsecutiveFailures = consecutiveFail
-          }
-        } else if (ev.status === 'completed' || ev.status === 'ok' || ev.isError === false) {
-          consecutiveFail = 0
-        }
-      }
-    }
-  }
+  const isCronChat =
+    typeof meta.cronJobId === 'string' ||
+    meta.origin === 'cron' ||
+    (typeof meta.title === 'string' && /^\[?cron\b/i.test(meta.title.trim()))
+  const parsed =
+    eventsRaw !== null
+      ? summarizeChatEventsJsonl(eventsRaw, { isCronChat, sanitizeOpts })
+      : { metrics: emptyMetrics(), snippets: [] as string[] }
+  const { metrics, snippets } = parsed
+  const hostInstances = Array.isArray(meta.hostInstances) ? meta.hostInstances : []
+  if (hostInstances.length > 1) metrics.hostRestartCount = hostInstances.length - 1
 
   watermark.chats[chatId] = {
     updatedAt,
@@ -273,7 +207,7 @@ function collectChatDigest(
       ? sanitizeReviewText(meta.title.trim(), sanitizeOpts).slice(0, 120)
       : undefined
   const projectPath = sanitizeReviewPath(rawProject, sanitizeOpts)
-  const engine = typeof meta.engine === 'string' ? meta.engine : undefined
+  const engine = resolveMetaEngine(meta)
 
   return capDigestBytes<SessionTelemetryDigest>({
     sourceKind: 'chat',
@@ -329,81 +263,18 @@ function collectHostTranscriptDigests(
         continue
       }
     }
-    if (entries.length === 0) continue
+    const cPath = join(hostRoot, dirName, 'compressions.json')
+    const cRaw = readAllowedFileLimited(brokerRoot, cPath)
+    const compStats = cRaw !== null ? summarizeCompressionSpans(cRaw) : { total: 0, micro: 0 }
+
+    if (entries.length === 0 && (lastSeq > 0 || compStats.total === 0)) continue
 
     const latestMs = Date.parse(latestAt)
-    if (Number.isFinite(latestMs) && nowMs - latestMs < idleThresholdMs) continue
+    if (entries.length > 0 && Number.isFinite(latestMs) && nowMs - latestMs < idleThresholdMs) continue
 
-    const metrics = emptyMetrics()
-    const snippets: string[] = []
-    let consecutiveFail = 0
-
-    for (const entry of entries) {
-      const kind = typeof entry.kind === 'string' ? entry.kind : ''
-      if (kind === 'user') {
-        metrics.userTurnCount += 1
-        const text = typeof entry.text === 'string' ? entry.text : ''
-        metrics.redactedCount += countRedactedMarkers(text)
-        if (CORRECTION_RE.test(text)) {
-          metrics.correctionCount += 1
-          if (snippets.length < 3) {
-            snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
-          }
-        }
-      } else if (kind === 'assistant') {
-        metrics.turnCount += 1
-        const text = typeof entry.text === 'string' ? entry.text : ''
-        metrics.redactedCount += countRedactedMarkers(text)
-        const toolCalls = Array.isArray(entry.toolCalls)
-          ? (entry.toolCalls as Array<Record<string, unknown>>)
-          : []
-        for (const tc of toolCalls) {
-          const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
-          const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
-          const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
-          if (redactions > 0) {
-            metrics.redactedCount += redactions
-            if (snippets.length < 4) {
-              snippets.push(`redacted:${sanitizeReviewText(outText || inText, sanitizeOpts).slice(0, 120)}`)
-            }
-          }
-          if (tc.isError === true) {
-            consecutiveFail += 1
-            if (consecutiveFail > metrics.maxConsecutiveFailures) {
-              metrics.maxConsecutiveFailures = consecutiveFail
-            }
-          } else {
-            consecutiveFail = 0
-          }
-        }
-        const usage = entry.usage as Record<string, unknown> | undefined
-        if (usage && typeof usage === 'object') {
-          const inp = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
-          const cacheRead = typeof usage.cacheReadTokens === 'number' ? usage.cacheReadTokens : 0
-          if (inp > 0) {
-            metrics.cacheEligibleTurns += 1
-            metrics.totalInputTokens += inp
-            metrics.totalCacheReadTokens += cacheRead
-          }
-        }
-        if (entry.origin === 'event') {
-          metrics.eventTurnCount += 1
-          if (
-            toolCalls.length === 0 &&
-            (text.trim().length <= 120 || USELESS_EVENT_REPLY_RE.test(text))
-          ) {
-            metrics.uselessEventTurnCount += 1
-          }
-        }
-      } else if (kind === 'error') {
-        metrics.errorCount += 1
-        const msg = typeof entry.message === 'string' ? entry.message : ''
-        metrics.redactedCount += countRedactedMarkers(msg)
-        if (snippets.length < 4 && msg.length > 0) {
-          snippets.push(`err:${sanitizeReviewText(msg, sanitizeOpts).slice(0, 140)}`)
-        }
-      }
-    }
+    const { metrics, snippets } = summarizeHostTranscriptEntries(entries, sanitizeOpts)
+    metrics.compressionSpanCount = compStats.total
+    metrics.microCompressionSpanCount = compStats.micro
 
     const diagRaw = readAllowedFileLimited(brokerRoot, join(hostRoot, dirName, 'cache-diagnostics.json'))
     if (diagRaw !== null) {
@@ -419,13 +290,22 @@ function collectHostTranscriptDigests(
       }
     }
 
-    watermark.hostTranscriptSeq[dirName] = maxSeq
+    watermark.hostTranscriptSeq[dirName] = Math.max(maxSeq, compStats.total > 0 ? 1 : maxSeq)
     out.push(
       capDigestBytes<SessionTelemetryDigest>({
         sourceKind: 'host_transcript',
-        refId: `${dirName}:seq-${lastSeq + 1}-${maxSeq}`,
-        evidenceRef: `host:${dirName}:seq-${lastSeq + 1}-${maxSeq}`,
-        title: `HostAgent ${dirName} (seq ${lastSeq + 1}..${maxSeq})`,
+        refId:
+          entries.length > 0
+            ? `${dirName}:seq-${lastSeq + 1}-${maxSeq}`
+            : `${dirName}:compressions`,
+        evidenceRef:
+          entries.length > 0
+            ? `host:${dirName}:seq-${lastSeq + 1}-${maxSeq}`
+            : `host:${dirName}:compressions`,
+        title:
+          entries.length > 0
+            ? `HostAgent ${dirName} (seq ${lastSeq + 1}..${maxSeq})`
+            : `HostAgent ${dirName} (compressions)`,
         updatedAt: latestAt || new Date(nowMs).toISOString(),
         closed: false,
         metrics,
@@ -501,11 +381,18 @@ function collectCronRunDigests(
           metrics.maxConsecutiveFailures = consecutiveFail
         }
         const err = typeof r.error === 'string' ? r.error : ''
+        const summary = typeof r.summary === 'string' ? r.summary : ''
+        if (r.approvalBlocked === true || APPROVAL_BLOCKED_RE.test(`${err} ${summary}`)) {
+          metrics.cronApprovalBlockedCount = (metrics.cronApprovalBlockedCount ?? 0) + 1
+        }
         metrics.redactedCount += countRedactedMarkers(err)
         if (snippets.length < 3 && err.length > 0) {
           snippets.push(`cronErr:${sanitizeReviewText(err, sanitizeOpts).slice(0, 140)}`)
         }
       } else {
+        if (r.approvalBlocked === true) {
+          metrics.cronApprovalBlockedCount = (metrics.cronApprovalBlockedCount ?? 0) + 1
+        }
         consecutiveFail = 0
       }
     }
@@ -526,6 +413,41 @@ function collectCronRunDigests(
     )
   }
   return out
+}
+
+function collectBrokerDiagDigest(
+  diagBuffer: BrokerDiagRingBuffer | undefined,
+  nowMs: number,
+  watermark: SessionReviewWatermark,
+): SessionTelemetryDigest | null {
+  if (diagBuffer === undefined) return null
+  const afterSeq = watermark.brokerDiagSeq ?? 0
+  const drained = diagBuffer.drainSince(afterSeq)
+  if (drained.total === 0) return null
+
+  watermark.brokerDiagSeq = drained.maxSeq
+  const metrics = emptyMetrics()
+  metrics.errorCount = drained.total
+  metrics.brokerDiagErrorCount = drained.total
+  metrics.maxRepeatedErrorCount = drained.maxCodeCount
+  metrics.cronApprovalBlockedCount = drained.counts.cron_approval_blocked ?? 0
+  metrics.cronTimedOutCount = drained.counts.cron_timeout ?? 0
+
+  const snippets = Object.entries(drained.byCode)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([key, count]) => `diag:${key}=${count}`)
+
+  return capDigestBytes<SessionTelemetryDigest>({
+    sourceKind: 'broker_diag',
+    refId: `diag:seq-${afterSeq + 1}-${drained.maxSeq}`,
+    evidenceRef: `diag:seq-${afterSeq + 1}-${drained.maxSeq}`,
+    title: `BrokerDiag (seq ${afterSeq + 1}..${drained.maxSeq}, total=${drained.total})`,
+    updatedAt: drained.latestAt || new Date(nowMs).toISOString(),
+    closed: true,
+    metrics,
+    snippets,
+  })
 }
 
 /**
@@ -598,6 +520,11 @@ export function collectSessionTelemetry(
       if (scannedDigests.length >= maxDigests) break
       scannedDigests.push(d)
     }
+  }
+
+  if (scannedDigests.length < maxDigests) {
+    const diagDigest = collectBrokerDiagDigest(options.diagBuffer, nowMs, watermark)
+    if (diagDigest !== null) scannedDigests.push(diagDigest)
   }
 
   const highSignal = filterHighSignalDigests(scannedDigests)

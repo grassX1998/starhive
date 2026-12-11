@@ -5,7 +5,12 @@ import { basename, dirname, relative, resolve, sep } from 'node:path'
 export const MAX_DIGEST_BYTES = 1536
 
 const ALLOWED_CHAT_FILES = new Set(['meta.json', 'events.jsonl', 'snapshot.json'])
-const ALLOWED_HOST_AGENT_FILES = new Set(['meta.json', 'transcript.jsonl', 'cache-diagnostics.json'])
+const ALLOWED_HOST_AGENT_FILES = new Set([
+  'meta.json',
+  'transcript.jsonl',
+  'compressions.json',
+  'cache-diagnostics.json',
+])
 const ALLOWED_CRON_FILES = new Set(['jobs.json', 'runs.jsonl'])
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
 
