@@ -48,6 +48,43 @@ function Write-Utf8NoBom([string]$Path, [string]$Content) {
   [System.IO.File]::WriteAllText($Path, $Content, $utf8NoBom)
 }
 
+function ConvertTo-VbsStringLiteral([string]$Value) {
+  if ($Value -match "[\r\n\0]") {
+    throw "Refusing to write VBScript wrapper containing control newline/NUL characters."
+  }
+  return $Value.Replace('"', '""')
+}
+
+function Write-HiddenLaunchVbs(
+  [string]$Path,
+  [string]$ExePath,
+  [string]$Arguments,
+  [string]$WorkingDirectory
+) {
+  $escapedDir = ConvertTo-VbsStringLiteral $WorkingDirectory
+  $escapedCmd = ConvertTo-VbsStringLiteral "`"$ExePath`" $Arguments"
+  $lines = @(
+    'Option Explicit',
+    'Dim shell, exitCode',
+    'Set shell = CreateObject("WScript.Shell")',
+    "shell.CurrentDirectory = `"$escapedDir`"",
+    "exitCode = shell.Run(`"$escapedCmd`", 0, True)",
+    'WScript.Quit exitCode'
+  )
+  $content = ($lines -join "`r`n") + "`r`n"
+  # 使用 UTF-16 LE with BOM，确保 Windows wscript.exe 在任意系统代码页下都能准确解析 Unicode 路径。
+  $utf16LeBom = [System.Text.UnicodeEncoding]::new($false, $true)
+  $tmpPath = "$Path.tmp-" + [guid]::NewGuid().ToString("N").Substring(0, 8)
+  try {
+    [System.IO.File]::WriteAllText($tmpPath, $content, $utf16LeBom)
+    Move-Item -LiteralPath $tmpPath -Destination $Path -Force
+  } finally {
+    if (Test-Path -LiteralPath $tmpPath) {
+      Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 function Invoke-TarExtract([string]$ArchivePath, [string]$DestDir) {
   Ensure-Dir $DestDir
   & tar -xzf $ArchivePath -C $DestDir
@@ -447,19 +484,28 @@ try {
   }
   $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $userId
-  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
+
+  $wscriptExe = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\wscript.exe" } else { "wscript.exe" }
+  if (-not (Test-Path -LiteralPath $wscriptExe)) {
+    $wscriptExe = "wscript.exe"
+  }
 
   $ptyTaskName = "StarhivePtyHost"
   $ptyEntry = Join-Path (Join-Path $Root "current") "main.mjs"
-  $ptyAction = New-ScheduledTaskAction -Execute $nodeExe -Argument "`"$ptyEntry`" pty-host --root `"$Root`"" -WorkingDirectory $Root
+  $ptyVbs = Join-Path $stateDir "starhive-pty-host.vbs"
+  Write-HiddenLaunchVbs -Path $ptyVbs -ExePath $nodeExe -Arguments "`"$ptyEntry`" pty-host --root `"$Root`"" -WorkingDirectory $Root
+  $ptyAction = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$ptyVbs`"" -WorkingDirectory $Root
   Register-ScheduledTask -TaskName $ptyTaskName -Action $ptyAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
   $brokerTaskName = "StarhiveBroker"
   $brokerActionArgs = "`"$launcherEntry`" --root `"$Root`" -- run --zero-hub"
-  $brokerAction = New-ScheduledTaskAction -Execute $nodeExe -Argument $brokerActionArgs -WorkingDirectory $Root
+  $brokerVbs = Join-Path $stateDir "starhive-broker.vbs"
+  Write-HiddenLaunchVbs -Path $brokerVbs -ExePath $nodeExe -Arguments $brokerActionArgs -WorkingDirectory $Root
+  $brokerAction = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$brokerVbs`"" -WorkingDirectory $Root
   Register-ScheduledTask -TaskName $brokerTaskName -Action $brokerAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
-  Write-Info "Registered per-user Scheduled Tasks '$ptyTaskName' & '$brokerTaskName' (current -> releases/$verDirName)"
+  Write-Info "Registered hidden per-user Scheduled Tasks '$ptyTaskName' & '$brokerTaskName' (current -> releases/$verDirName)"
   if (-not $NoStart) {
     if ((Get-ScheduledTask -TaskName $ptyTaskName).State -ne "Running") {
       Start-ScheduledTask -TaskName $ptyTaskName

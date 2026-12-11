@@ -153,7 +153,7 @@ export function isGitWorktree(cwd: string): Promise<boolean> {
     execFile(
       'git',
       ['rev-parse', '--is-inside-work-tree'],
-      { cwd, timeout: 2_000 },
+      { cwd, timeout: 2_000, windowsHide: true },
       (error, stdout) => {
         resolve(error === null && stdout.trim() === 'true')
       },

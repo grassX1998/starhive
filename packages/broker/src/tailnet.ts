@@ -71,7 +71,7 @@ function runCandidate(
     execFile(
       candidate.command,
       candidate.args,
-      { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+      { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, windowsHide: true },
       (error, stdout) => {
         if (error !== null) {
           resolve(null)

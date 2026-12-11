@@ -117,6 +117,7 @@ class ClaudeEngineAdapter implements EngineAdapter {
       ((command, args, spawnOptions) =>
         spawn(command, [...args], {
           ...spawnOptions,
+          windowsHide: true,
           ...(this.usesDetachedGroup ? { detached: true } : {}),
         }) as ChildProcessWithoutNullStreams)
 
