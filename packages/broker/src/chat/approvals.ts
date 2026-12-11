@@ -55,20 +55,29 @@ export function nextApprovalRequestId(hostInstance: string, counter: number): st
 
 export type AdapterApprovalEvent = Extract<AdapterEvent, { type: 'approval' }>
 
+export interface FitApprovalRequestExtra {
+  reason?: string
+  defaultToNo?: boolean
+}
+
 /**
- * 把 adapter 的审批请求压成协议允许的 `approval_req`：summary/command/target 有
+ * 把 adapter 的审批请求压成协议允许的 `approval_req`：summary/command/target/reason 有
  * 独立长度上限，且整个事件编码后不得超过 8 KiB。必要时删除可选字段并截断 summary。
  */
 export function fitApprovalRequest(
   requestId: string,
   approval: AdapterApprovalEvent,
+  extra?: FitApprovalRequestExtra,
 ): ChatApprovalRequestEvent {
   const summaryLimit = 500
   const commandLimit = 4000
+  const reasonLimit = 4000
   const targetLimit = Math.min(MAX_PATH_CHARS, 2000)
   let summary = approval.summary.slice(0, summaryLimit)
   let command = approval.command?.slice(0, commandLimit)
   let target = approval.target?.slice(0, targetLimit)
+  let reason = extra?.reason !== undefined && extra.reason.length > 0 ? extra.reason.slice(0, reasonLimit) : undefined
+  const defaultToNo = extra?.defaultToNo === true ? true : undefined
 
   const build = (): ChatApprovalRequestEvent => {
     const event: ChatApprovalRequestEvent = {
@@ -81,6 +90,8 @@ export function fitApprovalRequest(
     }
     if (target !== undefined && target.length > 0) event.target = target
     if (command !== undefined && command.length > 0) event.command = command
+    if (reason !== undefined && reason.length > 0) event.reason = reason
+    if (defaultToNo !== undefined) event.defaultToNo = defaultToNo
     return event
   }
 
@@ -88,6 +99,8 @@ export function fitApprovalRequest(
   while (Buffer.byteLength(JSON.stringify(event), 'utf8') > MAX_APPROVAL_REQUEST_BYTES) {
     if (command !== undefined) {
       command = undefined
+    } else if (reason !== undefined) {
+      reason = undefined
     } else if (target !== undefined) {
       target = undefined
     } else if (summary.length > 1) {
