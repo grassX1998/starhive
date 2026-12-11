@@ -1,11 +1,4 @@
-import {
-  createPrivateKey,
-  generateKeyPairSync,
-  randomBytes,
-  sign as cryptoSign,
-  X509Certificate,
-  type KeyObject,
-} from 'node:crypto'
+import { createPrivateKey, generateKeyPairSync, randomBytes, sign as cryptoSign, X509Certificate, type KeyObject } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { isIP } from 'node:net'
@@ -33,6 +26,7 @@ import { loadPendingUpdateReceipt, markUpdateReceiptReported } from './update-re
 import { applyMemberBundle, exportMemberBundleFromRoot } from './workspace/memberBundle.js'
 import { WorkspaceRuntime } from './workspace/runtime.js'
 import { resolvePtyHostEndpoint, WindowsPtyHostServer } from './win/ptyHost.js'
+import { repairStarhiveWindowsScheduledTasks } from './win/scheduledTaskFix.js'
 
 export { DEFAULT_ROOT, parseCliArgs, type CliCommand, type CliIo }
 
@@ -554,9 +548,8 @@ export async function main(argv: string[], io: CliIo = {}): Promise<number> {
   }
 
   let readySent = false
-  if (process.platform === 'linux' && command.tmuxManaged === true) {
-    repairStarhiveSystemdUserUnits({ logger })
-  }
+  if (process.platform === 'linux' && command.tmuxManaged === true) repairStarhiveSystemdUserUnits({ logger })
+  else if (process.platform === 'win32') void repairStarhiveWindowsScheduledTasks({ root: command.root, logger })
   const pendingUpdateReceipt = loadPendingUpdateReceipt(command.root)
   const broker = createBroker({
     root: command.root,

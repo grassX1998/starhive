@@ -72,6 +72,7 @@ function runProcessGroupCmd(
       env,
       detached: isPosix,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     })
 
     let stdout = ''

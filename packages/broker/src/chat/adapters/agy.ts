@@ -190,6 +190,7 @@ class AgyEngineAdapter implements EngineAdapter {
       cwd: options.cwd,
       env: agyEnv,
       stdio: 'pipe',
+      windowsHide: true,
       ...(process.platform !== 'win32' ? { detached: true } : {}),
     })
     this.child = child

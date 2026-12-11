@@ -60,6 +60,7 @@ function runDebugModels(binPath: string): Promise<string> {
           timeout: DEBUG_MODELS_TIMEOUT_MS,
           maxBuffer: MAX_CATALOG_BYTES,
           killSignal: 'SIGKILL',
+          windowsHide: true,
         },
         (error, stdout) => {
           void rm(home, { recursive: true, force: true }).catch(() => undefined)

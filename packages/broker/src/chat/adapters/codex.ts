@@ -253,6 +253,7 @@ class CodexEngineAdapter implements EngineAdapter {
       cwd: options.cwd,
       env: childEnv,
       stdio: 'pipe',
+      windowsHide: true,
       ...(process.platform !== 'win32' ? { detached: true } : {}),
     })
     this.child = child

@@ -96,6 +96,7 @@ export async function spawnOpencodeServer(
       cwd: options.cwd,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
       ...(process.platform !== 'win32' ? { detached: true } : {}),
     },
   )
