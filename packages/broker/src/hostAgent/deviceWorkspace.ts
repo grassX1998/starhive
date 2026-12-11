@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 
+import { locateGitBinary, mergePathIntoEnv, type LocatedGit } from '../git/locate.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import { normalizeProjectPath } from './storeHelpers.js'
@@ -54,28 +55,34 @@ export async function writeBasicScaffold(
   return created
 }
 
-async function runGit(cwd: string, args: readonly string[]): Promise<void> {
-  await execFileAsync('git', [...args], {
+async function runGit(cwd: string, args: readonly string[], located: LocatedGit): Promise<void> {
+  const baseEnv =
+    located.extraPathDirs.length > 0
+      ? mergePathIntoEnv(process.env, process.platform, located.extraPathDirs)
+      : process.env
+  await execFileAsync(located.binary, [...args], {
     cwd,
     timeout: GIT_EXEC_TIMEOUT_MS,
+    windowsHide: true,
     env: {
-      ...process.env,
+      ...baseEnv,
       GIT_TERMINAL_PROMPT: '0',
     },
   })
 }
 
 async function fallbackInitGitRepo(dirPath: string, filesToStage: readonly string[]): Promise<void> {
+  const located = await locateGitBinary({ env: process.env })
   if (!existsSync(join(dirPath, '.git'))) {
     try {
-      await runGit(dirPath, ['init', '-b', 'main'])
+      await runGit(dirPath, ['init', '-b', 'main'], located)
     } catch {
-      await runGit(dirPath, ['init'])
+      await runGit(dirPath, ['init'], located)
     }
   }
   let hasHead = false
   try {
-    await runGit(dirPath, ['rev-parse', '--verify', 'HEAD'])
+    await runGit(dirPath, ['rev-parse', '--verify', 'HEAD'], located)
     hasHead = true
   } catch {
     hasHead = false
@@ -85,18 +92,22 @@ async function fallbackInitGitRepo(dirPath: string, filesToStage: readonly strin
       f => f.length > 0 && !f.includes(sep) && !f.includes('/') && !f.includes('..'),
     )
     if (safeFiles.length > 0) {
-      await runGit(dirPath, ['add', '--', ...safeFiles])
+      await runGit(dirPath, ['add', '--', ...safeFiles], located)
     }
-    await runGit(dirPath, [
-      '-c',
-      'user.name=Starhive',
-      '-c',
-      'user.email=starhive@local',
-      'commit',
-      '--allow-empty',
-      '-m',
-      'chore: initial commit',
-    ])
+    await runGit(
+      dirPath,
+      [
+        '-c',
+        'user.name=Starhive',
+        '-c',
+        'user.email=starhive@local',
+        'commit',
+        '--allow-empty',
+        '-m',
+        'chore: initial commit',
+      ],
+      located,
+    )
   }
 }
 
