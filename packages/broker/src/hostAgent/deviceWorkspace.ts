@@ -4,6 +4,7 @@ import { writeFile } from 'node:fs/promises'
 import { basename, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 
+import { buildGitEnv, buildSafeGitArgs } from '../git/env.js'
 import { locateGitBinary, mergePathIntoEnv, type LocatedGit } from '../git/locate.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
@@ -60,14 +61,11 @@ async function runGit(cwd: string, args: readonly string[], located: LocatedGit)
     located.extraPathDirs.length > 0
       ? mergePathIntoEnv(process.env, process.platform, located.extraPathDirs)
       : process.env
-  await execFileAsync(located.binary, [...args], {
+  await execFileAsync(located.binary, buildSafeGitArgs(args), {
     cwd,
     timeout: GIT_EXEC_TIMEOUT_MS,
     windowsHide: true,
-    env: {
-      ...baseEnv,
-      GIT_TERMINAL_PROMPT: '0',
-    },
+    env: buildGitEnv(baseEnv, process.platform, false),
   })
 }
 

@@ -9,9 +9,10 @@ import { withGitAuth, type ResolvedGitAuth } from './gitAuth.js'
 import { parseWorktrees } from './parser.js'
 import {
   copyWorktreeIncludes,
-  isPathWithin,
+  isRealPathStrictlyWithin,
   isSignalAborted,
   isValidGitRefName,
+  resolveExistingRealpath,
   sanitizeWorktreeSlug,
 } from './worktree.js'
 
@@ -58,7 +59,12 @@ export interface WorktreeOpsDeps {
 }
 
 function assertSafeRemoteName(name: string): void {
-  if (name.length === 0 || name.length > 128 || name.startsWith('-') || /\s/.test(name)) {
+  if (
+    name.length === 0 ||
+    name.length > 128 ||
+    name.startsWith('-') ||
+    /[\s\0-\x1f\x7f]/.test(name)
+  ) {
     throw new GitError('BAD_REQUEST', `非法 remote 名称：${name}`)
   }
 }
@@ -257,6 +263,9 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
       .digest('hex')
       .slice(0, 12)
     const targetPath = resolve(deps.worktreesDir, repoSlug, `${branchSlug}-${uniqHash}`)
+    if (!(await isRealPathStrictlyWithin(targetPath, deps.worktreesDir))) {
+      throw new GitError('BAD_REQUEST', `Worktree 目标路径越界：${targetPath}`)
+    }
 
     let attemptedWorktreeAdd = false
     let createdWorktree = false
@@ -302,6 +311,9 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
           throw new GitError('CONFLICT', `分支已存在：${branch}`)
         }
         await mkdir(dirname(targetPath), { recursive: true })
+        if (!(await isRealPathStrictlyWithin(targetPath, deps.worktreesDir))) {
+          throw new GitError('BAD_REQUEST', `Worktree 目标路径越界：${targetPath}`)
+        }
         attemptedWorktreeAdd = true
         await deps.execGit(
           repoRoot,
@@ -374,11 +386,27 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
     const targetPath = deps.resolveRoot(input.path)
 
     const { worktrees } = await worktreeList({ root: repoRoot })
-    const matched = worktrees.find(wt => resolve(wt.path) === targetPath)
-    if (matched?.isMain === true || resolve(repoRoot) === targetPath) {
+    const [realTargetPath, realRepoRoot] = await Promise.all([
+      resolveExistingRealpath(targetPath),
+      resolveExistingRealpath(repoRoot),
+    ])
+    const resolvedWorktrees = await Promise.all(
+      worktrees.map(async wt => ({
+        wt,
+        realPath: await resolveExistingRealpath(wt.path),
+      })),
+    )
+    const matched = resolvedWorktrees.find(
+      item => resolve(item.wt.path) === targetPath || item.realPath === realTargetPath,
+    )?.wt
+    if (
+      matched?.isMain === true ||
+      resolve(repoRoot) === targetPath ||
+      realRepoRoot === realTargetPath
+    ) {
       throw new GitError('BAD_REQUEST', '不能移除主工作区目录')
     }
-    if (matched === undefined && !isPathWithin(targetPath, deps.worktreesDir)) {
+    if (matched === undefined && !(await isRealPathStrictlyWithin(targetPath, deps.worktreesDir))) {
       throw new GitError('BAD_REQUEST', `路径不是受管理的 worktree：${targetPath}`)
     }
 

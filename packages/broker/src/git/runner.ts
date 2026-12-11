@@ -24,8 +24,11 @@ import {
 } from './baseRef.js'
 import {
   GitError,
+  SAFE_GIT_CONFIG_ARGS,
   buildGitEnv,
+  buildSafeGitArgs,
   classifyFailure,
+  collectRepoDriverDisableArgs,
   isMissingBase,
   isUnbornHead,
   normalizeGitPath,
@@ -60,7 +63,7 @@ import {
   type WorktreeCreateHooks,
 } from './worktreeOps.js'
 
-export { GitError, buildGitEnv, normalizeGitPath }
+export { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, normalizeGitPath }
 export type {
   GitDirectoryInspection,
   GitInitProjectInput,
@@ -196,12 +199,13 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     const located = await locateGit()
     if (exec.signal?.aborted) throw new GitError('BAD_REQUEST', 'git 操作已取消')
     const write = exec.write === true
+    const driverDisableArgs = await collectRepoDriverDisableArgs(root)
     const childBaseEnv =
       located.extraPathDirs.length > 0 ? mergePathIntoEnv(env, platform, located.extraPathDirs) : env
     try {
       return await runGitChild({
         binary: located.binary,
-        args: ['-c', 'core.quotepath=false', ...args],
+        args: buildSafeGitArgs(args, driverDisableArgs),
         cwd: root,
         env: buildGitEnv(childBaseEnv, platform, !write, exec.envOverrides),
         platform,

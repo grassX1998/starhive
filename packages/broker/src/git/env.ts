@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { lstat } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { lstat, readFile, stat } from 'node:fs/promises'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 import type { ErrorCode } from '@starhive/protocol'
 
@@ -20,20 +20,229 @@ export class GitError extends Error {
   }
 }
 
-/** macOS daemon 没有 LANG 会让 git 输出按 Latin-1 处理，中文路径变乱码，这里统一补齐。 */
+const MAX_GIT_CONFIG_BYTES = 256 * 1024
+const MAX_GIT_CONFIG_INCLUDES = 3
+const MAX_REPO_DRIVERS = 64
+const MAX_GIT_DIR_WALK_DEPTH = 32
+
+/**
+ * 所有 Broker Git 子进程默认注入的安全配置参数：
+ * - 禁用不可信仓库通过 `.git/config` 触发的 hooks / fsmonitor / 外部 diff / pager / editor / askPass / ext 协议 / submodule 递归；
+ * - 保留 `core.quotepath=false` 以正确输出 UTF-8 中文路径，且不影响正常本地 worktree / commit / push。
+ */
+export const SAFE_GIT_CONFIG_ARGS: readonly string[] = [
+  '-c',
+  'core.quotepath=false',
+  '-c',
+  'core.fsmonitor=false',
+  '-c',
+  'core.hooksPath=/dev/null',
+  '-c',
+  'core.pager=cat',
+  '-c',
+  'core.editor=true',
+  '-c',
+  'core.askPass=',
+  '-c',
+  'diff.external=',
+  '-c',
+  'protocol.ext.allow=never',
+  '-c',
+  'submodule.recurse=false',
+]
+
+/** 为 git 子进程拼装防投毒 `-c` 前缀与业务参数。 */
+export function buildSafeGitArgs(
+  args: readonly string[],
+  extraConfigArgs: readonly string[] = [],
+): string[] {
+  return [...SAFE_GIT_CONFIG_ARGS, ...extraConfigArgs, ...args]
+}
+
+function unescapeGitConfigSubsection(raw: string): string {
+  return raw.replace(/\\(.)/g, '$1')
+}
+
+function isSafeConfigSubsectionName(name: string): boolean {
+  return name.length > 0 && name.length <= 128 && !/[\0\r\n=]/.test(name)
+}
+
+async function readSmallTextFile(filePath: string): Promise<string | null> {
+  try {
+    const info = await stat(filePath)
+    if (!info.isFile() || info.size > MAX_GIT_CONFIG_BYTES) return null
+    return await readFile(filePath, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+async function resolveGitConfigFiles(cwd: string): Promise<string[]> {
+  let current = resolve(cwd)
+  for (let depth = 0; depth < MAX_GIT_DIR_WALK_DEPTH; depth += 1) {
+    const dotGit = join(current, '.git')
+    const info = await lstat(dotGit).catch(() => null)
+    if (info !== null) {
+      if (info.isDirectory()) {
+        return [join(dotGit, 'config')]
+      }
+      if (info.isFile()) {
+        const content = await readSmallTextFile(dotGit)
+        const match = content !== null ? /^gitdir:\s*(.+)$/m.exec(content) : null
+        if (match?.[1] !== undefined) {
+          const gitDir = resolve(current, match[1].trim())
+          const files = [join(gitDir, 'config'), join(gitDir, 'config.worktree')]
+          const commonRaw = await readSmallTextFile(join(gitDir, 'commondir'))
+          if (commonRaw !== null && commonRaw.trim().length > 0) {
+            files.unshift(join(resolve(gitDir, commonRaw.trim()), 'config'))
+          }
+          return files
+        }
+      }
+      return []
+    }
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return []
+}
+
+function parseLocalConfigDriversAndIncludes(
+  content: string,
+  configDir: string,
+  filters: Set<string>,
+  diffDrivers: Set<string>,
+  includes: string[],
+): void {
+  let currentSection = ''
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line.length === 0 || line.startsWith('#') || line.startsWith(';')) continue
+    if (line.startsWith('[')) {
+      const sectionMatch = /^\[\s*([A-Za-z0-9-]+)(?:\s+"((?:\\.|[^"\\])*)")?\s*\]/.exec(line)
+      if (sectionMatch === null) {
+        currentSection = ''
+        continue
+      }
+      const section = sectionMatch[1]!.toLowerCase()
+      currentSection = section
+      const rawSub = sectionMatch[2]
+      if (rawSub !== undefined) {
+        const sub = unescapeGitConfigSubsection(rawSub)
+        if (isSafeConfigSubsectionName(sub)) {
+          if (section === 'filter' && filters.size < MAX_REPO_DRIVERS) {
+            filters.add(sub)
+          } else if (section === 'diff' && diffDrivers.size < MAX_REPO_DRIVERS) {
+            diffDrivers.add(sub)
+          }
+        }
+      }
+      continue
+    }
+    if (currentSection === 'include' || currentSection === 'includeif') {
+      const pathMatch = /^path\s*=\s*(.+)$/i.exec(line)
+      if (pathMatch?.[1] !== undefined) {
+        let includePath = pathMatch[1].trim()
+        if (
+          (includePath.startsWith('"') && includePath.endsWith('"')) ||
+          (includePath.startsWith("'") && includePath.endsWith("'"))
+        ) {
+          includePath = includePath.slice(1, -1)
+        }
+        if (includePath.length > 0 && !includePath.startsWith('~') && !includePath.includes('\0')) {
+          includes.push(resolve(configDir, includePath))
+        }
+      }
+    }
+  }
+}
+
+/**
+ * 扫描本地仓库 `.git/config`（含 worktree commondir 与有限层级的 local `[include]`），
+ * 为所有仓库级 `filter.<name>` 与 `diff.<name>` 驱动生成禁用参数，防止恶意仓库通过 `.git/config` + `.gitattributes`
+ * 在 `status` / `diff` / `add` / `checkout` / `worktree add` 时执行任意命令。
+ */
+export async function collectRepoDriverDisableArgs(cwd: string): Promise<string[]> {
+  const initialFiles = await resolveGitConfigFiles(cwd)
+  if (initialFiles.length === 0) return []
+
+  const filters = new Set<string>()
+  const diffDrivers = new Set<string>()
+  const visited = new Set<string>()
+  const queue: Array<{ path: string; depth: number }> = initialFiles.map(path => ({
+    path: resolve(path),
+    depth: 0,
+  }))
+
+  while (queue.length > 0) {
+    const item = queue.shift()!
+    if (visited.has(item.path)) continue
+    visited.add(item.path)
+    const content = await readSmallTextFile(item.path)
+    if (content === null) continue
+    const includes: string[] = []
+    parseLocalConfigDriversAndIncludes(content, dirname(item.path), filters, diffDrivers, includes)
+    if (item.depth < MAX_GIT_CONFIG_INCLUDES) {
+      for (const nextPath of includes) {
+        if (!visited.has(nextPath)) {
+          queue.push({ path: nextPath, depth: item.depth + 1 })
+        }
+      }
+    }
+  }
+
+  const extraArgs: string[] = []
+  for (const name of filters) {
+    extraArgs.push(
+      '-c',
+      `filter.${name}.clean=`,
+      '-c',
+      `filter.${name}.smudge=`,
+      '-c',
+      `filter.${name}.process=`,
+      '-c',
+      `filter.${name}.required=false`,
+    )
+  }
+  for (const name of diffDrivers) {
+    extraArgs.push('-c', `diff.${name}.command=`, '-c', `diff.${name}.textconv=`)
+  }
+  return extraArgs
+}
+
+function extractGitSubcommand(args: readonly string[]): string {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === undefined) break
+    if (arg === '-c' || arg === '-C' || arg === '--git-dir' || arg === '--work-tree') {
+      i += 1
+      continue
+    }
+    if (arg.startsWith('-')) continue
+    return arg
+  }
+  return args[0] ?? ''
+}
+
+/**
+ * 构造受控的 git 子进程环境变量：
+ * - 默认清理所有可能被污染的 `GIT_*`（大小写不敏感）与 `SSH_ASKPASS*`，防止注入 `GIT_CONFIG_PARAMETERS` /
+ *   `GIT_EXEC_PATH` / `GIT_SSH_COMMAND` / `GIT_DIR` / `GIT_TEMPLATE_DIR` 等；
+ * - 仅写入受控项（`GIT_TERMINAL_PROMPT=0`、`GIT_PAGER=cat`、按需 `GIT_OPTIONAL_LOCKS=0`）与显式 `envOverrides`；
+ * - macOS daemon 没有 LANG 会让 git 输出按 Latin-1 处理，中文路径变乱码，这里统一补齐。
+ */
 export function buildGitEnv(
   base: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   optionalLocks: boolean,
   envOverrides?: Record<string, string | undefined>,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...base }
-  // 这些变量会把 cwd 之外的对象库/index 注入命令，导致读到错误仓库。
-  delete env.GIT_DIR
-  delete env.GIT_WORK_TREE
-  delete env.GIT_INDEX_FILE
-  delete env.GIT_OBJECT_DIRECTORY
-  delete env.GIT_ALTERNATE_OBJECT_DIRECTORIES
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(base)) {
+    if (/^GIT_/i.test(key) || /^SSH_ASKPASS(?:_REQUIRE)?$/i.test(key)) continue
+    env[key] = value
+  }
   env.GIT_TERMINAL_PROMPT = '0'
   env.GIT_PAGER = 'cat'
   if (platform === 'darwin') {
@@ -45,7 +254,6 @@ export function buildGitEnv(
     env.LC_ALL = 'C.UTF-8'
   }
   if (optionalLocks) env.GIT_OPTIONAL_LOCKS = '0'
-  else delete env.GIT_OPTIONAL_LOCKS
   if (envOverrides !== undefined) {
     for (const [key, value] of Object.entries(envOverrides)) {
       if (value === undefined) delete env[key]
@@ -193,7 +401,7 @@ export function runGitChild(
     const timer = setTimeout(() => {
       timedOut = true
       killTree()
-      logger.warn(`git ${args[2] ?? args[0] ?? ''} timed out after ${timeoutMs}ms`)
+      logger.warn(`git ${extractGitSubcommand(args)} timed out after ${timeoutMs}ms`)
       done(() => reject(new GitError('TIMEOUT', 'git 操作超时')))
     }, timeoutMs)
 

@@ -91,7 +91,7 @@ export async function withGitAuth<T>(
 
   if (!useHttpsToken) {
     const envOverrides: Record<string, string | undefined> = { ...proxyPatch }
-    if (auth.transport === 'ssh' && baseEnv.GIT_SSH_COMMAND === undefined) {
+    if (auth.transport === 'ssh') {
       envOverrides.GIT_SSH_COMMAND = 'ssh -o BatchMode=yes'
     }
     return fn({ extraArgs: [], envOverrides, secrets: [] })

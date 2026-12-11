@@ -14,6 +14,7 @@ import {
   type SkillRepoSource,
 } from '@starhive/protocol'
 
+import { buildGitEnv, buildSafeGitArgs as buildBrokerSafeGitArgs } from '../git/env.js'
 import { withGitAuth, type ResolvedGitAuth } from '../git/gitAuth.js'
 import { silentLogger, type Logger } from '../log.js'
 import { safeName, sha256Hex } from '../shared/naming.js'
@@ -133,20 +134,12 @@ function killProcessGroup(pid: number | undefined, fallbackKill: () => void): vo
 }
 
 function buildSafeGitArgs(args: readonly string[], allowLocalForTest: boolean): string[] {
-  const safePrefix = [
-    '-c',
-    'core.quotepath=false',
+  const extraSafe = [
     '-c',
     'core.symlinks=false',
-    '-c',
-    'protocol.ext.allow=never',
     ...(allowLocalForTest ? [] : ['-c', 'protocol.file.allow=never']),
-    '-c',
-    'submodule.recurse=false',
-    '-c',
-    'core.hooksPath=/dev/null',
   ]
-  return [...safePrefix, ...args]
+  return buildBrokerSafeGitArgs(args, extraSafe)
 }
 
 function execGitCommand(
@@ -154,17 +147,17 @@ function execGitCommand(
   options: {
     cwd: string
     env: NodeJS.ProcessEnv
+    envOverrides?: Record<string, string | undefined>
     timeoutMs: number
     secrets: readonly string[]
     allowLocalForTest: boolean
   },
 ): Promise<string> {
   return new Promise((resolvePromise, rejectPromise) => {
-    const env: NodeJS.ProcessEnv = {
-      ...options.env,
-      GIT_TERMINAL_PROMPT: '0',
+    const env = buildGitEnv(options.env, process.platform, false, {
+      ...options.envOverrides,
       GIT_ALLOW_PROTOCOL: options.allowLocalForTest ? 'https:ssh:file' : 'https:ssh',
-    }
+    })
     const child = spawn('git', buildSafeGitArgs(args, options.allowLocalForTest), {
       cwd: options.cwd,
       env,
@@ -475,15 +468,10 @@ export async function syncSkillRepoFromGit(
 
   const auth = buildAuth(input.source, url, input.token, allowLocalForTest)
   const commit = await withGitAuth(auth, baseEnv, async gitAuth => {
-    const runEnv: NodeJS.ProcessEnv = { ...baseEnv }
-    for (const [key, value] of Object.entries(gitAuth.envOverrides)) {
-      if (value === undefined) delete runEnv[key]
-      else runEnv[key] = value
-    }
-
     const execOpts = (cwd: string) => ({
       cwd,
-      env: runEnv,
+      env: baseEnv,
+      envOverrides: gitAuth.envOverrides,
       timeoutMs,
       secrets: gitAuth.secrets,
       allowLocalForTest,
