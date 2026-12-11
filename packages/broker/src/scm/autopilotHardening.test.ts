@@ -9,7 +9,7 @@ import { promisify } from 'node:util'
 import type { TaskRemoteStatus } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
+import { ensureChatDir, readChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { createSubtaskIpcServer } from '../chat/subtaskIpc.js'
 import { createGitManager } from '../git/runner.js'
 import { createDeliveryAutopilot } from './deliveryAutopilot.js'
@@ -805,5 +805,97 @@ describe('SCM Autopilot, TaskMonitor, Pagination, and IPC hardening (P0-7 / P1-2
     await bridge.stop()
     expect(Date.now() - bridgeStopStart).toBeLessThan(2_000)
     keepAliveSocket.destroy()
+  })
+
+  it('skips auto conflict/CI fix upfront for read-only cross-project Subtasks without calling sendAutopilotPrompt or logging warnings', async () => {
+    const { root, chatId } = await setupChat('subtaskro001')
+    const meta = await readChatMeta(root, chatId)
+    await writeChatMeta(root, {
+      ...meta!,
+      parentTask: {
+        linkId: 'sub_ro_0001',
+        parent: {
+          nodeId: 'node-parent',
+          chatId: 'parenttask01',
+          projectPath: '/workspace/parent',
+        },
+        ancestors: [
+          {
+            nodeId: 'node-parent',
+            chatId: 'parenttask01',
+            projectPath: '/workspace/parent',
+          },
+        ],
+        depth: 1,
+        relation: 'subtask',
+        goal: '只读跨项目验证任务',
+        idempotencyKey: 'idem-ro-1',
+        createdAt: '2026-11-26T10:00:00.000Z',
+      },
+    })
+
+    const warnings: string[] = []
+    const sendAutopilotPrompt = vi.fn(async () => {
+      throw new Error('should not be called for read-only subtask')
+    })
+    const scm = makeMockScm()
+    const autopilot = createDeliveryAutopilot({
+      brokerRoot: root,
+      scm,
+      getGit: () => undefined,
+      getChatBridge: () => ({
+        isChatIdleAndReady: async () => true,
+        sendAutopilotPrompt,
+      }),
+      sendTaskRemoteStatus: () => true,
+      logger: {
+        debug: () => undefined,
+        info: () => undefined,
+        warn: (msg: string) => warnings.push(msg),
+        error: () => undefined,
+      },
+    })
+
+    // 1) PR 冲突场景：前置跳过并暂停托管，0 warn、0 sendAutopilotPrompt
+    await autopilot.configureAfterPr(chatId, { autoResolveConflict: true, prNumber: 42 })
+    const conflictRes = await autopilot.onRemoteStatus(
+      chatId,
+      makeStatus({
+        pr: {
+          number: 42,
+          title: 'RO Subtask PR',
+          url: 'https://example.test/pr/42',
+          state: 'open',
+          draft: false,
+          hasConflicts: true,
+          mergeable: false,
+          mergeState: 'dirty',
+        },
+      }),
+    )
+    expect(conflictRes.delivery?.phase).toBe('paused')
+    expect(conflictRes.delivery?.pausedReason).toContain('只读跨项目 Subtask')
+    expect(sendAutopilotPrompt).not.toHaveBeenCalled()
+    expect(warnings).toHaveLength(0)
+
+    // 2) CI 失败场景：前置跳过并暂停托管，0 warn、0 sendAutopilotPrompt
+    await autopilot.configureAfterPr(chatId, { autoFixCi: true, autoResolveConflict: false, prNumber: 42 })
+    const ciRes = await autopilot.onRemoteStatus(
+      chatId,
+      makeStatus({
+        ci: {
+          state: 'failed',
+          total: 1,
+          passed: 0,
+          failed: 1,
+          pending: 0,
+          checks: [{ id: 'chk-1', name: 'test', status: 'completed', conclusion: 'failure' }],
+        },
+      }),
+    )
+    expect(ciRes.delivery?.phase).toBe('paused')
+    expect(ciRes.delivery?.pausedReason).toContain('只读跨项目 Subtask')
+    expect(sendAutopilotPrompt).not.toHaveBeenCalled()
+    expect(warnings).toHaveLength(0)
   })
 })

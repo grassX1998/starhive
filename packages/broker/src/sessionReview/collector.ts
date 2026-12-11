@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { parseHostCacheDiagnostics } from '../hostAgent/storeHelpers.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import {
   type BrokerDiagRingBuffer,
@@ -274,6 +275,20 @@ function collectHostTranscriptDigests(
     const { metrics, snippets } = summarizeHostTranscriptEntries(entries, sanitizeOpts)
     metrics.compressionSpanCount = compStats.total
     metrics.microCompressionSpanCount = compStats.micro
+
+    const diagRaw = readAllowedFileLimited(brokerRoot, join(hostRoot, dirName, 'cache-diagnostics.json'))
+    if (diagRaw !== null) {
+      try {
+        const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
+        if (diag !== null && diag.zeroCacheAlertCount > 0) {
+          snippets.push(
+            `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
+          )
+        }
+      } catch {
+        // ignore invalid diagnostics
+      }
+    }
 
     watermark.hostTranscriptSeq[dirName] = Math.max(maxSeq, compStats.total > 0 ? 1 : maxSeq)
     out.push(
