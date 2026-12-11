@@ -198,7 +198,7 @@ describe('SessionReviewer 确定性 SignalGate 与增量采集', () => {
       updatedAt: now.toISOString(),
       consecutiveFailures: 0,
     }
-    const gateRes = await runCronGate(job, { brokerRoot: root, homeDir: '/home/alice' })
+    const gateRes = await runCronGate(job, { brokerRoot: root, homeDir: '/home/alice', now })
     expect(gateRes.pass).toBe(false)
     expect(gateRes.reason).toContain('0 Token')
 
