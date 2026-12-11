@@ -143,7 +143,40 @@ export function SidebarHostQueue({
     if ((s.unconfirmedTasksCount ?? 0) > 0) actionParts.push(`${s.unconfirmedTasksCount} 待确认`)
     if (s.pendingProposalsCount > 0) actionParts.push(`${s.pendingProposalsCount} 提案`)
     const actionTooltip = actionParts.join(' · ')
-    const hasBadges = showRunning || item.hasError || actionCount > 0 || item.unread
+    const statusSlots: ReactNode[] = []
+    if (item.hasError) {
+      statusSlots.push(
+        <span key="err" className="hq-ind err" title="运行异常" aria-label="异常">
+          <Icon name="alert" />
+        </span>,
+      )
+    }
+    if (actionCount > 0) {
+      statusSlots.push(
+        <span
+          key="action"
+          className="hq-badge warn"
+          title={actionTooltip}
+          aria-label={actionTooltip}
+        >
+          {actionCount > 99 ? '99+' : actionCount}
+        </span>,
+      )
+    }
+    if (showRunning) {
+      statusSlots.push(
+        <span key="run" className="hq-ind run" title="思考中" aria-label="思考中">
+          <span className="spin" aria-hidden="true" />
+        </span>,
+      )
+    }
+    if (item.unread) {
+      statusSlots.push(
+        <span key="unread" className="hq-dot unread" title="有新回复" aria-label="新回复" />,
+      )
+    }
+    const visibleSlots = statusSlots.slice(0, 2)
+    const hasBadges = visibleSlots.length > 0
 
     const cardTitleParts: string[] = isDevice
       ? [`${item.device.hostname} · ${deviceStatusText(item.device, connection, now)}`]
@@ -260,29 +293,8 @@ export function SidebarHostQueue({
         <div className="hq-snip-row">
           <span className="hq-snip">{snippet}</span>
           {hasBadges ? (
-            <span className="hq-badges">
-              {showRunning ? (
-                <span className="hq-ind run" title="思考中" aria-label="思考中">
-                  <span className="spin" aria-hidden="true" />
-                </span>
-              ) : null}
-              {item.hasError ? (
-                <span className="hq-ind err" title="运行异常" aria-label="异常">
-                  <Icon name="alert" />
-                </span>
-              ) : null}
-              {actionCount > 0 ? (
-                <span
-                  className="hq-badge warn"
-                  title={actionTooltip}
-                  aria-label={actionTooltip}
-                >
-                  {actionCount > 99 ? '99+' : actionCount}
-                </span>
-              ) : null}
-              {item.unread ? (
-                <span className="hq-dot unread" title="有新回复" aria-label="新回复" />
-              ) : null}
+            <span className="hq-badges" data-testid={`host-status-slots-${isDevice ? item.deviceId : item.projectKey}`}>
+              {visibleSlots}
             </span>
           ) : null}
         </div>

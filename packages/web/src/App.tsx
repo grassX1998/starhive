@@ -42,7 +42,10 @@ import { useHostAgentInbox } from './hooks/useHostAgentInbox'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
 import { useWorkspaceBootstrap } from './hooks/useV1Migration'
 import { useViewportMode } from './hooks/useViewportMode'
-import { useWorkspaceViewModel } from './hooks/useWorkspaceViewModel'
+import {
+  collectPendingHostAttention,
+  useWorkspaceViewModel,
+} from './hooks/useWorkspaceViewModel'
 import { initialAppState, reducer, type ToastTone } from './state/appState'
 import {
   readAckedUpdates,
@@ -321,28 +324,35 @@ export function App(props: AppProps): ReactNode {
 
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
+  const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
+  const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
+  const pendingHostAttention = useMemo(
+    () =>
+      collectPendingHostAttention({
+        devices: ws.devices,
+        hostAgentsByDevice,
+        bots: botShell.bots,
+        botSummaries: botShell.summaries,
+        offlineBotIds: botShell.offlineBotIds,
+      }),
+    [botShell.bots, botShell.offlineBotIds, botShell.summaries, hostAgentsByDevice, ws.devices],
+  )
   const {
     showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
     sessionLabels, sessionsMap, projectMarksByKey, projectOrder, sessionEntries, sessionOrder,
     unifiedAttention, mountedKeys,
   } = useWorkspaceViewModel({
     state, ws, groupsCache, projectChatsByKey, chatsByDevice, loadedChatDevices,
-    sidebarTab, taskQueueScope, pendingProposals: inbox.pendingProposals,
+    sidebarTab, taskQueueScope, pendingHostAttention, pendingProposals: inbox.pendingProposals,
     pendingJoinRequests: inbox.pendingJoinRequests, terminalRuntime,
   })
-  const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
   const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
   const { jumpToNextAttention } = useAttentionNotifications({
     items: unifiedAttention, onOpenProjectChat: chatActions.openProjectChat,
     onOpenProject: openProject, onOpenDeviceHost: handleActivateDevice,
+    onOpenBot: botShell.activateBot,
     onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,
   })
-  const handleCreateTask = useCallback((): void => {
-    const activeKey = wsRef.current.active?.type === 'project' ? wsRef.current.active.key : undefined
-    const targetKey = activeKey ?? groupsCache.find(g => g.device.status === 'online')?.groups[0]?.key
-    if (targetKey !== undefined) chatActions.handleStartTaskDraft(targetKey)
-    else openFolderDialog()
-  }, [chatActions, groupsCache, openFolderDialog])
   const { deviceMenu, projectMenu, shellMenu } = useAppHotkeysAndMenus({
     state, projectOrder, sessionEntries, menu, setMenu, canWrite, stateRef, wsRef, dispatch,
     availableVersionFor, getActiveHandle, activateProject, onActivateProjectChat: chatActions.openProjectChat,
@@ -359,7 +369,6 @@ export function App(props: AppProps): ReactNode {
     [],
   )
 
-  const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
   const connectionPhase: ConnectionPhase = state.connection
   const gated = renderAppEntryGate({
     auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
@@ -403,6 +412,7 @@ export function App(props: AppProps): ReactNode {
           botSummaries={botShell.summaries}
           offlineBotIds={botShell.offlineBotIds}
           onActivateBot={botShell.activateBot}
+          onCreateBot={botShell.openCreateModal}
           onEditBot={botShell.openEditModal}
           loadedChatDevices={loadedChatDevices}
           workspaces={ws.workspaces}
@@ -433,7 +443,6 @@ export function App(props: AppProps): ReactNode {
           unifiedAttention={unifiedAttention}
           canManageWorkspace={inbox.canManageWorkspace}
           inboxBusyIds={inbox.busyIds}
-          onCreateTask={handleCreateTask}
           onOpenWorkspaceSettings={openWorkspaceSettings}
           onApproveProposal={item => void inbox.approveProposal(item)}
           onRejectProposal={item => void inbox.rejectProposal(item)}
@@ -517,6 +526,7 @@ export function App(props: AppProps): ReactNode {
           botTags={botShell.tags}
           returnToBot={botShell.returnToBot}
           onActivateBot={botShell.activateBot}
+          onCreateBot={botShell.openCreateModal}
           onEditBot={botShell.openEditModal}
           onOpenBotProjectChat={botShell.openBotProjectChat}
           onOpenBotProject={botShell.openBotProject}

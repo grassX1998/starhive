@@ -534,6 +534,7 @@ async function bootstrap(): Promise<void> {
   })
   ipcMain.handle('starhive:showNotification', (event, rawPayload: unknown) => {
     assertMainSender(event)
+    if (mainWin !== null && !mainWin.isDestroyed() && mainWin.isFocused()) return false
     const payload = sanitizeNotificationPayload(rawPayload)
     if (payload === null || !Notification.isSupported()) return false
     const notification = new Notification({ title: payload.title, body: payload.body })

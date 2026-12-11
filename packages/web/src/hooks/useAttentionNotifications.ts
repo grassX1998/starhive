@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 
-import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
+import {
+  countBadgeAttentionItems,
+  type UnifiedAttentionItem,
+} from '../components/sidebar/taskQueue'
 import { KIND_LABEL } from '../copy'
 import {
   getClientBridge,
@@ -9,6 +12,57 @@ import {
 } from '../lib/clientBridge'
 
 const BASE_TITLE = 'Starhive'
+export const ATTENTION_NOTIFICATION_COALESCE_MS = 3_000
+
+export type AttentionNotificationCategory =
+  | 'chat:waiting'
+  | 'chat:ci_failed'
+  | 'host_attention'
+  | 'join_request'
+  | 'proposal'
+
+export function notificationCategoryOf(
+  entry: UnifiedAttentionItem,
+): AttentionNotificationCategory | null {
+  if (entry.kind === 'chat') {
+    if (entry.item.attentionKind === 'waiting') return 'chat:waiting'
+    if (entry.item.attentionKind === 'ci_failed') return 'chat:ci_failed'
+    return null
+  }
+  if (entry.kind === 'host_attention') {
+    return entry.attention.pendingDecisionsCount > 0 ? 'host_attention' : null
+  }
+  if (entry.kind === 'join_request') return 'join_request'
+  if (
+    entry.proposal.proposal.severity === 'high' ||
+    entry.proposal.proposal.severity === 'critical'
+  ) {
+    return 'proposal'
+  }
+  return null
+}
+
+const CATEGORY_MERGED_LABEL: Record<AttentionNotificationCategory, string> = {
+  'chat:waiting': '待审批',
+  'chat:ci_failed': 'CI 失败',
+  host_attention: '待拍板确认',
+  join_request: '新设备入域申请',
+  proposal: '高危提案',
+}
+
+export function mergeCategoryNotifications(
+  category: AttentionNotificationCategory,
+  payloads: readonly DesktopAttentionNotificationPayload[],
+): DesktopAttentionNotificationPayload {
+  const first = payloads[0]!
+  if (payloads.length === 1) return first
+  return {
+    id: `${category}:batch:${payloads.length}:${first.id}`,
+    title: `${CATEGORY_MERGED_LABEL[category]}（新增 ${payloads.length} 项）`,
+    body: `${first.title} 等 ${payloads.length} 项待处理`,
+    ...(first.target !== undefined ? { target: first.target } : {}),
+  }
+}
 
 export function formatAttentionDocumentTitle(count: number): string {
   return count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE
@@ -27,6 +81,23 @@ export function buildAttentionNotification(
       title: item.attentionKind === 'waiting' ? `待审批 · ${title}` : `CI 失败 · ${title}`,
       body: `${item.projectName}${item.chat.worktree ? ` (${item.chat.worktree.branch})` : ''}`,
       target: { kind: 'chat', projectKey: item.projectKey, chatId: item.chat.chatId },
+    }
+  }
+  if (entry.kind === 'host_attention') {
+    const { attention } = entry
+    if (attention.pendingDecisionsCount <= 0) return null
+    return {
+      id: entry.id,
+      title: `待确认 · ${attention.label}`,
+      body: `${attention.pendingDecisionsCount} 项待拍板`,
+      target:
+        attention.sourceKind === 'host'
+          ? {
+              kind: 'host',
+              deviceId: attention.targetId,
+              ...(attention.projectKey !== undefined ? { projectKey: attention.projectKey } : {}),
+            }
+          : { kind: 'host', deviceId: attention.targetId },
     }
   }
   if (entry.kind === 'join_request') {
@@ -59,13 +130,16 @@ export interface UseAttentionNotificationsOptions {
   onOpenProjectChat: (projectKey: string, chatId: string) => void
   onOpenProject: (projectKey: string) => void
   onOpenDeviceHost: (deviceId: string) => void
+  onOpenBot?: (botId: string) => void
   onOpenWorkspaceSettings: () => void
   onToast: (message: string) => void
+  /** 同类通知合并窗口（毫秒，默认 3000ms）。 */
+  coalesceWindowMs?: number
 }
 
 /**
  * 同步 Web `document.title` 未读角标、Electron Dock/Tray 角标与原生通知，
- * 并提供「跳转下一待处理（Alt+A）」与通知点击直达导航。
+ * 并提供「跳转下一待处理（Alt+A）」、3 秒同类通知合并与通知点击直达导航。
  */
 export function useAttentionNotifications(options: UseAttentionNotificationsOptions): {
   jumpToNextAttention: () => void
@@ -75,14 +149,20 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     onOpenProjectChat,
     onOpenProject,
     onOpenDeviceHost,
+    onOpenBot,
     onOpenWorkspaceSettings,
     onToast,
+    coalesceWindowMs = ATTENTION_NOTIFICATION_COALESCE_MS,
   } = options
 
   const bridge = useMemo(() => getClientBridge(), [])
   const notifiedIdsRef = useRef<Set<string>>(new Set())
   const seededRef = useRef(false)
   const cursorRef = useRef(0)
+  const pendingBucketsRef = useRef<
+    Map<AttentionNotificationCategory, DesktopAttentionNotificationPayload[]>
+  >(new Map())
+  const bucketTimersRef = useRef<Map<AttentionNotificationCategory, number>>(new Map())
 
   const navigateTarget = useCallback(
     (target: DesktopNotificationTarget | undefined): void => {
@@ -103,6 +183,10 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     (entry: UnifiedAttentionItem): void => {
       if (entry.kind === 'chat') {
         onOpenProjectChat(entry.item.projectKey, entry.item.chat.chatId)
+      } else if (entry.kind === 'host_attention') {
+        if (entry.attention.sourceKind === 'bot') onOpenBot?.(entry.attention.targetId)
+        else if (entry.attention.projectKey !== undefined) onOpenProject(entry.attention.projectKey)
+        else onOpenDeviceHost(entry.attention.targetId)
       } else if (entry.kind === 'join_request') {
         onOpenWorkspaceSettings()
       } else if (entry.proposal.projectKey !== undefined) {
@@ -111,27 +195,30 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
         onOpenDeviceHost(entry.proposal.deviceId)
       }
     },
-    [onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
+    [onOpenBot, onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
   )
 
-  // 同步 Web document.title 与桌面端 Dock/Tray 角标
+  // 同步 Web document.title 与桌面端 Dock/Tray 角标（低危巡检提案不计入红点与 Dock 角标）
+  const badgeCount = useMemo(() => countBadgeAttentionItems(items), [items])
   useEffect(() => {
-    const count = items.length
     if (typeof document !== 'undefined') {
-      document.title = formatAttentionDocumentTitle(count)
+      document.title = formatAttentionDocumentTitle(badgeCount)
     }
-    bridge.setAttentionBadge(count)
-  }, [bridge, items.length])
+    bridge.setAttentionBadge(badgeCount)
+  }, [bridge, badgeCount])
 
   useEffect(
     () => () => {
       if (typeof document !== 'undefined') document.title = BASE_TITLE
       bridge.setAttentionBadge(0)
+      for (const timer of bucketTimersRef.current.values()) window.clearTimeout(timer)
+      bucketTimersRef.current.clear()
+      pendingBucketsRef.current.clear()
     },
     [bridge],
   )
 
-  // 仅对新增的高优先级待处理项触发 Electron 桌面通知（首次装载静默建基线防刷屏）
+  // 仅对新增的高优先级待处理项触发 Electron 桌面通知（首次装载静默建基线，3s 内同类事件合并为单条）
   useEffect(() => {
     const currentIds = new Set(items.map(item => item.id))
     if (!seededRef.current) {
@@ -142,13 +229,28 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     for (const entry of items) {
       if (notifiedIdsRef.current.has(entry.id)) continue
       notifiedIdsRef.current.add(entry.id)
+      const category = notificationCategoryOf(entry)
       const payload = buildAttentionNotification(entry)
-      if (payload !== null) bridge.showNotification(payload)
+      if (category === null || payload === null) continue
+      const bucket = pendingBucketsRef.current.get(category) ?? []
+      bucket.push(payload)
+      pendingBucketsRef.current.set(category, bucket)
+      if (!bucketTimersRef.current.has(category)) {
+        const timer = window.setTimeout(() => {
+          bucketTimersRef.current.delete(category)
+          const batch = pendingBucketsRef.current.get(category)
+          pendingBucketsRef.current.delete(category)
+          if (batch !== undefined && batch.length > 0) {
+            bridge.showNotification(mergeCategoryNotifications(category, batch))
+          }
+        }, coalesceWindowMs)
+        bucketTimersRef.current.set(category, timer)
+      }
     }
     for (const oldId of notifiedIdsRef.current) {
       if (!currentIds.has(oldId)) notifiedIdsRef.current.delete(oldId)
     }
-  }, [bridge, items])
+  }, [bridge, coalesceWindowMs, items])
 
   useEffect(() => bridge.onNotificationClick(navigateTarget), [bridge, navigateTarget])
 

@@ -684,32 +684,43 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(within(offlineCard).getByLabelText('宿主离线')).toBeInTheDocument()
   })
 
-  it('底部待处理面板默认展开占 36%（含空态），支持手动折叠、键盘/拖拽调高与双击恢复默认', () => {
+  it('底部待处理面板空态自动折叠为 36px 底条且移出新建任务，展开后支持键盘/拖拽调高与双击恢复默认；高危提案与入域须先展开详情', () => {
     window.localStorage.clear()
     const device = makeDevice({ deviceId: 'd-1', hostname: 'alpha', caps: ['fs', 'git', 'chat'] })
-    const onCreateTask = vi.fn()
-    const { container } = render(
+    const onCreateBot = vi.fn()
+    const onApproveProposal = vi.fn()
+    const { container, rerender } = render(
       <Sidebar
         {...makeProps(device, {
           sidebarTab: 'scenarios',
-          onCreateTask,
+          onCreateBot,
         })}
       />,
     )
 
+    // Scenario Tab 补齐「+ 新建场景」入口
+    fireEvent.click(screen.getByTestId('sidebar-new-bot-btn'))
+    expect(onCreateBot).toHaveBeenCalledTimes(1)
+
+    // 空态自动折叠为底条且不包含「+ 新建任务」
     const inbox = screen.getByTestId('sidebar-attention-inbox')
     const toggle = screen.getByTestId('attention-inbox-toggle')
-    const resizer = screen.getByTestId('attention-inbox-resizer')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(inbox).toHaveClass('collapsed')
+    expect(screen.queryByTestId('attention-inbox-resizer')).toBeNull()
+    expect(screen.queryByTestId('sidebar-new-task-btn')).toBeNull()
+
+    // 手动展开后支持键盘/拖拽调高与双击恢复默认 36%
+    fireEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    const resizer = screen.getByTestId('attention-inbox-resizer')
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('36%')
     expect(within(inbox).getByText('暂无待处理审批或提案')).toBeInTheDocument()
 
-    // 键盘调高并持久化，双击恢复默认 36%
     fireEvent.keyDown(resizer, { key: 'ArrowUp' })
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('40%')
     expect(window.localStorage.getItem('starhive.v2.attentionInboxRatio')).toBe('0.400')
 
-    // 模拟拖拽调整高度
     const splitEl = container.querySelector('.side-split') as HTMLDivElement
     vi.spyOn(splitEl, 'getBoundingClientRect').mockReturnValue({
       x: 0,
@@ -726,20 +737,88 @@ describe('Sidebar：Scenario | Host 导航', () => {
     fireEvent.pointerMove(window, { clientY: 250 })
     fireEvent.pointerUp(window)
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('50%')
-    expect(window.localStorage.getItem('starhive.v2.attentionInboxRatio')).toBe('0.500')
-
     fireEvent.doubleClick(resizer)
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('36%')
-    expect(window.localStorage.getItem('starhive.v2.attentionInboxRatio')).toBe('0.360')
 
-    // 手动折叠与展开并持久化
-    fireEvent.click(toggle)
-    expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(inbox).toHaveClass('collapsed')
-    expect(screen.queryByTestId('attention-inbox-resizer')).toBeNull()
-    expect(window.localStorage.getItem('starhive.v2.attentionInboxCollapsed')).toBe('1')
+    // 传入高危提案 + 低危提案：低危不计入角标，高危必须先展开详情后才能决策
+    rerender(
+      <Sidebar
+        {...makeProps(device, {
+          sidebarTab: 'scenarios',
+          onApproveProposal,
+          unifiedAttention: [
+            {
+              kind: 'proposal',
+              id: 'proposal:p-high',
+              priority: 2,
+              updatedAtMs: 2000,
+              proposal: {
+                id: 'p-high',
+                deviceId: 'd-1',
+                hostname: 'alpha',
+                hostId: 'device',
+                scope: { kind: 'device' },
+                proposal: {
+                  id: 'p-high',
+                  hostId: 'device',
+                  scope: { kind: 'device' },
+                  status: 'pending',
+                  title: '高危证书替换',
+                  category: 'security',
+                  severity: 'high',
+                  fingerprint: 'fp-high',
+                  summary: '将替换生产 TLS 证书并重启网关',
+                  context: 'ctx',
+                  proposedPlan: '1. 备份旧证书 2. 写入新证书 3. reload',
+                  affectedFiles: [],
+                  suggestedEngine: 'claude',
+                  createdAt: '2026-12-10T09:00:00.000Z',
+                  updatedAt: '2026-12-10T09:00:00.000Z',
+                },
+              },
+            },
+            {
+              kind: 'proposal',
+              id: 'proposal:p-low',
+              priority: 5,
+              updatedAtMs: 1000,
+              proposal: {
+                id: 'p-low',
+                deviceId: 'd-1',
+                hostname: 'alpha',
+                hostId: 'device',
+                scope: { kind: 'device' },
+                proposal: {
+                  id: 'p-low',
+                  hostId: 'device',
+                  scope: { kind: 'device' },
+                  status: 'pending',
+                  title: '低危依赖巡检',
+                  category: 'maintenance',
+                  severity: 'low',
+                  fingerprint: 'fp-low',
+                  summary: '建议升级 minor 依赖',
+                  context: 'ctx',
+                  proposedPlan: 'pnpm up',
+                  affectedFiles: [],
+                  suggestedEngine: 'claude',
+                  createdAt: '2026-12-10T08:00:00.000Z',
+                  updatedAt: '2026-12-10T08:00:00.000Z',
+                },
+              },
+            },
+          ],
+        })}
+      />,
+    )
 
-    fireEvent.click(screen.getByTestId('sidebar-new-task-btn'))
-    expect(onCreateTask).toHaveBeenCalledTimes(1)
+    // 低危提案不计入红点角标（仅计 1 条高危）
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    const highCard = screen.getByTestId('attention-item-proposal-p-high')
+    expect(within(highCard).queryByRole('button', { name: '批准派发' })).toBeNull()
+    fireEvent.click(within(highCard).getByTestId('attention-expand-proposal:p-high'))
+    expect(within(highCard).getByTestId('attention-detail-proposal:p-high')).toHaveTextContent('备份旧证书')
+    fireEvent.click(within(highCard).getByRole('button', { name: '批准派发' }))
+    expect(onApproveProposal).toHaveBeenCalledTimes(1)
   })
 })

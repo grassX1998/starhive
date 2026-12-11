@@ -50,6 +50,8 @@ export interface BotWorkspaceProps {
   sidebarVisible: boolean
   onShowSidebar: () => void
   onOpenUpdates: () => void
+  onOpenSettings?: () => void
+  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
   onOpenProjectChat?: (
@@ -510,6 +512,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 projects={projects}
                 canWrite={props.canWrite}
                 onToast={onToast}
+                {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+                {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               />
             ) : null}
             <HostAgentView
@@ -596,6 +600,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 ? { onArchiveTask: handleArchiveTask }
                 : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
+              {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
+              {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+              canWrite={props.canWrite}
               onUpsertCron={handleUpsertCron}
               onToggleCron={handleToggleCron}
               onDeleteCron={handleDeleteCron}

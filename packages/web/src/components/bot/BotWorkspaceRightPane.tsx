@@ -29,6 +29,7 @@ import { CronPanel } from '../hostAgent/CronPanel'
 import { HostControlPanel } from '../hostAgent/HostControlPanel'
 import { HostCronDetailView, resolveCronActiveTasks } from '../hostAgent/HostCronDetailView'
 import styles from '../hostAgent/HostWorkspace.module.css'
+import { BotRightCanvasOverview } from './BotRightCanvasOverview'
 import { FlowPanel } from './FlowPanel'
 
 export type BotSideTab = 'tasks' | 'flow' | 'scope'
@@ -97,6 +98,9 @@ export interface BotWorkspaceRightPaneProps {
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onEditBot?: () => void
+  onCreateBot?: () => void
+  onOpenSettings?: () => void
+  canWrite?: boolean
   onUpsertCron: (job: CronJobUpsertInput) => Promise<boolean>
   onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
   onDeleteCron: (jobId: string) => Promise<boolean>
@@ -110,24 +114,10 @@ export interface BotWorkspaceRightPaneProps {
 }
 
 /**
- * Scenario Bot / Starhive Bot 右侧工作区（与 `HostWorkspaceRightPane` 三栏结构对齐）：
- * - Activity Bar：在「子任务」「Flow」「领地与记忆」之间切换，支持折叠/展开中栏；
- * - 中栏侧面板：展示由当前 Bot 派发的子 Task 列表与状态（复用 `HostControlPanel`）、Flow 与领地配置；
- * - 右侧主展示区：保持结构对齐与视觉留白，暂不塞复杂内容，预留给后续扩展。
+ * Scenario Bot / Starhive Bot 右侧工作区（Activity Bar + 侧面板 + 主展示区）。
  */
 export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactNode {
-  const {
-    bot,
-    allBots,
-    tags,
-    devices,
-    projects,
-    hostOffline,
-    sideTab,
-    treeCollapsed,
-    treeWidth,
-    subtasks,
-  } = props
+  const { bot, allBots, tags, devices, projects, hostOffline, sideTab, treeCollapsed, treeWidth, subtasks } = props
 
   const [internalCanvasTab, setInternalCanvasTab] = useState<BotRightCanvasTab>(null)
   const activeCanvas: BotRightCanvasTab =
@@ -624,7 +614,27 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 />
               )
             })()
-          ) : null}
+          ) : (
+            <BotRightCanvasOverview
+              bot={bot}
+              allBots={allBots}
+              devices={devices}
+              scopedProjects={scopedProjects}
+              taskCount={taskCount}
+              attentionCount={attentionCount}
+              enabledCronsCount={enabledCronsCount}
+              flowCount={flowCount}
+              canWrite={props.canWrite ?? true}
+              onOpenCrons={() => setActiveCanvas('crons')}
+              onOpenScope={() => {
+                props.onSideTabChange('scope')
+                if (treeCollapsed) props.onShowTree()
+              }}
+              {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
+              {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+              {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+            />
+          )}
         </div>
       </main>
     </div>

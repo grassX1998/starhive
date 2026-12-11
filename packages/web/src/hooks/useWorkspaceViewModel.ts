@@ -1,4 +1,10 @@
-import type { ChatSummary, SessionInfo } from '@starhive/protocol'
+import type {
+  BotDefinition,
+  ChatSummary,
+  DeviceSummary,
+  HostAgentSummary,
+  SessionInfo,
+} from '@starhive/protocol'
 import { useEffect, useMemo, useState } from 'react'
 
 import { readChatSeenSeqRecord, subscribeChatSeenSeq } from '../components/chat/chatCache'
@@ -6,6 +12,7 @@ import { isAutoMergeWaitingCi } from '../components/chat/SessionStatusIcon'
 import { projectMarks, type ProjectMark } from '../components/ProjectStatusDot'
 import {
   selectSidebarTaskQueue,
+  type InboxHostAttentionItem,
   type InboxJoinRequestItem,
   type InboxProposalItem,
   type SidebarTab,
@@ -34,6 +41,7 @@ export interface UseWorkspaceViewModelParams {
   projectOpen?: Record<string, boolean>
   sidebarTab?: SidebarTab
   taskQueueScope?: TaskQueueScope
+  pendingHostAttention?: readonly InboxHostAttentionItem[]
   pendingProposals?: readonly InboxProposalItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
   terminalRuntime: Record<string, TerminalRuntime>
@@ -45,6 +53,56 @@ export interface SessionHotkeyEntry {
   chatId: string
 }
 
+/** 汇总所有在线设备 Host Agent 与在线 Scenario Bot 的待拍板/待确认计数，供全局收件箱聚合。 */
+export function collectPendingHostAttention(params: {
+  devices: readonly DeviceSummary[]
+  hostAgentsByDevice?: Readonly<Record<string, readonly HostAgentSummary[]>>
+  bots?: readonly BotDefinition[]
+  botSummaries?: Readonly<Record<string, HostAgentSummary>>
+  offlineBotIds?: ReadonlySet<string>
+}): InboxHostAttentionItem[] {
+  const out: InboxHostAttentionItem[] = []
+  const deviceMap = new Map(params.devices.map(d => [d.deviceId, d]))
+  for (const [deviceId, agents] of Object.entries(params.hostAgentsByDevice ?? {})) {
+    const dev = deviceMap.get(deviceId)
+    if (dev === undefined || dev.status !== 'online') continue
+    for (const s of agents) {
+      const decisions = s.pendingDecisionsCount
+      const unconfirmed = s.unconfirmedTasksCount ?? 0
+      if (decisions <= 0 && unconfirmed <= 0) continue
+      const pKey = s.scope.kind === 'project' ? keyForProject({ deviceId, path: s.scope.projectPath }) : undefined
+      out.push({
+        id: `host:${deviceId}:${s.hostId}`,
+        sourceKind: 'host',
+        targetId: deviceId,
+        label: s.scope.kind === 'project' ? s.title || s.scope.projectPath : dev.hostname,
+        pendingDecisionsCount: decisions,
+        unconfirmedTasksCount: unconfirmed,
+        updatedAtMs: Date.parse(s.updatedAt) || 0,
+        ...(pKey !== undefined ? { projectKey: pKey } : {}),
+      })
+    }
+  }
+  for (const bot of params.bots ?? []) {
+    if (bot.archived === true || bot.kind === 'host' || params.offlineBotIds?.has(bot.id) === true) continue
+    const s = params.botSummaries?.[bot.id]
+    if (s === undefined) continue
+    const decisions = s.pendingDecisionsCount
+    const unconfirmed = s.unconfirmedTasksCount ?? 0
+    if (decisions <= 0 && unconfirmed <= 0) continue
+    out.push({
+      id: `bot:${bot.id}`,
+      sourceKind: 'bot',
+      targetId: bot.id,
+      label: bot.name,
+      pendingDecisionsCount: decisions,
+      unconfirmedTasksCount: unconfirmed,
+      updatedAtMs: Date.parse(s.updatedAt) || bot.updatedAt,
+    })
+  }
+  return out
+}
+
 /** 纯派生视图模型：从工作区与壳状态计算项目徽标、会话索引、快捷键顺序与挂载键集。 */
 export function useWorkspaceViewModel({
   state,
@@ -54,6 +112,7 @@ export function useWorkspaceViewModel({
   chatsByDevice,
   loadedChatDevices,
   taskQueueScope = 'tasks',
+  pendingHostAttention,
   pendingProposals,
   pendingJoinRequests,
   terminalRuntime,
@@ -166,6 +225,7 @@ export function useWorkspaceViewModel({
         ...(projectChatsByKey === undefined ? {} : { projectChats: projectChatsByKey }),
         ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
         ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
+        ...(pendingHostAttention === undefined ? {} : { pendingHostAttention }),
         ...(pendingProposals === undefined ? {} : { pendingProposals }),
         ...(pendingJoinRequests === undefined ? {} : { pendingJoinRequests }),
         scope: taskQueueScope,
@@ -176,6 +236,7 @@ export function useWorkspaceViewModel({
       chatsByDevice,
       groupsCache,
       loadedChatDevices,
+      pendingHostAttention,
       pendingJoinRequests,
       pendingProposals,
       projectChatsByKey,

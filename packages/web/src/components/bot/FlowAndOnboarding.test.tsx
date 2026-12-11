@@ -175,5 +175,24 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     await waitFor(() => {
       expect(screen.getByTestId('onboarding-incubated-badge')).toBeTruthy()
     })
+
+    // 3. 配置按钮与持久化关闭引导
+    const onOpenSettings = vi.fn()
+    window.localStorage.clear()
+    render(
+      <StarhiveOnboardingCards
+        botsApi={botsApi}
+        rootDeviceId="root-node"
+        devices={devices}
+        projects={[]}
+        canWrite={true}
+        onToast={vi.fn()}
+        onOpenSettings={onOpenSettings}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('onboarding-open-settings-btn'))
+    expect(onOpenSettings).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getAllByTestId('onboarding-dismiss-btn')[1]!)
+    expect(window.localStorage.getItem('starhive.v2.onboardingDismissed')).toBe('1')
   })
 })
