@@ -610,12 +610,7 @@ export async function dispatchBrokerRequest(
         return result
       }
       if (frame.op.startsWith('task.') || frame.op === 'project.inspect' || frame.op === 'project.gitInit') {
-        if (!ctx.chatCapable || ctx.chat === null) {
-          throw new BrokerRequestError(
-            'UNSUPPORTED_BY_DEVICE',
-            `${frame.op} requires chat service`,
-          )
-        }
+        if (!ctx.chatCapable || ctx.chat === null) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires chat service`)
         assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
         return ctx.chat.dispatch(frame.op, frame.body)
       }
@@ -631,7 +626,10 @@ export async function dispatchBrokerRequest(
         if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.summaries requires bot.v1')
         return { summaries: await ctx.botManager.listHostedSummaries() }
       }
-      if (frame.op === 'flow.remoteCheck') return runSanitizedShellCheck(frame.body)
+      if (frame.op === 'flow.remoteCheck') {
+        if (!hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'flow.remoteCheck requires bot.v1')
+        return runSanitizedShellCheck(frame.body)
+      }
       if (frame.op.startsWith('hostAgent.')) {
         if (!ctx.hostAgent || !hasHostAgentV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)

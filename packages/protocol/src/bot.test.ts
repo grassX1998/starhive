@@ -78,6 +78,7 @@ describe('bot domain schemas and scope matching', () => {
     expect(BOT_LATERAL_ALLOWED_OPS.has('sudo.exec')).toBe(false)
     expect(BOT_LATERAL_ALLOWED_OPS.has('exec.start')).toBe(false)
     expect(BOT_LATERAL_ALLOWED_OPS.has('node.webConfig.set')).toBe(false)
+    expect(BOT_LATERAL_ALLOWED_OPS.has('flow.remoteCheck')).toBe(false)
 
     const orch = taskOrchestratorRefSchema.parse({
       deviceId: 'ivo-wsl',

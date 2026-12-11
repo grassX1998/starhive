@@ -71,7 +71,7 @@ export const STARHIVE_NODE_GOVERNANCE_SKILL: SystemSkillDefinition = {
 | 写 NS2 全局配置（AgentConfig / SkillSource / Release源 / Tailnet策略） | 允许 | 允许 | 拒绝（仅只读） |
 | 审批新设备为 \`untrusted\` / 吊销 \`untrusted\` | 允许 | 允许 | 拒绝 |
 | 审批为 \`trusted\` / 吊销特权成员 / 推进 \`ConfigEpoch\` / 恢复短语重建 | 允许 | 拒绝（403） | 拒绝 |
-| 16 个管理面跨节点 RPC（\`node.webConfig.set\` / \`broker.directUpdate\` / \`agentConfig.apply\` / \`tailnet.policy.publish\` / \`sudo.exec\` 等） | 允许 | 允许 | 拒绝 |
+| 17 个管理面跨节点 RPC（\`node.webConfig.set\` / \`broker.directUpdate\` / \`agentConfig.apply\` / \`tailnet.policy.publish\` / \`sudo.exec\` / \`flow.remoteCheck\` 等） | 允许 | 允许 | 拒绝 |
 | 跨节点访问其他节点（无 \`callerBotId\` 裸横向） | 全量 | 全量 | 禁止（仅宿主上的 Scenario Bot 经 NS2 签名注册表四步校验放行领地内工作面白名单 RPC） |
 
 Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话在 Root 节点上亦不可越权写入。
@@ -91,7 +91,7 @@ Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话�
 
 - **高危操作必须先经原生问题卡确认**：审批为 \`trusted\`、吊销成员、\`export-member --force\`、\`apply-bundle --force\`、或停止 \`starhive-tmux.service\`。
 - **进程与 tmux 红线**：严禁 \`pkill -f\` 模糊杀进程；生产 tmux 固定 \`-L starhive2\`（开发 \`starhive2-dev\`），重启 \`starhive-broker.service\` 不影响会话，停止 \`starhive-tmux.service\` 会结束该设备全部会话。
-- **凭据禁区**：\`<root>/state/\` 为文件 API \`deniedRoots\`；严禁读取或回显 \`workspace/root.key\`、\`workspace/recovery-phrase.txt\`、\`workspace/identity.json\` 与 \`release-signing.key\`。
+- **凭据禁区**：\`<root>/state/\` 为文件 API \`deniedRoots\`（含 \`fs.rename\`/\`fs.delete\` 祖先目录逃逸阻断）；严禁读取或回显 \`workspace/root.key\`、\`workspace/recovery-phrase.txt\`、\`workspace/identity.json\` 与 \`release-signing.key\`。
 `,
   renderBrief(): string {
     return ''
@@ -122,7 +122,7 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 - **定时任务（Cron）与 Scenario Flow（Vibe Flow）**：
   - 归属与隔离：定时任务（\`CronJob\` / \`CronRunRecord\`）按 \`botId\` 归属 Scenario Bot（或创世总控 \`bot:starhive\`）；\`bot.rpc\` 的 \`cron.{list,upsert,toggle,delete,runNow}\` 与控制面工具（\`list_crons\` / \`upsert_cron\` 等）均按当前 Bot 自动隔离过滤并绑定 \`botId\`，触发产出的 Task / Proposal / \`report_only\` 汇报自动路由回所属 Bot 会话。
   - 平滑迁移：Broker 启动时幂等将存量无 \`botId\` 或 \`bot:host:*\` 的定时任务按项目/设备作用域自动匹配至对应 Scenario Bot，未匹配到的兜底归属 \`bot:starhive\`；前端 Cron 管理与详情入口统一收口于 Scenario Bot 视图（Host Device 视图不再暴露 Cron 入口）。
-  - Scenario Flow 接口：\`bot.rpc\` 支持 \`flow.{list,upsert,toggle,delete,runNow,runs}\` 与 \`session.reviewNow\`；跨机探查经 \`flow.remoteCheck\`（受控 Bot 白名单）。
+  - Scenario Flow 接口：\`bot.rpc\` 支持 \`flow.{list,upsert,toggle,delete,runNow,runs}\` 与 \`session.reviewNow\`；跨机探查经 \`flow.remoteCheck\`（仅 \`root\`/\`trusted\` 管理角色，且须协商 \`bot.v1\`）。
   - 核心能力：支持 \`schedule\` / \`event\` / \`metric_threshold\` 触发、零 Token \`preflight\`、跨机 \`remote_check\` / \`dispatch_task\`（支持并行扇出）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_proposal\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
   - 自进化与 Session 复盘：空闲窗口、Cron \`gate.sessionReview\` 或手动 \`session.reviewNow\` 共享统一 \`sessionReview\` 信号管线（0-Token 确定性门控，支持 \`retry_storm\` / \`dcp_fragmentation\` / \`cron_approval_blocked\` / \`context_pressure\` 等信号及脱敏 \`BrokerDiagRingBuffer\` 增量采集），产出 \`memory_update\` 与 \`flow_proposal\`（去重并尊重驳回）。
   - 安全门禁：后台事件轮次严禁直接启用含 Shell 命令的 Flow，须经 \`draft_flow\` 预览卡由 \`root\`/\`trusted\` 显式确认后写入 NS2 \`bots.flows.<botId>\`。
