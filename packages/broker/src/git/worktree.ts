@@ -9,19 +9,33 @@ export function isSignalAborted(signal?: AbortSignal): boolean {
   return signal?.aborted === true
 }
 
-/** 将分支名/仓库名压缩为安全的目录段。 */
+/** 将分支名/仓库名压缩为安全的目录段（禁止 `.` / `..` 或首尾点/横线导致路径穿越）。 */
 export function sanitizeWorktreeSlug(input: string): string {
-  const replaced = input.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
-  return replaced.length > 0 ? replaced.slice(0, 48) : 'task'
+  const replaced = input.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '')
+  if (replaced.length === 0 || replaced === '.' || replaced === '..') return 'task'
+  return replaced.slice(0, 48)
 }
 
-/** 校验 branch/ref 名，阻止命令行参数注入及 Git 非法引用名。 */
+/** 校验 branch/ref 名，阻止命令行参数注入及 Git 非法引用名（遵循 git-check-ref-format 规则）。 */
 export function isValidGitRefName(name: string): boolean {
-  if (name.length === 0 || name.length > 255) return false
-  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.')) {
+  if (name.length === 0 || name.length > 255 || name === '@') return false
+  if (
+    name.startsWith('-') ||
+    name.startsWith('/') ||
+    name.startsWith('.') ||
+    name.endsWith('/') ||
+    name.endsWith('.')
+  ) {
     return false
   }
-  if (name.endsWith('.lock') || name.includes('..') || name.includes('//') || name.includes('@{')) {
+  if (
+    name.endsWith('.lock') ||
+    name.includes('.lock/') ||
+    name.includes('..') ||
+    name.includes('//') ||
+    name.includes('/.') ||
+    name.includes('@{')
+  ) {
     return false
   }
   for (let index = 0; index < name.length; index += 1) {
@@ -42,6 +56,47 @@ export function isPathWithin(target: string, parent: string): boolean {
   if (normTarget === normParent) return true
   const prefix = normParent.endsWith(sep) ? normParent : `${normParent}${sep}`
   return normTarget.startsWith(prefix)
+}
+
+/** 判断 target 是否严格位于 parent 目录之下（排除与 parent 相等）。 */
+export function isStrictPathWithin(target: string, parent: string): boolean {
+  return isPathWithin(target, parent) && resolve(target) !== resolve(parent)
+}
+
+/**
+ * 解析路径的真实规范路径：若目标尚不存在，沿祖先目录向上寻找最近存在的目录做 `realpath`，
+ * 再拼接剩余相对段，从而在创建前也能识别符号链接逃逸。
+ */
+export async function resolveExistingRealpath(target: string): Promise<string> {
+  const abs = resolve(target)
+  try {
+    return await realpath(abs)
+  } catch {
+    const pending: string[] = []
+    let current = abs
+    while (true) {
+      const parent = dirname(current)
+      if (parent === current) return abs
+      pending.unshift(relative(parent, current))
+      current = parent
+      try {
+        const realParent = await realpath(current)
+        return resolve(realParent, ...pending)
+      } catch {
+        // continue walking up
+      }
+    }
+  }
+}
+
+/** 结合词法路径与符号链接解析，校验 target 是否严格落在 parent 边界之内。 */
+export async function isRealPathStrictlyWithin(target: string, parent: string): Promise<boolean> {
+  if (!isStrictPathWithin(target, parent)) return false
+  const [realTarget, realParent] = await Promise.all([
+    resolveExistingRealpath(target),
+    resolveExistingRealpath(parent),
+  ])
+  return isStrictPathWithin(realTarget, realParent)
 }
 
 function escapeRegExp(ch: string): string {

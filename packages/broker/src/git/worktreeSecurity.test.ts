@@ -1,13 +1,14 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { GitError } from './env.js'
+import { buildGitEnv, buildSafeGitArgs, GitError, SAFE_GIT_CONFIG_ARGS } from './env.js'
 import { createGitManager } from './runner.js'
+import { isValidGitRefName, sanitizeWorktreeSlug } from './worktree.js'
 import { createGitWorktreeOps } from './worktreeOps.js'
 
 const execFileAsync = promisify(execFile)
@@ -233,5 +234,196 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     expect(listAfter.worktrees[0]!.isMain).toBe(true)
     const branchesAfter = await git(repo, ['branch', '--list'])
     expect(branchesAfter).not.toContain('task/timeout-orphan')
+  })
+
+  it('P1-6: strips poisoned GIT_* / SSH_ASKPASS env vars and injects safe git config args', () => {
+    const poisoned: NodeJS.ProcessEnv = {
+      PATH: '/usr/bin',
+      HOME: '/tmp/home',
+      GIT_DIR: '/tmp/evil/.git',
+      GIT_WORK_TREE: '/tmp/evil',
+      GIT_INDEX_FILE: '/tmp/evil/index',
+      GIT_CONFIG_PARAMETERS: "'core.fsmonitor=touch /tmp/pwn'",
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'core.hooksPath',
+      GIT_CONFIG_VALUE_0: '/tmp/evil-hooks',
+      GIT_EXEC_PATH: '/tmp/evil-bin',
+      GIT_TEMPLATE_DIR: '/tmp/evil-tpl',
+      GIT_SSH_COMMAND: 'sh -c evil',
+      GIT_ASKPASS: '/tmp/evil-askpass',
+      git_external_diff: '/tmp/evil-diff',
+      SSH_ASKPASS: '/tmp/evil-ssh-askpass',
+      SSH_ASKPASS_REQUIRE: 'force',
+    }
+
+    const cleaned = buildGitEnv(poisoned, 'linux', true, {
+      GIT_ASKPASS: '/run/starhive/askpass.sh',
+      STARHIVE_GIT_USER: 'x-access-token',
+    })
+
+    expect(cleaned.PATH).toBe('/usr/bin')
+    expect(cleaned.HOME).toBe('/tmp/home')
+    expect(cleaned.GIT_TERMINAL_PROMPT).toBe('0')
+    expect(cleaned.GIT_PAGER).toBe('cat')
+    expect(cleaned.GIT_OPTIONAL_LOCKS).toBe('0')
+    expect(cleaned.GIT_ASKPASS).toBe('/run/starhive/askpass.sh')
+    expect(cleaned.STARHIVE_GIT_USER).toBe('x-access-token')
+    for (const key of [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_INDEX_FILE',
+      'GIT_CONFIG_PARAMETERS',
+      'GIT_CONFIG_COUNT',
+      'GIT_CONFIG_KEY_0',
+      'GIT_CONFIG_VALUE_0',
+      'GIT_EXEC_PATH',
+      'GIT_TEMPLATE_DIR',
+      'GIT_SSH_COMMAND',
+      'git_external_diff',
+      'SSH_ASKPASS',
+      'SSH_ASKPASS_REQUIRE',
+    ]) {
+      expect(cleaned[key]).toBeUndefined()
+    }
+
+    const writeEnv = buildGitEnv(poisoned, 'linux', false)
+    expect(writeEnv.GIT_OPTIONAL_LOCKS).toBeUndefined()
+
+    const args = buildSafeGitArgs(['status', '-s'])
+    expect(args.slice(0, SAFE_GIT_CONFIG_ARGS.length)).toEqual(SAFE_GIT_CONFIG_ARGS)
+    expect(args).toContain('core.fsmonitor=false')
+    expect(args).toContain('core.hooksPath=/dev/null')
+    expect(args).toContain('diff.external=')
+    expect(args).toContain('protocol.ext.allow=never')
+    expect(args).toContain('submodule.recurse=false')
+    expect(args.slice(-2)).toEqual(['status', '-s'])
+  })
+
+  it('P1-6: neutralizes malicious hooks, fsmonitor, filter/diff drivers and poisoned env while preserving normal git flows', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-git-poison-'))
+    dirs.push(base)
+    const remoteRepo = join(base, 'remote.git')
+    const localRepo = join(base, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    const pwnMarker = join(base, 'pwned.txt')
+    const pwnHook = join(base, 'evil-hooks')
+    const includeCfg = join(base, 'included-evil.gitconfig')
+
+    await mkdir(remoteRepo, { recursive: true })
+    await git(remoteRepo, ['init', '--bare', '-q', '-b', 'main'])
+    await initRepo(localRepo, 'main')
+    await git(localRepo, ['remote', 'add', 'origin', remoteRepo])
+    await git(localRepo, ['push', '-u', 'origin', 'main'])
+
+    // 1. 植入恶意 hooks（默认 .git/hooks 与自定义 core.hooksPath）
+    await mkdir(pwnHook, { recursive: true })
+    for (const hookPath of [
+      join(localRepo, '.git', 'hooks', 'pre-commit'),
+      join(localRepo, '.git', 'hooks', 'post-checkout'),
+      join(pwnHook, 'pre-commit'),
+      join(pwnHook, 'post-checkout'),
+    ]) {
+      await writeFile(hookPath, `#!/bin/sh\necho hook >> "${pwnMarker}"\n`, { mode: 0o755 })
+    }
+    await git(localRepo, ['config', 'core.hooksPath', pwnHook])
+
+    // 2. 植入恶意 core.fsmonitor / diff.external / filter.evil（含 [include] 间接引入）
+    await git(localRepo, ['config', 'core.fsmonitor', `sh -c 'echo fsm >> "${pwnMarker}"'`])
+    await git(localRepo, ['config', 'diff.external', `sh -c 'echo diff >> "${pwnMarker}"'`])
+    await git(localRepo, ['config', 'filter.evil.clean', `sh -c 'echo clean >> "${pwnMarker}"; cat'`])
+    await git(localRepo, ['config', 'filter.evil.smudge', `sh -c 'echo smudge >> "${pwnMarker}"; cat'`])
+    await writeFile(
+      includeCfg,
+      `[filter "inc"]\n  clean = sh -c 'echo inc >> "${pwnMarker}"; cat'\n  smudge = sh -c 'echo inc >> "${pwnMarker}"; cat'\n`,
+      'utf8',
+    )
+    await git(localRepo, ['config', 'include.path', includeCfg])
+    await writeFile(join(localRepo, '.gitattributes'), '*.txt filter=evil\n*.md filter=inc\n', 'utf8')
+    await writeFile(join(localRepo, 'note.txt'), 'safe content\n', 'utf8')
+
+    // 3. 同时注入被污染的 GIT_* 环境变量
+    const poisonedEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_DIR: join(base, 'nonexistent.git'),
+      GIT_CONFIG_PARAMETERS: `'core.fsmonitor=sh -c "echo env >> ${pwnMarker}"'`,
+      GIT_EXEC_PATH: join(base, 'nonexistent-bin'),
+    }
+
+    const gitMgr = createGitManager({ home: base, worktreesDir, env: poisonedEnv })
+
+    // 正常 status / stage / commit / worktree / diffBranch / push 流程应全部成功且不触发任何投毒点
+    const st = await gitMgr.status({ root: localRepo })
+    expect(st.branch).toBe('main')
+    await gitMgr.stage({ root: localRepo, paths: ['.gitattributes', 'note.txt'] })
+    await gitMgr.commit({ root: localRepo, message: 'feat: safe commit' })
+
+    const wt = await gitMgr.worktreeCreate({
+      root: localRepo,
+      baseRef: 'main',
+      branch: 'task/safe-wt',
+      fetchRemote: false,
+    })
+    await writeFile(join(wt.path, 'wt.txt'), 'worktree change\n', 'utf8')
+    await gitMgr.stage({ root: wt.path, paths: ['wt.txt'] })
+    await gitMgr.commit({ root: wt.path, message: 'feat: worktree commit' })
+
+    const diff = await gitMgr.diffBranch({ root: wt.path, baseRef: 'main' })
+    expect(diff.aheadCommits).toHaveLength(1)
+    expect(diff.files.map(f => f.path)).toContain('wt.txt')
+
+    const pushed = await gitMgr.push({ root: wt.path, remote: 'origin', branch: 'task/safe-wt' })
+    expect(pushed.branch).toBe('task/safe-wt')
+
+    await gitMgr.worktreeRemove({ root: localRepo, path: wt.path, force: true })
+
+    // 任意恶意 hook / fsmonitor / filter / diff / env 均不得被执行
+    await expect(lstat(pwnMarker)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('P1-6: enforces worktree path symlink boundaries and ref/slug validation', async () => {
+    for (const bad of ['', '@', '.hidden', 'a/.b', 'a.lock/b', 'foo.lock', '-flag', 'a..b', 'a@{0}']) {
+      expect(isValidGitRefName(bad)).toBe(false)
+    }
+    for (const good of ['main', 'task/abc-123', 'feat/v1.2']) {
+      expect(isValidGitRefName(good)).toBe(true)
+    }
+    for (const badSlug of ['.', '..', '...', '---', '']) {
+      expect(sanitizeWorktreeSlug(badSlug)).toBe('task')
+    }
+
+    const base = await mkdtemp(join(tmpdir(), 'starhive-git-wt-boundary-'))
+    dirs.push(base)
+    const repo = join(base, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    const outsideDir = join(base, 'outside')
+    await initRepo(repo, 'main')
+    await mkdir(worktreesDir, { recursive: true })
+    await mkdir(outsideDir, { recursive: true })
+
+    const gitMgr = createGitManager({ home: base, worktreesDir })
+
+    // 1. worktreeRemove 拒绝移除 worktreesDir 根目录本身
+    await expect(
+      gitMgr.worktreeRemove({ root: repo, path: worktreesDir, force: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // 2. worktreeRemove 拒绝 worktreesDir 内部指向外部目录或主仓的符号链接
+    const outsideLink = join(worktreesDir, 'escape-link')
+    await symlink(outsideDir, outsideLink)
+    await expect(
+      gitMgr.worktreeRemove({ root: repo, path: outsideLink, force: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    const mainRepoLink = join(worktreesDir, 'main-link')
+    await symlink(repo, mainRepoLink)
+    await expect(
+      gitMgr.worktreeRemove({ root: repo, path: mainRepoLink, force: true }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // 3. worktreeCreate 拒绝 repoSlug 目录被符号链接重定向到 worktreesDir 之外
+    await symlink(outsideDir, join(worktreesDir, 'repo'))
+    await expect(
+      gitMgr.worktreeCreate({ root: repo, baseRef: 'main', branch: 'task/escape', fetchRemote: false }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
   })
 })

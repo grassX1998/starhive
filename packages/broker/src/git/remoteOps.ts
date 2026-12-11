@@ -40,7 +40,12 @@ function assertSafeRemoteName(
   createError: GitRemoteOpsDeps['createError'],
   name: string,
 ): void {
-  if (name.length === 0 || name.length > 128 || name.startsWith('-') || /\s/.test(name)) {
+  if (
+    name.length === 0 ||
+    name.length > 128 ||
+    name.startsWith('-') ||
+    /[\s\0-\x1f\x7f]/.test(name)
+  ) {
     throw createError('BAD_REQUEST', `非法 remote 名称：${name}`)
   }
 }
@@ -293,7 +298,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
       if (hasCommit.exitCode !== 0) {
         const nameCfg = await deps.execGitWithStatus(resolved, ['config', '--get', 'user.name'])
         const emailCfg = await deps.execGitWithStatus(resolved, ['config', '--get', 'user.email'])
-        const commitArgs: string[] = ['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null']
+        const commitArgs: string[] = ['-c', 'commit.gpgsign=false']
         if (nameCfg.exitCode !== 0 || nameCfg.stdout.toString('utf8').trim() === '') {
           commitArgs.push('-c', 'user.name=Starhive')
         }

@@ -1,6 +1,7 @@
 import type { BrokerResBody } from '@starhive/protocol'
 
 import { classifyFailure } from './env.js'
+import { isValidGitRefName } from './worktree.js'
 
 export type GitExecWithStatus = (
   root: string,
@@ -64,7 +65,7 @@ export async function resolveBaseRefCandidates(
 
   if (upstreamCheck.exitCode === 0) {
     const upstreamRef = upstreamCheck.stdout.toString('utf8').trim()
-    if (upstreamRef.length > 0) {
+    if (upstreamRef.length > 0 && isValidGitRefName(upstreamRef)) {
       const upstreamSha =
         upstreamRef === originRef
           ? originSha
@@ -183,8 +184,9 @@ export async function runBranchMergeCheck(options: {
       '--symbolic-full-name',
       `${branch}@{upstream}`,
     ])
-    const upstreamRef =
+    const rawUpstream =
       upstreamCheck.exitCode === 0 ? upstreamCheck.stdout.toString('utf8').trim() : ''
+    const upstreamRef = rawUpstream.length > 0 && isValidGitRefName(rawUpstream) ? rawUpstream : ''
     const revListArgs =
       upstreamRef.length > 0
         ? ['rev-list', '--count', `${upstreamRef}..refs/heads/${branch}`]
