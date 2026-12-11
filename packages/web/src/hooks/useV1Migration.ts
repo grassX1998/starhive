@@ -68,9 +68,10 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
       stored = null
     }
     if (stored !== null && applyActive(stored)) return
+    if (wsRef.current.active !== null) return
     const first = ws.projects[0]
     if (first !== undefined) wsDispatch({ type: 'activate-project', key: keyForProject(first) })
-  }, [auth, devices.length, ws.projectsSync, ws.projects, applyActive, wsDispatch])
+  }, [auth, devices.length, ws.projectsSync, ws.projects, wsRef, applyActive, wsDispatch])
 
   // 项目列表到位后补齐本浏览器保存的现场（只在缺失时写，不覆盖已加载的值）。
   useEffect(() => {

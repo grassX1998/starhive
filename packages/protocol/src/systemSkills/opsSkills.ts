@@ -124,7 +124,7 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
   - 平滑迁移：Broker 启动时幂等将存量无 \`botId\` 或 \`bot:host:*\` 的定时任务按项目/设备作用域自动匹配至对应 Scenario Bot，未匹配到的兜底归属 \`bot:starhive\`；前端 Cron 管理与详情入口统一收口于 Scenario Bot 视图（Host Device 视图不再暴露 Cron 入口）。
   - Scenario Flow 接口：\`bot.rpc\` 支持 \`flow.{list,upsert,toggle,delete,runNow,runs}\` 与 \`session.reviewNow\`；跨机探查经 \`flow.remoteCheck\`（仅 \`root\`/\`trusted\` 管理角色，且须协商 \`bot.v1\`）。
   - 核心能力：支持 \`schedule\` / \`event\` / \`metric_threshold\` 触发、零 Token \`preflight\`、跨机 \`remote_check\` / \`dispatch_task\`（支持并行扇出）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_proposal\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
-  - 自进化：空闲窗口或手动 \`session.reviewNow\` 触发 \`SessionReviewer\`，产出 \`memory_update\` 与 \`flow_proposal\`（去重并尊重驳回）。
+  - 自进化与 Session 复盘：空闲窗口、Cron \`gate.sessionReview\` 或手动 \`session.reviewNow\` 共享统一 \`sessionReview\` 信号管线（0-Token 确定性门控，支持 \`retry_storm\` / \`dcp_fragmentation\` / \`cron_approval_blocked\` / \`context_pressure\` 等信号及脱敏 \`BrokerDiagRingBuffer\` 增量采集），产出 \`memory_update\` 与 \`flow_proposal\`（去重并尊重驳回）。
   - 安全门禁：后台事件轮次严禁直接启用含 Shell 命令的 Flow，须经 \`draft_flow\` 预览卡由 \`root\`/\`trusted\` 显式确认后写入 NS2 \`bots.flows.<botId>\`。
 - **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：
   - 仅 \`root\`/\`trusted\` 开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；Root 签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。

@@ -84,7 +84,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     const info = await bridge.probeTailnet().catch(() => ({
       checked: true,
       reachable: false,
-      hint: 'Tailnet 探测失败，请检查 Tailscale 连接状态',
+      hint: '私有网络未就绪，请先检查 Tailscale 连接状态',
     }))
     setTailnet(info)
     if (bridge.supportsLocalBrokerAttach) {
@@ -115,7 +115,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const submitToken = async (rawToken: string): Promise<void> => {
     const trimmed = rawToken.trim()
     if (!trimmed) {
-      setErrorText('请先粘贴管理端生成的配对令牌（starhive-pair-v1:...）')
+      setErrorText('请先粘贴已登录设备生成的配对码')
       return
     }
     setBusy(true)
@@ -239,7 +239,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
             loading={busy}
             onClick={() => void handleAttachLocal()}
           >
-            挂载本机节点
+            一键接入本机工作区
           </Button>
 
           <div style={{ marginTop: 16, textAlign: 'center' }}>
@@ -351,7 +351,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
             }}
           >
             <div className="muted small" style={{ marginBottom: 8 }}>
-              请在已登录的 Starhive「设置 → 工作区成员」核对下方 6 位确认码并点击批准
+              请在已登录的 Starhive「设置 → 工作区与角色」核对下方 6 位确认码并点击批准
             </div>
             <div
               data-testid="sas-code-display"
@@ -412,14 +412,14 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
 
             <label style={{ display: 'block', marginBottom: 10 }}>
               <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-                配对码（在已登录的 Starhive「添加设备 → 客户端扫码」中生成）
+                配对码（在已登录的 Starhive「设置 → 工作区与角色 → 生成入域邀请码」中获取）
               </span>
               <textarea
                 aria-label="配对令牌"
                 rows={3}
                 value={pairingToken}
                 onChange={e => setPairingToken(e.target.value)}
-                placeholder="粘贴 starhive-pair-v1:..."
+                placeholder="粘贴复制的配对码（以 starhive-pair-v1: 开头）"
                 style={{ width: '100%', fontFamily: 'monospace', fontSize: 12 }}
               />
             </label>
@@ -454,7 +454,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
                 style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}
                 onClick={() => setShowAdvanced(v => !v)}
               >
-                {showAdvanced ? '收起离线导入配置文件 ▲' : '或者：离线导入成员配置文件（member-bundle.json）▼'}
+                {showAdvanced ? '收起离线导入配置 ▲' : '或者：通过离线成员配置文件接入 ▼'}
               </button>
               {showAdvanced ? (
                 <div style={{ marginTop: 2 }}>

@@ -9,6 +9,7 @@ import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import { useBots } from '../../hooks/useBots'
 import type { AuthState } from '../../state/appState'
+import { readActive } from '../../state/persistence'
 import { keyForProject, type ActiveSelection, type WorkspaceV2Action } from '../../state/workspaceState'
 
 export interface BotReturnTarget {
@@ -38,11 +39,20 @@ export function useBotShellController(params: {
   const [editor, setEditor] = useState<BotEditorModalState>({ open: false })
   const [returnToBot, setReturnToBot] = useState<BotReturnTarget | null>(null)
 
-  // 首次登录且尚无激活视图时，默认直达创世 Starhive Bot（或首个可用 Bot）
+  // 首次登录且尚无本地持久化激活视图时，默认直达创世 Starhive Bot（避免与 useWorkspaceBootstrap 首屏竞态）
   useEffect(() => {
     if (params.auth !== 'authed' || params.active !== null || botsState.bots.length === 0) return
+    let stored: ActiveSelection = null
+    try {
+      stored = readActive()
+    } catch {
+      stored = null
+    }
+    if (stored !== null && stored.type !== 'bot') return
+    const preferred =
+      stored?.type === 'bot' ? botsState.bots.find(b => b.id === stored.botId) : undefined
     const starhive = botsState.bots.find(b => b.id === STARHIVE_BOT_ID || b.kind === 'starhive')
-    const target = starhive ?? botsState.bots[0]
+    const target = preferred ?? starhive ?? botsState.bots[0]
     if (target !== undefined) {
       params.wsDispatch({ type: 'activate-bot', botId: target.id })
     }
@@ -55,6 +65,10 @@ export function useBotShellController(params: {
     },
     [params.wsDispatch],
   )
+
+  const openCreateModal = useCallback(() => {
+    setEditor({ open: true })
+  }, [])
 
   const openEditModal = useCallback((bot: BotDefinition) => {
     setEditor({ open: true, editing: bot })
@@ -116,6 +130,7 @@ export function useBotShellController(params: {
     returnToBot,
     clearReturnToBot: () => setReturnToBot(null),
     activateBot,
+    openCreateModal,
     openEditModal,
     closeModal,
     handleSubmitBot,

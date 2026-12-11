@@ -61,6 +61,7 @@ export class TaskTriggerEngine {
   private readonly fireTimestamps: number[] = []
   private timer: NodeJS.Timeout | null = null
   private lastReconcileMs = 0
+  private tickInFlight = false
   private started = false
 
   constructor(private readonly deps: TaskTriggerEngineDeps) {
@@ -295,6 +296,16 @@ export class TaskTriggerEngine {
   }
 
   async tick(forceReconcile = false): Promise<number> {
+    if (this.tickInFlight) return 0
+    this.tickInFlight = true
+    try {
+      return await this.runTick(forceReconcile)
+    } finally {
+      this.tickInFlight = false
+    }
+  }
+
+  private async runTick(forceReconcile: boolean): Promise<number> {
     const nowMs = this.now().getTime()
     const nowIso = new Date(nowMs).toISOString()
     let firedCount = 0
@@ -447,29 +458,28 @@ export class TaskTriggerEngine {
       trigger.when.afterDelaySeconds > 0
         ? trigger.when.afterDelaySeconds
         : 0
-    if (afterDelay > 0) {
-      const nowDate = this.now()
-      this.deps.store.update(trigger.id, prev => ({
-        ...prev,
-        status: 'delayed',
-        updatedAt: nowDate.toISOString(),
-        delayedUntil: new Date(nowDate.getTime() + afterDelay * 1000).toISOString(),
-        delayedSnapshots: snapshots,
-      }))
+    const delayMs =
+      afterDelay > 0
+        ? afterDelay * 1000
+        : this.consumeRateLimit(this.now().getTime())
+          ? 0
+          : this.tickIntervalMs
+    if (delayMs === 0) {
+      await this.fireTrigger(trigger, snapshots)
       return
     }
-    if (this.consumeRateLimit(this.now().getTime())) {
-      await this.fireTrigger(trigger, snapshots)
-    } else {
-      const nowDate = this.now()
-      this.deps.store.update(trigger.id, prev => ({
-        ...prev,
-        status: 'delayed',
-        updatedAt: nowDate.toISOString(),
-        delayedUntil: new Date(nowDate.getTime() + this.tickIntervalMs).toISOString(),
-        delayedSnapshots: snapshots,
-      }))
-    }
+    const nowDate = this.now()
+    this.deps.store.update(trigger.id, prev =>
+      prev.status === 'pending'
+        ? {
+            ...prev,
+            status: 'delayed',
+            updatedAt: nowDate.toISOString(),
+            delayedUntil: new Date(nowDate.getTime() + delayMs).toISOString(),
+            delayedSnapshots: snapshots,
+          }
+        : prev,
+    )
   }
 
   private async fireTrigger(
@@ -549,13 +559,13 @@ export class TaskTriggerEngine {
   }
 
   private markExpired(item: TaskTriggerRecord, nowIso: string, reason: string): void {
-    const updated = this.deps.store.update(item.id, prev => ({
-      ...prev,
-      status: 'expired',
-      updatedAt: nowIso,
-      cancelReason: reason,
-    }))
-    if (updated === null) return
+    let transitioned = false
+    const updated = this.deps.store.update(item.id, prev => {
+      if (prev.status !== 'pending' && prev.status !== 'delayed') return prev
+      transitioned = true
+      return { ...prev, status: 'expired', updatedAt: nowIso, cancelReason: reason }
+    })
+    if (!transitioned || updated === null) return
     this.recordRun(updated, 'expired', reason, nowIso)
     if (updated.onExpire === 'wake_bot') {
       this.deps.publishWakeEvent({

@@ -220,12 +220,16 @@ function GeneralPane(props: SettingsWindowProps): ReactNode {
 
 function KeysPane(): ReactNode {
   const rows: Array<[string, string]> = [
-    ['搜索与命令', `${MOD}K`],
-    ['新建终端', `${ALT}T`],
-    ['关闭标签（不结束会话）', `${ALT}W`],
-    ['切换到第 1–9 个标签', `${ALT}1…9`],
-    ['运行命令面板', `${ALT}J`],
+    ['搜索与命令', `${MOD}K / F1`],
+    ['跳转下一待处理审批 / 提案', `${ALT}A`],
+    ['切换到第 1–9 个项目', `${ALT}1…9`],
     ['显示 / 隐藏侧边栏', `${ALT}B`],
+    ['显示 / 隐藏对话列', `${ALT}L`],
+    ['聚焦对话输入框', `${ALT}I`],
+    ['显示 / 隐藏文件树', `${ALT}E`],
+    ['显示 / 隐藏底部终端（项目外为运行命令）', `${ALT}J`],
+    ['新建终端', `${ALT}T`],
+    ['关闭当前终端或文件标签', `${ALT}W`],
     ['设置', `${MOD},`],
     ['关闭弹窗 / 菜单', 'Esc'],
   ]

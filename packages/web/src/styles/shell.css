@@ -1192,7 +1192,9 @@ button.row {
   padding: 2px 10px 6px;
 }
 .ainbox.collapsed .ainbox-head {
-  padding: 7px 10px;
+  height: 36px;
+  padding: 0 10px;
+  box-sizing: border-box;
 }
 .ainbox-toggle {
   flex: 1;
@@ -1356,6 +1358,19 @@ button.row {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ainbox-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+.ainbox-detail-text {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .ainbox-meta {
   display: flex;

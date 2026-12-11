@@ -449,7 +449,7 @@ describe('HostAgentView', () => {
     expect(screen.getByTestId('host-agent-modal-crons')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '+ 新建定时任务' }))
     expect((screen.getByLabelText('执行引擎') as HTMLSelectElement).value).toBe('agy')
-    expect((screen.getByLabelText('产出模式') as HTMLSelectElement).value).toBe('task')
+    expect((screen.getByLabelText('产出模式') as HTMLSelectElement).value).toBe('proposal')
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
   })
 

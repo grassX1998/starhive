@@ -1,16 +1,7 @@
 import {
-  isTargetInBotScope,
-  type BotDefinition,
-  type BotTagsRecord,
-  type ChatSummary,
-  type CronJobUpsertInput,
-  type DeviceSummary,
-  type HostAgentReplyContext,
-  type HostAgentScope,
-  type Project,
-  type ScenarioFlow,
-  type ScenarioFlowRunRecord,
-  type ScenarioFlowUpsertInput,
+  isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatSummary,
+  type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
+  type Project, type ScenarioFlow, type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
   type SessionReviewSuggestion,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -50,33 +41,19 @@ export interface BotWorkspaceProps {
   sidebarVisible: boolean
   onShowSidebar: () => void
   onOpenUpdates: () => void
+  onOpenSettings?: () => void
+  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
-  onOpenProjectChat?: (
-    projectKey: string,
-    chatId: string,
-    fromBot: { botId: string; botName: string },
-  ) => void
-  onOpenProject?: (
-    projectPath: string,
-    deviceId: string,
-    fromBot: { botId: string; botName: string },
-  ) => void
+  onOpenProjectChat?: (projectKey: string, chatId: string, fromBot: { botId: string; botName: string }) => void
+  onOpenProject?: (projectPath: string, deviceId: string, fromBot: { botId: string; botName: string }) => void
   onToast: (message: string) => void
 }
 
-/**
- * Scenario Bot / Starhive Bot 三栏联动工作区（与 `DeviceHostWorkspace` 布局对齐）：
- * - 顶部场景栏：展示 Bot 头像/名称、宿主设备在线状态、领地摘要与编辑领地入口；
- * - 左栏：复用 `HostAgentView`（column 形态，含对话流、待确认锚点条与 DecisionDeck）；
- * - 右栏：`BotWorkspaceRightPane`（Activity Bar + 可拖拽/可折叠中栏：本 Bot 派发的子任务/Flow/领地与记忆 + 最右侧留空扩展展示区）。
- */
+/** Scenario Bot / Starhive Bot 三栏联动工作区。 */
 export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const { bot, devices, projects, connection, connectionOpen, onToast } = props
-  const hostDevice = useMemo(
-    () => devices.find(d => d.deviceId === bot.hostDeviceId),
-    [devices, bot.hostDeviceId],
-  )
+  const hostDevice = useMemo(() => devices.find(d => d.deviceId === bot.hostDeviceId), [devices, bot.hostDeviceId])
   const hostOffline = hostDevice === undefined || hostDevice.status !== 'online'
   const ready = connection !== null && connectionOpen && !hostOffline
 
@@ -85,21 +62,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
   const [treeCollapsed, setTreeCollapsed] = useState(false)
-  const [narrow, setNarrow] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 960 : false,
-  )
+  const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 960 : false))
   const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
-
-  const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(
-    null,
-  )
-  const [externalReply, setExternalReply] = useState<{
-    replyTo: HostAgentReplyContext
-    seq: number
-  } | null>(null)
-  const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(
-    null,
-  )
+  const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(null)
+  const [externalReply, setExternalReply] = useState<{ replyTo: HostAgentReplyContext; seq: number } | null>(null)
+  const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(null)
   const seqRef = useRef(0)
 
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
@@ -512,6 +479,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 projects={projects}
                 canWrite={props.canWrite}
                 onToast={onToast}
+                {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+                {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               />
             ) : null}
             <HostAgentView
@@ -600,6 +569,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 ? { onArchiveTask: handleArchiveTask }
                 : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
+              {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
+              {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+              canWrite={props.canWrite}
               onUpsertCron={handleUpsertCron}
               onToggleCron={handleToggleCron}
               onDeleteCron={handleDeleteCron}

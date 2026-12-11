@@ -11,6 +11,25 @@ import { useState, type ReactNode } from 'react'
 import type { BotsApi } from '../../api/bots'
 import { Button } from '../../ui'
 
+export const ONBOARDING_DISMISSED_KEY = 'starhive.v2.onboardingDismissed'
+
+export function readOnboardingDismissed(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function writeOnboardingDismissed(dismissed: boolean): void {
+  try {
+    if (dismissed) localStorage.setItem(ONBOARDING_DISMISSED_KEY, '1')
+    else localStorage.removeItem(ONBOARDING_DISMISSED_KEY)
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
+
 export interface OnboardingCardsProps {
   botsApi: BotsApi
   rootDeviceId: string
@@ -19,6 +38,7 @@ export interface OnboardingCardsProps {
   canWrite: boolean
   onToast: (message: string) => void
   onOpenSettings?: () => void
+  onCreateBot?: () => void
 }
 
 function parseSshTargetSpec(raw: string): SshTargetInput | null {
@@ -50,6 +70,7 @@ function parseSshTargetSpec(raw: string): SshTargetInput | null {
  */
 export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode {
   const { botsApi, rootDeviceId, devices, projects, canWrite, onToast } = props
+  const [dismissed, setDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [panelMode, setPanelMode] = useState<'collapsed' | 'ssh' | 'discover'>('collapsed')
 
   // SSH 目标与探测状态
@@ -197,6 +218,13 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
 
   const onlineCount = devices.filter(d => d.status === 'online').length
 
+  if (dismissed) return null
+
+  const handleDismiss = (): void => {
+    writeOnboardingDismissed(true)
+    setDismissed(true)
+  }
+
   return (
     <div
       data-testid="starhive-onboarding-card"
@@ -238,8 +266,18 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
             盘点项目并孵化 Bot
           </Button>
           {props.onOpenSettings !== undefined ? (
-            <Button onClick={props.onOpenSettings}>配置模型与 API Key</Button>
+            <Button onClick={props.onOpenSettings} data-testid="onboarding-open-settings-btn">
+              配置模型与 API Key
+            </Button>
           ) : null}
+          <Button
+            onClick={handleDismiss}
+            data-testid="onboarding-dismiss-btn"
+            aria-label="关闭新手引导"
+            title="不再显示引导卡片"
+          >
+            关闭引导
+          </Button>
         </div>
       </div>
 
@@ -460,7 +498,19 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
             🧭 盘点结果（{discoverResult.deviceId}）：发现 {discoverResult.projects.length} 个项目
           </div>
           {discoverResult.recommendedBots.length === 0 ? (
-            <div style={{ opacity: 0.78 }}>暂未发现可自动分组的项目，可在左侧手动创建 Scenario Bot。</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+              <span style={{ opacity: 0.78 }}>暂未发现可自动分组的项目，可手动创建 Scenario Bot。</span>
+              {props.onCreateBot !== undefined ? (
+                <Button
+                  variant="primary"
+                  disabled={!canWrite}
+                  onClick={props.onCreateBot}
+                  data-testid="onboarding-create-bot-btn"
+                >
+                  + 新建场景 Bot
+                </Button>
+              ) : null}
+            </div>
           ) : (
             <>
               {discoverResult.recommendedBots.map((rec, i) => (

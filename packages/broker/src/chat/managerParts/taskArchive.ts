@@ -530,7 +530,7 @@ export async function archiveTaskInternal(
             snapshot: {
               ...edge.snapshot,
               archived: true,
-              ...(subReason === 'merged' ? { merged: true } : {}),
+              ...(subReason === 'merged' || subReason === 'completed' ? { merged: true } : {}),
               updatedAt: stamp,
             },
           }

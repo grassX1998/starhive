@@ -65,6 +65,17 @@ export interface InboxJoinRequestItem {
   createdAt: number
 }
 
+export interface InboxHostAttentionItem {
+  id: string
+  sourceKind: 'host' | 'bot'
+  targetId: string
+  label: string
+  pendingDecisionsCount: number
+  unconfirmedTasksCount: number
+  updatedAtMs: number
+  projectKey?: string
+}
+
 export type UnifiedAttentionItem =
   | {
       kind: 'chat'
@@ -72,6 +83,13 @@ export type UnifiedAttentionItem =
       priority: number
       updatedAtMs: number
       item: TaskQueueItem
+    }
+  | {
+      kind: 'host_attention'
+      id: string
+      priority: number
+      updatedAtMs: number
+      attention: InboxHostAttentionItem
     }
   | {
       kind: 'join_request'
@@ -87,6 +105,20 @@ export type UnifiedAttentionItem =
       updatedAtMs: number
       proposal: InboxProposalItem
     }
+
+/** 低危巡检提案仅在收件箱静默展示，不计入红点与 Dock 角标。 */
+export function isBadgeAttentionItem(entry: UnifiedAttentionItem): boolean {
+  if (entry.kind === 'proposal' && entry.proposal.proposal.severity === 'low') return false
+  return true
+}
+
+export function countBadgeAttentionItems(items: readonly UnifiedAttentionItem[]): number {
+  let count = 0
+  for (const item of items) {
+    if (isBadgeAttentionItem(item)) count += 1
+  }
+  return count
+}
 
 export interface TaskQueueResult {
   items: TaskQueueItem[]
@@ -257,6 +289,7 @@ function parseIsoMs(iso: string): number {
  */
 export function selectUnifiedAttentionItems(options: {
   chatItems: readonly TaskQueueItem[]
+  pendingHostAttention?: readonly InboxHostAttentionItem[]
   pendingProposals?: readonly InboxProposalItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): UnifiedAttentionItem[] {
@@ -276,6 +309,17 @@ export function selectUnifiedAttentionItems(options: {
       priority,
       updatedAtMs: parseIsoMs(item.chat.updatedAt),
       item,
+    })
+  }
+
+  for (const hostAtt of options.pendingHostAttention ?? []) {
+    if (hostAtt.pendingDecisionsCount <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
+    entries.push({
+      kind: 'host_attention',
+      id: `host_att:${hostAtt.id}`,
+      priority: hostAtt.pendingDecisionsCount > 0 ? 0 : 3,
+      updatedAtMs: hostAtt.updatedAtMs,
+      attention: hostAtt,
     })
   }
 
@@ -384,6 +428,8 @@ export function selectSidebarTaskQueue(options: {
   activeChatKey?: string | null
   /** 可选自定义已读游标读取器（默认读取本地 localStorage 持久化记录）。 */
   readSeenSeq?: (chatId: string) => number | null
+  /** 全局 Host / Bot 待确认汇总（并入统一待处理收件箱）。 */
+  pendingHostAttention?: readonly InboxHostAttentionItem[]
   /** 全局待审批 Host 提案（并入统一待处理收件箱）。 */
   pendingProposals?: readonly InboxProposalItem[]
   /** 全局待审批工作区入域 SAS 请求（并入统一待处理收件箱）。 */
@@ -397,12 +443,14 @@ export function selectSidebarTaskQueue(options: {
     scope,
     activeChatKey = null,
     readSeenSeq = readChatSeenSeqRecord,
+    pendingHostAttention,
     pendingProposals,
     pendingJoinRequests,
   } = options
   if (projectChats === undefined) {
     const unifiedAttention = selectUnifiedAttentionItems({
       chatItems: [],
+      ...(pendingHostAttention !== undefined ? { pendingHostAttention } : {}),
       ...(pendingProposals !== undefined ? { pendingProposals } : {}),
       ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
     })
@@ -410,7 +458,7 @@ export function selectSidebarTaskQueue(options: {
       items: [],
       sections: [],
       unifiedAttention,
-      attentionCount: unifiedAttention.length,
+      attentionCount: countBadgeAttentionItems(unifiedAttention),
       unreadCount: 0,
       totalCount: 0,
       hasAnyTask: false,
@@ -547,10 +595,11 @@ export function selectSidebarTaskQueue(options: {
 
   const unifiedAttention = selectUnifiedAttentionItems({
     chatItems: items,
+    ...(pendingHostAttention !== undefined ? { pendingHostAttention } : {}),
     ...(pendingProposals !== undefined ? { pendingProposals } : {}),
     ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
   })
-  const attentionCount = unifiedAttention.length
+  const attentionCount = countBadgeAttentionItems(unifiedAttention)
   const unreadCount = items.filter(item => item.unread).length
   return {
     items,

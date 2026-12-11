@@ -91,7 +91,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
   )
 
   const [activeTab, setActiveTab] = useState<DeckTab>('pending')
-  const [layout, setLayout] = useState<DeckLayout>('cards')
+  const [layout, setLayout] = useState<DeckLayout>('single')
   const [singleIdx, setSingleIdx] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
   const [highlightedKey, setHighlightedKey] = useState<string | null>(null)
@@ -196,6 +196,14 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
 
   const pendingCount = pendingItems.length
   const resolvedCount = resolvedItems.length
+  const prevPendingCountRef = useRef(pendingCount)
+
+  useEffect(() => {
+    if (prevPendingCountRef.current > 0 && pendingCount === 0) {
+      setCollapsed(true)
+    }
+    prevPendingCountRef.current = pendingCount
+  }, [pendingCount])
 
   const effectiveTab: DeckTab =
     activeTab === 'pending' && pendingCount === 0 && resolvedCount > 0

@@ -157,13 +157,17 @@ describe('DecisionDeck', () => {
       />,
     )
 
-    // 默认卡片列表模式同时展示所有待确认独立交互卡片（2 条决策 + 1 条提案）
+    // 默认单卡模式（single），仅展示第 1 条并提供翻页与切换全部卡片入口
     expect(screen.getByTestId('decision-card-nipoxl8gc5ok:q-multi-1')).toBeTruthy()
+    expect(screen.queryByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeNull()
+
+    // 切换为全部卡片平铺展示 2 条决策 + 1 条提案
+    fireEvent.click(screen.getByRole('button', { name: '全部卡片' }))
     expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
     expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
     expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
 
-    // 切换为逐条模式并支持翻页
+    // 切回逐条模式并支持翻页
     fireEvent.click(screen.getByRole('button', { name: '逐条' }))
     fireEvent.click(screen.getByRole('button', { name: '下一条' }))
     expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
@@ -181,7 +185,7 @@ describe('DecisionDeck', () => {
       ),
     )
 
-    // 模拟用户在子任务会话里直接处理了 MULTI_QUESTION_DECISION（从 decisions 消失）
+    // 模拟用户在子任务会话里直接处理了 MULTI_QUESTION_DECISION（清空所有待确认后自动收起）
     rerender(
       <DecisionDeck
         decisions={[]}
@@ -195,16 +199,18 @@ describe('DecisionDeck', () => {
       />,
     )
 
-    // 自动感知并同步到「已处理」卡片列表，区分 Host 已批复 与 子任务已处理
+    // 清空待处理后自动收起为精简提醒条；点击展开可查看「已处理」卡片列表
     await waitFor(() => {
       expect(screen.getByText(/已在子任务处理/)).toBeTruthy()
-      expect(screen.getByTestId('resolved-card-dec:nipoxl8gc5ok:q-multi-1').textContent).toContain(
-        '子任务已处理',
-      )
-      expect(screen.getByTestId('resolved-card-dec:k9m2p4v8x1q0:ap-1').textContent).toContain(
-        'Host 已批复',
-      )
+      expect(screen.queryByTestId('host-resolved-card-stack')).toBeNull()
     })
+    fireEvent.click(screen.getByRole('button', { name: '展开工作台' }))
+    expect(screen.getByTestId('resolved-card-dec:nipoxl8gc5ok:q-multi-1').textContent).toContain(
+      '子任务已处理',
+    )
+    expect(screen.getByTestId('resolved-card-dec:k9m2p4v8x1q0:ap-1').textContent).toContain(
+      'Host 已批复',
+    )
   })
 
   it('单题待决策选择卡与无选项提问均提供明确的「提交回答」按钮并展示提交中状态', async () => {

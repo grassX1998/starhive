@@ -497,7 +497,7 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
     // 检测到本机 Broker 时首屏仅展示一键接入主卡，不展开远程配对表单
     expect(await screen.findByTestId('onboarding-local-card')).toBeInTheDocument()
     expect(screen.queryByLabelText('配对令牌')).toBeNull()
-    const attachBtn = await screen.findByRole('button', { name: '挂载本机节点' })
+    const attachBtn = await screen.findByRole('button', { name: '一键接入本机工作区' })
     fireEvent.click(attachBtn)
 
     const alert = await screen.findByRole('alert')
