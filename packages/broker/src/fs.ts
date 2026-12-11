@@ -192,9 +192,13 @@ export function createFsManager(options: FsManagerOptions): FsManager {
     return isAbsolute(expanded) ? resolve(expanded) : resolve(home, expanded)
   }
 
-  async function assertPathAllowed(target: string): Promise<void> {
+  async function assertPathAllowed(
+    target: string,
+    opts?: { forbidAncestors?: boolean },
+  ): Promise<void> {
     const lexical = resolve(target)
     const canonical = await resolveWithNearestExistingRealpath(lexical)
+    const forbidAncestors = opts?.forbidAncestors === true
     for (const root of deniedRoots) {
       if (isInsideDeniedRoot(root, lexical) || isInsideDeniedRoot(root, canonical)) {
         throw new FsError('UNAUTHORIZED', '禁止访问受保护的系统敏感目录')
@@ -205,6 +209,15 @@ export function createFsManager(options: FsManagerOptions): FsManager {
         (isInsideDeniedRoot(rootReal, lexical) || isInsideDeniedRoot(rootReal, canonical))
       ) {
         throw new FsError('UNAUTHORIZED', '禁止访问受保护的系统敏感目录')
+      }
+      if (
+        forbidAncestors &&
+        (isInsideDeniedRoot(lexical, root) ||
+          isInsideDeniedRoot(canonical, root) ||
+          isInsideDeniedRoot(lexical, rootReal) ||
+          isInsideDeniedRoot(canonical, rootReal))
+      ) {
+        throw new FsError('UNAUTHORIZED', '禁止移动或删除包含受保护系统敏感目录的祖先目录')
       }
     }
   }
@@ -344,7 +357,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
   async function renamePath(input: BrokerReqBody<'fs.rename'>): Promise<void> {
     const from = resolvePath(input.from)
     const to = resolvePath(input.to)
-    await assertPathAllowed(from)
+    await assertPathAllowed(from, { forbidAncestors: true })
     await assertPathAllowed(to)
     try {
       await rename(from, to)
@@ -355,7 +368,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function deletePath(input: BrokerReqBody<'fs.delete'>): Promise<void> {
     const target = resolvePath(input.path)
-    await assertPathAllowed(target)
+    await assertPathAllowed(target, { forbidAncestors: true })
     let stats: Stats
     try {
       stats = await lstat(target)

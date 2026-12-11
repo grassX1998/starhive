@@ -208,7 +208,6 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'subtask.detail',
   'subtask.interrupt',
   'subtask.archive',
-  'flow.remoteCheck',
 ])
 
 /** 规范化路径用于跨平台领地匹配（移除末尾冗余斜杠，统一 `/` 分隔）。 */

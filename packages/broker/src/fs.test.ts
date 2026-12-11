@@ -437,3 +437,39 @@ describe('fs.reset 清理未提交上传', () => {
     }
   })
 })
+
+describe('fs.rename / fs.delete 阻断敏感目录祖先逃逸', () => {
+  it('禁止 rename 或 delete 包含 deniedRoots 的祖先目录及指向祖先的 symlink', async () => {
+    const home = await newDir()
+    const brokerRoot = join(home, '.local', 'share', 'starhive-broker2')
+    const stateDir = join(brokerRoot, 'state')
+    const secretFile = join(stateDir, 'identity.json')
+    await mkdir(stateDir, { recursive: true })
+    await writeFile(secretFile, '{"secret":true}')
+
+    const siblingDir = join(brokerRoot, 'releases')
+    await mkdir(siblingDir, { recursive: true })
+    const ancestorLink = join(home, 'broker-link')
+    await symlink(brokerRoot, ancestorLink)
+
+    const { manager } = createHarness(home)
+
+    for (const target of [brokerRoot, join(home, '.local', 'share'), join(home, '.local'), ancestorLink]) {
+      await expect(
+        manager.rename({ from: target, to: join(home, 'moved-away') }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(
+        manager.delete({ path: target, recursive: true }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    }
+
+    // 敏感文件完好无损
+    expect(await readFile(secretFile, 'utf8')).toBe('{"secret":true}')
+
+    // 非祖先的兄弟目录仍允许正常 rename 与 delete
+    const renamedSibling = join(brokerRoot, 'releases-old')
+    await manager.rename({ from: siblingDir, to: renamedSibling })
+    await manager.delete({ path: renamedSibling, recursive: true })
+    await expect(stat(renamedSibling)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+})

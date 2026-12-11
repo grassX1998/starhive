@@ -1,15 +1,19 @@
+import { readFileSync } from 'node:fs'
+
 import {
   BOT_LATERAL_ALLOWED_OPS,
   WORKSPACE_BOTS_REGISTRY_KEY,
   WORKSPACE_BOTS_TAGS_KEY,
   botRegistryRecordSchema,
   botTagsRecordSchema,
+  chatIdSchema,
   isTargetInBotScope,
   type BotDefinition,
   type BotTagsRecord,
   type BrokerRequestFrame,
 } from '@starhive/protocol'
 
+import { chatPaths } from '../chat/storage/paths.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 
@@ -34,6 +38,14 @@ const ADMIN_ONLY_OPS = new Set<string>([
   'engines.updateSystem',
   'sudo.exec',
   'sudo.audit',
+  'flow.remoteCheck',
+])
+
+/** 允许不携带 `projectPath`/`chatId` 的只读发现白名单；其余操作缺项目归属一律拒绝。 */
+const BOT_DISCOVERY_WITHOUT_PROJECT_OPS = new Set<string>([
+  'projects.list',
+  'hostAgent.remote.board',
+  'chat.list',
 ])
 
 export interface BotLateralAuthzResult {
@@ -74,6 +86,36 @@ function extractTargetProjectPath(body: unknown): string | undefined {
     return record.cwd.trim()
   }
   return undefined
+}
+
+function extractTargetChatId(body: unknown): string | undefined {
+  if (body === null || typeof body !== 'object') return undefined
+  const raw = (body as { chatId?: unknown }).chatId
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+/** 构造本地 chat 元数据归属解析器（供入站 mTLS PeerSession 解析 chatId 对应的真实 projectPath/cwd）。 */
+export function createLocalChatProjectPathResolver(
+  brokerRoot: string,
+): (chatId: string) => string | undefined {
+  return (chatId: string): string | undefined => {
+    if (!chatIdSchema.safeParse(chatId).success) return undefined
+    try {
+      const raw = readFileSync(chatPaths(brokerRoot, chatId).metaPath, 'utf8')
+      const parsed = JSON.parse(raw) as { projectPath?: unknown; cwd?: unknown }
+      if (typeof parsed.projectPath === 'string' && parsed.projectPath.trim().length > 0) {
+        return parsed.projectPath.trim()
+      }
+      if (typeof parsed.cwd === 'string' && parsed.cwd.trim().length > 0) {
+        return parsed.cwd.trim()
+      }
+      return undefined
+    } catch {
+      return undefined
+    }
+  }
 }
 
 /**
@@ -147,8 +189,9 @@ export function assertPeerRequestAuthorized(input: {
   peerDeviceId: string
   selfDeviceId: string
   workspace: WorkspaceRuntime | null
+  resolveChatProjectPath?: (chatId: string) => string | undefined
 }): void {
-  const { frame, peerDeviceId, selfDeviceId, workspace } = input
+  const { frame, peerDeviceId, selfDeviceId, workspace, resolveChatProjectPath } = input
 
   if (workspace !== null) {
     const callerTrusted = workspace.isTrustedRole(peerDeviceId)
@@ -168,7 +211,18 @@ export function assertPeerRequestAuthorized(input: {
           `非管理角色设备 ${peerDeviceId} 禁止无 Bot 归属的裸横向调用 ${frame.op}`,
         )
       }
-      const targetProjectPath = extractTargetProjectPath(frame.body)
+      const targetChatId = extractTargetChatId(frame.body)
+      // 携带 chatId 的请求必须以本地 chat 元数据的真实归属为准，禁止信任请求体伪造的 projectPath。
+      const targetProjectPath =
+        targetChatId !== undefined
+          ? resolveChatProjectPath?.(targetChatId)
+          : extractTargetProjectPath(frame.body)
+      if (targetProjectPath === undefined && !BOT_DISCOVERY_WITHOUT_PROJECT_OPS.has(frame.op)) {
+        throw new BrokerRequestError(
+          'UNAUTHORIZED',
+          `受控 Bot 横向鉴权拒绝：${frame.op} 缺少可校验的项目归属${targetChatId !== undefined ? `（chatId=${targetChatId}）` : ''}`,
+        )
+      }
       const verdict = verifyAuthorizedBotLateralCaller({
         workspace,
         peerDeviceId,

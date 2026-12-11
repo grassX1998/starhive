@@ -18,7 +18,12 @@ import { HostRemoteRpcHandler } from '../hostAgent/remoteRpcHandler.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { isTaskOwnedByBot } from '../hostAgent/taskBridgeHelpers.js'
 import { dispatchBrokerControlAction } from '../mesh/clientMeshHelpers.js'
-import { assertPeerRequestAuthorized, verifyAuthorizedBotLateralCaller } from '../mesh/peerAuthz.js'
+import {
+  assertPeerRequestAuthorized,
+  createLocalChatProjectPathResolver,
+  verifyAuthorizedBotLateralCaller,
+} from '../mesh/peerAuthz.js'
+import { dispatchBrokerRequest, type BrokerDispatchContext } from '../rpc/router.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime, workspaceSnapshotPath } from '../workspace/runtime.js'
@@ -277,7 +282,14 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     ).toThrow(/宿主绑定/)
 
     // E. ADMIN_ONLY_OPS 或非白名单操作（即使带合法 callerBotId）→ 拒绝
-    for (const op of ['broker.directUpdate', 'node.webConfig.set', 'sudo.exec', 'exec.start', 'projects.add']) {
+    for (const op of [
+      'broker.directUpdate',
+      'node.webConfig.set',
+      'sudo.exec',
+      'flow.remoteCheck',
+      'exec.start',
+      'projects.add',
+    ]) {
       expect(() =>
         assertPeerRequestAuthorized({
           frame: makeFrame(op, { callerBotId: 'bot:scn_ivo_dev', projectPath: '/srv/infra' }),
@@ -286,6 +298,119 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
           workspace: nasWs,
         }),
       ).toThrow(/无权调用|受控 Bot 横向鉴权拒绝/)
+    }
+
+    // F. root 节点调用 flow.remoteCheck 放行，但未协商 bot.v1 时 router 层拒绝
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('flow.remoteCheck', { command: 'echo ok' }),
+        peerDeviceId: 'dev-root',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).not.toThrow()
+    await expect(
+      dispatchBrokerRequest(
+        makeFrame('flow.remoteCheck', { command: 'echo ok' }),
+        { negotiated: [] } as unknown as BrokerDispatchContext,
+      ),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
+  })
+
+  it('enforces object-level chatId scope & excludeProjects authz and narrows projectless allowlist for scoped bots', async () => {
+    const { rootWs, nasDir, nasWs, syncAll } = setupThreeNodeCluster()
+    const rootReg = new WorkspaceBotRegistryService(rootWs)
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_dev',
+      kind: 'scenario',
+      name: 'Ivo Dev Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        deviceIds: ['nas-box'],
+        excludeProjects: [{ deviceId: 'nas-box', projectPath: '/srv/secret' }],
+      },
+    })
+    await rootReg.upsertBot({
+      id: 'bot:scn_narrow',
+      kind: 'scenario',
+      name: 'Narrow Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
+      },
+    })
+    syncAll()
+
+    const nowIso = new Date().toISOString()
+    for (const [chatId, projectPath, cwd] of [
+      ['chatallowed1', '/srv/infra', '/srv/infra'],
+      ['chatsecret01', '/srv/secret', '/srv/secret'],
+      ['chatother001', undefined, '/srv/other'],
+    ] as const) {
+      await writeChatMeta(nasDir, {
+        chatId,
+        engine: 'claude',
+        mode: 'default',
+        cwd,
+        ...(projectPath !== undefined ? { projectPath } : {}),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      } as never)
+    }
+
+    const resolveChatProjectPath = createLocalChatProjectPathResolver(nasDir)
+    const makeFrame = (op: string, body: Record<string, unknown>): BrokerRequestFrame =>
+      ({ t: 'req', id: 'req-obj', op, body }) as unknown as BrokerRequestFrame
+
+    // 1. 领地内 chatId 放行
+    for (const op of ['chat.send', 'task.mergeLocal']) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame(op, { callerBotId: 'bot:scn_narrow', chatId: 'chatallowed1' }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+          resolveChatProjectPath,
+        }),
+      ).not.toThrow()
+    }
+
+    // 2. excludeProjects 与领地外 chatId（含伪造合法 projectPath 绕过尝试）一律拒绝
+    for (const [botId, op, body] of [
+      ['bot:scn_ivo_dev', 'chat.send', { chatId: 'chatsecret01' }],
+      ['bot:scn_ivo_dev', 'chat.approve', { chatId: 'chatsecret01' }],
+      ['bot:scn_ivo_dev', 'task.mergeLocal', { chatId: 'chatsecret01' }],
+      ['bot:scn_ivo_dev', 'task.rollback', { chatId: 'chatsecret01', projectPath: '/srv/infra' }],
+      ['bot:scn_narrow', 'chat.send', { chatId: 'chatother001' }],
+      ['bot:scn_narrow', 'task.mergeLocal', { chatId: 'chatother001' }],
+      ['bot:scn_narrow', 'chat.send', { chatId: 'chatmissing1' }],
+      ['bot:scn_narrow', 'hostAgent.remote.delegate', { instruction: 'run' }],
+      ['bot:scn_narrow', 'chat.create', {}],
+    ] as const) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame(op, { callerBotId: botId, ...body }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+          resolveChatProjectPath,
+        }),
+      ).toThrow(/受控 Bot 横向鉴权拒绝/)
+    }
+
+    // 3. 只读发现白名单无 projectPath 仍放行
+    for (const op of ['projects.list', 'hostAgent.remote.board', 'chat.list']) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame(op, { callerBotId: 'bot:scn_narrow' }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+          resolveChatProjectPath,
+        }),
+      ).not.toThrow()
     }
   })
 
