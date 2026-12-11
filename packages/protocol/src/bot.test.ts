@@ -9,6 +9,8 @@ import {
   createGenesisStarhiveBot,
   hostAgentRemoteTaskCreateBodySchema,
   hostBotIdForDevice,
+  isBotScopeEnforced,
+  isTargetAllowedForBot,
   isTargetInBotScope,
   parseHostBotDeviceId,
   taskOrchestratorRefSchema,
@@ -70,6 +72,20 @@ describe('bot domain schemas and scope matching', () => {
     { name: 'unrelated device rejected', target: { deviceId: 'unknown-box', projectPath: '/tmp' }, expected: false },
   ])('isTargetInBotScope: $name', ({ target, expected }) => {
     expect(isTargetInBotScope(scopedBot, target, tags)).toBe(expected)
+  })
+
+  it('allows all targets by default via isTargetAllowedForBot and enforces scope only when enforceScope=true', () => {
+    expect(isBotScopeEnforced(scopedBot)).toBe(false)
+    expect(isTargetAllowedForBot(scopedBot, { deviceId: 'unknown-box', projectPath: '/tmp' }, tags)).toBe(true)
+    expect(isTargetAllowedForBot(scopedBot, { deviceId: 'hk-gw', projectPath: '/etc/secret-vault' }, tags)).toBe(true)
+
+    const restrictedBot: BotDefinition = {
+      ...scopedBot,
+      scope: { ...scopedBot.scope, enforceScope: true },
+    }
+    expect(isBotScopeEnforced(restrictedBot)).toBe(true)
+    expect(isTargetAllowedForBot(restrictedBot, { deviceId: 'unknown-box', projectPath: '/tmp' }, tags)).toBe(false)
+    expect(isTargetAllowedForBot(restrictedBot, { deviceId: 'nas', projectPath: '/srv/proxy-sync' }, tags)).toBe(true)
   })
 
   it('excludes admin ops from BOT_LATERAL_ALLOWED_OPS and preserves backward-compatible orchestrator/remote schemas', () => {

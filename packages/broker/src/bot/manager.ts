@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import {
   MAX_HOST_MEMORY_CHARS,
   hostBotIdForDevice,
-  isTargetInBotScope,
+  isTargetAllowedForBot,
   scenarioFlowUpsertInputSchema,
   type BotDefinition,
   type BotRpcAction,
@@ -25,9 +25,16 @@ import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
+import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import {
+  createBotCollaborationBridge,
+  handleIncomingBotDelegation,
+  handleIncomingBotDelegationCallback,
+  type BotDelegationDeps,
+} from './delegation.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
 
 export interface BotInstanceMeta {
@@ -183,6 +190,19 @@ export class BotManager {
     this.flowEngine = flowEngine
   }
 
+  private delegationDeps(): BotDelegationDeps {
+    return {
+      selfDeviceId: this.deps.selfDeviceId, registry: this.deps.registry,
+      getPeerPool: this.deps.getPeerPool, getOrCreateRuntime: id => this.getOrCreateRuntime(id),
+      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs), now: this.now,
+    }
+  }
+
+  /** 构建供 Host Agent 与 Scenario Bot 共用的集群 Bot 查询与跨 Bot 需求转发桥接。 */
+  getCollaborationBridge(): HostBotCollaborationBridge {
+    return createBotCollaborationBridge(this.delegationDeps())
+  }
+
   /** 获取或懒创建指定 Bot 的隔离 HostAgentManager 运行时。 */
   getOrCreateRuntime(botId: string): HostAgentManager {
     const bot = this.requireHostedBot(botId)
@@ -330,9 +350,9 @@ export class BotManager {
     if (action.startsWith('flow.')) {
       return this.dispatchFlowRpc(bot, action, payload)
     }
-    if (action === 'session.reviewNow') {
-      return this.runSessionReview(bot)
-    }
+    if (action === 'session.reviewNow') return this.runSessionReview(bot)
+    if (action === 'delegate') return handleIncomingBotDelegation(this.delegationDeps(), bot, payload)
+    if (action === 'delegationCallback') return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, payload)
     const runtime = this.getOrCreateRuntime(bot.id)
     const body = { scope: DEVICE_HOST_SCOPE, ...payload }
     const rawResult = await runtime.dispatch(`hostAgent.${action}`, body)
@@ -509,7 +529,7 @@ export class BotManager {
   async dispatchTask(input: BotDispatchTaskInput): Promise<HostAgentRemoteTaskCreateResponse> {
     const bot = this.requireHostedBot(input.botId)
     const tags = this.deps.registry.readTagsRecord()
-    const allowed = isTargetInBotScope(
+    const allowed = isTargetAllowedForBot(
       bot,
       { deviceId: input.targetDeviceId, projectPath: input.projectPath },
       tags,

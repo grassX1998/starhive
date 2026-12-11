@@ -2,6 +2,8 @@ import { basename } from 'node:path'
 
 import type {
   BotKind,
+  BotScope,
+  BotTagsRecord,
   CronJob,
   HostAgentScope,
   HostAgentStateBoard,
@@ -28,7 +30,8 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备工程�
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
 7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
-9. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
+9. 跨 Bot 协作：集群内存在多个专职 Scenario Bot / Host Bot；遇到跨领域需求时，既可直接调用控制面工具处理，也可主动调用 list_bots 查询对应领域 Bot 并通过 delegate_to_bot 携带完整上下文直接转发协同（无需让用户手动切换会话复制粘贴）。
+10. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
   const collapsed = text.replace(/[\r\n]+/g, ' ').trim()
@@ -75,6 +78,27 @@ export interface HostAgentBotContext {
   description: string
   personaPrompt: string
   hostDeviceId?: string
+  scope?: BotScope
+  getBotTags?: () => BotTagsRecord
+}
+
+function formatBotScopeHint(scope: BotScope): string {
+  if (scope.mode === 'cluster') return '全集群范围'
+  if (scope.mode === 'host') return `默认聚焦设备 ${scope.hostDeviceId ?? '当前宿主'}`
+  const segments: string[] = []
+  if (scope.deviceIds && scope.deviceIds.length > 0) {
+    segments.push(`设备: ${scope.deviceIds.join(', ')}`)
+  }
+  if (scope.projects && scope.projects.length > 0) {
+    segments.push(`项目: ${scope.projects.map(p => `${p.deviceId}:${p.projectPath}`).join(', ')}`)
+  }
+  if (scope.tags && scope.tags.length > 0) {
+    segments.push(`标签: ${scope.tags.join(', ')}`)
+  }
+  if (scope.excludeProjects && scope.excludeProjects.length > 0) {
+    segments.push(`排除项目: ${scope.excludeProjects.map(p => `${p.deviceId}:${p.projectPath}`).join(', ')}`)
+  }
+  return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
 /**
@@ -94,6 +118,15 @@ export function buildLayer0SystemPrefix(input: {
       ? `当前身份：${input.botContext.kind === 'starhive' ? 'Starhive 创世总控 Meta-Bot' : 'Scenario Bot'}「${input.botContext.name}」(${input.botContext.id})。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
       : '当前作用域：单机唯一 Host Agent（负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。'
   const parts: string[] = [CORE_SYSTEM_PROMPT, scopeIntro]
+  if (input.botContext !== undefined && input.botContext.kind === 'scenario') {
+    const scopeHint =
+      input.botContext.scope !== undefined ? formatBotScopeHint(input.botContext.scope) : '全集群范围'
+    const policyLine =
+      input.botContext.scope?.enforceScope === true
+        ? `当前 Bot 已显式开启领地硬拦截（enforceScope=true），控制面写操作限定在声明范围（${scopeHint}）内；跨领域需求请优先通过 list_bots + delegate_to_bot 转发给对应领域 Bot 协同完成。`
+        : `当前 Bot 默认拥有完整的控制面操作权限（可操作全部托管项目、全部在线节点及 create_device_task 等设备级运维工具）；声明的 Scope（${scopeHint}）仅作为默认聚焦上下文与路由偏好提示。遇到跨领域需求时，你既可直接处理，也可主动通过 list_bots + delegate_to_bot 携带上下文转发给对应领域 Bot 协同完成，无需让用户手动切换会话复制粘贴。`
+    parts.push(`## 权限边界与跨 Bot 协作\n${policyLine}`)
+  }
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
   }

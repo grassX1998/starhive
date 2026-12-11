@@ -1,10 +1,14 @@
-import type {
-  BotKind,
-  CronJob,
-  HostAgentScope,
-  HostAgentStreamEvent,
-  HostProposal,
-  TaskConfirmationCategory,
+import {
+  hostBotIdForDevice,
+  isTargetAllowedForBot,
+  type BotKind,
+  type BotScope,
+  type BotTagsRecord,
+  type CronJob,
+  type HostAgentScope,
+  type HostAgentStreamEvent,
+  type HostProposal,
+  type TaskConfirmationCategory,
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -31,6 +35,7 @@ import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
+import type { HostBotCollaborationBridge } from './toolsShared.js'
 
 export interface CreateToolsBackendDeps {
   brokerRoot: string
@@ -65,7 +70,15 @@ export interface CreateToolsBackendDeps {
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
-  botContext?: { id: string; kind?: BotKind; name: string }
+  botContext?: {
+    id: string
+    kind?: BotKind
+    name: string
+    hostDeviceId?: string
+    scope?: BotScope
+    getBotTags?: () => BotTagsRecord
+  }
+  getBotCollaboration?: () => HostBotCollaborationBridge | null
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -85,6 +98,24 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     ...(deps.onAgentConfigChanged !== undefined
       ? { onAgentConfigChanged: deps.onAgentConfigChanged }
       : {}),
+  }
+  const selfDeviceId = deps.remote?.selfDeviceId ?? deps.botContext?.hostDeviceId ?? 'local-self'
+  const selfBotId = deps.botContext?.id ?? hostBotIdForDevice(selfDeviceId)
+  const selfBotName = deps.botContext?.name ?? 'Host Agent'
+  const assertBotTargetAllowed = (targetDeviceId: string, projectPath?: string): void => {
+    const scope = deps.botContext?.scope
+    if (deps.botContext === undefined || scope === undefined || scope.enforceScope !== true) return
+    const tags = deps.botContext.getBotTags?.()
+    const allowed = isTargetAllowedForBot(
+      { hostDeviceId: deps.botContext.hostDeviceId ?? selfDeviceId, scope },
+      { deviceId: targetDeviceId, ...(projectPath !== undefined ? { projectPath } : {}) },
+      tags,
+    )
+    if (!allowed) {
+      throw new Error(
+        `权限拒绝：目标 (${targetDeviceId}${projectPath !== undefined ? `:${projectPath}` : ''}) 不在 Bot「${deps.botContext.name}」显式声明的受限领地内（enforceScope=true）；可使用 delegate_to_bot 转发给对应领域 Bot 协同处理`,
+      )
+    }
   }
 
   return {
@@ -111,6 +142,56 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
                   relation: 'watched',
                 })
               }
+            }
+            return res
+          },
+        }
+      : {}),
+    ...(deps.getBotCollaboration !== undefined
+      ? {
+          listBots: input => {
+            const bridge = deps.getBotCollaboration!()
+            if (bridge === null) return { selfBotId, bots: [] }
+            return {
+              selfBotId,
+              bots: bridge.listBots({
+                ...(input?.includeBuiltinHosts !== undefined
+                  ? { includeBuiltinHosts: input.includeBuiltinHosts }
+                  : {}),
+                ...(input?.kind !== undefined ? { kind: input.kind } : {}),
+                selfBotId,
+              }),
+            }
+          },
+          delegateToBot: async (input, signal) => {
+            const bridge = deps.getBotCollaboration!()
+            if (bridge === null) {
+              return {
+                ok: false,
+                delegationId: 'unavailable',
+                mode: input.mode ?? 'async',
+                targetBotId: input.targetBotId,
+                targetBotName: input.targetBotId,
+                targetHostDeviceId: selfDeviceId,
+                error: 'Bot 协作服务尚未就绪',
+              }
+            }
+            const res = await bridge.delegateToBot(
+              {
+                ...input,
+                callerBotId: selfBotId,
+                callerBotName: selfBotName,
+              },
+              signal,
+            )
+            if (res.ok) {
+              const brief = input.instruction.replace(/\s+/g, ' ').trim().slice(0, 120)
+              deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+                at: deps.now().toISOString(),
+                kind: 'bot_delegation',
+                refId: res.delegationId,
+                line: `已向 Bot「${res.targetBotName}」(${res.targetBotId}) 转发需求（${res.mode}）：${brief}`,
+              })
             }
             return res
           },
@@ -147,6 +228,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId)
         : deps.taskBridge.getTaskDetail(chatId, scope),
     createTask: async input => {
+      assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)
       if (isRemoteDevice(input.deviceId)) {
         const res = await deps.remote!.cluster.createRemoteTask(input.deviceId, {
           projectPath: input.projectPath,
@@ -409,6 +491,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         input,
       ),
     createDeviceTask: async input => {
+      assertBotTargetAllowed(selfDeviceId)
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
       return deps.taskBridge.createTask({
         projectPath: workspacePath,
@@ -430,7 +513,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       deviceWorkspaceReady: true,
     }),
     canManageSkillSources: () => {
-      if (deps.botContext !== undefined && deps.botContext.kind !== 'starhive') {
+      if (deps.botContext?.scope?.enforceScope === true && deps.botContext.kind !== 'starhive') {
         return false
       }
       return deps.getWorkspaceAgentConfig?.()?.canWrite() === true

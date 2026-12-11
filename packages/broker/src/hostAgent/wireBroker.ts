@@ -23,6 +23,7 @@ import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import type { SharedStateBoardCache } from './stateBoardCache.js'
 import { normalizeProjectPath } from './store.js'
+import type { HostBotCollaborationBridge } from './toolsShared.js'
 
 export interface CreateBrokerHostAgentInput {
   root: string
@@ -44,6 +45,7 @@ export interface CreateBrokerHostAgentInput {
   remote?: HostRemoteBridgeOptions
   sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
+  getBotCollaboration?: () => HostBotCollaborationBridge | null
   logger: Logger
 }
 
@@ -106,6 +108,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.remote !== undefined ? { remote: input.remote } : {}),
     ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
     ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
+    ...(input.getBotCollaboration !== undefined ? { getBotCollaboration: input.getBotCollaboration } : {}),
     getCronBridge: () => cronRef,
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {

@@ -630,6 +630,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
+    getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
   })
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent

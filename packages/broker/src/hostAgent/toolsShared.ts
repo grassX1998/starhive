@@ -1,5 +1,7 @@
 import type {
   AgentConfigSkillSourceSyncResponse,
+  BotKind,
+  BotScope,
   CronJob,
   CronJobUpsertInput,
   CronRunRecord,
@@ -48,6 +50,53 @@ export interface HostTriggerToolsBridge {
     limit?: number
   }): { triggers: TaskTriggerRecord[]; recentRuns: TaskTriggerRunRecord[] }
   cancelTriggers(input: { triggerId?: string; chatId?: string; reason?: string }): string[]
+}
+
+export interface BotCollaborationListItem {
+  id: string
+  kind: BotKind
+  name: string
+  avatar?: string
+  description: string
+  hostDeviceId: string
+  hostOnline: boolean
+  isSelf: boolean
+  scope: BotScope
+  enforceScope: boolean
+}
+
+export interface BotDelegationInput {
+  targetBotId: string
+  instruction: string
+  context?: string
+  mode?: 'async' | 'sync'
+}
+
+export interface BotDelegationResult {
+  ok: boolean
+  delegationId: string
+  mode: 'async' | 'sync'
+  targetBotId: string
+  targetBotName: string
+  targetHostDeviceId: string
+  acceptedSeq?: number
+  reply?: string
+  error?: string
+}
+
+export interface HostBotCollaborationBridge {
+  listBots(input?: {
+    includeBuiltinHosts?: boolean
+    kind?: BotKind
+    selfBotId?: string
+  }): BotCollaborationListItem[]
+  delegateToBot(
+    input: BotDelegationInput & {
+      callerBotId: string
+      callerBotName: string
+    },
+    signal?: AbortSignal,
+  ): Promise<BotDelegationResult>
 }
 
 export interface HostToolsBackend {
@@ -130,6 +179,17 @@ export interface HostToolsBackend {
     input: { deviceId: string; projectPath?: string; instruction: string },
     signal: AbortSignal,
   ): Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
+  listBots?(input?: {
+    includeBuiltinHosts?: boolean
+    kind?: BotKind
+  }): Promise<{ selfBotId?: string; bots: BotCollaborationListItem[] }> | {
+    selfBotId?: string
+    bots: BotCollaborationListItem[]
+  }
+  delegateToBot?(
+    input: BotDelegationInput,
+    signal: AbortSignal,
+  ): Promise<BotDelegationResult>
   listProposals(scope: HostAgentScope, status?: ProposalStatus, projectPath?: string): HostProposal[]
   getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
   approveProposal(input: {

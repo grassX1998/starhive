@@ -34,6 +34,7 @@ import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
+import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
@@ -76,7 +77,7 @@ export interface HostAgentManagerOptions {
   /** 空闲上下文静默压缩策略（默认空闲 6 分钟后触发，避开 5 分钟 Prompt Cache TTL）。 */
   idleCompression?: HostIdleCompressionOptions
   stateDir?: string
-  botContext?: HostAgentBotContext
+  botContext?: HostAgentBotContext; getBotCollaboration?: () => HostBotCollaborationBridge | null
   listActiveScenarioBotIds?: () => ReadonlySet<string>
   sharedBoardCache?: SharedStateBoardCache
   broadcastDebounceMs?: number
@@ -308,7 +309,7 @@ export class HostAgentManager {
     return { seq, ...(validated !== undefined ? { validated } : {}) }
   }
 
-  async sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): Promise<HostAgentSendResponse> {
+  async sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; onCompleted?: (res: { ok: boolean; text: string }) => void }): Promise<HostAgentSendResponse> {
     if (this.stopped) throw new Error('HostAgentManager 已停止')
     this.idleCompressor.cancel()
     const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
@@ -317,7 +318,7 @@ export class HostAgentManager {
       this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
       return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
     }
-    this.fireUserTurn(text, seq, validated, replyTo)
+    this.fireUserTurn(text, seq, validated, replyTo, opts)
     return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
   }
 
@@ -338,12 +339,12 @@ export class HostAgentManager {
     return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) })
   }
 
-  private fireUserTurn(text: string, seq: number, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext): void {
+  private fireUserTurn(text: string, seq: number, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; onCompleted?: (res: { ok: boolean; text: string }) => void }): void {
     void this.runTurn({
       origin: 'user', payloadText: text, currentSeq: seq,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
-      ...(replyTo !== undefined ? { replyTo } : {}),
-    }).catch(error => this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`))
+      ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+    }).then(res => opts?.onCompleted?.(res)).catch(error => { this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`); opts?.onCompleted?.({ ok: false, text: error instanceof Error ? error.message : String(error) }) })
   }
 
   async sendUserMessageWithDelivery(scopeInput: HostAgentScope, input: HostSendQueueInput): Promise<HostAgentSendResponse> {
@@ -516,7 +517,7 @@ export class HostAgentManager {
         ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
         onProjectRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() }, getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
-        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}),
+        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
     }

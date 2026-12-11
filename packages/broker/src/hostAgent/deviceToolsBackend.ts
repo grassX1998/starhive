@@ -1,5 +1,7 @@
 import type {
   BotKind,
+  BotScope,
+  BotTagsRecord,
   CronJob,
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
@@ -19,6 +21,7 @@ import { DEVICE_HOST_ID } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
+import type { HostBotCollaborationBridge } from './toolsShared.js'
 
 export function buildDeviceToolsBackend(
   deps: {
@@ -65,7 +68,15 @@ export function buildDeviceToolsBackend(
       memory?: string
       memoryTarget?: HostAgentScope
     }) => Promise<unknown>
-    botContext?: { id: string; kind?: BotKind; name: string }
+    botContext?: {
+      id: string
+      kind?: BotKind
+      name: string
+      hostDeviceId?: string
+      scope?: BotScope
+      getBotTags?: () => BotTagsRecord
+    }
+    getBotCollaboration?: () => HostBotCollaborationBridge | null
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -111,5 +122,8 @@ export function buildDeviceToolsBackend(
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),
     ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
+    ...(deps.getBotCollaboration !== undefined
+      ? { getBotCollaboration: deps.getBotCollaboration }
+      : {}),
   })
 }
