@@ -46,7 +46,7 @@ export interface TaskTriggerEngineDeps {
   store: TaskTriggerStore
   getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown>>
   executeDirectAction: (
-    action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
+    action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
     renderedText: string,
   ) => Promise<TaskTriggerDirectActionResult>
   publishWakeEvent: (ev: TaskTriggerWakeEvent) => void
@@ -397,7 +397,7 @@ export function formatNodeVersionWakePrefix(input: {
 }
 
 export function renderDirectActionText(
-  action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
+  action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
   snapshots: readonly TaskTriggerSourceSnapshot[],
   nodeVersionPrefix?: string,
 ): string {

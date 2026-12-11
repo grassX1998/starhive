@@ -1,0 +1,79 @@
+import {
+  DEFAULT_MISSION_MAX_AUTO_TURNS,
+  DEFAULT_MISSION_MAX_CHILD_TASKS,
+  missionLedgerSchema,
+  type MissionBudgetInput,
+  type MissionLedger,
+} from '@starhive/protocol'
+
+import { withChatMetaLock } from './meta-store.js'
+import { chatPaths, ensureChatDir, readRawObject, writeJsonAtomic } from './paths.js'
+
+export interface CreateInitialMissionOptions {
+  goal: string
+  scopeProjects?: readonly string[]
+  budget?: MissionBudgetInput
+  nowIso: string
+}
+
+/** 构造新建 L2 Orchestrator Task 的初始进度账本。 */
+export function createInitialMissionLedger(options: CreateInitialMissionOptions): MissionLedger {
+  const budgetInput = options.budget
+  return missionLedgerSchema.parse({
+    schemaVersion: 1,
+    goal: options.goal.trim().slice(0, 4000) || '长程编排任务',
+    phase: 'planning',
+    milestones: [],
+    ...(options.scopeProjects !== undefined && options.scopeProjects.length > 0
+      ? { scopeProjects: [...options.scopeProjects] }
+      : {}),
+    budget: {
+      maxAutoTurns: budgetInput?.maxAutoTurns ?? DEFAULT_MISSION_MAX_AUTO_TURNS,
+      autoTurnsUsed: 0,
+      maxChildTasks: budgetInput?.maxChildTasks ?? DEFAULT_MISSION_MAX_CHILD_TASKS,
+      childTasksCreated: 0,
+      autoAdvanceEnabled: budgetInput?.autoAdvanceEnabled ?? true,
+      ...(budgetInput?.expiresAt !== undefined ? { expiresAt: budgetInput.expiresAt } : {}),
+    },
+    updatedAt: options.nowIso,
+  })
+}
+
+/** 读取 `<chatDir>/mission.json`；不存在或损坏时返回 `null`。 */
+export async function readMissionLedger(
+  root: string,
+  chatId: string,
+): Promise<MissionLedger | null> {
+  const raw = await readRawObject(chatPaths(root, chatId).missionPath)
+  if (raw === null) return null
+  const parsed = missionLedgerSchema.safeParse(raw)
+  return parsed.success ? parsed.data : null
+}
+
+/** 原子写入 `<chatDir>/mission.json`（文件权限 0600）。 */
+export async function writeMissionLedger(
+  root: string,
+  chatId: string,
+  ledger: MissionLedger,
+): Promise<MissionLedger> {
+  const validated = missionLedgerSchema.parse(ledger)
+  const paths = await ensureChatDir(root, chatId)
+  await writeJsonAtomic(paths.missionPath, validated)
+  return validated
+}
+
+/** 在同 chatId 互斥锁下读-改-写 `mission.json`，避免并发事件更新丢写。 */
+export async function patchMissionLedger(
+  root: string,
+  chatId: string,
+  updater: (current: MissionLedger) => MissionLedger,
+): Promise<MissionLedger | null> {
+  return withChatMetaLock(root, chatId, async () => {
+    const current = await readMissionLedger(root, chatId)
+    if (current === null) return null
+    const next = missionLedgerSchema.parse(updater(current))
+    const paths = await ensureChatDir(root, chatId)
+    await writeJsonAtomic(paths.missionPath, next)
+    return next
+  })
+}

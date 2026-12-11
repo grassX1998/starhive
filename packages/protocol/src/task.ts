@@ -14,6 +14,7 @@ import {
   type ChatSummary,
 } from './chatSchemas/primitives.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
+import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
 import {
   chatTaskWorkspaceSchema,
   taskCreateWorkspaceModeSchema,
@@ -97,6 +98,16 @@ export const taskCreateBodyObjectSchema = z
     copyPatterns: z.array(nonEmptyStringSchema).max(128).optional(),
     /** tasks.v2：工作区隔离载体模式，缺省 auto（按项目 VCS 自动选择）。 */
     workspaceMode: taskCreateWorkspaceModeSchema.optional(),
+    /** 长程编排任务类型（execution | orchestrator）；缺省视为 execution。 */
+    taskKind: taskKindSchema.optional(),
+    /** orchestrator 任务的目标描述（缺省取 title 或 initialInput.text）。 */
+    missionGoal: z.string().min(1).max(4000).optional(),
+    /** orchestrator 任务允许派发子任务的项目路径白名单。 */
+    missionScopeProjects: z.array(filePathSchema).max(64).optional(),
+    /** orchestrator 任务的受控自治预算覆盖项。 */
+    missionBudget: missionBudgetInputSchema.optional(),
+    /** orchestrator 任务的初始标题。 */
+    title: z.string().max(200).optional(),
     /** tasks.v2：空 Git 仓（0 commit）时的处理策略。 */
     emptyRepoStrategy: taskEmptyRepoStrategySchema.optional(),
     /** tasks.v2：inplace 模式下显式跳过独占写租约并发运行。 */
@@ -164,6 +175,10 @@ export const taskArchiveBodySchema = z
     archiveSubtasks: z.boolean().optional(),
     /** 当关联 Subtask 存在未合并改动或仍在运行时，是否允许强制停止并回收。 */
     forceSubtasks: z.boolean().optional(),
+    /** 归档 orchestrator 任务时是否级联归档未归档的下属 L3 Execution Task（缺省 false）。 */
+    archiveChildren: z.boolean().optional(),
+    /** 级联归档下属 L3 Execution Task 时是否强制放弃未合并改动。 */
+    forceChildren: z.boolean().optional(),
     /** tasks.v2：纯本地 Git 归档时仅删除 worktree 与归档对话，保留本地分支。 */
     keepBranch: z.boolean().optional(),
     /** tasks.v2：非 Git inplace 放弃归档时是否按 Pre-edit Backup 回滚本次改动。 */
@@ -206,10 +221,18 @@ export const taskMergeGateBlockUnappliedCopySchema = z
   })
   .strict()
 
+export const taskMergeGateBlockActiveChildrenSchema = z
+  .object({
+    reason: z.literal('active_children'),
+    activeChildIds: z.array(chatIdSchema).min(1).max(64),
+  })
+  .strict()
+
 export const taskMergeGateBlockSchema = z.discriminatedUnion('reason', [
   taskMergeGateBlockNotMergedSchema,
   taskMergeGateBlockActiveRunningSchema,
   taskMergeGateBlockUnappliedCopySchema,
+  taskMergeGateBlockActiveChildrenSchema,
 ])
 
 export type TaskMergeGateBlock = z.infer<typeof taskMergeGateBlockSchema>

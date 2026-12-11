@@ -58,7 +58,7 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     model: nonEmptyStringSchema.max(200).optional(),
     branch: nonEmptyStringSchema.max(200).optional(),
     baseRef: nonEmptyStringSchema.max(200).optional(),
-    workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy']).optional(),
+    workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy', 'none']).optional(),
     allowSharedInplace: z.boolean().optional(),
     idempotencyKey: nonEmptyStringSchema.max(128).optional(),
     callerHostId: hostAgentIdSchema.optional(),

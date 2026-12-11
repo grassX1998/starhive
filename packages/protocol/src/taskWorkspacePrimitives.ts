@@ -9,15 +9,15 @@ export const projectVcsKindSchema = z.enum(PROJECT_VCS_KINDS)
 
 export type ProjectVcsKind = z.infer<typeof projectVcsKindSchema>
 
-/** Task 实际落盘的工作区载体模式（tasks.v2）。 */
-export const TASK_WORKSPACE_MODES = ['worktree', 'inplace', 'copy'] as const
+/** Task 实际落盘的工作区载体模式（tasks.v2 + orchestrator 免工作区 `none`）。 */
+export const TASK_WORKSPACE_MODES = ['worktree', 'inplace', 'copy', 'none'] as const
 
 export const taskWorkspaceModeSchema = z.enum(TASK_WORKSPACE_MODES)
 
 export type TaskWorkspaceMode = z.infer<typeof taskWorkspaceModeSchema>
 
-/** `task.create` 入参允许的工作区模式（含 `auto` 按项目画像自动选择）。 */
-export const TASK_CREATE_WORKSPACE_MODES = ['auto', 'worktree', 'inplace', 'copy'] as const
+/** `task.create` 入参允许的工作区模式（含 `auto` 按项目画像自动选择与 `none` 免工作区）。 */
+export const TASK_CREATE_WORKSPACE_MODES = ['auto', 'worktree', 'inplace', 'copy', 'none'] as const
 
 export const taskCreateWorkspaceModeSchema = z.enum(TASK_CREATE_WORKSPACE_MODES)
 
