@@ -275,4 +275,76 @@ describe('updater atomic staging & env proxy password redaction', () => {
     expect(entries.map(e => e.kind)).toEqual(['user', 'assistant'])
     expect(entries[1]?.kind === 'assistant' ? entries[1].text : '').toBe('热更新前优雅排空完成')
   })
+
+  it('invokes beforeExit before exit(75) and still exits 75 when beforeExit throws', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-updater-before-exit-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const platform = normalizePlatform(process.platform, process.arch) ?? 'linux-x64'
+    const v1Dir = join(root, 'releases', '1.0.0')
+    mkdirSync(v1Dir, { recursive: true })
+    writeFileSync(join(v1Dir, 'main.mjs'), 'export {}\n')
+    setCurrentLink(root, 'releases/1.0.0')
+
+    const keyPath = join(root, 'signing.key')
+    const key = await generateSigningKey(keyPath)
+    await addTrustKey(root, key.publicKeyPem)
+
+    const payloadDir = join(root, 'payload')
+    mkdirSync(payloadDir, { recursive: true })
+    writeFileSync(join(payloadDir, 'main.mjs'), 'export const v = 2\n')
+    const tgzBytes = await packTarGz({ srcDir: payloadDir })
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        name: '@starhive/broker',
+        version: '1.1.0',
+        platform,
+        protocol: { min: 1, max: 3 },
+        sha256: sha256Hex(tgzBytes),
+        node: '>=22.22.0',
+      }),
+      'utf8',
+    )
+    const sig = signManifest(manifestBytes, readFileSync(keyPath, 'utf8'))
+
+    const order: string[] = []
+    let exitCode: number | null = null
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-1', deviceSecret: 'sec-1' },
+      platform,
+      send: { progress: () => undefined, failed: () => undefined },
+      exec: { activeCount: () => 0, killAll: () => undefined },
+      terminal: { closeAll: () => undefined },
+      timeouts: { drainMs: 1_000, pollMs: 10, flushMs: 5 },
+      fetchImpl: async url => {
+        const u = String(url)
+        if (u.endsWith('.manifest.json')) return new Response(manifestBytes)
+        if (u.endsWith('.manifest.sig')) return new Response(sig)
+        return new Response(tgzBytes)
+      },
+      beforeExit: async () => {
+        order.push('beforeExit')
+        throw new Error('simulated listener close error')
+      },
+      exit: code => {
+        order.push(`exit:${code}`)
+        exitCode = code
+      },
+    })
+
+    updater.startDirect({
+      updateId: 'upd-before-exit-1',
+      version: '1.1.0',
+      manifestUrl: 'https://example.invalid/a.manifest.json',
+      tgzUrl: 'https://example.invalid/a.tgz',
+      sigUrl: 'https://example.invalid/a.manifest.sig',
+    })
+
+    const deadline = Date.now() + 3_000
+    while (exitCode === null && Date.now() < deadline) {
+      await new Promise(r => setTimeout(r, 15))
+    }
+    expect(order).toEqual(['beforeExit', 'exit:75'])
+  })
 })
