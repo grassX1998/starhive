@@ -44,7 +44,7 @@ export function isDarwinProcessModel(): boolean {
   return procPlatform() === 'darwin'
 }
 
-function isWindowsProcessModel(): boolean {
+export function isWindowsProcessModel(): boolean {
   return procPlatform() === 'win32'
 }
 
@@ -60,7 +60,7 @@ function runWindowsPowerShell(command: string): string | null {
     const out = execFileSync(
       'powershell.exe',
       ['-NoLogo', '-NonInteractive', '-NoProfile', '-Command', command],
-      { encoding: 'utf8', timeout: 2_500, windowsHide: true },
+      { encoding: 'utf8', timeout: 4_000, windowsHide: true },
     ).trim()
     return out.length > 0 ? out : null
   } catch {
@@ -167,12 +167,13 @@ export function readChildIdentity(pid: number): ChildIdentity | null {
   return { bootId, pidStart }
 }
 
-/** spawn 后立即取身份；darwin 的 ps 可能晚一拍，最多等 ~100ms。 */
+/** spawn 后立即取身份；darwin 的 ps 可能晚一拍，最多等 ~100ms；Windows 下避免 PowerShell 重复同步阻塞事件循环，最多尝试 2 次。 */
 export function captureChildIdentity(pid: number): ChildIdentity | null {
-  for (let attempt = 0; attempt < 5; attempt += 1) {
+  const maxAttempts = isWindowsProcessModel() ? 2 : 5
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const identity = readChildIdentity(pid)
     if (identity !== null) return identity
-    syncSleep(20)
+    if (attempt + 1 < maxAttempts) syncSleep(20)
   }
   return null
 }
@@ -291,14 +292,27 @@ export function openChildStdio(
   }
 }
 
+/**
+ * Windows 下当 CIM CreationDate 身份查询超时时的命令行降级归属判定：
+ * - `'ours'`：明确属于当前 root 的 main.mjs；
+ * - `'not_ours'`：读到了其他进程的命令行（PID 已被复用）；
+ * - `'unknown'`：命令行也无法读取（权限不足或查询失败）。
+ */
+export function inspectWindowsChildOwnership(
+  pid: number,
+  root: string,
+): 'ours' | 'not_ours' | 'unknown' {
+  const cmdline = runWindowsPowerShell(
+    `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`,
+  )
+  if (cmdline === null) return 'unknown'
+  return matchesWindowsChildCommandLine(cmdline, root) ? 'ours' : 'not_ours'
+}
+
 /** Best effort: check the stale pid really belongs to this root's main.mjs. */
 export function isOurChild(pid: number, root: string): boolean {
   if (isWindowsProcessModel()) {
-    const cmdline = runWindowsPowerShell(
-      `(Get-CimInstance Win32_Process -Filter "ProcessId = ${pid}").CommandLine`,
-    )
-    if (cmdline === null) return false
-    return matchesWindowsChildCommandLine(cmdline, root)
+    return inspectWindowsChildOwnership(pid, root) === 'ours'
   }
   try {
     const raw = readFileSync(`/proc/${pid}/cmdline`, 'utf8')

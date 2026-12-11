@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { join } from 'node:path'
 
 import type { TailnetInfo } from '@starhive/protocol'
 
@@ -26,7 +27,17 @@ interface TailscaleCandidate {
   args: string[]
 }
 
-function defaultCandidates(platform: NodeJS.Platform): TailscaleCandidate[] {
+function getEnvCaseInsensitive(env: NodeJS.ProcessEnv, key: string): string | undefined {
+  const direct = env[key]
+  if (direct !== undefined) return direct
+  const lower = key.toLowerCase()
+  for (const [k, v] of Object.entries(env)) {
+    if (k.toLowerCase() === lower && v !== undefined) return v
+  }
+  return undefined
+}
+
+function defaultCandidates(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): TailscaleCandidate[] {
   const base = ['status', '--json']
   const candidates: TailscaleCandidate[] = [{ command: 'tailscale', args: base }]
   if (platform === 'darwin') {
@@ -36,6 +47,13 @@ function defaultCandidates(platform: NodeJS.Platform): TailscaleCandidate[] {
       command: 'tailscale',
       args: [...base, '--socket', '/var/run/tailscaled.socket'],
     })
+  } else if (platform === 'win32') {
+    const programFiles = getEnvCaseInsensitive(env, 'ProgramFiles') ?? 'C:\\Program Files'
+    const programFilesX86 = getEnvCaseInsensitive(env, 'ProgramFiles(x86)')
+    candidates.push({ command: join(programFiles, 'Tailscale', 'tailscale.exe'), args: base })
+    if (programFilesX86 !== undefined && programFilesX86 !== programFiles) {
+      candidates.push({ command: join(programFilesX86, 'Tailscale', 'tailscale.exe'), args: base })
+    }
   }
   return candidates
 }
@@ -71,7 +89,7 @@ function runCandidate(
     execFile(
       candidate.command,
       candidate.args,
-      { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 },
+      { env, timeout: timeoutMs, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024, windowsHide: true },
       (error, stdout) => {
         if (error !== null) {
           resolve(null)
@@ -94,7 +112,7 @@ export async function detectTailnet(options: DetectTailnetOptions = {}): Promise
   const env = options.env ?? process.env
   const timeoutMs = options.timeoutMs ?? 2_000
   const platform = options.platform ?? process.platform
-  const candidates = defaultCandidates(platform)
+  const candidates = defaultCandidates(platform, env)
   for (const path of options.fallbackPaths ?? []) {
     candidates.push({ command: path, args: ['status', '--json'] })
   }

@@ -483,6 +483,33 @@ export async function dispatchBrokerControlAction(
   throw new Error(`unsupported control action: ${action}`)
 }
 
+const PEER_LISTEN_RETRY_DELAYS_MS = [250, 400, 600, 800, 1_000, 1_000, 1_000, 1_000] as const
+
+function isAddrInUseError(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as NodeJS.ErrnoException).code === 'EADDRINUSE'
+}
+
+/** Windows 热更新切换瞬间旧进程释放 :8445 可能存在短暂延迟；遇 EADDRINUSE 时短退避重试。 */
+async function listenPeerWithRetry(
+  server: PeerServer,
+  hosts: readonly string[],
+  port: number,
+  isStopping: () => boolean,
+  logger: Logger,
+): Promise<{ port: number; bound: string[] }> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await server.listen(hosts, port)
+    } catch (error) {
+      const delay = PEER_LISTEN_RETRY_DELAYS_MS[attempt]
+      if (!isAddrInUseError(error) || delay === undefined || isStopping()) throw error
+      logger.warn(`peer server port ${port} in use (attempt ${attempt + 1}); retrying in ${delay}ms`)
+      await new Promise<void>(resolve => setTimeout(resolve, delay))
+      if (isStopping()) throw error
+    }
+  }
+}
+
 /** 启动并装配 mTLS PeerServer、Zero-Hub Workspace 同步、证书后台任务与本地 Web。 */
 export async function bootstrapBrokerPeerServer(ctx: {
   deviceId: string
@@ -566,7 +593,7 @@ export async function bootstrapBrokerPeerServer(ctx: {
     supportedFeatures: ctx.requestedFeatures,
     logger: ctx.logger,
   })
-  const listenRes = await server.listen(hosts, requestedPort)
+  const listenRes = await listenPeerWithRetry(server, hosts, requestedPort, ctx.isStopping, ctx.logger)
   ctx.localWebService?.setPeerPort(listenRes.port)
   ctx.onPeerServerCreated(server)
 

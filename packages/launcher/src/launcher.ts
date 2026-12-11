@@ -229,7 +229,7 @@ export class Launcher {
   private armConfirmTimer(): void {
     this.clearConfirmTimer()
     this.confirmTimer = setTimeout(() => {
-      void this.onConfirmTimeout()
+      void this.onConfirmTimeout().catch(error => this.fatal(error))
     }, this.options.confirmMs)
   }
 
@@ -304,6 +304,17 @@ export class Launcher {
     }
     this.child = state
     this.mode = mode
+    // 先绑定事件监听器再同步采集/落盘子进程身份，避免 Windows 下 PowerShell 查询延迟期间遗漏事件挂载。
+    child.on('message', (message: unknown) => { this.onChildMessage(state, message) })
+    child.on('exit', (code, signal) => {
+      void this.onChildExit(state, code, signal).catch(error => this.fatal(error))
+    })
+    child.on('error', error => {
+      this.log('child_error', { pid, gen, error: String(error) })
+      if (this.child === state && !this.shuttingDown) {
+        this.halt(`child_error: ${String(error)}`, txn)
+      }
+    })
     if (pid > 0) {
       try {
         writeChildPid(this.root, state)
@@ -312,18 +323,6 @@ export class Launcher {
       }
     }
     this.log('spawn', { pid, gen, mode, entry, txnId: txn?.txnId ?? null })
-    child.on('message', (message: unknown) => {
-      this.onChildMessage(state, message)
-    })
-    child.on('exit', (code, signal) => {
-      void this.onChildExit(state, code, signal)
-    })
-    child.on('error', error => {
-      this.log('child_error', { pid, gen, error: String(error) })
-      if (this.child === state && !this.shuttingDown) {
-        this.halt(`child_error: ${String(error)}`, txn)
-      }
-    })
     return state
   }
 
@@ -605,7 +604,10 @@ export class Launcher {
 function isMainModule(): boolean {
   const entry = process.argv[1]
   if (entry === undefined || entry === '') return false
-  return pathToFileURL(path.resolve(entry)).href === import.meta.url
+  const entryHref = pathToFileURL(path.resolve(entry)).href
+  return process.platform === 'win32'
+    ? entryHref.toLowerCase() === import.meta.url.toLowerCase()
+    : entryHref === import.meta.url
 }
 
 if (isMainModule()) {
@@ -624,18 +626,9 @@ if (isMainModule()) {
   }
 
   const launcher = new Launcher(parsed)
-  process.on('SIGTERM', () => {
-    void launcher.shutdown('SIGTERM')
-  })
-  process.on('SIGINT', () => {
-    void launcher.shutdown('SIGINT')
-  })
-  process.on('SIGHUP', () => {
-    launcher.forwardSignal('SIGHUP')
-  })
+  process.on('SIGTERM', () => { void launcher.shutdown('SIGTERM') })
+  process.on('SIGINT', () => { void launcher.shutdown('SIGINT') })
+  process.on('SIGHUP', () => { launcher.forwardSignal('SIGHUP') })
 
-  launcher.start().catch((error: unknown) => {
-    launcher.fatal(error)
-    process.exit(1)
-  })
+  launcher.start().catch((error: unknown) => { launcher.fatal(error); process.exit(1) })
 }

@@ -149,6 +149,8 @@ export interface CreateBrokerServicesParams {
     reason: import('@starhive/protocol').TermClosedReason,
     options?: { notify?: boolean },
   ) => void
+  /** exit(75) 前优雅关闭监听端口（PeerServer / LocalWeb / ControlServer）。 */
+  beforeUpdaterExit?: () => Promise<void>
 }
 
 export function createBrokerServices(params: CreateBrokerServicesParams): BrokerServices {
@@ -292,6 +294,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             drainAndFreeze: input => hostAgentRef?.drainAndStop(input) ?? Promise.resolve(),
           },
           ...(options.updaterTimeouts !== undefined ? { timeouts: options.updaterTimeouts } : {}),
+          ...(params.beforeUpdaterExit !== undefined ? { beforeExit: params.beforeUpdaterExit } : {}),
           ...(options.updaterExit !== undefined ? { exit: options.updaterExit } : {}),
           logger,
         })

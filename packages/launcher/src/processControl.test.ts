@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -13,6 +13,8 @@ vi.mock('node:child_process', () => ({
 }))
 
 import {
+  captureChildIdentity,
+  inspectWindowsChildOwnership,
   isOurChild,
   killGroup,
   matchesWindowsChildCommandLine,
@@ -20,6 +22,8 @@ import {
   readChildIdentity,
   resetProcessControlCacheForTests,
 } from './processControl.js'
+import { childPidFilePath, killStaleChild } from './staleChild.js'
+import { atomicWriteFile, renameWithWinRetrySync } from './txn.js'
 
 const origProcPlatform = process.env.STARHIVE_LAUNCHER_PROC_PLATFORM
 
@@ -161,6 +165,95 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
       expect(fallback.stdio).toEqual(['ignore', 'ignore', 'ignore', 'ipc'])
       expect(onError).toHaveBeenCalledTimes(1)
       fallback.close()
+    } finally {
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('Windows captureChildIdentity caps retries at 2 and inspectWindowsChildOwnership distinguishes ours/not_ours/unknown', () => {
+    process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'win32'
+    execFileSyncMock.mockImplementation(() => {
+      throw new Error('ETIMEDOUT')
+    })
+    expect(captureChildIdentity(9999)).toBeNull()
+    expect(execFileSyncMock).toHaveBeenCalledTimes(2)
+
+    execFileSyncMock.mockReset()
+    const root = 'C:\\Users\\alice\\AppData\\Local\\starhive-broker2'
+    execFileSyncMock
+      .mockReturnValueOnce(`"${root}\\runtime\\node.exe" "${root}\\current\\main.mjs" run`)
+      .mockReturnValueOnce('"C:\\Windows\\System32\\svchost.exe" -k netsvcs')
+      .mockImplementationOnce(() => {
+        throw new Error('timeout')
+      })
+    expect(inspectWindowsChildOwnership(100, root)).toBe('ours')
+    expect(inspectWindowsChildOwnership(101, root)).toBe('not_ours')
+    expect(inspectWindowsChildOwnership(102, root)).toBe('unknown')
+  })
+
+  it('Windows killStaleChild falls back to command line when CIM identity times out and skips reused PID', async () => {
+    process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'win32'
+    const tmp = mkdtempSync(path.join(tmpdir(), 'starhive-stale-win-'))
+    const killSpy = vi.spyOn(process, 'kill').mockImplementation(() => true)
+    try {
+      mkdirSync(path.join(tmp, 'state'), { recursive: true })
+      const pidFile = childPidFilePath(tmp)
+      writeFileSync(
+        pidFile,
+        JSON.stringify({ pid: 43210, gen: 3, bootId: 'boot-1', pidStart: 'start-1' }),
+      )
+      // 第 1 次 readChildIdentity 超时失败，第 2 次 inspectWindowsChildOwnership 读到其他进程命令行（PID 已复用）
+      execFileSyncMock
+        .mockImplementationOnce(() => {
+          throw new Error('CIM timeout')
+        })
+        .mockReturnValueOnce('"C:\\Windows\\System32\\notepad.exe"')
+
+      const events: Array<{ event: string; fields?: Record<string, unknown> }> = []
+      await killStaleChild({
+        root: tmp,
+        termGraceMs: 500,
+        isShuttingDown: () => false,
+        log: (event, fields) => events.push({ event, ...(fields !== undefined ? { fields } : {}) }),
+        warn: () => undefined,
+      })
+
+      expect(events.some(e => e.event === 'stale_child_skipped' && e.fields?.reason === 'not_our_child_fallback')).toBe(true)
+      expect(existsSync(pidFile)).toBe(false)
+    } finally {
+      killSpy.mockRestore()
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+
+  it('renameWithWinRetrySync & atomicWriteFile retry transient EPERM/EBUSY on win32 only', () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), 'starhive-win-retry-'))
+    try {
+      const target = path.join(tmp, 'update-txn.json')
+      let attempts = 0
+      atomicWriteFile(target, '{"ok":true}\n', {
+        platform: 'win32',
+        renameSyncImpl: (from, to) => {
+          attempts += 1
+          if (attempts <= 2) {
+            const err = Object.assign(new Error('busy'), { code: attempts === 1 ? 'EPERM' : 'EBUSY' })
+            throw err
+          }
+          renameSync(from, to)
+        },
+      })
+      expect(attempts).toBe(3)
+      expect(readFileSync(target, 'utf8')).toBe('{"ok":true}\n')
+
+      // POSIX 下遇到 EPERM 不重试
+      let posixAttempts = 0
+      expect(() =>
+        renameWithWinRetrySync('a', 'b', 'linux', () => {
+          posixAttempts += 1
+          throw Object.assign(new Error('eperm'), { code: 'EPERM' })
+        }),
+      ).toThrow('eperm')
+      expect(posixAttempts).toBe(1)
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }

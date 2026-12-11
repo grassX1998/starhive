@@ -157,6 +157,7 @@ export function runGitChild(
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: platform !== 'win32',
+      windowsHide: true,
     })
 
     const killTree = (): void => {

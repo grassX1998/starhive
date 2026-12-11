@@ -121,6 +121,8 @@ export interface UpdaterOptions {
   timeouts?: Partial<UpdaterTimeouts>
   logger?: Logger
   fetchImpl?: typeof fetch
+  /** 可选：exit(75) 前释放 PeerServer / LocalWeb / ControlServer 监听端口（防 Windows 热切换 EADDRINUSE）。 */
+  beforeExit?: () => Promise<void>
   exit?: (code: number) => void
 }
 
@@ -325,20 +327,15 @@ export function createUpdater(options: UpdaterOptions): Updater {
           await writeFile(dest, body, { mode: 0o600 })
           return
         }
-        const res = await fetchBrokerReleaseHttp({
-          url,
-          headers,
-          timeoutMs: timeouts.downloadMs,
-          idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
-          maxRetries: 2,
-          maxBytes: MAX_DOWNLOAD_BYTES,
-          ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
-        })
-        if (res.status < 200 || res.status >= 300) {
-          throw new Error(`GET ${url} returned HTTP ${res.status}`)
-        }
-        await writeFile(dest, res.body, { mode: 0o600 })
-        return
+      const res = await fetchBrokerReleaseHttp({
+        url, headers, timeoutMs: timeouts.downloadMs,
+        idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
+        maxRetries: 2, maxBytes: MAX_DOWNLOAD_BYTES,
+        ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
+      })
+      if (res.status < 200 || res.status >= 300) throw new Error(`GET ${url} returned HTTP ${res.status}`)
+      await writeFile(dest, res.body, { mode: 0o600 })
+      return
       } catch (error) {
         throw new Error(redact(describeError(error)))
       }
@@ -347,21 +344,13 @@ export function createUpdater(options: UpdaterOptions): Updater {
     const headers: Record<string, string> = { authorization: authHeader }
     if (fetchImpl !== undefined) {
       const response = await fetchImpl(url, {
-        headers,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(timeouts.downloadMs),
+        headers, redirect: 'follow', signal: AbortSignal.timeout(timeouts.downloadMs),
       })
-      if (!response.ok) {
-        throw new Error(`GET ${url} returned HTTP ${response.status}`)
-      }
+      if (!response.ok) throw new Error(`GET ${url} returned HTTP ${response.status}`)
       const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
-      if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) {
-        throw new Error(`artifact too large: ${declared} bytes`)
-      }
+      if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) throw new Error(`artifact too large: ${declared} bytes`)
       const body = Buffer.from(await response.arrayBuffer())
-      if (body.byteLength > MAX_DOWNLOAD_BYTES) {
-        throw new Error(`artifact too large: ${body.byteLength} bytes`)
-      }
+      if (body.byteLength > MAX_DOWNLOAD_BYTES) throw new Error(`artifact too large: ${body.byteLength} bytes`)
       await writeFile(dest, body, { mode: 0o600 })
       return
     }
@@ -589,6 +578,12 @@ export function createUpdater(options: UpdaterOptions): Updater {
       progress(state, 'switching')
       await sleep(timeouts.flushMs)
       await cleanupDownloads(state)
+      if (options.beforeExit !== undefined) {
+        await Promise.race([
+          options.beforeExit().catch(error => { logger.warn(`beforeExit cleanup failed: ${describeError(error)}`) }),
+          sleep(3_000),
+        ])
+      }
 
       state.finished = true
       current = null
