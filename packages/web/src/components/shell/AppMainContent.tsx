@@ -132,6 +132,7 @@ export interface AppMainContentProps {
   botTags?: BotTagsRecord
   returnToBot?: BotReturnTarget | null
   onActivateBot?: (botId: string) => void
+  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onOpenBotProjectChat?: (projectKey: string, chatId: string, fromBot: BotReturnTarget) => void
   onOpenBotProject?: (projectPath: string, deviceId: string, fromBot: BotReturnTarget) => void
@@ -329,6 +330,8 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               sidebarVisible={state.sidebar}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
+              onOpenSettings={() => props.onOpenEngineSettings()}
+              {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
               {...(props.onArchiveChat !== undefined
                 ? { onArchiveProjectChat: props.onArchiveChat }

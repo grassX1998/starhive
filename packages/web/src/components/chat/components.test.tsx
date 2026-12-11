@@ -109,7 +109,7 @@ describe('ApprovalBar', () => {
     expect(onDecide).toHaveBeenCalledWith('host1234-1', 'once')
   })
 
-  it('根据命令内容分级高危/中危并支持 Y/A/N 快捷键（输入框内不误触发）', () => {
+  it('根据命令内容分级高危/中危：高危禁用 Y/A 快捷放行仅保留 N 拒绝，中危支持 Y/A/N（输入框内不误触发）', () => {
     const onDecide = vi.fn<(requestId: string, decision: ChatApprovalDecision) => void>()
     const dangerReq: Extract<ChatEvent, { type: 'approval_req' }> = {
       type: 'approval_req',
@@ -120,7 +120,7 @@ describe('ApprovalBar', () => {
       command: 'rm -rf /tmp/demo',
       choices: ['once', 'session', 'reject'],
     }
-    const { container } = render(
+    const { container, rerender } = render(
       <>
         <input aria-label="draft-input" />
         <ApprovalBar approvals={[{ request: dangerReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
@@ -131,17 +131,39 @@ describe('ApprovalBar', () => {
 
     // 输入框聚焦时不触发快捷键
     const input = screen.getByLabelText('draft-input')
-    fireEvent.keyDown(input, { code: 'KeyY' })
+    fireEvent.keyDown(input, { code: 'KeyN' })
     expect(onDecide).not.toHaveBeenCalled()
 
-    // 非输入区域按 Y / A / N 分别对应 once / session / reject
+    // 高风险禁用 Y / A 单键放行，仅 N 拒绝生效
+    fireEvent.keyDown(window, { code: 'KeyY' })
+    fireEvent.keyDown(window, { code: 'KeyA' })
+    fireEvent.keyDown(window, { code: 'KeyN' })
+    expect(onDecide.mock.calls).toEqual([['danger-1', 'reject']])
+
+    // 中风险正常支持 Y / A / N
+    onDecide.mockClear()
+    const mediumReq: Extract<ChatEvent, { type: 'approval_req' }> = {
+      type: 'approval_req',
+      requestId: 'med-1',
+      kind: 'command',
+      tool: 'bash',
+      summary: '运行测试',
+      command: 'pnpm test',
+      choices: ['once', 'session', 'reject'],
+    }
+    rerender(
+      <>
+        <input aria-label="draft-input" />
+        <ApprovalBar approvals={[{ request: mediumReq, status: 'pending' }]} disabled={false} onDecide={onDecide} />
+      </>,
+    )
     fireEvent.keyDown(window, { code: 'KeyY' })
     fireEvent.keyDown(window, { code: 'KeyA' })
     fireEvent.keyDown(window, { code: 'KeyN' })
     expect(onDecide.mock.calls).toEqual([
-      ['danger-1', 'once'],
-      ['danger-1', 'session'],
-      ['danger-1', 'reject'],
+      ['med-1', 'once'],
+      ['med-1', 'session'],
+      ['med-1', 'reject'],
     ])
   })
 })

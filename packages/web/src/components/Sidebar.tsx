@@ -44,6 +44,7 @@ import {
   readSidebarTab,
   selectSidebarTaskQueue,
   writeSidebarTab,
+  type InboxHostAttentionItem,
   type InboxProposalItem,
   type SidebarTab,
   type TaskQueueScope,
@@ -91,6 +92,7 @@ export interface SidebarProps {
   orphans: OrphanWorkspace[]
   onToggleDevice?: (deviceId: string) => void
   onActivateBot?: (botId: string) => void
+  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onActivateDevice?: (deviceId: string, focusProjectPath?: string) => void
   onActivateProject: (key: string) => void
@@ -231,6 +233,40 @@ export function Sidebar(props: SidebarProps): ReactNode {
 
   const effectiveAttention = useMemo<readonly UnifiedAttentionItem[]>(() => {
     if (props.unifiedAttention !== undefined) return props.unifiedAttention
+    const pendingHostAttention: InboxHostAttentionItem[] = []
+    for (const item of hostQueue.items) {
+      if (item.offline) continue
+      const decisions = item.summary.pendingDecisionsCount
+      const unconfirmed = item.summary.unconfirmedTasksCount ?? 0
+      if (decisions > 0 || unconfirmed > 0) {
+        pendingHostAttention.push({
+          id: `host:${item.key}`,
+          sourceKind: 'host',
+          targetId: item.deviceId,
+          label: item.name,
+          pendingDecisionsCount: decisions,
+          unconfirmedTasksCount: unconfirmed,
+          updatedAtMs: Date.parse(item.summary.updatedAt) || 0,
+          ...(item.projectKey !== undefined ? { projectKey: item.projectKey } : {}),
+        })
+      }
+    }
+    for (const item of botQueue.items) {
+      if (item.hostOffline || item.summary === undefined) continue
+      const decisions = item.summary.pendingDecisionsCount
+      const unconfirmed = item.summary.unconfirmedTasksCount ?? 0
+      if (decisions > 0 || unconfirmed > 0) {
+        pendingHostAttention.push({
+          id: `bot:${item.bot.id}`,
+          sourceKind: 'bot',
+          targetId: item.bot.id,
+          label: item.bot.name,
+          pendingDecisionsCount: decisions,
+          unconfirmedTasksCount: unconfirmed,
+          updatedAtMs: item.lastInteractionMs,
+        })
+      }
+    }
     return selectSidebarTaskQueue({
       groups: effectiveGroups,
       ...(props.projectChats === undefined ? {} : { projectChats: props.projectChats }),
@@ -238,12 +274,15 @@ export function Sidebar(props: SidebarProps): ReactNode {
       ...(props.loadedChatDevices === undefined
         ? {}
         : { loadedChatDevices: props.loadedChatDevices }),
+      pendingHostAttention,
       scope: props.taskQueueScope ?? 'tasks',
       activeChatKey,
     }).unifiedAttention
   }, [
     activeChatKey,
+    botQueue.items,
     effectiveGroups,
+    hostQueue.items,
     props.deviceChats,
     props.loadedChatDevices,
     props.projectChats,
@@ -395,6 +434,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                 now={props.now}
                 canWrite={props.canWrite}
                 onActivateBot={botId => props.onActivateBot?.(botId)}
+                {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
                 {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
               />
             </div>
@@ -441,7 +481,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
             ? { canManageWorkspace: props.canManageWorkspace }
             : {})}
           {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
-          {...(props.onCreateTask !== undefined ? { onCreateTask: props.onCreateTask } : {})}
           {...(props.onActivateProjectChat !== undefined
             ? { onActivateProjectChat: props.onActivateProjectChat }
             : {})}
@@ -449,6 +488,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
           {...(props.onActivateDevice !== undefined
             ? { onActivateDevice: props.onActivateDevice }
             : {})}
+          {...(props.onActivateBot !== undefined ? { onActivateBot: props.onActivateBot } : {})}
           {...(props.onOpenWorkspaceSettings !== undefined
             ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
             : {})}

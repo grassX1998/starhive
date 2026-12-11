@@ -5,6 +5,11 @@ import { projectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { makeDevice } from '../../test/fixtures'
 import {
+  mergeCategoryNotifications,
+  notificationCategoryOf,
+} from '../../hooks/useAttentionNotifications'
+import {
+  countBadgeAttentionItems,
   selectSidebarTaskQueue,
   type InboxJoinRequestItem,
   type InboxProposalItem,
@@ -417,5 +422,62 @@ describe('selectSidebarTaskQueue', () => {
       `chat:${k1}\u0000t-ci`,
       'proposal:p-med',
     ])
+  })
+
+  it('聚合 Host/Bot 待确认，低危提案不计入角标计数，并合并同类通知负载', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const res = selectSidebarTaskQueue({
+      groups: [{ device: dev, groups: [], loose: [], suggestions: [] }],
+      scope: 'tasks',
+      pendingHostAttention: [
+        {
+          id: 'bot:scn-1',
+          sourceKind: 'bot',
+          targetId: 'scn-1',
+          label: '发布管家',
+          pendingDecisionsCount: 2,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 2000,
+        },
+      ],
+      pendingProposals: [
+        {
+          id: 'p-low',
+          deviceId: 'dev-1',
+          hostname: 'alpha',
+          hostId: 'device',
+          scope: { kind: 'device' },
+          proposal: {
+            id: 'p-low',
+            hostId: 'device',
+            scope: { kind: 'device' },
+            status: 'pending',
+            title: '低危巡检',
+            category: 'maintenance',
+            severity: 'low',
+            fingerprint: 'fp-low',
+            summary: '例行巡检提示',
+            context: '',
+            proposedPlan: '',
+            affectedFiles: [],
+            suggestedEngine: 'claude',
+            createdAt: '2026-11-27T01:00:00Z',
+            updatedAt: '2026-11-27T01:00:00Z',
+          },
+        },
+      ],
+    })
+    expect(res.unifiedAttention).toHaveLength(2)
+    expect(res.attentionCount).toBe(1)
+    expect(countBadgeAttentionItems(res.unifiedAttention)).toBe(1)
+    expect(notificationCategoryOf(res.unifiedAttention[0]!)).toBe('host_attention')
+    expect(notificationCategoryOf(res.unifiedAttention[1]!)).toBeNull()
+
+    const merged = mergeCategoryNotifications('chat:waiting', [
+      { id: '1', title: '待审批 · 任务 A', body: 'repo-a' },
+      { id: '2', title: '待审批 · 任务 B', body: 'repo-b' },
+    ])
+    expect(merged.title).toContain('新增 2 项')
+    expect(merged.body).toContain('待审批 · 任务 A')
   })
 })

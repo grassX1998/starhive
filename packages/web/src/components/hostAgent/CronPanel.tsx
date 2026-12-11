@@ -88,23 +88,22 @@ const CRON_PRESETS: readonly CronPreset[] = [
 ]
 
 export function CronPanel(props: CronPanelProps): ReactNode {
+  const defaultPreset = CRON_PRESETS[0]!
   const [showForm, setShowForm] = useState(false)
-  const [activePresetId, setActivePresetId] = useState<string>('nightly-review')
+  const [activePresetId, setActivePresetId] = useState<string>(defaultPreset.id)
   const [targetProject, setTargetProject] = useState<string>(() =>
     props.scope.kind === 'project'
       ? props.scope.projectPath
       : (props.focusedProjectPath ?? props.managedProjects?.[0] ?? ''),
   )
-  const [name, setName] = useState('每日凌晨架构与 Bug 定时检查')
-  const [triggerKind, setTriggerKind] = useState<'schedule' | 'event'>('schedule')
-  const [expr, setExpr] = useState('0 3 * * *')
-  const [eventOn, setEventOn] = useState<CronEventTrigger>('ci_failed')
+  const [name, setName] = useState(defaultPreset.name)
+  const [triggerKind, setTriggerKind] = useState<'schedule' | 'event'>(defaultPreset.triggerKind)
+  const [expr, setExpr] = useState(defaultPreset.expr ?? '0 3 * * *')
+  const [eventOn, setEventOn] = useState<CronEventTrigger>(defaultPreset.eventOn ?? 'ci_failed')
   const [engine, setEngine] = useState<EngineName>(DEFAULT_ENGINE)
-  const [mode, setMode] = useState<CronActionMode>('task')
-  const [requireGitChanges, setRequireGitChanges] = useState(true)
-  const [promptTemplate, setPromptTemplate] = useState(
-    '检查最近代码变更中的架构合理性、边界 Bug 与潜在并发风险，定好修复方案与验证计划供确认。',
-  )
+  const [mode, setMode] = useState<CronActionMode>(defaultPreset.mode)
+  const [requireGitChanges, setRequireGitChanges] = useState(defaultPreset.requireGitChanges)
+  const [promptTemplate, setPromptTemplate] = useState(defaultPreset.promptTemplate)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   useEffect(() => {

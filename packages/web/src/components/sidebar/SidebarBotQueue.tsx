@@ -13,6 +13,7 @@ export interface SidebarBotQueueProps {
   now: number
   canWrite: boolean
   onActivateBot: (botId: string) => void
+  onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
 }
 
@@ -23,6 +24,7 @@ export function SidebarBotQueue({
   now,
   canWrite,
   onActivateBot,
+  onCreateBot,
   onEditBot,
 }: SidebarBotQueueProps): ReactNode {
   const activateItem = (item: BotQueueItem): void => {
@@ -199,6 +201,33 @@ export function SidebarBotQueue({
         </div>
       ) : null}
 
+      {onCreateBot !== undefined ? (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '4px 10px 4px',
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontSize: 11, color: 'var(--faint)', fontWeight: 500 }}>
+            场景助手（{queue.scenarios.length}）
+          </span>
+          <button
+            type="button"
+            className="ainbox-new-task"
+            disabled={!canWrite}
+            data-testid="sidebar-new-bot-btn"
+            title="新建自定义场景 Bot"
+            onClick={onCreateBot}
+          >
+            <Icon name="plus" />
+            <span>新建场景</span>
+          </button>
+        </div>
+      ) : null}
+
       {queue.scenarios.length > 0 ? (
         <div className="tq-list" role="list">
           {queue.scenarios.map(item => renderCard(item, false))}
@@ -208,6 +237,17 @@ export function SidebarBotQueue({
           <p style={{ margin: '0 0 8px', opacity: 0.78, fontSize: 12 }}>
             还没有自定义场景 Bot。按业务场景组合多台设备与项目，减少跨机切换噪音。
           </p>
+          {onCreateBot !== undefined ? (
+            <button
+              type="button"
+              className="linkbtn tq-empty-link"
+              disabled={!canWrite}
+              data-testid="sidebar-empty-new-bot-btn"
+              onClick={onCreateBot}
+            >
+              + 新建第一个场景 Bot
+            </button>
+          ) : null}
         </div>
       )}
     </section>

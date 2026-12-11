@@ -48,6 +48,9 @@ export function Login({ expired, busy, error, onSubmit }: LoginProps): ReactNode
           {busy ? <span className="spin" aria-hidden="true" /> : null}
           {busy ? '登录中…' : '登录'}
         </button>
+        <p className="muted small" style={{ marginTop: 12, marginBottom: 0, lineHeight: 1.5 }} data-testid="login-web-open-hint">
+          本机免密打开：在终端运行 <code>starhive web open</code> 即可自动登录，无需手动输入令牌。
+        </p>
       </form>
     </div>
   )

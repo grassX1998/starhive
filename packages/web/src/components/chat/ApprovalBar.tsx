@@ -59,6 +59,7 @@ function isEditableOrTerminalTarget(target: EventTarget | null): boolean {
 export function ApprovalBar(props: ApprovalBarProps): ReactNode {
   const current = props.approvals[0]
   const request = current?.request
+  const risk: ApprovalRiskLevel | null = request !== undefined ? classifyApprovalRisk(request) : null
   const submitting = request !== undefined && props.submittingRequestId === request.requestId
   const canHotkey = request !== undefined && !props.disabled && !submitting
 
@@ -68,18 +69,22 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
       if (event.metaKey || event.ctrlKey || event.altKey) return
       if (isEditableOrTerminalTarget(event.target)) return
       let decision: ChatApprovalDecision | null = null
-      if (event.code === 'KeyY' && request.choices.includes('once')) decision = 'once'
-      else if (event.code === 'KeyA' && request.choices.includes('session')) decision = 'session'
-      else if (event.code === 'KeyN' && request.choices.includes('reject')) decision = 'reject'
+      if (risk !== 'high' && event.code === 'KeyY' && request.choices.includes('once')) {
+        decision = 'once'
+      } else if (risk !== 'high' && event.code === 'KeyA' && request.choices.includes('session')) {
+        decision = 'session'
+      } else if (event.code === 'KeyN' && request.choices.includes('reject')) {
+        decision = 'reject'
+      }
       if (decision === null) return
       event.preventDefault()
       props.onDecide(request.requestId, decision)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [canHotkey, props.onDecide, request])
+  }, [canHotkey, props.onDecide, request, risk])
 
-  if (current === undefined || request === undefined) {
+  if (current === undefined || request === undefined || risk === null) {
     if (props.expired === undefined) return null
     return (
       <div className="capprove expired" role="status" aria-live="polite">
@@ -90,10 +95,12 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
     )
   }
 
-  const risk = classifyApprovalRisk(request)
-  const kbdHint = request.choices
-    .map(choice => `${DECISION_HOTKEY[choice]} ${CHAT_UI.approvalChoices[choice]}`)
-    .join(' · ')
+  const kbdHint =
+    risk === 'high'
+      ? `高风险已禁用 Y/A 快捷放行${request.choices.includes('reject') ? ` · ${DECISION_HOTKEY.reject} ${CHAT_UI.approvalChoices.reject}` : ''}`
+      : request.choices
+          .map(choice => `${DECISION_HOTKEY[choice]} ${CHAT_UI.approvalChoices[choice]}`)
+          .join(' · ')
 
   return (
     <div
@@ -124,7 +131,11 @@ export function ApprovalBar(props: ApprovalBarProps): ReactNode {
             key={choice}
             type="button"
             className={DECISION_CLASS[choice]}
-            title={`${CHAT_UI.approvalChoices[choice]}（快捷键 ${DECISION_HOTKEY[choice]}）`}
+            title={
+              risk === 'high' && choice !== 'reject'
+                ? `${CHAT_UI.approvalChoices[choice]}（高风险操作请手动点击确认）`
+                : `${CHAT_UI.approvalChoices[choice]}（快捷键 ${DECISION_HOTKEY[choice]}）`
+            }
             disabled={props.disabled || submitting}
             onClick={() => props.onDecide(request.requestId, choice)}
           >

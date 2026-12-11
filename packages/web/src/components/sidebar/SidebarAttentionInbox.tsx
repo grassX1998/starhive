@@ -18,6 +18,7 @@ import {
   MAX_ATTENTION_INBOX_RATIO,
   MIN_ATTENTION_INBOX_RATIO,
   clampAttentionInboxRatio,
+  countBadgeAttentionItems,
   readAttentionInboxCollapsed,
   readAttentionInboxRatio,
   writeAttentionInboxCollapsed,
@@ -47,10 +48,10 @@ export interface SidebarAttentionInboxProps {
   canManageWorkspace?: boolean
   busyIds?: ReadonlySet<string>
   splitContainerRef?: RefObject<HTMLDivElement | null>
-  onCreateTask?: () => void
   onActivateProjectChat?: (projectKey: string, chatId: string) => void
   onActivateProject: (projectKey: string) => void
   onActivateDevice?: (deviceId: string) => void
+  onActivateBot?: (botId: string) => void
   onOpenWorkspaceSettings?: () => void
   onApproveProposal?: (item: InboxProposalItem) => void
   onRejectProposal?: (item: InboxProposalItem) => void
@@ -60,9 +61,9 @@ export interface SidebarAttentionInboxProps {
 
 /**
  * 侧栏底部常驻停靠「全局待处理收件箱」面板：
- * - 统一聚合 Chat 审批/CI 失败、Host 提案与工作区入域 SAS 审批；
- * - 默认占侧栏主体约 36% 高度（支持顶部分隔条拖拽调高、双击恢复默认与手动折叠）；
- * - 支持摘要预览、原地快捷决策与「+ 新建任务」快捷入口。
+ * - 统一聚合 Chat 审批/CI 失败、Host/Bot 待确认、Host 提案与工作区入域 SAS 审批；
+ * - 空态自动折叠为 36px 精简底条；有待处理项时自动展开（支持拖拽调高与手动折叠）；
+ * - 入域审批与高危提案须先展开完整上下文再决策，杜绝截断摘要盲批。
  */
 export function SidebarAttentionInbox({
   items,
@@ -70,21 +71,44 @@ export function SidebarAttentionInbox({
   canManageWorkspace = false,
   busyIds,
   splitContainerRef,
-  onCreateTask,
   onActivateProjectChat,
   onActivateProject,
   onActivateDevice,
+  onActivateBot,
   onOpenWorkspaceSettings,
   onApproveProposal,
   onRejectProposal,
   onApproveJoinRequest,
   onRejectJoinRequest,
 }: SidebarAttentionInboxProps): ReactNode {
-  const [collapsed, setCollapsed] = useState<boolean>(() => readAttentionInboxCollapsed() ?? false)
+  const [collapsed, setCollapsed] = useState<boolean>(() =>
+    items.length === 0 ? true : (readAttentionInboxCollapsed() ?? false),
+  )
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [ratio, setRatio] = useState<number>(() => readAttentionInboxRatio())
   const [resizing, setResizing] = useState<boolean>(false)
   const sectionRef = useRef<HTMLElement | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
+  const prevCountRef = useRef<number>(items.length)
+
+  useEffect(() => {
+    const prev = prevCountRef.current
+    prevCountRef.current = items.length
+    if (prev === 0 && items.length > 0 && readAttentionInboxCollapsed() !== true) {
+      setCollapsed(false)
+    } else if (prev > 0 && items.length === 0) {
+      setCollapsed(true)
+    }
+  }, [items.length])
+
+  const toggleExpandEntry = (id: string): void => {
+    setExpandedIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   useEffect(() => {
     return () => {
@@ -191,23 +215,64 @@ export function SidebarAttentionInbox({
       )
     }
 
+    if (entry.kind === 'host_attention') {
+      const { attention } = entry
+      const total = attention.pendingDecisionsCount + attention.unconfirmedTasksCount
+      const openTarget = (): void => {
+        if (attention.sourceKind === 'bot') onActivateBot?.(attention.targetId)
+        else if (attention.projectKey !== undefined) onActivateProject(attention.projectKey)
+        else onActivateDevice?.(attention.targetId)
+      }
+      const metaParts: string[] = []
+      if (attention.pendingDecisionsCount > 0) metaParts.push(`${attention.pendingDecisionsCount} 项待拍板`)
+      if (attention.unconfirmedTasksCount > 0) metaParts.push(`${attention.unconfirmedTasksCount} 项待确认`)
+      return (
+        <div
+          key={entry.id}
+          role="listitem"
+          tabIndex={0}
+          className="ainbox-card chat"
+          data-testid={`attention-item-host-${attention.id}`}
+          onClick={openTarget}
+          onKeyDown={event => {
+            if (event.target !== event.currentTarget) return
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              openTarget()
+            }
+          }}
+        >
+          <div className="ainbox-row">
+            <Icon name="agent" className="ainbox-ico" />
+            <span className="ainbox-title">{attention.label}</span>
+            <span className="ainbox-pill warn">待确认 {total}</span>
+          </div>
+          <div className="ainbox-meta">
+            <span>{attention.sourceKind === 'bot' ? '场景 Bot' : 'Host Agent'}</span>
+            <span>{metaParts.join(' · ')}</span>
+          </div>
+        </div>
+      )
+    }
+
     if (entry.kind === 'join_request') {
       const { request } = entry
       const busy = busyIds?.has(`join:${request.requestId}`) === true
+      const expanded = expandedIds.has(entry.id)
       const openSettings = (): void => onOpenWorkspaceSettings?.()
       return (
         <div
           key={entry.id}
           role="listitem"
           tabIndex={0}
-          className="ainbox-card join"
+          className="ainbox-card join high"
           data-testid={`attention-item-join-${request.requestId}`}
-          onClick={openSettings}
+          onClick={() => toggleExpandEntry(entry.id)}
           onKeyDown={event => {
             if (event.target !== event.currentTarget) return
             if (event.key === 'Enter' || event.key === ' ') {
               event.preventDefault()
-              openSettings()
+              toggleExpandEntry(entry.id)
             }
           }}
         >
@@ -224,28 +289,53 @@ export function SidebarAttentionInbox({
               {request.deviceKind === 'client' ? '客户端' : '计算节点'}
             </span>
           </div>
-          {canWrite && canManageWorkspace ? (
+          {expanded ? (
+            <div className="ainbox-detail" data-testid={`attention-detail-${entry.id}`} onClick={e => e.stopPropagation()}>
+              <div className="ainbox-detail-text">
+                请确认对方设备屏幕上的 6 位确认码与 <strong>{request.sasCode}</strong> 一致。批准后默认授予普通工作节点权限。
+              </div>
+              {canWrite && canManageWorkspace ? (
+                <div className="ainbox-acts">
+                  <button
+                    type="button"
+                    className="btn xs pri"
+                    disabled={busy}
+                    onClick={() =>
+                      onApproveJoinRequest?.(request.requestId, 'untrusted', request.hostname)
+                    }
+                  >
+                    批准入域
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    disabled={busy}
+                    onClick={() => onRejectJoinRequest?.(request.requestId, request.hostname)}
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={openSettings}
+                  >
+                    完整设置
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
             <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
               <button
                 type="button"
-                className="btn xs pri"
-                disabled={busy}
-                onClick={() =>
-                  onApproveJoinRequest?.(request.requestId, 'untrusted', request.hostname)
-                }
-              >
-                批准入域
-              </button>
-              <button
-                type="button"
                 className="btn xs"
-                disabled={busy}
-                onClick={() => onRejectJoinRequest?.(request.requestId, request.hostname)}
+                data-testid={`attention-expand-${entry.id}`}
+                onClick={() => toggleExpandEntry(entry.id)}
               >
-                拒绝
+                展开核对后决策
               </button>
             </div>
-          ) : null}
+          )}
         </div>
       )
     }
@@ -253,6 +343,7 @@ export function SidebarAttentionInbox({
     const { proposal: item } = entry
     const busy = busyIds?.has(`proposal:${item.id}`) === true
     const highRisk = item.proposal.severity === 'critical' || item.proposal.severity === 'high'
+    const expanded = expandedIds.has(entry.id)
     const scopeLabel =
       item.projectPath !== undefined
         ? `${basename(item.projectPath)}@${item.hostname}`
@@ -269,12 +360,13 @@ export function SidebarAttentionInbox({
         tabIndex={0}
         className={`ainbox-card proposal${highRisk ? ' high' : ''}`}
         data-testid={`attention-item-proposal-${item.id}`}
-        onClick={openTarget}
+        onClick={highRisk ? () => toggleExpandEntry(entry.id) : openTarget}
         onKeyDown={event => {
           if (event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            openTarget()
+            if (highRisk) toggleExpandEntry(entry.id)
+            else openTarget()
           }
         }}
       >
@@ -285,37 +377,67 @@ export function SidebarAttentionInbox({
             提案·{proposalSeverityLabel(item.proposal.severity)}
           </span>
         </div>
-        <div className="ainbox-snip" title={item.proposal.summary}>
+        <div className={expanded ? 'ainbox-detail-text' : 'ainbox-snip'} title={item.proposal.summary}>
           {item.proposal.summary}
         </div>
         <div className="ainbox-meta">
           <span>{scopeLabel}</span>
           <span>{item.proposal.category}</span>
         </div>
-        {canWrite ? (
+        {highRisk && !expanded ? (
           <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
             <button
               type="button"
-              className="btn xs pri"
-              disabled={busy}
-              onClick={() => onApproveProposal?.(item)}
-            >
-              批准派发
-            </button>
-            <button
-              type="button"
               className="btn xs"
-              disabled={busy}
-              onClick={() => onRejectProposal?.(item)}
+              data-testid={`attention-expand-${entry.id}`}
+              onClick={() => toggleExpandEntry(entry.id)}
             >
-              忽略
+              展开详情后决策
             </button>
           </div>
-        ) : null}
+        ) : (
+          <>
+            {highRisk && expanded && item.proposal.proposedPlan ? (
+              <div className="ainbox-detail-text" data-testid={`attention-detail-${entry.id}`}>
+                {item.proposal.proposedPlan}
+              </div>
+            ) : null}
+            {canWrite ? (
+              <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="btn xs pri"
+                  disabled={busy}
+                  onClick={() => onApproveProposal?.(item)}
+                >
+                  批准派发
+                </button>
+                <button
+                  type="button"
+                  className="btn xs"
+                  disabled={busy}
+                  onClick={() => onRejectProposal?.(item)}
+                >
+                  忽略
+                </button>
+                {highRisk ? (
+                  <button
+                    type="button"
+                    className="btn xs"
+                    onClick={openTarget}
+                  >
+                    查看完整上下文
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </>
+        )}
       </div>
     )
   }
 
+  const badgeCount = countBadgeAttentionItems(items)
   const ratioPercent = Math.round(ratio * 1000) / 10
   const dockStyle = collapsed
     ? undefined
@@ -324,7 +446,7 @@ export function SidebarAttentionInbox({
   return (
     <section
       ref={sectionRef}
-      className={`ainbox${collapsed ? ' collapsed' : ''}${items.length > 0 ? ' has-items' : ''}${resizing ? ' resizing' : ''}`}
+      className={`ainbox${collapsed ? ' collapsed' : ''}${badgeCount > 0 ? ' has-items' : ''}${resizing ? ' resizing' : ''}`}
       style={dockStyle}
       aria-label="全局待处理收件箱"
       data-testid="sidebar-attention-inbox"
@@ -369,25 +491,12 @@ export function SidebarAttentionInbox({
           <Icon name="chev" className={`chev${collapsed ? '' : ' open'}`} />
           <span className="ainbox-head-lbl">待处理</span>
           <span
-            className={`tq-badge ${items.length > 0 ? 'warn' : 'muted'}`}
+            className={`tq-badge ${badgeCount > 0 ? 'warn' : 'muted'}`}
             data-testid="attention-inbox-count"
           >
-            {items.length}
+            {badgeCount}
           </span>
         </button>
-        {onCreateTask !== undefined ? (
-          <button
-            type="button"
-            className="ainbox-new-task"
-            disabled={!canWrite}
-            data-testid="sidebar-new-task-btn"
-            title="新建 AI 任务"
-            onClick={onCreateTask}
-          >
-            <Icon name="plus" />
-            <span>新建任务</span>
-          </button>
-        ) : null}
       </div>
       {!collapsed ? (
         <div

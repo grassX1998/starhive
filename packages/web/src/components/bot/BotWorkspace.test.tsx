@@ -280,10 +280,10 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       />,
     )
 
-    // 右侧主展示区存在且留空
+    // 右侧主展示区默认渲染精简场景就绪概览，不再空白
     const rightCanvas = screen.getByTestId('bot-right-canvas')
     expect(rightCanvas).toBeInTheDocument()
-    expect(rightCanvas.textContent?.trim()).toBe('')
+    expect(screen.getByTestId('bot-right-overview')).toHaveTextContent('Proxy Ops')
 
     // 中栏子任务展示 PR / CI / 同领地提示
     const taskCard = screen.getByTestId('host-control-task-t-cert')
