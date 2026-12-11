@@ -358,6 +358,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
         workspaceMode: useWorktree ? 'worktree' : 'inplace',
         ...(baseRef !== undefined ? { baseRef } : {}),
         cronScout: true,
+        cronActionMode: job.action.mode,
         clientProto: 3,
       })) as { chatId: string }
       scoutChatId = created.chatId

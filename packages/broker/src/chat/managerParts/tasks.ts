@@ -398,6 +398,7 @@ export function createTaskOpHandlers(
           hostInstances: [],
           pendingNativeConfirms: [],
           ...(input.cronScout === true ? { cronScout: true } : {}),
+          ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
           ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)

@@ -20,6 +20,7 @@ const SOURCE_META: Record<string, { tag: string; tone: ParsedActivity['tone'] }>
   'task.decision_resolved': { tag: '已处理', tone: 'ok' },
   'task.completed': { tag: '已完成', tone: 'ok' },
   'task.pr_merged': { tag: '已合并', tone: 'ok' },
+  'task.auto_archived': { tag: '已自动回收', tone: 'ok' },
   'task.ci_failed': { tag: 'CI 失败', tone: 'err' },
   'task.delivery_paused': { tag: '交付暂停', tone: 'warn' },
   'task.error': { tag: '异常', tone: 'err' },

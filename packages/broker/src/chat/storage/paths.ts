@@ -94,6 +94,8 @@ export interface ChatMeta {
   planFiles?: string[]
   /** 标记该会话由 Cron Scout 调度创建（不挂载 starhive-tasks MCP）。 */
   cronScout?: boolean
+  /** Cron 任务产出模式（仅 proposal / report_only 巡检任务可参与 0-Token 自动安全回收）。 */
+  cronActionMode?: 'proposal' | 'report_only' | 'task'
 }
 
 export interface LoggedChatEvent {
