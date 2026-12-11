@@ -3,9 +3,11 @@ import path from 'node:path'
 
 import {
   captureChildIdentity,
+  inspectWindowsChildOwnership,
   isDarwinProcessModel,
   isOurChild,
   isPidAlive,
+  isWindowsProcessModel,
   killGroup,
   readChildIdentity,
   sleep,
@@ -121,11 +123,29 @@ export async function killStaleChild(opts: StaleChildOptions): Promise<void> {
   if (persistedBootId !== null && persistedPidStart !== null) {
     const identity = readChildIdentity(pid)
     if (identity === null) {
-      // 无法读取当前身份：既不能确认也不能否认，等待而不是猜测。
-      await waitForUnknownStaleChild(opts, pid)
-      return
-    }
-    if (identity.bootId !== persistedBootId) {
+      if (isWindowsProcessModel()) {
+        const ownership = inspectWindowsChildOwnership(pid, opts.root)
+        if (ownership === 'ours') {
+          opts.log('stale_child_identity_fallback', { pid, ownership: 'ours' })
+          ours = true
+        } else if (ownership === 'not_ours') {
+          opts.log('stale_child_skipped', { pid, reason: 'not_our_child_fallback' })
+          try {
+            unlinkSync(pidPath)
+          } catch {
+            // ignore
+          }
+          return
+        } else {
+          await waitForUnknownStaleChild(opts, pid)
+          return
+        }
+      } else {
+        // 无法读取当前身份：既不能确认也不能否认，等待而不是猜测。
+        await waitForUnknownStaleChild(opts, pid)
+        return
+      }
+    } else if (identity.bootId !== persistedBootId) {
       opts.log('stale_child_skipped', { pid, reason: 'boot_mismatch' })
       try {
         unlinkSync(pidPath)
@@ -133,8 +153,7 @@ export async function killStaleChild(opts: StaleChildOptions): Promise<void> {
         // ignore
       }
       return
-    }
-    if (identity.pidStart !== persistedPidStart) {
+    } else if (identity.pidStart !== persistedPidStart) {
       opts.log('stale_child_skipped', { pid, reason: 'pid_start_mismatch' })
       try {
         unlinkSync(pidPath)
@@ -142,8 +161,9 @@ export async function killStaleChild(opts: StaleChildOptions): Promise<void> {
         // ignore
       }
       return
+    } else {
+      ours = true
     }
-    ours = true
   } else if (isDarwinProcessModel()) {
     // 旧记录没有身份信息，darwin 上又没有 /proc 可佐证：按身份不明处理。
     await waitForUnknownStaleChild(opts, pid)

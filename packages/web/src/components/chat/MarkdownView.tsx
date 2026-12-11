@@ -24,6 +24,7 @@ import {
 import { CarouselBlock } from './CarouselBlock'
 import { onChatImagePreviewEvicted } from './chatImages'
 import { CodeBlock } from './CodeBlock'
+import { prepareMarkdownBold, remarkStripBoldBoundarySentinels } from './markdownBold'
 import { MermaidBlock } from './MermaidBlock'
 
 /** 放行 `file://` 交由组件拦截到右侧编辑器，同时保留 react-markdown 对 `javascript:` 等危险协议的过滤。 */
@@ -250,6 +251,7 @@ export const MarkdownView = memo(function MarkdownView({
 }): ReactNode {
   const [math, setMath] = useState<MathModules | null>(null)
   const needsMath = hasMathSyntax(text)
+  const prepared = useMemo(() => prepareMarkdownBold(text), [text])
   const onOpenFileRef = useRef(onOpenFile)
   onOpenFileRef.current = onOpenFile
   const loadImageRef = useRef(loadImage)
@@ -285,10 +287,14 @@ export const MarkdownView = memo(function MarkdownView({
     }
   }, [needsMath, math])
 
-  const remarkPlugins = useMemo(
-    () => (math === null ? [remarkGfm] : [remarkGfm, math.remarkMath]),
-    [math],
-  )
+  const remarkPlugins = useMemo(() => {
+    const plugins: NonNullable<Parameters<typeof ReactMarkdown>[0]['remarkPlugins']> = [remarkGfm]
+    if (math !== null) plugins.push(math.remarkMath)
+    if (prepared.sentinel !== null) {
+      plugins.push(remarkStripBoldBoundarySentinels(prepared.sentinel))
+    }
+    return plugins
+  }, [math, prepared.sentinel])
   const rehypePlugins = useMemo(() => (math === null ? [] : [math.rehypeKatex]), [math])
 
   const components = useMemo(
@@ -393,7 +399,7 @@ export const MarkdownView = memo(function MarkdownView({
           skipHtml
           components={components}
         >
-          {text}
+          {prepared.text}
         </ReactMarkdown>
       </div>
     </MarkdownImageRuntimeContext.Provider>

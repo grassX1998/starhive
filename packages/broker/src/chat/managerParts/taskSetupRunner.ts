@@ -134,6 +134,7 @@ export async function runSetupScript(options: {
       env: options.env,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
     })
     options.onChild(child)
 

@@ -55,6 +55,8 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
+  'cronScout',
+  'cronActionMode',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -549,6 +551,14 @@ function normalizeMeta(value: unknown): ChatMeta | null {
       }
     }
     if (planFiles.length > 0) meta.planFiles = planFiles
+  }
+  if (record.cronScout === true) meta.cronScout = true
+  if (
+    record.cronActionMode === 'proposal' ||
+    record.cronActionMode === 'report_only' ||
+    record.cronActionMode === 'task'
+  ) {
+    meta.cronActionMode = record.cronActionMode
   }
   return meta
 }

@@ -105,6 +105,8 @@ export const taskCreateBodyObjectSchema = z
     readonly: z.boolean().optional(),
     /** 标记该会话由 Cron Scout 调度创建（运行时不挂载 starhive-tasks MCP）。 */
     cronScout: z.boolean().optional(),
+    /** Cron 任务产出模式（proposal / report_only 巡检类任务支持静置宽限期后 0-Token 自动安全回收）。 */
+    cronActionMode: z.enum(['proposal', 'report_only', 'task']).optional(),
     /** 纯本地 Git Worktree 任务是否开启受控自动本地合并（允许后台事件 Turn 合入并归档）。 */
     autoMergeLocal: z.boolean().optional(),
     /** 受控自动本地合并策略（默认 ff-only）。 */

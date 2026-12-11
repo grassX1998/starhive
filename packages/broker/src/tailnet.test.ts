@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -101,6 +101,25 @@ esac
         fallbackSocketPath: '/var/run/tailscaled.socket',
       }),
     ).toEqual({ ip: '100.64.0.11', name: 'socket-host' })
+  })
+
+  it('falls back to %ProgramFiles%\\Tailscale\\tailscale.exe on win32 when PATH lacks tailscale', async () => {
+    const empty = await newDir('starhive-broker-tailnet-win-nopath-')
+    const programFiles = await newDir('starhive-broker-tailnet-win-pf-')
+    const tsDir = join(programFiles, 'Tailscale')
+    await mkdir(tsDir, { recursive: true })
+    const fakeTs = join(tsDir, 'tailscale.exe')
+    await writeFile(
+      fakeTs,
+      `#!/bin/sh\nprintf '{"Self":{"HostName":"win-node","TailscaleIPs":["100.64.0.42"]}}'\n`,
+      { mode: 0o755 },
+    )
+    expect(
+      await detectTailnet({
+        platform: 'win32',
+        env: { PATH: empty, ProgramFiles: programFiles },
+      }),
+    ).toEqual({ ip: '100.64.0.42', name: 'win-node' })
   })
 
   it('reports tailnet in hello', async () => {

@@ -91,6 +91,8 @@ export class BrokerClient {
   private controlServer: LocalControlServer | null = null
   private webController: WebConfigController | null = null
   private peerStartPromise: Promise<void> | null = null
+  private peerRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private peerRetryAttempt = 0
   private startupAutoUpdateScheduled = false
   private lastTailnet: TailnetInfo | null = null
   private pendingUpdateReceipt: PendingUpdateReceipt | null
@@ -206,6 +208,7 @@ export class BrokerClient {
       totalActiveExecs: () => runtimeRef?.totalActiveExecs() ?? 0,
       killAllSessionExecs: reason => runtimeRef?.killAllSessionExecs(reason),
       closeAllSessionTerminals: (reason, opts) => runtimeRef?.closeAllSessionTerminals(reason, opts),
+      beforeUpdaterExit: () => this.releaseListenersForUpdate(),
     })
 
     this.runtime = createDeviceRuntimeFromServices({
@@ -441,11 +444,32 @@ export class BrokerClient {
       })
     }
     if (this.cfg.meshOptions?.peerEnabled === true || this.cfg.zeroHub) {
-      void this.startPeerServer().catch(error => {
-        this.cfg.logger.warn(`peer server startup failed: ${(error as Error).message}`)
-      })
+      this.launchPeerServerWithRecovery()
     }
     if (!this.cfg.zeroHub) this.transport.connect()
+  }
+
+  private launchPeerServerWithRecovery(): void {
+    void this.startPeerServer()
+      .then(() => { this.peerRetryAttempt = 0 })
+      .catch(error => {
+        this.cfg.logger.warn(`peer server startup failed: ${(error as Error).message}`)
+        if (this.stopping || !this.cfg.zeroHub || this.peerRetryTimer !== null) return
+        const delayMs = Math.min(30_000, 2_000 * 2 ** Math.min(this.peerRetryAttempt, 4))
+        this.peerRetryAttempt += 1
+        this.peerRetryTimer = setTimeout(() => {
+          this.peerRetryTimer = null
+          if (!this.stopping && this.peerServer === null) this.launchPeerServerWithRecovery()
+        }, delayMs)
+        this.peerRetryTimer.unref?.()
+      })
+  }
+
+  private async releaseListenersForUpdate(): Promise<void> {
+    if (this.peerRetryTimer !== null) { clearTimeout(this.peerRetryTimer); this.peerRetryTimer = null }
+    const peer = this.peerServer; const ctrl = this.controlServer
+    this.peerServer = null; this.controlServer = null
+    await Promise.allSettled([peer?.close(), ctrl?.close(), this.localWebService?.close()])
   }
 
   /** 启动/确保 mTLS Peer Server 监听（支持外部 await 就绪）。 */
@@ -519,64 +543,34 @@ export class BrokerClient {
 
   private async doStop(): Promise<void> {
     this.stopping = true
+    if (this.peerRetryTimer !== null) { clearTimeout(this.peerRetryTimer); this.peerRetryTimer = null }
     stopBrokerZeroHubServices(this.zh)
-    const subtaskPeerPool = this.subtaskPeerPool
-    const peerServer = this.peerServer
-    const controlServer = this.controlServer
-    this.subtaskPeerPool = null
-    this.peerServer = null
-    this.controlServer = null
+    const subtaskPeerPool = this.subtaskPeerPool; const peerServer = this.peerServer; const controlServer = this.controlServer
+    this.subtaskPeerPool = null; this.peerServer = null; this.controlServer = null
     await stopBrokerRuntime({
-      services: this.services,
-      transport: this.transport,
-      heartbeat: this.heartbeat,
-      tmuxProbe: this.tmuxProbe,
-      workspace: this.workspace,
-      localWebService: this.localWebService,
-      subtaskPeerPool,
-      peerServer,
-      controlServer,
-      runtime: this.runtime,
-      localUsage: this.localUsage,
-      execKillGraceMs: this.cfg.timeouts.execKillGraceMs,
-      logger: this.cfg.logger,
+      services: this.services, transport: this.transport, heartbeat: this.heartbeat,
+      tmuxProbe: this.tmuxProbe, workspace: this.workspace, localWebService: this.localWebService,
+      subtaskPeerPool, peerServer, controlServer, runtime: this.runtime, localUsage: this.localUsage,
+      execKillGraceMs: this.cfg.timeouts.execKillGraceMs, logger: this.cfg.logger,
     })
   }
 
   private sendHello(ws: WebSocket): void {
     runBrokerHelloHandshake({
-      ws,
-      transport: this.transport,
-      heartbeat: this.heartbeat,
-      services: this.services,
-      version: this.cfg.version,
-      hostname: this.cfg.hostname,
-      os: this.cfg.os,
-      arch: this.cfg.arch,
-      home: this.cfg.home,
-      toolsEnv: this.cfg.toolsEnv,
-      timeouts: this.cfg.timeouts,
+      ws, transport: this.transport, heartbeat: this.heartbeat, services: this.services,
+      version: this.cfg.version, hostname: this.cfg.hostname, os: this.cfg.os, arch: this.cfg.arch,
+      home: this.cfg.home, toolsEnv: this.cfg.toolsEnv, timeouts: this.cfg.timeouts,
       ...(this.cfg.toolsDetector !== undefined ? { toolsDetector: this.cfg.toolsDetector } : {}),
       ...(this.cfg.tailnetDetector !== undefined ? { tailnetDetector: this.cfg.tailnetDetector } : {}),
       pendingUpdateReceipt: this.pendingUpdateReceipt,
-      clearPendingUpdateReceipt: () => {
-        const reported = this.pendingUpdateReceipt
-        this.pendingUpdateReceipt = null
-        return reported
-      },
-      peerPort: this.peerPort,
-      webController: this.webController,
+      clearPendingUpdateReceipt: () => { const reported = this.pendingUpdateReceipt; this.pendingUpdateReceipt = null; return reported },
+      peerPort: this.peerPort, webController: this.webController,
       onTailnetDetected: tailnet => {
         this.lastTailnet = tailnet
-        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) {
-          void this.peerServer.ensureHost(tailnet.ip)
-        }
+        if (this.peerServer !== null && this.cfg.meshOptions?.peerHosts === undefined) void this.peerServer.ensureHost(tailnet.ip)
       },
       onHelloState: (connGen, configRev, params) => {
-        this.connGen = connGen
-        this.configRev = configRev
-        this.configParams = params
-        this.applyConfig()
+        this.connGen = connGen; this.configRev = configRev; this.configParams = params; this.applyConfig()
       },
       hasFeature: feature => this.hasFeature(feature),
       ...(this.cfg.onUpdateReceiptReported !== undefined ? { onUpdateReceiptReported: this.cfg.onUpdateReceiptReported } : {}),

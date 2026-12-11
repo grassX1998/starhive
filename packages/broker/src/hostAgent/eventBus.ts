@@ -19,6 +19,7 @@ export type HostControlEventSource =
   | 'task.decision_needed'
   | 'task.ci_failed'
   | 'task.pr_merged'
+  | 'task.auto_archived'
   | 'task.delivery_paused'
   | 'proposal.created'
   | 'cron.failed'
@@ -90,6 +91,7 @@ const SOURCE_PRIORITY: Record<HostControlEventSource, number> = {
   'task.ci_failed': 45,
   'task.error': 40,
   'task.pr_merged': 35,
+  'task.auto_archived': 10,
   'task.completed': 20,
   'proposal.created': 30,
   'cron.failed': 40,

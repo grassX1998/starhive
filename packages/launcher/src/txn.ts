@@ -112,6 +112,10 @@ export interface SwitchCurrentOptions {
 export interface AtomicWriteOptions {
   /** File mode for newly created temp files. Default 0o644. */
   mode?: number
+  /** 测试注入平台（默认 process.platform）。 */
+  platform?: NodeJS.Platform
+  /** 测试注入 renameSync 实现。 */
+  renameSyncImpl?: typeof renameSync
 }
 
 /** `<root>/state` */
@@ -243,6 +247,38 @@ function tempName(target: string): string {
   return path.join(dir, `.${base}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`)
 }
 
+const WIN_TRANSIENT_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
+const WIN_RENAME_RETRY_DELAYS_MS = [15, 30, 60, 100, 150, 200] as const
+
+function syncWaitMs(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/**
+ * Windows 上目标文件或 NTFS Junction 被杀毒软件/并发读取短暂占用时，renameSync 会抛瞬态 EPERM/EACCES/EBUSY。
+ * 仅在 win32 且命中瞬态错误码时短退避重试，避免 launcher/updater 事务写入意外失败。
+ */
+export function renameWithWinRetrySync(
+  from: string,
+  to: string,
+  platform: NodeJS.Platform = process.platform,
+  renameImpl: typeof renameSync = renameSync,
+): void {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      renameImpl(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      const delay = WIN_RENAME_RETRY_DELAYS_MS[attempt]
+      if (platform !== 'win32' || code === undefined || !WIN_TRANSIENT_RENAME_CODES.has(code) || delay === undefined) {
+        throw error
+      }
+      syncWaitMs(delay)
+    }
+  }
+}
+
 /**
  * Durable single-file write: temp file -> fsync file -> rename -> fsync dir.
  */
@@ -252,6 +288,8 @@ export function atomicWriteFile(
   options: AtomicWriteOptions = {},
 ): void {
   const dir = path.dirname(filePath)
+  const platform = options.platform ?? process.platform
+  const renameImpl = options.renameSyncImpl ?? renameSync
   mkdirSync(dir, { recursive: true })
   const tmp = tempName(filePath)
   let fd: number | undefined
@@ -261,7 +299,7 @@ export function atomicWriteFile(
     fsyncSync(fd)
     closeSync(fd)
     fd = undefined
-    renameSync(tmp, filePath)
+    renameWithWinRetrySync(tmp, filePath, platform, renameImpl)
     fsyncDir(dir)
   } catch (error) {
     if (fd !== undefined) {
@@ -311,13 +349,13 @@ export function atomicSymlink(
       const backup = tempName(`${linkPath}.old`)
       let movedOld = false
       try {
-        renameSync(linkPath, backup)
+        renameWithWinRetrySync(linkPath, backup, platform)
         movedOld = true
       } catch (oldErr) {
         if ((oldErr as NodeJS.ErrnoException).code !== 'ENOENT') throw oldErr
       }
       try {
-        renameSync(tmp, linkPath)
+        renameWithWinRetrySync(tmp, linkPath, platform)
         if (movedOld) {
           try {
             removeLinkEntry(backup, platform)
@@ -328,7 +366,7 @@ export function atomicSymlink(
       } catch (swapErr) {
         if (movedOld) {
           try {
-            renameSync(backup, linkPath)
+            renameWithWinRetrySync(backup, linkPath, platform)
           } catch {
             // best effort rollback
           }

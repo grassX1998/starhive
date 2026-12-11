@@ -215,6 +215,7 @@ export async function execSshWithAskpass(options: {
       const child = spawn('ssh', sshArgs, {
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
       })
 
       let stdout = ''

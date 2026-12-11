@@ -147,6 +147,7 @@ export function runGitChild(
   return new Promise((resolvePromise, reject) => {
     let settled = false
     let timedOut = false
+    let spawnErrored = false
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
     let stdoutBytes = 0
@@ -157,6 +158,7 @@ export function runGitChild(
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: platform !== 'win32',
+      windowsHide: true,
     })
 
     const killTree = (): void => {
@@ -222,6 +224,7 @@ export function runGitChild(
     })
 
     child.on('error', (error: NodeJS.ErrnoException) => {
+      spawnErrored = true
       if (signal?.aborted) return done(() => reject(new GitError('BAD_REQUEST', 'git 操作已取消')))
       if (error.code === 'ENOENT') {
         void lstat(cwd).then(
@@ -235,6 +238,7 @@ export function runGitChild(
     })
 
     child.on('close', code => {
+      if (spawnErrored) return
       if (signal?.aborted) return done(() => reject(new GitError('BAD_REQUEST', 'git 操作已取消')))
       if (timedOut) return done(() => reject(new GitError('TIMEOUT', 'git 操作超时')))
       const stdout = Buffer.concat(stdoutChunks)
