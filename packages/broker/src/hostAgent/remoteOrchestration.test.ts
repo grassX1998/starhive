@@ -402,8 +402,9 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
     expect((localAutoArchive as { reason?: string }).reason).toMatch(/OWNED_BY_REMOTE_HOST/)
 
     // 5. Owner 离线超时后，目标节点对阻塞事件自动降级接管唤醒
+    managerA.stop()
     nodeAInboundOnline = false
-    await new Promise(resolve => setTimeout(resolve, 70))
+    await new Promise(resolve => setTimeout(resolve, 80))
     const errorEvent: BrokerEvtBody<'chat.event'> = {
       chatId: createdChatId,
       seq: 6,
@@ -418,7 +419,6 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
     )
     expect(nodeBTurns[0]!.payload).toContain('降级接管提醒')
 
-    managerA.stop()
     managerB.stop()
   })
 

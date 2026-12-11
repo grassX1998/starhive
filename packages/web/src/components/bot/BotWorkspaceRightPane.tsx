@@ -94,6 +94,7 @@ export interface BotWorkspaceRightPaneProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onInspectTask?: (chatId: string) => void
+  onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onEditBot?: () => void
@@ -284,6 +285,9 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   : {})}
                 onPreviewTask={handleOpenTaskById}
                 onEnterTask={props.onEnterTask}
+                {...(props.onInspectProposal !== undefined
+                  ? { onInspectProposal: props.onInspectProposal }
+                  : {})}
                 {...(props.onArchiveTask !== undefined
                   ? { onArchiveTask: props.onArchiveTask }
                   : {})}
@@ -619,7 +623,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   onManageCrons={() => setActiveCanvas('crons')}
                   onPreviewTask={handleOpenTaskById}
                   onEnterTask={props.onEnterTask}
-                  onInspectProposal={() => props.onSideTabChange('tasks')}
+                  onInspectProposal={id => {
+                    if (props.onInspectProposal !== undefined) {
+                      props.onInspectProposal(id)
+                    } else {
+                      props.onSideTabChange('tasks')
+                    }
+                  }}
                   {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
                 />
               )
