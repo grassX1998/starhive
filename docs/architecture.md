@@ -1,6 +1,6 @@
 # starhive 架构设计
 
-本文件是架构事实源。自 Zero-Hub 架构重构完成后，starhive 采用**纯 Zero-Hub 分布式 Mesh 架构**（§8.7）：所有设备均运行对等的 `broker` 进程（`:8445` mTLS PeerServer 直连 + 按需启停的内嵌本地 `@starhive/web-server` Web BFF），中心化 `packages/gateway` 已彻底退役。§1–§7 保留核心协议、热更新、终端/AI 会话与 Tailnet 组网设计基线，§8 记录 Mesh 与 Zero-Hub 终态演进。
+本文件是架构事实源。自 Zero-Hub 架构重构完成后，starhive 采用**纯 Zero-Hub 分布式 Mesh 架构**（§8）：所有设备均运行对等的 `broker` 进程（`:8445` mTLS PeerServer 直连 + 按需启停的内嵌本地 `@starhive/web-server` Web BFF），中心化 `packages/gateway` 已彻底退役。§1–§7 保留核心协议、热更新、终端/AI 会话与 Tailnet 组网设计基线，§8 汇总 Zero-Hub 终态架构。
 
 设计裁定：
 - Zero-Hub 对等节点：每台设备运行 `broker`，按需开启本地 Web UI/API（`@starhive/web-server`），无中心单点 hub。
@@ -180,32 +180,17 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - 清理检查：测试结束后不残留隔离 tmux socket，系统默认 tmux server 无变化。
 
 
-## 6. Web（桌面应用风，v2 定稿）
+## 6. Web 工作区与核心交互
 
-审批记录：2026-11-15 用户否决原型 v1（「不够简单易用美观」：信息太技术化、页面层级多、视觉粗糙、核心操作不直接），同日批准原型 v2（`docs/design/web-v2/prototype-v2.html`，实现完成后按 page-design-flow 删除设计目录，考古走 git 历史）。
-
-定稿语义：
-- **只有一个主界面**：左侧「设备 → 会话」树，右侧终端标签页工作区，底部状态栏。设备信息、新会话、添加设备、设置、命令面板都是浮层，Esc 关闭后回到原处。
-- **一步到位**：单击会话打开终端（已打开则切过去）；新会话选 Shell / Codex / Claude 后直接创建并打开终端，工作目录按设备记住上次（首次用设备 home）。
-- **去技术化**：界面只用人话，内部字段（connGen、configRev、phase、updateId、协议区间、指纹）不上界面；版本等信息收进设备信息浮层。会话显示名由前端推算为「类型 · 目录名」。
-- **状态要轻**：离线设备行变灰并显示「离线 · N 分钟前」；终端断线时标签上出现小圆点，终端上方显示细提示，恢复后自动消失；只有需要用户动手时才给按钮（重新连接 / 关闭标签 / 重试 / 处理指引）。
-- **收起的能力**：一次性命令放在默认隐藏的底部面板；设备更新只在设备行显示「↑」，点一下即可更新；节点版本检查、发布源配置、可热加载配置都放在设置窗口。不提供批量更新。
-- **快捷键**：⌘K/Ctrl+K（另备 F1）命令面板、⌥T 新会话、⌥W 关标签、⌥B 侧栏开关（避开浏览器占用的 ⌘T/⌘W）。
-- 关闭标签只发 `term.close`，不结束会话；「结束会话」走 `DELETE`，并需要二次确认。写操作一律不自动重放。
-
-为 v2 补的接口（向后兼容）：`GET /api/gateway`（历史兼容路由，返回当前节点运行版本、协议、启动时间、可用更新与 `workspace` 角色）；`DeviceSummary.home`、`DeviceSummary.updateAvailable`；`hello.home`；`resume` 响应的 `failedTerminals`（带失败原因）。
-
-### 6.1 项目工作区（2026-11-20 批准，覆盖上文与之冲突的「标签页」语义）
-
-审批记录：2026-11-20 用户批准项目工作区原型 v3（项目工作区布局 + 整屏浅色）；实现完成后原型与 DESIGN 已按 page-design-flow 删除，定稿语义即本节。
+### 6.1 项目工作区（2026-11-20 定稿）
 
 - **项目 = 设备 + 文件夹绝对路径**，列表由工作区状态（NS2）对等同步，通过 `GET/POST/DELETE /api/projects` 管理（添加幂等，删除只解除归属、不结束会话），增删后经 `/ws/ui` 推送全量 `projects` 事件；设备吊销时级联清理。
-- **主界面**：去掉顶部标签栏。侧栏只列「设备 → 项目」，另有「发现项目」建议、「其他会话」与「本地未保存」分组；项目内为对话列 | 文件树 | 编辑器，底部终端横跨后两者。会话按工作目录在同设备内取最深项目归属。
-- **数据分层**：hub 决定有哪些项目；浏览器决定本窗口看什么（每个项目的现场按项目分键存 localStorage，当前选中存 sessionStorage）；设备 tmux 决定哪些会话还活着。未保存的文本不随远端移除项目而丢失。
-- **终端**：只为正在显示的终端建立通道；切走只发 `term.close`。连接与每次 attach 带代次，迟到响应不得接管新连接。
-- **快捷键**：⌥1–9 切项目、⌥L 对话列、⌥I 对话输入、⌥E 文件树、⌥J（项目内）底部终端／（项目外）运行命令、⌥T 新终端、⌥W 按焦点收起终端或关闭文件、⌥B 侧栏。
+- **主界面**：侧栏列「设备 → 项目」，另有「发现项目」建议、「其他会话」与「本地未保存」分组；项目内为对话列 | 文件树 | 编辑器，底部终端横跨后两者。会话按工作目录在同设备内取最深项目归属；设备信息、新会话、添加设备、设置、命令面板均为浮层。
+- **数据分层**：工作区状态（NS2）决定有哪些项目；浏览器决定本窗口看什么（每个项目的现场按项目分键存 localStorage，当前选中存 sessionStorage）；设备 tmux 决定哪些会话还活着。未保存的文本不随远端移除项目而丢失。
+- **终端**：只为正在显示的终端建立通道；切走只发 `term.close`（不结束会话，「结束会话」走 `DELETE` 并需二次确认）。连接与每次 attach 带代次，迟到响应不得接管新连接。
+- **快捷键**：⌘K/Ctrl+K 命令面板、⌥1–9 切项目、⌥L 对话列、⌥I 对话输入、⌥E 文件树、⌥J（项目内）底部终端／（项目外）运行命令、⌥T 新终端、⌥W 按焦点收起终端或关闭文件、⌥B 侧栏。
 - **外观**：默认整屏浅色（编辑器、终端同色系），设置里可选深色或跟随系统；终端开启最低对比度 4.5。
-- **对话**：图形对话（Phase C）已上线，按设备与 host 能力协商渐进增强。
+- **向后兼容接口**：`GET /api/gateway`（历史兼容路由，返回当前节点运行版本、协议、启动时间、可用更新与 `workspace` 角色）。
 
 ### 6.2 图形对话列能力对齐（2026-11-22 批准，`chat.v3` + `agentConfig.v2` 定稿）
 
@@ -237,10 +222,10 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - `@starhive/web`（`components/agent/plugins/`）：`WebAgentPlugin` 挂载每个插件的专属扩展区与独立 Subagents 面板。
 - **内置 Skills 与统一 `AGENTS.md` 声明式投递**：
   - 统一 `AGENTS.md` 作为单一事实源支持所有已注册插件（含 Antigravity `byEngine.agy.append`）的专属追加正文与按插件实时生效预览。
-  - 系统内置 Skills（`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导。
+  - 系统内置 8 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类默认零常驻 Brief）。
 - **Agents 主从工作台与独立 Subagents**：
   - 左栏分组收拢为「接入与插件」（`Provider`、`Agents`）、「统一规范与能力」（`统一 AGENTS.md`、`Skills`、`MCP 服务`）、「用量统计」（`用量与费用`）。
-  - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Claude（Markdown + 工具白名单）、Codex（纯 TOML，不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（原生自管，不展示 Subagents 标签页）。
+  - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Claude（`agents/<name>.md`，支持工具白名单）、Codex（`agents/<name>.toml`，纯 TOML 不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（`agents/<name>.md` + ACP 指令引导，支持工具白名单）。
 - **Agent 版本自动热更新并下发**：
   - `EngineAutoUpdater` 按 `engineAutoUpdate`（全局默认开关、检查周期与按插件覆盖策略）定时检查 npm 最新版或触发系统引擎 `agy update`，仅执行 SemVer 升级并自动跳过已知失败版本防循环；解析三平台 sha512 锁定表后通过现有 `engines.ensure` / `engines.updateSystem` 通道平滑下发至在线及新上线设备，进行中的对话不受影响。
 
@@ -276,102 +261,29 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ---
 
-## 8. 分布式 Mesh 架构与 Zero-Hub 演进记录（`mesh.v1`）
+## 8. 分布式 Zero-Hub Mesh 架构终态（`mesh.v1`）
 
-> 本节按时间线记录架构从过渡期 Domain Authority 演进到纯 Zero-Hub 终态（§8.7）的各阶段设计；§8.1–§8.3 中涉及旧中心 `gateway` / `MtlsAuthorityBridge` 的部分为过渡期历史设计，均已于 §8.7 随 Zero-Hub 收敛彻底退役。
+自 2026-12-01 完成单轨 Zero-Hub 收敛后，中心化 `packages/gateway` 及旧 Hub 过渡桥接/迁移脚本均已彻底退役；所有设备运行对等 `broker` 节点，核心能力分层如下：
 
-2026-11-25 起引入 `mesh.v1` 分布式能力：过渡期保留轻量级 Domain Authority（运行于当时 `gateway` 进程内）负责身份签发与成员目录，数据面由设备间直连承载，每个入域节点均可按需热启停本地 Web 服务。
+### 8.1 对等节点、mTLS 与本地 Web BFF
 
-### 8.1 控制面与数据面职责划分
+- **无中心 CA 的 mTLS 与对等同步**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录直验身份与角色（`root` / `trusted` / `untrusted`），并复用 `workspace.sync` 帧完成 Eager Push、Anti-Entropy 与吊销即时断连。
+- **节点数据面与本地 Web**：
+  - 访问本机走进程内零拷贝 `LocalPeerSession`（`linkMode: 'local'`），访问域内其他设备走按需建立的 1 跳 mTLS 直连池 `MtlsPeerPool`（`linkMode: 'direct'`）。
+  - 本地 Web BFF（`@starhive/web-server`，制品打包自动内嵌 `web/`）支持不重启守护进程、不断开 tmux/PeerServer 的热启停（`current/main.mjs web {enable|disable|status|open}` 或 `GET/PUT /api/devices/:id/web-config`）；认证采用 NS1 单向 `scrypt-v1` 域管理员口令或本机 CLI 签发的 60s 一次性登录票据。
 
-- **Domain Authority（控制面，低频）**
-  - 私有 CA 签发/续签 30 天设备 mTLS 证书（`POST /api/certs/bootstrap`、`POST /api/certs/renew`，强制绑定 `URI:spiffe://starhive/device/<deviceId>` 与 `serverAuth,clientAuth`，忽略 CSR 扩展防伪造）。
-  - 使用独立 Ed25519 密钥（`<root>/state/authority/authority.key`）签发单调递增 `epoch` 的 `SignedPeerDirectory`（`GET /api/directory` + 控制面事件 `directory.sync`），内含在线节点地址、`revoked` 吊销表与管理员口令单向 `scrypt-v1` 校验器（绝不广播明文令牌）。
-  - 仍是全局 `AgentConfig`/Secrets、一次性入域码、设备吊销与签名制品仓库的唯一写入口。
-- **Device Node（数据面，P2P 直连）**
-  - 每个节点默认监听 mTLS Peer 服务（`:8445`，`requestCert: true, rejectUnauthorized: true`，强制核验对端证书 SPIFFE URI 与吊销表，支持多并发隔离 `PeerSession` 共享单例 `DeviceRuntime`）。
-  - 节点本地持久化自身项目清单（`<root>/state/projects.json`）与用量账本（`<root>/state/usage-ledger.jsonl`）；Tailnet ACL 放行 `tag:starhive-device -> tag:starhive-device:8445, tag:starhive-hub:8445`。
-  - 节点可按需开启本地 Web BFF（`@starhive/web-server`，默认关闭，监听 `127.0.0.1:8443` 或 Tailnet IP）：
-    - 访问本机设备走进程内零拷贝 `LocalPeerSession`（`linkMode: 'local'`）；
-    - 访问域内其他设备走按需建立的 1 跳 mTLS 直连池 `MtlsPeerPool`（`linkMode: 'direct'`，强制校验对端证书 SPIFFE URI 等于目标 `deviceId`）；
-    - Authority 临时离线时，本地 Web 凭缓存的 `directory.json` 与 `scrypt-v1` 校验器仍可正常登录并直连全部在线节点，仅全局管理写操作降级返回 `503 AUTHORITY_OFFLINE`。
+### 8.2 工作区共享状态、成员治理与直连自更新
 
-### 8.2 本地 Web 热启停与认证
+- **共享配置与加密 Secrets（NS2）**：`WorkspaceAgentConfigService` 将 `AgentConfig` 写入 NS2 `agent.config`，大文本与 Skill 附件走内容寻址 `WorkspaceBlobStore`，密钥以 `secret:<id>` 经 X25519 + AES-256-GCM 密封信封对等同步；任意节点收到变更后在本地解封并原子渲染隔离配置目录。
+- **去中心化成员与角色门控**：提供 `/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:deviceId/revoke}` 与 `workspace {status,members,invite,revoke,export-member,apply-bundle}` CLI；写操作严格执行双级信任门控（仅 `root` / `trusted` 可写，授予/吊销 `trusted` 与推进 `ConfigEpoch` 仅限 `root`，`untrusted` 一律返回 `403`）。
+- **节点直连自更新**：`BrokerDirectReleaseService` 从 NS2 `release.source` 读取发布源与加密 Token，对接 GitHub Releases API 校验更新；管理节点经 `broker.directUpdate` P2P RPC 触发目标节点直连下载、Ed25519 验签、SHA-256 校验、安全解压与 `exit(75)` 交由 launcher 原子切换。
 
-- **认证**：浏览器访问任意节点本地 Web 均使用统一域管理员口令（本地 `scrypt-v1` 校验，在线时同步向 Authority 换取独立管理员 Cookie 隔离权限，防止节点证书提权），或使用本机 CLI 生成 60 秒一次性登录链接。
-- **热启停（不重启守护进程、不断 tmux / PeerServer）**：
-  - CLI（经 `<root>/state/control.sock` `0600`）：
-    - `current/main.mjs web enable [--bind loopback|tailnet] [--port 8443]`
-    - `current/main.mjs web disable`
-    - `current/main.mjs web status`
-    - `current/main.mjs web open`（签发 `https://127.0.0.1:8443/#login_ticket=<60s单次票据>`）
-  - 远程 API / Web UI：`GET / PUT /api/devices/:id/web-config`（经 `node.webConfig.get|set` RPC），设备信息弹窗可直接切换。
-- **制品内嵌**：`scripts/build-release.mjs` 打包 `broker` 时自动内嵌 `packages/web/dist` 至 `web/` 目录，滚动升级 broker 即可具备本地 Web 能力。
+### 8.3 域内 Tailnet 网络策略（`tailnet-admin` 能力化）
 
-### 8.3 域内 Tailnet 网络策略与设备接口管理（2026-11-27 批准定稿）
+- **能力化下沉与单一事实源**：声明式策略编译器与连通性仿真位于 `@starhive/protocol`（`tailnetPolicyCompiler.ts`）；具备 Headscale 访问能力的 Broker 挂载 `BrokerTailnetPolicyService` 并宣告 `tailnet-admin` 能力，通过 `tailnet.policy.*` P2P RPC 管理策略，发布后同步至 NS2 `tailnet.policy`。
+- **防自锁基线与安全门禁**：`scripts/install-net.mjs policy migrate-db` 将 Headscale 迁至 `policy.mode: database`；编译期强制注入只读系统保护基线（4 个保留标签锁定、`mesh-p2p` `:8445`、`admin-guard` `*:*`、`relay-minimal` 仅 `icmp` 等），硬拦截危险子网路由并按活跃节点生成防自锁 `tests` 经 Headscale `check` 预检后才发布，支持漂移检测、历史回滚与连通性仿真。
 
-审批记录：2026-11-27 用户批准域内 Tailnet 网络策略管理工作台交互原型（原 `docs/design/tailnet-policy/prototype.html`），确认边界为「零公网暴露、仅管理入域设备、默认最小权限、同步收敛中继权限」；全栈实现与 Playwright 真机截图验收完成后，设计目录已按 `page-design-flow` 清理，定稿语义如下：
+### 8.4 全仓分层治理与静态守卫
 
-- **Headscale 控制面与权限收敛**：
-  - `scripts/install-net.mjs policy migrate-db` 支持将现有 Headscale 从 `policy.mode: file` 幂等迁移至 `policy.mode: database`（自动备份原 `acl.json`、切换 `config.yaml`、重启 headscale 并经 `checkPolicy` + `setPolicy` 导入数据库）。
-  - `renderAcl` 与 `TailnetPolicyService` 统一将 `tag:starhive-relay` 收敛为 `proto: "icmp"` 最小可见性规则（满足 `derper --verify-clients` 节点识别，阻止中继访问任意内网 TCP/UDP 业务端口）。
-- **单一事实源、防自锁基线与四道安全门禁**：
-  - 过渡期由旧中心 SQLite（Migration v14 `tailnet_policy_revisions`）与 `MtlsAuthorityBridge` 保存和代理策略修订；现行 Zero-Hub 终态已于 §8.4/§8.7 改为由具备 `tailnet-admin` 能力的节点执行并将策略模型同步至 Workspace NS2 `tailnet.policy`。
-  - 编译期强制注入只读系统保护基线（4 个系统身份标签锁定、`device -> hub:8443`、`device -> device/hub:8445`、`admin -> *:*`、`hub -> device:*`、`hub -> relay:10808`、`relay` ICMP 最小可见性），静态硬拦截与 `100.64.0.0/10` / `127.0.0.0/8` / `169.254.0.0/16` 等冲突的危险子网路由，并按活跃节点自动生成防自锁 `tests` 断言经 Headscale `POST /api/v1/policy/check` 预检后才执行 `PUT /api/v1/policy`、同步节点 `tags`（保留系统标签）与 `approved_routes`。
-  - 支持外部策略漂移检测（SHA-256 对比）、任意历史版本一键回滚及实时连通性仿真查询。
-- **Web 工作台与就地入口**：
-  - 主侧栏底部与设置页提供「网络策略」入口（独立懒加载 `NetworkPolicyView`），包含「设备与接口」「角色标签」「访问规则与基线」「子网与出口节点」「连通性测试」「编译预览与高级（Raw Append）」「发布历史」7 个子分区与底部草稿聚合发布流；兼容 Headscale `file` 只读模式降级横幅与迁移命令复制。
-  - `DeviceInfoDialog` 展示该设备的域内接口暴露与待审批路由摘要，并支持一键直达对应设备的策略详情。
-
-### 8.4 Zero-Hub 运行时接入与 `tailnet-admin` 能力化去 Hub（Phase 2A，2026-11-27）
-
-- **无中心 CA 的 mTLS 与 Zero-Hub 独立运行**：
-  - `packages/broker/src/workspace/runtime.ts` 与 `tls.ts` 将 `WorkspaceStore` / `WorkspaceSyncEngine` 正式接入 Broker 运行时；节点用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`PeerServer` 与 `MtlsPeerPool` 支持 Zero-Hub NS1 公钥直验与传统私有 CA 证书双模认证，并在现有 `:8445 /ws/peer` 上双向复用 `workspace.sync` 帧完成实时 Eager Push、周期性 Anti-Entropy 与吊销即时断连。
-  - `createBroker` 与 `starhive-broker run --zero-hub` 支持在无 `credentials.json` / `gatewayUrl` 环境下纯 Zero-Hub 独立启动，`LocalWebService` 由 NS1 `webAuth` 与 NS1+NS4 目录直接驱动；新增 `starhive-broker workspace init|status|invite|members|revoke` CLI 与 `control.sock` 热控制命令。
-- **Tailnet（Headscale）能力化下沉与管理角色强校验**：
-  - 声明式策略编译器与连通性仿真抽离至 `@starhive/protocol`（`tailnetPolicyCompiler.ts`）供 `broker` 与过渡期 `gateway` 共用；任意可访问 Headscale 的普通 Broker 挂载 `BrokerTailnetPolicyService` 并宣告 `tailnet-admin` 能力，提供 `tailnet.policy.*` P2P RPC。
-  - `@starhive/web-server` 收到 `/api/tailnet/policy*` 时优先经 `PeerRouter` 直调本机或在线 `tailnet-admin` 节点（仅集群无该能力节点时回退旧 `AuthorityBridge`）。
-  - **严格双级信任权限门控**：`GET /api/gateway` 暴露当前节点的 `workspace.role` / `canWrite`；仅 `root` / `trusted` 管理角色节点允许执行策略发布与回滚（在 Web UI、Web BFF 与 `tailnet-admin` 执行器三层同时强制拦截 `untrusted` 写请求），发布成功后将策略模型写入 Workspace NS2 `tailnet.policy` 供全网对等同步。
-  - Web「网络策略」取消「控制面 Hub」独立设备分组，所有工作区设备平等展示，弱化底层组网协调节点的中心化感知。
-
-### 8.5 剩余控制面能力迁离 Hub（Phase 2B，2026-11-27）
-
-- **Zero-Hub `AgentConfig` 与加密密钥对等同步**：
-  - 新增 `WorkspaceAgentConfigService`（`packages/broker/src/workspace/agentConfigService.ts`），将 `AgentConfig` 写入 Workspace NS2 `agent.config`，大文本与 Skill 附件直接复用内容寻址 `WorkspaceBlobStore`（`AgentConfigManager.requestBlob` 优先直读本机 `WorkspaceBlobStore`，脱离中心 Hub `agentConfig.blobGet`），密钥统一以 `secret:<id>` 单向 X25519 + AES-256-GCM 密封信封同步。
-  - 任意节点通过 `:8445` 收到 NS2 变更或完成启动后，自动在本地解封密钥并调用 `AgentConfigManager.apply` 原子渲染隔离配置目录，完全脱离 Hub 推送。
-  - 所有写接口（`PUT /api/agent-config`、`PUT/DELETE /api/agent-config/secrets/:id`、`POST /api/agent-config/skills/:id/files`）严格门控管理角色（仅 `root` / `trusted` 可写，`untrusted` 返回 `403` 且前端 `AgentConfigView` 自动切换只读）。
-- **去中心化工作区成员、角色与配对审批（REST + Web UI）**：
-  - `@starhive/protocol`（`workspaceRest.ts`）与 `@starhive/web-server`（`workspaceRoutes.ts`）提供 `/api/workspace/status`、`/api/workspace/invites`、`/api/workspace/join-requests/:id/approve|reject`、`/api/workspace/members/:deviceId/revoke` 及 Zero-Hub 模式 `DELETE /api/devices/:id`（映射为成员吊销与前向密钥轮换）。
-  - Web 设置页新增「工作区与角色」面板（`SettingsWorkspacePane`），支持展示当前节点角色与权威纪元、生成一次性入域邀请码、核对 6 位 SAS 验证码审批工作节点或 Trusted 管理员（授予/吊销管理角色仅限 Root）、吊销成员，并在 `untrusted` 节点自动呈现只读门禁。
-- **节点直连 GitHub Releases 检查与 Ed25519 验签自更新**：
-  - 新增 `BrokerDirectReleaseService`（`packages/broker/src/releases/directReleaseService.ts`），发布源配置存于 NS2 `release.source`（访问令牌走 NS2 加密 `secret:release.github_token`），直接对接 GitHub Releases API 拉取签名三件套元信息并计算节点 `updateAvailable`。
-  - 扩展 `broker.directUpdate` P2P RPC 与 `Updater.startDirect`，管理节点经 `POST /api/updates` 触发目标设备直连下载、Ed25519 验签、SHA-256 校验、严格解压与 `exit(75)` 交由 launcher 原子切换重启，目标侧 `PeerSession` 强制校验发起方为 `root` / `trusted` 管理角色。
-
-### 8.6 旧集群平滑迁移至 Zero-Hub 与 Hub 退役（Phase 3，2026-11-27）
-
-- **无损状态迁移引擎（`packages/broker/src/workspace/migration.ts`）**：
-  - `migrateHubToZeroHub` 只读解析旧 Hub `state/`（`gateway.db`、`admin-token` / `admin-auth-verifier.json`、`agent-config.json`、`agent-secrets.json`、`agent-blobs/`、`release-source.json`、`trust.json`、`headscale-api-key`），完整保留原有 `deviceId` 与 Web 登录口令：
-    - 将 `AgentConfig`、加密 Secrets、Blobs、最新 `tailnet_policy_revisions`、`release-source`（含加密 Token）与设备 `auto_update` 开关一次性写入 Root Workspace NS2 与 `WorkspaceBlobStore`；
-    - 将 `headscale-api-key` 从 `~/.local/share/starhive-hub/state/` 解耦迁至 `~/.local/share/starhive-net/headscale-api-key` 并写入 `state/tailnet-provider.json`，彻底切断 `tailnet-admin` 对旧 Hub 目录的依赖；
-    - 为集群其余未吊销设备按指定角色（`trusted` / `untrusted`）预签发永久身份、自动 Re-wrap 加密 Secrets 并输出 `0600` 自包含成员迁移包（`member-bundle-<deviceId>.json`）；24 词恢复短语独立落盘至 `state/workspace/recovery-phrase.txt`（`0600`，不打印明文）。
-  - Broker CLI 新增 `workspace apply-bundle <bundle.json> [--force] [--enable-web]` 与 `workspace export-member <deviceId> --out <file> [--role trusted|untrusted]`，支持 Linux / macOS / Windows 节点跨平台一键入域。
-- **生产滚动切换、退役与一键回滚（`scripts/migrate-to-zero-hub.mjs`）**：
-  - 所有子命令均支持 `--dry-run` 预演，且严格不触碰 `starhive-tmux.service`（会话 0 中断）：
-    1. `migrate`：构建 Root Workspace 与各成员迁移包（保持双模过渡，不中断现有服务）；
-    2. `apply-bundle`（或远端 `current/main.mjs workspace apply-bundle`）：向其他设备导入迁移包；
-    3. `switch-broker`：备份原 `starhive-broker.service` 与 `credentials.json` 至 `state/legacy-hub-backup/`，为 `ExecStart` 幂等注入 `--zero-hub` 并仅重启 `starhive-broker.service`；
-    4. `retire-hub`：校验四道安全门禁（Workspace 快照就绪、Broker 已切换 `--zero-hub` 且 `active`、Headscale 密钥已独立迁出）后停用并禁用 `starhive-hub.service`（保留 `starhive-headscale`、`starhive-net-front`、`starhive-net-tunnel@*` 与 `starhive-tmux`），并保留旧 `state/` 供随时回滚；
-    5. `rollback-hub`：应急恢复原 `starhive-broker.service` 与 `credentials.json` 并重新启用 `starhive-hub.service`。
-
-### 8.7 终态收敛：彻底退役 `packages/gateway` 与全仓分层治理（2026-12-01）
-
-- **单轨 Zero-Hub 架构落地**：
-  - 彻底删除过渡期中心包 `packages/gateway/`、旧 Hub 安装/迁移脚本（`scripts/install-hub.mjs`、`scripts/migrate-to-zero-hub.mjs`）及 `broker` / `web-server` 中的旧 Hub 双轨桥接代码（`MtlsAuthorityBridge`、`MeshCertManager`、`workspace/migration.ts`）。
-  - `controlFront.ts`（`net-front` 控制面入口）迁入 `packages/broker/src/tailnet/` 并通过 `broker` CLI `net-front` 子命令运行；`scripts/net/*` 独立为纯 ESM 模块，不再引用已退役的 `gateway` 源码。
-  - `scripts/dev-local.mjs` 切换为纯 Zero-Hub 本地启动（单 `broker` + 内嵌 `@starhive/web-server` + Vite 代理）。
-- **`@starhive/web-server` 模块化与协议补齐**：
-  - 拆分为 `http/`（LRU 静态资源缓存、压缩、`MultiHostListener` 退避重试）、`auth/`（`scrypt-v1` + 签名 Cookie）、`ui/`（完整 6 项特性门控、channel 防碰撞与断连清理的 `UiHub`）、`routes/`（设备、Tailnet、Workspace 控制器），并补齐单元测试。
-- **全仓分层治理与静态守卫**：
-  - 全仓 6 包及 `scripts/` 消除全部循环依赖并接入零依赖门禁 `pnpm check:cycles`（`scripts/check-cycles.mjs`）；
-  - `eslint.config.mjs` 强化跨包与包内单向分层规则，并将所有生产源码文件上限收紧至 **650 行**；
-  - `broker/src/chat/adapters/` 激活 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 4 大引擎适配器，并补齐 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。
+- 全仓 6 包及 `scripts/` 消除全部循环依赖并接入零依赖门禁 `pnpm check:cycles`；`eslint.config.mjs` 强制跨包与包内单向分层规则及生产源码文件 **650 行** 上限。
+- `broker/src/chat/adapters/` 复用 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 4 大引擎适配器，支持 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。

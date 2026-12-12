@@ -246,7 +246,6 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
         ].join('\n'),
         '/workspace/long-proj': `# 长记忆项目\n${longRule}`,
       },
-      archiveDigests: [],
     })
 
     // 必须透出第 2+ 行关键规则（如 agy），而不仅仅是第 1 行标题

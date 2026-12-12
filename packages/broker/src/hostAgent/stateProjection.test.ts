@@ -44,13 +44,11 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       scope,
       memory,
       projectMemories,
-      archiveDigests: beforeDigests,
     })
     const prefixAfter = buildLayer0SystemPrefix({
       scope,
       memory,
       projectMemories,
-      archiveDigests: afterDigests,
     })
 
     expect(prefixAfter).toBe(prefixBefore)

@@ -6,6 +6,7 @@ import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
   PROPOSAL_APPLY_ACTIONS,
+  getAgentPlugin,
   type ChatMode,
   type CronJob,
   type EngineName,
@@ -113,10 +114,13 @@ export function buildScoutPrompt(input: {
   dismissed: readonly DismissedFingerprintRecord[]
 }): string {
   const { job, gate, memory, dismissed } = input
+  const questionToolName = getAgentPlugin(job.action.engine).builtinSkillAdapter.questionToolName
+  const questionToolLabel =
+    questionToolName !== undefined ? `结构化提问工具（\`${questionToolName}\`）` : '引擎原生问题卡'
   const sections: string[] = [
     `# Starhive 定时任务：${job.name}`,
     `## 执行约定`,
-    `1. 本次任务以常规可读写任务权限在独立工作区运行；如在执行过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用结构化提问工具（\`ask_question\`）给出清晰选项卡片。`,
+    `1. 本次任务以常规可读写任务权限在独立工作区运行；如在执行过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用${questionToolLabel}给出清晰选项卡片。`,
     ...(job.action.mode === 'proposal'
       ? [
           `2. 仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案；若当前无值得提出的问题，返回空数组 []，切勿凑数。`,

@@ -23,7 +23,11 @@ import {
   mergeCompressionSpan,
   summarizeSpanWithLlm,
 } from './spanSummarizer.js'
-import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
+import {
+  buildLayer0SystemPrefix,
+  renderLayer2LiveStateBoard,
+  type HostAgentBotContext,
+} from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -48,6 +52,7 @@ export interface FinalizeTurnCompressionInput {
   loopToolCalls: readonly HostAgentToolCallInfo[]
   aborted: boolean
   signal: AbortSignal
+  botContext?: HostAgentBotContext
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
@@ -81,6 +86,7 @@ export async function finalizeTurnCompression(
     loopToolCalls,
     aborted,
     signal,
+    botContext,
     proxyEnv,
     fetchImpl,
     streamImpl,
@@ -141,7 +147,7 @@ export async function finalizeTurnCompression(
       scope,
       memory: latestMemory,
       projectMemories,
-      archiveDigests: latestDigests,
+      ...(botContext !== undefined ? { botContext } : {}),
     })
     const latestBoardText = renderLayer2LiveStateBoard({
       board: latestBoard,
@@ -185,6 +191,7 @@ export interface CompressDeviceHostDeps {
     sel?: HostAgentMetaRecord['modelSelection'],
   ) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   listToolSchemas?: () => readonly LlmToolDefinition[]
+  botContext?: HostAgentBotContext
   now: () => Date
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   buildSummary: (
@@ -269,7 +276,7 @@ export async function compressDeviceHostContextImpl(
       scope: DEVICE_HOST_SCOPE,
       memory,
       projectMemories,
-      archiveDigests: digests,
+      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     }),
     transcript: entries,
     compressions: deps.store.readCompressions(DEVICE_HOST_ID),

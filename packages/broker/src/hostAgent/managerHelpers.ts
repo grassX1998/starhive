@@ -29,6 +29,7 @@ import type { HostLlmFetch } from './llmClient.js'
 import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
+import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -66,6 +67,7 @@ export interface ManagerHelperDeps {
   broadcastDeviceState: () => Promise<void>
   runWithProposalLock: <T>(fn: () => Promise<T>) => Promise<T>
   listToolSchemas?: () => readonly LlmToolDefinition[]
+  botContext?: HostAgentBotContext
   getProxyEnv?: () => Promise<Record<string, string>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>

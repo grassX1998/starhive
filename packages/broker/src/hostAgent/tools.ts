@@ -40,13 +40,12 @@ export function buildHostControlTools(
   const tools: HostToolDefinition[] = [
     {
       name: 'list_tasks',
-      description:
-        '列出本机（含已追踪远端任务）或指定远端设备的活跃任务与待决策状态（可按 deviceId / projectPath 筛选）。',
+      description: '列出本机或指定远端设备的活跃任务。',
       inputSchema: {
         type: 'object',
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机（含已追踪远端任务）' },
-          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          projectPath: { type: 'string', description: '项目路径过滤' },
         },
         additionalProperties: false,
       },
@@ -61,13 +60,13 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description: '按需获取本机或指定远端设备单个任务的最新结论、Plan 进度、变更文件与失败 CI 检查。',
+      description: '获取单个任务详情（结论、Plan、变更文件、失败 CI）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标远端设备 ID，省略表示本机' },
-          chatId: { type: 'string', description: '任务 chatId' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          chatId: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -83,13 +82,12 @@ export function buildHostControlTools(
     },
     {
       name: 'list_pending_decisions',
-      description:
-        '列出本机（含已追踪远端任务）或指定远端设备当前阻塞在 ask_question 或 approval 的子任务问题与可选项。',
+      description: '列出阻塞在问题卡或审批的子任务待决策项。',
       inputSchema: {
         type: 'object',
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
-          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          projectPath: { type: 'string', description: '项目路径过滤' },
         },
         additionalProperties: false,
       },
@@ -104,11 +102,11 @@ export function buildHostControlTools(
     },
     {
       name: 'list_proposals',
-      description: '列出本机自动化提案（Proposal），可按 projectPath 与 status 过滤。',
+      description: '列出自动化提案。',
       inputSchema: {
         type: 'object',
         properties: {
-          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+          projectPath: { type: 'string' },
           status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'dispatched'] },
         },
         additionalProperties: false,
@@ -134,7 +132,7 @@ export function buildHostControlTools(
     },
     {
       name: 'get_proposal',
-      description: '读取指定提案的完整诊断上下文、修改方案与验证计划。',
+      description: '获取提案完整诊断与方案。',
       inputSchema: {
         type: 'object',
         required: ['proposalId'],
@@ -153,11 +151,11 @@ export function buildHostControlTools(
     },
     {
       name: 'list_crons',
-      description: '查看当前 Bot 归属的全部或指定项目的定时/事件触发任务与最近触发记录。',
+      description: '查看当前 Bot 归属的定时/事件任务与运行记录。',
       inputSchema: {
         type: 'object',
         properties: {
-          projectPath: { type: 'string', description: '可选：按项目路径过滤' },
+          projectPath: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -171,8 +169,7 @@ export function buildHostControlTools(
     },
     {
       name: 'upsert_cron',
-      description:
-        '新增或更新归属当前 Bot 的定时/事件触发任务（可通过 targetScope 或 projectPath 指定托管项目或设备级，按引擎默认可读写权限执行，支持 task / proposal / report_only 模式）。',
+      description: '新增或更新归属当前 Bot 的定时/事件任务。',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'promptTemplate'],
@@ -180,11 +177,11 @@ export function buildHostControlTools(
           id: { type: 'string' },
           targetScope: {
             type: 'object',
-            description: '{ kind:"project", projectPath } 或 { kind:"device" }',
+            description: '{ kind:"project", projectPath } | { kind:"device" }',
           },
           projectPath: {
             type: 'string',
-            description: '快捷参数：指定项目级定时任务的目标托管项目绝对路径（与 targetScope 二选一）',
+            description: '项目路径（与 targetScope 二选一）',
           },
           name: { type: 'string' },
           description: { type: 'string' },
@@ -192,18 +189,18 @@ export function buildHostControlTools(
           trigger: {
             type: 'object',
             description:
-              '{ kind:"schedule", expr:"0 3 * * *", timezone? } 或 { kind:"event", on:"ci_failed"|"task_merged" }',
+              '{ kind:"schedule", expr, timezone? } | { kind:"event", on:"ci_failed"|"task_merged" }',
           },
           requireGitChangesSinceLastRun: { type: 'boolean' },
           mode: {
             type: 'string',
             enum: ['task', 'proposal', 'report_only'],
-            description: '产出模式：task（直接执行任务）、proposal（沉淀提案待确认，默认）、report_only（仅汇报摘要）',
+            description: '默认 proposal',
           },
           engine: {
             type: 'string',
             enum: [...ENGINE_NAMES],
-            description: `可选：执行引擎（省略时默认 ${DEFAULT_ENGINE}）`,
+            description: `默认 ${DEFAULT_ENGINE}`,
           },
           model: { type: 'string' },
           promptTemplate: { type: 'string' },
@@ -282,7 +279,7 @@ export function buildHostControlTools(
     },
     {
       name: 'toggle_cron',
-      description: '启用或暂停当前 Bot 归属的指定定时任务。',
+      description: '启停指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId', 'enabled'],
@@ -303,7 +300,7 @@ export function buildHostControlTools(
     },
     {
       name: 'delete_cron',
-      description: '删除当前 Bot 归属的指定定时任务。',
+      description: '删除指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId'],
@@ -322,7 +319,7 @@ export function buildHostControlTools(
     },
     {
       name: 'run_cron_now',
-      description: '手动立即触发一次当前 Bot 归属的指定定时任务。',
+      description: '立即触发指定定时任务。',
       inputSchema: {
         type: 'object',
         required: ['jobId'],
@@ -341,11 +338,11 @@ export function buildHostControlTools(
     },
     {
       name: 'get_memory',
-      description: '读取设备全局长期记忆（省略 projectPath）或指定托管项目的专属记忆。',
+      description: '读取全局或指定项目长期记忆。',
       inputSchema: {
         type: 'object',
         properties: {
-          projectPath: { type: 'string', description: '可选：要读取的项目路径；省略读设备全局 memory.md' },
+          projectPath: { type: 'string', description: '项目路径（省略读全局）' },
         },
         additionalProperties: false,
       },
@@ -366,13 +363,12 @@ export function buildHostControlTools(
     },
     {
       name: 'update_memory',
-      description:
-        '更新长期记忆（≤2KB）：省略 projectPath 更新设备全局 memory.md，传入 projectPath 更新该项目专属记忆。',
+      description: '更新全局或项目长期记忆（≤2KB）。',
       inputSchema: {
         type: 'object',
         required: ['content'],
         properties: {
-          projectPath: { type: 'string', description: '可选：目标托管项目路径；省略更新设备全局记忆' },
+          projectPath: { type: 'string', description: '项目路径（省略写全局）' },
           content: { type: 'string' },
         },
         additionalProperties: false,
@@ -389,15 +385,14 @@ export function buildHostControlTools(
     },
     {
       name: 'compress_history',
-      description:
-        'DCP 区间压缩：将已完成阶段的消息区间 [startSeq..endSeq] 折叠为高密度技术摘要（必须满足 1 <= startSeq <= endSeq < 当前轮次 seq，摘要至少 20 字）。',
+      description: '折叠已完成区间 [startSeq..endSeq] 为摘要（1<=startSeq<=endSeq<当前seq，≥20字）。',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq', 'summary'],
         properties: {
-          startSeq: { type: 'number', description: '起始消息序号（见历史消息 [seq:N] 标记）' },
-          endSeq: { type: 'number', description: '结束消息序号（必须严格小于当前轮次 seq）' },
-          summary: { type: 'string', description: '包含关键结论、决策、ID 与未决事项的高密度摘要' },
+          startSeq: { type: 'number' },
+          endSeq: { type: 'number' },
+          summary: { type: 'string', description: '关键结论、决策、ID 与未决事项' },
         },
         additionalProperties: false,
       },
@@ -460,13 +455,13 @@ export function buildHostControlTools(
     },
     {
       name: 'read_history',
-      description: '按消息序号区间 [startSeq..endSeq] 从磁盘完整 transcript 读取被折叠/压缩的原始对话明细。',
+      description: '按 [startSeq..endSeq] 读取原始对话明细。',
       inputSchema: {
         type: 'object',
         required: ['startSeq', 'endSeq'],
         properties: {
-          startSeq: { type: 'number', description: '起始消息序号（>= 1）' },
-          endSeq: { type: 'number', description: '结束消息序号（>= startSeq）' },
+          startSeq: { type: 'number' },
+          endSeq: { type: 'number' },
         },
         additionalProperties: false,
       },
@@ -493,14 +488,13 @@ export function buildHostControlTools(
     },
     {
       name: 'search_history',
-      description:
-        '按关键词（支持中文子串与多词相关性打分，覆盖正文与工具调用，及可选 projectPath）从磁盘 transcript 与迁移归档检索精简命中片段。',
+      description: '按关键词检索历史对话与归档片段。',
       inputSchema: {
         type: 'object',
         required: ['query'],
         properties: {
           query: { type: 'string' },
-          projectPath: { type: 'string', description: '可选：限定按项目路径过滤' },
+          projectPath: { type: 'string' },
           limit: { type: 'number' },
         },
         additionalProperties: false,
@@ -544,12 +538,11 @@ export function buildHostControlTools(
   if (backend.listDevices !== undefined) {
     tools.push({
       name: 'list_devices',
-      description:
-        '列出当前集群内所有计算节点（含本机与远端）的在线态、角色权限、支持引擎及活跃/阻塞任务数。',
+      description: '列出集群计算节点状态、角色、引擎及任务统计。',
       inputSchema: {
         type: 'object',
         properties: {
-          includeOffline: { type: 'boolean', description: '是否包含离线设备，默认 true' },
+          includeOffline: { type: 'boolean', description: '含离线节点（默认 true）' },
         },
         additionalProperties: false,
       },
@@ -566,18 +559,14 @@ export function buildHostControlTools(
   if (options.isRemoteDelegatedTurn !== true && backend.delegateToRemoteHost !== undefined) {
     tools.push({
       name: 'delegate_to_remote_host',
-      description:
-        '将需要结合远端项目记忆/提案闭环的复杂编排需求委托给远端设备的单机 Host Agent 自治执行（简单查状态/创任务/停任务优先直接用带 deviceId 的 Task 工具）。',
+      description: '将需远端记忆/多步自治编排的需求委托给远端 Host Agent。',
       inputSchema: {
         type: 'object',
         required: ['deviceId', 'instruction'],
         properties: {
-          deviceId: { type: 'string', description: '目标远端设备 ID' },
-          projectPath: {
-            type: 'string',
-            description: '可选：聚焦远端指定托管项目路径作为委托上下文',
-          },
-          instruction: { type: 'string', description: '清晰的自包含委托需求说明' },
+          deviceId: { type: 'string' },
+          projectPath: { type: 'string', description: '聚焦项目路径' },
+          instruction: { type: 'string', description: '自包含委托说明' },
         },
         additionalProperties: false,
       },
