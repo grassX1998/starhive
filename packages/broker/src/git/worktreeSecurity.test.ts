@@ -7,6 +7,8 @@ import { promisify } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { buildGitEnv, buildSafeGitArgs, GitError, SAFE_GIT_CONFIG_ARGS } from './env.js'
+import { KeyedLock } from '../shared/keyedLock.js'
+import { createGitLocalOps } from './localOps.js'
 import { createGitManager } from './runner.js'
 import { isValidGitRefName, sanitizeWorktreeSlug } from './worktree.js'
 import { createGitWorktreeOps } from './worktreeOps.js'
@@ -425,5 +427,119 @@ describe('Git injection prevention, concurrent FETCH_HEAD, and worktree rollback
     await expect(
       gitMgr.worktreeCreate({ root: repo, baseRef: 'main', branch: 'task/escape', fetchRemote: false }),
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+  })
+
+  it('serializes mergeLocal, initProject and worktreeCreate on the same resolveRepoLockKey (.git dir)', async () => {
+    const base = await mkdtemp(join(tmpdir(), 'starhive-git-lock-key-'))
+    dirs.push(base)
+    const repo = join(base, 'repo')
+    const worktreesDir = join(base, 'worktrees')
+    await initRepo(repo, 'main')
+
+    const gitMgr = createGitManager({ home: base, worktreesDir })
+    const wt1 = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      branch: 'task/merge-me',
+      fetchRemote: false,
+    })
+    await writeFile(join(wt1.path, 'feature.txt'), 'feat\n', 'utf8')
+    await git(wt1.path, ['add', 'feature.txt'])
+    await git(wt1.path, ['commit', '-q', '-m', 'feature commit'])
+
+    const realExecWithStatus = async (root: string, args: string[]) => {
+      try {
+        const { stdout, stderr } = await execFileAsync('git', args, {
+          cwd: root,
+          encoding: 'buffer',
+        })
+        return { stdout, stderr: stderr.toString('utf8'), exitCode: 0 }
+      } catch (error) {
+        const err = error as { stdout?: Buffer; stderr?: Buffer; code?: number }
+        return {
+          stdout: err.stdout ?? Buffer.alloc(0),
+          stderr: err.stderr?.toString('utf8') ?? '',
+          exitCode: typeof err.code === 'number' ? err.code : 1,
+        }
+      }
+    }
+    const realExec = async (root: string, args: string[]) => {
+      const res = await realExecWithStatus(root, args)
+      if (res.exitCode !== 0) throw new Error(res.stderr || `git failed: ${args.join(' ')}`)
+      return { stdout: res.stdout, stderr: res.stderr }
+    }
+
+    const commonGitDir = join(repo, '.git')
+    const sharedLock = new KeyedLock()
+    const observedKeys: string[] = []
+    let active = 0
+    let maxConcurrent = 0
+    const serialize = async <T>(key: string, task: () => Promise<T>): Promise<T> => {
+      observedKeys.push(key)
+      return sharedLock.run(key, async () => {
+        active += 1
+        maxConcurrent = Math.max(maxConcurrent, active)
+        try {
+          await new Promise(r => setTimeout(r, 20))
+          return await task()
+        } finally {
+          active -= 1
+        }
+      })
+    }
+
+    const resolveRepoLockKey = async () => commonGitDir
+    const localOps = createGitLocalOps({
+      home: base,
+      platform: process.platform,
+      resolveRoot: p => p,
+      resolveRepoTopLevel: async () => repo,
+      resolveRepoLockKey,
+      serialize,
+      execGit: realExec,
+      execGitWithStatus: realExecWithStatus,
+      readStatus: async () => ({ branch: 'main', changes: [] }),
+      remoteInfo: async () => ({ remotes: [] }),
+      isGitInstalled: async () => true,
+    })
+    const worktreeOps = createGitWorktreeOps({
+      env: process.env,
+      worktreesDir,
+      writeTimeoutMs: 15_000,
+      fetchTimeoutMs: 15_000,
+      resolveRoot: p => p,
+      resolveRepoTopLevel: async () => repo,
+      resolveRepoLockKey,
+      serialize,
+      execGit: realExec,
+      execGitWithStatus: realExecWithStatus,
+      runRead: async (root, args) => (await realExec(root, args)).stdout.toString('utf8'),
+      runWrite: async (root, args) => {
+        await serialize(await resolveRepoLockKey(), async () => {
+          await realExec(root, args)
+        })
+      },
+    })
+
+    const [mergeRes, wt2] = await Promise.all([
+      localOps.mergeLocal({
+        repoRoot: repo,
+        worktreePath: wt1.path,
+        branch: 'task/merge-me',
+        baseBranch: 'main',
+        strategy: 'ff-only',
+      }),
+      worktreeOps.worktreeCreate({
+        root: repo,
+        baseRef: 'main',
+        branch: 'task/concurrent-wt',
+        fetchRemote: false,
+      }),
+    ])
+    expect(mergeRes.merged).toBe(true)
+    expect(wt2.branch).toBe('task/concurrent-wt')
+    expect(maxConcurrent).toBe(1)
+    expect(observedKeys.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(observedKeys)).toEqual(new Set([commonGitDir]))
   })
 })
