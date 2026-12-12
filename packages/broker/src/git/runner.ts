@@ -260,8 +260,9 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     return repoLocks.run(root, task)
   }
 
-  function runWrite(root: string, args: string[]): Promise<void> {
-    return serialize(root, async () => {
+  async function runWrite(root: string, args: string[]): Promise<void> {
+    const lockKey = await resolveRepoLockKey(root)
+    return serialize(lockKey, async () => {
       await execGit(root, args, { write: true })
     })
   }
@@ -579,6 +580,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     platform,
     resolveRoot,
     resolveRepoTopLevel,
+    resolveRepoLockKey,
     serialize,
     execGit,
     execGitWithStatus,

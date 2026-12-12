@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, open, readFile, rm, stat, unlink } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
@@ -53,24 +53,39 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-async function withLeaseFileLock<T>(targetPath: string, action: () => Promise<T>): Promise<T> {
+export interface LeaseLockOptions {
+  timeoutMs?: number
+  staleMs?: number
+}
+
+export async function withLeaseFileLock<T>(
+  targetPath: string,
+  action: () => Promise<T>,
+  options: LeaseLockOptions = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? LEASE_LOCK_TIMEOUT_MS
+  const staleMs = options.staleMs ?? LEASE_LOCK_STALE_MS
   return leaseMemLock.run(targetPath, async () => {
     await mkdir(join(targetPath, '..'), { recursive: true })
     const lockPath = `${targetPath}.lock`
-    const deadline = Date.now() + LEASE_LOCK_TIMEOUT_MS
+    const deadline = Date.now() + timeoutMs
+    const ownerToken = `${process.pid}:${randomUUID()}`
     let acquired = false
     while (!acquired) {
       try {
         const fh = await open(lockPath, 'wx', 0o600)
         try {
-          await fh.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }), 'utf8')
+          await fh.writeFile(
+            JSON.stringify({ pid: process.pid, ownerToken, createdAt: Date.now() }),
+            'utf8',
+          )
         } finally {
           await fh.close()
         }
         acquired = true
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
-        // 清理陈旧锁（进程已死或超时）
+        // 清理陈旧锁（仅限已死亡 PID，或损坏/无有效 PID 且超时的锁；禁止强制 unlink 仍存活 PID 的锁）
         const stale = await (async () => {
           try {
             const [info, raw] = await Promise.all([stat(lockPath), readFile(lockPath, 'utf8')])
@@ -78,16 +93,15 @@ async function withLeaseFileLock<T>(targetPath: string, action: () => Promise<T>
               const parsed = JSON.parse(raw) as { pid?: unknown }
               if (
                 typeof parsed.pid === 'number' &&
-                parsed.pid > 0 &&
-                parsed.pid !== process.pid &&
-                !isPidAlive(parsed.pid)
+                Number.isSafeInteger(parsed.pid) &&
+                parsed.pid > 0
               ) {
-                return true
+                return parsed.pid !== process.pid && !isPidAlive(parsed.pid)
               }
             } catch {
-              // ignore half-written lock
+              // ignore half-written lock, fall back to mtime check
             }
-            return Date.now() - info.mtimeMs >= LEASE_LOCK_STALE_MS
+            return Date.now() - info.mtimeMs >= staleMs
           } catch {
             return false
           }
@@ -97,8 +111,7 @@ async function withLeaseFileLock<T>(targetPath: string, action: () => Promise<T>
           continue
         }
         if (Date.now() >= deadline) {
-          await unlink(lockPath).catch(() => {})
-          continue
+          throw new Error(`timed out acquiring workspace lease lock: ${lockPath}`)
         }
         await new Promise(r => setTimeout(r, 25))
       }
@@ -106,7 +119,15 @@ async function withLeaseFileLock<T>(targetPath: string, action: () => Promise<T>
     try {
       return await action()
     } finally {
-      await unlink(lockPath).catch(() => {})
+      try {
+        const raw = await readFile(lockPath, 'utf8')
+        const parsed = JSON.parse(raw) as { ownerToken?: unknown }
+        if (parsed.ownerToken === ownerToken) {
+          await unlink(lockPath).catch(() => {})
+        }
+      } catch {
+        // 锁已被释放或不可读时不再强制删除
+      }
     }
   })
 }
@@ -263,17 +284,17 @@ export async function listActiveInplaceHolders(
   projectPath: string,
 ): Promise<ProjectActiveInplaceTask[]> {
   const filePath = leaseFilePath(root, projectPath)
-  const existing = await readLeaseFile(filePath)
-  if (existing === null || existing.holders.length === 0) return []
-  const { alive, activeDetails, changed } = await pruneDeadHolders(root, existing.holders)
-  if (changed) {
-    await withLeaseFileLock(filePath, async () => {
+  return withLeaseFileLock(filePath, async () => {
+    const existing = await readLeaseFile(filePath)
+    if (existing === null || existing.holders.length === 0) return []
+    const { alive, activeDetails, changed } = await pruneDeadHolders(root, existing.holders)
+    if (changed) {
       if (alive.length === 0) {
         await rm(filePath, { force: true }).catch(() => {})
       } else {
         await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: alive })
       }
-    }).catch(() => {})
-  }
-  return activeDetails
+    }
+    return activeDetails
+  })
 }

@@ -436,6 +436,32 @@ describe('fs.reset 清理未提交上传', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('同 uploadId 同 offset 并发 writeChunk 拒绝重叠写入且不损坏校验和', async () => {
+    const dir = await newDir()
+    const target = join(dir, 'concurrent.txt')
+    const { manager } = createHarness(dir)
+    const { uploadId } = await manager.writeBegin({
+      path: target,
+      size: 10,
+      baseSha256: null,
+    })
+
+    const results = await Promise.allSettled([
+      manager.writeChunk({ uploadId, offset: 0, data: b64('hello') }),
+      manager.writeChunk({ uploadId, offset: 0, data: b64('hello') }),
+    ])
+    const fulfilled = results.filter(r => r.status === 'fulfilled')
+    const rejected = results.filter(r => r.status === 'rejected')
+    expect(fulfilled).toHaveLength(1)
+    expect(rejected).toHaveLength(1)
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({ code: 'CONFLICT' })
+
+    await manager.writeChunk({ uploadId, offset: 5, data: b64('world') })
+    const committed = await manager.writeCommit({ uploadId })
+    expect(committed.sha256).toBe(sha256('helloworld'))
+    expect(await readFile(target, 'utf8')).toBe('helloworld')
+  })
 })
 
 describe('fs.rename / fs.delete 阻断敏感目录祖先逃逸', () => {

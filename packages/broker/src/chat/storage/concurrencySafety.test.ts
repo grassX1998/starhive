@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -29,6 +29,11 @@ import {
 } from '../managerParts/hostRuntimeDelivery.js'
 import { createChatRuntime } from '../managerParts/replay.js'
 import { acquireMetaFileLock } from './meta-store.js'
+import {
+  acquireInplaceLease,
+  listActiveInplaceHolders,
+  withLeaseFileLock,
+} from './workspaceLease.js'
 
 const CHAT_ID = 'feed01234567'
 
@@ -272,6 +277,67 @@ describe('Batch 2: readChatLog 只读安全、跨进程文件锁与 host 恢复�
       expect(afterRecovery.events[1]?.event.type).toBe('tool_call')
       expect(emitted).toHaveLength(1)
       expect((await readChatMeta(root, CHAT_ID))?.hostInstances[0]?.endedAt).toBeDefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('workspaceLease: listActiveInplaceHolders 与 acquireInplaceLease 并发交错不丢失新租约，锁超时不删活锁', async () => {
+    const root = await newRoot()
+    try {
+      const projectPath = join(root, 'proj')
+      const deadId = 'dead00000001'
+      const liveId = 'live00000002'
+
+      // 预置一个已归档的过期租约持有者，以及一个待申请的合法 task
+      await writeChatMeta(root, makeMeta({ chatId: deadId, kind: 'task', archived: true }))
+      await writeChatMeta(root, makeMeta({ chatId: liveId, kind: 'task', title: 'live task' }))
+      // 先以未归档状态写入 lease，再标记为 archived 模拟历史残留
+      await writeChatMeta(root, makeMeta({ chatId: deadId, kind: 'task', archived: false }))
+      const firstLease = await acquireInplaceLease(root, projectPath, deadId)
+      expect(firstLease.acquired).toBe(true)
+      await writeChatMeta(root, makeMeta({ chatId: deadId, kind: 'task', archived: true }))
+
+      // 并发交错执行 listActiveInplaceHolders（触发过期清理）与 acquireInplaceLease（写入新租约）
+      const [, acquireRes] = await Promise.all([
+        listActiveInplaceHolders(root, projectPath),
+        acquireInplaceLease(root, projectPath, liveId),
+      ])
+      expect(acquireRes.acquired).toBe(true)
+
+      const holdersAfter = await listActiveInplaceHolders(root, projectPath)
+      expect(holdersAfter.map(h => h.chatId)).toEqual([liveId])
+
+      // withLeaseFileLock 超时返回明确错误，且禁止强制 unlink 仍存活 PID 持有的锁（即便 mtime 已过 staleMs）
+      const targetPath = join(root, 'state', 'workspace-locks', 'timeout-check.json')
+      const lockPath = `${targetPath}.lock`
+      const alivePayload = JSON.stringify({
+        pid: process.ppid,
+        ownerToken: 'alive-other',
+        createdAt: 1,
+      })
+      await withLeaseFileLock(targetPath, async () => undefined)
+      await writeFile(lockPath, alivePayload, { mode: 0o600 })
+      const oldDate = new Date(Date.now() - 60_000)
+      await utimes(lockPath, oldDate, oldDate)
+
+      await expect(
+        withLeaseFileLock(targetPath, async () => 'should-not-run', {
+          timeoutMs: 80,
+          staleMs: 10,
+        }),
+      ).rejects.toThrow(/timed out acquiring workspace lease lock/)
+      expect(await readFile(lockPath, 'utf8')).toBe(alivePayload)
+
+      // 已死亡 PID 的陈旧锁可被正常回收
+      await writeFile(
+        lockPath,
+        JSON.stringify({ pid: 999_999_999, ownerToken: 'dead-holder', createdAt: 1 }),
+        { mode: 0o600 },
+      )
+      await expect(
+        withLeaseFileLock(targetPath, async () => 'reclaimed', { timeoutMs: 500, staleMs: 10 }),
+      ).resolves.toBe('reclaimed')
     } finally {
       await rm(root, { recursive: true, force: true })
     }

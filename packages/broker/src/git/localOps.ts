@@ -17,6 +17,7 @@ export interface GitLocalOpsDeps {
   platform: NodeJS.Platform
   resolveRoot: (input: string) => string
   resolveRepoTopLevel: (root: string) => Promise<string>
+  resolveRepoLockKey: (root: string) => Promise<string>
   serialize: <T>(root: string, task: () => Promise<T>) => Promise<T>
   execGit: (
     root: string,
@@ -193,7 +194,8 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
       throw new GitError('BAD_REQUEST', `非法初始分支名：${branch}`)
     }
 
-    return deps.serialize(projectPath, async () => {
+    const lockKey = await deps.resolveRepoLockKey(projectPath)
+    return deps.serialize(lockKey, async () => {
       const current = await inspectDirectory(projectPath)
       let initialized = false
       let repoRoot = projectPath
@@ -277,10 +279,11 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
       throw new GitError('BAD_REQUEST', '非法分支名')
     }
     const repoRoot = await deps.resolveRepoTopLevel(deps.resolveRoot(input.repoRoot))
+    const lockKey = await deps.resolveRepoLockKey(repoRoot)
     const worktreePath = deps.resolveRoot(input.worktreePath)
     const strategy: TaskLocalMergeStrategy = input.strategy ?? 'ff-only'
 
-    return deps.serialize(repoRoot, async () => {
+    return deps.serialize(lockKey, async () => {
       const wtExists = await stat(worktreePath)
         .then(s => s.isDirectory())
         .catch(() => false)
