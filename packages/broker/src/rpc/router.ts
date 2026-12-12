@@ -98,6 +98,7 @@ export interface BrokerDispatchContext {
   logger: Logger
   negotiated: readonly BrokerFeature[]
   peer?: { deviceId: string; role: PeerEffectiveRole; isLocal?: boolean }
+  isProjectAllowed?: (projectPath: string) => boolean
   chatCapable: boolean
   exec: ExecManager
   tmux: TmuxManager
@@ -561,10 +562,8 @@ export async function dispatchBrokerRequest(
         if (frame.op === 'chat.list') {
           const list = result as ChatListResponse
           const hasV3 = ctx.hasFeature('chat.v3')
-          return {
-            ...list,
-            chats: list.chats.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)),
-          }
+          const visible = ctx.isProjectAllowed ? list.chats.filter(s => ctx.isProjectAllowed!(s.projectPath ?? s.cwd)) : list.chats
+          return { ...list, chats: visible.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)) }
         }
         if (frame.op === 'chat.subscribe') {
           const sub = result as ChatSubscribeResponse
@@ -623,7 +622,7 @@ export async function dispatchBrokerRequest(
       }
       if (frame.op === 'bot.rpc') {
         if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.rpc requires bot.v1')
-        return ctx.botManager.dispatchBotRpc(frame.body.botId, frame.body.action, frame.body.payload)
+        return ctx.botManager.dispatchBotRpc(frame.body.botId, frame.body.action, frame.body.payload, ctx.peer)
       }
       if (frame.op === 'bot.summaries') {
         if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.summaries requires bot.v1')
