@@ -7,10 +7,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { BotsApi } from '../../api/bots'
+import type { ApiClient } from '../../api/client'
 import { makeDevice } from '../../test/fixtures'
+import { BotEditorModal } from './BotEditorModal'
 import { FlowDraftCard } from './FlowDraftCard'
 import { FlowPanel } from './FlowPanel'
 import { StarhiveOnboardingCards } from './OnboardingCards'
+import { SessionReviewCards } from './SessionReviewCards'
 
 describe('Phase 3 & Phase 4 Bot UI components', () => {
   it('FlowDraftCard enables drafted flow on one click', async () => {
@@ -194,5 +197,106 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getAllByTestId('onboarding-dismiss-btn')[1]!)
     expect(window.localStorage.getItem('starhive.v2.onboardingDismissed')).toBe('1')
+  })
+
+  it('SessionReviewCards 展示 memory.md 内联 Diff 并支持一键采纳与忽略状态', async () => {
+    const onResolve = vi.fn().mockResolvedValue(true)
+    render(
+      <SessionReviewCards
+        suggestions={[
+          {
+            kind: 'memory_update',
+            title: '沉淀发布前检查规范',
+            rationale: '多次强调发布前跑 verify',
+            memoryAddition: '- 发布前必须运行 pnpm verify',
+            fingerprint: 'fp-mem-1',
+            status: 'pending',
+          },
+          {
+            kind: 'memory_update',
+            title: '已忽略建议',
+            rationale: '旧建议',
+            memoryAddition: '- 忽略项',
+            fingerprint: 'fp-mem-2',
+            status: 'dismissed',
+          },
+        ]}
+        currentMemory="# 现有记忆\n- 禁止模糊杀进程"
+        onResolveSuggestion={onResolve}
+      />,
+    )
+
+    expect(screen.getAllByTestId('review-memory-diff')[0]).toHaveTextContent('+ - 发布前必须运行 pnpm verify')
+    expect(screen.getByTestId('review-status-fp-mem-2')).toHaveTextContent('已忽略')
+    fireEvent.click(screen.getByTestId('review-apply-fp-mem-1'))
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith('fp-mem-1', 'apply')
+    })
+    fireEvent.click(screen.getByTestId('review-dismiss-fp-mem-1'))
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith('fp-mem-1', 'dismiss')
+    })
+  })
+
+  it('StarhiveOnboardingCards 整合 3 步就绪检查与一键导入本机配置，且 BotEditorModal 无工程术语', async () => {
+    const api = {
+      getAgentConfig: vi.fn().mockResolvedValue({ config: { rev: 3 } }),
+      scanAgentConfigImport: vi.fn().mockResolvedValue({
+        scanId: 'scan-1',
+        model: { provider: 'openai' },
+        skills: [],
+        mcp: [],
+        agents: [],
+      }),
+      applyAgentConfigImport: vi.fn().mockResolvedValue({ ok: true }),
+    } as unknown as ApiClient
+    const onToast = vi.fn()
+    const devices: DeviceSummary[] = [
+      makeDevice({
+        deviceId: 'root-node',
+        hostname: 'MyMac',
+        status: 'online',
+        engines: {
+          claude: { status: 'missing' },
+          codex: { status: 'missing' },
+          opencode: { status: 'missing' },
+        },
+      }),
+    ]
+
+    render(
+      <StarhiveOnboardingCards
+        api={api}
+        botsApi={{} as BotsApi}
+        rootDeviceId="root-node"
+        devices={devices}
+        projects={[]}
+        dismissed={false}
+        canWrite={true}
+        onToast={onToast}
+      />,
+    )
+
+    expect(screen.getByTestId('onboarding-readiness-checklist')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('onboarding-import-local-config'))
+    await waitFor(() => {
+      expect(api.applyAgentConfigImport).toHaveBeenCalledTimes(1)
+      expect(onToast).toHaveBeenCalledWith('已一键导入本机配置')
+    })
+
+    render(
+      <BotEditorModal
+        allBots={[]}
+        tags={{ version: 1, deviceTags: {}, projectTags: {} }}
+        devices={devices}
+        projects={[]}
+        onSubmit={vi.fn().mockResolvedValue(undefined)}
+        onClose={vi.fn()}
+      />,
+    )
+    const modalText = screen.getByTestId('bot-editor-modal').textContent ?? ''
+    expect(modalText).not.toContain('hostDeviceId')
+    expect(modalText).not.toContain('NS2')
+    expect(modalText).not.toContain('Layer 0')
   })
 })

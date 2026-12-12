@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { ApiError, ApiTransport } from '../api/transport'
@@ -131,5 +131,32 @@ describe('ToastList 视觉级别与图标区分', () => {
     const statuses = screen.getAllByRole('status')
     expect(statuses[0]).toHaveAttribute('data-tone', 'success')
     expect(statuses[1]).toHaveAttribute('data-tone', 'warn')
+  })
+
+  it('ToastList 限制最多显示 3 条并提供关闭按钮', () => {
+    const onDismiss = vi.fn()
+    render(
+      <ToastList
+        toasts={[
+          { id: 1, message: '第 1 条提示' },
+          { id: 2, message: '第 2 条提示' },
+          { id: 3, message: '第 3 条提示' },
+          { id: 4, message: '第 4 条提示' },
+          { id: 5, message: '第 5 条提示' },
+        ]}
+        onDismiss={onDismiss}
+      />,
+    )
+
+    expect(screen.queryByText('第 1 条提示')).toBeNull()
+    expect(screen.queryByText('第 2 条提示')).toBeNull()
+    expect(screen.getByText('第 3 条提示')).toBeTruthy()
+    expect(screen.getByText('第 4 条提示')).toBeTruthy()
+    expect(screen.getByText('第 5 条提示')).toBeTruthy()
+
+    const closeBtns = screen.getAllByTestId('toast-dismiss-btn')
+    expect(closeBtns).toHaveLength(3)
+    fireEvent.click(closeBtns[2]!)
+    expect(onDismiss).toHaveBeenCalledWith(5)
   })
 })

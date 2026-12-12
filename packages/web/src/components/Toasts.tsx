@@ -4,6 +4,8 @@ import { Icon } from '../icons'
 import { OverlayPortal } from '../layout'
 import type { Toast, ToastTone } from '../state/appState'
 
+export const MAX_VISIBLE_TOASTS = 3
+
 const ERROR_TOAST_RE =
   /失败|没有[^，。；！]*成功|未能|保存未完成|无法|不可用|错误|异常|被拒绝|无权|没有权限|已过期|不兼容|找不到|超时|已离线|设备离线|当前离线|参数有误|过大|过于频繁|需要更新|未找到/
 const WARN_TOAST_RE =
@@ -57,6 +59,16 @@ function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }
           {toast.actionLabel}
         </button>
       )}
+      <button
+        type="button"
+        className="ibtn"
+        aria-label="关闭提示"
+        data-testid="toast-dismiss-btn"
+        style={{ padding: '2px 4px', marginLeft: 4, lineHeight: 1 }}
+        onClick={onDismiss}
+      >
+        ×
+      </button>
     </div>
   )
 }
@@ -68,10 +80,11 @@ export function ToastList({
   toasts: Toast[]
   onDismiss: (id: number) => void
 }): ReactNode {
+  const visible = toasts.slice(-MAX_VISIBLE_TOASTS)
   return (
     <OverlayPortal>
       <div className="toasts" aria-live="polite">
-        {toasts.map(toast => (
+        {visible.map(toast => (
           <ToastItem key={toast.id} toast={toast} onDismiss={() => onDismiss(toast.id)} />
         ))}
       </div>

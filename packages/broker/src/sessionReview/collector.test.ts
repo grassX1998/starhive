@@ -259,4 +259,50 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     // 与直接调用 evaluateSignalGate 结果完全一致
     expect(evaluateSignalGate(res.digest!)).toEqual(res.signalGate)
   })
+
+  it('扫描 state/bots/*/agent/ 与 meta.cronScout===true，并触发 dcp_llm_fallback / stale_decision_nag / memory_underutilized 信号', () => {
+    const root = makeTempRoot()
+    // 1. cronScout chat 应被识别为 cron chat，挂起的 approval_req 触发 cron_approval_blocked
+    const chatDir = join(root, 'state', 'chats', 'c-scout-1')
+    writeJson(join(chatDir, 'meta.json'), {
+      updatedAt: '2026-12-11T08:00:00.000Z',
+      closedAt: '2026-12-11T08:05:00.000Z',
+      cronScout: true,
+      title: '巡检报告',
+    })
+    writeJsonl(join(chatDir, 'events.jsonl'), [
+      { event: { type: 'approval_req', requestId: 'req-scout-1' } },
+    ])
+
+    // 2. state/bots/<botDir>/agent/device-self 应通过物理白名单并被采集
+    const botAgentDir = join(root, 'state', 'bots', 'bot_starhive-12345678', 'agent', 'device-self')
+    expect(isAllowedReviewPath(root, join(botAgentDir, 'transcript.jsonl'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(botAgentDir, 'memory.md'))).toBe(true)
+    writeJson(join(botAgentDir, 'meta.json'), { lastSeq: 120 })
+    writeJsonl(join(botAgentDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:01:00.000Z' },
+      { seq: 3, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:02:00.000Z' },
+    ])
+    writeJson(join(botAgentDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 20, summary: '用户诉求/决策：[#1] 测试降级摘要', source: 'deterministic' },
+      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要' },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const chatHit = res.highSignal.find(item => item.digest.refId === 'c-scout-1')
+    expect(chatHit).toBeDefined()
+    expect(chatHit!.gate.signals.some(s => s.kind === 'cron_approval_blocked')).toBe(true)
+
+    const botHit = res.highSignal.find(item => item.digest.refId.startsWith('bot/bot_starhive-12345678/'))
+    expect(botHit).toBeDefined()
+    const kinds = botHit!.gate.signals.map(s => s.kind)
+    expect(kinds).toEqual(
+      expect.arrayContaining(['dcp_llm_fallback', 'stale_decision_nag', 'memory_underutilized']),
+    )
+    expect(botHit!.digest.metrics.dcpLlmFallbackCount).toBe(2)
+    expect(botHit!.digest.metrics.staleDecisionNagCount).toBe(3)
+    expect(botHit!.digest.metrics.memoryBytes).toBe(0)
+    expect(botHit!.digest.metrics.totalTranscriptSeq).toBe(120)
+  })
 })

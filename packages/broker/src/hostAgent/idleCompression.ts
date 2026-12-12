@@ -405,7 +405,7 @@ export class HostIdleCompressor {
       const nowIso = this.deps.now().toISOString()
       for (const range of selection.ranges) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const { summary } = await summarizeSpanWithLlm({
+        const { summary, source } = await summarizeSpanWithLlm({
           entries,
           startSeq: range.startSeq,
           endSeq: range.endSeq,
@@ -421,6 +421,7 @@ export class HostIdleCompressor {
           endSeq: range.endSeq,
           summary,
           createdAt: nowIso,
+          source,
         })
       }
 
@@ -431,6 +432,7 @@ export class HostIdleCompressor {
           entry => entry.seq >= group.startSeq && entry.seq <= group.endSeq,
         )
         let summary: string
+        let source: 'llm' | 'deterministic' | undefined
         if (hasEntriesInGroup) {
           const res = await summarizeSpanWithLlm({
             entries,
@@ -444,6 +446,7 @@ export class HostIdleCompressor {
           })
           if (this.isInterrupted(abortCtrl.signal)) return false
           summary = res.summary
+          source = res.source
         } else {
           summary = group.spans.map(s => s.summary.trim()).filter(Boolean).join('\n')
         }
@@ -452,6 +455,7 @@ export class HostIdleCompressor {
           endSeq: group.endSeq,
           summary,
           createdAt: nowIso,
+          ...(source !== undefined ? { source } : {}),
         })
       }
 

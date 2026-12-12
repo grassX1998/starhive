@@ -46,6 +46,7 @@ export interface CompressionSpan {
   endSeq: number
   summary: string
   createdAt: string
+  source?: 'llm' | 'deterministic'
 }
 
 export interface HostAgentMetaRecord {
@@ -115,7 +116,9 @@ export function parseCompressionSpan(value: unknown): CompressionSpan | null {
   ) {
     return null
   }
-  return { startSeq, endSeq, summary, createdAt }
+  const source =
+    value.source === 'llm' || value.source === 'deterministic' ? value.source : undefined
+  return { startSeq, endSeq, summary, createdAt, ...(source !== undefined ? { source } : {}) }
 }
 
 export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | null {

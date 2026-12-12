@@ -306,6 +306,17 @@ export const flowRemoteCheckResponseSchema = z
   .strict()
 export type FlowRemoteCheckResponse = z.infer<typeof flowRemoteCheckResponseSchema>
 
+export const sessionReviewSuggestionStatusSchema = z.enum(['pending', 'applied', 'dismissed'])
+export type SessionReviewSuggestionStatus = z.infer<typeof sessionReviewSuggestionStatusSchema>
+
+const sessionReviewPersistenceFields = {
+  status: sessionReviewSuggestionStatusSchema.optional(),
+  createdAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+  resolvedAt: z.string().optional(),
+  source: z.enum(['idle', 'manual']).optional(),
+}
+
 export const sessionReviewSuggestionSchema = z.discriminatedUnion('kind', [
   z
     .object({
@@ -314,6 +325,7 @@ export const sessionReviewSuggestionSchema = z.discriminatedUnion('kind', [
       rationale: nonEmptyStringSchema.max(1000),
       memoryAddition: nonEmptyStringSchema.max(2000),
       fingerprint: nonEmptyStringSchema.max(128),
+      ...sessionReviewPersistenceFields,
     })
     .strict(),
   z
@@ -323,6 +335,7 @@ export const sessionReviewSuggestionSchema = z.discriminatedUnion('kind', [
       rationale: nonEmptyStringSchema.max(1000),
       draftFlow: scenarioFlowUpsertInputSchema,
       fingerprint: nonEmptyStringSchema.max(128),
+      ...sessionReviewPersistenceFields,
     })
     .strict(),
 ])
