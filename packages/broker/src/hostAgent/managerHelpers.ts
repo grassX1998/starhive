@@ -29,6 +29,7 @@ import type { HostLlmFetch } from './llmClient.js'
 import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
+import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -66,6 +67,7 @@ export interface ManagerHelperDeps {
   broadcastDeviceState: () => Promise<void>
   runWithProposalLock: <T>(fn: () => Promise<T>) => Promise<T>
   listToolSchemas?: () => readonly LlmToolDefinition[]
+  botContext?: HostAgentBotContext
   getProxyEnv?: () => Promise<Record<string, string>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
@@ -405,6 +407,7 @@ export function forwardChatEventToDeviceHost(
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
     broadcastDeviceState: () => Promise<void>
     publishControlEvent: (ev: HostControlEvent) => void
+    onDecisionResolved?: (info: { chatId: string; requestId?: string }) => void
   },
   body: BrokerEvtBody<'chat.event'>,
 ): void {
@@ -432,6 +435,10 @@ export function forwardChatEventToDeviceHost(
         chatId: info.chatId,
       })
       deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+      deps.onDecisionResolved?.({
+        chatId: info.chatId,
+        ...(info.requestId !== undefined ? { requestId: info.requestId } : {}),
+      })
     },
     broadcastState: deps.broadcastDeviceState,
   }).catch(() => undefined)

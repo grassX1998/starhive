@@ -343,8 +343,15 @@ async function streamAnthropic(
         } else if (delta.stop_reason === 'max_tokens') stopReason = 'max_tokens'
       }
       const u = isPlainObject(parsed.usage) ? parsed.usage : undefined
-      if (typeof u?.output_tokens === 'number') {
-        usage.outputTokens = u.output_tokens
+      if (u !== undefined) {
+        if (typeof u.input_tokens === 'number') usage.inputTokens = u.input_tokens
+        if (typeof u.output_tokens === 'number') usage.outputTokens = u.output_tokens
+        if (typeof u.cache_read_input_tokens === 'number') {
+          usage.cacheReadTokens = u.cache_read_input_tokens
+        }
+        if (typeof u.cache_creation_input_tokens === 'number') {
+          usage.cacheWriteTokens = u.cache_creation_input_tokens
+        }
       }
     } else if (eventType === 'message_stop') {
       sawTerminal = true
@@ -516,6 +523,8 @@ async function streamOpenAiChat(
       const details = isPlainObject(u.prompt_tokens_details) ? u.prompt_tokens_details : undefined
       if (typeof details?.cached_tokens === 'number') {
         usage.cacheReadTokens = details.cached_tokens
+      } else if (typeof u.prompt_cache_hit_tokens === 'number') {
+        usage.cacheReadTokens = u.prompt_cache_hit_tokens
       }
     }
     const choices = Array.isArray(parsed.choices) ? parsed.choices : undefined

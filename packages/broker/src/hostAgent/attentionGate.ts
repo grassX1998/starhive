@@ -183,3 +183,72 @@ export async function evaluateEventBatchAttentionGate(
 
   return { wakeEvents, autoArchivedSummaries, suppressedCount }
 }
+
+export interface DecisionResolutionRef {
+  chatId: string
+  requestId?: string
+}
+
+/** 判断某条本地 decision_needed 触发事件是否已被指定的 decision_resolved 化解。 */
+export function doesDecisionResolutionMatchEvent(
+  ev: HostControlEvent,
+  resolved: DecisionResolutionRef,
+): boolean {
+  if (ev.source !== 'task.decision_needed' || ev.deviceId !== undefined) return false
+  if (ev.chatId === undefined || ev.chatId !== resolved.chatId) return false
+  const evReqId = extractDecisionRequestId(ev)
+  if (evReqId !== undefined && resolved.requestId !== undefined) {
+    return evReqId === resolved.requestId
+  }
+  return true
+}
+
+/**
+ * 追踪在途 event 轮次的触发事件：
+ * 当 task.decision_resolved 到达且当前在途 event 轮次仅由已解决的本地 decision_needed 触发时，
+ * 立即中止在途 LLM 请求并标记为 stale-aborted，防止发出过时的「待你拍板」催办。
+ */
+export class InFlightDecisionEventGuard {
+  private active: {
+    triggerEvents: readonly HostControlEvent[]
+    abortCtrl: AbortController
+    resolved: DecisionResolutionRef[]
+    staleAborted: boolean
+  } | null = null
+
+  begin(triggerEvents: readonly HostControlEvent[] | undefined, abortCtrl: AbortController): void {
+    if (triggerEvents === undefined || triggerEvents.length === 0) {
+      this.active = null
+      return
+    }
+    this.active = {
+      triggerEvents,
+      abortCtrl,
+      resolved: [],
+      staleAborted: false,
+    }
+  }
+
+  end(abortCtrl: AbortController): void {
+    if (this.active?.abortCtrl === abortCtrl) {
+      this.active = null
+    }
+  }
+
+  isStaleAborted(abortCtrl: AbortController): boolean {
+    return this.active?.abortCtrl === abortCtrl && this.active.staleAborted
+  }
+
+  onDecisionResolved(ref: DecisionResolutionRef): boolean {
+    const cur = this.active
+    if (cur === null || cur.staleAborted) return false
+    cur.resolved.push(ref)
+    const allResolved = cur.triggerEvents.every(ev =>
+      cur.resolved.some(item => doesDecisionResolutionMatchEvent(ev, item)),
+    )
+    if (!allResolved) return false
+    cur.staleAborted = true
+    cur.abortCtrl.abort()
+    return true
+  }
+}

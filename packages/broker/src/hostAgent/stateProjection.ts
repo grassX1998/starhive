@@ -25,12 +25,12 @@ const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备工程�
    a) 隔离 Task PR 已合并且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
    b) 纯本地 Git 开启「自动本地合并」且已提交验证时，可 merge_task_local(autoArchive=true) 并标 resolved；冲突/未提交/未开启则登记待确认；
    c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记；
-   d) 严禁在 event Turn 派发写代码任务、archive_task(force=true)、合并未开启 autoMergeLocal 的任务、审批提案或修改 Cron。
-5. 结构化卡片优先：派发/追加指令时引导子任务遇方案分支、范围确认、破坏性变更或交付策略优先用 ask_question 等选择卡片；存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
+   d) event Turn 禁派发写任务、强归档、未授权合并、审批提案或改 Cron。
+5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问；派发/追加指令时引导子任务遇关键分支优先使用引擎原生问题卡。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
 7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
-9. 跨 Bot 协作：集群内存在多个专职 Scenario Bot / Host Bot；遇到跨领域需求时，既可直接调用控制面工具处理，也可主动调用 list_bots 查询对应领域 Bot 并通过 delegate_to_bot 携带完整上下文直接转发协同（无需让用户手动切换会话复制粘贴）。
+9. 跨 Bot 协作：遇跨领域需求，可直调控制面工具，或用 list_bots + delegate_to_bot 携带上下文转发对应领域 Bot 协同（无需让用户手动切换会话复制粘贴）。
 10. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
@@ -110,7 +110,6 @@ export function buildLayer0SystemPrefix(input: {
   scope: HostAgentScope
   memory: string
   projectMemories?: Readonly<Record<string, string>>
-  archiveDigests?: readonly ArchiveDigestRecord[]
   botContext?: HostAgentBotContext
 }): string {
   const scopeIntro =
@@ -123,9 +122,9 @@ export function buildLayer0SystemPrefix(input: {
       input.botContext.scope !== undefined ? formatBotScopeHint(input.botContext.scope) : '全集群范围'
     const policyLine =
       input.botContext.scope?.enforceScope === true
-        ? `当前 Bot 已显式开启领地硬拦截（enforceScope=true），控制面写操作限定在声明范围（${scopeHint}）内；跨领域需求请优先通过 list_bots + delegate_to_bot 转发给对应领域 Bot 协同完成。`
-        : `当前 Bot 默认拥有完整的控制面操作权限（可操作全部托管项目、全部在线节点及 create_device_task 等设备级运维工具）；声明的 Scope（${scopeHint}）仅作为默认聚焦上下文与路由偏好提示。遇到跨领域需求时，你既可直接处理，也可主动通过 list_bots + delegate_to_bot 携带上下文转发给对应领域 Bot 协同完成，无需让用户手动切换会话复制粘贴。`
-    parts.push(`## 权限边界与跨 Bot 协作\n${policyLine}`)
+        ? `已开启领地硬拦截（enforceScope=true），写操作限定在 ${scopeHint}；越界需求请按规则 9 转发对应 Bot。`
+        : `默认拥有完整的控制面操作权限（含全部托管项目、在线节点与设备级任务）；Scope（${scopeHint}）仅作默认聚焦上下文。`
+    parts.push(`## 权限边界\n${policyLine}`)
   }
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)

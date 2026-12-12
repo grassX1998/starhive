@@ -47,6 +47,7 @@ export interface CompressionSpan {
   summary: string
   createdAt: string
   source?: 'llm' | 'deterministic'
+  fallbackReason?: string
 }
 
 export interface HostAgentMetaRecord {
@@ -102,7 +103,7 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
 
 export function parseCompressionSpan(value: unknown): CompressionSpan | null {
   if (!isPlainRecord(value)) return null
-  const { startSeq, endSeq, summary, createdAt } = value
+  const { startSeq, endSeq, summary, createdAt, source, fallbackReason } = value
   if (
     typeof startSeq !== 'number' ||
     !Number.isInteger(startSeq) ||
@@ -116,9 +117,19 @@ export function parseCompressionSpan(value: unknown): CompressionSpan | null {
   ) {
     return null
   }
-  const source =
-    value.source === 'llm' || value.source === 'deterministic' ? value.source : undefined
-  return { startSeq, endSeq, summary, createdAt, ...(source !== undefined ? { source } : {}) }
+  const parsedSource = source === 'llm' || source === 'deterministic' ? source : undefined
+  const parsedReason =
+    typeof fallbackReason === 'string' && fallbackReason.trim().length > 0
+      ? safeSliceChars(fallbackReason.replace(/[\r\n]+/g, ' ').trim(), 240)
+      : undefined
+  return {
+    startSeq,
+    endSeq,
+    summary,
+    createdAt,
+    ...(parsedSource !== undefined ? { source: parsedSource } : {}),
+    ...(parsedReason !== undefined ? { fallbackReason: parsedReason } : {}),
+  }
 }
 
 export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | null {

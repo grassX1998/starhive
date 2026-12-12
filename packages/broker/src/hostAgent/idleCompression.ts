@@ -405,7 +405,7 @@ export class HostIdleCompressor {
       const nowIso = this.deps.now().toISOString()
       for (const range of selection.ranges) {
         if (this.isInterrupted(abortCtrl.signal)) return false
-        const { summary, source } = await summarizeSpanWithLlm({
+        const res = await summarizeSpanWithLlm({
           entries,
           startSeq: range.startSeq,
           endSeq: range.endSeq,
@@ -419,9 +419,10 @@ export class HostIdleCompressor {
         generated.push({
           startSeq: range.startSeq,
           endSeq: range.endSeq,
-          summary,
+          summary: res.summary,
           createdAt: nowIso,
-          source,
+          source: res.source,
+          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
         })
       }
 
@@ -433,6 +434,7 @@ export class HostIdleCompressor {
         )
         let summary: string
         let source: 'llm' | 'deterministic' | undefined
+        let fallbackReason: string | undefined
         if (hasEntriesInGroup) {
           const res = await summarizeSpanWithLlm({
             entries,
@@ -447,8 +449,11 @@ export class HostIdleCompressor {
           if (this.isInterrupted(abortCtrl.signal)) return false
           summary = res.summary
           source = res.source
+          fallbackReason = res.fallbackReason
         } else {
           summary = group.spans.map(s => s.summary.trim()).filter(Boolean).join('\n')
+          source = 'deterministic'
+          fallbackReason = 'micro_span_concat'
         }
         mergedMicroSpans.push({
           startSeq: group.startSeq,
@@ -456,6 +461,7 @@ export class HostIdleCompressor {
           summary,
           createdAt: nowIso,
           ...(source !== undefined ? { source } : {}),
+          ...(fallbackReason !== undefined ? { fallbackReason } : {}),
         })
       }
 
@@ -491,7 +497,7 @@ export class HostIdleCompressor {
           scope: DEVICE_HOST_SCOPE,
           memory,
           projectMemories,
-          archiveDigests: digests,
+          ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
         compressions: this.deps.store.readCompressions(DEVICE_HOST_ID),

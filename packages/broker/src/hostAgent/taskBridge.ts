@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import {
   DEFAULT_ENGINE,
+  getAgentPlugin,
   type BrokerEvtBody,
   type ChatApprovalDecision,
   type EngineName,
@@ -384,9 +385,12 @@ export class HostTaskBridge {
     const allowAutoMergeLocal = !isRemoteRepo && input.autoMergeLocal === true
     const engine: EngineName = input.engine ?? DEFAULT_ENGINE
     const trimmedModel = input.model?.trim()
-    const cardGuidance = /\bask_question\b/i.test(input.prompt)
+    const questionToolName = getAgentPlugin(engine).builtinSkillAdapter.questionToolName
+    const questionToolLabel =
+      questionToolName !== undefined ? `结构化提问工具（\`${questionToolName}\`）` : '引擎原生问题卡'
+    const cardGuidance = /\b(ask_question|AskUserQuestion)\b|原生问题卡/i.test(input.prompt)
       ? ''
-      : '\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用结构化提问工具（`ask_question`）给出清晰选项卡片，避免仅用纯文本追问，以便用户在 Host Agent 界面直观管理并一键提交回答。'
+      : `\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用${questionToolLabel}给出清晰选项卡片，避免仅用纯文本追问。`
     const initialText = `# ${input.title}\n\n${input.prompt}${cardGuidance}`
     const commonBody = {
       opId: `host-${randomUUID().slice(0, 12)}`,
