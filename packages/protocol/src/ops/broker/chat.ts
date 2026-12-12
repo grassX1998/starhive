@@ -1,7 +1,14 @@
 import { ackBodySchema } from '../../brokerBodies.js'
 import {
   chatAnswerBodySchema,
+  chatApprovalBatchGetBodySchema,
+  chatApprovalBatchGetResponseSchema,
+  chatApprovalPolicyGetBodySchema,
+  chatApprovalPolicyResponseSchema,
+  chatApprovalPolicySetBodySchema,
   chatApproveAnyBodySchema,
+  chatApproveBatchBodySchema,
+  chatApproveBatchResponseSchema,
   chatArchiveBodySchema,
   chatBlobGetBodySchema,
   chatBlobGetResponseSchema,
@@ -200,6 +207,30 @@ export const brokerChatOps = {
     direction: 'gateway->broker',
     body: chatStopTaskBodySchema,
     response: chatStopTaskResponseSchema,
+  },
+  'chat.approvalBatchGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatApprovalBatchGetBodySchema,
+    response: chatApprovalBatchGetResponseSchema,
+  },
+  'chat.approveBatch': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatApproveBatchBodySchema,
+    response: chatApproveBatchResponseSchema,
+  },
+  'chat.approvalPolicyGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatApprovalPolicyGetBodySchema,
+    response: chatApprovalPolicyResponseSchema,
+  },
+  'chat.approvalPolicySet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: chatApprovalPolicySetBodySchema,
+    response: chatApprovalPolicyResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

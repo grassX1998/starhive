@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { BROKER_FEATURES, type BrokerReqOp, type DeviceSummary } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createGitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
@@ -292,9 +292,14 @@ describe('MeshPeerRouter long timeout policy & AGY cold-start resilience', () =>
     const wtStat = await lstat(taskRes.worktree!.path)
     expect(wtStat.isDirectory()).toBe(true)
 
-    const methods = await readLoggedMethods(logPath)
-    expect(methods.filter(m => m === 'session/new')).toHaveLength(2)
-    expect(methods.filter(m => m === 'session/prompt')).toHaveLength(2)
+    await vi.waitFor(
+      async () => {
+        const methods = await readLoggedMethods(logPath)
+        expect(methods.filter(m => m === 'session/new')).toHaveLength(2)
+        expect(methods.filter(m => m === 'session/prompt')).toHaveLength(2)
+      },
+      { timeout: 5_000 },
+    )
   }, 45_000)
 
   it('显式超时取消后 agent-host 丢弃滞留 send，不会发生延迟幽灵发送', async () => {

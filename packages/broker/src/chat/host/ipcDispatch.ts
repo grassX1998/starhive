@@ -142,7 +142,7 @@ export interface HostOpDispatchContext {
   isCancelled?: () => boolean
 }
 
-const OPS_WITHOUT_ADAPTER_WAIT = new Set<ChatHostOp>(['snapshot', 'state', 'close'])
+const OPS_WITHOUT_ADAPTER_WAIT = new Set<ChatHostOp>(['snapshot', 'state', 'close', 'approvalBatch'])
 
 /** 判断操作是否应绕过 opChain 排队与 adapterReady 等待（只读查询与关闭操作）。 */
 export function isImmediateHostOp(op: ChatHostOp): boolean {
@@ -197,6 +197,12 @@ export async function dispatchHostOp(
       case 'approve':
         await ctx.interactions.opApprove(body)
         ctx.respond(id, {})
+        return
+      case 'approvalBatch':
+        ctx.respond(id, ctx.interactions.getApprovalBatch())
+        return
+      case 'approveBatch':
+        ctx.respond(id, await ctx.interactions.opApproveBatch(body))
         return
       case 'answer':
         await ctx.interactions.opAnswer(body)

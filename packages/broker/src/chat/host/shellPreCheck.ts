@@ -507,3 +507,137 @@ export function evaluateShellPreCheck(command: string, ctx: ShellPreCheckContext
     summary: buildSummary(category, hits),
   }
 }
+
+export interface SafeReadAutoApproveVerdict {
+  readonly allowed: boolean
+  readonly reason: string
+  readonly preCheck: ShellPreCheckResult
+}
+
+const DYNAMIC_VAR_EXPANSION_RE = /\$[A-Za-z_@{*#?$-]/
+const SED_EXEC_OR_WRITE_RE =
+  /(?:^|[;}\s])(?:[0-9,$/!]*\s*)?(?:w\s+\S|e(?:\s|$))|s([/|#:]).*?\1.*?\1[a-z]*[ew]/i
+
+function stageHasDynamicVarExpansion(stage: ShellStage): boolean {
+  return stage.words.some(w => w.quoteKind !== 'single' && DYNAMIC_VAR_EXPANSION_RE.test(w.value))
+}
+
+function hasDangerousSafeReadArgs(stage: ShellStage): string | null {
+  const cmd = stage.command
+  const args = stage.args
+  let afterDoubleDash = false
+  let nonFlagArgs = 0
+
+  for (const arg of args) {
+    if (!afterDoubleDash && arg === '--') {
+      afterDoubleDash = true
+      continue
+    }
+    if (!afterDoubleDash && arg.startsWith('-')) {
+      if (cmd === 'sort' && (arg === '-o' || arg === '--output' || arg.startsWith('--output=') || (!arg.startsWith('--') && /o/.test(arg)))) {
+        return 'sort 携带写文件参数 (-o/--output)'
+      }
+      if (cmd === 'yq' && (arg === '-i' || arg === '--inplace' || arg.startsWith('--inplace='))) {
+        return 'yq 携带原地修改参数 (-i/--inplace)'
+      }
+      if (
+        cmd === 'fd' &&
+        (arg === '-x' || arg === '-X' || arg === '--exec' || arg.startsWith('--exec=') || arg === '--exec-batch' || arg.startsWith('--exec-batch='))
+      ) {
+        return 'fd 携带命令执行参数 (-x/-X/--exec)'
+      }
+      if (cmd === 'rg' && (arg === '--pre' || arg.startsWith('--pre=') || arg === '--pre-glob' || arg.startsWith('--pre-glob='))) {
+        return 'rg 携带外部预处理器参数 (--pre)'
+      }
+      if (cmd === 'tree' && (arg === '-o' || (!arg.startsWith('--') && /o/.test(arg)))) {
+        return 'tree 携带写文件参数 (-o)'
+      }
+      if (cmd === 'date' && (arg === '-s' || arg === '--set' || arg.startsWith('--set='))) {
+        return 'date 携带修改系统时间参数 (-s/--set)'
+      }
+      if (cmd === 'jq' && (arg === '--rawfile' || arg === '--slurpfile' || arg === '--argfile' || arg === '-f' || arg === '--from-file')) {
+        return 'jq 携带外部文件读取参数'
+      }
+      if (
+        cmd === 'git' &&
+        (arg === '-c' ||
+          arg === '--config-env' ||
+          arg.startsWith('--config-env=') ||
+          arg === '--exec-path' ||
+          arg.startsWith('--exec-path=') ||
+          arg === '--ext-diff' ||
+          arg === '--textconv')
+      ) {
+        return `git 携带可能触发外部执行的参数 (${arg})`
+      }
+      if ((cmd === 'sed' || cmd === 'awk') && (arg === '-f' || arg === '--file' || arg.startsWith('--file='))) {
+        return `${cmd} 携带外部脚本文件参数 (-f/--file)`
+      }
+      continue
+    }
+    nonFlagArgs += 1
+  }
+
+  if (cmd === 'hostname' && nonFlagArgs > 0) {
+    return 'hostname 携带位置参数（可能修改主机名）'
+  }
+  if (cmd === 'sed' && args.some(a => SED_EXEC_OR_WRITE_RE.test(a))) {
+    return 'sed 脚本包含写文件或命令执行指令 (w/e)'
+  }
+  if (cmd === 'awk' && args.some(a => /\b(?:system|getline)\b|>>?|\|/.test(a))) {
+    return 'awk 脚本包含潜在执行或 IO 指令'
+  }
+  return null
+}
+
+/**
+ * 封闭只读自动放行判定（PR-7）：
+ * 仅允许无重定向、无子命令替换、无子 Shell、无环境变量注入、无写/执行副作用参数的确定性只读白名单命令。
+ */
+export function evaluateSafeReadAutoApprove(
+  command: string,
+  ctx: ShellPreCheckContext = {},
+): SafeReadAutoApproveVerdict {
+  const preCheck = evaluateShellPreCheck(command, ctx)
+  const trimmed = command.trim()
+  if (trimmed.length === 0) {
+    return { allowed: false, reason: '空命令不允许自动放行', preCheck }
+  }
+  if (preCheck.category !== 'safe_read' || preCheck.hits.length > 0) {
+    return { allowed: false, reason: `命令风险分类为 ${preCheck.category}，非只读白名单`, preCheck }
+  }
+
+  const parsed = parseShellCommand(trimmed)
+  if (parsed.hasDynamicExpansion || parsed.embeddedCommands.length > 0) {
+    return { allowed: false, reason: '包含命令替换、进程替换或动态展开，禁止自动放行', preCheck }
+  }
+  if (parsed.hasSubshell) {
+    return { allowed: false, reason: '包含子 Shell 分组，禁止自动放行', preCheck }
+  }
+  if (parsed.pipelines.length === 0) {
+    return { allowed: false, reason: '未解析出有效只读命令阶段', preCheck }
+  }
+
+  for (const pipeline of parsed.pipelines) {
+    if (pipeline.background) {
+      return { allowed: false, reason: '后台执行命令禁止自动放行', preCheck }
+    }
+    for (const stage of pipeline.stages) {
+      if (stage.redirects.length > 0) {
+        return { allowed: false, reason: '包含重定向操作符，禁止自动放行', preCheck }
+      }
+      if (stage.envAssignments.length > 0) {
+        return { allowed: false, reason: '包含环境变量赋值，禁止自动放行', preCheck }
+      }
+      if (stageHasDynamicVarExpansion(stage)) {
+        return { allowed: false, reason: '包含未定值变量展开，禁止自动放行', preCheck }
+      }
+      const dangerousReason = hasDangerousSafeReadArgs(stage)
+      if (dangerousReason !== null) {
+        return { allowed: false, reason: dangerousReason, preCheck }
+      }
+    }
+  }
+
+  return { allowed: true, reason: 'safe_read 封闭只读白名单自动放行', preCheck }
+}

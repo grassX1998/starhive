@@ -14,6 +14,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { createEngineAdapter } from './adapters/index.js'
+import { resolveSafeReadAutoApproveForRoot } from './approvalPolicy.js'
 import { generateHostInstance, planRecoveryExpirations } from './approvals.js'
 import type {
   AdapterHostApi,
@@ -114,6 +115,8 @@ class AgentHostRuntime {
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
       record: event => this.record(event),
       putBlobToChat: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
+      resolveSafeReadAutoApprove: projectPath =>
+        resolveSafeReadAutoApproveForRoot(options.root, projectPath),
     })
 
     this.events = new HostAdapterEventHandler({

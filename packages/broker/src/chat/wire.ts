@@ -27,6 +27,8 @@ export type ChatHostOp =
   | 'send'
   | 'interrupt'
   | 'approve'
+  | 'approvalBatch'
+  | 'approveBatch'
   | 'answer'
   | 'setMode'
   | 'setModel'
