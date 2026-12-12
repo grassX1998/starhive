@@ -3,13 +3,15 @@ import { describe, expect, it } from 'vitest'
 import type { HostAgentStateBoard } from '@starhive/protocol'
 
 import { collectSessionTelemetry } from '../sessionReview/collector.js'
+import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
-import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import {
   updateHostCacheDiagnostics,
   type ArchiveDigestRecord,
 } from './storeHelpers.js'
 import { useTempRoots } from './testFixtures.js'
+import { recordHostCacheUsageAndAlert } from './turnCompression.js'
 
 const makeRoot = useTempRoots('starhive-host-state-proj-')
 
@@ -139,5 +141,34 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
         s.includes('cache_diag:zero_cache_alerts=1,streak_turns=3,streak_input=24000,protocol=anthropic-messages'),
       ),
     ).toBe(true)
+
+    // 验证 recordHostCacheUsageAndAlert 达到阈值时向 brokerDiagBuffer 与状态栏写入明确诊断事件
+    const alertRoot = makeRoot()
+    const alertStore = new HostAgentStore(alertRoot)
+    const alertMeta = alertStore.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T02:00:00.000Z')
+    const diagBuffer = new BrokerDiagRingBuffer()
+    const emitted: Array<{ type: string }> = []
+    for (let i = 1; i <= 3; i += 1) {
+      const res = recordHostCacheUsageAndAlert({
+        hostId: DEVICE_HOST_ID,
+        scope: DEVICE_HOST_SCOPE,
+        meta: alertMeta,
+        store: alertStore,
+        usage: { inputTokens: 8_000, outputTokens: 150, cacheReadTokens: 0 },
+        routeProtocol: 'anthropic-messages',
+        at: `2026-12-11T02:0${i}:00.000Z`,
+        emit: (_id, _sc, ev) => emitted.push(ev),
+        diagBuffer,
+      })
+      expect(res.alerted).toBe(i === 3)
+    }
+    const diagDrain = diagBuffer.drainSince(0)
+    expect(diagDrain.counts.zero_cache_alert).toBe(1)
+    expect(diagDrain.byCode['zero_cache_alert:host_zero_cache_anthropic']).toBe(1)
+    const alertEntries = alertStore
+      .readAllTranscript(DEVICE_HOST_ID)
+      .filter(e => e.kind === 'system_event' && e.source === 'host.zero_cache_alert')
+    expect(alertEntries).toHaveLength(1)
+    expect(emitted.some(e => e.type === 'entry_appended')).toBe(true)
   })
 })

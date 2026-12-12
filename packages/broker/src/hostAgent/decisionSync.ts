@@ -28,6 +28,7 @@ export interface SubtaskDecisionSyncResult {
   scope: HostAgentScope
   projectPath: string
   chatId: string
+  requestId?: string
   resolvedSummary?: string
   /** 用户在子任务原会话内主动发消息或处理了审批/提问，表示已亲自介入处理。 */
   userHandledInSubtask?: boolean
@@ -108,6 +109,7 @@ async function inspectSubtaskSyncEvent(
       scope: DEVICE_HOST_SCOPE,
       projectPath,
       chatId: meta.chatId,
+      requestId: ev.requestId,
       userHandledInSubtask: true,
       resolvedSummary: `${projTag}任务「${title}」(${meta.chatId}) 审批已处理：${label}${notePart}`,
     }
@@ -120,6 +122,7 @@ async function inspectSubtaskSyncEvent(
     scope: DEVICE_HOST_SCOPE,
     projectPath,
     chatId: meta.chatId,
+    requestId: ev.requestId,
     userHandledInSubtask: true,
     resolvedSummary: `${projTag}任务「${title}」(${meta.chatId}) 提问已处理：${qLabel}${ansPart}`,
   }
@@ -132,7 +135,12 @@ export async function syncSubtaskEventToHosts(
     isIgnoredChat?: (chatId: string) => boolean
     summaryTracker?: ChatSummaryChangeTracker
     isManagedProject: (projectPath: string) => boolean
-    recordResolution: (info: { projectPath: string; chatId: string; summary: string }) => void
+    recordResolution: (info: {
+      projectPath: string
+      chatId: string
+      requestId?: string
+      summary: string
+    }) => void
     resolveConfirmation?: (chatId: string) => void
     /** 子任务新一轮执行开始时清除遗留「待验收 / PR 待确认」，不影响 decision_needed / ci_or_error。 */
     clearStaleReview?: (chatId: string) => void
@@ -155,6 +163,7 @@ export async function syncSubtaskEventToHosts(
     deps.recordResolution({
       projectPath: sync.projectPath,
       chatId: sync.chatId,
+      ...(sync.requestId !== undefined ? { requestId: sync.requestId } : {}),
       summary: sync.resolvedSummary,
     })
   }

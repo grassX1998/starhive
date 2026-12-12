@@ -11,6 +11,8 @@ export const BROKER_DIAG_CATEGORIES = [
   'ipc_timeout',
   'cron_approval_blocked',
   'cron_timeout',
+  'dcp_summary_failed',
+  'zero_cache_alert',
   'mesh_error',
   'storage_error',
   'other',

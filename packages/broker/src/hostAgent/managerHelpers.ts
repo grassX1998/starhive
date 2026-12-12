@@ -407,6 +407,7 @@ export function forwardChatEventToDeviceHost(
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
     broadcastDeviceState: () => Promise<void>
     publishControlEvent: (ev: HostControlEvent) => void
+    onDecisionResolved?: (info: { chatId: string; requestId?: string }) => void
   },
   body: BrokerEvtBody<'chat.event'>,
 ): void {
@@ -434,6 +435,10 @@ export function forwardChatEventToDeviceHost(
         chatId: info.chatId,
       })
       deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+      deps.onDecisionResolved?.({
+        chatId: info.chatId,
+        ...(info.requestId !== undefined ? { requestId: info.requestId } : {}),
+      })
     },
     broadcastState: deps.broadcastDeviceState,
   }).catch(() => undefined)

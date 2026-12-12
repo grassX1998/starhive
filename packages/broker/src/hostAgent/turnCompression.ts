@@ -7,10 +7,12 @@ import type {
   HostAgentStreamEvent,
   HostAgentSummary,
   HostAgentToolCallInfo,
+  HostAgentUsage,
   HostProposal,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
@@ -29,7 +31,12 @@ import {
   type HostAgentBotContext,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
+import {
+  DEVICE_HOST_ID,
+  DEVICE_HOST_SCOPE,
+  HOST_ZERO_CACHE_ALERT_MIN_TURNS,
+  type HostCacheDiagnostics,
+} from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { LlmStreamRequest, LlmStreamResponse, LlmToolDefinition } from './types.js'
 
@@ -112,7 +119,7 @@ export async function finalizeTurnCompression(
       let merged = currentSpans
       const compressedAt = now().toISOString()
       for (const range of uncovered) {
-        const { summary } = await summarizeSpanWithLlm({
+        const res = await summarizeSpanWithLlm({
           entries: allAfter,
           startSeq: range.startSeq,
           endSeq: range.endSeq,
@@ -125,8 +132,10 @@ export async function finalizeTurnCompression(
         merged = mergeCompressionSpan(merged, {
           startSeq: range.startSeq,
           endSeq: range.endSeq,
-          summary,
+          summary: res.summary,
           createdAt: compressedAt,
+          source: res.source,
+          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
         })
       }
       store.writeCompressions(hostId, merged)
@@ -242,7 +251,7 @@ export async function compressDeviceHostContextImpl(
           : undefined
       let merged = existingSpans
       for (const range of uncovered) {
-        const { summary } = await summarizeSpanWithLlm({
+        const res = await summarizeSpanWithLlm({
           entries,
           startSeq: range.startSeq,
           endSeq: range.endSeq,
@@ -254,8 +263,10 @@ export async function compressDeviceHostContextImpl(
         merged = mergeCompressionSpan(merged, {
           startSeq: range.startSeq,
           endSeq: range.endSeq,
-          summary,
+          summary: res.summary,
           createdAt: nowIso,
+          source: res.source,
+          ...(res.fallbackReason !== undefined ? { fallbackReason: res.fallbackReason } : {}),
         })
       }
       deps.store.writeCompressions(DEVICE_HOST_ID, merged)
@@ -302,4 +313,46 @@ export async function compressDeviceHostContextImpl(
     summary: await deps.buildSummary(updated, board),
   })
   return { hostId: DEVICE_HOST_ID, compression: updated.compression }
+}
+
+/**
+ * 记录本轮 Prompt Cache 命中统计；当连续 0 命中达到告警阈值时：
+ * 1. 向 brokerDiagBuffer 写入脱敏 `zero_cache_alert` 诊断事件供 SessionReview 采集；
+ * 2. 在首次触发及每满阈值倍数的轮次写入 0-Token `system_event`（`host.zero_cache_alert`），供状态栏展示。
+ */
+export function recordHostCacheUsageAndAlert(input: {
+  hostId: string
+  scope: HostAgentScope
+  meta: HostAgentMetaRecord
+  store: HostAgentStore
+  usage: HostAgentUsage
+  routeProtocol: 'anthropic-messages' | 'openai-chat'
+  at: string
+  emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+  diagBuffer?: BrokerDiagRingBuffer
+}): { diagnostics: HostCacheDiagnostics; alerted: boolean } {
+  const prevAlerts = input.store.readCacheDiagnostics(input.hostId)?.zeroCacheAlertCount ?? 0
+  const diagnostics = input.store.recordCacheUsage(input.hostId, {
+    ...input.usage,
+    routeProtocol: input.routeProtocol,
+    at: input.at,
+  })
+  const alerted = diagnostics.zeroCacheAlertCount > prevAlerts
+  if (alerted) {
+    const protoTag = input.routeProtocol === 'anthropic-messages' ? 'anthropic' : 'openai'
+    ;(input.diagBuffer ?? brokerDiagBuffer).record('zero_cache_alert', `host_zero_cache_${protoTag}`)
+    if (
+      diagnostics.zeroCacheAlertCount === 1 ||
+      diagnostics.consecutiveZeroCacheTurns % HOST_ZERO_CACHE_ALERT_MIN_TURNS === 0
+    ) {
+      const entry = input.store.appendTranscriptEntry(input.meta, {
+        at: input.at,
+        kind: 'system_event',
+        source: 'host.zero_cache_alert',
+        summary: `Prompt Cache 连续 ${diagnostics.consecutiveZeroCacheTurns} 轮 0 命中（累计输入 ${diagnostics.consecutiveZeroCacheInputTokens} tokens，协议 ${input.routeProtocol}），请排查上游 LLM 路由/代理是否透传 Prompt Cache 断点`,
+      })
+      input.emit(input.hostId, input.scope, { type: 'entry_appended', entry })
+    }
+  }
+  return { diagnostics, alerted }
 }

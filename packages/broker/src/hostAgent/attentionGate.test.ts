@@ -7,12 +7,14 @@ import type {
   TaskRemoteStatus,
 } from '@starhive/protocol'
 
+import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
   areTriggerEventsStale,
+  InFlightDecisionEventGuard,
   isCiFailureHandledByAutopilot,
   isTaskAutoHandledByDeliveryOrCi,
 } from './attentionGate.js'
@@ -258,5 +260,131 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     const summaryPart = longLine!.slice(longLine!.indexOf('): ') + 3)
     expect(summaryPart.length).toBeLessThanOrEqual(MAX_PROJECT_MEMORY_SUMMARY_CHARS)
     expect(summaryPart.endsWith('…')).toBe(true)
+  })
+
+  it('aborts in-flight decision-only event turn on task.decision_resolved and suppresses stale reminder before persistence', async () => {
+    const guard = new InFlightDecisionEventGuard()
+    const ctrl1 = new AbortController()
+    guard.begin(
+      [
+        {
+          scope: { kind: 'device' },
+          source: 'task.decision_needed',
+          chatId: 't-race',
+          requestId: 'req-1',
+          summary: '待确认',
+          at: '2026-12-10T01:00:00.000Z',
+        },
+        {
+          scope: { kind: 'device' },
+          source: 'task.ci_failed',
+          chatId: 't-other',
+          summary: 'CI 失败',
+          at: '2026-12-10T01:00:01.000Z',
+        },
+      ],
+      ctrl1,
+    )
+    // 混合非 decision 事件时不得误杀在途轮次
+    expect(guard.onDecisionResolved({ chatId: 't-race', requestId: 'req-1' })).toBe(false)
+    expect(ctrl1.signal.aborted).toBe(false)
+    guard.end(ctrl1)
+
+    // 端到端：在途 decision_needed 推理期间用户提交 question_res -> 立即中止并不落盘过时催办
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    await seedWorktreeTask(root, 't-race', projectPath, '竞态测试任务')
+    await appendChatEvents(root, 't-race', [
+      {
+        seq: 1,
+        event: {
+          type: 'question_req',
+          requestId: 'race1234-1',
+          ownerRef: 'main',
+          questions: [{ key: 'k', question: '确认发布？', multiSelect: false, allowOther: true, required: true, options: [] }],
+        },
+      },
+    ])
+
+    let llmStartedResolve: (() => void) | null = null
+    const llmStarted = new Promise<void>(resolve => {
+      llmStartedResolve = resolve
+    })
+    let llmAborted = false
+    const streamImpl = vi.fn(async (_route: ResolvedHostLlmRoute, req: { signal?: AbortSignal }) => {
+      llmStartedResolve?.()
+      await new Promise<void>((resolve, reject) => {
+        if (req.signal?.aborted) {
+          llmAborted = true
+          reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          return
+        }
+        req.signal?.addEventListener(
+          'abort',
+          () => {
+            llmAborted = true
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))
+          },
+          { once: true },
+        )
+        setTimeout(resolve, 2_000)
+      })
+      return {
+        text: '过时催办：请尽快拍板确认发布。',
+        toolCalls: [],
+        stopReason: 'end_turn' as const,
+        usage: { inputTokens: 100, outputTokens: 20 },
+      }
+    })
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 10,
+      streamImpl,
+    })
+
+    try {
+      manager.onChatEvent({
+        chatId: 't-race',
+        seq: 1,
+        event: {
+          type: 'question_req',
+          requestId: 'race1234-1',
+          ownerRef: 'main',
+          questions: [{ key: 'k', question: '确认发布？', multiSelect: false, allowOther: true, required: true, options: [] }],
+        },
+      })
+      await llmStarted
+
+      // 用户在 LLM 推理期间提交作答
+      await appendChatEvents(root, 't-race', [
+        { seq: 2, event: { type: 'question_res', requestId: 'race1234-1', status: 'answered', by: 'user', summary: '同意发布' } },
+      ])
+      manager.onChatEvent({
+        chatId: 't-race',
+        seq: 2,
+        event: { type: 'question_res', requestId: 'race1234-1', status: 'answered', by: 'user', summary: '同意发布' },
+      })
+
+      await vi.waitFor(
+        () => {
+          expect(llmAborted).toBe(true)
+          expect(manager.activeTurnCount()).toBe(0)
+        },
+        { timeout: 1_500, interval: 15 },
+      )
+
+      const transcript = manager.store.readAllTranscript('device:self')
+      expect(transcript.filter(e => e.kind === 'assistant')).toHaveLength(0)
+      expect(transcript.filter(e => e.kind === 'error')).toHaveLength(0)
+      expect(transcript.some(e => e.kind === 'system_event' && e.source === 'task.decision_resolved')).toBe(true)
+    } finally {
+      manager.stop()
+    }
   })
 })
