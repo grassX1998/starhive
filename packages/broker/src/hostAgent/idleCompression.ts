@@ -487,7 +487,7 @@ export class HostIdleCompressor {
           scope: DEVICE_HOST_SCOPE,
           memory,
           projectMemories,
-          archiveDigests: digests,
+          ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
         compressions: this.deps.store.readCompressions(DEVICE_HOST_ID),

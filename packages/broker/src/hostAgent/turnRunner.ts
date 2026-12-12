@@ -290,7 +290,6 @@ export async function executeHostTurn(
       scope,
       memory,
       projectMemories,
-      archiveDigests: digests,
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     })
     const toolsBackend = deps.buildToolsBackend({
@@ -540,6 +539,7 @@ export async function executeHostTurn(
       loopToolCalls: loopRes.toolCalls,
       aborted,
       signal: abortController.signal,
+      ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
       ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),

@@ -40,47 +40,24 @@ export function buildScopedControlTools(
   return [
     {
       name: 'create_task',
-      description:
-        '在本机或指定远端设备的已托管项目中创建 Task 并派发给指定 Coding 引擎执行（Git 仓库自动使用隔离 Worktree，非 Git 目录自动使用主目录任务或受控副本；projectPath 必须为目标设备已托管项目绝对路径）。',
+      description: '在托管项目中创建并派发 Task（Git 自动 Worktree，非 Git 自动适配）。',
       inputSchema: {
         type: 'object',
         required: ['projectPath', 'title', 'prompt'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
-          projectPath: { type: 'string', description: '目标托管项目的绝对路径（见实时状态板项目列表或 list_projects）' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          projectPath: { type: 'string', description: '托管项目绝对路径' },
           title: { type: 'string' },
-          prompt: { type: 'string', description: '自包含的任务背景、契约、验证与完成标准' },
-          engine: {
-            type: 'string',
-            enum: [...ENGINE_NAMES],
-            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
-          },
+          prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
           model: { type: 'string' },
-          branch: { type: 'string', description: '仅 Git 仓库生效：自定义任务分支名' },
-          baseRef: { type: 'string', description: '仅 Git 仓库生效：基准分支或引用' },
-          workspaceMode: {
-            type: 'string',
-            enum: ['auto', 'worktree', 'inplace', 'copy'],
-            description: '工作区模式（默认 auto 自动适配 Git / 非 Git 目录）',
-          },
-          allowSharedInplace: {
-            type: 'boolean',
-            description: '仅非 Git 原地模式生效：显式跳过独占写锁并发运行',
-          },
-          autoMergeLocal: {
-            type: 'boolean',
-            description:
-              '仅纯本地 Git Worktree 任务生效：显式开启受控自动本地合并（允许 task.completed 后台事件自动合入基准分支并归档）',
-          },
-          autoMergeLocalStrategy: {
-            type: 'string',
-            enum: ['ff-only', 'merge', 'squash'],
-            description: '仅开启 autoMergeLocal 时生效：受控自动本地合并策略（默认 ff-only）',
-          },
-          idempotencyKey: {
-            type: 'string',
-            description: '可选幂等键（跨设备创建防重入重复建 Worktree）',
-          },
+          branch: { type: 'string' },
+          baseRef: { type: 'string' },
+          workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'], description: '默认 auto' },
+          allowSharedInplace: { type: 'boolean', description: '非 Git 原地跳过独占锁' },
+          autoMergeLocal: { type: 'boolean', description: '仅纯本地 Git：允许完成后自动本地合并' },
+          autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'], description: '默认 ff-only' },
+          idempotencyKey: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -138,19 +115,14 @@ export function buildScopedControlTools(
     },
     {
       name: 'create_device_task',
-      description:
-        '在本机隐藏系统工作区中创建隔离 Worktree Task 并派发给指定 Coding 引擎执行；适用于不归属具体业务项目的纯设备级运维、系统配置排查与环境管理任务（不污染常规项目列表）。',
+      description: '在隐藏系统工作区派发设备级运维/诊断 Task。',
       inputSchema: {
         type: 'object',
         required: ['title', 'prompt'],
         properties: {
           title: { type: 'string' },
-          prompt: { type: 'string', description: '自包含的设备级任务目标、约束、验证与完成标准' },
-          engine: {
-            type: 'string',
-            enum: [...ENGINE_NAMES],
-            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
-          },
+          prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
           model: { type: 'string' },
           branch: { type: 'string' },
           baseRef: { type: 'string' },
@@ -179,12 +151,12 @@ export function buildScopedControlTools(
     },
     {
       name: 'send_to_task',
-      description: '向本机或指定远端设备的指定任务发送补充指令或纠偏。',
+      description: '向指定任务发送补充或纠偏指令。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'text'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           text: { type: 'string' },
           delivery: { type: 'string', enum: ['queue', 'steer', 'interrupt'] },
@@ -216,12 +188,12 @@ export function buildScopedControlTools(
     },
     {
       name: 'stop_task',
-      description: '中断本机或指定远端设备正在运行的任务。',
+      description: '中断运行中的任务。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
         },
         additionalProperties: false,
@@ -240,13 +212,12 @@ export function buildScopedControlTools(
     },
     {
       name: 'archive_task',
-      description:
-        '安全归档并回收本机或远端已完成 Task（Worktree 任务检查合并门禁，非 Git 任务释放写锁并保留改动；后台事件仅允许自动归档已合并 Worktree Task）。',
+      description: '归档并回收已完成 Task（默认校验合并门禁）。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           force: { type: 'boolean' },
         },
@@ -272,8 +243,7 @@ export function buildScopedControlTools(
       ? ([
           {
             name: 'merge_task_local',
-            description:
-              '将纯本地 Git 或 Worktree Task 的分支本地合并回基准分支（默认 ff-only，可选 merge/squash 与合并后自动归档；后台事件 Turn 仅允许对显式开启 autoMergeLocal=true 的纯本地 Git Worktree 任务按配置策略执行）。',
+            description: '将纯本地 Git Task 分支本地合并回基准分支（默认 ff-only）。',
             inputSchema: {
               type: 'object',
               required: ['chatId'],
@@ -312,20 +282,17 @@ export function buildScopedControlTools(
       : []),
     {
       name: 'answer_task_decision',
-      description: '将用户对本机或远端阻塞任务的拍板决定代为提交给对应子任务（审批决策值：once/session/reject）。',
+      description: '代提交用户对阻塞任务的回答或审批（once/session/reject）。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'kind', 'requestId'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标设备 ID，省略表示本机' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           kind: { type: 'string', enum: ['question', 'approval'] },
           requestId: { type: 'string' },
           decision: { type: 'string', enum: ['once', 'session', 'reject'] },
-          answers: {
-            type: 'object',
-            description: '按问题 key 映射答案（字符串或字符串数组，支持多题与多选）',
-          },
+          answers: { type: 'object', description: '按问题 key 映射答案（字符串或字符串数组）' },
           note: { type: 'string' },
         },
         additionalProperties: false,
@@ -386,13 +353,12 @@ export function buildScopedControlTools(
     },
     {
       name: 'set_task_confirmation_state',
-      description:
-        '显式登记（awaiting_confirmation）或消解（resolved）本机/远端任务的待用户确认状态；仅确需用户介入时登记。',
+      description: '登记（awaiting_confirmation）或消解（resolved）任务待确认状态。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'state'],
         properties: {
-          deviceId: { type: 'string', description: '可选：目标远端设备 ID，省略表示本机' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           state: { type: 'string', enum: ['awaiting_confirmation', 'resolved'] },
           category: {
@@ -406,7 +372,7 @@ export function buildScopedControlTools(
               'recycle_confirm',
             ],
           },
-          summary: { type: 'string', description: '一句话待确认摘要（state=awaiting_confirmation 时建议提供）' },
+          summary: { type: 'string', description: '一句话待确认摘要' },
         },
         additionalProperties: false,
       },
@@ -442,23 +408,16 @@ export function buildScopedControlTools(
     },
     {
       name: 'approve_proposal',
-      description: '用户确认提案后，携带完整诊断上下文与方案派发正式隔离 Worktree 执行任务。',
+      description: '批准提案并派发隔离 Worktree 任务执行。',
       inputSchema: {
         type: 'object',
         required: ['proposalId'],
         properties: {
           proposalId: { type: 'string' },
           userNote: { type: 'string' },
-          engine: {
-            type: 'string',
-            enum: [...ENGINE_NAMES],
-            description: `可选：执行引擎（默认 ${DEFAULT_ENGINE}）`,
-          },
+          engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
           model: { type: 'string' },
-          allowSharedInplace: {
-            type: 'boolean',
-            description: '仅当用户明确知晓非 Git 目录并发写风险后置 true，绕过原地目录写锁并行派发',
-          },
+          allowSharedInplace: { type: 'boolean', description: '非 Git 原地跳过独占锁' },
         },
         additionalProperties: false,
       },
@@ -488,7 +447,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'reject_proposal',
-      description: '驳回提案，默认将指纹写入项目忽略清单防止后续定时任务重复提出。',
+      description: '驳回提案并默认写入忽略指纹。',
       inputSchema: {
         type: 'object',
         required: ['proposalId'],

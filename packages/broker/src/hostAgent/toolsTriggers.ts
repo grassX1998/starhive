@@ -15,8 +15,8 @@ const TARGET_REF_SCHEMA = {
   type: 'object',
   required: ['chatId'],
   properties: {
-    deviceId: { type: 'string', description: '可选：远端设备 ID，省略表示本机' },
-    chatId: { type: 'string', description: '任务 chatId' },
+    deviceId: { type: 'string' },
+    chatId: { type: 'string' },
   },
   additionalProperties: false,
 }
@@ -102,29 +102,28 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
   return [
     {
       name: 'upsert_task_trigger',
-      description:
-        '创建或更新一条 Task 实例级联动/一次性延迟触发器（支持 timer 延迟定时、task_event 单任务事件依赖、task_barrier 多任务汇聚；动作支持 send_to_task / create_task / stop_task / restart_task / archive_task 与 wake_bot）。后台事件轮次仅允许创建 wake_bot 且链深度 <= 2。',
+      description: '创建或更新 Task 联动/延迟触发器（timer/task_event/task_barrier；event Turn 仅限 wake_bot 且深度 ≤2）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'when', 'then'],
         properties: {
-          triggerId: { type: 'string', description: '可选：传入则更新尚未触发的既有触发器' },
-          name: { type: 'string', description: '简短可读标题，例如「task1 合入后通知 task2」' },
+          triggerId: { type: 'string' },
+          name: { type: 'string' },
           when: {
             type: 'object',
             required: ['kind'],
             properties: {
               kind: { type: 'string', enum: ['timer', 'task_event', 'task_barrier'] },
-              delaySeconds: { type: 'number', description: 'timer 延迟秒数（>= 5）' },
-              delayMinutes: { type: 'number', description: 'timer 延迟分钟数' },
-              at: { type: 'string', description: 'timer 指定绝对时间（ISO-8601）' },
+              delaySeconds: { type: 'number', description: '≥5' },
+              delayMinutes: { type: 'number' },
+              at: { type: 'string', description: 'ISO-8601' },
               misfirePolicy: { type: 'string', enum: [...TASK_TRIGGER_MISFIRE_POLICIES] },
-              graceSeconds: { type: 'number', description: 'misfire 宽限秒数（默认 1800）' },
+              graceSeconds: { type: 'number', description: '默认 1800' },
               target: TARGET_REF_SCHEMA,
               targets: { type: 'array', items: TARGET_REF_SCHEMA },
               on: { type: 'array', items: { type: 'string', enum: [...TASK_TRIGGER_EVENTS] } },
-              mode: { type: 'string', enum: ['all', 'any'], description: 'task_barrier 汇聚模式，默认 all' },
-              afterDelaySeconds: { type: 'number', description: '事件命中后再延迟执行的秒数' },
+              mode: { type: 'string', enum: ['all', 'any'], description: '默认 all' },
+              afterDelaySeconds: { type: 'number' },
             },
             additionalProperties: false,
           },
@@ -154,9 +153,9 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             },
             additionalProperties: false,
           },
-          expiresInHours: { type: 'number', description: '事件依赖超时小时数，默认 168（7天）' },
+          expiresInHours: { type: 'number', description: '默认 168' },
           onExpire: { type: 'string', enum: ['silent', 'wake_bot'] },
-          idempotencyKey: { type: 'string', description: '可选幂等键' },
+          idempotencyKey: { type: 'string' },
         },
         additionalProperties: false,
       },
@@ -197,13 +196,13 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
     },
     {
       name: 'list_task_triggers',
-      description: '列出当前挂起或历史的 Task 联动/延迟触发器及最近执行记录。',
+      description: '列出 Task 联动/延迟触发器。',
       inputSchema: {
         type: 'object',
         properties: {
           status: { type: 'string', enum: [...TASK_TRIGGER_STATUSES, 'all'] },
-          chatId: { type: 'string', description: '可选：按关联任务 chatId 过滤' },
-          limit: { type: 'number', description: '最多返回条数，默认 30' },
+          chatId: { type: 'string' },
+          limit: { type: 'number', description: '默认 30' },
         },
         additionalProperties: false,
       },
@@ -228,13 +227,13 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
     },
     {
       name: 'cancel_task_trigger',
-      description: '取消尚未触发的 Task 联动/延迟触发器（按 triggerId 精准取消，或按 chatId 批量取消关联规则）。',
+      description: '按 triggerId 或 chatId 取消挂起触发器。',
       inputSchema: {
         type: 'object',
         properties: {
-          triggerId: { type: 'string', description: '要取消的触发器 ID' },
-          chatId: { type: 'string', description: '按关联任务 chatId 批量取消挂起触发器' },
-          reason: { type: 'string', description: '可选取消原因' },
+          triggerId: { type: 'string' },
+          chatId: { type: 'string' },
+          reason: { type: 'string' },
         },
         additionalProperties: false,
       },

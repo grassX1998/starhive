@@ -41,6 +41,7 @@ export const STARHIVE_TAILNET_OPS_SKILL: SystemSkillDefinition = {
 - **\`net-front\` 边界**：仅放行 \`GET /key\`、\`GET /health\`、\`HEAD /machine/ping-response\`、\`GET /bootstrap/*\` 与 \`POST /ts2021\`（Upgrade），其余路径（含 \`/api/*\`）一律 404；改动 \`controlFront.ts\` 须重启 \`starhive-net-front.service\`。
 - **DERP 修改**：一律通过 \`scripts/install-net.mjs\` 维护 \`derp.yaml\`（键名全小写，IP 自签证书带 \`certname: sha256-raw:<DER sha256>\`）。
 - **新设备入网**：优先通过 Web「工作区与角色」配对码（\`starhive-pair-v1\`）或 \`/bootstrap/join.sh\`（接入码 \`sh1.<base64>\`）；macOS 升级 \`TAILSCALE_VERSION\` 后须重跑 \`node scripts/install-net.mjs macos\`。
+- **Tailscale 版本强对齐（红线）**：全集群统一钉扎 \`1.104.4\`（见 \`scripts/net/constants.mjs\` \`TAILSCALE_VERSION\` 与 \`scripts/install-win.ps1\` \`$ExpectedTailscaleVersion\`）；严禁混用 \`1.106.x\`（默认后量子 \`hybrid\` WireGuard 握手会导致 \`Received invalid initiation message\` 全量丢包）。Linux 由 \`join.sh\` 安装钉扎版 \`/usr/local/bin/tailscaled\`，Windows 安装对应官方 MSI。
 
 ## 4. 安全红线
 

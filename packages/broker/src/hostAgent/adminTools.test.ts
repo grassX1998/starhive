@@ -339,6 +339,14 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(list0.canWrite).toBe(true)
     expect(list0.sources).toEqual([])
 
+    // 1.5 inputSchema 不暴露冗余别名 url / ref / pullNode（execute 保持向后兼容）
+    const upsertProps = Object.keys(
+      (byName('upsert_skill_source').inputSchema.properties ?? {}) as Record<string, unknown>,
+    )
+    expect(upsertProps).not.toContain('url')
+    expect(upsertProps).not.toContain('ref')
+    expect(upsertProps).not.toContain('pullNode')
+
     // 2. 新增订阅源并 syncNow=true，兼容 repoUrl / branch / pullNode / enabled
     const upsert1 = await byName('upsert_skill_source').execute(
       {

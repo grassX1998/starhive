@@ -32,14 +32,13 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
   const tools: HostToolDefinition[] = [
     {
       name: 'list_projects',
-      description:
-        '查询本机、指定远端设备或全集群在线设备（deviceId="*"）已托管的项目列表及活跃任务/待决策统计。',
+      description: '列出本机、指定设备或全集群（deviceId="*"）已托管项目。',
       inputSchema: {
         type: 'object',
         properties: {
           deviceId: {
             type: 'string',
-            description: '可选目标设备 ID；省略表示本机，传入 "*" 返回全部在线节点托管项目摘要',
+            description: '设备 ID（省略本机，"*" 全集群）',
           },
         },
         additionalProperties: false,
@@ -68,33 +67,17 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
     },
     {
       name: 'register_project',
-      description:
-        '将本机指定目录注册为 Starhive 托管项目（校验路径满足工作区白名单安全边界；支持 createDir=true 在白名单内安全新建不存在的目录、scaffold=true 非破坏性生成 README.md/.gitignore、initGit=true 自动初始化 Git 仓库及初始提交，注册后立即生效并刷新状态板）。',
+      description: '将白名单内本机目录注册为托管项目（可选建目录/脚手架/初始化 Git）。',
       inputSchema: {
         type: 'object',
         required: ['projectPath'],
         properties: {
-          projectPath: {
-            type: 'string',
-            description: '本机项目绝对路径（或 ~/...），必须位于允许的工作区白名单子目录内',
-          },
-          name: { type: 'string', description: '可选自定义项目显示名称' },
-          createDir: {
-            type: 'boolean',
-            description: '可选：目录不存在时是否在白名单内自动创建（默认 false）',
-          },
-          initGit: {
-            type: 'boolean',
-            description: '可选：若目录尚非 Git 仓库或无初始 commit，自动初始化 Git 并创建初始提交',
-          },
-          scaffold: {
-            type: 'boolean',
-            description: '可选：是否生成基础 README.md 与 .gitignore（绝不覆盖已有文件，默认 false）',
-          },
-          description: {
-            type: 'string',
-            description: '可选：写入 README.md 的项目简介（配合 scaffold=true 使用）',
-          },
+          projectPath: { type: 'string', description: '白名单内绝对路径或 ~/...' },
+          name: { type: 'string' },
+          createDir: { type: 'boolean', description: '不存在时自动创建（默认 false）' },
+          initGit: { type: 'boolean', description: '自动初始化 Git 与初始提交' },
+          scaffold: { type: 'boolean', description: '生成 README.md/.gitignore（不覆盖已有）' },
+          description: { type: 'string', description: '写入 README.md 的简介' },
         },
         additionalProperties: false,
       },
@@ -137,8 +120,7 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
   tools.push(
     {
       name: 'list_skill_sources',
-      description:
-        '查看当前 Workspace 已配置的 Skills Git 订阅源列表（仓库地址、分支、扫描子目录、鉴权方式、默认引擎启停、定时同步间隔与最近同步状态）。',
+      description: '查看 Workspace Skills Git 订阅源列表。',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       resultKind: 'snapshot',
       allowInEventTurn: true,
@@ -152,30 +134,21 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
     },
     {
       name: 'upsert_skill_source',
-      description:
-        '新增或更新 Workspace Skills Git 订阅源（对齐 Web 端「Agent 配置 → Skills」结构；仅 Root/Trusted 管理节点可写，支持 syncNow 保存后立即拉取同步）。',
+      description: '新增或更新 Workspace Skills Git 订阅源（仅管理节点可写）。',
       inputSchema: {
         type: 'object',
         properties: {
-          id: { type: 'string', description: '可选订阅源 ID（更新既有源或指定新源 ID）' },
-          name: { type: 'string', description: '可选展示名称' },
-          repoUrl: {
-            type: 'string',
-            description: 'Git 仓库地址（仅允许 https://、ssh:// 或 user@host:path）',
-          },
-          url: { type: 'string', description: 'repoUrl 别名' },
-          branch: { type: 'string', description: '分支 / Tag / Commit（传空字符串可清空并追踪默认分支）' },
-          ref: { type: 'string', description: 'branch 别名' },
-          subdir: { type: 'string', description: '仓库内扫描相对子目录（默认 skills，空串表示仓库根）' },
-          authType: { type: 'string', enum: ['ssh', 'token'], description: '鉴权方式（默认 ssh）' },
-          tokenSecretId: { type: 'string', description: 'authType=token 时引用的 Secret ID' },
-          enabled: {
-            type: 'boolean',
-            description: '便捷开关：批量设置默认启用的全部引擎（claude/codex/opencode/agy）',
-          },
+          id: { type: 'string' },
+          name: { type: 'string' },
+          repoUrl: { type: 'string', description: 'https://、ssh:// 或 user@host:path' },
+          branch: { type: 'string', description: '分支/Tag/Commit（空串追踪默认分支）' },
+          subdir: { type: 'string', description: '扫描子目录（默认 skills，空串为根）' },
+          authType: { type: 'string', enum: ['ssh', 'token'], description: '默认 ssh' },
+          tokenSecretId: { type: 'string', description: 'authType=token 时的 Secret ID' },
+          enabled: { type: 'boolean', description: '批量启停全部默认引擎' },
           defaultEngines: {
             type: 'object',
-            description: '按引擎细粒度设置默认启停（会覆盖 enabled 的批量值）',
+            description: '按引擎覆写默认启停',
             properties: {
               claude: { type: 'boolean' },
               codex: { type: 'boolean' },
@@ -186,13 +159,9 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
           },
           autoSyncIntervalMin: {
             type: ['number', 'null'],
-            description: '自动同步间隔（分钟，5..10080；传 null 或 0 关闭自动同步）',
+            description: '自动同步间隔分钟（5..10080，null/0 关闭）',
           },
-          pullNode: {
-            type: 'string',
-            description: '兼容参数（Zero-Hub 下由任意 Root/Trusted 管理节点拉取并全网同步）',
-          },
-          syncNow: { type: 'boolean', description: '保存后是否立即执行一次同步（默认 false）' },
+          syncNow: { type: 'boolean', description: '保存后立即同步（默认 false）' },
         },
         additionalProperties: false,
       },
@@ -252,13 +221,11 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
     },
     {
       name: 'sync_skill_source',
-      description: '手动触发同步指定的 Skills Git 订阅源并更新 Workspace Skills 与本地渲染配置。',
+      description: '同步指定 Skills Git 订阅源。',
       inputSchema: {
         type: 'object',
         required: ['sourceId'],
-        properties: {
-          sourceId: { type: 'string', description: 'Skills 订阅源 ID' },
-        },
+        properties: { sourceId: { type: 'string' } },
         additionalProperties: false,
       },
       resultKind: 'mutation',
@@ -277,13 +244,11 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
     },
     {
       name: 'delete_skill_source',
-      description: '删除指定的 Skills Git 订阅源，并清理该源托管的 Skills、设备覆盖记录及本地缓存。',
+      description: '删除指定 Skills Git 订阅源及关联缓存。',
       inputSchema: {
         type: 'object',
         required: ['sourceId'],
-        properties: {
-          sourceId: { type: 'string', description: 'Skills 订阅源 ID' },
-        },
+        properties: { sourceId: { type: 'string' } },
         additionalProperties: false,
       },
       resultKind: 'mutation',

@@ -81,11 +81,8 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
 
   it('keeps Layer 0 prefix byte-stable across turns while projecting fresh Layer 2 state board', () => {
     const scope = { kind: 'project' as const, projectPath: '/repo/alpha' }
-    const digests = [
-      { at: '2026-12-01T10:00:00.000Z', kind: 'task' as const, refId: 't1', line: '完成迁移' },
-    ]
-    const prefixA = buildLayer0SystemPrefix({ scope, memory: '规则 A', archiveDigests: digests })
-    const prefixB = buildLayer0SystemPrefix({ scope, memory: '规则 A', archiveDigests: digests })
+    const prefixA = buildLayer0SystemPrefix({ scope, memory: '规则 A' })
+    const prefixB = buildLayer0SystemPrefix({ scope, memory: '规则 A' })
     expect(prefixA).toBe(prefixB)
 
     const board: HostAgentStateBoard = {
@@ -224,7 +221,6 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
       systemPrefix: buildLayer0SystemPrefix({
         scope: { kind: 'project', projectPath: '/repo/alpha' },
         memory: '记住所有规则',
-        archiveDigests: [],
       }),
       transcript,
       compressions: [

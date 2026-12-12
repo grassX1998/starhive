@@ -26,20 +26,12 @@ export function buildBotCollaborationTools(
   if (backend.listBots !== undefined) {
     tools.push({
       name: 'list_bots',
-      description:
-        '查询集群内可用 Bot（含创世总控 bot:starhive、各 Scenario Bot 与单机 Host Bot）及其职责描述、默认聚焦 Scope、宿主设备与在线状态，用于跨领域需求协作与路由选择。',
+      description: '列出集群可用 Bot、职责、Scope 与在线态。',
       inputSchema: {
         type: 'object',
         properties: {
-          includeBuiltinHosts: {
-            type: 'boolean',
-            description: '是否包含内置单机 Host Bot（bot:host:*），默认 true',
-          },
-          kind: {
-            type: 'string',
-            enum: ['starhive', 'scenario', 'host'],
-            description: '可选：按 Bot 类型过滤',
-          },
+          includeBuiltinHosts: { type: 'boolean', description: '含内置 Host Bot（默认 true）' },
+          kind: { type: 'string', enum: ['starhive', 'scenario', 'host'] },
         },
         additionalProperties: false,
       },
@@ -63,29 +55,15 @@ export function buildBotCollaborationTools(
   if (options.isRemoteDelegatedTurn !== true && backend.delegateToBot !== undefined) {
     tools.push({
       name: 'delegate_to_bot',
-      description:
-        '将需求携带上下文直接转发/委托给集群内指定 Bot 会话执行（无需让用户手动切换会话复制粘贴）。默认 async 模式立即投递并保留可追踪记录与完成回调通知；短平快协作查询可用 mode="sync" 同步等待结果。',
+      description: '将需求携上下文转发给指定 Bot 执行（默认 async 异步回调，可选 sync 等待）。',
       inputSchema: {
         type: 'object',
         required: ['botId', 'instruction'],
         properties: {
-          botId: {
-            type: 'string',
-            description: '目标 Bot ID（可先通过 list_bots 查询，如 bot:scn_xxx / bot:starhive / bot:host:<deviceId>）',
-          },
-          instruction: {
-            type: 'string',
-            description: '自包含的完整需求说明（包含用户目标、已确认约束与期望结果）',
-          },
-          context: {
-            type: 'string',
-            description: '可选：补充上下文（相关设备 ID、项目路径、已有结论或任务 chatId）',
-          },
-          mode: {
-            type: 'string',
-            enum: ['async', 'sync'],
-            description: '执行模式：async（默认，立即投递到目标 Bot 会话异步执行并记录追踪+回调通知）或 sync（阻塞等待本轮回复）',
-          },
+          botId: { type: 'string', description: '目标 Bot ID（见 list_bots）' },
+          instruction: { type: 'string', description: '自包含需求说明' },
+          context: { type: 'string', description: '补充上下文' },
+          mode: { type: 'string', enum: ['async', 'sync'], description: '默认 async' },
         },
         additionalProperties: false,
       },
