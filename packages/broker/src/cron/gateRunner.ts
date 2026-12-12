@@ -295,9 +295,20 @@ export async function runCronGate(
     }
   }
 
+  const hasGitChange =
+    headSha !== undefined && (job.lastHeadSha === undefined || job.lastHeadSha !== headSha)
+  const passReason =
+    headSha === undefined
+      ? '前置门控通过'
+      : !requireGitChanges
+        ? `前置门控通过（未启用代码变更门禁，HEAD=${headSha.slice(0, 8)}）`
+        : hasGitChange
+          ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}）`
+          : `手动触发放行（HEAD=${headSha.slice(0, 8)}）`
+
   return {
     pass: true,
-    reason: headSha !== undefined ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}）` : '前置门控通过',
+    reason: passReason,
     ...(headSha !== undefined ? { headSha } : {}),
     ...(recentChanges !== undefined ? { recentChanges } : {}),
   }

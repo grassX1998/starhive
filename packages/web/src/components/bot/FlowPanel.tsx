@@ -8,7 +8,7 @@ import {
 import { useState, type ReactNode } from 'react'
 
 import { Button } from '../../ui'
-import { FlowDraftCard } from './FlowDraftCard'
+import { SessionReviewCards } from './SessionReviewCards'
 
 export interface FlowPanelProps {
   hostDeviceId: string
@@ -20,6 +20,9 @@ export interface FlowPanelProps {
   onDeleteFlow: (flowId: string) => Promise<boolean>
   onRunFlowNow: (flowId: string) => Promise<boolean>
   onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
+  reviewSuggestions?: readonly SessionReviewSuggestion[]
+  currentMemory?: string
+  onResolveSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
   onApplyMemoryAddition?: (addition: string) => Promise<boolean>
 }
 
@@ -54,7 +57,8 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
   const [cronExpr, setCronExpr] = useState('0 3 * * *')
   const [command, setCommand] = useState('')
   const [reviewing, setReviewing] = useState(false)
-  const [suggestions, setSuggestions] = useState<SessionReviewSuggestion[]>([])
+  const [localSuggestions, setLocalSuggestions] = useState<SessionReviewSuggestion[]>([])
+  const suggestions = props.reviewSuggestions ?? localSuggestions
 
   const handleCreate = async (): Promise<void> => {
     const trimmedName = name.trim()
@@ -94,7 +98,9 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
     setReviewing(true)
     try {
       const next = await props.onReviewSessionNow()
-      setSuggestions(next)
+      if (props.reviewSuggestions === undefined) {
+        setLocalSuggestions(next)
+      }
     } finally {
       setReviewing(false)
     }
@@ -171,47 +177,19 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
       ) : null}
 
       {suggestions.length > 0 ? (
-        <div data-testid="session-review-suggestions" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ fontSize: 11, fontWeight: 600, opacity: 0.85 }}>
-            Session Review 沉淀建议 ({suggestions.length})
-          </div>
-          {suggestions.map(s =>
-            s.kind === 'flow_proposal' ? (
-              <FlowDraftCard
-                key={s.fingerprint}
-                flow={s.draftFlow}
-                onConfirmEnable={props.onUpsertFlow}
-                disabled={disabled}
-              />
-            ) : (
-              <div
-                key={s.fingerprint}
-                style={{
-                  border: '1px solid var(--border-subtle, rgba(255,255,255,0.12))',
-                  borderRadius: 8,
-                  padding: 8,
-                  fontSize: 12,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ fontWeight: 600 }}>📝 {s.title}</div>
-                <div style={{ opacity: 0.8 }}>{s.memoryAddition}</div>
-                {props.onApplyMemoryAddition !== undefined ? (
-                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                    <Button
-                      disabled={disabled}
-                      onClick={() => void props.onApplyMemoryAddition?.(s.memoryAddition)}
-                    >
-                      追加到记忆
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            ),
-          )}
-        </div>
+        <SessionReviewCards
+          suggestions={suggestions}
+          {...(props.currentMemory !== undefined ? { currentMemory: props.currentMemory } : {})}
+          {...(disabled !== undefined ? { disabled } : {})}
+          variant="panel"
+          {...(props.onResolveSuggestion !== undefined
+            ? { onResolveSuggestion: props.onResolveSuggestion }
+            : {})}
+          {...(props.onApplyMemoryAddition !== undefined
+            ? { onApplyMemoryAddition: props.onApplyMemoryAddition }
+            : {})}
+          onUpsertFlow={props.onUpsertFlow}
+        />
       ) : null}
 
       {flows.length === 0 ? (

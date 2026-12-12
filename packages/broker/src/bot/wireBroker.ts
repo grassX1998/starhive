@@ -123,6 +123,13 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         onCronEventTrigger: (event, scope) => {
           void input.cron?.triggerByEvent(event, scope, bot.id)
         },
+        onIdleReview: async () => {
+          try {
+            await manager.runSessionReview(bot, { source: 'idle' })
+          } catch (err) {
+            input.logger.warn(`bot idle session review failed (${bot.id}): ${String(err)}`)
+          }
+        },
         logger: input.logger,
       }),
   })
