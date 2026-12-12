@@ -335,4 +335,55 @@ describe('DecisionDeck', () => {
       if (origClient) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClient)
     }
   })
+
+  it('支持 J/K/Y/N/Esc 键盘速审、KIND_LABEL 引擎展示与提案驳回原因/临时忽略', async () => {
+    const onAnswerApproval = vi.fn(async () => true)
+    const onRejectProposal = vi.fn(async () => undefined)
+    render(
+      <DecisionDeck
+        decisions={[APPROVAL_DECISION]}
+        proposals={[SAMPLE_PROPOSAL]}
+        disabled={false}
+        onAnswerApproval={onAnswerApproval}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={onRejectProposal}
+      />,
+    )
+
+    // 第 1 条为审批，按 J 切到第 2 条提案
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
+
+    // 提案引擎下拉展示 KIND_LABEL（Antigravity / Claude）而非原始 ID（agy / claude）
+    const engineSelect = screen.getByLabelText('选择提案执行引擎') as HTMLSelectElement
+    expect(Array.from(engineSelect.options).map(o => o.textContent)).toContain('Claude')
+    expect(Array.from(engineSelect.options).map(o => o.textContent)).not.toContain('claude')
+
+    // 按 N 展开提案驳回说明，默认勾选为临时忽略（dismissPermanently: false），填写原因后按 Enter 提交
+    fireEvent.keyDown(window, { key: 'n' })
+    const reasonInput = screen.getByLabelText(/驳回说明/)
+    fireEvent.change(reasonInput, { target: { value: '下个迭代再做' } })
+    fireEvent.keyDown(reasonInput, { key: 'Enter' })
+    await waitFor(() =>
+      expect(onRejectProposal).toHaveBeenCalledWith('prop-1', {
+        reason: '下个迭代再做',
+        dismissPermanently: false,
+      }),
+    )
+
+    // 按 K 切回第 1 条审批并按 Y 快捷允许本次
+    fireEvent.keyDown(window, { key: 'k' })
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'y' })
+    await waitFor(() =>
+      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined),
+    )
+
+    // 按 Esc 收起工作台
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('host-decision-card-stack')).toBeNull()
+  })
 })

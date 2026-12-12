@@ -33,6 +33,12 @@ function sanitizeTarget(raw: unknown): DesktopNotificationTarget | undefined {
       ...(projectKey !== undefined ? { projectKey } : {}),
     }
   }
+  if (obj.kind === 'bot' && typeof obj.botId === 'string' && obj.botId.length > 0) {
+    return {
+      kind: 'bot',
+      botId: obj.botId.slice(0, 128),
+    }
+  }
   if (obj.kind === 'workspace-settings') {
     return { kind: 'workspace-settings' }
   }

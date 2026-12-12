@@ -7,9 +7,9 @@ import {
   type HostAgentPendingDecision,
   type HostProposal,
 } from '@starhive/protocol'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { basename } from '../../copy'
+import { KIND_LABEL, basename } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './DecisionDeck.module.css'
 import {
@@ -79,6 +79,7 @@ export interface DecisionCardProps {
   wide?: boolean
   inDeck?: boolean
   highlighted?: boolean
+  triggerRejectSeq?: number
   onAnswerApproval: (decision: ChatApprovalDecision, message?: string) => Promise<void>
   onAnswerQuestion: (answers: Record<string, string[]>) => Promise<void>
   onCancelQuestion: () => Promise<void>
@@ -93,6 +94,17 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectNote, setRejectNote] = useState('')
   const rejectInputRef = useRef<HTMLInputElement>(null)
+  const lastRejectSeqRef = useRef(0)
+
+  useEffect(() => {
+    const seq = props.triggerRejectSeq ?? 0
+    if (seq <= 0 || seq === lastRejectSeqRef.current) return
+    lastRejectSeqRef.current = seq
+    if (item.kind === 'approval') {
+      setRejectOpen(true)
+      window.setTimeout(() => rejectInputRef.current?.focus(), 10)
+    }
+  }, [item.kind, props.triggerRejectSeq])
   const alignedApprovalBody = useAlignedScrollBody(
     `${item.requestId}:${rejectOpen ? '1' : '0'}:${item.command ?? item.target ?? ''}`,
   )
@@ -218,6 +230,17 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
               value={rejectNote}
               disabled={isBusy}
               onChange={e => setRejectNote(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  const note = rejectNote.trim()
+                  void props.onAnswerApproval('reject', note.length > 0 ? note : undefined)
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setRejectOpen(false)
+                }
+              }}
             />
           ) : null}
         </div>
@@ -294,17 +317,41 @@ export interface ProposalCardItemProps {
   busy: boolean
   disabled: boolean
   inDeck?: boolean
+  triggerRejectSeq?: number
   onInspectProposal?: (proposalId: string) => void
   onApprove: (engine: EngineName) => Promise<void>
-  onReject: () => Promise<void>
+  onReject: (opts: { reason?: string; dismissPermanently: boolean }) => Promise<void>
 }
 
 /** 单条待审自动化提案的独立交互卡片。 */
 export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
   const { proposal: prop, busy, disabled } = props
   const [engine, setEngine] = useState<EngineName>(prop.suggestedEngine ?? DEFAULT_ENGINE)
-  const alignedProposalBody = useAlignedScrollBody(`${prop.id}:${prop.affectedFiles.length}`)
+  const [rejectOpen, setRejectOpen] = useState(false)
+  const [rejectReason, setRejectReason] = useState('')
+  const [dismissPermanently, setDismissPermanently] = useState(false)
+  const rejectInputRef = useRef<HTMLInputElement>(null)
+  const lastRejectSeqRef = useRef(0)
+  const alignedProposalBody = useAlignedScrollBody(
+    `${prop.id}:${prop.affectedFiles.length}:${rejectOpen ? '1' : '0'}`,
+  )
   const isBusy = disabled || busy
+
+  useEffect(() => {
+    const seq = props.triggerRejectSeq ?? 0
+    if (seq <= 0 || seq === lastRejectSeqRef.current) return
+    lastRejectSeqRef.current = seq
+    setRejectOpen(true)
+    window.setTimeout(() => rejectInputRef.current?.focus(), 10)
+  }, [props.triggerRejectSeq])
+
+  const submitReject = (): void => {
+    const reason = rejectReason.trim()
+    void props.onReject({
+      ...(reason.length > 0 ? { reason } : {}),
+      dismissPermanently,
+    })
+  }
 
   return (
     <div className={styles.cardItem} data-testid={`proposal-card-${prop.id}`}>
@@ -349,16 +396,65 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
         {prop.affectedFiles.length > 0 ? (
           <pre className={styles.codePreview}>涉及文件：{prop.affectedFiles.join(', ')}</pre>
         ) : null}
+        {rejectOpen ? (
+          <div className={styles.rejectBox}>
+            <input
+              ref={rejectInputRef}
+              aria-label={`驳回说明 ${prop.title}`}
+              className={styles.textInput}
+              placeholder="可选：填写驳回原因或改进建议…"
+              value={rejectReason}
+              disabled={isBusy}
+              onChange={e => setRejectReason(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  submitReject()
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setRejectOpen(false)
+                }
+              }}
+            />
+            <label className={styles.rejectCheck}>
+              <input
+                type="checkbox"
+                checked={dismissPermanently}
+                disabled={isBusy}
+                onChange={e => setDismissPermanently(e.target.checked)}
+              />
+              <span>永久忽略同类提案（未勾选则仅临时忽略）</span>
+            </label>
+          </div>
+        ) : null}
       </div>
       <div className={styles.foot}>
         <button
           type="button"
           className={`${styles.btn} ${styles.btnDanger}`}
           disabled={isBusy}
-          onClick={() => void props.onReject()}
+          onClick={() => {
+            if (!rejectOpen) {
+              setRejectOpen(true)
+              window.setTimeout(() => rejectInputRef.current?.focus(), 10)
+              return
+            }
+            submitReject()
+          }}
         >
-          驳回
+          {rejectOpen ? '确认驳回' : '驳回'}
         </button>
+        {rejectOpen ? (
+          <button
+            type="button"
+            className={styles.btn}
+            disabled={isBusy}
+            onClick={() => setRejectOpen(false)}
+          >
+            取消
+          </button>
+        ) : null}
         <select
           aria-label="选择提案执行引擎"
           className={styles.selectCompact}
@@ -368,7 +464,7 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
         >
           {ENGINES.map(eng => (
             <option key={eng} value={eng}>
-              {eng}
+              {KIND_LABEL[eng]}
             </option>
           ))}
         </select>

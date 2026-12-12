@@ -61,7 +61,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [canvasTab, setCanvasTab] = useState<BotRightCanvasTab>(null)
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
-  const [treeCollapsed, setTreeCollapsed] = useState(false)
+  const [treeCollapsed, setTreeCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1440 : false,
+  )
+  const treeUserToggledRef = useRef(false)
   const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 960 : false))
   const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
   const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(null)
@@ -82,7 +85,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const onResize = (): void => setNarrow(window.innerWidth < 960)
+    const onResize = (): void => {
+      setNarrow(window.innerWidth < 960)
+      if (!treeUserToggledRef.current) setTreeCollapsed(window.innerWidth < 1440)
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
@@ -511,6 +517,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onOpenGovernance={target => {
                 setSideTab(target === 'crons' ? 'flow' : 'scope')
                 if (target === 'crons') setCanvasTab('crons')
+                treeUserToggledRef.current = true
                 setTreeCollapsed(false)
                 if (narrow) setMobilePane('panel')
               }}
@@ -544,8 +551,14 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               treeWidth={treeWidth}
               onSideTabChange={setSideTab}
               onTreeWidth={setTreeWidth}
-              onToggleTree={() => setTreeCollapsed(v => !v)}
-              onShowTree={() => setTreeCollapsed(false)}
+              onToggleTree={() => {
+                treeUserToggledRef.current = true
+                setTreeCollapsed(v => !v)
+              }}
+              onShowTree={() => {
+                treeUserToggledRef.current = true
+                setTreeCollapsed(false)
+              }}
               subtasks={subtasks}
               proposals={session.proposals}
               crons={session.crons}

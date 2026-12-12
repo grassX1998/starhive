@@ -738,24 +738,27 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       })),
     } as unknown as UiConnection
 
-    render(
-      <BotWorkspace
-        bot={proxyBot}
-        allBots={[proxyBot]}
-        tags={emptyTags}
-        devices={[rootDevice]}
-        projects={[proj]}
-        connection={connection}
-        connectionOpen
-        canWrite
-        sidebarVisible
-        onShowSidebar={vi.fn()}
-        onOpenUpdates={vi.fn()}
-        onOpenProjectChat={onOpenProjectChat}
-        onOpenProject={onOpenProject}
-        onToast={vi.fn()}
-      />,
-    )
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+    try {
+      render(
+        <BotWorkspace
+          bot={proxyBot}
+          allBots={[proxyBot]}
+          tags={emptyTags}
+          devices={[rootDevice]}
+          projects={[proj]}
+          connection={connection}
+          connectionOpen
+          canWrite
+          sidebarVisible
+          onShowSidebar={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          onOpenProjectChat={onOpenProjectChat}
+          onOpenProject={onOpenProject}
+          onToast={vi.fn()}
+        />,
+      )
 
     // 1. 点击右侧子任务卡片 -> 弹出居中子 Task 弹窗，不整页跳转
     const taskCard = await screen.findByTestId('host-control-task-t-cert')
@@ -800,6 +803,9 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('bot-subtask-modal')).toBeNull()
     expect(document.body.style.overflow).toBe('')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
   })
 
   it('点击右侧「待审提案」卡片弹出居中审阅弹窗，支持文件预览、确认派发与驳回', async () => {
@@ -913,22 +919,25 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       })),
     } as unknown as UiConnection
 
-    render(
-      <BotWorkspace
-        bot={proxyBot}
-        allBots={[proxyBot]}
-        tags={emptyTags}
-        devices={[rootDevice]}
-        projects={[proj]}
-        connection={connection}
-        connectionOpen
-        canWrite
-        sidebarVisible
-        onShowSidebar={vi.fn()}
-        onOpenUpdates={vi.fn()}
-        onToast={vi.fn()}
-      />,
-    )
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+    try {
+      render(
+        <BotWorkspace
+          bot={proxyBot}
+          allBots={[proxyBot]}
+          tags={emptyTags}
+          devices={[rootDevice]}
+          projects={[proj]}
+          connection={connection}
+          connectionOpen
+          canWrite
+          sidebarVisible
+          onShowSidebar={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      )
 
     // 1. 点击右侧「待审提案」卡片 -> 弹出居中模态审阅弹窗
     const propCard = await screen.findByTestId('host-proposal-card-prop-tls-1')
@@ -976,5 +985,42 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       }),
     )
     await waitFor(() => expect(screen.queryByTestId('bot-proposal-modal')).toBeNull())
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
+  })
+
+  it('在 <1440px 视口默认折叠中间任务树，避免 4 列挤压右侧画布', () => {
+    const rootDevice = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
+    const proxyBot = makeScenarioBot({
+      id: 'bot:scn_proxy',
+      name: 'Proxy Ops',
+      hostDeviceId: 'root-node',
+      scope: { mode: 'scoped', deviceIds: ['root-node'] },
+    })
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+    try {
+      render(
+        <BotWorkspace
+          bot={proxyBot}
+          allBots={[proxyBot]}
+          tags={emptyTags}
+          devices={[rootDevice]}
+          projects={[]}
+          connection={null}
+          connectionOpen={false}
+          canWrite
+          sidebarVisible
+          onShowSidebar={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      )
+      expect(screen.queryByTestId('bot-right-tree')).toBeNull()
+      expect(screen.getByTestId('bot-workspace')).toBeTruthy()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
   })
 })
