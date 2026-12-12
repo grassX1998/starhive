@@ -143,7 +143,7 @@ class FlakyAnswerAdapter implements EngineAdapter {
       kind: 'command',
       tool: 'bash',
       summary: '运行命令',
-      command: 'echo flaky',
+      command: 'pnpm run flaky',
       choices: ['once', 'reject'],
     })
   }

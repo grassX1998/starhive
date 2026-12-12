@@ -80,6 +80,10 @@ export const CHAT_V3_ONLY_OPS = [
   'chat.childHistory',
   'chat.history',
   'chat.stopTask',
+  'chat.approvalBatchGet',
+  'chat.approveBatch',
+  'chat.approvalPolicyGet',
+  'chat.approvalPolicySet',
 ] as const
 
 const CHAT_V3_ONLY_OP_SET: ReadonlySet<string> = new Set(CHAT_V3_ONLY_OPS)

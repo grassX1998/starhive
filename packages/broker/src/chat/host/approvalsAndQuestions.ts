@@ -4,13 +4,16 @@ import {
   MAX_PENDING_APPROVALS,
   chatApproveV3BodySchema,
   isChatModeFor,
+  type ChatApprovalBatchGetResponse,
   type ChatApprovalDecision,
+  type ChatApproveBatchResponse,
   type ChatBlobRef,
   type ChatMode,
   type ChatStreamEvent,
 } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
+import type { SafeReadAutoApproveResolution } from '../approvalPolicy.js'
 import {
   fitApprovalRequest,
   nextApprovalRequestId,
@@ -29,6 +32,7 @@ import {
   type ReconstructedChat,
 } from '../log.js'
 import { isRecord, type ChatApproveInput } from '../wire.js'
+import { buildHostApprovalBatchResponse, executeHostApproveBatch } from './batchApproval.js'
 import {
   buildPlanApproval,
   buildProposalApproval,
@@ -38,7 +42,7 @@ import {
 } from './editProposal.js'
 import { nowIso } from './helpers.js'
 import { HostQuestionStore } from './questions.js'
-import { evaluateShellPreCheck } from './shellPreCheck.js'
+import { evaluateSafeReadAutoApprove, evaluateShellPreCheck } from './shellPreCheck.js'
 import {
   CONFIRM_UNKNOWN_NOTE,
   HOST_EXIT_NOTE,
@@ -59,6 +63,8 @@ export interface HostInteractionContext {
     mime: string,
     source?: { seq?: number; requestId?: string },
   ) => Promise<ChatBlobRef>
+  /** 解析当前项目（或全局）的 safe_read 自动放行开关；缺省默认开启。 */
+  resolveSafeReadAutoApprove?: (projectPath?: string) => SafeReadAutoApproveResolution
 }
 
 /** 审批、编辑提案、计划审阅与问题卡的单写者状态机。 */
@@ -235,6 +241,56 @@ export class HostInteractionController {
         message: preCheck.summary,
       }).catch(error => this.recordAnswerFailure(error))
       return
+    }
+
+    if (
+      commandText !== undefined &&
+      commandText.length > 0 &&
+      approval.choices.includes('once') &&
+      preCheck !== null &&
+      preCheck.category === 'safe_read'
+    ) {
+      const safeReadVerdict = evaluateSafeReadAutoApprove(commandText, {
+        workspaceCwd: this.ctx.getMeta()?.cwd,
+        commandCwd: approval.target,
+      })
+      if (safeReadVerdict.allowed) {
+        const meta = this.ctx.getMeta()
+        const projectPath = meta?.projectPath ?? meta?.cwd
+        const policy = this.ctx.resolveSafeReadAutoApprove?.(projectPath) ?? {
+          enabled: true,
+          source: 'global' as const,
+        }
+        const cmdPreview = commandText.replace(/\s+/g, ' ').slice(0, 160)
+        if (policy.enabled) {
+          try {
+            await this.answerAdapter(approval.nativeRef, 'once')
+            const autoNote = 'safe_read 自动放行（封闭只读白名单）'
+            const autoRequest = fitApprovalRequest(requestId, approval, { reason: autoNote })
+            this.ctx.logger.info(
+              `safe_read auto-approved approval ${requestId} (chat=${meta?.chatId ?? 'unknown'}, tool=${approval.tool}, source=${policy.source}): ${cmdPreview}`,
+            )
+            await this.ctx.record(autoRequest)
+            await this.ctx.record({
+              type: 'approval_res',
+              requestId,
+              status: 'decided',
+              decision: 'once',
+              by: 'host',
+              note: autoNote,
+            })
+            return
+          } catch (error) {
+            this.ctx.logger.warn(
+              `safe_read auto-approve fallback to manual for ${requestId}: ${(error as Error).message}`,
+            )
+          }
+        } else {
+          this.ctx.logger.info(
+            `safe_read auto-approve skipped (disabled by ${policy.source} policy) for ${requestId} (${approval.tool}): ${cmdPreview}`,
+          )
+        }
+      }
     }
 
     const effectiveApproval: AdapterApprovalEvent =
@@ -451,6 +507,24 @@ export class HostInteractionController {
 
   opAnswer(body: unknown): Promise<void> {
     return this.questions.opAnswer(body)
+  }
+
+  getApprovalBatch(): ChatApprovalBatchGetResponse {
+    const meta = this.ctx.getMeta()
+    if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
+    return buildHostApprovalBatchResponse(meta.chatId, this.pending)
+  }
+
+  opApproveBatch(body: unknown): Promise<ChatApproveBatchResponse> {
+    return executeHostApproveBatch(
+      {
+        logger: this.ctx.logger,
+        getMeta: this.ctx.getMeta,
+        pending: this.pending,
+        applySingle: input => this.opApprove(input),
+      },
+      body,
+    )
   }
 
   private async answerAdapter(

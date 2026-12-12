@@ -299,7 +299,7 @@ export class StubEngineAdapter implements EngineAdapter {
       kind: 'command',
       tool: 'bash',
       summary: `运行命令 echo ${text}`,
-      command: `echo ${text}`,
+      command: `pnpm run stub-${text}`,
       choices: ['once', 'session', 'reject'],
     })
     this.turn = { id, text, nativeRef, approved: false }
