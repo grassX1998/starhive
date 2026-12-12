@@ -1,4 +1,8 @@
 import {
+  chatApprovalBatchGetBodySchema,
+  chatApprovalPolicyGetBodySchema,
+  chatApprovalPolicySetBodySchema,
+  chatApproveBatchBodySchema,
   chatChildHistoryBodySchema,
   chatCompactBodySchema,
   chatDiffBodySchema,
@@ -9,6 +13,9 @@ import {
   chatRewindFilesBodySchema,
   chatStopTaskBodySchema,
   isChatModeFor,
+  type ChatApprovalBatchGetResponse,
+  type ChatApprovalPolicyResponse,
+  type ChatApproveBatchResponse,
   type ChatBlobRef,
   type ChatCatalogMcp,
   type ChatChildHistoryResponse,
@@ -20,6 +27,12 @@ import {
 
 import { readAgyChildHistory } from '../adapters/agy/childHistory.js'
 import { readSingleSubagentDescriptorSync } from '../adapters/agy/subagentDisk.js'
+import {
+  buildApprovalPolicyResponse,
+  readApprovalPolicySync,
+  updateApprovalPolicySync,
+} from '../approvalPolicy.js'
+import { computeApprovalBatchDigest } from '../approvals.js'
 import { ChatOpError } from '../errors.js'
 import { readChatLog, withFamilyLock, type ChatMeta } from '../log.js'
 import { isValidAgyConversationId } from '../shared/planEnv.js'
@@ -411,6 +424,78 @@ export function createChatOpDispatcher(
     return {}
   }
 
+  async function connectLiveApprovalHost(chatId: string): Promise<ChatRuntime | null> {
+    await ctx.requireMeta(chatId)
+    const runtime = ctx.runtimeFor(chatId)
+    if (!runtime.connected) {
+      const alive = await launcher.isAlive(chatId).catch(() => false)
+      if (!alive) {
+        await ctx.recoverAfterHostDeath(runtime).catch(() => undefined)
+        return null
+      }
+      await ctx.ensureServer(runtime)
+      await ctx.waitForConnection(runtime)
+    }
+    return runtime
+  }
+
+  async function handleApprovalBatchGet(body: unknown): Promise<ChatApprovalBatchGetResponse> {
+    const parsed = chatApprovalBatchGetBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approvalBatchGet body')
+    const runtime = await connectLiveApprovalHost(parsed.data.chatId)
+    if (runtime === null) {
+      return {
+        chatId: parsed.data.chatId,
+        digest: computeApprovalBatchDigest([]),
+        count: 0,
+        requestIds: [],
+        items: [],
+      }
+    }
+    return (await ctx.requestHost(runtime, 'approvalBatch', {
+      chatId: parsed.data.chatId,
+    })) as ChatApprovalBatchGetResponse
+  }
+
+  async function handleApproveBatch(body: unknown): Promise<ChatApproveBatchResponse> {
+    const parsed = chatApproveBatchBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approveBatch body')
+    const runtime = await connectLiveApprovalHost(parsed.data.chatId)
+    if (runtime === null) {
+      return {
+        applied: false,
+        reason: 'digest_mismatch',
+        expectedDigest: parsed.data.expectDigest,
+        currentDigest: computeApprovalBatchDigest([]),
+        pendingCount: 0,
+        pendingRequestIds: [],
+        decidedRequestIds: [],
+        failed: [],
+      }
+    }
+    return (await ctx.requestHost(runtime, 'approveBatch', parsed.data)) as ChatApproveBatchResponse
+  }
+
+  async function handleApprovalPolicyGet(body: unknown): Promise<ChatApprovalPolicyResponse> {
+    const parsed = chatApprovalPolicyGetBodySchema.safeParse(body ?? {})
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approvalPolicyGet body')
+    return buildApprovalPolicyResponse(readApprovalPolicySync(root), parsed.data.projectPath)
+  }
+
+  async function handleApprovalPolicySet(body: unknown): Promise<ChatApprovalPolicyResponse> {
+    const parsed = chatApprovalPolicySetBodySchema.safeParse(body)
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approvalPolicySet body')
+    return updateApprovalPolicySync(root, {
+      ...(parsed.data.safeReadAutoApprove !== undefined
+        ? { safeReadAutoApprove: parsed.data.safeReadAutoApprove }
+        : {}),
+      ...(parsed.data.projectPath !== undefined ? { projectPath: parsed.data.projectPath } : {}),
+      ...(parsed.data.projectSafeReadAutoApprove !== undefined
+        ? { projectSafeReadAutoApprove: parsed.data.projectSafeReadAutoApprove }
+        : {}),
+    })
+  }
+
   async function handleSetMode(body: unknown): Promise<Record<string, never>> {
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.setMode body')
@@ -491,6 +576,10 @@ export function createChatOpDispatcher(
     'chat.interrupt': handleInterrupt,
     'chat.stopTask': handleStopTask,
     'chat.approve': handleApprove,
+    'chat.approvalBatchGet': handleApprovalBatchGet,
+    'chat.approveBatch': handleApproveBatch,
+    'chat.approvalPolicyGet': handleApprovalPolicyGet,
+    'chat.approvalPolicySet': handleApprovalPolicySet,
     'chat.answer': handleAnswer,
     'chat.setModel': handleSetModel,
     'chat.queueEdit': handleQueueEdit,

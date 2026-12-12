@@ -174,7 +174,7 @@ export class HostRemoteRpcHandler {
 
     switch (op) {
       case 'hostAgent.remote.board':
-        return this.handleBoard(body)
+        return this.handleBoard(body, botCheck)
       case 'hostAgent.remote.taskDetail':
         return this.handleTaskDetail(body, botCheck)
       case 'hostAgent.remote.taskCreate':
@@ -196,26 +196,66 @@ export class HostRemoteRpcHandler {
     }
   }
 
-  private async handleBoard(body: Record<string, unknown>): Promise<HostAgentRemoteBoardResponse> {
+  private async handleBoard(
+    body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
+  ): Promise<HostAgentRemoteBoardResponse> {
+    const isProjectAllowed = (p: string): boolean => {
+      if (botCheck === undefined || this.deps.isAuthorizedBotCaller === undefined) return true
+      return this.deps.isAuthorizedBotCaller({
+        peerDeviceId: botCheck.peerDeviceId,
+        callerBotId: botCheck.untrustedBotId,
+        op: botCheck.op,
+        projectPath: normalizeProjectPath(p),
+      })
+    }
     const projectPath =
       typeof body.projectPath === 'string' && body.projectPath.length > 0
         ? this.assertManagedProject(body.projectPath)
         : undefined
+    if (projectPath !== undefined && !isProjectAllowed(projectPath)) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `受控 Bot "${botCheck?.untrustedBotId ?? ''}" 无权访问项目 "${projectPath}" 状态板`,
+      )
+    }
     const chatIds = Array.isArray(body.chatIds)
       ? new Set(body.chatIds.filter((x): x is string => typeof x === 'string'))
       : undefined
     const scope: HostAgentScope =
       projectPath !== undefined ? { kind: 'project', projectPath } : { kind: 'device' }
     const rawBoard = await this.deps.taskBridge.buildStateBoard(scope)
-    const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
-    const board: HostAgentStateBoard =
-      chatIds === undefined
-        ? rawBoard
-        : {
-            ...rawBoard,
-            activeTasks: rawBoard.activeTasks.filter(t => chatIds.has(t.chatId)),
-            pendingDecisions: rawBoard.pendingDecisions.filter(d => chatIds.has(d.chatId)),
+    const managedProjects = this.deps
+      .listManagedProjects()
+      .map(normalizeProjectPath)
+      .filter(isProjectAllowed)
+    const filteredTasks = rawBoard.activeTasks.filter(
+      t => (chatIds === undefined || chatIds.has(t.chatId)) && isProjectAllowed(t.projectPath),
+    )
+    const filteredDecisions = rawBoard.pendingDecisions.filter(
+      d => (chatIds === undefined || chatIds.has(d.chatId)) && isProjectAllowed(d.projectPath),
+    )
+    const board: HostAgentStateBoard = {
+      ...rawBoard,
+      activeTasks: filteredTasks,
+      pendingDecisions: filteredDecisions,
+      ...(rawBoard.pendingTaskConfirmations !== undefined
+        ? {
+            pendingTaskConfirmations: rawBoard.pendingTaskConfirmations.filter(
+              c =>
+                (chatIds === undefined || chatIds.has(c.taskRef.chatId)) &&
+                isProjectAllowed(c.taskRef.projectPath),
+            ),
           }
+        : {}),
+      ...(rawBoard.projectOverviews !== undefined
+        ? {
+            projectOverviews: rawBoard.projectOverviews.filter(p =>
+              isProjectAllowed(p.projectPath),
+            ),
+          }
+        : {}),
+    }
     return {
       deviceId: this.deps.selfDeviceId,
       hostname: this.deps.hostname,

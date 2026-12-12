@@ -1,5 +1,11 @@
 import { ackBodySchema } from '../../brokerBodies.js'
 import {
+  taskReviewGetBodySchema,
+  taskReviewGetResponseSchema,
+  taskReviewRunBodySchema,
+  taskReviewRunResponseSchema,
+} from '../../codeReview.js'
+import {
   scmAccountDeleteBodySchema,
   scmAccountListBodySchema,
   scmAccountListResponseSchema,
@@ -227,5 +233,17 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskApplyCopyBodySchema,
     response: taskApplyCopyResponseSchema,
+  },
+  'task.reviewRun': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskReviewRunBodySchema,
+    response: taskReviewRunResponseSchema,
+  },
+  'task.reviewGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskReviewGetBodySchema,
+    response: taskReviewGetResponseSchema,
   },
 } as const

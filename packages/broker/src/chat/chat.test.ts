@@ -231,7 +231,7 @@ class StubLikeAdapter implements EngineAdapter {
         kind: 'command',
         tool: 'bash',
         summary: `approval ${index}`,
-        command: `echo ${index}`,
+        command: `pnpm run job-${index}`,
         choices: ['once', 'reject'],
       })
     }
@@ -283,7 +283,7 @@ class NarrowChoicesAdapter implements EngineAdapter {
       kind: 'command',
       tool: 'bash',
       summary: '运行命令',
-      command: 'echo narrow',
+      command: 'pnpm run narrow',
       choices: ['once', 'reject'],
     })
   }

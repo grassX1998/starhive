@@ -21,6 +21,7 @@ import {
   resolveEffectiveBaseRef,
   resolveRefSha as resolveCommitRefSha,
   runBranchMergeCheck,
+  runDiffPatch,
 } from './baseRef.js'
 import {
   GitError,
@@ -118,6 +119,12 @@ export interface GitManager {
   branchRename(input: BrokerReqBody<'git.branchRename'>): Promise<BrokerResBody<'git.branchRename'>>
   branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void>
   diffBranch(input: BrokerReqBody<'git.diffBranch'>): Promise<BrokerResBody<'git.diffBranch'>>
+  /** 读取相对基线的 unified diff 补丁（用于跨引擎对抗评审等只读上下文收集）。 */
+  diffPatch?(input: {
+    root: string
+    baseRef?: string
+    maxChars?: number
+  }): Promise<{ patch: string; truncated: boolean; effectiveBaseRef?: string }>
   mergeCheck(input: BrokerReqBody<'git.mergeCheck'>): Promise<BrokerResBody<'git.mergeCheck'>>
   /** 解析单个 git ref（如 `refs/remotes/origin/main`）对应的 commit SHA。 */
   resolveRefSha?(root: string, ref: string): Promise<string | null>
@@ -253,8 +260,9 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     return repoLocks.run(root, task)
   }
 
-  function runWrite(root: string, args: string[]): Promise<void> {
-    return serialize(root, async () => {
+  async function runWrite(root: string, args: string[]): Promise<void> {
+    const lockKey = await resolveRepoLockKey(root)
+    return serialize(lockKey, async () => {
       await execGit(root, args, { write: true })
     })
   }
@@ -572,6 +580,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     platform,
     resolveRoot,
     resolveRepoTopLevel,
+    resolveRepoLockKey,
     serialize,
     execGit,
     execGitWithStatus,
@@ -602,6 +611,15 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     branchRename: worktreeOps.branchRename,
     branchDelete: worktreeOps.branchDelete,
     diffBranch,
+    diffPatch: async input => {
+      const repoRoot = await resolveRepoTopLevel(input.root)
+      return runDiffPatch({
+        execGitWithStatus,
+        root: repoRoot,
+        ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+        ...(input.maxChars !== undefined ? { maxChars: input.maxChars } : {}),
+      })
+    },
     mergeCheck,
     resolveRefSha,
     syncBranch,

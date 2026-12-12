@@ -33,6 +33,7 @@ export interface ParsedShellCommand {
   readonly pipelines: readonly ShellPipeline[]
   readonly embeddedCommands: readonly string[]
   readonly hasDynamicExpansion: boolean
+  readonly hasSubshell: boolean
   readonly hasOpaqueEval: boolean
   readonly hasRemoteSubshellExec: boolean
 }
@@ -491,6 +492,7 @@ export function parseShellCommand(command: string): ParsedShellCommand {
   let currentWords: ShellWord[] = []
   let currentRedirects: ShellRedirect[] = []
   let hasDynamicExpansion = tokDynamic
+  let hasSubshell = false
   let hasOpaqueEval = false
   let hasRemoteSubshellExec = false
 
@@ -541,10 +543,18 @@ export function parseShellCommand(command: string): ParsedShellCommand {
     } else if (token.op === '|' || token.op === '|&') {
       flushStage()
     } else {
+      if (token.op === '(' || token.op === ')') hasSubshell = true
       flushPipeline(token.op === '&')
     }
   }
   flushPipeline(false)
 
-  return { pipelines, embeddedCommands, hasDynamicExpansion, hasOpaqueEval, hasRemoteSubshellExec }
+  return {
+    pipelines,
+    embeddedCommands,
+    hasDynamicExpansion,
+    hasSubshell,
+    hasOpaqueEval,
+    hasRemoteSubshellExec,
+  }
 }

@@ -1,6 +1,12 @@
 import { validateChatEngineMode } from '../../chat.js'
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
+  taskReviewGetBodySchema,
+  taskReviewGetResponseSchema,
+  taskReviewRunBodySchema,
+  taskReviewRunResponseSchema,
+} from '../../codeReview.js'
+import {
   scmAccountDeleteBodySchema,
   scmAccountListBodySchema,
   scmAccountListResponseSchema,
@@ -73,6 +79,8 @@ export const uiTaskMergeLocalBodySchema = withDeviceId(taskMergeLocalBodySchema)
 export const uiTaskNonGitDiffBodySchema = withDeviceId(taskNonGitDiffBodySchema)
 export const uiTaskRollbackBodySchema = withDeviceId(taskRollbackBodySchema)
 export const uiTaskApplyCopyBodySchema = withDeviceId(taskApplyCopyBodySchema)
+export const uiTaskReviewRunBodySchema = withDeviceId(taskReviewRunBodySchema)
+export const uiTaskReviewGetBodySchema = withDeviceId(taskReviewGetBodySchema)
 
 /** /ws/ui SCM 与并行 Task op 定义。 */
 export const uiTasksScmOps = {
@@ -199,5 +207,17 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskApplyCopyBodySchema,
     response: taskApplyCopyResponseSchema,
+  },
+  'task.reviewRun': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskReviewRunBodySchema,
+    response: taskReviewRunResponseSchema,
+  },
+  'task.reviewGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskReviewGetBodySchema,
+    response: taskReviewGetResponseSchema,
   },
 } as const

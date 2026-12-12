@@ -43,6 +43,7 @@ import {
 } from '../rpc/meshHandlers.js'
 import { projectChatEventForFeatures } from '../rpc/projectChatEvent.js'
 import { BrokerRequestError, dispatchBrokerRequest } from '../rpc/router.js'
+import type { CodeReviewService } from '../scm/codeReview.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
@@ -56,6 +57,7 @@ import { join } from 'node:path'
 
 import {
   assertPeerRequestAuthorized,
+  createBotProjectFilter,
   createLocalChatProjectPathResolver,
 } from './peerAuthz.js'
 import type { LocalProjectsStore } from './localProjects.js'
@@ -95,6 +97,7 @@ export interface DeviceRuntimeDeps {
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
+  codeReview?: CodeReviewService | null
   engines: EngineManager | null
   systemEngines: SystemEngineProbe | null
   engineLogin?: EngineLoginManager | null
@@ -216,19 +219,27 @@ export class PeerSession {
     }
 
     const brokerRoot = this.runtime.deps.brokerRoot ?? null
-    assertPeerRequestAuthorized({
+    const ws = this.runtime.deps.workspace ?? null
+    const authorizedBot = assertPeerRequestAuthorized({
       frame,
       peerDeviceId: this.peerDeviceId,
       selfDeviceId: this.runtime.deps.deviceId,
-      workspace: this.runtime.deps.workspace ?? null,
+      workspace: ws,
       ...(brokerRoot !== null
         ? { resolveChatProjectPath: createLocalChatProjectPathResolver(brokerRoot) }
         : {}),
     })
+    const isProjectAllowed =
+      authorizedBot !== undefined && ws !== null
+        ? createBotProjectFilter({
+            bot: authorizedBot,
+            selfDeviceId: this.runtime.deps.deviceId,
+            workspace: ws,
+          })
+        : undefined
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理、受控 sudo。
     if (isMeshRpcOp(frame.op, true)) {
-      const ws = this.runtime.deps.workspace ?? null
       const peerRole =
         ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
       return dispatchMeshRequest(frame, {
@@ -242,6 +253,7 @@ export class PeerSession {
         tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
         workspace: ws,
         workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
+        ...(isProjectAllowed !== undefined ? { isProjectAllowed } : {}),
         updater: this.runtime.deps.updater,
         sudoService: this.runtime.deps.sudoService ?? null,
       })
@@ -267,7 +279,6 @@ export class PeerSession {
       }
     }
 
-    const ws = this.runtime.deps.workspace ?? null
     const peerRole =
       ws !== null ? ws.getRoleOf(this.peerDeviceId) : this.isLocal ? 'root' : 'trusted'
     let result: unknown
@@ -278,6 +289,7 @@ export class PeerSession {
         logger: this.runtime.deps.logger,
         negotiated: this.negotiated,
         peer: { deviceId: this.peerDeviceId, role: peerRole, isLocal: this.isLocal },
+        ...(isProjectAllowed !== undefined ? { isProjectAllowed } : {}),
         chatCapable: this.chatCapable,
         exec: this.exec,
         tmux: this.runtime.deps.tmux,
@@ -292,6 +304,9 @@ export class PeerSession {
         taskMonitor: this.runtime.deps.taskMonitor,
         ...(this.runtime.deps.deliveryAutopilot !== undefined
           ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
+          : {}),
+        ...(this.runtime.deps.codeReview !== undefined
+          ? { codeReview: this.runtime.deps.codeReview }
           : {}),
         systemEngines: this.runtime.deps.systemEngines,
         ...(this.runtime.deps.engineLogin !== undefined

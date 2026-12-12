@@ -1,7 +1,11 @@
+import { createHash } from 'node:crypto'
+
 import {
   MAX_APPROVAL_REQUEST_BYTES,
   MAX_CHAT_TEXT_CHARS,
   MAX_PATH_CHARS,
+  type ChatApprovalBatchItem,
+  type ChatApprovalRequestEventV3,
   type ChatQuestionRequestEvent,
   type ChatStreamEvent,
   type ChatToolCallEvent,
@@ -274,4 +278,78 @@ export function markHostInstanceEnded(
   return instances.map(item =>
     item.instance === instance && item.endedAt === undefined ? { ...item, endedAt } : item,
   )
+}
+
+const APPROVAL_BATCH_DIGEST_DOMAIN = 'starhive.approval.batch.v1\n'
+
+function compareRequestIds(a: string, b: string): number {
+  if (a === b) return 0
+  return a < b ? -1 : 1
+}
+
+/** 将待审批事件投影为批量审批单项摘要（保留安全判定相关字段）。 */
+export function toApprovalBatchItem(request: ChatApprovalRequestEvent): ChatApprovalBatchItem {
+  const v3 = request as ChatApprovalRequestEventV3
+  return {
+    requestId: request.requestId,
+    kind: request.kind,
+    tool: request.tool,
+    summary: request.summary,
+    ...(request.target !== undefined ? { target: request.target } : {}),
+    ...(request.command !== undefined ? { command: request.command } : {}),
+    choices: [...request.choices],
+    ...(v3.defaultToNo !== undefined ? { defaultToNo: v3.defaultToNo } : {}),
+    ...(v3.reason !== undefined ? { reason: v3.reason } : {}),
+    ...(v3.proposal !== undefined ? { proposalId: v3.proposal.proposalId } : {}),
+  }
+}
+
+/**
+ * 计算待审批批次的确定性 SHA-256 摘要（按 requestId 码点排序，覆盖所有安全相关字段）。
+ * 任意增删、命令/目标/选项/风险标记变动均会导致摘要变化，防止竞态误批。
+ */
+export function computeApprovalBatchDigest(
+  requests: Iterable<ChatApprovalRequestEvent>,
+): string {
+  const sorted = [...requests].sort((a, b) => compareRequestIds(a.requestId, b.requestId))
+  const canonical = sorted.map(req => {
+    const v3 = req as ChatApprovalRequestEventV3
+    return {
+      requestId: req.requestId,
+      kind: req.kind,
+      tool: req.tool,
+      summary: req.summary,
+      target: req.target ?? null,
+      command: req.command ?? null,
+      choices: [...req.choices],
+      defaultToNo: v3.defaultToNo ?? false,
+      reason: v3.reason ?? null,
+      proposalId: v3.proposal?.proposalId ?? null,
+    }
+  })
+  return createHash('sha256')
+    .update(APPROVAL_BATCH_DIGEST_DOMAIN)
+    .update(JSON.stringify(canonical))
+    .digest('hex')
+}
+
+export interface ApprovalBatchSummary {
+  digest: string
+  count: number
+  requestIds: string[]
+  items: ChatApprovalBatchItem[]
+}
+
+/** 构建待审批批次的确定性摘要与有序条目列表。 */
+export function buildApprovalBatchSummary(
+  requests: Iterable<ChatApprovalRequestEvent>,
+): ApprovalBatchSummary {
+  const sorted = [...requests].sort((a, b) => compareRequestIds(a.requestId, b.requestId))
+  const items = sorted.map(toApprovalBatchItem)
+  return {
+    digest: computeApprovalBatchDigest(sorted),
+    count: items.length,
+    requestIds: items.map(item => item.requestId),
+    items,
+  }
 }

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -10,6 +10,7 @@ import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
 import {
   createSudoClusterDispatcher,
   evaluateSudoPolicy,
+  pingSudod,
   renderSudodLaunchdPlist,
   renderSudodSystemdUnit,
   runSudoSetup,
@@ -101,17 +102,62 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(res.allowed).toBe(expected)
   })
 
-  it('rejects accessing <brokerRoot>/state directory via sudo', () => {
+  it('rejects accessing <brokerRoot>/state via absolute, relative cwd, .. traversal, symlink, or shell cd', () => {
     const root = makeTempRoot()
-    const secretPath = join(root, 'state', 'workspace', 'root.key')
-    const res = evaluateSudoPolicy(
-      { enabled: true, allowRemote: true },
-      { argv: ['cat', secretPath] },
+    const stateDir = join(root, 'state')
+    const workDir = join(root, 'work')
+    mkdirSync(join(stateDir, 'workspace'), { recursive: true })
+    mkdirSync(workDir, { recursive: true })
+    const linkPath = join(workDir, 'state-link')
+    symlinkSync(stateDir, linkPath)
+
+    const policy = { enabled: true, allowRemote: true }
+    const cases: Array<{ name: string; req: Parameters<typeof evaluateSudoPolicy>[1] }> = [
+      { name: 'absolute path', req: { argv: ['cat', join(stateDir, 'workspace', 'root.key')] } },
+      { name: 'cwd=root + relative state/...', req: { argv: ['cat', 'state/workspace/root.key'], cwd: root } },
+      { name: 'cwd=root/work + ../state/...', req: { argv: ['cat', '../state/workspace/root.key'], cwd: workDir } },
+      { name: 'flag=value relative path', req: { argv: ['tar', '--file=state/dump.tar', '-cf', '.'], cwd: root } },
+      { name: 'symlink pointing to state', req: { argv: ['cat', join(linkPath, 'workspace', 'root.key')] } },
+      { name: 'shell cd + relative state', req: { shell: `cd "${root}" && cat state/workspace/root.key` } },
+      { name: 'cwd inside state', req: { argv: ['ls'], cwd: join(stateDir, 'workspace') } },
+    ]
+    for (const c of cases) {
+      const res = evaluateSudoPolicy(policy, c.req, false, root)
+      expect(res.allowed, c.name).toBe(false)
+      expect(res.reason, c.name).toContain('state')
+    }
+
+    // 确认同级 state-other 不会误杀
+    const okSibling = evaluateSudoPolicy(
+      policy,
+      { argv: ['cat', 'state-other/readme.md'], cwd: root },
       false,
       root,
     )
-    expect(res.allowed).toBe(false)
-    expect(res.reason).toContain('state')
+    expect(okSibling.allowed).toBe(true)
+  })
+
+  it('hardens sudod socket directory to 0700, socket to 0600, and rejects unauthorized peer UID', async () => {
+    const root = makeTempRoot()
+    const sockDir = join(root, 'sudod-run')
+    const sockPath = join(sockDir, 'sudod.sock')
+    let reportedPeerUid = 2000
+    const srv = await startSudodServer({
+      socketPath: sockPath,
+      allowedUid: 1000,
+      resolvePeerUid: () => reportedPeerUid,
+    })
+    servers.push(srv)
+
+    expect(statSync(sockDir).mode & 0o777).toBe(0o700)
+    expect(statSync(sockPath).mode & 0o777).toBe(0o600)
+
+    // 未授权对端 UID=2000 被立即断开
+    expect(await pingSudod(sockPath)).toBe(false)
+
+    // 匹配 allowedUid=1000 放行
+    reportedPeerUid = 1000
+    expect(await pingSudod(sockPath)).toBe(true)
   })
 
   it('executes via real UDS sudod, redacts secrets, and writes audit log', async () => {

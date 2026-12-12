@@ -44,6 +44,7 @@ import {
   createMeshClusterTransport,
   type MeshSubtaskPeerPool,
 } from '../mesh/subtaskTransport.js'
+import { createCodeReviewService, type CodeReviewService } from '../scm/codeReview.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
 import {
   createAutopilotClientMessageId,
@@ -90,6 +91,7 @@ export interface BrokerServices {
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot: DeliveryAutopilot | null
+  codeReview: CodeReviewService | null
   taskBridge: TaskBridgeServer | null
   hostAgent: HostAgentManager | null
   botManager: BotManager | null
@@ -466,6 +468,8 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const mcpNodePath = options.chat?.nodePath ?? process.execPath
   const mcpEntryPath =
     options.chat?.agentHostEntry ?? (root !== null ? join(root, 'current', 'main.mjs') : '')
+  const runtimeProvider = options.chat?.runtimeProvider ?? agentConfig ?? unavailableRuntimeProvider
+  const codeReview: CodeReviewService | null = root === null ? null : createCodeReviewService({ brokerRoot: root, getGit: () => git, runtimeProvider, logger })
   const taskBridge: TaskBridgeServer | null =
     root === null || scm === null
       ? null
@@ -475,6 +479,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           getGit: () => git,
           getTaskMonitor: () => taskMonitor,
           getDeliveryAutopilot: () => deliveryAutopilot,
+          getCodeReview: () => codeReview,
           ...(options.chat?.nodePath !== undefined ? { nodePath: options.chat.nodePath } : {}),
           logger,
         })
@@ -519,7 +524,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                 : {}),
             }
           },
-          runtimeProvider: options.chat?.runtimeProvider ?? agentConfig ?? unavailableRuntimeProvider,
+          runtimeProvider,
           launcher:
             options.chat?.launcher ??
             createTmuxAgentHostLauncher({
@@ -639,5 +644,5 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   hostAgentRef = hostAgent
   const wsForBots = params.getWorkspace?.() ?? null
   const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, localProjects: params.localProjects ?? null, ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}), ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, cron, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null; botManagerRef = botManager
-  return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, taskBridge, hostAgent, botManager, cron, sudo }
+  return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, hostAgent, botManager, cron, sudo }
 }

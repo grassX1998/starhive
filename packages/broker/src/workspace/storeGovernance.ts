@@ -34,7 +34,7 @@ import {
 import { buildApprovedMemberRecords, buildRecoveryRootRecords } from './storeBootstrap.js'
 import { pruneExpiredRequests } from './storeMerge.js'
 import { rewrapSecretsForDevice, rotateSecretExcludingDevice } from './storeSecrets.js'
-import { getActiveTrustedSignPubKey, verifyJoinRequest } from './storeVerify.js'
+import { getActiveTrustedSignPubKey, isSignedByRoot, verifyJoinRequest } from './storeVerify.js'
 
 export class WorkspaceStoreError extends Error {
   readonly code: string
@@ -247,6 +247,33 @@ export function executeRevokeDevice(
     }
     ctx.ns1.webAuth = reWebAuth
     ns1Delta.webAuth = reWebAuth
+
+    // Root 同步重签所有非 Root 签名的历史吊销记录，避免被吊销 Trusted 的签名导致冷启动/Snapshot 校验失败。
+    const reattestedRevokes: SignedRevokeRecord[] = []
+    for (const [id, existingRev] of Object.entries(ctx.ns1.revoked)) {
+      if (id === input.deviceId) continue
+      if (
+        isSignedByRoot(
+          ctx.ns1,
+          WORKSPACE_DOMAIN_SEP.revoke,
+          existingRev.data,
+          existingRev.signature,
+        )
+      ) {
+        continue
+      }
+      const reRevData = { ...existingRev.data, hlc: ctx.tick() }
+      const reRev: SignedRevokeRecord = {
+        data: reRevData,
+        signerDeviceId: ctx.identity.deviceId,
+        signature: signCanonical(WORKSPACE_DOMAIN_SEP.revoke, reRevData, signingKey),
+      }
+      ctx.ns1.revoked[id] = reRev
+      reattestedRevokes.push(reRev)
+    }
+    if (reattestedRevokes.length > 0) {
+      ns1Delta.revoked = [...(ns1Delta.revoked ?? []), ...reattestedRevokes]
+    }
 
     for (const entry of Object.values(ctx.ns2)) {
       if (entry.data.deleted || entry.data.mode === 'plain') {

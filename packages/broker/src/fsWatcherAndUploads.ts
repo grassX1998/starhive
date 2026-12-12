@@ -106,6 +106,7 @@ interface UploadRecord {
   baseSha256: string | null
   size: number
   written: number
+  inFlight: boolean
   tempPath: string
   handle: FileHandle
   handleClosed: boolean
@@ -219,6 +220,7 @@ export function createFsUploadController(deps: {
       baseSha256: input.baseSha256,
       size: input.size,
       written: 0,
+      inFlight: false,
       tempPath,
       handle,
       handleClosed: false,
@@ -233,6 +235,9 @@ export function createFsUploadController(deps: {
   async function writeChunk(input: BrokerReqBody<'fs.writeChunk'>): Promise<void> {
     const record = uploads.get(input.uploadId)
     if (record === undefined) throw new FsError('NOT_FOUND', `上传已失效：${input.uploadId}`)
+    if (record.inFlight) {
+      throw new FsError('CONFLICT', '上传分块正在写入，请勿并发调用')
+    }
     if (input.offset !== record.written) {
       throw new FsError('BAD_REQUEST', '分块顺序错误（offset 必须等于已写入字节数）')
     }
@@ -240,15 +245,23 @@ export function createFsUploadController(deps: {
     if (record.written + data.byteLength > record.size) {
       throw new FsError('BAD_REQUEST', '写入超过声明的大小')
     }
+    record.inFlight = true
     try {
-      await writeFully(record.handle, data, record.written)
-    } catch (error) {
-      await discardUpload(record)
-      throw mapFsError(error, record.tempPath)
+      try {
+        await writeFully(record.handle, data, record.written)
+      } catch (error) {
+        await discardUpload(record)
+        throw mapFsError(error, record.tempPath)
+      }
+      if (uploads.get(record.id) !== record) {
+        throw new FsError('NOT_FOUND', `上传已失效：${input.uploadId}`)
+      }
+      record.written += data.byteLength
+      record.hash.update(data)
+      touchUpload(record)
+    } finally {
+      record.inFlight = false
     }
-    record.written += data.byteLength
-    record.hash.update(data)
-    touchUpload(record)
   }
 
   async function writeCommit(
@@ -256,67 +269,74 @@ export function createFsUploadController(deps: {
   ): Promise<BrokerResBody<'fs.writeCommit'>> {
     const record = uploads.get(input.uploadId)
     if (record === undefined) throw new FsError('NOT_FOUND', `上传已失效：${input.uploadId}`)
+    if (record.inFlight) {
+      throw new FsError('CONFLICT', '上传正在进行中，请勿并发调用')
+    }
     if (record.written !== record.size) {
       throw new FsError('BAD_REQUEST', `上传不完整：${record.written}/${record.size} 字节`)
     }
-
-    let existing: Stats | null
+    record.inFlight = true
     try {
-      existing = await stat(record.path)
-    } catch (error) {
-      if (isMissing(error)) existing = null
-      else {
-        await discardUpload(record)
-        throw mapFsError(error, record.path)
-      }
-    }
-
-    if (record.baseSha256 === null) {
-      if (existing !== null) {
-        await discardUpload(record)
-        throw new FsError('CONFLICT', '目标文件已存在，请刷新后重试')
-      }
-    } else {
-      if (existing === null || !existing.isFile() || existing.size > MAX_EDITABLE_FILE_BYTES) {
-        await discardUpload(record)
-        throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
-      }
-      let currentSha: string
+      let existing: Stats | null
       try {
-        currentSha = await hashFile(record.path)
+        existing = await stat(record.path)
+      } catch (error) {
+        if (isMissing(error)) existing = null
+        else {
+          await discardUpload(record)
+          throw mapFsError(error, record.path)
+        }
+      }
+
+      if (record.baseSha256 === null) {
+        if (existing !== null) {
+          await discardUpload(record)
+          throw new FsError('CONFLICT', '目标文件已存在，请刷新后重试')
+        }
+      } else {
+        if (existing === null || !existing.isFile() || existing.size > MAX_EDITABLE_FILE_BYTES) {
+          await discardUpload(record)
+          throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
+        }
+        let currentSha: string
+        try {
+          currentSha = await hashFile(record.path)
+        } catch (error) {
+          await discardUpload(record)
+          throw mapFsError(error, record.path)
+        }
+        if (currentSha !== record.baseSha256) {
+          await discardUpload(record)
+          throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
+        }
+      }
+
+      const mode = existing !== null ? existing.mode & 0o7777 : 0o666 & ~process.umask()
+      const sha256 = record.hash.digest('hex')
+      try {
+        await chmod(record.tempPath, mode)
+        await record.handle.sync()
+        await record.handle.close()
+        record.handleClosed = true
+        await rename(record.tempPath, record.path)
       } catch (error) {
         await discardUpload(record)
         throw mapFsError(error, record.path)
       }
-      if (currentSha !== record.baseSha256) {
-        await discardUpload(record)
-        throw new FsError('CONFLICT', '目标文件已被修改，请刷新后重试')
+
+      uploads.delete(record.id)
+      clearUploadTimer(record)
+
+      let stats: Stats
+      try {
+        stats = await stat(record.path)
+      } catch (error) {
+        throw mapFsError(error, record.path)
       }
+      return { sha256, mtimeMs: truncMtime(stats.mtimeMs) }
+    } finally {
+      record.inFlight = false
     }
-
-    const mode = existing !== null ? existing.mode & 0o7777 : 0o666 & ~process.umask()
-    const sha256 = record.hash.digest('hex')
-    try {
-      await chmod(record.tempPath, mode)
-      await record.handle.sync()
-      await record.handle.close()
-      record.handleClosed = true
-      await rename(record.tempPath, record.path)
-    } catch (error) {
-      await discardUpload(record)
-      throw mapFsError(error, record.path)
-    }
-
-    uploads.delete(record.id)
-    clearUploadTimer(record)
-
-    let stats: Stats
-    try {
-      stats = await stat(record.path)
-    } catch (error) {
-      throw mapFsError(error, record.path)
-    }
-    return { sha256, mtimeMs: truncMtime(stats.mtimeMs) }
   }
 
   async function writeAbort(input: BrokerReqBody<'fs.writeAbort'>): Promise<void> {

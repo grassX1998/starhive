@@ -51,12 +51,10 @@ import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { PeerEffectiveRole } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'
+import type { CodeReviewService } from '../scm/codeReview.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
-import {
-  assertTaskOrProjectOpNegotiated,
-  projectChatSummaryForFeatures,
-} from './taskRouterHelpers.js'
+import { assertTaskOrProjectOpNegotiated, projectChatSummaryForFeatures, requireCodeReviewService } from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import { projectAgentConfigApplyForNegotiated } from './projectAgentConfig.js'
@@ -100,6 +98,7 @@ export interface BrokerDispatchContext {
   logger: Logger
   negotiated: readonly BrokerFeature[]
   peer?: { deviceId: string; role: PeerEffectiveRole; isLocal?: boolean }
+  isProjectAllowed?: (projectPath: string) => boolean
   chatCapable: boolean
   exec: ExecManager
   tmux: TmuxManager
@@ -113,6 +112,7 @@ export interface BrokerDispatchContext {
   scm?: ScmManager | null
   taskMonitor?: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
+  codeReview?: CodeReviewService | null
   systemEngines: SystemEngineProbe | null
   engineLogin?: EngineLoginManager | null
   hasFeature(feature: BrokerFeature): boolean
@@ -417,6 +417,10 @@ export async function dispatchBrokerRequest(
       }
       return res
     }
+    case 'task.reviewRun':
+      return requireCodeReviewService(ctx.codeReview, frame.op).runReview(frame.body)
+    case 'task.reviewGet':
+      return requireCodeReviewService(ctx.codeReview, frame.op).getReviews(frame.body.chatId)
     case 'engines.ensure': {
       ctx.requireFeature('engines.v1')
       if (isSystemEngine(frame.body.engine)) {
@@ -558,10 +562,8 @@ export async function dispatchBrokerRequest(
         if (frame.op === 'chat.list') {
           const list = result as ChatListResponse
           const hasV3 = ctx.hasFeature('chat.v3')
-          return {
-            ...list,
-            chats: list.chats.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)),
-          }
+          const visible = ctx.isProjectAllowed ? list.chats.filter(s => ctx.isProjectAllowed!(s.projectPath ?? s.cwd)) : list.chats
+          return { ...list, chats: visible.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)) }
         }
         if (frame.op === 'chat.subscribe') {
           const sub = result as ChatSubscribeResponse
@@ -620,7 +622,7 @@ export async function dispatchBrokerRequest(
       }
       if (frame.op === 'bot.rpc') {
         if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.rpc requires bot.v1')
-        return ctx.botManager.dispatchBotRpc(frame.body.botId, frame.body.action, frame.body.payload)
+        return ctx.botManager.dispatchBotRpc(frame.body.botId, frame.body.action, frame.body.payload, ctx.peer)
       }
       if (frame.op === 'bot.summaries') {
         if (!ctx.botManager || !hasBotV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'bot.summaries requires bot.v1')

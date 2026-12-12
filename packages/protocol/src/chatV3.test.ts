@@ -933,6 +933,10 @@ describe('chat.v3 第三批：会话操作、MCP、导出、diff 与子会话历
       'chat.diff',
       'chat.childHistory',
       'chat.stopTask',
+      'chat.approvalBatchGet',
+      'chat.approveBatch',
+      'chat.approvalPolicyGet',
+      'chat.approvalPolicySet',
     ] as const
     for (const op of ops) {
       expect(brokerOps[op].direction).toBe('gateway->broker')

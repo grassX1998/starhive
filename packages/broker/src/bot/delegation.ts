@@ -1,6 +1,9 @@
 import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 
 import {
+  STARHIVE_BOT_ID,
   isBotScopeEnforced,
   type BotDefinition,
   type BotKind,
@@ -15,18 +18,150 @@ import type {
   BotDelegationResult,
   HostBotCollaborationBridge,
 } from '../hostAgent/toolsShared.js'
+import type { PeerEffectiveRole } from '../hostAgent/types.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import { fenceUntrustedContent, sanitizeUntrustedText } from '../shared/untrustedFence.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
 
 const REMOTE_DELEGATE_ASYNC_TIMEOUT_MS = 20_000
 const REMOTE_DELEGATE_SYNC_TIMEOUT_MS = 130_000
+const PENDING_DELEGATION_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_PENDING_DELEGATIONS = 500
+
+export interface BotDelegationCallerPeer {
+  deviceId: string
+  role?: PeerEffectiveRole
+  isLocal?: boolean
+}
+
+export interface PendingBotDelegationRecord {
+  delegationId: string
+  callerBotId: string
+  targetBotId: string
+  targetHostDeviceId: string
+  createdAt: number
+}
 
 export interface BotDelegationDeps {
+  brokerRoot?: string
   selfDeviceId: string
   registry: WorkspaceBotRegistryService
   getPeerPool: () => HostRemotePeerPool | null
   getOrCreateRuntime: (botId: string) => HostAgentManager
   touchInteraction: (botId: string, nowMs: number) => void
   now: () => Date
+}
+
+const memoryPendingDelegations = new Map<string, PendingBotDelegationRecord>()
+
+function pendingDelegationsPath(brokerRoot: string): string {
+  return join(brokerRoot, 'state', 'bots', 'pending-delegations.json')
+}
+
+function loadPendingDelegations(
+  deps: Pick<BotDelegationDeps, 'brokerRoot' | 'now'>,
+): Map<string, PendingBotDelegationRecord> {
+  const nowMs = deps.now().getTime()
+  const records = new Map<string, PendingBotDelegationRecord>()
+  if (deps.brokerRoot !== undefined) {
+    const filePath = pendingDelegationsPath(deps.brokerRoot)
+    if (existsSync(filePath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as {
+          records?: PendingBotDelegationRecord[]
+        }
+        if (Array.isArray(parsed.records)) {
+          for (const rec of parsed.records) {
+            if (
+              typeof rec?.delegationId === 'string' &&
+              typeof rec.callerBotId === 'string' &&
+              typeof rec.targetBotId === 'string' &&
+              typeof rec.targetHostDeviceId === 'string' &&
+              typeof rec.createdAt === 'number' &&
+              nowMs - rec.createdAt <= PENDING_DELEGATION_TTL_MS
+            ) {
+              records.set(rec.delegationId, rec)
+            }
+          }
+        }
+      } catch {
+        // 损坏文件按空集合处理，拒绝一切未核验回调。
+      }
+    }
+    return records
+  }
+  for (const [id, rec] of memoryPendingDelegations.entries()) {
+    if (nowMs - rec.createdAt > PENDING_DELEGATION_TTL_MS) {
+      memoryPendingDelegations.delete(id)
+    } else {
+      records.set(id, rec)
+    }
+  }
+  return records
+}
+
+function savePendingDelegations(
+  deps: Pick<BotDelegationDeps, 'brokerRoot'>,
+  records: Map<string, PendingBotDelegationRecord>,
+): void {
+  const ordered = [...records.values()]
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .slice(-MAX_PENDING_DELEGATIONS)
+  if (deps.brokerRoot !== undefined) {
+    const filePath = pendingDelegationsPath(deps.brokerRoot)
+    mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 })
+    atomicWriteJsonSync(filePath, { version: 1, records: ordered }, 0o600)
+    return
+  }
+  memoryPendingDelegations.clear()
+  for (const rec of ordered) memoryPendingDelegations.set(rec.delegationId, rec)
+}
+
+export function recordPendingBotDelegation(
+  deps: Pick<BotDelegationDeps, 'brokerRoot' | 'now'>,
+  record: Omit<PendingBotDelegationRecord, 'createdAt'>,
+): void {
+  const records = loadPendingDelegations(deps)
+  records.set(record.delegationId, {
+    ...record,
+    createdAt: deps.now().getTime(),
+  })
+  savePendingDelegations(deps, records)
+}
+
+function removePendingBotDelegation(
+  deps: Pick<BotDelegationDeps, 'brokerRoot' | 'now'>,
+  delegationId: string,
+): void {
+  const records = loadPendingDelegations(deps)
+  if (records.delete(delegationId)) {
+    savePendingDelegations(deps, records)
+  }
+}
+
+function consumePendingBotDelegation(
+  deps: Pick<BotDelegationDeps, 'brokerRoot' | 'now'>,
+  input: {
+    delegationId: string
+    callerBotId: string
+    targetBotId: string
+    peerDeviceId?: string
+  },
+): PendingBotDelegationRecord | null {
+  const records = loadPendingDelegations(deps)
+  const record = records.get(input.delegationId)
+  if (record === undefined) return null
+  if (
+    record.callerBotId !== input.callerBotId ||
+    record.targetBotId !== input.targetBotId ||
+    (input.peerDeviceId !== undefined && record.targetHostDeviceId !== input.peerDeviceId)
+  ) {
+    return null
+  }
+  records.delete(input.delegationId)
+  savePendingDelegations(deps, records)
+  return record
 }
 
 export interface IncomingBotDelegationPayload {
@@ -48,11 +183,40 @@ export interface BotDelegationCallbackPayload {
   summary: string
 }
 
-function formatDelegatedPrompt(payload: IncomingBotDelegationPayload): string {
-  const header = `【跨 Bot 委托 · 来自「${payload.callerBotName}」(${payload.callerBotId}) | 委托编号: ${payload.delegationId}】`
-  const parts = [header, payload.instruction.trim()]
+function formatDelegatedPrompt(
+  payload: IncomingBotDelegationPayload,
+  isRemote: boolean,
+): string {
+  const safeName = isRemote
+    ? sanitizeUntrustedText(payload.callerBotName, { singleLine: true, maxChars: 80 })
+    : payload.callerBotName
+  const safeBotId = isRemote
+    ? sanitizeUntrustedText(payload.callerBotId, { singleLine: true, maxChars: 128 })
+    : payload.callerBotId
+  const safeDelegationId = isRemote
+    ? sanitizeUntrustedText(payload.delegationId, { singleLine: true, maxChars: 64 })
+    : payload.delegationId
+  const header = `【跨 Bot 委托 · 来自「${safeName}」(${safeBotId}) | 委托编号: ${safeDelegationId}】`
+  if (!isRemote) {
+    const parts = [header, payload.instruction.trim()]
+    if (payload.context !== undefined && payload.context.trim().length > 0) {
+      parts.push(`### 补充上下文\n${payload.context.trim()}`)
+    }
+    return parts.join('\n\n')
+  }
+  const label = `${safeBotId}@${payload.callerDeviceId ?? 'remote'}`
+  const fencedInstruction = fenceUntrustedContent(payload.instruction.trim(), {
+    source: 'bot_delegation',
+    label,
+  })
+  const parts = [header, fencedInstruction]
   if (payload.context !== undefined && payload.context.trim().length > 0) {
-    parts.push(`### 补充上下文\n${payload.context.trim()}`)
+    const fencedContext = fenceUntrustedContent(payload.context.trim(), {
+      source: 'bot_delegation',
+      label: `${label}:context`,
+      includeNotice: false,
+    })
+    parts.push(`### 补充上下文\n${fencedContext}`)
   }
   return parts.join('\n\n')
 }
@@ -123,20 +287,74 @@ export function deliverBotDelegationCallback(
 }
 
 export function handleIncomingBotDelegationCallback(
-  deps: Pick<BotDelegationDeps, 'selfDeviceId' | 'registry' | 'getOrCreateRuntime' | 'now'>,
+  deps: Pick<
+    BotDelegationDeps,
+    'brokerRoot' | 'selfDeviceId' | 'registry' | 'getOrCreateRuntime' | 'now'
+  >,
   bot: BotDefinition,
   rawPayload: Record<string, unknown>,
+  callerPeer?: BotDelegationCallerPeer,
 ): { ok: boolean } {
+  const delegationId =
+    typeof rawPayload.delegationId === 'string' ? rawPayload.delegationId.trim() : ''
+  const targetBotId =
+    typeof rawPayload.targetBotId === 'string' ? rawPayload.targetBotId.trim() : ''
+  const claimedCallerBotId =
+    typeof rawPayload.originalCallerBotId === 'string' &&
+    rawPayload.originalCallerBotId.trim().length > 0
+      ? rawPayload.originalCallerBotId.trim()
+      : bot.id
+
+  if (delegationId.length === 0 || targetBotId.length === 0 || claimedCallerBotId !== bot.id) {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      '拒绝非法 Bot 委托回调：缺少有效 delegationId/targetBotId 或调用方不匹配',
+    )
+  }
+
+  const authenticatedPeerDeviceId = callerPeer?.deviceId
+  const consumed = consumePendingBotDelegation(deps, {
+    delegationId,
+    callerBotId: bot.id,
+    targetBotId,
+    ...(authenticatedPeerDeviceId !== undefined ? { peerDeviceId: authenticatedPeerDeviceId } : {}),
+  })
+  if (consumed === null) {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `拒绝伪造或未签发的 Bot 委托回调（delegationId=${delegationId}）`,
+    )
+  }
+
+  if (authenticatedPeerDeviceId !== undefined && authenticatedPeerDeviceId !== deps.selfDeviceId) {
+    const targetBot = deps.registry.getBot(targetBotId)
+    if (
+      targetBot === undefined ||
+      targetBot.archived === true ||
+      targetBot.hostDeviceId !== authenticatedPeerDeviceId
+    ) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `拒绝 Bot 委托回调：目标 Bot "${targetBotId}" 宿主与 mTLS 对端 "${authenticatedPeerDeviceId}" 不匹配`,
+      )
+    }
+  }
+
+  const safeSummary = sanitizeUntrustedText(String(rawPayload.summary ?? ''), {
+    maxChars: 1000,
+  })
+  const safeTargetName = sanitizeUntrustedText(String(rawPayload.targetBotName ?? targetBotId), {
+    singleLine: true,
+    maxChars: 80,
+  })
+
   return deliverBotDelegationCallback(deps, {
-    delegationId: String(rawPayload.delegationId ?? ''),
-    callerBotId:
-      typeof rawPayload.originalCallerBotId === 'string'
-        ? rawPayload.originalCallerBotId
-        : bot.id,
-    targetBotId: String(rawPayload.targetBotId ?? ''),
-    targetBotName: String(rawPayload.targetBotName ?? ''),
+    delegationId,
+    callerBotId: bot.id,
+    targetBotId,
+    targetBotName: safeTargetName,
     ok: rawPayload.ok === true,
-    summary: String(rawPayload.summary ?? ''),
+    summary: safeSummary,
   })
 }
 
@@ -145,6 +363,7 @@ export async function handleIncomingBotDelegation(
   targetBot: BotDefinition,
   rawPayload: Record<string, unknown>,
   signal?: AbortSignal,
+  callerPeer?: BotDelegationCallerPeer,
 ): Promise<BotDelegationResult> {
   const instruction = typeof rawPayload.instruction === 'string' ? rawPayload.instruction.trim() : ''
   const delegationId =
@@ -159,10 +378,44 @@ export async function handleIncomingBotDelegation(
     typeof rawPayload.callerBotName === 'string' && rawPayload.callerBotName.trim().length > 0
       ? rawPayload.callerBotName.trim()
       : callerBotId
-  const callerDeviceId =
-    typeof rawPayload.callerDeviceId === 'string' && rawPayload.callerDeviceId.trim().length > 0
-      ? rawPayload.callerDeviceId.trim()
-      : undefined
+  // 强制以 mTLS 认证的对端 deviceId 覆盖 payload.callerDeviceId，绝不信任对端自报值。
+  const callerDeviceId = callerPeer !== undefined ? callerPeer.deviceId : deps.selfDeviceId
+  const isRemote = callerDeviceId !== deps.selfDeviceId
+
+  if (isRemote) {
+    const callerTrusted =
+      callerPeer?.role === 'root' || callerPeer?.role === 'trusted'
+        ? true
+        : callerPeer?.role === 'untrusted' ||
+            callerPeer?.role === 'revoked' ||
+            callerPeer?.role === 'unknown'
+          ? false
+          : deps.registry.isTrustedDevice(callerDeviceId)
+    const targetIsTrusted =
+      targetBot.kind === 'starhive' ||
+      targetBot.id === STARHIVE_BOT_ID ||
+      deps.registry.isTrustedDevice(targetBot.hostDeviceId)
+    if (!callerTrusted && targetIsTrusted) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `拒绝跨信任边界委派：untrusted 节点 "${callerDeviceId}" 上的 Bot "${callerBotId}" 无权直接委派给受信任托管 Bot "${targetBot.id}"`,
+      )
+    }
+    if (!callerTrusted) {
+      const callerBot = deps.registry.getBot(callerBotId)
+      if (
+        callerBot === undefined ||
+        callerBot.archived === true ||
+        callerBot.hostDeviceId !== callerDeviceId
+      ) {
+        throw new BrokerRequestError(
+          'UNAUTHORIZED',
+          `拒绝委派：调用方 Bot "${callerBotId}" 未注册或与 mTLS 对端 "${callerDeviceId}" 不匹配`,
+        )
+      }
+    }
+  }
+
   const context =
     typeof rawPayload.context === 'string' && rawPayload.context.trim().length > 0
       ? rawPayload.context.trim()
@@ -182,15 +435,18 @@ export async function handleIncomingBotDelegation(
   }
 
   const runtime = deps.getOrCreateRuntime(targetBot.id)
-  const promptText = formatDelegatedPrompt({
-    delegationId,
-    instruction,
-    ...(context !== undefined ? { context } : {}),
-    mode,
-    callerBotId,
-    callerBotName,
-    ...(callerDeviceId !== undefined ? { callerDeviceId } : {}),
-  })
+  const promptText = formatDelegatedPrompt(
+    {
+      delegationId,
+      instruction,
+      ...(context !== undefined ? { context } : {}),
+      mode,
+      callerBotId,
+      callerBotName,
+      callerDeviceId,
+    },
+    isRemote,
+  )
   deps.touchInteraction(targetBot.id, deps.now().getTime())
 
   if (mode === 'sync') {
@@ -329,19 +585,36 @@ export function createBotCollaborationBridge(deps: BotDelegationDeps): HostBotCo
         }
       }
 
+      if (mode === 'async') {
+        recordPendingBotDelegation(deps, {
+          delegationId,
+          callerBotId: input.callerBotId,
+          targetBotId: targetBot.id,
+          targetHostDeviceId: targetBot.hostDeviceId,
+        })
+      }
+
       const timeoutMs =
         mode === 'sync' ? REMOTE_DELEGATE_SYNC_TIMEOUT_MS : REMOTE_DELEGATE_ASYNC_TIMEOUT_MS
-      const res = (await pool.request(
-        targetBot.hostDeviceId,
-        'bot.rpc',
-        {
-          botId: targetBot.id,
-          action: 'delegate',
-          payload,
-        },
-        timeoutMs,
-      )) as BotDelegationResult
-      return res
+      try {
+        const res = (await pool.request(
+          targetBot.hostDeviceId,
+          'bot.rpc',
+          {
+            botId: targetBot.id,
+            action: 'delegate',
+            payload,
+          },
+          timeoutMs,
+        )) as BotDelegationResult
+        if (mode === 'async' && res.ok !== true) {
+          removePendingBotDelegation(deps, delegationId)
+        }
+        return res
+      } catch (error) {
+        if (mode === 'async') removePendingBotDelegation(deps, delegationId)
+        throw error
+      }
     },
   }
 }

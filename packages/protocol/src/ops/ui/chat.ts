@@ -3,6 +3,13 @@ import { z } from 'zod'
 import {
   chatAnswerAnswersBodyObjectSchema,
   chatAnswerCancelBodyObjectSchema,
+  chatApprovalBatchGetBodySchema,
+  chatApprovalBatchGetResponseSchema,
+  chatApprovalPolicyGetBodySchema,
+  chatApprovalPolicyResponseSchema,
+  chatApprovalPolicySetBodyObjectSchema,
+  chatApproveBatchBodySchema,
+  chatApproveBatchResponseSchema,
   chatApproveBodySchema,
   chatApproveV3BodyObjectSchema,
   chatArchiveBodySchema,
@@ -46,6 +53,7 @@ import {
   chatSubscribeResponseSchema,
   chatUnsubscribeBodySchema,
   validateChatAnswerAnswers,
+  validateChatApprovalPolicySetBody,
   validateChatApproveV3Body,
   validateChatEngineMode,
   validateChatMcpBody,
@@ -132,6 +140,13 @@ export const uiChatDiffBodySchema = withDeviceIdChat(chatDiffBodySchema)
 export const uiChatChildHistoryBodySchema = withDeviceIdChat(chatChildHistoryBodySchema)
 export const uiChatHistoryBodySchema = withDeviceIdChat(chatHistoryBodySchema)
 export const uiChatStopTaskBodySchema = withDeviceIdChat(chatStopTaskBodySchema)
+export const uiChatApprovalBatchGetBodySchema = withDeviceIdChat(chatApprovalBatchGetBodySchema)
+export const uiChatApproveBatchBodySchema = withDeviceIdChat(chatApproveBatchBodySchema)
+export const uiChatApprovalPolicyGetBodySchema = withDeviceIdChat(chatApprovalPolicyGetBodySchema)
+export const uiChatApprovalPolicySetBodySchema = chatApprovalPolicySetBodyObjectSchema
+  .extend({ deviceId: nonEmptyStringSchema })
+  .omit({ clientProto: true })
+  .superRefine(validateChatApprovalPolicySetBody)
 
 /**
  * gateway→browser 的对话事件：追加 deviceId。subscriptionId 已由共享
@@ -301,6 +316,30 @@ export const uiChatOps = {
     direction: 'browser->gateway',
     body: uiChatStopTaskBodySchema,
     response: chatStopTaskResponseSchema,
+  },
+  'chat.approvalBatchGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatApprovalBatchGetBodySchema,
+    response: chatApprovalBatchGetResponseSchema,
+  },
+  'chat.approveBatch': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatApproveBatchBodySchema,
+    response: chatApproveBatchResponseSchema,
+  },
+  'chat.approvalPolicyGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatApprovalPolicyGetBodySchema,
+    response: chatApprovalPolicyResponseSchema,
+  },
+  'chat.approvalPolicySet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiChatApprovalPolicySetBodySchema,
+    response: chatApprovalPolicyResponseSchema,
   },
   'chat.event': {
     kind: 'evt',

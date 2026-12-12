@@ -212,11 +212,34 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'subtask.archive',
 ])
 
-/** 规范化路径用于跨平台领地匹配（移除末尾冗余斜杠，统一 `/` 分隔）。 */
+/** 规范化路径用于跨平台领地匹配（等价于 path.posix.normalize，消解 `.`/`..` 与冗余斜杠，移除末尾斜杠）。 */
 export function normalizeBotProjectPath(projectPath: string): string {
-  const normalized = projectPath.trim().replaceAll('\\', '/')
-  if (normalized === '/' || /^[a-zA-Z]:\/$/.test(normalized)) return normalized
-  return normalized.replace(/\/+$/, '')
+  const replaced = projectPath.trim().replaceAll('\\', '/')
+  if (replaced.length === 0) return ''
+  const driveMatch = /^([a-zA-Z]:)(.*)$/.exec(replaced)
+  const drive = driveMatch?.[1] ?? ''
+  const rest = driveMatch !== null ? (driveMatch[2] ?? '') : replaced
+  const isAbsolute = rest.startsWith('/')
+  const stack: string[] = []
+  for (const segment of rest.split('/')) {
+    if (segment === '' || segment === '.') continue
+    if (segment === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') {
+        stack.pop()
+      } else if (!isAbsolute) {
+        stack.push('..')
+      }
+    } else {
+      stack.push(segment)
+    }
+  }
+  const joined = stack.join('/')
+  if (drive.length > 0) {
+    if (isAbsolute) return joined.length > 0 ? `${drive}/${joined}` : `${drive}/`
+    return joined.length > 0 ? `${drive}${joined}` : `${drive}.`
+  }
+  if (isAbsolute) return joined.length > 0 ? `/${joined}` : '/'
+  return joined.length > 0 ? joined : '.'
 }
 
 export function botProjectTagKey(deviceId: string, projectPath: string): string {
