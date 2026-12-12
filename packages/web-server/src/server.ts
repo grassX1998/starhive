@@ -90,6 +90,7 @@ export interface MeshWebServer {
 interface AuthenticatedRequest {
   principal: AuthPrincipal
   sessionKey?: string
+  resolvePrincipal: () => AuthPrincipal | undefined
   verifyAuth: () => boolean
 }
 
@@ -107,6 +108,7 @@ function authenticateRequest(
     if (desktopPrincipal !== undefined) {
       return {
         principal: desktopPrincipal,
+        resolvePrincipal: () => auth.verifyDesktopSecret?.(desktopCookie),
         verifyAuth: () => auth.verifyDesktopSecret?.(desktopCookie) !== undefined,
       }
     }
@@ -119,18 +121,21 @@ function authenticateRequest(
     return {
       principal,
       sessionKey: hashSessionKey(sessionCookie),
+      resolvePrincipal: () => auth.verifySessionPrincipal?.(sessionCookie),
       verifyAuth: () => auth.verifySessionPrincipal?.(sessionCookie) !== undefined,
     }
   }
   if (!auth.verifySession(sessionCookie)) return undefined
+  const fallbackPrincipal: AuthPrincipal = {
+    kind: 'local-admin',
+    id: 'local-admin',
+    role: 'admin',
+    authMethod: 'token',
+  }
   return {
-    principal: {
-      kind: 'local-admin',
-      id: 'local-admin',
-      role: 'admin',
-      authMethod: 'token',
-    },
+    principal: fallbackPrincipal,
     sessionKey: hashSessionKey(sessionCookie),
+    resolvePrincipal: () => (auth.verifySession(sessionCookie) ? fallbackPrincipal : undefined),
     verifyAuth: () => auth.verifySession(sessionCookie),
   }
 }
@@ -237,9 +242,12 @@ export function createMeshWebServer(deps: MeshWebServerDeps): MeshWebServer {
       deps.uiHub.attach(ws, features, {
         principal: authResult.principal,
         ...(authResult.sessionKey !== undefined ? { sessionKey: authResult.sessionKey } : {}),
+        resolvePrincipal: authResult.resolvePrincipal,
         verifyAuth: authResult.verifyAuth,
-        getWorkspaceInfo: () =>
-          effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), authResult.principal),
+        getWorkspaceInfo: () => {
+          const latestPrincipal = authResult.resolvePrincipal() ?? authResult.principal
+          return effectiveWorkspaceInfoForPrincipal(deps.getWorkspaceInfo?.(), latestPrincipal)
+        },
       }),
     )
   }

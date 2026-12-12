@@ -177,11 +177,22 @@ export function mergeWorkspaceDelta(input: {
           continue
         }
         if (!observeOrReject(rev.data.hlc, `ns1.revoke:${rev.data.deviceId}`)) continue
-        if (state.ns1.revoked[rev.data.deviceId] === undefined) {
+        const existingRev = state.ns1.revoked[rev.data.deviceId]
+        const existingSignedByRoot =
+          existingRev !== undefined &&
+          isSignedByRoot(
+            state.ns1,
+            WORKSPACE_DOMAIN_SEP.revoke,
+            existingRev.data,
+            existingRev.signature,
+          )
+        if (existingRev === undefined || !existingSignedByRoot) {
           state.ns1.revoked[rev.data.deviceId] = structuredClone(rev)
           ns1Out.revoked = [...(ns1Out.revoked ?? []), structuredClone(rev)]
-          kickedDevices.push(rev.data.deviceId)
-          delete state.ns4[rev.data.deviceId]
+          if (existingRev === undefined) {
+            kickedDevices.push(rev.data.deviceId)
+            delete state.ns4[rev.data.deviceId]
+          }
         }
       } else {
         deferredNonRootRevokes.push(rev)

@@ -143,6 +143,9 @@ export class MeshUiHub {
       truncatedExecs: new Set(),
       ...(authContext?.principal !== undefined ? { principal: authContext.principal } : {}),
       ...(authContext?.sessionKey !== undefined ? { sessionKey: authContext.sessionKey } : {}),
+      ...(authContext?.resolvePrincipal !== undefined
+        ? { resolvePrincipal: authContext.resolvePrincipal }
+        : {}),
       ...(authContext?.verifyAuth !== undefined ? { verifyAuth: authContext.verifyAuth } : {}),
       ...(authContext?.getWorkspaceInfo !== undefined
         ? { getWorkspaceInfo: authContext.getWorkspaceInfo }
@@ -156,10 +159,7 @@ export class MeshUiHub {
     })
     ws.on('message', (data, isBinary) => {
       if (conn.closed) return
-      if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
-        this.revokeConnection(conn, 'session_revoked')
-        return
-      }
+      if (!this.refreshConnectionAuth(conn)) return
       conn.alive = true
       if (isBinary) {
         if (conn.principal?.role === 'untrusted' || conn.getWorkspaceInfo?.()?.canWrite === false) {
@@ -200,14 +200,11 @@ export class MeshUiHub {
     return closed
   }
 
-  /** 扫描并踢断全部已失效会话对应的 UI WebSocket 连接。 */
+  /** 扫描并踢断全部已失效会话或已降权连接的 UI WebSocket 连接。 */
   disconnectRevokedSessions(reason = 'session_revoked'): number {
     let closed = 0
     for (const conn of [...this.connections]) {
-      if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
-        this.revokeConnection(conn, reason)
-        closed += 1
-      }
+      if (!this.refreshConnectionAuth(conn, reason)) closed += 1
     }
     return closed
   }
@@ -433,14 +430,35 @@ export class MeshUiHub {
     }
   }
 
+  private refreshConnectionAuth(conn: UiConnection, revokedReason = 'session_revoked'): boolean {
+    if (conn.resolvePrincipal !== undefined) {
+      const latest = conn.resolvePrincipal()
+      if (latest === undefined) {
+        this.revokeConnection(conn, revokedReason)
+        return false
+      }
+      conn.principal = latest
+      if (latest.role === 'untrusted') {
+        this.revokeConnection(conn, 'role_downgraded')
+        return false
+      }
+    }
+    if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
+      this.revokeConnection(conn, revokedReason)
+      return false
+    }
+    if (conn.principal?.role === 'untrusted' || conn.getWorkspaceInfo?.()?.role === 'untrusted') {
+      this.revokeConnection(conn, 'role_downgraded')
+      return false
+    }
+    return true
+  }
+
   private heartbeat(): void {
     if (this.closing) return
     for (const conn of [...this.connections]) {
       if (conn.closed || conn.ws.readyState !== WS_OPEN) continue
-      if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
-        this.revokeConnection(conn, 'session_revoked')
-        continue
-      }
+      if (!this.refreshConnectionAuth(conn)) continue
       if (!conn.alive) {
         this.logger.warn('terminating unresponsive ui ws connection')
         try {

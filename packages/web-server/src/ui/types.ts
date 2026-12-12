@@ -50,6 +50,7 @@ export interface WatchedFile {
 export interface UiConnectionAuthContext {
   principal: AuthPrincipal
   sessionKey?: string
+  resolvePrincipal?: () => AuthPrincipal | undefined
   verifyAuth?: () => boolean
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
 }
@@ -68,6 +69,7 @@ export interface UiConnection {
   truncatedExecs: Set<string>
   principal?: AuthPrincipal
   sessionKey?: string
+  resolvePrincipal?: () => AuthPrincipal | undefined
   verifyAuth?: () => boolean
   getWorkspaceInfo?: () => WorkspaceRuntimeInfo | undefined
 }

@@ -384,4 +384,120 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     expect(mergedDowngrade.hasChanges).toBe(true)
     expect(trustedStore.getSnapshot().ns1.members[trustedId.deviceId]?.data.role).toBe('untrusted')
   })
+
+  it('re-signs non-root ns1.revoked records when Root revokes a trusted device so cold restart and snapshot reset succeed', () => {
+    let nowMs = 1_750_000_000_000
+    const clock = () => {
+      nowMs += 10
+      return nowMs
+    }
+    const rootDir = mkdtempSync(join(tmpdir(), 'starhive-multihop-root-'))
+    const peerDir = mkdtempSync(join(tmpdir(), 'starhive-multihop-peer-'))
+    temps.push(rootDir, peerDir)
+
+    const rootId = generateDeviceIdentity('dev-root')
+    const { store: rootStore, rootKey } = WorkspaceStore.initRoot({
+      identity: rootId,
+      label: 'Root',
+      webPassphrase: 'root-passphrase-1234',
+      stateDir: rootDir,
+      now: clock,
+    })
+    const trusted1Id = generateDeviceIdentity('dev-trusted-1')
+    const trusted2Id = generateDeviceIdentity('dev-trusted-2')
+    const untrustedId = generateDeviceIdentity('dev-untrusted')
+    for (const [id, role, label] of [
+      [trusted1Id, 'trusted', 'Trusted-1'],
+      [trusted2Id, 'trusted', 'Trusted-2'],
+      [untrustedId, 'untrusted', 'Worker-1'],
+    ] as const) {
+      rootStore.approveDevice({
+        deviceId: id.deviceId,
+        signPubKey: id.sign.pubKey,
+        boxPubKey: id.box.pubKey,
+        role,
+        label,
+      })
+    }
+
+    const trusted1Store = new WorkspaceStore({
+      identity: trusted1Id,
+      snapshot: rootStore.getSnapshot(),
+      now: clock,
+    })
+    const trusted2Store = new WorkspaceStore({
+      identity: trusted2Id,
+      snapshot: rootStore.getSnapshot(),
+      stateDir: peerDir,
+      now: clock,
+    })
+    const laggingPeerStore = new WorkspaceStore({
+      identity: trusted2Id,
+      snapshot: rootStore.getSnapshot(),
+      now: clock,
+    })
+
+    // 1. Trusted-1 revokes untrusted Worker-1 -> synced to Root and Trusted-2
+    const { delta: t1RevokeDelta } = trusted1Store.revokeDevice({
+      deviceId: untrustedId.deviceId,
+      reason: 'worker_decommissioned',
+    })
+    expect(rootStore.mergeDelta(t1RevokeDelta).rejectedReasons).toEqual([])
+    expect(trusted2Store.mergeDelta(t1RevokeDelta).rejectedReasons).toEqual([])
+    expect(rootStore.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
+      trusted1Id.deviceId,
+    )
+    expect(trusted2Store.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
+      trusted1Id.deviceId,
+    )
+
+    // 2. Root revokes Trusted-1 -> Root re-signs non-root ns1.revoked[Worker-1]
+    const { delta: rootRevokeDelta } = rootStore.revokeDevice({
+      deviceId: trusted1Id.deviceId,
+      reason: 'trusted_compromised',
+    })
+    expect(rootStore.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
+      rootId.deviceId,
+    )
+    expect(rootRevokeDelta.ns1?.revoked?.map(r => r.data.deviceId).sort()).toEqual(
+      [trusted1Id.deviceId, untrustedId.deviceId].sort(),
+    )
+
+    // 3. Replica merges delta -> Root-signed revoke overwrites Trusted-1's revoke
+    const mergeRes = trusted2Store.mergeDelta(rootRevokeDelta)
+    expect(mergeRes.rejectedReasons).toEqual([])
+    expect(mergeRes.hasChanges).toBe(true)
+    expect(trusted2Store.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
+      rootId.deviceId,
+    )
+    expect(trusted2Store.getSnapshot().ns1.revoked[trusted1Id.deviceId]?.signerDeviceId).toBe(
+      rootId.deviceId,
+    )
+
+    // 4. Cold restart via WorkspaceStore.loadFromDir() succeeds on both Root and Replica
+    const reloadedRoot = WorkspaceStore.loadFromDir({
+      identity: rootId,
+      stateDir: rootDir,
+      rootPrivKey: rootKey.privKey,
+      now: clock,
+    })
+    const reloadedPeer = WorkspaceStore.loadFromDir({
+      identity: trusted2Id,
+      stateDir: peerDir,
+      now: clock,
+    })
+    expect(reloadedRoot.isRevoked(untrustedId.deviceId)).toBe(true)
+    expect(reloadedRoot.isRevoked(trusted1Id.deviceId)).toBe(true)
+    expect(reloadedPeer.isRevoked(untrustedId.deviceId)).toBe(true)
+    expect(reloadedPeer.isRevoked(trusted1Id.deviceId)).toBe(true)
+
+    // 5. Snapshot Reset on lagging peer succeeds and preserves NS1 integrity
+    const resetRes = laggingPeerStore.applySnapshotReset(rootStore.getSnapshot())
+    expect(resetRes.applied).toBe(true)
+    expect(verifyNs1StateIntegrity(laggingPeerStore.getSnapshot().ns1, rootStore.workspaceId)).toBe(
+      true,
+    )
+    expect(laggingPeerStore.isRevoked(untrustedId.deviceId)).toBe(true)
+    expect(laggingPeerStore.isRevoked(trusted1Id.deviceId)).toBe(true)
+  })
 })
