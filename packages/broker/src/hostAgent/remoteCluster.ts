@@ -514,7 +514,7 @@ export class HostRemoteCluster {
       model?: string
       branch?: string
       baseRef?: string
-      workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+      workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
       allowSharedInplace?: boolean
       idempotencyKey?: string
       callerHostId?: string

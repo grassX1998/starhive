@@ -501,7 +501,7 @@ export class TaskTriggerEngine {
       const action = locked.then
       let affectedChatId: string | undefined
       let summary: string
-      if (action.kind === 'wake_bot') {
+      if (action.kind === 'wake_bot' || action.kind === 'wake_orchestrator') {
         const rendered = renderTriggerText(action.instruction, snapshots, action.includeSourceContext)
         const first = snapshots[0]
         this.deps.publishWakeEvent({

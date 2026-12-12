@@ -34,6 +34,7 @@ export const MAX_SUBTASK_ALERT_REARMS = 5
 
 export const TASK_TRIGGER_CATEGORIES = [
   'host',
+  'orchestrator',
   'subtask_terminal',
   'subtask_alert',
   'self_wakeup',
@@ -237,6 +238,16 @@ export const taskTriggerActionSchema = z.discriminatedUnion('kind', [
       severity: z.enum(['low', 'medium', 'high']).default('medium'),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal('wake_orchestrator'),
+      orchestratorChatId: nonEmptyStringSchema.max(128),
+      orchestratorDeviceId: nonEmptyStringSchema.max(128).optional(),
+      instruction: nonEmptyStringSchema.max(16_000),
+      includeSourceContext: z.boolean().default(true),
+      severity: z.enum(['low', 'medium', 'high']).default('medium'),
+    })
+    .strict(),
 ])
 export type TaskTriggerAction = z.infer<typeof taskTriggerActionSchema>
 
@@ -281,6 +292,7 @@ export const taskTriggerRunRecordSchema = z
       'restart_task',
       'archive_task',
       'wake_bot',
+      'wake_orchestrator',
     ]),
     summary: z.string().max(1000),
     affectedChatId: nonEmptyStringSchema.max(128).optional(),

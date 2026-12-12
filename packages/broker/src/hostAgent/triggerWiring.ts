@@ -149,7 +149,7 @@ async function waitForTaskIdle(
 
 export async function executeDirectTriggerAction(
   backend: HostToolsBackend,
-  action: Exclude<TaskTriggerAction, { kind: 'wake_bot' }>,
+  action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
   renderedText: string,
 ): Promise<TaskTriggerDirectActionResult> {
   if (action.kind === 'send_to_task') {

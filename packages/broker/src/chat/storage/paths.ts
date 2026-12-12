@@ -13,6 +13,7 @@ import type {
   ChatWorktree,
   LinkedSubtaskRef,
   ParentTaskLink,
+  TaskKind,
   TaskOrchestratorRef,
 } from '@starhive/protocol'
 
@@ -60,6 +61,8 @@ export interface ChatMeta {
   archived?: boolean
   /** tasks.v1：区分普通主目录会话与隔离 Worktree Task；缺省视为 session。 */
   kind?: ChatKind
+  /** 长程编排任务类型（execution | orchestrator）；缺省视为 execution。 */
+  taskKind?: TaskKind
   /** tasks.v1：所属主项目根目录绝对路径。 */
   projectPath?: string
   /** tasks.v1：隔离 worktree 元数据。 */
@@ -122,6 +125,7 @@ export interface ChatPathSet {
   planDir: string
   remoteStatusPath: string
   reviewsPath: string
+  missionPath: string
 }
 
 export function chatPaths(root: string, chatId: string): ChatPathSet {
@@ -138,6 +142,7 @@ export function chatPaths(root: string, chatId: string): ChatPathSet {
     planDir: join(dir, 'plan'),
     remoteStatusPath: join(dir, 'remote-status.json'),
     reviewsPath: join(dir, 'reviews.json'),
+    missionPath: join(dir, 'mission.json'),
   }
 }
 
