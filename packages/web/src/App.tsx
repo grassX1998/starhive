@@ -329,18 +329,15 @@ export function App(props: AppProps): ReactNode {
   const pendingHostAttention = useMemo(
     () =>
       collectPendingHostAttention({
-        devices: ws.devices,
-        hostAgentsByDevice,
-        bots: botShell.bots,
-        botSummaries: botShell.summaries,
-        offlineBotIds: botShell.offlineBotIds,
+        devices: ws.devices, projects: ws.projects, hostAgentsByDevice,
+        bots: botShell.bots, botSummaries: botShell.summaries, botTags: botShell.tags, offlineBotIds: botShell.offlineBotIds,
       }),
-    [botShell.bots, botShell.offlineBotIds, botShell.summaries, hostAgentsByDevice, ws.devices],
+    [botShell.bots, botShell.offlineBotIds, botShell.summaries, botShell.tags, hostAgentsByDevice, ws.devices, ws.projects],
   )
   const {
     showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
     sessionLabels, sessionsMap, projectMarksByKey, projectOrder, sessionEntries, sessionOrder,
-    unifiedAttention, mountedKeys,
+    unifiedAttention, activeAttentionId, mountedKeys,
   } = useWorkspaceViewModel({
     state, ws, groupsCache, projectChatsByKey, chatsByDevice, loadedChatDevices,
     sidebarTab, taskQueueScope, pendingHostAttention, pendingProposals: inbox.pendingProposals,
@@ -348,7 +345,7 @@ export function App(props: AppProps): ReactNode {
   })
   const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
   const { jumpToNextAttention } = useAttentionNotifications({
-    items: unifiedAttention, onOpenProjectChat: chatActions.openProjectChat,
+    items: unifiedAttention, activeAttentionId, onOpenProjectChat: chatActions.openProjectChat,
     onOpenProject: openProject, onOpenDeviceHost: handleActivateDevice,
     onOpenBot: botShell.activateBot,
     onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,

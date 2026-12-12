@@ -1,9 +1,12 @@
-import type {
-  BotDefinition,
-  ChatSummary,
-  DeviceSummary,
-  HostAgentSummary,
-  SessionInfo,
+import {
+  isTargetInBotScope,
+  type BotDefinition,
+  type BotTagsRecord,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentSummary,
+  type Project,
+  type SessionInfo,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState } from 'react'
 
@@ -53,12 +56,42 @@ export interface SessionHotkeyEntry {
   chatId: string
 }
 
+/** 提取 Scenario / Starhive Bot 的作用域匹配信息，用于统一收件箱与 chat:waiting 去重。 */
+export function resolveBotAttentionScope(
+  bot: BotDefinition,
+  projects?: readonly Project[],
+  tags?: BotTagsRecord,
+): Pick<InboxHostAttentionItem, 'clusterScope' | 'scopeDeviceIds' | 'scopeProjectKeys'> {
+  if (bot.scope.mode === 'cluster') return { clusterScope: true }
+  if (bot.scope.mode === 'host') {
+    return { scopeDeviceIds: [bot.scope.hostDeviceId ?? bot.hostDeviceId] }
+  }
+  const projectKeys = new Set<string>()
+  for (const ref of bot.scope.projects ?? []) {
+    projectKeys.add(keyForProject({ deviceId: ref.deviceId, path: ref.projectPath }))
+  }
+  if (projects !== undefined) {
+    for (const p of projects) {
+      if (isTargetInBotScope(bot, { deviceId: p.deviceId, projectPath: p.path }, tags)) {
+        projectKeys.add(keyForProject(p))
+      }
+    }
+  }
+  const deviceIds = bot.scope.deviceIds ?? []
+  return {
+    ...(deviceIds.length > 0 ? { scopeDeviceIds: deviceIds } : {}),
+    ...(projectKeys.size > 0 ? { scopeProjectKeys: [...projectKeys] } : {}),
+  }
+}
+
 /** 汇总所有在线设备 Host Agent 与在线 Scenario Bot 的待拍板/待确认计数，供全局收件箱聚合。 */
 export function collectPendingHostAttention(params: {
   devices: readonly DeviceSummary[]
+  projects?: readonly Project[]
   hostAgentsByDevice?: Readonly<Record<string, readonly HostAgentSummary[]>>
   bots?: readonly BotDefinition[]
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
+  botTags?: BotTagsRecord
   offlineBotIds?: ReadonlySet<string>
 }): InboxHostAttentionItem[] {
   const out: InboxHostAttentionItem[] = []
@@ -98,6 +131,7 @@ export function collectPendingHostAttention(params: {
       pendingDecisionsCount: decisions,
       unconfirmedTasksCount: unconfirmed,
       updatedAtMs: Date.parse(s.updatedAt) || bot.updatedAt,
+      ...resolveBotAttentionScope(bot, params.projects, params.botTags),
     })
   }
   return out
@@ -277,6 +311,22 @@ export function useWorkspaceViewModel({
           ? ws.active.deviceId
           : undefined
 
+  const activeAttentionId = useMemo<string | null>(() => {
+    if (ws.active?.type === 'project') {
+      const chatId = ws.workspaces[ws.active.key]?.activeChatId
+      return chatId != null ? `chat:${ws.active.key}\u0000${chatId}` : null
+    }
+    if (ws.active?.type === 'bot') return `host_att:bot:${ws.active.botId}`
+    if (ws.active?.type === 'device') {
+      const devId = ws.active.deviceId
+      const matched = taskQueue.unifiedAttention.find(
+        e => e.kind === 'host_attention' && e.attention.sourceKind === 'host' && e.attention.targetId === devId && e.attention.projectKey === undefined,
+      )
+      return matched?.id ?? null
+    }
+    return null
+  }, [taskQueue.unifiedAttention, ws.active, ws.workspaces])
+
   return {
     showAgentConfig,
     showNetworkPolicy,
@@ -291,6 +341,7 @@ export function useWorkspaceViewModel({
     sessionEntries,
     sessionOrder,
     unifiedAttention: taskQueue.unifiedAttention,
+    activeAttentionId,
     mountedKeys,
   }
 }
