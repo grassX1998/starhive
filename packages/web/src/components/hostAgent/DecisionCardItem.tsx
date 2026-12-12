@@ -234,7 +234,12 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
                   const note = rejectNote.trim()
-                  void props.onAnswerApproval('reject', note.length > 0 ? note : undefined)
+                  void props
+                    .onAnswerApproval('reject', note.length > 0 ? note : undefined)
+                    .then(() => {
+                      setRejectOpen(false)
+                      setRejectNote('')
+                    })
                 } else if (e.key === 'Escape') {
                   e.preventDefault()
                   e.stopPropagation()
@@ -257,7 +262,12 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
                   return
                 }
                 const note = rejectNote.trim()
-                void props.onAnswerApproval('reject', note.length > 0 ? note : undefined)
+                void props
+                  .onAnswerApproval('reject', note.length > 0 ? note : undefined)
+                  .then(() => {
+                    setRejectOpen(false)
+                    setRejectNote('')
+                  })
               }}
             >
               {rejectOpen ? '确认拒绝' : APPROVAL_CHOICE_LABEL.reject}
@@ -347,10 +357,15 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
 
   const submitReject = (): void => {
     const reason = rejectReason.trim()
-    void props.onReject({
-      ...(reason.length > 0 ? { reason } : {}),
-      dismissPermanently,
-    })
+    void props
+      .onReject({
+        ...(reason.length > 0 ? { reason } : {}),
+        dismissPermanently,
+      })
+      .then(() => {
+        setRejectOpen(false)
+        setRejectReason('')
+      })
   }
 
   return (

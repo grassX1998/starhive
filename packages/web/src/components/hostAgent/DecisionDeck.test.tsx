@@ -367,20 +367,23 @@ describe('DecisionDeck', () => {
     const reasonInput = screen.getByLabelText(/驳回说明/)
     fireEvent.change(reasonInput, { target: { value: '下个迭代再做' } })
     fireEvent.keyDown(reasonInput, { key: 'Enter' })
-    await waitFor(() =>
+    await waitFor(() => {
       expect(onRejectProposal).toHaveBeenCalledWith('prop-1', {
         reason: '下个迭代再做',
         dismissPermanently: false,
-      }),
-    )
+      })
+      expect(screen.queryByLabelText(/驳回说明/)).toBeNull()
+      expect(screen.queryByText('处理中…')).toBeNull()
+    })
 
     // 按 K 切回第 1 条审批并按 Y 快捷允许本次
     fireEvent.keyDown(window, { key: 'k' })
     expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
     fireEvent.keyDown(window, { key: 'y' })
-    await waitFor(() =>
-      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined),
-    )
+    await waitFor(() => {
+      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined)
+      expect(screen.queryByText('提交中…')).toBeNull()
+    })
 
     // 按 Esc 收起工作台
     fireEvent.keyDown(window, { key: 'Escape' })
