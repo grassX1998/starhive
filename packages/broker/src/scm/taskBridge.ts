@@ -2,13 +2,14 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { join } from 'node:path'
 
-import type { TaskMergeMethod } from '@starhive/protocol'
+import type { ChatEngine, TaskMergeMethod } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import { isNamedPipePath, windowsNamedPipePath } from '../chat/socket-path.js'
 import type { GitManager } from '../git/runner.js'
 import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
+import type { CodeReviewService } from './codeReview.js'
 import type { DeliveryAutopilot } from './deliveryAutopilot.js'
 import { ScmError } from './errors.js'
 import type { ScmManager } from './manager.js'
@@ -21,6 +22,7 @@ export interface TaskBridgeDeps {
   getGit: () => GitManager | undefined
   getTaskMonitor: () => TaskMonitor | null
   getDeliveryAutopilot: () => DeliveryAutopilot | null
+  getCodeReview?: () => CodeReviewService | null
   nodePath?: string
   logger?: Logger
 }
@@ -165,6 +167,7 @@ async function main() {
       '  pr update [--title <t>] [--body <b> | --body-file <path|->] [--auto-merge on|off] [--merge-method ...] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]',
       '  ci-logs [--failed]                   获取失败 CI 脱敏日志',
       '  pause [--reason <text>]              暂停当前 Task 自动托管',
+      '  review [--engine <claude|codex|opencode|agy>] [--base <ref>] [--focus <text>] [--latest]  按需执行跨引擎异构对抗评审或查看最近结果',
     ].join('\\n'))
     return
   }
@@ -196,6 +199,17 @@ async function main() {
     const { flags } = parseFlags(args.slice(1))
     const data = await callBridge('pause', {
       reason: typeof flags.reason === 'string' ? flags.reason : 'Agent 主动暂停自动托管',
+    })
+    console.log(JSON.stringify(data, null, 2))
+    return
+  }
+  if (cmd === 'review') {
+    const { flags } = parseFlags(args.slice(1))
+    const data = await callBridge('review', {
+      ...(typeof flags.engine === 'string' ? { reviewerEngine: flags.engine } : {}),
+      ...(typeof flags.base === 'string' ? { baseRef: flags.base } : {}),
+      ...(typeof flags.focus === 'string' ? { focus: flags.focus } : {}),
+      ...(boolFlag(flags.latest) === true ? { latest: true } : {}),
     })
     console.log(JSON.stringify(data, null, 2))
     return
@@ -259,6 +273,10 @@ main().catch(err => {
 
 function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
   return value === 'squash' || value === 'merge' || value === 'rebase'
+}
+
+function isValidReviewEngine(value: unknown): value is ChatEngine {
+  return value === 'claude' || value === 'codex' || value === 'opencode' || value === 'agy'
 }
 
 export function taskBridgeSocketPath(
@@ -463,6 +481,20 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
             : 'Agent 主动暂停自动托管'
         const delivery = await autopilot.pause(chatId, reason)
         return { delivery }
+      }
+      case 'review': {
+        const reviewSvc = deps.getCodeReview?.() ?? null
+        if (reviewSvc === null) throw new ScmError('SERVICE_UNAVAILABLE', '跨引擎评审服务未就绪')
+        if (payload.latest === true) return reviewSvc.getReviews(chatId)
+        if (payload.reviewerEngine !== undefined && !isValidReviewEngine(payload.reviewerEngine)) {
+          throw new ScmError('BAD_REQUEST', `不支持的评审引擎：${String(payload.reviewerEngine)}`)
+        }
+        return reviewSvc.runReview({
+          chatId,
+          ...(isValidReviewEngine(payload.reviewerEngine) ? { reviewerEngine: payload.reviewerEngine } : {}),
+          ...(typeof payload.baseRef === 'string' && payload.baseRef.trim().length > 0 ? { baseRef: payload.baseRef.trim() } : {}),
+          ...(typeof payload.focus === 'string' && payload.focus.trim().length > 0 ? { focus: payload.focus.trim() } : {}),
+        })
       }
       default:
         throw new ScmError('BAD_REQUEST', `不支持的 bridge action：${action}`)

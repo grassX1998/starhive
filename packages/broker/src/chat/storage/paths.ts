@@ -121,6 +121,7 @@ export interface ChatPathSet {
   blobsIndexPath: string
   planDir: string
   remoteStatusPath: string
+  reviewsPath: string
 }
 
 export function chatPaths(root: string, chatId: string): ChatPathSet {
@@ -136,6 +137,7 @@ export function chatPaths(root: string, chatId: string): ChatPathSet {
     blobsIndexPath: join(blobsDir, 'index.jsonl'),
     planDir: join(dir, 'plan'),
     remoteStatusPath: join(dir, 'remote-status.json'),
+    reviewsPath: join(dir, 'reviews.json'),
   }
 }
 
