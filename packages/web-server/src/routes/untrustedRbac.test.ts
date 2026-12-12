@@ -257,4 +257,97 @@ describe('Web BFF untrusted RBAC for device REST routes & /ws/ui', () => {
     })
     expect(trustedTerm.ok).toBe(true)
   })
+
+  it('closes existing /ws/ui connection with 4001 on message and heartbeat when principal downgrades to untrusted', async () => {
+    const webDir = mkdtempSync(join(tmpdir(), 'sh-web-downgrade-'))
+    dirs.push(webDir)
+    writeFileSync(join(webDir, 'index.html'), '<html>ok</html>')
+
+    const router = makeRouter()
+    const uiHub = new MeshUiHub({ router, logger: silentLogger, pingIntervalMs: 40 })
+    cleanups.push(() => uiHub.close())
+
+    let currentRole: 'trusted' | 'untrusted' = 'trusted'
+    const auth: WebAuthProvider = {
+      sessionTtlMs: 60_000,
+      login: async () => undefined,
+      verifySession: value => value === 'cookie-device',
+      verifySessionPrincipal: value =>
+        value === 'cookie-device'
+          ? {
+              kind: 'device',
+              id: 'laptop-1',
+              role: currentRole,
+              authMethod: 'device-challenge',
+            }
+          : undefined,
+      logout: () => undefined,
+    }
+    const rootWorkspaceInfo: WorkspaceRuntimeInfo = {
+      workspaceId: 'ws-1',
+      deviceId: 'dev-root',
+      role: 'root',
+      canWrite: true,
+    }
+
+    const server = createMeshWebServer({
+      webDir,
+      version: '0.25.0',
+      startedAt: new Date().toISOString(),
+      auth,
+      router,
+      uiHub,
+      getWorkspaceInfo: () => rootWorkspaceInfo,
+      logger: silentLogger,
+    })
+    cleanups.push(() => server.close())
+    const { port } = await server.listen(['127.0.0.1'], 0)
+    const origin = `http://127.0.0.1:${port}`
+    const cookie = `${ADMIN_COOKIE_NAME}=cookie-device`
+    const wsUrl = `ws://127.0.0.1:${port}/ws/ui?features=chat.v2,chat.v3`
+
+    const waitClose = (ws: WebSocket): Promise<{ code: number; reason: string }> =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('timeout waiting for ws close')), 3_000)
+        ws.once('close', (code, reason) => {
+          clearTimeout(timer)
+          resolve({ code, reason: reason.toString('utf8') })
+        })
+      })
+
+    // 1. Message path: connect as trusted, downgrade to untrusted, next frame triggers 4001 close without forwarding
+    const wsMsg = await openUiWs(wsUrl, cookie, origin)
+    cleanups.push(() => wsMsg.close())
+    const okRes = await sendUiReq(wsMsg, 'ok-1', 'fs.read', {
+      deviceId: 'dev-root',
+      path: '/tmp/a.txt',
+    })
+    expect(okRes.ok).toBe(true)
+
+    router.requestMock.mockClear()
+    currentRole = 'untrusted'
+    const msgClosePromise = waitClose(wsMsg)
+    wsMsg.send(
+      JSON.stringify({
+        t: 'req',
+        id: 'blocked-after-downgrade',
+        op: 'fs.read',
+        body: { deviceId: 'dev-root', path: '/tmp/secret.txt' },
+      }),
+    )
+    const msgClosed = await msgClosePromise
+    expect(msgClosed.code).toBe(4001)
+    expect(msgClosed.reason).toBe('role_downgraded')
+    expect(router.requestMock).not.toHaveBeenCalled()
+
+    // 2. Heartbeat path: connect as trusted, downgrade to untrusted without sending any frame -> closed with 4001
+    currentRole = 'trusted'
+    const wsHb = await openUiWs(wsUrl, cookie, origin)
+    cleanups.push(() => wsHb.close())
+    const hbClosePromise = waitClose(wsHb)
+    currentRole = 'untrusted'
+    const hbClosed = await hbClosePromise
+    expect(hbClosed.code).toBe(4001)
+    expect(hbClosed.reason).toBe('role_downgraded')
+  })
 })
