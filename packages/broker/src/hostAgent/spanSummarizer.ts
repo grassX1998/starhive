@@ -1,17 +1,20 @@
 import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { extractKeyToolArgs } from './historyRecall.js'
-import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import type { CompressionSpan } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export const MIN_COMPRESSION_SUMMARY_CHARS = 20
+export const DEFAULT_SUMMARIZE_TIMEOUT_MS = 45_000
+export const DEFAULT_SUMMARIZE_MAX_TOKENS = 2_048
 const MAX_COMPRESSION_SUMMARY_CHARS = 4_000
 const MAX_DETERMINISTIC_SUMMARY_CHARS = 1_800
 const MAX_LLM_SUMMARY_INPUT_CHARS = 18_000
 const MAX_LLM_SUMMARY_OUTPUT_CHARS = 2_400
-const DEFAULT_SUMMARIZE_TIMEOUT_MS = 15_000
+const MAX_FALLBACK_REASON_CHARS = 200
 
 const SUMMARIZE_SYSTEM_PROMPT = `你是 Starhive Host Agent 的历史上下文压缩器。
 请将给定的对话历史区间提炼为高密度中文技术摘要，严格遵守：
@@ -96,6 +99,8 @@ export function mergeCompressionSpan(
     endSeq,
     summary: incoming.summary.trim().slice(0, MAX_COMPRESSION_SUMMARY_CHARS),
     createdAt: incoming.createdAt,
+    ...(incoming.source !== undefined ? { source: incoming.source } : {}),
+    ...(incoming.fallbackReason !== undefined ? { fallbackReason: incoming.fallbackReason } : {}),
   }
 
   const allSorted = [
@@ -104,6 +109,8 @@ export function mergeCompressionSpan(
       endSeq: Math.max(span.startSeq, span.endSeq),
       summary: span.summary.trim(),
       createdAt: span.createdAt,
+      ...(span.source !== undefined ? { source: span.source } : {}),
+      ...(span.fallbackReason !== undefined ? { fallbackReason: span.fallbackReason } : {}),
       isIncoming: false,
     })),
     { ...normalized, isIncoming: true },
@@ -113,6 +120,8 @@ export function mergeCompressionSpan(
     startSeq: number
     endSeq: number
     createdAt: string
+    source?: 'llm' | 'deterministic'
+    fallbackReason?: string
     parts: Array<{ seq: number; text: string; isIncoming: boolean }>
   }> = []
 
@@ -122,6 +131,8 @@ export function mergeCompressionSpan(
       prev.endSeq = Math.max(prev.endSeq, item.endSeq)
       if (item.isIncoming || item.createdAt > prev.createdAt) {
         prev.createdAt = item.createdAt
+        if (item.source !== undefined) prev.source = item.source
+        prev.fallbackReason = item.fallbackReason
       }
       prev.parts.push({ seq: item.endSeq, text: item.summary, isIncoming: item.isIncoming })
     } else {
@@ -129,6 +140,8 @@ export function mergeCompressionSpan(
         startSeq: item.startSeq,
         endSeq: item.endSeq,
         createdAt: item.createdAt,
+        ...(item.source !== undefined ? { source: item.source } : {}),
+        ...(item.fallbackReason !== undefined ? { fallbackReason: item.fallbackReason } : {}),
         parts: [{ seq: item.endSeq, text: item.summary, isIncoming: item.isIncoming }],
       })
     }
@@ -161,6 +174,8 @@ export function mergeCompressionSpan(
       endSeq: group.endSeq,
       summary: keptReversed.reverse().join('\n'),
       createdAt: group.createdAt,
+      ...(group.source !== undefined ? { source: group.source } : {}),
+      ...(group.fallbackReason !== undefined ? { fallbackReason: group.fallbackReason } : {}),
     }
   })
 }
@@ -273,33 +288,74 @@ export interface SummarizeSpanOptions {
   route?: ResolvedHostLlmRoute
   signal?: AbortSignal
   timeoutMs?: number
+  maxTokens?: number
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  diagBuffer?: BrokerDiagRingBuffer
+}
+
+export interface SummarizeSpanResult {
+  summary: string
+  source: 'llm' | 'deterministic'
+  fallbackReason?: string
+}
+
+function classifySummarizeError(
+  error: unknown,
+  timeoutAborted: boolean,
+): { diagCode: string; reason: string } {
+  const rawMsg = error instanceof Error ? error.message : String(error)
+  const flatMsg = compactOneLine(rawMsg, MAX_FALLBACK_REASON_CHARS)
+  if (timeoutAborted || (error instanceof Error && error.name === 'TimeoutError')) {
+    return { diagCode: 'timeout', reason: flatMsg.length > 0 ? `timeout: ${flatMsg}`.slice(0, MAX_FALLBACK_REASON_CHARS) : 'timeout' }
+  }
+  if (error instanceof HostLlmError && error.status !== undefined) {
+    return { diagCode: `http_${error.status}`, reason: flatMsg || `HTTP ${error.status}` }
+  }
+  const httpMatch = /\bHTTP\s+(\d{3})\b/i.exec(flatMsg)
+  if (httpMatch?.[1]) {
+    return { diagCode: `http_${httpMatch[1]}`, reason: flatMsg }
+  }
+  if (/\btimeout\b|timed out/i.test(flatMsg)) {
+    return { diagCode: 'timeout', reason: flatMsg }
+  }
+  return { diagCode: 'stream_error', reason: flatMsg || 'stream_error' }
 }
 
 /**
  * 优先使用 LLM 生成高密度语义摘要；若无可用路由、调用失败、超时或返回无效摘要，
- * 自动降级到改进版确定性摘要。
+ * 自动降级到改进版确定性摘要，并记录退化原因与脱敏诊断事件。
  */
 export async function summarizeSpanWithLlm(
   options: SummarizeSpanOptions,
-): Promise<{ summary: string; source: 'llm' | 'deterministic' }> {
-  const fallback = (): { summary: string; source: 'deterministic' } => ({
-    summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
-    source: 'deterministic',
-  })
+): Promise<SummarizeSpanResult> {
+  const diagBuffer = options.diagBuffer ?? brokerDiagBuffer
+  const fallback = (fallbackReason: string, diagCode?: string): SummarizeSpanResult => {
+    if (diagCode !== undefined) {
+      diagBuffer.record('dcp_summary_failed', diagCode)
+    }
+    return {
+      summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
+      source: 'deterministic',
+      fallbackReason,
+    }
+  }
 
-  if (options.route === undefined || options.signal?.aborted) {
-    return fallback()
+  if (options.signal?.aborted) {
+    return fallback('aborted')
+  }
+  if (options.route === undefined) {
+    return fallback('no_route')
   }
 
   const transcriptText = formatEntriesForLlmSummary(options.entries, options.startSeq, options.endSeq)
   if (transcriptText.trim().length === 0) {
-    return fallback()
+    return fallback('empty_input')
   }
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_SUMMARIZE_TIMEOUT_MS
+  const timeoutMs = Math.max(1_000, options.timeoutMs ?? DEFAULT_SUMMARIZE_TIMEOUT_MS)
+  const maxTokens = Math.max(DEFAULT_SUMMARIZE_MAX_TOKENS, options.maxTokens ?? DEFAULT_SUMMARIZE_MAX_TOKENS)
   const callStream =
     options.streamImpl ??
     ((route: ResolvedHostLlmRoute, req: LlmStreamRequest) =>
@@ -314,6 +370,7 @@ export async function summarizeSpanWithLlm(
     options.signal !== undefined ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal
 
   try {
+    // 兼容 Anthropic thinking 与 OpenAI reasoning 路由：不强传 temperature，并放宽输出与超时预算。
     const res = await callStream(options.route, {
       systemPrefix: SUMMARIZE_SYSTEM_PROMPT,
       messages: [
@@ -323,8 +380,7 @@ export async function summarizeSpanWithLlm(
         },
       ],
       tools: [],
-      maxTokens: 1024,
-      temperature: 0.2,
+      maxTokens,
       signal: combinedSignal,
       timeoutMs,
     })
@@ -332,8 +388,15 @@ export async function summarizeSpanWithLlm(
     if (cleaned.length >= MIN_COMPRESSION_SUMMARY_CHARS) {
       return { summary: cleaned, source: 'llm' }
     }
-    return fallback()
-  } catch {
-    return fallback()
+    return fallback(
+      cleaned.length === 0 ? 'empty_output' : `short_output(${cleaned.length})`,
+      'short_output',
+    )
+  } catch (error) {
+    if (options.signal?.aborted) {
+      return fallback('aborted')
+    }
+    const { diagCode, reason } = classifySummarizeError(error, timeoutSignal.aborted)
+    return fallback(reason, diagCode)
   }
 }

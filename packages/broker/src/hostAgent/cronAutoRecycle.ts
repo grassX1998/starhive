@@ -24,14 +24,15 @@ export const DEFAULT_CRON_RECYCLE_GRACE_MS = 10 * 60 * 1000
 
 /**
  * 判定任务是否属于允许 0-Token 自动安全回收的定时巡检 Worktree 任务：
- * 仅覆盖 Cron `proposal` / `report_only` 模式，严格排除手动任务与 Cron `task` 执行模式。
+ * 覆盖所有 `cronScout === true` 且非显式执行模式（`cronActionMode !== 'task'`）的任务，
+ * 严格排除手动任务与 Cron `task` 执行模式（有 PR / 交付记录或脏改动仍由后续门禁拦截）。
  */
 export function isCronInspectTaskMeta(meta: ChatMeta): boolean {
   return (
     meta.kind === 'task' &&
     meta.worktree !== undefined &&
     meta.cronScout === true &&
-    (meta.cronActionMode === 'proposal' || meta.cronActionMode === 'report_only')
+    meta.cronActionMode !== 'task'
   )
 }
 
@@ -259,7 +260,12 @@ export class CronScoutAutoRecycler {
 
       const at = this.deps.now().toISOString()
       this.deps.confirmations.resolve(chatId, at)
-      const modeLabel = meta.cronActionMode === 'proposal' ? '提案巡检' : '只读汇报'
+      const modeLabel =
+        meta.cronActionMode === 'proposal'
+          ? '提案巡检'
+          : meta.cronActionMode === 'report_only'
+            ? '只读汇报'
+            : '巡检侦察'
       const title = meta.title ?? chatId
       const label = `任务「${title}」(${chatId})`
       const projectPath = res.projectPath ?? proj

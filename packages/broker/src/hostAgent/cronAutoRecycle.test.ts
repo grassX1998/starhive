@@ -84,7 +84,7 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
     ['Cron report_only worktree task', { cronScout: true, cronActionMode: 'report_only' as const }, true],
     ['Cron task execution mode', { cronScout: true, cronActionMode: 'task' as const }, false],
     ['Manual readonly worktree task', { cronScout: undefined, cronActionMode: undefined }, false],
-    ['Legacy cronScout without cronActionMode', { cronScout: true, cronActionMode: undefined }, false],
+    ['Legacy cronScout without cronActionMode', { cronScout: true, cronActionMode: undefined }, true],
     ['Cron proposal inplace task (no worktree)', { cronScout: true, cronActionMode: 'proposal' as const, worktree: undefined }, false],
   ])('classifies auto-recycle eligibility (%s)', (_label, overrides, expected) => {
     const meta = makeTaskMeta('t-1', '/workspace/starhive', overrides)
@@ -103,6 +103,10 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
       title: '每日健康汇报',
       cronScout: true,
       cronActionMode: 'report_only',
+    })
+    await seedTask(root, 't-scout-only', projectPath, {
+      title: '无 mode 字段的旧巡检任务',
+      cronScout: true,
     })
     await seedTask(root, 't-manual', projectPath, {
       title: '手动调研任务',
@@ -144,17 +148,19 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
     try {
       manager.onChatEvent({ chatId: 't-prop', seq: 2, event: { type: 'turn_state', state: 'idle' } })
       manager.onChatEvent({ chatId: 't-rep', seq: 2, event: { type: 'turn_state', state: 'idle' } })
+      manager.onChatEvent({ chatId: 't-scout-only', seq: 2, event: { type: 'turn_state', state: 'idle' } })
 
-      await waitFor(() => archiveCalls.length >= 2)
+      await waitFor(() => archiveCalls.length >= 3)
       await new Promise(resolve => setTimeout(resolve, 60))
 
       expect(archiveCalls).toEqual(
         expect.arrayContaining([
           { chatId: 't-prop', force: false },
           { chatId: 't-rep', force: false },
+          { chatId: 't-scout-only', force: false },
         ]),
       )
-      expect(archiveCalls).toHaveLength(2)
+      expect(archiveCalls).toHaveLength(3)
       expect(archiveCalls.every(c => c.force === false)).toBe(true)
 
       const autoArchiveEvents = events.filter(
@@ -163,10 +169,10 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
           e.event.entry.kind === 'system_event' &&
           e.event.entry.source === 'task.auto_archived',
       )
-      expect(autoArchiveEvents).toHaveLength(2)
+      expect(autoArchiveEvents).toHaveLength(3)
 
       const digests = manager.store.readArchiveDigests(DEVICE_HOST_ID)
-      expect(digests.map(d => d.refId)).toEqual(expect.arrayContaining(['t-prop', 't-rep']))
+      expect(digests.map(d => d.refId)).toEqual(expect.arrayContaining(['t-prop', 't-rep', 't-scout-only']))
 
       // 全程纯 0-Token 规则处理，不唤醒 Host Agent LLM
       expect(streamImpl).toHaveBeenCalledTimes(0)
@@ -175,7 +181,7 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
       manager.onChatEvent({ chatId: 't-manual', seq: 2, event: { type: 'turn_state', state: 'idle' } })
       manager.onChatEvent({ chatId: 't-cron-exec', seq: 2, event: { type: 'turn_state', state: 'idle' } })
       await new Promise(resolve => setTimeout(resolve, 80))
-      expect(archiveCalls).toHaveLength(2)
+      expect(archiveCalls).toHaveLength(3)
     } finally {
       manager.stop()
     }

@@ -19,7 +19,7 @@ import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import type { ProposalStore } from './proposalStore.js'
-import { finalizeTurnCompression } from './turnCompression.js'
+import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
 import {
   buildRecoveryTailPayload,
   emitShutdownInterruptState,
@@ -94,6 +94,8 @@ export interface ExecuteHostTurnDeps {
   ) => HostSteerDrainResult | Promise<HostSteerDrainResult>
   registerAbort: (hostId: string, ctrl: AbortController) => void
   clearAbort: (hostId: string, ctrl: AbortController) => void
+  /** 判断在途 event 轮次是否因对应的 task.decision_resolved 到达而被提前中止。 */
+  isStaleEventAborted?: (ctrl: AbortController) => boolean
   fetchImpl?: HostLlmFetch
   botContext?: HostAgentBotContext
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
@@ -259,6 +261,18 @@ export async function executeHostTurn(
   const wokenChats = new Set<string>()
   let latestBoardSnapshot: HostAgentStateBoard | undefined
 
+  const fetchBoard = (): Promise<HostAgentStateBoard> =>
+    deps.buildStateBoard ? deps.buildStateBoard(scope) : deps.taskBridge.buildStateBoard(scope)
+  const finishStaleEventTurn = async (staleBoard: HostAgentStateBoard, abortedFlag?: boolean) => {
+    deps.clearCheckpoint?.(hostId, currentSeq)
+    deps.setTurnState(hostId, 'idle')
+    deps.clearPendingSeq?.(hostId, currentSeq)
+    deps.emit(hostId, scope, { type: 'turn_end', ...(abortedFlag ? { aborted: true } : {}) })
+    deps.emit(hostId, scope, { type: 'state_board', board: staleBoard })
+    deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(meta, staleBoard) })
+    return { ok: true, text: '' }
+  }
+
   try {
     deps.registerAbort(hostId, abortController)
     deps.registerRetryCancel?.(hostId, retryCancel)
@@ -266,19 +280,12 @@ export async function executeHostTurn(
     persistCheckpoint('unexpected_exit')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
-    const board = await (deps.buildStateBoard
-      ? deps.buildStateBoard(scope)
-      : deps.taskBridge.buildStateBoard(scope))
+    const board = await fetchBoard()
     latestBoardSnapshot = board
     deps.emit(hostId, scope, { type: 'state_board', board })
     // 0-Token 竞态复核：事件排队/等待锁期间若 decision_needed 已被解决或全部触发事件已失效，直接跳过 LLM 调用
     if (origin === 'event' && areTriggerEventsStale(triggerEvents, board)) {
-      deps.clearCheckpoint?.(hostId, currentSeq)
-      deps.setTurnState(hostId, 'idle')
-      deps.clearPendingSeq?.(hostId, currentSeq)
-      deps.emit(hostId, scope, { type: 'turn_end' })
-      deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(meta, board) })
-      return { ok: true, text: '' }
+      return await finishStaleEventTurn(board)
     }
 
     const memory = deps.store.readMemory(hostId)
@@ -449,20 +456,19 @@ export async function executeHostTurn(
     const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
     if (loopRes.aborted && shutdownReason !== null) {
       persistCheckpoint(shutdownReason)
-      return await emitShutdownInterruptState({
-        hostId,
-        scope,
-        meta,
-        usage: loopRes.usage,
-        readMeta: id => deps.store.readMeta(id),
-        buildSummary: m => deps.buildSummary(m),
-        setTurnState: deps.setTurnState,
-        emit: deps.emit,
-      })
+      return await emitShutdownInterruptState({ hostId, scope, meta, usage: loopRes.usage, readMeta: id => deps.store.readMeta(id), buildSummary: m => deps.buildSummary(m), setTurnState: deps.setTurnState, emit: deps.emit })
     }
 
     // loop 返回后到 turn_end 之间用户点了停止：统一以信号为准。
     const aborted = loopRes.aborted || abortController.signal.aborted
+    // 落盘/发送前二次竞态复核：推理期间若对应 decision_needed 已被解决或触发事件全部失效，静默丢弃过时催办。
+    if (origin === 'event' && !latestMutation && triggerEvents !== undefined && triggerEvents.length > 0) {
+      const staleAborted = deps.isStaleEventAborted?.(abortController) === true
+      const postBoard = await fetchBoard()
+      if (staleAborted || areTriggerEventsStale(triggerEvents, postBoard)) {
+        return await finishStaleEventTurn(postBoard, staleAborted)
+      }
+    }
     const finalText =
       loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
     const finalToolCalls =
@@ -495,7 +501,7 @@ export async function executeHostTurn(
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
     })
-    deps.store.recordCacheUsage(hostId, { ...loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso })
+    recordHostCacheUsageAndAlert({ hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit })
     deps.clearCheckpoint?.(hostId, currentSeq)
     deps.emit(hostId, scope, { type: 'entry_appended', entry: assistantEntry })
     deps.clearFailedTurn?.(hostId)
@@ -516,9 +522,7 @@ export async function executeHostTurn(
       })
     }
 
-    const latestBoard = await (deps.buildStateBoard
-      ? deps.buildStateBoard(scope)
-      : deps.taskBridge.buildStateBoard(scope))
+    const latestBoard = await fetchBoard()
     const finalStats = await finalizeTurnCompression({
       hostId,
       scope,
@@ -552,34 +556,19 @@ export async function executeHostTurn(
 
     deps.setTurnState(hostId, 'idle')
     deps.clearPendingSeq?.(hostId, currentSeq)
-    deps.emit(hostId, scope, {
-      type: 'turn_end',
-      usage: loopRes.usage,
-      ...(aborted ? { aborted: true } : {}),
-    })
+    deps.emit(hostId, scope, { type: 'turn_end', usage: loopRes.usage, ...(aborted ? { aborted: true } : {}) })
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
-    deps.emit(hostId, scope, {
-      type: 'summary_updated',
-      summary: await deps.buildSummary(updatedMeta, latestBoard),
-    })
-    return {
-      ok: !aborted,
-      text: loopRes.text,
-      ...(aborted ? { aborted: true } : {}),
-    }
+    deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
+    return { ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}) }
   } catch (error) {
     const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
     if (shutdownReason !== null) {
       persistCheckpoint(shutdownReason)
-      return await emitShutdownInterruptState({
-        hostId,
-        scope,
-        meta,
-        readMeta: id => deps.store.readMeta(id),
-        buildSummary: m => deps.buildSummary(m),
-        setTurnState: deps.setTurnState,
-        emit: deps.emit,
-      })
+      return await emitShutdownInterruptState({ hostId, scope, meta, readMeta: id => deps.store.readMeta(id), buildSummary: m => deps.buildSummary(m), setTurnState: deps.setTurnState, emit: deps.emit })
+    }
+    if (origin === 'event' && deps.isStaleEventAborted?.(abortController) === true && !latestMutation) {
+      const staleBoard = await fetchBoard().catch(() => latestBoardSnapshot)
+      if (staleBoard !== undefined) return await finishStaleEventTurn(staleBoard, true)
     }
     const message = error instanceof Error ? error.message : String(error)
     const nowIso = deps.now().toISOString()

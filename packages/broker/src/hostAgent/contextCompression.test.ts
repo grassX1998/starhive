@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
+import { HostLlmError } from './llmClient.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
@@ -66,36 +68,52 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
       },
     ]
 
-    // 1. LLM 语义摘要成功
+    // 1. LLM 语义摘要成功：兼容 thinking/reasoning 路由（不传 temperature，maxTokens>=2048，timeoutMs>=45_000）
+    let capturedReq: LlmStreamRequest | undefined
+    const diagBuffer = new BrokerDiagRingBuffer()
     const llmRes = await summarizeSpanWithLlm({
       entries,
       startSeq: 1,
       endSeq: 2,
       route: BASE_ROUTE,
-      streamImpl: async () => ({
-        text: '任务 task-pay-88（PR#88 支付超时修复）CI 已通过，待最终合并。',
-        toolCalls: [],
-        stopReason: 'end_turn',
-        usage: { inputTokens: 80, outputTokens: 25 },
-      }),
+      diagBuffer,
+      streamImpl: async (_route, req) => {
+        capturedReq = req
+        return {
+          text: '任务 task-pay-88（PR#88 支付超时修复）CI 已通过，待最终合并。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 80, outputTokens: 25 },
+        }
+      },
     })
     expect(llmRes.source).toBe('llm')
+    expect(llmRes.fallbackReason).toBeUndefined()
     expect(llmRes.summary).toContain('PR#88')
+    expect(capturedReq?.temperature).toBeUndefined()
+    expect(capturedReq?.maxTokens).toBeGreaterThanOrEqual(2048)
+    expect(capturedReq?.timeoutMs).toBeGreaterThanOrEqual(45_000)
+    expect(diagBuffer.snapshot().size).toBe(0)
 
-    // 2. LLM 抛错时自动降级到改进版确定性摘要
+    // 2. LLM 抛错时自动降级到改进版确定性摘要，记录 fallbackReason 并上报 brokerDiagBuffer
     const fallbackRes = await summarizeSpanWithLlm({
       entries,
       startSeq: 1,
       endSeq: 2,
       route: BASE_ROUTE,
+      diagBuffer,
       streamImpl: async () => {
-        throw new Error('upstream timeout')
+        throw new HostLlmError('HTTP 400: thinking requires default temperature', 400)
       },
     })
     expect(fallbackRes.source).toBe('deterministic')
+    expect(fallbackRes.fallbackReason).toContain('HTTP 400')
     expect(fallbackRes.summary).toContain('用户诉求/决策')
     expect(fallbackRes.summary).toContain('get_task_detail(chatId=task-pay-88)')
     expect(fallbackRes.summary).toBe(buildDeterministicSpanSummary(entries, 1, 2))
+    const drained = diagBuffer.drainSince(0)
+    expect(drained.counts.dcp_summary_failed).toBe(1)
+    expect(drained.byCode['dcp_summary_failed:http_400']).toBe(1)
   })
 
   it('compressNow only compresses uncovered ranges without overwriting existing high-quality spans', async () => {
@@ -156,8 +174,18 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     })
     expect(spans[1]?.startSeq).toBe(4)
     expect(spans[1]?.endSeq).toBe(6)
+    expect(spans[1]?.source).toBe('llm')
+    expect(spans[1]?.fallbackReason).toBeUndefined()
     expect(spans[1]?.summary).toContain('LLM语义摘要')
     expect(llmPrompts).toHaveLength(1)
+
+    // 持久化 fallback 元数据：若下一次压缩降级为 deterministic，compressions.json 保留 source 与 fallbackReason
+    manager.store.writeCompressions(meta.hostId, [
+      ...spans,
+      { startSeq: 7, endSeq: 8, summary: '降级摘要', createdAt: '2026-12-07T01:00:08.000Z', source: 'deterministic', fallbackReason: 'timeout' },
+    ])
+    const reloaded = manager.store.readCompressions(meta.hostId)
+    expect(reloaded[2]).toMatchObject({ startSeq: 7, endSeq: 8, source: 'deterministic', fallbackReason: 'timeout' })
     expect(llmPrompts[0]).toContain('[seq:4-6]')
     expect(res.compression.compressedSpans).toBe(2)
 

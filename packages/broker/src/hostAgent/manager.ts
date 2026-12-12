@@ -13,6 +13,7 @@ import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
+import { InFlightDecisionEventGuard } from './attentionGate.js'
 import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { CronScoutAutoRecycler } from './cronAutoRecycle.js'
@@ -100,7 +101,7 @@ export class HostAgentManager {
   /** 独立于 turnLocks，防止 runTurn 内调用 approve_proposal/reject_proposal 自死锁。 */
   private readonly proposalLocks = new KeyedLock()
   private readonly turnStates = new Map<string, HostAgentTurnState>()
-  private readonly activeAborts = new Map<string, AbortController>()
+  private readonly activeAborts = new Map<string, AbortController>(); private readonly decisionGuard = new InFlightDecisionEventGuard()
   private readonly retryCancels = new HostTurnRetryCancels()
   private readonly failedTurns: FailedHostTurnStore
   private readonly pendingSeqs = new HostPendingSeqs()
@@ -465,6 +466,7 @@ export class HostAgentManager {
       ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
       isManagedProject: p => this.isManagedTaskProject(p),
       publishControlEvent: ev => { notifyTriggersFromControlEvent(this.triggers, ev); this.eventBus.publish(ev) },
+      onDecisionResolved: info => { this.decisionGuard.onDecisionResolved(info) },
     }, body)
   }
 
@@ -575,8 +577,9 @@ export class HostAgentManager {
             getPendingSeqs: id => this.pendingSeqs.get(id),
             clearPendingSeq: (id, seq) => this.pendingSeqs.remove(id, seq),
             drainSteerMessages: (id, seg) => buildDrainedSteerResult(this.queues.drainSteerEntries(id, seg)),
-            registerAbort: (id, ctrl) => this.activeAborts.set(id, ctrl),
-            clearAbort: (id, ctrl) => { if (this.activeAborts.get(id) === ctrl) this.activeAborts.delete(id) },
+            registerAbort: (id, ctrl) => { this.activeAborts.set(id, ctrl); if (input.origin === 'event') this.decisionGuard.begin(input.triggerEvents, ctrl) },
+            clearAbort: (id, ctrl) => { if (this.activeAborts.get(id) === ctrl) this.activeAborts.delete(id); this.decisionGuard.end(ctrl) },
+            isStaleEventAborted: ctrl => this.decisionGuard.isStaleAborted(ctrl),
             ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
             ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
             ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}),
@@ -641,10 +644,7 @@ export class HostAgentManager {
         listProposals: (s, st, p) => this.listProposals(s, st, p), approveProposal: i => this.approveProposal(i),
         rejectProposal: i => this.rejectProposal(i), getCronBridge: () => this.options.getCronBridge?.() ?? null,
         emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
-      },
-      op, body,
-    )
+      }, op, body)
   }
-
   stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); this.cronRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }
 }
