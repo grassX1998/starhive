@@ -33,6 +33,7 @@ import {
   createBotCollaborationBridge,
   handleIncomingBotDelegation,
   handleIncomingBotDelegationCallback,
+  type BotDelegationCallerPeer,
   type BotDelegationDeps,
 } from './delegation.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
@@ -192,9 +193,13 @@ export class BotManager {
 
   private delegationDeps(): BotDelegationDeps {
     return {
-      selfDeviceId: this.deps.selfDeviceId, registry: this.deps.registry,
-      getPeerPool: this.deps.getPeerPool, getOrCreateRuntime: id => this.getOrCreateRuntime(id),
-      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs), now: this.now,
+      brokerRoot: this.deps.brokerRoot,
+      selfDeviceId: this.deps.selfDeviceId,
+      registry: this.deps.registry,
+      getPeerPool: this.deps.getPeerPool,
+      getOrCreateRuntime: id => this.getOrCreateRuntime(id),
+      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs),
+      now: this.now,
     }
   }
 
@@ -345,14 +350,19 @@ export class BotManager {
     botId: string,
     action: BotRpcAction,
     payload: Record<string, unknown> = {},
+    callerPeer?: BotDelegationCallerPeer,
   ): Promise<unknown> {
     const bot = this.requireHostedBot(botId)
     if (action.startsWith('flow.')) {
       return this.dispatchFlowRpc(bot, action, payload)
     }
     if (action === 'session.reviewNow') return this.runSessionReview(bot)
-    if (action === 'delegate') return handleIncomingBotDelegation(this.delegationDeps(), bot, payload)
-    if (action === 'delegationCallback') return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, payload)
+    if (action === 'delegate') {
+      return handleIncomingBotDelegation(this.delegationDeps(), bot, payload, undefined, callerPeer)
+    }
+    if (action === 'delegationCallback') {
+      return handleIncomingBotDelegationCallback(this.delegationDeps(), bot, payload, callerPeer)
+    }
     const runtime = this.getOrCreateRuntime(bot.id)
     const body = { scope: DEVICE_HOST_SCOPE, ...payload }
     const rawResult = await runtime.dispatch(`hostAgent.${action}`, body)

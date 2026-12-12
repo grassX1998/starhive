@@ -4,10 +4,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
 } from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 
 import {
   sudoAuditEntrySchema,
@@ -112,11 +114,165 @@ function matchesPattern(text: string, pattern: string): boolean {
   return text.includes(pattern)
 }
 
+function collectCanonicalStateDirs(brokerRoot: string): string[] {
+  const dirs = new Set<string>()
+  const resolvedRoot = resolve(brokerRoot)
+  const rawState = join(resolvedRoot, 'state')
+  dirs.add(rawState)
+  try {
+    dirs.add(join(realpathSync(resolvedRoot), 'state'))
+  } catch {
+    // brokerRoot 尚未创建时忽略
+  }
+  try {
+    dirs.add(realpathSync(rawState))
+  } catch {
+    // state 目录尚未创建时忽略
+  }
+  return [...dirs]
+}
+
+/** 尽量将路径通过已存在祖先目录 realpath 规范化，以识别符号链接与尚不存在的目标文件。 */
+function resolveRealPathBestEffort(targetPath: string): string {
+  const abs = resolve(targetPath)
+  try {
+    return realpathSync(abs)
+  } catch {
+    // 目标不存在时向上回溯最近的已存在祖先并拼接剩余段
+  }
+  const tail: string[] = []
+  let cur = abs
+  for (let i = 0; i < 32; i += 1) {
+    const parent = dirname(cur)
+    if (parent === cur) break
+    tail.unshift(basename(cur))
+    cur = parent
+    try {
+      return join(realpathSync(cur), ...tail)
+    } catch {
+      // 继续向上回溯
+    }
+  }
+  return abs
+}
+
+function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): boolean {
+  const norm = resolve(candidate)
+  const real = resolveRealPathBestEffort(norm)
+  for (const dir of stateDirs) {
+    const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`
+    if (norm === dir || norm.startsWith(prefix) || real === dir || real.startsWith(prefix)) {
+      return true
+    }
+  }
+  return false
+}
+
+function expandHomePrefix(token: string): string {
+  if (token === '~') return homedir()
+  if (token.startsWith('~/')) return join(homedir(), token.slice(2))
+  return token
+}
+
+function extractPathCandidatesFromArg(arg: string): string[] {
+  const trimmed = arg.trim()
+  if (trimmed.length === 0) return []
+  const out: string[] = []
+  const eqIdx = trimmed.indexOf('=')
+  if (eqIdx > 0 && eqIdx < trimmed.length - 1) {
+    out.push(trimmed.slice(eqIdx + 1))
+  }
+  if (!trimmed.startsWith('-') || trimmed.includes('/') || trimmed.includes('..')) {
+    out.push(trimmed)
+  }
+  return out
+}
+
+function tokenizeShellCommand(shell: string): string[] {
+  const tokens: string[] = []
+  let cur = ''
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < shell.length; i += 1) {
+    const ch = shell[i]!
+    if (quote !== null) {
+      if (ch === '\\' && quote === '"' && i + 1 < shell.length) {
+        cur += shell[i + 1]!
+        i += 1
+      } else if (ch === quote) {
+        quote = null
+      } else {
+        cur += ch
+      }
+      continue
+    }
+    if (ch === '\\' && i + 1 < shell.length) {
+      cur += shell[i + 1]!
+      i += 1
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (/[\s;&|<>()`]/.test(ch)) {
+      if (cur.length > 0) {
+        tokens.push(cur)
+        cur = ''
+      }
+      continue
+    }
+    cur += ch
+  }
+  if (cur.length > 0) tokens.push(cur)
+  return tokens
+}
+
+function referencesStateDir(
+  req: SudoExecRequest,
+  commandText: string,
+  stateDirs: readonly string[],
+): boolean {
+  for (const dir of stateDirs) {
+    if (commandText.includes(dir)) return true
+  }
+  const baseCwd = req.cwd !== undefined ? resolve(req.cwd) : process.cwd()
+  if (req.cwd !== undefined && isPathInsideAnyDir(baseCwd, stateDirs)) {
+    return true
+  }
+
+  const candidateCwds = [baseCwd]
+  const rawTokens =
+    req.argv !== undefined ? req.argv : req.shell !== undefined ? tokenizeShellCommand(req.shell) : []
+
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    const raw = rawTokens[i]!
+    if (raw === 'cd' && i + 1 < rawTokens.length) {
+      const nextDir = expandHomePrefix(rawTokens[i + 1]!)
+      if (nextDir.length > 0 && !nextDir.startsWith('-')) {
+        for (const cwd of [...candidateCwds]) {
+          const resolvedDir = resolve(cwd, nextDir)
+          if (isPathInsideAnyDir(resolvedDir, stateDirs)) return true
+          if (!candidateCwds.includes(resolvedDir)) candidateCwds.push(resolvedDir)
+        }
+      }
+    }
+    for (const candidate of extractPathCandidatesFromArg(raw)) {
+      const expanded = expandHomePrefix(candidate)
+      if (expanded.length === 0) continue
+      for (const cwd of candidateCwds) {
+        const resolved = resolve(cwd, expanded)
+        if (isPathInsideAnyDir(resolved, stateDirs)) return true
+      }
+    }
+  }
+  return false
+}
+
 /**
  * 在目标节点评估本地策略：
  * 1. 必须已显式开启 `enabled: true`；
  * 2. 远端调用必须满足 `allowRemote: true`；
- * 3. 禁止借 sudo 访问 `<brokerRoot>/state` 敏感状态目录；
+ * 3. 禁止借 sudo 访问 `<brokerRoot>/state` 敏感状态目录（按 `req.cwd` 与 realpath 解析类路径参数）；
  * 4. 若配置了 `allowedCommands` 白名单，则拒绝 `--shell` 并校验可执行文件名；
  * 5. 若命中 `deniedPatterns`，直接拒绝。
  */
@@ -141,11 +297,8 @@ export function evaluateSudoPolicy(
   }
 
   const commandText = formatSudoCommand(req)
-  const stateDir = join(resolve(brokerRoot), 'state')
-  if (
-    commandText.includes(stateDir) ||
-    (req.cwd !== undefined && resolve(req.cwd).startsWith(stateDir))
-  ) {
+  const stateDirs = collectCanonicalStateDirs(brokerRoot)
+  if (referencesStateDir(req, commandText, stateDirs)) {
     return {
       allowed: false,
       reason: '安全护栏拒绝：禁止通过 sudo 访问 Starhive <root>/state 敏感凭据目录',

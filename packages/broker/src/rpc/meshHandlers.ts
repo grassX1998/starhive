@@ -33,6 +33,8 @@ export interface MeshRpcContext {
   tailnetPolicy?: BrokerTailnetPolicyService | null
   workspace?: WorkspaceRuntime | null
   workspaceAgentConfig?: WorkspaceAgentConfigService | null
+  /** 可选：受控 Bot（enforceScope=true）调用时的项目可见性过滤谓词。 */
+  isProjectAllowed?: (projectPath: string) => boolean
   updater?: Updater | null
   sudoService?: SudoService | null
 }
@@ -79,8 +81,13 @@ export async function dispatchMeshRequest(
     throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mesh.v1`)
   }
   switch (frame.op) {
-    case 'projects.list':
-      return { projects: ctx.projects?.list() ?? [] }
+    case 'projects.list': {
+      const all = ctx.projects?.list() ?? []
+      return {
+        projects:
+          ctx.isProjectAllowed !== undefined ? all.filter(p => ctx.isProjectAllowed!(p.path)) : all,
+      }
+    }
     case 'projects.add': {
       if (ctx.projects === null) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')

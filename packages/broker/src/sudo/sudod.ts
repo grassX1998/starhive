@@ -52,6 +52,8 @@ export interface SudodServerOptions {
   socketPath?: string
   allowedUid?: number
   allowedGid?: number
+  /** 可选：连接受理处对端 UID 探测函数（平台支持时校验对端 UID 与 allowedUid 匹配）。 */
+  resolvePeerUid?: (socket: Socket) => number | null
   logger?: Logger
 }
 
@@ -194,14 +196,52 @@ export function runPrivilegedChild(
   })
 }
 
+function verifySocketPeerUid(
+  socket: Socket,
+  allowedUid: number | undefined,
+  resolvePeerUid: ((socket: Socket) => number | null) | undefined,
+  logger: Logger,
+): boolean {
+  if (allowedUid === undefined || resolvePeerUid === undefined) return true
+  let peerUid: number | null = null
+  try {
+    peerUid = resolvePeerUid(socket)
+  } catch (err) {
+    logger.warn(`sudod peer UID check failed: ${(err as Error).message}`)
+    return false
+  }
+  if (peerUid === null) return true
+  if (peerUid !== allowedUid && peerUid !== 0) {
+    logger.warn(`sudod rejected connection from unauthorized uid=${peerUid} (allowed=${allowedUid})`)
+    return false
+  }
+  return true
+}
+
 /**
  * 启动独立系统级特权 Helper Daemon（`starhive-sudod`）。
- * 监听受权 Unix Domain Socket（`0600` + 属主为授权 Broker 用户），绕开 Linux `NoNewPrivileges=true`。
+ * 监听受权 Unix Domain Socket（目录 `0700` + listen 前受限 umask `0177` + `0600` + 属主为授权 Broker 用户），
+ * 绕开 Linux `NoNewPrivileges=true` 并消除启动期权限 TOCTOU 窗口。
  */
 export async function startSudodServer(options: SudodServerOptions = {}): Promise<SudodServerHandle> {
   const socketPath = resolveSudodSocketPath(options.socketPath)
   const logger = options.logger ?? silentLogger
-  mkdirSync(dirname(socketPath), { recursive: true, mode: 0o755 })
+  const sockDir = dirname(socketPath)
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0
+
+  mkdirSync(sockDir, { recursive: true, mode: 0o700 })
+  try {
+    chmodSync(sockDir, 0o700)
+  } catch (err) {
+    logger.warn(`sudod dir chmod failed: ${(err as Error).message}`)
+  }
+  if (isRoot && options.allowedUid !== undefined && options.allowedGid !== undefined) {
+    try {
+      chownSync(sockDir, options.allowedUid, options.allowedGid)
+    } catch (err) {
+      logger.warn(`sudod dir chown failed: ${(err as Error).message}`)
+    }
+  }
   if (existsSync(socketPath)) {
     try {
       unlinkSync(socketPath)
@@ -212,6 +252,10 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
 
   const sockets = new Set<Socket>()
   const server: Server = createServer(socket => {
+    if (!verifySocketPeerUid(socket, options.allowedUid, options.resolvePeerUid, logger)) {
+      socket.destroy()
+      return
+    }
     sockets.add(socket)
     const abort = new AbortController()
     let buf = ''
@@ -238,15 +282,22 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
   })
 
   await new Promise<void>((resolveListen, rejectListen) => {
-    server.once('error', rejectListen)
+    // listen 前临时收紧 umask 为 0o177，保证 socket 文件一经创建即为 0o600，消除 listen→chmod TOCTOU。
+    const prevUmask = typeof process.umask === 'function' ? process.umask(0o177) : undefined
+    const restoreUmask = (): void => {
+      if (prevUmask !== undefined && typeof process.umask === 'function') {
+        process.umask(prevUmask)
+      }
+    }
+    const onError = (err: Error): void => {
+      restoreUmask()
+      rejectListen(err)
+    }
+    server.once('error', onError)
     server.listen(socketPath, () => {
-      server.off('error', rejectListen)
-      if (
-        options.allowedUid !== undefined &&
-        options.allowedGid !== undefined &&
-        typeof process.getuid === 'function' &&
-        process.getuid() === 0
-      ) {
+      server.off('error', onError)
+      restoreUmask()
+      if (isRoot && options.allowedUid !== undefined && options.allowedGid !== undefined) {
         try {
           chownSync(socketPath, options.allowedUid, options.allowedGid)
         } catch (err) {

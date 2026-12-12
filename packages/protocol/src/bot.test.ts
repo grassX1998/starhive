@@ -64,7 +64,11 @@ describe('bot domain schemas and scope matching', () => {
   it.each([
     { name: 'explicit deviceId match', target: { deviceId: 'hk-gw', projectPath: '/srv/sing-box' }, expected: true },
     { name: 'excluded project overrides deviceId', target: { deviceId: 'hk-gw', projectPath: '/etc/secret-vault/' }, expected: false },
+    { name: 'excluded project blocks dot segment bypass', target: { deviceId: 'hk-gw', projectPath: '/etc/secret-vault/.' }, expected: false },
+    { name: 'excluded project blocks parent traversal bypass', target: { deviceId: 'hk-gw', projectPath: '/etc/public/../secret-vault' }, expected: false },
+    { name: 'excluded project blocks redundant slashes and nested ..', target: { deviceId: 'hk-gw', projectPath: '/etc//secret-vault/sub/..' }, expected: false },
     { name: 'explicit project match with trailing slash normalization', target: { deviceId: 'nas', projectPath: '/srv/proxy-sync' }, expected: true },
+    { name: 'explicit project match rejects traversal to sibling', target: { deviceId: 'nas', projectPath: '/srv/proxy-sync/../private' }, expected: false },
     { name: 'device-level discovery allowed when project on device is in scope', target: { deviceId: 'nas' }, expected: true },
     { name: 'other project on same device rejected', target: { deviceId: 'nas', projectPath: '/srv/private' }, expected: false },
     { name: 'device tag match', target: { deviceId: 'jp-gw', projectPath: '/opt/any' }, expected: true },
