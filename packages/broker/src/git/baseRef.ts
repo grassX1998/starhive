@@ -211,3 +211,51 @@ export async function runBranchMergeCheck(options: {
 
   return { isAncestor, hasCommits, dirtyFiles, unpushedCommits, headSha }
 }
+
+const DEFAULT_DIFF_PATCH_MAX_CHARS = 120_000
+
+/**
+ * 收集工作区相对基线的 unified diff 补丁（同时覆盖已提交分支改动与未提交工作区改动）。
+ */
+export async function runDiffPatch(options: {
+  execGitWithStatus: GitExecWithStatus
+  root: string
+  baseRef?: string
+  maxChars?: number
+}): Promise<{ patch: string; truncated: boolean; effectiveBaseRef?: string }> {
+  const { execGitWithStatus, root, baseRef } = options
+  const maxChars = Math.max(1024, Math.trunc(options.maxChars ?? DEFAULT_DIFF_PATCH_MAX_CHARS))
+
+  let diffTarget = 'HEAD'
+  let effectiveBaseRef: string | undefined
+  if (baseRef !== undefined && baseRef.trim().length > 0 && isValidGitRefName(baseRef.trim())) {
+    const resolved = await resolveEffectiveBaseRef(execGitWithStatus, root, baseRef.trim())
+    const mergeBaseRes = await execGitWithStatus(root, ['merge-base', resolved, 'HEAD'])
+    if (mergeBaseRes.exitCode === 0) {
+      const mb = mergeBaseRes.stdout.toString('utf8').trim()
+      if (mb.length > 0) {
+        diffTarget = mb
+        effectiveBaseRef = resolved
+      }
+    }
+  }
+
+  const diffRes = await execGitWithStatus(root, [
+    'diff',
+    '--no-ext-diff',
+    '--no-color',
+    '--unified=3',
+    diffTarget,
+  ])
+  if (diffRes.exitCode !== 0) {
+    throw classifyFailure(diffRes.stderr, diffRes.exitCode)
+  }
+  const raw = diffRes.stdout.toString('utf8')
+  const truncated = raw.length > maxChars
+  const patch = truncated ? raw.slice(0, maxChars) : raw
+  return {
+    patch,
+    truncated,
+    ...(effectiveBaseRef !== undefined ? { effectiveBaseRef } : {}),
+  }
+}

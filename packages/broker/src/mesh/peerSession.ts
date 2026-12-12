@@ -43,6 +43,7 @@ import {
 } from '../rpc/meshHandlers.js'
 import { projectChatEventForFeatures } from '../rpc/projectChatEvent.js'
 import { BrokerRequestError, dispatchBrokerRequest } from '../rpc/router.js'
+import type { CodeReviewService } from '../scm/codeReview.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
@@ -95,6 +96,7 @@ export interface DeviceRuntimeDeps {
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
+  codeReview?: CodeReviewService | null
   engines: EngineManager | null
   systemEngines: SystemEngineProbe | null
   engineLogin?: EngineLoginManager | null
@@ -292,6 +294,9 @@ export class PeerSession {
         taskMonitor: this.runtime.deps.taskMonitor,
         ...(this.runtime.deps.deliveryAutopilot !== undefined
           ? { deliveryAutopilot: this.runtime.deps.deliveryAutopilot }
+          : {}),
+        ...(this.runtime.deps.codeReview !== undefined
+          ? { codeReview: this.runtime.deps.codeReview }
           : {}),
         systemEngines: this.runtime.deps.systemEngines,
         ...(this.runtime.deps.engineLogin !== undefined
