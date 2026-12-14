@@ -4,9 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { ChatMeta } from '../chat/log.js'
 import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
+import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import {
   createSudoClusterDispatcher,
   evaluateSudoPolicy,
@@ -310,22 +313,123 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(remoteCalls[0]?.deviceId).toBe('dev-edge')
     expect(remoteCalls[0]?.op).toBe('sudo.exec')
 
-    // 2. Subtask 会话禁止远程 sudo.exec
+    // 2. Subtask 会话禁止本机与远程 sudo.exec / sudo.audit，以及远端 sudo.status
+    const subtaskEnv = {
+      ...process.env,
+      STARHIVE_SUDO_BRIDGE_SOCKET: subtaskSession!.socketPath,
+      STARHIVE_SUDO_BRIDGE_TOKEN: subtaskSession!.token,
+    }
     await expect(
-      execFileAsync(cliBin, ['exec', '--node', 'edge-box', '--', 'echo', 'hi'], {
-        env: {
-          ...process.env,
-          STARHIVE_SUDO_BRIDGE_SOCKET: subtaskSession!.socketPath,
-          STARHIVE_SUDO_BRIDGE_TOKEN: subtaskSession!.token,
-        },
-      }),
+      execFileAsync(cliBin, ['exec', '--node', 'edge-box', '--', 'echo', 'hi'], { env: subtaskEnv }),
     ).rejects.toThrow(/Subtask/)
+    await expect(
+      execFileAsync(cliBin, ['exec', '--', 'echo', 'hi'], { env: subtaskEnv }),
+    ).rejects.toThrow(/Subtask/)
+    await expect(
+      execFileAsync(cliBin, ['audit'], { env: subtaskEnv }),
+    ).rejects.toThrow(/Subtask/)
+    await expect(
+      execFileAsync(cliBin, ['status', '--node', 'edge-box'], { env: subtaskEnv }),
+    ).rejects.toThrow(/Subtask/)
+
+    for (const targetNode of [undefined, 'local', 'node-root', 'edge-box']) {
+      await expect(
+        dispatcher.exec(
+          { argv: ['id'] },
+          { ...(targetNode !== undefined ? { targetNode } : {}), isSubtask: true },
+        ),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' } satisfies Partial<BrokerRequestError>)
+      await expect(
+        dispatcher.audit({
+          ...(targetNode !== undefined ? { targetNode } : {}),
+          isSubtask: true,
+        }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' } satisfies Partial<BrokerRequestError>)
+    }
+    await expect(
+      dispatcher.getStatus('edge-box', { isSubtask: true }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' } satisfies Partial<BrokerRequestError>)
 
     // 3. Untrusted 节点禁止远程 sudo.exec
     selfTrusted = false
     await expect(
       execFileAsync(cliBin, ['exec', '--node', 'edge-box', '--', 'echo', 'hi'], { env: baseEnv }),
     ).rejects.toThrow(/root\/trusted/)
+  })
+
+  it('skips sudoBridge credential issuance for subtask and readonly workspace sessions', async () => {
+    const issueForChat = vi.fn(async (chatId: string) => ({
+      socketPath: '/tmp/sudo-bridge.sock',
+      token: `tok-${chatId}`,
+      binDir: '/tmp/sudo-bridge-bin',
+    }))
+    const resolvePatch = createTaskRuntimePatchResolver({
+      scm: null,
+      taskBridge: null,
+      sudoBridge: { issueForChat } as unknown as SudoBridgeServer,
+    })
+
+    const baseMeta: ChatMeta = {
+      chatId: 'chat-normal',
+      title: 'test',
+      engine: 'claude',
+      cwd: '/tmp/project',
+      mode: 'agent',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      kind: 'session',
+      configRev: 1,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    }
+
+    const normalPatch = await resolvePatch(baseMeta)
+    expect(normalPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBe('/tmp/sudo-bridge.sock')
+    expect(normalPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBe('tok-chat-normal')
+    expect(normalPatch?.extraPathDirs).toEqual(['/tmp/sudo-bridge-bin'])
+    expect(issueForChat).toHaveBeenCalledTimes(1)
+
+    const subtaskPatch = await resolvePatch({
+      ...baseMeta,
+      chatId: 'chat-subtask',
+      kind: 'task',
+      parentTask: {
+        linkId: 'link-1',
+        parent: { nodeId: 'dev-root', chatId: 'chatparent01', projectPath: '/tmp/parent' },
+        ancestors: [],
+        depth: 1,
+        relation: 'subtask',
+        goal: 'inspect',
+        idempotencyKey: 'idem-1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/tmp/project',
+        vcsKind: 'non-git',
+        readonly: false,
+      },
+    })
+    expect(subtaskPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
+    expect(subtaskPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(subtaskPatch?.extraPathDirs).toBeUndefined()
+
+    const readonlyPatch = await resolvePatch({
+      ...baseMeta,
+      chatId: 'chat-readonly',
+      kind: 'task',
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/tmp/project',
+        vcsKind: 'non-git',
+        readonly: true,
+      },
+    })
+    expect(readonlyPatch?.env.STARHIVE_SUDO_BRIDGE_SOCKET).toBeUndefined()
+    expect(readonlyPatch?.env.STARHIVE_SUDO_BRIDGE_TOKEN).toBeUndefined()
+    expect(readonlyPatch?.extraPathDirs).toBeUndefined()
+    expect(issueForChat).toHaveBeenCalledTimes(1)
   })
 
   it('blocks untrusted peers from sudo.exec and sudo.audit in peerAuthz while allowing trusted peers', () => {
