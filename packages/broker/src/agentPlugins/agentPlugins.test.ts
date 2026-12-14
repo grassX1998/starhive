@@ -69,7 +69,7 @@ describe('broker agentPlugins', () => {
     expect(claudeMd).toContain('Unified AGENTS.md core')
     expect(claudeMd).toContain('Claude plugin extra')
     expect(claudeMd).not.toContain('starhive-plan')
-    expect(claudeMd).toContain('starhive-cross-task')
+    expect(claudeMd).not.toContain('starhive-cross-task')
     expect(claudeMd).not.toContain('starhive-prompt-slimming')
     expect(claudeMd).not.toContain('starhive-tailnet-ops')
     expect(claudeMd).not.toContain('starhive-task-delivery')
@@ -85,7 +85,7 @@ describe('broker agentPlugins', () => {
     expect(agyInstructions).toContain('Unified AGENTS.md core')
     expect(agyInstructions).toContain('Agy plugin extra')
     expect(agyInstructions).toContain('brain/<conversation-id>/')
-    expect(agyInstructions).toContain('starhive-cross-task')
+    expect(agyInstructions).not.toContain('starhive-cross-task')
     expect(agyInstructions).not.toContain('starhive-prompt-slimming')
     expect(agyInstructions).not.toContain('starhive-tailnet-ops')
     expect(agyInstructions).not.toContain('starhive-task-delivery')
@@ -174,19 +174,28 @@ describe('broker agentPlugins', () => {
       ).not.toContain('starhive-task-delivery')
     }
 
-    // Cron Scout / Subtask 上下文跳过且从运行时指令中剥离 starhive-cross-task
+    // Cron Scout / Subtask 上下文跳过 starhive-cross-task（即便显式提供非空 brief）
     const { withSystemSkillInstructions } = await import('./shared/instructionsAndSkills.js')
+    const crossTaskWithBrief = [
+      {
+        id: 'starhive-cross-task',
+        name: 'starhive-cross-task',
+        description: 'cross-task',
+        body: 'body',
+        renderBrief: () => 'CROSS_TASK_BRIEF_MARKER',
+      },
+    ]
+    expect(withSystemSkillInstructions('base', 'agy', config, crossTaskWithBrief)).toContain(
+      'CROSS_TASK_BRIEF_MARKER',
+    )
     const crossTaskSkipEnvs: Readonly<Record<string, string>>[] = [
       { STARHIVE_CRON_SCOUT: '1' },
       { STARHIVE_SUBTASK_PARENT: '/repo/parent:chat-1' },
     ]
     for (const env of crossTaskSkipEnvs) {
-      expect(withSystemSkillInstructions('base', 'agy', config, undefined, { env })).not.toContain(
-        'starhive-cross-task',
-      )
-      expect(composeAgyInstructions(agyRuntimeMd, undefined, env, taskBrief)).not.toContain(
-        'starhive-cross-task',
-      )
+      expect(
+        withSystemSkillInstructions('base', 'agy', config, crossTaskWithBrief, { env }),
+      ).not.toContain('CROSS_TASK_BRIEF_MARKER')
     }
   })
 })

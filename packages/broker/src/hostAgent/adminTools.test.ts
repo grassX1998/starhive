@@ -341,15 +341,16 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
 
     // 1.5 inputSchema 不暴露冗余别名 url / ref / pullNode（execute 保持向后兼容）
     const upsertProps = Object.keys(
-      (byName('upsert_skill_source').inputSchema.properties ?? {}) as Record<string, unknown>,
+      (byName('manage_skill_source').inputSchema.properties ?? {}) as Record<string, unknown>,
     )
     expect(upsertProps).not.toContain('url')
     expect(upsertProps).not.toContain('ref')
     expect(upsertProps).not.toContain('pullNode')
 
     // 2. 新增订阅源并 syncNow=true，兼容 repoUrl / branch / pullNode / enabled
-    const upsert1 = await byName('upsert_skill_source').execute(
+    const upsert1 = await byName('manage_skill_source').execute(
       {
+        action: 'upsert',
         repoUrl: 'https://github.com/acme/team-skills.git',
         branch: 'main',
         subdir: 'skills',
@@ -379,8 +380,9 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(changedRevs.length).toBeGreaterThanOrEqual(2)
 
     // 3. 按相同 repoUrl 更新分支、关闭 codex、关闭自动同步，保留 lastSync
-    const upsert2 = await byName('upsert_skill_source').execute(
+    const upsert2 = await byName('manage_skill_source').execute(
       {
+        action: 'upsert',
         repoUrl: 'https://github.com/acme/team-skills.git',
         branch: 'release',
         defaultEngines: { codex: false },
@@ -408,18 +410,19 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
 
     // 4. 拒绝不安全的仓库协议 URL 与非法参数
     await expect(
-      byName('upsert_skill_source').execute({ repoUrl: 'file:///etc/passwd' }, ctx),
+      byName('manage_skill_source').execute({ action: 'upsert', repoUrl: 'file:///etc/passwd' }, ctx),
     ).rejects.toThrow(/仓库地址无效/)
     await expect(
-      byName('upsert_skill_source').execute(
-        { repoUrl: 'https://github.com/acme/team-skills.git', autoSyncIntervalMin: 2 },
+      byName('manage_skill_source').execute(
+        { action: 'upsert', repoUrl: 'https://github.com/acme/team-skills.git', autoSyncIntervalMin: 2 },
         ctx,
       ),
     ).rejects.toThrow(/autoSyncIntervalMin/)
 
     // 4b. 支持 authType=token、清空 subdir/branch、以及 enabled=false 批量停用全部引擎
-    const upsertToken = await byName('upsert_skill_source').execute(
+    const upsertToken = await byName('manage_skill_source').execute(
       {
+        action: 'upsert',
         id: 'team-skills',
         branch: '',
         subdir: '',
@@ -445,14 +448,20 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(tokenBody.source.tokenSecretId).toBe('custom.skills.pat')
     expect(tokenBody.source.enabled).toBe(false)
 
-    // 5. 手动 sync_skill_source 失败时返回 isError=true 并记录错误
+    // 5. 手动 sync 失败时返回 isError=true 并记录错误
     failSync = true
-    const syncFail = await byName('sync_skill_source').execute({ sourceId: 'team-skills' }, ctx)
+    const syncFail = await byName('manage_skill_source').execute(
+      { action: 'sync', sourceId: 'team-skills' },
+      ctx,
+    )
     expect(syncFail.isError).toBe(true)
     expect(syncFail.text).toContain('remote auth failed')
 
-    // 6. delete_skill_source 清理源及托管 Skill
-    const delRes = await byName('delete_skill_source').execute({ sourceId: 'team-skills' }, ctx)
+    // 6. delete 清理源及托管 Skill
+    const delRes = await byName('manage_skill_source').execute(
+      { action: 'delete', sourceId: 'team-skills' },
+      ctx,
+    )
     expect(delRes.isError).toBeUndefined()
     const delBody = JSON.parse(delRes.text) as { deletedSourceId: string; removedSkillsCount: number }
     expect(delBody.deletedSourceId).toBe('team-skills')
@@ -467,13 +476,13 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     }
     expect(listReadonly.canWrite).toBe(false)
     await expect(
-      byName('upsert_skill_source').execute(
-        { repoUrl: 'https://github.com/acme/other.git' },
+      byName('manage_skill_source').execute(
+        { action: 'upsert', repoUrl: 'https://github.com/acme/other.git' },
         ctx,
       ),
     ).rejects.toThrow(/非管理角色|untrusted/)
     await expect(
-      byName('delete_skill_source').execute({ sourceId: 'team-skills' }, ctx),
+      byName('manage_skill_source').execute({ action: 'delete', sourceId: 'team-skills' }, ctx),
     ).rejects.toThrow(/非管理角色|untrusted/)
 
     await wired.cron.stop()
@@ -550,21 +559,21 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
               },
               {
                 callId: 'c4',
-                name: 'upsert_skill_source',
-                input: { repoUrl: 'https://github.com/acme/s.git' },
-                rawInputJson: '{"repoUrl":"https://github.com/acme/s.git"}',
+                name: 'manage_skill_source',
+                input: { action: 'upsert', repoUrl: 'https://github.com/acme/s.git' },
+                rawInputJson: '{"action":"upsert","repoUrl":"https://github.com/acme/s.git"}',
               },
               {
                 callId: 'c5',
-                name: 'sync_skill_source',
-                input: { sourceId: 's1' },
-                rawInputJson: '{"sourceId":"s1"}',
+                name: 'manage_skill_source',
+                input: { action: 'sync', sourceId: 's1' },
+                rawInputJson: '{"action":"sync","sourceId":"s1"}',
               },
               {
                 callId: 'c6',
-                name: 'delete_skill_source',
-                input: { sourceId: 's1' },
-                rawInputJson: '{"sourceId":"s1"}',
+                name: 'manage_skill_source',
+                input: { action: 'delete', sourceId: 's1' },
+                rawInputJson: '{"action":"delete","sourceId":"s1"}',
               },
             ],
             stopReason: 'tool_use',
@@ -584,9 +593,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(exposedToolNames).toContain('list_projects')
     expect(exposedToolNames).toContain('list_skill_sources')
     expect(exposedToolNames).not.toContain('register_project')
-    expect(exposedToolNames).not.toContain('upsert_skill_source')
-    expect(exposedToolNames).not.toContain('sync_skill_source')
-    expect(exposedToolNames).not.toContain('delete_skill_source')
+    expect(exposedToolNames).not.toContain('manage_skill_source')
 
     // 强行调用写工具时运行期拦截，后端零调用
     expect(registerSpy).not.toHaveBeenCalled()
@@ -595,12 +602,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
     expect(deleteSpy).not.toHaveBeenCalled()
     expect(res.toolCalls.find(c => c.name === 'list_projects')?.isError).toBeUndefined()
     expect(res.toolCalls.find(c => c.name === 'list_skill_sources')?.isError).toBeUndefined()
-    for (const blocked of [
-      'register_project',
-      'upsert_skill_source',
-      'sync_skill_source',
-      'delete_skill_source',
-    ]) {
+    for (const blocked of ['register_project', 'manage_skill_source']) {
       const call = res.toolCalls.find(c => c.name === blocked)
       expect(call?.isError).toBe(true)
       expect(call?.outputText).toContain('权限拒绝')
@@ -608,9 +610,9 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
   })
 
   it.each([
-    { label: 'untrusted/受限角色隐藏 4 个 skill_source 工具', allow: false, expected: false },
-    { label: '管理角色/总控 Bot 注册 4 个 skill_source 工具', allow: true, expected: true },
-  ])('$label', ({ allow, expected }) => {
+    { label: 'untrusted/受限角色隐藏 skill_source 工具且单机 Host 隐藏 Cron 工具', allow: false, includeCronTools: false, expectedSkill: false, expectedCron: false },
+    { label: '管理角色/Bot 注册 skill_source 与 Cron 工具', allow: true, includeCronTools: true, expectedSkill: true, expectedCron: true },
+  ])('$label', ({ allow, includeCronTools, expectedSkill, expectedCron }) => {
     const root = makeTempDir('starhive-skill-gate-')
     const store = new HostAgentStore(root)
     const backend = {
@@ -637,14 +639,12 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       syncSkillSource: vi.fn(),
       deleteSkillSource: vi.fn(),
     } as unknown as HostToolsBackend
-    const names = buildHostControlTools({ kind: 'device' }, store, backend).map(t => t.name)
-    for (const toolName of [
-      'list_skill_sources',
-      'upsert_skill_source',
-      'sync_skill_source',
-      'delete_skill_source',
-    ]) {
-      expect(names.includes(toolName)).toBe(expected)
+    const names = buildHostControlTools({ kind: 'device' }, store, backend, { includeCronTools }).map(t => t.name)
+    for (const toolName of ['list_skill_sources', 'manage_skill_source']) {
+      expect(names.includes(toolName)).toBe(expectedSkill)
+    }
+    for (const cronTool of ['list_crons', 'upsert_cron', 'toggle_cron', 'delete_cron', 'run_cron_now']) {
+      expect(names.includes(cronTool)).toBe(expectedCron)
     }
   })
 })

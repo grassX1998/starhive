@@ -1,3 +1,6 @@
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import type { HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
@@ -28,9 +31,12 @@ import {
 import {
   DEFAULT_HARD_BUDGET_TOKENS,
   DEFAULT_SOFT_BUDGET_TOKENS,
+  DEVICE_HOST_ID,
   DEVICE_HOST_SCOPE,
   HostAgentStore,
+  resolveAdaptiveSoftBudgetTokens,
 } from './store.js'
+import { readTranscriptTailPage, updateHostCacheDiagnostics } from './storeHelpers.js'
 import { useTempRoots } from './testFixtures.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -625,5 +631,117 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
         3,
       ),
     ).toEqual([{ startSeq: 2, endSeq: 3 }])
+  })
+
+  it('tightens softBudgetTokens to 24k-32k on consecutive high-input 0-Cache turns and restores on cache hit', () => {
+    const baseSoft = 104_000
+    const hard = 160_000
+    let diag = updateHostCacheDiagnostics(null, {
+      inputTokens: 45_000,
+      cacheReadTokens: 0,
+      at: '2026-12-14T01:00:00.000Z',
+    })
+    expect(resolveAdaptiveSoftBudgetTokens(baseSoft, hard, diag)).toBe(baseSoft)
+
+    diag = updateHostCacheDiagnostics(diag, {
+      inputTokens: 50_000,
+      cacheReadTokens: 0,
+      at: '2026-12-14T01:01:00.000Z',
+    })
+    expect(resolveAdaptiveSoftBudgetTokens(baseSoft, hard, diag)).toBe(32_000)
+
+    diag = updateHostCacheDiagnostics(diag, {
+      inputTokens: 52_000,
+      cacheReadTokens: 0,
+      at: '2026-12-14T01:02:00.000Z',
+    })
+    expect(resolveAdaptiveSoftBudgetTokens(baseSoft, hard, diag)).toBe(28_000)
+    diag = updateHostCacheDiagnostics(diag, {
+      inputTokens: 55_000,
+      cacheReadTokens: 0,
+      at: '2026-12-14T01:03:00.000Z',
+    })
+    expect(resolveAdaptiveSoftBudgetTokens(baseSoft, hard, diag)).toBe(24_000)
+
+    diag = updateHostCacheDiagnostics(diag, {
+      inputTokens: 20_000,
+      cacheReadTokens: 15_000,
+      at: '2026-12-14T01:04:00.000Z',
+    })
+    expect(resolveAdaptiveSoftBudgetTokens(baseSoft, hard, diag)).toBe(baseSoft)
+  })
+
+  it('coalesces consecutive compressed spans into a single index message block', () => {
+    const entries: HostAgentTranscriptEntry[] = Array.from({ length: 12 }, (_, idx) => {
+      const seq = idx + 1
+      const at = `2026-12-14T01:${String(seq).padStart(2, '0')}:00.000Z`
+      return seq % 2 === 1
+        ? { seq, at, kind: 'user', text: `第 ${seq} 条用户消息` }
+        : { seq, at, kind: 'assistant', text: `第 ${seq} 条助手回复`, origin: 'user' }
+    })
+    const pruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: entries,
+      compressions: [
+        { startSeq: 1, endSeq: 4, summary: '阶段一：完成网关接入', createdAt: '2026-12-14T01:00:00.000Z' },
+        { startSeq: 5, endSeq: 8, summary: '阶段二：完成权限校验', createdAt: '2026-12-14T01:01:00.000Z' },
+        { startSeq: 9, endSeq: 10, summary: '阶段三：完成告警收敛', createdAt: '2026-12-14T01:02:00.000Z' },
+      ],
+      liveTailMessage: '请汇报当前状态',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const indexMsgs = pruned.messages.filter(
+      m => m.role === 'user' && m.content.includes('[历史阶段索引 seq:1-10，共 3 段'),
+    )
+    expect(indexMsgs).toHaveLength(1)
+    expect(indexMsgs[0]?.role === 'user' && indexMsgs[0].content).toContain('[seq:1-4] 阶段一：完成网关接入')
+    expect(indexMsgs[0]?.role === 'user' && indexMsgs[0].content).toContain('[seq:9-10] 阶段三：完成告警收敛')
+    const ackMsgs = pruned.messages.filter(
+      m => m.role === 'assistant' && m.text.includes('已记录上述历史阶段索引'),
+    )
+    expect(ackMsgs).toHaveLength(1)
+    expect(ackMsgs[0]?.role === 'assistant' && ackMsgs[0].cacheBreakpoint).toBe(true)
+  })
+
+  it('reads transcript tail pages identically to full-file scan across chunk boundaries and corrupt lines', () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (let i = 1; i <= 18; i += 1) {
+      const at = `2026-12-14T01:${String(i).padStart(2, '0')}:00.000Z`
+      const text = `中文消息🔥第${i}轮_${'内容片段'.repeat(25)}`
+      store.appendTranscriptEntry(
+        meta,
+        i % 2 === 1
+          ? { at, kind: 'user', text }
+          : { at, kind: 'assistant', text, origin: 'user' },
+      )
+    }
+    const transcriptFile = join(store.dirFor(DEVICE_HOST_ID), 'transcript.jsonl')
+    appendFileSync(transcriptFile, '\n{corrupt-json-line\n\n', 'utf8')
+
+    const all = store.readAllTranscript(DEVICE_HOST_ID)
+    expect(all).toHaveLength(18)
+
+    const tailSmallChunk = readTranscriptTailPage(transcriptFile, 5, undefined, 300)
+    expect(tailSmallChunk).toEqual({ entries: all.slice(-5), hasMore: true })
+    expect(store.readTranscriptPage(DEVICE_HOST_ID, { limit: 5 })).toEqual({
+      entries: all.slice(-5),
+      hasMore: true,
+    })
+
+    const beforePage = readTranscriptTailPage(transcriptFile, 4, 10, 300)
+    const expectedBefore = all.filter(item => item.seq < 10)
+    expect(beforePage).toEqual({
+      entries: expectedBefore.slice(-4),
+      hasMore: expectedBefore.length > 4,
+    })
+    expect(store.readTranscriptPage(DEVICE_HOST_ID, { beforeSeq: 10, limit: 4 })).toEqual(beforePage)
+
+    expect(store.readTranscriptPage(DEVICE_HOST_ID, { limit: 50 })).toEqual({
+      entries: all,
+      hasMore: false,
+    })
   })
 })

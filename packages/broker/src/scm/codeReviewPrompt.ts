@@ -78,7 +78,8 @@ export function buildCodeReviewPrompt(ctx: CodeReviewPromptContext): string {
     '## 评审原则',
     '1. 严格只读：不得修改任何文件，不得执行写命令或外部网络请求，仅基于提供的变更与必要只读分析给出结论。',
     '2. 对抗视角：重点排查逻辑缺陷、边界条件、安全漏洞（注入/越权/凭据泄露）、并发竞态、错误处理遗漏、API/契约回归与测试缺口；忽略纯风格吹毛求疵。',
-    `3. 防注入安全边界：${UNTRUSTED_DATA_NOTICE}`,
+    '',
+    UNTRUSTED_DATA_NOTICE,
   ]
 
   const metaLines: string[] = []

@@ -11,15 +11,16 @@ import { asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { UpsertTaskTriggerInput } from './triggerEngine.js'
 import type { HostToolDefinition } from './types.js'
 
-const TARGET_REF_SCHEMA = {
-  type: 'object',
-  required: ['chatId'],
-  properties: {
-    deviceId: { type: 'string' },
-    chatId: { type: 'string' },
-  },
-  additionalProperties: false,
-}
+const WHEN_SCHEMA_DESC =
+  `timer:{delaySeconds(>=5)|delayMinutes|at(ISO),misfirePolicy?:${TASK_TRIGGER_MISFIRE_POLICIES.join('|')},graceSeconds?} | ` +
+  `task_event:{target:{chatId,deviceId?},on:[${TASK_TRIGGER_EVENTS.join('|')}],afterDelaySeconds?} | ` +
+  `task_barrier:{targets:[{chatId,deviceId?}],on:[...],mode?:"all"|"any",afterDelaySeconds?}`
+
+const THEN_SCHEMA_DESC =
+  'send_to_task:{target,text,delivery?:"queue"|"steer"} | ' +
+  'create_task:{projectPath,title,prompt,deviceId?,baseRef?,branch?,engine?,model?,workspaceMode?} | ' +
+  'stop_task|restart_task|archive_task:{target} | ' +
+  'wake_bot:{instruction,severity?:"low"|"medium"|"high",includeSourceContext?}'
 
 function parseTargetRef(raw: unknown): { deviceId?: string; chatId: string } | null {
   if (raw === null || typeof raw !== 'object') return null
@@ -112,46 +113,21 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
           when: {
             type: 'object',
             required: ['kind'],
+            description: WHEN_SCHEMA_DESC,
             properties: {
               kind: { type: 'string', enum: ['timer', 'task_event', 'task_barrier'] },
-              delaySeconds: { type: 'number', description: '≥5' },
-              delayMinutes: { type: 'number' },
-              at: { type: 'string', description: 'ISO-8601' },
-              misfirePolicy: { type: 'string', enum: [...TASK_TRIGGER_MISFIRE_POLICIES] },
-              graceSeconds: { type: 'number', description: '默认 1800' },
-              target: TARGET_REF_SCHEMA,
-              targets: { type: 'array', items: TARGET_REF_SCHEMA },
-              on: { type: 'array', items: { type: 'string', enum: [...TASK_TRIGGER_EVENTS] } },
-              mode: { type: 'string', enum: ['all', 'any'], description: '默认 all' },
-              afterDelaySeconds: { type: 'number' },
             },
-            additionalProperties: false,
           },
           then: {
             type: 'object',
             required: ['kind'],
+            description: THEN_SCHEMA_DESC,
             properties: {
               kind: {
                 type: 'string',
                 enum: ['send_to_task', 'create_task', 'stop_task', 'restart_task', 'archive_task', 'wake_bot'],
               },
-              target: TARGET_REF_SCHEMA,
-              deviceId: { type: 'string' },
-              projectPath: { type: 'string' },
-              title: { type: 'string' },
-              text: { type: 'string' },
-              prompt: { type: 'string' },
-              instruction: { type: 'string' },
-              baseRef: { type: 'string' },
-              branch: { type: 'string' },
-              engine: { type: 'string' },
-              model: { type: 'string' },
-              workspaceMode: { type: 'string', enum: ['worktree', 'inplace', 'copy'] },
-              delivery: { type: 'string', enum: ['queue', 'steer'] },
-              includeSourceContext: { type: 'boolean' },
-              severity: { type: 'string', enum: ['low', 'medium', 'high'] },
             },
-            additionalProperties: false,
           },
           expiresInHours: { type: 'number', description: '默认 168' },
           onExpire: { type: 'string', enum: ['silent', 'wake_bot'] },

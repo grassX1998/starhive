@@ -15,16 +15,15 @@ import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord }
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 
-const CORE_SYSTEM_RULES = `核心准则：
+const CORE_RULES_PROMPT = `核心准则：
 1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。
-2. 统一管理本机托管项目：create_task / upsert_cron 须显式提供白名单 projectPath，以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI。按最新 VCS/远端状态决策：有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal；新建/注册项目调 register_project(createDir=true, initGit=true, scaffold=true)，设备级运维用 create_device_task。
+2. 真相源与 VCS 决策：以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI；派发任务须提供白名单 projectPath，有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal。
 3. 提案先行：proposal 模式或诊断建议先沉淀 Proposal，经用户显式确认后再 approve_proposal。
 4. 后台事件唤醒（event Turn）：结合状态板处理——
    a) 隔离 Task PR 已合并且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
    b) 纯本地 Git 开启「自动本地合并」且已提交验证时，可 merge_task_local(autoArchive=true) 并标 resolved；冲突/未提交/未开启则登记待确认；
-   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记；
-   d) event Turn 禁派发写任务、强归档、未授权合并、审批提案或改 Cron。
-5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问；派发/追加指令时引导子任务遇关键分支优先使用引擎原生问题卡。
+   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记。
+5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
 7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
@@ -99,20 +98,8 @@ function formatBotScopeHint(scope: BotScope): string {
   return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
-function formatIdentityHeader(botContext?: HostAgentBotContext): string {
-  if (botContext === undefined) {
-    return '你是 Starhive 单机 Host Agent（本设备工程研发控制面代理，负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。'
-  }
-  const roleLabel =
-    botContext.kind === 'starhive'
-      ? `Starhive 创世总控 Meta-Bot「${botContext.name}」(${botContext.id})（工程研发控制面总控代理）`
-      : `Starhive Scenario Bot「${botContext.name}」(${botContext.id})（工程研发控制面场景代理）`
-  const desc = botContext.description.trim()
-  return desc.length > 0 ? `你是 ${roleLabel}。职责：${desc}` : `你是 ${roleLabel}。`
-}
-
 function formatMemorySectionTitle(botContext?: HostAgentBotContext): string {
-  if (botContext === undefined) return '## 设备全局长期记忆 (memory.md)'
+  if (botContext === undefined || botContext.kind === 'host') return '## 设备全局长期记忆 (memory.md)'
   return botContext.kind === 'starhive'
     ? '## Meta-Bot 全局长期记忆 (memory.md)'
     : '## Bot 长期记忆 (memory.md)'
@@ -129,7 +116,15 @@ export function buildLayer0SystemPrefix(input: {
   projectMemories?: Readonly<Record<string, string>>
   botContext?: HostAgentBotContext
 }): string {
-  const parts: string[] = [formatIdentityHeader(input.botContext), CORE_SYSTEM_RULES]
+  const identityIntro =
+    input.botContext === undefined
+      ? '你是 Starhive 单机 Host Agent（本设备工程研发控制面代理，负责本机托管项目的任务派发、进度跟踪与提案协调）。'
+      : input.botContext.kind === 'starhive'
+        ? `你是 Starhive 创世总控 Meta-Bot「${input.botContext.name}」(${input.botContext.id})（全集群工程研发与运维控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
+        : input.botContext.kind === 'host'
+          ? `你是 Starhive 单机 Host Bot「${input.botContext.name}」(${input.botContext.id})（本设备工程研发控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
+          : `你是 Starhive Scenario Bot「${input.botContext.name}」(${input.botContext.id})（场景级工程研发控制面代理）。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
+  const parts: string[] = [`${identityIntro}\n\n${CORE_RULES_PROMPT}`]
   if (input.botContext !== undefined && input.botContext.kind === 'scenario') {
     const scopeHint =
       input.botContext.scope !== undefined ? formatBotScopeHint(input.botContext.scope) : '全集群范围'

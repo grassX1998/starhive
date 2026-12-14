@@ -220,7 +220,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - `@starhive/web`（`components/agent/plugins/`）：`WebAgentPlugin` 挂载每个插件的专属扩展区与独立 Subagents 面板。
 - **内置 Skills 与统一 `AGENTS.md` 声明式投递**：
   - 统一 `AGENTS.md` 作为单一事实源支持所有已注册插件（含 Antigravity `byEngine.agy.append`）的专属追加正文与按插件实时生效预览。
-  - 系统内置 8 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类默认零常驻 Brief）。
+  - 系统内置 8 个 Skills（工作流类：`starhive-plan`、`starhive-cross-task`、`starhive-task-delivery`、`starhive-prompt-slimming`；运维类：`starhive-tailnet-ops`、`starhive-node-governance`、`starhive-agent-cron-config`、`starhive-sudo-ops`）保留托管只读正文，支持全局、设备与按插件启停（`builtinSkills` 与 `deviceOverrides[deviceId]['builtinSkill:<id>']`），并通过 `renderSystemSkillBrief(skill, plugin)` 按各插件契约生成指令引导（低频运维类与 `starhive-cross-task` / `starhive-prompt-slimming` 默认零常驻 Brief，Subtask 禁反问约束于创建 Subtask 时动态注入首轮提示词）。
 - **Agents 主从工作台与独立 Subagents**：
   - 左栏分组收拢为「接入与插件」（`Provider`、`Agents`）、「统一规范与能力」（`统一 AGENTS.md`、`Skills`、`MCP 服务`）、「用量统计」（`用量与费用`）。
   - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Claude（`agents/<name>.md`，支持工具白名单）、Codex（`agents/<name>.toml`，纯 TOML 不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（`agents/<name>.md` + ACP 指令引导，支持工具白名单）。
