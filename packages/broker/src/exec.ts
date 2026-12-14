@@ -262,6 +262,7 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
     child.on('error', (error: Error) => {
       record.spawnError = error
       logger.warn(`exec ${record.execId} spawn error: ${error.message}`)
+      finish(record, null, null)
     })
 
     child.on('close', (code: number | null, signal: NodeJS.Signals | null) => {

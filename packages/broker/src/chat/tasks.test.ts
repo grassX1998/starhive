@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createGitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
+import { isProcessGroupAlive, shellQuote, waitFor } from '../test-helpers.js'
 import { createTmuxManager } from '../tmux.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentRuntimeProvider, EngineAdapterFactory } from './contracts.js'
@@ -883,4 +884,61 @@ describe('Task lifecycle, worktree cleanup, fork refcount, and merge gate', () =
     expect(replayedSeqs[0]).toBe(1)
     expect(replayedSeqs.at(-1)).toBe(70)
   })
+
+  it('ChatManager.stop() aborts in-flight setupCommand, kills its process group and rolls back worktree', async () => {
+    const brokerRoot = await newDir('starhive-task-stop-abort-')
+    const repo = await createRepo()
+    const wtRoot = join(brokerRoot, 'worktrees')
+    const pgidFile = join(brokerRoot, 'setup.pgid')
+    const gitMgr = createGitManager({ home: brokerRoot, worktreesDir: wtRoot, logger: silentLogger })
+
+    const manager = createChatManager({
+      root: brokerRoot,
+      home: brokerRoot,
+      git: gitMgr,
+      runtimeProvider: runtimeProvider(),
+      launcher: new InProcessLauncher(engine => new StubEngineAdapter(engine)),
+      tasksAllowed: () => true,
+      sink: { sendEvent: () => true },
+      logger: silentLogger,
+    })
+    managers.push(manager)
+    await manager.start()
+
+    const createPromise = manager.dispatch('task.create', {
+      opId: 'stop-abort-1',
+      projectPath: repo,
+      engine: 'claude',
+      baseRef: 'main',
+      branch: 'task/stop-abort',
+      setupCommand: `echo $$ > ${shellQuote(pgidFile)}; exec sleep 30`,
+      clientProto: 3,
+    })
+    // 防止在 stop() 期间触发 unhandledRejection
+    createPromise.catch(() => undefined)
+
+    const pgid = await waitFor(
+      async () => {
+        try {
+          const parsed = Number.parseInt((await readFile(pgidFile, 'utf8')).trim(), 10)
+          return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined
+        } catch {
+          return undefined
+        }
+      },
+      5_000,
+      'setupCommand pgid',
+    )
+    expect(isProcessGroupAlive(pgid)).toBe(true)
+
+    await manager.stop()
+
+    await expect(createPromise).rejects.toThrow()
+    await waitFor(() => !isProcessGroupAlive(pgid), 4_000, 'setupCommand process group exit')
+
+    const remainingBranches = (await gitMgr.branches({ root: repo })).branches.map(b => b.name)
+    expect(remainingBranches).not.toContain('task/stop-abort')
+    const worktrees = (await gitMgr.worktreeList({ root: repo })).worktrees
+    expect(worktrees.some(w => w.branch === 'task/stop-abort')).toBe(false)
+  }, 15_000)
 })
