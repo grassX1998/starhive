@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -9,15 +9,7 @@ import { writeChatMeta } from '../chat/log.js'
 import { CronScheduler } from '../cron/scheduler.js'
 import { HostEventBus } from './eventBus.js'
 import { HostAgentManager } from './manager.js'
-import { runSingleHostMigrationIfNeeded } from './migration.js'
-import { ProposalStore } from './proposalStore.js'
-import {
-  DEVICE_HOST_ID,
-  DEVICE_HOST_SCOPE,
-  HostAgentStore,
-  hostDirNameForId,
-  hostIdForScope,
-} from './store.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 const MOCK_ROUTE: ResolvedHostLlmRoute = {
@@ -70,118 +62,7 @@ afterEach(() => {
   }
 })
 
-describe('Single-Host Agent: migration, layered memory, anti-storm, reply & confirmations', () => {
-  it('migrates legacy project proposals, dismissed fingerprints, memories, and digests idempotently while keeping transcripts readable', async () => {
-    const root = makeRoot()
-    const projA = '/workspace/alpha'
-    const projScope = { kind: 'project' as const, projectPath: projA }
-    const legacyHostId = hostIdForScope(projScope)
-    const legacyHostDir = join(root, 'state', 'host-agents', hostDirNameForId(legacyHostId))
-    const legacyPropDir = join(root, 'state', 'proposals', hostDirNameForId(legacyHostId))
-    mkdirSync(legacyHostDir, { recursive: true })
-    mkdirSync(legacyPropDir, { recursive: true })
-
-    writeFileSync(
-      join(legacyHostDir, 'meta.json'),
-      JSON.stringify({
-        hostId: legacyHostId,
-        scope: projScope,
-        title: 'alpha · Host Agent',
-        modelSelection: {},
-        lastSeq: 1,
-        compression: {
-          estimatedTokens: 0,
-          softBudgetTokens: 14000,
-          hardBudgetTokens: 24000,
-          compressedSpans: 0,
-          prunedToolResults: 0,
-          archiveDigestCount: 0,
-          memoryBytes: 12,
-        },
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-      }),
-    )
-    writeFileSync(join(legacyHostDir, 'memory.md'), '# Alpha 规范\n严禁直接改 main 分支\n')
-    writeFileSync(
-      join(legacyHostDir, 'transcript.jsonl'),
-      `${JSON.stringify({
-        seq: 1,
-        at: '2026-01-01T00:00:01.000Z',
-        kind: 'user',
-        text: '早期决定采用 Redis 分布式锁',
-      })}\n`,
-    )
-    writeFileSync(
-      join(legacyHostDir, 'archive-digest.jsonl'),
-      `${JSON.stringify({
-        at: '2026-01-02T00:00:00.000Z',
-        kind: 'task',
-        refId: 'task-old-1',
-        line: '已合并认证模块重构',
-      })}\n`,
-    )
-    writeFileSync(
-      join(legacyPropDir, 'proposals.json'),
-      JSON.stringify([
-        {
-          id: 'prop-legacy1',
-          hostId: legacyHostId,
-          scope: projScope,
-          status: 'pending',
-          title: '旧项目遗留提案',
-          category: 'security',
-          severity: 'high',
-          fingerprint: 'sec:legacy-token',
-          summary: '修复 token 校验',
-          context: 'ctx',
-          proposedPlan: 'plan',
-          affectedFiles: ['src/auth.ts'],
-          createdAt: '2026-01-03T00:00:00.000Z',
-          updatedAt: '2026-01-03T00:00:00.000Z',
-        },
-      ]),
-    )
-    writeFileSync(
-      join(legacyPropDir, 'dismissed.json'),
-      JSON.stringify([
-        {
-          fingerprint: 'style:legacy-lint',
-          title: '忽略样式建议',
-          dismissedAt: '2026-01-03T00:00:00.000Z',
-        },
-      ]),
-    )
-
-    const store = new HostAgentStore(root)
-    const proposals = new ProposalStore(root)
-    const first = runSingleHostMigrationIfNeeded({
-      store,
-      proposals,
-      nowIso: '2026-02-01T00:00:00.000Z',
-    })
-    expect(first.alreadyMigrated).toBe(false)
-    expect(first.migratedProjectMemories).toBe(1)
-    expect(first.migratedProposals).toBe(1)
-    expect(first.migratedDismissed).toBe(1)
-    expect(first.migratedArchiveDigests).toBe(1)
-
-    // 幂等性验证：二次调用直接跳过
-    const second = runSingleHostMigrationIfNeeded({
-      store,
-      proposals,
-      nowIso: '2026-02-01T00:01:00.000Z',
-    })
-    expect(second.alreadyMigrated).toBe(true)
-
-    expect(store.readProjectMemory(projA)).toContain('严禁直接改 main 分支')
-    expect(proposals.list(DEVICE_HOST_ID)).toHaveLength(1)
-    expect(proposals.list(DEVICE_HOST_ID)[0]?.id).toBe('prop-legacy1')
-    expect(proposals.isDismissed(legacyHostId, 'style:legacy-lint')).toBe(true)
-    expect(store.readArchiveDigests(DEVICE_HOST_ID)[0]?.line).toContain('[alpha]')
-    expect(store.readLegacyProjectTranscripts(projA)[0]?.entries[0]?.kind).toBe('user')
-  })
-
+describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations', () => {
   it('supports layered memory, combined Cron Scout memory, and full device-wide cron management', async () => {
     const root = makeRoot()
     const projA = '/workspace/alpha'

@@ -3,7 +3,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  HOST_BOT_ID_PREFIX,
   cronJobSchema,
   cronRunRecordSchema,
   type CronJob,
@@ -269,40 +268,6 @@ export class CronStore {
     jobs.splice(idx, 1)
     this.saveJobs(jobs)
     return target.scope
-  }
-
-  /**
-   * 幂等迁移存量未归属（无 `botId` 或仍挂在 `bot:host:*`）的定时任务到对应 Scenario Bot 或 `bot:starhive`。
-   */
-  migrateUnassignedJobs(
-    resolveBotId: (job: CronJob) => string,
-    now = new Date(),
-  ): { migratedCount: number; assignments: Array<{ jobId: string; botId: string }> } {
-    const jobs = this.listJobs()
-    if (jobs.length === 0) return { migratedCount: 0, assignments: [] }
-    const nowIso = now.toISOString()
-    const assignments: Array<{ jobId: string; botId: string }> = []
-    let changed = false
-
-    const nextJobs = jobs.map(job => {
-      if (job.botId !== undefined && !job.botId.startsWith(HOST_BOT_ID_PREFIX)) {
-        return job
-      }
-      const assignedBotId = resolveBotId(job)
-      if (assignedBotId === job.botId) return job
-      changed = true
-      assignments.push({ jobId: job.id, botId: assignedBotId })
-      return cronJobSchema.parse({
-        ...job,
-        botId: assignedBotId,
-        updatedAt: nowIso,
-      })
-    })
-
-    if (changed) {
-      this.saveJobs(nextJobs)
-    }
-    return { migratedCount: assignments.length, assignments }
   }
 
   private readAllRuns(): CronRunRecord[] {

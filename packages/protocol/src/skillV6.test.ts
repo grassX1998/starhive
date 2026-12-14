@@ -13,12 +13,6 @@ import {
   isValidSkillEnvKey,
   mergeSkillEnv,
   mergeSkillRepoSyncResult,
-  preserveAgentConfigV6OnLegacyPut,
-  preserveAgentConfigV8OnLegacyPut,
-  projectAgentConfigWithoutV6,
-  projectAgentConfigWithoutV8,
-  projectEffectiveAgentConfigWithoutV6,
-  projectEffectiveAgentConfigWithoutV8,
   resolveAgentConfig,
   validateAgentConfig,
   validateSkillEnvKey,
@@ -345,96 +339,5 @@ describe('agentConfig.v6 protocol schemas, resolution & compatibility', () => {
     expect(serializedV5).not.toContain('"env"')
     expect(serializedV5).not.toContain('syncDeviceId')
     expect(serializedV5).not.toContain('"devices"')
-    expect(projectAgentConfigWithoutV6(v5Cfg)).toBe(v5Cfg)
-    expect(projectAgentConfigWithoutV8(v5Cfg)).toBe(v5Cfg)
-
-    const v8Cfg: AgentConfig = {
-      ...v5Cfg,
-      providers: [
-        {
-          id: 'p1',
-          name: 'P1',
-          baseUrl: 'https://api.example.com',
-          keySecret: { secretId: 'p1.key' },
-          proxyMode: 'proxy',
-          proxyUrl: 'http://127.0.0.1:8080',
-        },
-      ],
-      skillSources: [
-        {
-          id: 'src-1',
-          name: 'Source 1',
-          url: 'https://git.example.com/team/skills.git',
-          defaultEngines: ENGINES_ALL,
-          devices: ['dev-a'],
-          syncDeviceId: 'dev-a',
-          lastSync: {
-            commit: 'abcd1234',
-            syncedAt: '2026-04-01T00:00:00.000Z',
-            skillIds: ['sk-plain'],
-            syncedByDeviceId: 'dev-a',
-          },
-        },
-      ],
-      skills: [
-        {
-          id: 'sk-plain',
-          name: 'sk-plain',
-          description: 'plain',
-          body: 'hello',
-          files: [],
-          engines: ENGINES_ALL,
-          onlyDevices: ['dev-a'],
-          env: { MY_VAR: { literal: 'val' } },
-        },
-      ],
-      deviceOverrides: {
-        'dev-a': {
-          'skill:sk-plain': {
-            mode: 'custom',
-            fields: {
-              description: 'override desc',
-              env: { MY_VAR: { literal: 'override' } },
-            },
-          },
-        },
-      },
-    }
-
-    // 1. 仅支持 v6/v7 但未支持 v8 的旧客户端（如 0.36.x）：保留 Provider proxy，剥离 Skill v8 字段并在 PUT 时无损保留
-    const projectedWithoutV8 = projectAgentConfigWithoutV8(v8Cfg)
-    expect(projectedWithoutV8.providers?.[0]?.proxyMode).toBe('proxy')
-    expect(projectedWithoutV8.skillSources?.[0]?.devices).toBeUndefined()
-    expect(projectedWithoutV8.skillSources?.[0]?.syncDeviceId).toBeUndefined()
-    expect(projectedWithoutV8.skillSources?.[0]?.lastSync?.syncedByDeviceId).toBeUndefined()
-    expect(projectedWithoutV8.skills[0]?.onlyDevices).toBeUndefined()
-    expect(projectedWithoutV8.skills[0]?.env).toBeUndefined()
-    expect(
-      projectedWithoutV8.deviceOverrides['dev-a']?.['skill:sk-plain']?.fields?.env,
-    ).toBeUndefined()
-    expect(
-      projectedWithoutV8.deviceOverrides['dev-a']?.['skill:sk-plain']?.fields?.description,
-    ).toBe('override desc')
-    expect(preserveAgentConfigV8OnLegacyPut(projectedWithoutV8, v8Cfg)).toEqual(v8Cfg)
-
-    // 2. 同时未支持 v6 与 v8 的旧客户端（如 v5）：剥离 Provider proxy + Skill v8 字段并在 PUT 时双层保留
-    const projectedWithoutV6AndV8 = projectAgentConfigWithoutV8(
-      projectAgentConfigWithoutV6(v8Cfg),
-    )
-    expect(projectedWithoutV6AndV8.providers?.[0]?.proxyMode).toBeUndefined()
-    expect(projectedWithoutV6AndV8.skillSources?.[0]?.devices).toBeUndefined()
-    const preservedBoth = preserveAgentConfigV8OnLegacyPut(
-      preserveAgentConfigV6OnLegacyPut(projectedWithoutV6AndV8, v8Cfg),
-      v8Cfg,
-    )
-    expect(preservedBoth).toEqual(v8Cfg)
-
-    const eff = resolveAgentConfig(v8Cfg, 'dev-a')
-    const projectedBrokerV6 = projectEffectiveAgentConfigWithoutV6(eff)
-    expect(projectedBrokerV6.providers?.[0]?.proxyMode).toBeUndefined()
-    expect(projectedBrokerV6.skills[0]?.onlyDevices).toEqual(['dev-a'])
-    const projectedBrokerV8 = projectEffectiveAgentConfigWithoutV8(projectedBrokerV6)
-    expect(projectedBrokerV8.skills[0]?.onlyDevices).toBeUndefined()
-    expect(projectedBrokerV8.skills[0]?.env).toBeUndefined()
   })
 })

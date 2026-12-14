@@ -12,7 +12,6 @@ import {
   MAX_CHAT_TEXT_CHARS,
 } from '../constants.js'
 import { SYSTEM_SKILLS } from '../systemSkills.js'
-import type { EffectiveAgentConfig } from './effective.js'
 export { isAllowedSkillRepoUrl } from './skillSourceModel.js'
 import {
   agentTextSchema,
@@ -28,7 +27,7 @@ import {
 } from './model.js'
 
 /**
- * agentConfig.v5/v6：声明式 Git Skill 仓库源的纯合并逻辑、REST/Mesh DTO 与向后兼容投影。
+ * agentConfig.v5/v6：声明式 Git Skill 仓库源的纯合并逻辑与 REST/Mesh DTO。
  */
 
 /** POST /api/agent-config/skill-sources/:id/sync 响应体。 */
@@ -437,66 +436,4 @@ export function recordSkillRepoSyncError(
       ),
     },
   }
-}
-
-// ---------------------------------------------------------------------------
-// agentConfig.v5 向后兼容投影与保留
-// ---------------------------------------------------------------------------
-
-/** 未协商 agentConfig.v5 的 Web GET：剥离顶层 skillSources 与 skills[*].source。 */
-export function projectAgentConfigWithoutV5(config: AgentConfig): AgentConfig {
-  const hasSources = config.skillSources !== undefined
-  const hasSkillSource = config.skills.some(skill => skill.source !== undefined)
-  if (!hasSources && !hasSkillSource) return config
-  const { skillSources: _skillSources, ...rest } = config
-  const skills = hasSkillSource
-    ? rest.skills.map(skill => {
-        if (skill.source === undefined) return skill
-        const { source: _source, ...skillRest } = skill
-        return skillRest
-      })
-    : rest.skills
-  return { ...rest, skills }
-}
-
-/** 未协商 agentConfig.v5 的 broker：剥离 effective.skills[*].source。 */
-export function projectEffectiveAgentConfigWithoutV5(
-  config: EffectiveAgentConfig,
-): EffectiveAgentConfig {
-  const hasSkillSource = config.skills.some(skill => skill.source !== undefined)
-  if (!hasSkillSource) return config
-  return {
-    ...config,
-    skills: config.skills.map(skill => {
-      if (skill.source === undefined) return skill
-      const { source: _source, ...skillRest } = skill
-      return skillRest
-    }),
-  }
-}
-
-/** 未协商 agentConfig.v5 的 Web PUT：从磁盘保留 skillSources 与已有同 id Skill 的 source 字段。 */
-export function preserveAgentConfigV5OnLegacyPut(
-  incoming: AgentConfig,
-  stored: AgentConfig,
-): AgentConfig {
-  let next: AgentConfig = { ...incoming }
-  if (stored.skillSources !== undefined) {
-    next = { ...next, skillSources: stored.skillSources }
-  }
-  const storedSourceById = new Map<string, Skill['source']>()
-  for (const skill of stored.skills) {
-    if (skill.source !== undefined) storedSourceById.set(skill.id, skill.source)
-  }
-  if (storedSourceById.size > 0) {
-    next = {
-      ...next,
-      skills: next.skills.map(skill => {
-        if (skill.source !== undefined) return skill
-        const preserved = storedSourceById.get(skill.id)
-        return preserved !== undefined ? { ...skill, source: preserved } : skill
-      }),
-    }
-  }
-  return next
 }

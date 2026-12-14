@@ -34,24 +34,6 @@ import {
   modelEntrySchema,
   modelServiceSchema,
   parseStoredAgentConfig,
-  preserveAgentConfigV3OnLegacyPut,
-  preserveAgentConfigV4OnLegacyPut,
-  preserveAgentConfigV6OnLegacyPut,
-  preserveAgentConfigV7OnLegacyPut,
-  preserveSystemEnginesOnLegacyPut,
-  projectAgentConfigModelTestResponseWithoutV6,
-  projectAgentConfigWithoutModels,
-  projectAgentConfigWithoutSystemEngines,
-  projectAgentConfigWithoutV3,
-  projectAgentConfigWithoutV4,
-  projectAgentConfigWithoutV5,
-  projectAgentConfigWithoutV6,
-  projectAgentConfigWithoutV7,
-  projectEffectiveAgentConfigForNegotiated,
-  projectEffectiveAgentConfigWithoutModels,
-  projectEffectiveAgentConfigWithoutV3,
-  projectEffectiveAgentConfigWithoutV6,
-  projectEffectiveAgentConfigWithoutV7,
   resolveAgentConfig,
   secretRefSchema,
   skillFileSchema,
@@ -896,22 +878,6 @@ describe('agentConfig.v2 模型目录（V7）', () => {
     )
     expect(allowed.success).toBe(true)
   })
-
-  it('strips models from AgentConfig / EffectiveAgentConfig without touching defaultModels', () => {
-    const config = makeConfig({ model: { ...model, models } })
-    const projected = projectAgentConfigWithoutModels(config)
-    expect(projected.model.models).toBeUndefined()
-    expect(projected.model.defaultModels).toEqual(model.defaultModels)
-    // 纯函数：输入不被修改。
-    expect(config.model.models).toEqual(models)
-
-    const effective = resolveAgentConfig(config, 'dev1')
-    expect(effective.model?.models).toEqual(models)
-    const projectedEffective = projectEffectiveAgentConfigWithoutModels(effective)
-    expect(projectedEffective.model?.models).toBeUndefined()
-    expect(projectedEffective.model?.defaultModels).toEqual(model.defaultModels)
-    expect(effective.model?.models).toEqual(models)
-  })
 })
 
 describe('agentConfig.v3 默认模型与设备模式隔离', () => {
@@ -1020,25 +986,9 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
       ],
     })
     expect(agentConfigSchema.safeParse(cfg).success).toBe(true)
-
-    const projected = projectAgentConfigWithoutV3(cfg)
-    expect(projected.providers).toBeUndefined()
-    expect(projected.model.models?.claude?.[0]?.pricing).toBeUndefined()
-    expect(projected.model.models?.claude?.[0]?.protocols).toBeUndefined()
-
-    const preserved = preserveAgentConfigV3OnLegacyPut(projected, cfg)
-    expect(preserved.providers?.[0]?.protocols).toEqual([
-      'anthropic-messages',
-      'openai-responses',
-    ])
-    expect(preserved.model.models?.claude?.[0]?.protocols).toEqual(['anthropic-messages'])
-    expect(preserved.model.models?.claude?.[0]?.pricing).toEqual({
-      inputPer1M: 3,
-      outputPer1M: 15,
-    })
   })
 
-  it('OpenCode 插件配置（smallModel / permissionMode / omoSlim / dcp）校验、解析与 v3 降级投影保留', () => {
+  it('OpenCode 插件配置（smallModel / permissionMode / omoSlim / dcp）校验与解析', () => {
     const cfg = makeConfig({
       opencode: {
         smallModel: 'group/flash',
@@ -1075,58 +1025,6 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
 
     const effective = resolveAgentConfig(cfg, 'dev-1')
     expect(effective.opencode).toEqual(cfg.opencode)
-
-    const projectedWeb = projectAgentConfigWithoutV3(cfg)
-    expect(projectedWeb.opencode).toBeUndefined()
-    const projectedBroker = projectEffectiveAgentConfigWithoutV3(effective)
-    expect(projectedBroker.opencode).toBeUndefined()
-
-    const preserved = preserveAgentConfigV3OnLegacyPut(projectedWeb, cfg)
-    expect(preserved.opencode).toEqual(cfg.opencode)
-  })
-
-  it('preserveAgentConfigV3OnLegacyPut 保留 stored.deviceOverrides 中的 engineAuth:* 覆盖并合并旧端新改动', () => {
-    const stored = makeConfig({
-      deviceOverrides: {
-        'dev-1': {
-          'engineAuth:claude': { mode: 'custom', fields: { mode: 'official' } },
-          'engineAuth:codex': { mode: 'custom', fields: { mode: 'provider', providerId: 'p1' } },
-          'mcp:fs': { mode: 'off' },
-        },
-        'dev-2': {
-          'engineAuth:opencode': { mode: 'custom', fields: { mode: 'official' } },
-        },
-      },
-    })
-
-    // 未协商 v3 的旧客户端 GET 后拿到剥离了 engineAuth:* 的配置
-    const projected = projectAgentConfigWithoutV3(stored)
-    expect(projected.deviceOverrides['dev-1']?.['engineAuth:claude']).toBeUndefined()
-    expect(projected.deviceOverrides['dev-1']?.['mcp:fs']).toEqual({ mode: 'off' })
-    expect(projected.deviceOverrides['dev-2']).toBeUndefined()
-
-    // 旧客户端新增/修改了一条非 engineAuth 覆盖后 PUT 回写
-    const incoming = {
-      ...projected,
-      deviceOverrides: {
-        ...projected.deviceOverrides,
-        'dev-1': {
-          ...(projected.deviceOverrides['dev-1'] ?? {}),
-          'skill:demo': { mode: 'off' as const },
-        },
-      },
-    }
-
-    const preserved = preserveAgentConfigV3OnLegacyPut(incoming, stored)
-    expect(preserved.deviceOverrides['dev-1']).toEqual({
-      'mcp:fs': { mode: 'off' },
-      'skill:demo': { mode: 'off' },
-      'engineAuth:claude': { mode: 'custom', fields: { mode: 'official' } },
-      'engineAuth:codex': { mode: 'custom', fields: { mode: 'provider', providerId: 'p1' } },
-    })
-    expect(preserved.deviceOverrides['dev-2']).toEqual({
-      'engineAuth:opencode': { mode: 'custom', fields: { mode: 'official' } },
-    })
   })
 
   it('buildAgentConfigApplyFrame 超出单帧预算时可将 omoSlim.orchestratorAppend 降级为 blob', () => {
@@ -1206,21 +1104,6 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     })
     expect(agentConfigSchema.safeParse(badProxy).success).toBe(false)
 
-    const projectedWeb = projectAgentConfigWithoutV6(cfg)
-    expect(projectedWeb.providers?.[0]?.proxyMode).toBeUndefined()
-    expect(projectedWeb.providers?.[0]?.proxyUrl).toBeUndefined()
-    expect(projectedWeb.providers?.[1]?.proxyMode).toBeUndefined()
-
-    const preserved = preserveAgentConfigV6OnLegacyPut(projectedWeb, cfg)
-    expect(preserved.providers?.[0]?.proxyMode).toBe('proxy')
-    expect(preserved.providers?.[0]?.proxyUrl).toBe('http://100.64.0.2:10808')
-    expect(preserved.providers?.[1]?.proxyMode).toBe('direct')
-
-    const effective = resolveAgentConfig(cfg, 'dev-1')
-    const projectedBroker = projectEffectiveAgentConfigWithoutV6(effective)
-    expect(projectedBroker.providers?.[0]?.proxyMode).toBeUndefined()
-    expect(projectedBroker.providers?.[0]?.proxyUrl).toBeUndefined()
-
     const parsedTest = agentConfigModelTestResponseSchema.safeParse({
       ok: false,
       kind: 'network',
@@ -1264,17 +1147,6 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     expect(effective.hostAgent).toEqual({
       defaultModel: { providerId: 'magpie', model: 'group/neon' },
     })
-
-    const projectedWeb = projectAgentConfigWithoutV7(cfg)
-    expect(projectedWeb.hostAgent).toBeUndefined()
-
-    const preserved = preserveAgentConfigV7OnLegacyPut(projectedWeb, cfg)
-    expect(preserved.hostAgent).toEqual({
-      defaultModel: { providerId: 'magpie', model: 'group/neon' },
-    })
-
-    const projectedBroker = projectEffectiveAgentConfigWithoutV7(effective)
-    expect(projectedBroker.hostAgent).toBeUndefined()
   })
 
   it('P0-9: parseStoredAgentConfig 前向兼容未知扩展字段且 mergePreservedAgentConfigUnknownFields 按 id 保留不复活已删字段', () => {
@@ -1367,128 +1239,5 @@ describe('agentConfig.v3 默认模型与设备模式隔离', () => {
     // 真正损坏 / 破坏性 schema 变更返回 ok=false
     expect(parseStoredAgentConfig({ ...base, rev: 'broken' }).ok).toBe(false)
     expect(parseStoredAgentConfig(null).ok).toBe(false)
-  })
-
-  it('P2-2: preserveAgentConfigV3OnLegacyPut 保留 engineAuth:*，engines.agy 完整投影/保留，broker v2~v7 全链投影', () => {
-    const stored = makeConfig({
-      engines: {
-        claude: { enabled: true },
-        codex: { enabled: true },
-        opencode: { enabled: true },
-        agy: { enabled: false },
-      },
-      providers: [
-        {
-          id: 'p1',
-          name: 'P1',
-          baseUrl: 'https://p1.example.com',
-          keySecret: { secretId: 'k1' },
-          proxyMode: 'proxy',
-          proxyUrl: 'http://127.0.0.1:7890',
-        },
-      ],
-      engineAuth: { claude: { mode: 'provider', providerId: 'p1', defaultModel: 'claude-4' } },
-      opencode: { permissionMode: 'auto' },
-      systemEngines: { agy: { enabled: true } },
-      builtinSkills: { 'starhive-plan': { enabled: false } },
-      hostAgent: { defaultModel: { providerId: 'p1', model: 'claude-4' } },
-      skills: [
-        {
-          id: 's1',
-          name: 'S1',
-          description: 'd',
-          body: 'b',
-          files: [],
-          engines: {
-            claude: { enabled: true },
-            codex: { enabled: true },
-            opencode: { enabled: true },
-            agy: { enabled: true },
-          },
-          source: { sourceId: 'repo1', relDir: 'skills/s1' },
-        },
-      ],
-      deviceOverrides: {
-        'dev-1': {
-          'engineAuth:claude': { mode: 'custom', fields: { mode: 'subscription' } },
-          'skill:s1': {
-            mode: 'custom',
-            fields: { engines: { codex: { enabled: false }, agy: { enabled: false } } },
-          },
-        },
-      },
-    })
-
-    // 1. projectAgentConfigWithoutV3 + preserveAgentConfigV3OnLegacyPut 对称保留 engineAuth:*
-    const withoutV3 = projectAgentConfigWithoutV3(stored)
-    expect(withoutV3.deviceOverrides['dev-1']?.['engineAuth:claude']).toBeUndefined()
-    const restoredV3 = preserveAgentConfigV3OnLegacyPut(withoutV3, stored)
-    expect(restoredV3.deviceOverrides['dev-1']?.['engineAuth:claude']).toEqual({
-      mode: 'custom',
-      fields: { mode: 'subscription' },
-    })
-
-    // 2. projectAgentConfigWithoutV4 / WithoutSystemEngines 剥离各处 engines.agy，legacy PUT 保留回磁盘
-    const withoutV4 = projectAgentConfigWithoutV4(stored)
-    expect(withoutV4.engines.agy).toBeUndefined()
-    expect(withoutV4.skills[0]?.engines.agy).toBeUndefined()
-    expect(
-      (withoutV4.deviceOverrides['dev-1']?.['skill:s1']?.fields?.['engines'] as Record<string, unknown>)?.[
-        'agy'
-      ],
-    ).toBeUndefined()
-
-    const restoredV4 = preserveAgentConfigV4OnLegacyPut(withoutV4, stored)
-    expect(restoredV4.engines.agy).toEqual({ enabled: false })
-    expect(restoredV4.skills[0]?.engines.agy).toEqual({ enabled: true })
-    expect(
-      (restoredV4.deviceOverrides['dev-1']?.['skill:s1']?.fields?.['engines'] as Record<string, unknown>)?.[
-        'agy'
-      ],
-    ).toEqual({ enabled: false })
-
-    const withoutSys = projectAgentConfigWithoutSystemEngines(stored)
-    expect(withoutSys.engines.agy).toBeUndefined()
-    expect(withoutSys.skills[0]?.engines.agy).toBeUndefined()
-    const restoredSys = preserveSystemEnginesOnLegacyPut(withoutSys, stored, ['dev-1'])
-    expect(restoredSys.engines.agy).toEqual({ enabled: false })
-    expect(restoredSys.skills[0]?.engines.agy).toEqual({ enabled: true })
-
-    // 3. 经全链投影（仅保留 v1）后不含任何 v3~v7 或 agy 字段
-    let legacyWeb = projectAgentConfigWithoutModels(stored)
-    legacyWeb = projectAgentConfigWithoutSystemEngines(legacyWeb)
-    legacyWeb = projectAgentConfigWithoutV3(legacyWeb)
-    legacyWeb = projectAgentConfigWithoutV4(legacyWeb)
-    legacyWeb = projectAgentConfigWithoutV5(legacyWeb)
-    legacyWeb = projectAgentConfigWithoutV6(legacyWeb)
-    legacyWeb = projectAgentConfigWithoutV7(legacyWeb)
-    expect(legacyWeb.engines.agy).toBeUndefined()
-    expect(legacyWeb.skills[0]?.engines.agy).toBeUndefined()
-    expect(legacyWeb.skills[0]?.source).toBeUndefined()
-    expect(legacyWeb.hostAgent).toBeUndefined()
-
-    // 4. Broker 侧 projectEffectiveAgentConfigForNegotiated 全链投影
-    const effective = resolveAgentConfig(stored, 'dev-1')
-    const projV2Only = projectEffectiveAgentConfigForNegotiated(effective, [
-      'agentConfig.v1',
-      'agentConfig.v2',
-    ])
-    expect(projV2Only.providers).toBeUndefined()
-    expect(projV2Only.engineAuth).toBeUndefined()
-    expect(projV2Only.opencode).toBeUndefined()
-    expect(projV2Only.systemEngines).toBeUndefined()
-    expect(projV2Only.builtinSkills).toBeUndefined()
-    expect(projV2Only.hostAgent).toBeUndefined()
-    expect(projV2Only.engines.agy).toBeUndefined()
-    expect(projV2Only.skills[0]?.engines.agy).toBeUndefined()
-    expect(projV2Only.skills[0]?.source).toBeUndefined()
-
-    // 5. modelTest 响应 v6 checks 投影
-    const strippedModelTest = projectAgentConfigModelTestResponseWithoutV6({
-      ok: true,
-      latencyMs: 50,
-      checks: [{ protocol: 'anthropic-messages', model: 'm1', ok: true, status: 200, latencyMs: 50 }],
-    })
-    expect(strippedModelTest.checks).toBeUndefined()
   })
 })

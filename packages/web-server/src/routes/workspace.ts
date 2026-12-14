@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
-  FEATURE_HEADER,
   MAX_AGENT_SKILL_FILE_BASE64_CHARS,
   agentConfigConflictResponseSchema,
   agentConfigGetResponseSchema,
@@ -22,30 +21,6 @@ import {
   githubReleasesResponseSchema,
   githubSyncRequestSchema,
   githubSyncResponseSchema,
-  hasAgentConfigV3,
-  hasAgentConfigV4,
-  hasAgentConfigV5,
-  hasAgentConfigV6,
-  hasAgentConfigV7,
-  hasAgentConfigV8,
-  hasEnginesV2,
-  parseFeatureHeader,
-  preserveAgentConfigV3OnLegacyPut,
-  preserveAgentConfigV4OnLegacyPut,
-  preserveAgentConfigV5OnLegacyPut,
-  preserveAgentConfigV6OnLegacyPut,
-  preserveAgentConfigV7OnLegacyPut,
-  preserveAgentConfigV8OnLegacyPut,
-  preserveSystemEnginesOnLegacyPut,
-  projectAgentConfigModelTestResponseWithoutV6,
-  projectAgentConfigWithoutModels,
-  projectAgentConfigWithoutSystemEngines,
-  projectAgentConfigWithoutV3,
-  projectAgentConfigWithoutV4,
-  projectAgentConfigWithoutV5,
-  projectAgentConfigWithoutV6,
-  projectAgentConfigWithoutV7,
-  projectAgentConfigWithoutV8,
   pruneSystemEngineDevices,
   releaseSourceUpdateRequestSchema,
   releaseSourceUpdateResponseSchema,
@@ -69,14 +44,12 @@ import {
 
 import {
   WebHttpError,
-  headerValue,
   parsePayload,
   readJsonBody,
   sendJson,
 } from '../http/helpers.js'
 import type { PeerRouter, WorkspaceRuntimeInfo, ZeroHubWebController } from '../types.js'
 import type { MeshUiHub } from '../ui/hub.js'
-import { projectDeviceSummaryForRest } from './devices.js'
 import { handleAgentConfigExtraRoutes } from './agentConfigExtras.js'
 import { handleBotRoutes } from './bots.js'
 import { handleOnboardingRoutes } from './onboarding.js'
@@ -293,96 +266,26 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
         assertCanWrite(principal, workspaceInfo, '重命名设备')
         const body = parsePayload(renameDeviceRequestSchema, await readJsonBody(req))
         const result = await controller.renameDevice(deviceId, body.name)
-        const projected = projectDeviceSummaryForRest(req, result.device)
-        sendJson(
-          req,
-          res,
-          200,
-          renameDeviceResponseSchema.parse({
-            ...result,
-            device: projected,
-          }),
-        )
+        sendJson(req, res, 200, renameDeviceResponseSchema.parse(result))
         return true
       }
     }
 
     // 3. Zero-Hub AgentConfig & Encrypted Secrets（NS2 CRDT）
     if (pathname === '/api/agent-config' && controller.getAgentConfig !== undefined) {
-      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-      const supportsModelCatalog = restFeatures.includes('agentConfig.v2')
-      const supportsSystemEngines = hasEnginesV2(restFeatures)
-      const supportsAgentConfigV3 = hasAgentConfigV3(restFeatures)
-      const supportsAgentConfigV4 = hasAgentConfigV4(restFeatures)
-      const supportsAgentConfigV5 = hasAgentConfigV5(restFeatures)
-      const supportsAgentConfigV6 = hasAgentConfigV6(restFeatures)
-      const supportsAgentConfigV7 = hasAgentConfigV7(restFeatures)
-      const supportsAgentConfigV8 = hasAgentConfigV8(restFeatures)
-
       if (method === 'GET') {
-        const full = controller.getAgentConfig()
-        let config = supportsModelCatalog ? full.config : projectAgentConfigWithoutModels(full.config)
-        if (!supportsSystemEngines) config = projectAgentConfigWithoutSystemEngines(config)
-        if (!supportsAgentConfigV3) config = projectAgentConfigWithoutV3(config)
-        if (!supportsAgentConfigV4) config = projectAgentConfigWithoutV4(config)
-        if (!supportsAgentConfigV5) config = projectAgentConfigWithoutV5(config)
-        if (!supportsAgentConfigV6) config = projectAgentConfigWithoutV6(config)
-        if (!supportsAgentConfigV7) config = projectAgentConfigWithoutV7(config)
-        if (!supportsAgentConfigV8) config = projectAgentConfigWithoutV8(config)
-        let devices = full.devices
-        if (!supportsAgentConfigV8) {
-          const stripped: typeof full.devices = {}
-          for (const [id, status] of Object.entries(full.devices)) {
-            if (status.supportsV6 !== undefined || status.supportsV8 !== undefined) {
-              const { supportsV6: _supportsV6, supportsV8: _supportsV8, ...restStatus } = status
-              stripped[id] = restStatus
-            } else {
-              stripped[id] = status
-            }
-          }
-          devices = stripped
-        }
-        const payload =
-          config === full.config && devices === full.devices ? full : { ...full, config, devices }
-        sendJson(req, res, 200, agentConfigGetResponseSchema.parse(payload))
+        sendJson(req, res, 200, agentConfigGetResponseSchema.parse(controller.getAgentConfig()))
         return true
       }
       if (method === 'PUT' && controller.putAgentConfig !== undefined) {
         assertCanWrite(principal, workspaceInfo, '修改 Agent 配置')
         const body = parsePayload(agentConfigPutRequestSchema, await readJsonBody(req))
-        const existing = controller.getAgentConfig().config
-        if (!supportsModelCatalog && existing.model.models !== undefined) {
-          body.config = {
-            ...body.config,
-            model: { ...body.config.model, models: existing.model.models },
-          }
-        }
         const knownDeviceIds = router.listSummaries().map(d => d.deviceId)
-        if (!supportsSystemEngines) {
-          body.config = preserveSystemEnginesOnLegacyPut(body.config, existing, knownDeviceIds)
-        } else if (body.config.systemEngines !== undefined) {
+        if (body.config.systemEngines !== undefined) {
           body.config = {
             ...body.config,
             systemEngines: pruneSystemEngineDevices(body.config.systemEngines, knownDeviceIds),
           }
-        }
-        if (!supportsAgentConfigV3) {
-          body.config = preserveAgentConfigV3OnLegacyPut(body.config, existing)
-        }
-        if (!supportsAgentConfigV4) {
-          body.config = preserveAgentConfigV4OnLegacyPut(body.config, existing)
-        }
-        if (!supportsAgentConfigV5) {
-          body.config = preserveAgentConfigV5OnLegacyPut(body.config, existing)
-        }
-        if (!supportsAgentConfigV6) {
-          body.config = preserveAgentConfigV6OnLegacyPut(body.config, existing)
-        }
-        if (!supportsAgentConfigV7) {
-          body.config = preserveAgentConfigV7OnLegacyPut(body.config, existing)
-        }
-        if (!supportsAgentConfigV8) {
-          body.config = preserveAgentConfigV8OnLegacyPut(body.config, existing)
         }
         const result = await controller.putAgentConfig(body)
         if (!result.ok) {
@@ -408,7 +311,6 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
 
     if (pathname === '/api/agent-config/model-test') {
       if (method !== 'POST') throw new WebHttpError(405, 'BAD_REQUEST', 'method not allowed')
-      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
       const body = parsePayload(agentConfigModelTestRequestSchema, (await readJsonBody(req)) ?? {})
       const selfDeviceId = router.selfDeviceId
       const targetDeviceId =
@@ -435,10 +337,7 @@ export async function handleZeroHubRoute(ctx: ZeroHubRouteContext): Promise<bool
       }
       const rawResult = await router.request(targetDeviceId, 'agentConfig.modelTest', rpcBody, 30_000)
       const parsedResult = agentConfigModelTestResponseSchema.parse(rawResult)
-      const responsePayload = hasAgentConfigV6(restFeatures)
-        ? parsedResult
-        : projectAgentConfigModelTestResponseWithoutV6(parsedResult)
-      sendJson(req, res, 200, responsePayload)
+      sendJson(req, res, 200, parsedResult)
       return true
     }
 

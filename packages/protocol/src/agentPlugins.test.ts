@@ -30,9 +30,6 @@ import {
   isBuiltinSkillEnabledInEffective,
   isEngineAutoUpdateEnabled,
   pluginCompat,
-  preserveAgentConfigV4OnLegacyPut,
-  projectAgentConfigWithoutV4,
-  projectEffectiveAgentConfigWithoutV4,
   renderSystemSkillBrief,
   resolveAgentConfig,
   systemSkillsFingerprintData,
@@ -225,26 +222,5 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
 
     expect(isEngineAutoUpdateEnabled(cfg, 'claude')).toBe(true)
     expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false)
-  })
-
-  it('projects away v4 fields for legacy peers and preserves them on legacy PUT', () => {
-    const stored = baseConfig()
-    const projected = projectAgentConfigWithoutV4(stored)
-    expect(projected.builtinSkills).toBeUndefined()
-    expect(projected.engineAutoUpdate).toBeUndefined()
-    expect(projected.instructions.byEngine?.agy).toBeUndefined()
-    expect(projected.instructions.byEngine?.claude).toEqual({ append: 'Claude extra' })
-    expect(projected.deviceOverrides['dev-1']).toBeUndefined()
-
-    const eff = resolveAgentConfig(stored, 'dev-1')
-    const projectedEff = projectEffectiveAgentConfigWithoutV4(eff)
-    expect(projectedEff.builtinSkills).toBeUndefined()
-    expect(projectedEff.instructions.byEngine?.agy).toBeUndefined()
-
-    const restored = preserveAgentConfigV4OnLegacyPut(projected, stored)
-    expect(restored.builtinSkills).toEqual(stored.builtinSkills)
-    expect(restored.engineAutoUpdate).toEqual(stored.engineAutoUpdate)
-    expect(restored.instructions.byEngine?.agy).toEqual({ append: 'Agy extra' })
-    expect(restored.deviceOverrides['dev-1']?.['builtinSkill:starhive-plan']).toBeDefined()
   })
 })

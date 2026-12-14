@@ -4,7 +4,6 @@ import {
   resolveAgentConfig,
   type AgentConfig,
   type BrokerRequestFrame,
-  type EffectiveAgentConfig,
 } from '@starhive/protocol'
 
 import { silentLogger } from '../log.js'
@@ -81,55 +80,7 @@ function makeFullConfig(): AgentConfig {
   }
 }
 
-describe('dispatchBrokerRequest agentConfig.apply projection chain (P2-2)', () => {
-  it('projects out unnegotiated v3~v7 and engines.v2 fields before applying on legacy connections', async () => {
-    const appliedConfigs: EffectiveAgentConfig[] = []
-    const applyMock = vi.fn(async (body: { config: EffectiveAgentConfig }) => {
-      appliedConfigs.push(body.config)
-      return { ok: true as const, rev: body.config.rev }
-    })
-
-    const negotiated = ['agentConfig.v1', 'agentConfig.v2'] as const
-    const ctx = {
-      negotiated,
-      hasFeature: (feature: string) => (negotiated as readonly string[]).includes(feature),
-      requireFeature: (feature: string) => {
-        if (!(negotiated as readonly string[]).includes(feature)) {
-          throw new Error(`missing ${feature}`)
-        }
-      },
-      requireAgentConfig: () => ({ apply: applyMock }),
-      sendEvent: vi.fn(),
-      logger: silentLogger,
-    } as unknown as RouterContext
-
-    const effective = resolveAgentConfig(makeFullConfig(), 'dev-1')
-    const frame: BrokerRequestFrame = {
-      t: 'req',
-      id: 'apply-1',
-      op: 'agentConfig.apply',
-      body: { deliveryId: 'del-1', config: effective, secrets: {} },
-    }
-
-    await dispatchBrokerRequest(frame, ctx)
-    await new Promise(resolve => setImmediate(resolve))
-
-    expect(applyMock).toHaveBeenCalledTimes(1)
-    const received = appliedConfigs[0]!
-    expect(received.model?.models?.claude?.[0]?.pricing).toBeUndefined()
-    expect(received.model?.models?.claude?.[0]?.protocols).toBeUndefined()
-    expect(received.providers).toBeUndefined()
-    expect(received.engineAuth).toBeUndefined()
-    expect(received.opencode).toBeUndefined()
-    expect(received.systemEngines).toBeUndefined()
-    expect(received.builtinSkills).toBeUndefined()
-    expect(received.hostAgent).toBeUndefined()
-    expect(received.instructions.byEngine?.agy).toBeUndefined()
-    expect(received.engines.agy).toBeUndefined()
-    expect(received.skills[0]?.engines.agy).toBeUndefined()
-    expect(received.skills[0]?.source).toBeUndefined()
-  })
-
+describe('dispatchBrokerRequest agentConfig.apply', () => {
   it('emits failed agentConfig.applied event when agentConfig.apply rejects asynchronously', async () => {
     const sendEvent = vi.fn()
     const applyMock = vi.fn(async () => {

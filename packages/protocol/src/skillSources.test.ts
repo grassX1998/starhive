@@ -8,9 +8,6 @@ import {
   mergeSkillRepoSyncResult,
   metaString,
   parseFrontmatter,
-  preserveAgentConfigV5OnLegacyPut,
-  projectAgentConfigWithoutV5,
-  projectEffectiveAgentConfigWithoutV5,
   recordSkillRepoSyncError,
   resolveAgentConfig,
   yamlQuotedString,
@@ -312,40 +309,5 @@ describe('agentConfig.v5 skill sources & merge logic', () => {
       '2026-01-04T01:00:00.000Z',
     )
     expect(r2.changed).toBe(false)
-  })
-
-  it('projects and preserves agentConfig.v5 fields for legacy clients and brokers', () => {
-    const full = baseConfig({
-      skillSources: [sampleSource()],
-      skills: [
-        {
-          id: 'repo-team-skills-demo',
-          name: 'demo',
-          description: 'desc',
-          body: 'body',
-          files: [],
-          engines: {
-            claude: { enabled: true },
-            codex: { enabled: true },
-            opencode: { enabled: true },
-            agy: { enabled: true },
-          },
-          source: { sourceId: 'team-skills', relDir: 'demo', commit: 'abc12345' },
-        },
-      ],
-    })
-
-    const projectedWeb = projectAgentConfigWithoutV5(full)
-    expect(projectedWeb.skillSources).toBeUndefined()
-    expect(projectedWeb.skills[0]?.source).toBeUndefined()
-
-    const preserved = preserveAgentConfigV5OnLegacyPut(projectedWeb, full)
-    expect(preserved.skillSources).toEqual(full.skillSources)
-    expect(preserved.skills[0]?.source).toEqual(full.skills[0]?.source)
-
-    const effective = resolveAgentConfig(full, 'dev-1')
-    expect(effective.skills[0]?.source).toEqual(full.skills[0]?.source)
-    const projectedBroker = projectEffectiveAgentConfigWithoutV5(effective)
-    expect(projectedBroker.skills[0]?.source).toBeUndefined()
   })
 })

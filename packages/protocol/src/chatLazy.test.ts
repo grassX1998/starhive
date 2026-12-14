@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { chatEventSchema as legacyV2ChatEventSchema } from './__fixtures__/v113ce0c/index.js'
 import {
   BROKER_FEATURES,
   chatStreamEventSchema,
@@ -125,7 +124,6 @@ describe('chat.lazy.v1 protocol & projections', () => {
     for (const [idx, ev] of [start, end, diff, tool].entries()) {
       const v2 = projectChatFrameToV2({ seq: idx + 1, event: ev })
       expect(v2.seq).toBe(idx + 1)
-      expect(legacyV2ChatEventSchema.safeParse(v2.event).success).toBe(true)
     }
 
     // 输入保持不可变。

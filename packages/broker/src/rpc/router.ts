@@ -57,7 +57,6 @@ import type { ScmManager } from '../scm/manager.js'
 import { assertTaskOrProjectOpNegotiated, projectChatSummaryForFeatures, requireCodeReviewService } from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
-import { projectAgentConfigApplyForNegotiated } from './projectAgentConfig.js'
 import type { TerminalManager } from '../terminal.js'
 import { isInternalSessionName, type TmuxManager } from '../tmux.js'
 import type { Updater } from '../updater.js'
@@ -507,7 +506,7 @@ export async function dispatchBrokerRequest(
     case 'agentConfig.apply': {
       ctx.requireFeature('agentConfig.v1')
       const agentConfig = ctx.requireAgentConfig()
-      const appliedBody = projectAgentConfigApplyForNegotiated(frame.body, ctx.negotiated, ctx.hasFeature)
+      const appliedBody = frame.body
       // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
       setImmediate(() => {
         void agentConfig

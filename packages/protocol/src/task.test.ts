@@ -11,21 +11,12 @@ import {
   parseUiResponse,
   projectChatSummaryToV2,
   projectChatSummaryWithoutTasks,
-  projectLegacyUiEventBody,
   type BrokerEvtOp,
   type BrokerReqOp,
   type ChatSummary,
   type UiEvtOp,
   type UiReqOp,
 } from './index.js'
-import {
-  parseBrokerFrame as v1ParseBrokerFrame,
-  parseUiFrame as v1ParseUiFrame,
-} from './__fixtures__/v113ce0c/index.js'
-import {
-  chatListResponseSchema as v2ChatListResponseSchema,
-  chatSubscribeResponseSchema as v2ChatSubscribeResponseSchema,
-} from './__fixtures__/v2ce78432/chat.js'
 
 const createdAt = '2026-11-25T00:00:00.000Z'
 
@@ -341,31 +332,6 @@ describe('tasks.v1 legacy projections and fixture compatibility', () => {
     const v2Summary = projectChatSummaryToV2(taskSummary)
     expect('archived' in v2Summary).toBe(false)
     expect('kind' in v2Summary).toBe(false)
-    expect(
-      v2ChatListResponseSchema.safeParse({ chats: [v2Summary] }).success,
-    ).toBe(true)
-    expect(
-      v2ChatSubscribeResponseSchema.safeParse({
-        subscriptionId: 'sub-1',
-        summary: v2Summary,
-        replayTo: 2,
-      }).success,
-    ).toBe(true)
-  })
-
-  it('drops task.setupProgress for legacy UI connections', () => {
-    expect(
-      projectLegacyUiEventBody('task.setupProgress', {
-        deviceId: 'dev-1',
-        opId: 'op-1',
-        phase: 'running',
-        stages: [],
-      }),
-    ).toBeUndefined()
-    const eventOp: BrokerEvtOp = 'task.setupProgress'
-    expect(v1ParseBrokerFrame(JSON.stringify(evtFrame(eventOp, { opId: 'op-1' }))).ok).toBe(false)
-    const uiEventOp: UiEvtOp = 'task.setupProgress'
-    expect(v1ParseUiFrame(JSON.stringify(evtFrame(uiEventOp, { deviceId: 'dev-1' }))).ok).toBe(false)
   })
 
   it('accepts git.mergeCheck response without optional hasCommits field', () => {

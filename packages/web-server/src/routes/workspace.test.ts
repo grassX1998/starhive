@@ -242,22 +242,6 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
       { providerId: 'magpie', protocol: 'openai-responses' },
       30_000,
     )
-
-    // P2-1: 非 v6 客户端请求时剥离 checks 字段
-    const legacyClientRes = await fetch(`${origin}/api/agent-config/model-test`, {
-      method: 'POST',
-      headers: {
-        origin,
-        cookie: cookieHeader,
-        'content-type': 'application/json',
-        'x-starhive-features': 'agentConfig.v3',
-      },
-      body: JSON.stringify({ deviceId: 'dev-mac', providerId: 'magpie' }),
-    })
-    expect(legacyClientRes.status).toBe(200)
-    const legacyPayload = (await legacyClientRes.json()) as { ok: boolean; checks?: unknown[] }
-    expect(legacyPayload.ok).toBe(true)
-    expect(legacyPayload.checks).toBeUndefined()
   })
 
   it('P2-1: Desktop client-only mode falls back to online compute node and gates providerId on agentConfig.v3', async () => {
@@ -481,45 +465,7 @@ describe('MeshWebServer & Zero-Hub workspace routes', () => {
     })
     const cookieHeader = (loginRes.headers.get('set-cookie') ?? '').split(';')[0] ?? ''
 
-    // 旧客户端（0.36.x：已带 v6/v7 但未带 v8）GET：必须剥离 Skill v8 字段与 devices.supportsV6/supportsV8
-    const legacyGet = await fetch(`${origin}/api/agent-config`, {
-      headers: {
-        cookie: cookieHeader,
-        'x-starhive-features':
-          'agentConfig.v1,agentConfig.v2,agentConfig.v3,agentConfig.v4,agentConfig.v5,agentConfig.v6,agentConfig.v7',
-      },
-    })
-    expect(legacyGet.status).toBe(200)
-    const legacyPayload = (await legacyGet.json()) as {
-      config: import('@starhive/protocol').AgentConfig
-      devices: Record<string, Record<string, unknown>>
-    }
-    expect(legacyPayload.config.skillSources?.[0]?.devices).toBeUndefined()
-    expect(legacyPayload.config.skillSources?.[0]?.syncDeviceId).toBeUndefined()
-    expect(legacyPayload.config.skills[0]?.onlyDevices).toBeUndefined()
-    expect(legacyPayload.config.skills[0]?.env).toBeUndefined()
-    expect(legacyPayload.devices['dev-1']?.supportsV6).toBeUndefined()
-    expect(legacyPayload.devices['dev-1']?.supportsV8).toBeUndefined()
-
-    // 旧客户端（0.36.x：带 v6/v7 但无 v8）PUT：应无损保留磁盘上的 Skill v8 字段
-    const legacyPut = await fetch(`${origin}/api/agent-config`, {
-      method: 'PUT',
-      headers: {
-        origin,
-        cookie: cookieHeader,
-        'content-type': 'application/json',
-        'x-starhive-features':
-          'agentConfig.v1,agentConfig.v2,agentConfig.v3,agentConfig.v4,agentConfig.v5,agentConfig.v6,agentConfig.v7',
-      },
-      body: JSON.stringify({ rev: 1, config: legacyPayload.config }),
-    })
-    expect(legacyPut.status).toBe(200)
-    expect(storedConfig.skillSources?.[0]?.devices).toEqual(['dev-1'])
-    expect(storedConfig.skillSources?.[0]?.syncDeviceId).toBe('dev-legacy')
-    expect(storedConfig.skills[0]?.onlyDevices).toEqual(['dev-1'])
-    expect(storedConfig.skills[0]?.env).toEqual({ MY_VAR: { literal: 'abc' } })
-
-    // 新客户端（含 agentConfig.v8）PUT：可保存指定成员设备的 skills-repo（syncDeviceId 留空）
+    // PUT：可保存指定成员设备的 skills-repo（syncDeviceId 留空）
     const v8Put = await fetch(`${origin}/api/agent-config`, {
       method: 'PUT',
       headers: {

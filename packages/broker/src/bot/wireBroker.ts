@@ -3,7 +3,6 @@ import type { BrokerEvtBody, FlowRemoteCheckResponse, HostAgentStreamEvent } fro
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
-import { resolveLegacyCronOwnerBotId } from '../cron/botMigration.js'
 import type { CronScheduler } from '../cron/scheduler.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
@@ -159,13 +158,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           return null
         }
       },
-      resolveLegacyOwnerBotId: job =>
-        resolveLegacyCronOwnerBotId(
-          job,
-          input.selfDeviceId,
-          registry.listBots({ includeBuiltinHosts: false, includeArchived: false }),
-          registry.readTagsRecord(),
-        ),
       onBotCronsChanged: (botId, jobs) => {
         const bot = registry.getBot(botId)
         if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) {

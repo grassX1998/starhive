@@ -198,7 +198,25 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
     const storeRoot = makeRoot()
     const proposals = new ProposalStore(storeRoot)
-    proposals.importLegacy([], manyDismissed)
+    const createdOlder = proposals.create(
+      {
+        scope: { kind: 'project', projectPath: '/repo/demo' },
+        title: '旧驳回项',
+        category: 'bug',
+        severity: 'medium',
+        fingerprint: 'fp:1',
+        summary: 's',
+        context: 'c',
+        proposedPlan: 'p',
+        affectedFiles: ['a.ts'],
+      },
+      '2026-12-01T00:01:00.000Z',
+    )
+    expect(createdOlder).not.toBeNull()
+    proposals.markRejected(createdOlder!.hostId, createdOlder!.id, '2026-12-01T00:02:00.000Z', {
+      reason: 'not needed',
+      dismissPermanently: true,
+    })
     const dupOlder = proposals.create(
       {
         scope: { kind: 'project', projectPath: '/repo/demo' },
