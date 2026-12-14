@@ -1,15 +1,20 @@
 import type {
+  ChatEngine,
   DeviceSummary,
   DiscoverNodeProjectsResult,
-  OnboardRemoteNodeResult,
   Project,
-  RemoteNodeProbeResult,
   SshTargetInput,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import type { BotsApi } from '../../api/bots'
+import type { ApiClient } from '../../api/client'
+import { KIND_LABEL } from '../../copy'
+import { Icon } from '../../icons'
+import { keyForProject } from '../../state/workspaceState'
 import { Button } from '../../ui'
+import { computeOnboardingReadiness, importLocalAgentConfig } from '../onboarding/readiness'
+import { SshOnboardingPanel } from './SshOnboardingPanel'
 
 export const ONBOARDING_DISMISSED_KEY = 'starhive.v2.onboardingDismissed'
 
@@ -30,163 +35,91 @@ export function writeOnboardingDismissed(dismissed: boolean): void {
   }
 }
 
+export type OnboardingPanelMode = 'collapsed' | 'ssh' | 'discover'
+
 export interface OnboardingCardsProps {
   botsApi: BotsApi
+  api?: ApiClient
   rootDeviceId: string
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
   canWrite: boolean
   onToast: (message: string) => void
   onOpenSettings?: () => void
   onCreateBot?: () => void
-}
-
-function parseSshTargetSpec(raw: string): SshTargetInput | null {
-  const cleaned = raw.trim().replace(/^ssh\s+/i, '').trim()
-  if (!cleaned) return null
-  const portMatch = /-p\s+(\d+)/.exec(cleaned)
-  const port = portMatch ? Number(portMatch[1]) : 22
-  const withoutPort = cleaned.replace(/-p\s+\d+/, '').trim()
-  const parts = withoutPort.split(/\s+/)
-  const hostSpec = parts[parts.length - 1] ?? ''
-  if (!hostSpec) return null
-  const atIdx = hostSpec.indexOf('@')
-  if (atIdx > 0) {
-    return {
-      username: hostSpec.slice(0, atIdx),
-      host: hostSpec.slice(atIdx + 1),
-      port,
-    }
-  }
-  return { username: 'root', host: hostSpec, port }
+  onOpenFolder?: (deviceId: string) => void
+  onActivateProject?: (projectKey: string) => void
+  onAddDevice?: () => void
+  /** 外部初始面板模式（如从右上角「SSH 纳管」入口召回时直接展开 SSH 面板）。 */
+  initialPanelMode?: OnboardingPanelMode
+  /** 受控收起回调；传入时由宿主管理显隐，同时写入持久化标记。 */
+  onDismiss?: () => void
+  /** 嵌入右侧主画布时使用紧凑外边距。 */
+  embedded?: boolean
 }
 
 /**
- * 创世 `✦ Starhive` 冷启动 Vibe Onboarding 交互卡片组：
- * 1. 冷启动欢迎卡片（Root 硬件/项目概况 + 3 个快捷引导）；
- * 2. 内存态一次性 SSH 凭据输入卡（直传 Root `POST /api/onboarding/ssh-credential`，绝不落盘、绝不进对话流）；
- * 3. 只读探测结果与 Onboarding 确认卡（默认 `untrusted` 角色，自动签发一次性 Member Bundle 入域）；
- * 4. 节点项目盘点与 Scenario Bot 一键孵化卡。
+ * 创世 `✦ Starhive` 统一渐进式就绪引导流：
+ * 1. 3 步就绪清单（设备在线 → 接入首个项目 → 一键导入本机配置/引擎就绪）；
+ * 2. SSH 一键纳管（内存态临时凭据 + 只读探测 + 自动签发 Member Bundle）；
+ * 3. 节点项目盘点与 Scenario Bot 一键孵化。
  */
 export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode {
   const { botsApi, rootDeviceId, devices, projects, canWrite, onToast } = props
-  const [dismissed, setDismissed] = useState<boolean>(() => readOnboardingDismissed())
-  const [panelMode, setPanelMode] = useState<'collapsed' | 'ssh' | 'discover'>('collapsed')
-
-  // SSH 目标与探测状态
-  const [sshSpec, setSshSpec] = useState('')
-  const [credentialTicketId, setCredentialTicketId] = useState<string | undefined>(undefined)
-  const [showCredCard, setShowCredCard] = useState(false)
-  const [authMode, setAuthMode] = useState<'password' | 'privateKey'>('password')
-  const [passwordInput, setPasswordInput] = useState('')
-  const [privateKeyInput, setPrivateKeyInput] = useState('')
-  const [passphraseInput, setPassphraseInput] = useState('')
-
+  const [localDismissed, setLocalDismissed] = useState<boolean>(() => readOnboardingDismissed())
+  const [panelMode, setPanelMode] = useState<OnboardingPanelMode>(
+    () => props.initialPanelMode ?? 'collapsed',
+  )
   const [busy, setBusy] = useState(false)
-  const [probeResult, setProbeResult] = useState<RemoteNodeProbeResult | null>(null)
-  const [nodeLabel, setNodeLabel] = useState('')
-  const [nodeDeviceId, setNodeDeviceId] = useState('')
-  const [nodeRole, setNodeRole] = useState<'untrusted' | 'trusted'>('untrusted')
-  const [deployResult, setDeployResult] = useState<OnboardRemoteNodeResult | null>(null)
+  const [importing, setImporting] = useState(false)
   const [discoverResult, setDiscoverResult] = useState<DiscoverNodeProjectsResult | null>(null)
   const [incubatedCount, setIncubatedCount] = useState<number | null>(null)
 
-  const handleSubmitCredential = async (): Promise<void> => {
-    setBusy(true)
-    try {
-      const ticket = await botsApi.submitSshCredential(
-        authMode === 'password'
-          ? { authMode: 'password', password: passwordInput }
-          : {
-              authMode: 'privateKey',
-              privateKey: privateKeyInput,
-              ...(passphraseInput ? { passphrase: passphraseInput } : {}),
-            },
-      )
-      // 立即清空前端内存态输入，防止残留
-      setPasswordInput('')
-      setPrivateKeyInput('')
-      setPassphraseInput('')
-      setCredentialTicketId(ticket.ticketId)
-      setShowCredCard(false)
-      onToast('临时凭据已安全存入 Root 内存态（5 分钟内一次性有效）')
-    } catch (err) {
-      onToast(`提交临时凭据失败：${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      setBusy(false)
+  useEffect(() => {
+    if (props.initialPanelMode !== undefined) {
+      setPanelMode(props.initialPanelMode)
     }
-  }
+  }, [props.initialPanelMode])
 
-  const handleProbe = async (): Promise<void> => {
-    const parsed = parseSshTargetSpec(sshSpec)
-    if (parsed === null) {
-      onToast('请输入有效的 SSH 目标，例如 root@192.168.1.50')
-      return
-    }
-    setBusy(true)
-    setDeployResult(null)
+  const readiness = computeOnboardingReadiness({
+    devices,
+    projects,
+    ...(props.enabledEnginesByDevice !== undefined
+      ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+      : {}),
+    preferredDeviceId: rootDeviceId,
+  })
+  const { onlineDevices, targetDevice, readyEngines, step1Done, step2Done, step3Done, allReady } =
+    readiness
+  const targetDeviceId = targetDevice?.deviceId ?? rootDeviceId
+  const firstProject = projects[0]
+
+  const handleImportLocalConfig = async (): Promise<void> => {
+    if (importing) return
+    setImporting(true)
     try {
-      const res = await botsApi.probeOnboardingNode({
-        ...parsed,
-        ...(credentialTicketId !== undefined ? { credentialTicketId } : {}),
+      await importLocalAgentConfig({
+        api: props.api,
+        deviceId: targetDeviceId,
+        onToast,
+        ...(props.onOpenSettings !== undefined ? { onOpenAgentConfig: props.onOpenSettings } : {}),
       })
-      setProbeResult(res)
-      if (res.needsCredential) {
-        setShowCredCard(true)
-      }
-      if (res.reachable) {
-        setNodeDeviceId(res.suggestedDeviceId ?? parsed.host.replace(/[^a-zA-Z0-9._-]+/g, '-'))
-        setNodeLabel(res.hostname ?? parsed.host)
-      }
-    } catch (err) {
-      onToast(`SSH 探测失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
-      setBusy(false)
+      setImporting(false)
     }
   }
 
-  const handleDeploy = async (): Promise<void> => {
-    const parsed = parseSshTargetSpec(sshSpec)
-    if (parsed === null || !nodeDeviceId.trim() || !nodeLabel.trim()) return
-    setBusy(true)
-    try {
-      const res = await botsApi.deployOnboardingNode({
-        target: {
-          ...parsed,
-          ...(credentialTicketId !== undefined ? { credentialTicketId } : {}),
-        },
-        deviceId: nodeDeviceId.trim(),
-        label: nodeLabel.trim(),
-        role: nodeRole,
-      })
-      setDeployResult(res)
-      setCredentialTicketId(undefined)
-      if (res.needsCredential) setShowCredCard(true)
-      if (res.ok) {
-        onToast(res.summary)
-      }
-    } catch (err) {
-      onToast(`节点纳管失败：${err instanceof Error ? err.message : String(err)}`)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleDiscover = async (deviceId: string): Promise<void> => {
+  const handleDiscover = async (
+    deviceId: string,
+    sshTarget?: SshTargetInput & { credentialTicketId?: string },
+  ): Promise<void> => {
     setBusy(true)
     setIncubatedCount(null)
     try {
-      const parsed = parseSshTargetSpec(sshSpec)
       const res = await botsApi.discoverOnboardingProjects({
         deviceId,
-        ...(parsed !== null
-          ? {
-              sshTarget: {
-                ...parsed,
-                ...(credentialTicketId !== undefined ? { credentialTicketId } : {}),
-              },
-            }
-          : {}),
+        ...(sshTarget !== undefined ? { sshTarget } : {}),
       })
       setDiscoverResult(res)
       setPanelMode('discover')
@@ -216,36 +149,40 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
     }
   }
 
-  const onlineCount = devices.filter(d => d.status === 'online').length
-
-  if (dismissed) return null
+  if (props.onDismiss === undefined && localDismissed) return null
 
   const handleDismiss = (): void => {
     writeOnboardingDismissed(true)
-    setDismissed(true)
+    if (props.onDismiss !== undefined) {
+      props.onDismiss()
+    } else {
+      setLocalDismissed(true)
+    }
   }
+
+  const completedSteps = [step1Done, step2Done, step3Done].filter(Boolean).length
 
   return (
     <div
       data-testid="starhive-onboarding-card"
       style={{
-        margin: '10px 14px 4px',
-        padding: 12,
+        margin: props.embedded ? '0 0 14px' : '10px 14px 4px',
+        padding: 14,
         borderRadius: 10,
         border: '1px solid var(--border-subtle, rgba(127,127,127,0.22))',
         background: 'var(--bg-elevated, rgba(255,255,255,0.03))',
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        gap: 12,
       }}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: 13 }}>
-            ✦ 欢迎来到 Starhive 集群控制面
+            ✦ {allReady ? 'Starhive 就绪引导（全部完成）' : `3 步就绪引导（已完成 ${completedSteps}/3）`}
           </div>
-          <div style={{ fontSize: 12, opacity: 0.78 }}>
-            当前 {onlineCount}/{devices.length} 台设备在线 · {projects.length} 个已纳管项目 · 从这里纳管新机器或一键孵化 Scenario Bot
+          <div style={{ fontSize: 12, opacity: 0.78, marginTop: 2 }}>
+            当前 {onlineDevices.length}/{devices.length} 台设备在线 · {projects.length} 个已纳管项目 · 完成下方步骤即可开始并行编排或 SSH 纳管新节点
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -265,220 +202,24 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
           >
             盘点项目并孵化 Bot
           </Button>
-          {props.onOpenSettings !== undefined ? (
-            <Button onClick={props.onOpenSettings} data-testid="onboarding-open-settings-btn">
-              配置模型与 API Key
-            </Button>
-          ) : null}
           <Button
             onClick={handleDismiss}
             data-testid="onboarding-dismiss-btn"
-            aria-label="关闭新手引导"
-            title="不再显示引导卡片"
+            aria-label="收起新手引导"
+            title="收起引导（可随时从右上角重新召回）"
           >
-            关闭引导
+            收起引导
           </Button>
         </div>
       </div>
 
       {panelMode === 'ssh' ? (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              value={sshSpec}
-              onChange={e => setSshSpec(e.target.value)}
-              placeholder="输入 SSH 地址，如 ssh root@192.168.1.50 或 ubuntu@hk.example.com -p 2222"
-              style={{ flex: 1, minWidth: 220 }}
-              data-testid="onboarding-ssh-input"
-            />
-            <Button
-              variant="primary"
-              disabled={busy || !sshSpec.trim()}
-              onClick={() => void handleProbe()}
-              data-testid="onboarding-probe-btn"
-            >
-              {busy ? '探测中…' : '只读探测'}
-            </Button>
-            <Button
-              disabled={busy}
-              onClick={() => setShowCredCard(v => !v)}
-              data-testid="onboarding-toggle-cred-btn"
-            >
-              {credentialTicketId ? '✓ 已载入内存凭据' : '提供临时凭据'}
-            </Button>
-          </div>
-
-          {showCredCard ? (
-            <div
-              data-testid="ssh-credential-card"
-              style={{
-                border: '1px solid rgba(245, 158, 11, 0.35)',
-                borderRadius: 8,
-                padding: 10,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                background: 'rgba(245, 158, 11, 0.06)',
-              }}
-            >
-              <div style={{ fontSize: 12, fontWeight: 600 }}>
-                🔒 安全临时 SSH 凭据卡（仅内存态 SSH_ASKPASS）
-              </div>
-              <div style={{ fontSize: 11, opacity: 0.8 }}>
-                凭据直传 Root 内存并通过一次性 SSH_ASKPASS 传递，绝不落盘、绝不写入 transcript.jsonl 或日志。
-              </div>
-              <div style={{ display: 'flex', gap: 6 }}>
-                <Button
-                  variant={authMode === 'password' ? 'primary' : 'default'}
-                  onClick={() => setAuthMode('password')}
-                >
-                  临时密码
-                </Button>
-                <Button
-                  variant={authMode === 'privateKey' ? 'primary' : 'default'}
-                  onClick={() => setAuthMode('privateKey')}
-                >
-                  临时私钥
-                </Button>
-              </div>
-              {authMode === 'password' ? (
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={passwordInput}
-                  onChange={e => setPasswordInput(e.target.value)}
-                  placeholder="输入一次性 SSH 密码"
-                  data-testid="ssh-cred-password-input"
-                />
-              ) : (
-                <>
-                  <textarea
-                    rows={4}
-                    value={privateKeyInput}
-                    onChange={e => setPrivateKeyInput(e.target.value)}
-                    placeholder="粘贴临时私钥内容（PEM / OpenSSH）"
-                    data-testid="ssh-cred-key-input"
-                  />
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={passphraseInput}
-                    onChange={e => setPassphraseInput(e.target.value)}
-                    placeholder="私钥口令（如无请留空）"
-                  />
-                </>
-              )}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                <Button onClick={() => setShowCredCard(false)}>取消</Button>
-                <Button
-                  variant="primary"
-                  disabled={
-                    busy ||
-                    (authMode === 'password' ? !passwordInput : !privateKeyInput.trim())
-                  }
-                  onClick={() => void handleSubmitCredential()}
-                  data-testid="ssh-cred-submit-btn"
-                >
-                  安全载入内存
-                </Button>
-              </div>
-            </div>
-          ) : null}
-
-          {probeResult !== null ? (
-            <div
-              data-testid="onboarding-confirm-card"
-              style={{
-                border: '1px solid var(--border-subtle, rgba(255,255,255,0.14))',
-                borderRadius: 8,
-                padding: 10,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                fontSize: 12,
-              }}
-            >
-              <div style={{ fontWeight: 600 }}>
-                {probeResult.reachable ? '🟢 只读探测成功' : '🔴 探测失败'} · {probeResult.username}@
-                {probeResult.host}:{probeResult.port}
-              </div>
-              {probeResult.reachable ? (
-                <>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {probeResult.os ? <span className="hq-pill neutral">OS: {probeResult.os}</span> : null}
-                    {probeResult.arch ? <span className="hq-pill neutral">架构: {probeResult.arch}</span> : null}
-                    <span className="hq-pill neutral">
-                      Tailscale: {probeResult.hasTailscale ? probeResult.tailscaleIp || '已安装' : '未检测到'}
-                    </span>
-                    {probeResult.diskFreeGb !== undefined ? (
-                      <span className="hq-pill neutral">可用磁盘: {probeResult.diskFreeGb} GB</span>
-                    ) : null}
-                    {probeResult.dockerDetected ? <span className="hq-pill neutral">Docker ✓</span> : null}
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <input
-                      type="text"
-                      value={nodeDeviceId}
-                      onChange={e => setNodeDeviceId(e.target.value)}
-                      placeholder="设备 ID（如 nas）"
-                      data-testid="onboarding-device-id-input"
-                    />
-                    <input
-                      type="text"
-                      value={nodeLabel}
-                      onChange={e => setNodeLabel(e.target.value)}
-                      placeholder="显示名称（如 家庭 NAS）"
-                    />
-                    <select
-                      value={nodeRole}
-                      onChange={e => setNodeRole(e.target.value as 'untrusted' | 'trusted')}
-                      aria-label="节点角色"
-                    >
-                      <option value="untrusted">untrusted（推荐，禁开本地 Web）</option>
-                      <option value="trusted">trusted（管理端节点）</option>
-                    </select>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
-                    <Button
-                      variant="primary"
-                      disabled={busy || !nodeDeviceId.trim() || !nodeLabel.trim()}
-                      onClick={() => void handleDeploy()}
-                      data-testid="onboarding-confirm-deploy-btn"
-                    >
-                      确认纳管并签发 Member Bundle
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <div style={{ opacity: 0.85 }}>{probeResult.error}</div>
-              )}
-            </div>
-          ) : null}
-
-          {deployResult !== null ? (
-            <div
-              data-testid="onboarding-deploy-result"
-              style={{
-                border: '1px solid var(--border-subtle, rgba(255,255,255,0.14))',
-                borderRadius: 8,
-                padding: 10,
-                fontSize: 12,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-              }}
-            >
-              <span>{deployResult.summary}</span>
-              {deployResult.ok ? (
-                <Button onClick={() => void handleDiscover(deployResult.deviceId)}>
-                  立即盘点项目并孵化 Bot →
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
+        <SshOnboardingPanel
+          botsApi={botsApi}
+          canWrite={canWrite}
+          onToast={onToast}
+          onDiscoverNode={(deviceId, sshTarget) => void handleDiscover(deviceId, sshTarget)}
+        />
       ) : null}
 
       {panelMode === 'discover' && discoverResult !== null ? (
@@ -551,6 +292,124 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
           )}
         </div>
       ) : null}
+
+      <ol className="empty-steps" aria-label="就绪检查清单" style={{ margin: 0 }}>
+        <li
+          className={`empty-step${step1Done ? ' done' : ' active'}`}
+          data-testid="onboarding-step-device"
+          style={{ flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <span className="empty-step-num" aria-hidden="true">
+            {step1Done ? <Icon name="check" /> : '1'}
+          </span>
+          <div className="empty-step-body" style={{ flex: '1 1 160px', minWidth: 160 }}>
+            <strong>设备在线</strong>
+            <span>
+              {step1Done
+                ? `已连接 ${onlineDevices.length} 台在线设备（${onlineDevices[0]!.hostname}${onlineDevices.length > 1 ? ' 等' : ''}）`
+                : '还没有在线设备，先纳管本机或远程开发机'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginLeft: 'auto' }}>
+            {step1Done ? <span className="empty-step-tag">已就绪</span> : null}
+            {props.onAddDevice !== undefined ? (
+              <Button
+                size="sm"
+                variant={!step1Done ? 'primary' : 'default'}
+                disabled={!canWrite}
+                onClick={props.onAddDevice}
+                data-testid="onboarding-step-add-device-btn"
+              >
+                添加设备
+              </Button>
+            ) : null}
+          </div>
+        </li>
+
+        <li
+          className={`empty-step${step2Done ? ' done' : step1Done ? ' active' : ''}`}
+          data-testid="onboarding-step-project"
+          style={{ flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <span className="empty-step-num" aria-hidden="true">
+            {step2Done ? <Icon name="check" /> : '2'}
+          </span>
+          <div className="empty-step-body" style={{ flex: '1 1 160px', minWidth: 160 }}>
+            <strong>接入首个项目</strong>
+            <span>
+              {step2Done
+                ? `已纳管 ${projects.length} 个项目，可在左侧栏切换或直接进入`
+                : '选择代码仓库或工作目录，自动隔离分支并追踪 Diff'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginLeft: 'auto' }}>
+            {step2Done && firstProject !== undefined && props.onActivateProject !== undefined ? (
+              <Button
+                size="sm"
+                onClick={() => props.onActivateProject?.(keyForProject(firstProject))}
+                data-testid="onboarding-enter-project-btn"
+              >
+                进入项目
+              </Button>
+            ) : null}
+            {props.onOpenFolder !== undefined ? (
+              <Button
+                size="sm"
+                variant={step1Done && !step2Done ? 'primary' : 'default'}
+                disabled={!step1Done || !canWrite}
+                onClick={() => props.onOpenFolder?.(targetDeviceId)}
+                data-testid="onboarding-add-project-btn"
+              >
+                <Icon name="folder" />
+                {step2Done ? '继续添加' : '添加项目'}
+              </Button>
+            ) : step2Done ? (
+              <span className="empty-step-tag">已就绪</span>
+            ) : null}
+          </div>
+        </li>
+
+        <li
+          className={`empty-step${step3Done ? ' done' : step1Done && step2Done ? ' active' : ''}`}
+          data-testid="onboarding-step-engine"
+          style={{ flexWrap: 'wrap', alignItems: 'center' }}
+        >
+          <span className="empty-step-num" aria-hidden="true">
+            {step3Done ? <Icon name="check" /> : '3'}
+          </span>
+          <div className="empty-step-body" style={{ flex: '1 1 160px', minWidth: 160 }}>
+            <strong>一键导入本机配置</strong>
+            <span>
+              {step3Done
+                ? `可用引擎：${readyEngines.map(eng => KIND_LABEL[eng]).join('、')}`
+                : '未检测到就绪引擎，可一键导入本机 Agent 配置或手动配置模型与 API Key'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginLeft: 'auto' }}>
+            {!step3Done ? (
+              <Button
+                size="sm"
+                variant={step1Done ? 'primary' : 'default'}
+                disabled={!step1Done || !canWrite || importing}
+                loading={importing}
+                onClick={() => void handleImportLocalConfig()}
+                data-testid="onboarding-import-local-config"
+              >
+                一键导入本机配置
+              </Button>
+            ) : null}
+            {props.onOpenSettings !== undefined ? (
+              <Button
+                size="sm"
+                onClick={props.onOpenSettings}
+                data-testid="onboarding-open-settings-btn"
+              >
+                {step3Done ? '管理配置' : '配置模型与 API Key'}
+              </Button>
+            ) : null}
+          </div>
+        </li>
+      </ol>
     </div>
   )
 }

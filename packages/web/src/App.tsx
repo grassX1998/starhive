@@ -387,7 +387,7 @@ export function App(props: AppProps): ReactNode {
   const openNetworkDefault = (): void => openNetworkPolicy()
   const openMoreSessionOptions = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'new-session', deviceId } })
   const openProjectSettings = (key: string): void => dispatch({ type: 'modal', modal: { type: 'project-scm', key } })
-  const openAddDevice = (): void => { if (!canWrite) { showToast('正在重新连接，稍候…'); return }; dispatch({ type: 'modal', modal: { type: 'prefs', pane: 'workspace' } }) }
+  const openAddDevice = (): void => { if (!canWrite) { showToast('正在重新连接，稍候…'); return }; dispatch({ type: 'modal', modal: { type: 'add-device' } }) }
   const openDeviceInfo = (deviceId: string): void => dispatch({ type: 'modal', modal: { type: 'device-info', deviceId } })
   const openRunCommand = (deviceId: string): void => { dispatch({ type: 'exec-device', deviceId }); dispatch({ type: 'panel', open: true }) }
 

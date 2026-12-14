@@ -507,7 +507,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
         />
       </div>
       <div className="sfoot">
-        <Button onClick={props.onAddDevice} disabled={!props.canWrite}>
+        <Button onClick={props.onAddDevice} disabled={!props.canWrite} data-testid="sidebar-add-device-btn">
           <Icon name="plus" />
           添加设备
         </Button>

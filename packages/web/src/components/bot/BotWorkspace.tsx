@@ -1,5 +1,5 @@
 import {
-  isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatSummary,
+  isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
   type Project, type ScenarioFlow, type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
   type SessionReviewSuggestion,
@@ -23,7 +23,6 @@ import {
   type BotRightCanvasTab,
   type BotSideTab,
 } from './BotWorkspaceRightPane'
-import { StarhiveOnboardingCards } from './OnboardingCards'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
@@ -33,6 +32,7 @@ export interface BotWorkspaceProps {
   tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
   chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
   api?: ApiClient
   connection: UiConnection | null
@@ -42,6 +42,9 @@ export interface BotWorkspaceProps {
   onShowSidebar: () => void
   onOpenUpdates: () => void
   onOpenSettings?: () => void
+  onOpenFolder?: (deviceId: string) => void
+  onActivateProject?: (projectKey: string) => void
+  onAddDevice?: () => void
   onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
@@ -471,18 +474,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               borderRight: narrow ? 'none' : '1px solid var(--line)',
             }}
           >
-            {bot.kind === 'starhive' && props.api !== undefined ? (
-              <StarhiveOnboardingCards
-                botsApi={props.api.bots}
-                rootDeviceId={bot.hostDeviceId}
-                devices={devices}
-                projects={projects}
-                canWrite={props.canWrite}
-                onToast={onToast}
-                {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
-                {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
-              />
-            ) : null}
             <HostAgentView
               variant="column"
               deviceId={bot.hostDeviceId}
@@ -571,6 +562,17 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+              onboarding={{
+                ...(props.api !== undefined ? { api: props.api } : {}),
+                ...(props.enabledEnginesByDevice !== undefined
+                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+                  : {}),
+                ...(props.onOpenFolder !== undefined ? { onOpenFolder: props.onOpenFolder } : {}),
+                ...(props.onActivateProject !== undefined
+                  ? { onActivateProject: props.onActivateProject }
+                  : {}),
+                ...(props.onAddDevice !== undefined ? { onAddDevice: props.onAddDevice } : {}),
+              }}
               canWrite={props.canWrite}
               onUpsertCron={handleUpsertCron}
               onToggleCron={handleToggleCron}
