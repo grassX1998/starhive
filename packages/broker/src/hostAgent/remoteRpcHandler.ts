@@ -66,6 +66,12 @@ function assertPeerForOp(
   if (peer.role === 'root' || peer.role === 'trusted') {
     return { peerDeviceId: peer.deviceId }
   }
+  if (op === 'hostAgent.remote.delegate') {
+    throw new BrokerRequestError(
+      'UNAUTHORIZED',
+      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点允许发起跨设备委托 hostAgent.remote.delegate（FORBIDDEN_UNTRUSTED_PEER）`,
+    )
+  }
   const callerBotId =
     typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
       ? body.callerBotId.trim()
