@@ -7,11 +7,17 @@ import {
   estimateTokens,
 } from './contextPruner.js'
 import {
+  areSpansAdjacent,
   findUncoveredSeqRanges,
   mergeCompressionSpan,
+  selectDeterministicUpgradeSpans,
+  selectIsolatedMicroSpanAbsorptions,
   summarizeSpanWithLlm,
+  type MicroSpanMergeGroup,
   type SeqRange,
 } from './spanSummarizer.js'
+
+export { selectIsolatedMicroSpanAbsorptions, type MicroSpanMergeGroup }
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
@@ -26,6 +32,8 @@ export const DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS = 2
 export const DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ = 4
 export const DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT = 3
 export const DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ = 40
+export const DEFAULT_IDLE_ABSORB_MAX_MERGED_SEQ = 160
+export const DEFAULT_IDLE_UPGRADE_MAX_SPANS = 2
 
 export interface HostIdleCompressionOptions {
   /** 是否启用空闲自动压缩（默认 true）。 */
@@ -46,12 +54,10 @@ export interface HostIdleCompressionOptions {
   microSpanMinMergeCount?: number
   /** 单次微碎片合并后的最大 seq 跨度上限（默认 40）。 */
   microSpanMaxMergedSeq?: number
-}
-
-export interface MicroSpanMergeGroup {
-  startSeq: number
-  endSeq: number
-  spans: CompressionSpan[]
+  /** 孤立微碎片吸收进相邻较短 span 后的最大 seq 跨度上限（默认 160）。 */
+  microSpanMaxAbsorbMergedSeq?: number
+  /** 单个空闲窗口最多重升级的历史确定性摘要段数（默认 2，设为 0 禁用）。 */
+  maxUpgradeDeterministicSpans?: number
 }
 
 export interface IdleCompressionSelection {
@@ -139,19 +145,6 @@ export function selectIdleCompressionRanges(
 
   const eligible = uncoveredEntries >= minEntries && estimatedTokens >= minTokens
   return { eligible, ranges: eligible ? ranges : [], uncoveredEntries, estimatedTokens }
-}
-
-function areSpansAdjacent(
-  prev: CompressionSpan,
-  curr: CompressionSpan,
-  entries?: readonly HostAgentTranscriptEntry[],
-): boolean {
-  if (curr.startSeq <= prev.endSeq + 1) return true
-  if (entries === undefined || entries.length === 0) return false
-  for (const entry of entries) {
-    if (entry.seq > prev.endSeq && entry.seq < curr.startSeq) return false
-  }
-  return true
 }
 
 /**
@@ -253,6 +246,8 @@ export class HostIdleCompressor {
   private readonly microSpanMaxSeq: number
   private readonly microSpanMinMergeCount: number
   private readonly microSpanMaxMergedSeq: number
+  private readonly microSpanMaxAbsorbMergedSeq: number
+  private readonly maxUpgradeDeterministicSpans: number
   private readonly logger: Logger
   private timer: NodeJS.Timeout | null = null
   private activeAbort: AbortController | null = null
@@ -284,6 +279,14 @@ export class HostIdleCompressor {
     this.microSpanMaxMergedSeq = Math.max(
       this.microSpanMaxSeq * this.microSpanMinMergeCount,
       options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
+    )
+    this.microSpanMaxAbsorbMergedSeq = Math.max(
+      this.microSpanMaxSeq + 2,
+      options?.microSpanMaxAbsorbMergedSeq ?? DEFAULT_IDLE_ABSORB_MAX_MERGED_SEQ,
+    )
+    this.maxUpgradeDeterministicSpans = Math.max(
+      0,
+      Math.floor(options?.maxUpgradeDeterministicSpans ?? DEFAULT_IDLE_UPGRADE_MAX_SPANS),
     )
     this.logger = deps.logger ?? silentLogger
   }
@@ -376,7 +379,16 @@ export class HostIdleCompressor {
       microSpanMinMergeCount: this.microSpanMinMergeCount,
       microSpanMaxMergedSeq: this.microSpanMaxMergedSeq,
     })
-    if (!selection.eligible && microGroups.length === 0) {
+    const absorbGroups = selectIsolatedMicroSpanAbsorptions(existingSpans, entries, microGroups, {
+      microSpanMaxSeq: this.microSpanMaxSeq,
+      microSpanMaxAbsorbMergedSeq: this.microSpanMaxAbsorbMergedSeq,
+    })
+    const allMergeGroups = [...microGroups, ...absorbGroups]
+    const upgradeSpans = selectDeterministicUpgradeSpans(existingSpans, entries, {
+      excludedRanges: allMergeGroups,
+      maxCount: this.maxUpgradeDeterministicSpans,
+    })
+    if (!selection.eligible && allMergeGroups.length === 0 && upgradeSpans.length === 0) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
       await this.deps.onIdleReview?.()
       return false
@@ -427,7 +439,7 @@ export class HostIdleCompressor {
       }
 
       const mergedMicroSpans: CompressionSpan[] = []
-      for (const group of microGroups) {
+      for (const group of allMergeGroups) {
         if (this.isInterrupted(abortCtrl.signal)) return false
         const hasEntriesInGroup = entries.some(
           entry => entry.seq >= group.startSeq && entry.seq <= group.endSeq,
@@ -465,12 +477,40 @@ export class HostIdleCompressor {
         })
       }
 
-      if ((generated.length === 0 && mergedMicroSpans.length === 0) || this.isInterrupted(abortCtrl.signal)) {
+      const upgradedSpans: CompressionSpan[] = []
+      for (const span of upgradeSpans) {
+        if (this.isInterrupted(abortCtrl.signal)) return false
+        const res = await summarizeSpanWithLlm({
+          entries,
+          startSeq: span.startSeq,
+          endSeq: span.endSeq,
+          route: routeRes.route,
+          signal: abortCtrl.signal,
+          ...(proxyEnv !== undefined ? { proxyEnv } : {}),
+          ...(this.deps.fetchImpl !== undefined ? { fetchImpl: this.deps.fetchImpl } : {}),
+          ...(this.deps.streamImpl !== undefined ? { streamImpl: this.deps.streamImpl } : {}),
+        })
+        if (this.isInterrupted(abortCtrl.signal)) return false
+        if (res.source !== 'llm') break
+        upgradedSpans.push({
+          startSeq: span.startSeq,
+          endSeq: span.endSeq,
+          summary: res.summary,
+          createdAt: nowIso,
+          source: 'llm',
+        })
+      }
+
+      if (
+        (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0) ||
+        this.isInterrupted(abortCtrl.signal)
+      ) {
+        this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
         return false
       }
 
       let merged = this.deps.store.readCompressions(DEVICE_HOST_ID)
-      for (const span of mergedMicroSpans) {
+      for (const span of [...mergedMicroSpans, ...upgradedSpans]) {
         merged = replaceMergedSpanGroup(merged, span)
       }
       for (const span of generated) {
@@ -491,6 +531,7 @@ export class HostIdleCompressor {
       const toolSchemas = this.deps.listToolSchemas?.()
       const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(
         routeRes.route.contextWindow,
+        { cacheDiagnostics: this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID) },
       )
       const pruned = buildPrunedLlmMessages({
         systemPrefix: buildLayer0SystemPrefix({

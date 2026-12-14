@@ -281,7 +281,9 @@ export async function compressDeviceHostContextImpl(
   const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
   const digests = deps.store.readArchiveDigests(DEVICE_HOST_ID)
   const toolSchemas = deps.listToolSchemas?.()
-  const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(route?.contextWindow)
+  const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(route?.contextWindow, {
+    cacheDiagnostics: deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
+  })
   const pruned = buildPrunedLlmMessages({
     systemPrefix: buildLayer0SystemPrefix({
       scope: DEVICE_HOST_SCOPE,

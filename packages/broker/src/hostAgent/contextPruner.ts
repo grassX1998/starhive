@@ -10,6 +10,7 @@ import {
   safeSliceChars,
   type CompressionSpan,
 } from './store.js'
+import { applyZeroCacheSoftBudgetCap, type HostCacheDiagnostics } from './storeHelpers.js'
 import type { LlmImageBlock, LlmMessage, LlmToolDefinition } from './types.js'
 
 export { searchTranscriptHistory } from './historyRecall.js'
@@ -71,14 +72,20 @@ export interface PruneContextOutput {
   suggestedCompressRange?: { startSeq: number; endSeq: number }
 }
 
-/** 根据模型 contextWindow 动态计算软/硬水位预算；未声明时回退到默认值。 */
-export function computeContextBudgets(contextWindow?: number): {
+/** 根据模型 contextWindow 与 Prompt Cache 诊断状态动态计算软/硬水位预算；连续 0-Cache 告警后自动收紧软水位。 */
+export function computeContextBudgets(
+  contextWindow?: number,
+  options?: { cacheDiagnostics?: HostCacheDiagnostics | null },
+): {
   softBudgetTokens: number
   hardBudgetTokens: number
 } {
   if (contextWindow === undefined || !Number.isFinite(contextWindow) || contextWindow <= 0) {
     return {
-      softBudgetTokens: DEFAULT_SOFT_BUDGET_TOKENS,
+      softBudgetTokens: applyZeroCacheSoftBudgetCap(
+        DEFAULT_SOFT_BUDGET_TOKENS,
+        options?.cacheDiagnostics,
+      ),
       hardBudgetTokens: DEFAULT_HARD_BUDGET_TOKENS,
     }
   }
@@ -91,11 +98,14 @@ export function computeContextBudgets(contextWindow?: number): {
   )
   const hardBudgetTokens = Math.max(MIN_DYNAMIC_HARD_BUDGET_TOKENS, rawHard)
   const rawSoft = Math.min(Math.floor(win * 0.4), Math.floor(hardBudgetTokens * 0.65))
-  const softBudgetTokens = Math.min(
+  const baseSoftBudgetTokens = Math.min(
     Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, rawSoft),
     Math.max(MIN_DYNAMIC_SOFT_BUDGET_TOKENS, hardBudgetTokens - 256),
   )
-  return { softBudgetTokens, hardBudgetTokens }
+  return {
+    softBudgetTokens: applyZeroCacheSoftBudgetCap(baseSoftBudgetTokens, options?.cacheDiagnostics),
+    hardBudgetTokens,
+  }
 }
 
 /** 快速中英混合 Token 估算器（保守偏高估计，宁早压缩不爆窗）。 */

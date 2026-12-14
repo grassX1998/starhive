@@ -460,6 +460,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         endSeq,
         summary,
         createdAt: deps.now().toISOString(),
+        source: 'llm',
       })
       deps.store.writeCompressions(hostId, merged)
       return { spans: merged.length }

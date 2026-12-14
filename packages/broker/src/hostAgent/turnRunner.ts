@@ -347,6 +347,7 @@ export async function executeHostTurn(
       .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
     const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(
       routeRes.route.contextWindow,
+      { cacheDiagnostics: deps.store.readCacheDiagnostics(hostId) },
     )
 
     const pruned = buildPrunedLlmMessages({

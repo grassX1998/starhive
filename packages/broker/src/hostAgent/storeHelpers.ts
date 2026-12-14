@@ -13,6 +13,8 @@ import {
   hostAgentCompressionStatsSchema,
   hostAgentModelSelectionSchema,
   hostAgentScopeSchema,
+  hostAgentTranscriptEntrySchema,
+  type HostAgentCacheDiagnosticsSummary,
   type HostAgentCompressionStats,
   type HostAgentModelSelection,
   type HostAgentScope,
@@ -27,6 +29,10 @@ export const MAX_ARCHIVE_DIGEST_LINES = 200
 export const LAYER0_ARCHIVE_DIGEST_COUNT = 30
 export const HOST_ZERO_CACHE_ALERT_MIN_TURNS = 3
 export const HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS = 20_000
+export const HOST_ZERO_CACHE_SOFT_BUDGET_FACTOR = 0.55
+export const HOST_ZERO_CACHE_SOFT_BUDGET_CAP_TOKENS = 24_000
+export const HOST_ZERO_CACHE_MIN_SOFT_BUDGET_TOKENS = 1_200
+export const TRANSCRIPT_TAIL_CHUNK_BYTES = 64 * 1024
 
 /** 脱敏后的 Prompt Cache 诊断计数（不含任何密钥、URL 或主机名）。 */
 export interface HostCacheDiagnostics {
@@ -274,6 +280,61 @@ export function updateHostCacheDiagnostics(
   }
 }
 
+/** 判断当前是否处于连续 0-Cache 命中降级保护态（一旦恢复缓存命中即自动解除）。 */
+export function isZeroCacheDegraded(
+  diagnostics: HostCacheDiagnostics | null | undefined,
+  thresholds?: { minTurns?: number; minInputTokens?: number },
+): boolean {
+  if (diagnostics === null || diagnostics === undefined) return false
+  const minTurns = Math.max(1, thresholds?.minTurns ?? HOST_ZERO_CACHE_ALERT_MIN_TURNS)
+  const minInputTokens = Math.max(
+    1,
+    thresholds?.minInputTokens ?? HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS,
+  )
+  return (
+    diagnostics.consecutiveZeroCacheTurns >= minTurns &&
+    diagnostics.consecutiveZeroCacheInputTokens >= minInputTokens
+  )
+}
+
+/** 在连续 0-Cache 告警激活时自动收紧上下文软水位，避免每轮发送超大未缓存上下文。 */
+export function applyZeroCacheSoftBudgetCap(
+  softBudgetTokens: number,
+  diagnostics: HostCacheDiagnostics | null | undefined,
+): number {
+  if (!isZeroCacheDegraded(diagnostics)) return softBudgetTokens
+  const tightened = Math.min(
+    Math.floor(softBudgetTokens * HOST_ZERO_CACHE_SOFT_BUDGET_FACTOR),
+    HOST_ZERO_CACHE_SOFT_BUDGET_CAP_TOKENS,
+  )
+  return Math.max(HOST_ZERO_CACHE_MIN_SOFT_BUDGET_TOKENS, Math.min(softBudgetTokens, tightened))
+}
+
+/** 生成暴露给 HostAgentSummary 的低噪、脱敏缓存诊断摘要。 */
+export function summarizeHostCacheDiagnostics(
+  diagnostics: HostCacheDiagnostics | null | undefined,
+): HostAgentCacheDiagnosticsSummary | undefined {
+  if (diagnostics === null || diagnostics === undefined || diagnostics.eligibleTurns <= 0) {
+    return undefined
+  }
+  const hitRatePct =
+    diagnostics.totalInputTokens > 0
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round((diagnostics.totalCacheReadTokens / diagnostics.totalInputTokens) * 100),
+          ),
+        )
+      : 0
+  return {
+    hitRatePct,
+    consecutiveZeroCacheTurns: diagnostics.consecutiveZeroCacheTurns,
+    zeroCacheDegraded: isZeroCacheDegraded(diagnostics),
+    zeroCacheAlertCount: diagnostics.zeroCacheAlertCount,
+  }
+}
+
 export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {
   if (!isPlainRecord(value)) return null
   const { at, kind, refId, line, projectPath } = value
@@ -377,6 +438,105 @@ export function durableAppendJsonLine(filePath: string, line: string): void {
   } finally {
     closeSync(fd)
   }
+}
+
+function extractQuickTranscriptSeq(line: string): number | undefined {
+  const match = /^\{\s*"seq"\s*:\s*(\d+)/.exec(line)
+  if (match?.[1] === undefined) return undefined
+  const value = Number(match[1])
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 从 transcript.jsonl 尾部逆向分块读取最近 limit 条记录（可选 beforeSeq 过滤），
+ * 按字节换行边界拼接，避免全量读盘/全量 Zod 解析与 UTF-8 多字节截断。
+ */
+export function readTranscriptTailPage(
+  filePath: string,
+  options: { beforeSeq?: number; limit: number; chunkBytes?: number },
+): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
+  const limit = Math.max(1, options.limit)
+  const beforeSeq = options.beforeSeq
+  const chunkBytes = Math.max(1024, options.chunkBytes ?? TRANSCRIPT_TAIL_CHUNK_BYTES)
+
+  let fd: number
+  try {
+    fd = openSync(filePath, 'r')
+  } catch {
+    return { entries: [], hasMore: false }
+  }
+
+  const revEntries: HostAgentTranscriptEntry[] = []
+  let hasMore = false
+  let stopReading = false
+
+  try {
+    const fileSize = fstatSync(fd).size
+    if (fileSize <= 0) return { entries: [], hasMore: false }
+
+    let pos = fileSize
+    let trailing: Buffer = Buffer.alloc(0)
+
+    while (pos > 0 && !stopReading) {
+      const readLen = Math.min(chunkBytes, pos)
+      const chunkStart = pos - readLen
+      const chunk = Buffer.allocUnsafe(readLen)
+      let filled = 0
+      while (filled < readLen) {
+        const bytesRead = readSync(fd, chunk, filled, readLen - filled, chunkStart + filled)
+        if (bytesRead <= 0) break
+        filled += bytesRead
+      }
+      pos = chunkStart
+      const slice = filled === readLen ? chunk : chunk.subarray(0, filled)
+      const combined = trailing.length > 0 ? Buffer.concat([slice, trailing]) : slice
+
+      let complete: Buffer
+      if (chunkStart > 0) {
+        const firstNl = combined.indexOf(0x0a)
+        if (firstNl < 0) {
+          trailing = combined
+          continue
+        }
+        trailing = combined.subarray(0, firstNl)
+        complete = combined.subarray(firstNl + 1)
+      } else {
+        trailing = Buffer.alloc(0)
+        complete = combined
+      }
+
+      const lines = complete.toString('utf8').split('\n')
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        const trimmed = lines[i]?.trim() ?? ''
+        if (trimmed.length === 0) continue
+        if (beforeSeq !== undefined) {
+          const quickSeq = extractQuickTranscriptSeq(trimmed)
+          if (quickSeq !== undefined && quickSeq >= beforeSeq) continue
+        }
+        let parsedEntry: HostAgentTranscriptEntry | null = null
+        try {
+          const parsed = hostAgentTranscriptEntrySchema.safeParse(JSON.parse(trimmed))
+          if (parsed.success) parsedEntry = parsed.data
+        } catch {
+          // 忽略损坏单行，避免阻断恢复
+        }
+        if (parsedEntry === null) continue
+        if (beforeSeq !== undefined && parsedEntry.seq >= beforeSeq) continue
+
+        if (revEntries.length >= limit) {
+          hasMore = true
+          stopReading = true
+          break
+        }
+        revEntries.push(parsedEntry)
+      }
+    }
+  } finally {
+    closeSync(fd)
+  }
+
+  revEntries.reverse()
+  return { entries: revEntries, hasMore }
 }
 
 const MAX_TRANSCRIPT_USER_CHARS = 32_000

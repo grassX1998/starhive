@@ -31,7 +31,11 @@ import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.j
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
+import {
+  DEVICE_HOST_ID,
+  DEVICE_HOST_SCOPE,
+  summarizeHostCacheDiagnostics,
+} from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import { compressDeviceHostContextImpl } from './turnCompression.js'
 import type {
@@ -88,6 +92,9 @@ export async function buildDeviceHostSummary(
   const pendingProposals = deps.proposals.list(DEVICE_HOST_ID, 'pending', projectFilter)
   const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1 }).entries[0]
   const previewText = buildHostPreviewText(board, pendingProposals, tailEntry)
+  const cacheDiagnostics = summarizeHostCacheDiagnostics(
+    deps.store.readCacheDiagnostics(meta.hostId),
+  )
   const decisionChatIds = new Set(board.pendingDecisions.map(d => d.chatId))
   const unconfirmedTasksCount = (board.pendingTaskConfirmations ?? []).filter(
     c =>
@@ -111,6 +118,7 @@ export async function buildDeviceHostSummary(
     enabledCronsCount: board.enabledCronsCount,
     singleHostMode: true,
     compression: meta.compression,
+    ...(cacheDiagnostics !== undefined ? { cacheDiagnostics } : {}),
     lastSeq: meta.lastSeq,
     ...(previewText !== undefined ? { previewText } : {}),
     updatedAt: meta.updatedAt,

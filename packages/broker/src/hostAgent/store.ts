@@ -26,6 +26,7 @@ import {
   parseCompressionSpan,
   parseHostAgentMetaRecord,
   projectPathHash,
+  readTranscriptTailPage,
   safeSliceChars,
   sanitizeTranscriptDraft,
   parseHostCacheDiagnostics,
@@ -346,10 +347,16 @@ export class HostAgentStore {
     hostId: string,
     options: { beforeSeq?: number; afterSeq?: number; aroundSeq?: number; limit?: number } = {},
   ): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
-    const all = this.readAllTranscript(hostId)
     const rawLimit = options.limit ?? 100
     const safeLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100
     const limit = Math.max(1, Math.min(safeLimit, 500))
+    if (options.aroundSeq === undefined && options.afterSeq === undefined) {
+      return readTranscriptTailPage(this.transcriptPath(hostId), {
+        limit,
+        ...(options.beforeSeq !== undefined ? { beforeSeq: options.beforeSeq } : {}),
+      })
+    }
+    const all = this.readAllTranscript(hostId)
     if (options.aroundSeq !== undefined) {
       const targetIdx = all.findIndex(item => item.seq >= options.aroundSeq!)
       if (targetIdx === -1) {
@@ -365,17 +372,8 @@ export class HostAgentStore {
         hasMore: adjustedStart > 0,
       }
     }
-    if (options.afterSeq !== undefined) {
-      const filtered = all.filter(item => item.seq > options.afterSeq!)
-      const slice = filtered.slice(0, limit)
-      return {
-        entries: slice,
-        hasMore: filtered.length > slice.length,
-      }
-    }
-    const filtered =
-      options.beforeSeq !== undefined ? all.filter(item => item.seq < options.beforeSeq!) : all
-    const slice = filtered.slice(-limit)
+    const filtered = all.filter(item => item.seq > options.afterSeq!)
+    const slice = filtered.slice(0, limit)
     return {
       entries: slice,
       hasMore: filtered.length > slice.length,
