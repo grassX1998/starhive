@@ -115,9 +115,49 @@ function runProcessGroupCmd(
   })
 }
 
+interface GateSessionReviewSummary {
+  scannedCount: number
+  highSignalCount: number
+  sessionReviewContext?: string
+}
+
+function collectGateSessionReview(
+  job: CronJob,
+  options: {
+    isManual?: boolean
+    homeDir?: string
+    brokerRoot?: string
+    now?: Date
+    adoptedProposals?: readonly HostProposal[]
+    diagBuffer?: BrokerDiagRingBuffer
+  },
+): GateSessionReviewSummary | null {
+  if (job.gate?.sessionReview !== true || options.brokerRoot === undefined) return null
+  const collected = collectSessionTelemetry({
+    brokerRoot: options.brokerRoot,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    diagBuffer: options.diagBuffer ?? brokerDiagBuffer,
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
+  })
+  const effects = evaluateAdoptedProposalEffects(
+    options.adoptedProposals ?? [],
+    collected.watermark.signalHistory,
+  )
+  const shouldAttachContext = collected.highSignal.length > 0 || options.isManual === true
+  return {
+    scannedCount: collected.scannedDigests.length,
+    highSignalCount: collected.highSignal.length,
+    ...(shouldAttachContext
+      ? { sessionReviewContext: formatSessionReviewContext(collected.highSignal, effects) }
+      : {}),
+  }
+}
+
 /**
  * 确定性零 Token 前置门控：
  * - 项目级校验目录存在、检查默认分支 HEAD 变化，并采集变更范围（若 lastHeadSha 失效自动回退 24h）；
+ * - 支持 Git 变更与 sessionReview 混合叠加（无代码变更时自动回退/附加 sessionReviewContext）；
  * - 可选执行预检命令（受限非 login shell + 剔除敏感 env + 进程组超时/中止回收）；
  * - 手动 runNow 时项目级/设备级一致放行。
  */
@@ -136,35 +176,25 @@ export async function runCronGate(
   const gate = job.gate
   const safeEnv = buildSanitizedGateEnv()
   const { signal } = options
-
-  if (gate?.sessionReview === true && options.brokerRoot !== undefined) {
-    const collected = collectSessionTelemetry({
-      brokerRoot: options.brokerRoot,
-      ...(options.now !== undefined ? { now: options.now } : {}),
-      diagBuffer: options.diagBuffer ?? brokerDiagBuffer,
-      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-      ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
-    })
-    const effects = evaluateAdoptedProposalEffects(
-      options.adoptedProposals ?? [],
-      collected.watermark.signalHistory,
-    )
-    if (collected.highSignal.length === 0 && options.isManual !== true) {
-      return {
-        pass: false,
-        reason: `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 个会话，未命中高信号异常，跳过（0 Token）`,
-      }
-    }
-    const sessionReviewContext = formatSessionReviewContext(collected.highSignal, effects)
-    return {
-      pass: true,
-      reason: `SessionReviewer 命中 ${collected.highSignal.length}/${collected.scannedDigests.length} 个高信号会话`,
-      sessionReviewContext,
-    }
-  }
+  const review = collectGateSessionReview(job, options)
 
   if (job.scope.kind === 'device') {
     if (gate?.command === undefined) {
+      if (review !== null) {
+        if (review.highSignalCount === 0 && options.isManual !== true) {
+          return {
+            pass: false,
+            reason: `SessionReviewer 增量扫描 ${review.scannedCount} 个会话，未命中高信号异常，跳过（0 Token）`,
+          }
+        }
+        return {
+          pass: true,
+          reason: `SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`,
+          ...(review.sessionReviewContext !== undefined
+            ? { sessionReviewContext: review.sessionReviewContext }
+            : {}),
+        }
+      }
       return { pass: true, reason: '设备级定时任务放行' }
     }
     const timeoutMs = gate.timeoutMs ?? 60_000
@@ -190,6 +220,9 @@ export async function runCronGate(
         ? `设备预检通过（exitCode=${res.exitCode}${options.isManual ? ', manual' : ''}）`
         : `设备预检未命中触发条件（exitCode=${res.exitCode}），跳过（0 Token）`,
       ...(output.length > 0 ? { gateCommandOutput: output } : {}),
+      ...(pass && review?.sessionReviewContext !== undefined
+        ? { sessionReviewContext: review.sessionReviewContext }
+        : {}),
     }
   }
 
@@ -208,32 +241,44 @@ export async function runCronGate(
     if (fp !== null) {
       headSha = `dir:${fp}`
       if (!options.isManual && job.lastHeadSha !== undefined && headSha === job.lastHeadSha) {
-        return {
-          pass: false,
-          reason: `自上次成功运行以来目录文件无变化（${fp.slice(0, 8)}），跳过（0 Token）`,
-          headSha,
+        if (review === null || review.highSignalCount === 0) {
+          return {
+            pass: false,
+            reason:
+              review !== null
+                ? `自上次成功运行以来目录文件无变化（${fp.slice(0, 8)}）且 SessionReviewer 增量扫描 ${review.scannedCount} 个会话未命中高信号异常，跳过（0 Token）`
+                : `自上次成功运行以来目录文件无变化（${fp.slice(0, 8)}），跳过（0 Token）`,
+            headSha,
+          }
         }
       }
     }
   }
 
+  const hasGitHead = headSha !== undefined && !headSha.startsWith('dir:')
+  const hasCodeChanged =
+    headSha !== undefined && (job.lastHeadSha === undefined || headSha !== job.lastHeadSha)
   const requireGitChanges = gate?.requireGitChangesSinceLastRun ?? true
   if (
     !options.isManual &&
     requireGitChanges &&
     headSha !== undefined &&
-    job.lastHeadSha !== undefined &&
-    headSha === job.lastHeadSha
+    hasGitHead &&
+    !hasCodeChanged &&
+    (review === null || review.highSignalCount === 0)
   ) {
     return {
       pass: false,
-      reason: `自上次成功运行以来仓库无新提交（HEAD=${headSha.slice(0, 8)}），跳过（0 Token）`,
+      reason:
+        review !== null
+          ? `仓库无新提交（HEAD=${headSha.slice(0, 8)}）且 SessionReviewer 增量扫描 ${review.scannedCount} 个会话未命中高信号异常，跳过（0 Token）`
+          : `自上次成功运行以来仓库无新提交（HEAD=${headSha.slice(0, 8)}），跳过（0 Token）`,
       headSha,
     }
   }
 
   let recentChanges: string | undefined
-  if (headSha !== undefined) {
+  if (hasGitHead) {
     let logRes =
       job.lastHeadSha !== undefined && job.lastHeadSha !== headSha
         ? await runProcessGroupCmd(
@@ -292,14 +337,43 @@ export async function runCronGate(
       ...(headSha !== undefined ? { headSha } : {}),
       ...(recentChanges !== undefined ? { recentChanges } : {}),
       ...(output.length > 0 ? { gateCommandOutput: output } : {}),
+      ...(review?.sessionReviewContext !== undefined
+        ? { sessionReviewContext: review.sessionReviewContext }
+        : {}),
     }
+  }
+
+  let reason: string
+  if (headSha !== undefined && hasCodeChanged) {
+    reason =
+      review !== null && review.highSignalCount > 0
+        ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}），并附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+        : `检测到代码变更（HEAD=${headSha.slice(0, 8)}）`
+  } else if (headSha !== undefined) {
+    if (review !== null && review.highSignalCount > 0) {
+      reason =
+        requireGitChanges && !options.isManual
+          ? `仓库无新提交（HEAD=${headSha.slice(0, 8)}），回退 SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+          : `仓库无新提交（HEAD=${headSha.slice(0, 8)}），附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+    } else {
+      reason = options.isManual
+        ? `仓库无新提交（HEAD=${headSha.slice(0, 8)}），手动触发放行`
+        : `仓库无新提交（HEAD=${headSha.slice(0, 8)}），按配置放行`
+    }
+  } else if (review !== null && review.highSignalCount > 0) {
+    reason = `SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+  } else {
+    reason = '前置门控通过'
   }
 
   return {
     pass: true,
-    reason: headSha !== undefined ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}）` : '前置门控通过',
+    reason,
     ...(headSha !== undefined ? { headSha } : {}),
     ...(recentChanges !== undefined ? { recentChanges } : {}),
+    ...(review?.sessionReviewContext !== undefined
+      ? { sessionReviewContext: review.sessionReviewContext }
+      : {}),
   }
 }
 

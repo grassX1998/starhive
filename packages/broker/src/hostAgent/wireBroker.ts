@@ -46,6 +46,7 @@ export interface CreateBrokerHostAgentInput {
   sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   getBotCollaboration?: () => HostBotCollaborationBridge | null
+  onIdleReview?: () => void | Promise<void>
   logger: Logger
 }
 
@@ -114,6 +115,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     onCronEventTrigger: (event, scope) => {
       void cronRef?.triggerByEvent(event, scope)
     },
+    ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),
     logger: input.logger,
   })
 

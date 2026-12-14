@@ -19,7 +19,7 @@ import {
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
-import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
+import { persistBotSessionReview, readBotReviewedWatermarkSeq, reviewSessionTranscript } from '../flow/sessionReviewer.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -444,25 +444,20 @@ export class BotManager {
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
-  /** 执行一次 Session Review（复盘近期对话并沉淀 memory/Flow 提案）。 */
-  async runSessionReview(bot: BotDefinition): Promise<{
-    reviewedUpToSeq: number
-    suggestions: ReturnType<typeof reviewSessionTranscript>['suggestions']
-  }> {
+  /** 执行一次 Session Review（复盘近期对话，持久化水位至统一 watermark.json 并经 ProposalStore 去重落盘）。 */
+  async runSessionReview(bot: BotDefinition): Promise<{ reviewedUpToSeq: number; suggestions: ReturnType<typeof reviewSessionTranscript>['suggestions'] }> {
     const runtime = this.getOrCreateRuntime(bot.id)
-    const entries = runtime.store.readAllTranscript('device:self')
-    const currentMemory = runtime.store.readMemory('device:self')
-    const existingFlowNames = this.flowStore?.listFlows(bot.id).map(f => f.name) ?? []
-    const res = reviewSessionTranscript({
-      botId: bot.id,
-      hostDeviceId: bot.hostDeviceId,
-      entries,
-      currentMemory,
-      sinceSeq: this.lastReviewedSeq.get(bot.id) ?? 0,
-      existingFlowNames,
-    })
+    const sinceSeq = Math.max(this.lastReviewedSeq.get(bot.id) ?? 0, readBotReviewedWatermarkSeq(this.deps.brokerRoot, bot.id))
+    const res = reviewSessionTranscript({ botId: bot.id, hostDeviceId: bot.hostDeviceId, entries: runtime.store.readAllTranscript('device:self'), currentMemory: runtime.store.readMemory('device:self'), sinceSeq, existingFlowNames: this.flowStore?.listFlows(bot.id).map(f => f.name) ?? [] })
     this.lastReviewedSeq.set(bot.id, res.reviewedUpToSeq)
+    persistBotSessionReview({ brokerRoot: this.deps.brokerRoot, bot, sinceSeq, result: res, proposals: runtime.proposals, nowIso: this.now().toISOString() })
     return res
+  }
+
+  /** 供本机内置 Host Bot 空闲复盘回调调用。 */
+  async runDeviceHostSessionReview(): Promise<void> {
+    const hostBot = this.listHostedBots().find(b => b.id === hostBotIdForDevice(this.deps.selfDeviceId))
+    if (hostBot !== undefined) await this.runSessionReview(hostBot)
   }
 
   /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */
