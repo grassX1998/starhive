@@ -1,7 +1,8 @@
 import {
-  isTargetInBotScope, type BotDefinition, type BotTagsRecord, type CronJob,
-  type CronJobUpsertInput, type CronRunRecord, type DeviceSummary, type HostAgentPendingDecision,
-  type HostAgentReplyContext, type HostAgentStateBoard, type HostAgentTaskConfirmation,
+  filterBotOwnedSubtasks, inferBotKindFromId, isTargetInBotScope, listActiveScenarioBotIdsFromBots,
+  type BotDefinition, type BotScopedSubtasks, type BotTagsRecord, type CronJob,
+  type CronJobUpsertInput, type CronRunRecord, type DeviceSummary,
+  type HostAgentReplyContext, type HostAgentStateBoard,
   type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
   type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
 } from '@starhive/protocol'
@@ -22,27 +23,23 @@ import { FlowPanel } from './FlowPanel'
 export type BotSideTab = 'tasks' | 'flow' | 'scope'
 export type BotRightCanvasTab = null | 'crons' | `cron:${string}`
 
-export interface BotScopedSubtasks {
-  tasks: readonly HostAgentTaskDigest[]
-  decisions: readonly HostAgentPendingDecision[]
-  confirmations: readonly HostAgentTaskConfirmation[]
-}
+export type { BotScopedSubtasks }
 
-/**
- * 仅筛选由当前 Bot 派发/归属的子任务（`orchestrator.botId === botId`），
- * 并同步过滤与这些子任务关联的待决策和待确认项。
- */
+/** 按统一 Bot 任务归属规则（与左侧卡片摘要共用 `@starhive/protocol` `isTaskOwnedByBot`）筛选子任务与关联待决策/待确认项。 */
 export function filterBotDispatchedSubtasks(
   board: HostAgentStateBoard | null,
-  botId: string,
+  botOrId: string | Pick<BotDefinition, 'id' | 'kind'>,
+  allBots?: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
 ): BotScopedSubtasks {
-  if (board === null) return { tasks: [], decisions: [], confirmations: [] }
-  const tasks = board.activeTasks.filter(task => task.orchestrator?.botId === botId)
-  if (tasks.length === 0) return { tasks: [], decisions: [], confirmations: [] }
-  const chatIds = new Set(tasks.map(task => task.chatId))
-  const decisions = board.pendingDecisions.filter(d => chatIds.has(d.chatId))
-  const confirmations = (board.pendingTaskConfirmations ?? []).filter(c => chatIds.has(c.taskRef.chatId))
-  return { tasks, decisions, confirmations }
+  const botId = typeof botOrId === 'string' ? botOrId : botOrId.id
+  const botKind = typeof botOrId === 'string' ? inferBotKindFromId(botOrId) : botOrId.kind
+  return filterBotOwnedSubtasks(board, {
+    botId,
+    botKind,
+    ...(allBots !== undefined
+      ? { listActiveScenarioBotIds: () => listActiveScenarioBotIdsFromBots(allBots) }
+      : {}),
+  })
 }
 
 export interface BotWorkspaceRightPaneProps {

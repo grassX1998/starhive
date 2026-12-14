@@ -257,7 +257,25 @@ async function main() {
         }
       } else if (p === '/api/projects') body = { projects: [PROJECT] }
       else if (p === `/api/devices/${DEVICE.deviceId}/sessions`) body = { sessions: [] }
-      else if (p === '/api/bots') body = { bots: [], tags: {} }
+      else if (p === '/api/bots') {
+        body = {
+          bots: [
+            {
+              id: 'bot:scn_starhive',
+              kind: 'scenario',
+              name: 'Starhive 研发助手',
+              description: '负责 Starhive 多阶段 Mission 编排',
+              personaPrompt: '',
+              scope: { mode: 'cluster' },
+              hostDeviceId: DEVICE.deviceId,
+              attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
+              createdAt: 1700000000000,
+              updatedAt: 1700000000000,
+            },
+          ],
+          tags: { version: 1, deviceTags: {}, projectTags: {} },
+        }
+      }
 
       await route.fulfill({
         status: 200,
@@ -287,6 +305,159 @@ async function main() {
             break
           case 'chat.list':
             body = { chats: getChats() }
+            break
+          case 'bot.listSummaries':
+            body = { summaries: {}, offlineBotIds: [] }
+            break
+          case 'bot.rpc': {
+            const action = reqBody.action
+            const botSummary = {
+              hostId: 'bot:scn_starhive',
+              scope: { kind: 'device' },
+              enabled: true,
+              turnState: 'idle',
+              engine: 'claude',
+              activeTasks: 2,
+              pendingDecisions: 0,
+              pendingProposals: 0,
+              lastSeq: 0,
+              compression: {
+                estimatedTokens: 1200,
+                maxTokens: 200000,
+                ratio: 0.006,
+                threshold: 0.78,
+                rollingSummaryChars: 0,
+                compactionCount: 0,
+              },
+              updatedAt: ISO_NOW,
+            }
+            const botBoard = {
+              generatedAt: ISO_NOW,
+              scope: { kind: 'device' },
+              activeTasks: [
+                {
+                  chatId: 'mission00001',
+                  title: missionState.title,
+                  engine: 'claude',
+                  projectPath: PROJECT.path,
+                  deviceId: DEVICE.deviceId,
+                  turnState: 'idle',
+                  taskKind: 'orchestrator',
+                  missionProgress: missionState.progress,
+                  orchestrator: {
+                    deviceId: DEVICE.deviceId,
+                    hostId: 'bot:scn_starhive',
+                    botId: 'bot:scn_starhive',
+                    botName: 'Starhive 研发助手',
+                    boundAt: ISO_NOW,
+                  },
+                  updatedAt: ISO_NOW,
+                },
+                {
+                  chatId: 'taskstage001',
+                  title: '阶段1：协议与底座',
+                  engine: 'claude',
+                  projectPath: PROJECT.path,
+                  deviceId: DEVICE.deviceId,
+                  turnState: 'idle',
+                  branch: 'task/s1',
+                  prNumber: 247,
+                  prState: 'merged',
+                  orchestrator: {
+                    deviceId: DEVICE.deviceId,
+                    hostId: 'bot:scn_starhive',
+                    botId: 'bot:scn_starhive',
+                    botName: 'Starhive 研发助手',
+                    boundAt: ISO_NOW,
+                  },
+                  updatedAt: ISO_NOW,
+                },
+              ],
+              pendingDecisions: [],
+              pendingTaskConfirmations: [],
+              pendingProposalsCount: 0,
+              enabledCronsCount: 0,
+            }
+            if (action === 'get') {
+              body = {
+                summary: botSummary,
+                board: botBoard,
+                memory: '',
+                memoryUpdatedAt: ISO_NOW,
+                projectMemories: {},
+                models: [],
+              }
+            } else if (action === 'subscribe') {
+              body = {
+                hostId: 'bot:scn_starhive',
+                summary: botSummary,
+                board: botBoard,
+                entries: [],
+                hasMore: false,
+                queue: [],
+              }
+            } else if (action === 'history') {
+              body = { hostId: 'bot:scn_starhive', entries: [], hasMore: false }
+            } else if (action === 'proposals.list') {
+              body = { proposals: [] }
+            } else if (action === 'cron.list') {
+              body = { jobs: [], recentRuns: [] }
+            } else if (action === 'flow.list') {
+              body = { flows: [] }
+            } else if (action === 'flow.runs') {
+              body = { runs: [] }
+            } else if (action === 'session.reviewList') {
+              body = { suggestions: [] }
+            } else {
+              body = { ok: true }
+            }
+            break
+          }
+          case 'chat.unsubscribe':
+            body = { ok: true }
+            break
+          case 'chat.subscribe':
+            body = { ok: true }
+            ws.send(JSON.stringify({ t: 'res', id: frame.id, ok: true, body }))
+            ws.send(
+              JSON.stringify({
+                t: 'evt',
+                op: 'chat.event',
+                body: {
+                  deviceId: DEVICE.deviceId,
+                  chatId: reqBody.chatId,
+                  seq: 1,
+                  event: {
+                    type: 'message',
+                    message: {
+                      role: 'assistant',
+                      id: 'stage-msg-1',
+                      text: '阶段1子任务已完成协议底座落地并合入 PR #247。',
+                      at: ISO_NOW,
+                    },
+                  },
+                },
+              }),
+            )
+            ws.send(
+              JSON.stringify({
+                t: 'evt',
+                op: 'chat.live',
+                body: { deviceId: DEVICE.deviceId, chatId: reqBody.chatId },
+              }),
+            )
+            return
+          case 'chat.history':
+            body = { events: [], hasMore: false }
+            break
+          case 'chat.catalog':
+            body = {
+              engine: 'claude',
+              features: ['subagents', 'toolOutput', 'childHistory'],
+              models: [{ id: 'claude-sonnet-4', label: 'Claude Sonnet 4', contextWindow: 200000 }],
+              modes: ['default'],
+              current: { mode: 'default', model: 'claude-sonnet-4' },
+            }
             break
           case 'mission.get':
             body = missionState
@@ -398,9 +569,47 @@ async function main() {
       '应发送 pause RPC',
     )
 
+    // 5. 切到 Bot 工作区，点击活跃任务列表中的 Mission 卡片，验证弹窗直接展示阶段拓扑与状态侧栏而非空白会话
+    await page.getByText('Starhive 研发助手').first().click()
+    const missionCard = page.getByTestId('host-control-task-mission00001')
+    await missionCard.waitFor({ timeout: 10000 })
+    await missionCard.click()
+
+    const modal = page.getByTestId('bot-subtask-modal')
+    await modal.waitFor({ timeout: 10000 })
+    await modal.getByTestId('mission-board').waitFor({ timeout: 10000 })
+    await modal.getByTestId('mission-progress-bar').waitFor({ timeout: 10000 })
+    await modal.getByTestId('mission-dag-layers').waitFor({ timeout: 10000 })
+    await modal.getByTestId('host-mission-status-sidebar').waitFor({ timeout: 10000 })
+
+    const modalText = (await modal.textContent()) ?? ''
+    assert(!modalText.includes('暂无会话消息'), 'Mission 弹窗不应显示「暂无会话消息」')
+    assert(!modalText.includes('暂无计划步骤'), 'Mission 弹窗不应显示普通任务空状态栏')
+    assert(
+      (await modal.getByTestId('bot-subtask-composer').count()) === 0,
+      'Mission 弹窗不应渲染普通 LLM 补充指令输入框',
+    )
+    await maybeShot(page, 'e2e-mission-modal-topology.png')
+
+    // 6. 在弹窗内点击阶段1关联子任务 -> 下钻预览子任务 -> 点击「← 返回 Mission」回到拓扑
+    await modal.getByTestId('mission-stage-open-task-s1').click()
+    await modal.getByTestId('bot-subtask-back-mission-btn').waitFor({ timeout: 10000 })
+    await modal.getByTestId('bot-subtask-back-mission-btn').click()
+    await modal.getByTestId('mission-dag-layers').waitFor({ timeout: 10000 })
+
+    // 7. 点击「进入任务会话 ↗」关闭弹窗并跳转到完整 Mission 页面（依然展示 MissionBoard）
+    await modal.getByTestId('host-mission-enter-page-btn').click()
+    await page.getByTestId('mission-board').waitFor({ timeout: 10000 })
+    assert(
+      (await page.getByTestId('bot-subtask-modal').count()) === 0,
+      '点击进入任务会话后弹窗应关闭',
+    )
+
     assert(consoleErrors.length === 0, `存在控制台错误: ${consoleErrors.join('; ')}`)
     assert(pageErrors.length === 0, `存在页面未捕获异常: ${pageErrors.join('; ')}`)
-    console.log('✓ Playwright E2E 验证全部通过：Sidebar Mission 徽标 / MissionBoard DAG 拓扑 / 续跑与暂停控制')
+    console.log(
+      '✓ Playwright E2E 验证全部通过：Sidebar Mission 徽标 / Bot Mission 弹窗拓扑与下钻 / MissionBoard DAG 控制',
+    )
   } catch (err) {
     const bodyText = await page?.evaluate(() => document.body.innerText).catch(() => '')
     console.error('E2E 诊断:', { consoleErrors, pageErrors, bodyText: String(bodyText).slice(0, 800) })

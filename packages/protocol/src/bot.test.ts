@@ -7,15 +7,20 @@ import {
   botRegistryRecordSchema,
   createBuiltinHostBot,
   createGenesisStarhiveBot,
+  filterBotOwnedSubtasks,
   hostAgentRemoteTaskCreateBodySchema,
   hostBotIdForDevice,
   isBotScopeEnforced,
   isTargetAllowedForBot,
   isTargetInBotScope,
+  isTaskOwnedByBot,
+  listActiveScenarioBotIdsFromBots,
   parseHostBotDeviceId,
+  summarizeBotBoardCounts,
   taskOrchestratorRefSchema,
   type BotDefinition,
   type BotTagsRecord,
+  type HostAgentStateBoard,
 } from './index.js'
 
 describe('bot domain schemas and scope matching', () => {
@@ -119,5 +124,68 @@ describe('bot domain schemas and scope matching', () => {
       callerBotName: 'Proxy Ops',
     })
     expect(remoteBody.callerBotId).toBe('bot:scn_proxy')
+  })
+
+  it.each([
+    { label: 'host excludes active scenario bot task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: 'bot:scn_dev', expected: false },
+    { label: 'host excludes starhive task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: STARHIVE_BOT_ID, expected: false },
+    { label: 'host owns matching host bot task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: 'bot:host:d1', expected: true },
+    { label: 'host owns legacy task without ownerBotId', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: undefined, expected: true },
+    { label: 'host adopts archived scenario bot task', botId: 'bot:host:d1', botKind: 'host' as const, ownerBotId: 'bot:scn_old', expected: true },
+    { label: 'starhive excludes active scenario bot task', botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, ownerBotId: 'bot:scn_dev', expected: false },
+    { label: 'starhive adopts legacy task without ownerBotId', botId: STARHIVE_BOT_ID, botKind: 'starhive' as const, ownerBotId: undefined, expected: true },
+    { label: 'scenario matches only exact ownerBotId', botId: 'bot:scn_dev', botKind: 'scenario' as const, ownerBotId: 'bot:scn_dev', expected: true },
+  ])('isTaskOwnedByBot shared ownership: $label', ({ botId, botKind, ownerBotId, expected }) => {
+    const activeScenarios = () => new Set(['bot:scn_dev'])
+    const orch = ownerBotId !== undefined
+      ? { deviceId: 'd1', hostId: ownerBotId, botId: ownerBotId, boundAt: '2026-12-10T00:00:00.000Z' }
+      : undefined
+    expect(isTaskOwnedByBot(orch, { botId, botKind, listActiveScenarioBotIds: activeScenarios })).toBe(expected)
+  })
+
+  it('aligns filterBotOwnedSubtasks and summarizeBotBoardCounts across starhive and scenario bots', () => {
+    const bots = [
+      { id: STARHIVE_BOT_ID, kind: 'starhive' as const },
+      { id: 'bot:scn_dev', kind: 'scenario' as const },
+      { id: 'bot:scn_old', kind: 'scenario' as const, archived: true },
+    ]
+    const activeIds = () => listActiveScenarioBotIdsFromBots(bots)
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-10T09:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [
+        {
+          chatId: 't-scn-1', title: '巡检任务 1', engine: 'codex', projectPath: '/srv/starhive', turnState: 'running',
+          updatedAt: '2026-12-10T09:00:00.000Z',
+          orchestrator: { deviceId: 'd1', hostId: 'bot:scn_dev', botId: 'bot:scn_dev', boundAt: '2026-12-10T08:00:00.000Z' },
+        },
+        {
+          chatId: 't-scn-2', title: '巡检任务 2', engine: 'codex', projectPath: '/srv/starhive', turnState: 'idle',
+          updatedAt: '2026-12-10T09:00:00.000Z',
+          orchestrator: { deviceId: 'd1', hostId: 'bot:scn_dev', botId: 'bot:scn_dev', boundAt: '2026-12-10T08:00:00.000Z' },
+        },
+      ],
+      pendingDecisions: [
+        { kind: 'approval', chatId: 't-scn-1', projectPath: '/srv/starhive', taskTitle: '巡检任务 1', requestId: 'r1', summary: '审批', createdAt: '2026-12-10T09:00:00.000Z' },
+      ],
+      pendingTaskConfirmations: [
+        { id: 'c1', taskRef: { chatId: 't-scn-1', title: '巡检任务 1', projectPath: '/srv/starhive' }, category: 'decision_needed', state: 'pending', summary: '重复项', createdAt: '2026-12-10T09:00:00.000Z', updatedAt: '2026-12-10T09:00:00.000Z' },
+        { id: 'c2', taskRef: { chatId: 't-scn-2', title: '巡检任务 2', projectPath: '/srv/starhive' }, category: 'review_result', state: 'pending', summary: '待确认', createdAt: '2026-12-10T09:00:00.000Z', updatedAt: '2026-12-10T09:00:00.000Z' },
+      ],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    const starhiveSlice = filterBotOwnedSubtasks(board, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds })
+    expect(starhiveSlice.tasks).toEqual([])
+    expect(summarizeBotBoardCounts(starhiveSlice)).toEqual({
+      activeTasksCount: 0, runningTasksCount: 0, pendingDecisionsCount: 0, unconfirmedTasksCount: 0,
+    })
+
+    const devSlice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_dev', botKind: 'scenario', listActiveScenarioBotIds: activeIds })
+    expect(devSlice.tasks.map(t => t.chatId)).toEqual(['t-scn-1', 't-scn-2'])
+    expect(summarizeBotBoardCounts(devSlice)).toEqual({
+      activeTasksCount: 2, runningTasksCount: 1, pendingDecisionsCount: 1, unconfirmedTasksCount: 1,
+    })
   })
 })

@@ -1,5 +1,5 @@
 import {
-  countRunningHostAgentTasks,
+  summarizeBotBoardCounts,
   type BrokerEvtBody,
   type ChatAttachment,
   type ChatSummaryChangeTracker,
@@ -95,12 +95,11 @@ export async function buildDeviceHostSummary(
   const cacheDiagnostics = summarizeHostCacheDiagnostics(
     deps.store.readCacheDiagnostics(meta.hostId),
   )
-  const decisionChatIds = new Set(board.pendingDecisions.map(d => d.chatId))
-  const unconfirmedTasksCount = (board.pendingTaskConfirmations ?? []).filter(
-    c =>
-      c.state === 'pending' &&
-      !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
-  ).length
+  const counts = summarizeBotBoardCounts({
+    tasks: board.activeTasks,
+    decisions: board.pendingDecisions,
+    confirmations: board.pendingTaskConfirmations ?? [],
+  })
   return {
     hostId: meta.hostId,
     scope: DEVICE_HOST_SCOPE,
@@ -110,10 +109,7 @@ export async function buildDeviceHostSummary(
     ...(routeRes.ok
       ? { resolvedProviderId: routeRes.route.providerId, resolvedModel: routeRes.route.model }
       : {}),
-    activeTasksCount: board.activeTasks.length,
-    runningTasksCount: countRunningHostAgentTasks(board.activeTasks),
-    pendingDecisionsCount: board.pendingDecisions.length,
-    unconfirmedTasksCount,
+    ...counts,
     pendingProposalsCount: board.pendingProposalsCount,
     enabledCronsCount: board.enabledCronsCount,
     singleHostMode: true,
