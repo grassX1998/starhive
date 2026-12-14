@@ -1,4 +1,5 @@
 import type {
+  ChatEngine,
   DeviceSummary,
   DiscoverNodeProjectsResult,
   OnboardRemoteNodeResult,
@@ -9,7 +10,9 @@ import type {
 import { useState, type ReactNode } from 'react'
 
 import type { BotsApi } from '../../api/bots'
+import type { ApiClient } from '../../api/client'
 import { Button } from '../../ui'
+import { OnboardingReadinessChecklist } from './OnboardingReadinessChecklist'
 
 export const ONBOARDING_DISMISSED_KEY = 'starhive.v2.onboardingDismissed'
 
@@ -31,12 +34,17 @@ export function writeOnboardingDismissed(dismissed: boolean): void {
 }
 
 export interface OnboardingCardsProps {
+  api?: ApiClient
   botsApi: BotsApi
   rootDeviceId: string
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
+  dismissed?: boolean
+  onDismissChange?: (dismissed: boolean) => void
   canWrite: boolean
   onToast: (message: string) => void
+  onOpenFolder?: (deviceId: string) => void
   onOpenSettings?: () => void
   onCreateBot?: () => void
 }
@@ -69,8 +77,9 @@ function parseSshTargetSpec(raw: string): SshTargetInput | null {
  * 4. 节点项目盘点与 Scenario Bot 一键孵化卡。
  */
 export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode {
-  const { botsApi, rootDeviceId, devices, projects, canWrite, onToast } = props
-  const [dismissed, setDismissed] = useState<boolean>(() => readOnboardingDismissed())
+  const { api, botsApi, rootDeviceId, devices, projects, canWrite, onToast } = props
+  const [internalDismissed, setInternalDismissed] = useState<boolean>(() => readOnboardingDismissed())
+  const dismissed = props.dismissed ?? internalDismissed
   const [panelMode, setPanelMode] = useState<'collapsed' | 'ssh' | 'discover'>('collapsed')
 
   // SSH 目标与探测状态
@@ -109,7 +118,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
       setPassphraseInput('')
       setCredentialTicketId(ticket.ticketId)
       setShowCredCard(false)
-      onToast('临时凭据已安全存入 Root 内存态（5 分钟内一次性有效）')
+      onToast('临时凭据已安全载入（5 分钟内一次性有效，不落盘）')
     } catch (err) {
       onToast(`提交临时凭据失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -221,8 +230,12 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
   if (dismissed) return null
 
   const handleDismiss = (): void => {
-    writeOnboardingDismissed(true)
-    setDismissed(true)
+    if (props.onDismissChange !== undefined) {
+      props.onDismissChange(true)
+    } else {
+      writeOnboardingDismissed(true)
+      setInternalDismissed(true)
+    }
   }
 
   return (
@@ -242,10 +255,10 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontWeight: 600, fontSize: 13 }}>
-            ✦ 欢迎来到 Starhive 集群控制面
+            ✦ 欢迎来到 Starhive 工作区
           </div>
           <div style={{ fontSize: 12, opacity: 0.78 }}>
-            当前 {onlineCount}/{devices.length} 台设备在线 · {projects.length} 个已纳管项目 · 从这里纳管新机器或一键孵化 Scenario Bot
+            当前 {onlineCount}/{devices.length} 台设备在线 · {projects.length} 个项目 · 完成下方 3 步检查即可开始高效协作
           </div>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -255,7 +268,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
             onClick={() => setPanelMode(m => (m === 'ssh' ? 'collapsed' : 'ssh'))}
             data-testid="onboarding-open-ssh-btn"
           >
-            纳管一台新机器 (SSH)
+            添加远程设备
           </Button>
           <Button
             variant={panelMode === 'discover' ? 'primary' : 'default'}
@@ -263,23 +276,32 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
             onClick={() => void handleDiscover(rootDeviceId)}
             data-testid="onboarding-discover-root-btn"
           >
-            盘点项目并孵化 Bot
+            盘点项目并创建助手
           </Button>
-          {props.onOpenSettings !== undefined ? (
-            <Button onClick={props.onOpenSettings} data-testid="onboarding-open-settings-btn">
-              配置模型与 API Key
-            </Button>
-          ) : null}
           <Button
             onClick={handleDismiss}
             data-testid="onboarding-dismiss-btn"
             aria-label="关闭新手引导"
-            title="不再显示引导卡片"
+            title="暂时收起，可随时在右上角重新打开"
           >
-            关闭引导
+            收起引导
           </Button>
         </div>
       </div>
+
+      <OnboardingReadinessChecklist
+        {...(api !== undefined ? { api } : {})}
+        rootDeviceId={rootDeviceId}
+        devices={devices}
+        projects={projects}
+        {...(props.enabledEnginesByDevice !== undefined
+          ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+          : {})}
+        canWrite={canWrite}
+        onToast={onToast}
+        {...(props.onOpenFolder !== undefined ? { onOpenFolder: props.onOpenFolder } : {})}
+        {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+      />
 
       {panelMode === 'ssh' ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4 }}>
@@ -323,10 +345,10 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
               }}
             >
               <div style={{ fontSize: 12, fontWeight: 600 }}>
-                🔒 安全临时 SSH 凭据卡（仅内存态 SSH_ASKPASS）
+                🔒 临时安全连接凭据（一次性使用）
               </div>
               <div style={{ fontSize: 11, opacity: 0.8 }}>
-                凭据直传 Root 内存并通过一次性 SSH_ASKPASS 传递，绝不落盘、绝不写入 transcript.jsonl 或日志。
+                凭据仅在内存中短暂保留用于本次连接，绝不落盘、绝不写入对话记录或日志。
               </div>
               <div style={{ display: 'flex', gap: 6 }}>
                 <Button
@@ -433,10 +455,10 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
                     <select
                       value={nodeRole}
                       onChange={e => setNodeRole(e.target.value as 'untrusted' | 'trusted')}
-                      aria-label="节点角色"
+                      aria-label="设备角色"
                     >
-                      <option value="untrusted">untrusted（推荐，禁开本地 Web）</option>
-                      <option value="trusted">trusted（管理端节点）</option>
+                      <option value="untrusted">普通设备（推荐，仅执行任务）</option>
+                      <option value="trusted">管理设备（可管理工作区）</option>
                     </select>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
@@ -446,7 +468,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
                       onClick={() => void handleDeploy()}
                       data-testid="onboarding-confirm-deploy-btn"
                     >
-                      确认纳管并签发 Member Bundle
+                      确认添加并加入工作区
                     </Button>
                   </div>
                 </>
