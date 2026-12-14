@@ -1,5 +1,6 @@
 import {
   humanizeInplaceLockedError,
+  summarizeBotBoardCounts,
   type CronJob,
   type CronRunRecord,
   type HostAgentModelOption,
@@ -376,11 +377,11 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
             prev
               ? {
                   ...prev,
-                  activeTasksCount: payload.board.activeTasks.length,
-                  pendingDecisionsCount: payload.board.pendingDecisions.length,
-                  unconfirmedTasksCount: (payload.board.pendingTaskConfirmations ?? []).filter(
-                    c => c.state === 'pending',
-                  ).length,
+                  ...summarizeBotBoardCounts({
+                    tasks: payload.board.activeTasks,
+                    decisions: payload.board.pendingDecisions,
+                    confirmations: payload.board.pendingTaskConfirmations ?? [],
+                  }),
                   pendingProposalsCount: payload.board.pendingProposalsCount,
                   enabledCronsCount: payload.board.enabledCronsCount,
                 }

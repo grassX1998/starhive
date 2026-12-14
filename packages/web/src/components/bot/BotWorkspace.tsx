@@ -135,8 +135,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   })
 
   const subtasks = useMemo(
-    () => filterBotDispatchedSubtasks(session.board, bot.id),
-    [session.board, bot.id],
+    () => filterBotDispatchedSubtasks(session.board, bot, props.allBots),
+    [session.board, bot, props.allBots],
   )
 
   const scopedProjects = useMemo(

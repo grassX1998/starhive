@@ -798,6 +798,19 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     const starhiveMgr = makeBotMgr(STARHIVE_BOT_ID, 'starhive', 'Starhive')
     const devMgr = makeBotMgr('bot:scn_dev', 'scenario', '研发 Bot')
     const opsMgr = makeBotMgr('bot:scn_ops', 'scenario', '运维 Bot')
+    const hostMgr = new HostAgentManager({
+      brokerRoot,
+      stateDir: join(brokerRoot, 'state', 'host-dev-root'),
+      hostname: 'dev-root',
+      hostBotId: 'bot:host:dev-root',
+      listActiveScenarioBotIds: activeScenarios,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'test' }),
+      publishEvent: () => false,
+      remote: { selfDeviceId: 'dev-root' },
+    })
 
     try {
       // 1. 通过 Scenario Bot 的 taskBridge 创建任务时，自动写入 orchestrator.botId
@@ -811,11 +824,12 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       expect(createdMeta?.orchestrator?.botId).toBe('bot:scn_dev')
       expect(createdMeta?.orchestrator?.botName).toBe('研发 Bot')
 
-      // 2. 三个共享同一项目的 Bot 各自拉取 stateBoard 与 summary，红点与活跃任务不互相串味
-      const [starhiveRes, devRes, opsRes] = await Promise.all([
+      // 2. 三个共享同一项目的 Bot + 单机 Host Bot 各自拉取 stateBoard 与 summary，红点与活跃任务不互相串味
+      const [starhiveRes, devRes, opsRes, hostRes] = await Promise.all([
         starhiveMgr.getAgent({ kind: 'device' }),
         devMgr.getAgent({ kind: 'device' }),
         opsMgr.getAgent({ kind: 'device' }),
+        hostMgr.getAgent({ kind: 'device' }),
       ])
 
       expect(devRes.board.activeTasks.map(t => t.chatId)).toEqual(['chat-dev-created'])
@@ -847,6 +861,14 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       expect(starhiveRes.summary.pendingDecisionsCount).toBe(3)
       expect(starhiveRes.summary.unconfirmedTasksCount).toBe(0)
 
+      // 单机 Host Bot 排除活跃 Scenario Bot 与 bot:starhive 的任务，仅保留本机手动/已归档兜底任务
+      expect(hostRes.board.activeTasks.map(t => t.chatId).sort()).toEqual([
+        'chat-archived-bot',
+        'chat-legacy',
+      ])
+      expect(hostRes.summary.activeTasksCount).toBe(2)
+      expect(hostRes.summary.pendingDecisionsCount).toBe(2)
+
       // 3. 远端追踪表按各 Bot stateDir 隔离，不互相污染
       devMgr.remote.tracker.track({
         deviceId: 'remote-node',
@@ -862,6 +884,7 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       starhiveMgr.stop()
       devMgr.stop()
       opsMgr.stop()
+      hostMgr.stop()
     }
   })
 
