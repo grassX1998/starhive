@@ -101,6 +101,7 @@ export interface UpdaterSink {
 
 export interface UpdaterHostAgentDrain {
   activeCount(): number
+  isBusy?(): boolean
   drainAndFreeze(input: { timeoutMs: number; reason: 'broker_updating'; onProgress?: (detail: string) => void }): Promise<void>
 }
 
@@ -133,22 +134,22 @@ export interface StartUpdateInput {
 
 export type StartUpdateResult = 'started' | 'duplicate'
 
+export interface StartDirectUpdateOptions {
+  deferIfHostBusy?: boolean
+  onDeferred?: (reason: string) => void
+}
+
 export interface Updater {
   start(input: StartUpdateInput): StartUpdateResult
   /** Zero-Hub 直连更新：直接从给定 URL 下载签名三件套，经相同 Ed25519/SHA-256 验签与热切换流程升级。 */
-  startDirect(input: BrokerDirectUpdateBody): StartUpdateResult
+  startDirect(input: BrokerDirectUpdateBody, opts?: StartDirectUpdateOptions): StartUpdateResult
   isUpdating(): boolean
   activeUpdateId(): string | null
 }
 
 interface UpdateState {
-  updateId: string
-  version: string
-  from: string
-  to: string
-  phase: UpdatePhase
-  finished: boolean
-  direct?: BrokerDirectUpdateBody
+  updateId: string; version: string; from: string; to: string; phase: UpdatePhase; finished: boolean
+  direct?: BrokerDirectUpdateBody; deferIfHostBusy?: boolean; onDeferred?: (reason: string) => void
 }
 
 /** 版本号进入目录名与 URL，只允许安全字符，杜绝 `..`/路径分隔符。 */
@@ -442,30 +443,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
       sig: downloaded.sig,
       trustedKeys,
     })
-    if (!verified.ok) {
-      throw new UpdateStepError(
-        'verifying',
-        `artifact verification failed: ${verified.error.code}: ${verified.error.message}`,
-      )
-    }
-    if (artifactKindOfName(verified.manifest.name) !== 'broker') {
-      throw new UpdateStepError(
-        'verifying',
-        `manifest kind ${verified.manifest.name} is not a broker artifact`,
-      )
-    }
-    if (verified.manifest.version !== state.version) {
-      throw new UpdateStepError(
-        'verifying',
-        `manifest version ${verified.manifest.version} does not match requested ${state.version}`,
-      )
-    }
-    if (verified.manifest.platform !== localPlatform) {
-      throw new UpdateStepError(
-        'verifying',
-        `manifest platform ${verified.manifest.platform} does not match local platform ${localPlatform}`,
-      )
-    }
+    if (!verified.ok) throw new UpdateStepError('verifying', `artifact verification failed: ${verified.error.code}: ${verified.error.message}`)
+    if (artifactKindOfName(verified.manifest.name) !== 'broker') throw new UpdateStepError('verifying', `manifest kind ${verified.manifest.name} is not a broker artifact`)
+    if (verified.manifest.version !== state.version) throw new UpdateStepError('verifying', `manifest version ${verified.manifest.version} does not match requested ${state.version}`)
+    if (verified.manifest.platform !== localPlatform) throw new UpdateStepError('verifying', `manifest platform ${verified.manifest.platform} does not match local platform ${localPlatform}`)
 
     const relRoot = releasesDir(options.root)
     const target = join(relRoot, state.version)
@@ -553,6 +534,18 @@ export function createUpdater(options: UpdaterOptions): Updater {
     await hostDrain
   }
 
+  async function defer(state: UpdateState, reason: string): Promise<void> {
+    if (state.finished) return
+    state.finished = true; current = null
+    logger.info(`update ${state.updateId} deferred before drain: ${reason}`)
+    await cleanupDownloads(state); clearPreparedTxn(state)
+    try { state.onDeferred?.(reason) } catch (error) { logger.warn(`onDeferred callback failed: ${describeError(error)}`) }
+  }
+
+  function isHostAgentBusy(): boolean {
+    return options.hostAgent?.isBusy?.() === true || (options.hostAgent?.activeCount() ?? 0) > 0
+  }
+
   async function run(state: UpdateState): Promise<void> {
     try {
       state.phase = 'downloading'
@@ -562,6 +555,11 @@ export function createUpdater(options: UpdaterOptions): Updater {
       state.phase = 'verifying'
       await verifyAndExtract(state, downloaded)
       progress(state, 'verifying')
+
+      if (state.deferIfHostBusy === true && isHostAgentBusy()) {
+        await defer(state, 'host_agent_busy')
+        return
+      }
 
       await drain(state)
 
@@ -595,22 +593,15 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
   }
 
-  function startWithState(
-    input: StartUpdateInput,
-    direct?: BrokerDirectUpdateBody,
-  ): StartUpdateResult {
+  function startWithState(input: StartUpdateInput, direct?: BrokerDirectUpdateBody, directOpts?: StartDirectUpdateOptions): StartUpdateResult {
     if (current !== null) {
       if (!current.finished && current.updateId === input.updateId) return 'duplicate'
       throw new UpdateInProgressError(current.updateId)
     }
-    if (!VERSION_PATTERN.test(input.version)) {
-      throw new UpdateInvalidError(`invalid update version: ${input.version}`)
-    }
+    if (!VERSION_PATTERN.test(input.version)) throw new UpdateInvalidError(`invalid update version: ${input.version}`)
     try {
       const existingTxn = readTxn(options.root)
-      if (existingTxn !== null && isInFlightTxnPhase(existingTxn.phase)) {
-        throw new UpdateInProgressError(existingTxn.txnId)
-      }
+      if (existingTxn !== null && isInFlightTxnPhase(existingTxn.phase)) throw new UpdateInProgressError(existingTxn.txnId)
     } catch (error) {
       if (error instanceof UpdateInProgressError) throw error
       throw new UpdateInvalidError(`cannot read update transaction: ${describeError(error)}`)
@@ -621,12 +612,11 @@ export function createUpdater(options: UpdaterOptions): Updater {
     const state: UpdateState = {
       updateId: input.updateId, version: input.version, from, to, phase: 'prepared', finished: false,
       ...(direct !== undefined ? { direct } : {}),
+      ...(directOpts?.deferIfHostBusy === true ? { deferIfHostBusy: true } : {}),
+      ...(directOpts?.onDeferred !== undefined ? { onDeferred: directOpts.onDeferred } : {}),
     }
     try {
-      prepareSwitch({
-        root: options.root, from, to, txnId: input.updateId,
-        meta: { updateId: input.updateId, version: input.version },
-      })
+      prepareSwitch({ root: options.root, from, to, txnId: input.updateId, meta: { updateId: input.updateId, version: input.version } })
     } catch (error) {
       if (error instanceof TxnInProgressError) throw new UpdateInProgressError(error.existing.txnId)
       throw new UpdateInvalidError(`cannot prepare update transaction: ${describeError(error)}`)
@@ -638,7 +628,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
 
   return {
     start: input => startWithState(input),
-    startDirect: input => startWithState({ updateId: input.updateId, version: input.version }, input),
+    startDirect: (input, opts) => startWithState({ updateId: input.updateId, version: input.version }, input, opts),
     isUpdating: () => current !== null && !current.finished,
     activeUpdateId: () => (current !== null && !current.finished ? current.updateId : null),
   }

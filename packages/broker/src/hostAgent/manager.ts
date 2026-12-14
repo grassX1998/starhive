@@ -109,7 +109,7 @@ export class HostAgentManager {
   private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
   private readonly stateBroadcaster: CoalescedBroadcaster
   private abortGeneration = 0
-  private activeTurnPromise: Promise<unknown> | null = null
+  private activeTurnPromise: Promise<unknown> | null = null; private readonly activeRunPromises = new Set<Promise<unknown>>(); private readonly inflightSends = new Set<Promise<unknown>>()
   private readonly now: () => Date
   private readonly logger: Logger
 
@@ -165,7 +165,7 @@ export class HostAgentManager {
       appendAssistantSegment: (_s, segment) => appendDeviceAssistantSegment(this.helperDeps(), segment),
       launchUserTurn: (_s, text, seq, attachments, replyTo) => { this.pendingSeqs.add(DEVICE_HOST_ID, seq); this.fireUserTurn(text, seq, attachments, replyTo) },
       isStopped: () => this.stopped,
-      isDraining: () => this.lifecycle.draining,
+      isDraining: () => this.lifecycle.draining, deferPendingTurn: (_s, text, seq) => this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() }),
       logWarning: message => this.logger.warn(message),
     })
     this.lifecycle = new HostAgentLifecycle({
@@ -188,7 +188,7 @@ export class HostAgentManager {
       resumeInterruptedTurn: async cp => { await this.runTurn({ origin: cp.origin, payloadText: cp.payloadText, currentSeq: cp.currentSeq, resumeFrom: cp }) },
       runPendingTurn: async p => { await this.runTurn({ origin: p.origin, payloadText: p.payloadText, currentSeq: p.currentSeq }) },
       republishEvent: ev => this.publishControlEvent(ev),
-      getActivePromises: () => (this.activeTurnPromise !== null ? [this.activeTurnPromise] : []),
+      getActivePromises: () => [...this.inflightSends, ...this.activeRunPromises],
       abortAllActive: () => { for (const ctrl of this.activeAborts.values()) ctrl.abort() },
       onFlushQueuesForDrain: () => {
         for (const entry of this.queues.drainPendingForShutdown(DEVICE_HOST_SCOPE)) {
@@ -205,10 +205,9 @@ export class HostAgentManager {
   }
 
   private get stopped(): boolean { return this.lifecycle.stopped }
-  private isHostBusy(): boolean {
-    return this.turnStates.get(DEVICE_HOST_ID) === 'running' || this.activeTurnPromise !== null || this.pendingSeqs.has(DEVICE_HOST_ID) || this.queues.isBusy(DEVICE_HOST_SCOPE)
-  }
-  activeTurnCount(): number { return this.activeTurnPromise !== null ? 1 : 0 }
+  private isHostBusy(): boolean { return this.turnStates.get(DEVICE_HOST_ID) === 'running' || this.activeTurnPromise !== null || this.activeRunPromises.size > 0 || this.inflightSends.size > 0 || this.pendingSeqs.has(DEVICE_HOST_ID) || this.queues.isBusy(DEVICE_HOST_SCOPE) || this.queues.hasPending(DEVICE_HOST_SCOPE) }
+  isBusy(): boolean { return this.isHostBusy() }
+  activeTurnCount(): number { return this.activeRunPromises.size + this.inflightSends.size }
   isDraining(): boolean { return this.lifecycle.draining }
   start(): void { this.lifecycle.start(); this.triggers.start(); void this.cronRecycler.scanPendingOnStart().catch(() => undefined) }
   attachRemotePool(): void { this.remote.tracker.ensureAttached() }
@@ -300,41 +299,43 @@ export class HostAgentManager {
     return { hostId: DEVICE_HOST_ID, entries: page.entries, hasMore: page.hasMore }
   }
 
+  private trackInflightSend<T>(fn: () => Promise<T>): Promise<T> { const p = fn(); this.inflightSends.add(p); p.then(() => { this.inflightSends.delete(p) }, () => { this.inflightSends.delete(p) }); return p }
   private async enqueueUserEntry(
     scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, broadcastReplied = false,
   ): Promise<{ seq: number; validated?: readonly ChatAttachment[] }> {
     this.assertManagedScope(scopeInput)
     const validated = await validateHostAttachments(attachments)
+    if (this.stopped) throw new Error('HostAgentManager 已停止')
     const seq = appendDeviceQueueUserEntry(this.helperDeps(), text, validated, replyTo, broadcastReplied)
     this.pendingSeqs.add(DEVICE_HOST_ID, seq)
     return { seq, ...(validated !== undefined ? { validated } : {}) }
   }
 
-  async sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; onCompleted?: (res: { ok: boolean; text: string }) => void }): Promise<HostAgentSendResponse> {
-    if (this.stopped) throw new Error('HostAgentManager 已停止')
-    this.idleCompressor.cancel()
-    const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
-    if (this.lifecycle.draining) {
-      this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
-      this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+  sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; onCompleted?: (res: { ok: boolean; text: string }) => void }): Promise<HostAgentSendResponse> {
+    return this.trackInflightSend(async () => {
+      if (this.stopped) throw new Error('HostAgentManager 已停止')
+      this.idleCompressor.cancel()
+      const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, true)
+      if (this.lifecycle.draining) {
+        this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
+        this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+        return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
+      }
+      this.fireUserTurn(text, seq, validated, replyTo, opts)
       return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
-    }
-    this.fireUserTurn(text, seq, validated, replyTo, opts)
-    return { hostId: DEVICE_HOST_ID, acceptedSeq: seq }
+    })
   }
 
   /** 同步执行一轮用户对话并返回结构化结果（供集成测试与内部调用使用）。 */
-  async sendUserMessageAndWait(
-    scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext,
-    opts?: { isRemoteDelegatedTurn?: boolean },
-  ): Promise<{ ok: boolean; text: string }> {
+  async sendUserMessageAndWait(scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean }): Promise<{ ok: boolean; text: string }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     if (parentSignal?.aborted) return { ok: false, text: '（已中止）' }
     this.idleCompressor.cancel()
-    const { seq, validated } = await this.enqueueUserEntry(scopeInput, text, attachments, replyTo, false)
+    const prepared = await this.trackInflightSend(async () => (this.stopped ? null : this.enqueueUserEntry(scopeInput, text, attachments, replyTo, false)))
+    if (prepared === null || this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
+    const { seq, validated } = prepared
     if (this.lifecycle.draining && parentSignal === undefined) {
-      this.pendingSeqs.remove(DEVICE_HOST_ID, seq)
-      this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
+      this.pendingSeqs.remove(DEVICE_HOST_ID, seq); this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
       return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
     }
     return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) })
@@ -348,12 +349,15 @@ export class HostAgentManager {
     }).then(res => opts?.onCompleted?.(res)).catch(error => { this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`); opts?.onCompleted?.({ ok: false, text: error instanceof Error ? error.message : String(error) }) })
   }
 
-  async sendUserMessageWithDelivery(scopeInput: HostAgentScope, input: HostSendQueueInput): Promise<HostAgentSendResponse> {
-    if (this.stopped) throw new Error('HostAgentManager 已停止')
-    this.assertManagedScope(scopeInput)
-    this.idleCompressor.cancel()
-    const validated = await validateHostAttachments(input.attachments)
-    return this.queues.submit(DEVICE_HOST_SCOPE, { ...input, ...(validated !== undefined ? { attachments: validated } : {}) })
+  sendUserMessageWithDelivery(scopeInput: HostAgentScope, input: HostSendQueueInput): Promise<HostAgentSendResponse> {
+    return this.trackInflightSend(async () => {
+      if (this.stopped) throw new Error('HostAgentManager 已停止')
+      this.assertManagedScope(scopeInput)
+      this.idleCompressor.cancel()
+      const validated = await validateHostAttachments(input.attachments)
+      if (this.stopped) throw new Error('HostAgentManager 已停止')
+      return this.queues.submit(DEVICE_HOST_SCOPE, { ...input, ...(validated !== undefined ? { attachments: validated } : {}) })
+    })
   }
 
   abortTurn(scopeInput: HostAgentScope): void {
@@ -527,17 +531,12 @@ export class HostAgentManager {
     }
   }
 
-  private async runTurn(input: {
-    origin: HostTurnOrigin
-    payloadText: string
-    currentSeq: number
-    parentSignal?: AbortSignal
-    attachments?: readonly ChatAttachment[]
-    replyTo?: HostAgentReplyContext
-    triggerEvents?: readonly HostControlEvent[]
-    resumeFrom?: HostTurnCheckpoint
-    isRemoteDelegatedTurn?: boolean
-  }): Promise<{ ok: boolean; text: string }> {
+  private runTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean }): Promise<{ ok: boolean; text: string }> {
+    let selfRef: Promise<unknown> | null = null
+    const p = this.executeRunTurn(input, () => { if (selfRef !== null) this.activeRunPromises.delete(selfRef) })
+    selfRef = p; this.activeRunPromises.add(p); p.then(() => { this.activeRunPromises.delete(p) }, () => { this.activeRunPromises.delete(p) }); return p
+  }
+  private async executeRunTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean }, onSettled: () => void): Promise<{ ok: boolean; text: string }> {
     const turnGen = this.abortGeneration
     let aborted = false
     let ok = false
@@ -624,6 +623,7 @@ export class HostAgentManager {
       this.lifecycle.untrackQueued(DEVICE_HOST_ID, input.currentSeq)
       this.pendingSeqs.remove(DEVICE_HOST_ID, input.currentSeq)
       this.queues.turnFinished(DEVICE_HOST_SCOPE, input.origin, ok)
+      onSettled()
       if (!aborted && this.abortGeneration === turnGen && !this.queues.isBusy(DEVICE_HOST_SCOPE)) {
         this.eventBus.notifyIdle(DEVICE_HOST_ID)
         if (!this.isHostBusy()) this.idleCompressor.schedule()

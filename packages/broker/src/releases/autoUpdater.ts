@@ -35,6 +35,10 @@ export interface BrokerAutoUpdateControllerOptions {
   staggerDelayMs?: number
   /** 因并发上限延后派发后，自动检查下一批次的间隔毫秒数（默认 15s）。 */
   batchRetryDelayMs?: number
+  /** 判断本机 Host Agent / Scenario Bot 是否正忙（流式回复或有待处理消息）；为 true 时推迟本机自动更新。 */
+  isSelfBusy?: () => boolean
+  /** 本机因 Host Agent 忙碌推迟自动更新后的复查间隔毫秒数（默认 15s）。 */
+  busyRetryDelayMs?: number
   logger?: Logger
 }
 
@@ -74,11 +78,14 @@ export class BrokerAutoUpdateController {
   private readonly maxConcurrentDispatches: number
   private readonly staggerDelayMs: number
   private readonly batchRetryDelayMs: number
+  private readonly isSelfBusy: () => boolean
+  private readonly busyRetryDelayMs: number
   private readonly logger: Logger
   private readonly unsubscribers: Array<() => void> = []
   private readonly peerCooldownUntil = new Map<string, number>()
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
   private batchRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private busyRetryTimer: ReturnType<typeof setTimeout> | null = null
   private confirmRetryCount = 0
   private closing = false
   private inflight: Promise<void> | null = null
@@ -100,6 +107,8 @@ export class BrokerAutoUpdateController {
     this.maxConcurrentDispatches = Math.max(1, options.maxConcurrentDispatches ?? 3)
     this.staggerDelayMs = Math.max(0, options.staggerDelayMs ?? 3_000)
     this.batchRetryDelayMs = Math.max(10, options.batchRetryDelayMs ?? 15_000)
+    this.isSelfBusy = options.isSelfBusy ?? (() => false)
+    this.busyRetryDelayMs = Math.max(10, options.busyRetryDelayMs ?? 15_000)
     this.logger = options.logger ?? silentLogger
 
     const selfSummary = this.getSelfSummary()
@@ -168,6 +177,7 @@ export class BrokerAutoUpdateController {
     const activeTargets = this.collectActiveUpdateTargets()
     let dispatchedInBatch = 0
     let deferredDueToConcurrency = false
+    let deferredDueToBusy = false
 
     const waitStaggerIfNeeded = async (): Promise<boolean> => {
       if (dispatchedInBatch === 0 || this.staggerDelayMs <= 0) return !this.closing
@@ -208,14 +218,26 @@ export class BrokerAutoUpdateController {
     // 2. 评估本机节点自主热更新（任意节点独立自治，不依赖中心或 Web UI）。
     if (this.closing) return
     if (this.isSelfEligible(policy.devices[this.selfDeviceId] === true)) {
-      if (activeTargets.size >= this.maxConcurrentDispatches) {
+      if (this.isSelfBusy()) {
+        this.logger.info(
+          `auto-update (${reason}): deferring self update while Host Agent is busy`,
+        )
+        deferredDueToBusy = true
+      } else if (activeTargets.size >= this.maxConcurrentDispatches) {
         deferredDueToConcurrency = true
       } else {
         if (!(await waitStaggerIfNeeded())) return
-        const started = this.tryUpdateSelf(policy.devices[this.selfDeviceId] === true, transport, reason)
-        if (started) {
-          activeTargets.add(this.selfDeviceId)
-          dispatchedInBatch += 1
+        if (this.isSelfBusy()) {
+          this.logger.info(
+            `auto-update (${reason}): deferring self update after stagger while Host Agent is busy`,
+          )
+          deferredDueToBusy = true
+        } else {
+          const started = this.tryUpdateSelf(policy.devices[this.selfDeviceId] === true, transport, reason)
+          if (started) {
+            activeTargets.add(this.selfDeviceId)
+            dispatchedInBatch += 1
+          }
         }
       }
     }
@@ -224,6 +246,11 @@ export class BrokerAutoUpdateController {
       this.scheduleBatchRetry()
     } else {
       this.clearBatchRetryTimer()
+    }
+    if (deferredDueToBusy) {
+      this.scheduleBusyRetry()
+    } else if (!this.isSelfBusy()) {
+      this.clearBusyRetryTimer()
     }
   }
 
@@ -374,10 +401,23 @@ export class BrokerAutoUpdateController {
         `auto-update (${reason}): starting self update ${this.selfDeviceId} (${self.hostname}) ${self.version} -> ${resolved.version}`,
       )
       this.directReleases.recordSelfAttempt(this.selfDeviceId, resolved.version)
-      this.updater.startDirect({
-        updateId: record.updateId,
-        ...resolved,
-      })
+      this.updater.startDirect(
+        {
+          updateId: record.updateId,
+          ...resolved,
+        },
+        {
+          deferIfHostBusy: true,
+          onDeferred: deferReason => {
+            this.directReleases.clearSelfAttempt(this.selfDeviceId)
+            this.directReleases.discardUpdate(record.updateId)
+            this.logger.info(
+              `auto-update (${reason}): deferred self update -> ${resolved.version} (${deferReason}); will retry when idle`,
+            )
+            this.scheduleBusyRetry()
+          },
+        },
+      )
       this.confirmRetryCount = 0
       this.clearConfirmRetryTimer()
       return true
@@ -400,6 +440,22 @@ export class BrokerAutoUpdateController {
       )
       return false
     }
+  }
+
+  private clearBusyRetryTimer(): void {
+    if (this.busyRetryTimer !== null) {
+      clearTimeout(this.busyRetryTimer)
+      this.busyRetryTimer = null
+    }
+  }
+
+  private scheduleBusyRetry(): void {
+    if (this.closing || this.busyRetryTimer !== null) return
+    this.busyRetryTimer = setTimeout(() => {
+      this.busyRetryTimer = null
+      this.scheduleEvaluate('post_busy')
+    }, this.busyRetryDelayMs)
+    this.busyRetryTimer.unref?.()
   }
 
   private clearBatchRetryTimer(): void {
@@ -448,6 +504,7 @@ export class BrokerAutoUpdateController {
     this.closing = true
     this.clearConfirmRetryTimer()
     this.clearBatchRetryTimer()
+    this.clearBusyRetryTimer()
     while (this.unsubscribers.length > 0) {
       this.unsubscribers.pop()?.()
     }

@@ -394,6 +394,128 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     expect(readlinkSync(join(root, 'current'))).toBe('releases/0.30.0')
   })
 
+  it.each([
+    {
+      name: 'defers self auto-update while Host Agent is busy and resumes automatically once idle',
+      initialBusy: true,
+      flipBusyOnFirstDownload: false,
+    },
+    {
+      name: 'defers self auto-update before drain when Host Agent becomes busy during download/verify, then completes once idle',
+      initialBusy: false,
+      flipBusyOnFirstDownload: true,
+    },
+  ])('$name', async ({ initialBusy, flipBusyOnFirstDownload }) => {
+    const hostPlatform = normalizePlatform(process.platform, process.arch)!
+    const root = mkdtempSync(join(tmpdir(), 'starhive-auto-busy-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+    await addTrustKey(root, publicKey.export({ type: 'spki', format: 'pem' }).toString())
+    mkdirSync(join(root, 'releases', '0.29.0'), { recursive: true })
+    writeFileSync(join(root, 'releases', '0.29.0', 'main.mjs'), 'export {}\n')
+    symlinkSync('releases/0.29.0', join(root, 'current'))
+    const rel = await createSignedBrokerRelease({ version: '0.30.0', platform: hostPlatform, privateKey })
+
+    let hostBusy = initialBusy
+    let tgzRequests = 0
+    const server = await startServer((req, res) => {
+      if (req.url?.startsWith('/repos/org/starhive/releases')) {
+        res.setHeader('content-type', 'application/json')
+        res.end(
+          JSON.stringify([
+            {
+              tag_name: 'v0.30.0',
+              name: 'v0.30.0',
+              body: 'auto update busy guard test',
+              html_url: 'https://github.com/org/starhive/releases/tag/v0.30.0',
+              prerelease: false,
+              draft: false,
+              published_at: '2026-12-03T08:00:00Z',
+              assets: [
+                { name: `starhive-broker-0.30.0-${hostPlatform}.tgz`, url: `${server.url}/dl/broker.tgz`, browser_download_url: `${server.url}/dl/broker.tgz`, size: rel.tgzBuf.byteLength },
+                { name: `starhive-broker-0.30.0-${hostPlatform}.manifest.json`, url: `${server.url}/dl/broker.manifest.json`, browser_download_url: `${server.url}/dl/broker.manifest.json`, size: rel.manifestBytes.byteLength },
+                { name: `starhive-broker-0.30.0-${hostPlatform}.manifest.sig`, url: `${server.url}/dl/broker.manifest.sig`, browser_download_url: `${server.url}/dl/broker.manifest.sig`, size: rel.sigBase64.length },
+              ],
+            },
+          ]),
+        )
+        return
+      }
+      if (req.url === '/dl/broker.tgz') {
+        tgzRequests += 1
+        if (flipBusyOnFirstDownload && tgzRequests === 1) hostBusy = true
+        return res.end(rel.tgzBuf)
+      }
+      if (req.url === '/dl/broker.manifest.json') return res.end(rel.manifestBytes)
+      if (req.url === '/dl/broker.manifest.sig') return res.end(rel.sigBase64)
+      res.statusCode = 404
+      res.end('not found')
+    })
+
+    const svc = new BrokerDirectReleaseService({ root, logger: silentLogger })
+    cleanups.push(() => svc.stop())
+    await svc.updateSource({ repo: 'org/starhive', apiBaseUrl: server.url, enabled: true })
+    await svc.setAutoUpdate('dev-busy', true)
+
+    let drainCalled = 0
+    let failedEvents = 0
+    let exitCode: number | null = null
+    const updater = createUpdater({
+      root,
+      gatewayUrl: '',
+      credentials: { deviceId: 'dev-busy', deviceSecret: 'sec' },
+      platform: hostPlatform,
+      send: {
+        progress: body => { svc.handleUpdateProgress('dev-busy', body) },
+        failed: body => {
+          failedEvents += 1
+          svc.handleUpdateFailed('dev-busy', body)
+        },
+      },
+      exec: { activeCount: () => 0, killAll: () => {} },
+      terminal: { closeAll: () => {} },
+      hostAgent: {
+        activeCount: () => (hostBusy ? 1 : 0),
+        isBusy: () => hostBusy,
+        drainAndFreeze: async () => { drainCalled += 1 },
+      },
+      timeouts: { flushMs: 1 },
+      exit: code => { exitCode = code },
+      logger: silentLogger,
+    })
+
+    const controller = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-busy',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-busy', version: '0.29.0' }),
+      directReleases: svc,
+      updater,
+      isSelfBusy: () => hostBusy,
+      busyRetryDelayMs: 25,
+      logger: silentLogger,
+    })
+    cleanups.push(() => controller.close())
+
+    await svc.sync()
+    if (flipBusyOnFirstDownload) {
+      await waitFor(() => tgzRequests === 1 && !updater.isUpdating(), 5_000)
+    }
+    await new Promise(resolve => setTimeout(resolve, 60))
+
+    // Host Agent 活跃期间：不得进入 drain、不得发 update.failed、不得 exit(75)、不得跳过版本
+    expect(drainCalled).toBe(0)
+    expect(failedEvents).toBe(0)
+    expect(exitCode).toBeNull()
+    expect(svc.isVersionSkipped('dev-busy', '0.30.0')).toBe(false)
+    expect(readlinkSync(join(root, 'current'))).toBe('releases/0.29.0')
+
+    // Host Agent 变为空闲后自动复查并完成切换
+    hostBusy = false
+    await waitFor(() => exitCode === 75, 5_000)
+    expect(drainCalled).toBe(1)
+    expect(failedEvents).toBe(0)
+    expect(readlinkSync(join(root, 'current'))).toBe('releases/0.30.0')
+  })
+
   it('persists skipped versions across restarts after failed download or launcher rollback and resumes on newer version', async () => {
     const hostPlatform = normalizePlatform(process.platform, process.arch)!
     const root = mkdtempSync(join(tmpdir(), 'starhive-anti-loop-'))
@@ -493,7 +615,10 @@ describe('BrokerAutoUpdateController dual-mode execution & safety guards', () =>
     await svc1.sync({ force: true })
     await ctrl1.evaluate('newer')
     expect(startDirectSpy).toHaveBeenCalledTimes(1)
-    expect(startDirectSpy).toHaveBeenCalledWith(expect.objectContaining({ version: '0.30.1' }))
+    expect(startDirectSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ version: '0.30.1' }),
+      expect.objectContaining({ deferIfHostBusy: true }),
+    )
 
     // 模拟 0.30.1 下载失败后重启进程：新实例仍记住 0.30.1 失败并跳过
     const active = svc1.listUpdates({ target: 'dev-self' })[0]!
