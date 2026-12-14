@@ -216,13 +216,24 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
   it('initializes hidden device workspace idempotently without polluting LocalProjectsStore or projectOverviews', async () => {
     const brokerRoot = makeTempDir('starhive-broker-')
     const projects = new LocalProjectsStore(brokerRoot)
-    const git = createGitManager({ worktreesDir: join(brokerRoot, 'worktrees') })
+    const git = createGitManager({
+      worktreesDir: join(brokerRoot, 'worktrees'),
+      deniedRoots: [join(brokerRoot, 'state')],
+      allowedRoots: [deviceWorkspacePathFor(brokerRoot)],
+    })
 
     const ws = await ensureDeviceWorkspace(brokerRoot, git)
     expect(ws).toBe(deviceWorkspacePathFor(brokerRoot))
     expect(existsSync(join(ws, '.git'))).toBe(true)
     expect(existsSync(join(ws, 'README.md'))).toBe(true)
     expect(projects.list()).toHaveLength(0)
+
+    // 验证受控 device-workspace 在生产 deniedRoots 约束下可完成 worktree 创建与强制清理
+    const wt = await git.worktreeCreate({ root: ws, baseRef: 'HEAD', branch: 'task/dev-archive-check' })
+    expect(existsSync(wt.path)).toBe(true)
+    await git.worktreeRemove({ root: ws, path: wt.path, force: true })
+    await git.branchDelete({ root: ws, branch: wt.branch, force: true })
+    expect(existsSync(wt.path)).toBe(false)
 
     const nowIso = '2026-12-08T10:00:00.000Z'
     const meta: ChatMeta = {

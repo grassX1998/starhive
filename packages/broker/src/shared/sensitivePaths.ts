@@ -19,12 +19,32 @@ export function defaultSensitiveRoots(home: string, extra?: readonly string[]): 
   return [...new Set(roots)]
 }
 
+/** 默认受控的设备级隐藏系统工作区子目录名（`<brokerRoot>/state/device-workspace`）。 */
+export const DEVICE_WORKSPACE_DIR_NAME = 'device-workspace'
+
+/** 返回默认受控 Git 豁免白名单（默认 broker state 下的 `device-workspace` 及显式传入的受控目录）。 */
+export function defaultAllowedGitRoots(home: string, extra?: readonly string[]): string[] {
+  const roots = [
+    resolve(home, '.local', 'share', 'starhive-broker2', 'state', DEVICE_WORKSPACE_DIR_NAME),
+    ...(extra ?? []).filter(r => r.trim().length > 0).map(r => resolve(r)),
+  ]
+  return [...new Set(roots)]
+}
+
 /** 判断 candidate 是否等于 root 或位于 root 之内（Windows 大小写不敏感）。 */
 export function isInsideSensitiveRoot(root: string, candidate: string): boolean {
   const normRoot = process.platform === 'win32' ? root.toLowerCase() : root
   const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate
   const rel = relative(normRoot, normCandidate)
   return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function isSamePath(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+function isStrictSubpath(root: string, candidate: string): boolean {
+  return !isSamePath(root, candidate) && isInsideSensitiveRoot(root, candidate)
 }
 
 /** 异步解析路径的规范 realpath；若末尾段尚不存在，则回溯最近已存在祖先并拼接剩余段。 */
@@ -93,12 +113,41 @@ export function collectCanonicalSensitiveRootsSync(
 export interface AssertPathAllowedOptions {
   /** 是否同时禁止目标路径作为敏感根目录的祖先目录（防重命名/删除/git init 囊括敏感目录）。 */
   forbidAncestors?: boolean
+  /**
+   * 显式豁免的受控子目录白名单（例如 `<brokerRoot>/state/device-workspace`）。
+   * 仅当白名单路径为对应敏感根目录的严格子目录、自身无符号链接逃逸，
+   * 且目标路径的词法路径与 realpath 均位于白名单内时生效。
+   */
+  allowedRoots?: readonly string[]
   /** 自定义错误构造器（如 `FsError` / `GitError`）。 */
   createError?: (message: string) => Error
   /** 命中敏感目录内部时的错误文案。 */
   insideMessage?: string
   /** 命中敏感目录祖先时的错误文案。 */
   ancestorMessage?: string
+}
+
+interface ResolvedAllowedRoot {
+  lexical: string
+  canonical: string
+}
+
+async function resolveSafeAllowedRoots(
+  allowedRoots: readonly string[] | undefined,
+): Promise<ResolvedAllowedRoot[]> {
+  if (allowedRoots === undefined || allowedRoots.length === 0) return []
+  const resolved: ResolvedAllowedRoot[] = []
+  for (const raw of allowedRoots) {
+    if (raw.trim().length === 0) continue
+    const lexical = resolve(raw)
+    const canonical = await resolveWithNearestExistingRealpath(lexical)
+    const parentReal = await resolveWithNearestExistingRealpath(dirname(lexical))
+    const expectedCanonical = resolve(parentReal, basename(lexical))
+    // 若白名单目录本身被替换为指向其他位置的符号链接，拒绝豁免以防逃逸。
+    if (!isSamePath(canonical, expectedCanonical)) continue
+    resolved.push({ lexical, canonical })
+  }
+  return resolved
 }
 
 /**
@@ -118,18 +167,30 @@ export async function assertPathAllowed(
     ((message: string) => Object.assign(new Error(message), { code: 'UNAUTHORIZED' as const }))
   const insideMessage = opts?.insideMessage ?? '禁止访问受保护的系统敏感目录'
   const ancestorMessage = opts?.ancestorMessage ?? '禁止操作包含受保护系统敏感目录的祖先目录'
+  const safeAllowedRoots = await resolveSafeAllowedRoots(opts?.allowedRoots)
 
   for (const root of deniedRoots) {
-    if (isInsideSensitiveRoot(root, lexical) || isInsideSensitiveRoot(root, canonical)) {
-      throw createError(insideMessage)
-    }
     const rootReal = await resolveWithNearestExistingRealpath(root)
-    if (
-      rootReal !== root &&
-      (isInsideSensitiveRoot(rootReal, lexical) || isInsideSensitiveRoot(rootReal, canonical))
-    ) {
-      throw createError(insideMessage)
+    const insideDenied =
+      isInsideSensitiveRoot(root, lexical) ||
+      isInsideSensitiveRoot(root, canonical) ||
+      (rootReal !== root &&
+        (isInsideSensitiveRoot(rootReal, lexical) || isInsideSensitiveRoot(rootReal, canonical)))
+
+    if (insideDenied) {
+      const exempted = safeAllowedRoots.some(
+        allowed =>
+          isStrictSubpath(root, allowed.lexical) &&
+          isStrictSubpath(rootReal, allowed.canonical) &&
+          (isInsideSensitiveRoot(allowed.lexical, lexical) ||
+            isInsideSensitiveRoot(allowed.canonical, lexical)) &&
+          isInsideSensitiveRoot(allowed.canonical, canonical),
+      )
+      if (!exempted) {
+        throw createError(insideMessage)
+      }
     }
+
     if (
       forbidAncestors &&
       (isInsideSensitiveRoot(lexical, root) ||
