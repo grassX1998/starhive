@@ -50,7 +50,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
 
-    const tools = buildHostControlTools(scope, store, backend)
+    const tools = buildHostControlTools(scope, store, backend, { includeCronTools: true })
     const answerTool = tools.find(t => t.name === 'answer_task_decision')!
     const ctx = {
       hostId: 'project:demo',
@@ -294,7 +294,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
 
-    const tools = buildHostControlTools(scope, store, backend)
+    const tools = buildHostControlTools(scope, store, backend, { includeCronTools: true })
     const ctx = {
       hostId: 'project:app',
       scope,

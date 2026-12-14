@@ -74,6 +74,10 @@ export interface InboxHostAttentionItem {
   unconfirmedTasksCount: number
   updatedAtMs: number
   projectKey?: string
+  coveredChatKeys?: readonly string[]
+  scopeDeviceIds?: readonly string[]
+  scopeProjectKeys?: readonly string[]
+  clusterScope?: boolean
 }
 
 export type UnifiedAttentionItem =
@@ -294,9 +298,22 @@ export function selectUnifiedAttentionItems(options: {
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): UnifiedAttentionItem[] {
   const entries: UnifiedAttentionItem[] = []
+  const seenChatCoords = new Set<string>()
+  const waitingChats: Array<{ coord: string; deviceId: string; projectKey: string; weight: number }> = []
 
   for (const item of options.chatItems) {
     if (item.bucket !== 'attention') continue
+    const coord = `${item.device.deviceId}\u0000${item.chat.chatId}`
+    if (seenChatCoords.has(coord)) continue
+    seenChatCoords.add(coord)
+    if (item.attentionKind === 'waiting') {
+      waitingChats.push({
+        coord,
+        deviceId: item.device.deviceId,
+        projectKey: item.projectKey,
+        weight: Math.max(1, item.chat.pendingApprovals),
+      })
+    }
     const priority =
       item.attentionKind === 'waiting'
         ? 0
@@ -313,13 +330,26 @@ export function selectUnifiedAttentionItems(options: {
   }
 
   for (const hostAtt of options.pendingHostAttention ?? []) {
-    if (hostAtt.pendingDecisionsCount <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
+    let coveredDecisions = 0
+    if (hostAtt.pendingDecisionsCount > 0 && waitingChats.length > 0) {
+      for (const w of waitingChats) {
+        const matched =
+          hostAtt.coveredChatKeys !== undefined
+            ? hostAtt.coveredChatKeys.includes(w.coord)
+            : hostAtt.sourceKind === 'host'
+              ? hostAtt.projectKey !== undefined ? w.projectKey === hostAtt.projectKey : w.deviceId === hostAtt.targetId
+              : hostAtt.clusterScope === true || hostAtt.scopeProjectKeys?.includes(w.projectKey) === true || hostAtt.scopeDeviceIds?.includes(w.deviceId) === true
+        if (matched) coveredDecisions += w.weight
+      }
+    }
+    const remainingDecisions = Math.max(0, hostAtt.pendingDecisionsCount - coveredDecisions)
+    if (remainingDecisions <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
     entries.push({
       kind: 'host_attention',
       id: `host_att:${hostAtt.id}`,
-      priority: hostAtt.pendingDecisionsCount > 0 ? 0 : 3,
+      priority: remainingDecisions > 0 ? 0 : 3,
       updatedAtMs: hostAtt.updatedAtMs,
-      attention: hostAtt,
+      attention: remainingDecisions === hostAtt.pendingDecisionsCount ? hostAtt : { ...hostAtt, pendingDecisionsCount: remainingDecisions },
     })
   }
 

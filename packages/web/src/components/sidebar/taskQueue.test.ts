@@ -5,9 +5,12 @@ import { projectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { makeDevice } from '../../test/fixtures'
 import {
+  buildAttentionNotification,
   mergeCategoryNotifications,
   notificationCategoryOf,
+  pickNextAttentionItem,
 } from '../../hooks/useAttentionNotifications'
+import { collectPendingHostAttention } from '../../hooks/useWorkspaceViewModel'
 import {
   countBadgeAttentionItems,
   selectSidebarTaskQueue,
@@ -479,5 +482,157 @@ describe('selectSidebarTaskQueue', () => {
     ])
     expect(merged.title).toContain('新增 2 项')
     expect(merged.body).toContain('待审批 · 任务 A')
+  })
+
+  it('同一待拍板任务在 chat:waiting 与 Host/Bot host_attention 中按归属去重，1 个待拍板 = 1 条 Inbox = 1 个角标', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const k1 = projectKey('dev-1', '/work/starhive')
+    const proj = makeProject('dev-1', '/work/starhive')
+    const groups: DeviceGroups[] = [
+      { device: dev, groups: [{ key: k1, path: '/work/starhive', project: proj, sessions: [] }], loose: [], suggestions: [] },
+    ]
+    const hostAtt = collectPendingHostAttention({
+      devices: [dev],
+      projects: [proj],
+      hostAgentsByDevice: {
+        'dev-1': [
+          {
+            hostId: 'device',
+            scope: { kind: 'device' },
+            title: 'alpha',
+            turnState: 'idle',
+            modelSelection: {},
+            activeTasksCount: 1,
+            pendingDecisionsCount: 1,
+            unconfirmedTasksCount: 0,
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+            compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
+            lastSeq: 1,
+            updatedAt: '2026-11-27T01:00:00Z',
+          },
+          {
+            hostId: 'project:/work/starhive',
+            scope: { kind: 'project', projectPath: '/work/starhive' },
+            title: 'starhive',
+            turnState: 'idle',
+            modelSelection: {},
+            activeTasksCount: 1,
+            pendingDecisionsCount: 1,
+            unconfirmedTasksCount: 1,
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+            compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
+            lastSeq: 1,
+            updatedAt: '2026-11-27T01:00:00Z',
+          },
+        ],
+      },
+      bots: [
+        {
+          id: 'bot:scn-1',
+          kind: 'scenario',
+          name: '发布管家',
+          description: '发布流程管家',
+          personaPrompt: '',
+          hostDeviceId: 'dev-1',
+          scope: { mode: 'cluster' },
+          attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
+          createdAt: 1000,
+          updatedAt: 2000,
+        },
+      ],
+      botSummaries: {
+        'bot:scn-1': {
+          hostId: 'bot:scn-1',
+          scope: { kind: 'device' },
+          title: '发布管家',
+          turnState: 'idle',
+          modelSelection: {},
+          activeTasksCount: 1,
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
+          lastSeq: 1,
+          updatedAt: '2026-11-27T01:00:00Z',
+        },
+      },
+    })
+
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [k1]: [makeChat({ chatId: 't-wait', pendingApprovals: 1, updatedAt: '2026-11-27T01:00:00Z' })],
+      },
+      pendingHostAttention: hostAtt,
+    })
+
+    // device host 与 cluster bot 的待拍板均被 chat:waiting 覆盖去重；project host 剩余 1 项待确认汇报（非待拍板，不触发重复 OS 通知）
+    expect(res.unifiedAttention.map(e => e.id)).toEqual([
+      `chat:${k1}\u0000t-wait`,
+      'host_att:host:dev-1:project:/work/starhive',
+    ])
+    const keptHost = res.unifiedAttention[1]!
+    expect(keptHost.kind).toBe('host_attention')
+    if (keptHost.kind === 'host_attention') {
+      expect(keptHost.attention.pendingDecisionsCount).toBe(0)
+      expect(keptHost.attention.unconfirmedTasksCount).toBe(1)
+    }
+    expect(notificationCategoryOf(res.unifiedAttention[0]!)).toBe('chat:waiting')
+    expect(notificationCategoryOf(keptHost)).toBeNull()
+    expect(buildAttentionNotification(keptHost)).toBeNull()
+  })
+
+  it('Scenario Bot 通知负载使用 { kind: "bot", botId }，且 Alt+A 解决榜首后不跳过新榜首', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const res = selectSidebarTaskQueue({
+      groups: [{ device: dev, groups: [], loose: [], suggestions: [] }],
+      scope: 'tasks',
+      pendingHostAttention: [
+        {
+          id: 'bot:scn-1',
+          sourceKind: 'bot',
+          targetId: 'scn-1',
+          label: '发布管家',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 3000,
+        },
+        {
+          id: 'bot:scn-2',
+          sourceKind: 'bot',
+          targetId: 'scn-2',
+          label: '巡检管家',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 2000,
+        },
+        {
+          id: 'bot:scn-3',
+          sourceKind: 'bot',
+          targetId: 'scn-3',
+          label: '安全管家',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 1000,
+        },
+      ],
+    })
+
+    const [a, b, c] = res.unifiedAttention
+    expect(buildAttentionNotification(a!)?.target).toEqual({ kind: 'bot', botId: 'scn-1' })
+
+    // 首次跳转 -> A；若 A 正在激活，优先跳过 A 命中未激活最高优 B
+    expect(pickNextAttentionItem([a!, b!, c!], null, null)?.id).toBe(a!.id)
+    expect(pickNextAttentionItem([a!, b!, c!], null, a!.id)?.id).toBe(b!.id)
+    // 访问 A 后解决 A（列表变为 [B, C]），下一次 Alt+A 命中新榜首 B 而非跳过到 C
+    expect(pickNextAttentionItem([b!, c!], a!.id, null)?.id).toBe(b!.id)
+    // 未解决时按 lastVisitedId 顺延循环：A -> B -> C -> A
+    expect(pickNextAttentionItem([a!, b!, c!], a!.id, null)?.id).toBe(b!.id)
+    expect(pickNextAttentionItem([a!, b!, c!], b!.id, null)?.id).toBe(c!.id)
+    expect(pickNextAttentionItem([a!, b!, c!], c!.id, null)?.id).toBe(a!.id)
   })
 })

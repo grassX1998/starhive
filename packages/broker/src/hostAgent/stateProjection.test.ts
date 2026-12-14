@@ -56,6 +56,22 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(prefixAfter).toBe(prefixBefore)
     expect(prefixAfter).not.toContain('完成缓存前缀稳定性优化')
     expect(prefixAfter).not.toContain('已归档里程碑')
+    expect(prefixAfter).toContain('你是 Starhive 单机 Host Agent')
+
+    const metaBotPrefix = buildLayer0SystemPrefix({
+      scope,
+      memory: '',
+      botContext: {
+        id: 'bot:starhive',
+        kind: 'starhive',
+        name: 'Starhive',
+        description: '全集群治理',
+        personaPrompt: '',
+      },
+    })
+    expect(metaBotPrefix).toContain('你是 Starhive 创世总控 Meta-Bot「Starhive」')
+    expect(metaBotPrefix).not.toContain('单机 Host Agent')
+    expect(metaBotPrefix).not.toContain('统一管理本机托管项目')
 
     const layer2 = renderLayer2LiveStateBoard({
       board: makeBoard(),
