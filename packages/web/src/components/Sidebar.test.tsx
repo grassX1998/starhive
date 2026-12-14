@@ -659,9 +659,10 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(starhiveBadge.className).toContain('run')
     expect(starhiveBadge.querySelector('.hq-pulse-dot')).not.toBeNull()
 
-    // 2. 研发 Bot：3 托管中（运行态）且叠加「需拍板 1」警告数字徽标
+    // 2. 研发 Bot：3 托管中（运行态）且叠加「需拍板 1」警告数字徽标，单行状态槽位严格 <= 2
     const runCard = within(botQueue).getByTestId(`bot-queue-item-${runBot.id}`)
     expect(runCard.querySelector('.hq-pills')).toBeNull()
+    expect(within(runCard).getByTestId(`bot-status-slots-${runBot.id}`).children.length).toBeLessThanOrEqual(2)
     expect(within(runCard).getByLabelText('需拍板 1')).toHaveTextContent('1')
     const runBadge = within(runCard).getByTestId(`bot-managed-tasks-${runBot.id}`)
     expect(runBadge).toHaveTextContent('3')

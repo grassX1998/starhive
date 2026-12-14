@@ -558,6 +558,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     })
 
     const onOpenProjectChat = vi.fn()
+    const onToast = vi.fn()
     const allProjects: Project[] = [
       ...PROJECTS,
       { deviceId: 'dev-2', path: '/srv/api', addedAt: '2026-12-04T08:00:00.000Z' },
@@ -573,7 +574,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
         onShowSidebar={vi.fn()}
         onOpenUpdates={vi.fn()}
         onOpenProjectChat={onOpenProjectChat}
-        onToast={vi.fn()}
+        onToast={onToast}
       />,
     )
 
@@ -589,9 +590,13 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     expect(screen.getByTestId('host-control-task-remote-rem-task-1').textContent).toContain('[VM-0-5-ubuntu]')
     expect(screen.getByTestId('decision-remote-badge-rem-task-1').textContent).toContain('[VM-0-5-ubuntu]')
 
-    // 3. 点击引用回复 -> 回复横幅携带 [VM-0-5-ubuntu]
+    // 3. 任务卡收敛为 1 个主动作按钮（去拍板）+ 次级菜单；通过次级菜单触发引用回复 -> 回复横幅携带 [VM-0-5-ubuntu]
     const taskRow = screen.getByTestId('host-control-task-rem-task-1')
-    fireEvent.click(within(taskRow).getByRole('button', { name: '引用回复' }))
+    const taskActs = within(taskRow).getByTestId('host-control-task-acts-rem-task-1')
+    expect(within(taskActs).getAllByRole('button')).toHaveLength(2)
+    expect(within(taskActs).getByRole('button', { name: '去拍板' })).toBeTruthy()
+    fireEvent.click(within(taskRow).getByTestId('host-control-task-more-rem-task-1'))
+    fireEvent.click(within(screen.getByTestId('host-control-task-menu-rem-task-1')).getByRole('menuitem', { name: '引用回复' }))
     const replyBanner = await waitFor(() => screen.getByTestId('host-reply-banner'))
     expect(replyBanner.textContent).toContain('[VM-0-5-ubuntu]')
 
@@ -604,14 +609,15 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       expect.anything(),
     )
 
-    // 5. 点击「进会话 ↗」-> 路由到远端 dev-2 项目
-    fireEvent.click(within(taskRow).getByRole('button', { name: '进会话 ↗' }))
+    // 5. 通过次级菜单点击「进会话 ↗」-> 路由到远端 dev-2 项目
+    fireEvent.click(within(taskRow).getByTestId('host-control-task-more-rem-task-1'))
+    fireEvent.click(within(screen.getByTestId('host-control-task-menu-rem-task-1')).getByRole('menuitem', { name: '进会话 ↗' }))
     expect(onOpenProjectChat).toHaveBeenCalledWith(
       keyForProject({ deviceId: 'dev-2', path: '/srv/api' }),
       'rem-task-1',
     )
 
-    // 6. 在 DecisionDeck 点击允许本次 -> approveChat 精准转发到 dev-2
+    // 6. 在 DecisionDeck 点击允许本次 -> approveChat 精准转发到 dev-2，且原地展示 feedbackBanner 不再触发全局 Toast
     const deck = screen.getByTestId('host-agent-decision-bar')
     fireEvent.click(within(deck).getByRole('button', { name: '允许本次' }))
     await waitFor(() =>
@@ -623,5 +629,6 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
         undefined,
       ),
     )
+    expect(onToast).not.toHaveBeenCalled()
   })
 })

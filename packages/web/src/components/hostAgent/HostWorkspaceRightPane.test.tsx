@@ -479,19 +479,19 @@ describe('HostWorkspaceRightPane', () => {
     fireEvent.keyDown(runCard, { key: ' ' })
     expect(onCanvasTabChange).toHaveBeenLastCalledWith('task:task-run')
 
-    // 点击卡片内部动作按钮不会冒泡再次触发 onCanvasTabChange
+    // 点击卡片内部动作按钮（主动作与次级菜单）不会冒泡再次触发 onCanvasTabChange
     onCanvasTabChange.mockClear()
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledWith('task-blocked:q-1')
     expect(onCanvasTabChange).not.toHaveBeenCalled()
 
-    const enterBtns = screen.getAllByRole('button', { name: '进会话 ↗' })
-    fireEvent.click(enterBtns[0]!)
+    fireEvent.click(screen.getByTestId('host-control-task-more-task-blocked'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '进会话 ↗' }))
     expect(onEnterTask).toHaveBeenCalledWith('task-blocked', '/workspace/starhive')
     expect(onCanvasTabChange).not.toHaveBeenCalled()
 
-    const replyBtns = screen.getAllByRole('button', { name: '引用回复' })
-    fireEvent.click(replyBtns[0]!)
+    fireEvent.click(screen.getByTestId('host-control-task-more-task-blocked'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '引用回复' }))
     expect(onQuickReplyTask).toHaveBeenCalledTimes(1)
     expect(onCanvasTabChange).not.toHaveBeenCalled()
   })

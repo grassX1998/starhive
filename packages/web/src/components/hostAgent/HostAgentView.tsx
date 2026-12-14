@@ -86,23 +86,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const prevDraftKeyRef = useRef(draftKey)
   const [menuOpen, setMenuOpen] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
-  const [localFocusDecision, setLocalFocusDecision] = useState<{ key: string; seq: number } | null>(
-    null,
-  )
-  const localFocusSeqRef = useRef(0)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
-  const focusDecisionCard = useCallback((key: string): void => {
-    localFocusSeqRef.current += 1
-    setLocalFocusDecision({ key, seq: localFocusSeqRef.current })
-  }, [])
-  const effectiveFocusedDecision = useMemo(() => {
-    if (localFocusDecision === null) return props.focusedDecisionKey
-    if (props.focusedDecisionKey == null) return localFocusDecision
-    return localFocusDecision.seq > props.focusedDecisionKey.seq
-      ? localFocusDecision
-      : props.focusedDecisionKey
-  }, [localFocusDecision, props.focusedDecisionKey])
 
   const online = props.device?.status === 'online'
   const ready = props.connection !== null && props.connectionOpen && online
@@ -341,7 +326,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
     connection: conn, deviceId: props.deviceId, scope: props.scope, proposals: state.proposals,
     activeTasks: state.board?.activeTasks ?? [], runAction: state.runAction,
-    reloadAll: state.reloadAll, onToast: props.onToast,
+    reloadAll: state.reloadAll, onToast: props.onToast, suppressSuccessToast: true,
     ...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {}),
   })
 
@@ -350,7 +335,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     await state.runAction(async isStillCurrent => {
       await conn.hostAgent.rejectProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
       if (isStillCurrent()) await state.reloadAll()
-    }, '已驳回提案')
+    })
   }
 
   const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string): Promise<boolean> =>
@@ -358,21 +343,21 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       if (!conn) return
       await conn.approveChat(targetDeviceId ?? props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
       if (isStillCurrent()) await state.reloadAll()
-    }, '已转发审批决策')
+    })
 
   const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async isStillCurrent => {
       if (!conn) return
       await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers })
       if (isStillCurrent()) await state.reloadAll()
-    }, '已转发回答')
+    })
 
   const handleCancelQuestion = (chatId: string, requestId: string, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async isStillCurrent => {
       if (!conn) return
       await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true })
       if (isStillCurrent()) await state.reloadAll()
-    }, '已跳过提问')
+    })
 
   const baseDir =
     props.scope.kind === 'project'
@@ -431,13 +416,11 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         online && !state.unsupported ? (
           <PendingConfirmationsStrip
             confirmations={pendingConfirmations}
-            decisions={pendingDecisions}
             tasks={state.board?.activeTasks ?? []}
             {...(props.focusedProjectPath !== undefined
               ? { focusedProjectPath: props.focusedProjectPath }
               : {})}
             disabled={decisionDisabled}
-            onFocusDecision={focusDecisionCard}
             onLocateReport={seq => void reply.jumpToSeq(seq)}
             onQuickReply={reply.startReply}
             onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
@@ -528,8 +511,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               proposals={pendingProposals}
               disabled={decisionDisabled}
               wide={props.variant === 'page'}
-              {...(effectiveFocusedDecision !== undefined
-                ? { focusedDecisionKey: effectiveFocusedDecision }
+              {...(props.focusedDecisionKey !== undefined
+                ? { focusedDecisionKey: props.focusedDecisionKey }
                 : {})}
               onAnswerApproval={handleAnswerApproval}
               onAnswerQuestion={handleAnswerQuestion}

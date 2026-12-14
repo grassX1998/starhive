@@ -15,11 +15,24 @@ import { Modal } from '../Modal'
 export interface ProposalLockConflict {
   proposalId: string
   proposalTitle?: string
+  deviceId?: string
+  hostId?: string
+  scope?: HostAgentScope
   projectPath?: string
   opts: { userNote?: string; engine?: EngineName }
   holderChatId: string
   holderTitle: string
   holderTurnState?: string
+}
+
+export interface ProposalApproveTargetOverride {
+  deviceId: string
+  hostId?: string
+  scope: HostAgentScope
+  proposalTitle?: string
+  projectPath?: string
+  onBusyChange?: (busy: boolean) => void
+  onErrorToast?: (err: unknown) => void
 }
 
 export interface InplaceLockConflictDialogProps {
@@ -157,7 +170,7 @@ export interface UseProposalApproveFlowParams {
   scope: HostAgentScope
   proposals: readonly HostProposal[]
   activeTasks: readonly HostAgentTaskDigest[]
-  runAction: (
+  runAction?: (
     fn: (isStillCurrent: () => boolean) => Promise<void>,
     successToast?: string,
     options?: { onError?: (err: unknown) => boolean },
@@ -165,9 +178,12 @@ export interface UseProposalApproveFlowParams {
   reloadAll: () => Promise<void>
   onToast: (msg: string) => void
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  /** 为 true 时，直接批准成功不触发全局 onToast（例如 DecisionDeck 已自带原地 feedbackBanner）。 */
+  suppressSuccessToast?: boolean
+  onProposalApproved?: (meta: { deviceId: string; hostId?: string; proposalId: string }) => void
 }
 
-/** 统一封装提案派发与 INPLACE_LOCKED 锁冲突解除流（供 HostAgentView 与 HostWorkspaceRightPane 复用）。 */
+/** 统一封装提案派发与 INPLACE_LOCKED 锁冲突解除流（供 HostAgentView、HostWorkspaceRightPane 与侧栏收件箱复用）。 */
 export function useProposalApproveFlow({
   connection,
   deviceId,
@@ -178,10 +194,13 @@ export function useProposalApproveFlow({
   reloadAll,
   onToast,
   onOpenTask,
+  suppressSuccessToast = false,
+  onProposalApproved,
 }: UseProposalApproveFlowParams): {
   handleApproveProposal: (
     proposalId: string,
     opts: { userNote?: string; engine?: EngineName },
+    targetOverride?: ProposalApproveTargetOverride,
   ) => Promise<boolean>
   conflictDialog: ReactNode
 } {
@@ -194,19 +213,27 @@ export function useProposalApproveFlow({
       proposalId: string,
       opts: { userNote?: string; engine?: EngineName },
       rawMessage: string,
+      targetOverride?: ProposalApproveTargetOverride,
     ): boolean => {
       const parsed = parseInplaceLockedError(rawMessage)
       if (parsed === null) return false
       const proposal = proposals.find(p => p.id === proposalId)
       const holderTask = activeTasks.find(t => t.chatId === parsed.holderChatId)
+      const effectiveScope = targetOverride?.scope ?? scope
+      const effectiveDeviceId = targetOverride?.deviceId ?? deviceId
       const projectPath =
+        targetOverride?.projectPath ??
         holderTask?.projectPath ??
         (proposal?.scope.kind === 'project' ? proposal.scope.projectPath : undefined) ??
-        (scope.kind === 'project' ? scope.projectPath : undefined)
+        (effectiveScope.kind === 'project' ? effectiveScope.projectPath : undefined)
+      const proposalTitle = targetOverride?.proposalTitle ?? proposal?.title
       setDialogError(null)
       setConflict({
         proposalId,
-        ...(proposal?.title !== undefined ? { proposalTitle: proposal.title } : {}),
+        deviceId: effectiveDeviceId,
+        ...(targetOverride?.hostId !== undefined ? { hostId: targetOverride.hostId } : {}),
+        scope: effectiveScope,
+        ...(proposalTitle !== undefined ? { proposalTitle } : {}),
         ...(projectPath !== undefined ? { projectPath } : {}),
         opts,
         holderChatId: parsed.holderChatId,
@@ -215,54 +242,101 @@ export function useProposalApproveFlow({
       })
       return true
     },
-    [activeTasks, proposals, scope],
+    [activeTasks, deviceId, proposals, scope],
   )
 
   const handleApproveProposal = useCallback(
     async (
       proposalId: string,
       opts: { userNote?: string; engine?: EngineName },
+      targetOverride?: ProposalApproveTargetOverride,
     ): Promise<boolean> => {
       if (!connection) return false
-      return runAction(
-        async isStillCurrent => {
-          const res = await connection.hostAgent.approveProposal(deviceId, {
-            scope,
-            proposalId,
-            ...opts,
-          })
-          if (!isStillCurrent()) return
-          await reloadAll()
-          if (isStillCurrent()) onToast(`已派发执行任务 ${res.taskChatId}`)
-        },
-        undefined,
-        {
+      const targetDeviceId = targetOverride?.deviceId ?? deviceId
+      const targetScope = targetOverride?.scope ?? scope
+      const exec = async (isStillCurrent: () => boolean): Promise<void> => {
+        const res = await connection.hostAgent.approveProposal(targetDeviceId, {
+          scope: targetScope,
+          proposalId,
+          ...opts,
+        })
+        if (!isStillCurrent()) return
+        onProposalApproved?.({
+          deviceId: targetDeviceId,
+          ...(targetOverride?.hostId !== undefined ? { hostId: targetOverride.hostId } : {}),
+          proposalId,
+        })
+        await reloadAll()
+        if (isStillCurrent() && !suppressSuccessToast) {
+          onToast(
+            targetOverride?.proposalTitle !== undefined
+              ? `已批准提案并派发任务：${targetOverride.proposalTitle}`
+              : `已派发执行任务 ${res.taskChatId}`,
+          )
+        }
+      }
+      if (runAction !== undefined) {
+        return runAction(exec, undefined, {
           onError: err => {
             const msg = err instanceof Error ? err.message : String(err)
-            return openConflictFor(proposalId, opts, msg)
+            return openConflictFor(proposalId, opts, msg, targetOverride)
           },
-        },
-      )
+        })
+      }
+      targetOverride?.onBusyChange?.(true)
+      try {
+        await exec(() => true)
+        return true
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (!openConflictFor(proposalId, opts, msg, targetOverride)) {
+          if (targetOverride?.onErrorToast !== undefined) {
+            targetOverride.onErrorToast(err)
+          } else {
+            onToast(`批准提案失败：${msg}`)
+          }
+        }
+        return false
+      } finally {
+        targetOverride?.onBusyChange?.(false)
+      }
     },
-    [connection, deviceId, onToast, openConflictFor, reloadAll, runAction, scope],
+    [
+      connection,
+      deviceId,
+      onProposalApproved,
+      onToast,
+      openConflictFor,
+      reloadAll,
+      runAction,
+      scope,
+      suppressSuccessToast,
+    ],
   )
 
   const handleArchiveAndRetry = useCallback(async (): Promise<void> => {
     if (!connection || !conflict) return
+    const targetDeviceId = conflict.deviceId ?? deviceId
+    const targetScope = conflict.scope ?? scope
     setDialogBusy(true)
     setDialogError(null)
     try {
-      const archiveRes = await connection.archiveTask(deviceId, conflict.holderChatId, false)
+      const archiveRes = await connection.archiveTask(targetDeviceId, conflict.holderChatId, false)
       if (!archiveRes.archived) {
         setDialogError(
           '占用任务存在未确认的变更或运行中子任务，暂无法自动归档。请点击「查看占用任务」手动处理后重试。',
         )
         return
       }
-      const approveRes = await connection.hostAgent.approveProposal(deviceId, {
-        scope,
+      const approveRes = await connection.hostAgent.approveProposal(targetDeviceId, {
+        scope: targetScope,
         proposalId: conflict.proposalId,
         ...conflict.opts,
+      })
+      onProposalApproved?.({
+        deviceId: targetDeviceId,
+        ...(conflict.hostId !== undefined ? { hostId: conflict.hostId } : {}),
+        proposalId: conflict.proposalId,
       })
       setConflict(null)
       await reloadAll()
@@ -273,18 +347,25 @@ export function useProposalApproveFlow({
     } finally {
       setDialogBusy(false)
     }
-  }, [conflict, connection, deviceId, onToast, reloadAll, scope])
+  }, [conflict, connection, deviceId, onProposalApproved, onToast, reloadAll, scope])
 
   const handleProceedShared = useCallback(async (): Promise<void> => {
     if (!connection || !conflict) return
+    const targetDeviceId = conflict.deviceId ?? deviceId
+    const targetScope = conflict.scope ?? scope
     setDialogBusy(true)
     setDialogError(null)
     try {
-      const approveRes = await connection.hostAgent.approveProposal(deviceId, {
-        scope,
+      const approveRes = await connection.hostAgent.approveProposal(targetDeviceId, {
+        scope: targetScope,
         proposalId: conflict.proposalId,
         ...conflict.opts,
         allowSharedInplace: true,
+      })
+      onProposalApproved?.({
+        deviceId: targetDeviceId,
+        ...(conflict.hostId !== undefined ? { hostId: conflict.hostId } : {}),
+        proposalId: conflict.proposalId,
       })
       setConflict(null)
       await reloadAll()
@@ -295,7 +376,7 @@ export function useProposalApproveFlow({
     } finally {
       setDialogBusy(false)
     }
-  }, [conflict, connection, deviceId, onToast, reloadAll, scope])
+  }, [conflict, connection, deviceId, onProposalApproved, onToast, reloadAll, scope])
 
   const conflictDialog =
     conflict !== null ? (
@@ -311,9 +392,9 @@ export function useProposalApproveFlow({
         {...(onOpenTask !== undefined && conflict.projectPath !== undefined
           ? {
               onOpenHolder: () => {
-                const { holderChatId, projectPath } = conflict
+                const { holderChatId, projectPath, deviceId: holderDeviceId } = conflict
                 setConflict(null)
-                if (projectPath !== undefined) onOpenTask(holderChatId, projectPath)
+                if (projectPath !== undefined) onOpenTask(holderChatId, projectPath, holderDeviceId)
               },
             }
           : {})}

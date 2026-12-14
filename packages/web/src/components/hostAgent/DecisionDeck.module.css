@@ -117,6 +117,13 @@
     color: var(--text);
   }
 
+  .hotkeyHint {
+    font-size: 10.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    margin-right: 4px;
+  }
+
   .cardStack {
     display: flex;
     flex-direction: column;

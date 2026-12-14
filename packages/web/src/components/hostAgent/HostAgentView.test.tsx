@@ -685,9 +685,11 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. 顶部待确认锚点条聚合展示选择卡 + 待确认任务
+    // 1. 顶部待确认锚点条仅展示待验收汇报（不再与底部 DecisionDeck 重复展示选择卡）
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
-    expect(strip.textContent).toContain('2 项待确认 · 含 1 张选择卡')
+    expect(strip.textContent).toContain('1 个任务待验收汇报')
+    expect(strip.textContent).not.toContain('数据库迁移')
+    expect(screen.getByTestId('host-agent-decision-bar').textContent).toContain('数据库迁移')
 
     // 2. 点击快速回复芯片自动挂载引用预览条，发送时附带 replyTo 与关联 Task
     fireEvent.click(screen.getByTitle(/修复鉴权超时.*点击快速回复/))

@@ -9,7 +9,6 @@ import type {
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
-import { decisionKeyOf } from './DecisionCardItem'
 import styles from './HostAgentView.module.css'
 
 const CATEGORY_LABELS: Record<TaskConfirmationCategory, string> = {
@@ -44,9 +43,9 @@ export interface PendingConfirmationsStripProps {
 }
 
 /**
- * 左栏顶部「待确认 / 选择卡 / 未回复任务」统一锚点条：
- * - 聚合展示来自子任务的结构化选择卡片（ask_question / approval）与待确认汇报；
- * - 选择卡支持一键定位到待决策卡片区点选并「提交回答」；汇报支持「定位汇报」「快速回复」与「已阅」一键关闭（折叠态 chip 与展开抽屉均可）。
+ * 左栏顶部「待验收汇报」轻量锚点条：
+ * - 仅展示来自子任务的待验收/待确认汇报（审批与选择卡由底部 `DecisionDeck` 统一承载，避免上下重复）；
+ * - 支持「定位汇报」「快速回复」「合并并归档」与「已阅」一键关闭（折叠态 chip 与展开抽屉均可）。
  */
 export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps): ReactNode {
   const [expanded, setExpanded] = useState(false)
@@ -66,35 +65,18 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
     return map
   }, [props.tasks])
 
-  const activeDecisions = useMemo(() => {
-    const list = props.decisions ?? []
-    if (!props.focusedProjectPath) return list
-    const norm = normalizePath(props.focusedProjectPath)
-    return list.filter(d => normalizePath(d.projectPath) === norm)
-  }, [props.decisions, props.focusedProjectPath])
-
-  const decisionChatIds = useMemo(
-    () => new Set(activeDecisions.map(d => d.chatId)),
-    [activeDecisions],
-  )
-
   const items = useMemo(() => {
     const active = props.confirmations.filter(
-      c =>
-        c.state !== 'resolved' &&
-        !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
+      c => c.state !== 'resolved' && c.category !== 'decision_needed',
     )
     if (!props.focusedProjectPath) return active
     const norm = normalizePath(props.focusedProjectPath)
     return active.filter(c => normalizePath(c.taskRef.projectPath) === norm)
-  }, [props.confirmations, props.focusedProjectPath, decisionChatIds])
+  }, [props.confirmations, props.focusedProjectPath])
 
-  const totalItems = activeDecisions.length + items.length
-  if (totalItems === 0) return null
+  if (items.length === 0) return null
 
-  const questionCardCount = activeDecisions.filter(d => d.kind === 'question').length
   const pendingConfCount = items.filter(c => c.state === 'pending').length
-  const totalPendingCount = activeDecisions.length + pendingConfCount
 
   const triggerQuickReply = (item: HostAgentTaskConfirmation): void => {
     setExpanded(false)
@@ -108,12 +90,8 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
   }
 
   const headerTitle =
-    totalPendingCount > 0
-      ? questionCardCount > 0 && pendingConfCount === 0 && activeDecisions.length === questionCardCount
-        ? `${questionCardCount} 张选择卡待提交回答`
-        : questionCardCount > 0
-          ? `${totalPendingCount} 项待确认 · 含 ${questionCardCount} 张选择卡`
-          : `${totalPendingCount} 个任务待确认回复`
+    pendingConfCount > 0
+      ? `${pendingConfCount} 个任务待验收汇报`
       : `${items.length} 个任务回复处理中`
 
   return (
@@ -134,30 +112,7 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
 
         {!expanded ? (
           <div className={styles.pendingStripPills}>
-            {activeDecisions.slice(0, 3).map(dec => {
-              const projName = basename(dec.projectPath)
-              const dKey = decisionKeyOf(dec)
-              return (
-                <button
-                  key={`dec:${dKey}`}
-                  type="button"
-                  className={styles.pendingChip}
-                  title={`${projName} · ${dec.taskTitle}：${dec.summary}（点击定位到选择卡提交回答）`}
-                  disabled={props.disabled}
-                  onClick={() => props.onFocusDecision?.(dKey)}
-                >
-                  {dec.isRemote === true || dec.deviceHostname !== undefined ? (
-                    <span className={styles.remoteBadge}>[{dec.deviceHostname ?? dec.deviceId}]</span>
-                  ) : null}
-                  <span className={styles.pendingChipProj}>{projName}</span>
-                  <span className={styles.pendingChipName}>{dec.taskTitle}</span>
-                  <span className={styles.pendingChipCat}>
-                    {dec.kind === 'question' ? '选择卡' : '审批'}
-                  </span>
-                </button>
-              )
-            })}
-            {items.slice(0, Math.max(1, 4 - activeDecisions.slice(0, 3).length)).map(item => {
+            {items.slice(0, 4).map(item => {
               const projName = basename(item.taskRef.projectPath)
               return (
                 <span key={item.id} className={styles.pendingChipGroup}>
@@ -197,13 +152,13 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                 </span>
               )
             })}
-            {totalItems > 4 ? (
+            {items.length > 4 ? (
               <button
                 type="button"
                 className={styles.pendingChipMore}
                 onClick={() => setExpanded(true)}
               >
-                +{totalItems - 4}
+                +{items.length - 4}
               </button>
             ) : null}
           </div>
@@ -212,57 +167,6 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
 
       {expanded ? (
         <div className={styles.pendingDrawer} data-testid="host-pending-confirmations-drawer">
-          {activeDecisions.map(dec => {
-            const projName = basename(dec.projectPath)
-            const dKey = decisionKeyOf(dec)
-            return (
-              <div
-                key={`dec:${dKey}`}
-                className={styles.pendingRow}
-                data-testid={`host-pending-decision-${dKey}`}
-              >
-                <div className={styles.pendingRowTop}>
-                  {dec.isRemote === true || dec.deviceHostname !== undefined ? (
-                    <span className={styles.remoteBadge}>[{dec.deviceHostname ?? dec.deviceId}]</span>
-                  ) : null}
-                  <span className={styles.pendingChipProj}>{projName}</span>
-                  <strong className={styles.pendingRowTitle} title={dec.taskTitle}>
-                    {dec.taskTitle}
-                  </strong>
-                  <span className={styles.pendingChipCat}>
-                    {dec.kind === 'question' ? '待选选择卡' : '待审批'}
-                  </span>
-                </div>
-                <div className={styles.pendingRowSummary}>{dec.summary}</div>
-                <div className={styles.pendingRowActs}>
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    disabled={props.disabled}
-                    onClick={() => {
-                      setExpanded(false)
-                      props.onFocusDecision?.(dKey)
-                    }}
-                  >
-                    {dec.kind === 'question' ? '去点选并提交回答' : '去审批'}
-                  </button>
-                  {props.onEnterTask !== undefined ? (
-                    <button
-                      type="button"
-                      className={styles.btn}
-                      onClick={() =>
-                        dec.deviceId !== undefined
-                          ? props.onEnterTask?.(dec.chatId, dec.projectPath, dec.deviceId)
-                          : props.onEnterTask?.(dec.chatId, dec.projectPath)
-                      }
-                    >
-                      进会话 ↗
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            )
-          })}
           {items.map(item => {
             const projName = basename(item.taskRef.projectPath)
             const mergeableTask = localMergeableByChat.get(item.taskRef.chatId)

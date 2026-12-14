@@ -335,4 +335,51 @@ describe('DecisionDeck', () => {
       if (origClient) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClient)
     }
   })
+
+  it('支持键盘 [/] 翻卡与 Y/S/N 快捷审批，且在输入框聚焦时自动让位', async () => {
+    const onAnswerApproval = vi.fn(async () => true)
+    const onApproveProposal = vi.fn(async () => true)
+
+    render(
+      <div>
+        <input aria-label="外部输入框" />
+        <DecisionDeck
+          decisions={[MULTI_QUESTION_DECISION, APPROVAL_DECISION]}
+          proposals={[SAMPLE_PROPOSAL]}
+          disabled={false}
+          onAnswerApproval={onAnswerApproval}
+          onAnswerQuestion={vi.fn(async () => true)}
+          onCancelQuestion={vi.fn(async () => true)}
+          onApproveProposal={onApproveProposal}
+          onRejectProposal={vi.fn(async () => undefined)}
+        />
+      </div>,
+    )
+
+    // 按 ] 翻到第 2 张审批卡
+    fireEvent.keyDown(window, { key: ']' })
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    expect(screen.getByTestId('decision-deck-hotkey-hint').textContent).toContain('Y/S/N')
+
+    // 输入框聚焦时按 y 不触发审批
+    const input = screen.getByLabelText('外部输入框')
+    input.focus()
+    fireEvent.keyDown(input, { key: 'y' })
+    expect(onAnswerApproval).not.toHaveBeenCalled()
+
+    // 失焦后按 y 触发允许本次
+    input.blur()
+    fireEvent.keyDown(window, { key: 'y' })
+    await waitFor(() =>
+      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined),
+    )
+
+    // 按 ] 翻到第 3 张提案卡并按 y 批准提案
+    fireEvent.keyDown(window, { key: ']' })
+    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'y' })
+    await waitFor(() =>
+      expect(onApproveProposal).toHaveBeenCalledWith('prop-1', { engine: 'claude' }),
+    )
+  })
 })

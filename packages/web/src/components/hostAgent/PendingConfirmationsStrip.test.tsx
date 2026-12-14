@@ -58,10 +58,22 @@ describe('PendingConfirmationsStrip「已阅」一键关闭', () => {
     expect(props.onQuickReply).not.toHaveBeenCalled()
   })
 
-  it('阻塞决策（选择卡/审批）chip 不提供「已阅」，避免误关未拍板的决策', () => {
-    renderStrip()
+  it('阻塞决策（decisions / decision_needed）不在顶部条重复展示，仅保留待验收汇报', () => {
+    const decisionConf: HostAgentTaskConfirmation = {
+      ...REVIEW_CONF,
+      id: 'conf:task-card',
+      taskRef: { chatId: 'task-card', title: '数据库迁移', projectPath: '/workspace/starhive' },
+      category: 'decision_needed',
+      summary: '等待审批确认',
+    }
+    renderStrip({ confirmations: [REVIEW_CONF, decisionConf], decisions: [DECISION] })
     expect(screen.queryByTestId('host-pending-dismiss-task-card')).toBeNull()
+    expect(screen.queryByText('数据库迁移')).toBeNull()
     expect(screen.getAllByRole('button', { name: /已阅/ })).toHaveLength(1)
+
+    cleanup()
+    renderStrip({ confirmations: [decisionConf], decisions: [DECISION] })
+    expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
   })
 
   it('展开抽屉内按钮统一为「已阅 ✓」并调用 onDismiss', () => {

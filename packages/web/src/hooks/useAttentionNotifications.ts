@@ -91,13 +91,13 @@ export function buildAttentionNotification(
       title: `待确认 · ${attention.label}`,
       body: `${attention.pendingDecisionsCount} 项待拍板`,
       target:
-        attention.sourceKind === 'host'
-          ? {
+        attention.sourceKind === 'bot'
+          ? { kind: 'bot', botId: attention.targetId }
+          : {
               kind: 'host',
               deviceId: attention.targetId,
               ...(attention.projectKey !== undefined ? { projectKey: attention.projectKey } : {}),
-            }
-          : { kind: 'host', deviceId: attention.targetId },
+            },
     }
   }
   if (entry.kind === 'join_request') {
@@ -172,11 +172,13 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
       } else if (target.kind === 'host') {
         if (target.projectKey !== undefined) onOpenProject(target.projectKey)
         else onOpenDeviceHost(target.deviceId)
+      } else if (target.kind === 'bot') {
+        onOpenBot?.(target.botId)
       } else if (target.kind === 'workspace-settings') {
         onOpenWorkspaceSettings()
       }
     },
-    [onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
+    [onOpenBot, onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
   )
 
   const navigateItem = useCallback(

@@ -4,7 +4,7 @@ import type {
   HostAgentPendingDecision,
   HostProposal,
 } from '@starhive/protocol'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
   DecisionCardItem,
@@ -14,6 +14,7 @@ import {
   type ResolvedConfirmationItem,
 } from './DecisionCardItem'
 import styles from './DecisionDeck.module.css'
+import { useDecisionDeckHotkeys, type DecisionDeckPendingEntry } from './useDecisionDeckHotkeys'
 
 export { decisionKeyOf }
 
@@ -58,10 +59,6 @@ export interface DecisionDeckProps {
 type DeckTab = 'pending' | 'resolved'
 type DeckLayout = 'cards' | 'single'
 
-type UnifiedPendingItem =
-  | { kind: 'decision'; id: string; item: HostAgentPendingDecision }
-  | { kind: 'proposal'; id: string; item: HostProposal }
-
 const DECISION_RESULT_LABEL: Record<ChatApprovalDecision, string> = {
   once: '已允许本次',
   session: '已设为本会话信任',
@@ -80,7 +77,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     () => props.proposals.filter(p => p.status === 'pending'),
     [props.proposals],
   )
-  const pendingItems = useMemo<UnifiedPendingItem[]>(
+  const pendingItems = useMemo<DecisionDeckPendingEntry[]>(
     () => [
       ...props.decisions.map(
         item => ({ kind: 'decision', id: `dec:${decisionKeyOf(item)}`, item }) as const,
@@ -102,19 +99,20 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     tone: 'ok' | 'sync'
   } | null>(null)
 
+  const deckRef = useRef<HTMLDivElement | null>(null)
   const bannerTimerRef = useRef<number | null>(null)
   const lastFocusSeqRef = useRef<number>(0)
   const prevDecisionsRef = useRef<Map<string, HostAgentPendingDecision>>(new Map())
   const localHandledRef = useRef<Set<string>>(new Set())
 
-  const showFeedback = (text: string, tone: 'ok' | 'sync' = 'ok'): void => {
+  const showFeedback = useCallback((text: string, tone: 'ok' | 'sync' = 'ok'): void => {
     setFeedbackBanner({ text, tone })
     if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current)
     bannerTimerRef.current = window.setTimeout(() => {
       setFeedbackBanner(null)
       bannerTimerRef.current = null
     }, 2400)
-  }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -212,21 +210,124 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         ? 'pending'
         : activeTab
 
+  const safeSingleIdx = pendingCount > 0 ? Math.min(singleIdx, pendingCount - 1) : 0
+  const activeEntry = pendingCount > 0 ? pendingItems[safeSingleIdx] : undefined
+
+  const appendResolved = useCallback((record: ResolvedConfirmationItem): void => {
+    setResolvedItems(prev => [record, ...prev.filter(i => i.id !== record.id)].slice(0, 20))
+  }, [])
+
+  const submitApproval = useCallback(
+    async (
+      item: HostAgentPendingDecision,
+      cardId: string,
+      dec: ChatApprovalDecision,
+      msg?: string,
+    ): Promise<void> => {
+      const dKey = decisionKeyOf(item)
+      setBusyId(cardId)
+      localHandledRef.current.add(dKey)
+      try {
+        const ok =
+          item.deviceId !== undefined
+            ? await props.onAnswerApproval(item.chatId, item.requestId, dec, msg, item.deviceId)
+            : await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
+        if (ok) {
+          const resText = `${DECISION_RESULT_LABEL[dec]}${msg ? `（${msg}）` : ''}`
+          appendResolved({
+            id: cardId,
+            kind: 'approval',
+            title: item.taskTitle,
+            summary: item.summary,
+            chatId: item.chatId,
+            projectPath: item.projectPath,
+            ...(item.branch !== undefined ? { branch: item.branch } : {}),
+            source: 'host',
+            resolutionText: resText,
+            resolvedAt: new Date().toISOString(),
+          })
+          showFeedback(
+            dec === 'reject'
+              ? `已拒绝「${item.taskTitle}」的审批请求`
+              : `已将审批决定转发至「${item.taskTitle}」`,
+          )
+        } else {
+          localHandledRef.current.delete(dKey)
+        }
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [appendResolved, props, showFeedback],
+  )
+
+  const submitApproveProposal = useCallback(
+    async (prop: HostProposal, cardId: string, engine: EngineName): Promise<void> => {
+      setBusyId(cardId)
+      try {
+        const ok = await props.onApproveProposal(prop.id, { engine })
+        if (ok === false) return
+        appendResolved({
+          id: cardId,
+          kind: 'proposal',
+          title: prop.title,
+          summary: prop.summary,
+          source: 'host',
+          resolutionText: `已确认并派发执行（引擎：${engine}）`,
+          resolvedAt: new Date().toISOString(),
+        })
+        showFeedback(`已派发执行任务「${prop.title}」`)
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [appendResolved, props, showFeedback],
+  )
+
+  const submitRejectProposal = useCallback(
+    async (prop: HostProposal, cardId: string): Promise<void> => {
+      setBusyId(cardId)
+      try {
+        await props.onRejectProposal(prop.id, { dismissPermanently: true })
+        appendResolved({
+          id: cardId,
+          kind: 'proposal',
+          title: prop.title,
+          summary: prop.summary,
+          source: 'host',
+          resolutionText: '已驳回并永久忽略该提案',
+          resolvedAt: new Date().toISOString(),
+        })
+        showFeedback(`已驳回提案「${prop.title}」`)
+      } finally {
+        setBusyId(null)
+      }
+    },
+    [appendResolved, props, showFeedback],
+  )
+
+  useDecisionDeckHotkeys({
+    enabled: !collapsed && effectiveTab === 'pending' && pendingCount > 0 && !props.disabled && busyId === null,
+    deckRef,
+    canFlip: layout === 'single' && pendingCount > 1,
+    activeEntry,
+    onPrev: () => setSingleIdx(i => Math.max(0, i - 1)),
+    onNext: () => setSingleIdx(i => Math.min(pendingCount - 1, i + 1)),
+    onApprove: submitApproval,
+    onApproveProposal: submitApproveProposal,
+    onRejectProposal: submitRejectProposal,
+  })
+
   if (pendingCount === 0 && resolvedCount === 0 && feedbackBanner === null) {
     return null
   }
 
-  const safeSingleIdx = pendingCount > 0 ? Math.min(singleIdx, pendingCount - 1) : 0
   const visiblePending =
     layout === 'single' && pendingCount > 1
       ? [pendingItems[safeSingleIdx]!]
       : pendingItems
 
-  const appendResolved = (record: ResolvedConfirmationItem): void => {
-    setResolvedItems(prev => [record, ...prev.filter(i => i.id !== record.id)].slice(0, 20))
-  }
-
-  const renderPendingEntry = (entry: UnifiedPendingItem): ReactNode => {
+  const renderPendingEntry = (entry: DecisionDeckPendingEntry): ReactNode => {
     if (entry.kind === 'decision') {
       const item = entry.item
       const dKey = decisionKeyOf(item)
@@ -245,40 +346,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           {...(props.onAskHostAdvice !== undefined
             ? { onAskHostAdvice: props.onAskHostAdvice }
             : {})}
-          onAnswerApproval={async (dec, msg) => {
-            setBusyId(cardId)
-            localHandledRef.current.add(dKey)
-            try {
-              const ok =
-                item.deviceId !== undefined
-                  ? await props.onAnswerApproval(item.chatId, item.requestId, dec, msg, item.deviceId)
-                  : await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
-              if (ok) {
-                const resText = `${DECISION_RESULT_LABEL[dec]}${msg ? `（${msg}）` : ''}`
-                appendResolved({
-                  id: cardId,
-                  kind: 'approval',
-                  title: item.taskTitle,
-                  summary: item.summary,
-                  chatId: item.chatId,
-                  projectPath: item.projectPath,
-                  ...(item.branch !== undefined ? { branch: item.branch } : {}),
-                  source: 'host',
-                  resolutionText: resText,
-                  resolvedAt: new Date().toISOString(),
-                })
-                showFeedback(
-                  dec === 'reject'
-                    ? `已拒绝「${item.taskTitle}」的审批请求`
-                    : `已将审批决定转发至「${item.taskTitle}」`,
-                )
-              } else {
-                localHandledRef.current.delete(dKey)
-              }
-            } finally {
-              setBusyId(null)
-            }
-          }}
+          onAnswerApproval={(dec, msg) => submitApproval(item, cardId, dec, msg)}
           onAnswerQuestion={async answers => {
             setBusyId(cardId)
             localHandledRef.current.add(dKey)
@@ -364,51 +432,27 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         {...(props.onInspectProposal !== undefined
           ? { onInspectProposal: props.onInspectProposal }
           : {})}
-        onApprove={async engine => {
-          setBusyId(cardId)
-          try {
-            const ok = await props.onApproveProposal(prop.id, { engine })
-            if (ok === false) return
-            appendResolved({
-              id: cardId,
-              kind: 'proposal',
-              title: prop.title,
-              summary: prop.summary,
-              source: 'host',
-              resolutionText: `已确认并派发执行（引擎：${engine}）`,
-              resolvedAt: new Date().toISOString(),
-            })
-            showFeedback(`已派发执行任务「${prop.title}」`)
-          } finally {
-            setBusyId(null)
-          }
-        }}
-        onReject={async () => {
-          setBusyId(cardId)
-          try {
-            await props.onRejectProposal(prop.id, { dismissPermanently: true })
-            appendResolved({
-              id: cardId,
-              kind: 'proposal',
-              title: prop.title,
-              summary: prop.summary,
-              source: 'host',
-              resolutionText: '已驳回并永久忽略该提案',
-              resolvedAt: new Date().toISOString(),
-            })
-            showFeedback(`已驳回提案「${prop.title}」`)
-          } finally {
-            setBusyId(null)
-          }
-        }}
+        onApprove={engine => submitApproveProposal(prop, cardId, engine)}
+        onReject={() => submitRejectProposal(prop, cardId)}
       />
     )
   }
 
   const hasMultipleTabs = pendingCount > 0 && resolvedCount > 0
 
+  const hotkeyHintParts: string[] = []
+  if (!collapsed && effectiveTab === 'pending' && !props.disabled) {
+    if (layout === 'single' && pendingCount > 1) hotkeyHintParts.push('[/]')
+    if (activeEntry?.kind === 'decision' && activeEntry.item.kind === 'approval') {
+      hotkeyHintParts.push('Y/S/N')
+    } else if (activeEntry?.kind === 'proposal') {
+      hotkeyHintParts.push('Y/N')
+    }
+  }
+
   return (
     <div
+      ref={deckRef}
       className={`${styles.deck} ${pendingCount > 0 ? styles.deckUrgent : ''} ${props.wide ? styles.deckWide : ''}`}
       data-testid="host-agent-decision-bar"
     >
@@ -474,6 +518,15 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         ) : null}
 
         <div className={styles.nav}>
+          {hotkeyHintParts.length > 0 ? (
+            <span
+              className={styles.hotkeyHint}
+              data-testid="decision-deck-hotkey-hint"
+              title="键盘快捷键：[/] 翻卡，Y 允许/批准，S 本会话信任，N 拒绝/驳回"
+            >
+              {hotkeyHintParts.join(' · ')}
+            </span>
+          ) : null}
           {!collapsed && effectiveTab === 'pending' && pendingCount > 1 ? (
             <>
               {layout === 'single' ? (
