@@ -6,11 +6,13 @@ import type {
 } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import { isEditableOrTerminalTarget } from '../chat/ApprovalBar'
 import {
   DecisionCardItem,
   ProposalCardItem,
   ResolvedCardItem,
   decisionKeyOf,
+  decisionRiskOf,
   type ResolvedConfirmationItem,
 } from './DecisionCardItem'
 import styles from './DecisionDeck.module.css'
@@ -212,19 +214,113 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         ? 'pending'
         : activeTab
 
-  if (pendingCount === 0 && resolvedCount === 0 && feedbackBanner === null) {
-    return null
-  }
-
   const safeSingleIdx = pendingCount > 0 ? Math.min(singleIdx, pendingCount - 1) : 0
-  const visiblePending =
-    layout === 'single' && pendingCount > 1
-      ? [pendingItems[safeSingleIdx]!]
-      : pendingItems
+  const focusedEntry: UnifiedPendingItem | undefined =
+    !collapsed && effectiveTab === 'pending' && pendingCount > 0 && (layout === 'single' || pendingCount === 1)
+      ? pendingItems[safeSingleIdx]
+      : undefined
+
+  const submitApprovalRef = useRef<
+    ((item: HostAgentPendingDecision, cardId: string, dec: ChatApprovalDecision, msg?: string) => Promise<void>) | null
+  >(null)
 
   const appendResolved = (record: ResolvedConfirmationItem): void => {
     setResolvedItems(prev => [record, ...prev.filter(i => i.id !== record.id)].slice(0, 20))
   }
+
+  const handleApprovalSubmit = async (
+    item: HostAgentPendingDecision,
+    cardId: string,
+    dec: ChatApprovalDecision,
+    msg?: string,
+  ): Promise<void> => {
+    const dKey = decisionKeyOf(item)
+    setBusyId(cardId)
+    localHandledRef.current.add(dKey)
+    try {
+      const ok =
+        item.deviceId !== undefined
+          ? await props.onAnswerApproval(item.chatId, item.requestId, dec, msg, item.deviceId)
+          : await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
+      if (ok) {
+        const resText = `${DECISION_RESULT_LABEL[dec]}${msg ? `（${msg}）` : ''}`
+        appendResolved({
+          id: cardId,
+          kind: 'approval',
+          title: item.taskTitle,
+          summary: item.summary,
+          chatId: item.chatId,
+          projectPath: item.projectPath,
+          ...(item.branch !== undefined ? { branch: item.branch } : {}),
+          source: 'host',
+          resolutionText: resText,
+          resolvedAt: new Date().toISOString(),
+        })
+        showFeedback(
+          dec === 'reject'
+            ? `已拒绝「${item.taskTitle}」的审批请求`
+            : `已将审批决定转发至「${item.taskTitle}」`,
+        )
+      } else {
+        localHandledRef.current.delete(dKey)
+      }
+    } finally {
+      setBusyId(null)
+    }
+  }
+  submitApprovalRef.current = handleApprovalSubmit
+
+  useEffect(() => {
+    if (collapsed || effectiveTab !== 'pending' || props.disabled || busyId !== null || pendingCount === 0) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      if (isEditableOrTerminalTarget(event.target)) return
+      if (pendingCount > 1 && layout === 'single') {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault()
+          setSingleIdx(i => Math.max(0, i - 1))
+          return
+        }
+        if (event.key === 'ArrowRight') {
+          event.preventDefault()
+          setSingleIdx(i => Math.min(pendingCount - 1, i + 1))
+          return
+        }
+      }
+      if (focusedEntry === undefined || focusedEntry.kind !== 'decision') return
+      const item = focusedEntry.item
+      if (item.kind !== 'approval') return
+      const choices: readonly ChatApprovalDecision[] =
+        item.choices !== undefined && item.choices.length > 0
+          ? item.choices
+          : (['once', 'session', 'reject'] as const)
+      const risk = decisionRiskOf(item)
+      let decision: ChatApprovalDecision | null = null
+      if (risk !== 'high' && event.code === 'KeyY' && choices.includes('once')) {
+        decision = 'once'
+      } else if (risk !== 'high' && event.code === 'KeyA' && choices.includes('session')) {
+        decision = 'session'
+      } else if (event.code === 'KeyN' && choices.includes('reject')) {
+        decision = 'reject'
+      }
+      if (decision === null) return
+      event.preventDefault()
+      void submitApprovalRef.current?.(item, focusedEntry.id, decision)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [busyId, collapsed, effectiveTab, focusedEntry, layout, pendingCount, props.disabled])
+
+  if (pendingCount === 0 && resolvedCount === 0 && feedbackBanner === null) {
+    return null
+  }
+
+  const visiblePending =
+    layout === 'single' && pendingCount > 1
+      ? [pendingItems[safeSingleIdx]!]
+      : pendingItems
 
   const renderPendingEntry = (entry: UnifiedPendingItem): ReactNode => {
     if (entry.kind === 'decision') {
@@ -240,45 +336,14 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           inDeck
           {...(props.wide !== undefined ? { wide: props.wide } : {})}
           highlighted={highlightedKey === dKey}
+          hotkeyActive={focusedEntry?.id === cardId}
+          hasMultiple={pendingCount > 1 && layout === 'single'}
           {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
           {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
           {...(props.onAskHostAdvice !== undefined
             ? { onAskHostAdvice: props.onAskHostAdvice }
             : {})}
-          onAnswerApproval={async (dec, msg) => {
-            setBusyId(cardId)
-            localHandledRef.current.add(dKey)
-            try {
-              const ok =
-                item.deviceId !== undefined
-                  ? await props.onAnswerApproval(item.chatId, item.requestId, dec, msg, item.deviceId)
-                  : await props.onAnswerApproval(item.chatId, item.requestId, dec, msg)
-              if (ok) {
-                const resText = `${DECISION_RESULT_LABEL[dec]}${msg ? `（${msg}）` : ''}`
-                appendResolved({
-                  id: cardId,
-                  kind: 'approval',
-                  title: item.taskTitle,
-                  summary: item.summary,
-                  chatId: item.chatId,
-                  projectPath: item.projectPath,
-                  ...(item.branch !== undefined ? { branch: item.branch } : {}),
-                  source: 'host',
-                  resolutionText: resText,
-                  resolvedAt: new Date().toISOString(),
-                })
-                showFeedback(
-                  dec === 'reject'
-                    ? `已拒绝「${item.taskTitle}」的审批请求`
-                    : `已将审批决定转发至「${item.taskTitle}」`,
-                )
-              } else {
-                localHandledRef.current.delete(dKey)
-              }
-            } finally {
-              setBusyId(null)
-            }
-          }}
+          onAnswerApproval={(dec, msg) => handleApprovalSubmit(item, cardId, dec, msg)}
           onAnswerQuestion={async answers => {
             setBusyId(cardId)
             localHandledRef.current.add(dKey)

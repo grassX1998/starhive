@@ -432,6 +432,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           <PendingConfirmationsStrip
             confirmations={pendingConfirmations}
             decisions={pendingDecisions}
+            hideDecisions
             tasks={state.board?.activeTasks ?? []}
             {...(props.focusedProjectPath !== undefined
               ? { focusedProjectPath: props.focusedProjectPath }

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { ApiClient } from '../api/client'
 import type { GatewayInfoResponse } from '../api/types'
+import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge } from '../lib/clientBridge'
 import { chatOwnerProject, projectForCwd } from '../state/projects'
@@ -33,6 +34,7 @@ export interface MobileShellProps {
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
   sessionsByDevice: Record<string, readonly SessionInfo[]>
+  unifiedAttention?: readonly UnifiedAttentionItem[]
   canWrite: boolean
   now: number
   onCreateShell: (deviceId: string, cwd: string) => void
@@ -261,6 +263,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 devices={props.devices}
                 projects={props.projects}
                 chatsByDevice={props.chatsByDevice}
+                {...(props.unifiedAttention !== undefined ? { attentionItems: props.unifiedAttention } : {})}
                 now={props.now}
                 connectionPhase={props.connectionPhase}
                 onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}

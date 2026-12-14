@@ -32,6 +32,7 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
   entries?: HostAgentTranscriptEntry[]
+  estimatedTokens?: number
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
@@ -57,7 +58,7 @@ function createMockConnection(overrides?: {
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
           compression: {
-            estimatedTokens: 1200,
+            estimatedTokens: overrides?.estimatedTokens ?? 1200,
             softBudgetTokens: 14000,
             hardBudgetTokens: 24000,
             compressedSpans: 0,
@@ -685,9 +686,10 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. 顶部待确认锚点条聚合展示选择卡 + 待确认任务
+    // 1. 顶部待确认锚点条收敛展示非决策类待确认汇报，待拍板选择卡统一由底部 DecisionDeck 承载，避免同屏重复
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
-    expect(strip.textContent).toContain('2 项待确认 · 含 1 张选择卡')
+    expect(strip.textContent).toContain('1 个任务待确认回复')
+    expect(screen.getByTestId('host-agent-decision-bar')).toBeInTheDocument()
 
     // 2. 点击快速回复芯片自动挂载引用预览条，发送时附带 replyTo 与关联 Task
     fireEvent.click(screen.getByTitle(/修复鉴权超时.*点击快速回复/))
@@ -1367,5 +1369,32 @@ describe('HostAgentView', () => {
       ),
     )
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('已共享主目录并派发执行任务 task-shared-2'))
+  })
+
+  it('上下文占用 >=80% 展示可关闭轻提示条并支持一键压缩，且弹窗不再暴露 DCP 缩写', async () => {
+    const mock = createMockConnection({ estimatedTokens: 20_400 })
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={{ kind: 'device' }}
+        title="dev-box"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    const banner = await screen.findByTestId('host-context-warning-banner')
+    expect(banner.textContent).toContain('85%')
+
+    fireEvent.click(screen.getByRole('button', { name: '上下文占用与压缩' }))
+    expect(screen.getByText('上下文容量')).toBeInTheDocument()
+    expect(screen.queryByText(/DCP/)).toBeNull()
+
+    fireEvent.click(screen.getByTestId('host-context-warning-compress'))
+    await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByTestId('host-context-warning-banner')).toBeNull())
   })
 })

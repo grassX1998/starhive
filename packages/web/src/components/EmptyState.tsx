@@ -1,5 +1,13 @@
-import type { ChatEngine, DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import type {
+  AgentConfig,
+  ChatEngine,
+  DeviceSummary,
+  ImportScan,
+  Project,
+  SessionInfo,
+  SessionKind,
+} from '@starhive/protocol'
+import { Suspense, useEffect, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
 import {
@@ -10,9 +18,23 @@ import {
 } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
+import { lazyWithRecovery } from '../lazy'
 import { humanError } from '../lib/errors'
 import { keyForProject } from '../state/workspaceState'
 import { engineState, pickerEngines } from './chat/chatCache'
+
+const ImportWizard = lazyWithRecovery(() =>
+  import('./agent/ImportWizard').then(module => ({ default: module.ImportWizard })),
+)
+
+function scanNeedsSecret(scan: ImportScan): boolean {
+  if (scan.model?.needsSecret === true) return true
+  return scan.mcp.some(
+    server =>
+      server.transport.type !== 'stdio' &&
+      (server.transport.headers ?? []).some(header => 'needsSecret' in header.value),
+  )
+}
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -46,6 +68,13 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
   const online = props.devices.filter(device => device.status === 'online')
   const [selected, setSelected] = useState<string | undefined>(online[0]?.deviceId)
   const [importing, setImporting] = useState(false)
+  const [stage2Open, setStage2Open] = useState(false)
+  const [secretWizard, setSecretWizard] = useState<{
+    scan: ImportScan
+    config: AgentConfig
+    expectedRev: number
+    sourceId: string
+  } | null>(null)
 
   useEffect(() => {
     if (selected !== undefined && online.some(device => device.deviceId === selected)) return
@@ -84,8 +113,18 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
         scan.mcp.length > 0 ||
         scan.agents.length > 0
       if (!hasAnything) {
-        props.onToast?.('未在本机扫描到可导入的 Agent 配置，请在 Agent 配置页手动添加')
+        props.onToast?.('未在本机扫描到可导入的 AI 引擎配置，请在设置页手动添加')
         props.onOpenAgentConfig?.()
+        return
+      }
+      if (scanNeedsSecret(scan)) {
+        props.onToast?.('检测到本机配置缺少 API Key，请补填后完成导入')
+        setSecretWizard({
+          scan,
+          config: current.config,
+          expectedRev: current.config.rev,
+          sourceId: selected,
+        })
         return
       }
       await props.api.applyAgentConfigImport({
@@ -138,7 +177,7 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
             显示侧边栏
           </button>
         )}
-        <h2>{allReady ? '一切就绪，开始你的任务' : '3 步开启 Starhive 工作流'}</h2>
+        <h2>{allReady ? '单机已就绪，开始你的任务' : '阶段 1：单机立即可用'}</h2>
         <div className="sub">
           {props.connection !== 'open'
             ? '正在连接工作区，稍候…'
@@ -163,7 +202,7 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
                   </select>
                 </>
               )
-              : '完成下方 3 步检查，即可在项目中并行运行 AI 编码任务'}
+              : '完成下方 3 步检查，即可在本机并行运行 AI 编码任务'}
         </div>
 
         <ol className="empty-steps" aria-label="上手检查清单">
@@ -277,6 +316,52 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
           </li>
         </ol>
 
+        <div
+          style={{
+            marginTop: 14,
+            border: '1px solid var(--line)',
+            borderRadius: 8,
+            padding: '8px 12px',
+            background: 'var(--sub)',
+          }}
+          data-testid="empty-stage2-section"
+        >
+          <button
+            type="button"
+            className="linkbtn"
+            style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontWeight: 550 }}
+            aria-expanded={stage2Open}
+            data-testid="empty-stage2-toggle"
+            onClick={() => setStage2Open(open => !open)}
+          >
+            <span>阶段 2：扩展多机集群与自动化助手（可选）</span>
+            <span aria-hidden="true">{stage2Open ? '▾' : '▸'}</span>
+          </button>
+          {stage2Open ? (
+            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
+              <div style={{ color: 'var(--muted)' }}>
+                单机可用后，可按需接入其他开发机/服务器统一调度，或配置定时巡检与自动助手。
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!props.canWrite || props.connection !== 'open'}
+                  onClick={props.onAddDevice}
+                >
+                  <Icon name="plus" />
+                  接入更多设备
+                </button>
+                {props.onOpenAgentConfig !== undefined ? (
+                  <button type="button" className="btn sm" onClick={props.onOpenAgentConfig}>
+                    管理模型与工具配置
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </div>
+
         {recent.length > 0 ? (
           <div className="recent">
             <h3>继续已有终端会话</h3>
@@ -324,6 +409,26 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
           ) : null}
         </div>
       </div>
+      {secretWizard !== null && props.api !== undefined ? (
+        <Suspense fallback={null}>
+          <ImportWizard
+            api={props.api}
+            devices={props.devices}
+            config={secretWizard.config}
+            expectedRev={secretWizard.expectedRev}
+            canWrite={props.canWrite}
+            initialStep={3}
+            initialScan={secretWizard.scan}
+            initialSourceId={secretWizard.sourceId}
+            onClose={() => setSecretWizard(null)}
+            onImported={() => {
+              setSecretWizard(null)
+              props.onOpenAgentConfig?.()
+            }}
+            onToast={message => props.onToast?.(message)}
+          />
+        </Suspense>
+      ) : null}
     </div>
   )
 }

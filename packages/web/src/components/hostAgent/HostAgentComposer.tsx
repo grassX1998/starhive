@@ -10,6 +10,7 @@ import type {
   HostAgentUsage,
 } from '@starhive/protocol'
 import {
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -105,12 +106,26 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const [ctxAnchor, setCtxAnchor] = useState<FloatingRectAnchor | null>(null)
   const [replyTaskAnchor, setReplyTaskAnchor] = useState<FloatingRectAnchor | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [ctxWarnDismissed, setCtxWarnDismissed] = useState(false)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
   const ctxTriggerRef = useRef<HTMLButtonElement>(null)
   const replyTaskTriggerRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   /** 失败重试复用同一 clientMessageId，防止 broker 重复入队/执行；内容变化或成功后重置。 */
   const pendingSendRef = useRef<{ key: string; clientMessageId: string } | null>(null)
+
+  const toggleRectAnchor = (
+    el: HTMLElement | null,
+    current: FloatingRectAnchor | null,
+    setter: (next: FloatingRectAnchor | null) => void,
+  ): void => {
+    if (current !== null) {
+      setter(null)
+      return
+    }
+    const r = el?.getBoundingClientRect()
+    if (r) setter({ left: r.left, top: r.top, right: r.right, bottom: r.bottom })
+  }
 
   const offline = !props.ready || props.unsupported
   const queueSupported = props.queueSupported === true
@@ -159,6 +174,11 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const hardBudget = props.compression?.hardBudgetTokens ?? 24_000
   const ctxPercent = hardBudget > 0 ? Math.min(100, Math.round((usedTokens / hardBudget) * 100)) : 0
   const ctxTone = modelTone(ctxPercent)
+  const showCtxWarning = props.compression !== undefined && ctxPercent >= 80 && !ctxWarnDismissed
+
+  useEffect(() => {
+    if (ctxPercent < 80 && ctxWarnDismissed) setCtxWarnDismissed(false)
+  }, [ctxPercent, ctxWarnDismissed])
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (offline) return
@@ -247,6 +267,23 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
         </div>
       ) : null}
 
+      {showCtxWarning ? (
+        <div className={styles.replyBanner} role="status" data-testid="host-context-warning-banner" style={{ borderColor: 'var(--warnbd)', background: 'var(--warnbg)' }}>
+          <div className={styles.replyBannerMain}>
+            <span className={styles.replyBannerLead} style={{ color: 'var(--warn)' }}>上下文已使用 {ctxPercent}%</span>
+            <span className={styles.replyBannerExcerpt}>建议压缩历史上下文以保持响应质量</span>
+          </div>
+          <div className={styles.replyBannerActions}>
+            <Button size="sm" disabled={props.actionDisabled || props.isRunning} data-testid="host-context-warning-compress" onClick={props.onCompress}>
+              立即压缩
+            </Button>
+            <button type="button" className={styles.replyCancelBtn} aria-label="关闭上下文提醒" title="暂时关闭提醒" data-testid="host-context-warning-dismiss" onClick={() => setCtxWarnDismissed(true)}>
+              ×
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {visibleQueue.length > 0 ? (
         <ComposerQueueBar
           queue={visibleQueue}
@@ -271,16 +308,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
               className={styles.replyTaskBtn}
               data-testid="host-reply-task-picker"
               title="切换或清除关联 Task"
-              onClick={() => {
-                if (replyTaskAnchor !== null) {
-                  setReplyTaskAnchor(null)
-                  return
-                }
-                const rect = replyTaskTriggerRef.current?.getBoundingClientRect()
-                if (rect) {
-                  setReplyTaskAnchor({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom })
-                }
-              }}
+              onClick={() => toggleRectAnchor(replyTaskTriggerRef.current, replyTaskAnchor, setReplyTaskAnchor)}
             >
               {props.replyTo.taskRef !== undefined
                 ? `关联: ${props.replyTo.taskRef.deviceHostname !== undefined || props.replyTo.taskRef.deviceId !== undefined ? `[${props.replyTo.taskRef.deviceHostname ?? props.replyTo.taskRef.deviceId}] ` : ''}${basename(props.replyTo.taskRef.projectPath)} · ${props.replyTo.taskRef.title}`
@@ -415,14 +443,7 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
             aria-expanded={modelAnchor !== null}
             title={`当前模型：${activeModelLabel}`}
             disabled={props.actionDisabled}
-            onClick={event => {
-              if (modelAnchor !== null) {
-                setModelAnchor(null)
-                return
-              }
-              const rect = event.currentTarget.getBoundingClientRect()
-              setModelAnchor({ left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom })
-            }}
+            onClick={event => toggleRectAnchor(event.currentTarget, modelAnchor, setModelAnchor)}
           >
             <span>{activeModelLabel}</span>
             <Icon name="chev" className="chev" />
@@ -499,26 +520,10 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
                 title={`上下文占用 ${ctxPercent}%（${formatTokenCount(usedTokens)} / ${formatTokenCount(hardBudget)}）`}
                 aria-label="上下文占用与压缩"
                 aria-expanded={ctxAnchor !== null}
-                onClick={event => {
-                  if (ctxAnchor !== null) {
-                    setCtxAnchor(null)
-                    return
-                  }
-                  const rect = event.currentTarget.getBoundingClientRect()
-                  setCtxAnchor({
-                    left: rect.left,
-                    top: rect.top,
-                    right: rect.right,
-                    bottom: rect.bottom,
-                  })
-                }}
+                onClick={event => toggleRectAnchor(event.currentTarget, ctxAnchor, setCtxAnchor)}
               >
                 <span className="cring" aria-hidden="true">
-                  <i
-                    style={{
-                      background: `conic-gradient(currentColor ${ctxPercent}%, var(--line) 0)`,
-                    }}
-                  />
+                  <i style={{ background: `conic-gradient(currentColor ${ctxPercent}%, var(--line) 0)` }} />
                 </span>
                 {ctxPercent >= 35 ? <span className="cring-t">{ctxPercent}%</span> : null}
               </button>
@@ -535,48 +540,28 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
                 className="cctx-pop"
                 onClose={() => setCtxAnchor(null)}
               >
-                <div className="mg">上下文预算（DCP）</div>
+                <div className="mg">上下文容量</div>
                 <div className="ctx-summary">
                   <b>已用 {ctxPercent}%</b>
-                  <small>
-                    {formatTokenCount(usedTokens)} / {formatTokenCount(hardBudget)} tokens
-                  </small>
+                  <small>{formatTokenCount(usedTokens)} / {formatTokenCount(hardBudget)} tokens</small>
                 </div>
-                <div className="cbigbar" aria-hidden="true">
-                  <i style={{ width: `${ctxPercent}%` }} />
-                </div>
+                <div className="cbigbar" aria-hidden="true"><i style={{ width: `${ctxPercent}%` }} /></div>
                 <dl className="cstat">
-                  <dt>折叠阶段</dt>
-                  <dd>{props.compression.compressedSpans} 段</dd>
-                  <dt>归档里程碑</dt>
-                  <dd>{props.compression.archiveDigestCount} 条</dd>
-                  <dt>长期记忆</dt>
-                  <dd>{props.compression.memoryBytes} B</dd>
+                  <dt>折叠阶段</dt><dd>{props.compression.compressedSpans} 段</dd>
+                  <dt>归档里程碑</dt><dd>{props.compression.archiveDigestCount} 条</dd>
+                  <dt>长期记忆</dt><dd>{props.compression.memoryBytes} B</dd>
                   {props.lastUsage !== undefined ? (
                     <>
                       <dt>上轮输入 / 输出</dt>
-                      <dd>
-                        {formatTokenCount(props.lastUsage.inputTokens)} /{' '}
-                        {formatTokenCount(props.lastUsage.outputTokens)}
-                      </dd>
+                      <dd>{formatTokenCount(props.lastUsage.inputTokens)} / {formatTokenCount(props.lastUsage.outputTokens)}</dd>
                       {props.lastUsage.cacheReadTokens !== undefined ? (
-                        <>
-                          <dt>缓存命中</dt>
-                          <dd>{formatTokenCount(props.lastUsage.cacheReadTokens)}</dd>
-                        </>
+                        <><dt>缓存命中</dt><dd>{formatTokenCount(props.lastUsage.cacheReadTokens)}</dd></>
                       ) : null}
                     </>
                   ) : null}
                 </dl>
                 <div className="ccard-acts" style={{ padding: '4px 6px 2px' }}>
-                  <Button
-                    size="sm"
-                    disabled={props.actionDisabled || props.isRunning}
-                    onClick={() => {
-                      setCtxAnchor(null)
-                      props.onCompress()
-                    }}
-                  >
+                  <Button size="sm" disabled={props.actionDisabled || props.isRunning} onClick={() => { setCtxAnchor(null); props.onCompress() }}>
                     立即压缩上下文
                   </Button>
                 </div>

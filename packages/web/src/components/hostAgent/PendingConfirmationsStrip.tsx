@@ -28,6 +28,8 @@ function normalizePath(p: string): string {
 export interface PendingConfirmationsStripProps {
   confirmations: readonly HostAgentTaskConfirmation[]
   decisions?: readonly HostAgentPendingDecision[]
+  /** 当同屏已有 DecisionDeck 承载待拍板决策时，收敛重复展示，仅渲染非决策类待确认汇报。 */
+  hideDecisions?: boolean
   tasks?: readonly HostAgentTaskDigest[]
   focusedProjectPath?: string | null
   disabled?: boolean
@@ -66,16 +68,21 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
     return map
   }, [props.tasks])
 
-  const activeDecisions = useMemo(() => {
+  const allDecisions = useMemo(() => {
     const list = props.decisions ?? []
     if (!props.focusedProjectPath) return list
     const norm = normalizePath(props.focusedProjectPath)
     return list.filter(d => normalizePath(d.projectPath) === norm)
   }, [props.decisions, props.focusedProjectPath])
 
+  const activeDecisions = useMemo(
+    () => (props.hideDecisions === true ? [] : allDecisions),
+    [allDecisions, props.hideDecisions],
+  )
+
   const decisionChatIds = useMemo(
-    () => new Set(activeDecisions.map(d => d.chatId)),
-    [activeDecisions],
+    () => new Set(allDecisions.map(d => d.chatId)),
+    [allDecisions],
   )
 
   const items = useMemo(() => {
