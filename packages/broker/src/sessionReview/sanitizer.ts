@@ -10,6 +10,7 @@ const ALLOWED_HOST_AGENT_FILES = new Set([
   'transcript.jsonl',
   'compressions.json',
   'cache-diagnostics.json',
+  'memory.md',
 ])
 const ALLOWED_CRON_FILES = new Set(['jobs.json', 'runs.jsonl'])
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
@@ -34,8 +35,17 @@ export function isAllowedReviewPath(brokerRoot: string, targetPath: string): boo
     if (parts.length === 3 && parts[0] === 'chats' && ALLOWED_CHAT_FILES.has(parts[2]!)) {
       return true
     }
-    // state/host-agents/<hostDir>/{meta.json,transcript.jsonl}
+    // state/host-agents/<hostDir>/{meta.json,transcript.jsonl,compressions.json,cache-diagnostics.json,memory.md}
     if (parts.length === 3 && parts[0] === 'host-agents' && ALLOWED_HOST_AGENT_FILES.has(parts[2]!)) {
+      return true
+    }
+    // state/bots/<botDir>/agent/<hostDir>/{meta.json,transcript.jsonl,compressions.json,cache-diagnostics.json,memory.md}
+    if (
+      parts.length === 5 &&
+      parts[0] === 'bots' &&
+      parts[2] === 'agent' &&
+      ALLOWED_HOST_AGENT_FILES.has(parts[4]!)
+    ) {
       return true
     }
     // state/cron/{jobs.json,runs.jsonl}

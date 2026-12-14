@@ -257,6 +257,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
       const decisions = item.summary.pendingDecisionsCount
       const unconfirmed = item.summary.unconfirmedTasksCount ?? 0
       if (decisions > 0 || unconfirmed > 0) {
+        const scope = item.bot.scope
         pendingHostAttention.push({
           id: `bot:${item.bot.id}`,
           sourceKind: 'bot',
@@ -266,6 +267,18 @@ export function Sidebar(props: SidebarProps): ReactNode {
           pendingDecisionsCount: decisions,
           unconfirmedTasksCount: unconfirmed,
           updatedAtMs: item.lastInteractionMs,
+          ...(scope.mode === 'cluster'
+            ? { clusterScope: true }
+            : scope.mode === 'host'
+              ? { scopeDeviceIds: [scope.hostDeviceId ?? item.bot.hostDeviceId] }
+              : {
+                  ...(scope.deviceIds !== undefined && scope.deviceIds.length > 0
+                    ? { scopeDeviceIds: scope.deviceIds }
+                    : {}),
+                  ...(scope.projects !== undefined && scope.projects.length > 0
+                    ? { scopeProjectKeys: scope.projects.map(p => `${p.deviceId}\u0000${p.projectPath}`) }
+                    : {}),
+                }),
         })
       }
     }

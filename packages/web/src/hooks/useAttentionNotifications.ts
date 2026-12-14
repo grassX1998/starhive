@@ -123,8 +123,39 @@ export function buildAttentionNotification(
   }
 }
 
+/**
+ * 按 `lastVisitedId` 定位下一条待处理项：
+ * - 若上次访问的条目仍在列表内，顺延到其后一项（尽量跳过当前已激活项）；
+ * - 若首次触发或上次访问项已解决，优先跳转当前未激活的最高优条目，避免解决榜首后跳项。
+ */
+export function pickNextAttentionItem(
+  items: readonly UnifiedAttentionItem[],
+  lastVisitedId: string | null,
+  activeId?: string | null,
+): UnifiedAttentionItem | undefined {
+  if (items.length === 0) return undefined
+  if (items.length === 1) return items[0]
+  if (lastVisitedId !== null) {
+    const lastIdx = items.findIndex(item => item.id === lastVisitedId)
+    if (lastIdx >= 0) {
+      for (let offset = 1; offset <= items.length; offset += 1) {
+        const candidate = items[(lastIdx + offset) % items.length]!
+        if (activeId == null || candidate.id !== activeId) return candidate
+      }
+      return items[(lastIdx + 1) % items.length]
+    }
+  }
+  if (activeId != null) {
+    const firstInactive = items.find(item => item.id !== activeId)
+    if (firstInactive !== undefined) return firstInactive
+  }
+  return items[0]
+}
+
 export interface UseAttentionNotificationsOptions {
   items: readonly UnifiedAttentionItem[]
+  /** 当前已激活的注意力条目 ID（如正在查看的对话或 Bot），Alt+A 优先跳过该项。 */
+  activeAttentionId?: string | null
   onOpenProjectChat: (projectKey: string, chatId: string) => void
   onOpenProject: (projectKey: string) => void
   onOpenDeviceHost: (deviceId: string) => void
@@ -144,6 +175,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
 } {
   const {
     items,
+    activeAttentionId = null,
     onOpenProjectChat,
     onOpenProject,
     onOpenDeviceHost,
@@ -156,7 +188,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
   const bridge = useMemo(() => getClientBridge(), [])
   const notifiedIdsRef = useRef<Set<string>>(new Set())
   const seededRef = useRef(false)
-  const cursorRef = useRef(0)
+  const lastVisitedIdRef = useRef<string | null>(null)
   const pendingBucketsRef = useRef<
     Map<AttentionNotificationCategory, DesktopAttentionNotificationPayload[]>
   >(new Map())
@@ -256,14 +288,16 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
 
   const jumpToNextAttention = useCallback((): void => {
     if (items.length === 0) {
+      lastVisitedIdRef.current = null
       onToast('当前没有待处理事项')
       return
     }
-    const idx = cursorRef.current % items.length
-    const target = items[idx]
-    cursorRef.current = (idx + 1) % items.length
-    if (target !== undefined) navigateItem(target)
-  }, [items, navigateItem, onToast])
+    const target = pickNextAttentionItem(items, lastVisitedIdRef.current, activeAttentionId)
+    if (target !== undefined) {
+      lastVisitedIdRef.current = target.id
+      navigateItem(target)
+    }
+  }, [activeAttentionId, items, navigateItem, onToast])
 
   return { jumpToNextAttention }
 }

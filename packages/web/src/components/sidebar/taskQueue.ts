@@ -107,6 +107,10 @@ export interface InboxHostAttentionItem {
   unconfirmedTasksCount: number
   updatedAtMs: number
   projectKey?: string
+  coveredChatKeys?: readonly string[]
+  scopeDeviceIds?: readonly string[]
+  scopeProjectKeys?: readonly string[]
+  clusterScope?: boolean
 }
 
 export type UnifiedAttentionItem =
@@ -205,15 +209,22 @@ export function selectUnifiedAttentionItems(options: {
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): UnifiedAttentionItem[] {
   const entries: UnifiedAttentionItem[] = []
+  const seenChatCoords = new Set<string>()
   const coveredChatCoords = new Set<string>()
   const coveredChatIds = new Set<string>()
-  const coveredApprovalsByProject = new Map<string, number>()
-  const coveredApprovalsByDevice = new Map<string, number>()
-  const coveredApprovalsByBot = new Map<string, number>()
-  let coveredApprovalsTotal = 0
+  const waitingChats: Array<{
+    coord: string
+    deviceId: string
+    projectKey: string
+    botId?: string
+    weight: number
+  }> = []
 
   for (const item of options.chatItems) {
     if (item.bucket !== 'attention') continue
+    const coord = `${item.device.deviceId}\u0000${item.chat.chatId}`
+    if (seenChatCoords.has(coord)) continue
+    seenChatCoords.add(coord)
     const priority =
       item.attentionKind === 'waiting'
         ? 0
@@ -228,23 +239,16 @@ export function selectUnifiedAttentionItems(options: {
       item,
     })
     if (item.attentionKind === 'waiting') {
-      const devId = item.device.deviceId
-      const approvals = Math.max(1, item.chat.pendingApprovals)
-      coveredChatCoords.add(`${devId}\u0000${item.chat.chatId}`)
-      coveredChatIds.add(item.chat.chatId)
-      coveredApprovalsByProject.set(
-        item.projectKey,
-        (coveredApprovalsByProject.get(item.projectKey) ?? 0) + approvals,
-      )
-      coveredApprovalsByDevice.set(
-        devId,
-        (coveredApprovalsByDevice.get(devId) ?? 0) + approvals,
-      )
-      coveredApprovalsTotal += approvals
       const botId = item.chat.orchestrator?.botId
-      if (botId !== undefined && botId.length > 0) {
-        coveredApprovalsByBot.set(botId, (coveredApprovalsByBot.get(botId) ?? 0) + approvals)
-      }
+      coveredChatCoords.add(coord)
+      coveredChatIds.add(item.chat.chatId)
+      waitingChats.push({
+        coord,
+        deviceId: item.device.deviceId,
+        projectKey: item.projectKey,
+        ...(botId !== undefined && botId.length > 0 ? { botId } : {}),
+        weight: Math.max(1, item.chat.pendingApprovals),
+      })
     }
   }
 
@@ -273,35 +277,42 @@ export function selectUnifiedAttentionItems(options: {
         deduped += 1
       }
       remainingDecisions = deduped
-    } else if (remainingDecisions > 0 && coveredApprovalsTotal > 0) {
-      let covered = 0
-      if (hostAtt.sourceKind === 'host') {
-        covered =
-          hostAtt.projectKey !== undefined
-            ? (coveredApprovalsByProject.get(hostAtt.projectKey) ?? 0)
-            : (coveredApprovalsByDevice.get(hostAtt.targetId) ?? 0)
-      } else {
-        const byBot = coveredApprovalsByBot.get(hostAtt.targetId) ?? 0
-        const byHostDevice =
-          hostAtt.hostDeviceId !== undefined
-            ? (coveredApprovalsByDevice.get(hostAtt.hostDeviceId) ?? 0)
-            : coveredApprovalsTotal
-        covered = Math.max(byBot, byHostDevice)
+    } else if (remainingDecisions > 0 && waitingChats.length > 0) {
+      let coveredDecisions = 0
+      const hasExplicitBotScope =
+        hostAtt.clusterScope !== undefined ||
+        hostAtt.scopeProjectKeys !== undefined ||
+        hostAtt.scopeDeviceIds !== undefined
+      for (const w of waitingChats) {
+        const matched =
+          hostAtt.coveredChatKeys !== undefined
+            ? hostAtt.coveredChatKeys.includes(w.coord)
+            : hostAtt.sourceKind === 'host'
+              ? hostAtt.projectKey !== undefined
+                ? w.projectKey === hostAtt.projectKey
+                : w.deviceId === hostAtt.targetId
+              : hasExplicitBotScope
+                ? hostAtt.clusterScope === true ||
+                  hostAtt.scopeProjectKeys?.includes(w.projectKey) === true ||
+                  hostAtt.scopeDeviceIds?.includes(w.deviceId) === true ||
+                  w.botId === hostAtt.targetId
+                : w.botId === hostAtt.targetId ||
+                  (hostAtt.hostDeviceId !== undefined ? w.deviceId === hostAtt.hostDeviceId : true)
+        if (matched) coveredDecisions += w.weight
       }
-      remainingDecisions = Math.max(0, remainingDecisions - covered)
+      remainingDecisions = Math.max(0, remainingDecisions - coveredDecisions)
     }
 
     if (remainingDecisions <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
-    const effectiveAttention: InboxHostAttentionItem =
-      remainingDecisions === hostAtt.pendingDecisionsCount
-        ? hostAtt
-        : { ...hostAtt, pendingDecisionsCount: remainingDecisions }
     entries.push({
       kind: 'host_attention',
       id: `host_att:${hostAtt.id}`,
       priority: remainingDecisions > 0 ? 0 : 3,
       updatedAtMs: hostAtt.updatedAtMs,
-      attention: effectiveAttention,
+      attention:
+        remainingDecisions === hostAtt.pendingDecisionsCount
+          ? hostAtt
+          : { ...hostAtt, pendingDecisionsCount: remainingDecisions },
     })
   }
 

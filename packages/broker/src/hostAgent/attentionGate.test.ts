@@ -17,6 +17,7 @@ import {
   InFlightDecisionEventGuard,
   isCiFailureHandledByAutopilot,
   isTaskAutoHandledByDeliveryOrCi,
+  shouldSuppressEventByAttentionGate,
 } from './attentionGate.js'
 import { HostAgentManager } from './manager.js'
 import { buildLayer0SystemPrefix, MAX_PROJECT_MEMORY_SUMMARY_CHARS } from './stateProjection.js'
@@ -386,5 +387,67 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     } finally {
       manager.stop()
     }
+  })
+
+  it('suppresses orphan local task.error for rolled-back/deleted tasks while keeping active and remote task.error', () => {
+    const board: HostAgentStateBoard = {
+      scope: { kind: 'device' },
+      generatedAt: '2026-12-14T02:00:00.000Z',
+      activeTasks: [
+        {
+          chatId: 't-alive',
+          title: '活跃任务',
+          engine: 'agy',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          updatedAt: '2026-12-14T02:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    // 建任务失败已回滚的本地孤儿 task.error -> 静默拦截
+    expect(
+      shouldSuppressEventByAttentionGate(
+        {
+          scope: { kind: 'device' },
+          source: 'task.error',
+          chatId: 't-rolled-back',
+          summary: '任务初始化失败并已回滚',
+          at: '2026-12-14T02:00:00.000Z',
+        },
+        board,
+      ),
+    ).toBe(true)
+
+    // 在册活跃任务的 task.error -> 放行唤醒
+    expect(
+      shouldSuppressEventByAttentionGate(
+        {
+          scope: { kind: 'device' },
+          source: 'task.error',
+          chatId: 't-alive',
+          summary: '执行失败',
+          at: '2026-12-14T02:00:00.000Z',
+        },
+        board,
+      ),
+    ).toBe(false)
+
+    // 远端节点的 task.error 不以本地快照误杀 -> 放行唤醒
+    expect(
+      shouldSuppressEventByAttentionGate(
+        {
+          scope: { kind: 'device' },
+          source: 'task.error',
+          chatId: 't-remote-new',
+          deviceId: 'dev-peer-1',
+          summary: '远端任务异常',
+          at: '2026-12-14T02:00:00.000Z',
+        },
+        board,
+      ),
+    ).toBe(false)
   })
 })
