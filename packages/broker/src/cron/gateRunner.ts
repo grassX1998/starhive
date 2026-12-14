@@ -395,7 +395,7 @@ export async function runCronGate(
     } else if (options.isManual === true) {
       passReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
     } else {
-      passReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），按定时必跑策略放行`
+      passReason = `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
     }
   }
 
