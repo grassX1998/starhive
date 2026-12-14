@@ -399,18 +399,20 @@ describe('SessionReviewer', () => {
     // 首次 tick 缓存了次日 00:00，当前 10:00 不触发
     expect(await engine.tickSchedule()).toBe(0)
 
-    // 修改周期为每分钟触发后，下次 tick 应立即失效缓存并触发
+    // 修改周期为每分钟触发后，当次 tick 立即失效旧缓存并按 nowMs 重算为 10:06，到达 10:06 立刻触发
     nowMs = Date.parse('2026-06-01T10:05:00.000Z')
     await store.upsertFlow(bot.id, {
       ...baseInput,
       id: flow.id,
       trigger: { kind: 'schedule', expr: '* * * * *', timezone: 'UTC' },
     })
+    expect(await engine.tickSchedule()).toBe(0)
+    nowMs = Date.parse('2026-06-01T10:06:00.000Z')
     expect(await engine.tickSchedule()).toBe(1)
 
     // 删除 Flow 后 tickSchedule 清理缓存键且不再触发
     await store.deleteFlow(bot.id, flow.id)
-    nowMs = Date.parse('2026-06-01T10:06:00.000Z')
+    nowMs = Date.parse('2026-06-01T10:07:00.000Z')
     expect(await engine.tickSchedule()).toBe(0)
   })
 })

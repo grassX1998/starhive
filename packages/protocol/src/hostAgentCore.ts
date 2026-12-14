@@ -415,6 +415,19 @@ export const hostAgentCompressionStatsSchema = z
 
 export type HostAgentCompressionStats = z.infer<typeof hostAgentCompressionStatsSchema>
 
+export const hostAgentCacheDiagnosticsSummarySchema = z
+  .object({
+    hitRatePct: z.number().int().min(0).max(100),
+    consecutiveZeroCacheTurns: z.number().int().nonnegative(),
+    zeroCacheDegraded: z.boolean(),
+    zeroCacheAlertCount: z.number().int().nonnegative(),
+  })
+  .strict()
+
+export type HostAgentCacheDiagnosticsSummary = z.infer<
+  typeof hostAgentCacheDiagnosticsSummarySchema
+>
+
 export const hostAgentSummarySchema = z
   .object({
     hostId: hostAgentIdSchema,
@@ -434,6 +447,7 @@ export const hostAgentSummarySchema = z
     /** 标记该设备 Broker 已启用单机单 Host Agent 模式（向后兼容旧节点探测）。 */
     singleHostMode: z.boolean().optional(),
     compression: hostAgentCompressionStatsSchema,
+    cacheDiagnostics: hostAgentCacheDiagnosticsSummarySchema.optional(),
     lastSeq: z.number().int().nonnegative(),
     previewText: z.string().max(240).optional(),
     updatedAt: timestampSchema,

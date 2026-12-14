@@ -74,7 +74,7 @@ export class ScenarioFlowEngine {
   private readonly now: () => number
   private readonly logger: Logger
   private readonly activeRuns = new Map<string, number>()
-  private readonly nextRunCache = new Map<string, { scheduleKey: string; nextDue: number }>()
+  private readonly nextRunCache = new Map<string, { spec: string; nextDue: number }>()
   private readonly metricHighSince = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
   private started = false
@@ -126,19 +126,22 @@ export class ScenarioFlowEngine {
         if (!flow.enabled || flow.trigger.kind !== 'schedule') continue
         const key = `${bot.id}::${flow.id}`
         activeKeys.add(key)
-        const scheduleKey = `${flow.trigger.expr}\0${flow.trigger.timezone ?? ''}`
+        const spec = `${flow.trigger.expr}\0${flow.trigger.timezone ?? ''}`
         const cached = this.nextRunCache.get(key)
-        let nextDue = cached?.scheduleKey === scheduleKey ? cached.nextDue : undefined
-        if (nextDue === undefined) {
-          const base = new Date(flow.lastRunAt ?? nowMs - 60_000)
+        let nextDue: number
+        if (cached === undefined || cached.spec !== spec) {
+          const base =
+            cached === undefined ? new Date(flow.lastRunAt ?? nowMs - 60_000) : new Date(nowMs)
           const nextIso = computeNextRunAt(flow.trigger.expr, base, flow.trigger.timezone)
           nextDue = nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY
-          this.nextRunCache.set(key, { scheduleKey, nextDue })
+          this.nextRunCache.set(key, { spec, nextDue })
+        } else {
+          nextDue = cached.nextDue
         }
         if (nowMs >= nextDue) {
           const nextIso = computeNextRunAt(flow.trigger.expr, new Date(nowMs), flow.trigger.timezone)
           this.nextRunCache.set(key, {
-            scheduleKey,
+            spec,
             nextDue: nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY,
           })
           triggered += 1
@@ -149,7 +152,9 @@ export class ScenarioFlowEngine {
       }
     }
     for (const key of this.nextRunCache.keys()) {
-      if (!activeKeys.has(key)) this.nextRunCache.delete(key)
+      if (!activeKeys.has(key)) {
+        this.nextRunCache.delete(key)
+      }
     }
     return triggered
   }
