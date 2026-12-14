@@ -33,8 +33,7 @@ import {
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
-import { MissionBoard } from './MissionBoard'
-import { collectActiveChatIds } from './missionDagLayout'
+import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import {

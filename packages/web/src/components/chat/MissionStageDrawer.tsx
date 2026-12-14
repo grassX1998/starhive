@@ -1,444 +1,362 @@
-import { isMissionStageSatisfied, type MissionStage } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
-
-import { basename } from '../../copy'
-import { MarkdownView } from './MarkdownView'
 import {
-  effectiveVisualStatus,
+  isMissionStageSatisfied,
+  type MissionControlAction,
+  type MissionStage,
+  type TaskTriggerRecord,
+} from '@starhive/protocol'
+import type { ReactNode } from 'react'
+
+import { TaskTriggerCard } from '../hostAgent/TaskTriggerCard'
+import styles from './MissionBoard.module.css'
+import {
+  extractStageObjective,
   formatStageDuration,
-  formatStageTimeShort,
-  missionVisualStatusLabel,
-  stageNodeBadge,
-  type MissionBadgeTone,
-} from './missionDagLayout'
-import styles from './MissionStageDrawer.module.css'
-import { MissionStatusIcon } from './MissionStatusIcon'
+  getStagePrTag,
+  missionStageStatusLabel,
+  stageStatusTone,
+  type SemanticTone,
+} from './missionBoardHelpers'
 
 export interface MissionStageDrawerProps {
-  stage: MissionStage
+  open: boolean
+  stage: MissionStage | null
   allStages: readonly MissionStage[]
-  isTerminalMission: boolean
+  triggers: readonly TaskTriggerRecord[]
+  stageTaskTitles?: Record<string, string>
+  isTerminal: boolean
   ready: boolean
   busyAction: string | null
-  /** 当前活跃会话 ID 集合；传入后用于准确判断子任务是否已归档，防止点击后落回草稿页。 */
-  activeChatIds?: ReadonlySet<string>
-  /** 若外层支持原地预览已归档会话流（如 BotSubtaskModal），则允许打开归档历史。 */
-  allowArchivedStageOpen?: boolean
+  taskArchived?: boolean
   onClose: () => void
-  onSelectStage: (stageId: string) => void
+  onSelectStage: (stageId: string, scrollIntoView: boolean) => void
+  onRunControl: (
+    action: MissionControlAction,
+    extra?: { stageId?: string; retryFailedStages?: boolean; reason?: string },
+  ) => Promise<void>
+  onOpenTriggerTask?: (targetChatId: string, targetDeviceId?: string) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
-  onSkipStage: (stageId: string) => void
-  onRetryStage: (stageId: string) => void
-  onNotice?: (message: string) => void
 }
 
-const PILL_CLASS: Record<MissionBadgeTone, string> = {
-  ok: `${styles.pill} ${styles.pillOk}`,
-  run: `${styles.pill} ${styles.pillRun}`,
-  draft: `${styles.pill} ${styles.pillDraft}`,
-  err: `${styles.pill} ${styles.pillErr}`,
-  warn: `${styles.pill} ${styles.pillWarn}`,
-  neutral: styles.pill ?? '',
+function badgeToneClass(tone: SemanticTone): string {
+  switch (tone) {
+    case 'run':
+      return `${styles.badge} ${styles.badgeRun}`
+    case 'ok':
+      return `${styles.badge} ${styles.badgeOk}`
+    case 'warn':
+      return `${styles.badge} ${styles.badgeWarn}`
+    case 'err':
+      return `${styles.badge} ${styles.badgeErr}`
+    default:
+      return styles.badge ?? ''
+  }
+}
+
+function prTagClass(tone: 'merged' | 'open' | 'conflict' | 'neutral'): string {
+  switch (tone) {
+    case 'merged':
+      return `${styles.prTag} ${styles.prTagMerged}`
+    case 'open':
+      return `${styles.prTag} ${styles.prTagOpen}`
+    case 'conflict':
+      return `${styles.prTag} ${styles.prTagConflict}`
+    default:
+      return styles.prTag ?? ''
+  }
 }
 
 export function MissionStageDrawer({
+  open,
   stage,
   allStages,
-  isTerminalMission,
+  triggers,
+  stageTaskTitles,
+  isTerminal,
   ready,
   busyAction,
-  activeChatIds,
-  allowArchivedStageOpen = false,
+  taskArchived = false,
   onClose,
   onSelectStage,
+  onRunControl,
+  onOpenTriggerTask,
   onOpenStageTask,
-  onSkipStage,
-  onRetryStage,
-  onNotice,
 }: MissionStageDrawerProps): ReactNode {
-  const [archivedDetailOpen, setArchivedDetailOpen] = useState(false)
+  const visible = open && stage !== null
 
-  useEffect(() => {
-    setArchivedDetailOpen(false)
-  }, [stage.id])
-
-  useEffect(() => {
-    const onKeyDown = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
-
-  const vs = effectiveVisualStatus(stage)
-  const badge = stageNodeBadge(stage)
-  const art = stage.artifacts
-  const branch = art?.branch ?? stage.branch
-  const summaryText = stage.summary ?? art?.summary ?? ''
-  const byId = new Map<string, MissionStage>(allStages.map(s => [s.id, s]))
-  const downstreamStages = allStages.filter(s => s.dependsOn.includes(stage.id))
-
-  const canSkip =
-    !isTerminalMission &&
-    !isMissionStageSatisfied(stage) &&
-    (stage.status === 'failed' || stage.status === 'paused' || stage.status === 'pending')
-  const canRetry = !isTerminalMission && (stage.status === 'failed' || stage.status === 'paused')
-
-  const duration = formatStageDuration(stage)
-  const startLabel = formatStageTimeShort(stage.startedAt)
-  const endLabel = formatStageTimeShort(stage.completedAt)
-  const timeRange =
-    startLabel !== null ? `（${startLabel}${endLabel !== null ? ` → ${endLabel}` : ' 起'}）` : ''
-
-  const hasChat = stage.chatId !== undefined
-  const isChatArchived =
-    hasChat && activeChatIds !== undefined ? !activeChatIds.has(stage.chatId!) : false
-  const canOpenChatDirectly = hasChat && (!isChatArchived || allowArchivedStageOpen)
-
-  const handleCopyBranch = (): void => {
-    if (!branch) return
-    if (typeof navigator !== 'undefined' && navigator.clipboard !== undefined) {
-      void navigator.clipboard.writeText(branch).catch(() => undefined)
-    }
-    onNotice?.(`已复制分支名：${branch}`)
+  if (!visible || stage === null) {
+    return (
+      <aside
+        className={`${styles.drawer} ${styles.drawerClosed}`}
+        aria-label="阶段详情抽屉"
+        aria-hidden="true"
+        data-testid="mission-stage-drawer"
+        data-open="false"
+      />
+    )
   }
+
+  const tone = stageStatusTone(stage.status)
+  const obj = extractStageObjective(stage)
+  const dur = formatStageDuration(stage.startedAt, stage.completedAt)
+  const prTag = getStagePrTag(stage)
+  const canSkip =
+    !isTerminal &&
+    !isMissionStageSatisfied(stage) &&
+    (stage.status === 'pending' || stage.status === 'paused' || stage.status === 'failed')
+  const canRetry = !isTerminal && (stage.status === 'paused' || stage.status === 'failed')
+
+  const stageMap = new Map(allStages.map(s => [s.id, s]))
+  const upstreamStages = stage.dependsOn
+    .map(id => stageMap.get(id))
+    .filter((s): s is MissionStage => s !== undefined)
+  const downstreamStages = allStages.filter(s => s.dependsOn.includes(stage.id))
+  const relatedTriggers =
+    stage.chatId !== undefined
+      ? triggers.filter(t => {
+          if (t.when.kind === 'task_event') return t.when.target.chatId === stage.chatId
+          if (t.when.kind === 'task_barrier') {
+            return t.when.targets.some(target => target.chatId === stage.chatId)
+          }
+          return false
+        })
+      : []
+
+  const branchName = stage.artifacts?.branch ?? stage.branch
+  const changedFiles = stage.artifacts?.changedFiles ?? []
 
   return (
     <aside
       className={styles.drawer}
+      aria-label="阶段详情抽屉"
       data-testid="mission-stage-drawer"
+      data-open="true"
       data-stage-id={stage.id}
-      aria-label={`阶段详情：${stage.title}`}
     >
-      <div className={styles.drawerHead}>
-        <div className={styles.drawerTitleWrap}>
-          <span className={styles.drawerTitleIcon}>
-            <MissionStatusIcon status={vs} />
-          </span>
-          <div className={styles.drawerTitleInner}>
-            <h2 className={styles.drawerTitle}>{stage.title}</h2>
-            <div className={styles.drawerSubRow}>
-              <span className={PILL_CLASS[badge.tone]}>{missionVisualStatusLabel(vs)}</span>
-              <span className={styles.codeChip} data-testid="mission-drawer-stage-id">
-                {stage.id}
-              </span>
-            </div>
+      <div className={styles.drawerHeader}>
+        <div className={styles.drawerTitleCol}>
+          <h4 className={styles.drawerTitle}>{stage.title}</h4>
+          <div className={styles.drawerSub}>
+            <span className={badgeToneClass(tone)}>{missionStageStatusLabel(stage.status)}</span>
+            <code className={styles.codeChip}>{stage.id}</code>
+            {prTag.kind === 'pr' ? (
+              prTag.url ? (
+                <a
+                  className={`${prTagClass(prTag.tone)} ${styles.prTagLink}`}
+                  href={prTag.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {prTag.text} ↗
+                </a>
+              ) : (
+                <span className={prTagClass(prTag.tone)}>{prTag.text}</span>
+              )
+            ) : null}
           </div>
         </div>
         <button
           type="button"
-          className="ib"
+          className={styles.drawerClose}
           data-testid="mission-drawer-close"
-          title="关闭详情"
-          aria-label="关闭详情"
+          aria-label="收起详情抽屉"
           onClick={onClose}
         >
           ✕
         </button>
       </div>
 
-      <div className={styles.drawerBody}>
+      <div className={styles.drawerScroll}>
+        <div className={styles.dSection}>
+          <div className={styles.dSectionHead}>
+            <span className={styles.dLabel}>任务目标（做什么）</span>
+            <span className={styles.dHint}>
+              {obj.source === 'description' ? '来自 stage.description' : '从 prompt 提取'}
+            </span>
+          </div>
+          <div className={styles.dBox} data-testid="mission-drawer-objective">
+            {obj.text}
+          </div>
+        </div>
+
         {stage.errorReason ? (
-          <div className={styles.section}>
-            <div className={styles.sectionTitle}>
-              <span>
-                {stage.status === 'failed'
-                  ? '失败原因'
-                  : stage.status === 'skipped'
-                    ? '跳过说明'
-                    : '暂停原因'}
-              </span>
-              {stage.failureCount > 0 ? (
-                <span className={`${styles.pill} ${styles.pillErr}`}>
-                  失败 {stage.failureCount} 次
-                </span>
-              ) : null}
-            </div>
+          <div className={styles.dSection}>
+            <span className={styles.dLabel}>
+              {stage.status === 'failed' ? '失败原因' : '阻塞原因'}
+            </span>
             <div
-              className={`${styles.reasonBox} ${
-                stage.status === 'failed'
-                  ? styles.reasonErr
-                  : stage.status === 'paused'
-                    ? styles.reasonWarn
-                    : styles.reasonNeutral
-              }`}
-              data-testid="mission-drawer-reason"
+              className={`${styles.dBox} ${stage.status === 'failed' ? styles.dBoxErr : styles.dBoxWarn}`}
+              data-testid="mission-drawer-error"
             >
               {stage.errorReason}
+              {stage.failureCount > 0 ? `\n（已连续失败 ${stage.failureCount} 次）` : ''}
             </div>
           </div>
         ) : null}
 
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>
-            <span>执行摘要</span>
+        {stage.summary ? (
+          <div className={styles.dSection}>
+            <span className={styles.dLabel}>执行摘要</span>
+            <div className={styles.dBox}>{stage.summary}</div>
           </div>
-          <div className={styles.summaryBox} data-testid="mission-drawer-summary">
-            {summaryText.trim().length > 0 ? (
-              <MarkdownView text={summaryText} baseDir={stage.projectPath} />
+        ) : null}
+
+        <div className={styles.dSection}>
+          <span className={styles.dLabel}>元信息</span>
+          <div className={styles.dKvGrid}>
+            <div className={styles.dKv}>
+              <span>推进条件</span>
+              <strong>
+                {stage.advanceOn === 'pr_merged' ? 'PR 合并后推进' : '任务完成后推进'}
+              </strong>
+            </div>
+            <div className={styles.dKv}>
+              <span>耗时</span>
+              <strong className={styles.dKvMono}>{dur ?? '未开始'}</strong>
+            </div>
+            <div className={styles.dKv}>
+              <span>分支</span>
+              <strong className={styles.dKvMono} title={branchName ?? '-'}>
+                {branchName ?? '未创建'}
+              </strong>
+            </div>
+            <div className={styles.dKv}>
+              <span>子任务</span>
+              <strong className={styles.dKvMono} title={stage.chatId ?? '待派发'}>
+                {stage.chatId ?? '待派发'}
+              </strong>
+            </div>
+          </div>
+        </div>
+
+        <div className={styles.dSection}>
+          <span className={styles.dLabel}>上下游依赖</span>
+          <div className={styles.dDepList}>
+            {upstreamStages.length === 0 ? (
+              <span className={styles.dHint}>入口阶段</span>
             ) : (
-              <span className={styles.mutedText}>暂无阶段摘要。</span>
-            )}
-          </div>
-        </div>
-
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>
-            <span>基本配置</span>
-          </div>
-          <div className={styles.kvGrid}>
-            <span className={styles.kvKey}>所属项目</span>
-            <span className={styles.kvVal}>
-              <strong>{basename(stage.projectPath)}</strong>
-              <span className={styles.pathFaint}>{stage.projectPath}</span>
-            </span>
-            <span className={styles.kvKey}>推进方式</span>
-            <span className={styles.kvVal}>
-              {stage.advanceOn === 'pr_merged' ? 'PR 合并后推进' : '任务完成后推进'}
-            </span>
-            <span className={styles.kvKey}>执行引擎</span>
-            <span className={styles.kvVal}>
-              <span className={styles.codeChip}>{stage.engine ?? 'default'}</span>
-              {stage.model ? <span className={styles.mutedText}>{stage.model}</span> : null}
-            </span>
-            <span className={styles.kvKey}>耗时 / 时间</span>
-            <span className={styles.kvVal}>
-              {duration}
-              {timeRange}
-            </span>
-          </div>
-        </div>
-
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>
-            <span>Git 与 PR 交付</span>
-          </div>
-          {branch || art?.prNumber !== undefined ? (
-            <>
-              <div className={styles.prCard}>
-                <div className={styles.cardMain}>
-                  {art?.prNumber !== undefined ? (
-                    art.prUrl ? (
-                      <a
-                        className={styles.prLink}
-                        href={art.prUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        data-testid="mission-drawer-pr-link"
-                      >
-                        PR #{art.prNumber} · {vs === 'draft' ? 'Draft' : (art.prState ?? 'open')} ↗
-                      </a>
-                    ) : (
-                      <span className={styles.mutedText}>
-                        PR #{art.prNumber} · {vs === 'draft' ? 'Draft' : (art.prState ?? 'open')}
-                      </span>
-                    )
-                  ) : (
-                    <span className={styles.mutedText}>尚未创建 PR</span>
-                  )}
-                  {branch ? (
-                    <span className={styles.codeChip} data-testid="mission-drawer-branch">
-                      {branch}
-                    </span>
-                  ) : null}
-                </div>
-                {branch ? (
-                  <button type="button" className="btn sm" onClick={handleCopyBranch}>
-                    复制分支
-                  </button>
-                ) : null}
-              </div>
-              {art?.changedFiles !== undefined && art.changedFiles.length > 0 ? (
-                <div className={styles.changedFiles}>
-                  <span>变更文件（{art.changedFiles.length}）：</span>
-                  {art.changedFiles.map(file => (
-                    <code key={file} className={styles.changedFileItem}>
-                      {file}
-                    </code>
-                  ))}
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className={styles.mutedText}>尚未产生分支或 PR 交付物。</div>
-          )}
-        </div>
-
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>
-            <span>关联子任务</span>
-          </div>
-          {hasChat ? (
-            <>
-              <div className={styles.subtaskCard} data-testid="mission-drawer-subtask-card">
-                <div className={styles.cardMain}>
-                  <div className={styles.cardRow}>
-                    <span className={styles.codeChip}>{stage.chatId}</span>
-                    <span
-                      className={`${styles.pill} ${isChatArchived ? '' : styles.pillRun}`}
-                      data-testid="mission-drawer-subtask-state"
-                    >
-                      {isChatArchived ? '已归档' : '活跃中'}
-                    </span>
-                  </div>
-                  <span className={styles.mutedText}>
-                    {isChatArchived
-                      ? '该子任务已归档，不在活跃会话列表中'
-                      : '实时查看 Agent 对话流与代码变更'}
-                  </span>
-                </div>
-                <div className={styles.cardActions}>
-                  {canOpenChatDirectly ? (
-                    <button
-                      type="button"
-                      className={isChatArchived ? 'btn sm' : 'btn sm pri'}
-                      data-testid={`mission-stage-open-task-${stage.id}`}
-                      onClick={() =>
-                        onOpenStageTask?.({
-                          chatId: stage.chatId!,
-                          projectPath: stage.projectPath,
-                          ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
-                        })
-                      }
-                    >
-                      {isChatArchived ? '查看历史 ↗' : '打开子任务 ↗'}
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        data-testid={`mission-stage-archived-detail-btn-${stage.id}`}
-                        onClick={() => setArchivedDetailOpen(v => !v)}
-                      >
-                        {archivedDetailOpen ? '收起归档详情' : '查看归档详情'}
-                      </button>
-                      {art?.prUrl ? (
-                        <a
-                          className="btn sm pri"
-                          href={art.prUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          data-testid={`mission-stage-archived-pr-${stage.id}`}
-                        >
-                          查看 PR #{art.prNumber ?? ''} ↗
-                        </a>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              </div>
-              {isChatArchived && !allowArchivedStageOpen && archivedDetailOpen ? (
-                <div
-                  className={styles.archivedDetail}
-                  data-testid="mission-drawer-archived-history"
+              upstreamStages.map(u => (
+                <button
+                  key={`up:${u.id}`}
+                  type="button"
+                  className={styles.dDepBtn}
+                  onClick={() => onSelectStage(u.id, true)}
                 >
-                  <div>
-                    <strong>归档任务快照</strong> · <code>{stage.chatId}</code>
-                  </div>
-                  <div>
-                    最终状态：{missionVisualStatusLabel(vs)}
-                    {duration !== '—' ? ` · 耗时 ${duration}` : ''}
-                    {timeRange}
-                  </div>
-                  {branch ? (
-                    <div>
-                      交付分支：<code>{branch}</code>
-                    </div>
-                  ) : null}
-                  {art?.changedFiles !== undefined && art.changedFiles.length > 0 ? (
-                    <div>变更文件：{art.changedFiles.length} 个（详见上方 Git 与 PR 交付）</div>
-                  ) : null}
-                  <div>完整执行摘要已在上方「执行摘要」中展示。</div>
-                </div>
-              ) : null}
-            </>
-          ) : (
-            <div className={styles.mutedText}>
-              等待上游依赖全部满足后，由 MissionRunner 自动派发子任务。
-            </div>
-          )}
+                  上游：{u.id}
+                </button>
+              ))
+            )}
+            {downstreamStages.map(d => (
+              <button
+                key={`down:${d.id}`}
+                type="button"
+                className={styles.dDepBtn}
+                onClick={() => onSelectStage(d.id, true)}
+              >
+                下游：{d.id}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className={styles.section}>
-          <div className={styles.sectionTitle}>
-            <span>依赖拓扑（点击可跳转）</span>
+        {changedFiles.length > 0 ? (
+          <div className={styles.dSection}>
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>变更文件</span>
+              <span className={styles.dHint}>{changedFiles.length} 个</span>
+            </div>
+            <ul className={styles.dFileList} data-testid="mission-drawer-files">
+              {changedFiles.map(file => (
+                <li key={file} title={file}>
+                  {file}
+                </li>
+              ))}
+            </ul>
           </div>
-          <div className={styles.depGroup}>
-            <span className={styles.depLabel}>上游依赖（{stage.dependsOn.length}）</span>
-            <div className={styles.depChips}>
-              {stage.dependsOn.length > 0 ? (
-                stage.dependsOn.map(depId => {
-                  const dep = byId.get(depId)
-                  if (!dep) return null
-                  return (
-                    <button
-                      key={dep.id}
-                      type="button"
-                      className={styles.depChip}
-                      data-testid={`mission-drawer-jump-${dep.id}`}
-                      onClick={() => onSelectStage(dep.id)}
-                    >
-                      <MissionStatusIcon status={effectiveVisualStatus(dep)} size={14} />
-                      <span className={styles.depChipText}>{dep.title}</span>
-                    </button>
-                  )
-                })
-              ) : (
-                <span className={styles.mutedText}>无（入口阶段）</span>
-              )}
+        ) : null}
+
+        {relatedTriggers.length > 0 ? (
+          <div className={styles.dSection}>
+            <div className={styles.dSectionHead}>
+              <span className={styles.dLabel}>关联触发器</span>
+              <span className={styles.dHint}>{relatedTriggers.length} 条</span>
+            </div>
+            <div className={styles.dFileList} data-testid="mission-linked-triggers">
+              {relatedTriggers.map(trigger => (
+                <TaskTriggerCard
+                  key={trigger.id}
+                  trigger={trigger}
+                  variant="inline"
+                  {...(stageTaskTitles !== undefined ? { taskTitles: stageTaskTitles } : {})}
+                  {...(onOpenTriggerTask !== undefined ? { onOpenTask: onOpenTriggerTask } : {})}
+                />
+              ))}
             </div>
           </div>
-          <div className={styles.depGroup}>
-            <span className={styles.depLabel}>下游阶段（{downstreamStages.length}）</span>
-            <div className={styles.depChips}>
-              {downstreamStages.length > 0 ? (
-                downstreamStages.map(child => (
-                  <button
-                    key={child.id}
-                    type="button"
-                    className={styles.depChip}
-                    data-testid={`mission-drawer-jump-${child.id}`}
-                    onClick={() => onSelectStage(child.id)}
-                  >
-                    <MissionStatusIcon status={effectiveVisualStatus(child)} size={14} />
-                    <span className={styles.depChipText}>{child.title}</span>
-                  </button>
-                ))
-              ) : (
-                <span className={styles.mutedText}>无（终态汇聚阶段）</span>
-              )}
-            </div>
+        ) : null}
+
+        <div className={styles.dSection}>
+          <span className={styles.dLabel}>完整 Prompt</span>
+          <div className={`${styles.dBox} ${styles.promptBox}`} data-testid="mission-drawer-prompt">
+            {stage.prompt}
           </div>
         </div>
       </div>
 
-      {canSkip || canRetry ? (
-        <div className={styles.drawerFoot}>
-          {canSkip ? (
-            <button
-              type="button"
-              className="btn sm"
-              data-testid={`mission-stage-skip-${stage.id}`}
-              disabled={!ready || busyAction !== null}
-              onClick={() => onSkipStage(stage.id)}
-            >
-              {busyAction === `skip_stage:${stage.id}` ? '跳过中…' : '跳过此阶段'}
-            </button>
-          ) : null}
+      <div className={styles.drawerFooter}>
+        <div className={styles.drawerFooterLeft}>
           {canRetry ? (
             <button
               type="button"
-              className="btn sm pri"
-              data-testid={`mission-stage-retry-${stage.id}`}
+              className={`${styles.btn} ${styles.btnRun}`}
+              data-testid="mission-drawer-retry"
               disabled={!ready || busyAction !== null}
-              onClick={() => onRetryStage(stage.id)}
+              onClick={() => void onRunControl('resume', { retryFailedStages: true })}
             >
-              {busyAction === `resume:${stage.id}` ? '重试中…' : '重试此阶段'}
+              {busyAction === 'resume' ? '重试中…' : '重试阶段'}
+            </button>
+          ) : null}
+          {canSkip ? (
+            <button
+              type="button"
+              className={styles.btn}
+              data-testid={`mission-stage-skip-${stage.id}`}
+              disabled={!ready || busyAction !== null}
+              onClick={() =>
+                void onRunControl('skip_stage', {
+                  stageId: stage.id,
+                  reason: '用户在 Mission 面板跳过阶段',
+                })
+              }
+            >
+              {busyAction === `skip_stage:${stage.id}` ? '跳过中…' : '跳过阶段'}
             </button>
           ) : null}
         </div>
-      ) : null}
+        {stage.chatId && onOpenStageTask ? (
+          taskArchived ? (
+            <span className={styles.dHint} data-testid="mission-drawer-task-archived">
+              子任务已归档
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnPri}`}
+              data-testid="mission-drawer-open-task"
+              onClick={() =>
+                onOpenStageTask({
+                  chatId: stage.chatId!,
+                  projectPath: stage.projectPath,
+                  ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                })
+              }
+            >
+              打开子任务会话
+            </button>
+          )
+        ) : (
+          <span className={styles.dHint}>尚未派发</span>
+        )}
+      </div>
     </aside>
   )
 }

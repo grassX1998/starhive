@@ -11,7 +11,13 @@ import type {
 import type { UiConnection } from '../../conn/UiConnection'
 import { SidebarTaskQueue } from '../sidebar/SidebarTaskQueue'
 import { selectSidebarTaskQueue } from '../sidebar/taskQueue'
-import { computeMissionStageLevels, formatMissionBadge, MissionBoard } from './MissionBoard'
+import {
+  computeMissionStageLevels,
+  extractStageObjective,
+  formatMissionBadge,
+  formatStageDuration,
+  MissionBoard,
+} from './MissionBoard'
 
 afterEach(cleanup)
 
@@ -51,7 +57,83 @@ function makeStage(
   }
 }
 
-describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task guard', () => {
+describe('Mission UI: extractStageObjective & formatStageDuration', () => {
+  it.each([
+    {
+      name: 'prefers explicit stage.description over prompt',
+      stage: makeStage('s1', '协议改造', [], {
+        description: '  新增可选 description 字段并透传到账本。  ',
+        prompt: '请先完整阅读 AGENTS.md。\n目标：这段不应该被使用。',
+      }),
+      expected: { text: '新增可选 description 字段并透传到账本。', source: 'description' },
+    },
+    {
+      name: 'strips boilerplate prefixes and extracts tagged objective',
+      stage: makeStage('s2', '前端抽屉', [], {
+        prompt:
+          '请先完整阅读 AGENTS.md 与 MissionBoard.tsx。\n背景：旧 UI 过于拥挤。\n目标：在任务侧栏新增触发器管理抽屉，展示实时状态。\n要求：补充单测。',
+      }),
+      expected: {
+        text: '在任务侧栏新增触发器管理抽屉，展示实时状态。',
+        source: 'prompt_extracted',
+      },
+    },
+    {
+      name: 'removes fenced code blocks and markdown headings when extracting first line',
+      stage: makeStage('s3', '清理旧代码', [], {
+        prompt: '```ts\nconst x = 1\n```\n## 移除旧版双写投影并更新文档\n其余细节',
+      }),
+      expected: { text: '移除旧版双写投影并更新文档', source: 'prompt_extracted' },
+    },
+    {
+      name: 'truncates overly long extracted objective cleanly on punctuation',
+      stage: makeStage('s4', '长目标', [], {
+        prompt:
+          '目标：完成协议层、Broker 层、Web 纵向依赖推进图与右侧抽屉的全链路改版实现，并保证所有亮暗色语义 Token 对齐。后续补充 Playwright 真浏览器截图与无障碍回归验收，确保零回归。',
+      }),
+      expected: {
+        text: '完成协议层、Broker 层、Web 纵向依赖推进图与右侧抽屉的全链路改版实现，并保证所有亮暗色语义 Token 对齐。',
+        source: 'prompt_extracted',
+      },
+    },
+    {
+      name: 'falls back to stage.title when prompt only contains boilerplate',
+      stage: makeStage('s5', '兜底标题', [], {
+        prompt: '请先完整阅读 AGENTS.md。',
+      }),
+      expected: { text: '兜底标题', source: 'prompt_extracted' },
+    },
+  ])('$name', ({ stage, expected }) => {
+    expect(extractStageObjective(stage)).toEqual(expected)
+  })
+
+  it.each([
+    { start: undefined, end: undefined, now: 1_000_000, expected: null },
+    { start: 'invalid-date', end: undefined, now: 1_000_000, expected: null },
+    {
+      start: '2026-12-14T11:59:20.000Z',
+      end: '2026-12-14T12:00:00.000Z',
+      now: Date.parse(NOW),
+      expected: '40s',
+    },
+    {
+      start: '2026-12-14T11:42:00.000Z',
+      end: '2026-12-14T12:00:00.000Z',
+      now: Date.parse(NOW),
+      expected: '18m',
+    },
+    {
+      start: '2026-12-14T10:35:00.000Z',
+      end: '2026-12-14T12:00:00.000Z',
+      now: Date.parse(NOW),
+      expected: '1h25m',
+    },
+  ])('formats duration ($start -> $end) as $expected', ({ start, end, now, expected }) => {
+    expect(formatStageDuration(start, end, now)).toBe(expected)
+  })
+})
+
+describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls', () => {
   it('computes topological DAG layers for parallel fan-out and fan-in', () => {
     const stages = [
       makeStage('s1', '底座'),
@@ -134,7 +216,7 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
     )
   })
 
-  it('renders compact capsule DAG, hover dependency highlighting, stage drawer, archived-task guard and controls', async () => {
+  it('renders vertical DAG, stage objective/blocker, right detail drawer & invokes controls', async () => {
     const initial: MissionGetResponse = {
       chatId: 'mission-1',
       title: '全栈发布流水线',
@@ -147,40 +229,39 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
         pausedReason: '阶段 s2 连续失败 2 次，已熔断暂停',
         stages: [
           makeStage('s1', '底座 PR', [], {
+            description: '完成共享协议与存储底座实现。',
             status: 'merged',
             chatId: 'task-s1',
-            summary: '已完成 **Schema** 冻结并合入主分支。',
+            startedAt: '2026-12-14T11:00:00.000Z',
+            completedAt: '2026-12-14T11:18:00.000Z',
             artifacts: {
               branch: 'task/s1',
               prNumber: 247,
-              prUrl: 'https://github.com/example/starhive/pull/247',
-              prState: 'merged',
+              prState: 'MERGED',
+              changedFiles: ['packages/protocol/src/mission.ts'],
             },
           }),
           makeStage('s2', '前端 UI', ['s1'], {
+            prompt: '请先完整阅读 AGENTS.md。\n目标：重构纵向推进图并接入抽屉。',
             status: 'failed',
             chatId: 'task-s2',
             failureCount: 2,
             errorReason: '单测失败',
-            artifacts: {
-              branch: 'task/s2',
-              prNumber: 248,
-              prUrl: 'https://github.com/example/starhive/pull/248',
-              prState: 'open',
-              prDraft: true,
-            },
           }),
-          makeStage('s2b', '后端服务', ['s1'], {
-            status: 'running',
-            chatId: 'task-s2b',
+          makeStage('s2b', '后端总线', ['s1'], {
+            description: '对接统一事件总线。',
+            status: 'skipped',
           }),
-          makeStage('s3', '端到端验收', ['s2'], { status: 'pending' }),
+          makeStage('s3', '端到端验收', ['s2', 's2b'], {
+            description: '执行 Playwright 真浏览器验收。',
+            status: 'pending',
+          }),
         ],
         budget: {
           maxAutoTurns: 10,
           autoTurnsUsed: 0,
           maxChildTasks: 12,
-          childTasksCreated: 3,
+          childTasksCreated: 2,
           autoAdvanceEnabled: true,
         },
         updatedAt: NOW,
@@ -189,11 +270,10 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
         phase: 'paused',
         doneMilestones: 0,
         totalMilestones: 0,
-        activeChildCount: 1,
+        activeChildCount: 0,
         autoAdvanceEnabled: true,
-        doneStages: 1,
+        doneStages: 2,
         totalStages: 4,
-        runningStages: 1,
         failedStages: 1,
       },
       triggers: [
@@ -202,12 +282,7 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
           name: '监听 s2 合并',
           status: 'pending',
           when: { kind: 'task_event', target: { chatId: 'task-s2' }, on: ['pr_merged'] },
-          then: {
-            kind: 'wake_bot',
-            instruction: '汇报',
-            severity: 'medium',
-            includeSourceContext: true,
-          },
+          then: { kind: 'wake_bot', instruction: '汇报', severity: 'medium', includeSourceContext: true },
           createdAt: NOW,
           updatedAt: NOW,
           onExpire: 'wake_bot',
@@ -240,7 +315,6 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
     } as unknown as UiConnection
     const onOpenStageTask = vi.fn()
 
-    // task-s1 已归档（不在 activeChatIds 中），task-s2 / task-s2b 仍活跃
     render(
       <MissionBoard
         connection={connection}
@@ -249,81 +323,27 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
         deviceId="dev-1"
         chatId="mission-1"
         initialData={initial}
-        activeChatIds={new Set(['task-s2', 'task-s2b'])}
         onOpenStageTask={onOpenStageTask}
       />,
     )
 
-    // 1. 横向 DAG 列与平滑连线存在，胶囊卡片极简化（不含 stage.id / 依赖: / 报错）
+    // 3 层纵向拓扑（s1 -> [s2, s2b] -> s3）
     expect(screen.getByTestId('mission-dag-layer-0')).toBeTruthy()
     expect(screen.getByTestId('mission-dag-layer-1')).toBeTruthy()
     expect(screen.getByTestId('mission-dag-layer-2')).toBeTruthy()
-    expect(screen.getByTestId('mission-dag-edge-s1->s2')).toBeTruthy()
-    expect(screen.getByTestId('mission-dag-edge-s2->s3')).toBeTruthy()
+    expect(screen.getByTestId('mission-dag-svg')).toBeTruthy()
     expect(screen.getByTestId('mission-paused-reason').textContent).toContain('熔断暂停')
 
-    const s2Node = screen.getByTestId('mission-stage-s2')
-    expect(s2Node.textContent).toContain('前端 UI')
-    expect(s2Node.textContent).toContain('PR #248 · CI 失败')
-    expect(s2Node.textContent).not.toContain('依赖：')
-    expect(s2Node.textContent).not.toContain('单测失败')
+    // 节点文案：s1 展示 description，s2 失败态优先展示 errorReason
+    expect(screen.getByTestId('mission-stage-desc-s1').textContent).toBe('完成共享协议与存储底座实现。')
+    expect(screen.getByTestId('mission-stage-desc-s2').textContent).toBe('单测失败')
 
-    // 2. Hover 节点 s2 高亮全链路上下游（s1 -> s2 -> s3），弱化无关并行节点 s2b
-    fireEvent.mouseEnter(s2Node)
-    expect(screen.getByTestId('mission-dag-chain-hint').textContent).toContain(
-      '上游依赖 1 · 下游影响 1',
-    )
-    expect(screen.getByTestId('mission-stage-s1').getAttribute('data-highlighted')).toBe('true')
-    expect(screen.getByTestId('mission-stage-s3').getAttribute('data-highlighted')).toBe('true')
-    expect(screen.getByTestId('mission-stage-s2b').getAttribute('data-dimmed')).toBe('true')
-    expect(screen.getByTestId('mission-dag-edge-s1->s2').getAttribute('data-highlighted')).toBe(
-      'true',
-    )
-    expect(screen.getByTestId('mission-dag-edge-s1->s2b').getAttribute('data-dimmed')).toBe('true')
-    fireEvent.mouseLeave(s2Node)
-
-    // 3. 点击已归档子任务阶段 s1：抽屉不调用 onOpenStageTask（防止跳回 Draft 草稿页），展示归档详情与直达 PR 链接
-    fireEvent.click(screen.getByTestId('mission-stage-s1'))
-    expect(screen.getByTestId('mission-stage-drawer')).toBeTruthy()
-    expect(screen.getByTestId('mission-drawer-stage-id').textContent).toBe('s1')
-    expect(screen.getByTestId('mission-drawer-branch').textContent).toBe('task/s1')
-    expect(screen.getByTestId('mission-drawer-summary').querySelector('strong')?.textContent).toBe(
-      'Schema',
-    )
-    expect(screen.getByTestId('mission-drawer-subtask-state').textContent).toBe('已归档')
-    expect(screen.queryByTestId('mission-stage-open-task-s1')).toBeNull()
-    expect(screen.getByTestId('mission-stage-archived-pr-s1').getAttribute('href')).toBe(
-      'https://github.com/example/starhive/pull/247',
-    )
-    fireEvent.click(screen.getByTestId('mission-stage-archived-detail-btn-s1'))
-    expect(screen.getByTestId('mission-drawer-archived-history').textContent).toContain('task-s1')
-    expect(onOpenStageTask).not.toHaveBeenCalled()
-
-    // 4. 在抽屉内通过下游依赖芯片跳转到活跃阶段 s2，点击打开活跃子任务 & 跳过阶段
-    fireEvent.click(screen.getByTestId('mission-drawer-jump-s2'))
-    expect(screen.getByTestId('mission-drawer-stage-id').textContent).toBe('s2')
-    expect(screen.getByTestId('mission-drawer-reason').textContent).toContain('单测失败')
-    expect(screen.getByTestId('mission-drawer-subtask-state').textContent).toBe('活跃中')
-    fireEvent.click(screen.getByTestId('mission-stage-open-task-s2'))
-    expect(onOpenStageTask).toHaveBeenCalledWith({
-      chatId: 'task-s2',
-      projectPath: '/repo/starhive',
-    })
-
-    fireEvent.click(screen.getByTestId('mission-stage-skip-s2'))
-    await waitFor(() =>
-      expect(missionControl).toHaveBeenCalledWith('dev-1', {
-        chatId: 'mission-1',
-        action: 'skip_stage',
-        stageId: 's2',
-        reason: '用户在 Mission 面板跳过阶段',
-      }),
-    )
-
-    // 5. 底部折叠编排详情展开可见关联任务与触发器（复用 TaskTriggerCard 紧凑形态）
-    expect(screen.queryByTestId('mission-linked-tasks')).toBeNull()
-    fireEvent.click(screen.getByTestId('mission-details-toggle'))
-    expect(screen.getByTestId('mission-linked-tasks').textContent).toContain('task-s2')
+    // 默认聚焦失败节点 s2 并在右侧抽屉展示提取目标、失败原因、关联触发器（TaskTriggerCard）与跳过/重试按钮
+    const drawer = screen.getByTestId('mission-stage-drawer')
+    expect(drawer.getAttribute('data-open')).toBe('true')
+    expect(drawer.getAttribute('data-stage-id')).toBe('s2')
+    expect(screen.getByTestId('mission-drawer-objective').textContent).toBe('重构纵向推进图并接入抽屉。')
+    expect(screen.getByTestId('mission-drawer-error').textContent).toContain('单测失败')
     const triggerCard = screen.getByTestId('task-trigger-card-trg-1')
     expect(triggerCard.getAttribute('data-variant')).toBe('inline')
     expect(triggerCard.textContent).toContain('监听 s2 合并')
@@ -333,7 +353,28 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
       projectPath: '/repo/starhive',
     })
 
-    // 6. 点击顶部「从失败阶段续跑」
+    // 点击节点 s1 切换抽屉并展示变更文件与打开子任务会话按钮
+    fireEvent.click(screen.getByTestId('mission-stage-s1'))
+    expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-stage-id')).toBe('s1')
+    expect(screen.getByTestId('mission-drawer-files').textContent).toContain('packages/protocol/src/mission.ts')
+
+    fireEvent.click(screen.getByTestId('mission-drawer-open-task'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'task-s1',
+      projectPath: '/repo/starhive',
+    })
+
+    // 关闭抽屉后再点击节点重新展开
+    fireEvent.click(screen.getByTestId('mission-drawer-close'))
+    expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('false')
+    fireEvent.click(screen.getByTestId('mission-stage-s2'))
+    expect(screen.getByTestId('mission-stage-drawer').getAttribute('data-open')).toBe('true')
+
+    // 节点上的快捷会话入口直接触发跳转
+    fireEvent.click(screen.getByTestId('mission-stage-open-task-s1'))
+    expect(onOpenStageTask).toHaveBeenCalledTimes(3)
+
+    // 顶栏「从失败阶段续跑」
     const resumeBtn = screen.getByTestId('mission-btn-resume')
     expect(resumeBtn.textContent).toBe('从失败阶段续跑')
     fireEvent.click(resumeBtn)
@@ -345,5 +386,54 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
       }),
     )
     expect(screen.getByTestId('mission-phase-badge').textContent).toBe('执行中')
+  })
+
+  it('hides duplicate header in embedded mode', () => {
+    const initial: MissionGetResponse = {
+      chatId: 'mission-embed',
+      title: '嵌入式测试',
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '验证 embedded 模式不渲染重复顶栏',
+        phase: 'running',
+        milestones: [],
+        stages: [makeStage('s1', '唯一阶段', [], { status: 'running' })],
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 12,
+          childTasksCreated: 1,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: NOW,
+      },
+      progress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 1,
+        runningStages: 1,
+      },
+    }
+
+    render(
+      <MissionBoard
+        embedded
+        connection={null}
+        connectionOpen={false}
+        deviceOnline={false}
+        deviceId="dev-1"
+        chatId="mission-embed"
+        initialData={initial}
+      />,
+    )
+
+    expect(screen.queryByTestId('mission-phase-badge')).toBeNull()
+    expect(screen.queryByTestId('mission-btn-refresh')).toBeNull()
+    expect(screen.getByTestId('mission-dag-layers')).toBeTruthy()
   })
 })

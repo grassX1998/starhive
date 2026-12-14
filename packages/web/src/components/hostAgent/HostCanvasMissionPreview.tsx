@@ -5,17 +5,14 @@ import type {
   MissionGetResponse,
   MissionProgress,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename } from '../../copy'
-import { formatMissionBadge, MissionBoard, missionPhaseLabel } from '../chat/MissionBoard'
-import { ReadOnlyChatFooter } from '../chatSurface'
+import { formatMissionBadge, MissionBoard } from '../chat/MissionBoard'
 import { HostMissionStatusSidebar, type MissionStageTarget } from './HostMissionStatusSidebar'
 import previewStyles from './HostTaskPreview.module.css'
 import styles from './HostWorkspace.module.css'
-
-const COMPACT_CANVAS_WIDTH = 700
 
 export type { MissionStageTarget }
 
@@ -81,20 +78,13 @@ function buildFallbackProgress(
 
 /**
  * Mission 任务预览视图（复用于 BotSubtaskModal 弹窗与 HostCanvasView 右侧画布）：
- * - 主区域直接渲染 MissionBoard（总体目标、进度条、DAG 阶段拓扑、子任务跳转与控制操作），不落回空白会话；
- * - 右侧状态栏展示 Mission 真实运行态、阶段计数、预算与已派发子任务速览，并提供快捷控制入口。
+ * - 收敛为单行顶栏 + 底部 2px 极细进度线，消除双顶栏与重复控制按钮；
+ * - 主区域直接渲染嵌入式 MissionBoard（纵向依赖推进图 + 右侧按需节点详情抽屉），移除冗余底栏；
+ * - 右侧编排概览栏默认收起，将空间让渡给节点详情抽屉。
  */
 export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): ReactNode {
   const { task, liveSummary, disabled, connection, connectionOpen } = props
-  const rootRef = useRef<HTMLDivElement | null>(null)
-  const [compact, setCompact] = useState(false)
-  const [narrowTab, setNarrowTab] = useState<'topology' | 'status'>('topology')
-  const [statusRailOpen, setStatusRailOpen] = useState(true)
-  const [selectedStageId, setSelectedStageId] = useState<string | null>(null)
-
-  useEffect(() => {
-    setSelectedStageId(null)
-  }, [task.chatId])
+  const [overviewOpen, setOverviewOpen] = useState(false)
 
   const effectiveDeviceId = task.deviceId ?? props.deviceId
   const effectiveOnline = task.isRemote === true ? task.turnState !== 'offline' : props.deviceOnline
@@ -105,21 +95,6 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
   const [loading, setLoading] = useState<boolean>(canRpc)
   const [error, setError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<MissionControlAction | null>(null)
-
-  useEffect(() => {
-    const el = rootRef.current
-    if (el === null || typeof ResizeObserver === 'undefined') return
-    const update = (width: number): void => {
-      if (width > 0) setCompact(width < COMPACT_CANVAS_WIDTH)
-    }
-    update(el.getBoundingClientRect().width)
-    const ro = new ResizeObserver(entries => {
-      const entry = entries[0]
-      if (entry !== undefined) update(entry.contentRect.width)
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
 
   const fetchMission = useCallback(async (): Promise<void> => {
     if (!rpcReady) {
@@ -235,26 +210,26 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
   const isActive = phase !== undefined && !isTerminal && !isPaused && !isPlanning
   const totalStages = effectiveProgress?.totalStages ?? stages.length
   const doneStages = effectiveProgress?.doneStages ?? 0
-  const linkedCount = stages.filter(s => s.chatId !== undefined).length
-
-  const showMainPane = !compact || narrowTab === 'topology'
-  const drawerActive = selectedStageId !== null
-  const showStatusPane = compact ? narrowTab === 'status' : statusRailOpen && !drawerActive
-
-  const footerStatusText = ledger?.pausedReason
-    ? `Mission 已暂停 · ${ledger.pausedReason}`
-    : phase !== undefined
-      ? `0-Token 确定性编排 · ${missionPhaseLabel(phase)}${totalStages > 0 ? ` · 阶段 ${doneStages}/${totalStages}` : ''}`
-      : '0-Token 确定性编排 Mission'
+  const hasFailedStages = (effectiveProgress?.failedStages ?? 0) > 0
+  const hasPausedStages = (effectiveProgress?.pausedStages ?? 0) > 0
+  const progressPct =
+    totalStages > 0 ? Math.min(100, Math.round((doneStages / totalStages) * 100)) : 0
+  const progressFillClass =
+    phase === 'completed'
+      ? `${previewStyles.missionProgressFill} ${previewStyles.missionProgressFillOk}`
+      : hasFailedStages
+        ? `${previewStyles.missionProgressFill} ${previewStyles.missionProgressFillErr}`
+        : isPaused || hasPausedStages
+          ? `${previewStyles.missionProgressFill} ${previewStyles.missionProgressFillWarn}`
+          : previewStyles.missionProgressFill ?? ''
 
   return (
     <div
-      ref={rootRef}
       className={previewStyles.previewRoot}
       data-testid={`host-canvas-task-${task.chatId}`}
       data-mission-preview="true"
     >
-      <header className={previewStyles.previewHeader}>
+      <header className={`${previewStyles.previewHeader} ${previewStyles.missionPreviewHeader}`}>
         <div className={previewStyles.headerMain}>
           <div className={previewStyles.headerTitleRow}>
             <h2 className={previewStyles.headerTitle} title={task.title}>
@@ -266,8 +241,11 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
             >
               {badge.label}
             </span>
-          </div>
-          <div className={previewStyles.headerBadges}>
+            {totalStages > 0 ? (
+              <span className={previewStyles.missionStageStat} data-testid="mission-stage-progress">
+                {doneStages}/{totalStages} 阶段
+              </span>
+            ) : null}
             {task.isRemote === true || task.deviceHostname !== undefined ? (
               <span
                 data-testid={`host-canvas-task-remote-${task.chatId}`}
@@ -280,38 +258,73 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
                 <span>[{task.deviceHostname ?? task.deviceId}]</span>
               </span>
             ) : null}
-            <span className={styles.pill}>{basename(task.projectPath)}</span>
-            <span className={styles.pill}>Mission 编排</span>
-            {phase !== undefined ? (
-              <span className={styles.pill}>{missionPhaseLabel(phase)}</span>
-            ) : null}
-            {totalStages > 0 ? (
-              <span className={styles.pill}>
-                阶段 {doneStages}/{totalStages}
-              </span>
-            ) : null}
           </div>
+          <p
+            className={previewStyles.missionGoalLine}
+            title={ledger?.goal ?? task.projectPath}
+          >
+            {ledger?.goal ?? basename(task.projectPath)}
+          </p>
         </div>
 
         <div className={previewStyles.headerActions}>
-          {!compact ? (
+          {rpcReady && isPlanning ? (
             <button
               type="button"
-              className={`${styles.btn} ${styles.btnXs} ${showStatusPane ? '' : styles.btnGhost}`}
-              aria-pressed={showStatusPane}
-              data-testid="host-task-toggle-status-rail"
-              onClick={() => {
-                if (drawerActive) {
-                  setSelectedStageId(null)
-                  setStatusRailOpen(true)
-                } else {
-                  setStatusRailOpen(v => !v)
-                }
-              }}
+              className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
+              data-testid="mission-btn-start"
+              disabled={disabled || busyAction !== null}
+              onClick={() => void runControl('start')}
             >
-              {showStatusPane ? '隐藏状态栏' : '显示状态栏'}
+              {busyAction === 'start' ? '启动中…' : '启动 Mission'}
             </button>
           ) : null}
+          {rpcReady && isActive ? (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnXs}`}
+              data-testid="mission-btn-pause"
+              disabled={disabled || busyAction !== null}
+              onClick={() => void runControl('pause', { reason: '用户手动暂停 Mission' })}
+            >
+              {busyAction === 'pause' ? '暂停中…' : '暂停'}
+            </button>
+          ) : null}
+          {rpcReady && isPaused ? (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
+              data-testid="mission-btn-resume"
+              disabled={disabled || busyAction !== null}
+              onClick={() => void runControl('resume', { retryFailedStages: true })}
+            >
+              {busyAction === 'resume'
+                ? '续跑中…'
+                : hasFailedStages
+                  ? '从失败阶段续跑'
+                  : '恢复续跑'}
+            </button>
+          ) : null}
+          {rpcReady && phase !== undefined && !isTerminal ? (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
+              data-testid="mission-btn-cancel"
+              disabled={disabled || busyAction !== null}
+              onClick={() => void runControl('cancel', { reason: '用户取消 Mission' })}
+            >
+              {busyAction === 'cancel' ? '取消中…' : '取消'}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnXs} ${overviewOpen ? '' : styles.btnGhost}`}
+            aria-pressed={overviewOpen}
+            data-testid="host-task-toggle-status-rail"
+            onClick={() => setOverviewOpen(v => !v)}
+          >
+            {overviewOpen ? '收起概览' : '概览'}
+          </button>
           {isTerminal && props.onArchiveTask !== undefined ? (
             <button
               type="button"
@@ -336,145 +349,86 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
                 : props.onEnterTask(task.chatId, task.projectPath)
             }
           >
-            进入任务会话 ↗
+            进入主会话 ↗
           </button>
           {props.extraHeaderActions?.({ isRunning: isActive, disabled })}
         </div>
-      </header>
 
-      {compact ? (
-        <div
-          className={previewStyles.narrowTabs}
-          role="tablist"
-          aria-label="Mission 预览视图切换"
-          data-testid="host-task-narrow-tabs"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={narrowTab === 'topology'}
-            className={`${previewStyles.narrowTabBtn} ${narrowTab === 'topology' ? previewStyles.narrowTabBtnOn : ''}`}
-            onClick={() => setNarrowTab('topology')}
+        {totalStages > 0 ? (
+          <div
+            className={previewStyles.missionProgressHairline}
+            data-testid="mission-progress-bar"
+            role="progressbar"
+            aria-label="Mission 阶段完成进度"
+            aria-valuemin={0}
+            aria-valuemax={totalStages}
+            aria-valuenow={doneStages}
           >
-            <span>阶段拓扑</span>
-            {totalStages > 0 ? (
-              <span className={previewStyles.tabCounter}>
-                {doneStages}/{totalStages}
-              </span>
-            ) : null}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={narrowTab === 'status'}
-            className={`${previewStyles.narrowTabBtn} ${narrowTab === 'status' ? previewStyles.narrowTabBtnOn : ''}`}
-            onClick={() => setNarrowTab('status')}
-          >
-            <span>状态与控制</span>
-            {linkedCount > 0 ? (
-              <span className={previewStyles.tabCounter}>{linkedCount} 子任务</span>
-            ) : null}
-          </button>
-        </div>
-      ) : null}
-
-      <div className={previewStyles.splitBody}>
-        {showMainPane ? (
-          <div className={previewStyles.streamPane} data-testid="host-mission-topology-pane">
-            {missionData !== null ? (
-              <MissionBoard
-                key={`preview-mission:${task.chatId}`}
-                connection={connection}
-                connectionOpen={connectionOpen}
-                deviceOnline={effectiveOnline}
-                deviceId={effectiveDeviceId}
-                chatId={task.chatId}
-                initialData={missionData}
-                allowArchivedStageOpen={props.onPreviewStageTask !== undefined}
-                selectedStageId={selectedStageId}
-                onSelectedStageIdChange={next => {
-                  setSelectedStageId(next)
-                  if (next !== null && compact) setNarrowTab('topology')
-                }}
-                onDataChange={next => setMissionData(next)}
-                onOpenStageTask={handleOpenStageTask}
-                {...(props.onMissionChanged !== undefined
-                  ? { onMissionChanged: props.onMissionChanged }
-                  : {})}
-                {...(props.onToast !== undefined ? { onNotice: props.onToast } : {})}
-              />
-            ) : loading ? (
-              <div className={styles.docShell} data-testid="mission-board">
-                <div className={styles.emptyCard}>正在加载 Mission 阶段拓扑与账本…</div>
-              </div>
-            ) : !effectiveOnline ? (
-              <div className={styles.docShell} data-testid="mission-board">
-                <div className={styles.emptyCard}>
-                  设备当前离线，恢复连接后将自动同步 Mission 阶段拓扑。
-                </div>
-              </div>
-            ) : !canRpc ? (
-              <div className={styles.docShell} data-testid="mission-board">
-                <div className={styles.emptyCard}>
-                  当前连接未开启 Mission 详情查询，可点击右上角「进入任务会话 ↗」查看完整拓扑。
-                </div>
-              </div>
-            ) : (
-              <div className={styles.docShell} data-testid="mission-board">
-                <div className={styles.emptyCard}>
-                  {error ?? '无法读取 Mission 账本'}
-                  <div style={{ marginTop: 10 }}>
-                    <button
-                      type="button"
-                      className={`${styles.btn} ${styles.btnXs}`}
-                      onClick={() => void fetchMission()}
-                    >
-                      重试加载
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            <ReadOnlyChatFooter
-              className={previewStyles.streamFooter}
-              running={isActive}
-              statusText={footerStatusText}
-              actions={
-                <button
-                  type="button"
-                  className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-                  onClick={() =>
-                    task.deviceId !== undefined
-                      ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
-                      : props.onEnterTask(task.chatId, task.projectPath)
-                  }
-                >
-                  打开完整面板 ↗
-                </button>
-              }
-            />
+            <div className={progressFillClass} style={{ width: `${progressPct}%` }} />
           </div>
         ) : null}
+      </header>
 
-        {showStatusPane ? (
-          <aside
-            className={`${previewStyles.statusRail} ${compact ? previewStyles.statusRailFull : ''}`}
-            aria-label="Mission 运行态与编排控制"
-          >
+      <div className={previewStyles.splitBody}>
+        <div className={previewStyles.streamPane} data-testid="host-mission-topology-pane">
+          {missionData !== null ? (
+            <MissionBoard
+              key={`preview-mission:${task.chatId}`}
+              embedded
+              allowArchivedStageOpen={props.onPreviewStageTask !== undefined}
+              connection={connection}
+              connectionOpen={connectionOpen}
+              deviceOnline={effectiveOnline}
+              deviceId={effectiveDeviceId}
+              chatId={task.chatId}
+              initialData={missionData}
+              onDataChange={next => setMissionData(next)}
+              onOpenStageTask={handleOpenStageTask}
+              {...(props.onMissionChanged !== undefined
+                ? { onMissionChanged: props.onMissionChanged }
+                : {})}
+              {...(props.onToast !== undefined ? { onNotice: props.onToast } : {})}
+            />
+          ) : loading ? (
+            <div className={styles.docShell} data-testid="mission-board">
+              <div className={styles.emptyCard}>正在加载 Mission 阶段拓扑与账本…</div>
+            </div>
+          ) : !effectiveOnline ? (
+            <div className={styles.docShell} data-testid="mission-board">
+              <div className={styles.emptyCard}>
+                设备当前离线，恢复连接后将自动同步 Mission 阶段拓扑。
+              </div>
+            </div>
+          ) : !canRpc ? (
+            <div className={styles.docShell} data-testid="mission-board">
+              <div className={styles.emptyCard}>
+                当前连接未开启 Mission 详情查询，可点击右上角「进入主会话 ↗」查看完整拓扑。
+              </div>
+            </div>
+          ) : (
+            <div className={styles.docShell} data-testid="mission-board">
+              <div className={styles.emptyCard}>
+                {error ?? '无法读取 Mission 账本'}
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnXs}`}
+                    onClick={() => void fetchMission()}
+                  >
+                    重试加载
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {overviewOpen ? (
+          <aside className={previewStyles.statusRail} aria-label="Mission 编排概览">
             <HostMissionStatusSidebar
               task={task}
               missionData={missionData}
               effectiveProgress={effectiveProgress}
-              rpcReady={rpcReady}
-              disabled={disabled}
-              busyAction={busyAction}
-              onRunControl={runControl}
-              onOpenStageTask={handleOpenStageTask}
-              onInspectStage={stageId => {
-                setSelectedStageId(stageId)
-                if (compact) setNarrowTab('topology')
-              }}
             />
           </aside>
         ) : null}

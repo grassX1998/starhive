@@ -557,29 +557,26 @@ describe('HostCanvasTaskPreview', () => {
       expect(screen.getByTestId('mission-dag-layers')).toBeTruthy()
     })
 
-    // 绝不订阅空对话流，也绝不显示普通 Task 空白兜底文案
+    // 绝不订阅空对话流，也绝不显示普通 Task 空白兜底文案；右侧默认让渡给节点详情抽屉
     expect(mock.subscribeChat).not.toHaveBeenCalled()
     expect(screen.queryByText('暂无会话消息')).toBeNull()
     expect(screen.queryByText('暂无计划步骤')).toBeNull()
     expect(screen.getByTestId('mission-progress-bar')).toBeTruthy()
-    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
-
-    // 点击阶段节点打开右侧详情抽屉，并自动互斥隐藏右侧状态侧栏以避免挤压画布
-    fireEvent.click(screen.getByTestId('mission-stage-s1'))
-    expect(screen.getByTestId('mission-stage-drawer')).toBeTruthy()
     expect(screen.queryByTestId('host-mission-status-sidebar')).toBeNull()
+    expect(screen.getByTestId('mission-stage-drawer')).toBeTruthy()
+    expect(screen.getByText('分阶段完成协议、后端与前端发布')).toBeTruthy()
 
-    // 在抽屉内点击阶段关联子任务触发原地预览回调
+    // 按需展开右侧概览栏可查看预算与阶段计数，且不重复渲染控制按钮
+    fireEvent.click(screen.getByTestId('host-task-toggle-status-rail'))
+    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
+    expect(screen.queryByTestId('host-mission-rail-controls')).toBeNull()
+
+    // 点击阶段关联子任务触发原地预览回调
     fireEvent.click(screen.getByTestId('mission-stage-open-task-s1'))
     expect(onPreviewStageTask).toHaveBeenCalledWith({
       chatId: 'stagechat001',
       projectPath: '/workspace/starhive',
     })
-
-    // 关闭详情抽屉后自动恢复右侧状态侧栏
-    fireEvent.click(screen.getByTestId('mission-drawer-close'))
-    expect(screen.queryByTestId('mission-stage-drawer')).toBeNull()
-    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
 
     // 点击暂停控制按钮调用 missionControl 并同步状态
     fireEvent.click(screen.getByTestId('mission-btn-pause'))
@@ -651,7 +648,8 @@ describe('HostCanvasTaskPreview', () => {
     )
 
     expect(screen.getByTestId('bot-subtask-modal')).toBeTruthy()
-    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
+    expect(screen.getByTestId('host-mission-topology-pane')).toBeTruthy()
+    expect(screen.queryByTestId('host-mission-status-sidebar')).toBeNull()
     expect(screen.queryByTestId('bot-subtask-composer')).toBeNull()
     expect(screen.queryByTestId('bot-subtask-stop-btn')).toBeNull()
     expect(screen.queryByText('暂无会话消息')).toBeNull()
