@@ -112,7 +112,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 
 先读取环境变量 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\`（也可通过 \`starhive-task status\` 的 \`deliveryPolicy.mode\` 核对；缺省按 \`STARHIVE_TASK_DELIVERY_PROMPT=1\` 视为 \`prompt\`），在完成核心开发、本地校验（如 typecheck / test / lint）、存在未提交或未推送改动且当前分支尚未打开/合并 PR/MR 时按模式执行：
 
-- **\`autopilot\`（免审批直交）**：**跳过** 2 题确认提问，直接执行第 2 节的 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（无需手传托管 flags，Broker 自动继承自动合并与 CI/冲突自愈；若改动命中高危路径，Broker 会确定性降级为 Draft PR 并禁用自动合并，按返回结果的 \`downgradeReason\` 如实汇报即可）。
+- **\`autopilot\`（免审批直交）**：**跳过** 2 题确认提问，直接执行第 2 节的 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（无需手传托管 flags，Broker 自动继承自动合并与 CI/冲突自愈；本地触发任务不因高危路径降级，仅外部触发来源命中高危路径时 Broker 会确定性降级为 Draft PR 并禁用自动合并，按返回结果的 \`downgradeReason\` 如实汇报即可）。
 - **\`prompt\`（默认，\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）**：在准备结束本轮前调用原生问题卡向用户确认交付方式（若用户本会话内已明确拒绝提交/建 PR 则跳过）。
 - **\`manual\`**：完成本地开发、提交与验证后仅向用户汇报结果，**不主动**执行 \`starhive-task push\` 或创建 PR（除非用户明确要求）。
 
@@ -130,7 +130,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <claude|codex|opencode|agy>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
 2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
    - \`starhive-task push\`
-3. 创建 PR 并写入托管策略（\`autopilot\` 模式下 Broker 自动继承托管策略并对高危路径确定性降级为 Draft；多行 Markdown 描述推荐使用 \`--body-file <path>\` 或 \`--body-file -\` 从 stdin 读取，避免 shell 转义问题）：
+3. 创建 PR 并写入托管策略（\`autopilot\` 模式下 Broker 自动继承托管策略，仅外部触发来源命中高危路径时确定性降级为 Draft；多行 Markdown 描述推荐使用 \`--body-file <path>\` 或 \`--body-file -\` 从 stdin 读取，避免 shell 转义问题）：
    - \`starhive-task pr create --title "<简洁清晰的标题>" [--body "<改动摘要与验证结果>" | --body-file <path|->] [--draft] [--auto-merge] [--auto-fix-ci] [--auto-resolve-conflict]\`
 4. 如需更新已创建 PR/MR 的标题、描述或托管策略，使用：
    - \`starhive-task pr update [--title "<新标题>"] [--body "<新描述>" | --body-file <path|->] [--auto-merge on|off] [--merge-method squash|merge|rebase] [--auto-fix-ci on|off] [--auto-resolve-conflict on|off]\`
@@ -149,7 +149,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
       adapter.questionToolName !== undefined ? `\`${adapter.questionToolName}\`` : '原生问题卡'
     return (
       '## Starhive Task 交付（内置 skill：`starhive-task-delivery`）\n' +
-      `收尾尚无 PR 时按 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\` 分流：\`autopilot\` 跳过确认直接 commit + \`starhive-task push\` / \`pr create\`（自动托管，高危路径降级 Draft）；\`prompt\`（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）用${questionTool} 2 题确认；\`manual\` 仅汇报。禁轮询等 CI；收到 \`[Starhive 自动托管\` 修复后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。`
+      `收尾尚无 PR 时按 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\` 分流：\`autopilot\` 跳过确认直接 commit + \`starhive-task push\` / \`pr create\`（自动托管，外部触发命中高危路径降级 Draft）；\`prompt\`（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）用${questionTool} 2 题确认；\`manual\` 仅汇报。禁轮询等 CI；收到 \`[Starhive 自动托管\` 修复后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。`
     )
   },
 }

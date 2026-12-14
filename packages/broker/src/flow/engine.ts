@@ -28,7 +28,11 @@ import {
   type FlowTaskCompletionResult,
 } from './stepRunner.js'
 import type { ScenarioFlowStore } from './store.js'
-import { evaluateAutoApproveGate, type FlowTrustContext } from './trustGuard.js'
+import {
+  evaluateAutoApproveGate,
+  isExternalTriggerSource,
+  type FlowTrustContext,
+} from './trustGuard.js'
 
 export type {
   FlowDispatchTaskInput,
@@ -358,6 +362,9 @@ export class ScenarioFlowEngine {
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
+      const stepTriggerOrigin = isExternalTriggerSource(triggerSource, triggerContext)
+        ? ('external' as const)
+        : undefined
       for (const step of flow.steps) {
         if (abortCtrl.signal.aborted) {
           throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
@@ -378,6 +385,7 @@ export class ScenarioFlowEngine {
           stepResults,
           abortCtrl.signal,
           triggerContext,
+          stepTriggerOrigin,
         )
         stepResults.push(result)
         prevById.set(step.id, result)

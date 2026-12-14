@@ -66,6 +66,7 @@ function callBridgeRpc(
 async function setupFixture(opts: {
   deliveryDefaults?: ProjectDeliveryDefaults
   deliveryOverride?: TaskDeliveryOverride
+  triggerOrigin?: 'local' | 'external'
   changedFiles: Array<{ relPath: string; content: string }>
 }) {
   const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-bridge-delivery-'))
@@ -157,6 +158,7 @@ async function setupFixture(opts: {
     worktree: { path: repoDir, branch: 'task/demo', baseBranch: 'main', managed: true },
     workspace: { mode: 'worktree', rootPath: repoDir, vcsKind: 'git-remote' },
     ...(opts.deliveryOverride !== undefined ? { deliveryOverride: opts.deliveryOverride } : {}),
+    ...(opts.triggerOrigin !== undefined ? { triggerOrigin: opts.triggerOrigin } : {}),
     createdAt: '2026-12-14T00:00:00.000Z',
     updatedAt: '2026-12-14T00:00:00.000Z',
     configRev: 0,
@@ -305,9 +307,43 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     })
   })
 
-  it('deterministically downgrades to Draft PR and disables auto-merge on builtin high-risk paths', async () => {
+  it.each([
+    ['default local (omitted)', undefined],
+    ['explicit local', 'local' as const],
+  ])('skips high-risk path downgrade for %s tasks even when touching builtin and custom high-risk paths', async (_label, triggerOrigin) => {
+    const fx = await setupFixture({
+      deliveryDefaults: { mode: 'autopilot', highRiskPaths: ['deploy/prod/**'] },
+      ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+      changedFiles: [
+        { relPath: '.github/workflows/ci.yml', content: 'name: CI\n' },
+        { relPath: 'deploy/prod/app.yaml', content: 'replicas: 3\n' },
+      ],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: 'ci: local workflow update',
+    })
+    expect(res.body.ok).toBe(true)
+    expect(fx.createPrSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'ci: local workflow update', draft: false }),
+    )
+    expect(fx.enableAutoMergeSpy).toHaveBeenCalledTimes(1)
+    expect(res.body.data?.downgradedToDraft).toBeUndefined()
+    expect(res.body.data?.highRiskMatchedPaths).toBeUndefined()
+    expect(res.body.data).toMatchObject({
+      effectiveDeliveryMode: 'autopilot',
+      delivery: {
+        phase: 'watching',
+        policy: { autoMerge: true },
+      },
+    })
+  })
+
+  it('deterministically downgrades external tasks to Draft PR and disables auto-merge on builtin high-risk paths', async () => {
     const fx = await setupFixture({
       deliveryDefaults: { mode: 'autopilot' },
+      triggerOrigin: 'external',
       changedFiles: [
         { relPath: '.github/workflows/ci.yml', content: 'name: CI\n' },
         { relPath: 'src/feature.ts', content: 'export const ok = true\n' },
@@ -340,9 +376,10 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     expect(persisted?.downgradeReason).toContain('Draft PR')
   })
 
-  it('deterministically downgrades to Draft PR on project custom highRiskPaths', async () => {
+  it('deterministically downgrades external tasks to Draft PR on project custom highRiskPaths', async () => {
     const fx = await setupFixture({
       deliveryDefaults: { mode: 'autopilot', highRiskPaths: ['deploy/prod/**'] },
+      triggerOrigin: 'external',
       changedFiles: [{ relPath: 'deploy/prod/app.yaml', content: 'replicas: 3\n' }],
     })
     track(fx.bridge, fx.brokerRoot)

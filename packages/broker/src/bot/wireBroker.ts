@@ -12,6 +12,7 @@ import { waitForTaskCompletion } from '../cron/scoutRunner.js'
 import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
+import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -243,6 +244,9 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           ...(run.taintSources !== undefined && run.taintSources.length > 0
             ? { taintSources: run.taintSources }
             : {}),
+          ...(isExternalTriggerSource(run.triggerSource, run)
+            ? { triggerOrigin: 'external' as const }
+            : {}),
           ...(p.stagingDrafts !== undefined && p.stagingDrafts.length > 0
             ? { stagingDrafts: p.stagingDrafts }
             : {}),
@@ -256,12 +260,13 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       }
       return created
     },
-    autoApproveProposal: async ({ bot, proposalId }) => {
+    autoApproveProposal: async ({ bot, proposalId, deliveryOverride }) => {
       const runtime = manager.getOrCreateRuntime(bot.id)
       const res = await runtime.approveProposal({
         scope: DEVICE_HOST_SCOPE,
         proposalId,
         userNote: 'Unified Flow auto_if_trusted 自动批准',
+        ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
       })
       return { ...(res.taskChatId !== undefined ? { taskChatId: res.taskChatId } : {}) }
     },

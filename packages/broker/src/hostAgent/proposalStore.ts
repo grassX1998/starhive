@@ -12,6 +12,7 @@ import {
   type ProposalApplyAction,
   type ProposalSeverity,
   type ProposalStatus,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -54,6 +55,7 @@ export interface CreateProposalInput {
   applyAction?: ProposalApplyAction
   trustTier?: FlowTrustTier
   taintSources?: string[]
+  triggerOrigin?: TaskTriggerOrigin
   stagingDrafts?: FlowStagingDraft[]
 }
 
@@ -266,6 +268,7 @@ export class ProposalStore {
       ...(input.taintSources !== undefined && input.taintSources.length > 0
         ? { taintSources: input.taintSources.slice(0, 50) }
         : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0
         ? { stagingDrafts: input.stagingDrafts.slice(0, 20) }
         : {}),

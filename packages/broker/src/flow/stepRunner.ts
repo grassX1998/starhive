@@ -12,6 +12,7 @@ import {
   type FlowStep,
   type FlowStepResult,
   type ScenarioFlow,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
@@ -36,6 +37,7 @@ export interface FlowDispatchTaskInput {
   model?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
   flowRunId?: string
+  triggerOrigin?: TaskTriggerOrigin
   autoRecycleWorktree?: boolean
   cronActionMode?: 'proposal' | 'report_only' | 'task'
 }
@@ -315,6 +317,7 @@ export async function runFlowStep(
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
   triggerContext?: FlowTrustContext,
+  triggerOrigin?: TaskTriggerOrigin,
 ): Promise<{
   result: FlowStepResult
   synth?: FlowSynthesizeResult
@@ -463,6 +466,7 @@ export async function runFlowStep(
           ...(step.model !== undefined ? { model: step.model } : {}),
           workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
           flowRunId: runId,
+          ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
           ...(shouldAutoRecycle ? { autoRecycleWorktree: true, cronActionMode } : {}),
         })
         if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {
