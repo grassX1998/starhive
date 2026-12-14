@@ -9,8 +9,10 @@ import {
   readMissionLedger,
   writeMissionLedger,
 } from '../chat/storage/missionStore.js'
+import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
   MissionRunner,
+  MissionService,
   type CreateMissionStageTaskInput,
   type MissionRunnerNotification,
 } from './index.js'
@@ -217,10 +219,11 @@ describe('MissionRunner deterministic DAG engine', () => {
 
     const notifications: MissionRunnerNotification[] = []
     let seq = 0
+    const details = new Map<string, Record<string, unknown>>()
     const runner = new MissionRunner({
       brokerRoot: root,
       createStageTask: async () => ({ chatId: `guard-t-${++seq}` }),
-      getTaskDetail: async chatId => ({ chatId, lastAssistantText: 'ok' }),
+      getTaskDetail: async chatId => details.get(chatId) ?? { chatId, lastAssistantText: 'ok' },
       notifyMissionEvent: ev => notifications.push(ev),
     })
 
@@ -228,23 +231,23 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(seq).toBe(1)
 
     // 1) 命中高危降级 Draft -> 立即熔断暂停，不推进下游
-    await runner.onTaskRemoteStatus('guard-t-1', {
-      provider: 'github',
+    const draftStatus = {
+      provider: 'github' as const,
       host: 'github.com',
       ownerRepo: 'org/repo',
       branch: 'task/s1',
       baseBranch: 'master',
-      pr: { number: 10, title: 't', url: 'https://github.com/org/repo/pull/10', state: 'open', draft: true },
-      ci: { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+      pr: { number: 10, title: 't', url: 'https://github.com/org/repo/pull/10', state: 'open' as const, draft: true },
+      ci: { state: 'none' as const, total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
       mergedIntoBase: false,
       delivery: {
-        phase: 'paused',
+        phase: 'paused' as const,
         policy: {
           autoMerge: false,
-          mergeMethod: 'squash',
+          mergeMethod: 'squash' as const,
           autoFixCi: true,
           autoResolveConflict: true,
-          conflictStrategy: 'merge',
+          conflictStrategy: 'merge' as const,
           maxCiFixRounds: 2,
           maxConflictRounds: 2,
         },
@@ -255,7 +258,9 @@ describe('MissionRunner deterministic DAG engine', () => {
         updatedAt: '2026-12-14T10:02:00.000Z',
       },
       syncedAt: '2026-12-14T10:02:00.000Z',
-    })
+    }
+    details.set('guard-t-1', { chatId: 'guard-t-1', remoteStatus: draftStatus, delivery: draftStatus.delivery })
+    await runner.onTaskRemoteStatus('guard-t-1', draftStatus)
 
     let ledger = await readMissionLedger(root, missionId)
     expect(ledger?.phase).toBe('paused')
@@ -263,17 +268,37 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(ledger?.stages?.[0]?.status).toBe('paused')
     expect(notifications.some(n => n.kind === 'mission_paused')).toBe(true)
 
-    // 2) 断点续跑 -> 重置 s1 为 pending 并重新派发
+    // 2a) 未解除 Draft 降级时续跑 -> 拒绝重复建 PR，保持 paused 且保留原 chatId
     await runner.resumeMission(missionId)
-    expect(seq).toBe(2)
+    expect(seq).toBe(1)
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('paused')
+    expect(ledger?.stages?.[0]?.chatId).toBe('guard-t-1')
+
+    // 2b) 用户解除 Draft 并恢复托管后再次续跑 -> 恢复为 pr_open 继续监听原任务，绝不重复派发
+    details.set('guard-t-1', {
+      chatId: 'guard-t-1',
+      remoteStatus: {
+        ...draftStatus,
+        pr: { ...draftStatus.pr, draft: false },
+        delivery: { ...draftStatus.delivery, phase: 'watching', downgradeReason: undefined, highRiskMatchedPaths: undefined },
+      },
+      delivery: { ...draftStatus.delivery, phase: 'watching', downgradeReason: undefined, highRiskMatchedPaths: undefined },
+    })
+    await runner.resumeMission(missionId)
+    expect(seq).toBe(1)
+    ledger = await readMissionLedger(root, missionId)
+    expect(ledger?.phase).toBe('running')
+    expect(ledger?.stages?.[0]?.status).toBe('pr_open')
+    expect(ledger?.stages?.[0]?.chatId).toBe('guard-t-1')
 
     // 3) 连续失败达到阈值（2次）-> 熔断暂停，不无限重试
-    await runner.onTaskSignal({ chatId: 'guard-t-2', event: 'error', reason: '单测超时' })
+    await runner.onTaskSignal({ chatId: 'guard-t-1', event: 'error', reason: '单测超时' })
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.phase).toBe('running')
     expect(ledger?.stages?.[0]?.failureCount).toBe(1)
 
-    await runner.onTaskSignal({ chatId: 'guard-t-2', event: 'error', reason: '再次失败' })
+    await runner.onTaskSignal({ chatId: 'guard-t-1', event: 'error', reason: '再次失败' })
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.phase).toBe('paused')
     expect(ledger?.stages?.[0]?.status).toBe('failed')
@@ -282,7 +307,7 @@ describe('MissionRunner deterministic DAG engine', () => {
     // 4) 跳过 s1 并续跑 -> 直接派发 s2
     await runner.skipStage(missionId, 's1', '人工确认跳过')
     await runner.resumeMission(missionId)
-    expect(seq).toBe(3)
+    expect(seq).toBe(2)
     ledger = await readMissionLedger(root, missionId)
     expect(ledger?.stages?.[0]?.status).toBe('skipped')
     expect(ledger?.stages?.[1]?.status).toBe('running')
@@ -298,7 +323,7 @@ describe('MissionRunner deterministic DAG engine', () => {
     await runnerWithStop.start()
     const cancelled = await runnerWithStop.cancelMission(missionId, '需求变更')
     expect(cancelled.phase).toBe('cancelled')
-    expect(stopTask).toHaveBeenCalledWith('guard-t-3', undefined)
+    expect(stopTask).toHaveBeenCalledWith('guard-t-2', undefined)
   })
 
   it('recovers unfinished missions across broker restarts and reconciles offline pr_merged', async () => {
@@ -378,5 +403,169 @@ describe('MissionRunner deterministic DAG engine', () => {
     expect(after?.stages?.[0]?.status).toBe('merged')
     expect(after?.stages?.[1]?.status).toBe('running')
     expect(after?.stages?.[1]?.chatId).toBe('recovered-t2')
+  })
+
+  it('tracks pr_merged while paused, reconciles archived PR via remote refresh on resume, and never re-dispatches merged stage', async () => {
+    const root = makeTempRoot()
+    const nowIso = '2026-12-14T11:00:00.000Z'
+
+    // 场景 A：paused 期间收到 pr_merged（且 delivery 残留旧 downgradeReason），记账 merged 但不自动派发下游，resume 后直接派发下游
+    const m1 = 'mission-paused-merge-1'
+    await writeMissionLedger(
+      root,
+      m1,
+      createInitialMissionLedger({
+        goal: 'Paused 期间 PR 合并防重跑验证',
+        stages: [
+          { id: 's1', title: '阶段 1', prompt: 'p1', projectPath: '/repo/a' },
+          { id: 's2', title: '阶段 2', prompt: 'p2', projectPath: '/repo/a', dependsOn: ['s1'] },
+        ],
+        nowIso,
+      }),
+    )
+    const created1: string[] = []
+    const details1 = new Map<string, Record<string, unknown>>()
+    const runner1 = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        created1.push(input.stageId)
+        return { chatId: `m1-${created1.length}`, branch: `task/${input.stageId}` }
+      },
+      getTaskDetail: async chatId => details1.get(chatId) ?? null,
+    })
+    await runner1.startMission(m1)
+    await runner1.pauseMission(m1, '人工暂停检查')
+
+    details1.set('m1-1', {
+      chatId: 'm1-1',
+      remoteStatus: {
+        pr: { number: 256, state: 'merged', url: 'https://github.com/org/repo/pull/256', draft: false },
+        mergedIntoBase: true,
+      },
+      // 模拟残留旧 downgradeReason（如手动网页合并）
+      delivery: { phase: 'paused', downgradeReason: '历史高危降级残留' },
+    })
+    await runner1.onTaskSignal({ chatId: 'm1-1', event: 'pr_merged' })
+    let l1 = await readMissionLedger(root, m1)
+    expect(l1?.phase).toBe('paused')
+    expect(l1?.stages?.[0]?.status).toBe('merged')
+    expect(l1?.stages?.[0]?.artifacts?.prState).toBe('merged')
+    expect(created1).toEqual(['s1'])
+
+    await runner1.resumeMission(m1)
+    l1 = await readMissionLedger(root, m1)
+    expect(created1).toEqual(['s1', 's2'])
+    expect(l1?.stages?.[0]?.status).toBe('merged')
+    expect(l1?.stages?.[1]?.status).toBe('running')
+
+    // 场景 B：paused 期间错过事件且子任务已归档，resume 主动刷新远端识别已合并，直接推进下游
+    const m2 = 'mission-paused-refresh-2'
+    await writeMissionLedger(
+      root,
+      m2,
+      createInitialMissionLedger({
+        goal: 'Paused 归档后 resume 远端对账',
+        stages: [
+          { id: 's1', title: '阶段 1', prompt: 'p1', projectPath: '/repo/a' },
+          { id: 's2', title: '阶段 2', prompt: 'p2', projectPath: '/repo/a', dependsOn: ['s1'] },
+        ],
+        nowIso,
+      }),
+    )
+    const created2: string[] = []
+    const runner2 = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        created2.push(input.stageId)
+        return { chatId: `m2-${created2.length}` }
+      },
+      getTaskDetail: async chatId => ({
+        chatId,
+        archived: true,
+        remoteStatus: { pr: { number: 259, state: 'open', draft: true } },
+      }),
+      refreshTaskRemoteStatus: async () => ({
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/repo',
+        branch: 'task/s1',
+        baseBranch: 'master',
+        pr: { number: 259, title: 'p', url: 'https://github.com/org/repo/pull/259', state: 'merged', draft: false },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: true,
+        syncedAt: '2026-12-14T11:10:00.000Z',
+      }),
+    })
+    await runner2.startMission(m2)
+    await runner2.pauseMission(m2, '命中高危路径')
+    await runner2.resumeMission(m2)
+    const l2 = await readMissionLedger(root, m2)
+    expect(created2).toEqual(['s1', 's2'])
+    expect(l2?.stages?.[0]?.status).toBe('merged')
+    expect(l2?.stages?.[0]?.artifacts?.prState).toBe('merged')
+    expect(l2?.stages?.[1]?.status).toBe('running')
+  })
+
+  it('prevents running-with-0-active stall, clears stale artifacts on full reset, and projects live remoteStatus in MissionService.getMission', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-stall-sync-1'
+    const nowIso = '2026-12-14T12:00:00.000Z'
+
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '防空转与快照同步验证',
+        maxStageFailures: 1,
+        stages: [
+          { id: 's1', title: '阶段 1', prompt: 'p1', projectPath: '/repo/a' },
+          { id: 's2', title: '阶段 2', prompt: 'p2', projectPath: '/repo/a', dependsOn: ['s1'] },
+        ],
+        nowIso,
+      }),
+    )
+
+    let seq = 0
+    const details = new Map<string, Record<string, unknown>>()
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async () => ({ chatId: `st-${++seq}`, branch: `task/st-${seq}` }),
+      getTaskDetail: async chatId => details.get(chatId) ?? null,
+    })
+
+    await runner.startMission(missionId)
+    details.set('st-1', {
+      chatId: 'st-1',
+      remoteStatus: { pr: { number: 265, state: 'closed', url: 'https://github.com/org/repo/pull/265', draft: false } },
+    })
+    await runner.onTaskSignal({ chatId: 'st-1', event: 'error', reason: '构建失败' })
+
+    // 1) retryFailedStages=false 时不会进入 phase=running + runningStages=0 的空转态，而是明确回退 paused
+    const stalled = await runner.resumeMission(missionId, { retryFailedStages: false })
+    expect(stalled.phase).toBe('paused')
+    expect(stalled.pausedReason).toContain('失败阶段')
+
+    // 2) retryFailedStages=true 时旧 PR 已 closed -> 彻底重置并清理旧 PR #265 artifacts 后重新派发 st-2
+    const retried = await runner.resumeMission(missionId, { retryFailedStages: true })
+    expect(retried.phase).toBe('running')
+    expect(retried.stages?.[0]?.chatId).toBe('st-2')
+    expect(retried.stages?.[0]?.artifacts?.prNumber).toBeUndefined()
+
+    // 3) MissionService.getMission 读时投影最新本地 remoteStatus.json，避免 PR 状态陈旧
+    await writeTaskRemoteStatus(root, 'st-2', {
+      provider: 'github',
+      host: 'github.com',
+      ownerRepo: 'org/repo',
+      branch: 'task/st-2',
+      baseBranch: 'master',
+      pr: { number: 266, title: 'p2', url: 'https://github.com/org/repo/pull/266', state: 'merged', draft: false },
+      ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+      mergedIntoBase: true,
+      syncedAt: '2026-12-14T12:05:00.000Z',
+    })
+    const svc = new MissionService({ brokerRoot: root, runner, getChat: () => null })
+    const fetched = await svc.getMission(missionId)
+    expect(fetched?.ledger.stages?.[0]?.artifacts?.prNumber).toBe(266)
+    expect(fetched?.ledger.stages?.[0]?.artifacts?.prState).toBe('merged')
   })
 })

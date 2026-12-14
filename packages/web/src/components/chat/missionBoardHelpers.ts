@@ -1,5 +1,6 @@
 import {
   isMissionStageSatisfied,
+  type ChatSummary,
   type MissionPhase,
   type MissionProgress,
   type MissionStage,
@@ -266,4 +267,29 @@ export function computeDagEdgeStyle(
     return { tone: 'ok', flowing: false }
   }
   return { tone: 'idle', flowing: false }
+}
+
+/** 汇集当前所有非归档会话 ID，供 MissionBoard 判断子任务是否仍在活跃会话列表中。 */
+export function collectActiveChatIds(
+  activeChats: readonly ChatSummary[],
+  knownChats?: readonly ChatSummary[],
+  allProjectChats?: Record<string, ChatSummary[]>,
+  allDeviceChats?: Record<string, ChatSummary[]>,
+): Set<string> {
+  const ids = new Set<string>()
+  for (const c of activeChats) ids.add(c.chatId)
+  if (knownChats !== undefined) {
+    for (const c of knownChats) if (c.archived !== true) ids.add(c.chatId)
+  }
+  if (allProjectChats !== undefined) {
+    for (const list of Object.values(allProjectChats)) {
+      for (const c of list) if (c.archived !== true) ids.add(c.chatId)
+    }
+  }
+  if (allDeviceChats !== undefined) {
+    for (const list of Object.values(allDeviceChats)) {
+      for (const c of list) if (c.archived !== true) ids.add(c.chatId)
+    }
+  }
+  return ids
 }

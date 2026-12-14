@@ -610,9 +610,9 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
   })
 
   it.each([
-    { label: 'untrusted/受限角色隐藏 skill_source 工具且单机 Host 隐藏 Cron 工具', allow: false, includeCronTools: false, expectedSkill: false, expectedCron: false },
-    { label: '管理角色/Bot 注册 skill_source 与 Cron 工具', allow: true, includeCronTools: true, expectedSkill: true, expectedCron: true },
-  ])('$label', ({ allow, includeCronTools, expectedSkill, expectedCron }) => {
+    { label: 'untrusted/受限角色隐藏 skill_source 工具且单机 Host 隐藏 Flow 工具', allow: false, includeFlowTools: false, expectedSkill: false, expectedFlow: false },
+    { label: '管理角色/Bot 注册 skill_source 与 Unified Flow 工具', allow: true, includeFlowTools: true, expectedSkill: true, expectedFlow: true },
+  ])('$label', ({ allow, includeFlowTools, expectedSkill, expectedFlow }) => {
     const root = makeTempDir('starhive-skill-gate-')
     const store = new HostAgentStore(root)
     const backend = {
@@ -630,6 +630,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       approveProposal: vi.fn(),
       rejectProposal: vi.fn(),
       listCrons: vi.fn(() => ({ jobs: [], recentRuns: [] })),
+      executeFlowTool: vi.fn(),
       getMemory: vi.fn(() => ''),
       updateMemory: vi.fn(),
       compressHistory: vi.fn(() => ({ spans: 0 })),
@@ -639,12 +640,15 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       syncSkillSource: vi.fn(),
       deleteSkillSource: vi.fn(),
     } as unknown as HostToolsBackend
-    const names = buildHostControlTools({ kind: 'device' }, store, backend, { includeCronTools }).map(t => t.name)
+    const names = buildHostControlTools({ kind: 'device' }, store, backend, { includeFlowTools }).map(t => t.name)
     for (const toolName of ['list_skill_sources', 'manage_skill_source']) {
       expect(names.includes(toolName)).toBe(expectedSkill)
     }
-    for (const cronTool of ['list_crons', 'upsert_cron', 'toggle_cron', 'delete_cron', 'run_cron_now']) {
-      expect(names.includes(cronTool)).toBe(expectedCron)
+    for (const flowTool of ['list_flows', 'get_flow', 'list_flow_runs', 'draft_flow', 'upsert_flow', 'toggle_flow', 'delete_flow', 'run_flow_now']) {
+      expect(names.includes(flowTool)).toBe(expectedFlow)
+    }
+    for (const legacyCronTool of ['list_crons', 'upsert_cron', 'toggle_cron', 'delete_cron', 'run_cron_now']) {
+      expect(names.includes(legacyCronTool)).toBe(false)
     }
   })
 })

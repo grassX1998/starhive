@@ -11,6 +11,7 @@ import {
 export interface MissionStageNodeProps {
   stage: MissionStage
   selected: boolean
+  taskArchived?: boolean
   onSelect: (stageId: string) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
 }
@@ -140,6 +141,7 @@ function StageStatusIcon({ status }: { status: MissionStageStatus }): ReactNode 
 export function MissionStageNode({
   stage,
   selected,
+  taskArchived = false,
   onSelect,
   onOpenStageTask,
 }: MissionStageNodeProps): ReactNode {
@@ -192,7 +194,7 @@ export function MissionStageNode({
           <span className={styles.statusTag}>{prTag.text}</span>
         )}
         {dur ? <span className={styles.durTag}>{dur}</span> : null}
-        {stage.chatId && onOpenStageTask ? (
+        {stage.chatId && onOpenStageTask && !taskArchived ? (
           <button
             type="button"
             className={styles.nodeTaskBtn}

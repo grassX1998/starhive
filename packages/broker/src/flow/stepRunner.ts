@@ -12,6 +12,7 @@ import {
   type FlowStep,
   type FlowStepResult,
   type ScenarioFlow,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
@@ -36,6 +37,9 @@ export interface FlowDispatchTaskInput {
   model?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
   flowRunId?: string
+  triggerOrigin?: TaskTriggerOrigin
+  autoRecycleWorktree?: boolean
+  cronActionMode?: 'proposal' | 'report_only' | 'task'
 }
 
 export interface FlowSynthesizeResult {
@@ -98,8 +102,9 @@ export interface FlowStepRunnerDeps {
 export function interpolateFlowTemplate(
   template: string,
   prevById: ReadonlyMap<string, FlowStepResult>,
+  triggerContext?: FlowTrustContext,
 ): string {
-  return template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
+  let out = template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
     const found = prevById.get(stepId)
     if (found === undefined) return `(missing step ${stepId})`
     return fenceUntrustedContent(found.summary, {
@@ -108,6 +113,28 @@ export function interpolateFlowTemplate(
       maxChars: 4000,
     })
   })
+  const payload = triggerContext?.triggerPayload
+  if (payload !== undefined) {
+    let embeddedFenced = false
+    out = out.replace(
+      /\{\{\s*trigger\.(fencedText|issue|issueNumber|ownerRepo|issueUrl|eventKind)\s*\}\}/g,
+      (_m, key: string) => {
+        if (key === 'fencedText' || key === 'issue') {
+          embeddedFenced = true
+          return payload.fencedText
+        }
+        if (key === 'issueNumber') return `#${String(payload.issueNumber)}`
+        if (key === 'ownerRepo') return payload.ownerRepo
+        if (key === 'issueUrl') return payload.issueUrl ?? ''
+        if (key === 'eventKind') return payload.eventKind ?? ''
+        return ''
+      },
+    )
+    if (!embeddedFenced && payload.fencedText.length > 0) {
+      out = `${out}\n\n${payload.fencedText}`
+    }
+  }
+  return out
 }
 
 export function defaultSynthesizeFlow(
@@ -313,6 +340,7 @@ export async function runFlowStep(
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
   triggerContext?: FlowTrustContext,
+  triggerOrigin?: TaskTriggerOrigin,
 ): Promise<{
   result: FlowStepResult
   synth?: FlowSynthesizeResult
@@ -408,7 +436,7 @@ export async function runFlowStep(
   }
 
   if (step.kind === 'dispatch_task') {
-    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById, triggerContext)
     const targets: Array<{ deviceId: string; projectPath: string }> = []
     if ('deviceId' in step.target) {
       const projects =
@@ -437,6 +465,17 @@ export async function runFlowStep(
       }
     }
 
+    const shouldAutoRecycle =
+      step.autoRecycleWorktree !== undefined
+        ? step.autoRecycleWorktree
+        : step.mode === 'readonly_scout'
+    const cronActionMode: 'proposal' | 'report_only' | 'task' =
+      step.mode === 'worktree_task'
+        ? 'task'
+        : flow.approvalPolicy?.mode === 'report_only'
+          ? 'report_only'
+          : 'proposal'
+
     const collectedProposals: FlowStepProposal[] = []
     const runOne = async (t: { deviceId: string; projectPath: string }) => {
       try {
@@ -450,6 +489,8 @@ export async function runFlowStep(
           ...(step.model !== undefined ? { model: step.model } : {}),
           workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
           flowRunId: runId,
+          ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+          ...(shouldAutoRecycle ? { autoRecycleWorktree: true, cronActionMode } : {}),
         })
         if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {
           const waited = await deps.waitForTaskCompletion({
@@ -544,7 +585,7 @@ export async function runFlowStep(
     }
   }
 
-  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById, triggerContext)
   const synth =
     deps.synthesize !== undefined
       ? await deps.synthesize({

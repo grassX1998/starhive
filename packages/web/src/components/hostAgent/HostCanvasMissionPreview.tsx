@@ -375,6 +375,7 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
             <MissionBoard
               key={`preview-mission:${task.chatId}`}
               embedded
+              allowArchivedStageOpen={props.onPreviewStageTask !== undefined}
               connection={connection}
               connectionOpen={connectionOpen}
               deviceOnline={effectiveOnline}

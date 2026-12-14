@@ -601,6 +601,8 @@ async function main() {
               body = { proposals: [] }
             } else if (action === 'cron.list') {
               body = { jobs: [], recentRuns: [] }
+            } else if (action === 'triggers.list') {
+              body = { triggers: [], recentRuns: [] }
             } else if (action === 'flow.list') {
               body = { flows: [] }
             } else if (action === 'flow.runs') {

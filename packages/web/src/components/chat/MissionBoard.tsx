@@ -13,6 +13,7 @@ import {
 import type { UiConnection } from '../../conn/UiConnection'
 import styles from './MissionBoard.module.css'
 import {
+  collectActiveChatIds,
   computeDagEdgeStyle,
   computeMissionStageLevels,
   extractStageObjective,
@@ -29,6 +30,7 @@ import { MissionStageDrawer } from './MissionStageDrawer'
 import { MissionStageNode } from './MissionStageNode'
 
 export {
+  collectActiveChatIds,
   computeMissionStageLevels,
   extractStageObjective,
   formatMissionBadge,
@@ -45,6 +47,10 @@ export interface MissionBoardProps {
   chatId: string
   /** 嵌入外层预览容器时隐藏重复顶栏（由外层统一展示标题与操作按钮）。 */
   embedded?: boolean
+  /** 当前仍活跃（未归档）的会话 ID 集合；传入后对已归档子任务隐藏直达按钮避免落入草稿页。 */
+  activeChatIds?: ReadonlySet<string>
+  /** 允许在预览容器内下钻已归档子任务。 */
+  allowArchivedStageOpen?: boolean
   /** 可选：测试或预加载数据注入。 */
   initialData?: MissionGetResponse | null
   /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
@@ -104,6 +110,8 @@ export function MissionBoard({
   deviceId,
   chatId,
   embedded = false,
+  activeChatIds,
+  allowArchivedStageOpen = false,
   initialData,
   onDataChange,
   onOpenStageTask,
@@ -576,15 +584,23 @@ export function MissionBoard({
                       style={rowStyle}
                       data-testid={`mission-dag-layer-${levelIdx}`}
                     >
-                      {layerStages.map(stage => (
-                        <MissionStageNode
-                          key={stage.id}
-                          stage={stage}
-                          selected={drawerOpen && selectedStageId === stage.id}
-                          onSelect={id => selectStage(id, false)}
-                          {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
-                        />
-                      ))}
+                      {layerStages.map(stage => {
+                        const taskArchived =
+                          stage.chatId !== undefined &&
+                          activeChatIds !== undefined &&
+                          !allowArchivedStageOpen &&
+                          !activeChatIds.has(stage.chatId)
+                        return (
+                          <MissionStageNode
+                            key={stage.id}
+                            stage={stage}
+                            selected={drawerOpen && selectedStageId === stage.id}
+                            taskArchived={taskArchived}
+                            onSelect={id => selectStage(id, false)}
+                            {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
+                          />
+                        )
+                      })}
                     </div>
                   )
                 })}
@@ -601,6 +617,12 @@ export function MissionBoard({
           isTerminal={isTerminal}
           ready={ready}
           busyAction={busyAction}
+          taskArchived={
+            selectedStage?.chatId !== undefined &&
+            activeChatIds !== undefined &&
+            !allowArchivedStageOpen &&
+            !activeChatIds.has(selectedStage.chatId)
+          }
           onClose={() => setDrawerOpen(false)}
           onSelectStage={selectStage}
           onRunControl={runControl}

@@ -24,6 +24,7 @@ export interface MissionStageDrawerProps {
   isTerminal: boolean
   ready: boolean
   busyAction: string | null
+  taskArchived?: boolean
   onClose: () => void
   onSelectStage: (stageId: string, scrollIntoView: boolean) => void
   onRunControl: (
@@ -69,6 +70,7 @@ export function MissionStageDrawer({
   isTerminal,
   ready,
   busyAction,
+  taskArchived = false,
   onClose,
   onSelectStage,
   onRunControl,
@@ -322,20 +324,26 @@ export function MissionStageDrawer({
           ) : null}
         </div>
         {stage.chatId && onOpenStageTask ? (
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnPri}`}
-            data-testid="mission-drawer-open-task"
-            onClick={() =>
-              onOpenStageTask({
-                chatId: stage.chatId!,
-                projectPath: stage.projectPath,
-                ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
-              })
-            }
-          >
-            打开子任务会话
-          </button>
+          taskArchived ? (
+            <span className={styles.dHint} data-testid="mission-drawer-task-archived">
+              子任务已归档
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnPri}`}
+              data-testid="mission-drawer-open-task"
+              onClick={() =>
+                onOpenStageTask({
+                  chatId: stage.chatId!,
+                  projectPath: stage.projectPath,
+                  ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                })
+              }
+            >
+              打开子任务会话
+            </button>
+          )
         ) : (
           <span className={styles.dHint}>尚未派发</span>
         )}

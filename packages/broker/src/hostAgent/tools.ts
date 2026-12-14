@@ -1,8 +1,4 @@
 import {
-  DEFAULT_ENGINE,
-  ENGINE_NAMES,
-  cronTriggerSchema,
-  hostAgentScopeSchema,
   type HostAgentScope,
   type ProposalStatus,
 } from '@starhive/protocol'
@@ -18,9 +14,10 @@ import {
   findOverlappingSpans,
 } from './spanSummarizer.js'
 import type { HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
+import { DEVICE_HOST_ID } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildBotCollaborationTools } from './toolsBots.js'
+import { buildFlowControlTools } from './toolsFlow.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { buildTriggerControlTools } from './toolsTriggers.js'
@@ -36,7 +33,7 @@ export function buildHostControlTools(
   scope: HostAgentScope,
   store: HostAgentStore,
   backend: HostToolsBackend,
-  options: { isRemoteDelegatedTurn?: boolean; includeCronTools?: boolean } = {},
+  options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
 ): HostToolDefinition[] {
   const tools: HostToolDefinition[] = [
     {
@@ -150,197 +147,7 @@ export function buildHostControlTools(
         return { text: JSON.stringify(prop, null, 2) }
       },
     },
-    ...(options.includeCronTools === true
-      ? ([
-          {
-            name: 'list_crons',
-            description: '查看当前 Bot 归属的定时/事件任务与运行记录。',
-            inputSchema: {
-              type: 'object',
-              properties: {
-                projectPath: { type: 'string' },
-              },
-              additionalProperties: false,
-            },
-            resultKind: 'snapshot',
-            allowInEventTurn: true,
-            execute: async input => {
-              const projectPath = asString(input.projectPath)
-              const data = backend.listCrons(scope, projectPath)
-              return { text: JSON.stringify(data, null, 2) }
-            },
-          },
-          {
-            name: 'upsert_cron',
-            description: '新增或更新归属当前 Bot 的定时/事件任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['name', 'trigger', 'promptTemplate'],
-              properties: {
-                id: { type: 'string' },
-                targetScope: {
-                  type: 'object',
-                  description: '{ kind:"project", projectPath } | { kind:"device" }',
-                },
-                projectPath: {
-                  type: 'string',
-                  description: '项目路径（与 targetScope 二选一）',
-                },
-                name: { type: 'string' },
-                description: { type: 'string' },
-                enabled: { type: 'boolean' },
-                trigger: {
-                  type: 'object',
-                  description:
-                    '{ kind:"schedule", expr, timezone? } | { kind:"event", on:"ci_failed"|"task_merged" }',
-                },
-                requireGitChangesSinceLastRun: { type: 'boolean' },
-                mode: {
-                  type: 'string',
-                  enum: ['task', 'proposal', 'report_only'],
-                  description: '默认 proposal',
-                },
-                engine: {
-                  type: 'string',
-                  enum: [...ENGINE_NAMES],
-                  description: `默认 ${DEFAULT_ENGINE}`,
-                },
-                model: { type: 'string' },
-                promptTemplate: { type: 'string' },
-              },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async input => {
-              if (backend.upsertCron === undefined) {
-                return { text: 'Cron 调度器尚未启用', isError: true }
-              }
-              const name = asString(input.name)
-              const parsedEngine = asEngine(input.engine)
-              if (input.engine !== undefined && parsedEngine === undefined) {
-                return { text: '参数无效：engine 必须为合法引擎名', isError: true }
-              }
-              const promptTemplate = asString(input.promptTemplate)
-              const parsedTrigger = cronTriggerSchema.safeParse(input.trigger)
-              if (!name || !promptTemplate || !parsedTrigger.success) {
-                return { text: '参数无效：请提供合法的 name/trigger/promptTemplate', isError: true }
-              }
-
-              let targetScope: HostAgentScope = scope
-              if (input.targetScope !== undefined) {
-                const parsedScope = hostAgentScopeSchema.safeParse(input.targetScope)
-                if (!parsedScope.success) {
-                  return { text: '参数无效：targetScope 必须为 device 或合法 project scope', isError: true }
-                }
-                targetScope = parsedScope.data
-              } else if (asString(input.projectPath) !== undefined) {
-                targetScope = { kind: 'project', projectPath: normalizeProjectPath(asString(input.projectPath)!) }
-              }
-
-              const existingId = asString(input.id)
-              const existingJob =
-                existingId !== undefined
-                  ? backend.listCrons(scope).jobs.find(item => item.id === existingId)
-                  : undefined
-              if (existingJob !== undefined && input.targetScope === undefined && input.projectPath === undefined) {
-                targetScope = existingJob.scope
-              }
-              const engine = parsedEngine ?? existingJob?.action.engine ?? DEFAULT_ENGINE
-              const nextGate = {
-                ...(existingJob?.gate ?? {}),
-                requireGitChangesSinceLastRun:
-                  typeof input.requireGitChangesSinceLastRun === 'boolean'
-                    ? input.requireGitChangesSinceLastRun
-                    : (existingJob?.gate?.requireGitChangesSinceLastRun ?? true),
-              }
-              const job = backend.upsertCron(
-                {
-                  ...(existingId !== undefined ? { id: existingId } : {}),
-                  scope: targetScope,
-                  name,
-                  ...(asString(input.description) !== undefined
-                    ? { description: asString(input.description) }
-                    : {}),
-                  enabled: typeof input.enabled === 'boolean' ? input.enabled : true,
-                  trigger: parsedTrigger.data,
-                  gate: nextGate,
-                  action: {
-                    mode:
-                      input.mode === 'report_only' || input.mode === 'task' || input.mode === 'proposal'
-                        ? input.mode
-                        : (existingJob?.action.mode ?? 'proposal'),
-                    engine,
-                    ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
-                    promptTemplate,
-                  },
-                },
-                scope,
-              )
-              return { text: JSON.stringify(job, null, 2) }
-            },
-          },
-          {
-            name: 'toggle_cron',
-            description: '启停指定定时任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['jobId', 'enabled'],
-              properties: { jobId: { type: 'string' }, enabled: { type: 'boolean' } },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async input => {
-              if (backend.toggleCron === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
-              const jobId = asString(input.jobId)
-              if (!jobId || typeof input.enabled !== 'boolean') {
-                return { text: '缺少必填参数 jobId/enabled', isError: true }
-              }
-              const job = backend.toggleCron(jobId, input.enabled, scope)
-              return { text: JSON.stringify(job, null, 2) }
-            },
-          },
-          {
-            name: 'delete_cron',
-            description: '删除指定定时任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['jobId'],
-              properties: { jobId: { type: 'string' } },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async input => {
-              if (backend.deleteCron === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
-              const jobId = asString(input.jobId)
-              if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-              backend.deleteCron(jobId, scope)
-              return { text: JSON.stringify({ ok: true, deletedJobId: jobId }) }
-            },
-          },
-          {
-            name: 'run_cron_now',
-            description: '立即触发指定定时任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['jobId'],
-              properties: { jobId: { type: 'string' } },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async (input, ctx) => {
-              if (backend.runCronNow === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
-              const jobId = asString(input.jobId)
-              if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-              const run = await backend.runCronNow(jobId, scope, ctx.signal)
-              return { text: JSON.stringify(run, null, 2) }
-            },
-          },
-        ] satisfies HostToolDefinition[])
-      : []),
+    ...(options.includeFlowTools === true ? buildFlowControlTools(backend) : []),
     {
       name: 'get_memory',
       description: '读取全局或指定项目长期记忆。',
