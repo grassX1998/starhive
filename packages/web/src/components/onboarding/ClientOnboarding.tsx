@@ -51,6 +51,9 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const [localBroker, setLocalBroker] = useState<{ available: boolean; deviceId?: string }>({
     available: false,
   })
+  const [localProbePending, setLocalProbePending] = useState<boolean>(
+    () => bridge.supportsLocalBrokerAttach,
+  )
   const [forceRemoteMode, setForceRemoteMode] = useState(false)
   const [networkStepDismissed, setNetworkStepDismissed] = useState(false)
   const [pairingToken, setPairingToken] = useState('')
@@ -88,8 +91,12 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
     }))
     setTailnet(info)
     if (bridge.supportsLocalBrokerAttach) {
-      const probe = await bridge.probeLocalBroker()
-      setLocalBroker(probe)
+      try {
+        const probe = await bridge.probeLocalBroker()
+        setLocalBroker(probe)
+      } finally {
+        setLocalProbePending(false)
+      }
     }
   }, [bridge])
 
@@ -215,16 +222,27 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
   const secsLeft = pending !== null ? remainingSeconds(pending.expiresAt, nowMs) : 0
   const hasLocalBroker = (localBroker.available || status?.localBrokerAvailable === true) && pending === null
 
-  // 检测到本机运行中的 Broker 且用户未主动切换远程配对时，首屏仅展示一键接入主卡
+  if (localProbePending && !hasLocalBroker && !forceRemoteMode && pending === null) {
+    return (
+      <div className="login" data-testid="client-onboarding">
+        <div className="card" style={{ maxWidth: 440, width: '100%', padding: 28, textAlign: 'center' }}>
+          <h2 style={{ margin: '0 0 8px' }}>正在检测本机 Starhive</h2>
+          <p className="muted small" style={{ margin: 0 }}>
+            请稍候，正在检查当前设备是否已运行 Starhive 服务…
+          </p>
+        </div>
+      </div>
+    )
+  }
+
+  // 检测到本机运行中的节点且用户未主动切换远程配对时，首屏仅突出单主 CTA「一键接入本机」
   if (hasLocalBroker && !forceRemoteMode) {
     return (
       <div className="login" data-testid="client-onboarding">
         <div className="card" data-testid="onboarding-local-card" style={{ maxWidth: 440, width: '100%', padding: 28 }}>
           <h2 style={{ margin: '0 0 8px' }}>一键接入本机 Starhive</h2>
-          <p className="muted small" style={{ margin: '0 0 18px', lineHeight: 1.6 }}>
-            检测到本机正在运行 Starhive 服务
-            {localBroker.deviceId ? `（${localBroker.deviceId}）` : ''}
-            ，可直接免密连接工作区，无需手动配对。
+          <p className="muted small" style={{ margin: '0 0 20px', lineHeight: 1.6 }}>
+            已检测到本机正在运行 Starhive 服务，可直接免密进入工作区，无需手动配对。
           </p>
 
           {errorText !== null ? (
@@ -235,25 +253,26 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
 
           <Button
             variant="primary"
-            style={{ width: '100%', minHeight: 44 }}
+            style={{ width: '100%', minHeight: 46, fontSize: 15, fontWeight: 600 }}
             loading={busy}
+            data-testid="onboarding-local-attach-btn"
             onClick={() => void handleAttachLocal()}
           >
             一键接入本机工作区
           </Button>
 
-          <div style={{ marginTop: 16, textAlign: 'center' }}>
+          <div style={{ marginTop: 18, textAlign: 'center' }}>
             <button
               type="button"
               className="link small muted"
               data-testid="onboarding-switch-remote"
-              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', opacity: 0.78 }}
               onClick={() => {
                 setErrorText(null)
                 setForceRemoteMode(true)
               }}
             >
-              需要连接其他设备的远程工作区？改用远程配对 →
+              需要连接其他设备？改用远程配对 →
             </button>
           </div>
         </div>
