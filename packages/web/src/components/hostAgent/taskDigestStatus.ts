@@ -81,6 +81,20 @@ export function isTaskAutoMerging(t: HostAgentTaskDigest): boolean {
   return true
 }
 
+const ACTIVE_DELIVERY_PHASES = new Set(['watching', 'fixing_ci', 'resolving_conflict', 'merging'])
+
+/** 判定任务当前是否处于自动交付托管中（可被急停或批量暂停）。 */
+export function isTaskDeliveryActive(t: HostAgentTaskDigest): boolean {
+  if (isTaskMerged(t)) return false
+  if (t.prNumber === undefined) return false
+  if (t.prState !== undefined && t.prState !== 'open') return false
+  if (t.prDraft === true) return false
+  if (t.deliveryPhase !== undefined) {
+    return ACTIVE_DELIVERY_PHASES.has(t.deliveryPhase)
+  }
+  return isTaskAutoMerging(t)
+}
+
 /**
  * 判定任务是否存在有效的「开放 PR CI 失败」：
  * 无 PR、已合并或已关闭的 PR 一律返回 false，防止刚切分支时基线历史 CI 误报。

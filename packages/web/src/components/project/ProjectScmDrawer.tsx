@@ -1,3 +1,8 @@
+import {
+  BUILTIN_HIGH_RISK_PATHS,
+  resolveEffectiveDeliveryPolicy,
+  type ProjectDeliveryMode,
+} from '@starhive/protocol'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 
 import type { GitRemoteInfoResponse, ProjectScmConfig, ScmAccountSummary } from '../../conn/types'
@@ -42,7 +47,11 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
   const [worktreeIncludeText, setWorktreeIncludeText] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
   const [ciMonitorEnabled, setCiMonitorEnabled] = useState(true)
-  const [deliveryPromptEnabled, setDeliveryPromptEnabled] = useState(true)
+  const [deliveryMode, setDeliveryMode] = useState<ProjectDeliveryMode>('prompt')
+  const [autoMerge, setAutoMerge] = useState(true)
+  const [autoFixCi, setAutoFixCi] = useState(true)
+  const [autoFixConflict, setAutoFixConflict] = useState(true)
+  const [highRiskPathsText, setHighRiskPathsText] = useState('')
   const [defaultMergeMethod, setDefaultMergeMethod] = useState<'squash' | 'merge' | 'rebase'>('squash')
   const [allowBrokerFallbackMerge, setAllowBrokerFallbackMerge] = useState(true)
   const [conflictStrategy, setConflictStrategy] = useState<'merge' | 'rebase'>('merge')
@@ -93,7 +102,12 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setDefaultTaskMode(projRes.config.defaultTaskMode === 'copy' ? 'copy' : 'inplace')
         setCiMonitorEnabled(projRes.config.ciMonitorEnabled)
         const dd = projRes.config.deliveryDefaults
-        setDeliveryPromptEnabled(dd?.deliveryPromptEnabled !== false)
+        const effective = resolveEffectiveDeliveryPolicy(dd)
+        setDeliveryMode(effective.mode)
+        setAutoMerge(dd?.autoMerge ?? true)
+        setAutoFixCi(dd?.autoFixCi ?? true)
+        setAutoFixConflict(dd?.autoFixConflict ?? true)
+        setHighRiskPathsText(effective.highRiskPaths.join('\n'))
         setDefaultMergeMethod(dd?.defaultMergeMethod ?? 'squash')
         setAllowBrokerFallbackMerge(dd?.allowBrokerFallbackMerge !== false)
         setConflictStrategy(dd?.conflictStrategy ?? 'merge')
@@ -118,6 +132,14 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       .split('\n')
       .map(line => line.trim())
       .filter(Boolean)
+    const highRiskPaths = [
+      ...new Set(
+        highRiskPathsText
+          .split('\n')
+          .map(line => line.trim())
+          .filter(Boolean),
+      ),
+    ]
     const trimmedBranch = defaultBranch.trim()
     const trimmedSetup = setupCommand.trim()
     const config: ProjectScmConfig = {
@@ -130,7 +152,16 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       ...(!isGitRepo ? { defaultTaskMode } : {}),
       ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : true,
       deliveryDefaults: {
-        deliveryPromptEnabled,
+        mode: deliveryMode,
+        deliveryPromptEnabled: deliveryMode === 'prompt',
+        ...(deliveryMode === 'autopilot'
+          ? {
+              autoMerge,
+              autoFixCi,
+              autoFixConflict,
+            }
+          : {}),
+        ...(highRiskPaths.length > 0 ? { highRiskPaths } : {}),
         defaultMergeMethod,
         allowBrokerFallbackMerge,
         conflictStrategy,
@@ -365,16 +396,94 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                     <span className="small">{PROJECT_SCM_UI.ciMonitorLabel}</span>
                   </label>
 
-                  <div className="scm-detect-box" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div
+                    className="scm-detect-box"
+                    data-testid="project-delivery-section"
+                    style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
+                  >
                     <span className="small muted">{PROJECT_SCM_UI.deliverySectionTitle}</span>
-                    <label className="scm-check">
-                      <input
-                        type="checkbox"
-                        checked={deliveryPromptEnabled}
-                        onChange={event => setDeliveryPromptEnabled(event.target.checked)}
-                      />
-                      <span className="small">{PROJECT_SCM_UI.deliveryPromptLabel}</span>
-                    </label>
+                    <div className="scm-field">
+                      <span>{PROJECT_SCM_UI.deliveryModeLabel}</span>
+                      <div
+                        className="scm-mode-seg"
+                        role="radiogroup"
+                        aria-label={PROJECT_SCM_UI.deliveryModeLabel}
+                      >
+                        {(
+                          [
+                            ['autopilot', PROJECT_SCM_UI.deliveryModeAutopilot],
+                            ['prompt', PROJECT_SCM_UI.deliveryModePrompt],
+                            ['manual', PROJECT_SCM_UI.deliveryModeManual],
+                          ] as const
+                        ).map(([val, label]) => (
+                          <button
+                            key={val}
+                            type="button"
+                            role="radio"
+                            aria-checked={deliveryMode === val}
+                            data-testid={`delivery-mode-${val}`}
+                            className={`scm-mode-btn${deliveryMode === val ? ' on' : ''}`}
+                            onClick={() => setDeliveryMode(val)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <span className="small muted">
+                        {deliveryMode === 'autopilot'
+                          ? PROJECT_SCM_UI.deliveryModeAutopilotDesc
+                          : deliveryMode === 'manual'
+                            ? PROJECT_SCM_UI.deliveryModeManualDesc
+                            : PROJECT_SCM_UI.deliveryModePromptDesc}
+                      </span>
+                    </div>
+
+                    {deliveryMode === 'autopilot' ? (
+                      <div className="scm-autopilot-box" data-testid="delivery-autopilot-options">
+                        <label className="scm-check">
+                          <input
+                            type="checkbox"
+                            data-testid="delivery-auto-merge"
+                            checked={autoMerge}
+                            onChange={event => setAutoMerge(event.target.checked)}
+                          />
+                          <span className="small">{PROJECT_SCM_UI.deliveryAutoMergeLabel}</span>
+                        </label>
+                        <label className="scm-check">
+                          <input
+                            type="checkbox"
+                            data-testid="delivery-auto-fix-ci"
+                            checked={autoFixCi}
+                            onChange={event => setAutoFixCi(event.target.checked)}
+                          />
+                          <span className="small">{PROJECT_SCM_UI.deliveryAutoFixCiLabel}</span>
+                        </label>
+                        <label className="scm-check">
+                          <input
+                            type="checkbox"
+                            data-testid="delivery-auto-fix-conflict"
+                            checked={autoFixConflict}
+                            onChange={event => setAutoFixConflict(event.target.checked)}
+                          />
+                          <span className="small">{PROJECT_SCM_UI.deliveryAutoFixConflictLabel}</span>
+                        </label>
+                        <label className="scm-field">
+                          <span>{PROJECT_SCM_UI.deliveryHighRiskPathsLabel}</span>
+                          <textarea
+                            className="input mono"
+                            rows={2}
+                            data-testid="delivery-high-risk-paths"
+                            placeholder={PROJECT_SCM_UI.deliveryHighRiskPathsPlaceholder}
+                            value={highRiskPathsText}
+                            onChange={event => setHighRiskPathsText(event.target.value)}
+                          />
+                        </label>
+                        <div className="scm-builtin-risk-hint small" data-testid="delivery-builtin-high-risk-hint">
+                          <Icon name="warn" />
+                          <span>{PROJECT_SCM_UI.deliveryBuiltinHighRiskHint(BUILTIN_HIGH_RISK_PATHS.length)}</span>
+                        </div>
+                      </div>
+                    ) : null}
                     <div className="scm-form-grid">
                       <label className="scm-field">
                         <span>{PROJECT_SCM_UI.defaultMergeMethodLabel}</span>

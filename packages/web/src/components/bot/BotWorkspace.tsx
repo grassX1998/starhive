@@ -209,6 +209,29 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [bot.hostDeviceId, findProjectKey, onToast, props],
   )
 
+  const handleBatchPauseDelivery = useCallback(
+    async (targets: readonly { chatId: string; deviceId?: string }[]): Promise<void> => {
+      if (!connection?.scm || targets.length === 0) return
+      const results = await Promise.allSettled(
+        targets.map(task =>
+          connection.scm!.taskDeliveryUpdate(task.deviceId ?? bot.hostDeviceId, {
+            chatId: task.chatId,
+            action: 'pause',
+            reason: '总控面板批量暂停托管',
+          }),
+        ),
+      )
+      const okCount = results.filter(r => r.status === 'fulfilled').length
+      await session.reloadAll()
+      onToast(
+        okCount === targets.length
+          ? `已批量暂停 ${okCount} 个任务的自动托管`
+          : `已暂停 ${okCount}/${targets.length} 个任务的自动托管`,
+      )
+    },
+    [bot.hostDeviceId, connection, onToast, session],
+  )
+
   const triggerFocusDecision = useCallback(
     (key: string) => {
       seqRef.current += 1
@@ -464,6 +487,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
+              {...(connection?.scm !== undefined ? { onBatchPauseDelivery: handleBatchPauseDelivery } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}

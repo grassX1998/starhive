@@ -9,11 +9,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
 import { decisionKeyOf } from './DecisionDeck'
+import { HostBatchPauseBar } from './HostBatchPauseBar'
 import styles from './HostWorkspace.module.css'
 import {
   compareTaskUrgency,
   countHostTasks,
   hasActivePrCiFailure,
+  isTaskDeliveryActive,
   isTaskMerged,
   matchesTaskFilter,
   primaryBadgeLabel,
@@ -45,6 +47,7 @@ export interface HostControlPanelProps {
   onPreviewTask: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
   onInspectProposal?: (proposalId: string) => void
   showProposals?: boolean
   emptyTasksText?: string
@@ -116,6 +119,11 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     if (normFocus === null) return props.tasks
     return props.tasks.filter(t => normalizePath(t.projectPath) === normFocus)
   }, [props.tasks, normFocus])
+
+  const activeDeliveryTasks = useMemo(
+    () => filteredTasks.filter(isTaskDeliveryActive),
+    [filteredTasks],
+  )
 
   const pendingProposals = useMemo(() => {
     const list = props.proposals.filter(p => p.status === 'pending')
@@ -272,6 +280,14 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
               <span className={styles.cardHint}>按紧迫度</span>
             )}
           </div>
+          {props.onBatchPauseDelivery !== undefined ? (
+            <HostBatchPauseBar
+              activeDeliveryTasks={activeDeliveryTasks}
+              scopeKey={normFocus}
+              disabled={props.disabled}
+              onBatchPauseDelivery={props.onBatchPauseDelivery}
+            />
+          ) : null}
           {shownTasks.length === 0 ? (
             <div className={styles.emptyCard}>
               {filteredTasks.length === 0

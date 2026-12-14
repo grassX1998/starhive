@@ -215,6 +215,59 @@ describe('Web SCM 凭据管理、项目设置抽屉与 ScmView 远端操作', ()
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('ProjectScmDrawer 支持三档自治策略切换、autopilot 选项与自定义高危路径持久化', async () => {
+    const { connection, scm } = makeScmConnection()
+    const onToast = vi.fn()
+    render(
+      <ProjectScmDrawer
+        deviceId="dev-1"
+        projectPath="/repo/starhive"
+        projectName="starhive"
+        online={true}
+        canWrite={true}
+        uiConnection={connection}
+        onClose={vi.fn()}
+        onOpenScmSettings={vi.fn()}
+        onToast={onToast}
+      />,
+    )
+
+    // 默认 prompt 档位，不展示 autopilot 子项
+    const promptBtn = await screen.findByTestId('delivery-mode-prompt')
+    expect(promptBtn).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('delivery-autopilot-options')).toBeNull()
+
+    // 切换至全自动直交（autopilot），展示自动合并/修 CI/解冲突与高危路径提示
+    fireEvent.click(screen.getByTestId('delivery-mode-autopilot'))
+    expect(screen.getByTestId('delivery-autopilot-options')).toBeInTheDocument()
+    expect(screen.getByTestId('delivery-builtin-high-risk-hint')).toHaveTextContent(/内置高危路径保护始终生效/)
+    expect(screen.getByTestId('delivery-auto-merge')).toBeChecked()
+
+    fireEvent.click(screen.getByTestId('delivery-auto-fix-conflict'))
+    fireEvent.change(screen.getByTestId('delivery-high-risk-paths'), {
+      target: { value: 'packages/billing/**\ninfra/prod/**\npackages/billing/**' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存项目配置' }))
+
+    await waitFor(() =>
+      expect(scm.projectPut).toHaveBeenCalledWith(
+        'dev-1',
+        '/repo/starhive',
+        expect.objectContaining({
+          deliveryDefaults: expect.objectContaining({
+            mode: 'autopilot',
+            deliveryPromptEnabled: false,
+            autoMerge: true,
+            autoFixCi: true,
+            autoFixConflict: false,
+            highRiskPaths: ['packages/billing/**', 'infra/prod/**'],
+          }),
+        }),
+      ),
+    )
+    expect(onToast).toHaveBeenCalledWith('已保存项目远端与 Task 配置')
+  })
+
   it('ScmView 支持拉取、推送，并可通过 CreatePrDialog 创建 PR 后直接展示 PR 链接', async () => {
     const { connection, scm } = makeScmConnection()
     const onOpenProjectSettings = vi.fn()

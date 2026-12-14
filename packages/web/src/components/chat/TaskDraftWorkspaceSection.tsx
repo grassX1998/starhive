@@ -1,4 +1,5 @@
 import type {
+  ProjectDeliveryMode,
   ProjectInspectResponse,
   TaskEmptyRepoStrategy,
   TaskWorkspaceMode,
@@ -6,8 +7,9 @@ import type {
 import { useState, type ReactNode } from 'react'
 
 import type { GitBranch } from '../../conn/types'
-import { TASK_UI } from '../../copy'
+import { PROJECT_SCM_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { deliveryModeShortLabel, type TaskDeliveryModeChoice } from './taskDraftHelpers'
 
 export interface TaskDraftWorkspaceSectionProps {
   inspect: ProjectInspectResponse | null
@@ -27,6 +29,11 @@ export interface TaskDraftWorkspaceSectionProps {
   onNonGitModeChange: (value: TaskWorkspaceMode) => void
   allowSharedInplace: boolean
   onAllowSharedInplaceChange: (value: boolean) => void
+  projectDeliveryMode?: ProjectDeliveryMode
+  deliveryModeOverride?: TaskDeliveryModeChoice
+  onDeliveryModeOverrideChange?: (value: TaskDeliveryModeChoice) => void
+  forceDraftPr?: boolean
+  onForceDraftPrChange?: (value: boolean) => void
   formLocked: boolean
   /** 是否展开高级选项（基线分支 / fetch / 分支名 / setupCommand）；默认 true。 */
   showAdvancedFields?: boolean
@@ -52,6 +59,11 @@ export function TaskDraftWorkspaceSection({
   onNonGitModeChange,
   allowSharedInplace,
   onAllowSharedInplaceChange,
+  projectDeliveryMode = 'prompt',
+  deliveryModeOverride = 'inherit',
+  onDeliveryModeOverrideChange,
+  forceDraftPr = false,
+  onForceDraftPrChange,
   formLocked,
   showAdvancedFields = true,
   onOpenTask,
@@ -322,6 +334,54 @@ export function TaskDraftWorkspaceSection({
               />
             </label>
           </div>
+
+          {isGitRemote && onDeliveryModeOverrideChange !== undefined ? (
+            <div className="task-draft-row" data-testid="draft-delivery-override-row">
+              <div className="task-draft-field grow">
+                <span>单任务 PR 交付策略（覆写项目默认）</span>
+                <div
+                  className="task-engine-chips"
+                  role="radiogroup"
+                  aria-label="单任务 PR 交付策略"
+                  data-testid="draft-delivery-mode"
+                >
+                  {(
+                    [
+                      ['inherit', `继承项目（${deliveryModeShortLabel(projectDeliveryMode)}）`],
+                      ['autopilot', PROJECT_SCM_UI.deliveryModeAutopilot],
+                      ['prompt', PROJECT_SCM_UI.deliveryModePrompt],
+                      ['manual', PROJECT_SCM_UI.deliveryModeManual],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      role="radio"
+                      aria-checked={deliveryModeOverride === val}
+                      className={`chip${deliveryModeOverride === val ? ' on' : ''}`}
+                      disabled={formLocked}
+                      data-testid={`draft-delivery-mode-${val}`}
+                      onClick={() => onDeliveryModeOverrideChange(val)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {onForceDraftPrChange !== undefined ? (
+                  <label className="task-draft-check" style={{ marginTop: 6 }}>
+                    <input
+                      type="checkbox"
+                      data-testid="draft-delivery-force-draft"
+                      checked={forceDraftPr}
+                      disabled={formLocked}
+                      onChange={event => onForceDraftPrChange(event.target.checked)}
+                    />
+                    <span>强制创建为 Draft PR（禁用自动合并）</span>
+                  </label>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </>

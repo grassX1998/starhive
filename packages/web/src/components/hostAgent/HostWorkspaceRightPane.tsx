@@ -5,6 +5,7 @@ import type {
   EngineName,
   HostAgentReplyContext,
   HostAgentScope,
+  HostAgentTaskDigest,
 } from '@starhive/protocol'
 import { useCallback, useState, type ReactNode } from 'react'
 
@@ -188,6 +189,30 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       await state.reloadAll()
     }, '已跳过提问')
 
+  const handleBatchPauseDelivery = async (
+    targets: readonly HostAgentTaskDigest[],
+  ): Promise<void> => {
+    if (!conn?.scm || targets.length === 0) return
+    await state.runAction(async () => {
+      const results = await Promise.allSettled(
+        targets.map(task =>
+          conn.scm!.taskDeliveryUpdate(task.deviceId ?? props.deviceId, {
+            chatId: task.chatId,
+            action: 'pause',
+            reason: '总控面板批量暂停托管',
+          }),
+        ),
+      )
+      const okCount = results.filter(r => r.status === 'fulfilled').length
+      await state.reloadAll()
+      props.onToast(
+        okCount === targets.length
+          ? `已批量暂停 ${okCount} 个任务的自动托管`
+          : `已暂停 ${okCount}/${targets.length} 个任务的自动托管`,
+      )
+    })
+  }
+
   const loadImage = useCallback(
     (path: string, mimeType: string): Promise<string> => {
       if (conn === null) return Promise.reject(new Error('not connected'))
@@ -295,6 +320,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     onEnterTask={props.onEnterTask}
                     {...(props.onArchiveTask !== undefined
                       ? { onArchiveTask: props.onArchiveTask }
+                      : {})}
+                    {...(conn?.scm !== undefined
+                      ? { onBatchPauseDelivery: handleBatchPauseDelivery }
                       : {})}
                     onInspectProposal={id => openCanvasView(`proposal:${id}`)}
                   />
