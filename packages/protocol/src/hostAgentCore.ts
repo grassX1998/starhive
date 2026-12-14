@@ -15,7 +15,7 @@ import {
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
-import { scenarioFlowSchema } from './flow.js'
+import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema } from './flow.js'
 import {
   hostAgentReplyContextSchema,
   hostAgentTaskConfirmationSchema,
@@ -257,6 +257,9 @@ export const hostProposalSchema = z
     applyAction: proposalApplyActionSchema.optional(),
     /** 提案采纳时间戳（ISO8601），用于下周期自动对比同类异常信号频次变化。 */
     adoptedAt: timestampSchema.optional(),
+    trustTier: flowTrustTierSchema.optional(),
+    taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
+    stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })

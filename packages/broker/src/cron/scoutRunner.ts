@@ -6,12 +6,15 @@ import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
   PROPOSAL_APPLY_ACTIONS,
+  STAGING_DRAFT_KINDS,
   getAgentPlugin,
   type ChatMode,
   type CronJob,
   type EngineName,
+  type FlowStagingDraft,
   type ProposalApplyAction,
   type ProposalSeverity,
+  type StagingDraftKind,
 } from '@starhive/protocol'
 
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -19,6 +22,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
+import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { GateCheckResult } from './gateRunner.js'
 
 export interface ParsedScoutProposal {
@@ -35,6 +39,7 @@ export interface ParsedScoutProposal {
   occurrenceCount?: number
   evidenceRefs?: string[]
   applyAction?: ProposalApplyAction
+  stagingDrafts?: FlowStagingDraft[]
 }
 
 export interface ScoutExecutionResult {
@@ -74,6 +79,7 @@ export interface RunScoutSubtaskInput {
 const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
 const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
 const VALID_APPLY_ACTIONS = new Set<ProposalApplyAction>(PROPOSAL_APPLY_ACTIONS)
+const VALID_STAGING_DRAFT_KINDS = new Set<StagingDraftKind>(STAGING_DRAFT_KINDS)
 /** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
 export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
 const SEVERITY_RANK: Record<ProposalSeverity, number> = {
@@ -134,14 +140,30 @@ export function buildScoutPrompt(input: {
     sections.push(`## 项目长期约束 (memory.md)\n${memory.trim()}`)
   }
   if (gate.recentChanges !== undefined && gate.recentChanges.length > 0) {
-    sections.push(`## 最近代码变更范围 (git log --stat)\n\`\`\`\n${gate.recentChanges}\n\`\`\``)
+    const fencedDiff = fenceUntrustedContent(gate.recentChanges, {
+      source: 'diff',
+      label: 'git log --stat',
+      maxChars: 8_000,
+    })
+    sections.push(`## 最近代码变更范围 (git log --stat)\n${fencedDiff}`)
   }
   if (gate.gateCommandOutput !== undefined && gate.gateCommandOutput.length > 0) {
-    sections.push(`## 预检命令输出\n\`\`\`\n${gate.gateCommandOutput}\n\`\`\``)
+    const fencedGateOut = fenceUntrustedContent(gate.gateCommandOutput, {
+      source: 'ci_log',
+      label: 'gate command output',
+      maxChars: 8_000,
+      truncateFrom: 'start',
+    })
+    sections.push(`## 预检命令输出\n${fencedGateOut}`)
   }
   if (gate.sessionReviewContext !== undefined && gate.sessionReviewContext.length > 0) {
+    const fencedTelemetry = fenceUntrustedContent(gate.sessionReviewContext, {
+      source: 'flow_output',
+      label: 'session_review_telemetry',
+      maxChars: 12_000,
+    })
     sections.push(
-      `## SessionReviewer 增量高信号遥测与效果闭环\n${gate.sessionReviewContext}`,
+      `## SessionReviewer 增量高信号遥测与效果闭环\n${fencedTelemetry}`,
       `## SessionReviewer 归因与输出约束\n` +
         `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
         `2. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\`）与 \`applyAction\`（代码改造选 \`dispatch_task\`，规则/偏好沉淀选 \`append_memory\`）。\n` +
@@ -215,6 +237,30 @@ function normalizeProposalItem(raw: unknown): ParsedScoutProposal | null {
     typeof obj.occurrenceCount === 'number' && Number.isFinite(obj.occurrenceCount)
       ? Math.max(1, Math.min(10_000, Math.floor(obj.occurrenceCount)))
       : undefined
+  const stagingDrafts: FlowStagingDraft[] = []
+  if (Array.isArray(obj.stagingDrafts)) {
+    for (const [idx, rawDraft] of obj.stagingDrafts.slice(0, 20).entries()) {
+      if (rawDraft === null || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) continue
+      const d = rawDraft as Record<string, unknown>
+      const kind = str(d.kind) as StagingDraftKind
+      const targetRef = str(d.targetRef)
+      if (!VALID_STAGING_DRAFT_KINDS.has(kind) || targetRef.length === 0) continue
+      const body = str(d.body)
+      const labels = Array.isArray(d.labels)
+        ? d.labels.filter((l): l is string => typeof l === 'string' && l.trim().length > 0).map(l => l.trim()).slice(0, 20)
+        : []
+      const platform = str(d.platform) === 'gitlab' ? 'gitlab' : 'github'
+      stagingDrafts.push({
+        id: str(d.id) || `draft_${String(idx + 1)}`,
+        kind,
+        platform,
+        targetRef: targetRef.slice(0, 256),
+        ...(body.length > 0 ? { body: body.slice(0, 8_000) } : {}),
+        ...(labels.length > 0 ? { labels } : {}),
+        status: 'staged',
+      })
+    }
+  }
 
   return {
     title,
@@ -230,6 +276,7 @@ function normalizeProposalItem(raw: unknown): ParsedScoutProposal | null {
     ...(rawOcc !== undefined ? { occurrenceCount: rawOcc } : {}),
     ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}),
     ...(VALID_APPLY_ACTIONS.has(rawAction) ? { applyAction: rawAction } : {}),
+    ...(stagingDrafts.length > 0 ? { stagingDrafts } : {}),
   }
 }
 

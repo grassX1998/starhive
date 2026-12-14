@@ -139,6 +139,28 @@ export const flowApprovalModeSchema = z.enum(FLOW_APPROVAL_MODES)
 export const FLOW_PUBLIC_WRITE_MODES = ['disabled', 'draft_for_approval'] as const
 export type FlowPublicWriteMode = (typeof FLOW_PUBLIC_WRITE_MODES)[number]
 
+export const STAGING_DRAFT_KINDS = ['comment', 'add_labels', 'remove_labels', 'close_issue'] as const
+export type StagingDraftKind = (typeof STAGING_DRAFT_KINDS)[number]
+
+export const STAGING_DRAFT_STATUSES = ['staged', 'approved_sent', 'discarded'] as const
+export type StagingDraftStatus = (typeof STAGING_DRAFT_STATUSES)[number]
+
+/** Magpie 风格公开写回草稿：禁止自动外发，统一沉淀为草稿等待人工勾选确认后由 Broker 确定性发出。 */
+export const flowStagingDraftSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64),
+    kind: z.enum(STAGING_DRAFT_KINDS),
+    platform: z.enum(['github', 'gitlab']).default('github'),
+    targetRef: nonEmptyStringSchema.max(256),
+    body: z.string().max(8000).optional(),
+    labels: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+    status: z.enum(STAGING_DRAFT_STATUSES).default('staged'),
+    createdAt: timestampSchema.optional(),
+    approvedAt: timestampSchema.optional(),
+  })
+  .strict()
+export type FlowStagingDraft = z.infer<typeof flowStagingDraftSchema>
+
 export const flowApprovalPolicySchema = z
   .object({
     mode: flowApprovalModeSchema.default('manual'),

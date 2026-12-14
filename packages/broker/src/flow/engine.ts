@@ -15,6 +15,7 @@ import {
 
 import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
+import { guardProposalsForTrust } from './actionGuard.js'
 import { AttentionGateEvaluator } from './attentionGate.js'
 import {
   defaultSynthesizeFlow,
@@ -27,6 +28,7 @@ import {
   type FlowTaskCompletionResult,
 } from './stepRunner.js'
 import type { ScenarioFlowStore } from './store.js'
+import { evaluateAutoApproveGate, type FlowTrustContext } from './trustGuard.js'
 
 export type {
   FlowDispatchTaskInput,
@@ -35,7 +37,7 @@ export type {
   FlowTaskCompletionResult,
 } from './stepRunner.js'
 
-export interface FlowRunTriggerContext {
+export interface FlowRunTriggerContext extends FlowTrustContext {
   trustTier?: FlowTrustTier
   taintSources?: string[]
   guardBlocks?: string[]
@@ -351,6 +353,8 @@ export class ScenarioFlowEngine {
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
       const stepProposals: FlowStepProposal[] = []
+      const collectedGuardBlocks = new Set<string>(triggerContext?.guardBlocks ?? [])
+      let downgradedReason = triggerContext?.downgradedReason
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
@@ -358,7 +362,13 @@ export class ScenarioFlowEngine {
         if (abortCtrl.signal.aborted) {
           throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
         }
-        const { result, synth, proposals } = await runFlowStep(
+        const {
+          result,
+          synth,
+          proposals,
+          guardBlocks: stepBlocks,
+          downgradedReason: stepDowngraded,
+        } = await runFlowStep(
           runnerDeps,
           bot,
           flow,
@@ -367,16 +377,21 @@ export class ScenarioFlowEngine {
           prevById,
           stepResults,
           abortCtrl.signal,
+          triggerContext,
         )
         stepResults.push(result)
         prevById.set(step.id, result)
         if (result.status === 'failed') anyFailed = true
         if (synth !== undefined) synthesized = synth
         if (proposals !== undefined && proposals.length > 0) stepProposals.push(...proposals)
+        for (const b of stepBlocks ?? []) collectedGuardBlocks.add(b)
+        if (downgradedReason === undefined && stepDowngraded !== undefined) {
+          downgradedReason = stepDowngraded
+        }
       }
 
       const finalSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
-      const allProposals: FlowStepProposal[] = [
+      const rawProposals: FlowStepProposal[] = [
         ...stepProposals,
         ...(finalSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
           title: p.title,
@@ -390,6 +405,14 @@ export class ScenarioFlowEngine {
           ...(p.projectPath !== undefined ? { projectPath: p.projectPath } : {}),
         })),
       ]
+      const policy = flow.approvalPolicy ?? { mode: 'manual' as const }
+      const guardedProposalsRes = guardProposalsForTrust(rawProposals, {
+        ...(triggerContext !== undefined ? { trustContext: triggerContext } : {}),
+        policy,
+        nowIso: new Date(this.now()).toISOString(),
+      })
+      const allProposals = guardedProposalsRes.proposals
+      for (const b of guardedProposalsRes.guardBlocks) collectedGuardBlocks.add(b)
       const hasProposals = allProposals.length > 0
       const gateDecision = this.attentionGate.evaluate({
         flowId: flow.id,
@@ -430,45 +453,61 @@ export class ScenarioFlowEngine {
         ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
           ? { taintSources: triggerContext.taintSources }
           : {}),
-        ...(triggerContext?.guardBlocks !== undefined && triggerContext.guardBlocks.length > 0
-          ? { guardBlocks: triggerContext.guardBlocks }
+        ...(collectedGuardBlocks.size > 0
+          ? { guardBlocks: [...collectedGuardBlocks].slice(0, 50) }
           : {}),
-        ...(triggerContext?.downgradedReason !== undefined
-          ? { downgradedReason: triggerContext.downgradedReason }
-          : {}),
+        ...(downgradedReason !== undefined ? { downgradedReason } : {}),
       }
 
-      const policy = flow.approvalPolicy ?? { mode: 'manual' as const }
       if (hasProposals && policy.mode !== 'report_only' && this.deps.onProposals !== undefined) {
         const created = await this.deps.onProposals({ bot, flow, run: record, proposals: allProposals })
         const createdIds = created.map(c => c.proposalId)
         if (createdIds.length > 0) record.proposalIds = createdIds
 
         if (policy.mode === 'auto_if_trusted' && createdIds.length > 0) {
-          const hasUntrustedTaint =
-            (triggerContext?.taintSources?.length ?? 0) > 0 ||
-            triggerContext?.trustTier === 'T1' ||
-            triggerContext?.trustTier === 'T2'
-          if (hasUntrustedTaint) {
+          const baseGate = evaluateAutoApproveGate({
+            policy,
+            triggerSource,
+            ...(triggerContext !== undefined ? { triggerContext } : {}),
+          })
+          if (!baseGate.allowed) {
             record.downgradedReason =
-              record.downgradedReason ?? '触发上下文包含外部不可信来源（Taint），已确定性降级为人工审批'
+              record.downgradedReason ??
+              baseGate.reason ??
+              '触发上下文包含外部不可信来源（Taint），已确定性降级为人工审批'
           } else if (this.deps.autoApproveProposal !== undefined) {
             const maxPerDay = policy.maxAutoDispatchesPerDay ?? 5
             const dayKey = new Date(finishedMs).toISOString().slice(0, 10)
             let usedToday = this.deps.store.getAutoDispatchCountToday(botId, flowId, dayKey)
             const autoDispatched: string[] = []
-            for (const proposalId of createdIds) {
+            for (const [idx, proposalId] of createdIds.entries()) {
               if (usedToday >= maxPerDay) {
                 record.downgradedReason = `已达到每日自动派发上限（${maxPerDay}），剩余提案已降级为人工审批`
                 break
+              }
+              const prop = allProposals[idx]
+              const propGate = evaluateAutoApproveGate({
+                policy,
+                triggerSource,
+                ...(triggerContext !== undefined ? { triggerContext } : {}),
+                ...(prop !== undefined ? { affectedFiles: prop.affectedFiles } : {}),
+              })
+              if (!propGate.allowed) {
+                record.downgradedReason = record.downgradedReason ?? propGate.reason
+                continue
+              }
+              if (propGate.highRiskDowngraded && propGate.reason !== undefined) {
+                record.downgradedReason = record.downgradedReason ?? propGate.reason
+                collectedGuardBlocks.add('downgraded:high_risk_path_draft_pr')
+                record.guardBlocks = [...collectedGuardBlocks].slice(0, 50)
               }
               try {
                 await this.deps.autoApproveProposal({
                   bot,
                   flow,
                   proposalId,
-                  ...(policy.deliveryOverride !== undefined
-                    ? { deliveryOverride: policy.deliveryOverride }
+                  ...(propGate.effectiveDeliveryOverride !== undefined
+                    ? { deliveryOverride: propGate.effectiveDeliveryOverride }
                     : {}),
                 })
                 usedToday = this.deps.store.incrementAutoDispatchCount(botId, flowId, dayKey, 1)
