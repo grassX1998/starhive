@@ -17,17 +17,8 @@ import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
 import { BotWorkspaceModals, type BotInspectedTaskRef } from './BotSubtaskModal'
-import {
-  BotWorkspaceRightPane,
-  filterBotDispatchedSubtasks,
-  type BotRightCanvasTab,
-  type BotSideTab,
-} from './BotWorkspaceRightPane'
-import {
-  StarhiveOnboardingCards,
-  readOnboardingDismissed,
-  writeOnboardingDismissed,
-} from './OnboardingCards'
+import { BotWorkspaceRightPane, filterBotDispatchedSubtasks, type BotRightCanvasTab, type BotSideTab } from './BotWorkspaceRightPane'
+import { StarhiveOnboardingCards, readOnboardingDismissed, writeOnboardingDismissed } from './OnboardingCards'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
@@ -67,9 +58,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [canvasTab, setCanvasTab] = useState<BotRightCanvasTab>(null)
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
-  const [treeCollapsed, setTreeCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1440 : false,
-  )
+  const [treeCollapsed, setTreeCollapsed] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 1440 : false))
   const treeUserToggledRef = useRef(false)
   const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 960 : false))
   const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
@@ -86,10 +75,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [inspectedProposalId, setInspectedProposalId] = useState<string | null>(null)
   useEffect(() => { setInspectedProposalId(null); setReviewSuggestions([]) }, [bot.id])
 
-  const preview = useHostAgentFilePreview({
-    resetKey: bot.id,
-    resolveBaseDir: projectPath => projectPath ?? hostDevice?.home,
-  })
+  const preview = useHostAgentFilePreview({ resetKey: bot.id, resolveBaseDir: projectPath => projectPath ?? hostDevice?.home })
 
   useEffect(() => {
     if (typeof window === 'undefined') return
@@ -601,9 +587,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onInspectTask={chatId => handleInspectTask(chatId)}
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
-              {...(props.onArchiveProjectChat !== undefined
-                ? { onArchiveTask: handleArchiveTask }
-                : {})}
+              {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
