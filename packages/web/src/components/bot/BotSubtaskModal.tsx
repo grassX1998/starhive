@@ -11,7 +11,7 @@ import {
   type HostAgentTaskDigest,
   type HostProposal,
 } from '@starhive/protocol'
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { humanError } from '../../lib/errors'
@@ -19,6 +19,7 @@ import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { Button } from '../../ui'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { CenteredModal } from '../hostAgent/CenteredModal'
+import { isMissionTask, type MissionStageTarget } from '../hostAgent/HostCanvasMissionPreview'
 import { HostCanvasTaskPreview } from '../hostAgent/HostCanvasTaskPreview'
 import {
   HostAgentFilePreviewModal,
@@ -74,6 +75,10 @@ export function resolveBotSubtaskDigest(params: {
     deviceId: resolvedDeviceId,
     ...(device?.hostname !== undefined ? { deviceHostname: device.hostname } : {}),
     ...(liveSummary?.worktree?.branch !== undefined ? { branch: liveSummary.worktree.branch } : {}),
+    ...(liveSummary?.taskKind !== undefined ? { taskKind: liveSummary.taskKind } : {}),
+    ...(liveSummary?.missionProgress !== undefined
+      ? { missionProgress: liveSummary.missionProgress }
+      : {}),
   }
   return { task: fallback, liveSummary }
 }
@@ -94,6 +99,8 @@ export interface BotSubtaskModalProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onPreviewStageTask?: (target: MissionStageTarget) => void
+  onBackToMission?: () => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onClose: () => void
@@ -126,6 +133,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const targetDeviceId = task.deviceId ?? hostDeviceId
   const deviceOnline = task.isRemote === true ? task.turnState !== 'offline' : !hostOffline
   const actionDisabled = connection === null || !connectionOpen || !deviceOnline || !canWrite
+  const mission = isMissionTask(task, props.liveSummary)
 
   const handleAnswerApproval = useCallback(
     async (
@@ -230,7 +238,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     <CenteredModal
       size="task"
       layer="base"
-      label={`子任务详情 · ${task.title}`}
+      label={mission ? `Mission 详情 · ${task.title}` : `子任务详情 · ${task.title}`}
       testId="bot-subtask-modal"
       onClose={onClose}
     >
@@ -273,6 +281,12 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           onClose()
           props.onEnterTask(chatId, projectPath, devId)
         }}
+        {...(props.onPreviewStageTask !== undefined
+          ? { onPreviewStageTask: props.onPreviewStageTask }
+          : {})}
+        onMissionChanged={() => {
+          void onReloadBoard()
+        }}
         {...(props.onArchiveTask !== undefined
           ? {
               onArchiveTask: (chatId, projectPath, devId) => {
@@ -285,7 +299,17 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         onToast={onToast}
         extraHeaderActions={({ isRunning }) => (
           <>
-            {isRunning ? (
+            {props.onBackToMission !== undefined ? (
+              <button
+                type="button"
+                className={`${hostStyles.btn} ${hostStyles.btnXs}`}
+                data-testid="bot-subtask-back-mission-btn"
+                onClick={props.onBackToMission}
+              >
+                ← 返回 Mission
+              </button>
+            ) : null}
+            {!mission && isRunning ? (
               <button
                 type="button"
                 className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnDanger}`}
@@ -306,42 +330,46 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
             </button>
           </>
         )}
-        customFooter={({ isRunning }) => (
-          <div className={styles.composer} data-testid="bot-subtask-composer">
-            <textarea
-              className={styles.input}
-              rows={1}
-              value={draft}
-              disabled={actionDisabled || sending}
-              aria-label="向子任务发送补充指令"
-              placeholder={
-                actionDisabled
-                  ? '当前离线或无写权限，暂不可发送指令'
-                  : isRunning
-                    ? '任务运行中，输入补充指令（Enter 发送，Shift+Enter 换行）…'
-                    : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
-              }
-              onChange={event => setDraft(event.target.value)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  void handleSendInstruction()
-                }
-              }}
-            />
-            <div className={styles.composerActions}>
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={actionDisabled || sending || draft.trim() === ''}
-                data-testid="bot-subtask-send-btn"
-                onClick={() => void handleSendInstruction()}
-              >
-                {sending ? '发送中…' : isRunning ? '插话发送' : '发送指令'}
-              </Button>
-            </div>
-          </div>
-        )}
+        {...(!mission
+          ? {
+              customFooter: ({ isRunning }: { isRunning: boolean; disabled: boolean }) => (
+                <div className={styles.composer} data-testid="bot-subtask-composer">
+                  <textarea
+                    className={styles.input}
+                    rows={1}
+                    value={draft}
+                    disabled={actionDisabled || sending}
+                    aria-label="向子任务发送补充指令"
+                    placeholder={
+                      actionDisabled
+                        ? '当前离线或无写权限，暂不可发送指令'
+                        : isRunning
+                          ? '任务运行中，输入补充指令（Enter 发送，Shift+Enter 换行）…'
+                          : '向该子任务发送补充指令（Enter 发送，Shift+Enter 换行）…'
+                    }
+                    onChange={event => setDraft(event.target.value)}
+                    onKeyDown={event => {
+                      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        event.preventDefault()
+                        void handleSendInstruction()
+                      }
+                    }}
+                  />
+                  <div className={styles.composerActions}>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={actionDisabled || sending || draft.trim() === ''}
+                      data-testid="bot-subtask-send-btn"
+                      onClick={() => void handleSendInstruction()}
+                    >
+                      {sending ? '发送中…' : isRunning ? '插话发送' : '发送指令'}
+                    </Button>
+                  </div>
+                </div>
+              ),
+            }
+          : {})}
       />
     </CenteredModal>
   )
@@ -376,6 +404,8 @@ export interface BotWorkspaceModalsProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onPreviewStageTask?: (target: MissionStageTarget) => void
+  onBackToMission?: () => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onCloseTask: () => void
   onCloseProposal: () => void
@@ -394,10 +424,17 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
     filePreview,
   } = props
 
+  const [drilldownStageRef, setDrilldownStageRef] = useState<BotInspectedTaskRef | null>(null)
+
+  useEffect(() => {
+    setDrilldownStageRef(null)
+  }, [inspectedTaskRef?.chatId])
+
+  const activeTaskRef = drilldownStageRef ?? inspectedTaskRef
   const resolved =
-    inspectedTaskRef !== null
+    activeTaskRef !== null
       ? resolveBotSubtaskDigest({
-          target: inspectedTaskRef,
+          target: activeTaskRef,
           subtaskList: props.subtaskList,
           board: props.board,
           ...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {}),
@@ -497,9 +534,16 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
             ? { onQuickReplyTask: props.onQuickReplyTask }
             : {})}
           onEnterTask={props.onEnterTask}
+          onPreviewStageTask={target => setDrilldownStageRef(target)}
+          {...(drilldownStageRef !== null
+            ? { onBackToMission: () => setDrilldownStageRef(null) }
+            : {})}
           {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
           onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
-          onClose={props.onCloseTask}
+          onClose={() => {
+            setDrilldownStageRef(null)
+            props.onCloseTask()
+          }}
           onToast={props.onToast}
         />
       ) : null}

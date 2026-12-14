@@ -175,6 +175,15 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
           {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
           onEnterTask={props.onEnterTask}
+          onPreviewStageTask={target => {
+            if (props.tasks.some(t => t.chatId === target.chatId)) {
+              props.onSelectTab(`task:${target.chatId}`)
+            } else if (target.deviceId !== undefined) {
+              props.onEnterTask(target.chatId, target.projectPath, target.deviceId)
+            } else {
+              props.onEnterTask(target.chatId, target.projectPath)
+            }
+          }}
           {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
           {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}

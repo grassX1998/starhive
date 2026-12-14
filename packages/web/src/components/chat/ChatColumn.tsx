@@ -516,7 +516,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ) : null}
             </div>
           )}
-          {active.taskKind === 'orchestrator' ? (
+          {active.taskKind === 'orchestrator' || active.missionProgress !== undefined ? (
             <MissionBoard
               key={`mission:${active.chatId}`}
               connection={props.connection}
