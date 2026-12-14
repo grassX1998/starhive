@@ -56,6 +56,7 @@ export interface HostTaskBridgeDeps {
   proposals: ProposalStore
   confirmations?: TaskConfirmationStore
   countEnabledCrons: (scope?: HostAgentScope) => number
+  countActiveTriggers?: () => number
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
@@ -124,8 +125,9 @@ export class HostTaskBridge {
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
     const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
-    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount) return board
-    return { ...board, pendingProposalsCount, enabledCronsCount }
+    const activeTriggersCount = this.deps.countActiveTriggers?.()
+    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
+    return { ...board, pendingProposalsCount, enabledCronsCount, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
   }
 
   private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
@@ -309,14 +311,11 @@ export class HostTaskBridge {
         })
     }
 
+    const activeTriggersCount = this.deps.countActiveTriggers?.()
     return {
-      generatedAt: nowIso,
-      scope,
-      activeTasks: activeTasks.slice(0, 200),
-      pendingDecisions: pendingDecisions.slice(0, 100),
-      pendingTaskConfirmations: filteredConfirmations.slice(0, 200),
-      pendingProposalsCount,
-      enabledCronsCount,
+      generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), pendingProposalsCount, enabledCronsCount,
+      ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
     }
   }
