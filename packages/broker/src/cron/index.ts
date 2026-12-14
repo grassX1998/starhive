@@ -1,4 +1,3 @@
-export { resolveLegacyCronOwnerBotId } from './botMigration.js'
 export { runCronGate } from './gateRunner.js'
 export type { GateCheckResult } from './gateRunner.js'
 export {

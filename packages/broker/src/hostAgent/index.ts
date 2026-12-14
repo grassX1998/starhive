@@ -35,8 +35,6 @@ export type {
   HostIdleCompressionOptions,
   IdleCompressionSelection,
 } from './idleCompression.js'
-export { runSingleHostMigrationIfNeeded } from './migration.js'
-export type { SingleHostMigrationReport } from './migration.js'
 export { HostEventBus, formatEventBatchSummary } from './eventBus.js'
 export type { HostControlEvent, HostEventBatch, HostEventBusOptions } from './eventBus.js'
 export { HostLlmError, streamHostLlm } from './llmClient.js'

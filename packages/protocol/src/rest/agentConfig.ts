@@ -8,7 +8,6 @@ import {
   importScanSchema,
   modelEntrySchema,
   modelProtocolSchema,
-  projectAgentConfigWithoutSystemEngines,
   skillFileSchema,
 } from '../agentConfig.js'
 import {
@@ -59,13 +58,6 @@ export const agentConfigGetResponseSchema = z
   .strict()
 
 export type AgentConfigGetResponse = z.infer<typeof agentConfigGetResponseSchema>
-
-/** 未协商 engines.v2 的 Web GET：配置去掉 systemEngines（A3）。 */
-export function projectAgentConfigGetResponseWithoutSystemEngines(
-  response: AgentConfigGetResponse,
-): AgentConfigGetResponse {
-  return { ...response, config: projectAgentConfigWithoutSystemEngines(response.config) }
-}
 
 /**
  * PUT /api/agent-config：乐观并发。

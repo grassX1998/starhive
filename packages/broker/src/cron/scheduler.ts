@@ -62,7 +62,6 @@ export interface CronBotResolver {
   hostname: string
   resolveBot: (botId: string) => { id: string; name: string; hostDeviceId: string } | null
   getBotRuntime: (botId: string) => HostAgentManager | null
-  resolveLegacyOwnerBotId: (job: CronJob) => string
   onBotCronsChanged?: (botId: string, jobs: CronJob[]) => void
 }
 
@@ -92,29 +91,9 @@ export class CronScheduler implements HostCronBridge {
     return false
   }
 
-  /** 挂载 Scenario Bot 解析器，并立即执行存量 Host Cron 的平滑归属迁移。 */
+  /** 挂载 Scenario Bot 解析器。 */
   attachBotResolver(resolver: CronBotResolver): void {
     this.botResolver = resolver
-    this.migrateLegacyJobs()
-  }
-
-  /** 幂等迁移存量无 `botId` 或 `bot:host:*` 的定时任务到匹配 Scenario Bot（兜底 `bot:starhive`）。 */
-  migrateLegacyJobs(): { migratedCount: number; assignments: Array<{ jobId: string; botId: string }> } {
-    if (this.botResolver === null) return { migratedCount: 0, assignments: [] }
-    const res = this.store.migrateUnassignedJobs(
-      job => this.botResolver!.resolveLegacyOwnerBotId(job),
-      this.now(),
-    )
-    if (res.migratedCount > 0) {
-      this.logger.info(
-        `migrated ${res.migratedCount} legacy host cron job(s) to scenario bots: ${res.assignments.map(a => `${a.jobId}->${a.botId}`).join(', ')}`,
-      )
-      const touchedBots = new Set(res.assignments.map(a => a.botId))
-      for (const botId of touchedBots) {
-        this.notifyChanged(DEVICE_HOST_SCOPE, botId)
-      }
-    }
-    return res
   }
 
   /** 返回绑定到指定 Scenario/Starhive Bot 的隔离 `HostCronBridge` 视图。 */
@@ -145,12 +124,9 @@ export class CronScheduler implements HostCronBridge {
     this.options.onCronsChanged?.(DEVICE_HOST_SCOPE, this.store.listJobs(DEVICE_HOST_SCOPE))
   }
 
-  /** 启动调度器：先迁移存量未归属 Job，再仅对缺失或已过期的 Job 重算 nextRunAt，隔离单坏 Job。 */
+  /** 启动调度器：仅对缺失或已过期的 Job 重算 nextRunAt，隔离单坏 Job。 */
   start(): void {
     this.stopped = false
-    if (this.botResolver !== null) {
-      this.migrateLegacyJobs()
-    }
     const now = this.now()
     const nowMs = now.getTime()
 

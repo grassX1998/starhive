@@ -14,6 +14,7 @@
 
 - **软预算**：普通 bugfix / UI 微调 `≤ 200 行`，常规 feature `≤ 800 行`、`≤ 15 文件`；超预算前先说明原因或拆分小 PR，禁打包多主题 Batch PR。
 - **先复用再新增**：扩展现有模块（如 `components/editor`、`chatCore`）并清理死代码；禁在 `fix(...)` 中顺手造新通用引擎/解析器。
+- **3 天版本兼容窗口**：Starhive 高频滚动更新，引入超过 3 天的自身历史版本兼容逻辑（旧协议/RPC/事件投影、旧配置/Schema 迁移垫片、legacy fallback 与 `@deprecated` 导出）无保留价值，日常开发与 Code Review 应直接删除，仅允许保留 ≤3 天的短期滚动过渡；须严格保留跨平台/OS 适配及外部引擎/第三方 CLI（`claude`/`codex`/`opencode`/`agy`/`git`/`gh` 等）兼容逻辑。
 - **聚焦核心契约测试**：优先 `it.each` 与共享 fixture，禁建 `*Batch*.test.ts` / `*Fixes*.test.ts` 或大段复制 mock；常规测试行数 `≤ 1.2x` 源码净增。
 
 ## 运维与安全红线

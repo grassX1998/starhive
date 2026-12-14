@@ -26,7 +26,6 @@ import type { HostLlmFetch } from './llmClient.js'
 import {
   appendDeviceAssistantSegment, appendDeviceQueueUserEntry, approveDeviceProposal, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, compressDeviceHostContext, configureDeviceHost, createDeviceProposal, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, rejectDeviceProposal, waitWithTimeout, type ManagerHelperDeps,
 } from './managerHelpers.js'
-import { runSingleHostMigrationIfNeeded } from './migration.js'
 import { HostPendingSeqs } from './pendingSeqs.js'
 import { ProposalStore, type CreateProposalInput } from './proposalStore.js'
 import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrchestrator.js'
@@ -121,10 +120,6 @@ export class HostAgentManager {
     this.proposals = new ProposalStore(options.brokerRoot, sd ? join(sd, 'proposals') : undefined)
     this.failedTurns = new FailedHostTurnStore(hostId => this.store.dirFor(hostId))
     this.confirmations = new TaskConfirmationStore(options.brokerRoot, sd ? join(sd, 'confirmations') : undefined)
-    if (!sd) try {
-      const r = runSingleHostMigrationIfNeeded({ store: this.store, proposals: this.proposals, nowIso: this.now().toISOString() })
-      if (!r.alreadyMigrated && (r.migratedProposals > 0 || r.migratedProjectMemories > 0 || r.migratedArchiveDigests > 0)) this.logger.info(`hostAgent migrated: memories=${r.migratedProjectMemories}, proposals=${r.migratedProposals}, digests=${r.migratedArchiveDigests}`)
-    } catch (error) { this.logger.warn(`hostAgent single-host migration failed: ${String(error)}`) }
     const botOwnership = options.botContext ? {
       botId: options.botContext.id, botKind: options.botContext.kind, botName: options.botContext.name, selfDeviceId: options.remote?.selfDeviceId ?? options.botContext.hostDeviceId ?? 'local-self',
       ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),

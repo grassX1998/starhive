@@ -8,8 +8,6 @@ import {
   certBootstrapRequestSchema,
   hasMeshV1,
   peerDirectoryDocumentSchema,
-  projectDeviceSummaryWithoutMesh,
-  projectLegacyDeviceSummary,
   signedPeerDirectorySchema,
   type DeviceSummary,
 } from './index.js'
@@ -41,33 +39,6 @@ describe('mesh.v1 protocol schemas', () => {
     expect(meshHello.webEnabled).toBe(true)
     expect(meshHello.webBind).toBe('loopback')
     expect(meshHello.webPort).toBe(8443)
-  })
-
-  it('projects mesh fields out of DeviceSummary for non-mesh and legacy Web clients', () => {
-    const summary: DeviceSummary = {
-      deviceId: 'dev-1',
-      hostname: 'dev-wsl',
-      os: 'linux',
-      arch: 'x64',
-      version: '0.1.0',
-      status: 'online',
-      lastSeenAt: '2026-11-25T15:00:00.000Z',
-      peerPort: 8445,
-      webEnabled: true,
-      webBind: 'loopback',
-      webPort: 8443,
-      linkMode: 'local',
-    }
-
-    const withoutMesh = projectDeviceSummaryWithoutMesh(summary)
-    expect(withoutMesh.peerPort).toBeUndefined()
-    expect(withoutMesh.webEnabled).toBeUndefined()
-    expect(withoutMesh.linkMode).toBeUndefined()
-
-    const legacy = projectLegacyDeviceSummary(summary)
-    expect('peerPort' in legacy).toBe(false)
-    expect('webEnabled' in legacy).toBe(false)
-    expect('linkMode' in legacy).toBe(false)
   })
 
   it('validates directory and cert bootstrap payloads strictly', () => {

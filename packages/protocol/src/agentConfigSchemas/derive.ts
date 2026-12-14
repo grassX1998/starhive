@@ -17,6 +17,8 @@ import type {
   ProviderConfig,
   Skill,
   Subagent,
+  SystemEngineSetting,
+  SystemEnginesConfig,
 } from './model.js'
 
 function deriveProviderId(name: string): string {
@@ -141,4 +143,31 @@ export function engineCompat(
   engine: ChatEngine,
 ): EngineCompatResult {
   return pluginCompat(kind, item, engine)
+}
+
+/**
+ * 删掉 systemEngines 里已不存在的设备键；devices 变空时去掉该字段。返回新对象，不修改输入。
+ */
+export function pruneSystemEngineDevices(
+  systemEngines: SystemEnginesConfig,
+  knownDeviceIds: Iterable<string>,
+): SystemEnginesConfig {
+  const known = new Set(knownDeviceIds)
+  const result: SystemEnginesConfig = {}
+  for (const [engine, setting] of Object.entries(systemEngines) as [
+    keyof SystemEnginesConfig,
+    SystemEngineSetting | undefined,
+  ][]) {
+    if (setting === undefined) continue
+    if (setting.devices === undefined) {
+      result[engine] = { ...setting }
+      continue
+    }
+    const devices = Object.fromEntries(
+      Object.entries(setting.devices).filter(([deviceId]) => known.has(deviceId)),
+    )
+    const { devices: _devices, ...rest } = setting
+    result[engine] = Object.keys(devices).length > 0 ? { ...rest, devices } : rest
+  }
+  return result
 }

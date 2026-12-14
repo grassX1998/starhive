@@ -2,18 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import {
-  STARHIVE_BOT_ID,
-  createGenesisStarhiveBot,
-  type BotDefinition,
-} from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatManager } from '../chat/manager.js'
 import type { HostControlEvent } from '../hostAgent/eventBus.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { CreateProposalInput } from '../hostAgent/proposalStore.js'
-import { resolveLegacyCronOwnerBotId } from './botMigration.js'
 import { CronScheduler } from './scheduler.js'
 import type { RunScoutSubtaskInput } from './scoutRunner.js'
 
@@ -29,23 +23,6 @@ afterEach(() => {
     rmSync(tempDirs.pop()!, { recursive: true, force: true })
   }
 })
-
-function makeScenarioBot(overrides: Partial<BotDefinition> & { id: string; name: string }): BotDefinition {
-  const { id, name, ...rest } = overrides
-  return {
-    id,
-    kind: 'scenario',
-    name,
-    description: '',
-    personaPrompt: '',
-    scope: { mode: 'scoped', projects: [] },
-    hostDeviceId: 'dev-1',
-    attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
-    createdAt: 1000,
-    updatedAt: 1000,
-    ...rest,
-  }
-}
 
 function makeFakeHostAgent() {
   const proposals: CreateProposalInput[] = []
@@ -69,75 +46,7 @@ function makeFakeHostAgent() {
   return { agent, proposals, events, broadcastCrons }
 }
 
-describe('Scenario Bot Cron migration, isolation and routing', () => {
-  it('resolves legacy cron owner by project/device scope and falls back to bot:starhive', () => {
-    const starhive = createGenesisStarhiveBot('dev-1', 100)
-    const botAlpha = makeScenarioBot({
-      id: 'bot:scn_alpha',
-      name: 'Alpha Bot',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'dev-1', projectPath: '/repo/alpha' }] },
-      createdAt: 200,
-    })
-    const botOps = makeScenarioBot({
-      id: 'bot:scn_ops',
-      name: 'Ops Bot',
-      scope: { mode: 'scoped', deviceIds: ['dev-2'] },
-      hostDeviceId: 'dev-2',
-      createdAt: 300,
-    })
-
-    const root = makeTempRoot()
-    const scheduler = new CronScheduler({
-      brokerRoot: root,
-      getChat: () => null,
-      getHostAgent: () => null,
-    })
-
-    const legacyProjectJob = scheduler.upsert({
-      scope: { kind: 'project', projectPath: '/repo/alpha' },
-      name: 'Alpha 每日巡检',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'check alpha' },
-    })
-    const legacyUnmatchedJob = scheduler.upsert({
-      scope: { kind: 'project', projectPath: '/repo/unmatched' },
-      name: '未匹配项目巡检',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 4 * * *' },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check unmatched' },
-    })
-    const legacyDeviceJob = scheduler.upsert({
-      botId: 'bot:host:dev-1',
-      scope: { kind: 'device' },
-      name: '旧 Host 设备巡检',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 5 * * *' },
-      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check device' },
-    })
-
-    const bots = [starhive, botAlpha, botOps]
-    expect(resolveLegacyCronOwnerBotId(legacyProjectJob, 'dev-1', bots)).toBe('bot:scn_alpha')
-    expect(resolveLegacyCronOwnerBotId(legacyUnmatchedJob, 'dev-1', bots)).toBe(STARHIVE_BOT_ID)
-    expect(resolveLegacyCronOwnerBotId(legacyDeviceJob, 'dev-1', bots)).toBe(STARHIVE_BOT_ID)
-
-    scheduler.attachBotResolver({
-      selfDeviceId: 'dev-1',
-      hostname: 'node-1',
-      resolveBot: id => bots.find(b => b.id === id) ?? null,
-      getBotRuntime: () => null,
-      resolveLegacyOwnerBotId: job => resolveLegacyCronOwnerBotId(job, 'dev-1', bots),
-    })
-
-    expect(scheduler.get(legacyProjectJob.id)?.botId).toBe('bot:scn_alpha')
-    expect(scheduler.get(legacyUnmatchedJob.id)?.botId).toBe(STARHIVE_BOT_ID)
-    expect(scheduler.get(legacyDeviceJob.id)?.botId).toBe(STARHIVE_BOT_ID)
-
-    // 幂等性验证
-    const second = scheduler.migrateLegacyJobs()
-    expect(second.migratedCount).toBe(0)
-  })
-
+describe('Scenario Bot Cron isolation and routing', () => {
   it('enforces botId isolation across Scenario Bots via forBot() bridge', () => {
     const root = makeTempRoot()
     const scheduler = new CronScheduler({
@@ -218,7 +127,6 @@ describe('Scenario Bot Cron migration, isolation and routing', () => {
       resolveBot: id =>
         id === 'bot:scn_alpha' ? { id: 'bot:scn_alpha', name: 'Alpha 场景', hostDeviceId: 'dev-1' } : null,
       getBotRuntime: id => (id === 'bot:scn_alpha' ? scenarioHost.agent : null),
-      resolveLegacyOwnerBotId: () => STARHIVE_BOT_ID,
       onBotCronsChanged: (botId, jobs) => {
         if (botId === 'bot:scn_alpha') scenarioHost.broadcastCrons({ kind: 'device' }, jobs)
       },

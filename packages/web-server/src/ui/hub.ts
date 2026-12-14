@@ -4,28 +4,19 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasBotV1,
-  hasEnginesV2,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
-  hasMeshV1,
   hasScmV1,
   hasTasksV1,
   isUiOpFrom,
   parseUiFrame,
-  projectDeviceSummaryWithoutEngineAuth,
-  projectDeviceSummaryWithoutMesh,
-  projectDeviceSummaryWithoutSystemEngines,
   projectHostAgentEventWithoutProjectVcsV1,
   projectHostAgentEventWithoutRemoteV1,
   projectHostAgentEventWithoutV2,
-  projectLegacyDeviceStatusBody,
-  projectLegacyDeviceSummary,
-  projectUiEnginesStatusBodyWithoutAuth,
-  projectUiEnginesStatusBodyWithoutSystemEngines,
   protocolError,
   type BotDefinition,
   type BrokerEvtBody,
@@ -213,16 +204,7 @@ export class MeshUiHub {
   deviceStatus(device: DeviceSummary): void {
     for (const conn of this.connections) {
       if (!this.subscribes(conn, device.deviceId)) continue
-      if (!conn.features.has('engines.v1')) {
-        this.sendEvent(conn, 'device.status', projectLegacyDeviceStatusBody({ device }))
-        continue
-      }
-      let next = hasEnginesV2(conn.features)
-        ? device
-        : projectDeviceSummaryWithoutSystemEngines(device)
-      if (!conn.features.has('agentConfig.v3')) next = projectDeviceSummaryWithoutEngineAuth(next)
-      if (!hasMeshV1(conn.features)) next = projectDeviceSummaryWithoutMesh(next)
-      this.sendEvent(conn, 'device.status', { device: next })
+      this.sendEvent(conn, 'device.status', { device })
     }
   }
 
@@ -249,11 +231,7 @@ export class MeshUiHub {
   enginesStatus(deviceId: string, engines: EngineStatusMap): void {
     for (const conn of this.connections) {
       if (!conn.features.has('engines.v1') || !this.subscribes(conn, deviceId)) continue
-      let body = hasEnginesV2(conn.features)
-        ? { deviceId, engines }
-        : projectUiEnginesStatusBodyWithoutSystemEngines({ deviceId, engines })
-      if (!conn.features.has('agentConfig.v3')) body = projectUiEnginesStatusBodyWithoutAuth(body)
-      this.sendEvent(conn, 'engines.status', body)
+      this.sendEvent(conn, 'engines.status', { deviceId, engines })
     }
   }
 
@@ -579,22 +557,9 @@ export class MeshUiHub {
 
   private visibleDevices(conn: UiConnection): DeviceSummary[] {
     const devices = this.router.listSummaries()
-    const visible = conn.subscribedAll
+    return conn.subscribedAll
       ? devices
       : devices.filter(device => conn.devices.has(device.deviceId))
-    if (!conn.features.has('engines.v1')) {
-      return visible.map(projectLegacyDeviceSummary) as unknown as DeviceSummary[]
-    }
-    let projected = hasEnginesV2(conn.features)
-      ? visible
-      : visible.map(projectDeviceSummaryWithoutSystemEngines)
-    if (!conn.features.has('agentConfig.v3')) {
-      projected = projected.map(projectDeviceSummaryWithoutEngineAuth)
-    }
-    if (!hasMeshV1(conn.features)) {
-      projected = projected.map(projectDeviceSummaryWithoutMesh)
-    }
-    return projected
   }
 
   private subscribes(conn: UiConnection, deviceId: string): boolean {

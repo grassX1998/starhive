@@ -69,7 +69,6 @@ import {
   type ChatMessage,
   type ChatQuestionRequestEvent,
 } from './index.js'
-import { chatEventSchema as legacyV2ChatEventSchema } from './__fixtures__/v2ce78432/chat.js'
 
 const CHAT_ID = 'abcdef012345'
 const AT = '2026-11-21T00:00:00.000Z'
@@ -372,8 +371,6 @@ describe('chat.v3 → v2 projection', () => {
           reason: 'unsupported_event',
         })
       }
-      // 旧 v2 解析器副本必须能接受投影结果。
-      expect(legacyV2ChatEventSchema.safeParse(projected.event).success, name).toBe(true)
     }
   })
 
@@ -384,7 +381,6 @@ describe('chat.v3 → v2 projection', () => {
     })
     const projectedMessage = projectChatFrameToV2({ seq: 1, event: message })
     expect(projectedMessage.event).toEqual({ type: 'message', message: { role: 'user', text: 'hi', at: AT } })
-    expect(legacyV2ChatEventSchema.safeParse(projectedMessage.event).success).toBe(true)
 
     const tool = parseEvent({
       type: 'tool_call',
@@ -429,9 +425,6 @@ describe('chat.v3 → v2 projection', () => {
       decision: 'once',
       by: 'user',
     })
-    expect(legacyV2ChatEventSchema.safeParse(projectChatFrameToV2({ seq: 5, event: result }).event).success).toBe(
-      true,
-    )
   })
 
   it('projects a valid snapshot and keeps it parseable by the old v2 parser', () => {
@@ -465,7 +458,6 @@ describe('chat.v3 → v2 projection', () => {
     expect(event).not.toHaveProperty('model')
     expect(event).not.toHaveProperty('revert')
     expect(event).not.toHaveProperty('questions')
-    expect(legacyV2ChatEventSchema.safeParse(event).success).toBe(true)
   })
 
   it('does not mutate the input frame', () => {
@@ -886,7 +878,6 @@ describe('chat.v3 第二批：上行 op 与快照 pending', () => {
     expect(projected.event.pending).toHaveLength(MAX_PENDING_APPROVALS - 1)
     expect(projected.event.pending.some(request => request.kind === 'edit')).toBe(false)
     expect(projected.event).not.toHaveProperty('questions')
-    expect(legacyV2ChatEventSchema.safeParse(projected.event).success).toBe(true)
   })
 
   it('rejects a question_req in snapshot when it is structurally invalid', () => {

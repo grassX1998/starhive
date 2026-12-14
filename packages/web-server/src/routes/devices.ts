@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import {
-  FEATURE_HEADER,
   createProjectResponseSchema,
   createSessionRequestSchema,
   createSessionResponseSchema,
@@ -11,30 +10,19 @@ import {
   deviceListResponseSchema,
   execRequestSchema,
   execResponseSchema,
-  hasAgentConfigV3,
-  hasEnginesV2,
-  hasMeshV1,
   killExecResponseSchema,
   killSessionResponseSchema,
   listSessionsResponseSchema,
   nodeWebConfigResponseSchema,
   nodeWebConfigSetBodySchema,
-  parseFeatureHeader,
-  projectDeviceSummaryWithoutEngineAuth,
-  projectDeviceSummaryWithoutMesh,
-  projectDeviceSummaryWithoutSystemEngines,
-  projectLegacyDeviceSummary,
   projectListResponseSchema,
   projectRequestSchema,
-  projectSessionsWithoutSystemEngines,
   type AuthPrincipal,
-  type DeviceSummary,
 } from '@starhive/protocol'
 
 import {
   WebHttpError,
   formatZodIssues,
-  headerValue,
   parsePayload,
   readJsonBody,
   sendJson,
@@ -55,27 +43,6 @@ export interface DeviceRouteContext {
   workspaceInfo?: WorkspaceRuntimeInfo
   requireWorkspaceWrite?: boolean
   controller?: ZeroHubWebController
-}
-
-/** 按 REST 请求头特性协商投影 DeviceSummary，兼容旧版 Web 客户端。 */
-export function projectDeviceSummaryForRest(
-  req: IncomingMessage,
-  device: DeviceSummary,
-): DeviceSummary {
-  const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-  if (!restFeatures.includes('engines.v1')) {
-    return projectLegacyDeviceSummary(device) as unknown as DeviceSummary
-  }
-  let projected = hasEnginesV2(restFeatures)
-    ? device
-    : projectDeviceSummaryWithoutSystemEngines(device)
-  if (!hasAgentConfigV3(restFeatures)) {
-    projected = projectDeviceSummaryWithoutEngineAuth(projected)
-  }
-  if (!hasMeshV1(restFeatures)) {
-    projected = projectDeviceSummaryWithoutMesh(projected)
-  }
-  return projected
 }
 
 function assertCanWriteDevice(ctx: DeviceRouteContext, actionLabel: string): void {
@@ -111,7 +78,6 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     if (parsedQuery.data.status !== undefined) {
       devices = devices.filter(d => d.status === parsedQuery.data.status)
     }
-    devices = devices.map(device => projectDeviceSummaryForRest(req, device))
     sendJson(req, res, 200, deviceListResponseSchema.parse({ devices }))
     return true
   }
@@ -148,11 +114,7 @@ export async function handleDeviceRoutes(ctx: DeviceRouteContext): Promise<boole
     const deviceId = decodeURIComponent(sessionsMatch[1] as string)
     if (method === 'GET') {
       const result = await router.request(deviceId, 'session.list', {})
-      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-      const sessions = hasEnginesV2(restFeatures)
-        ? result.sessions
-        : projectSessionsWithoutSystemEngines(result.sessions)
-      sendJson(req, res, 200, listSessionsResponseSchema.parse({ sessions }))
+      sendJson(req, res, 200, listSessionsResponseSchema.parse({ sessions: result.sessions }))
       return true
     }
     if (method === 'POST') {

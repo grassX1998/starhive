@@ -194,51 +194,6 @@ export class ProposalStore {
     )
   }
 
-  /** 供启动迁移合并存量项目级 proposals 与 dismissed（幂等去重）。 */
-  importLegacy(
-    proposals: readonly HostProposal[],
-    dismissed: readonly DismissedFingerprintRecord[],
-  ): { addedProposals: number; addedDismissed: number } {
-    const current = this.readAllRaw()
-    const seenIds = new Set(current.map(p => p.id))
-    let addedProposals = 0
-    const nextProposals = [...current]
-    for (const item of proposals) {
-      if (seenIds.has(item.id)) continue
-      const parsed = hostProposalSchema.safeParse({
-        ...item,
-        hostId: DEVICE_HOST_ID,
-        scope: normalizeScope(item.scope),
-      })
-      if (!parsed.success) continue
-      seenIds.add(parsed.data.id)
-      nextProposals.push(parsed.data)
-      addedProposals += 1
-    }
-    if (addedProposals > 0) {
-      nextProposals.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-      this.writeAllRaw(nextProposals)
-    }
-
-    const curDismissed = this.readAllDismissedRaw()
-    const seenFp = new Set(
-      curDismissed.map(d => `${d.scopeKey ?? '*'}::${d.fingerprint.trim().toLowerCase()}`),
-    )
-    let addedDismissed = 0
-    const nextDismissed = [...curDismissed]
-    for (const item of dismissed) {
-      const key = `${item.scopeKey ?? '*'}::${item.fingerprint.trim().toLowerCase()}`
-      if (seenFp.has(key)) continue
-      seenFp.add(key)
-      nextDismissed.push(item)
-      addedDismissed += 1
-    }
-    if (addedDismissed > 0) {
-      this.writeAllDismissedRaw(nextDismissed)
-    }
-    return { addedProposals, addedDismissed }
-  }
-
   /**
    * 写入或聚重新提案：
    * - 已永久驳回或存在同指纹 approved 提案时返回 null；
