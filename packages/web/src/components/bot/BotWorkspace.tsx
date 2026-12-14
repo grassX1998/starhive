@@ -593,31 +593,17 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               flowRuns={flowRuns}
               memoryDraft={session.memoryDraft}
               onMemoryDraftChange={session.setMemoryDraft}
-              onSaveMemory={handleSaveMemory}
-              onCompressNow={handleCompressNow}
-              onFocusDecision={triggerFocusDecision}
-              onLocateReport={triggerLocateReport}
-              onQuickReplyTask={triggerQuickReply}
-              onInspectTask={chatId => handleInspectTask(chatId)}
-              onInspectProposal={setInspectedProposalId}
-              onEnterTask={handleEnterTask}
-              {...(props.onArchiveProjectChat !== undefined
-                ? { onArchiveTask: handleArchiveTask }
-                : {})}
+              onSaveMemory={handleSaveMemory} onCompressNow={handleCompressNow}
+              onFocusDecision={triggerFocusDecision} onLocateReport={triggerLocateReport} onQuickReplyTask={triggerQuickReply}
+              onInspectTask={chatId => handleInspectTask(chatId)} onInspectProposal={setInspectedProposalId} onEnterTask={handleEnterTask}
+              {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
               canWrite={props.canWrite}
-              onUpsertCron={handleUpsertCron}
-              onToggleCron={handleToggleCron}
-              onDeleteCron={handleDeleteCron}
-              onRunCronNow={handleRunCronNow}
-              onUpsertFlow={handleUpsertFlow}
-              onToggleFlow={handleToggleFlow}
-              onDeleteFlow={handleDeleteFlow}
-              onRunFlowNow={handleRunFlowNow}
-              onReviewSessionNow={handleReviewSessionNow}
-              reviewSuggestions={reviewSuggestions}
+              onUpsertCron={handleUpsertCron} onToggleCron={handleToggleCron} onDeleteCron={handleDeleteCron} onRunCronNow={handleRunCronNow}
+              onUpsertFlow={handleUpsertFlow} onToggleFlow={handleToggleFlow} onDeleteFlow={handleDeleteFlow} onRunFlowNow={handleRunFlowNow}
+              onReviewSessionNow={handleReviewSessionNow} reviewSuggestions={reviewSuggestions}
               onResolveReviewSuggestion={handleResolveReviewSuggestion}
               onboardingDismissed={onboardingDismissed}
               onReopenOnboarding={() => handleOnboardingDismissChange(false)}
@@ -628,32 +614,18 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       </div>
 
       <BotWorkspaceModals
-        connection={connection}
-        adaptedConnection={adaptedConn}
-        connectionOpen={connectionOpen}
-        canWrite={props.canWrite}
-        hostDeviceId={bot.hostDeviceId}
+        connection={connection} adaptedConnection={adaptedConn} connectionOpen={connectionOpen}
+        canWrite={props.canWrite} hostDeviceId={bot.hostDeviceId}
         {...(hostDevice?.home !== undefined ? { hostDeviceHome: hostDevice.home } : {})}
-        hostOffline={hostOffline}
-        devices={devices}
-        subtaskList={subtasks.tasks}
-        board={session.board}
-        proposals={session.proposals}
-        busyAction={session.busyAction}
-        runAction={session.runAction}
+        hostOffline={hostOffline} devices={devices} subtaskList={subtasks.tasks}
+        board={session.board} proposals={session.proposals}
+        busyAction={session.busyAction} runAction={session.runAction}
         {...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {})}
-        inspectedTaskRef={inspectedTaskRef}
-        inspectedProposalId={inspectedProposalId}
-        filePreview={preview}
-        onReloadBoard={session.reloadAll}
-        onFocusDecision={triggerFocusDecision}
-        onLocateReport={triggerLocateReport}
-        onQuickReplyTask={triggerQuickReply}
-        onEnterTask={handleEnterTask}
+        inspectedTaskRef={inspectedTaskRef} inspectedProposalId={inspectedProposalId} filePreview={preview}
+        onReloadBoard={session.reloadAll} onFocusDecision={triggerFocusDecision}
+        onLocateReport={triggerLocateReport} onQuickReplyTask={triggerQuickReply} onEnterTask={handleEnterTask}
         {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
-        onCloseTask={() => setInspectedTaskRef(null)}
-        onCloseProposal={() => setInspectedProposalId(null)}
-        onToast={onToast}
+        onCloseTask={() => setInspectedTaskRef(null)} onCloseProposal={() => setInspectedProposalId(null)} onToast={onToast}
       />
     </section>
   )
