@@ -1,0 +1,74 @@
+import type {
+  MissionLedger,
+  MissionProgress,
+  TaskDeliveryOverride,
+  TaskRemoteStatus,
+} from '@starhive/protocol'
+
+import type { Logger } from '../log.js'
+
+export type MissionTaskEventKind =
+  | 'pr_open'
+  | 'pr_merged'
+  | 'completed'
+  | 'delivery_paused'
+  | 'draft_downgraded'
+  | 'ci_failed'
+  | 'error'
+  | 'archived'
+
+export interface MissionTaskSignal {
+  chatId: string
+  deviceId?: string
+  event: MissionTaskEventKind
+  reason?: string
+  remoteStatus?: TaskRemoteStatus
+  at?: string
+}
+
+export interface CreateMissionStageTaskInput {
+  missionChatId: string
+  stageId: string
+  projectPath: string
+  title: string
+  prompt: string
+  /** 确定性强制同步远端最新基线，避免上游刚合入而下游使用陈旧本地 ref。 */
+  fetchRemote: true
+  deliveryOverride?: TaskDeliveryOverride
+  baseRef?: string
+  branch?: string
+  engine?: string
+  model?: string
+  workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+  deviceId?: string
+  ownerBotId?: string
+}
+
+export interface CreateMissionStageTaskResult {
+  chatId: string
+  branch?: string
+  deviceId?: string
+}
+
+export interface MissionRunnerNotification {
+  kind: 'mission_paused' | 'mission_completed' | 'mission_cancelled' | 'stage_dispatched'
+  missionChatId: string
+  ownerBotId?: string
+  stageId?: string
+  stageChatId?: string
+  reason?: string
+  summary: string
+  progress: MissionProgress
+  at: string
+}
+
+export interface MissionRunnerDeps {
+  brokerRoot: string
+  createStageTask: (input: CreateMissionStageTaskInput) => Promise<CreateMissionStageTaskResult>
+  getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
+  stopTask?: (chatId: string, deviceId?: string) => Promise<void>
+  notifyMissionEvent?: (event: MissionRunnerNotification) => void
+  onMissionUpdated?: (missionChatId: string, ledger: MissionLedger) => void
+  now?: () => Date
+  logger?: Logger
+}

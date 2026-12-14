@@ -220,6 +220,7 @@ export async function archiveNonWorktreeTask(
     listSummaryCache.delete(latest.chatId)
     await syncSubtaskParentFn(ctx, afterClose, reason, stamp)
     notifyChatsChanged()
+    ctx.onChatArchived?.(latest.chatId)
 
     return {
       archived: true,

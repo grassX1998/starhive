@@ -550,6 +550,7 @@ export async function archiveTaskInternal(
 
     await syncArchivedSubtaskToParent(ctx, afterClose, reason, stamp)
     notifyChatsChanged()
+    ctx.onChatArchived?.(latest.chatId)
 
     return {
       archived: true,

@@ -175,6 +175,9 @@ export function startBrokerBackgroundServices(
       : Promise.resolve()
   void chatStart.finally(() => {
     services.hostAgent?.start()
+    void services.missionRunner?.start().catch(error => {
+      logger.warn(`mission runner start failed: ${(error as Error).message}`)
+    })
   })
   if (tmuxManaged) void tmuxProbe.probe()
 }
@@ -201,6 +204,7 @@ export async function stopBrokerRuntime(ctx: StopBrokerRuntimeContext): Promise<
   s.systemEngines?.stop()
   s.engineLogin.stopAll()
   s.authProbe?.stop()
+  s.missionRunner?.stop()
   s.hostAgent?.beginDrain('broker_restarting')
   await Promise.all([
     s.cron?.stop().catch(() => undefined),

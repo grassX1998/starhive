@@ -46,7 +46,7 @@ export interface HostTriggerToolsBridge {
     ctx: UpsertTaskTriggerContext,
   ): Promise<{ trigger: TaskTriggerRecord; warning?: string }>
   listTriggers(filter?: {
-    status?: TaskTriggerStatus | 'all'
+    status?: TaskTriggerStatus | 'active' | 'all'
     chatId?: string
     limit?: number
   }): { triggers: TaskTriggerRecord[]; recentRuns: TaskTriggerRunRecord[] }

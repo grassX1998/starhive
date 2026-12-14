@@ -146,6 +146,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.onChatInterrupt !== undefined ? { onChatInterrupt: options.onChatInterrupt } : {}),
     ...(options.onUserChatSend !== undefined ? { onUserChatSend: options.onUserChatSend } : {}),
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
+    ...(options.onChatArchived !== undefined ? { onChatArchived: options.onChatArchived } : {}),
     notifyChatsChanged,
     runtimes,
     listSummaryCache,

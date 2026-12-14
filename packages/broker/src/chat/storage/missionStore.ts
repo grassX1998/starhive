@@ -2,8 +2,11 @@ import {
   DEFAULT_MISSION_MAX_AUTO_TURNS,
   DEFAULT_MISSION_MAX_CHILD_TASKS,
   missionLedgerSchema,
+  validateMissionStagesDag,
   type MissionBudgetInput,
   type MissionLedger,
+  type MissionStageInput,
+  type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import { withChatMetaLock } from './meta-store.js'
@@ -13,17 +16,50 @@ export interface CreateInitialMissionOptions {
   goal: string
   scopeProjects?: readonly string[]
   budget?: MissionBudgetInput
+  stages?: readonly MissionStageInput[]
+  deliveryOverride?: TaskDeliveryOverride
+  maxStageFailures?: number
+  ownerBotId?: string
   nowIso: string
 }
 
 /** 构造新建 L2 Orchestrator Task 的初始进度账本。 */
 export function createInitialMissionLedger(options: CreateInitialMissionOptions): MissionLedger {
   const budgetInput = options.budget
+  const stages =
+    options.stages !== undefined && options.stages.length > 0
+      ? options.stages.map(s => ({
+          id: s.id,
+          title: s.title,
+          prompt: s.prompt,
+          projectPath: s.projectPath,
+          dependsOn: s.dependsOn ?? [],
+          status: 'pending' as const,
+          advanceOn: s.advanceOn ?? ('pr_merged' as const),
+          ...(s.deliveryOverride !== undefined ? { deliveryOverride: s.deliveryOverride } : {}),
+          ...(s.baseRef !== undefined ? { baseRef: s.baseRef } : {}),
+          ...(s.branch !== undefined ? { branch: s.branch } : {}),
+          ...(s.engine !== undefined ? { engine: s.engine } : {}),
+          ...(s.model !== undefined ? { model: s.model } : {}),
+          ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
+          ...(s.deviceId !== undefined ? { deviceId: s.deviceId } : {}),
+          failureCount: 0,
+          updatedAt: options.nowIso,
+        }))
+      : undefined
+  if (stages !== undefined) {
+    const dag = validateMissionStagesDag(stages)
+    if (!dag.ok) throw new Error(dag.error)
+  }
   return missionLedgerSchema.parse({
     schemaVersion: 1,
     goal: options.goal.trim().slice(0, 4000) || '长程编排任务',
     phase: 'planning',
     milestones: [],
+    ...(stages !== undefined ? { stages } : {}),
+    ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
+    ...(options.maxStageFailures !== undefined ? { maxStageFailures: options.maxStageFailures } : {}),
+    ...(options.ownerBotId !== undefined ? { ownerBotId: options.ownerBotId } : {}),
     ...(options.scopeProjects !== undefined && options.scopeProjects.length > 0
       ? { scopeProjects: [...options.scopeProjects] }
       : {}),

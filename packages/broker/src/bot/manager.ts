@@ -27,7 +27,7 @@ import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
-import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
+import { notifyTriggerArchived, notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import {
@@ -346,6 +346,7 @@ export class BotManager {
       }
     }
   }
+  async onTaskArchived(chatId: string): Promise<void> { const t = await this.resolveLocalEventTarget(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) notifyTriggerArchived(d.triggers, chatId) }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
   async dispatchBotRpc(

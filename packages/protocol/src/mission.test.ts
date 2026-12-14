@@ -4,6 +4,7 @@ import {
   buildMissionProgress,
   DEFAULT_MISSION_MAX_AUTO_TURNS,
   DEFAULT_MISSION_MAX_CHILD_TASKS,
+  findReadyMissionStages,
   hostAgentPendingDecisionSchema,
   hostAgentSummarySchema,
   missionLedgerSchema,
@@ -12,6 +13,7 @@ import {
   taskOrchestratorRefSchema,
   taskTriggerActionSchema,
   taskTriggerCategorySchema,
+  validateMissionStagesDag,
 } from './index.js'
 
 const NOW = '2026-12-11T12:00:00.000Z'
@@ -134,5 +136,90 @@ describe('mission & orchestrator protocol contracts', () => {
       updatedAt: NOW,
     })
     expect(summary.activeOrchestratorsCount).toBe(1)
+  })
+
+  it('supports Stage DAG schema, validation, ready detection and progress aggregation', () => {
+    const ledger = missionLedgerSchema.parse({
+      schemaVersion: 1,
+      goal: '多阶段自动交付',
+      phase: 'running',
+      deliveryOverride: { mode: 'autopilot', autoMerge: true },
+      maxStageFailures: 2,
+      stages: [
+        {
+          id: 's1',
+          title: '阶段 1：底座',
+          prompt: '实现底座',
+          projectPath: '/repo/starhive',
+          dependsOn: [],
+          status: 'merged',
+          artifacts: { branch: 'task/s1', prNumber: 101, prState: 'merged', changedFiles: ['a.ts'] },
+          summary: '底座已合入',
+          updatedAt: NOW,
+        },
+        {
+          id: 's2a',
+          title: '阶段 2A：后端',
+          prompt: '实现后端',
+          projectPath: '/repo/starhive',
+          dependsOn: ['s1'],
+          status: 'pr_open',
+          deliveryOverride: { autoFixCi: true },
+          updatedAt: NOW,
+        },
+        {
+          id: 's2b',
+          title: '阶段 2B：测试',
+          prompt: '补齐测试',
+          projectPath: '/repo/starhive',
+          dependsOn: ['s1'],
+          status: 'pending',
+          updatedAt: NOW,
+        },
+        {
+          id: 's3',
+          title: '阶段 3：汇聚收尾',
+          prompt: '文档与验收',
+          projectPath: '/repo/starhive',
+          dependsOn: ['s2a', 's2b'],
+          status: 'pending',
+          updatedAt: NOW,
+        },
+      ],
+      budget: {},
+      updatedAt: NOW,
+    })
+
+    expect(validateMissionStagesDag(ledger.stages!)).toEqual({ ok: true })
+    expect(findReadyMissionStages(ledger.stages!).map(s => s.id)).toEqual(['s2b'])
+    expect(buildMissionProgress(ledger, 1)).toEqual({
+      phase: 'running',
+      doneMilestones: 0,
+      totalMilestones: 0,
+      activeChildCount: 1,
+      autoAdvanceEnabled: true,
+      doneStages: 1,
+      totalStages: 4,
+      runningStages: 1,
+      failedStages: 0,
+      pausedStages: 0,
+      currentStageIds: ['s2a'],
+    })
+
+    // 循环依赖、重复 ID、缺失依赖均被拦截
+    expect(
+      validateMissionStagesDag([
+        { id: 'a', dependsOn: ['b'] },
+        { id: 'b', dependsOn: ['a'] },
+      ]).ok,
+    ).toBe(false)
+    expect(validateMissionStagesDag([{ id: 'a', dependsOn: ['a'] }]).ok).toBe(false)
+    expect(validateMissionStagesDag([{ id: 'a', dependsOn: ['missing'] }]).ok).toBe(false)
+    expect(
+      validateMissionStagesDag([
+        { id: 'dup', dependsOn: [] },
+        { id: 'dup', dependsOn: [] },
+      ]).ok,
+    ).toBe(false)
   })
 })
