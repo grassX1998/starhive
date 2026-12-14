@@ -4,9 +4,11 @@ import {
   isTargetInBotScope,
   type BotDefinition,
   type BotTagsRecord,
+  type FlowApprovalPolicy,
   type FlowEventTrigger,
   type FlowRemoteCheckResponse,
   type FlowStepResult,
+  type FlowTrustTier,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
@@ -19,12 +21,26 @@ import {
   runFlowPreflight,
   runFlowStep,
   type FlowDispatchTaskInput,
+  type FlowStepProposal,
   type FlowStepRunnerDeps,
   type FlowSynthesizeResult,
+  type FlowTaskCompletionResult,
 } from './stepRunner.js'
 import type { ScenarioFlowStore } from './store.js'
 
-export type { FlowDispatchTaskInput, FlowSynthesizeResult } from './stepRunner.js'
+export type {
+  FlowDispatchTaskInput,
+  FlowStepProposal,
+  FlowSynthesizeResult,
+  FlowTaskCompletionResult,
+} from './stepRunner.js'
+
+export interface FlowRunTriggerContext {
+  trustTier?: FlowTrustTier
+  taintSources?: string[]
+  guardBlocks?: string[]
+  downgradedReason?: string
+}
 
 export interface ScenarioFlowEngineDeps {
   selfDeviceId: string
@@ -35,6 +51,9 @@ export interface ScenarioFlowEngineDeps {
   listKnownDeviceIds: () => string[]
   listDeviceProjects?: (deviceId: string) => string[]
   dispatchTask: (input: FlowDispatchTaskInput) => Promise<{ chatId: string; branch?: string }>
+  waitForTaskCompletion?: FlowStepRunnerDeps['waitForTaskCompletion']
+  resolveGitBaseline?: FlowStepRunnerDeps['resolveGitBaseline']
+  computeDirFingerprint?: FlowStepRunnerDeps['computeDirFingerprint']
   runRemoteCheck?: (
     deviceId: string,
     payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
@@ -46,6 +65,18 @@ export interface ScenarioFlowEngineDeps {
     outputSchema: 'report' | 'proposals' | 'decision_request'
     stepResults: readonly FlowStepResult[]
   }) => Promise<FlowSynthesizeResult>
+  onProposals?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+    proposals: FlowStepProposal[]
+  }) => Promise<Array<{ proposalId: string; projectPath?: string }>>
+  autoApproveProposal?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    proposalId: string
+    deliveryOverride?: FlowApprovalPolicy['deliveryOverride']
+  }) => Promise<{ taskChatId?: string }>
   onNotify?: (input: {
     bot: BotDefinition
     flow: ScenarioFlow
@@ -94,6 +125,15 @@ export class ScenarioFlowEngine {
         ? { listDeviceProjects: this.deps.listDeviceProjects }
         : {}),
       dispatchTask: this.deps.dispatchTask,
+      ...(this.deps.waitForTaskCompletion !== undefined
+        ? { waitForTaskCompletion: this.deps.waitForTaskCompletion }
+        : {}),
+      ...(this.deps.resolveGitBaseline !== undefined
+        ? { resolveGitBaseline: this.deps.resolveGitBaseline }
+        : {}),
+      ...(this.deps.computeDirFingerprint !== undefined
+        ? { computeDirFingerprint: this.deps.computeDirFingerprint }
+        : {}),
       ...(this.deps.runRemoteCheck !== undefined ? { runRemoteCheck: this.deps.runRemoteCheck } : {}),
       ...(this.deps.synthesize !== undefined ? { synthesize: this.deps.synthesize } : {}),
       now: this.now,
@@ -237,6 +277,7 @@ export class ScenarioFlowEngine {
     botId: string,
     flowId: string,
     triggerSource: ScenarioFlowRunRecord['triggerSource'],
+    triggerContext?: FlowRunTriggerContext,
   ): Promise<ScenarioFlowRunRecord> {
     const bot = this.deps.getBot(botId)
     if (bot === undefined) throw new Error(`bot not found: ${botId}`)
@@ -271,8 +312,10 @@ export class ScenarioFlowEngine {
     const runnerDeps = this.stepRunnerDeps()
 
     try {
-      if (flow.preflight?.command !== undefined && triggerSource !== 'manual') {
+      let preflightHeadSha: string | undefined
+      if (flow.preflight !== undefined && triggerSource !== 'manual') {
         const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal)
+        preflightHeadSha = preflightRes.headSha
         if (!preflightRes.pass) {
           const finishedMs = this.now()
           const skipped: ScenarioFlowRunRecord = {
@@ -288,10 +331,15 @@ export class ScenarioFlowEngine {
             stepResults: [],
             attentionOutcome: 'silent',
             summary: preflightRes.reason,
+            ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
+            ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
+              ? { taintSources: triggerContext.taintSources }
+              : {}),
           }
           this.deps.store.recordRunStats(botId, flowId, {
             status: 'skipped',
             summary: preflightRes.reason,
+            ...(preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}),
             failed: false,
             silent: true,
           })
@@ -302,6 +350,7 @@ export class ScenarioFlowEngine {
 
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
+      const stepProposals: FlowStepProposal[] = []
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
@@ -309,7 +358,7 @@ export class ScenarioFlowEngine {
         if (abortCtrl.signal.aborted) {
           throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
         }
-        const { result, synth } = await runFlowStep(
+        const { result, synth, proposals } = await runFlowStep(
           runnerDeps,
           bot,
           flow,
@@ -323,10 +372,25 @@ export class ScenarioFlowEngine {
         prevById.set(step.id, result)
         if (result.status === 'failed') anyFailed = true
         if (synth !== undefined) synthesized = synth
+        if (proposals !== undefined && proposals.length > 0) stepProposals.push(...proposals)
       }
 
       const finalSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
-      const hasProposals = (finalSynth.proposals?.length ?? 0) > 0
+      const allProposals: FlowStepProposal[] = [
+        ...stepProposals,
+        ...(finalSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
+          title: p.title,
+          category: 'general',
+          severity: finalSynth.severity,
+          fingerprint: `${flow.id}:synth:${idx}:${p.title.slice(0, 48)}`,
+          summary: p.summary,
+          context: p.rationale ?? p.summary,
+          proposedPlan: p.prompt ?? p.summary,
+          affectedFiles: [],
+          ...(p.projectPath !== undefined ? { projectPath: p.projectPath } : {}),
+        })),
+      ]
+      const hasProposals = allProposals.length > 0
       const gateDecision = this.attentionGate.evaluate({
         flowId: flow.id,
         botId: bot.id,
@@ -362,6 +426,60 @@ export class ScenarioFlowEngine {
         fingerprint: gateDecision.fingerprint,
         attentionOutcome: gateDecision.outcome,
         summary: finalSynth.summary,
+        ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
+        ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
+          ? { taintSources: triggerContext.taintSources }
+          : {}),
+        ...(triggerContext?.guardBlocks !== undefined && triggerContext.guardBlocks.length > 0
+          ? { guardBlocks: triggerContext.guardBlocks }
+          : {}),
+        ...(triggerContext?.downgradedReason !== undefined
+          ? { downgradedReason: triggerContext.downgradedReason }
+          : {}),
+      }
+
+      const policy = flow.approvalPolicy ?? { mode: 'manual' as const }
+      if (hasProposals && policy.mode !== 'report_only' && this.deps.onProposals !== undefined) {
+        const created = await this.deps.onProposals({ bot, flow, run: record, proposals: allProposals })
+        const createdIds = created.map(c => c.proposalId)
+        if (createdIds.length > 0) record.proposalIds = createdIds
+
+        if (policy.mode === 'auto_if_trusted' && createdIds.length > 0) {
+          const hasUntrustedTaint =
+            (triggerContext?.taintSources?.length ?? 0) > 0 ||
+            triggerContext?.trustTier === 'T1' ||
+            triggerContext?.trustTier === 'T2'
+          if (hasUntrustedTaint) {
+            record.downgradedReason =
+              record.downgradedReason ?? '触发上下文包含外部不可信来源（Taint），已确定性降级为人工审批'
+          } else if (this.deps.autoApproveProposal !== undefined) {
+            const maxPerDay = policy.maxAutoDispatchesPerDay ?? 5
+            const dayKey = new Date(finishedMs).toISOString().slice(0, 10)
+            let usedToday = this.deps.store.getAutoDispatchCountToday(botId, flowId, dayKey)
+            const autoDispatched: string[] = []
+            for (const proposalId of createdIds) {
+              if (usedToday >= maxPerDay) {
+                record.downgradedReason = `已达到每日自动派发上限（${maxPerDay}），剩余提案已降级为人工审批`
+                break
+              }
+              try {
+                await this.deps.autoApproveProposal({
+                  bot,
+                  flow,
+                  proposalId,
+                  ...(policy.deliveryOverride !== undefined
+                    ? { deliveryOverride: policy.deliveryOverride }
+                    : {}),
+                })
+                usedToday = this.deps.store.incrementAutoDispatchCount(botId, flowId, dayKey, 1)
+                autoDispatched.push(proposalId)
+              } catch (err) {
+                this.logger.warn(`auto approve proposal failed (${proposalId}): ${String(err)}`)
+              }
+            }
+            if (autoDispatched.length > 0) record.autoDispatchedProposalIds = autoDispatched
+          }
+        }
       }
 
       if (gateDecision.shouldNotify && this.deps.onNotify !== undefined) {
@@ -372,7 +490,7 @@ export class ScenarioFlowEngine {
           ...(finalSynth.proposals !== undefined ? { proposals: finalSynth.proposals } : {}),
         })
         if (Array.isArray(proposalIds) && proposalIds.length > 0) {
-          record.proposalIds = proposalIds
+          record.proposalIds = [...new Set([...(record.proposalIds ?? []), ...proposalIds])]
         }
       } else if (!gateDecision.shouldNotify && flow.attentionGate.recordDigestOnSilent !== false) {
         this.deps.onSilentDigest?.({ bot, flow, run: record })
@@ -388,6 +506,7 @@ export class ScenarioFlowEngine {
       this.deps.store.recordRunStats(botId, flowId, {
         status,
         summary: finalSynth.summary,
+        ...(!anyFailed && preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}),
         failed: anyFailed,
         silent: !gateDecision.shouldNotify,
         ...(pausedReason !== undefined ? { pausedReason } : {}),
@@ -457,3 +576,5 @@ export class ScenarioFlowEngine {
     }
   }
 }
+
+export { ScenarioFlowEngine as UnifiedFlowEngine }

@@ -409,6 +409,7 @@ export const BOT_RPC_ACTIONS = [
   'cron.delete',
   'cron.runNow',
   'flow.list',
+  'flow.get',
   'flow.upsert',
   'flow.toggle',
   'flow.delete',

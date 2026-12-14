@@ -156,6 +156,8 @@ export class HostRemoteCluster {
     this.overviewFailedAt.delete(deviceId)
   }
 
+  getCachedDeviceProjects(deviceId: string): string[] { return (this.overviewCache.get(deviceId)?.projects ?? []).map(p => p.projectPath) }
+
   resolveHostname(deviceId: string): string {
     if (deviceId === this.deps.selfDeviceId) return this.deps.getSelfHostname()
     return this.deps.getPeerPool()?.getSummary(deviceId)?.hostname ?? deviceId

@@ -23,16 +23,33 @@ export interface FlowDraftCardPayload {
   summary: string
 }
 
+export const BOT_FLOW_TOOL_NAMES = [
+  'list_flows',
+  'get_flow',
+  'list_flow_runs',
+  'draft_flow',
+  'upsert_flow',
+  'toggle_flow',
+  'delete_flow',
+  'run_flow_now',
+] as const
+export type BotFlowToolName = (typeof BOT_FLOW_TOOL_NAMES)[number]
+
+const FLOW_WRITE_TOOLS = new Set<BotFlowToolName>([
+  'upsert_flow',
+  'toggle_flow',
+  'delete_flow',
+  'run_flow_now',
+])
+
 /**
- * 对话式 Flow 构建工具实现：
- * - `draft_flow`：校验并输出结构化可视化预览卡 JSON，供前端渲染「确认启用」按钮（零副作用）；
- * - `upsert_flow`：落盘 Flow 至 NS2 / 本地（受 Origin Gate 保护，事件轮次禁止直接写入含命令的 Flow）；
- * - `run_flow_now`：立即触发一次指定 Flow；
- * - `list_flows`：返回当前 Bot 挂载的 Flow 与静默跳过统计。
+ * 统一 Bot Flow 控制面工具实现：
+ * - 只读工具（事件轮可用）：`list_flows` / `get_flow` / `list_flow_runs` / `draft_flow`（零副作用预览卡）；
+ * - 写工具（受 Origin Gate 保护，事件轮次硬拦截）：`upsert_flow` / `toggle_flow` / `delete_flow` / `run_flow_now`。
  */
 export async function executeBotFlowTool(
   ctx: BotFlowToolContext,
-  toolName: 'draft_flow' | 'upsert_flow' | 'run_flow_now' | 'list_flows',
+  toolName: BotFlowToolName,
   args: Record<string, unknown>,
 ): Promise<unknown> {
   if (toolName === 'list_flows') {
@@ -46,6 +63,7 @@ export async function executeBotFlowTool(
         enabled: f.enabled,
         trigger: f.trigger,
         stepsCount: f.steps.length,
+        approvalMode: f.approvalPolicy?.mode ?? 'manual',
         notifyWhen: f.attentionGate.notifyWhen,
         lastStatus: f.lastStatus,
         silentCount: f.silentCount,
@@ -53,6 +71,22 @@ export async function executeBotFlowTool(
       })),
       recentRunCount: recentRuns.length,
     }
+  }
+
+  if (toolName === 'get_flow') {
+    const flowId = typeof args.flowId === 'string' ? args.flowId.trim() : ''
+    if (flowId.length === 0) return { ok: false, error: 'flowId is required' }
+    const flow = ctx.store.getFlow(ctx.botId, flowId)
+    if (flow === undefined) return { ok: false, error: `未找到 Flow "${flowId}"` }
+    return { ok: true, flow }
+  }
+
+  if (toolName === 'list_flow_runs') {
+    const flowId = typeof args.flowId === 'string' && args.flowId.trim().length > 0 ? args.flowId.trim() : undefined
+    const rawLimit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.floor(args.limit) : 20
+    const limit = Math.max(1, Math.min(100, rawLimit))
+    const runs = ctx.store.listRecentRuns(ctx.botId, limit, flowId)
+    return { botId: ctx.botId, runs }
   }
 
   if (toolName === 'draft_flow') {
@@ -71,21 +105,36 @@ export async function executeBotFlowTool(
     return card
   }
 
+  if (ctx.isEventTurn === true && FLOW_WRITE_TOOLS.has(toolName)) {
+    return {
+      ok: false,
+      blockedByOriginGate: true,
+      error: `后台事件轮次禁止直接执行 Flow 写操作（${toolName}），请改用 draft_flow 生成预览卡等待用户确认。`,
+    }
+  }
+
   if (toolName === 'upsert_flow') {
     const parsed = scenarioFlowUpsertInputSchema.parse({
       ...args,
       createdBy: args.createdBy ?? 'bot_conversation',
     })
-    if (ctx.isEventTurn === true && flowContainsShellCommand(parsed)) {
-      return {
-        ok: false,
-        blockedByOriginGate: true,
-        error:
-          '后台事件轮次禁止直接启用含 Shell 命令的 Flow，请改用 draft_flow 生成预览卡等待用户确认。',
-      }
-    }
     const saved = await ctx.store.upsertFlow(ctx.botId, parsed)
     return { ok: true, flow: saved }
+  }
+
+  if (toolName === 'toggle_flow') {
+    const flowId = typeof args.flowId === 'string' ? args.flowId.trim() : ''
+    if (flowId.length === 0) return { ok: false, error: 'flowId is required' }
+    const enabled = Boolean(args.enabled)
+    const flow = await ctx.store.toggleFlow(ctx.botId, flowId, enabled)
+    return { ok: true, flow }
+  }
+
+  if (toolName === 'delete_flow') {
+    const flowId = typeof args.flowId === 'string' ? args.flowId.trim() : ''
+    if (flowId.length === 0) return { ok: false, error: 'flowId is required' }
+    const deleted = await ctx.store.deleteFlow(ctx.botId, flowId)
+    return { ok: true, deleted }
   }
 
   // run_flow_now

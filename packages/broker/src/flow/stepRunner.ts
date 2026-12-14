@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+
 import {
   isTargetAllowedForBot,
   isTargetInBotScope,
@@ -11,7 +14,13 @@ import {
   type ScenarioFlow,
 } from '@starhive/protocol'
 
-import { runSanitizedShellCheck } from '../cron/gateRunner.js'
+import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
+import {
+  buildSanitizedGateEnv,
+  resolveGitBaseline as defaultResolveGitBaseline,
+  runSanitizedShellCheck,
+} from '../cron/gateRunner.js'
+import { extractProposalsFromText, type ParsedScoutProposal } from '../cron/scoutRunner.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { computeFlowFingerprint } from './attentionGate.js'
 
@@ -41,12 +50,35 @@ export interface FlowSynthesizeResult {
   }>
 }
 
+export interface FlowStepProposal extends ParsedScoutProposal {
+  projectPath?: string
+  sourceChatId?: string
+}
+
+export interface FlowTaskCompletionResult {
+  finalAssistantText: string
+  timedOut: boolean
+  aborted: boolean
+  errorMessage?: string
+}
+
 export interface FlowStepRunnerDeps {
   selfDeviceId: string
   getTags: () => BotTagsRecord
   listKnownDeviceIds: () => string[]
   listDeviceProjects?: (deviceId: string) => string[]
   dispatchTask: (input: FlowDispatchTaskInput) => Promise<{ chatId: string; branch?: string }>
+  waitForTaskCompletion?: (input: {
+    deviceId: string
+    chatId: string
+    timeoutMs: number
+    signal: AbortSignal
+  }) => Promise<FlowTaskCompletionResult>
+  resolveGitBaseline?: (
+    cwd: string,
+    signal: AbortSignal,
+  ) => Promise<{ aborted?: boolean; headSha?: string; baselineRef: string }>
+  computeDirFingerprint?: (cwd: string) => Promise<string | null>
   runRemoteCheck?: (
     deviceId: string,
     payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
@@ -152,14 +184,82 @@ async function execCheckOnDevice(
   })
 }
 
+function collectLocalPreflightProjects(deps: FlowStepRunnerDeps, flow: ScenarioFlow): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  const add = (p: string): void => {
+    if (p.length > 0 && !seen.has(p)) {
+      seen.add(p)
+      out.push(p)
+    }
+  }
+  for (const step of flow.steps) {
+    if (step.kind !== 'dispatch_task') continue
+    if ('deviceId' in step.target && step.target.deviceId === deps.selfDeviceId) {
+      if (step.target.projectPath !== undefined) add(step.target.projectPath)
+      else for (const p of deps.listDeviceProjects?.(deps.selfDeviceId) ?? []) add(p)
+    }
+  }
+  if (out.length === 0) {
+    for (const p of deps.listDeviceProjects?.(deps.selfDeviceId) ?? []) add(p)
+  }
+  return out
+}
+
 export async function runFlowPreflight(
   deps: FlowStepRunnerDeps,
   bot: BotDefinition,
   flow: ScenarioFlow,
   signal: AbortSignal,
-): Promise<{ pass: boolean; reason: string }> {
+): Promise<{ pass: boolean; reason: string; headSha?: string }> {
   const preflight = flow.preflight
-  if (preflight?.command === undefined) return { pass: true, reason: '无预检命令' }
+  if (preflight === undefined) return { pass: true, reason: '无预检配置' }
+
+  let headSha: string | undefined
+  if (
+    preflight.requireGitChangesSinceLastRun === true ||
+    preflight.requireDirChangesSinceLastRun === true
+  ) {
+    const projects = collectLocalPreflightProjects(deps, flow).filter(p => existsSync(p))
+    if (projects.length > 0) {
+      const resolveBaseline =
+        deps.resolveGitBaseline ??
+        ((cwd: string, sig: AbortSignal) => defaultResolveGitBaseline(cwd, buildSanitizedGateEnv(), sig))
+      const dirFpFn = deps.computeDirFingerprint ?? ((cwd: string) => defaultComputeDirFingerprint(cwd).catch(() => null))
+      const fingerprints: string[] = []
+      for (const cwd of projects) {
+        const baseline = await resolveBaseline(cwd, signal)
+        if (baseline.aborted) return { pass: false, reason: '前置门控已中止' }
+        let fp = baseline.headSha
+        if (fp === undefined && preflight.requireDirChangesSinceLastRun === true) {
+          const dirFp = await dirFpFn(cwd)
+          if (dirFp !== null) fp = `dir:${dirFp}`
+        }
+        if (fp !== undefined) fingerprints.push(projects.length === 1 ? fp : `${cwd}=${fp}`)
+      }
+      if (fingerprints.length > 0) {
+        headSha =
+          fingerprints.length === 1
+            ? fingerprints[0]!
+            : createHash('sha256').update(fingerprints.sort().join('\n')).digest('hex').slice(0, 40)
+        if (flow.lastHeadSha !== undefined && headSha === flow.lastHeadSha) {
+          return {
+            pass: false,
+            reason: `自上次运行以来代码/目录无变化（${headSha.slice(0, 12)}），零 Token 跳过`,
+            headSha,
+          }
+        }
+      }
+    }
+  }
+
+  if (preflight.command === undefined) {
+    return {
+      pass: true,
+      reason: headSha !== undefined ? `检测到代码/目录变更（${headSha.slice(0, 12)}）` : '预检通过',
+      ...(headSha !== undefined ? { headSha } : {}),
+    }
+  }
   const triggerOn = preflight.commandTriggerOn ?? 'non_zero'
 
   const targetDevices =
@@ -168,7 +268,7 @@ export async function runFlowPreflight(
       : resolveScopedDevices(deps, bot)
 
   if (targetDevices.length === 0) {
-    return { pass: false, reason: '领地内无匹配设备，跳过预检' }
+    return { pass: false, reason: '领地内无匹配设备，跳过预检', ...(headSha !== undefined ? { headSha } : {}) }
   }
 
   let matchedCount = 0
@@ -197,6 +297,7 @@ export async function runFlowPreflight(
     reason: pass
       ? `预检命中（${details.join(', ')}）`
       : `预检未命中信号，零 Token 跳过（${details.join(', ')}）`,
+    ...(headSha !== undefined ? { headSha } : {}),
   }
 }
 
@@ -209,7 +310,7 @@ export async function runFlowStep(
   prevById: ReadonlyMap<string, FlowStepResult>,
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
-): Promise<{ result: FlowStepResult; synth?: FlowSynthesizeResult }> {
+): Promise<{ result: FlowStepResult; synth?: FlowSynthesizeResult; proposals?: FlowStepProposal[] }> {
   const started = deps.now()
 
   if (step.kind === 'remote_check') {
@@ -308,6 +409,7 @@ export async function runFlowStep(
       }
     }
 
+    const collectedProposals: FlowStepProposal[] = []
     const runOne = async (t: { deviceId: string; projectPath: string }) => {
       try {
         const created = await deps.dispatchTask({
@@ -321,6 +423,54 @@ export async function runFlowStep(
           workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
           flowRunId: runId,
         })
+        if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {
+          const waited = await deps.waitForTaskCompletion({
+            deviceId: t.deviceId,
+            chatId: created.chatId,
+            timeoutMs: flow.guardrails.timeoutMs,
+            signal,
+          })
+          if (waited.errorMessage !== undefined) {
+            return {
+              deviceId: t.deviceId,
+              projectPath: t.projectPath,
+              chatId: created.chatId,
+              error: waited.errorMessage,
+            }
+          }
+          if (waited.timedOut) {
+            return {
+              deviceId: t.deviceId,
+              projectPath: t.projectPath,
+              chatId: created.chatId,
+              error: `子任务超时未收敛 (${created.chatId})`,
+            }
+          }
+          if (waited.aborted) {
+            return {
+              deviceId: t.deviceId,
+              projectPath: t.projectPath,
+              chatId: created.chatId,
+              error: `子任务已中止 (${created.chatId})`,
+            }
+          }
+          const parsed = extractProposalsFromText(waited.finalAssistantText)
+          for (const p of parsed) {
+            collectedProposals.push({
+              ...p,
+              projectPath: t.projectPath,
+              sourceChatId: created.chatId,
+            })
+          }
+          return {
+            deviceId: t.deviceId,
+            projectPath: t.projectPath,
+            chatId: created.chatId,
+            ...(waited.finalAssistantText.length > 0
+              ? { stdout: waited.finalAssistantText.slice(0, 2000) }
+              : {}),
+          }
+        }
         return { deviceId: t.deviceId, projectPath: t.projectPath, chatId: created.chatId }
       } catch (err) {
         return {
@@ -361,6 +511,7 @@ export async function runFlowStep(
         outputs,
         durationMs: Math.max(0, deps.now() - started),
       },
+      ...(collectedProposals.length > 0 ? { proposals: collectedProposals } : {}),
     }
   }
 

@@ -6,13 +6,20 @@ export {
   type AttentionGateInput,
 } from './attentionGate.js'
 export {
+  BOT_FLOW_TOOL_NAMES,
   executeBotFlowTool,
   type BotFlowToolContext,
+  type BotFlowToolName,
   type FlowDraftCardPayload,
 } from './botFlowTools.js'
 export {
   ScenarioFlowEngine,
+  UnifiedFlowEngine,
+  type FlowDispatchTaskInput,
+  type FlowRunTriggerContext,
+  type FlowStepProposal,
   type FlowSynthesizeResult,
+  type FlowTaskCompletionResult,
   type ScenarioFlowEngineDeps,
 } from './engine.js'
 export {
@@ -20,7 +27,7 @@ export {
   type SessionReviewerInput,
   type SessionReviewRunResult,
 } from './sessionReviewer.js'
-export { ScenarioFlowStore } from './store.js'
+export { ScenarioFlowStore, UnifiedFlowStore } from './store.js'
 export {
   DEFAULT_SPEC_LOOP_LOCK_TTL_MS,
   SpecLoopSingleFlightLock,

@@ -24,7 +24,7 @@ export interface GateCheckResult {
 const SENSITIVE_ENV_RE =
   /(KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL|AUTH|COOKIE|PRIVATE|MAGPIE)/i
 
-function buildSanitizedGateEnv(): NodeJS.ProcessEnv {
+export function buildSanitizedGateEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
@@ -120,7 +120,7 @@ function runProcessGroupCmd(
  * 避免 Worktree 模式下主工作区本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
  * 无远端或离线时优雅回退到本地 HEAD。
  */
-async function resolveGitBaseline(
+export async function resolveGitBaseline(
   cwd: string,
   safeEnv: NodeJS.ProcessEnv,
   signal?: AbortSignal,
