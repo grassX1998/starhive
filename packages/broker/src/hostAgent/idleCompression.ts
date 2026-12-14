@@ -385,6 +385,7 @@ export class HostIdleCompressor {
     const routeRes = this.deps.resolveLlmRoute(meta.modelSelection)
     if (!routeRes.ok) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
+      await this.deps.onIdleReview?.()
       return false
     }
 

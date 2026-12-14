@@ -19,7 +19,7 @@ import {
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
-import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
+import { persistSessionReviewSuggestions, reviewSessionTranscript } from '../flow/sessionReviewer.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -43,6 +43,7 @@ export interface BotInstanceMeta {
   lastSeq: number
   lastInteractionAt: number
   updatedAt: number
+  lastReviewedSeq?: number
 }
 
 export interface BotDispatchTaskInput {
@@ -108,13 +109,11 @@ export class BotInstanceStore {
     const metaPath = join(dir, 'meta.json')
     if (existsSync(metaPath)) {
       try {
-        const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<BotInstanceMeta>
-        if (typeof parsed.botId === 'string' && typeof parsed.lastSeq === 'number') {
+        const p = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<BotInstanceMeta>
+        if (typeof p.botId === 'string' && typeof p.lastSeq === 'number') {
           return {
-            botId: parsed.botId,
-            lastSeq: parsed.lastSeq,
-            lastInteractionAt: parsed.lastInteractionAt ?? nowMs,
-            updatedAt: parsed.updatedAt ?? nowMs,
+            botId: p.botId, lastSeq: p.lastSeq, lastInteractionAt: p.lastInteractionAt ?? nowMs, updatedAt: p.updatedAt ?? nowMs,
+            ...(typeof p.lastReviewedSeq === 'number' && Number.isFinite(p.lastReviewedSeq) ? { lastReviewedSeq: p.lastReviewedSeq } : {}),
           }
         }
       } catch {
@@ -122,24 +121,21 @@ export class BotInstanceStore {
       }
     }
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const initial: BotInstanceMeta = {
-      botId,
-      lastSeq: 0,
-      lastInteractionAt: nowMs,
-      updatedAt: nowMs,
-    }
+    const initial: BotInstanceMeta = { botId, lastSeq: 0, lastInteractionAt: nowMs, updatedAt: nowMs }
     atomicWriteJsonSync(metaPath, initial)
     return initial
   }
 
   touchInteraction(botId: string, nowMs = Date.now()): BotInstanceMeta {
-    const current = this.ensureMeta(botId, nowMs)
-    const next: BotInstanceMeta = {
-      ...current,
-      lastSeq: current.lastSeq + 1,
-      lastInteractionAt: nowMs,
-      updatedAt: nowMs,
-    }
+    const cur = this.ensureMeta(botId, nowMs)
+    const next: BotInstanceMeta = { ...cur, lastSeq: cur.lastSeq + 1, lastInteractionAt: nowMs, updatedAt: nowMs }
+    atomicWriteJsonSync(join(this.dirFor(botId), 'meta.json'), next)
+    return next
+  }
+
+  updateLastReviewedSeq(botId: string, lastReviewedSeq: number, nowMs = Date.now()): BotInstanceMeta {
+    const cur = this.ensureMeta(botId, nowMs)
+    const next: BotInstanceMeta = { ...cur, lastReviewedSeq: Math.max(cur.lastReviewedSeq ?? 0, lastReviewedSeq), updatedAt: nowMs }
     atomicWriteJsonSync(join(this.dirFor(botId), 'meta.json'), next)
     return next
   }
@@ -175,7 +171,6 @@ export class BotManager {
   readonly store: BotInstanceStore
   private readonly now: () => Date
   private readonly runtimes = new Map<string, HostAgentManager>()
-  private readonly lastReviewedSeq = new Map<string, number>()
   private flowStore: ScenarioFlowStore | undefined
   private flowEngine: ScenarioFlowEngine | undefined
 
@@ -444,24 +439,28 @@ export class BotManager {
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
-  /** 执行一次 Session Review（复盘近期对话并沉淀 memory/Flow 提案）。 */
+  /** 执行一次 Session Review（复盘近期对话、持久化 lastReviewedSeq 并将 Top 3 建议去重落盘至 ProposalStore）。 */
   async runSessionReview(bot: BotDefinition): Promise<{
     reviewedUpToSeq: number
     suggestions: ReturnType<typeof reviewSessionTranscript>['suggestions']
   }> {
     const runtime = this.getOrCreateRuntime(bot.id)
-    const entries = runtime.store.readAllTranscript('device:self')
-    const currentMemory = runtime.store.readMemory('device:self')
-    const existingFlowNames = this.flowStore?.listFlows(bot.id).map(f => f.name) ?? []
+    const nowDate = this.now()
+    const sinceSeq = this.store.ensureMeta(bot.id, nowDate.getTime()).lastReviewedSeq ?? 0
     const res = reviewSessionTranscript({
       botId: bot.id,
       hostDeviceId: bot.hostDeviceId,
-      entries,
-      currentMemory,
-      sinceSeq: this.lastReviewedSeq.get(bot.id) ?? 0,
-      existingFlowNames,
+      entries: runtime.store.readAllTranscript('device:self'),
+      currentMemory: runtime.store.readMemory('device:self'),
+      sinceSeq,
+      existingFlowNames: this.flowStore?.listFlows(bot.id).map(f => f.name) ?? [],
     })
-    this.lastReviewedSeq.set(bot.id, res.reviewedUpToSeq)
+    if (res.reviewedUpToSeq > sinceSeq) {
+      this.store.updateLastReviewedSeq(bot.id, res.reviewedUpToSeq, nowDate.getTime())
+    }
+    if (res.suggestions.length > 0) {
+      persistSessionReviewSuggestions(runtime.proposals, bot, res, nowDate.toISOString(), 3)
+    }
     return res
   }
 

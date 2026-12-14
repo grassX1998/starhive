@@ -3,9 +3,12 @@ import { createHash } from 'node:crypto'
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
   type HostAgentTranscriptEntry,
+  type HostProposal,
   type SessionReviewSuggestion,
 } from '@starhive/protocol'
 
+import type { ProposalStore } from '../hostAgent/proposalStore.js'
+import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { capDigestBytes } from '../sessionReview/sanitizer.js'
 import {
   evaluateSignalGate,
@@ -184,4 +187,56 @@ export function reviewSessionTranscript(input: SessionReviewerInput): SessionRev
   const signalGate = evaluateSignalGate(digest)
 
   return { reviewedUpToSeq, suggestions, signalGate, digest }
+}
+
+/**
+ * 将 SessionReviewer 产出的建议经 ProposalStore.createOrAccumulate 去重落盘（最多 Top 3/周期）：
+ * - memory_update -> applyAction: 'append_memory' (category: 'dcp_memory')
+ * - flow_proposal -> applyAction: 'dispatch_task' (category: 'ux_attention')
+ */
+export function persistSessionReviewSuggestions(
+  proposals: ProposalStore,
+  bot: { id: string; name: string },
+  reviewResult: SessionReviewRunResult,
+  nowIso: string,
+  maxPerCycle = 3,
+): HostProposal[] {
+  const persisted: HostProposal[] = []
+  const limit = Math.max(1, maxPerCycle)
+  const evidenceRefs =
+    reviewResult.digest !== undefined ? [reviewResult.digest.evidenceRef] : undefined
+
+  for (const suggestion of reviewResult.suggestions.slice(0, limit)) {
+    const input =
+      suggestion.kind === 'memory_update'
+        ? {
+            scope: DEVICE_HOST_SCOPE,
+            title: suggestion.title,
+            category: 'dcp_memory',
+            severity: 'medium' as const,
+            fingerprint: `session_review:${suggestion.fingerprint}`,
+            summary: suggestion.rationale,
+            context: `Bot ${bot.name} (${bot.id}) Session Review 自动沉淀`,
+            proposedPlan: suggestion.memoryAddition,
+            affectedFiles: [] as string[],
+            ...(evidenceRefs !== undefined ? { evidenceRefs } : {}),
+            applyAction: 'append_memory' as const,
+          }
+        : {
+            scope: DEVICE_HOST_SCOPE,
+            title: suggestion.title,
+            category: 'ux_attention',
+            severity: 'medium' as const,
+            fingerprint: `session_review:${suggestion.fingerprint}`,
+            summary: suggestion.rationale,
+            context: `Bot ${bot.name} (${bot.id}) Session Review 自动提议定时 Flow：${suggestion.draftFlow.name}`,
+            proposedPlan: JSON.stringify(suggestion.draftFlow, null, 2),
+            affectedFiles: [] as string[],
+            ...(evidenceRefs !== undefined ? { evidenceRefs } : {}),
+            applyAction: 'dispatch_task' as const,
+          }
+    const res = proposals.createOrAccumulate(input, nowIso)
+    if (res !== null) persisted.push(res.proposal)
+  }
+  return persisted
 }

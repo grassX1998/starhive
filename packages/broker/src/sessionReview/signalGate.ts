@@ -10,8 +10,11 @@ export type ReviewSignalKind =
   | 'high_correction'
   | 'zero_cache_hit'
   | 'dcp_fragmentation'
+  | 'dcp_deterministic_degradation'
   | 'context_pressure'
   | 'useless_wakeup'
+  | 'stale_decision_reminder'
+  | 'orphan_task_error_wakeup'
   | 'cron_approval_blocked'
   | 'redacted_pollution'
 
@@ -40,6 +43,9 @@ export interface SessionTelemetryMetrics {
   maxRepeatedErrorCount?: number
   compressionSpanCount?: number
   microCompressionSpanCount?: number
+  deterministicCompressionSpanCount?: number
+  staleDecisionReminderCount?: number
+  orphanTaskErrorWakeupCount?: number
   cronApprovalBlockedCount?: number
   maxContextRatio?: number
   brokerDiagErrorCount?: number
@@ -95,6 +101,8 @@ export const RETRY_STORM_MIN_COUNT = 5
 export const DCP_MICRO_SPAN_MAX_SEQ = 4
 export const DCP_MICRO_SPAN_MIN_COUNT = 8
 export const DCP_MICRO_SPAN_RATIO_THRESHOLD = 0.3
+export const DCP_DETERMINISTIC_MIN_COUNT = 2
+export const DCP_DETERMINISTIC_RATIO_THRESHOLD = 0.3
 export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
 
 /**
@@ -254,6 +262,47 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     })
   }
 
+  const detSpanCount = m.deterministicCompressionSpanCount ?? 0
+  const detRatio = spanCount > 0 ? detSpanCount / spanCount : 0
+  if (
+    detSpanCount >= DCP_DETERMINISTIC_MIN_COUNT ||
+    (spanCount >= 2 && detRatio >= DCP_DETERMINISTIC_RATIO_THRESHOLD)
+  ) {
+    const pct = Math.round(detRatio * 100)
+    const severity: ProposalSeverity = detSpanCount >= 4 || detRatio >= 0.6 ? 'high' : 'medium'
+    signals.push({
+      kind: 'dcp_deterministic_degradation',
+      category: 'dcp_memory',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, detSpanCount * 5),
+      detail: `DCP 压缩降级为确定性兜底摘要（${detSpanCount}/${spanCount} 个，占比 ${pct}%）`,
+    })
+  }
+
+  const staleDecisionCount = m.staleDecisionReminderCount ?? 0
+  if (staleDecisionCount >= 1) {
+    const severity: ProposalSeverity = staleDecisionCount >= 2 ? 'high' : 'medium'
+    signals.push({
+      kind: 'stale_decision_reminder',
+      category: 'ux_attention',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, staleDecisionCount * 8),
+      detail: `检测到过时或重复待决策催办 ${staleDecisionCount} 次`,
+    })
+  }
+
+  const orphanErrorWakeupCount = m.orphanTaskErrorWakeupCount ?? 0
+  if (orphanErrorWakeupCount >= 1) {
+    const severity: ProposalSeverity = orphanErrorWakeupCount >= 2 ? 'high' : 'medium'
+    signals.push({
+      kind: 'orphan_task_error_wakeup',
+      category: 'ux_attention',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, orphanErrorWakeupCount * 8),
+      detail: `检测到孤儿/无效 task.error 唤醒 ${orphanErrorWakeupCount} 次`,
+    })
+  }
+
   if (signals.length === 0) {
     return {
       passed: false,
@@ -305,7 +354,13 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
     case 'prompt_skill':
       return ['high_correction']
     case 'dcp_memory':
-      return ['zero_cache_hit', 'dcp_fragmentation', 'context_pressure', 'high_correction']
+      return [
+        'zero_cache_hit',
+        'dcp_fragmentation',
+        'dcp_deterministic_degradation',
+        'context_pressure',
+        'high_correction',
+      ]
     case 'engine_adapter':
       return [
         'error_or_crash',
@@ -315,7 +370,12 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
         'redacted_pollution',
       ]
     case 'ux_attention':
-      return ['useless_wakeup', 'cron_approval_blocked']
+      return [
+        'useless_wakeup',
+        'stale_decision_reminder',
+        'orphan_task_error_wakeup',
+        'cron_approval_blocked',
+      ]
     default:
       return [
         'error_or_crash',
@@ -325,8 +385,11 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
         'high_correction',
         'zero_cache_hit',
         'dcp_fragmentation',
+        'dcp_deterministic_degradation',
         'context_pressure',
         'useless_wakeup',
+        'stale_decision_reminder',
+        'orphan_task_error_wakeup',
         'cron_approval_blocked',
         'redacted_pollution',
       ]

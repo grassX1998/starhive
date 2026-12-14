@@ -118,6 +118,9 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         publishEvent: body => publishBotEvent(body.event),
         ...(input.remote !== undefined ? { remote: input.remote } : {}),
         ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
+        onIdleReview: () => {
+          void manager.runSessionReview(bot).catch(() => undefined)
+        },
         ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
         getCronBridge: () => input.cron?.forBot(bot.id) ?? null,
         onCronEventTrigger: (event, scope) => {

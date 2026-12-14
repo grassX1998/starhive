@@ -14,6 +14,18 @@ export const CORRECTION_RE =
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
+const DECISION_REMINDER_RE =
+  /(?:待决策|待你拍板|等待决策|等待确认|等待审批|请拍板|问题卡|pending decision|needs? your decision)/i
+
+const STALE_DECISION_EVIDENCE_RE =
+  /(?:已解决|已处理|已关闭|已过期|已自动恢复|已无待决策|无待决策|不再等待|无需拍板|already resolved|already handled|no pending decision|decision.*stale|expired)/i
+
+const STALE_DECISION_USER_RE =
+  /(?:早就?处理|已经?处理|早就?解决|已经?解决|早就?点过|过时了|不需要了|别再提醒|already handled|already resolved|stale)/i
+
+const ORPHAN_TASK_EVIDENCE_RE =
+  /(?:未找到.*任务|任务不存在|已归档|不在.*状态板|无此任务|不属于.*领地|孤儿任务|task not found|not_found|does not exist|already archived|unknown task|orphan)/i
+
 export function emptyMetrics(): SessionTelemetryMetrics {
   return {
     turnCount: 0,
@@ -34,6 +46,9 @@ export function emptyMetrics(): SessionTelemetryMetrics {
     maxRepeatedErrorCount: 0,
     compressionSpanCount: 0,
     microCompressionSpanCount: 0,
+    deterministicCompressionSpanCount: 0,
+    staleDecisionReminderCount: 0,
+    orphanTaskErrorWakeupCount: 0,
     cronApprovalBlockedCount: 0,
     maxContextRatio: 0,
     brokerDiagErrorCount: 0,
@@ -57,16 +72,20 @@ export function normalizeErrorSignature(
   return `${kind ?? 'error'}:${cleaned || 'empty'}`
 }
 
-/** 解析 compressions.json，统计总 span 数与 <=4 seq 的微碎片 span 数。 */
+/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与确定性降级兜底数。 */
 export function summarizeCompressionSpans(rawJson: string): {
   total: number
   micro: number
+  deterministic: number
+  fallbackReasons: string[]
 } {
   try {
     const parsed = JSON.parse(rawJson) as unknown
-    if (!Array.isArray(parsed)) return { total: 0, micro: 0 }
+    if (!Array.isArray(parsed)) return { total: 0, micro: 0, deterministic: 0, fallbackReasons: [] }
     let total = 0
     let micro = 0
+    let deterministic = 0
+    const reasonSet = new Set<string>()
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue
       const rec = item as Record<string, unknown>
@@ -77,10 +96,19 @@ export function summarizeCompressionSpans(rawJson: string): {
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
       }
+      if (rec.source === 'deterministic') {
+        const reason = typeof rec.fallbackReason === 'string' ? rec.fallbackReason.trim() : ''
+        if (reason !== 'micro_span_concat') {
+          deterministic += 1
+          if (reason.length > 0 && reasonSet.size < 3) {
+            reasonSet.add(reason.slice(0, 64))
+          }
+        }
+      }
     }
-    return { total, micro }
+    return { total, micro, deterministic, fallbackReasons: [...reasonSet] }
   } catch {
-    return { total: 0, micro: 0 }
+    return { total: 0, micro: 0, deterministic: 0, fallbackReasons: [] }
   }
 }
 
@@ -96,13 +124,33 @@ export function summarizeHostTranscriptEntries(
   const snippets: string[] = []
   const errorSigCounts = new Map<string, number>()
   let consecutiveFail = 0
+  let lastSystemEvent: { source: string; chatId?: string; summary: string } | null = null
+  let lastAssistantWasDecisionReminder = false
+  const remindedDecisionKeys = new Set<string>()
 
   for (const entry of entries) {
     const kind = typeof entry.kind === 'string' ? entry.kind : ''
-    if (kind === 'user') {
+    if (kind === 'system_event') {
+      const source = typeof entry.source === 'string' ? entry.source : ''
+      const summary = typeof entry.summary === 'string' ? entry.summary : ''
+      const chatId =
+        typeof entry.chatId === 'string' && entry.chatId.trim().length > 0
+          ? entry.chatId.trim()
+          : undefined
+      lastSystemEvent = { source, summary, ...(chatId !== undefined ? { chatId } : {}) }
+    } else if (kind === 'user') {
       metrics.userTurnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
       metrics.redactedCount += countRedactedMarkers(text)
+      if (lastAssistantWasDecisionReminder && STALE_DECISION_USER_RE.test(text)) {
+        metrics.staleDecisionReminderCount = (metrics.staleDecisionReminderCount ?? 0) + 1
+        if (snippets.length < 4) {
+          snippets.push(`stale_decision:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+        }
+      }
+      lastAssistantWasDecisionReminder = false
+      remindedDecisionKeys.clear()
+      lastSystemEvent = null
       if (CORRECTION_RE.test(text)) {
         metrics.correctionCount += 1
         if (snippets.length < 3) {
@@ -116,9 +164,11 @@ export function summarizeHostTranscriptEntries(
       const toolCalls = Array.isArray(entry.toolCalls)
         ? (entry.toolCalls as Array<Record<string, unknown>>)
         : []
+      const toolOutputs: string[] = []
       for (const tc of toolCalls) {
         const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
         const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
+        if (outText.length > 0) toolOutputs.push(outText)
         const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
         if (redactions > 0) {
           metrics.redactedCount += redactions
@@ -155,7 +205,51 @@ export function summarizeHostTranscriptEntries(
         ) {
           metrics.uselessEventTurnCount += 1
         }
+        const combinedToolOut = toolOutputs.join('\n')
+        const isDecisionEvent = lastSystemEvent?.source === 'task.decision_needed'
+        if (isDecisionEvent) {
+          const decisionKey = lastSystemEvent?.chatId ?? lastSystemEvent?.summary.slice(0, 64) ?? ''
+          const repeated = decisionKey.length > 0 && remindedDecisionKeys.has(decisionKey)
+          if (decisionKey.length > 0) remindedDecisionKeys.add(decisionKey)
+          if (
+            repeated ||
+            STALE_DECISION_EVIDENCE_RE.test(text) ||
+            STALE_DECISION_EVIDENCE_RE.test(combinedToolOut)
+          ) {
+            metrics.staleDecisionReminderCount = (metrics.staleDecisionReminderCount ?? 0) + 1
+            if (snippets.length < 4) {
+              snippets.push(`stale_decision:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+            }
+          }
+          lastAssistantWasDecisionReminder = true
+        } else if (DECISION_REMINDER_RE.test(text) && STALE_DECISION_EVIDENCE_RE.test(text)) {
+          metrics.staleDecisionReminderCount = (metrics.staleDecisionReminderCount ?? 0) + 1
+          if (snippets.length < 4) {
+            snippets.push(`stale_decision:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+          }
+          lastAssistantWasDecisionReminder = true
+        } else {
+          lastAssistantWasDecisionReminder = false
+        }
+
+        if (lastSystemEvent?.source === 'task.error') {
+          const missingChatId = lastSystemEvent.chatId === undefined
+          const orphanEvidence =
+            ORPHAN_TASK_EVIDENCE_RE.test(text) || ORPHAN_TASK_EVIDENCE_RE.test(combinedToolOut)
+          const dismissiveNoOp = toolCalls.length === 0 && USELESS_EVENT_REPLY_RE.test(text)
+          if (missingChatId || orphanEvidence || dismissiveNoOp) {
+            metrics.orphanTaskErrorWakeupCount = (metrics.orphanTaskErrorWakeupCount ?? 0) + 1
+            if (snippets.length < 4) {
+              snippets.push(
+                `orphan_error:${sanitizeReviewText(text || lastSystemEvent.summary, sanitizeOpts).slice(0, 120)}`,
+              )
+            }
+          }
+        }
+      } else {
+        lastAssistantWasDecisionReminder = false
       }
+      lastSystemEvent = null
     } else if (kind === 'error') {
       metrics.errorCount += 1
       const msg = typeof entry.message === 'string' ? entry.message : ''

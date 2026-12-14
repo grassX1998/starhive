@@ -223,6 +223,112 @@ function collectChatDigest(
   })
 }
 
+function collectAgentDirDigest(input: {
+  brokerRoot: string
+  agentDir: string
+  watermarkKey: string
+  refPrefix: string
+  evidencePrefix: string
+  titlePrefix: string
+  nowMs: number
+  idleThresholdMs: number
+  watermark: SessionReviewWatermark
+  sanitizeOpts: SanitizeReviewOptions
+}): SessionTelemetryDigest | null {
+  const {
+    brokerRoot,
+    agentDir,
+    watermarkKey,
+    refPrefix,
+    evidencePrefix,
+    titlePrefix,
+    nowMs,
+    idleThresholdMs,
+    watermark,
+    sanitizeOpts,
+  } = input
+  const tPath = join(agentDir, 'transcript.jsonl')
+  const raw = readAllowedFileLimited(brokerRoot, tPath)
+  if (raw === null) return null
+  const lastSeq = watermark.hostTranscriptSeq[watermarkKey] ?? 0
+  const entries: Array<Record<string, unknown>> = []
+  let maxSeq = lastSeq
+  let latestAt = ''
+
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    try {
+      const entry = JSON.parse(trimmed) as Record<string, unknown>
+      const seq = typeof entry.seq === 'number' ? entry.seq : 0
+      if (seq <= lastSeq) continue
+      if (seq > maxSeq) maxSeq = seq
+      if (typeof entry.at === 'string' && entry.at > latestAt) latestAt = entry.at
+      entries.push(entry)
+    } catch {
+      continue
+    }
+  }
+  const cPath = join(agentDir, 'compressions.json')
+  const cRaw = readAllowedFileLimited(brokerRoot, cPath)
+  const compStats =
+    cRaw !== null
+      ? summarizeCompressionSpans(cRaw)
+      : { total: 0, micro: 0, deterministic: 0, fallbackReasons: [] as string[] }
+
+  if (entries.length === 0 && (lastSeq > 0 || compStats.total === 0)) return null
+
+  const latestMs = Date.parse(latestAt)
+  if (entries.length > 0 && Number.isFinite(latestMs) && nowMs - latestMs < idleThresholdMs) {
+    return null
+  }
+
+  const { metrics, snippets } = summarizeHostTranscriptEntries(entries, sanitizeOpts)
+  metrics.compressionSpanCount = compStats.total
+  metrics.microCompressionSpanCount = compStats.micro
+  metrics.deterministicCompressionSpanCount = compStats.deterministic
+  if (compStats.deterministic > 0 && compStats.fallbackReasons.length > 0) {
+    snippets.push(
+      `dcp_fallback:deterministic=${compStats.deterministic}(${sanitizeReviewText(compStats.fallbackReasons.join(','), sanitizeOpts).slice(0, 120)})`,
+    )
+  }
+
+  const diagRaw = readAllowedFileLimited(brokerRoot, join(agentDir, 'cache-diagnostics.json'))
+  if (diagRaw !== null) {
+    try {
+      const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
+      if (diag !== null && diag.zeroCacheAlertCount > 0) {
+        snippets.push(
+          `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
+        )
+      }
+    } catch {
+      // ignore invalid diagnostics
+    }
+  }
+
+  watermark.hostTranscriptSeq[watermarkKey] = Math.max(maxSeq, compStats.total > 0 ? 1 : maxSeq)
+  return capDigestBytes<SessionTelemetryDigest>({
+    sourceKind: 'host_transcript',
+    refId:
+      entries.length > 0
+        ? `${refPrefix}:seq-${lastSeq + 1}-${maxSeq}`
+        : `${refPrefix}:compressions`,
+    evidenceRef:
+      entries.length > 0
+        ? `${evidencePrefix}:seq-${lastSeq + 1}-${maxSeq}`
+        : `${evidencePrefix}:compressions`,
+    title:
+      entries.length > 0
+        ? `${titlePrefix} (seq ${lastSeq + 1}..${maxSeq})`
+        : `${titlePrefix} (compressions)`,
+    updatedAt: latestAt || new Date(nowMs).toISOString(),
+    closed: false,
+    metrics,
+    snippets,
+  })
+}
+
 function collectHostTranscriptDigests(
   brokerRoot: string,
   nowMs: number,
@@ -230,88 +336,55 @@ function collectHostTranscriptDigests(
   watermark: SessionReviewWatermark,
   sanitizeOpts: SanitizeReviewOptions,
 ): SessionTelemetryDigest[] {
+  const out: SessionTelemetryDigest[] = []
   const hostRoot = join(brokerRoot, 'state', 'host-agents')
-  if (!existsSync(hostRoot)) return []
-  let dirs: string[]
-  try {
-    dirs = readdirSync(hostRoot)
-  } catch {
-    return []
+  if (existsSync(hostRoot)) {
+    let dirs: string[] = []
+    try {
+      dirs = readdirSync(hostRoot)
+    } catch {
+      dirs = []
+    }
+    for (const dirName of dirs) {
+      const digest = collectAgentDirDigest({
+        brokerRoot,
+        agentDir: join(hostRoot, dirName),
+        watermarkKey: dirName,
+        refPrefix: dirName,
+        evidencePrefix: `host:${dirName}`,
+        titlePrefix: `HostAgent ${dirName}`,
+        nowMs,
+        idleThresholdMs,
+        watermark,
+        sanitizeOpts,
+      })
+      if (digest !== null) out.push(digest)
+    }
   }
 
-  const out: SessionTelemetryDigest[] = []
-  for (const dirName of dirs) {
-    const tPath = join(hostRoot, dirName, 'transcript.jsonl')
-    const raw = readAllowedFileLimited(brokerRoot, tPath)
-    if (raw === null) continue
-    const lastSeq = watermark.hostTranscriptSeq[dirName] ?? 0
-    const entries: Array<Record<string, unknown>> = []
-    let maxSeq = lastSeq
-    let latestAt = ''
-
-    for (const line of raw.split('\n')) {
-      const trimmed = line.trim()
-      if (trimmed.length === 0) continue
-      try {
-        const entry = JSON.parse(trimmed) as Record<string, unknown>
-        const seq = typeof entry.seq === 'number' ? entry.seq : 0
-        if (seq <= lastSeq) continue
-        if (seq > maxSeq) maxSeq = seq
-        if (typeof entry.at === 'string' && entry.at > latestAt) latestAt = entry.at
-        entries.push(entry)
-      } catch {
-        continue
-      }
+  const botsRoot = join(brokerRoot, 'state', 'bots')
+  if (existsSync(botsRoot)) {
+    let botDirs: string[] = []
+    try {
+      botDirs = readdirSync(botsRoot)
+    } catch {
+      botDirs = []
     }
-    const cPath = join(hostRoot, dirName, 'compressions.json')
-    const cRaw = readAllowedFileLimited(brokerRoot, cPath)
-    const compStats = cRaw !== null ? summarizeCompressionSpans(cRaw) : { total: 0, micro: 0 }
-
-    if (entries.length === 0 && (lastSeq > 0 || compStats.total === 0)) continue
-
-    const latestMs = Date.parse(latestAt)
-    if (entries.length > 0 && Number.isFinite(latestMs) && nowMs - latestMs < idleThresholdMs) continue
-
-    const { metrics, snippets } = summarizeHostTranscriptEntries(entries, sanitizeOpts)
-    metrics.compressionSpanCount = compStats.total
-    metrics.microCompressionSpanCount = compStats.micro
-
-    const diagRaw = readAllowedFileLimited(brokerRoot, join(hostRoot, dirName, 'cache-diagnostics.json'))
-    if (diagRaw !== null) {
-      try {
-        const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
-        if (diag !== null && diag.zeroCacheAlertCount > 0) {
-          snippets.push(
-            `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
-          )
-        }
-      } catch {
-        // ignore invalid diagnostics
-      }
+    for (const botDir of botDirs) {
+      const digest = collectAgentDirDigest({
+        brokerRoot,
+        agentDir: join(botsRoot, botDir, 'agent', 'device-self'),
+        watermarkKey: `bot:${botDir}`,
+        refPrefix: `bot:${botDir}`,
+        evidencePrefix: `bot:${botDir}`,
+        titlePrefix: `ScenarioBot ${botDir}`,
+        nowMs,
+        idleThresholdMs,
+        watermark,
+        sanitizeOpts,
+      })
+      if (digest !== null) out.push(digest)
     }
-
-    watermark.hostTranscriptSeq[dirName] = Math.max(maxSeq, compStats.total > 0 ? 1 : maxSeq)
-    out.push(
-      capDigestBytes<SessionTelemetryDigest>({
-        sourceKind: 'host_transcript',
-        refId:
-          entries.length > 0
-            ? `${dirName}:seq-${lastSeq + 1}-${maxSeq}`
-            : `${dirName}:compressions`,
-        evidenceRef:
-          entries.length > 0
-            ? `host:${dirName}:seq-${lastSeq + 1}-${maxSeq}`
-            : `host:${dirName}:compressions`,
-        title:
-          entries.length > 0
-            ? `HostAgent ${dirName} (seq ${lastSeq + 1}..${maxSeq})`
-            : `HostAgent ${dirName} (compressions)`,
-        updatedAt: latestAt || new Date(nowMs).toISOString(),
-        closed: false,
-        metrics,
-        snippets,
-      }),
-    )
   }
   return out
 }
