@@ -31,6 +31,7 @@ export interface HostMissionStatusSidebarProps {
     extra?: { retryFailedStages?: boolean; reason?: string },
   ) => Promise<void>
   onOpenStageTask: (target: MissionStageTarget) => void
+  onInspectStage?: (stageId: string) => void
 }
 
 function stateClassForPhase(phase: MissionPhase | undefined): string {
@@ -78,6 +79,7 @@ export function HostMissionStatusSidebar({
   busyAction,
   onRunControl,
   onOpenStageTask,
+  onInspectStage,
 }: HostMissionStatusSidebarProps): ReactNode {
   const ledger = missionData?.ledger
   const stages = ledger?.stages ?? []
@@ -248,13 +250,17 @@ export function HostMissionStatusSidebar({
                   type="button"
                   className={previewStyles.activeToolBtn}
                   data-testid={`host-mission-rail-stage-${stage.id}`}
-                  onClick={() =>
-                    onOpenStageTask({
-                      chatId: stage.chatId!,
-                      projectPath: stage.projectPath,
-                      ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
-                    })
-                  }
+                  onClick={() => {
+                    if (onInspectStage !== undefined) {
+                      onInspectStage(stage.id)
+                    } else {
+                      onOpenStageTask({
+                        chatId: stage.chatId!,
+                        projectPath: stage.projectPath,
+                        ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+                      })
+                    }
+                  }}
                 >
                   <span className={previewStyles.activeToolBody}>
                     <span className={previewStyles.activeToolName}>{stage.title}</span>

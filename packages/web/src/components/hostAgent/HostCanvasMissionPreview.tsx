@@ -90,6 +90,11 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
   const [compact, setCompact] = useState(false)
   const [narrowTab, setNarrowTab] = useState<'topology' | 'status'>('topology')
   const [statusRailOpen, setStatusRailOpen] = useState(true)
+  const [selectedStageId, setSelectedStageId] = useState<string | null>(null)
+
+  useEffect(() => {
+    setSelectedStageId(null)
+  }, [task.chatId])
 
   const effectiveDeviceId = task.deviceId ?? props.deviceId
   const effectiveOnline = task.isRemote === true ? task.turnState !== 'offline' : props.deviceOnline
@@ -233,7 +238,8 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
   const linkedCount = stages.filter(s => s.chatId !== undefined).length
 
   const showMainPane = !compact || narrowTab === 'topology'
-  const showStatusPane = compact ? narrowTab === 'status' : statusRailOpen
+  const drawerActive = selectedStageId !== null
+  const showStatusPane = compact ? narrowTab === 'status' : statusRailOpen && !drawerActive
 
   const footerStatusText = ledger?.pausedReason
     ? `Mission 已暂停 · ${ledger.pausedReason}`
@@ -291,12 +297,19 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
           {!compact ? (
             <button
               type="button"
-              className={`${styles.btn} ${styles.btnXs} ${statusRailOpen ? '' : styles.btnGhost}`}
-              aria-pressed={statusRailOpen}
+              className={`${styles.btn} ${styles.btnXs} ${showStatusPane ? '' : styles.btnGhost}`}
+              aria-pressed={showStatusPane}
               data-testid="host-task-toggle-status-rail"
-              onClick={() => setStatusRailOpen(v => !v)}
+              onClick={() => {
+                if (drawerActive) {
+                  setSelectedStageId(null)
+                  setStatusRailOpen(true)
+                } else {
+                  setStatusRailOpen(v => !v)
+                }
+              }}
             >
-              {statusRailOpen ? '隐藏状态栏' : '显示状态栏'}
+              {showStatusPane ? '隐藏状态栏' : '显示状态栏'}
             </button>
           ) : null}
           {isTerminal && props.onArchiveTask !== undefined ? (
@@ -377,6 +390,12 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
                 deviceId={effectiveDeviceId}
                 chatId={task.chatId}
                 initialData={missionData}
+                allowArchivedStageOpen={props.onPreviewStageTask !== undefined}
+                selectedStageId={selectedStageId}
+                onSelectedStageIdChange={next => {
+                  setSelectedStageId(next)
+                  if (next !== null && compact) setNarrowTab('topology')
+                }}
                 onDataChange={next => setMissionData(next)}
                 onOpenStageTask={handleOpenStageTask}
                 {...(props.onMissionChanged !== undefined
@@ -452,6 +471,10 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
               busyAction={busyAction}
               onRunControl={runControl}
               onOpenStageTask={handleOpenStageTask}
+              onInspectStage={stageId => {
+                setSelectedStageId(stageId)
+                if (compact) setNarrowTab('topology')
+              }}
             />
           </aside>
         ) : null}

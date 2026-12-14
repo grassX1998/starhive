@@ -34,6 +34,7 @@ import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import { MissionBoard } from './MissionBoard'
+import { collectActiveChatIds } from './missionDagLayout'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import {
@@ -229,6 +230,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     }, [props.connection, props.deviceId, refreshList])
 
     const activeChats = useMemo(() => chats.filter(chat => chat.archived !== true), [chats])
+    const activeMissionChatIds = useMemo(() => collectActiveChatIds(activeChats, props.knownChats, props.allProjectChats, props.allDeviceChats), [activeChats, props.knownChats, props.allProjectChats, props.allDeviceChats])
     const active = useMemo(() => {
       if (props.activeChatId === null) return undefined
       const local = activeChats.find(chat => chat.chatId === props.activeChatId)
@@ -524,7 +526,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               deviceOnline={online}
               deviceId={props.deviceId}
               chatId={active.chatId}
+              activeChatIds={activeMissionChatIds}
               onOpenStageTask={target => {
+                if (loaded && !activeMissionChatIds.has(target.chatId)) return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
                 const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })
@@ -537,15 +541,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ref={sessionRef}
               key={`${active.chatId}:${active.engine}`}
               connection={props.connection}
-              {...(parentResolved !== null
-                ? {
-                    subtaskReadOnly: {
-                      parentProjectName: parentResolved.parentProjectName,
-                      goal: parentResolved.link.goal,
-                      ...(openParent === undefined ? {} : { onOpenParent: openParent }),
-                    },
-                  }
-                : {})}
+              {...(parentResolved !== null ? { subtaskReadOnly: { parentProjectName: parentResolved.parentProjectName, goal: parentResolved.link.goal, ...(openParent === undefined ? {} : { onOpenParent: openParent }) } } : {})}
               deviceId={props.deviceId}
               chatId={active.chatId}
               engine={active.engine}
