@@ -34,6 +34,8 @@ export interface FlowDispatchTaskInput {
   model?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
   flowRunId?: string
+  autoRecycleWorktree?: boolean
+  cronActionMode?: 'proposal' | 'report_only' | 'task'
 }
 
 export interface FlowSynthesizeResult {
@@ -409,6 +411,17 @@ export async function runFlowStep(
       }
     }
 
+    const shouldAutoRecycle =
+      step.autoRecycleWorktree !== undefined
+        ? step.autoRecycleWorktree
+        : step.mode === 'readonly_scout'
+    const cronActionMode: 'proposal' | 'report_only' | 'task' =
+      step.mode === 'worktree_task'
+        ? 'task'
+        : flow.approvalPolicy?.mode === 'report_only'
+          ? 'report_only'
+          : 'proposal'
+
     const collectedProposals: FlowStepProposal[] = []
     const runOne = async (t: { deviceId: string; projectPath: string }) => {
       try {
@@ -422,6 +435,7 @@ export async function runFlowStep(
           ...(step.model !== undefined ? { model: step.model } : {}),
           workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
           flowRunId: runId,
+          ...(shouldAutoRecycle ? { autoRecycleWorktree: true, cronActionMode } : {}),
         })
         if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {
           const waited = await deps.waitForTaskCompletion({

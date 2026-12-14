@@ -10,6 +10,7 @@ import {
   projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
+  type HostAgentScope,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
@@ -24,6 +25,7 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
+import type { HostCronBridge } from './rpcDispatch.js'
 import type { SharedStateBoardCache } from './stateBoardCache.js'
 import { normalizeProjectPath } from './store.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
@@ -52,6 +54,10 @@ export interface CreateBrokerHostAgentInput {
   getProxyEnv?: () => Promise<Record<string, string>>
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
+  /** 3 天兼容窗口：优先将 `hostAgent.cron.*` 薄转发至 Unified Flow。 */
+  getFlowCronBridge?: () => HostCronBridge | null
+  /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
+  onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   onIdleReview?: () => void | Promise<void>
   logger: Logger
 }
@@ -127,9 +133,13 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
     ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
     ...(input.getBotCollaboration !== undefined ? { getBotCollaboration: input.getBotCollaboration } : {}),
-    getCronBridge: () => cronRef,
+    getCronBridge: () => input.getFlowCronBridge?.() ?? cronRef,
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {
+      if (input.onFlowEventTrigger !== undefined) {
+        input.onFlowEventTrigger(event, scope)
+        return
+      }
       void cronRef?.triggerByEvent(event, scope)
     },
     ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),

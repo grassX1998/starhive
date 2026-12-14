@@ -13,6 +13,13 @@ export {
   type FlowDraftCardPayload,
 } from './botFlowTools.js'
 export {
+  CRON_COMPAT_WINDOW_NOTE,
+  createFlowCronCompatBridge,
+  flowRunToLegacyCronRun,
+  flowToLegacyCronJob,
+  type CreateFlowCronCompatBridgeInput,
+} from './cronCompatBridge.js'
+export {
   ScenarioFlowEngine,
   UnifiedFlowEngine,
   type FlowDispatchTaskInput,

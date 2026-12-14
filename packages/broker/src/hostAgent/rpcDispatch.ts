@@ -18,11 +18,17 @@ import { BrokerRequestError } from '../shared/errors.js'
 import type { HostSendQueueInput } from './queueOrchestrator.js'
 import { DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath } from './storeHelpers.js'
 
+/**
+ * @deprecated 3-day compatibility window — forwards legacy `cron.*` RPCs to Unified Flow.
+ */
 export interface HostCronBridge {
   list(scope?: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob
-  toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob
-  delete(jobId: string, callerScope?: HostAgentScope): HostAgentScope | null
+  upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob | Promise<CronJob>
+  toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob | Promise<CronJob>
+  delete(
+    jobId: string,
+    callerScope?: HostAgentScope,
+  ): HostAgentScope | null | Promise<HostAgentScope | null>
   runNow(jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
   countEnabled(scope?: HostAgentScope): number
 }
@@ -192,6 +198,7 @@ export async function dispatchHostAgentRpc(
           dismissPermanently?: boolean
         },
       )
+    /** @deprecated 3-day compatibility window — forwards to Unified Flow via HostCronBridge. */
     case 'hostAgent.cron.list': {
       const projectPath = body.projectPath as string | undefined
       const effectiveScope =
@@ -203,7 +210,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.upsert': {
       const cron = requireCron()
-      const job = cron.upsert(body.job as CronJobUpsertInput)
+      const job = await cron.upsert(body.job as CronJobUpsertInput)
       const res: HostAgentCronUpsertResponse = { job }
       target.emitEvent(DEVICE_HOST_SCOPE, {
         type: 'crons_changed',
@@ -213,7 +220,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.toggle': {
       const cron = requireCron()
-      const job = cron.toggle(body.jobId as string, body.enabled as boolean)
+      const job = await cron.toggle(body.jobId as string, body.enabled as boolean)
       const res: HostAgentCronToggleResponse = { job }
       target.emitEvent(DEVICE_HOST_SCOPE, {
         type: 'crons_changed',
@@ -223,7 +230,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.delete': {
       const cron = requireCron()
-      const deletedScope = cron.delete(body.jobId as string)
+      const deletedScope = await cron.delete(body.jobId as string)
       if (deletedScope !== null) {
         target.emitEvent(DEVICE_HOST_SCOPE, {
           type: 'crons_changed',
