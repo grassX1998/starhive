@@ -5,7 +5,8 @@ import type { SudoBridgeServer } from '../sudo/bridge.js'
 
 /**
  * 为 Agent 会话解析精准的运行时环境变量与受限桥接 CLI PATH：
- * - 所有会话（含普通 session 与 task）：注入 `starhive-sudo` 受限桥接 CLI 与会话 Token；
+ * - 非只读、非跨项目 Subtask 会话（含普通 session 与 task）：注入 `starhive-sudo` 受限桥接 CLI 与会话 Token；
+ *   跨项目 Subtask（`meta.parentTask !== undefined`）或只读工作区（`meta.workspace?.readonly === true`）跳过签发；
  * - `git-remote`（且绑定 SCM）：`STARHIVE_TASK_DELIVERY_MODE=pr`、`STARHIVE_TASK_SCM_BOUND=1`，按项目策略开启 `STARHIVE_TASK_DELIVERY_PROMPT=1`；
  * - `git-remote`（已配置远端但未绑定 SCM 账号）：`STARHIVE_TASK_DELIVERY_MODE=pr`、`STARHIVE_TASK_SCM_BOUND=0`、`STARHIVE_TASK_DELIVERY_PROMPT=0`，不误导为纯本地无远端；
  * - `git-local`（无远端）：`STARHIVE_TASK_DELIVERY_MODE=local-merge`，关闭 PR 弹窗并仍提供 `starhive-task status`；
@@ -17,11 +18,11 @@ export function createTaskRuntimePatchResolver(deps: {
   sudoBridge?: SudoBridgeServer | null
 }): (meta: ChatMeta) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null> {
   return async meta => {
+    const isRestrictedSudoSession =
+      meta.parentTask !== undefined || meta.workspace?.readonly === true
     const sudoCtx =
-      deps.sudoBridge !== null && deps.sudoBridge !== undefined
-        ? await deps.sudoBridge
-            .issueForChat(meta.chatId, meta.parentTask !== undefined)
-            .catch(() => null)
+      !isRestrictedSudoSession && deps.sudoBridge !== null && deps.sudoBridge !== undefined
+        ? await deps.sudoBridge.issueForChat(meta.chatId, false).catch(() => null)
         : null
     const baseEnv: Record<string, string> =
       sudoCtx !== null

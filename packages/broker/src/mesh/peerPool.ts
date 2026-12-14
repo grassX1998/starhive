@@ -28,7 +28,14 @@ import { WebSocket, type RawData } from 'ws'
 import { silentLogger, type Logger } from '../log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
-import { pendingKey, rawToBuffer, type PendingRequest } from '../shared/wsFrame.js'
+import {
+  attachWsHeartbeat,
+  DEFAULT_PEER_PING_INTERVAL_MS,
+  pendingKey,
+  rawToBuffer,
+  type PendingRequest,
+  type WsHeartbeatHandle,
+} from '../shared/wsFrame.js'
 import { REVOKE_PROOF_HEADER } from '../workspace/tls.js'
 import {
   createPeerHttpsAgent,
@@ -83,6 +90,8 @@ export interface MtlsPeerPoolOptions {
   reconnectMaxMs?: number
   /** 连接至少稳定存活该时长（毫秒）后才重置重连退避，避免建连即被 1002 秒踢时卡死在最小间隔风暴重连。 */
   stableConnectionMs?: number
+  /** Peer WebSocket ping/pong 探活间隔（毫秒），默认 25_000；<=0 禁用。 */
+  pingIntervalMs?: number
   logger?: Logger
 }
 
@@ -101,6 +110,7 @@ interface PeerLink {
   reqSeq: number
   reconnectTimer: NodeJS.Timeout | null
   reconnectDelay: number
+  stopHeartbeat: (() => void) | null
   closing: boolean
 }
 
@@ -121,6 +131,7 @@ export class MtlsPeerPool {
   private readonly reconnectMinMs: number
   private readonly reconnectMaxMs: number
   private readonly stableConnectionMs: number
+  private readonly pingIntervalMs: number
   private readonly logger: Logger
   private readonly links = new Map<string, PeerLink>()
   private readonly directoryEntries = new Map<string, PeerDirectoryEntry>()
@@ -141,6 +152,7 @@ export class MtlsPeerPool {
     this.reconnectMinMs = options.reconnectMinMs ?? 500
     this.reconnectMaxMs = options.reconnectMaxMs ?? 15_000
     this.stableConnectionMs = options.stableConnectionMs ?? 5_000
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PEER_PING_INTERVAL_MS
     this.logger = options.logger ?? silentLogger
   }
 
@@ -390,6 +402,7 @@ export class MtlsPeerPool {
       reqSeq: 0,
       reconnectTimer: null,
       reconnectDelay: this.reconnectMinMs,
+      stopHeartbeat: null,
       closing: false,
     }
     this.links.set(entry.deviceId, link)
@@ -397,7 +410,7 @@ export class MtlsPeerPool {
   }
 
   private connectLink(link: PeerLink): void {
-    if (this.closed || link.closing || this.isRevoked(link.deviceId)) return
+    if (this.closed || link.closing || this.isRevoked(this.selfDeviceId) || this.isRevoked(link.deviceId)) return
     const tls = this.getTls()
     if (tls === null) return
 
@@ -412,6 +425,7 @@ export class MtlsPeerPool {
     })
 
     link.ws = ws
+    let heartbeat: WsHeartbeatHandle | null = null
     ws.on('upgrade', response => {
       if (link.ws !== ws) return
       const raw = response.headers[FEATURE_HEADER]
@@ -421,6 +435,11 @@ export class MtlsPeerPool {
 
     ws.on('open', () => {
       if (link.ws !== ws) return
+      link.stopHeartbeat?.()
+      heartbeat = attachWsHeartbeat(ws, this.pingIntervalMs, () => {
+        this.logger.warn(`terminating unresponsive peer link ${link.deviceId}`)
+      })
+      link.stopHeartbeat = heartbeat.stop
       link.connected = true
       link.openedAtMs = Date.now()
       link.gen = ++this.genSeq
@@ -434,6 +453,7 @@ export class MtlsPeerPool {
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
       if (link.ws !== ws) return
+      heartbeat?.markAlive()
       this.handleMessage(link, data, isBinary)
     })
 
@@ -453,6 +473,7 @@ export class MtlsPeerPool {
             .then(verified => {
               if (verified) {
                 revokedByPeer = true
+                if (link.reconnectTimer !== null) { clearTimeout(link.reconnectTimer); link.reconnectTimer = null }
                 this.logger.warn(`peer ${link.deviceId} provided verified self-revoke proof`)
                 this.callbacks.onSelfRevoked?.(link.deviceId, 'verified_revoke_proof')
               } else {
@@ -472,7 +493,9 @@ export class MtlsPeerPool {
     })
 
     ws.on('close', (code, reasonBuf) => {
+      heartbeat?.stop()
       if (link.ws !== ws) return
+      link.stopHeartbeat = null
       link.ws = null
       const wasConnected = link.connected
       const oldGen = link.gen
@@ -584,56 +607,28 @@ export class MtlsPeerPool {
     }
     if (frame.t !== 'evt') return
     switch (frame.op) {
-      case 'exec.output':
-        this.callbacks.onExecOutput(link.deviceId, frame.body)
-        return
-      case 'exec.exit':
-        this.callbacks.onExecExit(link.deviceId, frame.body)
-        return
-      case 'term.closed':
-        this.callbacks.onTermClosed(link.deviceId, frame.body.channel, frame.body.reason, link.gen)
-        return
-      case 'fs.changed':
-        this.callbacks.onFsChanged(link.deviceId, frame.body)
-        return
-      case 'chat.event':
-        this.callbacks.onChatEvent(link.deviceId, frame.body)
-        this.eventHub.emit('onChatEvent', link.deviceId, frame.body)
-        return
-      case 'task.setupProgress':
-        this.callbacks.onTaskSetupProgress(link.deviceId, frame.body)
-        return
-      case 'task.remoteStatus':
-        this.callbacks.onTaskRemoteStatus(link.deviceId, frame.body)
-        this.eventHub.emit('onTaskRemoteStatus', link.deviceId, frame.body)
-        return
-      case 'hostAgent.event':
-        this.callbacks.onHostAgentEvent?.(link.deviceId, frame.body); this.eventHub.emit('onHostAgentEvent', link.deviceId, frame.body); return
-      case 'bot.event':
-        this.callbacks.onBotEvent?.(link.deviceId, frame.body); this.eventHub.emit('onBotEvent', link.deviceId, frame.body); return
-      case 'engines.status':
-        this.callbacks.onEnginesStatus(link.deviceId, frame.body)
-        return
-      case 'projects.changed':
-        this.callbacks.onProjectsChanged(link.deviceId, frame.body)
-        this.eventHub.emit('onProjectsChanged', link.deviceId, frame.body)
-        return
-      case 'update.progress':
-        this.callbacks.onUpdateProgress?.(link.deviceId, frame.body)
-        return
-      case 'update.failed':
-        this.callbacks.onUpdateFailed?.(link.deviceId, frame.body)
-        return
-      case 'workspace.sync':
-        this.callbacks.onWorkspaceSync?.(link.deviceId, frame.body)
-        return
-      default:
-        return
+      case 'exec.output': this.callbacks.onExecOutput(link.deviceId, frame.body); return
+      case 'exec.exit': this.callbacks.onExecExit(link.deviceId, frame.body); return
+      case 'term.closed': this.callbacks.onTermClosed(link.deviceId, frame.body.channel, frame.body.reason, link.gen); return
+      case 'fs.changed': this.callbacks.onFsChanged(link.deviceId, frame.body); return
+      case 'chat.event': this.callbacks.onChatEvent(link.deviceId, frame.body); this.eventHub.emit('onChatEvent', link.deviceId, frame.body); return
+      case 'task.setupProgress': this.callbacks.onTaskSetupProgress(link.deviceId, frame.body); return
+      case 'task.remoteStatus': this.callbacks.onTaskRemoteStatus(link.deviceId, frame.body); this.eventHub.emit('onTaskRemoteStatus', link.deviceId, frame.body); return
+      case 'hostAgent.event': this.callbacks.onHostAgentEvent?.(link.deviceId, frame.body); this.eventHub.emit('onHostAgentEvent', link.deviceId, frame.body); return
+      case 'bot.event': this.callbacks.onBotEvent?.(link.deviceId, frame.body); this.eventHub.emit('onBotEvent', link.deviceId, frame.body); return
+      case 'engines.status': this.callbacks.onEnginesStatus(link.deviceId, frame.body); return
+      case 'projects.changed': this.callbacks.onProjectsChanged(link.deviceId, frame.body); this.eventHub.emit('onProjectsChanged', link.deviceId, frame.body); return
+      case 'update.progress': this.callbacks.onUpdateProgress?.(link.deviceId, frame.body); return
+      case 'update.failed': this.callbacks.onUpdateFailed?.(link.deviceId, frame.body); return
+      case 'workspace.sync': this.callbacks.onWorkspaceSync?.(link.deviceId, frame.body); return
+      default: return
     }
   }
 
   private teardownLink(link: PeerLink): void {
     link.closing = true
+    link.stopHeartbeat?.()
+    link.stopHeartbeat = null
     if (link.reconnectTimer !== null) { clearTimeout(link.reconnectTimer); link.reconnectTimer = null }
     for (const pending of link.pending.values()) {
       clearTimeout(pending.timer)

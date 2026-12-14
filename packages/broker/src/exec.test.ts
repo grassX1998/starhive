@@ -133,4 +133,16 @@ describe('ExecManager', () => {
     expect(harness.stdoutText()).toBe('0123456789')
     expect(harness.outputs.some(output => output.truncated === true)).toBe(true)
   })
+
+  it('spawn 失败（不存在的 cwd）时立即清理 activeCount 并补发 exec.exit(reason=error)', async () => {
+    const harness = createHarness()
+    const missingCwd = join(tmpdir(), `starhive-missing-cwd-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    harness.manager.start({ execId: 'bad-cwd', cmd: 'echo hi', cwd: missingCwd })
+
+    const exit = await harness.waitExit(3_000)
+    expect(exit).toEqual({ execId: 'bad-cwd', code: null, signal: null, reason: 'error' })
+    expect(harness.manager.activeCount()).toBe(0)
+    expect(harness.manager.has('bad-cwd')).toBe(false)
+    expect(harness.exits).toHaveLength(1)
+  })
 })

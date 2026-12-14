@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   statSync,
 } from 'node:fs'
@@ -22,6 +21,10 @@ import {
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { redactUrlCredentials } from '../shared/redact.js'
+import {
+  collectCanonicalSensitiveRootsSync,
+  resolveWithNearestExistingRealpathSync,
+} from '../shared/sensitivePaths.js'
 
 export const DEFAULT_SUDO_TIMEOUT_MS = 60_000
 export const DEFAULT_SUDO_MAX_TIMEOUT_MS = 300_000
@@ -114,51 +117,9 @@ function matchesPattern(text: string, pattern: string): boolean {
   return text.includes(pattern)
 }
 
-function collectCanonicalStateDirs(brokerRoot: string): string[] {
-  const dirs = new Set<string>()
-  const resolvedRoot = resolve(brokerRoot)
-  const rawState = join(resolvedRoot, 'state')
-  dirs.add(rawState)
-  try {
-    dirs.add(join(realpathSync(resolvedRoot), 'state'))
-  } catch {
-    // brokerRoot 尚未创建时忽略
-  }
-  try {
-    dirs.add(realpathSync(rawState))
-  } catch {
-    // state 目录尚未创建时忽略
-  }
-  return [...dirs]
-}
-
-/** 尽量将路径通过已存在祖先目录 realpath 规范化，以识别符号链接与尚不存在的目标文件。 */
-function resolveRealPathBestEffort(targetPath: string): string {
-  const abs = resolve(targetPath)
-  try {
-    return realpathSync(abs)
-  } catch {
-    // 目标不存在时向上回溯最近的已存在祖先并拼接剩余段
-  }
-  const tail: string[] = []
-  let cur = abs
-  for (let i = 0; i < 32; i += 1) {
-    const parent = dirname(cur)
-    if (parent === cur) break
-    tail.unshift(basename(cur))
-    cur = parent
-    try {
-      return join(realpathSync(cur), ...tail)
-    } catch {
-      // 继续向上回溯
-    }
-  }
-  return abs
-}
-
 function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): boolean {
   const norm = resolve(candidate)
-  const real = resolveRealPathBestEffort(norm)
+  const real = resolveWithNearestExistingRealpathSync(norm)
   for (const dir of stateDirs) {
     const prefix = dir.endsWith(sep) ? dir : `${dir}${sep}`
     if (norm === dir || norm.startsWith(prefix) || real === dir || real.startsWith(prefix)) {
@@ -168,9 +129,9 @@ function isPathInsideAnyDir(candidate: string, stateDirs: readonly string[]): bo
   return false
 }
 
-function expandHomePrefix(token: string): string {
-  if (token === '~') return homedir()
-  if (token.startsWith('~/')) return join(homedir(), token.slice(2))
+function expandHomePrefix(token: string, home: string): string {
+  if (token === '~') return home
+  if (token.startsWith('~/')) return join(home, token.slice(2))
   return token
 }
 
@@ -227,13 +188,26 @@ function tokenizeShellCommand(shell: string): string[] {
   return tokens
 }
 
-function referencesStateDir(
+function commandTextReferencesDir(commandText: string, dir: string): boolean {
+  let idx = commandText.indexOf(dir)
+  while (idx !== -1) {
+    const after = commandText[idx + dir.length]
+    if (after === undefined || after === sep || after === '/' || /[\s"'`;&|<>)=:]/.test(after)) {
+      return true
+    }
+    idx = commandText.indexOf(dir, idx + 1)
+  }
+  return false
+}
+
+function referencesSensitiveDir(
   req: SudoExecRequest,
   commandText: string,
   stateDirs: readonly string[],
+  home: string,
 ): boolean {
   for (const dir of stateDirs) {
-    if (commandText.includes(dir)) return true
+    if (commandTextReferencesDir(commandText, dir)) return true
   }
   const baseCwd = req.cwd !== undefined ? resolve(req.cwd) : process.cwd()
   if (req.cwd !== undefined && isPathInsideAnyDir(baseCwd, stateDirs)) {
@@ -247,7 +221,7 @@ function referencesStateDir(
   for (let i = 0; i < rawTokens.length; i += 1) {
     const raw = rawTokens[i]!
     if (raw === 'cd' && i + 1 < rawTokens.length) {
-      const nextDir = expandHomePrefix(rawTokens[i + 1]!)
+      const nextDir = expandHomePrefix(rawTokens[i + 1]!, home)
       if (nextDir.length > 0 && !nextDir.startsWith('-')) {
         for (const cwd of [...candidateCwds]) {
           const resolvedDir = resolve(cwd, nextDir)
@@ -257,7 +231,7 @@ function referencesStateDir(
       }
     }
     for (const candidate of extractPathCandidatesFromArg(raw)) {
-      const expanded = expandHomePrefix(candidate)
+      const expanded = expandHomePrefix(candidate, home)
       if (expanded.length === 0) continue
       for (const cwd of candidateCwds) {
         const resolved = resolve(cwd, expanded)
@@ -272,7 +246,7 @@ function referencesStateDir(
  * 在目标节点评估本地策略：
  * 1. 必须已显式开启 `enabled: true`；
  * 2. 远端调用必须满足 `allowRemote: true`；
- * 3. 禁止借 sudo 访问 `<brokerRoot>/state` 敏感状态目录（按 `req.cwd` 与 realpath 解析类路径参数）；
+ * 3. 禁止借 sudo 访问 `<brokerRoot>/state`、`~/.local/share/starhive-net`、`~/.config/starhive-hub` 等敏感凭据目录（按 `req.cwd` 与 realpath 解析类路径参数）；
  * 4. 若配置了 `allowedCommands` 白名单，则拒绝 `--shell` 并校验可执行文件名；
  * 5. 若命中 `deniedPatterns`，直接拒绝。
  */
@@ -281,6 +255,7 @@ export function evaluateSudoPolicy(
   req: SudoExecRequest,
   isRemote: boolean,
   brokerRoot: string,
+  home: string = homedir(),
 ): PolicyEvaluation {
   if (!policy.enabled) {
     return {
@@ -297,11 +272,11 @@ export function evaluateSudoPolicy(
   }
 
   const commandText = formatSudoCommand(req)
-  const stateDirs = collectCanonicalStateDirs(brokerRoot)
-  if (referencesStateDir(req, commandText, stateDirs)) {
+  const sensitiveDirs = collectCanonicalSensitiveRootsSync(home, [join(resolve(brokerRoot), 'state')])
+  if (referencesSensitiveDir(req, commandText, sensitiveDirs, home)) {
     return {
       allowed: false,
-      reason: '安全护栏拒绝：禁止通过 sudo 访问 Starhive <root>/state 敏感凭据目录',
+      reason: '安全护栏拒绝：禁止通过 sudo 访问 Starhive 敏感凭据目录（<root>/state、starhive-net、starhive-hub）',
     }
   }
 

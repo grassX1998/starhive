@@ -70,6 +70,7 @@ export interface HostPoolDeps {
   requireMeta: (chatId: string) => Promise<ChatMeta>
   notifyChatsChanged: () => void
   clearChatsChanged: () => void
+  cancelInFlightTasks?: () => Promise<void>
 }
 
 export interface ChatHostPool {
@@ -595,6 +596,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     clearChatsChanged()
     for (const timer of recycleTimers) clearTimeout(timer)
     recycleTimers.clear()
+    await deps.cancelInFlightTasks?.().catch(() => undefined)
     for (const runtime of runtimes.values()) {
       runtime.stopping = true
       rejectConnectWaiters(runtime, new ChatOpError('SERVICE_UNAVAILABLE', 'broker 正在停止'))

@@ -138,6 +138,7 @@ export class HostRemoteCoordinator {
         deps.taskBridge.invalidateStateBoardCache()
         deps.onBoardInvalidated({ kind: 'device' })
       },
+      ...(r?.getSelfRole !== undefined ? { getSelfRole: r.getSelfRole } : {}),
       ...(r?.isAuthorizedBotCaller !== undefined
         ? { isAuthorizedBotCaller: r.isAuthorizedBotCaller }
         : {}),
