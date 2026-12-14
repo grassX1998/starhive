@@ -11,9 +11,32 @@ import { parseProjectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { readChatSeenSeqRecord } from '../chat/chatCache'
 import { resolveSubtasksForParent, type ParentSubtaskRollup } from '../../state/subtaskGraph'
+import type { TaskQueueScope } from './taskQueueStorage'
 
-export type SidebarTab = 'scenarios' | 'hosts'
-export type TaskQueueScope = 'tasks' | 'all'
+export {
+  DEFAULT_ATTENTION_INBOX_RATIO,
+  MAX_ATTENTION_INBOX_RATIO,
+  MIN_ATTENTION_INBOX_RATIO,
+  SIDEBAR_ATTENTION_COLLAPSED_KEY,
+  SIDEBAR_ATTENTION_RATIO_KEY,
+  SIDEBAR_TAB_KEY,
+  SIDEBAR_TASK_SCOPE_KEY,
+  SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY,
+  clampAttentionInboxRatio,
+  readAttentionInboxCollapsed,
+  readAttentionInboxRatio,
+  readSidebarTab,
+  readSidebarTaskScope,
+  readSidebarTaskSubtasksExpanded,
+  writeAttentionInboxCollapsed,
+  writeAttentionInboxRatio,
+  writeSidebarTab,
+  writeSidebarTaskScope,
+  writeSidebarTaskSubtasksExpanded,
+  type SidebarTab,
+  type TaskQueueScope,
+} from './taskQueueStorage'
+
 export type TaskQueueBucket = 'attention' | 'finished' | 'running' | 'offline'
 export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
 
@@ -65,12 +88,22 @@ export interface InboxJoinRequestItem {
   createdAt: number
 }
 
+export interface InboxPendingDecisionRef {
+  deviceId?: string
+  chatId: string
+  requestId?: string
+}
+
 export interface InboxHostAttentionItem {
   id: string
   sourceKind: 'host' | 'bot'
   targetId: string
+  /** 承载该 Host/Bot 的宿主设备 ID（sourceKind === 'host' 时等同 targetId，bot 时为 bot.hostDeviceId）。 */
+  hostDeviceId?: string
   label: string
   pendingDecisionsCount: number
+  /** 可选：待拍板决策坐标列表，用于按 (deviceId, chatId, requestId) 精确去重。 */
+  pendingDecisions?: readonly InboxPendingDecisionRef[]
   unconfirmedTasksCount: number
   updatedAtMs: number
   projectKey?: string
@@ -136,15 +169,6 @@ export interface TaskQueueResult {
   hasAnySession: boolean
 }
 
-export const SIDEBAR_TAB_KEY = 'starhive.v2.sidebarTab'
-export const SIDEBAR_TASK_SCOPE_KEY = 'starhive.v2.sidebarTaskScope'
-export const SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY = 'starhive.v2.sidebarTaskSubtasksExpanded'
-export const SIDEBAR_ATTENTION_COLLAPSED_KEY = 'starhive.v2.attentionInboxCollapsed'
-export const SIDEBAR_ATTENTION_RATIO_KEY = 'starhive.v2.attentionInboxRatio'
-export const DEFAULT_ATTENTION_INBOX_RATIO = 0.36
-export const MIN_ATTENTION_INBOX_RATIO = 0.22
-export const MAX_ATTENTION_INBOX_RATIO = 0.6
-
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
   attention: '待处理',
   finished: '待查看 / 就绪',
@@ -161,119 +185,6 @@ const BUCKET_RANK: Record<TaskQueueBucket, number> = {
 
 export function hotkeyIdForChat(projectKey: string, chatId: string): string {
   return `chat:${projectKey}\u0000${chatId}`
-}
-
-export function readSidebarTab(): SidebarTab {
-  try {
-    const raw = localStorage.getItem(SIDEBAR_TAB_KEY)
-    if (raw === 'hosts') return 'hosts'
-    return 'scenarios'
-  } catch {
-    return 'scenarios'
-  }
-}
-
-export function writeSidebarTab(tab: SidebarTab): void {
-  try {
-    localStorage.setItem(SIDEBAR_TAB_KEY, tab)
-  } catch {
-    // 隐私模式或存储受限时静默忽略
-  }
-}
-
-export function readSidebarTaskScope(): TaskQueueScope {
-  try {
-    return localStorage.getItem(SIDEBAR_TASK_SCOPE_KEY) === 'all' ? 'all' : 'tasks'
-  } catch {
-    return 'tasks'
-  }
-}
-
-export function writeSidebarTaskScope(scope: TaskQueueScope): void {
-  try {
-    localStorage.setItem(SIDEBAR_TASK_SCOPE_KEY, scope)
-  } catch {
-    // 隐私模式或存储受限时静默忽略
-  }
-}
-
-export function readSidebarTaskSubtasksExpanded(): Record<string, boolean> {
-  try {
-    const raw = localStorage.getItem(SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY)
-    if (raw === null || raw === '') return {}
-    const parsed: unknown = JSON.parse(raw)
-    if (typeof parsed !== 'object' || parsed === null) return {}
-    const result: Record<string, boolean> = {}
-    for (const [key, value] of Object.entries(parsed)) {
-      if (value === true) result[key] = true
-    }
-    return result
-  } catch {
-    return {}
-  }
-}
-
-export function writeSidebarTaskSubtasksExpanded(map: Record<string, boolean>): void {
-  try {
-    const compacted: Record<string, true> = {}
-    for (const [key, value] of Object.entries(map)) {
-      if (value) compacted[key] = true
-    }
-    if (Object.keys(compacted).length === 0) {
-      localStorage.removeItem(SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY)
-    } else {
-      localStorage.setItem(SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY, JSON.stringify(compacted))
-    }
-  } catch {
-    // 隐私模式或存储受限时静默忽略
-  }
-}
-
-export function readAttentionInboxCollapsed(): boolean | null {
-  try {
-    const raw = localStorage.getItem(SIDEBAR_ATTENTION_COLLAPSED_KEY)
-    if (raw === '1') return true
-    if (raw === '0') return false
-    return null
-  } catch {
-    return null
-  }
-}
-
-export function writeAttentionInboxCollapsed(collapsed: boolean): void {
-  try {
-    localStorage.setItem(SIDEBAR_ATTENTION_COLLAPSED_KEY, collapsed ? '1' : '0')
-  } catch {
-    // 隐私模式或存储受限时静默忽略
-  }
-}
-
-export function clampAttentionInboxRatio(ratio: number): number {
-  if (!Number.isFinite(ratio)) return DEFAULT_ATTENTION_INBOX_RATIO
-  return Math.min(MAX_ATTENTION_INBOX_RATIO, Math.max(MIN_ATTENTION_INBOX_RATIO, ratio))
-}
-
-export function readAttentionInboxRatio(): number {
-  try {
-    const raw = localStorage.getItem(SIDEBAR_ATTENTION_RATIO_KEY)
-    if (raw === null) return DEFAULT_ATTENTION_INBOX_RATIO
-    const parsed = Number.parseFloat(raw)
-    if (!Number.isFinite(parsed)) return DEFAULT_ATTENTION_INBOX_RATIO
-    return clampAttentionInboxRatio(parsed)
-  } catch {
-    return DEFAULT_ATTENTION_INBOX_RATIO
-  }
-}
-
-export function writeAttentionInboxRatio(ratio: number): void {
-  try {
-    localStorage.setItem(
-      SIDEBAR_ATTENTION_RATIO_KEY,
-      clampAttentionInboxRatio(ratio).toFixed(3),
-    )
-  } catch {
-    // 隐私模式或存储受限时静默忽略
-  }
 }
 
 function parseIsoMs(iso: string): number {
@@ -299,21 +210,21 @@ export function selectUnifiedAttentionItems(options: {
 }): UnifiedAttentionItem[] {
   const entries: UnifiedAttentionItem[] = []
   const seenChatCoords = new Set<string>()
-  const waitingChats: Array<{ coord: string; deviceId: string; projectKey: string; weight: number }> = []
+  const coveredChatCoords = new Set<string>()
+  const coveredChatIds = new Set<string>()
+  const waitingChats: Array<{
+    coord: string
+    deviceId: string
+    projectKey: string
+    botId?: string
+    weight: number
+  }> = []
 
   for (const item of options.chatItems) {
     if (item.bucket !== 'attention') continue
     const coord = `${item.device.deviceId}\u0000${item.chat.chatId}`
     if (seenChatCoords.has(coord)) continue
     seenChatCoords.add(coord)
-    if (item.attentionKind === 'waiting') {
-      waitingChats.push({
-        coord,
-        deviceId: item.device.deviceId,
-        projectKey: item.projectKey,
-        weight: Math.max(1, item.chat.pendingApprovals),
-      })
-    }
     const priority =
       item.attentionKind === 'waiting'
         ? 0
@@ -327,29 +238,81 @@ export function selectUnifiedAttentionItems(options: {
       updatedAtMs: parseIsoMs(item.chat.updatedAt),
       item,
     })
+    if (item.attentionKind === 'waiting') {
+      const botId = item.chat.orchestrator?.botId
+      coveredChatCoords.add(coord)
+      coveredChatIds.add(item.chat.chatId)
+      waitingChats.push({
+        coord,
+        deviceId: item.device.deviceId,
+        projectKey: item.projectKey,
+        ...(botId !== undefined && botId.length > 0 ? { botId } : {}),
+        weight: Math.max(1, item.chat.pendingApprovals),
+      })
+    }
   }
 
+  const seenDecisionKeys = new Set<string>()
   for (const hostAtt of options.pendingHostAttention ?? []) {
-    let coveredDecisions = 0
-    if (hostAtt.pendingDecisionsCount > 0 && waitingChats.length > 0) {
+    if (hostAtt.pendingDecisionsCount <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
+    let remainingDecisions = hostAtt.pendingDecisionsCount
+    if (hostAtt.pendingDecisions !== undefined) {
+      let deduped = 0
+      const fallbackDeviceId =
+        hostAtt.hostDeviceId ?? (hostAtt.sourceKind === 'host' ? hostAtt.targetId : '')
+      for (const decision of hostAtt.pendingDecisions) {
+        const devId = decision.deviceId ?? fallbackDeviceId
+        if (
+          (devId.length > 0 && coveredChatCoords.has(`${devId}\u0000${decision.chatId}`)) ||
+          (devId.length === 0 && coveredChatIds.has(decision.chatId))
+        ) {
+          continue
+        }
+        const decisionKey =
+          decision.requestId !== undefined && decision.requestId.length > 0
+            ? `${devId}\u0000${decision.chatId}\u0000${decision.requestId}`
+            : `${devId}\u0000${decision.chatId}`
+        if (seenDecisionKeys.has(decisionKey)) continue
+        seenDecisionKeys.add(decisionKey)
+        deduped += 1
+      }
+      remainingDecisions = deduped
+    } else if (remainingDecisions > 0 && waitingChats.length > 0) {
+      let coveredDecisions = 0
+      const hasExplicitBotScope =
+        hostAtt.clusterScope !== undefined ||
+        hostAtt.scopeProjectKeys !== undefined ||
+        hostAtt.scopeDeviceIds !== undefined
       for (const w of waitingChats) {
         const matched =
           hostAtt.coveredChatKeys !== undefined
             ? hostAtt.coveredChatKeys.includes(w.coord)
             : hostAtt.sourceKind === 'host'
-              ? hostAtt.projectKey !== undefined ? w.projectKey === hostAtt.projectKey : w.deviceId === hostAtt.targetId
-              : hostAtt.clusterScope === true || hostAtt.scopeProjectKeys?.includes(w.projectKey) === true || hostAtt.scopeDeviceIds?.includes(w.deviceId) === true
+              ? hostAtt.projectKey !== undefined
+                ? w.projectKey === hostAtt.projectKey
+                : w.deviceId === hostAtt.targetId
+              : hasExplicitBotScope
+                ? hostAtt.clusterScope === true ||
+                  hostAtt.scopeProjectKeys?.includes(w.projectKey) === true ||
+                  hostAtt.scopeDeviceIds?.includes(w.deviceId) === true ||
+                  w.botId === hostAtt.targetId
+                : w.botId === hostAtt.targetId ||
+                  (hostAtt.hostDeviceId !== undefined ? w.deviceId === hostAtt.hostDeviceId : true)
         if (matched) coveredDecisions += w.weight
       }
+      remainingDecisions = Math.max(0, remainingDecisions - coveredDecisions)
     }
-    const remainingDecisions = Math.max(0, hostAtt.pendingDecisionsCount - coveredDecisions)
+
     if (remainingDecisions <= 0 && hostAtt.unconfirmedTasksCount <= 0) continue
     entries.push({
       kind: 'host_attention',
       id: `host_att:${hostAtt.id}`,
       priority: remainingDecisions > 0 ? 0 : 3,
       updatedAtMs: hostAtt.updatedAtMs,
-      attention: remainingDecisions === hostAtt.pendingDecisionsCount ? hostAtt : { ...hostAtt, pendingDecisionsCount: remainingDecisions },
+      attention:
+        remainingDecisions === hostAtt.pendingDecisionsCount
+          ? hostAtt
+          : { ...hostAtt, pendingDecisionsCount: remainingDecisions },
     })
   }
 

@@ -1,21 +1,47 @@
-import type { BotDefinition, DeviceSummary, Project, SessionReviewSuggestion } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import type {
+  BotDefinition,
+  ChatEngine,
+  DeviceSummary,
+  Project,
+  SessionReviewSuggestion,
+} from '@starhive/protocol'
+import { useState, type ReactNode } from 'react'
 
+import type { ApiClient } from '../../api/client'
 import { basename } from '../../copy'
 import { Button } from '../../ui'
 import styles from '../hostAgent/HostWorkspace.module.css'
+import { computeOnboardingReadiness } from '../onboarding/readiness'
+import {
+  readOnboardingDismissed,
+  StarhiveOnboardingCards,
+  writeOnboardingDismissed,
+  type OnboardingPanelMode,
+} from './OnboardingCards'
 import { SessionReviewCards } from './SessionReviewCards'
+
+export interface BotOnboardingBridge {
+  api?: ApiClient
+  enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
+  onOpenFolder?: (deviceId: string) => void
+  onActivateProject?: (projectKey: string) => void
+  onAddDevice?: () => void
+  onDismissChange?: (dismissed: boolean) => void
+}
 
 export interface BotRightCanvasOverviewProps {
   bot: BotDefinition
   allBots: readonly BotDefinition[]
   devices: readonly DeviceSummary[]
   scopedProjects: readonly Project[]
+  allProjects?: readonly Project[]
   taskCount: number
   attentionCount: number
   enabledCronsCount: number
   flowCount: number
   canWrite: boolean
+  onboarding?: BotOnboardingBridge
+  onToast?: (message: string) => void
   onOpenCrons: () => void
   onOpenScope: () => void
   onCreateBot?: () => void
@@ -30,8 +56,9 @@ export interface BotRightCanvasOverviewProps {
 
 /**
  * Bot 右侧主画布默认就绪卡 / 集群摘要：
- * - 消除首次进入 ✦ Starhive 或 Scenario Bot 时右侧 40%-50% 空白画布；
- * - 展示集群设备在线概览、纳管项目、场景 Bot 数量与高频入口。
+ * - 创世 ✦ Starhive 承载统一「就绪引导流」（3 步清单 + 一键导入配置 + SSH 纳管 + 孵化向导）；
+ * - 引导完成后自动折叠为右上角可随时召回的「新手向导 / SSH 纳管」入口；
+ * - 展示集群设备在线概览、纳管项目、场景 Bot 数量、自动复盘建议与高频入口。
  */
 export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): ReactNode {
   const {
@@ -44,14 +71,51 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
     enabledCronsCount,
     flowCount,
     canWrite,
+    onboarding,
   } = props
   const isStarhive = bot.kind === 'starhive'
   const onlineDevices = devices.filter(d => d.status === 'online')
   const scenarioBots = allBots.filter(b => b.kind === 'scenario' && b.archived !== true)
+  const projectsForOnboarding = props.allProjects ?? scopedProjects
+
+  const [localDismissed, setLocalDismissed] = useState<boolean>(() => readOnboardingDismissed())
+  const [manualRecall, setManualRecall] = useState<OnboardingPanelMode | null>(null)
+  const dismissed = props.onboardingDismissed ?? localDismissed
+
+  const readiness = computeOnboardingReadiness({
+    devices,
+    projects: projectsForOnboarding,
+    ...(onboarding?.enabledEnginesByDevice !== undefined
+      ? { enabledEnginesByDevice: onboarding.enabledEnginesByDevice }
+      : {}),
+    preferredDeviceId: bot.hostDeviceId,
+  })
+
+  const hasOnboardingFlow = isStarhive && onboarding?.api !== undefined
+  const showOnboarding =
+    hasOnboardingFlow && (manualRecall !== null || (!dismissed && !readiness.allReady))
+
+  const reopenOnboarding = (mode: OnboardingPanelMode): void => {
+    writeOnboardingDismissed(false)
+    setLocalDismissed(false)
+    onboarding?.onDismissChange?.(false)
+    props.onReopenOnboarding?.()
+    setManualRecall(mode)
+  }
+
+  const handleDismissOnboarding = (): void => {
+    writeOnboardingDismissed(true)
+    setLocalDismissed(true)
+    onboarding?.onDismissChange?.(true)
+    setManualRecall(null)
+  }
 
   return (
     <div className={styles.docShell} data-testid="bot-right-overview">
-      <div className={styles.docHead}>
+      <div
+        className={styles.docHead}
+        style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}
+      >
         <div>
           <h2 className={styles.docTitle}>
             {isStarhive ? '✦ Starhive 集群就绪总览' : `${bot.avatar || '🧭'} ${bot.name} · 场景就绪概览`}
@@ -64,7 +128,54 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
             </span>
           </div>
         </div>
+        {hasOnboardingFlow && !showOnboarding ? (
+          <div
+            data-testid="overview-onboarding-recall"
+            style={{ display: 'flex', gap: 6, flexWrap: 'wrap', flexShrink: 0 }}
+          >
+            <Button
+              size="sm"
+              onClick={() => reopenOnboarding('collapsed')}
+              data-testid="overview-reopen-onboarding-btn"
+            >
+              新手向导
+            </Button>
+            <Button
+              size="sm"
+              disabled={!canWrite}
+              onClick={() => reopenOnboarding('ssh')}
+              data-testid="overview-open-ssh-btn"
+            >
+              SSH 纳管
+            </Button>
+          </div>
+        ) : null}
       </div>
+
+      {showOnboarding && onboarding?.api !== undefined ? (
+        <StarhiveOnboardingCards
+          embedded
+          botsApi={onboarding.api.bots}
+          api={onboarding.api}
+          rootDeviceId={bot.hostDeviceId}
+          devices={devices}
+          projects={projectsForOnboarding}
+          {...(onboarding.enabledEnginesByDevice !== undefined
+            ? { enabledEnginesByDevice: onboarding.enabledEnginesByDevice }
+            : {})}
+          canWrite={canWrite}
+          onToast={props.onToast ?? (() => undefined)}
+          {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+          {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
+          {...(onboarding.onOpenFolder !== undefined ? { onOpenFolder: onboarding.onOpenFolder } : {})}
+          {...(onboarding.onActivateProject !== undefined
+            ? { onActivateProject: onboarding.onActivateProject }
+            : {})}
+          {...(onboarding.onAddDevice !== undefined ? { onAddDevice: onboarding.onAddDevice } : {})}
+          {...(manualRecall !== null ? { initialPanelMode: manualRecall } : {})}
+          onDismiss={handleDismissOnboarding}
+        />
+      ) : null}
 
       <div
         style={{
@@ -132,7 +243,10 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
           <Button onClick={props.onOpenCrons} data-testid="overview-open-crons-btn">
             管理定时任务（{flowCount}）
           </Button>
-          {isStarhive && props.onboardingDismissed === true && props.onReopenOnboarding !== undefined ? (
+          {!hasOnboardingFlow &&
+          isStarhive &&
+          props.onboardingDismissed === true &&
+          props.onReopenOnboarding !== undefined ? (
             <Button onClick={props.onReopenOnboarding} data-testid="overview-reopen-onboarding-btn">
               打开新手引导
             </Button>
