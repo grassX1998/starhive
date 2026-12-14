@@ -81,7 +81,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions; onIdleReview?: () => void | Promise<void>
   /** 定时巡检任务（proposal / report_only）自动安全回收静置宽限期（默认 10 分钟）。 */
   cronAutoRecycleGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
 }
 
 export class HostAgentManager {
@@ -122,6 +122,9 @@ export class HostAgentManager {
     this.confirmations = new TaskConfirmationStore(options.brokerRoot, sd ? join(sd, 'confirmations') : undefined)
     const botOwnership = options.botContext ? {
       botId: options.botContext.id, botKind: options.botContext.kind, botName: options.botContext.name, selfDeviceId: options.remote?.selfDeviceId ?? options.botContext.hostDeviceId ?? 'local-self',
+      ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
+    } : options.hostBotId ? {
+      botId: options.hostBotId, botKind: 'host' as const, botName: options.hostname ?? options.hostBotId, selfDeviceId: options.remote?.selfDeviceId ?? 'local-self',
       ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
     } : undefined
     let remoteRef: HostRemoteCoordinator | null = null

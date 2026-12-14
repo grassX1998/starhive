@@ -315,6 +315,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   input.workspace.addListeners({
     onStateChanged: () => {
       manager.reconcileRuntimes()
+      input.sharedBoardCache?.invalidateBoard()
     },
   })
 

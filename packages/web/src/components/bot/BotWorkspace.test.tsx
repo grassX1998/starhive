@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   STARHIVE_BOT_ID,
+  summarizeBotBoardCounts,
   type BotDefinition,
   type BotTagsRecord,
   type HostAgentStateBoard,
@@ -14,6 +15,7 @@ import {
 import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { makeDevice } from '../../test/fixtures'
+import { selectSidebarBotQueue } from '../sidebar/botQueue'
 import { BotEditorModal } from './BotEditorModal'
 import { BotWorkspace } from './BotWorkspace'
 import {
@@ -193,6 +195,54 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       decisions: [],
       confirmations: [],
     })
+
+    // 共享同一项目/节点时，bot:starhive 排除活跃 Scenario Bot 任务并共用兜底归属，左右两侧计数与列表严格一致
+    const starhiveBot = makeScenarioBot({
+      id: STARHIVE_BOT_ID,
+      kind: 'starhive',
+      name: 'Starhive',
+      scope: { mode: 'cluster' },
+      hostDeviceId: 'hk-gw',
+    })
+    const proxyBot = makeScenarioBot({ id: 'bot:scn_proxy', name: 'Proxy Ops', hostDeviceId: 'hk-gw' })
+    const archivedNasBot = makeScenarioBot({ id: 'bot:scn_nas', name: 'NAS 管家', hostDeviceId: 'hk-gw', archived: true })
+    const allBots = [starhiveBot, proxyBot, archivedNasBot]
+
+    const starhiveSubtasks = filterBotDispatchedSubtasks(board, starhiveBot, allBots)
+    const proxySubtasks = filterBotDispatchedSubtasks(board, proxyBot, allBots)
+    expect(starhiveSubtasks.tasks.map(t => t.chatId)).toEqual(['t-other-bot', 't-manual'])
+    expect(proxySubtasks.tasks.map(t => t.chatId)).toEqual(['t-own'])
+
+    const dev = makeDevice({ deviceId: 'hk-gw', hostname: 'hk-gw', status: 'online' })
+    const baseSummary = (hostId: string, title: string, counts: ReturnType<typeof summarizeBotBoardCounts>): HostAgentSummary => ({
+      hostId,
+      scope: { kind: 'device' },
+      title,
+      turnState: 'idle',
+      modelSelection: {},
+      ...counts,
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      compression: {
+        estimatedTokens: 0, softBudgetTokens: 80000, hardBudgetTokens: 120000,
+        compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0,
+      },
+      lastSeq: 1,
+      updatedAt: '2026-12-09T09:00:00Z',
+    })
+    const queue = selectSidebarBotQueue({
+      bots: allBots,
+      devices: [dev],
+      summaries: {
+        [STARHIVE_BOT_ID]: baseSummary(STARHIVE_BOT_ID, 'Starhive', summarizeBotBoardCounts(starhiveSubtasks)),
+        [proxyBot.id]: baseSummary(proxyBot.id, proxyBot.name, summarizeBotBoardCounts(proxySubtasks)),
+      },
+      active: null,
+    })
+    expect(queue.pinnedStarhive?.managedTaskCount).toBe(starhiveSubtasks.tasks.length)
+    expect(queue.pinnedStarhive?.runningTaskCount).toBe(1)
+    expect(queue.scenarios[0]?.managedTaskCount).toBe(proxySubtasks.tasks.length)
+    expect(queue.scenarios[0]?.runningTaskCount).toBe(1)
   })
 
   it('BotWorkspaceRightPane 对齐三栏结构：展示子任务状态、支持跳转/拍板/折叠与留空主展示区', () => {

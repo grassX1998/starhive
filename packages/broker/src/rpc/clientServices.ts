@@ -1,20 +1,9 @@
 import { join } from 'node:path'
 
 import {
-  hasChatLazyV1,
-  hasEnginesV2,
-  hasScmV1,
-  hasSubtasksV1,
-  hasTasksV1,
-  isEnginePlatform,
-  normalizePlatform,
-  projectEnginesForNegotiated,
-  type BrokerEvtBody,
-  type BrokerEvtOp,
-  type BrokerFeature,
-  type BrokerReqBody,
-  type BrokerReqOp,
-  type BrokerResBody,
+  hasChatLazyV1, hasEnginesV2, hasScmV1, hasSubtasksV1, hasTasksV1, hostBotIdForDevice,
+  isEnginePlatform, normalizePlatform, projectEnginesForNegotiated,
+  type BrokerEvtBody, type BrokerEvtOp, type BrokerFeature, type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
 } from '@starhive/protocol'
 
 import { createAgentConfigManager, type AgentConfigManager } from '../agentConfig/index.js'
@@ -637,6 +626,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
     getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
+    hostBotId: hostBotIdForDevice(credentials.deviceId), listActiveScenarioBotIds: () => botManagerRef?.listActiveScenarioBotIds() ?? new Set<string>(),
     onIdleReview: () => botManagerRef?.runDeviceHostSessionReview().catch(err => logger.warn(`host idle sessionReview failed: ${String(err)}`)),
   })
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null

@@ -511,11 +511,9 @@ export class BotManager {
   dispose(): void { this.flowEngine?.stop(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
-  listHostedBots(): BotDefinition[] {
-    return this.deps.registry
-      .listBots({ includeBuiltinHosts: true, includeArchived: false })
-      .filter(bot => bot.hostDeviceId === this.deps.selfDeviceId)
-  }
+  listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeBuiltinHosts: true, includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }
+  /** 列出全集群所有活跃（未归档）Scenario Bot ID 集合，供任务归属聚合过滤复用。 */
+  listActiveScenarioBotIds(): ReadonlySet<string> { return new Set(this.deps.registry.listBots({ includeBuiltinHosts: false, includeArchived: false }).filter(b => b.kind === 'scenario').map(b => b.id)) }
 
   /** 解析并校验某个 Bot 是否由当前节点托管。 */
   requireHostedBot(botId: string): BotDefinition {

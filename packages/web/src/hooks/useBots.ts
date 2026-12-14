@@ -1,5 +1,8 @@
 import {
-  countRunningHostAgentTasks,
+  filterBotOwnedSubtasks,
+  inferBotKindFromId,
+  listActiveScenarioBotIdsFromBots,
+  summarizeBotBoardCounts,
   type BotDefinition,
   type BotTagsPutRequest,
   type BotTagsRecord,
@@ -36,6 +39,8 @@ export function useBots(
   connectionOpen: boolean,
 ): UseBotsResult {
   const [bots, setBots] = useState<BotDefinition[]>([])
+  const botsRef = useRef<BotDefinition[]>([])
+  botsRef.current = bots
   const [tags, setTags] = useState<BotTagsRecord>(EMPTY_TAGS)
   const [summaries, setSummaries] = useState<Record<string, HostAgentSummary>>({})
   const [offlineBotIds, setOfflineBotIds] = useState<ReadonlySet<string>>(() => new Set())
@@ -146,20 +151,21 @@ export function useBots(
           setSummaries(prev => {
             const cur = prev[botId]
             if (cur === undefined) return prev
-            const decisionChatIds = new Set(streamEv.board.pendingDecisions.map(d => d.chatId))
-            const unconfirmedTasksCount = (streamEv.board.pendingTaskConfirmations ?? []).filter(
-              c =>
-                c.state === 'pending' &&
-                !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
-            ).length
+            const knownBots = botsRef.current
+            const matchedBot = knownBots.find(b => b.id === botId)
+            const scoped = filterBotOwnedSubtasks(streamEv.board, {
+              botId,
+              botKind: matchedBot?.kind ?? inferBotKindFromId(botId),
+              ...(knownBots.length > 0
+                ? { listActiveScenarioBotIds: () => listActiveScenarioBotIdsFromBots(knownBots) }
+                : {}),
+            })
+            const counts = summarizeBotBoardCounts(scoped)
             return {
               ...prev,
               [botId]: {
                 ...cur,
-                activeTasksCount: streamEv.board.activeTasks.length,
-                runningTasksCount: countRunningHostAgentTasks(streamEv.board.activeTasks),
-                pendingDecisionsCount: streamEv.board.pendingDecisions.length,
-                unconfirmedTasksCount,
+                ...counts,
                 pendingProposalsCount: streamEv.board.pendingProposalsCount,
                 enabledCronsCount: streamEv.board.enabledCronsCount,
               },

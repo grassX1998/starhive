@@ -1,0 +1,122 @@
+import {
+  STARHIVE_BOT_ID,
+  parseHostBotDeviceId,
+  type BotDefinition,
+  type BotKind,
+} from './bot.js'
+import type { HostAgentTaskConfirmation } from './hostAgentConfirmations.js'
+import {
+  countRunningHostAgentTasks,
+  type HostAgentPendingDecision,
+  type HostAgentStateBoard,
+  type HostAgentTaskDigest,
+} from './hostAgentCore.js'
+import type { TaskOrchestratorRef } from './hostAgentShared.js'
+
+export interface BotTaskOwnershipFilter {
+  botId: string
+  botKind: BotKind
+  /** 返回当前活跃（未归档）Scenario Bot ID 集合；用于排除活跃 Scenario Bot 任务并将已归档 Bot 残留任务回落至兜底 Bot。 */
+  listActiveScenarioBotIds?: () => ReadonlySet<string>
+}
+
+export interface BotScopedSubtasks {
+  tasks: readonly HostAgentTaskDigest[]
+  decisions: readonly HostAgentPendingDecision[]
+  confirmations: readonly HostAgentTaskConfirmation[]
+}
+
+export interface BotBoardTaskCounts {
+  activeTasksCount: number
+  runningTasksCount: number
+  pendingDecisionsCount: number
+  unconfirmedTasksCount: number
+}
+
+/** 从 Bot 注册表快照提取所有活跃（未归档）Scenario Bot 的 ID 集合。 */
+export function listActiveScenarioBotIdsFromBots(
+  bots: readonly Pick<BotDefinition, 'id' | 'kind' | 'archived'>[],
+): ReadonlySet<string> {
+  const ids = new Set<string>()
+  for (const bot of bots) {
+    if (bot.kind === 'scenario' && bot.archived !== true) {
+      ids.add(bot.id)
+    }
+  }
+  return ids
+}
+
+/** 根据规范 Bot ID 前缀推导 BotKind（供仅有 botId 的场景复用统一归属逻辑）。 */
+export function inferBotKindFromId(botId: string): BotKind {
+  if (botId === STARHIVE_BOT_ID) return 'starhive'
+  if (parseHostBotDeviceId(botId) !== null) return 'host'
+  return 'scenario'
+}
+
+/**
+ * 统一判定任务是否归属于指定 Bot（供后端 stateBoard/summary 聚合与前端左侧卡片、右侧「子任务」面板共用）：
+ * - `scenario` Bot：严格仅匹配 `orchestrator.botId === filter.botId`；
+ * - `starhive`（`bot:starhive`）：匹配自身、无 `botId` 的遗留/手动任务、`bot:host:*` 单机 Host 派发任务，
+ *   以及原归属已归档（非活跃）Scenario Bot 的残留兜底任务；严格排除所有活跃 Scenario Bot 的任务；
+ * - `host`（`bot:host:<deviceId>`）：匹配自身、无 `botId` 的本机遗留/手动任务以及已归档 Scenario Bot 残留任务；
+ *   严格排除所有活跃 Scenario Bot 与 `bot:starhive` 派发的任务，避免重复计数。
+ */
+export function isTaskOwnedByBot(
+  orchestrator: TaskOrchestratorRef | undefined,
+  filter: BotTaskOwnershipFilter,
+): boolean {
+  const ownerBotId = orchestrator?.botId?.trim() || undefined
+  if (filter.botKind === 'starhive' || filter.botId === STARHIVE_BOT_ID) {
+    if (ownerBotId === undefined || ownerBotId === STARHIVE_BOT_ID) return true
+    if (parseHostBotDeviceId(ownerBotId) !== null) return true
+    if (filter.listActiveScenarioBotIds !== undefined) {
+      return !filter.listActiveScenarioBotIds().has(ownerBotId)
+    }
+    return false
+  }
+  if (filter.botKind === 'host' || parseHostBotDeviceId(filter.botId) !== null) {
+    if (ownerBotId === undefined || ownerBotId === filter.botId) return true
+    if (ownerBotId === STARHIVE_BOT_ID) return false
+    if (parseHostBotDeviceId(ownerBotId) !== null) return ownerBotId === filter.botId
+    if (filter.listActiveScenarioBotIds !== undefined) {
+      return !filter.listActiveScenarioBotIds().has(ownerBotId)
+    }
+    return false
+  }
+  return ownerBotId === filter.botId
+}
+
+/**
+ * 按统一 Bot 任务归属规则从状态板筛选归属当前 Bot 的子任务，
+ * 并同步过滤关联的待决策项与待确认项。
+ */
+export function filterBotOwnedSubtasks(
+  board: HostAgentStateBoard | null,
+  filter: BotTaskOwnershipFilter,
+): BotScopedSubtasks {
+  if (board === null) return { tasks: [], decisions: [], confirmations: [] }
+  const tasks = board.activeTasks.filter(task => isTaskOwnedByBot(task.orchestrator, filter))
+  if (tasks.length === 0) return { tasks: [], decisions: [], confirmations: [] }
+  const chatIds = new Set(tasks.map(task => task.chatId))
+  const decisions = board.pendingDecisions.filter(d => chatIds.has(d.chatId))
+  const confirmations = (board.pendingTaskConfirmations ?? []).filter(c =>
+    chatIds.has(c.taskRef.chatId),
+  )
+  return { tasks, decisions, confirmations }
+}
+
+/** 按同一份已过滤的子任务切片统计左侧卡片徽标与状态摘要所需的 4 项任务计数。 */
+export function summarizeBotBoardCounts(slice: BotScopedSubtasks): BotBoardTaskCounts {
+  const decisionChatIds = new Set(slice.decisions.map(d => d.chatId))
+  const unconfirmedTasksCount = slice.confirmations.filter(
+    c =>
+      c.state === 'pending' &&
+      !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
+  ).length
+  return {
+    activeTasksCount: slice.tasks.length,
+    runningTasksCount: countRunningHostAgentTasks(slice.tasks),
+    pendingDecisionsCount: slice.decisions.length,
+    unconfirmedTasksCount,
+  }
+}
