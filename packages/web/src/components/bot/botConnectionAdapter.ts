@@ -110,6 +110,31 @@ export function createBotConnectionAdapter(
     toggleCron: (_deviceId, jobId, enabled) => botClient.toggleCron(botId, jobId, enabled),
     deleteCron: (_deviceId, jobId) => botClient.deleteCron(botId, jobId),
     runCronNow: (_deviceId, jobId) => botClient.runCronNow(botId, jobId),
+    listTriggers: (_deviceId, options) =>
+      typeof botClient.listTriggers === 'function'
+        ? botClient.listTriggers(
+            botId,
+            options !== undefined
+              ? {
+                  ...(options.status !== undefined ? { status: options.status } : {}),
+                  ...(options.chatId !== undefined ? { chatId: options.chatId } : {}),
+                  ...(options.ownerChatId !== undefined ? { ownerChatId: options.ownerChatId } : {}),
+                  ...(options.category !== undefined ? { category: options.category } : {}),
+                  ...(options.limit !== undefined ? { limit: options.limit } : {}),
+                }
+              : undefined,
+          )
+        : Promise.resolve({ triggers: [], recentRuns: [] }),
+    cancelTrigger: (_deviceId, input) =>
+      typeof botClient.cancelTrigger === 'function'
+        ? botClient.cancelTrigger(botId, {
+            ...(input.triggerId !== undefined ? { triggerId: input.triggerId } : {}),
+            ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+            ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
+            ...(input.category !== undefined ? { category: input.category } : {}),
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          })
+        : Promise.resolve({ cancelledIds: [] }),
   }
 
   return new Proxy(connection, {
