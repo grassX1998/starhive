@@ -15,7 +15,8 @@ import type { GitExecOptions } from './worktreeOps.js'
 export interface GitLocalOpsDeps {
   home: string
   platform: NodeJS.Platform
-  resolveRoot: (input: string) => string
+  resolveRoot: (input: string, opts?: { forbidAncestors?: boolean }) => Promise<string>
+  assertPathAllowed: (target: string, opts?: { forbidAncestors?: boolean }) => Promise<void>
   resolveRepoTopLevel: (root: string) => Promise<string>
   resolveRepoLockKey: (root: string) => Promise<string>
   serialize: <T>(root: string, task: () => Promise<T>) => Promise<T>
@@ -93,7 +94,7 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
    * 若目录本身无 `.git` 但外层命中 `$HOME`，视为非 Git 目录以免误将家目录当代码仓。
    */
   async function inspectDirectory(projectPathInput: string): Promise<GitDirectoryInspection> {
-    const projectPath = deps.resolveRoot(projectPathInput)
+    const projectPath = await deps.resolveRoot(projectPathInput)
     const dirInfo = await stat(projectPath).catch(() => null)
     const exists = dirInfo !== null && dirInfo.isDirectory()
     const gitInstalled = await deps.isGitInstalled()
@@ -130,6 +131,7 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
     }
 
     const repoRoot = resolve(rawTop)
+    await deps.assertPathAllowed(repoRoot)
     const normProject = normalizeForCompare(projectPath, deps.platform)
     const normRepo = normalizeForCompare(repoRoot, deps.platform)
     const normHome = normalizeForCompare(deps.home, deps.platform)
@@ -184,7 +186,7 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
    * 显式用户触发的 `git init`（支持可选首个空提交，供 `non-git` 或 `git-empty` 升级）。
    */
   async function initProject(input: GitInitProjectInput): Promise<GitInitProjectResult> {
-    const projectPath = deps.resolveRoot(input.projectPath)
+    const projectPath = await deps.resolveRoot(input.projectPath, { forbidAncestors: true })
     const dirInfo = await stat(projectPath).catch(() => null)
     if (dirInfo === null || !dirInfo.isDirectory()) {
       throw new GitError('NOT_FOUND', `项目目录不存在：${projectPath}`)
@@ -219,6 +221,7 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
         initialized = true
       } else {
         repoRoot = current.repoRoot ?? projectPath
+        await deps.assertPathAllowed(repoRoot, { forbidAncestors: true })
         defaultBranch = current.defaultBranch ?? branch
       }
 
@@ -278,9 +281,9 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
     if (!isValidGitRefName(input.branch) || !isValidGitRefName(input.baseBranch)) {
       throw new GitError('BAD_REQUEST', '非法分支名')
     }
-    const repoRoot = await deps.resolveRepoTopLevel(deps.resolveRoot(input.repoRoot))
+    const repoRoot = await deps.resolveRepoTopLevel(await deps.resolveRoot(input.repoRoot))
     const lockKey = await deps.resolveRepoLockKey(repoRoot)
-    const worktreePath = deps.resolveRoot(input.worktreePath)
+    const worktreePath = await deps.resolveRoot(input.worktreePath)
     const strategy: TaskLocalMergeStrategy = input.strategy ?? 'ff-only'
 
     return deps.serialize(lockKey, async () => {
