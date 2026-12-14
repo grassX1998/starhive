@@ -15,7 +15,7 @@ import {
 } from './cli/args.js'
 import { enrollDevice, updateGatewayUrl } from './enroll.js'
 import { createBroker } from './index.js'
-import { createConsoleLogger, type Logger } from './log.js'
+import { createConsoleLogger, installStdioErrorGuards, type Logger } from './log.js'
 import { sendControlCommand } from './mesh/controlSocket.js'
 import { atomicWriteFileSync } from './shared/atomicFs.js'
 import { repairStarhiveSystemdUserUnits } from './shared/systemdUserUnitFix.js'
@@ -629,6 +629,7 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
+  installStdioErrorGuards()
   void main(process.argv.slice(2)).then(
     code => {
       process.exitCode = code

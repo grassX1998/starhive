@@ -13,7 +13,13 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { parseArgs, USAGE, type LauncherOptions } from './cli'
-import { killGroup, openChildStdio, sleep } from './processControl'
+import {
+  installStdioErrorGuards,
+  killGroup,
+  openChildStdio,
+  safeWriteStderr,
+  sleep,
+} from './processControl'
 import { runRollbackHook } from './rollbackHook'
 import {
   allocateGen,
@@ -81,12 +87,12 @@ export class Launcher {
       mkdirSync(stateDir(this.root), { recursive: true })
       appendFileSync(updateLogPath(this.root), line)
     } catch (error) {
-      process.stderr.write(`[starhive-launcher] cannot write update log: ${String(error)}\n`)
+      safeWriteStderr(`[starhive-launcher] cannot write update log: ${String(error)}\n`)
     }
   }
 
   private warn(message: string): void {
-    process.stderr.write(`[starhive-launcher] ${message}\n`)
+    safeWriteStderr(`[starhive-launcher] ${message}\n`)
   }
 
   /** Report a fatal startup/event-loop error (public: used by the entrypoint). */
@@ -611,11 +617,12 @@ function isMainModule(): boolean {
 }
 
 if (isMainModule()) {
+  installStdioErrorGuards()
   const parsed = (() => {
     try {
       return parseArgs(process.argv.slice(2))
     } catch (error) {
-      process.stderr.write(`[starhive-launcher] ${(error as Error).message}\n\n${USAGE}`)
+      safeWriteStderr(`[starhive-launcher] ${(error as Error).message}\n\n${USAGE}`)
       process.exit(2)
     }
   })()

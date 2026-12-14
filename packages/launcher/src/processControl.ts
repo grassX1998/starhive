@@ -1,6 +1,11 @@
 import { execFileSync, type StdioOptions } from 'node:child_process'
-import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync } from 'node:fs'
 import path from 'node:path'
+
+/** Windows 下 launcher 接管子进程 stdout/stderr 的默认日志文件名（位于 `<root>/state/`）。 */
+export const WINDOWS_BROKER_LOG_FILE = 'broker-task.log'
+/** Windows 下单日志文件超过该阈值（10 MiB）时尝试轮转至 `.1`。 */
+export const WINDOWS_LOG_ROTATE_BYTES = 10 * 1024 * 1024
 
 export interface ChildIdentity {
   /** 系统启动标识：Linux boot_id；darwin `sysctl kern.boottime` 的 sec。 */
@@ -258,21 +263,36 @@ export function matchesWindowsChildCommandLine(cmdline: string, root: string): b
 /**
  * 为 launcher 子进程准备 stdio 配置：
  * - POSIX（systemd / launchd）：保持 `['ignore', 'inherit', 'inherit', 'ipc']` 由宿主服务管理器接管日志；
- * - Windows（计划任务无控制台句柄）：`detached: true` + `inherit` 会导致 `main.mjs` 启动即退出 1，
- *   改为追加写入 `<root>/state/broker.log`，打开失败时安全降级为 `'ignore'`。
+ * - Windows（计划任务隐藏 wscript 启动无控制台句柄）：`detached: true` + `inherit` 会导致 `main.mjs`
+ *   启动即退出 1，改为追加写入 `<root>/state/broker-task.log`（超阈值时 best-effort 轮转至 `.1`），
+ *   打开失败时安全降级为 `'ignore'`。
  */
 export function openChildStdio(
   root: string,
   onError?: (error: unknown) => void,
+  options?: { rotateBytes?: number; renameSyncImpl?: typeof renameSync },
 ): { stdio: StdioOptions; close: () => void } {
   if (!isWindowsProcessModel()) {
     return { stdio: ['ignore', 'inherit', 'inherit', 'ipc'], close: () => {} }
   }
   const statePath = path.join(path.resolve(root), 'state')
+  const logPath = path.join(statePath, WINDOWS_BROKER_LOG_FILE)
+  const rotateBytes = options?.rotateBytes ?? WINDOWS_LOG_ROTATE_BYTES
+  const renameImpl = options?.renameSyncImpl ?? renameSync
   let fd: number | null = null
   try {
     mkdirSync(statePath, { recursive: true })
-    fd = openSync(path.join(statePath, 'broker.log'), 'a')
+    if (rotateBytes > 0) {
+      try {
+        const size = statSync(logPath).size
+        if (size >= rotateBytes) {
+          renameImpl(logPath, `${logPath}.1`)
+        }
+      } catch {
+        // 日志尚不存在或被父进程重定向句柄占用无法重命名时忽略，继续追加写入
+      }
+    }
+    fd = openSync(logPath, 'a')
     return {
       stdio: ['ignore', fd, fd, 'ipc'],
       close: () => {
@@ -289,6 +309,32 @@ export function openChildStdio(
   } catch (error) {
     onError?.(error)
     return { stdio: ['ignore', 'ignore', 'ignore', 'ipc'], close: () => {} }
+  }
+}
+
+const BENIGN_STDIO_ERROR_CODES = new Set(['EPIPE', 'EBADF', 'EOF', 'EINVAL', 'ENXIO'])
+
+/**
+ * 在 Windows 无控制台隐藏启动场景下，忽略 stdout/stderr 因无效句柄触发的流错误，
+ * 避免日志输出反向引发未捕获异常导致进程崩溃。
+ */
+export function installStdioErrorGuards(
+  stdout: NodeJS.WriteStream = process.stdout,
+  stderr: NodeJS.WriteStream = process.stderr,
+): void {
+  const onStdioError = (error: NodeJS.ErrnoException): void => {
+    if (error.code !== undefined && BENIGN_STDIO_ERROR_CODES.has(error.code)) return
+  }
+  stdout.on('error', onStdioError)
+  stderr.on('error', onStdioError)
+}
+
+/** 安全写入 stderr，吞掉隐藏无控制台场景下的无效句柄错误。 */
+export function safeWriteStderr(message: string): void {
+  try {
+    process.stderr.write(message)
+  } catch {
+    // ignore broken/invalid stdio handle
   }
 }
 

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -15,12 +16,14 @@ vi.mock('node:child_process', () => ({
 import {
   captureChildIdentity,
   inspectWindowsChildOwnership,
+  installStdioErrorGuards,
   isOurChild,
   killGroup,
   matchesWindowsChildCommandLine,
   openChildStdio,
   readChildIdentity,
   resetProcessControlCacheForTests,
+  WINDOWS_BROKER_LOG_FILE,
 } from './processControl.js'
 import { childPidFilePath, killStaleChild } from './staleChild.js'
 import { atomicWriteFile, renameWithWinRetrySync } from './txn.js'
@@ -139,7 +142,7 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
     )
   })
 
-  it('openChildStdio redirects stdout/stderr to state/broker.log on Windows and falls back to ignore on open error', () => {
+  it('openChildStdio redirects stdout/stderr to state/broker-task.log on Windows, rotates best-effort, and falls back to ignore on error', () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'starhive-launcher-stdio-'))
     try {
       process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'linux'
@@ -148,6 +151,7 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
       posix.close()
 
       process.env.STARHIVE_LAUNCHER_PROC_PLATFORM = 'win32'
+      const logPath = path.join(tmp, 'state', WINDOWS_BROKER_LOG_FILE)
       const win = openChildStdio(tmp)
       expect(Array.isArray(win.stdio)).toBe(true)
       const tuple = win.stdio as unknown[]
@@ -155,8 +159,29 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
       expect(typeof tuple[1]).toBe('number')
       expect(tuple[2]).toBe(tuple[1])
       expect(tuple[3]).toBe('ipc')
-      expect(existsSync(path.join(tmp, 'state', 'broker.log'))).toBe(true)
+      expect(existsSync(logPath)).toBe(true)
       win.close()
+      win.close() // 幂等关闭
+
+      // 超阈值时轮转至 .1
+      writeFileSync(logPath, '0123456789abcdef')
+      const rotated = openChildStdio(tmp, undefined, { rotateBytes: 8 })
+      expect(existsSync(`${logPath}.1`)).toBe(true)
+      expect(readFileSync(`${logPath}.1`, 'utf8')).toBe('0123456789abcdef')
+      expect(readFileSync(logPath, 'utf8')).toBe('')
+      rotated.close()
+
+      // 轮转因 EBUSY 失败时安全忽略并继续追加打开
+      writeFileSync(logPath, 'keep-existing-content')
+      const locked = openChildStdio(tmp, undefined, {
+        rotateBytes: 4,
+        renameSyncImpl: () => {
+          throw Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+        },
+      })
+      expect(typeof (locked.stdio as unknown[])[1]).toBe('number')
+      expect(readFileSync(logPath, 'utf8')).toBe('keep-existing-content')
+      locked.close()
 
       const blockedRoot = path.join(tmp, 'blocked')
       writeFileSync(blockedRoot, 'not-a-dir')
@@ -168,6 +193,14 @@ describe('processControl Windows bootId 缓存、合并查询与路径边界校�
     } finally {
       rmSync(tmp, { recursive: true, force: true })
     }
+  })
+
+  it('installStdioErrorGuards absorbs invalid-handle EPIPE/EBADF errors on stdout and stderr', () => {
+    const fakeStdout = new EventEmitter() as unknown as NodeJS.WriteStream
+    const fakeStderr = new EventEmitter() as unknown as NodeJS.WriteStream
+    installStdioErrorGuards(fakeStdout, fakeStderr)
+    expect(() => fakeStdout.emit('error', Object.assign(new Error('broken pipe'), { code: 'EPIPE' }))).not.toThrow()
+    expect(() => fakeStderr.emit('error', Object.assign(new Error('bad fd'), { code: 'EBADF' }))).not.toThrow()
   })
 
   it('Windows captureChildIdentity caps retries at 2 and inspectWindowsChildOwnership distinguishes ours/not_ours/unknown', () => {

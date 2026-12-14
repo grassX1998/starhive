@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  brokerTaskLogPath,
   brokerTaskVbsPath,
   buildHiddenLaunchVbs,
   buildHiddenTaskArgument,
@@ -12,6 +13,7 @@ import {
   escapeVbsString,
   hasReliableKeepAliveSettings,
   isAlreadyHiddenTaskAction,
+  ptyHostTaskLogPath,
   ptyHostTaskVbsPath,
   repairStarhiveWindowsScheduledTasks,
   TARGET_TASK_RESTART_COUNT,
@@ -66,7 +68,11 @@ describe('scheduledTaskFix', () => {
       exe: 'C:\\Users\\张三\\AppData\\Local\\starhive-broker2\\runtime\\node.exe',
       args: '"C:\\Users\\张三\\AppData\\Local\\starhive-broker2\\launcher\\launcher.mjs" --root "C:\\Users\\张三\\AppData\\Local\\starhive-broker2" -- run --zero-hub',
       workingDirectory: 'C:\\Users\\张三\\AppData\\Local\\starhive-broker2',
+      logPath: 'C:\\Users\\张三\\AppData\\Local\\starhive-broker2\\state\\broker-task.log',
     })
+    expect(script).toContain('ExpandEnvironmentStrings("%ComSpec%")')
+    expect(script).toContain('/d /s /c')
+    expect(script).toContain('>> ""C:\\Users\\张三\\AppData\\Local\\starhive-broker2\\state\\broker-task.log"" 2>&1')
     expect(script).toContain('shell.Run(')
     expect(script).toContain(', 0, True)')
     expect(script).toContain('WScript.Quit exitCode')
@@ -219,13 +225,20 @@ describe('scheduledTaskFix', () => {
       },
     ])
 
-    // Verify UTF-16 LE BOM VBS files on disk
+    // Verify UTF-16 LE BOM VBS files on disk include hidden log redirection
     const brokerVbsBytes = readFileSync(brokerTaskVbsPath(root))
     expect(brokerVbsBytes[0]).toBe(0xff)
     expect(brokerVbsBytes[1]).toBe(0xfe)
     const brokerVbsText = brokerVbsBytes.subarray(2).toString('utf16le')
     expect(brokerVbsText).toContain('launcher.mjs')
+    expect(brokerVbsText).toContain(brokerTaskLogPath(root))
+    expect(brokerVbsText).toContain('/d /s /c')
     expect(brokerVbsText).toContain(', 0, True)')
+
+    const ptyVbsText = readFileSync(ptyHostTaskVbsPath(root)).subarray(2).toString('utf16le')
+    expect(ptyVbsText).toContain('pty-host')
+    expect(ptyVbsText).toContain(ptyHostTaskLogPath(root))
+    expect(ptyVbsText).toContain(', 0, True)')
 
     // Second run with already-migrated tasks and reliable settings should be completely idempotent
     const runPowerShellSecond = vi.fn(async () =>
@@ -300,11 +313,76 @@ describe('scheduledTaskFix', () => {
     expect(failingRes).toEqual({ migrated: [], vbsUpdated: [], skipped: [] })
   })
 
-  it('install-win.ps1 registers hidden wscript scheduled tasks with UTF-16 LE VBS wrappers and keep-alive settings', () => {
+  it('idempotently upgrades 0.86.0 VBS wrappers without log redirection even when tasks are already migrated', async () => {
+    const root = makeTempRoot()
+    mkdirSync(join(root, 'state'), { recursive: true })
+    // 模拟 0.86.0 已迁移节点：计划任务已是 wscript.exe，但 .vbs 无日志重定向
+    const legacyBrokerVbs = buildHiddenLaunchVbs({
+      exe: join(root, 'runtime', 'node.exe'),
+      args: `"${join(root, 'launcher', 'launcher.mjs')}" --root "${root}" -- run --zero-hub`,
+      workingDirectory: root,
+    })
+    const legacyPtyVbs = buildHiddenLaunchVbs({
+      exe: join(root, 'runtime', 'node.exe'),
+      args: `"${join(root, 'current', 'main.mjs')}" pty-host --root "${root}"`,
+      workingDirectory: root,
+    })
+    writeFileSync(brokerTaskVbsPath(root), encodeUtf16LeWithBom(legacyBrokerVbs))
+    writeFileSync(ptyHostTaskVbsPath(root), encodeUtf16LeWithBom(legacyPtyVbs))
+
+    const runPowerShell = vi.fn(async () =>
+      JSON.stringify([
+        {
+          name: WINDOWS_BROKER_TASK_NAME,
+          exists: true,
+          execute: 'C:\\Windows\\System32\\wscript.exe',
+          arguments: buildHiddenTaskArgument(brokerTaskVbsPath(root)),
+          workingDirectory: root,
+          hasEnabledLogonTrigger: true,
+          settings: RELIABLE_SETTINGS,
+        },
+        {
+          name: WINDOWS_PTY_HOST_TASK_NAME,
+          exists: true,
+          execute: 'C:\\Windows\\System32\\wscript.exe',
+          arguments: buildHiddenTaskArgument(ptyHostTaskVbsPath(root)),
+          workingDirectory: root,
+          hasEnabledLogonTrigger: true,
+          settings: RELIABLE_SETTINGS,
+        },
+      ]),
+    )
+
+    const first = await repairStarhiveWindowsScheduledTasks({
+      root,
+      platform: 'win32',
+      runPowerShell,
+    })
+    expect(first.migrated).toEqual([])
+    expect(first.vbsUpdated).toEqual([WINDOWS_BROKER_TASK_NAME, WINDOWS_PTY_HOST_TASK_NAME])
+    expect(runPowerShell).toHaveBeenCalledTimes(1)
+    expect(readFileSync(brokerTaskVbsPath(root)).subarray(2).toString('utf16le')).toContain('broker-task.log')
+    expect(readFileSync(ptyHostTaskVbsPath(root)).subarray(2).toString('utf16le')).toContain('pty-host.log')
+
+    // 再次执行完全幂等
+    const second = await repairStarhiveWindowsScheduledTasks({
+      root,
+      platform: 'win32',
+      runPowerShell,
+    })
+    expect(second.migrated).toEqual([])
+    expect(second.vbsUpdated).toEqual([])
+  })
+
+  it('install-win.ps1 registers hidden wscript scheduled tasks with UTF-16 LE VBS wrappers, log redirection, and keep-alive settings', () => {
     const ps1 = readFileSync(resolve(import.meta.dirname, '../../../../scripts/install-win.ps1'), 'utf8')
     expect(ps1).toContain('Write-HiddenLaunchVbs')
     expect(ps1).toContain('starhive-pty-host.vbs')
     expect(ps1).toContain('starhive-broker.vbs')
+    expect(ps1).toContain('broker-task.log')
+    expect(ps1).toContain('pty-host.log')
+    expect(ps1).toContain('%ComSpec%')
+    expect(ps1).toContain('/d /s /c')
     expect(ps1).toContain('System32\\wscript.exe')
     expect(ps1).toContain('//B //Nologo')
     expect(ps1).toContain('shell.Run(')
