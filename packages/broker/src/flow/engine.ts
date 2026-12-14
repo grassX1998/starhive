@@ -74,7 +74,7 @@ export class ScenarioFlowEngine {
   private readonly now: () => number
   private readonly logger: Logger
   private readonly activeRuns = new Map<string, number>()
-  private readonly nextRunCache = new Map<string, number>()
+  private readonly nextRunCache = new Map<string, { scheduleKey: string; nextDue: number }>()
   private readonly metricHighSince = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
   private started = false
@@ -120,29 +120,36 @@ export class ScenarioFlowEngine {
   async tickSchedule(): Promise<number> {
     const nowMs = this.now()
     let triggered = 0
+    const activeKeys = new Set<string>()
     for (const bot of this.deps.listHostedBots()) {
       for (const flow of this.deps.store.listFlows(bot.id)) {
         if (!flow.enabled || flow.trigger.kind !== 'schedule') continue
         const key = `${bot.id}::${flow.id}`
-        let nextDue = this.nextRunCache.get(key)
+        activeKeys.add(key)
+        const scheduleKey = `${flow.trigger.expr}\0${flow.trigger.timezone ?? ''}`
+        const cached = this.nextRunCache.get(key)
+        let nextDue = cached?.scheduleKey === scheduleKey ? cached.nextDue : undefined
         if (nextDue === undefined) {
           const base = new Date(flow.lastRunAt ?? nowMs - 60_000)
           const nextIso = computeNextRunAt(flow.trigger.expr, base, flow.trigger.timezone)
           nextDue = nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY
-          this.nextRunCache.set(key, nextDue)
+          this.nextRunCache.set(key, { scheduleKey, nextDue })
         }
         if (nowMs >= nextDue) {
           const nextIso = computeNextRunAt(flow.trigger.expr, new Date(nowMs), flow.trigger.timezone)
-          this.nextRunCache.set(
-            key,
-            nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY,
-          )
+          this.nextRunCache.set(key, {
+            scheduleKey,
+            nextDue: nextIso !== null ? Date.parse(nextIso) : Number.POSITIVE_INFINITY,
+          })
           triggered += 1
           void this.executeFlow(bot.id, flow.id, 'schedule').catch(err => {
             this.logger.warn(`flow schedule run failed (${bot.id}/${flow.id}): ${String(err)}`)
           })
         }
       }
+    }
+    for (const key of this.nextRunCache.keys()) {
+      if (!activeKeys.has(key)) this.nextRunCache.delete(key)
     }
     return triggered
   }

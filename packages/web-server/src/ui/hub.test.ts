@@ -186,6 +186,31 @@ describe('MeshUiHub protocol feature gates & events', () => {
     hub.close()
   })
 
+  it('filters hostAgent.event turn_retrying for UI clients lacking hostAgent.retry.v1', () => {
+    const hub = new MeshUiHub({ router: makeRouter(), logger: silentLogger, pingIntervalMs: 0 })
+    const wsNew = new FakeWebSocket()
+    const wsOld = new FakeWebSocket()
+    hub.attach(wsNew as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.retry.v1'])
+    hub.attach(wsOld as unknown as WebSocket, ['chat.v3', 'tasks.v1', 'hostAgent.v1'])
+
+    hub.hostAgentEvent('dev-1', {
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: {
+        type: 'turn_retrying',
+        attempt: 1,
+        maxRetries: 2,
+        delayMs: 1000,
+        message: 'HTTP 503',
+        discardChars: 0,
+      },
+    })
+
+    expect(wsNew.sent).toHaveLength(1)
+    expect(wsOld.sent).toHaveLength(0)
+    hub.close()
+  })
+
   it('rejects hostAgent queue requests from UI or devices lacking hostAgent.queue.v1', async () => {
     const router = makeRouter({
       hasFeature: (_id, feature) =>

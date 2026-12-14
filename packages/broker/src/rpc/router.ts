@@ -6,7 +6,7 @@ import {
   hasEnginesV2,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1,
+  hasHostAgentRemoteV1, hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasScmV1,
@@ -636,6 +636,7 @@ export async function dispatchBrokerRequest(
         if (!ctx.hostAgent || !hasHostAgentV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.v1 negotiation`)
         if (isHostAgentRemoteOp(frame.op) && !hasHostAgentRemoteV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.remote.v1 negotiation`)
         if (isHostAgentQueueV1Request(frame.op, frame.body) && !hasHostAgentQueueV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.queue.v1 negotiation`)
+        if (frame.op === 'hostAgent.retry' && !hasHostAgentRetryV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires hostAgent.retry.v1 negotiation`)
         const res = isHostAgentRemoteOp(frame.op)
           ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, { ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}), negotiated: ctx.negotiated })
           : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
