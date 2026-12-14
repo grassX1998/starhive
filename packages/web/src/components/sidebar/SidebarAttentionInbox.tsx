@@ -13,6 +13,7 @@ import { KIND_LABEL, basename } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
 import { Icon } from '../../icons'
 import { writeChatSeenSeq } from '../chat/chatCache'
+import { formatMissionBadge } from '../chat/MissionBoard'
 import {
   DEFAULT_ATTENTION_INBOX_RATIO,
   MAX_ATTENTION_INBOX_RATIO,
@@ -171,12 +172,18 @@ export function SidebarAttentionInbox({
       const projectLabel = item.duplicateProject
         ? `${item.projectName}@${item.device.hostname}`
         : item.projectName
+      const missionBadge =
+        item.chat.taskKind === 'orchestrator' && item.chat.missionProgress !== undefined
+          ? formatMissionBadge(item.chat.missionProgress)
+          : null
       const pillText =
-        item.attentionKind === 'waiting'
-          ? '待审批'
-          : item.attentionKind === 'ci_failed'
-            ? 'CI✕'
-            : '子任务待处理'
+        missionBadge !== null
+          ? missionBadge.label
+          : item.attentionKind === 'waiting'
+            ? '待审批'
+            : item.attentionKind === 'ci_failed'
+              ? 'CI✕'
+              : '子任务待处理'
       const activate = (): void => {
         if (item.chat.lastSeq > 0) writeChatSeenSeq(item.chat.chatId, item.chat.lastSeq)
         if (onActivateProjectChat !== undefined) {
@@ -205,7 +212,8 @@ export function SidebarAttentionInbox({
             <Icon name={item.chat.engine} className="ainbox-ico" />
             <span className="ainbox-title">{title}</span>
             <span
-              className={`ainbox-pill ${item.attentionKind === 'ci_failed' ? 'err' : 'warn'}`}
+              className={`ainbox-pill ${missionBadge?.tone === 'err' || item.attentionKind === 'ci_failed' ? 'err' : 'warn'}`}
+              data-testid={missionBadge !== null ? `sidebar-mission-badge-${item.chat.chatId}` : undefined}
             >
               {pillText}
             </span>
@@ -214,7 +222,10 @@ export function SidebarAttentionInbox({
             <span>{projectLabel}</span>
             {item.chat.worktree !== undefined ? <code>{item.chat.worktree.branch}</code> : null}
           </div>
-          {canWrite && item.attentionKind === 'waiting' && onQuickApproveChat !== undefined ? (
+          {canWrite &&
+          missionBadge === null &&
+          item.attentionKind === 'waiting' &&
+          onQuickApproveChat !== undefined ? (
             <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
               <button
                 type="button"

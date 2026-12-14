@@ -8,6 +8,7 @@ import type {
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
+import { formatMissionBadge } from '../chat/MissionBoard'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import styles from './HostWorkspace.module.css'
@@ -368,6 +369,18 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </span>
                       ) : null}
                       <span className={styles.pill}>{projName}</span>
+                      {task.missionProgress !== undefined ? (
+                        <span
+                          data-testid={`host-control-mission-badge-${task.chatId}`}
+                          className={`${styles.pill} ${
+                            { err: styles.pillErr, warn: styles.pillWarn, ok: styles.pillOk, run: styles.pillRun, neutral: '' }[
+                              formatMissionBadge(task.missionProgress).tone
+                            ]
+                          }`}
+                        >
+                          {formatMissionBadge(task.missionProgress).label}
+                        </span>
+                      ) : null}
                       <span>{KIND_LABEL[task.engine] ?? task.engine}</span>
                       {task.branch ? (
                         <span className={styles.branchTag} title={task.branch}>

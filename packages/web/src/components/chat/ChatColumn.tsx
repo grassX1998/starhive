@@ -33,6 +33,7 @@ import {
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
+import { MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import {
@@ -515,69 +516,87 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ) : null}
             </div>
           )}
-          <ChatSession
-            ref={sessionRef}
-            key={`${active.chatId}:${active.engine}`}
-            connection={props.connection}
-            {...(parentResolved !== null
-              ? {
-                  subtaskReadOnly: {
-                    parentProjectName: parentResolved.parentProjectName,
-                    goal: parentResolved.link.goal,
-                    ...(openParent === undefined ? {} : { onOpenParent: openParent }),
-                  },
-                }
-              : {})}
-            deviceId={props.deviceId}
-            chatId={active.chatId}
-            engine={active.engine}
-            summary={active}
-            connectionOpen={props.connectionOpen}
-            deviceOnline={online}
-            deviceHome={props.device?.home}
-            attachments={attachments}
-            onClearAttachments={() => setAttachments([])}
-            onRemoveAttachment={index =>
-              setAttachments(current => current.filter((_, cursor) => cursor !== index))
-            }
-            onAttach={attachFromEditor}
-            onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
-            onOpenDiff={props.onOpenDiff}
-            {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
-            {...(props.onOpenChildSession === undefined
-              ? {}
-              : { onOpenChildSession: props.onOpenChildSession })}
-            onOpenTask={target => {
-              const targetKey =
-                target.projectPath !== undefined
-                  ? keyForProject({ deviceId: target.nodeId ?? props.deviceId, path: target.projectPath })
-                  : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
-                      list.some(entry => entry.chatId === target.chatId),
-                    )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
-              if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
-              else props.onPatch({ activeChatId: target.chatId })
-            }}
-            {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
-            onOpenEngineSettings={props.onOpenEngineSettings}
-            onNotice={props.onNotice}
-            mentionFiles={props.listMentionFiles?.() ?? []}
-            sheet={sheet}
-            onSetSheet={setSheet}
-            prefill={prefill}
-            onPrefill={text => {
-              prefillSeq.current += 1
-              setPrefill({ seq: prefillSeq.current, text })
-            }}
-            onSelectChat={(nextChatId, restoredInput) => {
-              pendingActive.current = nextChatId
-              if (restoredInput !== undefined && restoredInput !== '') {
-                prefillSeq.current += 1
-                setPrefill({ seq: prefillSeq.current, text: restoredInput })
+          {active.taskKind === 'orchestrator' ? (
+            <MissionBoard
+              key={`mission:${active.chatId}`}
+              connection={props.connection}
+              connectionOpen={props.connectionOpen}
+              deviceOnline={online}
+              deviceId={props.deviceId}
+              chatId={active.chatId}
+              onOpenStageTask={target => {
+                const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
+                if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
+                else props.onPatch({ activeChatId: target.chatId })
+              }}
+              onMissionChanged={() => { void refreshList(); props.onChatListChanged?.(props.deviceId) }}
+              onNotice={props.onNotice}
+            />
+          ) : (
+            <ChatSession
+              ref={sessionRef}
+              key={`${active.chatId}:${active.engine}`}
+              connection={props.connection}
+              {...(parentResolved !== null
+                ? {
+                    subtaskReadOnly: {
+                      parentProjectName: parentResolved.parentProjectName,
+                      goal: parentResolved.link.goal,
+                      ...(openParent === undefined ? {} : { onOpenParent: openParent }),
+                    },
+                  }
+                : {})}
+              deviceId={props.deviceId}
+              chatId={active.chatId}
+              engine={active.engine}
+              summary={active}
+              connectionOpen={props.connectionOpen}
+              deviceOnline={online}
+              deviceHome={props.device?.home}
+              attachments={attachments}
+              onClearAttachments={() => setAttachments([])}
+              onRemoveAttachment={index =>
+                setAttachments(current => current.filter((_, cursor) => cursor !== index))
               }
-              props.onPatch({ activeChatId: nextChatId })
-              void refreshList()
-            }}
-          />
+              onAttach={attachFromEditor}
+              onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
+              onOpenDiff={props.onOpenDiff}
+              {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
+              {...(props.onOpenChildSession === undefined
+                ? {}
+                : { onOpenChildSession: props.onOpenChildSession })}
+              onOpenTask={target => {
+                const targetKey =
+                  target.projectPath !== undefined
+                    ? keyForProject({ deviceId: target.nodeId ?? props.deviceId, path: target.projectPath })
+                    : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
+                        list.some(entry => entry.chatId === target.chatId),
+                      )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+                if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
+                else props.onPatch({ activeChatId: target.chatId })
+              }}
+              {...(props.onAgentRuntime === undefined ? {} : { onAgentRuntime: props.onAgentRuntime })}
+              onOpenEngineSettings={props.onOpenEngineSettings}
+              onNotice={props.onNotice}
+              mentionFiles={props.listMentionFiles?.() ?? []}
+              sheet={sheet}
+              onSetSheet={setSheet}
+              prefill={prefill}
+              onPrefill={text => {
+                prefillSeq.current += 1
+                setPrefill({ seq: prefillSeq.current, text })
+              }}
+              onSelectChat={(nextChatId, restoredInput) => {
+                pendingActive.current = nextChatId
+                if (restoredInput !== undefined && restoredInput !== '') {
+                  prefillSeq.current += 1
+                  setPrefill({ seq: prefillSeq.current, text: restoredInput })
+                }
+                props.onPatch({ activeChatId: nextChatId })
+                void refreshList()
+              }}
+            />
+          )}
         </>
       )
     } else {

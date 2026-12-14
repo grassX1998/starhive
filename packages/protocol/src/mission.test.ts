@@ -7,7 +7,10 @@ import {
   findReadyMissionStages,
   hostAgentPendingDecisionSchema,
   hostAgentSummarySchema,
+  missionControlBodySchema,
+  missionGetBodySchema,
   missionLedgerSchema,
+  missionListBodySchema,
   taskCreateBodySchema,
   taskMergeGateBlockSchema,
   taskOrchestratorRefSchema,
@@ -220,6 +223,24 @@ describe('mission & orchestrator protocol contracts', () => {
         { id: 'dup', dependsOn: [] },
         { id: 'dup', dependsOn: [] },
       ]).ok,
+    ).toBe(false)
+  })
+
+  it('validates mission.get / mission.list / mission.control RPC schemas', () => {
+    expect(missionGetBodySchema.parse({ chatId: 'mission00001' }).chatId).toBe('mission00001')
+    expect(missionListBodySchema.parse({ phase: 'active', limit: 20 })).toEqual({
+      phase: 'active',
+      limit: 20,
+    })
+    const ctrl = missionControlBodySchema.parse({
+      chatId: 'mission00001',
+      action: 'resume',
+      retryFailedStages: true,
+    })
+    expect(ctrl.action).toBe('resume')
+    expect(ctrl.retryFailedStages).toBe(true)
+    expect(
+      missionControlBodySchema.safeParse({ chatId: 'mission00001', action: 'invalid' }).success,
     ).toBe(false)
   })
 })

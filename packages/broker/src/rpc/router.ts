@@ -50,9 +50,8 @@ import type { FsManager } from '../fs.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { PeerEffectiveRole } from '../hostAgent/types.js'
-import type { Logger } from '../log.js'
-import type { CodeReviewService } from '../scm/codeReview.js'
-import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
+import type { Logger } from '../log.js'; import { dispatchMissionRpc, type MissionService } from '../mission/missionService.js'
+import type { CodeReviewService } from '../scm/codeReview.js'; import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { assertTaskOrProjectOpNegotiated, projectChatSummaryForFeatures, requireCodeReviewService } from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
@@ -106,12 +105,8 @@ export interface BrokerDispatchContext {
   git: GitManager
   updater: Updater | null
   chat: ChatManager | null
-  hostAgent?: HostAgentManager | null
-  botManager?: BotManager | null
-  scm?: ScmManager | null
-  taskMonitor?: TaskMonitor | null
-  deliveryAutopilot?: DeliveryAutopilot | null
-  codeReview?: CodeReviewService | null
+  hostAgent?: HostAgentManager | null; botManager?: BotManager | null; missionService?: MissionService | null
+  scm?: ScmManager | null; taskMonitor?: TaskMonitor | null; deliveryAutopilot?: DeliveryAutopilot | null; codeReview?: CodeReviewService | null
   systemEngines: SystemEngineProbe | null
   engineLogin?: EngineLoginManager | null
   hasFeature(feature: BrokerFeature): boolean
@@ -614,6 +609,10 @@ export async function dispatchBrokerRequest(
         if (!ctx.chatCapable || ctx.chat === null) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires chat service`)
         assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
         return ctx.chat.dispatch(frame.op, frame.body)
+      }
+      if (frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control') {
+        if (!ctx.missionService) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mission service`)
+        return dispatchMissionRpc(ctx.missionService, frame.op, frame.body)
       }
       if (frame.op.startsWith('subtask.')) {
         if (!ctx.chatCapable || ctx.chat === null || !hasSubtasksV1(ctx.negotiated)) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires subtasks.v1 negotiation`)

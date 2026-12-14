@@ -516,6 +516,7 @@ async function handleForwardedOp(
     frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||
+    frame.op === 'mission.control' ||
     (frame.op === 'task.mergeLocal' && (result as { merged?: boolean }).merged === true) ||
     (frame.op === 'task.applyCopy' && (result as { applied?: boolean }).applied === true) ||
     (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)

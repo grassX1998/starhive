@@ -4,6 +4,7 @@ import {
   CHAT_ENGINES,
   MAX_CHAT_LIST_ITEMS,
   MAX_PENDING_APPROVALS,
+  buildMissionProgress,
   chatArchiveBodySchema,
   chatBlobGetBodySchema,
   chatHistoryBodySchema,
@@ -39,6 +40,7 @@ import {
   readChatLog,
   readChatLogPage,
   readChatMeta,
+  readMissionLedger,
   unsupportedEventGap,
   withChatMetaLock,
   writeChatMeta,
@@ -161,15 +163,21 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
       const sig = await listSummarySignature(root, meta)
       let cached = listSummaryCache.get(meta.chatId)
       if (cached === undefined || cached.sig !== sig) {
-        const [{ state }, remoteStatus] = await Promise.all([
+        const [{ state }, remoteStatus, missionLedger] = await Promise.all([
           loadChatState(root, meta),
           meta.kind === 'task' ? readTaskRemoteStatus(root, meta.chatId) : Promise.resolve(null),
+          meta.taskKind === 'orchestrator' ? readMissionLedger(root, meta.chatId) : Promise.resolve(null),
         ])
         const { runningSubagents, runningBgTasks } = countRunningTasks(
           state.runningTools,
           state.turnState,
         )
         const fallbackTitle = deriveFallbackTitle(state.messages)
+        const activeStages = (missionLedger?.stages ?? []).filter(
+          s => s.status === 'running' || s.status === 'pr_open',
+        ).length
+        const missionProgress =
+          missionLedger !== null ? buildMissionProgress(missionLedger, activeStages) : undefined
         cached = {
           sig,
           turnState: state.turnState,
@@ -183,6 +191,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           lastSeq: state.lastSeq,
           ...(fallbackTitle !== undefined ? { fallbackTitle } : {}),
           ...(remoteStatus !== null ? { remoteStatus } : {}),
+          ...(missionProgress !== undefined ? { missionProgress } : {}),
         }
         listSummaryCache.set(meta.chatId, cached)
       }

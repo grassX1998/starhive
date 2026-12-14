@@ -41,7 +41,7 @@ import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
 
@@ -170,6 +170,7 @@ export class HostTaskBridge {
       const state = loaded?.state ?? null
       const remote = await readTaskRemoteStatus(this.deps.brokerRoot, meta.chatId).catch(() => null)
       const delivery = await readTaskDeliveryState(this.deps.brokerRoot, meta.chatId).catch(() => null)
+      const missionProgress = await readTaskMissionProgress(this.deps.brokerRoot, meta)
 
       const { taskDecisions, blockedKind, blockedSummary } = collectTaskPendingDecisions(meta, proj, state)
       bucket.blockedDecisions += taskDecisions.length
@@ -240,6 +241,8 @@ export class HostTaskBridge {
         ...(blockedKind !== undefined ? { blockedKind } : {}),
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
         ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+        ...(meta.taskKind !== undefined ? { taskKind: meta.taskKind } : {}),
+        ...(missionProgress !== undefined ? { missionProgress } : {}),
         updatedAt: meta.updatedAt,
       })
     }

@@ -28,7 +28,8 @@ const CORE_RULES_PROMPT = `核心准则：
 7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
 9. 跨 Bot 协作：遇跨领域需求，可直调控制面工具，或用 list_bots + delegate_to_bot 携带上下文转发对应领域 Bot 协同（无需让用户手动切换会话复制粘贴）。
-10. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
+10. 多阶段长任务编排：涉及多 PR 串行/并行依赖或分阶段交付的长任务，优先使用 create_mission 声明完整阶段 DAG，交由 Broker MissionRunner 确定性 0-Token 自动推进至结束（自动同步远端基线并注入上游产出），切勿手工拼接多跳 upsert_task_trigger；异常暂停或需人工介入时，用 get_mission / list_missions 诊断并以 control_mission（pause/resume/skip_stage/cancel）续跑或收口。
+11. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
   const collapsed = text.replace(/[\r\n]+/g, ' ').trim()

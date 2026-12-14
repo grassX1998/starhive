@@ -1,16 +1,18 @@
 import {
+  buildMissionProgress,
   parseHostBotDeviceId,
   STARHIVE_BOT_ID,
   type BotKind,
   type ChatApprovalDecision,
   type HostAgentPendingDecision,
   type HostAgentScope,
+  type MissionProgress,
   type ProjectVcsKind,
   type TaskLocalMergeStrategy,
   type TaskOrchestratorRef,
 } from '@starhive/protocol'
 
-import { patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
@@ -522,4 +524,16 @@ export async function collectTaskChangedFiles(
   } catch {
     return undefined
   }
+}
+
+/** 读取 L2 Orchestrator Task 的轻量 Mission 进度摘要。 */
+export async function readTaskMissionProgress(
+  brokerRoot: string,
+  meta: ChatMeta,
+): Promise<MissionProgress | undefined> {
+  if (meta.taskKind !== 'orchestrator') return undefined
+  const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
+  if (ledger === null) return undefined
+  const active = (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
+  return buildMissionProgress(ledger, active)
 }

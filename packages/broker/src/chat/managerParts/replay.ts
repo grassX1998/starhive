@@ -28,16 +28,18 @@ import type { CachedListSummary, ChatRuntime } from './types.js'
 
 export async function listSummarySignature(root: string, meta: ChatMeta): Promise<string> {
   const paths = chatPaths(root, meta.chatId)
-  const [eventsInfo, snapshotInfo, remoteInfo] = await Promise.all([
+  const [eventsInfo, snapshotInfo, remoteInfo, missionInfo] = await Promise.all([
     stat(paths.eventsPath).catch(() => null),
     stat(paths.snapshotPath).catch(() => null),
     meta.kind === 'task' ? stat(paths.remoteStatusPath).catch(() => null) : Promise.resolve(null),
+    meta.taskKind === 'orchestrator' ? stat(paths.missionPath).catch(() => null) : Promise.resolve(null),
   ])
   const ev = eventsInfo === null ? '-' : `${eventsInfo.size}:${Math.trunc(eventsInfo.mtimeMs)}`
   const sn =
     snapshotInfo === null ? '-' : `${snapshotInfo.size}:${Math.trunc(snapshotInfo.mtimeMs)}`
   const rm = remoteInfo === null ? '-' : `${remoteInfo.size}:${Math.trunc(remoteInfo.mtimeMs)}`
-  return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${meta.workspace?.mode ?? ''}|${meta.workspace?.mergedLocallyAt ?? ''}|${meta.workspace?.cleanedAt ?? ''}|${ev}|${sn}|${rm}`
+  const ms = missionInfo === null ? '-' : `${missionInfo.size}:${Math.trunc(missionInfo.mtimeMs)}`
+  return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${meta.workspace?.mode ?? ''}|${meta.workspace?.mergedLocallyAt ?? ''}|${meta.workspace?.cleanedAt ?? ''}|${ev}|${sn}|${rm}|${ms}`
 }
 
 export function buildSummaryFromCached(
@@ -76,6 +78,7 @@ export function buildSummaryFromCached(
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
   if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
+  if (cached.missionProgress !== undefined) summary.missionProgress = cached.missionProgress
   if (hostAlive && meta.closedAt === undefined) {
     if (cached.runningSubagents > 0) summary.runningSubagents = cached.runningSubagents
     if (cached.runningBgTasks > 0) summary.runningBgTasks = cached.runningBgTasks

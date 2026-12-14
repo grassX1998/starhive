@@ -370,13 +370,19 @@ function classifyChat(
   if (chat.pendingApprovals > 0) {
     return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged, unread: false }
   }
+  const mp = chat.taskKind === 'orchestrator' ? chat.missionProgress : undefined
+  if (mp !== undefined && (mp.phase === 'paused' || (mp.failedStages ?? 0) > 0)) {
+    return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged, unread: false }
+  }
   if (rollup !== undefined && rollup.attention > 0) {
     return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged, unread: false }
   }
   const activeRun =
     chat.turnState === 'running' ||
     (chat.runningSubagents ?? 0) > 0 ||
-    (chat.runningBgTasks ?? 0) > 0
+    (chat.runningBgTasks ?? 0) > 0 ||
+    (mp !== undefined &&
+      (mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0))
   if (!activeRun && chat.remoteStatus?.ci.state === 'failed') {
     return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged, unread: false }
   }

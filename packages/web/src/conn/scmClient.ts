@@ -95,4 +95,22 @@ export class ScmRpcClient {
   ): Promise<UiResBody<'task.deliveryUpdate'>> {
     return this.host.request('task.deliveryUpdate', { deviceId, ...body })
   }
+
+  missionGet(deviceId: string, chatId: string): Promise<UiResBody<'mission.get'>> {
+    return this.host.request('mission.get', { deviceId, chatId })
+  }
+
+  missionList(
+    deviceId: string,
+    body: Omit<UiReqBody<'mission.list'>, 'deviceId'> = {},
+  ): Promise<UiResBody<'mission.list'>> {
+    return this.host.request('mission.list', { deviceId, ...body })
+  }
+
+  missionControl(
+    deviceId: string,
+    body: Omit<UiReqBody<'mission.control'>, 'deviceId'>,
+  ): Promise<UiResBody<'mission.control'>> {
+    return this.host.request('mission.control', { deviceId, ...body })
+  }
 }
