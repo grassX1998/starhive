@@ -13,6 +13,7 @@ import type { Logger } from '../log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { MissionRunner } from './missionRunner.js'
+import { MissionService } from './missionService.js'
 
 export interface CreateBrokerMissionRunnerInput {
   brokerRoot: string
@@ -140,5 +141,29 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       input.getChat()?.invalidateChatSummary?.(missionChatId)
     },
     logger: input.logger,
+  })
+}
+
+export function createBrokerMissionService(
+  input: CreateBrokerMissionRunnerInput & { runner: MissionRunner },
+): MissionService {
+  return new MissionService({
+    brokerRoot: input.brokerRoot,
+    runner: input.runner,
+    getChat: input.getChat,
+    listRelatedTriggers: chatIds => {
+      const triggersById = new Map<string, import('@starhive/protocol').TaskTriggerRecord>()
+      const engine = input.getHostAgent()?.triggers
+      if (engine !== undefined) {
+        for (const t of engine.store.list({ status: 'all', limit: 200 })) {
+          const hit =
+            (t.when.kind === 'task_event' && chatIds.has(t.when.target.chatId)) ||
+            (t.when.kind === 'task_barrier' && t.when.targets.some(ref => chatIds.has(ref.chatId))) ||
+            ('target' in t.then && t.then.target !== undefined && chatIds.has(t.then.target.chatId))
+          if (hit) triggersById.set(t.id, t)
+        }
+      }
+      return [...triggersById.values()]
+    },
   })
 }

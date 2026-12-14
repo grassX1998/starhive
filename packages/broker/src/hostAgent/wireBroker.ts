@@ -19,6 +19,7 @@ import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
@@ -50,6 +51,7 @@ export interface CreateBrokerHostAgentInput {
   sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   getBotCollaboration?: () => HostBotCollaborationBridge | null
+  getMissionService?: () => MissionService | null
   onIdleReview?: () => void | Promise<void>
   logger: Logger
 }
@@ -78,6 +80,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.getScm !== undefined ? { getScm: input.getScm } : {}),
     ...(input.getDeliveryAutopilot !== undefined
       ? { getDeliveryAutopilot: input.getDeliveryAutopilot }
+      : {}),
+    ...(input.getMissionService !== undefined
+      ? { getMissionService: input.getMissionService }
       : {}),
     ...(input.onTriggerTaskMonitorRepo !== undefined
       ? { onTriggerTaskMonitorRepo: input.onTriggerTaskMonitorRepo }

@@ -5,6 +5,7 @@ import { CHAT_UI, KIND_LABEL, TASK_CI_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
 import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
+import { formatMissionBadge } from '../chat/MissionBoard'
 import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
 import type { ResolvedSubtask } from '../../state/subtaskGraph'
 import {
@@ -275,6 +276,34 @@ export function SidebarTaskQueue({
               </span>
               {item.promotedSession ? (
                 <span className="tq-pill session">会话</span>
+              ) : chat.taskKind === 'orchestrator' ? (
+                chat.missionProgress !== undefined ? (
+                  (() => {
+                    const badge = formatMissionBadge(chat.missionProgress)
+                    const cls =
+                      badge.tone === 'err'
+                        ? 'prj-task-pill failed'
+                        : badge.tone === 'warn'
+                          ? 'tq-pill wait'
+                          : badge.tone === 'ok'
+                            ? 'prj-task-pill merged'
+                            : badge.tone === 'run'
+                              ? 'prj-task-pill running'
+                              : 'tq-pill session'
+                    return (
+                      <span
+                        className={cls}
+                        data-testid={`sidebar-mission-badge-${chat.chatId}`}
+                      >
+                        {badge.label}
+                      </span>
+                    )
+                  })()
+                ) : (
+                  <span className="tq-pill session" data-testid={`sidebar-mission-badge-${chat.chatId}`}>
+                    Mission
+                  </span>
+                )
               ) : chat.worktree !== undefined ? (
                 <code className="tq-branch">{chat.worktree.branch}</code>
               ) : (

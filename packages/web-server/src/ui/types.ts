@@ -142,6 +142,7 @@ export function capabilityForOp(op: string): DeviceCap | undefined {
   if (
     op.startsWith('chat.') ||
     op.startsWith('task.') ||
+    op.startsWith('mission.') ||
     op.startsWith('project.') ||
     op.startsWith('hostAgent.')
   ) {

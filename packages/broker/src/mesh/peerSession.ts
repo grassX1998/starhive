@@ -45,6 +45,7 @@ import {
 import { projectChatEventForFeatures } from '../rpc/projectChatEvent.js'
 import { BrokerRequestError, dispatchBrokerRequest } from '../rpc/router.js'
 import type { CodeReviewService } from '../scm/codeReview.js'
+import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
@@ -95,6 +96,7 @@ export interface DeviceRuntimeDeps {
   chat: ChatManager | null
   hostAgent?: HostAgentManager | null
   botManager?: BotManager | null
+  missionService?: MissionService | null
   scm: ScmManager | null
   taskMonitor: TaskMonitor | null
   deliveryAutopilot?: DeliveryAutopilot | null
@@ -301,6 +303,7 @@ export class PeerSession {
         chat: this.runtime.deps.chat,
         ...(this.runtime.deps.hostAgent !== undefined ? { hostAgent: this.runtime.deps.hostAgent } : {}),
         ...(this.runtime.deps.botManager !== undefined ? { botManager: this.runtime.deps.botManager } : {}),
+        ...(this.runtime.deps.missionService !== undefined ? { missionService: this.runtime.deps.missionService } : {}),
         scm: this.runtime.deps.scm,
         taskMonitor: this.runtime.deps.taskMonitor,
         ...(this.runtime.deps.deliveryAutopilot !== undefined

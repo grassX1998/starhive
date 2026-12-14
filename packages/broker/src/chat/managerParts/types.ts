@@ -6,6 +6,7 @@ import type {
   ChatStreamEvent,
   ChatTurnState,
   LinkedSubtaskRef,
+  MissionProgress,
   SubtaskNodeOp,
   TaskRemoteStatus,
   TaskWorkspaceMode,
@@ -207,6 +208,7 @@ export interface CachedListSummary {
   lastSeq: number
   fallbackTitle?: string
   remoteStatus?: TaskRemoteStatus
+  missionProgress?: MissionProgress
 }
 
 export interface ChatManagerOpsContext {

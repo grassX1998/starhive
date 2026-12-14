@@ -55,7 +55,7 @@ export interface HostAgentManagerOptions {
   brokerVersion?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
-  getScm?: () => ScmManager | null; getDeliveryAutopilot?: () => DeliveryAutopilot | null
+  getScm?: () => ScmManager | null; getDeliveryAutopilot?: () => DeliveryAutopilot | null; getMissionService?: () => import('../mission/missionService.js').MissionService | null
   onTriggerTaskMonitorRepo?: (repoRoot: string) => void; onTriggerTaskMonitorChat?: (chatId: string) => void
   listManagedProjects: () => string[]
   localProjects?: LocalProjectsStore | null
@@ -521,7 +521,7 @@ export class HostAgentManager {
         ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
         onProjectRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() }, getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
-        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}),
+        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
     }

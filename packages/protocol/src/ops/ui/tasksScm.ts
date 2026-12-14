@@ -7,6 +7,14 @@ import {
   taskReviewRunResponseSchema,
 } from '../../codeReview.js'
 import {
+  missionControlBodySchema,
+  missionControlResponseSchema,
+  missionGetBodySchema,
+  missionGetResponseSchema,
+  missionListBodySchema,
+  missionListResponseSchema,
+} from '../../missionRpc.js'
+import {
   scmAccountDeleteBodySchema,
   scmAccountListBodySchema,
   scmAccountListResponseSchema,
@@ -81,6 +89,9 @@ export const uiTaskRollbackBodySchema = withDeviceId(taskRollbackBodySchema)
 export const uiTaskApplyCopyBodySchema = withDeviceId(taskApplyCopyBodySchema)
 export const uiTaskReviewRunBodySchema = withDeviceId(taskReviewRunBodySchema)
 export const uiTaskReviewGetBodySchema = withDeviceId(taskReviewGetBodySchema)
+export const uiMissionGetBodySchema = withDeviceId(missionGetBodySchema)
+export const uiMissionListBodySchema = withDeviceId(missionListBodySchema)
+export const uiMissionControlBodySchema = withDeviceId(missionControlBodySchema)
 
 /** /ws/ui SCM 与并行 Task op 定义。 */
 export const uiTasksScmOps = {
@@ -219,5 +230,23 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskReviewGetBodySchema,
     response: taskReviewGetResponseSchema,
+  },
+  'mission.get': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiMissionGetBodySchema,
+    response: missionGetResponseSchema,
+  },
+  'mission.list': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiMissionListBodySchema,
+    response: missionListResponseSchema,
+  },
+  'mission.control': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiMissionControlBodySchema,
+    response: missionControlResponseSchema,
   },
 } as const

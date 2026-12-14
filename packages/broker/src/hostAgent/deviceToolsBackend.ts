@@ -13,6 +13,7 @@ import type {
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
@@ -77,6 +78,7 @@ export function buildDeviceToolsBackend(
       getBotTags?: () => BotTagsRecord
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
+    getMissionService?: () => MissionService | null
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -124,6 +126,9 @@ export function buildDeviceToolsBackend(
     ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     ...(deps.getBotCollaboration !== undefined
       ? { getBotCollaboration: deps.getBotCollaboration }
+      : {}),
+    ...(deps.getMissionService !== undefined
+      ? { getMissionService: deps.getMissionService }
       : {}),
   })
 }

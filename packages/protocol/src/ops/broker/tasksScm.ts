@@ -6,6 +6,14 @@ import {
   taskReviewRunResponseSchema,
 } from '../../codeReview.js'
 import {
+  missionControlBodySchema,
+  missionControlResponseSchema,
+  missionGetBodySchema,
+  missionGetResponseSchema,
+  missionListBodySchema,
+  missionListResponseSchema,
+} from '../../missionRpc.js'
+import {
   scmAccountDeleteBodySchema,
   scmAccountListBodySchema,
   scmAccountListResponseSchema,
@@ -245,5 +253,23 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskReviewGetBodySchema,
     response: taskReviewGetResponseSchema,
+  },
+  'mission.get': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionGetBodySchema,
+    response: missionGetResponseSchema,
+  },
+  'mission.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionListBodySchema,
+    response: missionListResponseSchema,
+  },
+  'mission.control': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionControlBodySchema,
+    response: missionControlResponseSchema,
   },
 } as const

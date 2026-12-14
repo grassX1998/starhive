@@ -14,6 +14,7 @@ import {
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { mergeCompressionSpan } from './contextPruner.js'
 import { ensureDeviceWorkspace } from './deviceWorkspace.js'
@@ -79,6 +80,7 @@ export interface CreateToolsBackendDeps {
     getBotTags?: () => BotTagsRecord
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
+  getMissionService?: () => MissionService | null
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -120,6 +122,48 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
 
   return {
     listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
+    ...(deps.getMissionService !== undefined
+      ? {
+          missions: {
+            createMission: async input => {
+              const svc = deps.getMissionService!()
+              if (svc === null) throw new Error('Mission 编排服务尚未就绪')
+              const managed = deps.listManagedProjects().map(normalizeProjectPath)
+              for (const stage of input.stages) {
+                const targetDev = stage.deviceId ?? selfDeviceId
+                assertBotTargetAllowed(targetDev, stage.projectPath)
+                if (
+                  targetDev === selfDeviceId &&
+                  managed.length > 0 &&
+                  !managed.includes(normalizeProjectPath(stage.projectPath))
+                ) {
+                  throw new Error(`项目不在托管白名单内：${stage.projectPath}`)
+                }
+              }
+              return svc.createMission({
+                ...input,
+                ...(input.ownerBotId === undefined ? { ownerBotId: selfBotId } : {}),
+                ...(input.ownerBotName === undefined ? { ownerBotName: selfBotName } : {}),
+              })
+            },
+            getMission: async chatId => {
+              const svc = deps.getMissionService!()
+              if (svc === null) throw new Error('Mission 编排服务尚未就绪')
+              return svc.getMission(chatId)
+            },
+            listMissions: async filter => {
+              const svc = deps.getMissionService!()
+              if (svc === null) return { missions: [] }
+              return svc.listMissions(filter)
+            },
+            controlMission: async input => {
+              const svc = deps.getMissionService!()
+              if (svc === null) throw new Error('Mission 编排服务尚未就绪')
+              return svc.controlMission(input)
+            },
+          },
+        }
+      : {}),
     ...(deps.remote !== undefined
       ? {
           listDevices: (includeOffline = true) => deps.remote!.cluster.listDevices(includeOffline),

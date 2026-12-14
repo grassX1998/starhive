@@ -35,10 +35,23 @@ import type {
   UpsertTaskTriggerInput,
 } from './triggerEngine.js'
 import type {
+  MissionControlBody,
+  MissionControlResponse,
+  MissionGetResponse,
+  MissionListBody,
+  MissionListResponse,
   TaskTriggerRecord,
   TaskTriggerRunRecord,
   TaskTriggerStatus,
 } from '@starhive/protocol'
+import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
+
+export interface HostMissionToolsBridge {
+  createMission(input: CreateMissionInput): Promise<CreateMissionResult>
+  getMission(chatId: string): Promise<MissionGetResponse | null>
+  listMissions(filter?: MissionListBody): Promise<MissionListResponse>
+  controlMission(input: MissionControlBody): Promise<MissionControlResponse>
+}
 
 export interface HostTriggerToolsBridge {
   upsertTrigger(
@@ -103,6 +116,7 @@ export interface HostBotCollaborationBridge {
 export interface HostToolsBackend {
   listManagedProjects(): string[]
   triggers?: HostTriggerToolsBridge
+  missions?: HostMissionToolsBridge
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(

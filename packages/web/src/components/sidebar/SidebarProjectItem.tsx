@@ -5,6 +5,7 @@ import { CHAT_UI, KIND_LABEL, TASK_CI_UI, TASK_UI, basename } from '../../copy'
 import { Icon } from '../../icons'
 import { projectKey, type ProjectSessionGroup } from '../../state/projects'
 import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
+import { formatMissionBadge } from '../chat/MissionBoard'
 import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from '../ProjectStatusDot'
 import { writeHostSeenSeq, type HostQueueItem } from './hostAgentQueue'
@@ -234,7 +235,22 @@ export function SidebarProjectItem({
                             ↑ {parentProjectName}
                           </span>
                         ) : null}
-                        {chat.worktree !== undefined ? (
+                        {chat.taskKind === 'orchestrator' ? (
+                          <span
+                            className={`prj-task-pill${
+                              chat.missionProgress !== undefined
+                                ? { err: ' failed', warn: '', ok: ' merged', run: ' running', neutral: '' }[
+                                    formatMissionBadge(chat.missionProgress).tone
+                                  ]
+                                : ''
+                            }`}
+                            data-testid={`project-mission-badge-${chat.chatId}`}
+                          >
+                            {chat.missionProgress !== undefined
+                              ? formatMissionBadge(chat.missionProgress).label
+                              : 'Mission'}
+                          </span>
+                        ) : chat.worktree !== undefined ? (
                           <>
                             <Icon name="branch" />
                             <code>{chat.worktree.branch}</code>
