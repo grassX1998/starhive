@@ -15,6 +15,7 @@ import {
   type HostAgentStreamEvent,
   type HostAgentSummary,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -60,6 +61,7 @@ export interface BotDispatchTaskInput {
   allowSharedInplace?: boolean
   idempotencyKey?: string
   flowRunId?: string
+  triggerOrigin?: TaskTriggerOrigin
 }
 
 export interface BotManagerDeps {
@@ -562,6 +564,7 @@ export class BotManager {
       ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
     }
     if (input.targetDeviceId === this.deps.selfDeviceId) {
       const bridge = this.deps.getLocalTaskBridge()

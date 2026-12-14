@@ -240,7 +240,9 @@ describe('Web SCM 凭据管理、项目设置抽屉与 ScmView 远端操作', ()
     // 切换至全自动直交（autopilot），展示自动合并/修 CI/解冲突与高危路径提示
     fireEvent.click(screen.getByTestId('delivery-mode-autopilot'))
     expect(screen.getByTestId('delivery-autopilot-options')).toBeInTheDocument()
-    expect(screen.getByTestId('delivery-builtin-high-risk-hint')).toHaveTextContent(/内置高危路径保护始终生效/)
+    expect(screen.getByTestId('delivery-builtin-high-risk-hint')).toHaveTextContent(
+      /内置高危路径保护仅对外部触发来源生效/,
+    )
     expect(screen.getByTestId('delivery-auto-merge')).toBeChecked()
 
     fireEvent.click(screen.getByTestId('delivery-auto-fix-conflict'))

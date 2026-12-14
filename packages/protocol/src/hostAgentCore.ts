@@ -16,6 +16,7 @@ import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema } from './flow.js'
+import { taskTriggerOriginSchema } from './scmStatus.js'
 import {
   hostAgentReplyContextSchema,
   hostAgentTaskConfirmationSchema,
@@ -259,6 +260,7 @@ export const hostProposalSchema = z
     adoptedAt: timestampSchema.optional(),
     trustTier: flowTrustTierSchema.optional(),
     taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
+    triggerOrigin: taskTriggerOriginSchema.optional(),
     stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,

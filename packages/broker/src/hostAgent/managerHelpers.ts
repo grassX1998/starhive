@@ -207,6 +207,7 @@ export async function approveDeviceProposal(
     engine?: HostProposal['suggestedEngine']
     model?: string
     allowSharedInplace?: boolean
+    deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
   },
 ): Promise<HostAgentProposalApproveResponse> {
   const reserved = await deps.runWithProposalLock(async () =>
@@ -256,6 +257,7 @@ export async function approveDeviceProposal(
       ...(input.engine !== undefined ? { engine: input.engine } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
     })
   } catch (error) {
     await deps.runWithProposalLock(async () => {

@@ -2,8 +2,9 @@ import type { ProjectDeliveryDefaults } from './scm.js'
 import type { ProjectDeliveryMode, TaskDeliveryOverride } from './scmStatus.js'
 
 /**
- * 内置高危路径匹配规则（确定性硬拦截）：
- * 命中任意规则时，PR 交付自动降级为 Draft PR 并禁用 auto-merge，绝不静默自动合并。
+ * 内置高危路径匹配规则（确定性硬拦截，仅对外部触发来源生效）：
+ * 外部触发（如外部 GitHub Issue / 外部事件来源）命中任意规则时，PR 交付自动降级为 Draft PR 并禁用 auto-merge，绝不静默自动合并；
+ * 本地触发的任务（本地用户、本地 Host/Scenario Bot、本地 Mission、本地定时任务等）不受此高危路径降级限制。
  */
 export const BUILTIN_HIGH_RISK_PATHS: readonly string[] = [
   // CI / CD 与发版流水线

@@ -14,8 +14,7 @@ import {
   type HostAgentTaskDigest,
   type HostAgentTaskRef,
   type HostProposal,
-  type TaskArchiveResponse,
-  type TaskRemoteStatus,
+  type TaskArchiveResponse, type TaskDeliveryOverride, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
@@ -403,9 +402,9 @@ export class HostTaskBridge {
       ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
       ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
-      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined
-        ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
-        : {}),
+      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       clientProto: 3 as const,
     }
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -477,7 +476,7 @@ export class HostTaskBridge {
 
   async dispatchApprovedProposal(
     proposal: HostProposal,
-    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean } = {},
+    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride } = {},
   ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
     if (proposal.scope.kind !== 'project') {
       throw new Error('仅项目级提案支持派发隔离 Worktree Task')
@@ -500,8 +499,8 @@ export class HostTaskBridge {
       title: proposal.title,
       prompt: promptParts.join('\n\n'),
       engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
-      ...(options.model !== undefined ? { model: options.model } : {}),
-      ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}), ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}), ...(proposal.triggerOrigin !== undefined ? { triggerOrigin: proposal.triggerOrigin } : {}),
     })
   }
 
