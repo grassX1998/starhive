@@ -383,9 +383,16 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
 
       if (incoming.mergedIntoBase || pr?.state === 'merged') {
         clearRetryTrackers(chatId)
-        if (state.phase !== 'merged') {
+        if (
+          state.phase !== 'merged' ||
+          state.pausedReason !== undefined ||
+          state.downgradeReason !== undefined ||
+          state.highRiskMatchedPaths !== undefined
+        ) {
           state = { ...state, phase: 'merged', updatedAt: stamp }
           delete state.pausedReason
+          delete state.downgradeReason
+          delete state.highRiskMatchedPaths
           await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
         }
         return finish({ ...incoming, delivery: state })

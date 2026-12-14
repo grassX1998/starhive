@@ -374,6 +374,24 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     expect(persisted?.phase).toBe('paused')
     expect(persisted?.policy.autoMerge).toBe(false)
     expect(persisted?.downgradeReason).toContain('Draft PR')
+
+    // 若用户在远端手动合并该 PR，delivery 切为 merged 并一并清理残留 downgradeReason / highRiskMatchedPaths
+    await fx.autopilot.onRemoteStatus(fx.chatId, {
+      provider: 'github',
+      host: 'github.com',
+      ownerRepo: 'org/repo',
+      branch: 'task/delivery-test',
+      baseBranch: 'master',
+      pr: { number: 88, title: 'ci', url: 'https://github.com/org/repo/pull/88', state: 'merged', draft: false },
+      ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+      mergedIntoBase: true,
+      syncedAt: '2026-12-14T12:00:00.000Z',
+    })
+    const afterMerge = await fx.autopilot.getState(fx.chatId)
+    expect(afterMerge?.phase).toBe('merged')
+    expect(afterMerge?.pausedReason).toBeUndefined()
+    expect(afterMerge?.downgradeReason).toBeUndefined()
+    expect(afterMerge?.highRiskMatchedPaths).toBeUndefined()
   })
 
   it('deterministically downgrades external tasks to Draft PR on project custom highRiskPaths', async () => {
