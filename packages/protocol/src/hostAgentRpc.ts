@@ -230,6 +230,7 @@ export const hostAgentProposalApproveBodySchema = z
     engine: engineNameSchema.optional(),
     model: nonEmptyStringSchema.max(200).optional(),
     allowSharedInplace: z.boolean().optional(),
+    approvedDraftIds: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
   })
   .strict()
 export const hostAgentProposalApproveResponseSchema = z

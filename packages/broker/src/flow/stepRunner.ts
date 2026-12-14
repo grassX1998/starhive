@@ -102,8 +102,9 @@ export interface FlowStepRunnerDeps {
 export function interpolateFlowTemplate(
   template: string,
   prevById: ReadonlyMap<string, FlowStepResult>,
+  triggerContext?: FlowTrustContext,
 ): string {
-  return template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
+  let out = template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
     const found = prevById.get(stepId)
     if (found === undefined) return `(missing step ${stepId})`
     return fenceUntrustedContent(found.summary, {
@@ -112,6 +113,28 @@ export function interpolateFlowTemplate(
       maxChars: 4000,
     })
   })
+  const payload = triggerContext?.triggerPayload
+  if (payload !== undefined) {
+    let embeddedFenced = false
+    out = out.replace(
+      /\{\{\s*trigger\.(fencedText|issue|issueNumber|ownerRepo|issueUrl|eventKind)\s*\}\}/g,
+      (_m, key: string) => {
+        if (key === 'fencedText' || key === 'issue') {
+          embeddedFenced = true
+          return payload.fencedText
+        }
+        if (key === 'issueNumber') return `#${String(payload.issueNumber)}`
+        if (key === 'ownerRepo') return payload.ownerRepo
+        if (key === 'issueUrl') return payload.issueUrl ?? ''
+        if (key === 'eventKind') return payload.eventKind ?? ''
+        return ''
+      },
+    )
+    if (!embeddedFenced && payload.fencedText.length > 0) {
+      out = `${out}\n\n${payload.fencedText}`
+    }
+  }
+  return out
 }
 
 export function defaultSynthesizeFlow(
@@ -413,7 +436,7 @@ export async function runFlowStep(
   }
 
   if (step.kind === 'dispatch_task') {
-    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById, triggerContext)
     const targets: Array<{ deviceId: string; projectPath: string }> = []
     if ('deviceId' in step.target) {
       const projects =
@@ -562,7 +585,7 @@ export async function runFlowStep(
     }
   }
 
-  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById, triggerContext)
   const synth =
     deps.synthesize !== undefined
       ? await deps.synthesize({

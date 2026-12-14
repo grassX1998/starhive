@@ -22,11 +22,21 @@ const TRUST_TIER_RISK_RANK: Record<FlowTrustTier, number> = {
   T2: 2,
 }
 
+export interface FlowTriggerPayload {
+  kind: 'github_issue'
+  ownerRepo: string
+  issueNumber: number
+  issueUrl?: string
+  eventKind?: string
+  fencedText: string
+}
+
 export interface FlowTrustContext {
   trustTier?: FlowTrustTier
   taintSources?: string[]
   guardBlocks?: string[]
   downgradedReason?: string
+  triggerPayload?: FlowTriggerPayload
 }
 
 export interface ExternalCommentActor {
