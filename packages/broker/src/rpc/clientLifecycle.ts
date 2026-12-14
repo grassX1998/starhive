@@ -162,7 +162,7 @@ export function startBrokerBackgroundServices(
   })
   services.authProbe?.start()
   services.taskMonitor?.start()
-  services.cron?.start()
+  // 旧 CronScheduler 已退场，全部定时/事件自动化由 UnifiedFlowEngine 统一调度，严禁再启动 services.cron.start() 防止双跑。
   void services.taskBridge?.start().catch(error => {
     logger.warn(`task bridge start failed: ${(error as Error).message}`)
   })
