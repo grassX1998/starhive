@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -288,5 +288,97 @@ describe('路径与仓库校验', () => {
     const dir = await newDir()
     const manager = createManager(dir)
     await expect(manager.status({ root: dir })).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+  })
+})
+
+describe('敏感目录防护（git.* / initProject / worktreeRemove / symlink）', () => {
+  it('拦截 <brokerRoot>/state、starhive-net、starhive-hub 及其 symlink 上的 git 操作且不生成 .git', async () => {
+    const home = await newDir()
+    const brokerRoot = join(home, 'custom-broker')
+    const stateDir = join(brokerRoot, 'state')
+    const netDir = join(home, '.local', 'share', 'starhive-net')
+    const hubDir = join(home, '.config', 'starhive-hub')
+    const repo = await createRepo()
+    await mkdir(stateDir, { recursive: true })
+    await mkdir(netDir, { recursive: true })
+    await mkdir(hubDir, { recursive: true })
+    await writeFile(join(stateDir, 'identity.json'), '{"secret":"s1"}')
+    await writeFile(join(netDir, 'node.key'), 'net-secret')
+    await writeFile(join(hubDir, 'hub.key'), 'hub-secret')
+
+    const stateLink = join(home, 'link-state')
+    const netLink = join(home, 'link-net')
+    const ancestorLink = join(home, 'link-broker')
+    await symlink(stateDir, stateLink)
+    await symlink(netDir, netLink)
+    await symlink(brokerRoot, ancestorLink)
+
+    const manager = createGitManager({
+      home,
+      deniedRoots: [stateDir],
+      logger: silentLogger,
+    })
+
+    for (const target of [stateDir, netDir, hubDir, stateLink, netLink]) {
+      await expect(manager.initProject!({ projectPath: target })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      })
+      await expect(manager.initRepo!(target)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(manager.status({ root: target })).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(manager.stage({ root: target, paths: ['identity.json'] })).rejects.toMatchObject(
+        { code: 'UNAUTHORIZED' },
+      )
+      await expect(
+        manager.diffBase({ root: target, path: 'identity.json', ref: 'INDEX' }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(
+        manager.discard({ root: target, paths: ['identity.json'] }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(
+        manager.worktreeRemove({ root: repo, path: target, force: true }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(stat(join(target, '.git'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+
+    // 包含敏感目录的祖先目录及其 symlink 禁止 initProject / initRepo / worktreeRemove
+    for (const ancestor of [brokerRoot, join(home, '.local', 'share'), ancestorLink]) {
+      await expect(manager.initProject!({ projectPath: ancestor })).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      })
+      await expect(manager.initRepo!(ancestor)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(
+        manager.worktreeRemove({ root: repo, path: ancestor, force: true }),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(stat(join(ancestor, '.git'))).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+
+    // 外层仓库试图通过相对路径 stage / diffBase / discard 敏感文件或祖先目录均应被拦截
+    await git(home, ['init', '-q', '-b', 'main'])
+    await expect(
+      manager.stage({ root: home, paths: ['custom-broker/state/identity.json'] }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(
+      manager.diffBase({ root: home, path: '.local/share/starhive-net/node.key', ref: 'INDEX' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(
+      manager.discard({ root: home, paths: ['custom-broker'] }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 外部目录通过 .git 文件指向敏感目录内的 gitdir 时，写操作（git-common-dir 校验）应被拦截
+    const hiddenGitDir = join(stateDir, 'hidden.git')
+    await mkdir(hiddenGitDir, { recursive: true })
+    await git(hiddenGitDir, ['init', '--bare', '-q'])
+    const spoofRepo = join(home, 'spoof-repo')
+    await mkdir(spoofRepo, { recursive: true })
+    await writeFile(join(spoofRepo, '.git'), `gitdir: ${hiddenGitDir}\n`)
+    await writeFile(join(spoofRepo, 'x.txt'), 'x')
+    await expect(
+      manager.stage({ root: spoofRepo, paths: ['x.txt'] }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 确认敏感文件内容完好无损
+    expect(await readFile(join(stateDir, 'identity.json'), 'utf8')).toBe('{"secret":"s1"}')
+    expect(await readFile(join(netDir, 'node.key'), 'utf8')).toBe('net-secret')
+    expect(await readFile(join(hubDir, 'hub.key'), 'utf8')).toBe('hub-secret')
   })
 })
