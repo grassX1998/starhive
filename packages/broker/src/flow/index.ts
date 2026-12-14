@@ -49,6 +49,22 @@ export {
   type CreateFlowCronCompatBridgeInput,
 } from './cronCompatBridge.js'
 export {
+  GitHubIssuePoller,
+  buildFencedGitHubIssuePrompt,
+  type GitHubIssueCursorEntry,
+  type GitHubIssuePollFlowStats,
+  type GitHubIssuePollerDeps,
+} from './githubIssuePoller.js'
+export {
+  appendStagingDraftAudit,
+  applyApprovedStagingDraftsForProposal,
+  executeProposalStagingDrafts,
+  readStagingDraftAudit,
+  type ExecuteProposalStagingDraftsResult,
+  type StagingDraftAuditEntry,
+  type StagingDraftExecItemResult,
+} from './stagingDraftExecutor.js'
+export {
   ScenarioFlowEngine,
   UnifiedFlowEngine,
   type FlowDispatchTaskInput,

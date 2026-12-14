@@ -46,6 +46,12 @@ export interface FlowRunTriggerContext extends FlowTrustContext {
   taintSources?: string[]
   guardBlocks?: string[]
   downgradedReason?: string
+  /** 经 L2 Nonce 围栏清洗后的外部触发输入上下文（如 GitHub Issue + 评论）。 */
+  externalInputPrompt?: string
+  /** 外部触发来源目标引用（如 `owner/repo#123`）。 */
+  externalTargetRef?: string
+  externalAccountId?: string
+  externalProjectPath?: string
 }
 
 export interface ScenarioFlowEngineDeps {

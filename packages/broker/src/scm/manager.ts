@@ -1,4 +1,6 @@
 import type {
+  FlowStagingDraft,
+  GitHubIssueTriggerSource,
   GitRemoteEntry,
   GitRemoteInfoResponse,
   ProjectDeliveryDefaults,
@@ -24,6 +26,12 @@ import {
   type GitHubAdapter,
   type MergePrResult,
 } from './github.js'
+import {
+  executeGitHubStagingDraftFromScm,
+  resolveGitHubIssueRepoContextFromScm,
+  type GitHubIssueRepoContext,
+  type GitHubStagingDraftExecResult,
+} from './githubIssues.js'
 import { createGitLabAdapter, type GitLabAdapter } from './gitlab.js'
 import type { ResolvedGitAuth } from '../git/gitAuth.js'
 import { ScmError } from './errors.js'
@@ -114,6 +122,8 @@ export interface ScmManager {
     opts: { prNumber: number; headSha?: string; mergeMethod: TaskMergeMethod },
   ): Promise<MergePrResult>
   fetchFailedCheckLog(ctx: ResolvedTaskRemoteContext, checkId: string): Promise<FailedCheckLogResult>
+  resolveIssueRepoContext(source: GitHubIssueTriggerSource): Promise<GitHubIssueRepoContext | null>
+  executeIssueStagingDraft(input: { draft: FlowStagingDraft; projectPath?: string; accountId?: string }): Promise<GitHubStagingDraftExecResult>
 }
 
 function emptyCiSummary(): TaskCiSummary {
@@ -607,33 +617,31 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     })
   }
 
-  async function fetchFailedCheckLog(
-    ctx: ResolvedTaskRemoteContext,
-    checkId: string,
-  ): Promise<FailedCheckLogResult> {
-    return adapterFor(ctx.provider).fetchFailedCheckLog({
-      ...baseAdapterArgs(ctx),
-      checkId,
+  async function fetchFailedCheckLog(ctx: ResolvedTaskRemoteContext, checkId: string): Promise<FailedCheckLogResult> {
+    return adapterFor(ctx.provider).fetchFailedCheckLog({ ...baseAdapterArgs(ctx), checkId })
+  }
+
+  async function resolveIssueRepoContext(source: GitHubIssueTriggerSource): Promise<GitHubIssueRepoContext | null> {
+    return resolveGitHubIssueRepoContextFromScm({
+      source,
+      getAccountWithSecret: id => store.getAccountWithSecret(id),
+      findAccountByHost: (host, provider) => store.findAccountByHost(host, provider),
+      resolveProjectRemote: async projectPath => {
+        const { config, detected } = await resolveProjectConfigForRoot(projectPath)
+        const target = pickRemote(detected, config?.remoteName)
+        return target === undefined ? null : { ...(target.ownerRepo !== undefined ? { ownerRepo: target.ownerRepo } : {}), ...(target.host !== undefined ? { host: target.host } : {}), ...(target.provider !== undefined ? { provider: target.provider } : {}), ...(config?.accountId !== undefined ? { accountId: config.accountId } : {}) }
+      },
+      ...(deps.getProxyEnv !== undefined ? { getProxyEnv: deps.getProxyEnv } : {}),
     })
   }
 
+  async function executeIssueStagingDraft(input: { draft: FlowStagingDraft; projectPath?: string; accountId?: string }): Promise<GitHubStagingDraftExecResult> {
+    return executeGitHubStagingDraftFromScm({ ...input, resolveIssueRepoContext, findAccountByHost: (h, p) => store.findAccountByHost(h, p), ...(deps.getProxyEnv !== undefined ? { getProxyEnv: deps.getProxyEnv } : {}), ...(deps.httpClient !== undefined ? { httpClient: deps.httpClient } : {}) })
+  }
+
   return {
-    accountList: () => store.listAccounts(),
-    accountPut: input => store.putAccount(input),
-    accountDelete: accountId => store.deleteAccount(accountId),
-    accountTest,
-    projectGet,
-    projectPut,
-    prCreate,
-    prUpdate,
-    resolveGitAuth,
-    getProjectTaskDefaults,
-    isProjectScmBound,
-    resolveTaskRemote,
-    pollTaskRemote,
-    enableAutoMerge,
-    disableAutoMerge,
-    mergePr,
-    fetchFailedCheckLog,
+    accountList: () => store.listAccounts(), accountPut: input => store.putAccount(input), accountDelete: accountId => store.deleteAccount(accountId),
+    accountTest, projectGet, projectPut, prCreate, prUpdate, resolveGitAuth, getProjectTaskDefaults, isProjectScmBound,
+    resolveTaskRemote, pollTaskRemote, enableAutoMerge, disableAutoMerge, mergePr, fetchFailedCheckLog, resolveIssueRepoContext, executeIssueStagingDraft,
   }
 }

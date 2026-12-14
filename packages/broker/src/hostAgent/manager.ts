@@ -392,7 +392,7 @@ export class HostAgentManager {
       listToolSchemas: () => buildHostControlTools(DEVICE_HOST_SCOPE, this.store, this.buildToolsBackend(), { includeFlowTools: this.options.botContext !== undefined && this.options.botContext.kind !== 'host' }).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
       ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}),
       ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
-      ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
+      ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}), ...(this.options.getScm !== undefined ? { executeStagingDraft: async req => { const scm = this.options.getScm?.(); if (scm === null || scm === undefined) throw new Error('SCM 服务未就绪'); return scm.executeIssueStagingDraft(req) } } : {}), stagingDraftAuditPath: join(this.options.stateDir ?? join(this.options.brokerRoot, 'state', 'host-agent'), 'staging-draft-audit.jsonl'),
     }
   }
 
@@ -441,7 +441,7 @@ export class HostAgentManager {
   }
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride }): Promise<HostAgentProposalApproveResponse> {
+  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; approvedStagingDraftIds?: string[]; skipWorktreeDispatch?: boolean; humanConfirmed?: boolean }): Promise<HostAgentProposalApproveResponse> {
     this.assertManagedScope(input.scope); this.taskBridge.invalidateStateBoardCache()
     return approveDeviceProposal(this.helperDeps(), input)
   }

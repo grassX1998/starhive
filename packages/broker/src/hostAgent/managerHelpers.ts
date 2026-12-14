@@ -4,6 +4,7 @@ import {
   type ChatAttachment,
   type ChatSummaryChangeTracker,
   type CronJob,
+  type FlowStagingDraft,
   type HostAgentCompressResponse,
   type HostAgentConfigureResponse,
   type HostAgentModelSelection,
@@ -20,6 +21,7 @@ import {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { applyApprovedStagingDraftsForProposal } from '../flow/stagingDraftExecutor.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -75,6 +77,8 @@ export interface ManagerHelperDeps {
   getProxyEnv?: () => Promise<Record<string, string>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
+  executeStagingDraft?: (input: { draft: FlowStagingDraft; projectPath?: string }) => Promise<{ actionSummary: string }>
+  stagingDraftAuditPath?: string
 }
 
 export async function buildDeviceHostSummary(
@@ -208,9 +212,12 @@ export async function approveDeviceProposal(
     model?: string
     allowSharedInplace?: boolean
     deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
+    approvedStagingDraftIds?: string[]
+    skipWorktreeDispatch?: boolean
+    humanConfirmed?: boolean
   },
 ): Promise<HostAgentProposalApproveResponse> {
-  const reserved = await deps.runWithProposalLock(async () =>
+  let reserved = await deps.runWithProposalLock(async () =>
     deps.proposals.reserveForDispatch(
       DEVICE_HOST_ID,
       input.proposalId,
@@ -219,16 +226,37 @@ export async function approveDeviceProposal(
     ),
   )
 
-  if (reserved.applyAction === 'append_memory') {
+  if ((input.approvedStagingDraftIds?.length ?? 0) > 0) {
+    const nowIso = deps.now().toISOString()
     try {
-      const heading = `### [${reserved.category}] ${reserved.title}`
-      const body = reserved.proposedPlan.trim() || reserved.summary.trim()
-      deps.store.appendScopedMemoryBlock(reserved.scope, heading, body, input.userNote)
-    } catch (error) {
-      await deps.runWithProposalLock(async () => {
-        deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
+      reserved = await applyApprovedStagingDraftsForProposal({
+        proposal: reserved,
+        ...(input.approvedStagingDraftIds !== undefined ? { approvedDraftIds: input.approvedStagingDraftIds } : {}),
+        humanConfirmed: input.humanConfirmed !== false,
+        nowIso,
+        ...(deps.stagingDraftAuditPath !== undefined ? { auditFilePath: deps.stagingDraftAuditPath } : {}),
+        ...(deps.executeStagingDraft !== undefined ? { executeStagingDraft: deps.executeStagingDraft } : {}),
+        persistDrafts: drafts => deps.runWithProposalLock(async () => deps.proposals.updateStagingDrafts(DEVICE_HOST_ID, reserved.id, drafts, nowIso)),
+        appendDigest: (line, projectPath) => deps.store.appendArchiveDigest(DEVICE_HOST_ID, { at: nowIso, kind: 'proposal', refId: reserved.id, line, ...(projectPath !== undefined ? { projectPath } : {}) }),
       })
+    } catch (error) {
+      await deps.runWithProposalLock(async () => { deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString()) })
       throw error
+    }
+  }
+
+  if (reserved.applyAction === 'append_memory' || input.skipWorktreeDispatch === true) {
+    if (reserved.applyAction === 'append_memory') {
+      try {
+        const heading = `### [${reserved.category}] ${reserved.title}`
+        const body = reserved.proposedPlan.trim() || reserved.summary.trim()
+        deps.store.appendScopedMemoryBlock(reserved.scope, heading, body, input.userNote)
+      } catch (error) {
+        await deps.runWithProposalLock(async () => {
+          deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
+        })
+        throw error
+      }
     }
     const nowIso = deps.now().toISOString()
     const updated = await deps.runWithProposalLock(async () =>
@@ -239,7 +267,9 @@ export async function approveDeviceProposal(
       at: nowIso,
       kind: 'proposal',
       refId: updated.id,
-      line: `已采纳提案「${updated.title}」并安全写入 memory.md`,
+      line: reserved.applyAction === 'append_memory'
+        ? `已采纳提案「${updated.title}」并安全写入 memory.md`
+        : `已确认提案「${updated.title}」并完成 Staging Draft 写回`,
       ...(updated.scope.kind === 'project' ? { projectPath: updated.scope.projectPath } : {}),
     })
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {

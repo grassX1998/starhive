@@ -77,6 +77,8 @@ export interface HostAgentDispatchTarget {
     engine?: HostProposal['suggestedEngine']
     model?: string
     allowSharedInplace?: boolean
+    approvedStagingDraftIds?: string[]
+    skipWorktreeDispatch?: boolean
   }): Promise<unknown>
   rejectProposal(input: {
     scope: HostAgentScope
@@ -187,6 +189,8 @@ export async function dispatchHostAgentRpc(
           engine?: HostProposal['suggestedEngine']
           model?: string
           allowSharedInplace?: boolean
+          approvedStagingDraftIds?: string[]
+          skipWorktreeDispatch?: boolean
         },
       )
     case 'hostAgent.proposals.reject':

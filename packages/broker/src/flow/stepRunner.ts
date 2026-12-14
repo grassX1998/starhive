@@ -102,8 +102,11 @@ export interface FlowStepRunnerDeps {
 export function interpolateFlowTemplate(
   template: string,
   prevById: ReadonlyMap<string, FlowStepResult>,
+  externalInputPrompt?: string,
 ): string {
-  return template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
+  const triggerPlaceholderRe = /\{\{\s*trigger\.context\s*\}\}/g
+  const hasTriggerPlaceholder = triggerPlaceholderRe.test(template)
+  let rendered = template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
     const found = prevById.get(stepId)
     if (found === undefined) return `(missing step ${stepId})`
     return fenceUntrustedContent(found.summary, {
@@ -112,6 +115,14 @@ export function interpolateFlowTemplate(
       maxChars: 4000,
     })
   })
+  if (externalInputPrompt !== undefined && externalInputPrompt.length > 0) {
+    if (hasTriggerPlaceholder) {
+      rendered = rendered.replace(/\{\{\s*trigger\.context\s*\}\}/g, () => externalInputPrompt)
+    } else {
+      rendered = `${rendered}\n\n${externalInputPrompt}`
+    }
+  }
+  return rendered
 }
 
 export function defaultSynthesizeFlow(
@@ -316,7 +327,7 @@ export async function runFlowStep(
   prevById: ReadonlyMap<string, FlowStepResult>,
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
-  triggerContext?: FlowTrustContext,
+  triggerContext?: FlowTrustContext & { externalInputPrompt?: string; externalTargetRef?: string },
   triggerOrigin?: TaskTriggerOrigin,
 ): Promise<{
   result: FlowStepResult
@@ -413,7 +424,11 @@ export async function runFlowStep(
   }
 
   if (step.kind === 'dispatch_task') {
-    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const prompt = interpolateFlowTemplate(
+    step.promptTemplate,
+    prevById,
+    triggerContext?.externalInputPrompt,
+  )
     const targets: Array<{ deviceId: string; projectPath: string }> = []
     if ('deviceId' in step.target) {
       const projects =
@@ -562,7 +577,11 @@ export async function runFlowStep(
     }
   }
 
-  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+  const prompt = interpolateFlowTemplate(
+    step.promptTemplate,
+    prevById,
+    triggerContext?.externalInputPrompt,
+  )
   const synth =
     deps.synthesize !== undefined
       ? await deps.synthesize({

@@ -230,6 +230,10 @@ export const hostAgentProposalApproveBodySchema = z
     engine: engineNameSchema.optional(),
     model: nonEmptyStringSchema.max(200).optional(),
     allowSharedInplace: z.boolean().optional(),
+    /** 人工勾选确认外发的 Staging Draft ID 列表（不传则绝不自动外发）。 */
+    approvedStagingDraftIds: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+    /** 仅执行已勾选的公开写回草稿而不派发代码 Worktree 任务。 */
+    skipWorktreeDispatch: z.boolean().optional(),
   })
   .strict()
 export const hostAgentProposalApproveResponseSchema = z
