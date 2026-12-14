@@ -48,6 +48,8 @@ import {
   hostAgentRemoteTaskDetailBodySchema,
   hostAgentRemoteTaskDetailResponseSchema,
   hostAgentRemoteTaskOkResponseSchema,
+  hostAgentRemoteTaskResumeDeliveryBodySchema,
+  hostAgentRemoteTaskResumeDeliveryResponseSchema,
   hostAgentRemoteTaskSendBodySchema,
   hostAgentRemoteTaskStopBodySchema,
   hostAgentSendBodySchema,
@@ -76,6 +78,7 @@ import {
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse,
   type HostAgentRemoteTaskOkResponse,
+  type HostAgentRemoteTaskResumeDeliveryResponse,
   type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
@@ -187,6 +190,10 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.remote.taskConfirmation': ReqDef<
     z.infer<typeof hostAgentRemoteTaskConfirmationBodySchema>,
     HostAgentRemoteTaskConfirmationResponse
+  >
+  readonly 'hostAgent.remote.taskResumeDelivery': ReqDef<
+    z.infer<typeof hostAgentRemoteTaskResumeDeliveryBodySchema>,
+    HostAgentRemoteTaskResumeDeliveryResponse
   >
   readonly 'hostAgent.remote.delegate': ReqDef<
     z.infer<typeof hostAgentRemoteDelegateBodySchema>,
@@ -364,6 +371,12 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentRemoteTaskConfirmationBodySchema,
     response: hostAgentRemoteTaskConfirmationResponseSchema,
+  },
+  'hostAgent.remote.taskResumeDelivery': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentRemoteTaskResumeDeliveryBodySchema,
+    response: hostAgentRemoteTaskResumeDeliveryResponseSchema,
   },
   'hostAgent.remote.delegate': {
     kind: 'req',

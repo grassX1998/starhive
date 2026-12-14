@@ -239,6 +239,37 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
+    {
+      name: 'resume_task_delivery',
+      description: '恢复已暂停（paused）任务的 PR 自动交付托管。',
+      inputSchema: {
+        type: 'object',
+        required: ['chatId'],
+        properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          chatId: { type: 'string' },
+          reason: { type: 'string', description: '恢复原因（用于审计）' },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'mutation',
+      allowInEventTurn: false,
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
+        const chatId = asString(input.chatId)
+        if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
+        const reason = asString(input.reason)
+        const res = await backend.resumeTaskDelivery({
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          chatId,
+          scope,
+          ...(reason !== undefined ? { reason } : {}),
+        })
+        return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
+      },
+    },
     ...(backend.mergeTaskLocal !== undefined
       ? ([
           {

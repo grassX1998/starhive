@@ -29,6 +29,7 @@ import type {
   UpsertSkillSourceInput,
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
+import type { HostResumeTaskDeliveryResult } from './taskBridgeHelpers.js'
 import type {
   UpsertTaskTriggerContext,
   UpsertTaskTriggerInput,
@@ -168,6 +169,12 @@ export interface HostToolsBackend {
     answers?: Record<string, string | string[]>
     note?: string
   }): Promise<{ ok: boolean }>
+  resumeTaskDelivery(input: {
+    deviceId?: string
+    chatId: string
+    scope: HostAgentScope
+    reason?: string
+  }): Promise<HostResumeTaskDeliveryResult>
   setTaskConfirmationState(input: {
     deviceId?: string
     chatId: string

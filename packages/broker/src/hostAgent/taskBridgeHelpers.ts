@@ -13,6 +13,8 @@ import {
 import { patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
+import type { Logger } from '../log.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 
@@ -385,4 +387,114 @@ export async function bindTaskBotOrchestrator(input: {
       boundAt: input.boundAt,
     },
   }).catch(() => undefined)
+}
+
+export interface HostResumeTaskDeliveryInput {
+  chatId: string
+  scope: HostAgentScope
+  reason?: string
+}
+
+export interface HostResumeTaskDeliveryResult {
+  ok: boolean
+  resumed: boolean
+  chatId: string
+  code?: 'not_found' | 'not_task' | 'unavailable' | 'no_delivery' | 'not_paused'
+  previousPhase?: string
+  phase?: string
+  projectPath?: string
+  message?: string
+}
+
+/** 经由既有 `DeliveryAutopilot.handleUpdate({ action: 'resume' })` 恢复已暂停的 PR 自动交付托管。 */
+export async function resumeTaskDeliveryImpl(
+  deps: {
+    brokerRoot: string
+    deviceWorkspacePath: string
+    listManagedProjects: () => string[]
+    getDeliveryAutopilot?: () => DeliveryAutopilot | null
+    onTriggerTaskMonitorChat?: (chatId: string) => void
+    invalidateStateBoardCache: () => void
+    logger?: Logger
+  },
+  input: HostResumeTaskDeliveryInput,
+): Promise<HostResumeTaskDeliveryResult> {
+  const meta = await readChatMeta(deps.brokerRoot, input.chatId).catch(() => null)
+  if (
+    meta === null ||
+    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
+  ) {
+    return {
+      ok: false,
+      resumed: false,
+      chatId: input.chatId,
+      code: 'not_found',
+      message: `任务不存在或不属于当前托管范围：${input.chatId}`,
+    }
+  }
+  if (meta.kind !== 'task') {
+    return {
+      ok: false,
+      resumed: false,
+      chatId: input.chatId,
+      code: 'not_task',
+      message: `会话 ${input.chatId} 不是隔离 Task，不支持 PR 交付托管恢复`,
+    }
+  }
+  const autopilot = deps.getDeliveryAutopilot?.() ?? null
+  if (autopilot === null) {
+    return {
+      ok: false,
+      resumed: false,
+      chatId: input.chatId,
+      code: 'unavailable',
+      message: '当前设备未启用 PR 交付托管服务',
+    }
+  }
+  const projectPath = taskProjectOf(meta)
+  const current = await autopilot.getState(input.chatId)
+  if (current === null) {
+    return {
+      ok: false,
+      resumed: false,
+      chatId: input.chatId,
+      code: 'no_delivery',
+      projectPath,
+      message: `任务 ${input.chatId} 尚未绑定 PR 交付托管，无法恢复`,
+    }
+  }
+  if (current.phase !== 'paused') {
+    return {
+      ok: false,
+      resumed: false,
+      chatId: input.chatId,
+      code: 'not_paused',
+      previousPhase: current.phase,
+      phase: current.phase,
+      projectPath,
+      message: `任务 ${input.chatId} 当前交付托管状态为 "${current.phase}"（非 paused），无需恢复`,
+    }
+  }
+  const trimmedReason = input.reason?.trim()
+  const updated = await autopilot.handleUpdate({
+    chatId: input.chatId,
+    action: 'resume',
+    ...(trimmedReason !== undefined && trimmedReason.length > 0 ? { reason: trimmedReason } : {}),
+  })
+  deps.onTriggerTaskMonitorChat?.(input.chatId)
+  deps.invalidateStateBoardCache()
+  deps.logger?.info(
+    `hostAgent resume_task_delivery: chatId=${input.chatId} previousPhase=paused nextPhase=${updated.delivery.phase}${trimmedReason ? ` reason=${trimmedReason}` : ''}`,
+  )
+  return {
+    ok: true,
+    resumed: true,
+    chatId: input.chatId,
+    previousPhase: 'paused',
+    phase: updated.delivery.phase,
+    projectPath,
+    message: trimmedReason
+      ? `已恢复任务 ${input.chatId} 的 PR 交付托管（当前阶段：${updated.delivery.phase}；原因：${trimmedReason}）`
+      : `已恢复任务 ${input.chatId} 的 PR 交付托管（当前阶段：${updated.delivery.phase}）`,
+  }
 }

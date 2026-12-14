@@ -343,6 +343,69 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
+    resumeTaskDelivery: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        const tracked = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId)
+        let targetProjectPath = tracked?.projectPath
+        if (deps.botContext?.scope?.enforceScope === true && targetProjectPath === undefined) {
+          assertBotTargetAllowed(input.deviceId)
+          const detail = await deps.remote!.cluster.getRemoteTaskDetail(
+            input.deviceId,
+            input.chatId,
+          )
+          if (typeof detail.projectPath === 'string' && detail.projectPath.length > 0) {
+            targetProjectPath = detail.projectPath
+          }
+        }
+        assertBotTargetAllowed(input.deviceId, targetProjectPath)
+        const res = await deps.remote!.cluster.resumeRemoteTaskDelivery(input.deviceId, {
+          chatId: input.chatId,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...(deps.botContext !== undefined ? { callerBotId: deps.botContext.id } : {}),
+        })
+        if (res.ok && res.resumed) {
+          deps.confirmations.resolveIfCategory(
+            input.chatId,
+            ['ci_or_error', 'pr_merge'],
+            deps.now().toISOString(),
+          )
+          deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+            at: deps.now().toISOString(),
+            kind: 'task',
+            refId: `${input.deviceId}:${input.chatId}`,
+            line: `已恢复远端任务 [${deps.remote!.cluster.resolveHostname(input.deviceId)}] ${input.chatId} 的 PR 交付托管${input.reason ? `（原因：${input.reason}）` : ''}`,
+            ...(targetProjectPath !== undefined ? { projectPath: targetProjectPath } : {}),
+          })
+        }
+        return res
+      }
+      const ref = await deps.taskBridge.resolveTaskRef(input.chatId)
+      if (ref !== null) {
+        assertBotTargetAllowed(selfDeviceId, ref.projectPath)
+      } else {
+        assertBotTargetAllowed(selfDeviceId)
+      }
+      const res = await deps.taskBridge.resumeTaskDelivery({
+        chatId: input.chatId,
+        scope: input.scope,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+      })
+      if (res.ok && res.resumed) {
+        deps.confirmations.resolveIfCategory(
+          input.chatId,
+          ['ci_or_error', 'pr_merge'],
+          deps.now().toISOString(),
+        )
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at: deps.now().toISOString(),
+          kind: 'task',
+          refId: input.chatId,
+          line: `已恢复任务 ${input.chatId} 的 PR 交付托管${input.reason ? `（原因：${input.reason}）` : ''}`,
+          ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
+        })
+      }
+      return res
+    },
     setTaskConfirmationState: async input => {
       const nowIso = deps.now().toISOString()
       if (isRemoteDevice(input.deviceId)) {
