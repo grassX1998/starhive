@@ -15,7 +15,7 @@ export interface GitRemoteExecOptions {
 }
 
 export interface GitRemoteOpsDeps {
-  resolveRoot(input: string): string
+  resolveRoot(input: string, opts?: { forbidAncestors?: boolean }): Promise<string>
   resolveRepoTopLevel(root: string): Promise<string>
   resolveRepoLockKey(root: string): Promise<string>
   serialize<T>(root: string, task: () => Promise<T>): Promise<T>
@@ -100,7 +100,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   initRepo(rootPath: string): Promise<GitInitRepoResult>
 } {
   async function resolveMainRepoRoot(rootPath: string): Promise<string | null> {
-    const resolved = deps.resolveRoot(rootPath)
+    const resolved = await deps.resolveRoot(rootPath)
     const common = await deps
       .execGitWithStatus(resolved, ['rev-parse', '--git-common-dir'])
       .catch(() => null)
@@ -164,7 +164,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   async function remoteInfo(
     input: BrokerReqBody<'git.remoteInfo'>,
   ): Promise<BrokerResBody<'git.remoteInfo'>> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
     const raw = await deps.runRead(repoRoot, ['remote', '-v'])
     const remotes = parseGitRemoteVerbose(raw)
@@ -194,7 +194,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   }
 
   async function fetchRemote(input: BrokerReqBody<'git.fetch'>): Promise<void> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
     const lockKey = await deps.resolveRepoLockKey(repoRoot)
     const remote = await pickTargetRemote(repoRoot, input.remote)
@@ -219,7 +219,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   async function pushRemote(
     input: BrokerReqBody<'git.push'>,
   ): Promise<BrokerResBody<'git.push'>> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
     const info = await remoteInfo({ root: repoRoot })
     const remote = await pickTargetRemote(repoRoot, input.remote)
@@ -273,7 +273,7 @@ export function createGitRemoteOps(deps: GitRemoteOpsDeps): {
   }
 
   async function initRepo(rootPath: string): Promise<GitInitRepoResult> {
-    const resolved = deps.resolveRoot(rootPath)
+    const resolved = await deps.resolveRoot(rootPath, { forbidAncestors: true })
     return deps.serialize(resolved, async () => {
       const inTree = await deps.execGitWithStatus(resolved, ['rev-parse', '--is-inside-work-tree'])
       const alreadyRepo = inTree.exitCode === 0 && inTree.stdout.toString('utf8').trim() === 'true'

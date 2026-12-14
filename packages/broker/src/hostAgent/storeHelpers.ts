@@ -14,6 +14,7 @@ import {
   hostAgentModelSelectionSchema,
   hostAgentScopeSchema,
   hostAgentTranscriptEntrySchema,
+  type HostAgentCacheDiagnosticsSummary,
   type HostAgentCompressionStats,
   type HostAgentModelSelection,
   type HostAgentScope,
@@ -318,6 +319,42 @@ export function resolveAdaptiveSoftBudgetTokens(
   const extraTurns = Math.max(0, diagnostics.consecutiveZeroCacheTurns - minTurns)
   const target = Math.max(tightMin, tightMax - extraTurns * 4_000)
   return Math.min(baseSoftBudgetTokens, target, Math.max(1_200, hardBudgetTokens - 256))
+}
+
+/** 判断当前是否处于连续 0-Cache 命中降级保护态（与自适应软水位收紧阈值保持一致）。 */
+export function isZeroCacheDegraded(
+  diagnostics: HostCacheDiagnostics | null | undefined,
+): boolean {
+  if (diagnostics === null || diagnostics === undefined) return false
+  return (
+    diagnostics.consecutiveZeroCacheTurns >= HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS &&
+    diagnostics.consecutiveZeroCacheInputTokens >= HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS
+  )
+}
+
+/** 生成暴露给 HostAgentSummary 的低噪、脱敏缓存诊断摘要。 */
+export function summarizeHostCacheDiagnostics(
+  diagnostics: HostCacheDiagnostics | null | undefined,
+): HostAgentCacheDiagnosticsSummary | undefined {
+  if (diagnostics === null || diagnostics === undefined || diagnostics.eligibleTurns <= 0) {
+    return undefined
+  }
+  const hitRatePct =
+    diagnostics.totalInputTokens > 0
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round((diagnostics.totalCacheReadTokens / diagnostics.totalInputTokens) * 100),
+          ),
+        )
+      : 0
+  return {
+    hitRatePct,
+    consecutiveZeroCacheTurns: diagnostics.consecutiveZeroCacheTurns,
+    zeroCacheDegraded: isZeroCacheDegraded(diagnostics),
+    zeroCacheAlertCount: diagnostics.zeroCacheAlertCount,
+  }
 }
 
 export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {

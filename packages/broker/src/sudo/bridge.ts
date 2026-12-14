@@ -17,7 +17,7 @@ export interface SudoClusterNodeInfo {
 
 export interface SudoBridgeDispatcher {
   listNodes(): Promise<SudoClusterNodeInfo[]>
-  getStatus(targetNode?: string): Promise<unknown>
+  getStatus(targetNode?: string, opts?: { isSubtask?: boolean }): Promise<unknown>
   exec(
     req: SudoExecRequest,
     opts: { targetNode?: string; isSubtask: boolean },
@@ -366,7 +366,9 @@ export class SudoBridgeServer {
     try {
       switch (parsed.action) {
         case 'status': {
-          const body = await this.dispatcher.getStatus(targetNode)
+          const body = await this.dispatcher.getStatus(targetNode, {
+            isSubtask: session.isSubtask,
+          })
           sendJson(200, { ok: true, body })
           return
         }

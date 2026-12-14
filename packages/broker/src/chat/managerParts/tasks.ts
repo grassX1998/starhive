@@ -64,6 +64,7 @@ export interface TaskOpHandlers {
   handleTaskCreate(body: unknown): Promise<TaskCreateResponse>
   handleTaskCancelSetup(body: unknown): Promise<{ cancelled: boolean }>
   handleTaskArchive(body: unknown): Promise<TaskArchiveResponse>
+  cancelAllInFlight(): Promise<void>
 }
 
 export function createTaskOpHandlers(
@@ -562,10 +563,21 @@ export function createTaskOpHandlers(
     })
   }
 
+  async function cancelAllInFlight(): Promise<void> {
+    const entries = [...inFlightCreates.values()]
+    for (const entry of entries) {
+      entry.cancelRequested = true
+      entry.controller.abort()
+      killChildGroup(entry.child)
+    }
+    await Promise.allSettled(entries.map(entry => entry.promise))
+  }
+
   return {
     handleTaskCreate,
     handleTaskCancelSetup,
     handleTaskArchive,
+    cancelAllInFlight,
   }
 }
 

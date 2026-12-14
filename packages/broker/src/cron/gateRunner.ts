@@ -115,45 +115,6 @@ function runProcessGroupCmd(
   })
 }
 
-interface GateSessionReviewSummary {
-  scannedCount: number
-  highSignalCount: number
-  sessionReviewContext?: string
-}
-
-function collectGateSessionReview(
-  job: CronJob,
-  options: {
-    isManual?: boolean
-    homeDir?: string
-    brokerRoot?: string
-    now?: Date
-    adoptedProposals?: readonly HostProposal[]
-    diagBuffer?: BrokerDiagRingBuffer
-  },
-): GateSessionReviewSummary | null {
-  if (job.gate?.sessionReview !== true || options.brokerRoot === undefined) return null
-  const collected = collectSessionTelemetry({
-    brokerRoot: options.brokerRoot,
-    ...(options.now !== undefined ? { now: options.now } : {}),
-    diagBuffer: options.diagBuffer ?? brokerDiagBuffer,
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-    ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
-  })
-  const effects = evaluateAdoptedProposalEffects(
-    options.adoptedProposals ?? [],
-    collected.watermark.signalHistory,
-  )
-  const shouldAttachContext = collected.highSignal.length > 0 || options.isManual === true
-  return {
-    scannedCount: collected.scannedDigests.length,
-    highSignalCount: collected.highSignal.length,
-    ...(shouldAttachContext
-      ? { sessionReviewContext: formatSessionReviewContext(collected.highSignal, effects) }
-      : {}),
-  }
-}
-
 /**
  * 优先解析并轻量刷新远端基线分支（origin/HEAD -> @{u} -> origin/main -> origin/master），
  * 避免 Worktree 模式下主工作区本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
@@ -253,7 +214,6 @@ async function resolveGitBaseline(
 /**
  * 确定性零 Token 前置门控：
  * - 项目级校验目录存在、检查默认分支 HEAD 变化，并采集变更范围（若 lastHeadSha 失效自动回退 24h）；
- * - 支持 Git 变更与 sessionReview 混合叠加（无代码变更时自动回退/附加 sessionReviewContext）；
  * - 可选执行预检命令（受限非 login shell + 剔除敏感 env + 进程组超时/中止回收）；
  * - 手动 runNow 时项目级/设备级一致放行。
  */
@@ -272,23 +232,45 @@ export async function runCronGate(
   const gate = job.gate
   const safeEnv = buildSanitizedGateEnv()
   const { signal } = options
-  const review = collectGateSessionReview(job, options)
+
+  let sessionReviewContext: string | undefined
+  let sessionReviewHasHighSignal = false
+  let sessionReviewReason: string | undefined
+  const sessionReviewActive = gate?.sessionReview === true && options.brokerRoot !== undefined
+
+  if (sessionReviewActive) {
+    const collected = collectSessionTelemetry({
+      brokerRoot: options.brokerRoot!,
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      diagBuffer: options.diagBuffer ?? brokerDiagBuffer,
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+      ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
+    })
+    const effects = evaluateAdoptedProposalEffects(
+      options.adoptedProposals ?? [],
+      collected.watermark.signalHistory,
+    )
+    sessionReviewHasHighSignal = collected.highSignal.length > 0
+    if (sessionReviewHasHighSignal) {
+      sessionReviewContext = formatSessionReviewContext(collected.highSignal, effects)
+      sessionReviewReason = `SessionReviewer 命中 ${collected.highSignal.length}/${collected.scannedDigests.length} 个高信号会话`
+    } else {
+      sessionReviewReason = `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 个会话，未命中高信号异常`
+    }
+  }
 
   if (job.scope.kind === 'device') {
     if (gate?.command === undefined) {
-      if (review !== null) {
-        if (review.highSignalCount === 0 && options.isManual !== true) {
-          return {
-            pass: false,
-            reason: `SessionReviewer 增量扫描 ${review.scannedCount} 个会话，未命中高信号异常，跳过（0 Token）`,
-          }
+      if (sessionReviewActive) {
+        if (!sessionReviewHasHighSignal && options.isManual !== true) {
+          return { pass: false, reason: `${sessionReviewReason}，跳过（0 Token）` }
         }
         return {
           pass: true,
-          reason: `SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`,
-          ...(review.sessionReviewContext !== undefined
-            ? { sessionReviewContext: review.sessionReviewContext }
-            : {}),
+          reason: sessionReviewHasHighSignal
+            ? sessionReviewReason!
+            : `${sessionReviewReason}（manual 放行）`,
+          ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
         }
       }
       return { pass: true, reason: '设备级定时任务放行' }
@@ -309,16 +291,18 @@ export async function runCronGate(
     const triggerOn = gate.commandTriggerOn ?? 'non_zero'
     const matched = triggerOn === 'non_zero' ? res.exitCode !== 0 : res.exitCode === 0
     const output = `${res.stdout}\n${res.stderr}`.trim().slice(0, 4000)
-    const pass = options.isManual === true ? true : matched
+    const pass = options.isManual === true ? true : matched || sessionReviewHasHighSignal
+    const baseReason = pass
+      ? `设备预检通过（exitCode=${res.exitCode}${options.isManual ? ', manual' : ''}）`
+      : `设备预检未命中触发条件（exitCode=${res.exitCode}），跳过（0 Token）`
     return {
       pass,
-      reason: pass
-        ? `设备预检通过（exitCode=${res.exitCode}${options.isManual ? ', manual' : ''}）`
-        : `设备预检未命中触发条件（exitCode=${res.exitCode}），跳过（0 Token）`,
+      reason:
+        sessionReviewHasHighSignal && sessionReviewReason !== undefined
+          ? `${baseReason}；${sessionReviewReason}`
+          : baseReason,
       ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-      ...(pass && review?.sessionReviewContext !== undefined
-        ? { sessionReviewContext: review.sessionReviewContext }
-        : {}),
+      ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
     }
   }
 
@@ -333,49 +317,39 @@ export async function runCronGate(
   const baselineRef = baseline.baselineRef
 
   // Phase 2：非 Git 目录支持目录文件指纹变更门禁（复用 lastHeadSha 存储 dir:<sha>）
+  let dirUnchanged = false
+  let dirFp: string | null = null
   if (headSha === undefined && gate?.requireDirChangesSinceLastRun === true) {
-    const fp = await computeDirFingerprint(cwd).catch(() => null)
-    if (fp !== null) {
-      headSha = `dir:${fp}`
+    dirFp = await computeDirFingerprint(cwd).catch(() => null)
+    if (dirFp !== null) {
+      headSha = `dir:${dirFp}`
       if (!options.isManual && job.lastHeadSha !== undefined && headSha === job.lastHeadSha) {
-        if (review === null || review.highSignalCount === 0) {
-          return {
-            pass: false,
-            reason:
-              review !== null
-                ? `自上次成功运行以来目录文件无变化（${fp.slice(0, 8)}）且 SessionReviewer 增量扫描 ${review.scannedCount} 个会话未命中高信号异常，跳过（0 Token）`
-                : `自上次成功运行以来目录文件无变化（${fp.slice(0, 8)}），跳过（0 Token）`,
-            headSha,
-          }
-        }
+        dirUnchanged = true
       }
     }
   }
 
-  const hasGitHead = headSha !== undefined && !headSha.startsWith('dir:')
-  const hasCodeChanged =
-    headSha !== undefined && (job.lastHeadSha === undefined || headSha !== job.lastHeadSha)
   const requireGitChanges = gate?.requireGitChangesSinceLastRun ?? true
-  if (
-    !options.isManual &&
-    requireGitChanges &&
-    headSha !== undefined &&
-    hasGitHead &&
-    !hasCodeChanged &&
-    (review === null || review.highSignalCount === 0)
-  ) {
+  const hasGitChanges =
+    headSha !== undefined && (job.lastHeadSha === undefined || headSha !== job.lastHeadSha)
+  const gitUnchanged =
+    !options.isManual && requireGitChanges && headSha !== undefined && !dirUnchanged && !hasGitChanges
+
+  if ((dirUnchanged || gitUnchanged) && !sessionReviewHasHighSignal) {
+    const baseSkip = dirUnchanged
+      ? `自上次成功运行以来目录文件无变化（${(dirFp ?? '').slice(0, 8)}）`
+      : `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha!.slice(0, 8)}）`
     return {
       pass: false,
-      reason:
-        review !== null
-          ? `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha.slice(0, 8)}）且 SessionReviewer 增量扫描 ${review.scannedCount} 个会话未命中高信号异常，跳过（0 Token）`
-          : `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha.slice(0, 8)}），跳过（0 Token）`,
-      headSha,
+      reason: sessionReviewActive
+        ? `${baseSkip}，且${sessionReviewReason}，跳过（0 Token）`
+        : `${baseSkip}，跳过（0 Token）`,
+      ...(headSha !== undefined ? { headSha } : {}),
     }
   }
 
   let recentChanges: string | undefined
-  if (headSha !== undefined && !headSha.startsWith('dir:')) {
+  if (headSha !== undefined && !headSha.startsWith('dir:') && !gitUnchanged) {
     let logRes =
       job.lastHeadSha !== undefined && !job.lastHeadSha.startsWith('dir:') && job.lastHeadSha !== headSha
         ? await runProcessGroupCmd(
@@ -419,7 +393,7 @@ export async function runCronGate(
     const triggerOn = gate.commandTriggerOn ?? 'non_zero'
     const matched = triggerOn === 'non_zero' ? cmdRes.exitCode !== 0 : cmdRes.exitCode === 0
     const output = `${cmdRes.stdout}\n${cmdRes.stderr}`.trim().slice(0, 4000)
-    if (!matched && !options.isManual) {
+    if (!matched && !sessionReviewHasHighSignal && !options.isManual) {
       return {
         pass: false,
         reason: `预检命令未命中异常信号（exitCode=${cmdRes.exitCode}），跳过（0 Token）`,
@@ -428,50 +402,45 @@ export async function runCronGate(
         ...(output.length > 0 ? { gateCommandOutput: output } : {}),
       }
     }
+    const baseReason = `前置门控通过（exitCode=${cmdRes.exitCode}）`
     return {
       pass: true,
-      reason: `前置门控通过（exitCode=${cmdRes.exitCode}）`,
+      reason:
+        sessionReviewHasHighSignal && sessionReviewReason !== undefined
+          ? `${baseReason}；${sessionReviewReason}`
+          : baseReason,
       ...(headSha !== undefined ? { headSha } : {}),
       ...(recentChanges !== undefined ? { recentChanges } : {}),
       ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-      ...(review?.sessionReviewContext !== undefined
-        ? { sessionReviewContext: review.sessionReviewContext }
-        : {}),
+      ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
     }
   }
 
-  let reason = '前置门控通过'
-  if (headSha === undefined) {
-    if (review !== null && review.highSignalCount > 0) {
-      reason = `SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+  let basePassReason = '前置门控通过'
+  if (gitUnchanged || dirUnchanged) {
+    basePassReason = sessionReviewReason!
+  } else if (headSha !== undefined) {
+    if (hasGitChanges) {
+      basePassReason = `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}）`
+    } else if (options.isManual === true) {
+      basePassReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
+    } else {
+      basePassReason = `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
     }
-  } else if (hasCodeChanged) {
-    reason =
-      review !== null && review.highSignalCount > 0
-        ? `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}），并附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
-        : `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}）`
-  } else if (options.isManual === true) {
-    reason =
-      review !== null && review.highSignalCount > 0
-        ? `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行并附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
-        : `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
-  } else if (!requireGitChanges) {
-    reason =
-      review !== null && review.highSignalCount > 0
-        ? `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}），附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
-        : `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
-  } else if (review !== null && review.highSignalCount > 0) {
-    reason = `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha.slice(0, 8)}），回退 SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
   }
+  const passReason =
+    !(gitUnchanged || dirUnchanged) &&
+    sessionReviewHasHighSignal &&
+    sessionReviewReason !== undefined
+      ? `${basePassReason}；${sessionReviewReason}`
+      : basePassReason
 
   return {
     pass: true,
-    reason,
+    reason: passReason,
     ...(headSha !== undefined ? { headSha } : {}),
     ...(recentChanges !== undefined ? { recentChanges } : {}),
-    ...(review?.sessionReviewContext !== undefined
-      ? { sessionReviewContext: review.sessionReviewContext }
-      : {}),
+    ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
   }
 }
 

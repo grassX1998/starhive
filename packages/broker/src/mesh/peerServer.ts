@@ -28,7 +28,11 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { silentLogger, type Logger } from '../log.js'
 import { toProtocolError } from '../rpc/router.js'
 import type { DeviceTlsMaterial } from '../shared/tlsMaterial.js'
-import { rawToBuffer } from '../shared/wsFrame.js'
+import {
+  attachWsHeartbeat,
+  DEFAULT_PEER_PING_INTERVAL_MS,
+  rawToBuffer,
+} from '../shared/wsFrame.js'
 import { PairingHttpError } from '../workspace/pairing.js'
 import { REVOKE_PROOF_HEADER, type PeerCertClassification } from '../workspace/tls.js'
 import {
@@ -68,6 +72,8 @@ export interface PeerServerOptions {
   onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
   /** Zero-Hub 模式：受限未认证配对入域处理器（/peer/pair/*）。 */
   pairingHandler?: PeerPairingHandler
+  /** Peer WebSocket ping/pong 探活间隔（毫秒），默认 25_000；<=0 禁用。 */
+  pingIntervalMs?: number
   logger?: Logger
 }
 
@@ -80,6 +86,7 @@ interface ActivePeerConn {
   ws: WebSocket
   peerDeviceId: string
   session: PeerSession
+  stopHeartbeat: () => void
 }
 
 const WS_PER_MESSAGE_DEFLATE = {
@@ -105,6 +112,7 @@ export class PeerServer {
   private readonly onPeerConnected?: (peerDeviceId: string) => void
   private readonly onWorkspaceSync?: (peerDeviceId: string, message: WorkspaceSyncMessage) => void
   private readonly pairingHandler?: PeerPairingHandler
+  private readonly pingIntervalMs: number
   private readonly logger: Logger
   private tls: DeviceTlsMaterial
   private readonly wss: WebSocketServer
@@ -123,6 +131,7 @@ export class PeerServer {
     this.onPeerConnected = options.onPeerConnected
     this.onWorkspaceSync = options.onWorkspaceSync
     this.pairingHandler = options.pairingHandler
+    this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PEER_PING_INTERVAL_MS
     this.logger = options.logger ?? silentLogger
 
     this.wss = new WebSocketServer({
@@ -259,6 +268,7 @@ export class PeerServer {
 
   async close(): Promise<void> {
     for (const conn of [...this.activeConns]) {
+      conn.stopHeartbeat()
       try {
         conn.ws.close(1001, 'peer_shutdown')
       } catch {
@@ -521,10 +531,28 @@ export class PeerServer {
       },
     })
 
-    const conn: ActivePeerConn = { ws, peerDeviceId, session }
+    let stopHeartbeat = (): void => undefined
+    const conn: ActivePeerConn = {
+      ws,
+      peerDeviceId,
+      session,
+      stopHeartbeat: () => stopHeartbeat(),
+    }
     this.activeConns.add(conn)
     this.logger.info(`peer connected: ${peerDeviceId} (session=${session.sessionId})`)
     this.onPeerConnected?.(peerDeviceId)
+
+    const cleanup = (): void => {
+      stopHeartbeat()
+      if (!this.activeConns.delete(conn)) return
+      this.logger.info(`peer disconnected: ${peerDeviceId} (session=${session.sessionId})`)
+      void session.close()
+    }
+    const heartbeat = attachWsHeartbeat(ws, this.pingIntervalMs, () => {
+      this.logger.warn(`terminating unresponsive peer ws (${peerDeviceId}, session=${session.sessionId})`)
+      cleanup()
+    })
+    stopHeartbeat = heartbeat.stop
 
     const sendResponse = (
       id: FrameId,
@@ -542,6 +570,7 @@ export class PeerServer {
     }
 
     ws.on('message', (data: RawData, isBinary: boolean) => {
+      heartbeat.markAlive()
       if (isBinary) {
         const decoded = decodeTerminalFrame(rawToBuffer(data))
         if (!decoded.ok) return
@@ -571,11 +600,6 @@ export class PeerServer {
         })
     })
 
-    const cleanup = (): void => {
-      if (!this.activeConns.delete(conn)) return
-      this.logger.info(`peer disconnected: ${peerDeviceId} (session=${session.sessionId})`)
-      void session.close()
-    }
     ws.on('close', cleanup)
     ws.on('error', error => {
       this.logger.warn(`peer ws error (${peerDeviceId}): ${String(error)}`)

@@ -1,6 +1,7 @@
 import type { BrokerResBody } from '@starhive/protocol'
 
-import { classifyFailure } from './env.js'
+import { classifyFailure, isMissingBase, isUnbornHead } from './env.js'
+import { parseDiffBranchCommits, parseDiffBranchFiles } from './parser.js'
 import { isValidGitRefName } from './worktree.js'
 
 export type GitExecWithStatus = (
@@ -257,5 +258,38 @@ export async function runDiffPatch(options: {
     patch,
     truncated,
     ...(effectiveBaseRef !== undefined ? { effectiveBaseRef } : {}),
+  }
+}
+
+export async function runDiffBranch(options: {
+  execGitWithStatus: GitExecWithStatus
+  runRead: (root: string, args: string[]) => Promise<string>
+  root: string
+  baseRef: string
+}): Promise<BrokerResBody<'git.diffBranch'>> {
+  const { execGitWithStatus, runRead, root, baseRef } = options
+  let mergeBase: string
+  try {
+    const effectiveBase = await resolveEffectiveBaseRef(execGitWithStatus, root, baseRef)
+    mergeBase = (await runRead(root, ['merge-base', effectiveBase, 'HEAD'])).trim()
+  } catch (error) {
+    if (isMissingBase(error) || isUnbornHead(error)) {
+      return { baseRef, aheadCommits: [], files: [] }
+    }
+    throw error
+  }
+  if (mergeBase.length === 0) {
+    return { baseRef, aheadCommits: [], files: [] }
+  }
+  const range = `${mergeBase}..HEAD`
+  const [logOut, nameStatusOut, numstatOut] = await Promise.all([
+    runRead(root, ['log', '--format=%H%x00%s%x00%aI%x1e', range]),
+    runRead(root, ['diff', '--name-status', '-z', range]),
+    runRead(root, ['diff', '--numstat', '-z', range]),
+  ])
+  return {
+    baseRef,
+    aheadCommits: parseDiffBranchCommits(logOut),
+    files: parseDiffBranchFiles(nameStatusOut, numstatOut),
   }
 }

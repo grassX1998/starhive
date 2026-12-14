@@ -82,6 +82,7 @@ interface ForwardHostOpSpec<TBody extends { chatId: string }, TResult> {
 export interface ChatOpDispatcherResult {
   dispatch: (op: string, body: unknown) => Promise<unknown>
   subtaskHandlers: SubtaskOpHandlers
+  cancelAllInFlightTasks: () => Promise<void>
 }
 
 export function createChatOpDispatcher(
@@ -624,5 +625,9 @@ export function createChatOpDispatcher(
     return handler(body)
   }
 
-  return { dispatch, subtaskHandlers }
+  return {
+    dispatch,
+    subtaskHandlers,
+    cancelAllInFlightTasks: taskHandlers.cancelAllInFlight,
+  }
 }
