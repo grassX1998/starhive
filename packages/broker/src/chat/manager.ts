@@ -96,6 +96,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     return meta
   }
 
+  let cancelInFlightTasks: () => Promise<void> = async () => undefined
   const hostPool = createChatHostPool({
     options,
     logger,
@@ -112,9 +113,10 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     requireMeta,
     notifyChatsChanged,
     clearChatsChanged: () => chatsChanged.clear(),
+    cancelInFlightTasks: () => cancelInFlightTasks(),
   })
 
-  const { dispatch, subtaskHandlers } = createChatOpDispatcher({
+  const { dispatch, subtaskHandlers, cancelAllInFlightTasks } = createChatOpDispatcher({
     root,
     logger,
     now,
@@ -163,6 +165,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     emit: hostPool.emit,
     handleLiveEvent: hostPool.handleLiveEvent,
   })
+  cancelInFlightTasks = cancelAllInFlightTasks
 
   const hasRunningChatInCheckout = (checkoutRoot: string): Promise<boolean> =>
     checkRunningChatInCheckout({ root, checkoutRoot, knownTurnStates })
