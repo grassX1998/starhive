@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { link, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { link, open, readFile, rename, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { ChatMessage } from '@starhive/protocol'
@@ -28,6 +28,7 @@ import {
   type ChatReplayEvent,
   type ChatSnapshotResult,
 } from '../wire.js'
+import { writeJsonAtomic } from '../storage/paths.js'
 import { HOST_LOCK_FILE } from './types.js'
 
 export function hostLockPath(root: string, chatId: string): string {
@@ -99,14 +100,12 @@ export async function writeHostLock(
 ): Promise<void> {
   await ensureChatDir(root, chatId)
   const path = hostLockPath(root, chatId)
-  const temp = `${path}.tmp-${process.pid}-${randomUUID()}`
   const lock: HostLockFile = {
     pid: process.pid,
     instance,
     startedAt: new Date().toISOString(),
   }
-  await writeFile(temp, `${JSON.stringify(lock)}\n`, { mode: 0o600 })
-  await rename(temp, path)
+  await writeJsonAtomic(path, lock)
 }
 
 /**

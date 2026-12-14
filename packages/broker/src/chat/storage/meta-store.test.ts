@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -6,7 +6,7 @@ import type { LinkedSubtaskRef } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { appendChatEvents } from './event-log.js'
-import { chatPaths, ensureChatDir, type ChatMeta } from './paths.js'
+import { chatPaths, ensureChatDir, writeJsonAtomic, type ChatMeta } from './paths.js'
 import {
   patchChatMeta,
   persistHostChatMeta,
@@ -333,5 +333,92 @@ describe('meta-store 字段所有权与跨进程锁', () => {
     expect((await readChatMeta(root, initial.chatId))?.configRev).toBe(6)
     const entries = await readdir(chatPaths(root, initial.chatId).dir)
     expect(entries.filter(name => name.endsWith('.lock') || name.endsWith('.evict'))).toEqual([])
+  })
+})
+
+describe('writeJsonAtomic 并发串行化与 Windows 瞬时锁重试', () => {
+  it('同一路径高并发原子写严格串行化且不残留临时文件', async () => {
+    const root = await makeRoot()
+    const target = join(root, 'meta.json')
+    let inFlight = 0
+    let maxInFlight = 0
+    const renameImpl: typeof rename = async (from, to) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 2))
+      try {
+        await rename(from, to)
+      } finally {
+        inFlight -= 1
+      }
+    }
+
+    await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        writeJsonAtomic(target, { seq: i }, { renameImpl, platform: 'win32', retryDelaysMs: [1, 1] }),
+      ),
+    )
+
+    expect(maxInFlight).toBe(1)
+    const parsed = JSON.parse(await readFile(target, 'utf8')) as { seq: number }
+    expect(parsed.seq).toBe(19)
+    const entries = await readdir(root)
+    expect(entries.filter(name => name.includes('.tmp-'))).toEqual([])
+  })
+
+  it.each(['EPERM', 'EBUSY', 'EACCES'] as const)(
+    'win32 下 rename 遇瞬态 %s 退避重试后成功落盘，且无临时文件残留',
+    async code => {
+      const root = await makeRoot()
+      const target = join(root, 'meta.json')
+      let attempts = 0
+      const renameImpl: typeof rename = async (from, to) => {
+        attempts += 1
+        if (attempts <= 2) {
+          const err = Object.assign(new Error(`simulated ${code}`), { code })
+          throw err
+        }
+        await rename(from, to)
+      }
+
+      await writeJsonAtomic(
+        target,
+        { ok: true, code },
+        { platform: 'win32', renameImpl, retryDelaysMs: [1, 2, 4] },
+      )
+
+      expect(attempts).toBe(3)
+      expect(JSON.parse(await readFile(target, 'utf8'))).toEqual({ ok: true, code })
+      const entries = await readdir(root)
+      expect(entries.filter(name => name.includes('.tmp-'))).toEqual([])
+    },
+  )
+
+  it('重试耗尽彻底失败或 POSIX 平台失败时清理残留 .tmp-* 临时文件', async () => {
+    const root = await makeRoot()
+    const target = join(root, 'meta.json')
+
+    let winAttempts = 0
+    const alwaysEperm: typeof rename = async () => {
+      winAttempts += 1
+      throw Object.assign(new Error('persistent EPERM'), { code: 'EPERM' })
+    }
+    await expect(
+      writeJsonAtomic(target, { fail: true }, { platform: 'win32', renameImpl: alwaysEperm, retryDelaysMs: [1, 1] }),
+    ).rejects.toThrow('persistent EPERM')
+    expect(winAttempts).toBe(3)
+
+    let posixAttempts = 0
+    const posixEperm: typeof rename = async () => {
+      posixAttempts += 1
+      throw Object.assign(new Error('posix EPERM'), { code: 'EPERM' })
+    }
+    await expect(
+      writeJsonAtomic(target, { fail: true }, { platform: 'linux', renameImpl: posixEperm, retryDelaysMs: [1, 1] }),
+    ).rejects.toThrow('posix EPERM')
+    expect(posixAttempts).toBe(1)
+
+    const entries = await readdir(root)
+    expect(entries.filter(name => name.includes('.tmp-'))).toEqual([])
   })
 })

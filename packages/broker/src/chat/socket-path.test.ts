@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import { AsyncQueue } from './async-queue.js'
 import type { AdapterEvent, EngineAdapter, EngineRuntime } from './contracts.js'
+import { consumeAdapterEvents, executeHostEngineExit } from './host/ipcDispatch.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { loadChatState, readChatMeta } from './log.js'
 import { createChatManager } from './manager.js'
@@ -175,5 +176,87 @@ describe('chat Named Pipe random endpoint & token auth helpers', () => {
       }
       await rm(tmpBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
+  })
+
+  it('consumeAdapterEvents 将事件处理异常与事件流异常隔离并记录错误详情', async () => {
+    const errors: string[] = []
+    const logger = {
+      debug() {},
+      info() {},
+      warn() {},
+      error(message: string) {
+        errors.push(message)
+      },
+    }
+
+    // 场景 1：handleAdapterEvent 抛磁盘 EPERM，不应触发 handleEngineExit，且后续事件继续消费
+    const handled: string[] = []
+    let exitCalls = 0
+    const adapter1 = {
+      events: async function* () {
+        yield { type: 'turn_started', turnId: 't1' } as AdapterEvent
+        yield { type: 'title', title: 'next-event' } as AdapterEvent
+      },
+    } as unknown as EngineAdapter
+
+    await consumeAdapterEvents(
+      {
+        logger,
+        isActiveAdapter: a => a === adapter1,
+        handleAdapterEvent: async event => {
+          if (event.type === 'turn_started') {
+            throw Object.assign(new Error('rename meta.json failed'), { code: 'EPERM' })
+          }
+          handled.push(event.type)
+        },
+        handleEngineExit: async () => {
+          exitCalls += 1
+        },
+      },
+      adapter1,
+    )
+
+    expect(exitCalls).toBe(0)
+    expect(handled).toEqual(['title'])
+    expect(errors.some(msg => msg.includes('failed to handle adapter event (turn_started)') && msg.includes('[EPERM]'))).toBe(true)
+
+    // 场景 2：adapter.events() 自身异常中断时记录堆栈并通过 executeHostEngineExit 写入错误原因
+    errors.length = 0
+    const recorded: Array<{ type: string; kind?: string; message?: string }> = []
+    const adapter2 = {
+      events: async function* () {
+        throw Object.assign(new Error('broken pipe'), { code: 'EPIPE' })
+      },
+      close: async () => undefined,
+    } as unknown as EngineAdapter
+
+    await consumeAdapterEvents(
+      {
+        logger,
+        isActiveAdapter: a => a === adapter2,
+        handleAdapterEvent: async () => undefined,
+        handleEngineExit: (code, error) =>
+          executeHostEngineExit(
+            {
+              getState: () => null,
+              takeAdapter: () => adapter2,
+              interactions: { takePendingForEngineExit: () => [] } as never,
+              record: async event => {
+                recorded.push(event as { type: string; kind?: string; message?: string })
+              },
+            },
+            code,
+            error,
+          ),
+      },
+      adapter2,
+    )
+
+    expect(errors.some(msg => msg.includes('adapter event stream failed') && msg.includes('[EPIPE]'))).toBe(true)
+    expect(
+      recorded.some(
+        ev => ev.type === 'error' && ev.kind === 'engine' && ev.message?.includes('[EPIPE]') && ev.message.includes('broken pipe'),
+      ),
+    ).toBe(true)
   })
 })
