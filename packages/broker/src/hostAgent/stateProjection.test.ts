@@ -124,6 +124,21 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(metaPrefix).not.toContain('单机 Host Agent')
   })
 
+  it.each([
+    ['单机 Host Agent', undefined],
+    ['单机 Host Bot', { id: 'bot:host:dev-1', kind: 'host' as const, name: 'Host', description: '', personaPrompt: '' }],
+    ['Scenario Bot', { id: 'bot-ops', kind: 'scenario' as const, name: '运维助手', description: '', personaPrompt: '' }],
+    ['Meta-Bot', { id: 'bot:starhive', kind: 'starhive' as const, name: 'Starhive', description: '', personaPrompt: '' }],
+  ])('enforces read-only research-first design constraint in Layer 0 prompt for %s', (_label, botContext) => {
+    const prefix = buildLayer0SystemPrefix({
+      scope: { kind: 'device' },
+      memory: '',
+      ...(botContext !== undefined ? { botContext } : {}),
+    })
+    expect(prefix).toContain('严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论')
+    expect(prefix).toContain('控制面仅直接处理意图澄清、状态汇总与决策调度')
+  })
+
   it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and surfaces route hint in SessionReview', () => {
     let diag = updateHostCacheDiagnostics(null, {
       inputTokens: 8_000,
