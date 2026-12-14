@@ -1,24 +1,22 @@
-import {
-  DEFAULT_ENGINE,
-  type ChatApprovalDecision,
-  type EngineName,
-  type HostAgentPendingDecision,
-  type HostProposal,
+import type {
+  ChatApprovalDecision,
+  EngineName,
+  HostAgentPendingDecision,
+  HostProposal,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { KIND_LABEL } from '../../copy'
 
-import { isEditableOrTerminalTarget } from '../chat/ApprovalBar'
 import {
   DecisionCardItem,
   ProposalCardItem,
   ResolvedCardItem,
   decisionKeyOf,
-  decisionRiskOf,
   type ResolvedConfirmationItem,
 } from './DecisionCardItem'
 import styles from './DecisionDeck.module.css'
+import { useDecisionDeckHotkeys, type DecisionDeckPendingEntry } from './useDecisionDeckHotkeys'
 
 export { decisionKeyOf }
 
@@ -65,10 +63,6 @@ export interface DecisionDeckProps {
 type DeckTab = 'pending' | 'resolved'
 type DeckLayout = 'cards' | 'single'
 
-type UnifiedPendingItem =
-  | { kind: 'decision'; id: string; item: HostAgentPendingDecision }
-  | { kind: 'proposal'; id: string; item: HostProposal }
-
 const DECISION_RESULT_LABEL: Record<ChatApprovalDecision, string> = {
   once: '已允许本次',
   session: '已设为本会话信任',
@@ -87,7 +81,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     () => props.proposals.filter(p => p.status === 'pending'),
     [props.proposals],
   )
-  const pendingItems = useMemo<UnifiedPendingItem[]>(
+  const pendingItems = useMemo<DecisionDeckPendingEntry[]>(
     () => [
       ...props.decisions.map(
         item => ({ kind: 'decision', id: `dec:${decisionKeyOf(item)}`, item }) as const,
@@ -120,19 +114,20 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     tone: 'ok' | 'sync'
   } | null>(null)
 
+  const deckRef = useRef<HTMLDivElement | null>(null)
   const bannerTimerRef = useRef<number | null>(null)
   const lastFocusSeqRef = useRef<number>(0)
   const prevDecisionsRef = useRef<Map<string, HostAgentPendingDecision>>(new Map())
   const localHandledRef = useRef<Set<string>>(new Set())
 
-  const showFeedback = (text: string, tone: 'ok' | 'sync' = 'ok'): void => {
+  const showFeedback = useCallback((text: string, tone: 'ok' | 'sync' = 'ok'): void => {
     setFeedbackBanner({ text, tone })
     if (bannerTimerRef.current !== null) window.clearTimeout(bannerTimerRef.current)
     bannerTimerRef.current = window.setTimeout(() => {
       setFeedbackBanner(null)
       bannerTimerRef.current = null
     }, 2400)
-  }
+  }, [])
 
   useEffect(() => {
     return () => {
@@ -232,13 +227,19 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         ? 'pending'
         : activeTab
   const safeSingleIdx = pendingCount > 0 ? Math.min(singleIdx, pendingCount - 1) : 0
+  const activeEntry = pendingCount > 0 ? pendingItems[safeSingleIdx] : undefined
 
   const appendResolved = useCallback((record: ResolvedConfirmationItem): void => {
     setResolvedItems(prev => [record, ...prev.filter(i => i.id !== record.id)].slice(0, 20))
   }, [])
 
   const submitApproval = useCallback(
-    async (item: HostAgentPendingDecision, cardId: string, dec: ChatApprovalDecision, msg?: string): Promise<void> => {
+    async (
+      item: HostAgentPendingDecision,
+      cardId: string,
+      dec: ChatApprovalDecision,
+      msg?: string,
+    ): Promise<void> => {
       const dKey = decisionKeyOf(item)
       setBusyId(cardId)
       localHandledRef.current.add(dKey)
@@ -263,7 +264,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         setBusyId(null)
       }
     },
-    [appendResolved, props.onAnswerApproval],
+    [appendResolved, props.onAnswerApproval, showFeedback],
   )
 
   const submitProposalApprove = useCallback(
@@ -281,73 +282,32 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         setBusyId(null)
       }
     },
-    [appendResolved, props.onApproveProposal],
+    [appendResolved, props.onApproveProposal, showFeedback],
   )
 
-  const focusedEntry: UnifiedPendingItem | undefined =
+  const focusedEntry: DecisionDeckPendingEntry | undefined =
     !collapsed && effectiveTab === 'pending' && pendingCount > 0 && (layout === 'single' || pendingCount === 1)
       ? pendingItems[safeSingleIdx]
       : undefined
 
-  // 键盘速审：J/K/←/→ 切换、中低风险 Y/A 快捷放行（高风险锁定防盲批）、N 触发拒绝/驳回说明、Esc 收起
-  useEffect(() => {
-    if (collapsed || props.disabled || busyId !== null) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return
-      if (isEditableOrTerminalTarget(event.target) || isEditableOrTerminalTarget(document.activeElement)) return
-      if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        setCollapsed(true)
-        return
-      }
-      if (effectiveTab !== 'pending' || pendingCount === 0) return
-      const key = event.key.toLowerCase()
-      if (key === 'j' || (pendingCount > 1 && layout === 'single' && event.key === 'ArrowRight')) {
-        event.preventDefault()
-        setSingleIdx(i => Math.min(pendingCount - 1, i + 1))
-      } else if (key === 'k' || (pendingCount > 1 && layout === 'single' && event.key === 'ArrowLeft')) {
-        event.preventDefault()
-        setSingleIdx(i => Math.max(0, i - 1))
-      } else if (key === 'y' || event.code === 'KeyY') {
-        const active = pendingItems[safeSingleIdx]
-        if (active?.kind === 'decision' && active.item.kind === 'approval') {
-          if (decisionRiskOf(active.item) === 'high') return
-          const choices = active.item.choices
-          if (choices === undefined || choices.length === 0 || choices.includes('once')) {
-            event.preventDefault()
-            void submitApproval(active.item, active.id, 'once')
-          }
-        } else if (active?.kind === 'proposal') {
-          event.preventDefault()
-          void submitProposalApprove(active.item, active.id, active.item.suggestedEngine ?? DEFAULT_ENGINE)
-        }
-      } else if (key === 'a' || event.code === 'KeyA') {
-        const active = pendingItems[safeSingleIdx]
-        if (active?.kind === 'decision' && active.item.kind === 'approval') {
-          if (decisionRiskOf(active.item) === 'high') return
-          const choices = active.item.choices
-          if (choices === undefined || choices.length === 0 || choices.includes('session')) {
-            event.preventDefault()
-            void submitApproval(active.item, active.id, 'session')
-          }
-        }
-      } else if (key === 'n' || event.code === 'KeyN') {
-        const active = pendingItems[safeSingleIdx]
-        if (
-          active !== undefined &&
-          (active.kind === 'proposal' ||
-            (active.item.kind === 'approval' && (active.item.choices === undefined || active.item.choices.length === 0 || active.item.choices.includes('reject'))))
-        ) {
-          event.preventDefault()
-          rejectSeqRef.current += 1
-          setRejectTrigger({ id: active.id, seq: rejectSeqRef.current })
-        }
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busyId, collapsed, effectiveTab, layout, pendingCount, pendingItems, props.disabled, safeSingleIdx, setCollapsed, submitApproval, submitProposalApprove])
+  const triggerCardReject = useCallback((cardId: string): void => {
+    rejectSeqRef.current += 1
+    setRejectTrigger({ id: cardId, seq: rejectSeqRef.current })
+  }, [])
+
+  useDecisionDeckHotkeys({
+    enabled: !collapsed && !props.disabled && busyId === null,
+    pendingActive: effectiveTab === 'pending' && pendingCount > 0,
+    deckRef,
+    canFlip: layout === 'single' && pendingCount > 1,
+    activeEntry,
+    onPrev: () => setSingleIdx(i => Math.max(0, i - 1)),
+    onNext: () => setSingleIdx(i => Math.min(pendingCount - 1, i + 1)),
+    onCollapse: () => setCollapsed(true),
+    onApprove: submitApproval,
+    onApproveProposal: submitProposalApprove,
+    onTriggerReject: triggerCardReject,
+  })
 
   if (pendingCount === 0 && resolvedCount === 0 && feedbackBanner === null) {
     return null
@@ -357,7 +317,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     layout === 'single' && pendingCount > 1
       ? [pendingItems[safeSingleIdx]!]
       : pendingItems
-  const renderPendingEntry = (entry: UnifiedPendingItem): ReactNode => {
+  const renderPendingEntry = (entry: DecisionDeckPendingEntry): ReactNode => {
     if (entry.kind === 'decision') {
       const item = entry.item
       const dKey = decisionKeyOf(item)
@@ -471,6 +431,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
 
   return (
     <div
+      ref={deckRef}
       className={`${styles.deck} ${pendingCount > 0 ? styles.deckUrgent : ''} ${props.wide ? styles.deckWide : ''}`}
       data-testid="host-agent-decision-bar"
     >
@@ -537,8 +498,12 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
 
         <div className={styles.nav}>
           {!collapsed && effectiveTab === 'pending' && pendingCount > 0 ? (
-            <span className={styles.kbdHint} data-testid="decision-deck-kbd-hint" title="键盘速审：J/K 切换，Y 允许，N 拒绝，Esc 收起">
-              J/K · Y/N · Esc
+            <span
+              className={styles.kbdHint}
+              data-testid="decision-deck-kbd-hint"
+              title="键盘速审：J/K 或 [/] 翻卡，Y 允许/派发，S 本会话信任，N 拒绝/驳回，Esc 收起"
+            >
+              J/K · Y/S/N · Esc
             </span>
           ) : null}
           {!collapsed && effectiveTab === 'pending' && pendingCount > 1 ? (

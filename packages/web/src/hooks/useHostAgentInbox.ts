@@ -5,9 +5,10 @@ import type {
   HostProposal,
   WorkspaceStatusResponse,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
+import { useProposalApproveFlow } from '../components/hostAgent/InplaceLockConflictDialog'
 import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { humanError } from '../lib/errors'
@@ -33,6 +34,7 @@ export interface UseHostAgentInboxOptions {
   connectionOpen: boolean
   devices: readonly DeviceSummary[]
   hostAgentsByDevice: Record<string, HostAgentSummary[]>
+  onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onToast: (message: string) => void
 }
 
@@ -51,6 +53,7 @@ export interface UseHostAgentInboxResult {
   ) => Promise<void>
   rejectJoinRequest: (requestId: string, hostname: string) => Promise<void>
   refreshInbox: () => void
+  conflictDialog: ReactNode
 }
 
 /**
@@ -60,7 +63,16 @@ export interface UseHostAgentInboxResult {
  * - 提供原地批准/拒绝快捷决策动作，避免用户必须钻进 Host Agent 或设置子页才能处理。
  */
 export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAgentInboxResult {
-  const { api, auth, connection, connectionOpen, devices, hostAgentsByDevice, onToast } = options
+  const {
+    api,
+    auth,
+    connection,
+    connectionOpen,
+    devices,
+    hostAgentsByDevice,
+    onOpenProjectChat,
+    onToast,
+  } = options
 
   const [proposalsByKey, setProposalsByKey] = useState<Record<string, HostProposal[]>>({})
   const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusResponse | null>(null)
@@ -268,25 +280,62 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     })
   }, [])
 
+  const defaultScope = useMemo<HostAgentScope>(() => ({ kind: 'device' }), [])
+  const proposalList = useMemo(() => pendingProposals.map(item => item.proposal), [pendingProposals])
+  const emptyTasks = useMemo(() => [], [])
+
+  const handleOpenConflictHolder = useCallback(
+    (chatId: string, projectPath: string, targetDeviceId?: string): void => {
+      if (onOpenProjectChat === undefined || targetDeviceId === undefined) return
+      onOpenProjectChat(projectKey(targetDeviceId, normalizePath(projectPath)), chatId)
+    },
+    [onOpenProjectChat],
+  )
+
+  const noopReload = useCallback(async (): Promise<void> => undefined, [])
+
+  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
+    connection,
+    deviceId: '',
+    scope: defaultScope,
+    proposals: proposalList,
+    activeTasks: emptyTasks,
+    reloadAll: noopReload,
+    onToast,
+    ...(onOpenProjectChat !== undefined ? { onOpenTask: handleOpenConflictHolder } : {}),
+    onProposalApproved: ({ deviceId, hostId, proposalId }) => {
+      if (hostId !== undefined) {
+        removeProposalLocally(deviceId, hostId, proposalId)
+        return
+      }
+      setProposalsByKey(prev => {
+        let changed = false
+        const next: Record<string, HostProposal[]> = {}
+        for (const [key, list] of Object.entries(prev)) {
+          const filtered = list.filter(p => p.id !== proposalId)
+          if (filtered.length !== list.length) changed = true
+          if (filtered.length > 0) next[key] = filtered
+        }
+        return changed ? next : prev
+      })
+    },
+  })
+
   const approveProposal = useCallback(
     async (item: InboxProposalItem): Promise<void> => {
       if (connection?.hostAgent === undefined) return
       const busyKey = `proposal:${item.id}`
-      markBusy(busyKey, true)
-      try {
-        await connection.hostAgent.approveProposal(item.deviceId, {
-          scope: item.scope,
-          proposalId: item.id,
-        })
-        removeProposalLocally(item.deviceId, item.hostId, item.id)
-        onToast(`已批准提案并派发任务：${item.proposal.title}`)
-      } catch (err) {
-        onToast(`批准提案失败：${humanError(err)}`)
-      } finally {
-        markBusy(busyKey, false)
-      }
+      await handleApproveProposal(item.id, {}, {
+        deviceId: item.deviceId,
+        hostId: item.hostId,
+        scope: item.scope,
+        proposalTitle: item.proposal.title,
+        ...(item.projectPath !== undefined ? { projectPath: item.projectPath } : {}),
+        onBusyChange: busy => markBusy(busyKey, busy),
+        onErrorToast: err => onToast(`批准提案失败：${humanError(err)}`),
+      })
     },
-    [connection, markBusy, onToast, removeProposalLocally],
+    [connection, handleApproveProposal, markBusy, onToast],
   )
 
   const rejectProposal = useCallback(
@@ -374,5 +423,6 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     approveJoinRequest,
     rejectJoinRequest,
     refreshInbox,
+    conflictDialog,
   }
 }

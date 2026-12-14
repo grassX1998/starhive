@@ -5,7 +5,7 @@ import type {
   HostAgentTaskDigest,
   HostProposal,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
 import { decisionKeyOf } from './DecisionDeck'
@@ -89,6 +89,26 @@ function secondaryCiPillClass(tone: SecondaryCiTone): string {
 
 export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   const [filter, setFilter] = useState<HostTaskFilter>('all')
+  const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null)
+  const openMenuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (openMenuChatId === null) return
+    const onPointerDown = (event: MouseEvent): void => {
+      if (openMenuRef.current && !openMenuRef.current.contains(event.target as Node)) {
+        setOpenMenuChatId(null)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setOpenMenuChatId(null)
+    }
+    window.addEventListener('mousedown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [openMenuChatId])
 
   const normFocus = props.focusedProjectPath ? normalizePath(props.focusedProjectPath) : null
 
@@ -372,91 +392,162 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       <div className={styles.blockedBox}>{conf.summary}</div>
                     ) : null}
 
-                    <div className={styles.rowActs}>
-                      {decKey !== undefined ? (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnXs} ${styles.btnWarn}`}
-                          onClick={event => {
-                            event.stopPropagation()
-                            props.onFocusDecision(decKey)
-                          }}
-                        >
-                          去拍板
-                        </button>
-                      ) : null}
-                      {conf?.reportSeq !== undefined && props.onLocateReport !== undefined ? (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnXs}`}
-                          onClick={event => {
-                            event.stopPropagation()
-                            props.onLocateReport?.(conf.reportSeq!)
-                          }}
-                        >
-                          定位汇报
-                        </button>
-                      ) : null}
-                      {props.onQuickReplyTask !== undefined ? (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnXs} ${conf?.state === 'pending' ? styles.btnPri : ''}`}
-                          onClick={event => {
-                            event.stopPropagation()
-                            props.onQuickReplyTask?.({
-                              replyToSeq: conf?.reportSeq ?? 1,
-                              quotedExcerpt: (conf?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
-                              quotedRole: 'assistant',
-                              taskRef: {
-                                chatId: task.chatId,
-                                title: task.title,
-                                projectPath: task.projectPath,
-                                ...(task.branch !== undefined ? { branch: task.branch } : {}),
-                                ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
-                                ...(task.deviceHostname !== undefined
-                                  ? { deviceHostname: task.deviceHostname }
-                                  : {}),
-                              },
-                              ...(conf !== undefined ? { confirmationId: conf.id } : {}),
-                            })
-                          }}
-                        >
-                          引用回复
-                        </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-                        onClick={event => {
-                          event.stopPropagation()
-                          if (task.deviceId !== undefined) {
-                            props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
-                          } else {
-                            props.onEnterTask(task.chatId, task.projectPath)
-                          }
-                        }}
-                      >
-                        进会话 ↗
-                      </button>
-                      {canArchive && props.onArchiveTask !== undefined ? (
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
-                          style={{ marginLeft: 'auto' }}
-                          disabled={props.disabled}
-                          onClick={event => {
-                            event.stopPropagation()
-                            if (task.deviceId !== undefined) {
-                              props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
-                            } else {
-                              props.onArchiveTask?.(task.chatId, task.projectPath)
-                            }
-                          }}
-                        >
-                          归档
-                        </button>
-                      ) : null}
-                    </div>
+                    {(() => {
+                      interface TaskAction {
+                        id: string
+                        label: string
+                        btnClass: string
+                        disabled?: boolean
+                        run: () => void
+                      }
+                      const enterTask = (): void => {
+                        if (task.deviceId !== undefined) {
+                          props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+                        } else {
+                          props.onEnterTask(task.chatId, task.projectPath)
+                        }
+                      }
+                      const quickReply = (): void => {
+                        props.onQuickReplyTask?.({
+                          replyToSeq: conf?.reportSeq ?? 1,
+                          quotedExcerpt: (conf?.summary ?? task.blockedSummary ?? task.title).slice(0, 240),
+                          quotedRole: 'assistant',
+                          taskRef: {
+                            chatId: task.chatId,
+                            title: task.title,
+                            projectPath: task.projectPath,
+                            ...(task.branch !== undefined ? { branch: task.branch } : {}),
+                            ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
+                            ...(task.deviceHostname !== undefined
+                              ? { deviceHostname: task.deviceHostname }
+                              : {}),
+                          },
+                          ...(conf !== undefined ? { confirmationId: conf.id } : {}),
+                        })
+                      }
+                      const archiveTask = (): void => {
+                        if (task.deviceId !== undefined) {
+                          props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                        } else {
+                          props.onArchiveTask?.(task.chatId, task.projectPath)
+                        }
+                      }
+
+                      const actions: TaskAction[] = []
+                      if (decKey !== undefined) {
+                        actions.push({
+                          id: 'decision',
+                          label: '去拍板',
+                          btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`,
+                          run: () => props.onFocusDecision(decKey),
+                        })
+                      }
+                      if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) {
+                        actions.push({
+                          id: 'reply',
+                          label: '引用回复',
+                          btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnPri}`,
+                          run: quickReply,
+                        })
+                      }
+                      if (canArchive && props.onArchiveTask !== undefined) {
+                        actions.push({
+                          id: 'archive',
+                          label: '归档',
+                          btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnOk}`,
+                          disabled: props.disabled,
+                          run: archiveTask,
+                        })
+                      }
+                      actions.push({
+                        id: 'enter',
+                        label: '进会话 ↗',
+                        btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`,
+                        run: enterTask,
+                      })
+                      if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) {
+                        actions.push({
+                          id: 'reply',
+                          label: '引用回复',
+                          btnClass: `${styles.btn} ${styles.btnXs}`,
+                          run: quickReply,
+                        })
+                      }
+                      if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) {
+                        actions.push({
+                          id: 'locate',
+                          label: '定位汇报',
+                          btnClass: `${styles.btn} ${styles.btnXs}`,
+                          run: () => props.onLocateReport?.(conf.reportSeq!),
+                        })
+                      }
+
+                      const primary = actions[0]!
+                      const secondary = actions.slice(1)
+                      const isMenuOpen = openMenuChatId === task.chatId
+                      return (
+                        <div className={styles.rowActs} data-testid={`host-control-task-acts-${task.chatId}`}>
+                          <button
+                            type="button"
+                            className={primary.btnClass}
+                            disabled={primary.disabled}
+                            onClick={event => {
+                              event.stopPropagation()
+                              setOpenMenuChatId(null)
+                              primary.run()
+                            }}
+                          >
+                            {primary.label}
+                          </button>
+                          {secondary.length > 0 ? (
+                            <div
+                              className={styles.rowMenuWrap}
+                              ref={isMenuOpen ? openMenuRef : undefined}
+                              onClick={event => event.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost} ${styles.rowMoreBtn}`}
+                                aria-label={`更多操作 ${task.title}`}
+                                aria-haspopup="menu"
+                                aria-expanded={isMenuOpen}
+                                data-testid={`host-control-task-more-${task.chatId}`}
+                                onClick={event => {
+                                  event.stopPropagation()
+                                  setOpenMenuChatId(cur => (cur === task.chatId ? null : task.chatId))
+                                }}
+                              >
+                                ···
+                              </button>
+                              {isMenuOpen ? (
+                                <div
+                                  className={styles.rowMenu}
+                                  role="menu"
+                                  data-testid={`host-control-task-menu-${task.chatId}`}
+                                >
+                                  {secondary.map(act => (
+                                    <button
+                                      key={act.id}
+                                      type="button"
+                                      role="menuitem"
+                                      className={styles.rowMenuItem}
+                                      disabled={act.disabled}
+                                      onClick={event => {
+                                        event.stopPropagation()
+                                        setOpenMenuChatId(null)
+                                        act.run()
+                                      }}
+                                    >
+                                      {act.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })()}
                   </div>
                 )
               })}
