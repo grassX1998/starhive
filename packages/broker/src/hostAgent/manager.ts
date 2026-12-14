@@ -76,7 +76,7 @@ export interface HostAgentManagerOptions {
   turnRetry?: Pick<ExecuteHostTurnDeps, 'retryDelaysMs' | 'retrySleep'>
   /** hostAgent.remote.v1：跨设备集群调度、Owner Binding 与远端事件回传桥接。 */
   remote?: HostRemoteBridgeOptions
-  /** 空闲上下文静默压缩策略（默认空闲 6 分钟后触发，避开 5 分钟 Prompt Cache TTL）。 */
+  /** 空闲上下文静默压缩策略（默认空闲 6 分钟后触发，避开 5 分钟 Prompt Cache TTL）与空闲复盘回调。 */
   idleCompression?: HostIdleCompressionOptions; onIdleReview?: () => void | Promise<void>
   /** 定时巡检任务（proposal / report_only）自动安全回收静置宽限期（默认 10 分钟）。 */
   cronAutoRecycleGraceMs?: number

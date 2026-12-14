@@ -14,6 +14,13 @@ export const CORRECTION_RE =
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
+const DETERMINISTIC_SPAN_SUMMARY_RE =
+  /^(?:用户诉求\/决策：|执行与结论：|关键事件：|seq \d+-\d+ 已归档)/m
+
+const DECISION_NAG_SOURCE_RE = /(?:decision|confirm|approval|question)/i
+const DECISION_NAG_TEXT_RE =
+  /(?:待决策|待确认|等待确认|等待审批|仍等待|尚未确认|再次提醒|请尽快确认|decision_needed|awaiting_confirmation|pending.*decision|still waiting.*confirm)/i
+
 export function emptyMetrics(): SessionTelemetryMetrics {
   return {
     turnCount: 0,
@@ -34,6 +41,8 @@ export function emptyMetrics(): SessionTelemetryMetrics {
     maxRepeatedErrorCount: 0,
     compressionSpanCount: 0,
     microCompressionSpanCount: 0,
+    dcpLlmFallbackCount: 0,
+    staleDecisionNagCount: 0,
     cronApprovalBlockedCount: 0,
     maxContextRatio: 0,
     brokerDiagErrorCount: 0,
@@ -57,16 +66,18 @@ export function normalizeErrorSignature(
   return `${kind ?? 'error'}:${cleaned || 'empty'}`
 }
 
-/** 解析 compressions.json，统计总 span 数与 <=4 seq 的微碎片 span 数。 */
+/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与 LLM 降级确定性摘要次数。 */
 export function summarizeCompressionSpans(rawJson: string): {
   total: number
   micro: number
+  deterministicFallback: number
 } {
   try {
     const parsed = JSON.parse(rawJson) as unknown
-    if (!Array.isArray(parsed)) return { total: 0, micro: 0 }
+    if (!Array.isArray(parsed)) return { total: 0, micro: 0, deterministicFallback: 0 }
     let total = 0
     let micro = 0
+    let deterministicFallback = 0
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue
       const rec = item as Record<string, unknown>
@@ -77,10 +88,14 @@ export function summarizeCompressionSpans(rawJson: string): {
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
       }
+      const summary = typeof rec.summary === 'string' ? rec.summary : ''
+      if (rec.source === 'deterministic' || DETERMINISTIC_SPAN_SUMMARY_RE.test(summary)) {
+        deterministicFallback += 1
+      }
     }
-    return { total, micro }
+    return { total, micro, deterministicFallback }
   } catch {
-    return { total: 0, micro: 0 }
+    return { total: 0, micro: 0, deterministicFallback: 0 }
   }
 }
 
@@ -95,7 +110,16 @@ export function summarizeHostTranscriptEntries(
   const metrics = emptyMetrics()
   const snippets: string[] = []
   const errorSigCounts = new Map<string, number>()
+  const decisionNagCounts = new Map<string, number>()
   let consecutiveFail = 0
+
+  const trackDecisionNag = (key: string): void => {
+    const next = (decisionNagCounts.get(key) ?? 0) + 1
+    decisionNagCounts.set(key, next)
+    if (next > (metrics.staleDecisionNagCount ?? 0)) {
+      metrics.staleDecisionNagCount = next
+    }
+  }
 
   for (const entry of entries) {
     const kind = typeof entry.kind === 'string' ? entry.kind : ''
@@ -155,6 +179,26 @@ export function summarizeHostTranscriptEntries(
         ) {
           metrics.uselessEventTurnCount += 1
         }
+        if (DECISION_NAG_TEXT_RE.test(text)) {
+          const related = Array.isArray(entry.relatedTasks)
+            ? (entry.relatedTasks as Array<Record<string, unknown>>)
+            : []
+          const firstChatId =
+            related.length > 0 && typeof related[0]?.chatId === 'string'
+              ? related[0].chatId
+              : 'event-reply'
+          trackDecisionNag(`assistant:${firstChatId}`)
+        }
+      }
+    } else if (kind === 'system_event') {
+      const source = typeof entry.source === 'string' ? entry.source : ''
+      const summary = typeof entry.summary === 'string' ? entry.summary : ''
+      if (DECISION_NAG_SOURCE_RE.test(source) || DECISION_NAG_TEXT_RE.test(summary)) {
+        const chatId =
+          typeof entry.chatId === 'string' && entry.chatId.length > 0
+            ? entry.chatId
+            : normalizeErrorSignature(source || 'decision', summary, sanitizeOpts)
+        trackDecisionNag(`sys:${chatId}`)
       }
     } else if (kind === 'error') {
       metrics.errorCount += 1

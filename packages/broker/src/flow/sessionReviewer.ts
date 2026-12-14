@@ -2,18 +2,10 @@ import { createHash } from 'node:crypto'
 
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
-  type BotDefinition,
   type HostAgentTranscriptEntry,
-  type HostProposal,
   type SessionReviewSuggestion,
 } from '@starhive/protocol'
 
-import type { ProposalStore } from '../hostAgent/proposalStore.js'
-import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
-import {
-  readSessionReviewWatermark,
-  writeSessionReviewWatermark,
-} from '../sessionReview/collector.js'
 import { capDigestBytes } from '../sessionReview/sanitizer.js'
 import {
   evaluateSignalGate,
@@ -192,76 +184,4 @@ export function reviewSessionTranscript(input: SessionReviewerInput): SessionRev
   const signalGate = evaluateSignalGate(digest)
 
   return { reviewedUpToSeq, suggestions, signalGate, digest }
-}
-
-/** 读取统一水位文件中某 Bot 已复盘的最大 seq。 */
-export function readBotReviewedWatermarkSeq(brokerRoot: string, botId: string): number {
-  const wm = readSessionReviewWatermark(brokerRoot)
-  const seq = wm.botReviewedSeq?.[botId]
-  return typeof seq === 'number' && Number.isFinite(seq) && seq > 0 ? seq : 0
-}
-
-/**
- * 将 Bot SessionReview 水位落盘至统一 `state/session-review/watermark.json`，
- * 并将高置信建议经 `ProposalStore.createOrAccumulate` 指纹去重写入提案池（自动尊重 `dismissed.json`）。
- */
-export function persistBotSessionReview(options: {
-  brokerRoot: string
-  bot: Pick<BotDefinition, 'id' | 'name'>
-  sinceSeq: number
-  result: SessionReviewRunResult
-  proposals: ProposalStore
-  nowIso: string
-}): { created: HostProposal[]; accumulated: HostProposal[] } {
-  const { brokerRoot, bot, sinceSeq, result, proposals, nowIso } = options
-  const wm = readSessionReviewWatermark(brokerRoot)
-  const prevSeq = wm.botReviewedSeq?.[bot.id] ?? 0
-  const nextSeq = Math.max(prevSeq, result.reviewedUpToSeq)
-  if (nextSeq > prevSeq || wm.lastScanAt.length === 0) {
-    wm.botReviewedSeq = { ...(wm.botReviewedSeq ?? {}), [bot.id]: nextSeq }
-    wm.lastScanAt = nowIso
-    writeSessionReviewWatermark(brokerRoot, wm)
-  }
-
-  const created: HostProposal[] = []
-  const accumulated: HostProposal[] = []
-  const evidenceRef = `bot:${bot.id}:seq-${sinceSeq + 1}-${result.reviewedUpToSeq}`
-
-  for (const suggestion of result.suggestions) {
-    const input =
-      suggestion.kind === 'memory_update'
-        ? {
-            scope: DEVICE_HOST_SCOPE,
-            title: suggestion.title,
-            category: 'dcp_memory',
-            severity: 'medium' as const,
-            fingerprint: suggestion.fingerprint,
-            summary: suggestion.rationale,
-            context: `由 SessionReviewer 在 Bot「${bot.name}」(${bot.id}) 空闲复盘时自动识别（seq ${sinceSeq + 1}..${result.reviewedUpToSeq}）。`,
-            proposedPlan: suggestion.memoryAddition,
-            affectedFiles: ['memory.md'],
-            evidenceRefs: [evidenceRef],
-            applyAction: 'append_memory' as const,
-          }
-        : {
-            scope: DEVICE_HOST_SCOPE,
-            title: suggestion.title,
-            category: 'ux_attention',
-            severity: 'medium' as const,
-            fingerprint: suggestion.fingerprint,
-            summary: suggestion.rationale,
-            context: `由 SessionReviewer 在 Bot「${bot.name}」(${bot.id}) 空闲复盘时自动识别重复运维模式（seq ${sinceSeq + 1}..${result.reviewedUpToSeq}）。`,
-            proposedPlan: JSON.stringify(suggestion.draftFlow, null, 2),
-            affectedFiles: ['flows.json'],
-            evidenceRefs: [evidenceRef],
-            applyAction: 'dispatch_task' as const,
-          }
-    const persisted = proposals.createOrAccumulate(input, nowIso)
-    if (persisted !== null) {
-      if (persisted.created) created.push(persisted.proposal)
-      else accumulated.push(persisted.proposal)
-    }
-  }
-
-  return { created, accumulated }
 }

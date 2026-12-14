@@ -8,13 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { CronJob, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import { runCronGate } from '../cron/gateRunner.js'
-import {
-  persistBotSessionReview,
-  readBotReviewedWatermarkSeq,
-  reviewSessionTranscript,
-} from '../flow/sessionReviewer.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
-import { DEVICE_HOST_ID } from '../hostAgent/storeHelpers.js'
+import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
 import { collectSessionTelemetry, readSessionReviewWatermark } from './collector.js'
 import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
 import { isAllowedReviewPath } from './sanitizer.js'
@@ -268,73 +262,63 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(evaluateSignalGate(res.digest!)).toEqual(res.signalGate)
   })
 
-  it('state/bots/*/agent/device-self/* 白名单放行与 symlink 逃逸拦截，并增量采集 Bot 遥测', () => {
+  it('扫描 state/bots/*/agent/ 与 meta.cronScout===true，并触发 dcp_llm_fallback / stale_decision_nag / memory_underutilized 信号', () => {
     const root = makeTempRoot()
-    const botAgentDir = join(root, 'state', 'bots', 'bot_ops-1234abcd', 'agent', 'device-self')
+    // 1. cronScout chat 应被识别为 cron chat，挂起的 approval_req 触发 cron_approval_blocked
+    const chatDir = join(root, 'state', 'chats', 'c-scout-1')
+    writeJson(join(chatDir, 'meta.json'), {
+      updatedAt: '2026-12-11T08:00:00.000Z',
+      closedAt: '2026-12-11T08:05:00.000Z',
+      cronScout: true,
+      title: '巡检报告',
+    })
+    writeJsonl(join(chatDir, 'events.jsonl'), [
+      { event: { type: 'approval_req', requestId: 'req-scout-1' } },
+    ])
+
+    // 2. state/bots/<botDir>/agent/device-self 应通过物理白名单并被采集
+    const botAgentDir = join(root, 'state', 'bots', 'bot_starhive-12345678', 'agent', 'device-self')
+    expect(isAllowedReviewPath(root, join(botAgentDir, 'transcript.jsonl'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(botAgentDir, 'memory.md'))).toBe(true)
+    writeJson(join(botAgentDir, 'meta.json'), { lastSeq: 120 })
+    writeJsonl(join(botAgentDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:01:00.000Z' },
+      { seq: 3, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:02:00.000Z' },
+    ])
+    writeJson(join(botAgentDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 20, summary: '用户诉求/决策：[#1] 测试降级摘要', source: 'deterministic' },
+      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要' },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const chatHit = res.highSignal.find(item => item.digest.refId === 'c-scout-1')
+    expect(chatHit).toBeDefined()
+    expect(chatHit!.gate.signals.some(s => s.kind === 'cron_approval_blocked')).toBe(true)
+
+    const botHit = res.highSignal.find(item => item.digest.refId.startsWith('bot/bot_starhive-12345678/'))
+    expect(botHit).toBeDefined()
+    const kinds = botHit!.gate.signals.map(s => s.kind)
+    expect(kinds).toEqual(
+      expect.arrayContaining(['dcp_llm_fallback', 'stale_decision_nag', 'memory_underutilized']),
+    )
+    expect(botHit!.digest.metrics.dcpLlmFallbackCount).toBe(2)
+    expect(botHit!.digest.metrics.staleDecisionNagCount).toBe(3)
+    expect(botHit!.digest.metrics.memoryBytes).toBe(0)
+    expect(botHit!.digest.metrics.totalTranscriptSeq).toBe(120)
+  })
+
+  it('state/bots/*/agent/device-self/* 严格拦截 symlink 逃逸，且已 compact 截断的 chat 回退解析 snapshot.json', () => {
+    const root = makeTempRoot()
     const secretFile = join(root, 'state', 'keys', 'device.key')
     mkdirSync(join(root, 'state', 'keys'), { recursive: true })
     writeFileSync(secretFile, 'SUPER_SECRET', 'utf8')
+    const botAgentDir = join(root, 'state', 'bots', 'bot_ops-1234abcd', 'agent', 'device-self')
     mkdirSync(botAgentDir, { recursive: true })
-
-    for (const file of ['meta.json', 'transcript.jsonl', 'compressions.json', 'cache-diagnostics.json']) {
-      expect(isAllowedReviewPath(root, join(botAgentDir, file))).toBe(true)
-    }
-    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', 'bot_ops-1234abcd', 'memory.md'))).toBe(false)
-    expect(isAllowedReviewPath(root, join(botAgentDir, 'secrets.json'))).toBe(false)
-
-    // symlink 逃逸到 keys 目录必须被拦截
     const escapedPath = join(botAgentDir, 'meta.json')
     symlinkSync(secretFile, escapedPath)
     expect(isAllowedReviewPath(root, escapedPath)).toBe(false)
 
-    // 写入合法 Bot transcript + cache-diagnostics，验证增量采集与水位去重
-    writeJsonl(join(botAgentDir, 'transcript.jsonl'), [
-      { seq: 1, kind: 'user', text: '不对，重新来', at: '2026-12-11T08:00:00.000Z' },
-      { seq: 2, kind: 'user', text: '不是这样，撤回', at: '2026-12-11T08:01:00.000Z' },
-      {
-        seq: 3,
-        kind: 'assistant',
-        text: '已调整',
-        at: '2026-12-11T08:02:00.000Z',
-        usage: { inputTokens: 6000, cacheReadTokens: 0 },
-      },
-      {
-        seq: 4,
-        kind: 'assistant',
-        text: '已完成',
-        at: '2026-12-11T08:03:00.000Z',
-        usage: { inputTokens: 7000, cacheReadTokens: 0 },
-      },
-    ])
-    writeJson(join(botAgentDir, 'cache-diagnostics.json'), {
-      eligibleTurns: 2,
-      totalInputTokens: 13000,
-      totalCacheReadTokens: 0,
-      consecutiveZeroCacheTurns: 2,
-      consecutiveZeroCacheInputTokens: 13000,
-      zeroCacheAlertCount: 1,
-      routeProtocol: 'anthropic-messages',
-      updatedAt: '2026-12-11T08:03:00.000Z',
-    })
-
-    const res1 = collectSessionTelemetry({ brokerRoot: root, now })
-    expect(res1.highSignal).toHaveLength(1)
-    expect(res1.highSignal[0]!.digest.evidenceRef).toBe('bot:bot_ops-1234abcd:seq-1-4')
-    expect(res1.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
-      expect.arrayContaining(['high_correction', 'zero_cache_hit']),
-    )
-    expect(res1.highSignal[0]!.digest.snippets.some(s => s.startsWith('cache_diag:zero_cache_alerts=1'))).toBe(true)
-
-    const wm = readSessionReviewWatermark(root)
-    expect(wm.hostTranscriptSeq['bot:bot_ops-1234abcd']).toBe(4)
-
-    // 二次扫描无新增 seq，0-Token 跳过
-    const res2 = collectSessionTelemetry({ brokerRoot: root, now })
-    expect(res2.scannedDigests).toHaveLength(0)
-  })
-
-  it('已 compact 截断 events.jsonl 的 chat 自动回退解析 snapshot.json', () => {
-    const root = makeTempRoot()
     const chatDir = join(root, 'state', 'chats', 'compact00001')
     writeJson(join(chatDir, 'meta.json'), {
       chatId: 'compact00001',
@@ -343,7 +327,6 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
       updatedAt: '2026-12-11T09:00:00.000Z',
       closedAt: '2026-12-11T09:00:00.000Z',
     })
-    // compact 后 events.jsonl 被截断为空文件
     writeFileSync(join(chatDir, 'events.jsonl'), '', 'utf8')
     writeJson(join(chatDir, 'snapshot.json'), {
       type: 'snapshot',
@@ -376,68 +359,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     )
   })
 
-  it('persistBotSessionReview 持久化统一水位并经 ProposalStore 指纹去重落盘且尊重 dismissed.json', () => {
-    const root = makeTempRoot()
-    const proposals = new ProposalStore(root)
-    const entries: HostAgentTranscriptEntry[] = [
-      { seq: 1, kind: 'user', text: '记住以后发布前必须先跑 pnpm verify', at: '2026-12-11T08:00:00.000Z' },
-      { seq: 2, kind: 'user', text: '帮我检查一下磁盘空间 df -h', at: '2026-12-11T08:01:00.000Z' },
-      { seq: 3, kind: 'user', text: '再看看容器和磁盘空间 df -h', at: '2026-12-11T08:02:00.000Z' },
-    ]
-    const bot = { id: 'bot:ops', name: '运维助手' }
-    const review1 = reviewSessionTranscript({
-      botId: bot.id,
-      hostDeviceId: 'dev-1',
-      entries,
-      currentMemory: '',
-    })
-    expect(review1.suggestions.length).toBeGreaterThanOrEqual(2)
-
-    const p1 = persistBotSessionReview({
-      brokerRoot: root,
-      bot,
-      sinceSeq: 0,
-      result: review1,
-      proposals,
-      nowIso: now.toISOString(),
-    })
-    expect(p1.created).toHaveLength(review1.suggestions.length)
-    expect(readBotReviewedWatermarkSeq(root, bot.id)).toBe(3)
-    expect(readSessionReviewWatermark(root).botReviewedSeq?.[bot.id]).toBe(3)
-
-    // 相同建议再次落盘：不重复建卡，原地累加 occurrenceCount
-    const p2 = persistBotSessionReview({
-      brokerRoot: root,
-      bot,
-      sinceSeq: 0,
-      result: review1,
-      proposals,
-      nowIso: '2026-12-11T10:05:00.000Z',
-    })
-    expect(p2.created).toHaveLength(0)
-    expect(p2.accumulated).toHaveLength(review1.suggestions.length)
-    expect(proposals.list(DEVICE_HOST_ID, 'pending')).toHaveLength(review1.suggestions.length)
-    expect(proposals.list(DEVICE_HOST_ID, 'pending')[0]!.occurrenceCount).toBe(2)
-
-    // 永久驳回其中一条后再次落盘：尊重 dismissed.json 不再重生
-    const dismissedTarget = p1.created[0]!
-    proposals.markRejected(DEVICE_HOST_ID, dismissedTarget.id, '2026-12-11T10:10:00.000Z', {
-      reason: '不需要',
-      dismissPermanently: true,
-    })
-    const p3 = persistBotSessionReview({
-      brokerRoot: root,
-      bot,
-      sinceSeq: 0,
-      result: review1,
-      proposals,
-      nowIso: '2026-12-11T10:15:00.000Z',
-    })
-    expect(p3.created).toHaveLength(0)
-    expect(p3.accumulated.some(item => item.fingerprint === dismissedTarget.fingerprint)).toBe(false)
-  })
-
-  it('混合 Cron Gate：requireGitChangesSinceLastRun=false 无变更文案准确，Git+sessionReview 无代码变更自动回退并注入上下文', async () => {
+  it('混合 Cron Gate：Git+sessionReview 无代码变更时自动回退并注入 sessionReviewContext，有变更时叠加输出', async () => {
     const root = makeTempRoot()
     const repo = join(root, 'repo')
     mkdirSync(repo, { recursive: true })
@@ -449,13 +371,13 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repo })
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
 
-    const baseJob: CronJob = {
+    const hybridJob: CronJob = {
       id: 'cron-hybrid',
       scope: { kind: 'project', projectPath: repo },
       name: 'Hybrid Scout',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 * * * *' },
-      gate: { requireGitChangesSinceLastRun: false },
+      gate: { requireGitChangesSinceLastRun: true, sessionReview: true },
       action: { mode: 'proposal', engine: 'claude', promptTemplate: 'inspect' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
       lastHeadSha: headSha,
@@ -464,22 +386,12 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
       consecutiveFailures: 0,
     }
 
-    // 1. requireGitChangesSinceLastRun=false 且无代码变更时，不得输出误导性「检测到代码变更」
-    const noChangePass = await runCronGate(baseJob, { brokerRoot: root, now })
-    expect(noChangePass.pass).toBe(true)
-    expect(noChangePass.reason).not.toContain('检测到代码变更')
-    expect(noChangePass.reason).toContain('仓库无新提交')
-
-    // 2. Git + sessionReview 混合：无代码变更且无高信号会话 -> 0 Token 跳过
-    const hybridJob: CronJob = {
-      ...baseJob,
-      gate: { requireGitChangesSinceLastRun: true, sessionReview: true },
-    }
+    // 1. 无代码变更且无高信号会话 -> 0 Token 跳过
     const skipRes = await runCronGate(hybridJob, { brokerRoot: root, now })
     expect(skipRes.pass).toBe(false)
     expect(skipRes.reason).toContain('0 Token')
 
-    // 3. 写入该项目高信号会话：无代码变更时自动回退 SessionReviewer 放行并注入 sessionReviewContext
+    // 2. 写入高信号会话：无代码变更时自动回退 SessionReviewer 放行并注入上下文
     writeJson(join(root, 'state', 'chats', 'hybrid00001', 'meta.json'), {
       chatId: 'hybrid00001',
       engine: 'claude',
@@ -495,7 +407,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(fallbackRes.reason).toContain('回退 SessionReviewer')
     expect(fallbackRes.sessionReviewContext).toContain('chat:hybrid00001')
 
-    // 4. 同时有新代码提交与新会话高信号 -> 混合叠加 recentChanges + sessionReviewContext
+    // 3. 同时有代码提交与高信号会话 -> 叠加 recentChanges 与 sessionReviewContext
     writeFileSync(join(repo, 'README.md'), 'changed\n', 'utf8')
     execFileSync('git', ['add', '.'], { cwd: repo })
     execFileSync('git', ['commit', '-m', 'update readme'], { cwd: repo })

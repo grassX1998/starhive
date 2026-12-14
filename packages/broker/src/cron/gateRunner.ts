@@ -344,26 +344,27 @@ export async function runCronGate(
   }
 
   let reason: string
-  if (headSha !== undefined && hasCodeChanged) {
+  if (headSha === undefined) {
+    reason =
+      review !== null && review.highSignalCount > 0
+        ? `SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+        : '前置门控通过'
+  } else if (!requireGitChanges) {
+    reason =
+      review !== null && review.highSignalCount > 0
+        ? `前置门控通过（未启用代码变更门禁，HEAD=${headSha.slice(0, 8)}），附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+        : `前置门控通过（未启用代码变更门禁，HEAD=${headSha.slice(0, 8)}）`
+  } else if (hasCodeChanged) {
     reason =
       review !== null && review.highSignalCount > 0
         ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}），并附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
         : `检测到代码变更（HEAD=${headSha.slice(0, 8)}）`
-  } else if (headSha !== undefined) {
-    if (review !== null && review.highSignalCount > 0) {
-      reason =
-        requireGitChanges && !options.isManual
-          ? `仓库无新提交（HEAD=${headSha.slice(0, 8)}），回退 SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
-          : `仓库无新提交（HEAD=${headSha.slice(0, 8)}），附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
-    } else {
-      reason = options.isManual
-        ? `仓库无新提交（HEAD=${headSha.slice(0, 8)}），手动触发放行`
-        : `仓库无新提交（HEAD=${headSha.slice(0, 8)}），按配置放行`
-    }
   } else if (review !== null && review.highSignalCount > 0) {
-    reason = `SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+    reason = options.isManual
+      ? `手动触发放行（HEAD=${headSha.slice(0, 8)}），附加 SessionReviewer ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
+      : `仓库无新提交（HEAD=${headSha.slice(0, 8)}），回退 SessionReviewer 命中 ${review.highSignalCount}/${review.scannedCount} 个高信号会话`
   } else {
-    reason = '前置门控通过'
+    reason = `手动触发放行（HEAD=${headSha.slice(0, 8)}）`
   }
 
   return {

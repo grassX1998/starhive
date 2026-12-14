@@ -332,6 +332,42 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     }
   })
 
+  it('invokes wired onIdleReview callback on HostAgentManager when idle window elapses', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'device' }
+    let idleReviewCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      idleCompression: {
+        idleAfterMs: 60,
+        minEntries: 50,
+        minTokens: 99_999,
+      },
+      onIdleReview: () => {
+        idleReviewCalls += 1
+      },
+      streamImpl: async (): Promise<LlmStreamResponse> => ({
+        text: '已收到，记住了。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 80, outputTokens: 10 },
+      }),
+    })
+
+    try {
+      await manager.sendUserMessageAndWait(scope, '记住以后发布前先跑 verify')
+      await waitForCondition(() => idleReviewCalls === 1)
+      expect(idleReviewCalls).toBe(1)
+    } finally {
+      manager.stop()
+    }
+  })
+
   it('never re-arms timer or re-invokes LLM after idle compression when no new interaction arrives (including after restart)', async () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)

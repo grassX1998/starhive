@@ -10,12 +10,13 @@ const ALLOWED_HOST_AGENT_FILES = new Set([
   'transcript.jsonl',
   'compressions.json',
   'cache-diagnostics.json',
+  'memory.md',
 ])
 const ALLOWED_CRON_FILES = new Set(['jobs.json', 'runs.jsonl'])
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
 
 /**
- * 物理白名单校验：仅允许读取 brokerRoot/state 下四类遥测文件（chats / host-agents / bots / cron），
+ * 物理白名单校验：仅允许读取 brokerRoot/state 下三类遥测文件，
  * 严格阻断路径穿越、软链逃逸以及 keys/certs/tokens/secrets/agent-config 等敏感目录。
  */
 export function isAllowedReviewPath(brokerRoot: string, targetPath: string): boolean {
@@ -34,16 +35,15 @@ export function isAllowedReviewPath(brokerRoot: string, targetPath: string): boo
     if (parts.length === 3 && parts[0] === 'chats' && ALLOWED_CHAT_FILES.has(parts[2]!)) {
       return true
     }
-    // state/host-agents/<hostDir>/{meta.json,transcript.jsonl,compressions.json,cache-diagnostics.json}
+    // state/host-agents/<hostDir>/{meta.json,transcript.jsonl,compressions.json,cache-diagnostics.json,memory.md}
     if (parts.length === 3 && parts[0] === 'host-agents' && ALLOWED_HOST_AGENT_FILES.has(parts[2]!)) {
       return true
     }
-    // state/bots/<botDir>/agent/device-self/{meta.json,transcript.jsonl,compressions.json,cache-diagnostics.json}
+    // state/bots/<botDir>/agent/<hostDir>/{meta.json,transcript.jsonl,compressions.json,cache-diagnostics.json,memory.md}
     if (
       parts.length === 5 &&
       parts[0] === 'bots' &&
       parts[2] === 'agent' &&
-      parts[3] === 'device-self' &&
       ALLOWED_HOST_AGENT_FILES.has(parts[4]!)
     ) {
       return true
