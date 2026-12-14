@@ -13,6 +13,7 @@ import type {
   ChatWorktree,
   LinkedSubtaskRef,
   ParentTaskLink,
+  TaskDeliveryOverride,
   TaskKind,
   TaskOrchestratorRef,
 } from '@starhive/protocol'
@@ -99,6 +100,8 @@ export interface ChatMeta {
   cronScout?: boolean
   /** Cron 任务产出模式（仅 proposal / report_only 巡检任务可参与 0-Token 自动安全回收）。 */
   cronActionMode?: 'proposal' | 'report_only' | 'task'
+  /** 单任务级 PR 交付策略覆写（优先于项目级 ProjectDeliveryDefaults）。 */
+  deliveryOverride?: TaskDeliveryOverride
 }
 
 export interface LoggedChatEvent {

@@ -63,6 +63,22 @@ export const TASK_AUTO_MERGE_MODES = ['native', 'broker_fallback'] as const
 export const taskAutoMergeModeSchema = z.enum(TASK_AUTO_MERGE_MODES)
 export type TaskAutoMergeMode = z.infer<typeof taskAutoMergeModeSchema>
 
+export const PROJECT_DELIVERY_MODES = ['autopilot', 'prompt', 'manual'] as const
+export const projectDeliveryModeSchema = z.enum(PROJECT_DELIVERY_MODES)
+export type ProjectDeliveryMode = z.infer<typeof projectDeliveryModeSchema>
+
+export const taskDeliveryOverrideSchema = z
+  .object({
+    mode: projectDeliveryModeSchema.optional(),
+    autoMerge: z.boolean().optional(),
+    autoFixCi: z.boolean().optional(),
+    autoFixConflict: z.boolean().optional(),
+    draft: z.boolean().optional(),
+  })
+  .strict()
+
+export type TaskDeliveryOverride = z.infer<typeof taskDeliveryOverrideSchema>
+
 export const taskPrInfoSchema = z
   .object({
     number: z.number().int().positive(),
@@ -107,6 +123,8 @@ export const taskDeliveryStateSchema = z
     lastHandledConflictKey: nonEmptyStringSchema.max(140).optional(),
     lastFailureFingerprint: nonEmptyStringSchema.max(128).optional(),
     pausedReason: z.string().max(512).optional(),
+    downgradeReason: z.string().max(512).optional(),
+    highRiskMatchedPaths: z.array(nonEmptyStringSchema.max(512)).max(64).optional(),
     startedAt: timestampSchema.optional(),
     updatedAt: timestampSchema,
   })

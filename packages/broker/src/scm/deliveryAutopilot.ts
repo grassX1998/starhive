@@ -80,6 +80,10 @@ export interface ConfigureDeliveryInput {
   prNumber?: number
   headSha?: string
   nodeId?: string
+  /** 确定性高危路径降级原因（存在时强制禁用 autoMerge 并将托管阶段置为 paused）。 */
+  downgradeReason?: string
+  /** 命中的高危路径列表。 */
+  highRiskMatchedPaths?: string[]
 }
 
 export interface DeliveryAutopilot {
@@ -180,10 +184,21 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
       const stamp = now().toISOString()
       const merged = resolveMergedPolicyInputs(input, prev, basePolicy)
       const allowFallback = projectDefaults?.allowBrokerFallbackMerge !== false
+      const downgradeReason =
+        input.downgradeReason !== undefined && input.downgradeReason.trim().length > 0
+          ? input.downgradeReason.trim().slice(0, 512)
+          : undefined
+      const highRiskMatchedPaths =
+        downgradeReason !== undefined &&
+        input.highRiskMatchedPaths !== undefined &&
+        input.highRiskMatchedPaths.length > 0
+          ? input.highRiskMatchedPaths
+          : undefined
+      const wantAutoMerge = downgradeReason !== undefined ? false : merged.wantAutoMerge
 
       const autoMergeSetup = await resolveAutoMergeSetup(actionDeps, {
         chatId,
-        wantAutoMerge: merged.wantAutoMerge,
+        wantAutoMerge,
         mergeMethod: merged.mergeMethod,
         allowFallback,
         ...(input.prNumber !== undefined ? { prNumber: input.prNumber } : {}),
@@ -195,8 +210,10 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
       ciNoneTracker.reset(chatId)
       const active = autoMergeSetup.enabled || merged.autoFixCi || merged.autoResolveConflict
       const policy: TaskDeliveryPolicy = {
-        autoMerge: autoMergeSetup.enabled,
-        ...(autoMergeSetup.mode !== undefined ? { autoMergeMode: autoMergeSetup.mode } : {}),
+        autoMerge: downgradeReason !== undefined ? false : autoMergeSetup.enabled,
+        ...(downgradeReason === undefined && autoMergeSetup.mode !== undefined
+          ? { autoMergeMode: autoMergeSetup.mode }
+          : {}),
         mergeMethod: merged.mergeMethod,
         autoFixCi: merged.autoFixCi,
         autoResolveConflict: merged.autoResolveConflict,
@@ -206,7 +223,7 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
       }
 
       const next: TaskDeliveryState = {
-        phase: active ? 'watching' : 'off',
+        phase: downgradeReason !== undefined ? 'paused' : active ? 'watching' : 'off',
         policy,
         ciFixRounds: prev?.ciFixRounds ?? 0,
         conflictRounds: prev?.conflictRounds ?? 0,
@@ -217,9 +234,15 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
         ...(prev?.lastFailureFingerprint !== undefined
           ? { lastFailureFingerprint: prev.lastFailureFingerprint }
           : {}),
-        ...(merged.wantAutoMerge && !autoMergeSetup.enabled && autoMergeSetup.note !== undefined
-          ? { pausedReason: `自动合并未能开启：${autoMergeSetup.note}` }
-          : {}),
+        ...(downgradeReason !== undefined
+          ? {
+              pausedReason: downgradeReason,
+              downgradeReason,
+              ...(highRiskMatchedPaths !== undefined ? { highRiskMatchedPaths } : {}),
+            }
+          : wantAutoMerge && !autoMergeSetup.enabled && autoMergeSetup.note !== undefined
+            ? { pausedReason: `自动合并未能开启：${autoMergeSetup.note}` }
+            : {}),
         startedAt: prev?.startedAt ?? stamp,
         updatedAt: stamp,
       }

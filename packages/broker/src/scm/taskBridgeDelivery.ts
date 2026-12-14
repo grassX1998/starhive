@@ -1,0 +1,158 @@
+import {
+  evaluateHighRiskPaths,
+  resolveEffectiveDeliveryPolicy,
+  type EffectiveDeliveryPolicy,
+  type ProjectDeliveryMode,
+  type TaskDeliveryState,
+  type TaskMergeMethod,
+  type TaskPrInfo,
+} from '@starhive/protocol'
+
+import type { ChatMeta } from '../chat/log.js'
+import type { GitManager } from '../git/runner.js'
+import type { Logger } from '../log.js'
+import type { DeliveryAutopilot } from './deliveryAutopilot.js'
+import { ScmError } from './errors.js'
+import type { ScmManager } from './manager.js'
+import type { TaskMonitor } from './taskMonitor.js'
+
+export interface BridgePrCreateResult {
+  pr: TaskPrInfo
+  delivery: TaskDeliveryState | null
+  effectiveDeliveryMode: ProjectDeliveryMode
+  downgradedToDraft?: boolean
+  downgradeReason?: string
+  highRiskMatchedPaths?: string[]
+}
+
+function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
+  return value === 'squash' || value === 'merge' || value === 'rebase'
+}
+
+export async function resolveTaskEffectiveDeliveryPolicy(
+  scm: ScmManager,
+  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride'>,
+): Promise<EffectiveDeliveryPolicy> {
+  const projectDefaults =
+    meta.projectPath !== undefined
+      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))?.deliveryDefaults
+      : undefined
+  return resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride)
+}
+
+export async function executeBridgePrCreate(args: {
+  scm: ScmManager
+  getTaskMonitor: () => TaskMonitor | null
+  getDeliveryAutopilot: () => DeliveryAutopilot | null
+  logger: Logger
+  chatId: string
+  meta: ChatMeta & { worktree: NonNullable<ChatMeta['worktree']> }
+  git: GitManager
+  payload: Record<string, unknown>
+}): Promise<BridgePrCreateResult> {
+  const { scm, getTaskMonitor, getDeliveryAutopilot, logger, chatId, meta, git, payload } = args
+  const title = typeof payload.title === 'string' ? payload.title.trim() : ''
+  if (title.length === 0) throw new ScmError('BAD_REQUEST', 'PR 标题不能为空')
+
+  const body = typeof payload.body === 'string' ? payload.body : undefined
+  const rawBaseBranch = typeof payload.baseBranch === 'string' ? payload.baseBranch.trim() : ''
+  const baseBranch = rawBaseBranch.length > 0 ? rawBaseBranch : undefined
+  const payloadDraft = typeof payload.draft === 'boolean' ? payload.draft : undefined
+  const payloadAutoMerge = typeof payload.autoMerge === 'boolean' ? payload.autoMerge : undefined
+  const mergeMethod = isValidMergeMethod(payload.mergeMethod) ? payload.mergeMethod : undefined
+  const payloadAutoFixCi = typeof payload.autoFixCi === 'boolean' ? payload.autoFixCi : undefined
+  const payloadAutoResolveConflict =
+    typeof payload.autoResolveConflict === 'boolean' ? payload.autoResolveConflict : undefined
+
+  const effective = await resolveTaskEffectiveDeliveryPolicy(scm, meta)
+  const wantDraft = payloadDraft ?? effective.draft
+  const wantAutoMerge = payloadAutoMerge ?? effective.autoMerge
+  const wantAutoFixCi = payloadAutoFixCi ?? effective.autoFixCi
+  const wantAutoResolveConflict = payloadAutoResolveConflict ?? effective.autoFixConflict
+
+  // 确定性高危路径检查：检查当前分支相对基准分支的全部变更文件（含重命名原路径）。
+  const diffBaseRef = baseBranch ?? meta.worktree.baseBranch
+  let downgradedToDraft = false
+  let downgradeReason: string | undefined
+  let highRiskMatchedPaths: string[] = []
+
+  if (typeof git.diffBranch === 'function') {
+    try {
+      const diff = await git.diffBranch({ root: meta.worktree.path, baseRef: diffBaseRef })
+      const changedPaths: string[] = []
+      for (const file of diff.files) {
+        changedPaths.push(file.path)
+        if (file.origPath !== undefined) changedPaths.push(file.origPath)
+      }
+      const riskEval = evaluateHighRiskPaths(changedPaths, effective.highRiskPaths)
+      if (riskEval.highRisk) {
+        downgradedToDraft = true
+        downgradeReason = riskEval.reason
+        highRiskMatchedPaths = riskEval.matches.map(m => m.path)
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      logger.warn(`taskBridge pr.create high-risk diff check failed for ${chatId}: ${msg}`)
+      if (wantAutoMerge || effective.mode === 'autopilot') {
+        downgradedToDraft = true
+        downgradeReason = `无法检查变更文件高危路径（${msg.slice(0, 180)}），为安全起见已降级为 Draft PR 并禁用自动合并`
+      }
+    }
+  }
+
+  const finalDraft = downgradedToDraft ? true : wantDraft
+  const finalAutoMerge = finalDraft ? false : wantAutoMerge
+
+  const created = await scm.prCreate({
+    chatId,
+    title,
+    ...(body !== undefined ? { body } : {}),
+    ...(baseBranch !== undefined ? { baseBranch } : {}),
+    ...(finalDraft ? { draft: true } : wantDraft === false ? { draft: false } : {}),
+    ...(finalAutoMerge ? { autoMerge: true } : payloadAutoMerge === false ? { autoMerge: false } : {}),
+    ...(mergeMethod !== undefined ? { mergeMethod } : {}),
+    ...(wantAutoFixCi ? { autoFixCi: true } : payloadAutoFixCi === false ? { autoFixCi: false } : {}),
+    ...(wantAutoResolveConflict
+      ? { autoResolveConflict: true }
+      : payloadAutoResolveConflict === false
+        ? { autoResolveConflict: false }
+        : {}),
+  })
+
+  let delivery: TaskDeliveryState | null = null
+  const autopilot = getDeliveryAutopilot()
+  if (
+    autopilot !== null &&
+    (downgradedToDraft || finalAutoMerge || wantAutoFixCi || wantAutoResolveConflict)
+  ) {
+    delivery = await autopilot.configureAfterPr(chatId, {
+      autoMerge: finalAutoMerge,
+      ...(mergeMethod !== undefined ? { mergeMethod } : {}),
+      autoFixCi: wantAutoFixCi,
+      autoResolveConflict: wantAutoResolveConflict,
+      prNumber: created.pr.number,
+      ...(created.remoteStatus.headSha !== undefined ? { headSha: created.remoteStatus.headSha } : {}),
+      ...(downgradedToDraft && downgradeReason !== undefined
+        ? {
+            downgradeReason,
+            ...(highRiskMatchedPaths.length > 0 ? { highRiskMatchedPaths } : {}),
+          }
+        : {}),
+    })
+  }
+
+  getTaskMonitor()?.triggerForChat(chatId)
+
+  return {
+    pr: created.pr,
+    delivery,
+    effectiveDeliveryMode: effective.mode,
+    ...(downgradedToDraft
+      ? {
+          downgradedToDraft: true,
+          ...(downgradeReason !== undefined ? { downgradeReason } : {}),
+          ...(highRiskMatchedPaths.length > 0 ? { highRiskMatchedPaths } : {}),
+        }
+      : {}),
+  }
+}

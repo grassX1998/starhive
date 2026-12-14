@@ -14,6 +14,10 @@ import type { DeliveryAutopilot } from './deliveryAutopilot.js'
 import { ScmError } from './errors.js'
 import type { ScmManager } from './manager.js'
 import { readTaskRemoteStatus } from './remoteStatusStore.js'
+import {
+  executeBridgePrCreate,
+  resolveTaskEffectiveDeliveryPolicy,
+} from './taskBridgeDelivery.js'
 import type { TaskMonitor } from './taskMonitor.js'
 
 export interface TaskBridgeDeps {
@@ -321,7 +325,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
 
     switch (action) {
       case 'status': {
-        const [gitStatus, mergeCheck, remoteStatus, delivery] = await Promise.all([
+        const [gitStatus, mergeCheck, remoteStatus, delivery, deliveryPolicy] = await Promise.all([
           git.status({ root: workRoot }),
           git.mergeCheck({
             root: workRoot,
@@ -330,6 +334,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
           }),
           readTaskRemoteStatus(deps.brokerRoot, chatId),
           deps.getDeliveryAutopilot()?.getState(chatId) ?? Promise.resolve(null),
+          resolveTaskEffectiveDeliveryPolicy(deps.scm, meta),
         ])
         return {
           branch: meta.worktree.branch,
@@ -342,6 +347,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
           pr: remoteStatus?.pr ?? null,
           ci: remoteStatus?.ci ?? null,
           delivery: delivery ?? remoteStatus?.delivery ?? null,
+          deliveryPolicy,
         }
       }
       case 'fetch': {
@@ -360,48 +366,16 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return pushed
       }
       case 'pr.create': {
-        const title = typeof payload.title === 'string' ? payload.title.trim() : ''
-        if (title.length === 0) throw new ScmError('BAD_REQUEST', 'PR 标题不能为空')
-        const body = typeof payload.body === 'string' ? payload.body : undefined
-        const baseBranch = typeof payload.baseBranch === 'string' ? payload.baseBranch.trim() : undefined
-        const draft = typeof payload.draft === 'boolean' ? payload.draft : undefined
-        const autoMerge = typeof payload.autoMerge === 'boolean' ? payload.autoMerge : undefined
-        const mergeMethod = isValidMergeMethod(payload.mergeMethod) ? payload.mergeMethod : undefined
-        const autoFixCi = typeof payload.autoFixCi === 'boolean' ? payload.autoFixCi : undefined
-        const autoResolveConflict =
-          typeof payload.autoResolveConflict === 'boolean' ? payload.autoResolveConflict : undefined
-
-        const created = await deps.scm.prCreate({
+        return executeBridgePrCreate({
+          scm: deps.scm,
+          getTaskMonitor: deps.getTaskMonitor,
+          getDeliveryAutopilot: deps.getDeliveryAutopilot,
+          logger,
           chatId,
-          title,
-          ...(body !== undefined ? { body } : {}),
-          ...(baseBranch !== undefined && baseBranch.length > 0 ? { baseBranch } : {}),
-          ...(draft !== undefined ? { draft } : {}),
-          ...(autoMerge !== undefined ? { autoMerge } : {}),
-          ...(mergeMethod !== undefined ? { mergeMethod } : {}),
-          ...(autoFixCi !== undefined ? { autoFixCi } : {}),
-          ...(autoResolveConflict !== undefined ? { autoResolveConflict } : {}),
+          meta: { ...meta, worktree: meta.worktree },
+          git,
+          payload,
         })
-
-        let delivery = null
-        const autopilot = deps.getDeliveryAutopilot()
-        if (
-          autopilot !== null &&
-          (autoMerge === true || autoFixCi === true || autoResolveConflict === true)
-        ) {
-          delivery = await autopilot.configureAfterPr(chatId, {
-            ...(autoMerge !== undefined ? { autoMerge } : {}),
-            ...(mergeMethod !== undefined ? { mergeMethod } : {}),
-            ...(autoFixCi !== undefined ? { autoFixCi } : {}),
-            ...(autoResolveConflict !== undefined ? { autoResolveConflict } : {}),
-            prNumber: created.pr.number,
-            ...(created.remoteStatus.headSha !== undefined
-              ? { headSha: created.remoteStatus.headSha }
-              : {}),
-          })
-        }
-        deps.getTaskMonitor()?.triggerForChat(chatId)
-        return { pr: created.pr, delivery }
       }
       case 'pr.update': {
         const hasTitle = payload.title !== undefined

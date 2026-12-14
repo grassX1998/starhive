@@ -1,3 +1,5 @@
+import { resolveEffectiveDeliveryPolicy } from '@starhive/protocol'
+
 import type { ChatMeta } from '../chat/log.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { TaskBridgeServer } from '../scm/taskBridge.js'
@@ -72,10 +74,9 @@ export function createTaskRuntimePatchResolver(deps: {
         : undefined
     const deliveryMode = hasRemote ? 'pr' : 'local-merge'
     const scmBound = remoteCtx !== null
+    const effectivePolicy = resolveEffectiveDeliveryPolicy(defaults, meta.deliveryOverride)
     const promptEnabled =
-      meta.parentTask === undefined &&
-      scmBound &&
-      defaults?.deliveryPromptEnabled !== false
+      meta.parentTask === undefined && scmBound && effectivePolicy.mode === 'prompt'
 
     const bridgeCtx =
       deps.taskBridge !== null ? await deps.taskBridge.issueForChat(meta.chatId) : null
@@ -90,6 +91,7 @@ export function createTaskRuntimePatchResolver(deps: {
         STARHIVE_TASK_BRANCH: meta.worktree.branch,
         STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
         STARHIVE_TASK_DELIVERY_MODE: deliveryMode,
+        ...(scmBound ? { STARHIVE_TASK_DELIVERY_POLICY_MODE: effectivePolicy.mode } : {}),
         STARHIVE_TASK_SCM_BOUND: scmBound ? '1' : '0',
         STARHIVE_TASK_DELIVERY_PROMPT: promptEnabled ? '1' : '0',
         ...(bridgeCtx !== null

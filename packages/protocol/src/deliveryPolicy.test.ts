@@ -1,0 +1,180 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  evaluateHighRiskPaths,
+  matchHighRiskGlob,
+  projectDeliveryDefaultsSchema,
+  resolveEffectiveDeliveryPolicy,
+  taskCreateBodySchema,
+  taskDeliveryOverrideSchema,
+  taskDeliveryStateSchema,
+  type ProjectDeliveryDefaults,
+  type TaskDeliveryOverride,
+} from './index.js'
+
+describe('deliveryPolicy resolution & schemas', () => {
+  it.each<{
+    name: string
+    defaults?: ProjectDeliveryDefaults
+    override?: TaskDeliveryOverride
+    expected: ReturnType<typeof resolveEffectiveDeliveryPolicy>
+  }>([
+    {
+      name: 'defaults to prompt when nothing is configured',
+      expected: {
+        mode: 'prompt',
+        autoMerge: false,
+        autoFixCi: false,
+        autoFixConflict: false,
+        draft: false,
+        highRiskPaths: [],
+      },
+    },
+    {
+      name: 'maps legacy deliveryPromptEnabled=false to manual for backward compatibility',
+      defaults: { deliveryPromptEnabled: false },
+      expected: {
+        mode: 'manual',
+        autoMerge: false,
+        autoFixCi: false,
+        autoFixConflict: false,
+        draft: false,
+        highRiskPaths: [],
+      },
+    },
+    {
+      name: 'enables autoMerge/autoFixCi/autoFixConflict by default in autopilot mode',
+      defaults: { mode: 'autopilot', highRiskPaths: ['infra/prod/**', ' infra/prod/** '] },
+      expected: {
+        mode: 'autopilot',
+        autoMerge: true,
+        autoFixCi: true,
+        autoFixConflict: true,
+        draft: false,
+        highRiskPaths: ['infra/prod/**'],
+      },
+    },
+    {
+      name: 'lets deliveryOverride override project autopilot defaults',
+      defaults: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true },
+      override: { mode: 'prompt', autoMerge: false, draft: true },
+      expected: {
+        mode: 'prompt',
+        autoMerge: false,
+        autoFixCi: true,
+        autoFixConflict: true,
+        draft: true,
+        highRiskPaths: [],
+      },
+    },
+    {
+      name: 'lets deliveryOverride promote a prompt project to autopilot with custom toggles',
+      defaults: { mode: 'prompt' },
+      override: { mode: 'autopilot', autoFixConflict: false },
+      expected: {
+        mode: 'autopilot',
+        autoMerge: true,
+        autoFixCi: true,
+        autoFixConflict: false,
+        draft: false,
+        highRiskPaths: [],
+      },
+    },
+  ])('$name', ({ defaults, override, expected }) => {
+    expect(resolveEffectiveDeliveryPolicy(defaults, override)).toEqual(expected)
+  })
+
+  it('validates extended ProjectDeliveryDefaults, TaskDeliveryOverride, task.create, and TaskDeliveryState', () => {
+    expect(
+      projectDeliveryDefaultsSchema.safeParse({
+        mode: 'autopilot',
+        autoMerge: true,
+        autoFixCi: true,
+        autoFixConflict: false,
+        highRiskPaths: ['deploy/**', 'config/secrets.yaml'],
+        defaultMergeMethod: 'squash',
+      }).success,
+    ).toBe(true)
+
+    expect(
+      taskDeliveryOverrideSchema.safeParse({
+        mode: 'manual',
+        autoMerge: false,
+        autoFixCi: false,
+        autoFixConflict: false,
+        draft: true,
+      }).success,
+    ).toBe(true)
+
+    expect(
+      taskCreateBodySchema.safeParse({
+        opId: 'op-delivery-1',
+        projectPath: '/repo',
+        engine: 'claude',
+        deliveryOverride: { mode: 'autopilot', autoMerge: true },
+      }).success,
+    ).toBe(true)
+
+    expect(
+      taskDeliveryStateSchema.safeParse({
+        phase: 'paused',
+        policy: {
+          autoMerge: false,
+          mergeMethod: 'squash',
+          autoFixCi: true,
+          autoResolveConflict: true,
+          conflictStrategy: 'merge',
+          maxCiFixRounds: 6,
+          maxConflictRounds: 5,
+        },
+        ciFixRounds: 0,
+        conflictRounds: 0,
+        pausedReason: '命中高危路径',
+        downgradeReason: '命中高危路径（.github/workflows/ci.yml），已确定性降级为 Draft PR 并禁用自动合并',
+        highRiskMatchedPaths: ['.github/workflows/ci.yml'],
+        updatedAt: '2026-12-14T00:00:00.000Z',
+      }).success,
+    ).toBe(true)
+  })
+})
+
+describe('high-risk path matching', () => {
+  it.each([
+    ['.github/workflows/ci.yml', '.github/workflows/**', true],
+    ['packages/broker/src/sudo/policyAndAudit.ts', 'packages/broker/src/sudo/**', true],
+    ['services/api/auth/jwt.ts', '**/auth/**', true],
+    ['auth/jwt.ts', '**/auth/**', true],
+    ['infra/prod/k8s/deploy.yaml', 'infra/prod/', true],
+    ['packages/web/src/App.tsx', '.github/workflows/**', false],
+    ['packages/broker/src/scm/taskBridge.ts', '**/sudo/**', false],
+  ])('matchHighRiskGlob(%s, %s) === %s', (filePath, pattern, expected) => {
+    expect(matchHighRiskGlob(filePath, pattern)).toBe(expected)
+  })
+
+  it('detects builtin and custom high-risk paths and ignores ordinary files', () => {
+    expect(evaluateHighRiskPaths(['packages/web/src/App.tsx', 'README.md'])).toEqual({
+      highRisk: false,
+      matches: [],
+    })
+
+    const builtinHit = evaluateHighRiskPaths([
+      'packages/broker/src/scm/taskBridge.ts',
+      '.github/workflows/release.yml',
+      'packages/broker/src/sudo/bridge.ts',
+    ])
+    expect(builtinHit.highRisk).toBe(true)
+    expect(builtinHit.matches.map(m => [m.path, m.source])).toEqual([
+      ['.github/workflows/release.yml', 'builtin'],
+      ['packages/broker/src/sudo/bridge.ts', 'builtin'],
+    ])
+    expect(builtinHit.reason).toContain('Draft PR')
+
+    const customHit = evaluateHighRiskPaths(['deploy/prod/values.yaml', 'src/index.ts'], [
+      'deploy/prod/**',
+    ])
+    expect(customHit.highRisk).toBe(true)
+    expect(customHit.matches).toEqual([
+      { path: 'deploy/prod/values.yaml', pattern: 'deploy/prod/**', source: 'project' },
+    ])
+  })
+})
