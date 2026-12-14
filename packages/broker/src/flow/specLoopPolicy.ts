@@ -1,4 +1,8 @@
-import { fenceUntrustedContent, sanitizeUntrustedText } from '../shared/untrustedFence.js'
+import {
+  fenceUntrustedContent,
+  sanitizeUntrustedText,
+  UNTRUSTED_DATA_NOTICE,
+} from '../shared/untrustedFence.js'
 
 export type SpecLoopDeliveryMode = 'draft_pr' | 'autopilot'
 
@@ -381,11 +385,13 @@ export function buildFreshPlanPrompt(input: {
     source: 'repo_file',
     label: `spec:${input.specId}`,
     maxChars: 8_000,
+    includeNotice: false,
   })
   const fencedPlan = fenceUntrustedContent(input.currentPlan, {
     source: 'flow_output',
     label: `plan:iter-${input.iteration}`,
     maxChars: 6_000,
+    includeNotice: false,
   })
   const fencedInFlight = fenceUntrustedContent(
     formatInFlightInventory(input.inFlightTasks, input.activeBranches),
@@ -393,6 +399,7 @@ export function buildFreshPlanPrompt(input: {
       source: 'external_text',
       label: 'in_flight_inventory',
       maxChars: 4_000,
+      includeNotice: false,
     },
   )
   const historyText =
@@ -405,6 +412,7 @@ export function buildFreshPlanPrompt(input: {
     source: 'flow_output',
     label: 'iteration_history',
     maxChars: 3_000,
+    includeNotice: false,
   })
 
   return [
@@ -413,6 +421,8 @@ export function buildFreshPlanPrompt(input: {
     'Rules:',
     '1. Do NOT dispatch work already covered by Active Tasks or Active Branches.',
     '2. Propose only concrete, independent next work items suitable for isolated worktree execution.',
+    '',
+    UNTRUSTED_DATA_NOTICE,
     '',
     'Spec:',
     fencedSpec,
@@ -439,11 +449,13 @@ export function buildFreshBuildPrompt(input: {
     source: 'flow_output',
     label: `work_item:${input.item.id}`,
     maxChars: 4_000,
+    includeNotice: false,
   })
   const fencedPlan = fenceUntrustedContent(input.currentPlan, {
     source: 'flow_output',
     label: `plan:iter-${input.iteration}`,
     maxChars: 4_000,
+    includeNotice: false,
   })
   const deliveryRule =
     input.delivery.mode === 'autopilot'
@@ -453,6 +465,8 @@ export function buildFreshBuildPrompt(input: {
   return [
     `[Spec-Loop BUILD · Fresh Context · Iteration ${input.iteration} · Item ${sanitizeUntrustedText(input.item.id, { singleLine: true, maxChars: 64 })}]`,
     deliveryRule,
+    '',
+    UNTRUSTED_DATA_NOTICE,
     '',
     'Target Work Item:',
     fencedItem,

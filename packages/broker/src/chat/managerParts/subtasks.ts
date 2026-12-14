@@ -267,13 +267,15 @@ export function createSubtaskOpHandlers(
         await writeChatMeta(root, meta)
         await ctx.ensureHost(chatId)
 
+        const subtaskNotice =
+          '[Starhive Subtask 约束] 当前为跨项目只读 Subtask（STARHIVE_SUBTASK_PARENT 已设置），禁止递归派发下级 Subtask 或反问终端用户；遇契约缺失或歧义直接在本轮输出待决问题与建议方案并结束本轮，由父 Task 裁决后通过 send_to_subtask 下达指令。'
         const runtime = ctx.runtimeFor(chatId)
         await ctx.requestHost(runtime, 'send', {
           chatId,
           clientMessageId: `subtask-init-${randomUUID()}`,
           input: {
             kind: 'prompt',
-            text: input.prompt,
+            text: `${subtaskNotice}\n\n${input.prompt}`,
           },
           clientProto: 3,
         })

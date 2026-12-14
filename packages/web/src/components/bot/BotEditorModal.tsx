@@ -224,7 +224,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
         </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span>宿主设备（hostDeviceId）*</span>
+          <span>运行设备 *</span>
           <select
             value={hostDeviceId}
             onChange={e => setHostDeviceId(e.target.value)}
@@ -233,7 +233,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
           >
             {devices.map(dev => (
               <option key={dev.deviceId} value={dev.deviceId}>
-                {dev.hostname} ({dev.deviceId}) · {dev.status === 'online' ? '在线' : '离线'}
+                {dev.hostname} · {dev.status === 'online' ? '在线' : '离线'}
               </option>
             ))}
           </select>
@@ -249,7 +249,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
               fontSize: 12,
             }}
           >
-            宿主迁移提示：保存后该 Bot 将迁移至新宿主运行，已同步至 NS2 的长期记忆 (memory.md) 将自动在新宿主续接。
+            设备迁移提示：保存后该助手将切换至新设备运行，已同步的长期记忆将自动在新设备续接。
           </div>
         ) : null}
 
@@ -295,7 +295,7 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
         ) : null}
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span>动态标签（逗号分隔，如 env:prod, domain:proxy）</span>
+          <span>匹配标签（逗号分隔，如 生产环境, 代理服务）</span>
           <input
             value={tagsInput}
             onChange={e => setTagsInput(e.target.value)}
@@ -316,12 +316,12 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
               fontSize: 12,
             }}
           >
-            领地重叠提示：所选范围与 {overlappingBots.map(n => `「${n}」`).join('、')} 重叠。允许重叠共存：Git 项目自动 Worktree 并行隔离，非 Git 原地写任务通过独占锁防冲突。
+            领地重叠提示：所选范围与 {overlappingBots.map(n => `「${n}」`).join('、')} 重叠。允许重叠共存：代码仓库任务会自动隔离分支并行，普通目录任务会自动排队防冲突。
           </div>
         ) : null}
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
-          <span>场景专属指令（注入 Layer 0 System Prompt，可选）</span>
+          <span>场景专属指令（可选）</span>
           <textarea
             value={personaPrompt}
             onChange={e => setPersonaPrompt(e.target.value)}
