@@ -6,6 +6,7 @@ import {
   opaqueIdSchema,
   timestampSchema,
 } from './common.js'
+import { taskDeliveryOverrideSchema } from './scmStatus.js'
 
 /**
  * 长程编排任务（Orchestrator / Mission Task）核心协议模型。
@@ -44,6 +45,98 @@ export const missionMilestoneStatusSchema = z.enum(MISSION_MILESTONE_STATUSES)
 
 export type MissionMilestoneStatus = z.infer<typeof missionMilestoneStatusSchema>
 
+export const MISSION_STAGE_STATUSES = [
+  'pending',
+  'running',
+  'pr_open',
+  'merged',
+  'completed',
+  'paused',
+  'failed',
+  'skipped',
+] as const
+
+export const missionStageStatusSchema = z.enum(MISSION_STAGE_STATUSES)
+
+export type MissionStageStatus = z.infer<typeof missionStageStatusSchema>
+
+export const MISSION_STAGE_ADVANCE_ON = ['pr_merged', 'completed'] as const
+
+export const missionStageAdvanceOnSchema = z.enum(MISSION_STAGE_ADVANCE_ON)
+
+export type MissionStageAdvanceOn = z.infer<typeof missionStageAdvanceOnSchema>
+
+export const missionStageArtifactsSchema = z
+  .object({
+    branch: nonEmptyStringSchema.max(200).optional(),
+    prNumber: z.number().int().positive().optional(),
+    prUrl: z.string().max(1000).optional(),
+    prState: z.string().max(32).optional(),
+    prDraft: z.boolean().optional(),
+    changedFiles: z.array(nonEmptyStringSchema.max(512)).max(100).optional(),
+    summary: z.string().max(2000).optional(),
+  })
+  .strict()
+
+export type MissionStageArtifacts = z.infer<typeof missionStageArtifactsSchema>
+
+export const missionStageSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64),
+    title: nonEmptyStringSchema.max(200),
+    prompt: z.string().min(1).max(8000),
+    projectPath: filePathSchema,
+    /** 依赖的上游阶段 ID 列表（空数组表示入口阶段；支持串行与并行扇出/扇入 DAG）。 */
+    dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).default([]),
+    status: missionStageStatusSchema.default('pending'),
+    /** 阶段完成推进条件：默认 pr_merged（PR 合并后推进），也可设为 completed（任务空闲完成后推进）。 */
+    advanceOn: missionStageAdvanceOnSchema.default('pr_merged'),
+    /** 单阶段交付策略覆盖（优先级高于 Mission 级 deliveryOverride 与项目默认）。 */
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    baseRef: nonEmptyStringSchema.max(200).optional(),
+    branch: nonEmptyStringSchema.max(200).optional(),
+    engine: nonEmptyStringSchema.max(64).optional(),
+    model: nonEmptyStringSchema.max(128).optional(),
+    workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy']).optional(),
+    /** 阶段派发后绑定的执行任务 chatId（可选跨设备 deviceId）。 */
+    chatId: opaqueIdSchema.optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    /** 上游/本阶段产出摘要（PR、分支、变更文件、结论）。 */
+    artifacts: missionStageArtifactsSchema.optional(),
+    /** 阶段结论简述（用于展示与下游上下文透传）。 */
+    summary: z.string().max(2000).optional(),
+    /** 失败或暂停原因。 */
+    errorReason: z.string().max(1000).optional(),
+    /** 连续失败次数（用于熔断暂停护栏）。 */
+    failureCount: z.number().int().min(0).default(0),
+    startedAt: timestampSchema.optional(),
+    completedAt: timestampSchema.optional(),
+    updatedAt: timestampSchema,
+  })
+  .strict()
+
+export type MissionStage = z.infer<typeof missionStageSchema>
+
+export const missionStageInputSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64),
+    title: nonEmptyStringSchema.max(200),
+    prompt: z.string().min(1).max(8000),
+    projectPath: filePathSchema,
+    dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
+    advanceOn: missionStageAdvanceOnSchema.optional(),
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    baseRef: nonEmptyStringSchema.max(200).optional(),
+    branch: nonEmptyStringSchema.max(200).optional(),
+    engine: nonEmptyStringSchema.max(64).optional(),
+    model: nonEmptyStringSchema.max(128).optional(),
+    workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy']).optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export type MissionStageInput = z.infer<typeof missionStageInputSchema>
+
 export const missionLinkedTaskSchema = z
   .object({
     deviceId: nonEmptyStringSchema.max(128).optional(),
@@ -69,7 +162,9 @@ export type MissionMilestone = z.infer<typeof missionMilestoneSchema>
 
 export const DEFAULT_MISSION_MAX_AUTO_TURNS = 10
 export const DEFAULT_MISSION_MAX_CHILD_TASKS = 12
+export const DEFAULT_MISSION_MAX_STAGE_FAILURES = 2
 export const MAX_MISSION_MILESTONES = 32
+export const MAX_MISSION_STAGES = 32
 
 export const missionBudgetSchema = z
   .object({
@@ -111,7 +206,7 @@ export const missionFinalSummarySchema = z
 
 export type MissionFinalSummary = z.infer<typeof missionFinalSummarySchema>
 
-/** 持久化在 `<chatDir>/mission.json` 的长程编排任务完整账本。 */
+/** 持久化在 `<chatDir>/mission.json` 的长程编排任务完整账本（完全向后兼容旧结构）。 */
 export const missionLedgerSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -119,6 +214,16 @@ export const missionLedgerSchema = z
     phase: missionPhaseSchema,
     currentMilestoneId: nonEmptyStringSchema.max(64).optional(),
     milestones: z.array(missionMilestoneSchema).max(MAX_MISSION_MILESTONES).default([]),
+    /** 确定性多阶段 Stage DAG 定义（存在时由 Broker MissionRunner 0-Token 驱动）。 */
+    stages: z.array(missionStageSchema).max(MAX_MISSION_STAGES).optional(),
+    /** Mission 级默认 PR 交付策略覆盖（单阶段可再次覆盖；未设置时继承项目默认）。 */
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    /** 单阶段连续失败熔断阈值（默认 2，达到后自动暂停 Mission）。 */
+    maxStageFailures: z.number().int().min(1).max(10).optional(),
+    /** 熔断暂停或人工暂停的详细原因。 */
+    pausedReason: z.string().max(1000).optional(),
+    /** 可选归属 Bot ID，用于暂停/完成时定向通知。 */
+    ownerBotId: nonEmptyStringSchema.max(128).optional(),
     /** 授权允许派发子任务的项目路径白名单（须为归属 Bot 领地子集）。 */
     scopeProjects: z.array(filePathSchema).max(64).optional(),
     budget: missionBudgetSchema,
@@ -139,10 +244,79 @@ export const missionProgressSchema = z
     activeChildCount: z.number().int().nonnegative(),
     waitingReason: z.string().max(300).optional(),
     autoAdvanceEnabled: z.boolean(),
+    doneStages: z.number().int().nonnegative().optional(),
+    totalStages: z.number().int().nonnegative().optional(),
+    runningStages: z.number().int().nonnegative().optional(),
+    failedStages: z.number().int().nonnegative().optional(),
+    pausedStages: z.number().int().nonnegative().optional(),
+    currentStageIds: z.array(nonEmptyStringSchema.max(64)).max(MAX_MISSION_STAGES).optional(),
   })
   .strict()
 
 export type MissionProgress = z.infer<typeof missionProgressSchema>
+
+/** 判断单个阶段是否已达到可推进下游的终态。 */
+export function isMissionStageSatisfied(stage: Pick<MissionStage, 'status'>): boolean {
+  return stage.status === 'merged' || stage.status === 'completed' || stage.status === 'skipped'
+}
+
+/** 校验多阶段 DAG 定义：ID 唯一、依赖存在、无循环依赖。 */
+export function validateMissionStagesDag(
+  stages: ReadonlyArray<Pick<MissionStage, 'id' | 'dependsOn'>>,
+): { ok: true } | { ok: false; error: string } {
+  const byId = new Map<string, Pick<MissionStage, 'id' | 'dependsOn'>>()
+  for (const stage of stages) {
+    if (byId.has(stage.id)) {
+      return { ok: false, error: `存在重复的阶段 ID：${stage.id}` }
+    }
+    byId.set(stage.id, stage)
+  }
+  for (const stage of stages) {
+    for (const dep of stage.dependsOn) {
+      if (dep === stage.id) {
+        return { ok: false, error: `阶段 ${stage.id} 不能依赖自身` }
+      }
+      if (!byId.has(dep)) {
+        return { ok: false, error: `阶段 ${stage.id} 依赖不存在的上游阶段：${dep}` }
+      }
+    }
+  }
+  // 0 = 未访问，1 = 访问中，2 = 已完成
+  const color = new Map<string, number>()
+  const dfs = (id: string): boolean => {
+    const state = color.get(id) ?? 0
+    if (state === 1) return false
+    if (state === 2) return true
+    color.set(id, 1)
+    const node = byId.get(id)
+    if (node !== undefined) {
+      for (const dep of node.dependsOn) {
+        if (!dfs(dep)) return false
+      }
+    }
+    color.set(id, 2)
+    return true
+  }
+  for (const stage of stages) {
+    if (!dfs(stage.id)) {
+      return { ok: false, error: `阶段 DAG 存在循环依赖（涉及阶段 ${stage.id}）` }
+    }
+  }
+  return { ok: true }
+}
+
+/** 找出所有处于 pending 且上游依赖全部满足的就绪阶段（支持串行、并行扇出与扇入汇聚）。 */
+export function findReadyMissionStages(stages: readonly MissionStage[]): MissionStage[] {
+  const byId = new Map<string, MissionStage>()
+  for (const stage of stages) byId.set(stage.id, stage)
+  return stages.filter(stage => {
+    if (stage.status !== 'pending') return false
+    return stage.dependsOn.every(depId => {
+      const dep = byId.get(depId)
+      return dep !== undefined && isMissionStageSatisfied(dep)
+    })
+  })
+}
 
 /** 从完整 `MissionLedger` 与活跃子任务数计算轻量进度摘要。 */
 export function buildMissionProgress(
@@ -155,6 +329,45 @@ export function buildMissionProgress(
       doneMilestones += 1
     }
   }
+  const stages = ledger.stages
+  let stageAgg:
+    | Pick<
+        MissionProgress,
+        | 'doneStages'
+        | 'totalStages'
+        | 'runningStages'
+        | 'failedStages'
+        | 'pausedStages'
+        | 'currentStageIds'
+      >
+    | undefined
+  if (stages !== undefined && stages.length > 0) {
+    let doneStages = 0
+    let runningStages = 0
+    let failedStages = 0
+    let pausedStages = 0
+    const currentStageIds: string[] = []
+    for (const s of stages) {
+      if (isMissionStageSatisfied(s)) {
+        doneStages += 1
+      } else if (s.status === 'running' || s.status === 'pr_open') {
+        runningStages += 1
+        currentStageIds.push(s.id)
+      } else if (s.status === 'failed') {
+        failedStages += 1
+      } else if (s.status === 'paused') {
+        pausedStages += 1
+      }
+    }
+    stageAgg = {
+      doneStages,
+      totalStages: stages.length,
+      runningStages,
+      failedStages,
+      pausedStages,
+      ...(currentStageIds.length > 0 ? { currentStageIds } : {}),
+    }
+  }
   return {
     phase: ledger.phase,
     doneMilestones,
@@ -162,5 +375,6 @@ export function buildMissionProgress(
     activeChildCount: Math.max(0, Math.floor(activeChildCount)),
     ...(ledger.waitingReason !== undefined ? { waitingReason: ledger.waitingReason } : {}),
     autoAdvanceEnabled: ledger.budget.autoAdvanceEnabled,
+    ...(stageAgg ?? {}),
   }
 }

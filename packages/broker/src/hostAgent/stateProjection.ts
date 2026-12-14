@@ -401,7 +401,11 @@ export function renderLayer2LiveStateBoard(input: {
             : tr.when.kind === 'node_version'
               ? `node_version:${tr.when.nodeId ?? 'local'}(>${tr.when.baselineVersion})`
               : `barrier(${tr.when.mode}):${Object.keys(tr.when.satisfied).length}/${tr.when.targets.length}`
-      lines.push(`- ${tr.id} | ${oneLine(tr.name, 80)} (${tr.status}, ${cond} -> ${tr.then.kind})`)
+      const statusLabel =
+        tr.status === 'delayed' && tr.delayedUntil !== undefined
+          ? `delayed@${tr.delayedUntil}`
+          : tr.status
+      lines.push(`- ${tr.id} | ${oneLine(tr.name, 80)} (${statusLabel}, ${cond} -> ${tr.then.kind})`)
     }
     if (pendingTriggers.length > 10) {
       lines.push(`- …其余 ${pendingTriggers.length - 10} 条挂起触发器省略，可用 list_task_triggers 查询`)

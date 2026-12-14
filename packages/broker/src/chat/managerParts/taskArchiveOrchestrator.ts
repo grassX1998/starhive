@@ -135,6 +135,7 @@ export async function archiveOrchestratorTask(
 
     listSummaryCache.delete(latest.chatId)
     notifyChatsChanged()
+    ctx.onChatArchived?.(latest.chatId)
 
     return {
       archived: true,

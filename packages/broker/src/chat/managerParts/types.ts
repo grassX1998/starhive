@@ -117,6 +117,8 @@ export interface ChatManagerOptions {
   onUserChatSend?: (chatId: string) => void
   /** 对话关闭回调（用于吊销该会话的 Task Bridge 令牌与清理触发器）。 */
   onChatClosed?: (chatId: string) => void
+  /** 对话/任务归档完成回调（用于驱动 archived 触发器与 MissionRunner）。 */
+  onChatArchived?: (chatId: string) => void
 }
 
 export interface SendSystemPromptInput {
@@ -237,6 +239,7 @@ export interface ChatManagerOpsContext {
   onChatInterrupt?: (chatId: string) => void | Promise<void>
   onUserChatSend?: (chatId: string) => void
   onChatClosed?: (chatId: string) => void
+  onChatArchived?: (chatId: string) => void
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>

@@ -498,3 +498,28 @@ export async function resumeTaskDeliveryImpl(
       : `已恢复任务 ${input.chatId} 的 PR 交付托管（当前阶段：${updated.delivery.phase}）`,
   }
 }
+
+/** 采集任务 Worktree 相对基准分支的变更文件列表（最多 100 项，失败安全降级）。 */
+export async function collectTaskChangedFiles(
+  meta: ChatMeta,
+  git: GitManager | null | undefined,
+): Promise<string[] | undefined> {
+  const wt = meta.worktree
+  if (wt === undefined || wt.cleanedAt !== undefined) return undefined
+  if (git === null || git === undefined || typeof git.diffBranch !== 'function') return undefined
+  try {
+    const diff = await git.diffBranch({ root: wt.path, baseRef: wt.baseBranch })
+    const paths: string[] = []
+    const seen = new Set<string>()
+    for (const file of diff.files) {
+      if (file.path.length > 0 && !seen.has(file.path)) {
+        seen.add(file.path)
+        paths.push(file.path)
+        if (paths.length >= 100) break
+      }
+    }
+    return paths.length > 0 ? paths : undefined
+  } catch {
+    return undefined
+  }
+}

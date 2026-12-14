@@ -39,7 +39,7 @@ import {
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
-  bindTaskBotOrchestrator, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
   isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
@@ -338,23 +338,22 @@ export class HostTaskBridge {
       state !== null && hostAlive && meta.closedAt === undefined
         ? countRunningTasks(state.runningTools, state.turnState)
         : { runningSubagents: 0, runningBgTasks: 0 }
+    const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.())
     return {
-      chatId: meta.chatId,
-      title: meta.title ?? meta.chatId,
-      engine: meta.engine,
-      projectPath: taskProjectOf(meta),
-      worktree: meta.worktree,
+      chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
+      projectPath: taskProjectOf(meta), worktree: meta.worktree,
+      ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+      ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
+      ...(state !== null ? { lastSeq: state.lastSeq } : {}),
+      ...(changedFiles !== undefined ? { changedFiles } : {}),
       turnState: state?.turnState ?? 'idle',
       ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
       ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
-      lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '',
-      plan: state?.plan,
-      remoteStatus: remote,
-      delivery,
+      lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '', plan: state?.plan,
+      remoteStatus: remote, delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
-      archived: meta.archived === true,
-      closedAt: meta.closedAt,
+      archived: meta.archived === true, closedAt: meta.closedAt,
     }
   }
 

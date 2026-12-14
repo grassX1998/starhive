@@ -1,0 +1,144 @@
+import { randomUUID } from 'node:crypto'
+
+import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
+
+import type { BotManager } from '../bot/manager.js'
+import { loadChatState, readChatMeta } from '../chat/log.js'
+import type { ChatManager } from '../chat/manager.js'
+import type { GitManager } from '../git/runner.js'
+import type { HostAgentManager } from '../hostAgent/manager.js'
+import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
+import type { Logger } from '../log.js'
+import { readTaskDeliveryState } from '../scm/deliveryStore.js'
+import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { MissionRunner } from './missionRunner.js'
+
+export interface CreateBrokerMissionRunnerInput {
+  brokerRoot: string
+  getChat: () => ChatManager | null
+  getGit: () => GitManager | null
+  getHostAgent: () => HostAgentManager | null
+  getBotManager: () => BotManager | null
+  logger: Logger
+}
+
+function resolveEngine(raw?: string): EngineName {
+  if (raw !== undefined && (ENGINE_NAMES as readonly string[]).includes(raw)) {
+    return raw as EngineName
+  }
+  return DEFAULT_ENGINE
+}
+
+/** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务）。 */
+export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput): MissionRunner {
+  return new MissionRunner({
+    brokerRoot: input.brokerRoot,
+    createStageTask: async stageInput => {
+      const chat = input.getChat()
+      if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
+      const engine = resolveEngine(stageInput.engine)
+      const initialText = `# ${stageInput.title}\n\n${stageInput.prompt}`
+      const trimmedModel = stageInput.model?.trim()
+      const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
+      const baseBody = {
+        opId: `mission-${randomUUID().slice(0, 12)}`,
+        projectPath: stageInput.projectPath,
+        engine,
+        workspaceMode: stageInput.workspaceMode ?? 'worktree',
+        fetchRemote: true as const,
+        ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
+        ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
+        ...(stageInput.deliveryOverride !== undefined
+          ? { deliveryOverride: stageInput.deliveryOverride }
+          : {}),
+        clientProto: 3 as const,
+      }
+      const res = (await chat.dispatch(
+        'task.create',
+        hasModel
+          ? baseBody
+          : {
+              ...baseBody,
+              initialInput: {
+                clientMessageId: `mission-msg-${randomUUID().slice(0, 12)}`,
+                text: initialText,
+              },
+            },
+      )) as { chatId: string; worktree?: { branch?: string } }
+      if (hasModel) {
+        await chat.dispatch('chat.setConfig', {
+          chatId: res.chatId,
+          model: trimmedModel,
+          clientProto: 3,
+        })
+        await chat.dispatch('chat.send', {
+          chatId: res.chatId,
+          clientMessageId: `mission-msg-${randomUUID().slice(0, 12)}`,
+          text: initialText,
+          clientProto: 3,
+        })
+      }
+      return {
+        chatId: res.chatId,
+        ...(res.worktree?.branch !== undefined ? { branch: res.worktree.branch } : {}),
+      }
+    },
+    getTaskDetail: async chatId => {
+      const meta = await readChatMeta(input.brokerRoot, chatId)
+      if (meta === null) return null
+      const loaded = await loadChatState(input.brokerRoot, meta).catch(() => null)
+      const state = loaded?.state ?? null
+      const remoteStatus = await readTaskRemoteStatus(input.brokerRoot, chatId).catch(() => null)
+      const delivery = await readTaskDeliveryState(input.brokerRoot, chatId).catch(() => null)
+      const changedFiles = await collectTaskChangedFiles(meta, input.getGit())
+      const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+      return {
+        chatId: meta.chatId,
+        title: meta.title ?? meta.chatId,
+        projectPath: meta.projectPath ?? meta.cwd,
+        worktree: meta.worktree,
+        ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
+        ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
+        ...(state !== null ? { lastSeq: state.lastSeq } : {}),
+        ...(changedFiles !== undefined ? { changedFiles } : {}),
+        turnState: state?.turnState ?? 'idle',
+        lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '',
+        remoteStatus,
+        delivery,
+        archived: meta.archived === true,
+      }
+    },
+    stopTask: async chatId => {
+      const chat = input.getChat()
+      if (chat === null) return
+      await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
+    },
+    notifyMissionEvent: ev => {
+      if (ev.kind === 'stage_dispatched') return
+      const botMgr = input.getBotManager()
+      const host =
+        ev.ownerBotId !== undefined && botMgr !== null
+          ? (() => {
+              try {
+                return botMgr.getOrCreateRuntime(ev.ownerBotId)
+              } catch {
+                return input.getHostAgent()
+              }
+            })()
+          : input.getHostAgent()
+      host?.publishControlEvent({
+        scope: DEVICE_HOST_SCOPE,
+        source: 'trigger.fired',
+        summary: ev.summary,
+        dedupeKey: `mission:${ev.missionChatId}:${ev.kind}:${ev.stageId ?? 'all'}:${ev.at}`,
+        chatId: ev.stageChatId ?? ev.missionChatId,
+        at: ev.at,
+      })
+    },
+    onMissionUpdated: missionChatId => {
+      input.getChat()?.invalidateChatSummary?.(missionChatId)
+    },
+    logger: input.logger,
+  })
+}

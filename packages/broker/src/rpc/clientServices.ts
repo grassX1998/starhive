@@ -47,12 +47,8 @@ import {
 } from '../mesh/subtaskTransport.js'
 import { createCodeReviewService, type CodeReviewService } from '../scm/codeReview.js'
 import { createScmManager, type ScmManager } from '../scm/manager.js'
-import {
-  createAutopilotClientMessageId,
-  createDeliveryAutopilot,
-  isChatDiskStateIdle,
-  type DeliveryAutopilot,
-} from '../scm/deliveryAutopilot.js'
+import { createAutopilotClientMessageId, createDeliveryAutopilot, isChatDiskStateIdle, type DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
+import { createBrokerMissionRunner, type MissionRunner } from '../mission/index.js'
 import { createTaskBridgeServer, type TaskBridgeServer } from '../scm/taskBridge.js'
 import { createTaskMonitor, type TaskMonitor } from '../scm/taskMonitor.js'
 import { createBrokerSudoBundle, type BrokerSudoBundle } from '../sudo/wireBroker.js'
@@ -61,15 +57,8 @@ import { createTmuxManager, type TmuxManager } from '../tmux.js'
 import { createUpdater, type Updater } from '../updater.js'
 import { createUsageReporter, type UsageReporter } from '../usage/reporter.js'
 import { WindowsConPtySessionManager } from '../win/conptySessionManager.js'
-import {
-  unavailableRuntimeProvider,
-  type BrokerClientOptions,
-  type ClientTimeouts,
-} from './clientTypes.js'
-import {
-  createEngineAuthProbeController,
-  type EngineAuthProbeController,
-} from './helloAndHeartbeat.js'
+import { unavailableRuntimeProvider, type BrokerClientOptions, type ClientTimeouts } from './clientTypes.js'
+import { createEngineAuthProbeController, type EngineAuthProbeController } from './helloAndHeartbeat.js'
 import { projectChatEventForFeatures } from './projectChatEvent.js'
 
 export type { EngineAuthProbeController }
@@ -96,6 +85,7 @@ export interface BrokerServices {
   taskBridge: TaskBridgeServer | null
   hostAgent: HostAgentManager | null
   botManager: BotManager | null
+  missionRunner: MissionRunner | null
   cron: CronScheduler | null
   sudo: BrokerSudoBundle | null
 }
@@ -235,7 +225,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   })
   let chatRef: ChatManager | null = null
   let scmRef: ScmManager | null = null
-  let hostAgentRef: HostAgentManager | null = null, botManagerRef: BotManager | null = null
+  let hostAgentRef: HostAgentManager | null = null, botManagerRef: BotManager | null = null, missionRunnerRef: MissionRunner | null = null
   const sharedBoardCache = root !== null ? new SharedStateBoardCache() : undefined
   const git = createGitManager({
     env: toolsEnv,
@@ -393,6 +383,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         })
   const publishTaskRemoteStatus = (body: BrokerEvtBody<'task.remoteStatus'>): boolean => {
     if (botManagerRef !== null) void botManagerRef.onTaskRemoteStatus(body.chatId, body.status).catch(() => undefined); else hostAgentRef?.onTaskRemoteStatus(body.chatId, body.status)
+    void missionRunnerRef?.onTaskRemoteStatus(body.chatId, body.status).catch(() => undefined)
     const hubSent = hasScmV1(params.getNegotiated()) ? params.sendEvent('task.remoteStatus', body) : false
     const peerSent = params.onFanoutTaskRemoteStatus?.(body) ?? false
     return hubSent || peerSent
@@ -542,6 +533,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           sink: {
             sendEvent: body => {
               if (botManagerRef !== null) void botManagerRef.onChatEvent(body).catch(() => undefined); else hostAgentRef?.onChatEvent(body)
+              void missionRunnerRef?.onChatEvent(body).catch(() => undefined)
               const finalBody = projectChatEventForFeatures(
                 body,
                 params.getNegotiated(),
@@ -577,6 +569,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           onChatInterrupt: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId, '用户中断对话，自动取消自唤醒'); return deliveryAutopilot?.onUserInterrupt(chatId) },
           onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId) },
           onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId) },
+          onChatArchived: chatId => { if (botManagerRef !== null) void botManagerRef.onTaskArchived(chatId).catch(() => undefined); else hostAgentRef?.onTaskArchived(chatId); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined) },
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }
             : {}),
@@ -646,5 +639,6 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   hostAgentRef = hostAgent
   const wsForBots = params.getWorkspace?.() ?? null
   const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, getDeliveryAutopilot: () => deliveryAutopilot, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), onTriggerTaskMonitorChat: chatId => taskMonitorRef?.triggerForChat(chatId), agentConfig, localProjects: params.localProjects ?? null, ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}), ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, cron, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null; botManagerRef = botManager
-  return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, hostAgent, botManager, cron, sudo }
+  const missionRunner = root !== null ? createBrokerMissionRunner({ brokerRoot: root, getChat: () => chatRef, getGit: () => git, getHostAgent: () => hostAgentRef, getBotManager: () => botManagerRef, logger }) : null; missionRunnerRef = missionRunner
+  return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, hostAgent, botManager, missionRunner, cron, sudo }
 }

@@ -71,7 +71,7 @@ export class TaskTriggerStore {
   }
 
   list(filter?: {
-    status?: TaskTriggerStatus | 'all'
+    status?: TaskTriggerStatus | 'active' | 'all'
     chatId?: string
     ownerChatId?: string
     category?: TaskTriggerCategory
@@ -79,7 +79,9 @@ export class TaskTriggerStore {
     limit?: number
   }): TaskTriggerRecord[] {
     let items = this.listAll()
-    if (filter?.status !== undefined && filter.status !== 'all') {
+    if (filter?.status === 'active') {
+      items = items.filter(t => t.status === 'pending' || t.status === 'delayed')
+    } else if (filter?.status !== undefined && filter.status !== 'all') {
       items = items.filter(t => t.status === filter.status)
     }
     if (filter?.chatId !== undefined) {

@@ -1,0 +1,181 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
+import type { GitManager } from '../git/runner.js'
+import { HostTaskBridge } from './taskBridge.js'
+import { TaskConfirmationStore } from './confirmationStore.js'
+import { ProposalStore } from './proposalStore.js'
+import { renderLayer2LiveStateBoard } from './stateProjection.js'
+import { DEVICE_HOST_SCOPE } from './storeHelpers.js'
+import { TaskTriggerEngine, type TaskTriggerWakeEvent } from './triggerEngine.js'
+import { buildSnapshotFromDetail, detectReconciledEvent } from './triggerHelpers.js'
+import { TaskTriggerStore } from './triggerStore.js'
+import { notifyTriggerArchived } from './triggerWiring.js'
+
+const tempDirs: string[] = []
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+  }
+})
+
+describe('TaskTrigger context, archived signal and delayed projection regressions', () => {
+  it('getTaskDetail returns branch, baseRef, changedFiles and lastSeq for trigger snapshots & reconciliation', async () => {
+    const brokerRoot = makeTempDir('starhive-detail-reg-')
+    const projectPath = '/repo/starhive'
+    const chatId = 'task-detail-1'
+    const nowIso = '2026-12-14T11:00:00.000Z'
+
+    await ensureChatDir(brokerRoot, chatId)
+    await writeChatMeta(brokerRoot, {
+      chatId,
+      engine: 'claude',
+      cwd: '/tmp/wt-1',
+      mode: 'default',
+      kind: 'task',
+      title: '协议层改动',
+      projectPath,
+      worktree: {
+        path: '/tmp/wt-1',
+        branch: 'task/proto-v1',
+        baseBranch: 'master',
+        managed: true,
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await appendChatEvents(brokerRoot, chatId, [
+      { seq: 1, event: { type: 'turn_state', state: 'running' } },
+      {
+        seq: 2,
+        event: {
+          type: 'message',
+          message: { id: 'm1', role: 'assistant', text: '协议层单测已通过', at: nowIso },
+        },
+      },
+      { seq: 3, event: { type: 'turn_state', state: 'idle' } },
+    ])
+
+    const diffBranch = vi.fn(async () => ({
+      baseRef: 'master',
+      mergeBase: 'abc1234',
+      files: [
+        { path: 'packages/protocol/src/mission.ts', status: 'modified', additions: 10, deletions: 2 },
+        { path: 'packages/protocol/src/mission.test.ts', status: 'modified', additions: 20, deletions: 0 },
+      ],
+      totalAdditions: 30,
+      totalDeletions: 2,
+    }))
+
+    const bridge = new HostTaskBridge({
+      brokerRoot,
+      getChat: () => null,
+      getGit: () => ({ diffBranch }) as unknown as GitManager,
+      listManagedProjects: () => [projectPath],
+      proposals: new ProposalStore(join(brokerRoot, 'proposals')),
+      confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
+      countEnabledCrons: () => 0,
+    })
+
+    const detail = await bridge.getTaskDetail(chatId, DEVICE_HOST_SCOPE)
+    expect(detail.branch).toBe('task/proto-v1')
+    expect(detail.baseRef).toBe('master')
+    expect(detail.lastSeq).toBe(3)
+    expect(detail.changedFiles).toEqual([
+      'packages/protocol/src/mission.ts',
+      'packages/protocol/src/mission.test.ts',
+    ])
+
+    // 验证下游快照与对账可正确消费上述字段
+    const snap = buildSnapshotFromDetail({ chatId }, 'completed', detail)
+    expect(snap.branch).toBe('task/proto-v1')
+    expect(snap.baseRef).toBe('master')
+    expect(snap.changedFiles).toEqual([
+      'packages/protocol/src/mission.ts',
+      'packages/protocol/src/mission.test.ts',
+    ])
+    expect(
+      detectReconciledEvent(['completed'], detail, { lastSeq: 1, turnState: 'idle', capturedAt: nowIso }),
+    ).toBe('completed')
+  })
+
+  it('notifyTriggerArchived fires archived triggers and active filter/state board preserves delayed triggers', async () => {
+    const dir = makeTempDir('starhive-trg-reg-')
+    const store = new TaskTriggerStore(dir)
+    const wakeEvents: TaskTriggerWakeEvent[] = []
+    let nowMs = Date.parse('2026-12-14T12:00:00.000Z')
+
+    const engine = new TaskTriggerEngine({
+      store,
+      getTaskDetail: async chatId => ({ chatId, title: `Task ${chatId}`, archived: true }),
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: ev => wakeEvents.push(ev),
+      now: () => new Date(nowMs),
+    })
+
+    // 1) archived 触发器经 notifyTriggerArchived 立即命中
+    const { trigger: archTrg } = await engine.upsertTrigger(
+      {
+        name: '监听任务归档',
+        when: { kind: 'task_event', target: { chatId: 't-arch-1' }, on: ['archived'] },
+        then: { kind: 'wake_bot', instruction: '已归档 {{source.chatId}}', includeSourceContext: false, severity: 'low' },
+      },
+      { origin: 'user' },
+    )
+    notifyTriggerArchived(engine, 't-arch-1')
+    await vi.waitFor(() => {
+      expect(store.get(archTrg.id)?.status).toBe('fired')
+    })
+    expect(wakeEvents).toHaveLength(1)
+    expect(wakeEvents[0]?.instruction).toContain('t-arch-1')
+
+    // 2) delayed 状态在 list({ status: 'active' }) 与状态板投影中不丢失
+    const { trigger: delayTrg } = await engine.upsertTrigger(
+      {
+        name: '延迟 60 秒推进',
+        when: { kind: 'task_event', target: { chatId: 't-delay-1' }, on: ['completed'], afterDelaySeconds: 60 },
+        then: { kind: 'wake_bot', instruction: '延迟到期', includeSourceContext: false, severity: 'medium' },
+      },
+      { origin: 'user' },
+    )
+    await engine.onTaskSignal({ chatId: 't-delay-1', event: 'completed' })
+    const delayed = store.get(delayTrg.id)
+    expect(delayed?.status).toBe('delayed')
+    expect(delayed?.delayedUntil).toBeDefined()
+
+    const activeList = store.list({ status: 'active', limit: 10 })
+    expect(activeList.map(t => t.id)).toContain(delayTrg.id)
+
+    const boardText = renderLayer2LiveStateBoard({
+      board: {
+        generatedAt: new Date(nowMs).toISOString(),
+        scope: DEVICE_HOST_SCOPE,
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingTaskConfirmations: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+      pendingProposals: [],
+      crons: [],
+      pendingTriggers: activeList,
+    })
+    expect(boardText).toContain('延迟 60 秒推进')
+    expect(boardText).toContain(`delayed@${delayed!.delayedUntil}`)
+  })
+})

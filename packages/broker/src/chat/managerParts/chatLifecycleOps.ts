@@ -345,6 +345,7 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     })
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
+    if (parsed.data.archived === true) ctx.onChatArchived?.(meta.chatId)
     return {}
   }
 

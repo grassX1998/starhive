@@ -305,7 +305,7 @@ export async function executeHostTurn(
       onTaskSent: chatId => wokenChats.add(chatId),
     })
     const deviceWorkspace = toolsBackend.getDeviceWorkspaceView?.()
-    const pendingTriggers = toolsBackend.triggers?.listTriggers({ status: 'pending', limit: 10 }).triggers
+    const pendingTriggers = toolsBackend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
     const boardText = renderLayer2LiveStateBoard({
       board,
       pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
