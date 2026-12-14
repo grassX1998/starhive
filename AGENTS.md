@@ -6,7 +6,7 @@
 
 - **严格 6 包 DAG**：`protocol` / `launcher` / `release` / `web-server` / `broker` / `web`。分层边界与单文件 650 行上限由 `eslint.config.mjs` 强制，0 循环依赖由 `pnpm check:cycles` 强制。
 - **状态隔离与本地开发**：长期状态仅放 `<root>/state/`（禁入 `releases/<ver>/`）。`pnpm dev` 启动纯 Zero-Hub 本地 Web（`http://127.0.0.1:18080` + `:18081`，tmux `starhive2-dev`，状态 `.tmp/dev`）。
-- **提交前验证**：运行 `pnpm verify`（`check:privacy` / `check:cycles` / `check:workflows` / `typecheck` / `lint` / `test`）；大改动前可跑 `pnpm check:diff`。
+- **提交前验证**：运行 `pnpm verify`（`check:privacy` / `check:cycles` / `check:workflows` / `check:skills-budget` / `eval:skills` / `typecheck` / `lint` / `test`）；大改动前可跑 `pnpm check:diff`。
 - **UI 变更强制 Playwright E2E**：凡涉及 UI（`packages/web`、`apps/desktop`、`apps/android` 及影响页面交互/展示的 `broker`/`web-server` 改动），除单测外必须在隔离本地 `broker` + `web` 上通过 Playwright 真实浏览器校验交互与截图，严禁仅凭单测判定完成。
 - **内置 Skill 同步与瘦身**：新增/变更控制面接口、CLI、安全门禁或运维配置时，须同步更新 `packages/protocol/src/systemSkills/` 与 `docs/ops.md`；低频运维 Skill 默认零常驻 Brief（`renderBrief: () => ''`）、正文 `≤ 120 行`，高危变更先用原生问题卡确认。
 

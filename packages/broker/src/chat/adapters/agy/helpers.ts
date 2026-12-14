@@ -2,10 +2,8 @@ import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
-  STARHIVE_TASK_DELIVERY_SKILL,
   metaString,
   parseFrontmatter,
-  renderSystemSkillBrief,
   type ChatCatalogMcp,
   type ChatCatalogSkill,
   type ChatMention,
@@ -15,10 +13,14 @@ import {
   type ChatToolStatus,
 } from '@starhive/protocol'
 
+import {
+  shouldSkipCrossTaskSkill,
+  stripCrossTaskSkillBrief,
+} from '../../../agentPlugins/shared/instructionsAndSkills.js'
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
 import { isRecord, stringField } from '../shared/parse.js'
-import { formatPrompt, readImageBlocks } from '../shared/prompt.js'
+import { formatPrompt, readImageBlocks, resolveTaskDeliveryBrief } from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
 
 export const AGY_ARGS = ['acp']
@@ -260,7 +262,12 @@ export function composeAgyInstructions(
   taskDeliveryBrief?: string,
 ): string {
   const parts: string[] = []
-  if (base !== undefined && base.length > 0) parts.push(base)
+  if (base !== undefined && base.length > 0) {
+    const normalizedBase = shouldSkipCrossTaskSkill(taskEnv)
+      ? stripCrossTaskSkillBrief(base, 'agy')
+      : base
+    if (normalizedBase.length > 0) parts.push(normalizedBase)
+  }
   if (planDir !== undefined && planDir.length > 0) {
     parts.push(`当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`)
   }
@@ -285,11 +292,13 @@ export function composeAgyInstructions(
     } else {
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       parts.push(
-        `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，收尾交付确认：${promptFlag}；可使用 \`starhive-task\` 执行安全推送/建 PR/查 CI 日志）。`,
+        `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，收尾交付确认：${promptFlag}）。`,
       )
-      const deliveryBrief =
-        taskDeliveryBrief ?? renderSystemSkillBrief(STARHIVE_TASK_DELIVERY_SKILL, 'agy')
-      if (deliveryBrief.length > 0) parts.push(deliveryBrief)
+      const deliveryBrief = resolveTaskDeliveryBrief({
+        env: taskEnv,
+        ...(taskDeliveryBrief !== undefined ? { taskDeliveryBrief } : {}),
+      })
+      if (deliveryBrief !== undefined) parts.push(deliveryBrief)
     }
   }
   return parts.join('\n\n')
