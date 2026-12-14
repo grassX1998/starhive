@@ -9,6 +9,7 @@ import {
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse,
   type HostAgentRemoteTaskOkResponse,
+  type HostAgentRemoteTaskResumeDeliveryResponse,
   type HostAgentScope,
   type HostAgentStateBoard,
   type TaskConfirmationCategory,
@@ -195,6 +196,8 @@ export class HostRemoteRpcHandler {
         return this.handleTaskAnswer(body, botCheck)
       case 'hostAgent.remote.taskConfirmation':
         return this.handleTaskConfirmation(body, botCheck)
+      case 'hostAgent.remote.taskResumeDelivery':
+        return this.handleTaskResumeDelivery(body, botCheck)
       case 'hostAgent.remote.delegate':
         return this.handleDelegate(body, peerDeviceId, peerRole)
       default:
@@ -473,6 +476,33 @@ export class HostRemoteRpcHandler {
     this.deps.confirmations.upsertPending({ taskRef: ref, category, summary }, nowIso)
     this.deps.onBoardMutated?.(projectPath)
     return { ok: true, chatId, state: 'pending' }
+  }
+
+  private async handleTaskResumeDelivery(
+    body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
+  ): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
+    const reason =
+      typeof body.reason === 'string' && body.reason.trim().length > 0
+        ? body.reason.trim()
+        : undefined
+    const res = await this.deps.taskBridge.resumeTaskDelivery({
+      chatId,
+      scope: { kind: 'device' },
+      ...(reason !== undefined ? { reason } : {}),
+    })
+    if (res.ok && res.resumed) this.deps.onBoardMutated?.(projectPath)
+    return {
+      ok: res.ok,
+      resumed: res.resumed,
+      chatId: res.chatId,
+      ...(res.code !== undefined ? { code: res.code } : {}),
+      ...(res.previousPhase !== undefined ? { previousPhase: res.previousPhase } : {}),
+      ...(res.phase !== undefined ? { phase: res.phase } : {}),
+      ...(res.message !== undefined ? { message: res.message } : {}),
+    }
   }
 
   private async handleDelegate(

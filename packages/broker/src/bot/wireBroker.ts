@@ -13,6 +13,7 @@ import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotManager } from './manager.js'
@@ -28,7 +29,9 @@ export interface CreateBrokerBotBundleInput {
   getChat: () => ChatManager | null
   git: GitManager
   getScm?: () => ScmManager | null
+  getDeliveryAutopilot?: () => DeliveryAutopilot | null
   onTriggerTaskMonitorRepo?: (repoRoot: string) => void
+  onTriggerTaskMonitorChat?: (chatId: string) => void
   agentConfig: AgentConfigManager | null
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
@@ -98,8 +101,14 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         getChat: input.getChat,
         getGit: () => input.git,
         ...(input.getScm !== undefined ? { getScm: input.getScm } : {}),
+        ...(input.getDeliveryAutopilot !== undefined
+          ? { getDeliveryAutopilot: input.getDeliveryAutopilot }
+          : {}),
         ...(input.onTriggerTaskMonitorRepo !== undefined
           ? { onTriggerTaskMonitorRepo: input.onTriggerTaskMonitorRepo }
+          : {}),
+        ...(input.onTriggerTaskMonitorChat !== undefined
+          ? { onTriggerTaskMonitorChat: input.onTriggerTaskMonitorChat }
           : {}),
         listManagedProjects: listManaged,
         localProjects: input.localProjects ?? null,

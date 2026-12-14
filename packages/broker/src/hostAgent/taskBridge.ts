@@ -21,8 +21,8 @@ import {
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
-import type { GitManager } from '../git/runner.js'
-import type { ScmManager } from '../scm/manager.js'
+import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -41,8 +41,8 @@ import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
-  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
 
 export { normalizeApprovalDecision }
@@ -50,9 +50,9 @@ export { normalizeApprovalDecision }
 export interface HostTaskBridgeDeps {
   brokerRoot: string
   getChat: () => ChatManager | null
-  getGit?: () => GitManager | undefined
-  getScm?: () => ScmManager | null
-  onTriggerTaskMonitorRepo?: (repoRoot: string) => void
+  getGit?: () => GitManager | undefined; getScm?: () => ScmManager | null
+  getDeliveryAutopilot?: () => DeliveryAutopilot | null; onTriggerTaskMonitorChat?: (chatId: string) => void
+  onTriggerTaskMonitorRepo?: (repoRoot: string) => void; logger?: Logger
   listManagedProjects: () => string[]
   proposals: ProposalStore
   confirmations?: TaskConfirmationStore
@@ -625,6 +625,8 @@ export class HostTaskBridge {
     this.invalidateStateBoardCache()
     return { ok: true }
   }
+
+  resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) }, input) }
 
   /** 将 ChatManager 实时流事件翻译为单机 HostControlEvent（全量覆盖 task.completed）。 */
   translateChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<HostControlEvent | null> {

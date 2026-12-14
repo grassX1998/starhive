@@ -8,7 +8,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
-import type { ScmManager } from '../scm/manager.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import { collectSessionTelemetry } from '../sessionReview/collector.js'
@@ -55,8 +55,8 @@ export interface HostAgentManagerOptions {
   brokerVersion?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
-  getScm?: () => ScmManager | null
-  onTriggerTaskMonitorRepo?: (repoRoot: string) => void
+  getScm?: () => ScmManager | null; getDeliveryAutopilot?: () => DeliveryAutopilot | null
+  onTriggerTaskMonitorRepo?: (repoRoot: string) => void; onTriggerTaskMonitorChat?: (chatId: string) => void
   listManagedProjects: () => string[]
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
@@ -132,8 +132,8 @@ export class HostAgentManager {
     let remoteRef: HostRemoteCoordinator | null = null
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot, getChat: options.getChat,
-      ...(options.getGit ? { getGit: options.getGit } : {}), ...(options.getScm ? { getScm: options.getScm } : {}),
-      ...(options.onTriggerTaskMonitorRepo ? { onTriggerTaskMonitorRepo: options.onTriggerTaskMonitorRepo } : {}),
+      ...(options.getGit ? { getGit: options.getGit } : {}), ...(options.getScm ? { getScm: options.getScm } : {}), ...(options.getDeliveryAutopilot ? { getDeliveryAutopilot: options.getDeliveryAutopilot } : {}),
+      ...(options.onTriggerTaskMonitorRepo ? { onTriggerTaskMonitorRepo: options.onTriggerTaskMonitorRepo } : {}), ...(options.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: options.onTriggerTaskMonitorChat } : {}), logger: this.logger,
       listManagedProjects: options.listManagedProjects, proposals: this.proposals, confirmations: this.confirmations,
       countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0,
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
