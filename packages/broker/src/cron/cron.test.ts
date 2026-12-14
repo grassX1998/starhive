@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -721,5 +722,120 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       }),
     }
     expect(await detectBaseRef(mockGitFallbackCurrent as never, '/repo/demo')).toBe('develop')
+  })
+
+  it('prefers remote baseline over stale local HEAD and distinguishes no-change skip vs daily forced run reason', async () => {
+    const root = makeRoot()
+    const bareDir = join(root, 'origin.git')
+    const mainWorkDir = join(root, 'main-workspace')
+    const otherWorkDir = join(root, 'other-workspace')
+    const git = (cwd: string, args: string[]): string =>
+      execFileSync('git', args, {
+        cwd,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: 'test',
+          GIT_AUTHOR_EMAIL: 'test@example.com',
+          GIT_COMMITTER_NAME: 'test',
+          GIT_COMMITTER_EMAIL: 'test@example.com',
+        },
+      }).trim()
+
+    mkdirSync(bareDir, { recursive: true })
+    git(bareDir, ['init', '--bare', '-b', 'master'])
+    git(root, ['clone', bareDir, mainWorkDir])
+    writeFileSync(join(mainWorkDir, 'README.md'), 'v1\n', 'utf8')
+    git(mainWorkDir, ['add', '.'])
+    git(mainWorkDir, ['commit', '-m', 'init v1'])
+    git(mainWorkDir, ['push', '-u', 'origin', 'master'])
+    const shaV1 = git(mainWorkDir, ['rev-parse', 'HEAD'])
+
+    // 另一工作区推送新提交 v2 到 origin/master，而 mainWorkDir 本地 HEAD 停留在陈旧的 shaV1
+    git(root, ['clone', bareDir, otherWorkDir])
+    writeFileSync(join(otherWorkDir, 'README.md'), 'v2\n', 'utf8')
+    git(otherWorkDir, ['add', '.'])
+    git(otherWorkDir, ['commit', '-m', 'feat: remote v2'])
+    git(otherWorkDir, ['push', 'origin', 'master'])
+    const shaV2 = git(otherWorkDir, ['rev-parse', 'HEAD'])
+    expect(git(mainWorkDir, ['rev-parse', 'HEAD'])).toBe(shaV1)
+
+    // 1. 优先比对远端基线：即使主工作区 HEAD 陈旧，仍正确检出 shaV2 并采集 recentChanges
+    const changedRes = await runCronGate(
+      makeCronJob({
+        id: 'cron-remote-baseline',
+        scope: { kind: 'project', projectPath: mainWorkDir },
+        name: 'remote baseline check',
+        lastHeadSha: shaV1,
+        gate: { requireGitChangesSinceLastRun: true },
+        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+      }),
+    )
+    expect(changedRes.pass).toBe(true)
+    expect(changedRes.headSha).toBe(shaV2)
+    expect(changedRes.reason).toContain('检测到代码变更')
+    expect(changedRes.recentChanges).toContain('feat: remote v2')
+
+    // 2. 远端基线与 lastHeadSha 一致 + requireGitChangesSinceLastRun=true -> 0-Token 跳过
+    const skipRes = await runCronGate(
+      makeCronJob({
+        id: 'cron-remote-skip',
+        scope: { kind: 'project', projectPath: mainWorkDir },
+        name: 'remote skip check',
+        lastHeadSha: shaV2,
+        gate: { requireGitChangesSinceLastRun: true },
+        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+      }),
+    )
+    expect(skipRes.pass).toBe(false)
+    expect(skipRes.headSha).toBe(shaV2)
+    expect(skipRes.reason).toContain('无新提交')
+
+    // 3. 远端基线与 lastHeadSha 一致 + requireGitChangesSinceLastRun=false -> 每日必跑放行且不误报“检测到代码变更”
+    const dailyRes = await runCronGate(
+      makeCronJob({
+        id: 'cron-remote-daily',
+        scope: { kind: 'project', projectPath: mainWorkDir },
+        name: 'daily forced run',
+        lastHeadSha: shaV2,
+        gate: { requireGitChangesSinceLastRun: false },
+        action: { mode: 'report_only', engine: 'claude', promptTemplate: 'x' },
+      }),
+    )
+    expect(dailyRes.pass).toBe(true)
+    expect(dailyRes.headSha).toBe(shaV2)
+    expect(dailyRes.reason).toContain('无新提交')
+    expect(dailyRes.reason).toContain('必跑')
+    expect(dailyRes.reason).not.toContain('检测到代码变更')
+  })
+
+  it('runCronGate 在 requireGitChangesSinceLastRun=false 且 HEAD 未变时不误报「检测到代码变更」', async () => {
+    const repo = makeRoot()
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' })
+    writeFileSync(join(repo, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
+
+    const job: CronJob = {
+      id: 'cron-no-git-gate',
+      scope: { kind: 'project', projectPath: repo },
+      name: '定时检查',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 9 * * *' },
+      gate: { requireGitChangesSinceLastRun: false },
+      action: { mode: 'report_only', engine: 'claude', promptTemplate: '检查状态' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
+      lastHeadSha: headSha,
+      consecutiveFailures: 0,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+    }
+    const res = await runCronGate(job)
+    expect(res.pass).toBe(true)
+    expect(res.reason).not.toContain('检测到代码变更')
+    expect(res.reason).toContain('未启用代码变更门禁')
   })
 })

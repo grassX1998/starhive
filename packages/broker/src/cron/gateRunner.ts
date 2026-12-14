@@ -116,6 +116,102 @@ function runProcessGroupCmd(
 }
 
 /**
+ * 优先解析并轻量刷新远端基线分支（origin/HEAD -> @{u} -> origin/main -> origin/master），
+ * 避免 Worktree 模式下主工作区本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
+ * 无远端或离线时优雅回退到本地 HEAD。
+ */
+async function resolveGitBaseline(
+  cwd: string,
+  safeEnv: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<{ aborted?: boolean; headSha?: string; baselineRef: string }> {
+  let remoteRef: string | undefined
+  const symRes = await runProcessGroupCmd(
+    'git',
+    ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'],
+    cwd,
+    5_000,
+    safeEnv,
+    signal,
+  )
+  if (symRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
+  if (symRes.exitCode === 0 && symRes.stdout.trim().length > 0) {
+    remoteRef = symRes.stdout.trim()
+  }
+
+  if (remoteRef === undefined) {
+    const upRes = await runProcessGroupCmd(
+      'git',
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+      cwd,
+      5_000,
+      safeEnv,
+      signal,
+    )
+    if (upRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
+    if (upRes.exitCode === 0 && upRes.stdout.trim().length > 0) {
+      remoteRef = upRes.stdout.trim()
+    }
+  }
+
+  if (remoteRef === undefined) {
+    for (const candidate of ['origin/main', 'origin/master']) {
+      const checkRes = await runProcessGroupCmd(
+        'git',
+        ['rev-parse', '--verify', '--quiet', `refs/remotes/${candidate}`],
+        cwd,
+        5_000,
+        safeEnv,
+        signal,
+      )
+      if (checkRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
+      if (checkRes.exitCode === 0) {
+        remoteRef = candidate
+        break
+      }
+    }
+  }
+
+  if (remoteRef !== undefined) {
+    const slashIdx = remoteRef.indexOf('/')
+    if (slashIdx > 0 && slashIdx < remoteRef.length - 1) {
+      const remoteName = remoteRef.slice(0, slashIdx)
+      const branchName = remoteRef.slice(slashIdx + 1)
+      const fetchRes = await runProcessGroupCmd(
+        'git',
+        ['fetch', '--no-tags', '--quiet', remoteName, branchName],
+        cwd,
+        10_000,
+        { ...safeEnv, GIT_TERMINAL_PROMPT: '0' },
+        signal,
+      )
+      if (fetchRes.aborted) return { aborted: true, baselineRef: remoteRef }
+    }
+    const remoteShaRes = await runProcessGroupCmd(
+      'git',
+      ['rev-parse', '--verify', '--quiet', remoteRef],
+      cwd,
+      5_000,
+      safeEnv,
+      signal,
+    )
+    if (remoteShaRes.aborted) return { aborted: true, baselineRef: remoteRef }
+    if (remoteShaRes.exitCode === 0 && remoteShaRes.stdout.trim().length > 0) {
+      return { headSha: remoteShaRes.stdout.trim(), baselineRef: remoteRef }
+    }
+  }
+
+  const headRes = await runProcessGroupCmd('git', ['rev-parse', 'HEAD'], cwd, 10_000, safeEnv, signal)
+  if (headRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
+  return {
+    ...(headRes.exitCode === 0 && headRes.stdout.trim().length > 0
+      ? { headSha: headRes.stdout.trim() }
+      : {}),
+    baselineRef: 'HEAD',
+  }
+}
+
+/**
  * 确定性零 Token 前置门控：
  * - 项目级校验目录存在、检查默认分支 HEAD 变化，并采集变更范围（若 lastHeadSha 失效自动回退 24h）；
  * - 可选执行预检命令（受限非 login shell + 剔除敏感 env + 进程组超时/中止回收）；
@@ -198,9 +294,10 @@ export async function runCronGate(
     throw new Error(`项目目录不存在：${cwd}`)
   }
 
-  const headRes = await runProcessGroupCmd('git', ['rev-parse', 'HEAD'], cwd, 10_000, safeEnv, signal)
-  if (headRes.aborted) return { pass: false, reason: '前置门控已中止' }
-  let headSha = headRes.exitCode === 0 ? headRes.stdout.trim() : undefined
+  const baseline = await resolveGitBaseline(cwd, safeEnv, signal)
+  if (baseline.aborted) return { pass: false, reason: '前置门控已中止' }
+  let headSha = baseline.headSha
+  const baselineRef = baseline.baselineRef
 
   // Phase 2：非 Git 目录支持目录文件指纹变更门禁（复用 lastHeadSha 存储 dir:<sha>）
   if (headSha === undefined && gate?.requireDirChangesSinceLastRun === true) {
@@ -218,24 +315,20 @@ export async function runCronGate(
   }
 
   const requireGitChanges = gate?.requireGitChangesSinceLastRun ?? true
-  if (
-    !options.isManual &&
-    requireGitChanges &&
-    headSha !== undefined &&
-    job.lastHeadSha !== undefined &&
-    headSha === job.lastHeadSha
-  ) {
+  const hasGitChanges =
+    headSha !== undefined && (job.lastHeadSha === undefined || headSha !== job.lastHeadSha)
+  if (!options.isManual && requireGitChanges && headSha !== undefined && !hasGitChanges) {
     return {
       pass: false,
-      reason: `自上次成功运行以来仓库无新提交（HEAD=${headSha.slice(0, 8)}），跳过（0 Token）`,
+      reason: `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha.slice(0, 8)}），跳过（0 Token）`,
       headSha,
     }
   }
 
   let recentChanges: string | undefined
-  if (headSha !== undefined) {
+  if (headSha !== undefined && !headSha.startsWith('dir:')) {
     let logRes =
-      job.lastHeadSha !== undefined && job.lastHeadSha !== headSha
+      job.lastHeadSha !== undefined && !job.lastHeadSha.startsWith('dir:') && job.lastHeadSha !== headSha
         ? await runProcessGroupCmd(
             'git',
             ['log', '--stat', '-n', '20', `${job.lastHeadSha}..${headSha}`],
@@ -246,11 +339,11 @@ export async function runCronGate(
           )
         : { exitCode: 1, stdout: '', stderr: '' }
     if (logRes.aborted) return { pass: false, reason: '前置门控已中止' }
-    // 若 lastHeadSha 因 rebase/gc 失效，自动回退最近 24h 提交日志
+    // 若 lastHeadSha 缺失、无新提交或因 rebase/gc 失效，基于远端基线回退采集最近 24h 提交日志
     if (logRes.exitCode !== 0) {
       logRes = await runProcessGroupCmd(
         'git',
-        ['log', '--stat', '-n', '10', '--since=24 hours ago'],
+        ['log', '--stat', '-n', '10', '--since=24 hours ago', headSha],
         cwd,
         15_000,
         safeEnv,
@@ -295,9 +388,20 @@ export async function runCronGate(
     }
   }
 
+  let passReason = '前置门控通过'
+  if (headSha !== undefined) {
+    if (hasGitChanges) {
+      passReason = `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}）`
+    } else if (options.isManual === true) {
+      passReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
+    } else {
+      passReason = `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
+    }
+  }
+
   return {
     pass: true,
-    reason: headSha !== undefined ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}）` : '前置门控通过',
+    reason: passReason,
     ...(headSha !== undefined ? { headSha } : {}),
     ...(recentChanges !== undefined ? { recentChanges } : {}),
   }

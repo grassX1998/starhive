@@ -35,6 +35,7 @@ import {
   DEVICE_HOST_ID,
   DEVICE_HOST_SCOPE,
   HOST_ZERO_CACHE_ALERT_MIN_TURNS,
+  resolveAdaptiveSoftBudgetTokens,
   type HostCacheDiagnostics,
 } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -281,7 +282,13 @@ export async function compressDeviceHostContextImpl(
   const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
   const digests = deps.store.readArchiveDigests(DEVICE_HOST_ID)
   const toolSchemas = deps.listToolSchemas?.()
-  const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(route?.contextWindow)
+  const baseBudgets = computeContextBudgets(route?.contextWindow)
+  const hardBudgetTokens = baseBudgets.hardBudgetTokens
+  const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(
+    baseBudgets.softBudgetTokens,
+    hardBudgetTokens,
+    deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
+  )
   const pruned = buildPrunedLlmMessages({
     systemPrefix: buildLayer0SystemPrefix({
       scope: DEVICE_HOST_SCOPE,

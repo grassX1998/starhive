@@ -36,6 +36,7 @@ export const ACTIVE_WINDOW_TURNS = 8
 export const MIN_AUTO_COMPRESS_ENTRIES = 6
 export const MIN_AUTO_COMPRESS_TOKENS = 2_000
 const MAX_SINGLE_MESSAGE_CHARS = 8_000
+const MAX_COMPRESSED_INDEX_BATCH = 12
 const MAX_HISTORY_EVENT_CHARS = 320
 const HARD_DROP_NOTICE_TOKENS_RESERVE = 80
 const MAX_DYNAMIC_HARD_BUDGET_TOKENS = 160_000
@@ -382,6 +383,45 @@ function findFallbackSoftRange(
   return undefined
 }
 
+/** 将连续的早期压缩段合并为单消息索引块，消除重复模板回复并降低消息条数与 Token 开销。 */
+function coalesceAdjacentCompressedChunks(chunks: readonly RenderedChunk[]): RenderedChunk[] {
+  const out: RenderedChunk[] = []
+  let run: RenderedChunk[] = []
+  const flush = (): void => {
+    if (run.length <= 1) {
+      if (run.length === 1) out.push(run[0]!)
+      run = []
+      return
+    }
+    for (let idx = 0; idx < run.length; ) {
+      const batch: RenderedChunk[] = []
+      const lines: string[] = []
+      let chars = 0
+      while (idx < run.length && batch.length < MAX_COMPRESSED_INDEX_BATCH) {
+        const c = run[idx]!
+        const body = c.messages[0]?.role === 'user' ? c.messages[0].content : ''
+        const line = `- ${body.replace(/^\[历史阶段折叠 (seq:\d+-\d+)\]\s*/, '[$1] ')}`
+        if (batch.length > 0 && chars + line.length + 1 > MAX_SINGLE_MESSAGE_CHARS) break
+        batch.push(c); lines.push(line); chars += line.length + 1; idx += 1
+      }
+      if (batch.length === 1) { out.push(batch[0]!); continue }
+      const s = batch[0]!.startSeq
+      const e = batch[batch.length - 1]!.endSeq
+      out.push(makeChunk(s, e, [
+        { role: 'user', content: `[历史阶段索引 seq:${s}-${e}，共 ${batch.length} 段，按需调用 read_history(startSeq, endSeq) 或 search_history 回溯]\n${lines.join('\n')}` },
+        { role: 'assistant', text: `已记录上述历史阶段索引（seq:${s}-${e}），按需可调用 read_history(startSeq, endSeq) 读取原文或 search_history 检索明细。`, toolCalls: [] },
+      ], true))
+    }
+    run = []
+  }
+  for (const chunk of chunks) {
+    if (chunk.isCompressed) run.push(chunk)
+    else { flush(); out.push(chunk) }
+  }
+  flush()
+  return out
+}
+
 /**
  * DCP 上下文裁剪管线：
  * - 磁盘 transcript.jsonl 永不修改，只在发往 LLM 前动态投影；
@@ -507,16 +547,17 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   }
   const tailTokens = estimateLlmMessageTokens(tailMessage)
 
-  const rawHistoryTokens = chunks.reduce((sum, c) => sum + c.tokens, 0)
+  const normalizedChunks = coalesceAdjacentCompressedChunks(chunks)
+  const rawHistoryTokens = normalizedChunks.reduce((sum, c) => sum + c.tokens, 0)
   const rawEstimatedTokens = systemTokens + toolsTokens + rawHistoryTokens + tailTokens
 
   // 以 Token 软水位为主触发自动压缩与窗口折叠；低 Token 时不强行永久压缩也不改写前缀
-  let activeChunks: RenderedChunk[] = chunks
+  let activeChunks: RenderedChunk[] = normalizedChunks
   let effectiveSuggestedRange: { startSeq: number; endSeq: number } | undefined
   if (rawEstimatedTokens >= softBudget) {
     const activeCutoffUserTurn = Math.max(0, totalUserTurns - ACTIVE_WINDOW_TURNS)
     const { folded, suggestedRange } = foldOverflowRunsInPlace(
-      chunks,
+      normalizedChunks,
       userTurnBySeq,
       totalUserTurns,
       activeCutoffUserTurn,
@@ -548,24 +589,10 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     droppedHardCount > 0 &&
     systemTokens + toolsTokens + tailTokens + HARD_DROP_NOTICE_TOKENS_RESERVE <= hardBudget
   ) {
-    activeChunks.unshift(
-      makeChunk(
-        0,
-        0,
-        [
-          {
-            role: 'user',
-            content: `[硬水位自动裁剪：已将 ${droppedHardCount} 段更早记录移出活跃窗口，需回溯请调用 search_history 或 read_history]`,
-          },
-          {
-            role: 'assistant',
-            text: '明白，当前聚焦最新任务状态板。',
-            toolCalls: [],
-          },
-        ],
-        true,
-      ),
-    )
+    activeChunks.unshift(makeChunk(0, 0, [
+      { role: 'user', content: `[硬水位自动裁剪：已将 ${droppedHardCount} 段更早记录移出活跃窗口，需回溯请调用 search_history 或 read_history]` },
+      { role: 'assistant', text: '明白，当前聚焦最新任务状态板。', toolCalls: [] },
+    ], true))
   }
 
   // 在最后一个压缩段末尾标注缓存断点，供 Anthropic 协议放置 cache_control

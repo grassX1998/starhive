@@ -85,6 +85,7 @@ export interface DesktopUpdateState {
 export type DesktopNotificationTarget =
   | { kind: 'chat'; projectKey: string; chatId: string }
   | { kind: 'host'; deviceId: string; projectKey?: string }
+  | { kind: 'bot'; botId: string }
   | { kind: 'workspace-settings' }
 
 export interface DesktopAttentionNotificationPayload {

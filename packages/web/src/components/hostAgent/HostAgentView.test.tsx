@@ -685,7 +685,10 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. 顶部待确认锚点条聚合展示选择卡 + 待确认任务
+    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条，避免重复展示；收起 DecisionDeck 后恢复展示
+    await screen.findByTestId('host-agent-decision-bar')
+    expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '收起工作台' }))
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
     expect(strip.textContent).toContain('2 项待确认 · 含 1 张选择卡')
 
