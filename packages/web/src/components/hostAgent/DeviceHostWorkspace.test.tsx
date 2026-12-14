@@ -563,16 +563,19 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       { deviceId: 'dev-2', path: '/srv/api', addedAt: '2026-12-04T08:00:00.000Z' },
     ]
 
-    render(
-      <DeviceHostWorkspace
-        device={DEVICE}
-        projects={allProjects}
-        connection={mock.connection}
-        connectionOpen
-        sidebarVisible
-        onShowSidebar={vi.fn()}
-        onOpenUpdates={vi.fn()}
-        onOpenProjectChat={onOpenProjectChat}
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+    try {
+      render(
+        <DeviceHostWorkspace
+          device={DEVICE}
+          projects={allProjects}
+          connection={mock.connection}
+          connectionOpen
+          sidebarVisible
+          onShowSidebar={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          onOpenProjectChat={onOpenProjectChat}
         onToast={vi.fn()}
       />,
     )
@@ -623,5 +626,8 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
         undefined,
       ),
     )
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
   })
 })

@@ -1,9 +1,10 @@
-import type { BotDefinition, DeviceSummary, Project } from '@starhive/protocol'
+import type { BotDefinition, DeviceSummary, Project, SessionReviewSuggestion } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { Button } from '../../ui'
 import styles from '../hostAgent/HostWorkspace.module.css'
+import { SessionReviewCards } from './SessionReviewCards'
 
 export interface BotRightCanvasOverviewProps {
   bot: BotDefinition
@@ -20,6 +21,11 @@ export interface BotRightCanvasOverviewProps {
   onCreateBot?: () => void
   onOpenSettings?: () => void
   onEditBot?: () => void
+  reviewSuggestions?: readonly SessionReviewSuggestion[]
+  memoryDraft?: string
+  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
+  onboardingDismissed?: boolean
+  onReopenOnboarding?: () => void
 }
 
 /**
@@ -126,6 +132,11 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
           <Button onClick={props.onOpenCrons} data-testid="overview-open-crons-btn">
             管理定时任务（{flowCount}）
           </Button>
+          {isStarhive && props.onboardingDismissed === true && props.onReopenOnboarding !== undefined ? (
+            <Button onClick={props.onReopenOnboarding} data-testid="overview-reopen-onboarding-btn">
+              打开新手引导
+            </Button>
+          ) : null}
           {!isStarhive && props.onEditBot !== undefined ? (
             <Button disabled={!canWrite} onClick={props.onEditBot}>
               编辑领地与宿主
@@ -135,6 +146,20 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
           )}
         </div>
       </div>
+
+      {(props.reviewSuggestions ?? []).some(s => (s.status ?? 'pending') === 'pending') ? (
+        <div className={styles.card} style={{ padding: 12, marginBottom: 12 }}>
+          <SessionReviewCards
+            suggestions={props.reviewSuggestions ?? []}
+            currentMemory={props.memoryDraft ?? ''}
+            disabled={!canWrite}
+            variant="overview"
+            {...(props.onResolveReviewSuggestion !== undefined
+              ? { onResolveSuggestion: props.onResolveReviewSuggestion }
+              : {})}
+          />
+        </div>
+      ) : null}
 
       {isStarhive && devices.length > 0 ? (
         <div className={styles.card} style={{ padding: 12 }}>
