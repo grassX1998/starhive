@@ -39,6 +39,12 @@ import {
   hostAgentQueueItemsSchema,
   hostAgentSendOutcomeSchema,
 } from './hostAgentQueue.js'
+import {
+  taskTriggerCategorySchema,
+  taskTriggerRecordSchema,
+  taskTriggerRunRecordSchema,
+  taskTriggerStatusSchema,
+} from './taskTrigger.js'
 
 export {
   hostAgentConfirmationDismissBodySchema,
@@ -312,6 +318,41 @@ export const hostAgentCronRunNowResponseSchema = z
   .strict()
 export type HostAgentCronRunNowResponse = z.infer<typeof hostAgentCronRunNowResponseSchema>
 
+export const hostAgentTriggersListBodySchema = z
+  .object({
+    scope: hostAgentScopeSchema.optional(),
+    status: z.union([taskTriggerStatusSchema, z.enum(['active', 'all'])]).optional(),
+    chatId: nonEmptyStringSchema.max(128).optional(),
+    ownerChatId: nonEmptyStringSchema.max(128).optional(),
+    category: taskTriggerCategorySchema.optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict()
+export const hostAgentTriggersListResponseSchema = z
+  .object({
+    triggers: z.array(taskTriggerRecordSchema).max(200),
+    recentRuns: z.array(taskTriggerRunRecordSchema).max(200),
+  })
+  .strict()
+export type HostAgentTriggersListResponse = z.infer<typeof hostAgentTriggersListResponseSchema>
+
+export const hostAgentTriggersCancelBodySchema = z
+  .object({
+    scope: hostAgentScopeSchema.optional(),
+    triggerId: nonEmptyStringSchema.max(128).optional(),
+    chatId: nonEmptyStringSchema.max(128).optional(),
+    ownerChatId: nonEmptyStringSchema.max(128).optional(),
+    category: taskTriggerCategorySchema.optional(),
+    reason: z.string().max(400).optional(),
+  })
+  .strict()
+export const hostAgentTriggersCancelResponseSchema = z
+  .object({
+    cancelledIds: z.array(nonEmptyStringSchema.max(128)).max(200),
+  })
+  .strict()
+export type HostAgentTriggersCancelResponse = z.infer<typeof hostAgentTriggersCancelResponseSchema>
+
 export const hostAgentEventBodySchema = z
   .object({
     hostId: hostAgentIdSchema,
@@ -341,6 +382,8 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.cron.toggle',
   'hostAgent.cron.delete',
   'hostAgent.cron.runNow',
+  'hostAgent.triggers.list',
+  'hostAgent.triggers.cancel',
 ] as const
 
 export function isHostAgentV1OnlyOp(op: string): boolean {

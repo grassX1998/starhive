@@ -2,36 +2,19 @@ import { z } from 'zod'
 
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
 import { chatQuestionSchema } from './chatSchemas/events.js'
-import {
-  chatApprovalChoicesSchema,
-  chatAttachmentSchema,
-  chatInteractionRequestKindSchema,
-} from './chatSchemas/primitives.js'
-import {
-  filePathSchema,
-  nonEmptyStringSchema,
-  timestampSchema,
-} from './common.js'
+import { chatApprovalChoicesSchema, chatAttachmentSchema, chatInteractionRequestKindSchema } from './chatSchemas/primitives.js'
+import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema } from './flow.js'
 import { taskTriggerOriginSchema } from './scmStatus.js'
-import {
-  hostAgentReplyContextSchema,
-  hostAgentTaskConfirmationSchema,
-  hostAgentTaskRefSchema,
-} from './hostAgentConfirmations.js'
+import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
 import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
-import {
-  hostAgentDeviceOverviewSchema,
-  taskOrchestratorRefSchema,
-} from './hostAgentShared.js'
+import { hostAgentDeviceOverviewSchema, taskOrchestratorRefSchema } from './hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from './mission.js'
-import {
-  taskLocalMergeStrategySchema,
-  taskWorkspaceModeSchema,
-} from './taskWorkspacePrimitives.js'
+import { taskTriggerRecordSchema } from './taskTrigger.js'
+import { taskLocalMergeStrategySchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 
 export const hostAgentScopeSchema = z.discriminatedUnion('kind', [
   z
@@ -300,6 +283,7 @@ export const hostAgentStateBoardSchema = z
     pendingTaskConfirmations: z.array(hostAgentTaskConfirmationSchema).max(200).optional(),
     pendingProposalsCount: z.number().int().nonnegative(),
     enabledCronsCount: z.number().int().nonnegative(),
+    activeTriggersCount: z.number().int().nonnegative().optional(),
     projectOverviews: z.array(hostAgentProjectOverviewSchema).max(200).optional(),
     /** hostAgent.remote.v1：集群在线/离线节点态势摘要（按需透出给设备总控）。 */
     clusterDevices: z.array(hostAgentDeviceOverviewSchema).max(128).optional(),
@@ -606,6 +590,12 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('flows_changed'),
       flows: z.array(scenarioFlowSchema).max(200),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('triggers_changed'),
+      triggers: z.array(taskTriggerRecordSchema).max(200),
     })
     .strict(),
   z

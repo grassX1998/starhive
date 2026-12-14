@@ -576,4 +576,100 @@ describe('TaskTriggerEngine', () => {
     expect(wakeEvents).toHaveLength(0)
     expect(store.countRuns({ outcomes: ['expired'] })).toBe(0)
   })
+
+  it('onChanged 在创建、更新、延迟、触发、失败、取消、过期时稳定回调且异常隔离', async () => {
+    let nowMs = Date.parse('2026-12-14T08:00:00.000Z')
+    const store = makeStore()
+    const snapshots: Array<Array<{ id: string; status: string }>> = []
+    let throwNext = false
+    let failDirect = false
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getTaskDetail: async () => ({ title: 'Task' }),
+      executeDirectAction: async () => {
+        if (failDirect) throw new Error('boom')
+        return { summary: 'ok' }
+      },
+      publishWakeEvent: () => undefined,
+      onChanged: triggers => {
+        if (throwNext) {
+          throwNext = false
+          throw new Error('listener error')
+        }
+        snapshots.push(triggers.map(t => ({ id: t.id, status: t.status })))
+      },
+    })
+
+    // 1) 创建 + 幂等复用（幂等命中不重复通知）
+    const { trigger: t1 } = await engine.upsertTrigger(
+      {
+        name: '事件触发',
+        idempotencyKey: 'k1',
+        when: { kind: 'task_event', target: { chatId: 'c1' }, on: ['completed'], afterDelaySeconds: 30 },
+        then: { kind: 'wake_bot', instruction: 'go', includeSourceContext: false, severity: 'low' },
+      },
+      { origin: 'user' },
+    )
+    await engine.upsertTrigger(
+      {
+        name: '事件触发',
+        idempotencyKey: 'k1',
+        when: { kind: 'task_event', target: { chatId: 'c1' }, on: ['completed'] },
+        then: { kind: 'wake_bot', instruction: 'go', includeSourceContext: false, severity: 'low' },
+      },
+      { origin: 'user' },
+    )
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0]?.[0]).toEqual({ id: t1.id, status: 'pending' })
+
+    // 2) 命中后进入 delayed -> 到点后 firing -> fired
+    await engine.onTaskSignal({ chatId: 'c1', event: 'completed' })
+    expect(snapshots.at(-1)?.find(x => x.id === t1.id)?.status).toBe('delayed')
+    nowMs += 31_000
+    await engine.tick()
+    expect(snapshots.some(s => s.some(x => x.id === t1.id && x.status === 'firing'))).toBe(true)
+    expect(snapshots.at(-1)?.find(x => x.id === t1.id)?.status).toBe('fired')
+
+    // 3) 回调抛异常不影响后续执行 + 取消 + 过期 + 失败
+    throwNext = true
+    const { trigger: t2 } = await engine.upsertTrigger(
+      {
+        name: '待取消',
+        when: { kind: 'timer', delaySeconds: 120 },
+        then: { kind: 'wake_bot', instruction: 'cancel me', includeSourceContext: false, severity: 'low' },
+      },
+      { origin: 'user' },
+    )
+    engine.cancelTriggers({ triggerId: t2.id })
+    expect(snapshots.at(-1)?.find(x => x.id === t2.id)?.status).toBe('cancelled')
+
+    const { trigger: t3 } = await engine.upsertTrigger(
+      {
+        name: '会过期',
+        when: { kind: 'task_event', target: { chatId: 'c3' }, on: ['completed'] },
+        then: { kind: 'wake_bot', instruction: 'exp', includeSourceContext: false, severity: 'low' },
+        expiresInSeconds: 10,
+        onExpire: 'silent',
+      },
+      { origin: 'user' },
+    )
+    nowMs += 15_000
+    await engine.tick()
+    expect(snapshots.at(-1)?.find(x => x.id === t3.id)?.status).toBe('expired')
+
+    failDirect = true
+    const { trigger: t4 } = await engine.upsertTrigger(
+      {
+        name: '会失败',
+        when: { kind: 'timer', delaySeconds: 10 },
+        then: { kind: 'send_to_task', target: { chatId: 'c4' }, text: 'hi', delivery: 'queue', includeSourceContext: false },
+      },
+      { origin: 'user' },
+    )
+    nowMs += 15_000
+    await engine.tick()
+    expect(snapshots.at(-1)?.find(x => x.id === t4.id)?.status).toBe('failed')
+  })
 })
