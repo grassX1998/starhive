@@ -32,6 +32,7 @@ import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
 import type { CronScheduler } from '../cron/scheduler.js'
 import { createGitManager, GitError, type GitManager } from '../git/runner.js'
+import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import { createSubtaskTriggerBackendFromHost, resolveNodeVersionFromRemote } from '../hostAgent/triggerWiring.js'
@@ -239,7 +240,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const git = createGitManager({
     env: toolsEnv,
     home,
-    ...(root !== null ? { worktreesDir: join(root, 'worktrees'), deniedRoots: [join(root, 'state')] } : {}),
+    ...(root !== null ? { worktreesDir: join(root, 'worktrees'), deniedRoots: [join(root, 'state')], allowedRoots: [deviceWorkspacePathFor(root)] } : {}),
     beforeCheckout: async checkoutRoot => {
       if (chatRef !== null && (await chatRef.hasRunningChatInCheckout(checkoutRoot))) {
         throw new GitError('CONFLICT', '当前工作区存在运行中的对话，请先暂停或新建独立 Task')

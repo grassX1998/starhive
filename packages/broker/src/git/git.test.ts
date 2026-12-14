@@ -7,6 +7,7 @@ import { MAX_EDITABLE_FILE_BYTES } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { silentLogger } from '../log.js'
+import { assertPathAllowed } from '../shared/sensitivePaths.js'
 import { GitError, createGitManager, normalizeGitPath, type GitManager } from './runner.js'
 
 const dirs: string[] = []
@@ -380,5 +381,115 @@ describe('敏感目录防护（git.* / initProject / worktreeRemove / symlink）
     expect(await readFile(join(stateDir, 'identity.json'), 'utf8')).toBe('{"secret":"s1"}')
     expect(await readFile(join(netDir, 'node.key'), 'utf8')).toBe('net-secret')
     expect(await readFile(join(hubDir, 'hub.key'), 'utf8')).toBe('hub-secret')
+  })
+
+  it('豁免受控 device-workspace 全生命周期 Git 操作，同时拦截路径穿越、符号链接逃逸与普通敏感路径', async () => {
+    const home = await newDir()
+    const brokerRoot = join(home, 'custom-broker')
+    const stateDir = join(brokerRoot, 'state')
+    const deviceWorkspace = join(stateDir, 'device-workspace')
+    const defaultDeviceWorkspace = join(home, '.local', 'share', 'starhive-broker2', 'state', 'device-workspace')
+    const worktreesDir = join(brokerRoot, 'worktrees')
+    await mkdir(deviceWorkspace, { recursive: true })
+    await mkdir(defaultDeviceWorkspace, { recursive: true })
+    await writeFile(join(stateDir, 'identity.json'), '{"secret":"s-dw"}')
+    await mkdir(join(stateDir, 'device-workspace-evil'), { recursive: true })
+
+    const manager = createGitManager({
+      home,
+      worktreesDir,
+      deniedRoots: [stateDir],
+      allowedRoots: [deviceWorkspace],
+      logger: silentLogger,
+    })
+
+    // 1. 自定义 brokerRoot 与默认 brokerRoot 下的 device-workspace 均允许 initRepo / status / worktree / mergeLocal / worktreeRemove / branchDelete
+    const initDefault = await manager.initRepo!(defaultDeviceWorkspace)
+    expect(initDefault.initialized).toBe(true)
+
+    const initCustom = await manager.initRepo!(deviceWorkspace)
+    expect(initCustom.initialized).toBe(true)
+    await git(deviceWorkspace, ['config', 'user.email', 'broker-test@example.com'])
+    await git(deviceWorkspace, ['config', 'user.name', 'Broker Test'])
+    await writeFile(join(deviceWorkspace, 'README.md'), '# Device Workspace\n')
+    await manager.stage({ root: deviceWorkspace, paths: ['README.md'] })
+    await manager.commit({ root: deviceWorkspace, message: 'docs: add readme' })
+    expect((await manager.status({ root: deviceWorkspace })).changes).toHaveLength(0)
+
+    const wt = await manager.worktreeCreate({
+      root: deviceWorkspace,
+      baseRef: initCustom.branch ?? 'main',
+      branch: 'task/dev-ops-1',
+    })
+    await mkdir(join(wt.path, 'notes'), { recursive: true })
+    await writeFile(join(wt.path, 'notes', 'check.txt'), 'ok\n')
+    await manager.stage({ root: wt.path, paths: ['notes/check.txt'] })
+    await manager.commit({ root: wt.path, message: 'feat: device check' })
+    const diff = await manager.diffBase({ root: wt.path, path: 'notes/check.txt', ref: 'HEAD' })
+    expect(Buffer.from(diff.data, 'base64').toString('utf8')).toBe('ok\n')
+
+    const merged = await manager.mergeLocal!({
+      repoRoot: deviceWorkspace,
+      worktreePath: wt.path,
+      branch: wt.branch,
+      baseBranch: wt.baseBranch,
+    })
+    expect(merged.merged).toBe(true)
+
+    const check = await manager.mergeCheck({
+      root: wt.path,
+      branch: wt.branch,
+      baseRef: wt.baseBranch,
+    })
+    expect(check.isAncestor).toBe(true)
+
+    await manager.worktreeRemove({ root: deviceWorkspace, path: wt.path, force: true })
+    await manager.branchDelete({ root: deviceWorkspace, branch: wt.branch, force: true })
+
+    // 2. 拦截路径穿越、兄弟目录前缀碰撞、内部 symlink 逃逸与普通 state 敏感路径
+    const escapeLink = join(deviceWorkspace, 'escape-identity.json')
+    const escapeDirLink = join(deviceWorkspace, 'escape-state-dir')
+    await symlink(join(stateDir, 'identity.json'), escapeLink)
+    await symlink(stateDir, escapeDirLink)
+
+    for (const badTarget of [
+      join(deviceWorkspace, '..', 'identity.json'),
+      join(deviceWorkspace, '..'),
+      join(stateDir, 'device-workspace-evil'),
+      escapeDirLink,
+      stateDir,
+    ]) {
+      await expect(manager.status({ root: badTarget })).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    }
+    await expect(
+      manager.stage({ root: deviceWorkspace, paths: ['escape-identity.json'] }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(
+      manager.diffBase({ root: deviceWorkspace, path: 'escape-identity.json', ref: 'INDEX' }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(
+      manager.discard({ root: deviceWorkspace, paths: ['escape-state-dir'] }),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+
+    // 3. 若 device-workspace 本身被替换为指向 state 的 symlink，豁免失效并拦截
+    const spoofedRoot = join(home, 'spoofed-broker')
+    const spoofedState = join(spoofedRoot, 'state')
+    const spoofedDw = join(spoofedState, 'device-workspace')
+    await mkdir(spoofedState, { recursive: true })
+    await symlink(spoofedState, spoofedDw)
+    const spoofedMgr = createGitManager({
+      home,
+      deniedRoots: [spoofedState],
+      allowedRoots: [spoofedDw],
+      logger: silentLogger,
+    })
+    await expect(spoofedMgr.status({ root: spoofedDw })).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    })
+
+    // 4. 未传 allowedRoots（如 FsManager）时继续严格拦截 device-workspace
+    await expect(assertPathAllowed(deviceWorkspace, [stateDir])).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    })
   })
 })
