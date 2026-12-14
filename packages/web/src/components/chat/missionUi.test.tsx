@@ -338,13 +338,20 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(screen.getByTestId('mission-stage-desc-s1').textContent).toBe('完成共享协议与存储底座实现。')
     expect(screen.getByTestId('mission-stage-desc-s2').textContent).toBe('单测失败')
 
-    // 默认聚焦失败节点 s2 并在右侧抽屉展示提取目标、失败原因、关联触发器与跳过/重试按钮
+    // 默认聚焦失败节点 s2 并在右侧抽屉展示提取目标、失败原因、关联触发器（TaskTriggerCard）与跳过/重试按钮
     const drawer = screen.getByTestId('mission-stage-drawer')
     expect(drawer.getAttribute('data-open')).toBe('true')
     expect(drawer.getAttribute('data-stage-id')).toBe('s2')
     expect(screen.getByTestId('mission-drawer-objective').textContent).toBe('重构纵向推进图并接入抽屉。')
     expect(screen.getByTestId('mission-drawer-error').textContent).toContain('单测失败')
-    expect(drawer.textContent).toContain('监听 s2 合并')
+    const triggerCard = screen.getByTestId('task-trigger-card-trg-1')
+    expect(triggerCard.getAttribute('data-variant')).toBe('inline')
+    expect(triggerCard.textContent).toContain('监听 s2 合并')
+    fireEvent.click(screen.getByTestId('trigger-task-link-task-s2'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'task-s2',
+      projectPath: '/repo/starhive',
+    })
 
     // 点击节点 s1 切换抽屉并展示变更文件与打开子任务会话按钮
     fireEvent.click(screen.getByTestId('mission-stage-s1'))
@@ -365,7 +372,7 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
 
     // 节点上的快捷会话入口直接触发跳转
     fireEvent.click(screen.getByTestId('mission-stage-open-task-s1'))
-    expect(onOpenStageTask).toHaveBeenCalledTimes(2)
+    expect(onOpenStageTask).toHaveBeenCalledTimes(3)
 
     // 顶栏「从失败阶段续跑」
     const resumeBtn = screen.getByTestId('mission-btn-resume')

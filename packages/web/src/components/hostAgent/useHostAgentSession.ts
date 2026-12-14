@@ -202,9 +202,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         setProposals(propRes.proposals)
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
-        if (triggerRes !== null) {
+        if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
           setTriggers(triggerRes.triggers)
-          setTriggerRecentRuns(triggerRes.recentRuns)
+          setTriggerRecentRuns(Array.isArray(triggerRes.recentRuns) ? triggerRes.recentRuns : [])
           setTriggersLoaded(true)
         }
         if (opts.clearStream || subRes.summary.turnState !== 'running') {
@@ -359,9 +359,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setCrons(payload.jobs)
           break
         case 'triggers_changed': {
-          setTriggers(payload.triggers)
+          const nextTriggers = Array.isArray(payload.triggers) ? payload.triggers : []
+          setTriggers(nextTriggers)
           setTriggersLoaded(true)
-          const nextActiveCount = countActiveTriggers(payload.triggers)
+          const nextActiveCount = countActiveTriggers(nextTriggers)
           setBoard(prev => (prev ? { ...prev, activeTriggersCount: nextActiveCount } : prev))
           break
         }

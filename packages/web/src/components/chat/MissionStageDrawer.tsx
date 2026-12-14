@@ -6,6 +6,7 @@ import {
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
+import { TaskTriggerCard } from '../hostAgent/TaskTriggerCard'
 import styles from './MissionBoard.module.css'
 import {
   extractStageObjective,
@@ -21,6 +22,7 @@ export interface MissionStageDrawerProps {
   stage: MissionStage | null
   allStages: readonly MissionStage[]
   triggers: readonly TaskTriggerRecord[]
+  stageTaskTitles?: Record<string, string>
   isTerminal: boolean
   ready: boolean
   busyAction: string | null
@@ -31,6 +33,7 @@ export interface MissionStageDrawerProps {
     action: MissionControlAction,
     extra?: { stageId?: string; retryFailedStages?: boolean; reason?: string },
   ) => Promise<void>
+  onOpenTriggerTask?: (targetChatId: string, targetDeviceId?: string) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
 }
 
@@ -67,6 +70,7 @@ export function MissionStageDrawer({
   stage,
   allStages,
   triggers,
+  stageTaskTitles,
   isTerminal,
   ready,
   busyAction,
@@ -74,6 +78,7 @@ export function MissionStageDrawer({
   onClose,
   onSelectStage,
   onRunControl,
+  onOpenTriggerTask,
   onOpenStageTask,
 }: MissionStageDrawerProps): ReactNode {
   const visible = open && stage !== null
@@ -275,13 +280,17 @@ export function MissionStageDrawer({
               <span className={styles.dLabel}>关联触发器</span>
               <span className={styles.dHint}>{relatedTriggers.length} 条</span>
             </div>
-            <ul className={styles.dFileList}>
+            <div className={styles.dFileList} data-testid="mission-linked-triggers">
               {relatedTriggers.map(trigger => (
-                <li key={trigger.id} title={trigger.name}>
-                  {trigger.name} ({trigger.firedAt ? '已触发' : trigger.status})
-                </li>
+                <TaskTriggerCard
+                  key={trigger.id}
+                  trigger={trigger}
+                  variant="inline"
+                  {...(stageTaskTitles !== undefined ? { taskTitles: stageTaskTitles } : {})}
+                  {...(onOpenTriggerTask !== undefined ? { onOpenTask: onOpenTriggerTask } : {})}
+                />
               ))}
-            </ul>
+            </div>
           </div>
         ) : null}
 

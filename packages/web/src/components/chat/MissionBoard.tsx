@@ -11,18 +11,20 @@ import {
 } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
 import styles from './MissionBoard.module.css'
 import {
   collectActiveChatIds,
-  computeDagEdgeStyle,
   computeMissionStageLevels,
   extractStageObjective,
   formatMissionBadge,
   formatStageDuration,
+  measureVerticalDagEdges,
   missionPhaseLabel,
   missionPhaseTone,
   missionStageStatusLabel,
   pickFocusStageId,
+  type ComputedDagEdge,
   type DagEdgeTone,
   type SemanticTone,
 } from './missionBoardHelpers'
@@ -58,17 +60,6 @@ export interface MissionBoardProps {
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
   onMissionChanged?: () => void
   onNotice?: (message: string) => void
-}
-
-interface ComputedDagEdge {
-  key: string
-  d: string
-  x2: number
-  y2: number
-  tone: DagEdgeTone
-  flowing: boolean
-  related: boolean
-  dim: boolean
 }
 
 const OVERLAY_DRAWER_WIDTH_THRESHOLD = 920
@@ -171,7 +162,36 @@ export function MissionBoard({
 
   const stages = data?.ledger.stages ?? []
   const layers = useMemo(() => computeMissionStageLevels(stages), [stages])
+  const stageTaskTitles = useMemo(() => buildTriggerTaskTitleMap(stages), [stages])
   const triggers = data?.triggers ?? []
+
+  const handleOpenTriggerTask = useCallback(
+    (targetChatId: string, targetDeviceId?: string): void => {
+      const stage = stages.find(s => s.chatId === targetChatId)
+      const isArchived = activeChatIds !== undefined && !activeChatIds.has(targetChatId)
+      if (isArchived && !allowArchivedStageOpen) {
+        if (stage !== undefined) {
+          setSelectedStageId(stage.id)
+          setDrawerOpen(true)
+          onNotice?.('该子任务已归档，已在右侧展开阶段详情')
+        } else {
+          onNotice?.('该目标任务已归档，无法直接进入活跃会话')
+        }
+        return
+      }
+      if (stage !== undefined && onOpenStageTask !== undefined) {
+        const resolvedDeviceId = targetDeviceId ?? stage.deviceId
+        onOpenStageTask({
+          chatId: targetChatId,
+          projectPath: stage.projectPath,
+          ...(resolvedDeviceId !== undefined ? { deviceId: resolvedDeviceId } : {}),
+        })
+        return
+      }
+      onNotice?.('未找到该触发器关联的活跃任务')
+    },
+    [activeChatIds, allowArchivedStageOpen, onNotice, onOpenStageTask, stages],
+  )
 
   useEffect(() => {
     if (stages.length === 0) {
@@ -215,57 +235,12 @@ export function MissionBoard({
       setEdges([])
       return
     }
-    const cRect = canvas.getBoundingClientRect()
-    const width = Math.max(1, cRect.width)
-    const height = Math.max(1, cRect.height)
+    const { width, height, edges: computed } = measureVerticalDagEdges(
+      canvas,
+      stages,
+      drawerOpen ? selectedStageId : null,
+    )
     setSvgSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }))
-
-    const nodeMap = new Map<string, { x: number; top: number; bottom: number }>()
-    canvas.querySelectorAll<HTMLElement>('[data-stage-id]').forEach(el => {
-      const id = el.dataset.stageId
-      if (!id) return
-      const r = el.getBoundingClientRect()
-      nodeMap.set(id, {
-        x: r.left - cRect.left + r.width / 2,
-        top: r.top - cRect.top,
-        bottom: r.bottom - cRect.top,
-      })
-    })
-
-    const byId = new Map(stages.map(s => [s.id, s]))
-    const activeId = drawerOpen ? selectedStageId : null
-    const computed: ComputedDagEdge[] = []
-
-    for (const stage of stages) {
-      const to = nodeMap.get(stage.id)
-      if (!to) continue
-      for (const depId of stage.dependsOn) {
-        const from = nodeMap.get(depId)
-        const upstream = byId.get(depId)
-        if (!from || !upstream) continue
-
-        const x1 = from.x
-        const y1 = from.bottom + 1
-        const x2 = to.x
-        const y2 = to.top - 4
-        const dy = Math.max(18, (y2 - y1) * 0.55)
-        const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`
-        const { tone, flowing } = computeDagEdgeStyle(upstream, stage)
-        const related = activeId !== null && (activeId === stage.id || activeId === depId)
-        const dim = activeId !== null && !related
-
-        computed.push({
-          key: `${depId}->${stage.id}`,
-          d,
-          x2,
-          y2,
-          tone,
-          flowing,
-          related,
-          dim,
-        })
-      }
-    }
     setEdges(computed)
   }, [stages, drawerOpen, selectedStageId])
 
@@ -614,6 +589,7 @@ export function MissionBoard({
           stage={selectedStage}
           allStages={stages}
           triggers={triggers}
+          stageTaskTitles={stageTaskTitles}
           isTerminal={isTerminal}
           ready={ready}
           busyAction={busyAction}
@@ -626,6 +602,7 @@ export function MissionBoard({
           onClose={() => setDrawerOpen(false)}
           onSelectStage={selectStage}
           onRunControl={runControl}
+          onOpenTriggerTask={handleOpenTriggerTask}
           {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
         />
       </div>

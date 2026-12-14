@@ -269,6 +269,69 @@ export function computeDagEdgeStyle(
   return { tone: 'idle', flowing: false }
 }
 
+export interface ComputedDagEdge {
+  key: string
+  d: string
+  x2: number
+  y2: number
+  tone: DagEdgeTone
+  flowing: boolean
+  related: boolean
+  dim: boolean
+}
+
+/** 测量画布内各阶段节点的 DOM 坐标并生成自上而下的 SVG 贝塞尔连线集合。 */
+export function measureVerticalDagEdges(
+  canvas: HTMLElement,
+  stages: readonly MissionStage[],
+  activeStageId: string | null,
+): { width: number; height: number; edges: ComputedDagEdge[] } {
+  const cRect = canvas.getBoundingClientRect()
+  const width = Math.max(1, cRect.width)
+  const height = Math.max(1, cRect.height)
+  const nodeMap = new Map<string, { x: number; top: number; bottom: number }>()
+  canvas.querySelectorAll<HTMLElement>('[data-stage-id]').forEach(el => {
+    const id = el.dataset.stageId
+    if (!id) return
+    const r = el.getBoundingClientRect()
+    nodeMap.set(id, {
+      x: r.left - cRect.left + r.width / 2,
+      top: r.top - cRect.top,
+      bottom: r.bottom - cRect.top,
+    })
+  })
+  const byId = new Map(stages.map(s => [s.id, s]))
+  const edges: ComputedDagEdge[] = []
+  for (const stage of stages) {
+    const to = nodeMap.get(stage.id)
+    if (!to) continue
+    for (const depId of stage.dependsOn) {
+      const from = nodeMap.get(depId)
+      const upstream = byId.get(depId)
+      if (!from || !upstream) continue
+      const x1 = from.x
+      const y1 = from.bottom + 1
+      const x2 = to.x
+      const y2 = to.top - 4
+      const dy = Math.max(18, (y2 - y1) * 0.55)
+      const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`
+      const { tone, flowing } = computeDagEdgeStyle(upstream, stage)
+      const related = activeStageId !== null && (activeStageId === stage.id || activeStageId === depId)
+      edges.push({
+        key: `${depId}->${stage.id}`,
+        d,
+        x2,
+        y2,
+        tone,
+        flowing,
+        related,
+        dim: activeStageId !== null && !related,
+      })
+    }
+  }
+  return { width, height, edges }
+}
+
 /** 汇集当前所有非归档会话 ID，供 MissionBoard 判断子任务是否仍在活跃会话列表中。 */
 export function collectActiveChatIds(
   activeChats: readonly ChatSummary[],
