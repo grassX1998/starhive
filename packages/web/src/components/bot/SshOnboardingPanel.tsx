@@ -76,7 +76,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
       setPassphraseInput('')
       setCredentialTicketId(ticket.ticketId)
       setShowCredCard(false)
-      onToast('临时凭据已安全存入 Root 内存态（5 分钟内一次性有效）')
+      onToast('临时凭据已安全存入本机临时内存（5 分钟内一次性有效）')
     } catch (err) {
       onToast(`提交临时凭据失败：${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -186,10 +186,10 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
           }}
         >
           <div style={{ fontSize: 12, fontWeight: 600 }}>
-            🔒 安全临时 SSH 凭据卡（仅内存态 SSH_ASKPASS）
+            🔒 安全临时连接凭据（仅本次有效）
           </div>
           <div style={{ fontSize: 11, opacity: 0.8 }}>
-            凭据直传 Root 内存并通过一次性 SSH_ASKPASS 传递，绝不落盘、绝不写入 transcript.jsonl 或日志。
+            凭据仅保存在本机临时内存用于本次 SSH 连接，绝不保存到磁盘、对话记录或日志。
           </div>
           <div style={{ display: 'flex', gap: 6 }}>
             <Button
@@ -299,8 +299,8 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
                   onChange={e => setNodeRole(e.target.value as 'untrusted' | 'trusted')}
                   aria-label="节点角色"
                 >
-                  <option value="untrusted">untrusted（推荐，禁开本地 Web）</option>
-                  <option value="trusted">trusted（管理端节点）</option>
+                  <option value="untrusted">普通工作节点（推荐，仅执行任务、不开放管理面板）</option>
+                  <option value="trusted">管理节点（可管理多机与全局配置）</option>
                 </select>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
@@ -310,7 +310,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
                   onClick={() => void handleDeploy()}
                   data-testid="onboarding-confirm-deploy-btn"
                 >
-                  确认纳管并签发 Member Bundle
+                  确认接入并自动完成安全配对
                 </Button>
               </div>
             </>
@@ -350,7 +350,7 @@ export function SshOnboardingPanel(props: SshOnboardingPanelProps): ReactNode {
                 )
               }}
             >
-              立即盘点项目并孵化 Bot →
+              立即扫描项目并创建助手 →
             </Button>
           ) : null}
         </div>

@@ -10,6 +10,7 @@ import { lazyWithRecovery } from '../../lazy'
 import type { Toast } from '../../state/appState'
 import { Login } from '../Login'
 import { ClientOnboarding } from '../onboarding/ClientOnboarding'
+import type { UnifiedAttentionItem } from '../sidebar/taskQueue'
 import { ToastList } from '../Toasts'
 
 const MobileShell = lazyWithRecovery(() =>
@@ -31,6 +32,7 @@ export interface AppEntryGateProps {
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
   sessionsByDevice: Record<string, readonly SessionInfo[]>
+  unifiedAttention?: readonly UnifiedAttentionItem[]
   canWrite: boolean
   clock: number
   toasts: Toast[]
@@ -97,6 +99,7 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             projects={props.projects}
             chatsByDevice={props.chatsByDevice}
             sessionsByDevice={props.sessionsByDevice}
+            {...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {})}
             canWrite={props.canWrite}
             now={props.clock}
             onCreateShell={props.onCreateShell}

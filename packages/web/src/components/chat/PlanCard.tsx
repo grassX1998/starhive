@@ -1,8 +1,9 @@
 import type { ChatMode, ChatStreamEvent } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
 import { MarkdownView } from './MarkdownView'
 import type { BlobLoader } from './ToolBlobOutput'
 
@@ -31,7 +32,8 @@ export function PlanCard(props: PlanCardProps): ReactNode {
   const plan = 'plan' in props.request ? props.request.plan : undefined
   const [view, setView] = useState<'review' | 'edit' | 'revise'>('review')
   const [nextMode, setNextMode] = useState<'acceptEdits' | 'default'>('acceptEdits')
-  const [execMenuOpen, setExecMenuOpen] = useState(false)
+  const [execMenuAnchor, setExecMenuAnchor] = useState<FloatingRectAnchor | null>(null)
+  const execMenuTriggerRef = useRef<HTMLButtonElement>(null)
   const [fullText, setFullText] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState(false)
@@ -202,12 +204,27 @@ export function PlanCard(props: PlanCardProps): ReactNode {
                   {CHAT_UI.planApprove}
                 </button>
                 <button
+                  ref={execMenuTriggerRef}
                   type="button"
                   className="btn sm pri"
                   title={CHAT_UI.planExecMenu}
                   aria-label={CHAT_UI.planExecMenu}
+                  aria-haspopup="menu"
+                  aria-expanded={execMenuAnchor !== null}
                   disabled={props.disabled}
-                  onClick={() => setExecMenuOpen(open => !open)}
+                  onClick={event => {
+                    if (execMenuAnchor !== null) {
+                      setExecMenuAnchor(null)
+                      return
+                    }
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    setExecMenuAnchor({
+                      left: rect.left,
+                      top: rect.top,
+                      right: rect.right,
+                      bottom: rect.bottom,
+                    })
+                  }}
                 >
                   <Icon name="chev" className="chev dn" />
                 </button>
@@ -235,33 +252,40 @@ export function PlanCard(props: PlanCardProps): ReactNode {
               </button>
             </div>
           )}
-          {execMenuOpen ? (
-            <div className="menu" style={{ bottom: 42, left: 12 }} role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                className={`mi${nextMode === 'acceptEdits' ? ' on' : ''}`}
-                onClick={() => {
-                  setNextMode('acceptEdits')
-                  setExecMenuOpen(false)
-                }}
-              >
-                {CHAT_UI.planExecAcceptEdits}
-                <small>{CHAT_UI.planExecRecommended}</small>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                className={`mi${nextMode === 'default' ? ' on' : ''}`}
-                onClick={() => {
-                  setNextMode('default')
-                  setExecMenuOpen(false)
-                }}
-              >
-                {CHAT_UI.planExecDefault}
-              </button>
-            </div>
-          ) : null}
+          <FloatingMenu
+            open={execMenuAnchor !== null}
+            anchor={execMenuAnchor}
+            anchorEl={execMenuTriggerRef.current}
+            placement="top-start"
+            estimatedWidth={220}
+            estimatedHeight={96}
+            label={CHAT_UI.planExecMenu}
+            onClose={() => setExecMenuAnchor(null)}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className={`mi${nextMode === 'acceptEdits' ? ' on' : ''}`}
+              onClick={() => {
+                setNextMode('acceptEdits')
+                setExecMenuAnchor(null)
+              }}
+            >
+              {CHAT_UI.planExecAcceptEdits}
+              <small>{CHAT_UI.planExecRecommended}</small>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className={`mi${nextMode === 'default' ? ' on' : ''}`}
+              onClick={() => {
+                setNextMode('default')
+                setExecMenuAnchor(null)
+              }}
+            >
+              {CHAT_UI.planExecDefault}
+            </button>
+          </FloatingMenu>
         </>
       )}
     </div>
