@@ -222,3 +222,24 @@ describe('HostAgentMessageList 复杂内容渲染防护', () => {
     expect(onReply).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('Bot / 设备总控侧栏纵向滚动防截断样式契约', () => {
+  const workspaceCss = readCss('components/hostAgent/HostWorkspace.module.css')
+
+  it('锁定 .sideScroll 纵向滚动且 .sideScroll > * 与 .card 禁止 flex 压缩裁切', () => {
+    const sidePaneRule = rulesFor(workspaceCss, '.sidePane')
+    expect(sidePaneRule).toContain('min-height: 0')
+
+    const sideScrollRule = rulesFor(workspaceCss, '.sideScroll')
+    expect(sideScrollRule).toContain('flex: 1')
+    expect(sideScrollRule).toContain('min-height: 0')
+    expect(sideScrollRule).toContain('overflow-y: auto')
+
+    const sideScrollChildRule = rulesFor(workspaceCss, '.sideScroll > *')
+    expect(sideScrollChildRule).toContain('flex-shrink: 0')
+
+    const cardRule = rulesFor(workspaceCss, '.card')
+    expect(cardRule).toContain('flex-shrink: 0')
+    expect(cardRule).not.toContain('max-height')
+  })
+})

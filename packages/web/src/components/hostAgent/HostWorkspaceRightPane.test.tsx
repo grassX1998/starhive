@@ -574,4 +574,65 @@ describe('HostWorkspaceRightPane', () => {
     fireEvent.click(mergedBtn)
     expect(listTaskIds()).toEqual(['host-control-task-t-merged-rec'])
   })
+
+  it('多活跃任务（25 条）与待审提案共存时全部渲染且各筛选 Tab 完整无截断', () => {
+    const session = makeSession()
+    const proj = '/workspace/starhive'
+    session.board = {
+      generatedAt: '2026-12-04T08:00:00.000Z',
+      scope: SCOPE,
+      activeTasks: Array.from({ length: 25 }, (_, i) => ({
+        chatId: `t-bulk-${i + 1}`,
+        title: `批量活跃任务 #${i + 1}`,
+        engine: 'codex' as const,
+        projectPath: proj,
+        turnState: i < 15 ? ('running' as const) : ('idle' as const),
+        ...(i >= 20 ? { prNumber: 200 + i, prState: 'merged' as const } : {}),
+        updatedAt: `2026-12-04T07:${String(59 - i).padStart(2, '0')}:00.000Z`,
+      })),
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      pendingProposalsCount: session.proposals.length,
+      enabledCronsCount: 0,
+    }
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={null}
+        ready
+        session={session}
+        sideTab="control"
+        canvasTab="overview"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    const panel = screen.getByTestId('host-control-panel')
+    const countRendered = (): number =>
+      panel.querySelectorAll('[data-testid^="host-control-task-t-bulk-"]').length
+
+    expect(panel.textContent).toContain('活跃任务（25）')
+    expect(countRendered()).toBe(25)
+    expect(screen.getByTestId('host-control-task-t-bulk-25')).toBeTruthy()
+    expect(screen.getByTestId('host-proposal-card-prop-1')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: /^15\s*运行$/ }))
+    expect(countRendered()).toBe(15)
+    fireEvent.click(screen.getByRole('button', { name: /^5\s*回收$/ }))
+    expect(countRendered()).toBe(5)
+    fireEvent.click(screen.getByRole('button', { name: /^25\s*全部$/ }))
+    expect(countRendered()).toBe(25)
+  })
 })
