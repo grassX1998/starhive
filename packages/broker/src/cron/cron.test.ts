@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -721,5 +722,35 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       }),
     }
     expect(await detectBaseRef(mockGitFallbackCurrent as never, '/repo/demo')).toBe('develop')
+  })
+
+  it('runCronGate 在 requireGitChangesSinceLastRun=false 且 HEAD 未变时不误报「检测到代码变更」', async () => {
+    const repo = makeRoot()
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repo, stdio: 'ignore' })
+    writeFileSync(join(repo, 'README.md'), 'hello\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
+
+    const job: CronJob = {
+      id: 'cron-no-git-gate',
+      scope: { kind: 'project', projectPath: repo },
+      name: '定时检查',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 9 * * *' },
+      gate: { requireGitChangesSinceLastRun: false },
+      action: { mode: 'report_only', engine: 'claude', promptTemplate: '检查状态' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
+      lastHeadSha: headSha,
+      consecutiveFailures: 0,
+      createdAt: '2026-12-12T00:00:00.000Z',
+      updatedAt: '2026-12-12T00:00:00.000Z',
+    }
+    const res = await runCronGate(job)
+    expect(res.pass).toBe(true)
+    expect(res.reason).not.toContain('检测到代码变更')
+    expect(res.reason).toContain('未启用代码变更门禁')
   })
 })

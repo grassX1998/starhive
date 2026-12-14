@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,10 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { CronJob, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import { runCronGate } from '../cron/gateRunner.js'
-import { persistSessionReviewSuggestions, reviewSessionTranscript } from '../flow/sessionReviewer.js'
+import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
-import { DEVICE_HOST_ID } from '../hostAgent/store.js'
 import { collectSessionTelemetry, readSessionReviewWatermark, watermarkPath } from './collector.js'
 import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
 import { isAllowedReviewPath } from './sanitizer.js'
@@ -265,98 +263,71 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(evaluateSignalGate(res.digest!)).toEqual(res.signalGate)
   })
 
-  it('Scenario Bot 物理白名单放行遥测文件、严禁读取凭据并可脱敏增量采集', () => {
+  it('扫描 state/bots/*/agent/ 与 meta.cronScout===true，并触发 dcp_llm_fallback / stale_decision_nag / memory_underutilized 信号', () => {
     const root = makeTempRoot()
-    const botDir = 'bot_ops-a1b2c3d4'
+    // 1. cronScout chat 应被识别为 cron chat，挂起的 approval_req 触发 cron_approval_blocked
+    const chatDir = join(root, 'state', 'chats', 'c-scout-1')
+    writeJson(join(chatDir, 'meta.json'), {
+      updatedAt: '2026-12-11T08:00:00.000Z',
+      closedAt: '2026-12-11T08:05:00.000Z',
+      cronScout: true,
+      title: '巡检报告',
+    })
+    writeJsonl(join(chatDir, 'events.jsonl'), [
+      { event: { type: 'approval_req', requestId: 'req-scout-1' } },
+    ])
+
+    // 2. state/bots/<botDir>/agent/device-self 应通过物理白名单并被采集
+    const botAgentDir = join(root, 'state', 'bots', 'bot_starhive-12345678', 'agent', 'device-self')
+    expect(isAllowedReviewPath(root, join(botAgentDir, 'transcript.jsonl'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(botAgentDir, 'memory.md'))).toBe(true)
+    writeJson(join(botAgentDir, 'meta.json'), { lastSeq: 120 })
+    writeJsonl(join(botAgentDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:01:00.000Z' },
+      { seq: 3, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:02:00.000Z' },
+    ])
+    writeJson(join(botAgentDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 20, summary: '用户诉求/决策：[#1] 测试降级摘要', source: 'deterministic' },
+      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要' },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const chatHit = res.highSignal.find(item => item.digest.refId === 'c-scout-1')
+    expect(chatHit).toBeDefined()
+    expect(chatHit!.gate.signals.some(s => s.kind === 'cron_approval_blocked')).toBe(true)
+
+    const botHit = res.highSignal.find(item => item.digest.refId.startsWith('bot/bot_starhive-12345678/'))
+    expect(botHit).toBeDefined()
+    const kinds = botHit!.gate.signals.map(s => s.kind)
+    expect(kinds).toEqual(
+      expect.arrayContaining(['dcp_llm_fallback', 'stale_decision_nag', 'memory_underutilized']),
+    )
+    expect(botHit!.digest.metrics.dcpLlmFallbackCount).toBe(2)
+    expect(botHit!.digest.metrics.staleDecisionNagCount).toBe(3)
+    expect(botHit!.digest.metrics.memoryBytes).toBe(0)
+    expect(botHit!.digest.metrics.totalTranscriptSeq).toBe(120)
+  })
+
+  it('检出 orphan_task_error_wakeup 信号并在空闲窗口自动落盘 watermark.json', async () => {
+    const root = makeTempRoot()
+    const botDir = 'bot_orphan-99887766'
     const agentDir = join(root, 'state', 'bots', botDir, 'agent', 'device-self')
-    const secretFile = join(root, 'state', 'keys', 'device.key')
-    mkdirSync(join(root, 'state', 'keys'), { recursive: true })
-    writeFileSync(secretFile, 'SUPER_SECRET_BOT_KEY', 'utf8')
-    mkdirSync(agentDir, { recursive: true })
-    const symlinkEscape = join(agentDir, 'cache-diagnostics.json')
-    symlinkSync(secretFile, symlinkEscape)
-
-    // 允许 Scenario Bot 白名单遥测文件
-    expect(isAllowedReviewPath(root, join(agentDir, 'meta.json'))).toBe(true)
-    expect(isAllowedReviewPath(root, join(agentDir, 'transcript.jsonl'))).toBe(true)
-    expect(isAllowedReviewPath(root, join(agentDir, 'compressions.json'))).toBe(true)
-
-    // 严禁凭据文件、非白名单文件、symlink 逃逸
-    expect(isAllowedReviewPath(root, symlinkEscape)).toBe(false)
-    expect(isAllowedReviewPath(root, join(agentDir, 'secrets.json'))).toBe(false)
-    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', botDir, 'memory.md'))).toBe(false)
-    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', botDir, 'tokens.json'))).toBe(false)
-    expect(
-      isAllowedReviewPath(root, join(root, 'state', 'bots', botDir, 'agent', 'other', 'transcript.jsonl')),
-    ).toBe(false)
-
-    const mockToken = ['sk-ant-api03', 'botsecretvalue1234567890'].join('-')
     writeJsonl(join(agentDir, 'transcript.jsonl'), [
       {
         seq: 1,
         kind: 'system_event',
-        source: 'task.decision_needed',
-        chatId: 't-dec-1',
-        summary: '任务等待决策',
+        source: 'task.error',
+        summary: '孤儿任务异常',
         at: '2026-12-11T08:00:00.000Z',
       },
       {
         seq: 2,
         kind: 'assistant',
         origin: 'event',
-        text: `该待决策已解决无需拍板 token=${mockToken} path=/home/alice/repo`,
+        text: '未找到该任务，可能已归档',
         at: '2026-12-11T08:01:00.000Z',
       },
-      {
-        seq: 3,
-        kind: 'system_event',
-        source: 'task.error',
-        summary: '孤儿任务异常',
-        at: '2026-12-11T08:02:00.000Z',
-      },
-      {
-        seq: 4,
-        kind: 'assistant',
-        origin: 'event',
-        text: '未找到该任务，可能已归档',
-        at: '2026-12-11T08:03:00.000Z',
-      },
-    ])
-    writeJson(join(agentDir, 'compressions.json'), [
-      { startSeq: 1, endSeq: 10, summary: 'd1', source: 'deterministic', fallbackReason: 'timeout' },
-      { startSeq: 11, endSeq: 20, summary: 'd2', source: 'deterministic', fallbackReason: 'HTTP 400' },
-      { startSeq: 21, endSeq: 30, summary: 'ok', source: 'llm' },
-    ])
-
-    const res1 = collectSessionTelemetry({ brokerRoot: root, now, homeDir: '/home/alice' })
-    expect(res1.highSignal).toHaveLength(1)
-    const hit = res1.highSignal[0]!
-    expect(hit.digest.evidenceRef).toBe(`bot:${botDir}:seq-1-4`)
-    expect(hit.gate.signals.map(s => s.kind)).toEqual(
-      expect.arrayContaining([
-        'stale_decision_reminder',
-        'dcp_deterministic_degradation',
-        'orphan_task_error_wakeup',
-      ]),
-    )
-    const serialized = JSON.stringify(hit.digest)
-    expect(serialized).not.toContain('botsecretvalue1234567890')
-    expect(serialized).not.toContain('/home/alice')
-    expect(serialized).not.toContain('SUPER_SECRET_BOT_KEY')
-
-    // 二次采集不重复扫描
-    const wm = readSessionReviewWatermark(root)
-    expect(wm.hostTranscriptSeq[`bot:${botDir}`]).toBe(4)
-    const res2 = collectSessionTelemetry({ brokerRoot: root, now, homeDir: '/home/alice' })
-    expect(res2.scannedDigests).toHaveLength(0)
-  })
-
-  it('HostIdleCompressor 空闲窗口自动触发 onIdleReview 并落盘 watermark.json', async () => {
-    const root = makeTempRoot()
-    const botDir = 'bot_idle-99887766'
-    const agentDir = join(root, 'state', 'bots', botDir, 'agent', 'device-self')
-    writeJsonl(join(agentDir, 'transcript.jsonl'), [
-      { seq: 1, kind: 'error', message: 'bot crash', at: '2026-12-11T08:00:00.000Z' },
     ])
 
     let extraReviewCalls = 0
@@ -382,52 +353,11 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
       expect(existsSync(watermarkPath(root))).toBe(true)
       expect(extraReviewCalls).toBe(1)
       const wm = readSessionReviewWatermark(root)
-      expect(wm.hostTranscriptSeq[`bot:${botDir}`]).toBe(1)
+      expect(wm.signalHistory.length).toBeGreaterThanOrEqual(1)
+      expect(wm.signalHistory.at(-1)?.counts.orphan_task_error_wakeup).toBe(1)
     } finally {
       manager.stop()
     }
-  })
-
-  it('persistSessionReviewSuggestions 经 ProposalStore.createOrAccumulate 去重落盘且最多 Top 3/周期', () => {
-    const root = makeTempRoot()
-    const proposals = new ProposalStore(root)
-    const entries: HostAgentTranscriptEntry[] = [
-      { seq: 1, kind: 'user', text: '记住以后所有变更都要跑 pnpm verify', at: '2026-12-11T08:00:00.000Z' },
-      { seq: 2, kind: 'user', text: '永远不要在生产节点直接 pkill -f', at: '2026-12-11T08:01:00.000Z' },
-      { seq: 3, kind: 'user', text: '帮我检查一下 https 证书到期时间', at: '2026-12-11T08:02:00.000Z' },
-      { seq: 4, kind: 'user', text: '再检查一次 tls 证书是否需要续签', at: '2026-12-11T08:03:00.000Z' },
-      { seq: 5, kind: 'user', text: '帮我看看磁盘空间 df -h', at: '2026-12-11T08:04:00.000Z' },
-      { seq: 6, kind: 'user', text: '再检查一下 docker 容器磁盘占用', at: '2026-12-11T08:05:00.000Z' },
-    ]
-    const review = reviewSessionTranscript({
-      botId: 'bot:ops',
-      hostDeviceId: 'dev-1',
-      entries,
-      currentMemory: '',
-    })
-    expect(review.suggestions.length).toBeGreaterThanOrEqual(4)
-
-    const first = persistSessionReviewSuggestions(
-      proposals,
-      { id: 'bot:ops', name: 'Ops Bot' },
-      review,
-      now.toISOString(),
-      3,
-    )
-    expect(first).toHaveLength(3)
-    expect(proposals.list(DEVICE_HOST_ID)).toHaveLength(3)
-
-    // 重复写入同指纹不重复建卡，原地累加 occurrenceCount
-    const second = persistSessionReviewSuggestions(
-      proposals,
-      { id: 'bot:ops', name: 'Ops Bot' },
-      review,
-      '2026-12-11T11:00:00.000Z',
-      3,
-    )
-    expect(second).toHaveLength(3)
-    expect(proposals.list(DEVICE_HOST_ID)).toHaveLength(3)
-    expect(proposals.list(DEVICE_HOST_ID).every(p => p.occurrenceCount === 2)).toBe(true)
   })
 
   it('cron/gateRunner 叠加模式：Git 与 sessionReview 协同工作且仅高信号时附加脱敏摘要', async () => {

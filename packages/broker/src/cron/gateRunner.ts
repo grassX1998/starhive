@@ -322,22 +322,28 @@ export async function runCronGate(
     }
   }
 
-  const baseReason =
+  const hasGitChange =
+    headSha !== undefined && (job.lastHeadSha === undefined || job.lastHeadSha !== headSha)
+  const basePassReason =
     gitUnchanged || dirUnchanged
       ? sessionReviewReason!
-      : headSha !== undefined
-        ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}）`
-        : '前置门控通过'
-  const reason =
+      : headSha === undefined
+        ? '前置门控通过'
+        : !requireGitChanges
+          ? `前置门控通过（未启用代码变更门禁，HEAD=${headSha.slice(0, 8)}）`
+          : hasGitChange
+            ? `检测到代码变更（HEAD=${headSha.slice(0, 8)}）`
+            : `手动触发放行（HEAD=${headSha.slice(0, 8)}）`
+  const passReason =
     !(gitUnchanged || dirUnchanged) &&
     sessionReviewHasHighSignal &&
     sessionReviewReason !== undefined
-      ? `${baseReason}；${sessionReviewReason}`
-      : baseReason
+      ? `${basePassReason}；${sessionReviewReason}`
+      : basePassReason
 
   return {
     pass: true,
-    reason,
+    reason: passReason,
     ...(headSha !== undefined ? { headSha } : {}),
     ...(recentChanges !== undefined ? { recentChanges } : {}),
     ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),

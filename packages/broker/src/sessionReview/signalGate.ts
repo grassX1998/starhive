@@ -10,10 +10,11 @@ export type ReviewSignalKind =
   | 'high_correction'
   | 'zero_cache_hit'
   | 'dcp_fragmentation'
-  | 'dcp_deterministic_degradation'
+  | 'dcp_llm_fallback'
+  | 'memory_underutilized'
   | 'context_pressure'
   | 'useless_wakeup'
-  | 'stale_decision_reminder'
+  | 'stale_decision_nag'
   | 'orphan_task_error_wakeup'
   | 'cron_approval_blocked'
   | 'redacted_pollution'
@@ -43,9 +44,11 @@ export interface SessionTelemetryMetrics {
   maxRepeatedErrorCount?: number
   compressionSpanCount?: number
   microCompressionSpanCount?: number
-  deterministicCompressionSpanCount?: number
-  staleDecisionReminderCount?: number
+  dcpLlmFallbackCount?: number
+  staleDecisionNagCount?: number
   orphanTaskErrorWakeupCount?: number
+  memoryBytes?: number
+  totalTranscriptSeq?: number
   cronApprovalBlockedCount?: number
   maxContextRatio?: number
   brokerDiagErrorCount?: number
@@ -101,8 +104,9 @@ export const RETRY_STORM_MIN_COUNT = 5
 export const DCP_MICRO_SPAN_MAX_SEQ = 4
 export const DCP_MICRO_SPAN_MIN_COUNT = 8
 export const DCP_MICRO_SPAN_RATIO_THRESHOLD = 0.3
-export const DCP_DETERMINISTIC_MIN_COUNT = 2
-export const DCP_DETERMINISTIC_RATIO_THRESHOLD = 0.3
+export const DCP_LLM_FALLBACK_MIN_COUNT = 2
+export const STALE_DECISION_NAG_MIN_COUNT = 3
+export const MEMORY_UNDERUTILIZED_MIN_SEQ = 50
 export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
 
 /**
@@ -262,32 +266,27 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     })
   }
 
-  const detSpanCount = m.deterministicCompressionSpanCount ?? 0
-  const detRatio = spanCount > 0 ? detSpanCount / spanCount : 0
-  if (
-    detSpanCount >= DCP_DETERMINISTIC_MIN_COUNT ||
-    (spanCount >= 2 && detRatio >= DCP_DETERMINISTIC_RATIO_THRESHOLD)
-  ) {
-    const pct = Math.round(detRatio * 100)
-    const severity: ProposalSeverity = detSpanCount >= 4 || detRatio >= 0.6 ? 'high' : 'medium'
+  const dcpFallbackCount = m.dcpLlmFallbackCount ?? 0
+  if (dcpFallbackCount >= DCP_LLM_FALLBACK_MIN_COUNT) {
+    const severity: ProposalSeverity = dcpFallbackCount >= 5 ? 'high' : 'medium'
     signals.push({
-      kind: 'dcp_deterministic_degradation',
+      kind: 'dcp_llm_fallback',
       category: 'dcp_memory',
       severity,
-      score: SEVERITY_SCORE[severity] + Math.min(20, detSpanCount * 5),
-      detail: `DCP 压缩降级为确定性兜底摘要（${detSpanCount}/${spanCount} 个，占比 ${pct}%）`,
+      score: SEVERITY_SCORE[severity] + Math.min(20, dcpFallbackCount * 4),
+      detail: `DCP 压缩发生 ${dcpFallbackCount} 次 LLM 摘要降级为确定性摘要，建议检查模型路由与超时预算`,
     })
   }
 
-  const staleDecisionCount = m.staleDecisionReminderCount ?? 0
-  if (staleDecisionCount >= 1) {
-    const severity: ProposalSeverity = staleDecisionCount >= 2 ? 'high' : 'medium'
+  const staleDecisionNag = m.staleDecisionNagCount ?? 0
+  if (staleDecisionNag >= STALE_DECISION_NAG_MIN_COUNT) {
+    const severity: ProposalSeverity = staleDecisionNag >= 6 ? 'high' : 'medium'
     signals.push({
-      kind: 'stale_decision_reminder',
+      kind: 'stale_decision_nag',
       category: 'ux_attention',
       severity,
-      score: SEVERITY_SCORE[severity] + Math.min(20, staleDecisionCount * 8),
-      detail: `检测到过时或重复待决策催办 ${staleDecisionCount} 次`,
+      score: SEVERITY_SCORE[severity] + Math.min(20, staleDecisionNag * 4),
+      detail: `同一待决策/待确认事项重复提醒 ${staleDecisionNag} 次，建议合并提醒或放宽静默冷却`,
     })
   }
 
@@ -300,6 +299,21 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
       severity,
       score: SEVERITY_SCORE[severity] + Math.min(20, orphanErrorWakeupCount * 8),
       detail: `检测到孤儿/无效 task.error 唤醒 ${orphanErrorWakeupCount} 次`,
+    })
+  }
+
+  if (
+    m.totalTranscriptSeq !== undefined &&
+    m.totalTranscriptSeq >= MEMORY_UNDERUTILIZED_MIN_SEQ &&
+    m.memoryBytes === 0
+  ) {
+    const severity: ProposalSeverity = m.totalTranscriptSeq >= 300 ? 'high' : 'medium'
+    signals.push({
+      kind: 'memory_underutilized',
+      category: 'dcp_memory',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, Math.floor(m.totalTranscriptSeq / 50) * 2),
+      detail: `已累积 ${m.totalTranscriptSeq} 条对话记录但长期记忆 (memory.md) 仍为空（0 字节），建议复盘并沉淀稳定约束`,
     })
   }
 
@@ -357,7 +371,8 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
       return [
         'zero_cache_hit',
         'dcp_fragmentation',
-        'dcp_deterministic_degradation',
+        'dcp_llm_fallback',
+        'memory_underutilized',
         'context_pressure',
         'high_correction',
       ]
@@ -370,12 +385,7 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
         'redacted_pollution',
       ]
     case 'ux_attention':
-      return [
-        'useless_wakeup',
-        'stale_decision_reminder',
-        'orphan_task_error_wakeup',
-        'cron_approval_blocked',
-      ]
+      return ['useless_wakeup', 'stale_decision_nag', 'orphan_task_error_wakeup', 'cron_approval_blocked']
     default:
       return [
         'error_or_crash',
@@ -385,10 +395,11 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
         'high_correction',
         'zero_cache_hit',
         'dcp_fragmentation',
-        'dcp_deterministic_degradation',
+        'dcp_llm_fallback',
+        'memory_underutilized',
         'context_pressure',
         'useless_wakeup',
-        'stale_decision_reminder',
+        'stale_decision_nag',
         'orphan_task_error_wakeup',
         'cron_approval_blocked',
         'redacted_pollution',

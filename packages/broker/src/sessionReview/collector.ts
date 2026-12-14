@@ -185,6 +185,7 @@ function collectChatDigest(
   const eventsPath = join(brokerRoot, 'state', 'chats', chatId, 'events.jsonl')
   const eventsRaw = readAllowedFileLimited(brokerRoot, eventsPath)
   const isCronChat =
+    meta.cronScout === true ||
     typeof meta.cronJobId === 'string' ||
     meta.origin === 'cron' ||
     (typeof meta.title === 'string' && /^\[?cron\b/i.test(meta.title.trim()))
@@ -223,110 +224,57 @@ function collectChatDigest(
   })
 }
 
-function collectAgentDirDigest(input: {
-  brokerRoot: string
-  agentDir: string
+interface AgentReviewTarget {
   watermarkKey: string
   refPrefix: string
-  evidencePrefix: string
   titlePrefix: string
-  nowMs: number
-  idleThresholdMs: number
-  watermark: SessionReviewWatermark
-  sanitizeOpts: SanitizeReviewOptions
-}): SessionTelemetryDigest | null {
-  const {
-    brokerRoot,
-    agentDir,
-    watermarkKey,
-    refPrefix,
-    evidencePrefix,
-    titlePrefix,
-    nowMs,
-    idleThresholdMs,
-    watermark,
-    sanitizeOpts,
-  } = input
-  const tPath = join(agentDir, 'transcript.jsonl')
-  const raw = readAllowedFileLimited(brokerRoot, tPath)
-  if (raw === null) return null
-  const lastSeq = watermark.hostTranscriptSeq[watermarkKey] ?? 0
-  const entries: Array<Record<string, unknown>> = []
-  let maxSeq = lastSeq
-  let latestAt = ''
+  dirPath: string
+}
 
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim()
-    if (trimmed.length === 0) continue
+function listAgentReviewTargets(brokerRoot: string): AgentReviewTarget[] {
+  const targets: AgentReviewTarget[] = []
+  const hostRoot = join(brokerRoot, 'state', 'host-agents')
+  if (existsSync(hostRoot)) {
     try {
-      const entry = JSON.parse(trimmed) as Record<string, unknown>
-      const seq = typeof entry.seq === 'number' ? entry.seq : 0
-      if (seq <= lastSeq) continue
-      if (seq > maxSeq) maxSeq = seq
-      if (typeof entry.at === 'string' && entry.at > latestAt) latestAt = entry.at
-      entries.push(entry)
-    } catch {
-      continue
-    }
-  }
-  const cPath = join(agentDir, 'compressions.json')
-  const cRaw = readAllowedFileLimited(brokerRoot, cPath)
-  const compStats =
-    cRaw !== null
-      ? summarizeCompressionSpans(cRaw)
-      : { total: 0, micro: 0, deterministic: 0, fallbackReasons: [] as string[] }
-
-  if (entries.length === 0 && (lastSeq > 0 || compStats.total === 0)) return null
-
-  const latestMs = Date.parse(latestAt)
-  if (entries.length > 0 && Number.isFinite(latestMs) && nowMs - latestMs < idleThresholdMs) {
-    return null
-  }
-
-  const { metrics, snippets } = summarizeHostTranscriptEntries(entries, sanitizeOpts)
-  metrics.compressionSpanCount = compStats.total
-  metrics.microCompressionSpanCount = compStats.micro
-  metrics.deterministicCompressionSpanCount = compStats.deterministic
-  if (compStats.deterministic > 0 && compStats.fallbackReasons.length > 0) {
-    snippets.push(
-      `dcp_fallback:deterministic=${compStats.deterministic}(${sanitizeReviewText(compStats.fallbackReasons.join(','), sanitizeOpts).slice(0, 120)})`,
-    )
-  }
-
-  const diagRaw = readAllowedFileLimited(brokerRoot, join(agentDir, 'cache-diagnostics.json'))
-  if (diagRaw !== null) {
-    try {
-      const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
-      if (diag !== null && diag.zeroCacheAlertCount > 0) {
-        snippets.push(
-          `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
-        )
+      for (const dirName of readdirSync(hostRoot)) {
+        targets.push({
+          watermarkKey: dirName,
+          refPrefix: dirName,
+          titlePrefix: `HostAgent ${dirName}`,
+          dirPath: join(hostRoot, dirName),
+        })
       }
     } catch {
-      // ignore invalid diagnostics
+      // ignore unreadable host-agents dir
     }
   }
-
-  watermark.hostTranscriptSeq[watermarkKey] = Math.max(maxSeq, compStats.total > 0 ? 1 : maxSeq)
-  return capDigestBytes<SessionTelemetryDigest>({
-    sourceKind: 'host_transcript',
-    refId:
-      entries.length > 0
-        ? `${refPrefix}:seq-${lastSeq + 1}-${maxSeq}`
-        : `${refPrefix}:compressions`,
-    evidenceRef:
-      entries.length > 0
-        ? `${evidencePrefix}:seq-${lastSeq + 1}-${maxSeq}`
-        : `${evidencePrefix}:compressions`,
-    title:
-      entries.length > 0
-        ? `${titlePrefix} (seq ${lastSeq + 1}..${maxSeq})`
-        : `${titlePrefix} (compressions)`,
-    updatedAt: latestAt || new Date(nowMs).toISOString(),
-    closed: false,
-    metrics,
-    snippets,
-  })
+  const botsRoot = join(brokerRoot, 'state', 'bots')
+  if (existsSync(botsRoot)) {
+    try {
+      for (const botDir of readdirSync(botsRoot)) {
+        const agentRoot = join(botsRoot, botDir, 'agent')
+        if (!existsSync(agentRoot)) continue
+        let hostDirs: string[]
+        try {
+          hostDirs = readdirSync(agentRoot)
+        } catch {
+          continue
+        }
+        for (const hostDir of hostDirs) {
+          const composite = `bot/${botDir}/${hostDir}`
+          targets.push({
+            watermarkKey: composite,
+            refPrefix: composite,
+            titlePrefix: `BotAgent ${botDir}/${hostDir}`,
+            dirPath: join(agentRoot, hostDir),
+          })
+        }
+      }
+    } catch {
+      // ignore unreadable bots dir
+    }
+  }
+  return targets
 }
 
 function collectHostTranscriptDigests(
@@ -336,55 +284,109 @@ function collectHostTranscriptDigests(
   watermark: SessionReviewWatermark,
   sanitizeOpts: SanitizeReviewOptions,
 ): SessionTelemetryDigest[] {
-  const out: SessionTelemetryDigest[] = []
-  const hostRoot = join(brokerRoot, 'state', 'host-agents')
-  if (existsSync(hostRoot)) {
-    let dirs: string[] = []
-    try {
-      dirs = readdirSync(hostRoot)
-    } catch {
-      dirs = []
-    }
-    for (const dirName of dirs) {
-      const digest = collectAgentDirDigest({
-        brokerRoot,
-        agentDir: join(hostRoot, dirName),
-        watermarkKey: dirName,
-        refPrefix: dirName,
-        evidencePrefix: `host:${dirName}`,
-        titlePrefix: `HostAgent ${dirName}`,
-        nowMs,
-        idleThresholdMs,
-        watermark,
-        sanitizeOpts,
-      })
-      if (digest !== null) out.push(digest)
-    }
-  }
+  const targets = listAgentReviewTargets(brokerRoot)
+  if (targets.length === 0) return []
 
-  const botsRoot = join(brokerRoot, 'state', 'bots')
-  if (existsSync(botsRoot)) {
-    let botDirs: string[] = []
-    try {
-      botDirs = readdirSync(botsRoot)
-    } catch {
-      botDirs = []
+  const out: SessionTelemetryDigest[] = []
+  for (const target of targets) {
+    const tPath = join(target.dirPath, 'transcript.jsonl')
+    const raw = readAllowedFileLimited(brokerRoot, tPath)
+    if (raw === null) continue
+    const lastSeq = watermark.hostTranscriptSeq[target.watermarkKey] ?? 0
+    const entries: Array<Record<string, unknown>> = []
+    let maxSeq = lastSeq
+    let latestAt = ''
+
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed.length === 0) continue
+      try {
+        const entry = JSON.parse(trimmed) as Record<string, unknown>
+        const seq = typeof entry.seq === 'number' ? entry.seq : 0
+        if (seq > maxSeq) maxSeq = seq
+        if (seq <= lastSeq) continue
+        if (typeof entry.at === 'string' && entry.at > latestAt) latestAt = entry.at
+        entries.push(entry)
+      } catch {
+        continue
+      }
     }
-    for (const botDir of botDirs) {
-      const digest = collectAgentDirDigest({
-        brokerRoot,
-        agentDir: join(botsRoot, botDir, 'agent', 'device-self'),
-        watermarkKey: `bot:${botDir}`,
-        refPrefix: `bot:${botDir}`,
-        evidencePrefix: `bot:${botDir}`,
-        titlePrefix: `ScenarioBot ${botDir}`,
-        nowMs,
-        idleThresholdMs,
-        watermark,
-        sanitizeOpts,
-      })
-      if (digest !== null) out.push(digest)
+    const cPath = join(target.dirPath, 'compressions.json')
+    const cRaw = readAllowedFileLimited(brokerRoot, cPath)
+    const compStats =
+      cRaw !== null
+        ? summarizeCompressionSpans(cRaw)
+        : { total: 0, micro: 0, deterministicFallback: 0 }
+
+    const memRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'memory.md'))
+    const memoryBytes = memRaw !== null ? Buffer.byteLength(memRaw.trim(), 'utf8') : 0
+
+    let metaLastSeq = maxSeq
+    const metaRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'meta.json'))
+    if (metaRaw !== null) {
+      try {
+        const parsedMeta = JSON.parse(metaRaw) as { lastSeq?: unknown }
+        if (typeof parsedMeta.lastSeq === 'number' && parsedMeta.lastSeq > metaLastSeq) {
+          metaLastSeq = parsedMeta.lastSeq
+        }
+      } catch {
+        // ignore invalid meta
+      }
     }
+
+    if (entries.length === 0 && (lastSeq > 0 || (compStats.total === 0 && metaLastSeq === 0))) {
+      continue
+    }
+
+    const latestMs = Date.parse(latestAt)
+    if (entries.length > 0 && Number.isFinite(latestMs) && nowMs - latestMs < idleThresholdMs) continue
+
+    const { metrics, snippets } = summarizeHostTranscriptEntries(entries, sanitizeOpts)
+    metrics.compressionSpanCount = compStats.total
+    metrics.microCompressionSpanCount = compStats.micro
+    metrics.dcpLlmFallbackCount = compStats.deterministicFallback
+    metrics.memoryBytes = memoryBytes
+    metrics.totalTranscriptSeq = metaLastSeq
+
+    const diagRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'cache-diagnostics.json'))
+    if (diagRaw !== null) {
+      try {
+        const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
+        if (diag !== null && diag.zeroCacheAlertCount > 0) {
+          snippets.push(
+            `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
+          )
+        }
+      } catch {
+        // ignore invalid diagnostics
+      }
+    }
+
+    watermark.hostTranscriptSeq[target.watermarkKey] = Math.max(
+      maxSeq,
+      compStats.total > 0 || metaLastSeq > 0 ? Math.max(1, metaLastSeq) : maxSeq,
+    )
+    out.push(
+      capDigestBytes<SessionTelemetryDigest>({
+        sourceKind: 'host_transcript',
+        refId:
+          entries.length > 0
+            ? `${target.refPrefix}:seq-${lastSeq + 1}-${maxSeq}`
+            : `${target.refPrefix}:compressions`,
+        evidenceRef:
+          entries.length > 0
+            ? `host:${target.refPrefix}:seq-${lastSeq + 1}-${maxSeq}`
+            : `host:${target.refPrefix}:compressions`,
+        title:
+          entries.length > 0
+            ? `${target.titlePrefix} (seq ${lastSeq + 1}..${maxSeq})`
+            : `${target.titlePrefix} (compressions)`,
+        updatedAt: latestAt || new Date(nowMs).toISOString(),
+        closed: false,
+        metrics,
+        snippets,
+      }),
+    )
   }
   return out
 }
