@@ -22,6 +22,7 @@ import {
 } from '../cron/gateRunner.js'
 import { extractProposalsFromText, type ParsedScoutProposal } from '../cron/scoutRunner.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
+import { evaluateFlowActionGuard } from './actionGuard.js'
 import { computeFlowFingerprint } from './attentionGate.js'
 
 export interface FlowDispatchTaskInput {
@@ -33,7 +34,16 @@ export interface FlowDispatchTaskInput {
   engine?: EngineName
   model?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+  /** 是否以受限只读分诊模式运行（受外部 Taint 污染时由引擎强制锁定）。 */
+  readonlyScout?: boolean
+  /** 当前运行是否携带外部不可信 Taint 污染标记。 */
+  tainted?: boolean
   flowRunId?: string
+}
+
+export interface FlowStepRuntimeGuard {
+  tainted?: boolean
+  guardBlocks?: string[]
 }
 
 export interface FlowSynthesizeResult {
@@ -310,10 +320,34 @@ export async function runFlowStep(
   prevById: ReadonlyMap<string, FlowStepResult>,
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
+  runtimeGuard?: FlowStepRuntimeGuard,
 ): Promise<{ result: FlowStepResult; synth?: FlowSynthesizeResult; proposals?: FlowStepProposal[] }> {
   const started = deps.now()
+  const tainted = runtimeGuard?.tainted === true
 
   if (step.kind === 'remote_check') {
+    if (tainted) {
+      const checkGuard = evaluateFlowActionGuard({
+        kind: 'shell_command',
+        command: step.command,
+        readonlyScout: true,
+        tainted: true,
+      })
+      if (!checkGuard.allowed) {
+        if (checkGuard.code !== undefined) {
+          runtimeGuard?.guardBlocks?.push(`${step.id}:${checkGuard.code}`)
+        }
+        return {
+          result: {
+            stepId: step.id,
+            kind: 'remote_check',
+            status: 'failed',
+            summary: checkGuard.reason ?? '受 Taint 污染上下文拦截高危命令',
+            durationMs: Math.max(0, deps.now() - started),
+          },
+        }
+      }
+    }
     const devices =
       'deviceId' in step.target
         ? [step.target.deviceId]
@@ -409,6 +443,12 @@ export async function runFlowStep(
       }
     }
 
+    const effectiveMode: 'readonly_scout' | 'worktree_task' =
+      tainted && step.mode === 'worktree_task' ? 'readonly_scout' : step.mode
+    if (tainted && step.mode === 'worktree_task') {
+      runtimeGuard?.guardBlocks?.push(`${step.id}:downgraded_worktree_to_readonly_scout`)
+    }
+
     const collectedProposals: FlowStepProposal[] = []
     const runOne = async (t: { deviceId: string; projectPath: string }) => {
       try {
@@ -420,7 +460,9 @@ export async function runFlowStep(
           prompt,
           engine: step.engine,
           ...(step.model !== undefined ? { model: step.model } : {}),
-          workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
+          workspaceMode: effectiveMode === 'worktree_task' ? 'worktree' : 'auto',
+          readonlyScout: effectiveMode === 'readonly_scout',
+          ...(tainted ? { tainted: true } : {}),
           flowRunId: runId,
         })
         if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {

@@ -139,6 +139,62 @@ export const flowApprovalModeSchema = z.enum(FLOW_APPROVAL_MODES)
 export const FLOW_PUBLIC_WRITE_MODES = ['disabled', 'draft_for_approval'] as const
 export type FlowPublicWriteMode = (typeof FLOW_PUBLIC_WRITE_MODES)[number]
 
+export const FLOW_PUBLIC_WRITE_ACTIONS = [
+  'issue_comment',
+  'add_labels',
+  'remove_labels',
+  'close_issue',
+] as const
+export type FlowPublicWriteAction = (typeof FLOW_PUBLIC_WRITE_ACTIONS)[number]
+export const flowPublicWriteActionSchema = z.enum(FLOW_PUBLIC_WRITE_ACTIONS)
+
+export const FLOW_PUBLIC_WRITE_DRAFT_STATUSES = [
+  'staged',
+  'approved',
+  'published',
+  'discarded',
+  'blocked',
+] as const
+export type FlowPublicWriteDraftStatus = (typeof FLOW_PUBLIC_WRITE_DRAFT_STATUSES)[number]
+export const flowPublicWriteDraftStatusSchema = z.enum(FLOW_PUBLIC_WRITE_DRAFT_STATUSES)
+
+export const flowPublicWriteTargetSchema = z
+  .object({
+    owner: nonEmptyStringSchema.max(128),
+    repo: nonEmptyStringSchema.max(128),
+    issueNumber: z.number().int().positive(),
+    accountId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+export type FlowPublicWriteTarget = z.infer<typeof flowPublicWriteTargetSchema>
+
+/**
+ * Magpie 风格 Staging Draft 公开写回草稿契约：
+ * 禁止 Flow 自动向外部平台发评论/贴标/关单，统一沉淀为草稿附着在 Proposal / 确认卡中，
+ * 仅在人工显式确认后由 Broker 确定性发出。
+ */
+export const flowPublicWriteDraftSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64),
+    platform: z.literal('github'),
+    action: flowPublicWriteActionSchema,
+    target: flowPublicWriteTargetSchema,
+    body: z.string().max(16_000).optional(),
+    labels: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+    status: flowPublicWriteDraftStatusSchema,
+    createdAt: timestampSchema,
+    approvedAt: timestampSchema.optional(),
+    approvedBy: nonEmptyStringSchema.max(128).optional(),
+    publishedAt: timestampSchema.optional(),
+    publishedUrl: z.string().max(512).optional(),
+    blockedReason: z.string().max(500).optional(),
+    sourceFlowId: nonEmptyStringSchema.max(64).optional(),
+    sourceRunId: nonEmptyStringSchema.max(64).optional(),
+    sourceProposalId: nonEmptyStringSchema.max(64).optional(),
+  })
+  .strict()
+export type FlowPublicWriteDraft = z.infer<typeof flowPublicWriteDraftSchema>
+
 export const flowApprovalPolicySchema = z
   .object({
     mode: flowApprovalModeSchema.default('manual'),

@@ -8,13 +8,13 @@ import {
   type FlowEventTrigger,
   type FlowRemoteCheckResponse,
   type FlowStepResult,
-  type FlowTrustTier,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
 
 import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
+import { evaluateFlowActionGuard } from './actionGuard.js'
 import { AttentionGateEvaluator } from './attentionGate.js'
 import {
   defaultSynthesizeFlow,
@@ -27,6 +27,11 @@ import {
   type FlowTaskCompletionResult,
 } from './stepRunner.js'
 import type { ScenarioFlowStore } from './store.js'
+import {
+  enforceAutoApproveDeliveryGuard,
+  isRunContextTainted,
+  type FlowTrustTriggerContext,
+} from './trustGuard.js'
 
 export type {
   FlowDispatchTaskInput,
@@ -35,12 +40,7 @@ export type {
   FlowTaskCompletionResult,
 } from './stepRunner.js'
 
-export interface FlowRunTriggerContext {
-  trustTier?: FlowTrustTier
-  taintSources?: string[]
-  guardBlocks?: string[]
-  downgradedReason?: string
-}
+export type FlowRunTriggerContext = FlowTrustTriggerContext
 
 export interface ScenarioFlowEngineDeps {
   selfDeviceId: string
@@ -351,6 +351,8 @@ export class ScenarioFlowEngine {
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
       const stepProposals: FlowStepProposal[] = []
+      const runtimeGuardBlocks: string[] = [...(triggerContext?.guardBlocks ?? [])]
+      const hasUntrustedTaint = isRunContextTainted(triggerContext)
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
@@ -367,6 +369,7 @@ export class ScenarioFlowEngine {
           prevById,
           stepResults,
           abortCtrl.signal,
+          { tainted: hasUntrustedTaint, guardBlocks: runtimeGuardBlocks },
         )
         stepResults.push(result)
         prevById.set(step.id, result)
@@ -376,7 +379,7 @@ export class ScenarioFlowEngine {
       }
 
       const finalSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
-      const allProposals: FlowStepProposal[] = [
+      const rawProposals: FlowStepProposal[] = [
         ...stepProposals,
         ...(finalSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
           title: p.title,
@@ -390,6 +393,21 @@ export class ScenarioFlowEngine {
           ...(p.projectPath !== undefined ? { projectPath: p.projectPath } : {}),
         })),
       ]
+      const allProposals: FlowStepProposal[] = rawProposals.map(p => {
+        if (p.applyAction === undefined) return p
+        const guardDecision = evaluateFlowActionGuard({
+          kind: 'proposal_apply_action',
+          applyAction: p.applyAction,
+          tainted: hasUntrustedTaint,
+          humanApproved: false,
+        })
+        if (!guardDecision.allowed) {
+          if (guardDecision.code !== undefined) runtimeGuardBlocks.push(guardDecision.code)
+          const { applyAction: _stripped, ...rest } = p
+          return rest
+        }
+        return p
+      })
       const hasProposals = allProposals.length > 0
       const gateDecision = this.attentionGate.evaluate({
         flowId: flow.id,
@@ -430,9 +448,7 @@ export class ScenarioFlowEngine {
         ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
           ? { taintSources: triggerContext.taintSources }
           : {}),
-        ...(triggerContext?.guardBlocks !== undefined && triggerContext.guardBlocks.length > 0
-          ? { guardBlocks: triggerContext.guardBlocks }
-          : {}),
+        ...(runtimeGuardBlocks.length > 0 ? { guardBlocks: [...new Set(runtimeGuardBlocks)] } : {}),
         ...(triggerContext?.downgradedReason !== undefined
           ? { downgradedReason: triggerContext.downgradedReason }
           : {}),
@@ -445,10 +461,6 @@ export class ScenarioFlowEngine {
         if (createdIds.length > 0) record.proposalIds = createdIds
 
         if (policy.mode === 'auto_if_trusted' && createdIds.length > 0) {
-          const hasUntrustedTaint =
-            (triggerContext?.taintSources?.length ?? 0) > 0 ||
-            triggerContext?.trustTier === 'T1' ||
-            triggerContext?.trustTier === 'T2'
           if (hasUntrustedTaint) {
             record.downgradedReason =
               record.downgradedReason ?? '触发上下文包含外部不可信来源（Taint），已确定性降级为人工审批'
@@ -457,18 +469,31 @@ export class ScenarioFlowEngine {
             const dayKey = new Date(finishedMs).toISOString().slice(0, 10)
             let usedToday = this.deps.store.getAutoDispatchCountToday(botId, flowId, dayKey)
             const autoDispatched: string[] = []
-            for (const proposalId of createdIds) {
+            for (let idx = 0; idx < createdIds.length; idx += 1) {
+              const proposalId = createdIds[idx]!
               if (usedToday >= maxPerDay) {
                 record.downgradedReason = `已达到每日自动派发上限（${maxPerDay}），剩余提案已降级为人工审批`
                 break
+              }
+              const matchedProposal = allProposals[idx]
+              const deliveryGuard = enforceAutoApproveDeliveryGuard({
+                affectedFiles: matchedProposal?.affectedFiles ?? [],
+                ...(policy.deliveryOverride !== undefined
+                  ? { deliveryOverride: policy.deliveryOverride }
+                  : {}),
+              })
+              if (deliveryGuard.highRisk) {
+                runtimeGuardBlocks.push('high_risk_path_downgraded_draft')
+                record.guardBlocks = [...new Set(runtimeGuardBlocks)]
+                record.downgradedReason = deliveryGuard.downgradedReason ?? record.downgradedReason
               }
               try {
                 await this.deps.autoApproveProposal({
                   bot,
                   flow,
                   proposalId,
-                  ...(policy.deliveryOverride !== undefined
-                    ? { deliveryOverride: policy.deliveryOverride }
+                  ...(deliveryGuard.effectiveDeliveryOverride !== undefined
+                    ? { deliveryOverride: deliveryGuard.effectiveDeliveryOverride }
                     : {}),
                 })
                 usedToday = this.deps.store.incrementAutoDispatchCount(botId, flowId, dayKey, 1)

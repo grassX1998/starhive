@@ -1,4 +1,19 @@
 export {
+  FLOW_BACKDOOR_TOOLS,
+  FLOW_MEMORY_MUTATION_TOOLS,
+  checkReadonlyScoutCommand,
+  evaluateFlowActionGuard,
+  executeApprovedPublicWriteDraft,
+  stagePublicWriteDraft,
+  type ExecutePublicWriteDraftResult,
+  type FlowActionGuardBlockCode,
+  type FlowActionGuardDecision,
+  type FlowActionGuardInput,
+  type PublicWriteHumanApproval,
+  type StagePublicWriteDraftInput,
+  type StagePublicWriteDraftResult,
+} from './actionGuard.js'
+export {
   AttentionGateEvaluator,
   computeFlowFingerprint,
   isWithinQuietHours,
@@ -28,6 +43,19 @@ export {
   type SessionReviewRunResult,
 } from './sessionReviewer.js'
 export { ScenarioFlowStore, UnifiedFlowStore } from './store.js'
+export {
+  classifyAuthorTrustTier,
+  enforceAutoApproveDeliveryGuard,
+  evaluateExternalTrustContext,
+  isAuthorTierAllowed,
+  isRunContextTainted,
+  type AutoApproveDeliveryGuardResult,
+  type ExternalActorIdentity,
+  type ExternalTrustEvaluation,
+  type ExternalTrustInput,
+  type FlowTaintLevel,
+  type FlowTrustTriggerContext,
+} from './trustGuard.js'
 export {
   DEFAULT_SPEC_LOOP_LOCK_TTL_MS,
   SpecLoopSingleFlightLock,

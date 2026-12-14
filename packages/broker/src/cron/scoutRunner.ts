@@ -19,6 +19,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
+import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { GateCheckResult } from './gateRunner.js'
 
 export interface ParsedScoutProposal {
@@ -134,14 +135,29 @@ export function buildScoutPrompt(input: {
     sections.push(`## 项目长期约束 (memory.md)\n${memory.trim()}`)
   }
   if (gate.recentChanges !== undefined && gate.recentChanges.length > 0) {
-    sections.push(`## 最近代码变更范围 (git log --stat)\n\`\`\`\n${gate.recentChanges}\n\`\`\``)
+    const fencedChanges = fenceUntrustedContent(gate.recentChanges, {
+      source: 'commit_message',
+      label: 'git log --stat',
+      maxChars: 8_000,
+    })
+    sections.push(`## 最近代码变更范围 (git log --stat)\n${fencedChanges}`)
   }
   if (gate.gateCommandOutput !== undefined && gate.gateCommandOutput.length > 0) {
-    sections.push(`## 预检命令输出\n\`\`\`\n${gate.gateCommandOutput}\n\`\`\``)
+    const fencedGateOutput = fenceUntrustedContent(gate.gateCommandOutput, {
+      source: 'gate_output',
+      label: 'preflight command',
+      maxChars: 8_000,
+    })
+    sections.push(`## 预检命令输出\n${fencedGateOutput}`)
   }
   if (gate.sessionReviewContext !== undefined && gate.sessionReviewContext.length > 0) {
+    const fencedTelemetry = fenceUntrustedContent(gate.sessionReviewContext, {
+      source: 'session_review',
+      label: 'telemetry',
+      maxChars: 12_000,
+    })
     sections.push(
-      `## SessionReviewer 增量高信号遥测与效果闭环\n${gate.sessionReviewContext}`,
+      `## SessionReviewer 增量高信号遥测与效果闭环\n${fencedTelemetry}`,
       `## SessionReviewer 归因与输出约束\n` +
         `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
         `2. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\`）与 \`applyAction\`（代码改造选 \`dispatch_task\`，规则/偏好沉淀选 \`append_memory\`）。\n` +

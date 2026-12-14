@@ -4,6 +4,7 @@ import {
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
+import { evaluateFlowActionGuard } from './actionGuard.js'
 import type { ScenarioFlowEngine } from './engine.js'
 import type { ScenarioFlowStore } from './store.js'
 
@@ -13,6 +14,8 @@ export interface BotFlowToolContext {
   engine: ScenarioFlowEngine
   /** 当前是否处于后台事件/定时轮次（Origin Gate：禁止直接写入含 shell command 的 Flow）。 */
   isEventTurn?: boolean
+  /** 当前上下文是否携带外部不可信 Taint 污染。 */
+  tainted?: boolean
 }
 
 export interface FlowDraftCardPayload {
@@ -90,6 +93,21 @@ export async function executeBotFlowTool(
   }
 
   if (toolName === 'draft_flow') {
+    const guard = evaluateFlowActionGuard({
+      kind: 'tool_call',
+      toolName,
+      args,
+      ...(ctx.isEventTurn !== undefined ? { isEventTurn: ctx.isEventTurn } : {}),
+      ...(ctx.tainted !== undefined ? { tainted: ctx.tainted } : {}),
+    })
+    if (!guard.allowed) {
+      return {
+        ok: false,
+        blockedByOriginGate: true,
+        guardCode: guard.code,
+        error: guard.reason ?? 'Flow 安全门禁已拦截该操作',
+      }
+    }
     const parsed = scenarioFlowUpsertInputSchema.parse({
       ...args,
       createdBy: args.createdBy ?? 'bot_conversation',
@@ -105,11 +123,21 @@ export async function executeBotFlowTool(
     return card
   }
 
-  if (ctx.isEventTurn === true && FLOW_WRITE_TOOLS.has(toolName)) {
+  const writeGuard = evaluateFlowActionGuard({
+    kind: 'tool_call',
+    toolName,
+    args,
+    ...(ctx.isEventTurn !== undefined ? { isEventTurn: ctx.isEventTurn } : {}),
+    ...(ctx.tainted !== undefined ? { tainted: ctx.tainted } : {}),
+  })
+  if (!writeGuard.allowed || (ctx.isEventTurn === true && FLOW_WRITE_TOOLS.has(toolName))) {
     return {
       ok: false,
       blockedByOriginGate: true,
-      error: `后台事件轮次禁止直接执行 Flow 写操作（${toolName}），请改用 draft_flow 生成预览卡等待用户确认。`,
+      ...(writeGuard.code !== undefined ? { guardCode: writeGuard.code } : {}),
+      error:
+        writeGuard.reason ??
+        `后台事件轮次禁止直接执行 Flow 写操作（${toolName}），请改用 draft_flow 生成预览卡等待用户确认。`,
     }
   }
 
