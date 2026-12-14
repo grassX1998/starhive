@@ -1,4 +1,66 @@
-import type { GitBranch, ScmProjectGetResponse } from '../../conn/types'
+import type {
+  ProjectDeliveryMode,
+  TaskDeliveryOverride,
+  TaskSetupStage,
+} from '@starhive/protocol'
+import type { GitBranch, ScmProjectGetResponse, TaskSetupProgress } from '../../conn/types'
+
+export type TaskDeliveryModeChoice = 'inherit' | ProjectDeliveryMode
+
+export function deliveryModeShortLabel(mode: ProjectDeliveryMode): string {
+  if (mode === 'autopilot') return '全自动直交'
+  if (mode === 'manual') return '仅手动'
+  return '提交前确认'
+}
+
+export function buildTaskDeliveryOverride(
+  mode: TaskDeliveryModeChoice,
+  forceDraft: boolean,
+): TaskDeliveryOverride | undefined {
+  if (mode === 'inherit' && !forceDraft) return undefined
+  return {
+    ...(mode !== 'inherit' ? { mode } : {}),
+    ...(forceDraft ? { draft: true } : {}),
+  }
+}
+
+export function buildFailedTaskSetupProgress(
+  current: TaskSetupProgress | null,
+  opId: string,
+  terminalPhase: 'failed' | 'cancelled',
+  fetchRemote: boolean,
+  message: string,
+): TaskSetupProgress {
+  if (current !== null && (current.phase === 'failed' || current.phase === 'cancelled')) {
+    return current
+  }
+  if (current !== null) {
+    return {
+      ...current,
+      phase: terminalPhase,
+      stages: current.stages.map((stage: TaskSetupStage) =>
+        stage.status === 'running' ? { ...stage, status: 'failed' } : stage,
+      ),
+      error: current.error ?? message,
+    }
+  }
+  return {
+    opId,
+    phase: terminalPhase,
+    stages: [
+      fetchRemote
+        ? { id: 'fetch', status: 'failed', detail: message }
+        : { id: 'fetch', status: 'skipped' },
+      fetchRemote
+        ? { id: 'checkout', status: 'pending' }
+        : { id: 'checkout', status: 'failed', detail: message },
+      { id: 'files', status: 'pending' },
+      { id: 'setup-script', status: 'skipped' },
+      { id: 'agent', status: 'pending' },
+    ],
+    error: message,
+  }
+}
 
 export function makeUniqueId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

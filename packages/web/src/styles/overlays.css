@@ -877,5 +877,63 @@ dd {
   flex-direction: column;
   gap: 3px;
 }
+.scm-mode-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+}
+.scm-mode-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scm-mode-btn:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+.scm-mode-btn.on {
+  background: color-mix(in srgb, var(--pri) 14%, var(--panel));
+  border-color: color-mix(in srgb, var(--pri) 45%, var(--line));
+  color: var(--pri);
+  font-weight: 600;
+}
+.scm-autopilot-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--pri) 26%, var(--line));
+  background: color-mix(in srgb, var(--pri) 4%, var(--bg));
+}
+.scm-builtin-risk-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warn, #f59e0b) 35%, var(--line));
+  background: color-mix(in srgb, var(--warn, #f59e0b) 8%, transparent);
+  color: var(--muted);
+  line-height: 1.45;
+}
+.scm-builtin-risk-hint svg.i {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn-tx, #f59e0b);
+}
 }
 

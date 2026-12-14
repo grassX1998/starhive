@@ -13,6 +13,7 @@ import { Icon } from '../../icons'
 import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
+import { TaskDeliveryPopover, type TaskDeliveryUpdatePayload } from './TaskDeliveryPopover'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
 import { TaskReviewSummaryCard } from './TaskReviewSummaryCard'
@@ -107,6 +108,7 @@ export function TaskContextBar({
   const [localMergeOpen, setLocalMergeOpen] = useState(false)
   const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
   const [updatingDelivery, setUpdatingDelivery] = useState(false)
+  const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
   const [reviewDismissed, setReviewDismissed] = useState(false)
 
   const onRemoteUpdatedRef = useRef(onRemoteUpdated)
@@ -120,6 +122,7 @@ export function TaskContextBar({
     setLocalMergeOpen(false)
     setNonGitChangesOpen(false)
     setChecking(false)
+    setEmergencyConfirmOpen(false)
     setReviewDismissed(false)
   }, [chat.chatId])
 
@@ -305,6 +308,14 @@ export function TaskContextBar({
   const showCiPill = ci !== undefined && (ci.state !== 'none' || ci.total > 0)
   const showDeliveryPill =
     !cleaned && pr !== undefined && pr.state === 'open' && !pr.draft
+  const isDeliveryAutopilotActive =
+    showDeliveryPill &&
+    delivery !== undefined &&
+    (delivery.phase === 'watching' ||
+      delivery.phase === 'fixing_ci' ||
+      delivery.phase === 'resolving_conflict' ||
+      delivery.phase === 'merging')
+  const isDeliveryPaused = showDeliveryPill && delivery?.phase === 'paused'
   const waitingAutoMergeCi = !cleaned && !isLocalGitOnly && isAutoMergeWaitingCi(remoteStatus)
   const hasPendingChanges =
     !cleaned &&
@@ -325,7 +336,8 @@ export function TaskContextBar({
         (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)))
 
   const updateDelivery = async (
-    body: Omit<Parameters<NonNullable<UiConnection['scm']>['taskDeliveryUpdate']>[1], 'chatId'>,
+    body: TaskDeliveryUpdatePayload,
+    toastMessage?: string,
   ): Promise<void> => {
     if (connection?.scm === undefined || !connectionOpen || !deviceOnline) return
     setUpdatingDelivery(true)
@@ -338,7 +350,7 @@ export function TaskContextBar({
         setRemoteOverride(res.remoteStatus)
         onRemoteUpdatedRef.current?.(res.remoteStatus)
       }
-      onNotice?.(TASK_CI_UI.deliveryUpdatedToast)
+      onNotice?.(toastMessage ?? TASK_CI_UI.deliveryUpdatedToast)
     } catch (error) {
       onNotice?.(error instanceof Error ? error.message : '更新交付托管失败')
     } finally {
@@ -454,6 +466,61 @@ export function TaskContextBar({
         </div>
 
         <div className="task-ctx-acts">
+          {isDeliveryAutopilotActive ? (
+            emergencyConfirmOpen ? (
+              <span className="task-emergency-confirm" data-testid="task-emergency-stop-confirm-group">
+                <button
+                  type="button"
+                  className="btn sm task-emergency-stop-btn on"
+                  disabled={!connectionOpen || !deviceOnline || updatingDelivery}
+                  data-testid="task-emergency-stop-confirm"
+                  onClick={() => {
+                    setEmergencyConfirmOpen(false)
+                    void updateDelivery(
+                      { action: 'pause', reason: TASK_CI_UI.deliveryEmergencyStopReason },
+                      TASK_CI_UI.deliveryEmergencyStoppedToast,
+                    )
+                  }}
+                >
+                  <Icon name="stop" />
+                  {TASK_CI_UI.deliveryEmergencyStopConfirm}
+                </button>
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={updatingDelivery}
+                  data-testid="task-emergency-stop-cancel"
+                  onClick={() => setEmergencyConfirmOpen(false)}
+                >
+                  {TASK_CI_UI.deliveryEmergencyStopCancel}
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="btn sm task-emergency-stop-btn"
+                title={TASK_CI_UI.deliveryEmergencyStopTitle}
+                disabled={!connectionOpen || !deviceOnline || updatingDelivery}
+                data-testid="task-emergency-stop-btn"
+                onClick={() => setEmergencyConfirmOpen(true)}
+              >
+                <Icon name="stop" />
+                {TASK_CI_UI.deliveryEmergencyStopBtn}
+              </button>
+            )
+          ) : isDeliveryPaused ? (
+            <button
+              type="button"
+              className="btn sm pri"
+              disabled={!connectionOpen || !deviceOnline || updatingDelivery}
+              data-testid="task-delivery-resume-btn"
+              onClick={() =>
+                void updateDelivery({ action: 'resume' }, TASK_CI_UI.deliveryResumedToast)
+              }
+            >
+              {TASK_CI_UI.deliveryResumeBtn}
+            </button>
+          ) : null}
           {canLocalMerge ? (
             <button
               type="button"
@@ -530,84 +597,12 @@ export function TaskContextBar({
       ) : null}
 
       {deliveryOpen && showDeliveryPill ? (
-        <div className="task-checks-pop task-delivery-pop" role="dialog" aria-label={TASK_CI_UI.deliveryPopoverTitle}>
-          <div className="task-checks-head">
-            <span>{TASK_CI_UI.deliveryPopoverTitle}</span>
-            <button type="button" className="ib" aria-label="关闭" onClick={() => setDeliveryOpen(false)}>
-              <Icon name="x" />
-            </button>
-          </div>
-          {delivery?.pausedReason !== undefined ? (
-            <div className="note warn small">{delivery.pausedReason}</div>
-          ) : null}
-          <div className="task-delivery-toggles">
-            <label className="scm-check">
-              <input
-                type="checkbox"
-                disabled={updatingDelivery}
-                checked={delivery?.policy.autoMerge === true}
-                onChange={event =>
-                  void updateDelivery({
-                    action: 'configure',
-                    autoMerge: event.target.checked,
-                  })
-                }
-              />
-              <span className="small">{TASK_CI_UI.deliveryAutoMergeToggle}</span>
-            </label>
-            <label className="scm-check">
-              <input
-                type="checkbox"
-                disabled={updatingDelivery}
-                checked={delivery?.policy.autoFixCi === true}
-                onChange={event =>
-                  void updateDelivery({
-                    action: 'configure',
-                    autoFixCi: event.target.checked,
-                  })
-                }
-              />
-              <span className="small">{TASK_CI_UI.deliveryAutoFixCiToggle}</span>
-            </label>
-            <label className="scm-check">
-              <input
-                type="checkbox"
-                disabled={updatingDelivery}
-                checked={delivery?.policy.autoResolveConflict === true}
-                onChange={event =>
-                  void updateDelivery({
-                    action: 'configure',
-                    autoResolveConflict: event.target.checked,
-                  })
-                }
-              />
-              <span className="small">{TASK_CI_UI.deliveryAutoResolveConflictToggle}</span>
-            </label>
-          </div>
-          {delivery !== undefined && delivery.phase !== 'off' ? (
-            <div className="task-delivery-foot">
-              {delivery.phase === 'paused' ? (
-                <button
-                  type="button"
-                  className="btn sm pri"
-                  disabled={updatingDelivery}
-                  onClick={() => void updateDelivery({ action: 'resume' })}
-                >
-                  {TASK_CI_UI.deliveryResumeBtn}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={updatingDelivery}
-                  onClick={() => void updateDelivery({ action: 'pause' })}
-                >
-                  {TASK_CI_UI.deliveryPauseBtn}
-                </button>
-              )}
-            </div>
-          ) : null}
-        </div>
+        <TaskDeliveryPopover
+          delivery={delivery}
+          updating={updatingDelivery}
+          onUpdate={updateDelivery}
+          onClose={() => setDeliveryOpen(false)}
+        />
       ) : null}
 
       {localMergeOpen ? (

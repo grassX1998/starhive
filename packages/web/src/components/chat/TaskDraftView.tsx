@@ -1,11 +1,12 @@
 import {
   formatInplaceLockedMessage,
   parseInplaceLockedError,
+  resolveEffectiveDeliveryPolicy,
   type ChatEngine,
   type DeviceSummary,
+  type ProjectDeliveryMode,
   type ProjectInspectResponse,
   type TaskEmptyRepoStrategy,
-  type TaskSetupStage,
   type TaskWorkspaceMode,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
@@ -17,7 +18,14 @@ import { Icon } from '../../icons'
 import { engineState, engineStateHint, pickerEngines, readLastEngine, writeLastEngine } from './chatCache'
 import { imagesFromClipboard, useChatImages } from './chatImages'
 import { ComposerAttachments } from './ComposerAttachments'
-import { makeUniqueId, resolveBaseBranchOptions } from './taskDraftHelpers'
+import {
+  buildFailedTaskSetupProgress,
+  buildTaskDeliveryOverride,
+  deliveryModeShortLabel,
+  makeUniqueId,
+  resolveBaseBranchOptions,
+  type TaskDeliveryModeChoice,
+} from './taskDraftHelpers'
 import { TaskDraftWorkspaceSection } from './TaskDraftWorkspaceSection'
 import { WorktreeSetupCard } from './WorktreeSetupCard'
 
@@ -63,6 +71,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
   const [emptyRepoStrategy, setEmptyRepoStrategy] = useState<TaskEmptyRepoStrategy>('init-commit')
   const [nonGitMode, setNonGitMode] = useState<TaskWorkspaceMode>('inplace')
   const [allowSharedInplace, setAllowSharedInplace] = useState(false)
+  const [projectDeliveryMode, setProjectDeliveryMode] = useState<ProjectDeliveryMode>('prompt')
+  const [deliveryModeOverride, setDeliveryModeOverride] = useState<TaskDeliveryModeChoice>('inherit')
+  const [forceDraftPr, setForceDraftPr] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [draftImageScope] = useState(() => `draft-${makeUniqueId()}`)
@@ -113,6 +124,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         projectInfoPromise,
       ])
       if (cancelled) return
+      setProjectDeliveryMode(resolveEffectiveDeliveryPolicy(projectInfo?.config.deliveryDefaults).mode)
 
       if (inspected !== null) {
         setInspect(inspected)
@@ -279,6 +291,10 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
             : 'inplace'
           : 'worktree'
       const needsGitRef = effectiveWsMode === 'worktree'
+      const deliveryOverride =
+        vcsKind === 'git-remote'
+          ? buildTaskDeliveryOverride(deliveryModeOverride, forceDraftPr)
+          : undefined
       const created = await connection.createTask(deviceId, {
         opId,
         projectPath,
@@ -290,6 +306,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         ...(needsGitRef && customBranch !== '' ? { branch: customBranch } : {}),
         ...(needsGitRef ? { fetchRemote: vcsKind === 'git-remote' ? fetchRemote : false } : {}),
         ...(customSetup !== '' ? { setupCommand: customSetup } : {}),
+        ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
         initialInput: {
           clientMessageId,
           text: trimmedPrompt,
@@ -333,37 +350,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         const message = error instanceof Error ? error.message : TASK_UI.setupFailedTitle
         const terminalPhase = cancelling ? 'cancelled' : 'failed'
         setErrorMsg(message)
-        setProgress(current => {
-          if (current !== null && (current.phase === 'failed' || current.phase === 'cancelled')) {
-            return current
-          }
-          if (current !== null) {
-            return {
-              ...current,
-              phase: terminalPhase,
-              stages: current.stages.map((stage: TaskSetupStage) =>
-                stage.status === 'running' ? { ...stage, status: 'failed' } : stage,
-              ),
-              error: current.error ?? message,
-            }
-          }
-          return {
-            opId,
-            phase: terminalPhase,
-            stages: [
-              fetchRemote
-                ? { id: 'fetch', status: 'failed', detail: message }
-                : { id: 'fetch', status: 'skipped' },
-              fetchRemote
-                ? { id: 'checkout', status: 'pending' }
-                : { id: 'checkout', status: 'failed', detail: message },
-              { id: 'files', status: 'pending' },
-              { id: 'setup-script', status: 'skipped' },
-              { id: 'agent', status: 'pending' },
-            ],
-            error: message,
-          }
-        })
+        setProgress(current =>
+          buildFailedTaskSetupProgress(current, opId, terminalPhase, fetchRemote, message),
+        )
       }
     } finally {
       setBusy(false)
@@ -395,12 +384,16 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
     void connection.cancelTaskSetup(deviceId, activeOpId).catch(() => setCancelling(false))
   }
 
+  const deliveryOverrideHint =
+    (inspect?.vcsKind ?? 'git-remote') === 'git-remote'
+      ? `${deliveryModeOverride !== 'inherit' ? ` · ${deliveryModeShortLabel(deliveryModeOverride)}` : ''}${forceDraftPr ? ' · 强制 Draft' : ''}`
+      : ''
   const advancedSummary =
     inspect?.vcsKind === 'non-git'
       ? nonGitMode === 'copy'
         ? '副本隔离'
         : '主目录执行'
-      : `基于 ${baseRef}${branchName.trim() !== '' ? ` · ${branchName.trim()}` : ''}${setupCommand.trim() !== '' ? ' · 含初始化脚本' : ''}`
+      : `基于 ${baseRef}${branchName.trim() !== '' ? ` · ${branchName.trim()}` : ''}${setupCommand.trim() !== '' ? ' · 含初始化脚本' : ''}${deliveryOverrideHint}`
 
   return (
     <div className="task-draft" aria-label={TASK_UI.draftTitle} onPaste={handlePaste}>
@@ -585,6 +578,11 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
               onNonGitModeChange={setNonGitMode}
               allowSharedInplace={allowSharedInplace}
               onAllowSharedInplaceChange={setAllowSharedInplace}
+              projectDeliveryMode={projectDeliveryMode}
+              deliveryModeOverride={deliveryModeOverride}
+              onDeliveryModeOverrideChange={setDeliveryModeOverride}
+              forceDraftPr={forceDraftPr}
+              onForceDraftPrChange={setForceDraftPr}
               formLocked={formLocked}
               showAdvancedFields={advancedOpen}
               {...(onOpenTask !== undefined ? { onOpenTask } : {})}

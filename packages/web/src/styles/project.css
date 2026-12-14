@@ -1361,6 +1361,29 @@
   justify-content: flex-end;
   gap: 6px;
 }
+.btn.task-emergency-stop-btn {
+  border-color: color-mix(in srgb, var(--err) 45%, var(--line));
+  background: color-mix(in srgb, var(--err) 10%, var(--bar));
+  color: var(--err);
+}
+.btn.task-emergency-stop-btn:hover:not(:disabled) {
+  border-color: var(--err);
+  background: color-mix(in srgb, var(--err) 18%, var(--bar));
+}
+.btn.task-emergency-stop-btn.on,
+.btn.task-emergency-stop-btn.on:hover:not(:disabled) {
+  border-color: var(--err);
+  background: var(--err);
+  color: #fff;
+}
+.btn.task-emergency-stop-btn.on:hover:not(:disabled) {
+  filter: brightness(0.92);
+}
+.task-emergency-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .cbubble.autopilot {
   border: 1px dashed color-mix(in srgb, var(--pri) 45%, var(--line));
   background: color-mix(in srgb, var(--pri) 8%, var(--bar));

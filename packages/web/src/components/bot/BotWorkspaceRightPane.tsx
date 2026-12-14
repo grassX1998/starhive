@@ -79,6 +79,7 @@ export interface BotWorkspaceRightPaneProps {
   onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
   onEditBot?: () => void
   onCreateBot?: () => void
   onOpenSettings?: () => void
@@ -266,6 +267,9 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   : {})}
                 {...(props.onArchiveTask !== undefined
                   ? { onArchiveTask: props.onArchiveTask }
+                  : {})}
+                {...(props.onBatchPauseDelivery !== undefined
+                  ? { onBatchPauseDelivery: props.onBatchPauseDelivery }
                   : {})}
                 footer={overlapHintNode}
               />
