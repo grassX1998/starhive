@@ -563,14 +563,23 @@ describe('HostCanvasTaskPreview', () => {
     expect(screen.queryByText('暂无计划步骤')).toBeNull()
     expect(screen.getByTestId('mission-progress-bar')).toBeTruthy()
     expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
-    expect(screen.getByText('分阶段完成协议、后端与前端发布')).toBeTruthy()
 
-    // 点击阶段关联子任务触发原地预览回调
+    // 点击阶段节点打开右侧详情抽屉，并自动互斥隐藏右侧状态侧栏以避免挤压画布
+    fireEvent.click(screen.getByTestId('mission-stage-s1'))
+    expect(screen.getByTestId('mission-stage-drawer')).toBeTruthy()
+    expect(screen.queryByTestId('host-mission-status-sidebar')).toBeNull()
+
+    // 在抽屉内点击阶段关联子任务触发原地预览回调
     fireEvent.click(screen.getByTestId('mission-stage-open-task-s1'))
     expect(onPreviewStageTask).toHaveBeenCalledWith({
       chatId: 'stagechat001',
       projectPath: '/workspace/starhive',
     })
+
+    // 关闭详情抽屉后自动恢复右侧状态侧栏
+    fireEvent.click(screen.getByTestId('mission-drawer-close'))
+    expect(screen.queryByTestId('mission-stage-drawer')).toBeNull()
+    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
 
     // 点击暂停控制按钮调用 missionControl 并同步状态
     fireEvent.click(screen.getByTestId('mission-btn-pause'))

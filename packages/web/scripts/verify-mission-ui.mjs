@@ -114,9 +114,17 @@ async function main() {
           status: 'merged',
           advanceOn: 'pr_merged',
           chatId: 'taskstage001',
-          artifacts: { branch: 'task/s1', prNumber: 247, prState: 'merged' },
-          summary: 'PR #247 已合入 master',
+          artifacts: {
+            branch: 'task/s1',
+            prNumber: 247,
+            prUrl: 'https://github.com/example/starhive/pull/247',
+            prState: 'merged',
+            changedFiles: ['packages/protocol/src/mission.ts'],
+          },
+          summary: '已完成 **协议底座** 冻结并合入 PR #247。',
           failureCount: 0,
+          startedAt: '2026-12-14T11:30:00.000Z',
+          completedAt: '2026-12-14T11:44:20.000Z',
           updatedAt: ISO_NOW,
         },
         {
@@ -128,8 +136,32 @@ async function main() {
           status: 'failed',
           advanceOn: 'pr_merged',
           chatId: 'taskstage002',
+          artifacts: {
+            branch: 'task/s2',
+            prNumber: 248,
+            prUrl: 'https://github.com/example/starhive/pull/248',
+            prState: 'open',
+            prDraft: true,
+          },
           errorReason: 'CI 单测未通过',
           failureCount: 2,
+          startedAt: '2026-12-14T11:45:00.000Z',
+          completedAt: '2026-12-14T11:56:10.000Z',
+          updatedAt: ISO_NOW,
+        },
+        {
+          id: 's2b',
+          title: '阶段2B：实时遥测与指标',
+          prompt: '接入遥测',
+          projectPath: PROJECT.path,
+          dependsOn: ['s1'],
+          status: 'running',
+          advanceOn: 'completed',
+          chatId: 'taskstage002b',
+          artifacts: { branch: 'task/s2b' },
+          summary: '正在补充阶段耗时与失败熔断指标。',
+          failureCount: 0,
+          startedAt: '2026-12-14T11:50:00.000Z',
           updatedAt: ISO_NOW,
         },
         {
@@ -137,7 +169,7 @@ async function main() {
           title: '阶段3：联调验收',
           prompt: '端到端联调',
           projectPath: PROJECT.path,
-          dependsOn: ['s2'],
+          dependsOn: ['s2', 's2b'],
           status: 'pending',
           advanceOn: 'completed',
           failureCount: 0,
@@ -160,8 +192,8 @@ async function main() {
       activeChildCount: 0,
       autoAdvanceEnabled: true,
       doneStages: 1,
-      totalStages: 3,
-      runningStages: 0,
+      totalStages: 4,
+      runningStages: 1,
       failedStages: 1,
       pausedStages: 0,
       waitingReason: '阶段「前端 UI」连续失败 2 次',
@@ -214,8 +246,24 @@ async function main() {
       lastSeq: 1,
       title: '阶段1：协议与底座',
       kind: 'task',
+      archived: true,
       projectPath: PROJECT.path,
       worktree: { path: '/tmp/wt-s1', branch: 'task/s1', baseBranch: 'master', managed: true },
+    },
+    {
+      chatId: 'taskstage002',
+      engine: 'claude',
+      cwd: PROJECT.path,
+      mode: 'default',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      createdAt: ISO_NOW,
+      updatedAt: ISO_NOW,
+      lastSeq: 1,
+      title: '阶段2：前端 UI',
+      kind: 'task',
+      projectPath: PROJECT.path,
+      worktree: { path: '/tmp/wt-s2', branch: 'task/s2', baseBranch: 'master', managed: true },
     },
   ]
 
@@ -521,29 +569,73 @@ async function main() {
     const sidebarBadge = page.getByTestId('sidebar-mission-badge-mission00001')
     await sidebarBadge.waitFor({ timeout: 10000 })
     assert(
-      (await sidebarBadge.textContent())?.includes('Mission 失败 1/3'),
+      (await sidebarBadge.textContent())?.includes('Mission 失败 1/4'),
       `侧栏徽标文案不符: ${await sidebarBadge.textContent()}`,
     )
     await sidebarBadge.click()
 
-    // 2. 验证 MissionBoard 阶段 DAG 拓扑、暂停原因、关联 Task 与 Trigger 列表
+    // 2. 验证横向 DAG 依赖推进图、贝塞尔连线、Hover 链路高亮与详情抽屉
     await page.getByTestId('mission-board').waitFor({ timeout: 10000 })
     await page.getByTestId('mission-dag-layer-0').waitFor()
     await page.getByTestId('mission-dag-layer-1').waitFor()
     await page.getByTestId('mission-dag-layer-2').waitFor()
+    await page.getByTestId('mission-dag-edge-s1->s2').waitFor()
+    await page.getByTestId('mission-dag-edge-s2->s3').waitFor()
     assert(
       (await page.getByTestId('mission-paused-reason').textContent())?.includes('熔断暂停'),
       '应展示暂停/熔断原因',
     )
+
+    // Hover 阶段 s2 验证全链路高亮 + 无关节点 s2b 弱化
+    await page.getByTestId('mission-stage-s2').hover()
+    await page.getByTestId('mission-dag-chain-hint').waitFor()
     assert(
-      (await page.getByTestId('mission-linked-tasks').textContent())?.includes('taskstage001'),
-      '应展示关联执行任务',
+      (await page.getByTestId('mission-stage-s2b').getAttribute('data-dimmed')) === 'true',
+      'Hover s2 时无关并行节点 s2b 应弱化',
+    )
+    await maybeShot(page, 'e2e-mission-dag-light.png')
+
+    // 点击已归档阶段 s1 打开详情抽屉，验证不跳转草稿页且可展开归档详情 / 直达 PR
+    await page.getByTestId('mission-stage-s1').click()
+    await page.getByTestId('mission-stage-drawer').waitFor()
+    assert(
+      (await page.getByTestId('mission-drawer-subtask-state').textContent()) === '已归档',
+      '已归档子任务应标注为已归档',
+    )
+    await page.getByTestId('mission-stage-archived-detail-btn-s1').click()
+    await page.getByTestId('mission-drawer-archived-history').waitFor()
+    await maybeShot(page, 'e2e-mission-drawer-light.png')
+
+    // 切换暗色主题（走真实应用暗色偏好）并截图验证暗色适配
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.evaluate(() => {
+      localStorage.setItem('starhive.theme', 'dark')
+      document.documentElement.removeAttribute('style')
+      document.documentElement.setAttribute('data-scheme', 'dark')
+    })
+    await maybeShot(page, 'e2e-mission-drawer-dark.png')
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.evaluate(() => {
+      localStorage.setItem('starhive.theme', 'light')
+      document.documentElement.setAttribute('data-scheme', 'light')
+    })
+    await page.getByTestId('mission-drawer-close').click()
+
+    // 展开底部折叠编排详情，验证关联任务与触发器
+    await page.getByTestId('mission-details-toggle').click()
+    assert(
+      (await page.getByTestId('mission-linked-tasks').textContent())?.includes('taskstage002'),
+      '应展示活跃关联执行任务 taskstage002',
+    )
+    assert(
+      (await page.getByTestId('mission-linked-tasks').textContent())?.includes('已归档'),
+      '应标注已归档子任务',
     )
     assert(
       (await page.getByTestId('mission-linked-triggers').textContent())?.includes('监听 s2 PR 合并'),
       '应展示关联触发器',
     )
-    await maybeShot(page, 'e2e-mission-board-paused.png')
+    await page.getByTestId('mission-details-toggle').click()
 
     // 3. 点击「从失败阶段续跑」
     const resumeBtn = page.getByTestId('mission-btn-resume')
@@ -591,7 +683,23 @@ async function main() {
     )
     await maybeShot(page, 'e2e-mission-modal-topology.png')
 
-    // 6. 在弹窗内点击阶段1关联子任务 -> 下钻预览子任务 -> 点击「← 返回 Mission」回到拓扑
+    // 宽屏弹窗内切换暗色模式并打开抽屉，验证暗色主题与侧栏互斥
+    await modal.getByTestId('mission-stage-s1').click()
+    await modal.getByTestId('mission-stage-drawer').waitFor({ timeout: 10000 })
+    assert(
+      (await modal.getByTestId('host-mission-status-sidebar').count()) === 0,
+      '打开节点详情抽屉时应互斥隐藏右侧状态侧栏',
+    )
+    await page.emulateMedia({ colorScheme: 'dark' })
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('style')
+      document.documentElement.setAttribute('data-scheme', 'dark')
+    })
+    await maybeShot(page, 'e2e-mission-modal-dark-drawer.png')
+    await page.emulateMedia({ colorScheme: 'light' })
+    await page.evaluate(() => document.documentElement.setAttribute('data-scheme', 'light'))
+
+    // 6. 在弹窗抽屉内点击打开关联子任务下钻预览 -> 点击「← 返回 Mission」回到拓扑
     await modal.getByTestId('mission-stage-open-task-s1').click()
     await modal.getByTestId('bot-subtask-back-mission-btn').waitFor({ timeout: 10000 })
     await modal.getByTestId('bot-subtask-back-mission-btn').click()
