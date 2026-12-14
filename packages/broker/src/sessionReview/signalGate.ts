@@ -15,6 +15,7 @@ export type ReviewSignalKind =
   | 'context_pressure'
   | 'useless_wakeup'
   | 'stale_decision_nag'
+  | 'orphan_task_error_wakeup'
   | 'cron_approval_blocked'
   | 'redacted_pollution'
 
@@ -45,6 +46,7 @@ export interface SessionTelemetryMetrics {
   microCompressionSpanCount?: number
   dcpLlmFallbackCount?: number
   staleDecisionNagCount?: number
+  orphanTaskErrorWakeupCount?: number
   memoryBytes?: number
   totalTranscriptSeq?: number
   cronApprovalBlockedCount?: number
@@ -288,6 +290,18 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     })
   }
 
+  const orphanErrorWakeupCount = m.orphanTaskErrorWakeupCount ?? 0
+  if (orphanErrorWakeupCount >= 1) {
+    const severity: ProposalSeverity = orphanErrorWakeupCount >= 2 ? 'high' : 'medium'
+    signals.push({
+      kind: 'orphan_task_error_wakeup',
+      category: 'ux_attention',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, orphanErrorWakeupCount * 8),
+      detail: `检测到孤儿/无效 task.error 唤醒 ${orphanErrorWakeupCount} 次`,
+    })
+  }
+
   if (
     m.totalTranscriptSeq !== undefined &&
     m.totalTranscriptSeq >= MEMORY_UNDERUTILIZED_MIN_SEQ &&
@@ -371,7 +385,7 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
         'redacted_pollution',
       ]
     case 'ux_attention':
-      return ['useless_wakeup', 'stale_decision_nag', 'cron_approval_blocked']
+      return ['useless_wakeup', 'stale_decision_nag', 'orphan_task_error_wakeup', 'cron_approval_blocked']
     default:
       return [
         'error_or_crash',
@@ -386,6 +400,7 @@ export function signalKindsForCategory(category: string): readonly ReviewSignalK
         'context_pressure',
         'useless_wakeup',
         'stale_decision_nag',
+        'orphan_task_error_wakeup',
         'cron_approval_blocked',
         'redacted_pollution',
       ]
