@@ -5,11 +5,12 @@ import {
   type MissionPhase,
   type MissionProgress,
   type MissionStageStatus,
-  type TaskTriggerRecord,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { TaskTriggerCard } from '../hostAgent/TaskTriggerCard'
+import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
 import styles from './MissionBoard.module.css'
 import { MissionDagGraph } from './MissionDagGraph'
 import { computeMissionStageLevels } from './missionDagLayout'
@@ -138,19 +139,6 @@ function stageStatusPillClass(status: MissionStageStatus): string {
   }
 }
 
-function describeTrigger(t: TaskTriggerRecord): string {
-  if (t.when.kind === 'timer') {
-    return `定时触发 · 动作 ${t.then.kind}`
-  }
-  if (t.when.kind === 'task_event') {
-    return `监听 ${t.when.target.chatId} (${t.when.on.join('/')}) → ${t.then.kind}`
-  }
-  if (t.when.kind === 'task_barrier') {
-    return `汇聚 ${t.when.targets.length} 个任务 (${t.when.mode}) → ${t.then.kind}`
-  }
-  return `版本监听 (${t.when.kind}) → ${t.then.kind}`
-}
-
 export function MissionBoard({
   connection,
   connectionOpen,
@@ -257,7 +245,32 @@ export function MissionBoard({
     [stages, selectedStageId],
   )
   const linkedStageTasks = useMemo(() => stages.filter(s => s.chatId !== undefined), [stages])
+  const stageTaskTitles = useMemo(() => buildTriggerTaskTitleMap(stages), [stages])
   const triggers = data?.triggers ?? []
+
+  const handleOpenTriggerTask = (targetChatId: string, targetDeviceId?: string): void => {
+    const stage = stages.find(s => s.chatId === targetChatId)
+    const isArchived = activeChatIds !== undefined && !activeChatIds.has(targetChatId)
+    if (isArchived && !allowArchivedStageOpen) {
+      if (stage !== undefined) {
+        setSelectedStageId(stage.id)
+        onNotice?.('该子任务已归档，已在右侧展开阶段详情')
+      } else {
+        onNotice?.('该目标任务已归档，无法直接进入活跃会话')
+      }
+      return
+    }
+    if (stage !== undefined && onOpenStageTask !== undefined) {
+      const resolvedDeviceId = targetDeviceId ?? stage.deviceId
+      onOpenStageTask({
+        chatId: targetChatId,
+        projectPath: stage.projectPath,
+        ...(resolvedDeviceId !== undefined ? { deviceId: resolvedDeviceId } : {}),
+      })
+      return
+    }
+    onNotice?.('未找到该触发器关联的活跃任务')
+  }
 
   if (loading && data === null) {
     return (
@@ -547,16 +560,13 @@ export function MissionBoard({
               ) : (
                 <div className={styles.list} data-testid="mission-linked-triggers">
                   {triggers.map(trigger => (
-                    <div key={trigger.id} className={styles.listRow}>
-                      <div className={styles.listMain}>
-                        <strong>{trigger.name}</strong>
-                        <span className={styles.pill}>{trigger.status}</span>
-                        <span>{describeTrigger(trigger)}</span>
-                      </div>
-                      <span className={styles.pill}>
-                        {trigger.firedAt ? '已触发' : trigger.status}
-                      </span>
-                    </div>
+                    <TaskTriggerCard
+                      key={trigger.id}
+                      trigger={trigger}
+                      variant="inline"
+                      taskTitles={stageTaskTitles}
+                      onOpenTask={handleOpenTriggerTask}
+                    />
                   ))}
                 </div>
               )}

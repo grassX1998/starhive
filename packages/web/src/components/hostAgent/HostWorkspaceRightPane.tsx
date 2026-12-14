@@ -7,7 +7,7 @@ import type {
   HostAgentScope,
   HostAgentTaskDigest,
 } from '@starhive/protocol'
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
@@ -21,6 +21,8 @@ import { HostGovernancePanel } from './HostGovernancePanel'
 import type { HostDeviceOperations } from './HostOverviewPanel'
 import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostWorkspace.module.css'
+import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
+import { TaskTriggerPanelCard } from './TaskTriggerSection'
 import type { HostAgentSessionState } from './useHostAgentSession'
 
 export type HostSideTab = 'control' | 'governance' | 'files' | 'scm'
@@ -221,6 +223,29 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     [conn, props.deviceId],
   )
 
+  const triggerTaskTitles = useMemo(
+    () =>
+      buildTriggerTaskTitleMap([
+        ...(props.deviceChats ?? []).map(c => ({ chatId: c.chatId, title: c.title })),
+        ...tasks,
+      ]),
+    [props.deviceChats, tasks],
+  )
+
+  const handleOpenTriggerTask = (chatId: string, targetDeviceId?: string): void => {
+    if (tasks.some(t => t.chatId === chatId)) {
+      openCanvasView(`task:${chatId}`)
+      return
+    }
+    const activeChat = props.deviceChats?.find(c => c.chatId === chatId && c.archived !== true)
+    if (activeChat !== undefined) {
+      if (targetDeviceId !== undefined) props.onEnterTask(chatId, activeChat.cwd, targetDeviceId)
+      else props.onEnterTask(chatId, activeChat.cwd)
+      return
+    }
+    props.onToast('该目标任务已归档或不在当前活跃列表中')
+  }
+
   return (
     <div className={styles.hostPane} data-testid="host-workspace-right-pane">
       <nav className={styles.actbar} role="tablist" aria-label="Host Agent 工作区视图">
@@ -325,6 +350,16 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                       ? { onBatchPauseDelivery: handleBatchPauseDelivery }
                       : {})}
                     onInspectProposal={id => openCanvasView(`proposal:${id}`)}
+                    footer={
+                      <TaskTriggerPanelCard
+                        triggers={state.triggers}
+                        taskTitles={triggerTaskTitles}
+                        disabled={actionDisabled}
+                        testId="host-triggers-section"
+                        onCancel={state.cancelTrigger}
+                        onOpenTask={handleOpenTriggerTask}
+                      />
+                    }
                   />
                 ) : (
                   <HostGovernancePanel

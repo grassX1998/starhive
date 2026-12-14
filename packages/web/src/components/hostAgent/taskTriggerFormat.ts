@@ -72,6 +72,23 @@ export function resolveTriggerTaskLabel(
   return chatId.length > 10 ? `#${chatId.slice(0, 8)}` : `#${chatId}`
 }
 
+export function buildTriggerTaskTitleMap(
+  items: readonly { readonly chatId?: string; readonly title?: string | undefined }[],
+): Record<string, string> {
+  const map: Record<string, string> = {}
+  for (const item of items) {
+    if (
+      item.chatId !== undefined &&
+      item.chatId.length > 0 &&
+      item.title !== undefined &&
+      item.title.trim().length > 0
+    ) {
+      map[item.chatId] = item.title
+    }
+  }
+  return map
+}
+
 export function formatTriggerEvents(events: readonly TaskTriggerEvent[]): string {
   return events.map(ev => TRIGGER_EVENT_LABELS[ev] ?? ev).join(' / ')
 }

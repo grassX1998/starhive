@@ -320,11 +320,18 @@ describe('Mission UI: horizontal DAG, hover chain, stage drawer & archived-task 
       }),
     )
 
-    // 5. 底部折叠编排详情展开可见关联任务与触发器
+    // 5. 底部折叠编排详情展开可见关联任务与触发器（复用 TaskTriggerCard 紧凑形态）
     expect(screen.queryByTestId('mission-linked-tasks')).toBeNull()
     fireEvent.click(screen.getByTestId('mission-details-toggle'))
     expect(screen.getByTestId('mission-linked-tasks').textContent).toContain('task-s2')
-    expect(screen.getByTestId('mission-linked-triggers').textContent).toContain('监听 s2 合并')
+    const triggerCard = screen.getByTestId('task-trigger-card-trg-1')
+    expect(triggerCard.getAttribute('data-variant')).toBe('inline')
+    expect(triggerCard.textContent).toContain('监听 s2 合并')
+    fireEvent.click(screen.getByTestId('trigger-task-link-task-s2'))
+    expect(onOpenStageTask).toHaveBeenCalledWith({
+      chatId: 'task-s2',
+      projectPath: '/repo/starhive',
+    })
 
     // 6. 点击顶部「从失败阶段续跑」
     const resumeBtn = screen.getByTestId('mission-btn-resume')
