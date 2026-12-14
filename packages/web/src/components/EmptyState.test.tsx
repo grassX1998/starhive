@@ -77,6 +77,78 @@ describe('EmptyState 3-step checklist, Sidebar alert badge & CronPanel presets',
     expect(onToast).toHaveBeenCalledWith('已一键导入本机 Agent 配置')
   })
 
+  it('EmptyState 一键导入检测到缺少 API Key 时拉起 ImportWizard 第 3 步并支持阶段 2 渐进展开', async () => {
+    const getAgentConfig = vi.fn(async () => ({
+      config: {
+        rev: 5,
+        model: { baseUrl: '', keySecret: { secretId: 'model.apiKey' } },
+        instructions: { text: '' },
+        skills: [],
+        mcp: [],
+        agents: [],
+      },
+    }))
+    const scanAgentConfigImport = vi.fn(async () => ({
+      scanId: 'scan-key-1',
+      model: { name: 'OpenAI', baseUrl: 'https://api.openai.com', needsSecret: true },
+      skills: [],
+      mcp: [],
+      agents: [],
+      plugins: [],
+      hooks: [],
+    }))
+    const applyAgentConfigImport = vi.fn(async () => ({ ok: true }))
+    const api = {
+      getAgentConfig,
+      scanAgentConfigImport,
+      applyAgentConfigImport,
+    } as unknown as ApiClient
+    const onToast = vi.fn()
+
+    render(
+      <EmptyState
+        devices={[
+          makeDevice({
+            deviceId: 'd-1',
+            hostname: 'macbook',
+            status: 'online',
+            tools: { claude: false, codex: false },
+          }),
+        ]}
+        projects={[]}
+        api={api}
+        sessions={{}}
+        connection="open"
+        canWrite
+        sidebarVisible
+        creatingKind={null}
+        creatingDeviceId={null}
+        cwdForDevice={() => '/Users/demo'}
+        onSelectDevice={vi.fn()}
+        onOpenSession={vi.fn()}
+        onCreate={vi.fn()}
+        onAddDevice={vi.fn()}
+        onOpenFolder={vi.fn()}
+        onOpenAgentConfig={vi.fn()}
+        onToast={onToast}
+        onShowSidebar={vi.fn()}
+        onMoreOptions={vi.fn()}
+      />,
+    )
+
+    // 阶段 2 默认折叠，点击后渐进展开
+    fireEvent.click(screen.getByTestId('empty-stage2-toggle'))
+    expect(screen.getByRole('button', { name: '接入更多设备' })).toBeInTheDocument()
+
+    // 一键导入检测到缺 Key，不静默 apply，而是提示并拉起 ImportWizard 第 3 步
+    fireEvent.click(screen.getByTestId('empty-import-local-config'))
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith('检测到本机配置缺少 API Key，请补填后完成导入')
+    })
+    expect(applyAgentConfigImport).not.toHaveBeenCalled()
+    expect(await screen.findByPlaceholderText('粘贴密钥')).toBeInTheDocument()
+  })
+
   it('Sidebar 在检测到 Agent 引擎异常时于侧栏底部图标展示异常徽标', () => {
     const failedDevice = makeDevice({
       deviceId: 'd-err',

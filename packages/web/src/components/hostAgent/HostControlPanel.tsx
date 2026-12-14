@@ -229,7 +229,28 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>活跃任务（{shownTasks.length}）</span>
-            <span className={styles.cardHint}>按紧迫度</span>
+            {counts.merged > 0 && props.onArchiveTask !== undefined ? (
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
+                disabled={props.disabled}
+                data-testid="host-archive-all-merged"
+                onClick={() => {
+                  for (const task of filteredTasks) {
+                    if (!isTaskMerged(task)) continue
+                    if (task.deviceId !== undefined) {
+                      props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                    } else {
+                      props.onArchiveTask?.(task.chatId, task.projectPath)
+                    }
+                  }
+                }}
+              >
+                一键归档已合并 ({counts.merged})
+              </button>
+            ) : (
+              <span className={styles.cardHint}>按紧迫度</span>
+            )}
           </div>
           {shownTasks.length === 0 ? (
             <div className={styles.emptyCard}>
