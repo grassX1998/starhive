@@ -11,6 +11,7 @@ import { chatIdSchema, type ChatSummary } from './chatSchemas/primitives.js'
 import { projectVcsKindSchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 import {
   GIT_REMOTE_TRANSPORTS,
+  PROJECT_DELIVERY_MODES,
   SCM_PROVIDERS,
   SCM_PROXY_MODES,
   TASK_AUTO_MERGE_MODES,
@@ -21,6 +22,7 @@ import {
   TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
   gitRemoteTransportSchema,
+  projectDeliveryModeSchema,
   scmProviderSchema,
   scmProxyModeSchema,
   taskAutoMergeModeSchema,
@@ -28,6 +30,7 @@ import {
   taskCiStateSchema,
   taskCiSummarySchema,
   taskConflictStrategySchema,
+  taskDeliveryOverrideSchema,
   taskDeliveryPhaseSchema,
   taskDeliveryPolicySchema,
   taskDeliveryStateSchema,
@@ -37,6 +40,7 @@ import {
   taskPrStateSchema,
   taskRemoteStatusSchema,
   type GitRemoteTransport,
+  type ProjectDeliveryMode,
   type ScmProvider,
   type ScmProxyMode,
   type TaskAutoMergeMode,
@@ -44,6 +48,7 @@ import {
   type TaskCiState,
   type TaskCiSummary,
   type TaskConflictStrategy,
+  type TaskDeliveryOverride,
   type TaskDeliveryPhase,
   type TaskDeliveryPolicy,
   type TaskDeliveryState,
@@ -56,6 +61,7 @@ import {
 
 export {
   GIT_REMOTE_TRANSPORTS,
+  PROJECT_DELIVERY_MODES,
   SCM_PROVIDERS,
   SCM_PROXY_MODES,
   TASK_AUTO_MERGE_MODES,
@@ -66,6 +72,7 @@ export {
   TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
   gitRemoteTransportSchema,
+  projectDeliveryModeSchema,
   scmProviderSchema,
   scmProxyModeSchema,
   taskAutoMergeModeSchema,
@@ -73,6 +80,7 @@ export {
   taskCiStateSchema,
   taskCiSummarySchema,
   taskConflictStrategySchema,
+  taskDeliveryOverrideSchema,
   taskDeliveryPhaseSchema,
   taskDeliveryPolicySchema,
   taskDeliveryStateSchema,
@@ -82,6 +90,7 @@ export {
   taskPrStateSchema,
   taskRemoteStatusSchema,
   type GitRemoteTransport,
+  type ProjectDeliveryMode,
   type ScmProvider,
   type ScmProxyMode,
   type TaskAutoMergeMode,
@@ -89,6 +98,7 @@ export {
   type TaskCiState,
   type TaskCiSummary,
   type TaskConflictStrategy,
+  type TaskDeliveryOverride,
   type TaskDeliveryPhase,
   type TaskDeliveryPolicy,
   type TaskDeliveryState,
@@ -248,6 +258,11 @@ export type ScmAccountTestResponse = z.infer<typeof scmAccountTestResponseSchema
 
 export const projectDeliveryDefaultsSchema = z
   .object({
+    mode: projectDeliveryModeSchema.optional(),
+    autoMerge: z.boolean().optional(),
+    autoFixCi: z.boolean().optional(),
+    autoFixConflict: z.boolean().optional(),
+    highRiskPaths: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
     deliveryPromptEnabled: z.boolean().optional(),
     defaultMergeMethod: taskMergeMethodSchema.optional(),
     allowBrokerFallbackMerge: z.boolean().optional(),

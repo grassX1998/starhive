@@ -1,0 +1,368 @@
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { ProjectDeliveryDefaults, TaskDeliveryOverride } from '@starhive/protocol'
+
+import { ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
+import { createGitManager } from '../git/runner.js'
+import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
+import { createDeliveryAutopilot } from './deliveryAutopilot.js'
+import { createScmManager } from './manager.js'
+import { createTaskBridgeServer, type TaskBridgeServer } from './taskBridge.js'
+
+const execFileAsync = promisify(execFile)
+
+async function gitCmd(cwd: string, args: string[]): Promise<string> {
+  const { stdout } = await execFileAsync('git', args, { cwd })
+  return stdout.trim()
+}
+
+function callBridgeRpc(
+  socketPath: string,
+  token: string,
+  action: string,
+  payload: Record<string, unknown>,
+): Promise<{ status: number; body: { ok: boolean; data?: Record<string, unknown>; error?: string } }> {
+  return new Promise((resolve, reject) => {
+    const raw = JSON.stringify({ action, payload })
+    const req = http.request(
+      {
+        socketPath,
+        path: '/rpc',
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(raw, 'utf8'),
+        },
+      },
+      res => {
+        const chunks: Buffer[] = []
+        res.on('data', chunk => chunks.push(chunk as Buffer))
+        res.on('end', () => {
+          resolve({
+            status: res.statusCode ?? 0,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+              ok: boolean
+              data?: Record<string, unknown>
+              error?: string
+            },
+          })
+        })
+      },
+    )
+    req.on('error', reject)
+    req.write(raw)
+    req.end()
+  })
+}
+
+async function setupFixture(opts: {
+  deliveryDefaults?: ProjectDeliveryDefaults
+  deliveryOverride?: TaskDeliveryOverride
+  changedFiles: Array<{ relPath: string; content: string }>
+}) {
+  const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-bridge-delivery-'))
+  const repoDir = join(brokerRoot, 'repo')
+  await mkdir(repoDir, { recursive: true })
+  await gitCmd(repoDir, ['init', '-b', 'main'])
+  await gitCmd(repoDir, ['config', 'user.email', 'test@example.com'])
+  await gitCmd(repoDir, ['config', 'user.name', 'Test'])
+  await gitCmd(repoDir, ['remote', 'add', 'origin', 'https://github.com/org/demo.git'])
+  await writeFile(join(repoDir, 'README.md'), '# init\n', 'utf8')
+  await gitCmd(repoDir, ['add', 'README.md'])
+  await gitCmd(repoDir, ['commit', '-m', 'init'])
+  await gitCmd(repoDir, ['checkout', '-b', 'task/demo'])
+
+  for (const file of opts.changedFiles) {
+    const abs = join(repoDir, file.relPath)
+    await mkdir(join(abs, '..'), { recursive: true })
+    await writeFile(abs, file.content, 'utf8')
+  }
+  await gitCmd(repoDir, ['add', '-A'])
+  await gitCmd(repoDir, ['commit', '-m', 'feat: task changes'])
+
+  const git = createGitManager({ home: brokerRoot })
+  const createPrSpy = vi.fn(async (input: { title: string; draft?: boolean }) => ({
+    pr: {
+      number: 101,
+      title: input.title,
+      url: 'https://github.com/org/demo/pull/101',
+      state: 'open' as const,
+      draft: input.draft === true,
+    },
+    headSha: 'abc1234',
+  }))
+  const enableAutoMergeSpy = vi.fn(async () => ({
+    ok: true,
+    mode: 'native' as const,
+  }))
+  const fetchStatusSpy = vi.fn(async () => ({
+    ci: { state: 'none' as const, total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+  }))
+
+  const scm = createScmManager({
+    brokerRoot,
+    getGit: () => git,
+    github: {
+      testAccount: vi.fn(),
+      createPr: createPrSpy,
+      updatePr: vi.fn(),
+      fetchBranchRemoteStatus: fetchStatusSpy,
+      pollBranchRemoteStatus: vi.fn(),
+      enableAutoMerge: enableAutoMergeSpy,
+      disableAutoMerge: vi.fn(async () => ({ ok: true })),
+      mergePr: vi.fn(),
+      fetchFailedCheckLog: vi.fn(),
+    } as never,
+  })
+
+  await scm.accountPut({
+    provider: 'github',
+    name: 'GH',
+    host: 'github.com',
+    token: 'ghp_demo_token_1234',
+    proxyMode: 'direct',
+  })
+  if (opts.deliveryDefaults !== undefined) {
+    await scm.projectPut(repoDir, {
+      remoteName: 'origin',
+      ciMonitorEnabled: true,
+      deliveryDefaults: opts.deliveryDefaults,
+    })
+  }
+
+  const autopilot = createDeliveryAutopilot({
+    brokerRoot,
+    scm,
+    getGit: () => git,
+    getChatBridge: () => null,
+    sendTaskRemoteStatus: () => true,
+  })
+
+  const chatId = 'taskdeliv01'
+  const meta: ChatMeta = {
+    chatId,
+    engine: 'agy',
+    cwd: repoDir,
+    mode: 'agent',
+    kind: 'task',
+    projectPath: repoDir,
+    worktree: { path: repoDir, branch: 'task/demo', baseBranch: 'main', managed: true },
+    workspace: { mode: 'worktree', rootPath: repoDir, vcsKind: 'git-remote' },
+    ...(opts.deliveryOverride !== undefined ? { deliveryOverride: opts.deliveryOverride } : {}),
+    createdAt: '2026-12-14T00:00:00.000Z',
+    updatedAt: '2026-12-14T00:00:00.000Z',
+    configRev: 0,
+    baseSeq: 0,
+    hostInstances: [],
+    pendingNativeConfirms: [],
+  }
+  await ensureChatDir(brokerRoot, chatId)
+  await writeChatMeta(brokerRoot, meta)
+
+  const bridge = createTaskBridgeServer({
+    brokerRoot,
+    scm,
+    getGit: () => git,
+    getTaskMonitor: () => null,
+    getDeliveryAutopilot: () => autopilot,
+  })
+  const ctx = await bridge.issueForChat(chatId)
+
+  return {
+    brokerRoot,
+    repoDir,
+    chatId,
+    meta,
+    scm,
+    autopilot,
+    bridge,
+    ctx,
+    createPrSpy,
+    enableAutoMergeSpy,
+  }
+}
+
+describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
+  const cleanups: Array<() => Promise<void>> = []
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.().catch(() => undefined)
+    }
+  })
+
+  function track(bridge: TaskBridgeServer, brokerRoot: string): void {
+    cleanups.push(async () => {
+      await bridge.stop()
+      await rm(brokerRoot, { recursive: true, force: true })
+    })
+  }
+
+  it('persists ProjectDeliveryDefaults and exposes effective mode in runtime env & bridge status', async () => {
+    const fx = await setupFixture({
+      deliveryDefaults: {
+        mode: 'autopilot',
+        autoMerge: true,
+        autoFixCi: true,
+        autoFixConflict: false,
+        highRiskPaths: ['deploy/prod/**'],
+      },
+      changedFiles: [{ relPath: 'src/app.ts', content: 'export const x = 1\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const proj = await fx.scm.projectGet(fx.repoDir)
+    expect(proj.config.deliveryDefaults).toEqual({
+      mode: 'autopilot',
+      autoMerge: true,
+      autoFixCi: true,
+      autoFixConflict: false,
+      highRiskPaths: ['deploy/prod/**'],
+    })
+
+    const resolvePatch = createTaskRuntimePatchResolver({ scm: fx.scm, taskBridge: fx.bridge })
+    const autopilotPatch = await resolvePatch(fx.meta)
+    expect(autopilotPatch?.env).toMatchObject({
+      STARHIVE_TASK_DELIVERY_MODE: 'pr',
+      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'autopilot',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+
+    const overridePatch = await resolvePatch({ ...fx.meta, deliveryOverride: { mode: 'prompt' } })
+    expect(overridePatch?.env).toMatchObject({
+      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'prompt',
+      STARHIVE_TASK_DELIVERY_PROMPT: '1',
+    })
+
+    const statusRes = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'status', {})
+    expect(statusRes.body.ok).toBe(true)
+    expect(statusRes.body.data?.deliveryPolicy).toEqual({
+      mode: 'autopilot',
+      autoMerge: true,
+      autoFixCi: true,
+      autoFixConflict: false,
+      draft: false,
+      highRiskPaths: ['deploy/prod/**'],
+    })
+  })
+
+  it('auto-inherits autopilot policy on pr.create for safe files without extra flags', async () => {
+    const fx = await setupFixture({
+      deliveryDefaults: { mode: 'autopilot' },
+      changedFiles: [{ relPath: 'src/feature.ts', content: 'export const ok = true\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: 'feat: safe change',
+    })
+    expect(res.status).toBe(200)
+    expect(res.body.ok).toBe(true)
+    expect(fx.createPrSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'feat: safe change', draft: false }),
+    )
+    expect(fx.enableAutoMergeSpy).toHaveBeenCalledTimes(1)
+    expect(res.body.data).toMatchObject({
+      effectiveDeliveryMode: 'autopilot',
+      delivery: {
+        phase: 'watching',
+        policy: {
+          autoMerge: true,
+          autoFixCi: true,
+          autoResolveConflict: true,
+        },
+      },
+    })
+    expect(res.body.data?.downgradedToDraft).toBeUndefined()
+  })
+
+  it.each([
+    ['prompt', undefined],
+    ['manual', { mode: 'manual' as const }],
+  ])('does not auto-enable autopilot in %s mode when flags are omitted', async (expectedMode, defaults) => {
+    const fx = await setupFixture({
+      ...(defaults !== undefined ? { deliveryDefaults: defaults } : {}),
+      changedFiles: [{ relPath: 'src/feature.ts', content: 'export const ok = true\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: `feat: ${expectedMode} change`,
+    })
+    expect(res.body.ok).toBe(true)
+    expect(fx.enableAutoMergeSpy).not.toHaveBeenCalled()
+    expect(res.body.data).toMatchObject({
+      effectiveDeliveryMode: expectedMode,
+      delivery: null,
+    })
+  })
+
+  it('deterministically downgrades to Draft PR and disables auto-merge on builtin high-risk paths', async () => {
+    const fx = await setupFixture({
+      deliveryDefaults: { mode: 'autopilot' },
+      changedFiles: [
+        { relPath: '.github/workflows/ci.yml', content: 'name: CI\n' },
+        { relPath: 'src/feature.ts', content: 'export const ok = true\n' },
+      ],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: 'ci: update workflow',
+    })
+    expect(res.body.ok).toBe(true)
+    expect(fx.createPrSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'ci: update workflow', draft: true }),
+    )
+    expect(fx.enableAutoMergeSpy).not.toHaveBeenCalled()
+    expect(res.body.data).toMatchObject({
+      effectiveDeliveryMode: 'autopilot',
+      downgradedToDraft: true,
+      highRiskMatchedPaths: ['.github/workflows/ci.yml'],
+      delivery: {
+        phase: 'paused',
+        policy: { autoMerge: false },
+        highRiskMatchedPaths: ['.github/workflows/ci.yml'],
+      },
+    })
+    expect(String(res.body.data?.downgradeReason)).toContain('.github/workflows/ci.yml')
+    const persisted = await fx.autopilot.getState(fx.chatId)
+    expect(persisted?.phase).toBe('paused')
+    expect(persisted?.policy.autoMerge).toBe(false)
+    expect(persisted?.downgradeReason).toContain('Draft PR')
+  })
+
+  it('deterministically downgrades to Draft PR on project custom highRiskPaths', async () => {
+    const fx = await setupFixture({
+      deliveryDefaults: { mode: 'autopilot', highRiskPaths: ['deploy/prod/**'] },
+      changedFiles: [{ relPath: 'deploy/prod/app.yaml', content: 'replicas: 3\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: 'ops: scale prod',
+      autoMerge: true,
+    })
+    expect(res.body.ok).toBe(true)
+    expect(fx.createPrSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'ops: scale prod', draft: true }),
+    )
+    expect(fx.enableAutoMergeSpy).not.toHaveBeenCalled()
+    expect(res.body.data).toMatchObject({
+      downgradedToDraft: true,
+      highRiskMatchedPaths: ['deploy/prod/app.yaml'],
+      delivery: {
+        phase: 'paused',
+        policy: { autoMerge: false },
+      },
+    })
+  })
+})

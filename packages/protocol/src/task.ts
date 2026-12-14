@@ -15,6 +15,7 @@ import {
 } from './chatSchemas/primitives.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
+import { taskDeliveryOverrideSchema } from './scmStatus.js'
 import {
   chatTaskWorkspaceSchema,
   taskCreateWorkspaceModeSchema,
@@ -122,6 +123,8 @@ export const taskCreateBodyObjectSchema = z
     autoMergeLocal: z.boolean().optional(),
     /** 受控自动本地合并策略（默认 ff-only）。 */
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
+    /** 单任务级 PR 交付策略覆写（优先于项目级 ProjectDeliveryDefaults）。 */
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

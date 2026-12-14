@@ -405,12 +405,11 @@ export function createTaskOpHandlers(
           pendingNativeConfirms: [],
           ...(input.cronScout === true ? { cronScout: true } : {}),
           ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
+          ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
           ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)
-        if (input.engine === 'opencode') {
-          await ensureOpencodeFamilyDir(root, chatId)
-        }
+        if (input.engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
         if (resolvedMode === 'inplace' && input.readonly !== true) {
           await captureNonGitBaseline(root, chatId, projectPath).catch(err => {
             logger.warn(`failed to capture non-git baseline for ${chatId}: ${(err as Error).message}`)
