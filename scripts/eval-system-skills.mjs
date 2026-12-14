@@ -109,7 +109,6 @@ export const BEHAVIOR_EVAL_SPECS = [
           'STARHIVE_TASK_DELIVERY_PROMPT=1',
           'starhive-task push',
           'starhive-task pause',
-          'local-merge',
         ])
         if (missing.length > 0) {
           issues.push(`插件 ${plugin.id} 的 Brief 缺少关键项：${missing.join(', ')}`)
@@ -142,7 +141,7 @@ export const BEHAVIOR_EVAL_SPECS = [
   {
     id: 'cross-task:subtask-guardrails',
     skillId: 'starhive-cross-task',
-    description: 'Subtask 防递归与禁止反问终端用户红线在正文与 Brief 双重覆盖',
+    description: 'Subtask 防递归与禁止反问终端用户红线在正文完整覆盖且保持零常驻 Brief',
     evaluate(skill, plugins) {
       const issues = []
       const missingBody = assertAllPresent(skill.body, [
@@ -154,14 +153,8 @@ export const BEHAVIOR_EVAL_SPECS = [
         issues.push(`正文缺少 Subtask 红线：${missingBody.join(', ')}`)
       }
       for (const plugin of plugins) {
-        const brief = skill.renderBrief(plugin)
-        const missingBrief = assertAllPresent(brief, [
-          'starhive-tasks',
-          'schedule_self_wakeup',
-          '$STARHIVE_SUBTASK_PARENT',
-        ])
-        if (missingBrief.length > 0) {
-          issues.push(`插件 ${plugin.id} 的 Brief 缺少关键红线：${missingBrief.join(', ')}`)
+        if (skill.renderBrief(plugin) !== '') {
+          issues.push(`插件 ${plugin.id} 下 starhive-cross-task 应保持零常驻 Brief（Subtask 约束由运行时动态注入）`)
         }
       }
       return issues

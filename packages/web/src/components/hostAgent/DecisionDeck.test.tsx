@@ -336,7 +336,7 @@ describe('DecisionDeck', () => {
     }
   })
 
-  it('支持键盘 [/] 翻卡与 Y/S/N 快捷审批，且在输入框聚焦时自动让位', async () => {
+  it('支持键盘 [/] 翻卡与 Y/S 快捷审批，且在输入框聚焦时自动让位', async () => {
     const onAnswerApproval = vi.fn(async () => true)
     const onApproveProposal = vi.fn(async () => true)
 
@@ -359,7 +359,7 @@ describe('DecisionDeck', () => {
     // 按 ] 翻到第 2 张审批卡
     fireEvent.keyDown(window, { key: ']' })
     expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
-    expect(screen.getByTestId('decision-deck-hotkey-hint').textContent).toContain('Y/S/N')
+    expect(screen.getByTestId('decision-deck-kbd-hint').textContent).toContain('Y/S/N')
 
     // 输入框聚焦时按 y 不触发审批
     const input = screen.getByLabelText('外部输入框')
@@ -367,11 +367,11 @@ describe('DecisionDeck', () => {
     fireEvent.keyDown(input, { key: 'y' })
     expect(onAnswerApproval).not.toHaveBeenCalled()
 
-    // 失焦后按 y 触发允许本次
+    // 失焦后按 s 触发本会话信任
     input.blur()
-    fireEvent.keyDown(window, { key: 'y' })
+    fireEvent.keyDown(window, { key: 's' })
     await waitFor(() =>
-      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined),
+      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'session', undefined),
     )
 
     // 按 ] 翻到第 3 张提案卡并按 y 批准提案
@@ -381,5 +381,59 @@ describe('DecisionDeck', () => {
     await waitFor(() =>
       expect(onApproveProposal).toHaveBeenCalledWith('prop-1', { engine: 'claude' }),
     )
+  })
+
+  it('支持 J/K/Y/N/Esc 键盘速审、KIND_LABEL 引擎展示与提案驳回原因/临时忽略', async () => {
+    const onAnswerApproval = vi.fn(async () => true)
+    const onRejectProposal = vi.fn(async () => undefined)
+    render(
+      <DecisionDeck
+        decisions={[APPROVAL_DECISION]}
+        proposals={[SAMPLE_PROPOSAL]}
+        disabled={false}
+        onAnswerApproval={onAnswerApproval}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={onRejectProposal}
+      />,
+    )
+
+    // 第 1 条为审批，按 J 切到第 2 条提案
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'j' })
+    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
+
+    // 提案引擎下拉展示 KIND_LABEL（Antigravity / Claude）而非原始 ID（agy / claude）
+    const engineSelect = screen.getByLabelText('选择提案执行引擎') as HTMLSelectElement
+    expect(Array.from(engineSelect.options).map(o => o.textContent)).toContain('Claude')
+    expect(Array.from(engineSelect.options).map(o => o.textContent)).not.toContain('claude')
+
+    // 按 N 展开提案驳回说明，默认勾选为临时忽略（dismissPermanently: false），填写原因后按 Enter 提交
+    fireEvent.keyDown(window, { key: 'n' })
+    const reasonInput = screen.getByLabelText(/驳回说明/)
+    fireEvent.change(reasonInput, { target: { value: '下个迭代再做' } })
+    fireEvent.keyDown(reasonInput, { key: 'Enter' })
+    await waitFor(() => {
+      expect(onRejectProposal).toHaveBeenCalledWith('prop-1', {
+        reason: '下个迭代再做',
+        dismissPermanently: false,
+      })
+      expect(screen.queryByLabelText(/驳回说明/)).toBeNull()
+      expect(screen.queryByText('处理中…')).toBeNull()
+    })
+
+    // 按 K 切回第 1 条审批并按 Y 快捷允许本次
+    fireEvent.keyDown(window, { key: 'k' })
+    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
+    fireEvent.keyDown(window, { key: 'y' })
+    await waitFor(() => {
+      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined)
+      expect(screen.queryByText('提交中…')).toBeNull()
+    })
+
+    // 按 Esc 收起工作台
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('host-decision-card-stack')).toBeNull()
   })
 })

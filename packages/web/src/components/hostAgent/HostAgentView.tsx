@@ -85,6 +85,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [draftText, setDraftText] = useState(() => readChatDraft(draftKey))
   const prevDraftKeyRef = useRef(draftKey)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [deckCollapsed, setDeckCollapsed] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
@@ -131,9 +132,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
 
   useEffect(() => {
-    setMenuOpen(false)
-    setExtrasModal(null)
-    images.clear()
+    setMenuOpen(false); setDeckCollapsed(false); setExtrasModal(null); images.clear()
   }, [viewKey])
 
   useEffect(() => {
@@ -413,7 +412,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         />
       }
       banners={
-        online && !state.unsupported ? (
+        online && !state.unsupported && !(pendingDecisions.length + pendingProposals.length > 0 && !deckCollapsed) ? (
           <PendingConfirmationsStrip
             confirmations={pendingConfirmations}
             tasks={state.board?.activeTasks ?? []}
@@ -511,6 +510,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               proposals={pendingProposals}
               disabled={decisionDisabled}
               wide={props.variant === 'page'}
+              collapsed={deckCollapsed}
+              onCollapsedChange={setDeckCollapsed}
               {...(props.focusedDecisionKey !== undefined
                 ? { focusedDecisionKey: props.focusedDecisionKey }
                 : {})}

@@ -16,7 +16,7 @@ import { CronPanel } from '../hostAgent/CronPanel'
 import { HostControlPanel } from '../hostAgent/HostControlPanel'
 import { HostCronDetailView, resolveCronActiveTasks } from '../hostAgent/HostCronDetailView'
 import styles from '../hostAgent/HostWorkspace.module.css'
-import { BotRightCanvasOverview } from './BotRightCanvasOverview'
+import { BotRightCanvasOverview, type BotOnboardingBridge } from './BotRightCanvasOverview'
 import { FlowPanel } from './FlowPanel'
 
 export type BotSideTab = 'tasks' | 'flow' | 'scope'
@@ -82,6 +82,7 @@ export interface BotWorkspaceRightPaneProps {
   onEditBot?: () => void
   onCreateBot?: () => void
   onOpenSettings?: () => void
+  onboarding?: BotOnboardingBridge
   canWrite?: boolean
   onUpsertCron: (job: CronJobUpsertInput) => Promise<boolean>
   onToggleCron: (jobId: string, enabled: boolean) => Promise<boolean>
@@ -92,6 +93,10 @@ export interface BotWorkspaceRightPaneProps {
   onDeleteFlow?: (flowId: string) => Promise<boolean>
   onRunFlowNow?: (flowId: string) => Promise<boolean>
   onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
+  reviewSuggestions?: readonly SessionReviewSuggestion[]
+  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
+  onboardingDismissed?: boolean
+  onReopenOnboarding?: () => void
   busyAction: boolean
 }
 
@@ -399,6 +404,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       {...(props.onReviewSessionNow !== undefined
                         ? { onReviewSessionNow: props.onReviewSessionNow }
                         : {})}
+                      {...(props.reviewSuggestions !== undefined
+                        ? { reviewSuggestions: props.reviewSuggestions }
+                        : {})}
+                      currentMemory={props.memoryDraft}
+                      {...(props.onResolveReviewSuggestion !== undefined
+                        ? { onResolveSuggestion: props.onResolveReviewSuggestion }
+                        : {})}
                       onApplyMemoryAddition={addition =>
                         props.onSaveMemory(
                           props.memoryDraft.trim().length > 0
@@ -608,14 +620,22 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
           ) : (
             <BotRightCanvasOverview
               bot={bot} allBots={allBots} devices={devices} scopedProjects={scopedProjects}
+              allProjects={projects}
               taskCount={taskCount} attentionCount={attentionCount}
               enabledCronsCount={enabledCronsCount} flowCount={flowCount}
               canWrite={props.canWrite ?? true}
+              {...(props.onboarding !== undefined ? { onboarding: props.onboarding } : {})}
+              {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
               onOpenCrons={() => setActiveCanvas('crons')}
               onOpenScope={() => { props.onSideTabChange('scope'); if (treeCollapsed) props.onShowTree() }}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+              {...(props.reviewSuggestions !== undefined ? { reviewSuggestions: props.reviewSuggestions } : {})}
+              memoryDraft={props.memoryDraft}
+              {...(props.onResolveReviewSuggestion !== undefined ? { onResolveReviewSuggestion: props.onResolveReviewSuggestion } : {})}
+              {...(props.onboardingDismissed !== undefined ? { onboardingDismissed: props.onboardingDismissed } : {})}
+              {...(props.onReopenOnboarding !== undefined ? { onReopenOnboarding: props.onReopenOnboarding } : {})}
             />
           )}
         </div>
