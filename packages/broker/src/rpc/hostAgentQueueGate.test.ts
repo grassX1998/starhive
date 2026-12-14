@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { silentLogger } from '../log.js'
+import { DeviceRuntime } from '../mesh/peerSession.js'
 import { buildBrokerRequestedFeatures } from './helloAndHeartbeat.js'
 import { dispatchBrokerRequest, type BrokerDispatchContext } from './router.js'
 
@@ -78,5 +80,91 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
       makeCtx([...HOST_V1, 'hostAgent.queue.v1']).ctx,
     )
     expect(modern).toHaveProperty('queue', [])
+  })
+
+  it('未协商 hostAgent.retry.v1 时拒绝 hostAgent.retry，且 fanoutHostAgentEvent 过滤 turn_retrying', async () => {
+    const { ctx: legacyCtx, dispatch: legacyDispatch } = makeCtx(HOST_V1)
+    await expect(
+      dispatchBrokerRequest(
+        { t: 'req', id: 'r6', op: 'hostAgent.retry', body: { scope: { kind: 'device' } } } as never,
+        legacyCtx,
+      ),
+    ).rejects.toMatchObject({ code: 'UNSUPPORTED_BY_DEVICE' })
+    expect(legacyDispatch).not.toHaveBeenCalled()
+
+    const { ctx: modernCtx, dispatch: modernDispatch } = makeCtx([...HOST_V1, 'hostAgent.retry.v1'])
+    await dispatchBrokerRequest(
+      { t: 'req', id: 'r7', op: 'hostAgent.retry', body: { scope: { kind: 'device' } } } as never,
+      modernCtx,
+    )
+    expect(modernDispatch).toHaveBeenCalledWith('hostAgent.retry', { scope: { kind: 'device' } })
+
+    const runtime = new DeviceRuntime({
+      deviceId: 'self',
+      home: '/tmp',
+      toolsEnv: {},
+      logger: silentLogger,
+      timeouts: {
+        maxExecOutputBytes: 1024,
+        execKillGraceMs: 100,
+        execDefaultTimeoutMs: 1000,
+        maxWsBufferedBytes: 1024,
+        ptyBackpressurePollMs: 50,
+      } as never,
+      tmux: {} as never,
+      git: {} as never,
+      updater: {} as never,
+      chat: null,
+      scm: null,
+      taskMonitor: null,
+      engines: null,
+      agentConfig: null,
+      systemEngines: {} as never,
+      projects: {} as never,
+      localUsage: {} as never,
+      chatSupported: false,
+    } as never)
+    const oldSent: unknown[] = []
+    const newSent: unknown[] = []
+    runtime.createSession({
+      peerDeviceId: 'old-peer',
+      isLocal: false,
+      negotiated: ['chat.v3', 'tasks.v1', 'hostAgent.v1'],
+      sink: {
+        sendEvent: (op, body) => {
+          oldSent.push({ op, body })
+          return true
+        },
+        sendBinary: () => true,
+        bufferedAmount: () => 0,
+      },
+    })
+    runtime.createSession({
+      peerDeviceId: 'new-peer',
+      isLocal: false,
+      negotiated: ['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.retry.v1'],
+      sink: {
+        sendEvent: (op, body) => {
+          newSent.push({ op, body })
+          return true
+        },
+        sendBinary: () => true,
+        bufferedAmount: () => 0,
+      },
+    })
+    runtime.fanoutHostAgentEvent({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      event: {
+        type: 'turn_retrying',
+        attempt: 1,
+        maxRetries: 2,
+        delayMs: 1000,
+        message: 'HTTP 503',
+        discardChars: 0,
+      },
+    })
+    expect(oldSent).toHaveLength(0)
+    expect(newSent).toHaveLength(1)
   })
 })

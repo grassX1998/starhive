@@ -1,12 +1,13 @@
-import { act, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { DesktopAttentionNotificationPayload, DesktopNotificationTarget } from '../lib/clientBridge'
 import { makeDevice } from '../test/fixtures'
-import { useAttentionNotifications } from './useAttentionNotifications'
+import { buildAttentionNotification, useAttentionNotifications } from './useAttentionNotifications'
 
 afterEach(() => {
+  cleanup()
   vi.useRealTimers()
   delete window.__STARHIVE_DESKTOP__
 })
@@ -78,6 +79,8 @@ describe('useAttentionNotifications', () => {
         updatedAtMs: 2000,
       },
     }
+    expect(buildAttentionNotification(botItem)?.target).toEqual({ kind: 'bot', botId: 'scn-1' })
+
     const chatItem: UnifiedAttentionItem = {
       kind: 'chat',
       id: 'chat:d-1::/repo\u0000c-1',

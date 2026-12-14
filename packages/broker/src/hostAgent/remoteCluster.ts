@@ -13,6 +13,7 @@ import {
   type HostAgentRemoteTaskConfirmationResponse,
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskOkResponse,
+  type HostAgentRemoteTaskResumeDeliveryResponse,
   type HostAgentStateBoard,
   type TaskConfirmationCategory,
 } from '@starhive/protocol'
@@ -597,12 +598,15 @@ export class HostRemoteCluster {
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     this.invalidatePeerCache(deviceId)
-    return pool.request(
-      deviceId,
-      'hostAgent.remote.taskConfirmation',
-      input,
-      WRITE_RPC_TIMEOUT_MS,
-    )
+    return pool.request(deviceId, 'hostAgent.remote.taskConfirmation', input, WRITE_RPC_TIMEOUT_MS)
+  }
+
+  async resumeRemoteTaskDelivery(
+    deviceId: string,
+    input: { chatId: string; reason?: string; callerBotId?: string },
+  ): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {
+    this.assertSelfCanWriteRemote(); const pool = await this.requirePeer(deviceId, { requireRemoteHost: true }); this.invalidatePeerCache(deviceId)
+    return pool.request(deviceId, 'hostAgent.remote.taskResumeDelivery', input, WRITE_RPC_TIMEOUT_MS)
   }
 
   async delegateToRemoteHost(

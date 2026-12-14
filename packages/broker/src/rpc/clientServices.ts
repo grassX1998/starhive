@@ -32,6 +32,7 @@ import { createExecManager, type ExecManager } from '../exec.js'
 import { createFsManager, type FsManager } from '../fs.js'
 import type { CronScheduler } from '../cron/scheduler.js'
 import { createGitManager, GitError, type GitManager } from '../git/runner.js'
+import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import { createSubtaskTriggerBackendFromHost, resolveNodeVersionFromRemote } from '../hostAgent/triggerWiring.js'
@@ -239,7 +240,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const git = createGitManager({
     env: toolsEnv,
     home,
-    ...(root !== null ? { worktreesDir: join(root, 'worktrees'), deniedRoots: [join(root, 'state')] } : {}),
+    ...(root !== null ? { worktreesDir: join(root, 'worktrees'), deniedRoots: [join(root, 'state')], allowedRoots: [deviceWorkspacePathFor(root)] } : {}),
     beforeCheckout: async checkoutRoot => {
       if (chatRef !== null && (await chatRef.hasRunningChatInCheckout(checkoutRoot))) {
         throw new GitError('CONFLICT', '当前工作区存在运行中的对话，请先暂停或新建独立 Task')
@@ -629,8 +630,8 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   subtaskIpcRef = subtaskIpc
 
   const hostBundle = root === null ? null : createBrokerHostAgentAndCron({
-    root, homeDir: params.home, brokerVersion: version, getChat: () => chatRef, git, getScm: () => scmRef,
-    onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, logger, getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}),
+    root, homeDir: params.home, brokerVersion: version, getChat: () => chatRef, git, getScm: () => scmRef, getDeliveryAutopilot: () => deliveryAutopilot,
+    onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), onTriggerTaskMonitorChat: chatId => taskMonitorRef?.triggerForChat(chatId), agentConfig, logger, getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}),
     localProjects: params.localProjects ?? null, getNegotiated: params.getNegotiated, sendEvent: params.sendEvent,
     ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}),
     ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}),
@@ -639,10 +640,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
     getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
+    onIdleReview: () => botManagerRef?.runDeviceHostSessionReview().catch(err => logger.warn(`host idle sessionReview failed: ${String(err)}`)),
   })
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent
   const wsForBots = params.getWorkspace?.() ?? null
-  const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), agentConfig, localProjects: params.localProjects ?? null, ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}), ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, cron, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null; botManagerRef = botManager
+  const botManager = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, getDeliveryAutopilot: () => deliveryAutopilot, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), onTriggerTaskMonitorChat: chatId => taskMonitorRef?.triggerForChat(chatId), agentConfig, localProjects: params.localProjects ?? null, ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}), ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, cron, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }).manager : null; botManagerRef = botManager
   return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, hostAgent, botManager, cron, sudo }
 }

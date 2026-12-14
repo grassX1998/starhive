@@ -157,6 +157,32 @@ export type HostAgentRemoteTaskConfirmationResponse = z.infer<
   typeof hostAgentRemoteTaskConfirmationResponseSchema
 >
 
+export const hostAgentRemoteTaskResumeDeliveryBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    reason: z.string().max(500).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskResumeDeliveryResponseSchema = z
+  .object({
+    ok: z.boolean(),
+    resumed: z.boolean(),
+    chatId: nonEmptyStringSchema.max(64),
+    code: z
+      .enum(['not_found', 'not_task', 'unavailable', 'no_delivery', 'not_paused'])
+      .optional(),
+    previousPhase: z.string().max(32).optional(),
+    phase: z.string().max(32).optional(),
+    message: z.string().max(1000).optional(),
+  })
+  .strict()
+export type HostAgentRemoteTaskResumeDeliveryResponse = z.infer<
+  typeof hostAgentRemoteTaskResumeDeliveryResponseSchema
+>
+
 export const hostAgentRemoteDelegateBodySchema = z
   .object({
     projectPath: filePathSchema.optional(),
@@ -188,6 +214,7 @@ export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.taskArchive',
   'hostAgent.remote.taskAnswer',
   'hostAgent.remote.taskConfirmation',
+  'hostAgent.remote.taskResumeDelivery',
   'hostAgent.remote.delegate',
 ] as const
 

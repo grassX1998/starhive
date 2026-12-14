@@ -445,6 +445,12 @@ export class BotManager {
     return this.reviewStore.recordRun(bot.id, res.reviewedUpToSeq, res.suggestions, this.now().toISOString(), opts?.source ?? 'manual')
   }
 
+  /** 供本机内置 Host Bot 空闲复盘回调调用（复用统一 SessionReviewStore）。 */
+  async runDeviceHostSessionReview(): Promise<void> {
+    const hostBot = this.listHostedBots().find(b => b.id === hostBotIdForDevice(this.deps.selfDeviceId))
+    if (hostBot !== undefined) await this.runSessionReview(hostBot, { source: 'idle' })
+  }
+
   private async resolveSessionReview(bot: BotDefinition, payload: Record<string, unknown>) {
     const fingerprint = typeof payload.fingerprint === 'string' ? payload.fingerprint.trim() : ''
     const decision = payload.decision === 'apply' || payload.decision === 'dismiss' ? payload.decision : null

@@ -24,6 +24,12 @@ import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentRuntimeProvider } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { createChatManager } from './manager.js'
+import {
+  applyCopyWorkspaceToProject,
+  computeCopyWorkspaceDiff,
+  createCopyWorkspace,
+  saveCopyBaseManifest,
+} from './storage/copyWorkspace.js'
 import { computeDirFingerprint } from './storage/nonGitSnapshot.js'
 import { readChatMeta } from './storage/meta-store.js'
 import { StubEngineAdapter } from './stub-adapter.js'
@@ -431,4 +437,41 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       await h.cleanup()
     }
   })
+
+  it(
+    'applyCopyWorkspaceToProject 回写 550 个变更文件不因预览 500 条上限而截断',
+    async () => {
+      const brokerRoot = await makeDir('sh-broker-copy550-')
+      const wtRoot = await makeDir('sh-wt-copy550-')
+      const projectDir = await makeDir('sh-proj-copy550-')
+      await writeFile(join(projectDir, 'seed.txt'), 'seed\n')
+
+      const { copyPath, manifest } = await createCopyWorkspace(wtRoot, projectDir)
+      const chatId = 'chat-copy-550'
+      await mkdir(join(brokerRoot, 'state', 'chats', chatId), { recursive: true })
+      await saveCopyBaseManifest(brokerRoot, chatId, manifest)
+
+      // 在副本目录写入 550 个新文件
+      for (let base = 0; base < 550; base += 50) {
+        await Promise.all(
+          Array.from({ length: 50 }, (_, offset) => {
+            const i = base + offset
+            return writeFile(join(copyPath, `f-${String(i).padStart(3, '0')}.txt`), `v-${i}\n`)
+          }),
+        )
+      }
+
+      // 默认预览 diff 截断至 500 条并标记 truncated
+      const preview = await computeCopyWorkspaceDiff(brokerRoot, chatId, copyPath)
+      expect(preview.files).toHaveLength(500)
+      expect(preview.truncated).toBe(true)
+
+      // 实际回写必须完整写入全部 550 个文件
+      const applied = await applyCopyWorkspaceToProject(brokerRoot, chatId, copyPath)
+      expect(applied.applied).toBe(true)
+      expect(applied.written).toHaveLength(550)
+      expect(await readFile(join(projectDir, 'f-549.txt'), 'utf8')).toBe('v-549\n')
+    },
+    20_000,
+  )
 })

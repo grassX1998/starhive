@@ -365,6 +365,9 @@ async function restartIdleHost(
   runtime.runtime = null
   runtime.hostVersion = undefined
   await waitForHostLockCleared(options.root, runtime.chatId)
+  if (deps.isStopping()) return false
+  const latestMeta = await readChatMeta(options.root, runtime.chatId)
+  if (latestMeta === null || latestMeta.closedAt !== undefined) return false
   runtime.stopping = false
   await deps.ensureHost(runtime.chatId)
   deps.notifyChatsChanged()
@@ -401,7 +404,7 @@ export async function recycleStaleHost(
         true,
       )
     } catch (error) {
-      runtime.stopping = false
+      if (!deps.isStopping()) runtime.stopping = false
       logger.warn(
         `failed to recycle stale agent-host ${runtime.chatId}: ${(error as Error).message}`,
       )
@@ -457,7 +460,7 @@ export async function recycleHostOnProxyConfigChange(
         runtime.configRecyclePending = true
       }
     } catch (error) {
-      runtime.stopping = false
+      if (!recycleDeps.isStopping()) runtime.stopping = false
       recycleDeps.logger.warn(
         `failed to recycle agent-host ${runtime.chatId} after proxy config change: ${(error as Error).message}`,
       )

@@ -1,4 +1,11 @@
-import type { ChatSummary, DeviceSummary, Project, SessionInfo, SessionKind } from '@starhive/protocol'
+import type {
+  BotDefinition,
+  ChatSummary,
+  DeviceSummary,
+  Project,
+  SessionInfo,
+  SessionKind,
+} from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import {
@@ -38,15 +45,20 @@ export interface CommandPaletteProps {
   sessions: Record<string, SessionInfo[]>
   projects?: Project[]
   projectChats?: Record<string, ChatSummary[]>
+  bots?: readonly BotDefinition[]
+  offlineBotIds?: ReadonlySet<string>
   pendingProposals?: readonly InboxProposalItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
   connection: ConnectionPhase
   /** 快速创建会落到哪个设备（与 ⌥T 的逻辑一致），用于判断工具可用性。 */
   activeDeviceId?: string
+  activeProjectKey?: string
   onClose: () => void
   onActivateProject?: (key: string) => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onOpenDeviceHost?: (deviceId: string) => void
+  onOpenBot?: (botId: string) => void
+  onCreateTask?: (projectKey: string) => void
   onNextAttention?: () => void
   onOpenSession: (deviceId: string, session: SessionInfo) => void
   onQuickCreate: (kind: SessionKind) => void
@@ -151,6 +163,36 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       }
     }
 
+    if (props.onOpenBot !== undefined) {
+      for (const bot of props.bots ?? []) {
+        if (bot.archived === true) continue
+        const hostDev = deviceById.get(bot.hostDeviceId)
+        const offline =
+          props.offlineBotIds?.has(bot.id) === true ||
+          (hostDev !== undefined && hostDev.status !== 'online')
+        const hostLabel = hostDev?.hostname ?? bot.hostDeviceId
+        result.push({
+          group: '场景助手',
+          icon: 'agent',
+          title: bot.avatar ? `${bot.avatar} ${bot.name}` : bot.name,
+          meta: `${bot.kind === 'starhive' ? '全局总控' : 'Scenario Bot'} · ${hostLabel}${offline ? '（离线）' : ''}`,
+          run: () => props.onOpenBot?.(bot.id),
+        })
+      }
+    }
+
+    if (props.onOpenDeviceHost !== undefined) {
+      for (const device of props.devices) {
+        result.push({
+          group: 'Device Host',
+          icon: 'server',
+          title: `${device.hostname} · Device Host`,
+          meta: `设备总控 · ${device.status === 'online' ? '在线' : '离线'}`,
+          run: () => props.onOpenDeviceHost?.(device.deviceId),
+        })
+      }
+    }
+
     for (const project of props.projects ?? []) {
       const hostname =
         props.devices.find(device => device.deviceId === project.deviceId)?.hostname ??
@@ -176,6 +218,32 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
           run: () => props.onOpenSession(device.deviceId, session),
         })
       }
+    }
+    const taskTargetProject =
+      (props.activeProjectKey !== undefined ? projectByKey.get(props.activeProjectKey) : undefined) ??
+      (props.projects ?? []).find(p => deviceById.get(p.deviceId)?.status === 'online') ??
+      props.projects?.[0]
+    if (props.onCreateTask !== undefined) {
+      const targetDevice =
+        taskTargetProject !== undefined ? deviceById.get(taskTargetProject.deviceId) : undefined
+      const taskTargetOffline =
+        taskTargetProject === undefined ||
+        (targetDevice !== undefined && targetDevice.status !== 'online')
+      result.push({
+        group: '操作',
+        icon: 'plus',
+        title: '新建 AI Task',
+        meta:
+          taskTargetProject !== undefined
+            ? `${basename(taskTargetProject.path)}${targetDevice !== undefined ? `@${targetDevice.hostname}` : ''}${taskTargetOffline ? '（离线）' : ''}`
+            : '请先添加项目',
+        disabled: taskTargetOffline,
+        run: () => {
+          if (taskTargetProject !== undefined) {
+            props.onCreateTask?.(keyForProject(taskTargetProject))
+          }
+        },
+      })
     }
     result.push({
       group: '操作',
@@ -270,7 +338,9 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
     const needle = query.trim().toLowerCase()
     return needle === ''
       ? result
-      : result.filter(item => `${item.title}${item.meta ?? ''}`.toLowerCase().includes(needle))
+      : result.filter(item =>
+          `${item.group} ${item.title} ${item.meta ?? ''}`.toLowerCase().includes(needle),
+        )
   }, [props, query])
 
   useEffect(() => {
@@ -296,7 +366,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         <input
           ref={inputRef}
           value={query}
-          placeholder="搜索任务、提案、会话、设备，或输入命令…"
+          placeholder="搜索场景、Host、任务、提案、项目、设备，或输入命令…"
           aria-label="搜索"
           onChange={event => {
             setQuery(event.target.value)

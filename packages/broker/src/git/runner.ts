@@ -19,6 +19,7 @@ import { KeyedLock } from '../shared/keyedLock.js'
 import { expandHome } from '../shared/paths.js'
 import {
   assertPathAllowed as assertSensitivePathAllowed,
+  defaultAllowedGitRoots,
   defaultSensitiveRoots,
 } from '../shared/sensitivePaths.js'
 import {
@@ -83,6 +84,8 @@ export interface GitManagerOptions {
   home?: string
   /** 额外禁止 `git.*` 访问的敏感根目录（如 `<broker-root>/state`）。 */
   deniedRoots?: readonly string[]
+  /** 显式豁免的受控子目录（如 `<broker-root>/state/device-workspace`）。 */
+  allowedRoots?: readonly string[]
   logger?: Logger
   /** 只读命令超时，默认 15s。 */
   readTimeoutMs?: number
@@ -173,6 +176,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   const platform = options.platform ?? process.platform
   const worktreesDir = options.worktreesDir ?? join(home, '.starhive-worktrees')
   const deniedRoots = defaultSensitiveRoots(home, options.deniedRoots)
+  const allowedRoots = defaultAllowedGitRoots(home, options.allowedRoots)
   const fetchTimeoutMs = 60_000
 
   let locatedGit: LocatedGit | null = null
@@ -276,6 +280,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   async function assertGitPathAllowed(target: string, opts?: { forbidAncestors?: boolean }): Promise<void> {
     await assertSensitivePathAllowed(target, deniedRoots, {
       ...(opts?.forbidAncestors === true ? { forbidAncestors: true } : {}),
+      allowedRoots,
       createError: message => new GitError('UNAUTHORIZED', message),
       insideMessage: '禁止通过 Git 访问受保护的系统敏感目录',
       ancestorMessage: '禁止对包含受保护系统敏感目录的祖先目录执行 Git 操作',

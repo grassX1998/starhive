@@ -578,6 +578,43 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     }
   })
 
+  it('wires HostAgentManagerOptions.onIdleReview into HostIdleCompressor and invokes it after idle window', async () => {
+    const root = makeRoot()
+    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-review' }
+    let idleReviewCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/workspace/app-review'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+      publishEvent: () => true,
+      idleCompression: {
+        idleAfterMs: 30,
+        minEntries: 10,
+        minTokens: 50_000,
+      },
+      onIdleReview: () => {
+        idleReviewCalls += 1
+      },
+      streamImpl: async (): Promise<LlmStreamResponse> => ({
+        text: '收到，已记录。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 10 },
+      }),
+    })
+
+    try {
+      const res = await manager.sendUserMessageAndWait(scope, '记住以后发布前先跑 verify')
+      expect(res.ok).toBe(true)
+      await waitForCondition(() => idleReviewCalls === 1)
+      expect(idleReviewCalls).toBe(1)
+    } finally {
+      manager.stop()
+    }
+  })
+
   it('absorbs isolated 2-seq micro-span into shorter adjacent span and upgrades historical deterministic spans with idle cap', async () => {
     const entries = makeTurnEntries(15, 60) // seq 1..30
     // 孤立 2-seq 微碎片 [17..18] 两侧分别为较长 [1..16]（16 seq）与较短 [19..24]（6 seq）

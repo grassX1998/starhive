@@ -27,7 +27,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 ```
 
 ### 包结构（严格 6 包 DAG）
-- `packages/protocol`：纯函数包，按 `schemas/` → `compat/` → `domain/` 分层（zod schema、帧编解码、特性协商、Tailnet 策略编译器与用量计费），提供 subpath exports，不碰 IO。
+- `packages/protocol`：纯函数包（扁平协议模块 + `agentConfigSchemas/`、`chatSchemas/`、`ops/`、`rest/`、`agentPlugins/`、`systemSkills/` 子域目录；涵盖 zod schema、帧编解码、特性协商、内置 Skills、Agent 插件契约、Tailnet 策略编译器与用量计费），提供 subpath exports，不碰 IO。
 - `packages/launcher`：零依赖常驻启动器（事务切换与坏版本自动回滚），见 §3。尽量少改，**不随业务版本更新**。
 - `packages/release`：制品打包、Ed25519 签名、SHA-256 校验与防路径穿越解压。仅依赖 `@starhive/protocol`。
 - `packages/web-server`：可复用本地 Mesh Web BFF（模块化 `http/`、`auth/`、`ui/`、`routes/`），仅依赖 `@starhive/protocol`。
@@ -53,7 +53,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - 执行：`exec.start`/`exec.kill`，事件 `exec.output`/`exec.exit`
   - 会话：`session.list`/`session.create{kind,cwd,name}`/`session.kill`
   - 终端：`term.open{session,cols,rows}`/`term.resize`/`term.close`，事件 `term.closed{channel,reason}`
-  - 升级：`broker.update{version,sha256}`，事件 `update.progress`/`update.failed`
+  - 升级：`broker.directUpdate`（Zero-Hub 直连自更新 P2P RPC；`broker.update` 仅保留历史兼容），事件 `update.progress`/`update.failed`
 - 协议版本：对端接受区间 `[PROTOCOL_MIN_SUPPORTED, PROTOCOL_VERSION]`，`hello.protocol` 超出区间时以 `PROTOCOL_UNSUPPORTED` 拒绝，broker 的 launcher 据此判定新版本不可用并回滚；滚动升级期间同时兼容 N 和 N-1。
 
 ### 连接与 channel 生命周期
@@ -145,14 +145,12 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - broker 收到 SIGHUP 或热控制命令时可原地重载运行期配置与 TLS 证书；`config.update{rev,params}` 应用后回 `config.applied{rev}`。监听地址和端口变更需要重启本地 Web 或进程。
 
 ## 4. node-pty
-- 实施第 0 步在本机验证 node-pty 能在 Node 22.22 / linux-x64 / glibc 下安装并 spawn 成功（g++/make/python3 已具备），版本锁死。
-- 编译产物随 broker 制品一起放在 `node_modules` 里。
-- 本期只保证与构建机同平台，跨平台预编译放到下一期。
-- 安装失败时退回 tmux control-mode（旧实现可参考 git 历史里的 `packages/node/src/tty`）。
+- `node-pty` 版本锁定，由 CI Release 流水线按目标平台（`linux-x64` / `darwin-arm64` / `darwin-x64` / `win32-x64`）预编译并随对应平台 broker 制品置于 `node_modules/`。
+- 运行环境异常导致 `node-pty` 不可用时，可回退至 tmux control-mode。
 
 
 ## 5. 验收矩阵
-- `pnpm verify`（含 `check:privacy`、`check:cycles`、`check:workflows`、`typecheck`、`lint`、`test`）全绿。
+- `pnpm verify`（含 `check:privacy`、`check:cycles`、`check:workflows`、`check:skills-budget`、`eval:skills`、`typecheck`、`lint`、`test`）全绿。
 - e2e vitest（真实进程，使用隔离 HOME、root 和 tmux socket）：
   1. Zero-Hub 初始化与对等入域 → online，metrics 在刷新。
   2. `exec echo hi`：stdout 为 `hi`，exit 为 0；超时可杀。
@@ -217,7 +215,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 审批记录：2026-11-26 用户批准 Agent 管理插件化、内置 Skill / 统一 `AGENTS.md` 声明式投递、Subagents 归属各 Agent 插件独立设计以及 Agent 版本自动热更新下发方案与交互原型（`docs/design/agent-plugins/prototype.html`）；全栈实现与 Playwright 真机截图验收完成后，设计目录已按 page-design-flow 删除，定稿协议细节见 `packages/protocol/README.md` §`agentConfig.v4`。
 
 - **三层统一插件注册表**：
-  - `@starhive/protocol`（`agentPlugins/`）：以 `AgentPluginDescriptor` 声明每个已注册 Agent 插件（`claude` / `codex` / `opencode` / `agy`）的运行形态（`managed` / `system`）、包安装信息、统一指令投递契约（`file` vs `runtime-append`）、内置 Skill 适配提示（`builtinSkillAdapter`）、Skills/MCP/Subagents 能力矩阵与兼容性判定。新增 Agent 只需按统一契约注册插件并实现对应适配器。
+  - `@starhive/protocol`（`agentPlugins/`）：以 `AgentPluginDescriptor` 声明每个已注册 Agent 插件（`claude` / `codex` / `opencode` / `agy`）的统一托管生命周期（均已收口为 `managed`：前三者走 npm 包通道，`agy` 走官方 manifest 通道）、统一指令投递契约（`file` vs `runtime-append`）、内置 Skill 适配提示（`builtinSkillAdapter`）、Skills/MCP/Subagents 能力矩阵与兼容性判定。新增 Agent 只需按统一契约注册插件并实现对应适配器。
   - `@starhive/broker`（`agentPlugins/`）：`BrokerAgentPlugin` 封装各自配置目录渲染（`renderConfigFiles`）、运行时统一指令合成（`composeRuntimeInstructions`）、订阅登录探测与对话适配器工厂，解耦原有硬编码 `render.ts` 与 `manager.ts`。
   - `@starhive/web`（`components/agent/plugins/`）：`WebAgentPlugin` 挂载每个插件的专属扩展区与独立 Subagents 面板。
 - **内置 Skills 与统一 `AGENTS.md` 声明式投递**：
@@ -227,7 +225,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - 左栏分组收拢为「接入与插件」（`Provider`、`Agents`）、「统一规范与能力」（`统一 AGENTS.md`、`Skills`、`MCP 服务`）、「用量统计」（`用量与费用`）。
   - `Subagents` 从共享左栏移入每个 Agent 插件详情内独立设计：Claude（`agents/<name>.md`，支持工具白名单）、Codex（`agents/<name>.toml`，纯 TOML 不暴露工具权限限制）、OpenCode（原生与 `oh-my-opencode-slim` 角色编排融合）、Antigravity（`agents/<name>.md` + ACP 指令引导，支持工具白名单）。
 - **Agent 版本自动热更新并下发**：
-  - `EngineAutoUpdater` 按 `engineAutoUpdate`（全局默认开关、检查周期与按插件覆盖策略）定时检查 npm 最新版或触发系统引擎 `agy update`，仅执行 SemVer 升级并自动跳过已知失败版本防循环；解析三平台 sha512 锁定表后通过现有 `engines.ensure` / `engines.updateSystem` 通道平滑下发至在线及新上线设备，进行中的对话不受影响。
+  - `ZeroHubEngineAutoUpdater` 按 `engineAutoUpdate`（全局默认开关、检查周期与按插件覆盖策略）定时检查 npm / manifest 最新稳定版，严格执行 SemVer 向上升级并自动跳过已知失败版本防循环；写入 `config.engineVersions` 锁定表后通过 `engines.ensure` / `engines.updateSystem` 通道平滑下发至在线及新上线设备，进行中的对话不受影响。
 
 ## 7. 部署：Zero-Hub TLS、Tailnet 接入与服务托管
 

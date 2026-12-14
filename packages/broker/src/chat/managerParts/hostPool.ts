@@ -52,11 +52,7 @@ import {
   type StaleHostRecycleDeps,
 } from './hostRuntimeDelivery.js'
 import { createChatRuntime } from './replay.js'
-import type {
-  CachedListSummary,
-  ChatManagerOptions,
-  ChatRuntime,
-} from './types.js'
+import type { CachedListSummary, ChatManagerOptions, ChatRuntime } from './types.js'
 
 const CHAT_EVENT_RING_LIMIT = 10_000
 
@@ -86,12 +82,7 @@ export interface ChatHostPool {
   recoverAfterHostDeath(runtime: ChatRuntime): Promise<void>
   ensureHost(chatId: string): Promise<ChatMeta>
   recycleIfStale(runtime: ChatRuntime): Promise<void>
-  requestHost(
-    runtime: ChatRuntime,
-    op: ChatHostOp,
-    body: unknown,
-    timeoutMs?: number,
-  ): Promise<unknown>
+  requestHost(runtime: ChatRuntime, op: ChatHostOp, body: unknown, timeoutMs?: number): Promise<unknown>
   emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void
   handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void
   start(): Promise<void>
@@ -121,7 +112,17 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   const serverSockets = new WeakMap<Server, Set<Socket>>()
   const pipeAuthTokens = new Map<string, string>()
   const summaryTracker = new ChatSummaryChangeTracker()
+  const recycleTimers = new Set<NodeJS.Timeout>()
   let startScanPromise: Promise<void> | null = null
+
+  function scheduleRecycle(fn: () => void): void {
+    const timer = setTimeout(() => {
+      recycleTimers.delete(timer)
+      if (!isStopping()) fn()
+    }, 300)
+    timer.unref?.()
+    recycleTimers.add(timer)
+  }
 
   function emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void {
     options.sink.sendEvent({
@@ -343,9 +344,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
       runtime.hostVersion !== brokerVersion &&
       !runtime.recycleAttempted
     ) {
-      setTimeout(() => {
-        void recycleIfStale(runtime)
-      }, 300)
+      scheduleRecycle(() => void recycleIfStale(runtime))
     }
     return true
   }
@@ -415,9 +414,9 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     }
     if (event.type === 'turn_state' && (event.state === 'idle' || event.state === 'interrupted')) {
       if (brokerVersion !== undefined && runtime.hostVersion !== brokerVersion && !runtime.recycleAttempted) {
-        setTimeout(() => void recycleIfStale(runtime), 300)
+        scheduleRecycle(() => void recycleIfStale(runtime))
       } else if (runtime.configRecyclePending) {
-        setTimeout(() => void recycleIfProxyConfigChanged(runtime), 300)
+        scheduleRecycle(() => void recycleIfProxyConfigChanged(runtime))
       }
     }
   }
@@ -595,6 +594,8 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   async function stop(): Promise<void> {
     setStopping(true)
     clearChatsChanged()
+    for (const timer of recycleTimers) clearTimeout(timer)
+    recycleTimers.clear()
     await deps.cancelInFlightTasks?.().catch(() => undefined)
     for (const runtime of runtimes.values()) {
       runtime.stopping = true

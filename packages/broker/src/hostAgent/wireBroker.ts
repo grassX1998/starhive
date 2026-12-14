@@ -2,6 +2,7 @@ import {
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
   projectHostAgentEventWithoutProjectVcsV1,
@@ -18,6 +19,7 @@ import { CronScheduler } from '../cron/scheduler.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
@@ -34,7 +36,9 @@ export interface CreateBrokerHostAgentInput {
   getChat: () => ChatManager | null
   git: GitManager
   getScm?: () => ScmManager | null
+  getDeliveryAutopilot?: () => DeliveryAutopilot | null
   onTriggerTaskMonitorRepo?: (repoRoot: string) => void
+  onTriggerTaskMonitorChat?: (chatId: string) => void
   agentConfig: AgentConfigManager | null
   localProjects?: LocalProjectsStore | null
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
@@ -46,6 +50,7 @@ export interface CreateBrokerHostAgentInput {
   sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   getBotCollaboration?: () => HostBotCollaborationBridge | null
+  onIdleReview?: () => void | Promise<void>
   logger: Logger
 }
 
@@ -71,8 +76,14 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     getChat: input.getChat,
     getGit: () => input.git,
     ...(input.getScm !== undefined ? { getScm: input.getScm } : {}),
+    ...(input.getDeliveryAutopilot !== undefined
+      ? { getDeliveryAutopilot: input.getDeliveryAutopilot }
+      : {}),
     ...(input.onTriggerTaskMonitorRepo !== undefined
       ? { onTriggerTaskMonitorRepo: input.onTriggerTaskMonitorRepo }
+      : {}),
+    ...(input.onTriggerTaskMonitorChat !== undefined
+      ? { onTriggerTaskMonitorChat: input.onTriggerTaskMonitorChat }
       : {}),
     listManagedProjects: listManaged,
     localProjects: input.localProjects ?? null,
@@ -90,7 +101,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     isLlmConfigPendingSync: () => input.agentConfig?.isPendingInitialSync?.() ?? false,
     publishEvent: body => {
       const negotiated = input.getNegotiated()
-      const queueGated = body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)
+      const eventGated =
+        (body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)) ||
+        (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(negotiated))
       let projected = hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body)
       if (!hasHostAgentProjectVcsV1(negotiated)) {
         projected = projectHostAgentEventWithoutProjectVcsV1(projected)
@@ -99,7 +112,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
         projected = projectHostAgentEventWithoutRemoteV1(projected)
       }
       const hubSent =
-        hasHostAgentV1(negotiated) && !queueGated
+        hasHostAgentV1(negotiated) && !eventGated
           ? input.sendEvent('hostAgent.event', projected)
           : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
@@ -114,6 +127,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     onCronEventTrigger: (event, scope) => {
       void cronRef?.triggerByEvent(event, scope)
     },
+    ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),
     logger: input.logger,
   })
 

@@ -413,3 +413,103 @@ export function summarizeChatEventsJsonl(
 
   return { metrics, snippets }
 }
+
+/**
+ * 已 compact 截断 events.jsonl 后的 snapshot.json 兜底解析：
+ * 从 messages、turnState、usage、pending 中提取核心遥测指标与脱敏片段。
+ */
+export function summarizeChatSnapshotJson(
+  snapshotRaw: string,
+  options: {
+    isCronChat: boolean
+    sanitizeOpts?: SanitizeReviewOptions
+  },
+): { metrics: SessionTelemetryMetrics; snippets: string[] } {
+  const sanitizeOpts = options.sanitizeOpts ?? {}
+  const metrics = emptyMetrics()
+  const snippets: string[] = []
+
+  let snap: Record<string, unknown>
+  try {
+    const parsed = JSON.parse(snapshotRaw) as unknown
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { metrics, snippets }
+    }
+    snap = parsed as Record<string, unknown>
+  } catch {
+    return { metrics, snippets }
+  }
+
+  if (Array.isArray(snap.messages)) {
+    for (const item of snap.messages) {
+      if (item === null || typeof item !== 'object') continue
+      const msg = item as Record<string, unknown>
+      const role = typeof msg.role === 'string' ? msg.role : ''
+      const text = typeof msg.text === 'string' ? msg.text : ''
+      if (role === 'user') {
+        metrics.userTurnCount += 1
+        if (CORRECTION_RE.test(text)) {
+          metrics.correctionCount += 1
+          if (snippets.length < 3) {
+            snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+          }
+        }
+      } else if (role === 'assistant') {
+        metrics.turnCount += 1
+      }
+      const redactions = countRedactedMarkers(text)
+      if (redactions > 0) {
+        metrics.redactedCount += redactions
+        if (snippets.length < 4) {
+          snippets.push(`redacted:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+        }
+      }
+    }
+  }
+
+  if (snap.turnState === 'interrupted') {
+    metrics.interruptedCount += 1
+    if (metrics.turnCount === 0) metrics.turnCount = 1
+  }
+
+  const usage =
+    snap.usage !== null && typeof snap.usage === 'object' && !Array.isArray(snap.usage)
+      ? (snap.usage as Record<string, unknown>)
+      : undefined
+  if (usage !== undefined) {
+    const turnUsage =
+      usage.turn !== null && typeof usage.turn === 'object' && !Array.isArray(usage.turn)
+        ? (usage.turn as Record<string, unknown>)
+        : undefined
+    if (turnUsage !== undefined) {
+      const inp = typeof turnUsage.inputTokens === 'number' ? turnUsage.inputTokens : 0
+      const cacheRead = typeof turnUsage.cacheReadTokens === 'number' ? turnUsage.cacheReadTokens : 0
+      if (inp > 0) {
+        metrics.cacheEligibleTurns += 1
+        metrics.totalInputTokens += inp
+        metrics.totalCacheReadTokens += cacheRead
+      }
+    }
+    const ctx =
+      usage.context !== null && typeof usage.context === 'object' && !Array.isArray(usage.context)
+        ? (usage.context as Record<string, unknown>)
+        : undefined
+    if (ctx !== undefined) {
+      const used = typeof ctx.usedTokens === 'number' ? ctx.usedTokens : 0
+      const limit = typeof ctx.limitTokens === 'number' ? ctx.limitTokens : 0
+      if (used > 0 && limit > 0) {
+        const ratio = used / limit
+        if (ratio > (metrics.maxContextRatio ?? 0)) {
+          metrics.maxContextRatio = ratio
+        }
+      }
+    }
+  }
+
+  if (options.isCronChat && Array.isArray(snap.pending) && snap.pending.length > 0) {
+    metrics.cronApprovalBlockedCount =
+      (metrics.cronApprovalBlockedCount ?? 0) + snap.pending.length
+  }
+
+  return { metrics, snippets }
+}

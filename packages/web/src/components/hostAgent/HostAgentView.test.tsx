@@ -686,13 +686,14 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条，避免重复展示；收起 DecisionDeck 后恢复展示且不重复展示选择卡
+    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条；收起 DecisionDeck 后仅展示待验收汇报（不重复展示选择卡）
     await screen.findByTestId('host-agent-decision-bar')
     expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '收起工作台' }))
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
-    expect(strip.textContent).toContain('1 个任务待确认回复')
-    expect(screen.getByTestId('host-agent-decision-bar')).toBeInTheDocument()
+    expect(strip.textContent).toContain('1 个任务待验收汇报')
+    expect(strip.textContent).not.toContain('数据库迁移')
+    expect(screen.getByTestId('host-agent-decision-bar').textContent).toContain('数据库迁移')
 
     // 2. 点击快速回复芯片自动挂载引用预览条，发送时附带 replyTo 与关联 Task
     fireEvent.click(screen.getByTitle(/修复鉴权超时.*点击快速回复/))

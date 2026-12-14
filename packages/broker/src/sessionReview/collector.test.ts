@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -414,5 +414,56 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(res3.pass).toBe(true)
     expect(res3.headSha).toBe(headSha)
     expect(res3.sessionReviewContext).toContain('c-proj-err')
+  })
+
+  it('state/bots/*/agent/device-self/* 严格拦截 symlink 逃逸，且已 compact 截断的 chat 回退解析 snapshot.json', () => {
+    const root = makeTempRoot()
+    const secretFile = join(root, 'state', 'keys', 'device.key')
+    mkdirSync(join(root, 'state', 'keys'), { recursive: true })
+    writeFileSync(secretFile, 'SUPER_SECRET', 'utf8')
+    const botAgentDir = join(root, 'state', 'bots', 'bot_ops-1234abcd', 'agent', 'device-self')
+    mkdirSync(botAgentDir, { recursive: true })
+    const escapedPath = join(botAgentDir, 'meta.json')
+    symlinkSync(secretFile, escapedPath)
+    expect(isAllowedReviewPath(root, escapedPath)).toBe(false)
+
+    const chatDir = join(root, 'state', 'chats', 'compact00001')
+    writeJson(join(chatDir, 'meta.json'), {
+      chatId: 'compact00001',
+      engine: 'claude',
+      baseSeq: 12,
+      updatedAt: '2026-12-11T09:00:00.000Z',
+      closedAt: '2026-12-11T09:00:00.000Z',
+    })
+    writeFileSync(join(chatDir, 'events.jsonl'), '', 'utf8')
+    writeJson(join(chatDir, 'snapshot.json'), {
+      type: 'snapshot',
+      baseSeq: 12,
+      turnState: 'interrupted',
+      mode: 'agent',
+      truncated: false,
+      pending: [],
+      messages: [
+        { role: 'user', text: '不对，改错目录了，重新来' },
+        { role: 'assistant', text: 'output=[REDACTED]' },
+        { role: 'user', text: '不是这样，请撤回' },
+      ],
+      usage: {
+        turn: { inputTokens: 8000, cacheReadTokens: 0 },
+        context: { usedTokens: 180_000, limitTokens: 200_000 },
+      },
+    })
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res.highSignal).toHaveLength(1)
+    const digest = res.highSignal[0]!.digest
+    expect(digest.metrics.userTurnCount).toBe(2)
+    expect(digest.metrics.correctionCount).toBe(2)
+    expect(digest.metrics.interruptedCount).toBe(1)
+    expect(digest.metrics.redactedCount).toBe(1)
+    expect(digest.metrics.maxContextRatio).toBeCloseTo(0.9, 5)
+    expect(res.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
+      expect.arrayContaining(['high_correction', 'redacted_pollution', 'context_pressure']),
+    )
   })
 })

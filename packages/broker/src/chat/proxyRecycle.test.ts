@@ -262,4 +262,83 @@ describe('ChatManager provider proxy hot-recycle', () => {
     await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(2), { timeout: 3000 })
     expect(launcher.startedRuntimes[1]).toEqual({ proxyMode: 'direct' })
   })
+
+  it.each(['stop', 'close'] as const)(
+    'restartIdleHost 异步停机期间并发 %s 不会复活调用 ensureHost',
+    async mode => {
+      const root = await mkdtemp(join(tmpdir(), `starhive-recycle-race-${mode}-`))
+      roots.push(root)
+
+      let currentProxyMode: ProviderProxyMode = 'auto'
+      const runtimeProvider: AgentRuntimeProvider = {
+        resolve: async engine => ({
+          engine,
+          version: '0.172.0',
+          binPath: '/bin/true',
+          configDir: root,
+          configRev: 25,
+          env: {},
+          authMode: 'provider',
+          providerId: 'magpie',
+          providerBaseUrl: 'http://10.0.0.40:3425',
+          providerProxyMode: currentProxyMode,
+        }),
+      }
+
+      const launcher = new InProcessLauncher()
+      let releaseStop!: () => void
+      let stopStarted!: () => void
+      const stopEntered = new Promise<void>(resolve => {
+        stopStarted = resolve
+      })
+      const origStop = launcher.stop.bind(launcher)
+      let interceptFirstStop = true
+      launcher.stop = async (chatId: string) => {
+        if (interceptFirstStop) {
+          interceptFirstStop = false
+          stopStarted()
+          await new Promise<void>(resolve => {
+            releaseStop = resolve
+          })
+        }
+        return origStop(chatId)
+      }
+
+      const manager = createChatManager({
+        root,
+        home: root,
+        runtimeProvider,
+        launcher,
+        sink: { sendEvent: () => true },
+        logger: silentLogger,
+      })
+      managers.push(manager)
+      await manager.start()
+
+      const created = (await manager.dispatch('chat.create', {
+        engine: 'codex',
+        cwd: root,
+        mode: 'full-access',
+      })) as { chatId: string }
+      await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(1), { timeout: 3000 })
+
+      // 触发代理配置热重启，并卡在 launcher.stop 等待中
+      currentProxyMode = 'proxy'
+      manager.onAgentConfigApplied()
+      await stopEntered
+
+      // 并发触发 manager.stop() 或 chat.close，再放行旧 host 停止
+      if (mode === 'stop') {
+        await manager.stop()
+        releaseStop()
+      } else {
+        await manager.dispatch('chat.close', { chatId: created.chatId })
+        releaseStop()
+      }
+      await new Promise(resolve => setTimeout(resolve, 100))
+
+      // 绝不再次拉起新 host
+      expect(launcher.startedRuntimes).toHaveLength(1)
+    },
+  )
 })

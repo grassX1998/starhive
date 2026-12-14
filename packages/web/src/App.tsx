@@ -291,10 +291,6 @@ export function App(props: AppProps): ReactNode {
     connectionOpen: state.connection === 'open',
     devices: ws.devices,
   })
-  const inbox = useHostAgentInbox({
-    api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
-    devices: ws.devices, hostAgentsByDevice, onToast: showToast,
-  })
   const worktreePathsByDevice = useMemo(() => {
     const map: Record<string, string[]> = {}
     for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
@@ -320,6 +316,11 @@ export function App(props: AppProps): ReactNode {
     refreshDeviceChats,
     refreshSessions,
     showToast,
+  })
+  const inbox = useHostAgentInbox({
+    api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
+    devices: ws.devices, hostAgentsByDevice, onOpenProjectChat: chatActions.openProjectChat,
+    onToast: showToast,
   })
 
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>(() => readSidebarTab())
@@ -553,29 +554,20 @@ export function App(props: AppProps): ReactNode {
         >
           <Suspense fallback={null}>
             <CommandPalette
-              devices={ws.devices}
-              sessions={sessionsMap}
-              projects={ws.projects}
-              projectChats={projectChatsByKey}
-              pendingProposals={inbox.pendingProposals}
-              pendingJoinRequests={inbox.pendingJoinRequests}
-              connection={connectionPhase}
-              activeDeviceId={activeDeviceId}
+              devices={ws.devices} sessions={sessionsMap} projects={ws.projects} projectChats={projectChatsByKey}
+              bots={botShell.bots} offlineBotIds={botShell.offlineBotIds}
+              pendingProposals={inbox.pendingProposals} pendingJoinRequests={inbox.pendingJoinRequests}
+              connection={connectionPhase} activeDeviceId={activeDeviceId}
+              {...(ws.active?.type === 'project' ? { activeProjectKey: ws.active.key } : {})}
               onClose={() => dispatch({ type: 'palette', open: false })}
-              onActivateProject={activateProject}
-              onOpenProjectChat={chatActions.openProjectChat}
-              onOpenDeviceHost={handleActivateDevice}
-              onNextAttention={jumpToNextAttention}
-              onOpenSession={ops.openSessionAnywhere}
-              onQuickCreate={ops.quickCreate}
-              onOpenFolder={openFolderDialog}
-              onRunPanel={togglePanel}
-              onAddDevice={openAddDevice}
-              onSettings={openSettings}
-              onAgentConfig={() => openAgentConfig()}
+              onActivateProject={activateProject} onOpenProjectChat={chatActions.openProjectChat}
+              onOpenDeviceHost={handleActivateDevice} onOpenBot={botShell.activateBot}
+              onCreateTask={chatActions.handleStartTaskDraft} onNextAttention={jumpToNextAttention}
+              onOpenSession={ops.openSessionAnywhere} onQuickCreate={ops.quickCreate}
+              onOpenFolder={openFolderDialog} onRunPanel={togglePanel} onAddDevice={openAddDevice}
+              onSettings={openSettings} onAgentConfig={() => openAgentConfig()}
               onToggleSidebar={() => dispatch({ type: 'sidebar', visible: !state.sidebar })}
-              onLogout={logout}
-              onDeviceInfo={openDeviceInfo}
+              onLogout={logout} onDeviceInfo={openDeviceInfo}
               onRenameDevice={deviceId => dispatch({ type: 'modal', modal: { type: 'rename-device', deviceId } })}
             />
           </Suspense>
@@ -639,6 +631,7 @@ export function App(props: AppProps): ReactNode {
       {botShell.editor.open ? (
         <BotEditorModal {...(botShell.editor.editing !== undefined ? { editing: botShell.editor.editing } : {})} allBots={botShell.bots} tags={botShell.tags} devices={ws.devices} projects={ws.projects} onSubmit={botShell.handleSubmitBot} onArchive={botShell.handleArchiveBot} onClose={botShell.closeModal} />
       ) : null}
+      {inbox.conflictDialog}
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
     </>
   )

@@ -182,6 +182,7 @@ export async function computeCopyWorkspaceDiff(
   root: string,
   chatId: string,
   copyPath: string,
+  options: { maxFiles?: number } = {},
 ): Promise<TaskNonGitDiffResponse> {
   const manifest = await readCopyBaseManifest(root, chatId)
   if (manifest === null) {
@@ -280,11 +281,13 @@ export async function computeCopyWorkspaceDiff(
   }
 
   files.sort((a, b) => a.path.localeCompare(b.path))
+  const maxFiles = options.maxFiles ?? 500
+  const limitedFiles = Number.isFinite(maxFiles) ? files.slice(0, maxFiles) : files
   const joined = patches.join('\n')
-  const truncated = joined.length > MAX_CHAT_TEXT_CHARS
+  const truncated = joined.length > MAX_CHAT_TEXT_CHARS || limitedFiles.length < files.length
   return {
     mode: 'copy',
-    files: files.slice(0, 500),
+    files: limitedFiles,
     patch: joined.slice(0, MAX_CHAT_TEXT_CHARS),
     totalAdded,
     totalRemoved,
@@ -308,7 +311,7 @@ export async function applyCopyWorkspaceToProject(
   if (manifest === null) {
     return { applied: false, written: [], deleted: [], conflicts: [] }
   }
-  const diff = await computeCopyWorkspaceDiff(root, chatId, copyPath)
+  const diff = await computeCopyWorkspaceDiff(root, chatId, copyPath, { maxFiles: Infinity })
   const filterSet = options.paths !== undefined ? new Set(options.paths) : null
   const resolvedProject = resolve(manifest.projectPath)
   const resolvedCopy = resolve(copyPath)
@@ -369,7 +372,7 @@ export async function applyCopyWorkspaceToProject(
 /** 安全删除托管的副本隔离目录（严格校验必须位于 `worktreesDir` 内部）。 */
 export async function removeCopyWorkspace(
   root: string,
-  chatId: string,
+  chatId: string | null,
   worktreesDir: string,
   copyPath: string,
 ): Promise<boolean> {
@@ -378,6 +381,8 @@ export async function removeCopyWorkspace(
     await rm(copyPath, { recursive: true, force: true })
     removed = true
   }
-  await rm(copyManifestPath(root, chatId), { force: true }).catch(() => {})
+  if (chatId !== null) {
+    await rm(copyManifestPath(root, chatId), { force: true }).catch(() => {})
+  }
   return removed
 }

@@ -456,27 +456,26 @@ class AgentHostRuntime {
     await this.record({ type: 'error', kind, message: unavailable.message })
   }
 
-  private ensureAdapterReady(allowRestart: boolean): Promise<void> {
-    if (this.adapterReady !== null) return this.adapterReady
-    if (
-      allowRestart &&
-      this.adapter === null &&
-      !this.adapterStarted &&
-      this.runtime !== null &&
-      !this.closed &&
-      !this.hardStopped
-    ) {
-      const startPromise = this.startAdapter(this.runtime)
-        .catch(error => {
-          this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
-        })
-        .finally(() => {
-          if (this.adapterReady === startPromise) this.adapterReady = null
-        })
-      this.adapterReady = startPromise
-      return startPromise
+  private async ensureAdapterReady(allowRestart: boolean): Promise<void> {
+    if (this.adapterReady !== null) {
+      await this.adapterReady
+      if (this.adapterReady !== null) {
+        await this.adapterReady
+        return
+      }
     }
-    return Promise.resolve()
+    if (!allowRestart || this.adapter !== null || this.adapterStarted || this.runtime === null || this.closed || this.hardStopped) {
+      return
+    }
+    const startPromise = this.startAdapter(this.runtime)
+      .catch(error => {
+        this.logger.warn(`failed to start adapter: ${(error as Error).message}`)
+      })
+      .finally(() => {
+        if (this.adapterReady === startPromise) this.adapterReady = null
+      })
+    this.adapterReady = startPromise
+    await startPromise
   }
 
   private async startAdapter(runtime: EngineRuntime): Promise<void> {

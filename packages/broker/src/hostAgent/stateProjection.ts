@@ -98,9 +98,16 @@ function formatBotScopeHint(scope: BotScope): string {
   return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
+function formatMemorySectionTitle(botContext?: HostAgentBotContext): string {
+  if (botContext === undefined || botContext.kind === 'host') return '## 设备全局长期记忆 (memory.md)'
+  return botContext.kind === 'starhive'
+    ? '## Meta-Bot 全局长期记忆 (memory.md)'
+    : '## Bot 长期记忆 (memory.md)'
+}
+
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
- * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引。
+ * 包含 System Prompt + 长期记忆 memory.md + 稳定项目记忆目录索引。
  * 不包含当前时间、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
  */
 export function buildLayer0SystemPrefix(input: {
@@ -132,7 +139,7 @@ export function buildLayer0SystemPrefix(input: {
   }
   const mem = input.memory.trim()
   if (mem.length > 0) {
-    parts.push(`## 设备全局长期记忆 (memory.md)\n${mem}`)
+    parts.push(`${formatMemorySectionTitle(input.botContext)}\n${mem}`)
   }
 
   const projMemEntries = Object.entries(input.projectMemories ?? {})

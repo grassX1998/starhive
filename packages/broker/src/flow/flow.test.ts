@@ -356,4 +356,63 @@ describe('SessionReviewer', () => {
       expect(flowProp.draftFlow.attentionGate?.notifyWhen).toBe('on_anomaly_or_proposal')
     }
   })
+
+  it('invalidates nextRunCache immediately when flow schedule changes and prunes deleted flows', async () => {
+    const root = makeTempRoot()
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+    })
+    const bot = createBuiltinHostBot('dev-1', 'dev-1')
+    let nowMs = Date.parse('2026-06-01T10:00:00.000Z')
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [bot],
+      getBot: id => (id === bot.id ? bot : undefined),
+      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
+      listKnownDeviceIds: () => ['dev-1'],
+      dispatchTask: vi.fn().mockResolvedValue({ chatId: 'c1' }),
+      now: () => nowMs,
+    })
+
+    const baseInput = {
+      name: '周期巡检',
+      enabled: true,
+      steps: [
+        {
+          id: 's1',
+          kind: 'bot_synthesize' as const,
+          promptTemplate: 'summarize',
+          outputSchema: 'report' as const,
+        },
+      ],
+      attentionGate: { notifyWhen: 'always' as const, minSeverity: 'low' as const, dedupeCooldownMinutes: 0 },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
+      createdBy: 'user' as const,
+    }
+    const flow = await store.upsertFlow(bot.id, {
+      ...baseInput,
+      trigger: { kind: 'schedule', expr: '0 0 * * *', timezone: 'UTC' },
+    })
+
+    // 首次 tick 缓存了次日 00:00，当前 10:00 不触发
+    expect(await engine.tickSchedule()).toBe(0)
+
+    // 修改周期为每分钟触发后，当次 tick 立即失效旧缓存并按 nowMs 重算为 10:06，到达 10:06 立刻触发
+    nowMs = Date.parse('2026-06-01T10:05:00.000Z')
+    await store.upsertFlow(bot.id, {
+      ...baseInput,
+      id: flow.id,
+      trigger: { kind: 'schedule', expr: '* * * * *', timezone: 'UTC' },
+    })
+    expect(await engine.tickSchedule()).toBe(0)
+    nowMs = Date.parse('2026-06-01T10:06:00.000Z')
+    expect(await engine.tickSchedule()).toBe(1)
+
+    // 删除 Flow 后 tickSchedule 清理缓存键且不再触发
+    await store.deleteFlow(bot.id, flow.id)
+    nowMs = Date.parse('2026-06-01T10:07:00.000Z')
+    expect(await engine.tickSchedule()).toBe(0)
+  })
 })
