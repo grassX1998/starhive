@@ -59,18 +59,34 @@ function Write-HiddenLaunchVbs(
   [string]$Path,
   [string]$ExePath,
   [string]$Arguments,
-  [string]$WorkingDirectory
+  [string]$WorkingDirectory,
+  [string]$LogPath = ""
 ) {
   $escapedDir = ConvertTo-VbsStringLiteral $WorkingDirectory
-  $escapedCmd = ConvertTo-VbsStringLiteral "`"$ExePath`" $Arguments"
-  $lines = @(
-    'Option Explicit',
-    'Dim shell, exitCode',
-    'Set shell = CreateObject("WScript.Shell")',
-    "shell.CurrentDirectory = `"$escapedDir`"",
-    "exitCode = shell.Run(`"$escapedCmd`", 0, True)",
-    'WScript.Quit exitCode'
-  )
+  if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
+    $innerCmd = "`"$ExePath`" $Arguments >> `"$LogPath`" 2>&1"
+    $escapedSuffix = ConvertTo-VbsStringLiteral " /d /s /c `"$innerCmd`""
+    $lines = @(
+      'Option Explicit',
+      'Dim shell, comSpec, exitCode',
+      'Set shell = CreateObject("WScript.Shell")',
+      "shell.CurrentDirectory = `"$escapedDir`"",
+      'comSpec = shell.ExpandEnvironmentStrings("%ComSpec%")',
+      'If comSpec = "" Or comSpec = "%ComSpec%" Then comSpec = "cmd.exe"',
+      "exitCode = shell.Run(`"`"`"`" & comSpec & `"`"`"$escapedSuffix`", 0, True)",
+      'WScript.Quit exitCode'
+    )
+  } else {
+    $escapedCmd = ConvertTo-VbsStringLiteral "`"$ExePath`" $Arguments"
+    $lines = @(
+      'Option Explicit',
+      'Dim shell, exitCode',
+      'Set shell = CreateObject("WScript.Shell")',
+      "shell.CurrentDirectory = `"$escapedDir`"",
+      "exitCode = shell.Run(`"$escapedCmd`", 0, True)",
+      'WScript.Quit exitCode'
+    )
+  }
   $content = ($lines -join "`r`n") + "`r`n"
   # 使用 UTF-16 LE with BOM，确保 Windows wscript.exe 在任意系统代码页下都能准确解析 Unicode 路径。
   $utf16LeBom = [System.Text.UnicodeEncoding]::new($false, $true)
@@ -494,14 +510,16 @@ try {
   $ptyTaskName = "StarhivePtyHost"
   $ptyEntry = Join-Path (Join-Path $Root "current") "main.mjs"
   $ptyVbs = Join-Path $stateDir "starhive-pty-host.vbs"
-  Write-HiddenLaunchVbs -Path $ptyVbs -ExePath $nodeExe -Arguments "`"$ptyEntry`" pty-host --root `"$Root`"" -WorkingDirectory $Root
+  $ptyLog = Join-Path $stateDir "pty-host.log"
+  Write-HiddenLaunchVbs -Path $ptyVbs -ExePath $nodeExe -Arguments "`"$ptyEntry`" pty-host --root `"$Root`"" -WorkingDirectory $Root -LogPath $ptyLog
   $ptyAction = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$ptyVbs`"" -WorkingDirectory $Root
   Register-ScheduledTask -TaskName $ptyTaskName -Action $ptyAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 
   $brokerTaskName = "StarhiveBroker"
   $brokerActionArgs = "`"$launcherEntry`" --root `"$Root`" -- run --zero-hub"
   $brokerVbs = Join-Path $stateDir "starhive-broker.vbs"
-  Write-HiddenLaunchVbs -Path $brokerVbs -ExePath $nodeExe -Arguments $brokerActionArgs -WorkingDirectory $Root
+  $brokerLog = Join-Path $stateDir "broker-task.log"
+  Write-HiddenLaunchVbs -Path $brokerVbs -ExePath $nodeExe -Arguments $brokerActionArgs -WorkingDirectory $Root -LogPath $brokerLog
   $brokerAction = New-ScheduledTaskAction -Execute $wscriptExe -Argument "//B //Nologo `"$brokerVbs`"" -WorkingDirectory $Root
   Register-ScheduledTask -TaskName $brokerTaskName -Action $brokerAction -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 

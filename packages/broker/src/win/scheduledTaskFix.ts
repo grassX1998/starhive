@@ -145,13 +145,34 @@ export function escapeVbsString(value: string): string {
   return value.replace(/"/g, '""')
 }
 
-/** 构造与 `scripts/install-win.ps1` 一致的无窗口 VBScript 启动包装器（SW_HIDE=0，bWaitOnReturn=True）。 */
+/**
+ * 构造与 `scripts/install-win.ps1` 一致的无窗口 VBScript 启动包装器（SW_HIDE=0，bWaitOnReturn=True）。
+ * 当提供 `logPath` 时通过 `%ComSpec% /d /s /c "... >> \"<logPath>\" 2>&1"` 在隐藏窗口下将 stdout/stderr
+ * 重定向到日志文件，既避免存量旧版 `launcher.mjs` 或 `pty-host` 因无有效控制台句柄退出，又完整落盘错误日志。
+ */
 export function buildHiddenLaunchVbs(input: {
   exe: string
   args: string
   workingDirectory: string
+  logPath?: string
 }): string {
   const escapedDir = escapeVbsString(input.workingDirectory)
+  const logPath = input.logPath?.trim() ?? ''
+  if (logPath !== '') {
+    const innerCmd = `"${input.exe}" ${input.args} >> "${logPath}" 2>&1`
+    const escapedSuffix = escapeVbsString(` /d /s /c "${innerCmd}"`)
+    return [
+      'Option Explicit',
+      'Dim shell, comSpec, exitCode',
+      'Set shell = CreateObject("WScript.Shell")',
+      `shell.CurrentDirectory = "${escapedDir}"`,
+      'comSpec = shell.ExpandEnvironmentStrings("%ComSpec%")',
+      'If comSpec = "" Or comSpec = "%ComSpec%" Then comSpec = "cmd.exe"',
+      `exitCode = shell.Run("""" & comSpec & """${escapedSuffix}", 0, True)`,
+      'WScript.Quit exitCode',
+      '',
+    ].join('\r\n')
+  }
   const escapedCmd = escapeVbsString(`"${input.exe}" ${input.args}`)
   return [
     'Option Explicit',
@@ -175,6 +196,14 @@ export function brokerTaskVbsPath(root: string): string {
 
 export function ptyHostTaskVbsPath(root: string): string {
   return joinRootPath(normalizeRoot(root), 'state', 'starhive-pty-host.vbs')
+}
+
+export function brokerTaskLogPath(root: string): string {
+  return joinRootPath(normalizeRoot(root), 'state', 'broker-task.log')
+}
+
+export function ptyHostTaskLogPath(root: string): string {
+  return joinRootPath(normalizeRoot(root), 'state', 'pty-host.log')
 }
 
 export function buildHiddenTaskArgument(vbsPath: string): string {
@@ -377,17 +406,19 @@ export async function repairStarhiveWindowsScheduledTasks(
 
   const specs: Record<
     string,
-    { entryPath: string; args: string; vbsPath: string }
+    { entryPath: string; args: string; vbsPath: string; logPath: string }
   > = {
     [WINDOWS_BROKER_TASK_NAME]: {
       entryPath: joinRootPath(root, 'launcher', 'launcher.mjs'),
       args: `"${joinRootPath(root, 'launcher', 'launcher.mjs')}" --root "${root}" -- run --zero-hub`,
       vbsPath: brokerTaskVbsPath(root),
+      logPath: brokerTaskLogPath(root),
     },
     [WINDOWS_PTY_HOST_TASK_NAME]: {
       entryPath: joinRootPath(root, 'current', 'main.mjs'),
       args: `"${joinRootPath(root, 'current', 'main.mjs')}" pty-host --root "${root}"`,
       vbsPath: ptyHostTaskVbsPath(root),
+      logPath: ptyHostTaskLogPath(root),
     },
   }
 
@@ -419,6 +450,7 @@ export async function repairStarhiveWindowsScheduledTasks(
         exe: nodeExe,
         args: spec.args,
         workingDirectory: root,
+        logPath: spec.logPath,
       })
       if (ensureVbsFile(spec.vbsPath, vbsContent)) {
         vbsUpdated.push(snap.name)
@@ -450,6 +482,11 @@ export async function repairStarhiveWindowsScheduledTasks(
   }
 
   if (toUpdate.length === 0) {
+    if (vbsUpdated.length > 0) {
+      logger.info(
+        `updated Windows hidden launcher VBS wrapper(s) with log redirection: ${vbsUpdated.join(', ')}`,
+      )
+    }
     return { migrated: [], vbsUpdated, skipped }
   }
 
