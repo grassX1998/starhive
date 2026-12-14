@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
 
 import type {
   ChatArchiveReason,
@@ -18,6 +18,7 @@ import type {
   TaskOrchestratorRef,
 } from '@starhive/protocol'
 
+import { KeyedLock } from '../shared/keyed-lock.js'
 import { chatStateDir } from '../socket-path.js'
 
 /** chat.v3 快照（写入 snapshot.json 并回放）。v2 快照是它的子集。 */
@@ -155,11 +156,100 @@ export async function ensureChatDir(root: string, chatId: string): Promise<ChatP
   return paths
 }
 
-export async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
-  // 临时名必须逐次唯一：同一毫秒内并发写同一路径时，固定名会让后一个 rename 撞 ENOENT。
-  const temp = `${path}.tmp-${process.pid}-${randomUUID()}`
-  await writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 })
-  await rename(temp, path)
+/** 进程内按目标路径串行化原子写，避免同路径并发 rename 在 Windows 上触发 EPERM/EBUSY/EACCES。 */
+const atomicWriteLock = new KeyedLock()
+
+const WIN_TRANSIENT_FS_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+const WIN_RENAME_RETRY_DELAYS_MS = [15, 30, 60, 120, 200, 300] as const
+
+export interface WriteJsonAtomicOptions {
+  /** 仅用于测试覆盖平台判定（默认 `process.platform`）。 */
+  readonly platform?: NodeJS.Platform
+  /** 仅用于测试注入自定义 rename 实现。 */
+  readonly renameImpl?: typeof rename
+  /** 仅用于测试覆盖退避等待序列（毫秒）。 */
+  readonly retryDelaysMs?: readonly number[]
+}
+
+export function isWinTransientFsError(
+  error: unknown,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') return false
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code
+  return typeof code === 'string' && WIN_TRANSIENT_FS_CODES.has(code)
+}
+
+/**
+ * Windows 上目标文件被并发读取或安全软件短暂占用时，`rename` 可能瞬时抛出 EPERM/EBUSY/EACCES。
+ * 仅在 win32 且命中瞬态错误码时按短退避重试；POSIX 平台保持零额外开销，直接抛出原始异常。
+ */
+export async function renameWithWinRetry(
+  from: string,
+  to: string,
+  options: WriteJsonAtomicOptions = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const renameImpl = options.renameImpl ?? rename
+  const delays = options.retryDelaysMs ?? WIN_RENAME_RETRY_DELAYS_MS
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await renameImpl(from, to)
+      return
+    } catch (error) {
+      const delayMs = delays[attempt]
+      if (!isWinTransientFsError(error, platform) || delayMs === undefined) {
+        throw error
+      }
+      await new Promise(resolveTimer => setTimeout(resolveTimer, delayMs))
+    }
+  }
+}
+
+/**
+ * Windows 上目标文件被并发读取或安全软件短暂占用时，`unlink` 可能瞬时抛出 EPERM/EBUSY/EACCES。
+ * 忽略 ENOENT；仅在 win32 且命中瞬态错误码时短退避重试。
+ */
+export async function unlinkWithWinRetry(
+  filePath: string,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await unlink(filePath)
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      const delayMs = WIN_RENAME_RETRY_DELAYS_MS[attempt]
+      if (!isWinTransientFsError(error, platform) || delayMs === undefined) throw error
+      await new Promise(resolveTimer => setTimeout(resolveTimer, delayMs))
+    }
+  }
+}
+
+function atomicWriteLockKey(filePath: string, platform: NodeJS.Platform): string {
+  const normalized = resolve(filePath)
+  return platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+export async function writeJsonAtomic(
+  path: string,
+  value: unknown,
+  options: WriteJsonAtomicOptions = {},
+): Promise<void> {
+  const platform = options.platform ?? process.platform
+  const key = atomicWriteLockKey(path, platform)
+  await atomicWriteLock.run(key, async () => {
+    // 临时名必须逐次唯一：跨进程并发写同一路径时，固定名会让后一个 rename 撞 ENOENT。
+    const temp = `${path}.tmp-${process.pid}-${randomUUID()}`
+    try {
+      await writeFile(temp, `${JSON.stringify(value)}\n`, { mode: 0o600 })
+      await renameWithWinRetry(temp, path, options)
+    } catch (error) {
+      await unlink(temp).catch(() => undefined)
+      throw error
+    }
+  })
 }
 
 export async function readRawObject(path: string): Promise<Record<string, unknown> | null> {

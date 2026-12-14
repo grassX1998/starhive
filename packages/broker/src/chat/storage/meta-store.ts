@@ -19,7 +19,9 @@ import { KeyedLock } from '../shared/keyed-lock.js'
 import {
   chatPaths,
   ensureChatDir,
+  isWinTransientFsError,
   readRawObject,
+  unlinkWithWinRetry,
   writeJsonAtomic,
   type ChatHostInstanceRecord,
   type ChatMeta,
@@ -212,15 +214,10 @@ export async function acquireMetaFileLock(
           const raw = await readFile(lockPath, 'utf8')
           const parsed = JSON.parse(raw) as { ownerToken?: unknown }
           if (parsed.ownerToken !== ownerToken) return
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+        } catch {
           return
         }
-        try {
-          await unlink(lockPath)
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
+        await unlinkWithWinRetry(lockPath)
       }
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code
@@ -228,18 +225,19 @@ export async function acquireMetaFileLock(
         await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 })
         continue
       }
-      if (code !== 'EEXIST') throw error
+      if (code !== 'EEXIST') {
+        if (!isWinTransientFsError(error) || performance.now() >= deadline) throw error
+        await new Promise(resolve => setTimeout(resolve, 5 + Math.floor(Math.random() * 15)))
+        continue
+      }
       const inspected = await inspectMetaLock(lockPath, staleMs)
       if (inspected === null) continue
       if (inspected.stale) {
         const reclaimed = await reclaimStaleMetaLock(lockPath, inspected.ownerToken, staleMs)
         if (reclaimed) continue
       }
-      if (performance.now() >= deadline) {
-        throw new Error(`timed out acquiring chat meta lock: ${lockPath}`)
-      }
-      const waitMs = 5 + Math.floor(Math.random() * 15)
-      await new Promise(resolve => setTimeout(resolve, waitMs))
+      if (performance.now() >= deadline) throw new Error(`timed out acquiring chat meta lock: ${lockPath}`)
+      await new Promise(resolve => setTimeout(resolve, 5 + Math.floor(Math.random() * 15)))
     }
   }
 }

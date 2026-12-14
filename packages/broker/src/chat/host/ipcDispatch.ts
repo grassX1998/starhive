@@ -12,7 +12,7 @@ import {
 import type { Logger } from '../../log.js'
 import { getBrokerVersion } from '../../version.js'
 import { buildFailedToolEvent } from '../approvals.js'
-import type { EngineAdapter } from '../contracts.js'
+import type { AdapterEvent, EngineAdapter } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import type { ChatMeta, ReconstructedChat } from '../log.js'
 import { isNamedPipePath, readChatPipeEndpointFile } from '../socket-path.js'
@@ -381,10 +381,60 @@ export interface HostEngineExitContext {
   record: (event: ChatStreamEvent) => Promise<void>
 }
 
+function formatHostError(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as NodeJS.ErrnoException).code
+    const head = typeof code === 'string' && code.length > 0 ? `[${code}] ${error.message}` : error.message
+    return error.stack ? `${head}\n${error.stack}` : head
+  }
+  return String(error)
+}
+
+export interface HostConsumeAdapterContext {
+  logger: Logger
+  isActiveAdapter: (adapter: EngineAdapter) => boolean
+  handleAdapterEvent: (event: AdapterEvent) => Promise<void>
+  handleEngineExit: (code: number | null, error?: unknown) => Promise<void>
+}
+
+/**
+ * 消费引擎适配器事件流：
+ * - 将 `handleAdapterEvent`（宿主事件处理/落盘）异常与 `adapter.events()`（引擎流本身）异常隔离；
+ * - 单条事件处理失败时明确记录完整错误与堆栈，不误判为 `engine_exit` 也不提前关闭健康的引擎；
+ * - 仅当事件流自身异常中断时记录堆栈并触发 `handleEngineExit(null, error)`。
+ */
+export async function consumeAdapterEvents(
+  ctx: HostConsumeAdapterContext,
+  adapter: EngineAdapter,
+): Promise<void> {
+  try {
+    for await (const event of adapter.events()) {
+      if (!ctx.isActiveAdapter(adapter)) break
+      try {
+        await ctx.handleAdapterEvent(event)
+      } catch (error) {
+        ctx.logger.error(
+          `failed to handle adapter event (${event.type}): ${formatHostError(error)}`,
+        )
+      }
+    }
+  } catch (error) {
+    ctx.logger.error(`adapter event stream failed: ${formatHostError(error)}`)
+    if (ctx.isActiveAdapter(adapter)) {
+      await ctx.handleEngineExit(null, error).catch(exitError => {
+        ctx.logger.error(
+          `handleEngineExit failed after adapter stream error: ${formatHostError(exitError)}`,
+        )
+      })
+    }
+  }
+}
+
 /** 引擎意外退出时的统一收尾：过期挂起交互、失败运行中工具、结束活跃轮次并回收适配器。 */
 export async function executeHostEngineExit(
   ctx: HostEngineExitContext,
   code: number | null,
+  error?: unknown,
 ): Promise<void> {
   const entries = ctx.interactions.takePendingForEngineExit()
   for (const event of entries) await ctx.record(event)
@@ -402,6 +452,17 @@ export async function executeHostEngineExit(
   }
   if (code !== null && code !== 0) {
     await ctx.record({ type: 'error', kind: 'engine', message: `引擎已退出（code ${code}）` })
+  } else if (error !== undefined) {
+    const message = error instanceof Error ? error.message : String(error)
+    const errCode =
+      error instanceof Error && typeof (error as NodeJS.ErrnoException).code === 'string'
+        ? ` [${(error as NodeJS.ErrnoException).code}]`
+        : ''
+    await ctx.record({
+      type: 'error',
+      kind: 'engine',
+      message: `引擎事件流异常退出${errCode}：${message}`,
+    })
   }
   const adapter = ctx.takeAdapter()
   await adapter?.close().catch(() => undefined)

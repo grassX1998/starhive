@@ -29,6 +29,7 @@ import { delayWithAbort, nowIso, prepareAdapterStartOptions, startErrorKind } fr
 import {
   buildHostHelloMessage,
   connectHostSocketOnce,
+  consumeAdapterEvents,
   dispatchHostOp,
   executeHostClose,
   executeHostEngineExit,
@@ -525,21 +526,19 @@ class AgentHostRuntime {
     void this.consume(adapter)
   }
 
-  private async consume(adapter: EngineAdapter): Promise<void> {
-    try {
-      for await (const event of adapter.events()) {
-        if (this.adapter !== adapter || this.closed || this.hardStopped) break
-        await this.events.handleAdapterEvent(event)
-      }
-    } catch (error) {
-      this.logger.warn(`adapter event loop failed: ${(error as Error).message}`)
-      if (this.adapter === adapter) {
-        await this.handleEngineExit(null)
-      }
-    }
+  private consume(adapter: EngineAdapter): Promise<void> {
+    return consumeAdapterEvents(
+      {
+        logger: this.logger,
+        isActiveAdapter: candidate => this.adapter === candidate && !this.closed && !this.hardStopped,
+        handleAdapterEvent: event => this.events.handleAdapterEvent(event),
+        handleEngineExit: (code, error) => this.handleEngineExit(code, error),
+      },
+      adapter,
+    )
   }
 
-  private async handleEngineExit(code: number | null): Promise<void> {
+  private async handleEngineExit(code: number | null, error?: unknown): Promise<void> {
     await executeHostEngineExit(
       {
         getState: () => this.state,
@@ -548,6 +547,7 @@ class AgentHostRuntime {
         record: event => this.record(event),
       },
       code,
+      error,
     )
   }
 
