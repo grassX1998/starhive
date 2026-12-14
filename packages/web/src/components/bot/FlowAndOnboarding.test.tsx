@@ -1,5 +1,6 @@
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
+  type BotDefinition,
   type DeviceSummary,
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
@@ -9,7 +10,9 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BotsApi } from '../../api/bots'
 import type { ApiClient } from '../../api/client'
 import { makeDevice } from '../../test/fixtures'
+import { AddDeviceWizardModal } from '../AddDeviceWizardModal'
 import { BotEditorModal } from './BotEditorModal'
+import { BotRightCanvasOverview } from './BotRightCanvasOverview'
 import { FlowDraftCard } from './FlowDraftCard'
 import { FlowPanel } from './FlowPanel'
 import { StarhiveOnboardingCards } from './OnboardingCards'
@@ -298,5 +301,150 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     expect(modalText).not.toContain('hostDeviceId')
     expect(modalText).not.toContain('NS2')
     expect(modalText).not.toContain('Layer 0')
+  })
+
+  it('BotRightCanvasOverview hosts unified readiness flow, auto-collapses when ready and recalls from header', async () => {
+    window.localStorage.clear()
+    const applyAgentConfigImport = vi.fn().mockResolvedValue({ ok: true })
+    const api = {
+      bots: {
+        submitSshCredential: vi.fn(),
+        probeOnboardingNode: vi.fn(),
+        deployOnboardingNode: vi.fn(),
+        discoverOnboardingProjects: vi.fn(),
+        incubateOnboardingBots: vi.fn(),
+      },
+      getAgentConfig: vi.fn().mockResolvedValue({ config: { rev: 2 } }),
+      scanAgentConfigImport: vi.fn().mockResolvedValue({
+        scanId: 'scan-r1',
+        model: { defaultProvider: 'anthropic' },
+        skills: [],
+        mcp: [],
+        agents: [],
+      }),
+      applyAgentConfigImport,
+    } as unknown as ApiClient
+    const starhiveBot: BotDefinition = {
+      id: 'bot:starhive',
+      kind: 'starhive',
+      name: 'Starhive',
+      avatar: '✦',
+      description: '',
+      personaPrompt: '',
+      hostDeviceId: 'root-node',
+      scope: { mode: 'cluster' },
+      attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const coldDevice = makeDevice({
+      deviceId: 'root-node',
+      hostname: 'Root',
+      status: 'online',
+      tools: { claude: false, codex: false },
+    })
+    const onToast = vi.fn()
+
+    const { rerender } = render(
+      <BotRightCanvasOverview
+        bot={starhiveBot}
+        allBots={[starhiveBot]}
+        devices={[coldDevice]}
+        scopedProjects={[]}
+        allProjects={[]}
+        taskCount={0}
+        attentionCount={0}
+        enabledCronsCount={0}
+        flowCount={0}
+        canWrite={true}
+        onboarding={{ api }}
+        onToast={onToast}
+        onOpenCrons={vi.fn()}
+        onOpenScope={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('starhive-onboarding-card')).toBeInTheDocument()
+    expect(screen.getByTestId('onboarding-step-device')).toHaveClass('done')
+    expect(screen.getByTestId('onboarding-step-project')).not.toHaveClass('done')
+    expect(screen.getByTestId('onboarding-step-engine')).not.toHaveClass('done')
+
+    fireEvent.click(screen.getByTestId('onboarding-import-local-config'))
+    await waitFor(() => expect(applyAgentConfigImport).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(screen.getByTestId('onboarding-dismiss-btn'))
+    expect(screen.queryByTestId('starhive-onboarding-card')).toBeNull()
+    expect(screen.getByTestId('overview-onboarding-recall')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('overview-open-ssh-btn'))
+    expect(screen.getByTestId('starhive-onboarding-card')).toBeInTheDocument()
+    expect(screen.getByTestId('ssh-onboarding-panel')).toBeInTheDocument()
+
+    window.localStorage.clear()
+    const readyDevice = makeDevice({
+      deviceId: 'root-node',
+      hostname: 'Root',
+      status: 'online',
+      tools: { claude: true, codex: false },
+    })
+    rerender(
+      <BotRightCanvasOverview
+        key="ready"
+        bot={starhiveBot}
+        allBots={[starhiveBot]}
+        devices={[readyDevice]}
+        scopedProjects={[{ deviceId: 'root-node', path: '/srv/app', addedAt: '2026-01-01T00:00:00Z' }]}
+        allProjects={[{ deviceId: 'root-node', path: '/srv/app', addedAt: '2026-01-01T00:00:00Z' }]}
+        taskCount={0}
+        attentionCount={0}
+        enabledCronsCount={0}
+        flowCount={0}
+        canWrite={true}
+        onboarding={{ api }}
+        onToast={onToast}
+        onOpenCrons={vi.fn()}
+        onOpenScope={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('starhive-onboarding-card')).toBeNull()
+    expect(screen.getByTestId('overview-reopen-onboarding-btn')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('overview-reopen-onboarding-btn'))
+    expect(screen.getByTestId('starhive-onboarding-card')).toBeInTheDocument()
+  })
+
+  it('AddDeviceWizardModal switches between SSH onboarding and pairing/member-bundle tabs', async () => {
+    const api = {
+      bots: {
+        submitSshCredential: vi.fn(),
+        probeOnboardingNode: vi.fn(),
+        deployOnboardingNode: vi.fn(),
+      },
+      getWorkspaceStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws_demo',
+        deviceId: 'root-node',
+        role: 'root',
+        isRoot: true,
+        canWrite: true,
+        configEpoch: 1,
+        pendingRequests: [],
+        members: [],
+        revokedCount: 0,
+      }),
+    } as unknown as ApiClient
+
+    render(
+      <AddDeviceWizardModal
+        api={api}
+        canWrite={true}
+        workspaceCanWrite={true}
+        now={Date.now()}
+        onClose={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('add-device-ssh-panel')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('add-device-tab-pairing'))
+    expect(screen.getByTestId('add-device-pairing-panel')).toBeInTheDocument()
+    expect(await screen.findByText(/export-member/)).toBeInTheDocument()
   })
 })

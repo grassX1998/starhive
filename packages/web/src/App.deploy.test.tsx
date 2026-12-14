@@ -98,15 +98,17 @@ describe('终端入口', () => {
   })
 })
 
-describe('添加设备（Zero-Hub 工作区入口）', () => {
-  it('点击添加设备打开设置中的工作区与角色面板，不再调用已退役 join-tokens', async () => {
+describe('添加设备（Zero-Hub 双 Tab 向导入口）', () => {
+  it('点击添加设备打开双 Tab 向导（SSH 一键纳管 / 配对码与成员包接入），不再调用已退役 join-tokens', async () => {
     const api = createFakeApi()
     const { sockets } = renderApp(api)
     await waitForMain()
     await subscribe(sockets, [makeDevice()])
 
     fireEvent.click(screen.getByRole('button', { name: '添加设备' }))
-    const dialog = await screen.findByRole('dialog', { name: '设置' })
+    const dialog = await screen.findByRole('dialog', { name: '添加设备' })
+    expect(within(dialog).getByTestId('add-device-ssh-panel')).toBeInTheDocument()
+    fireEvent.click(within(dialog).getByTestId('add-device-tab-pairing'))
     expect(within(dialog).getByRole('heading', { name: '工作区与角色' })).toBeInTheDocument()
   })
 })
@@ -240,7 +242,7 @@ describe('新增界面的文案', () => {
     expectNoInternalWords()
 
     fireEvent.click(screen.getByRole('button', { name: '添加设备' }))
-    expect(await screen.findByRole('dialog', { name: '设置' })).toBeInTheDocument()
+    expect(await screen.findByRole('dialog', { name: '添加设备' })).toBeInTheDocument()
     expectNoInternalWords()
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
