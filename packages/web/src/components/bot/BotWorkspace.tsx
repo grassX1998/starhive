@@ -530,12 +530,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onOpenFile={(path, line) => preview.openFile(path, line)}
               onOpenTask={handleInspectTask}
               onInspectProposal={setInspectedProposalId}
-              onOpenProject={(projectPath, nodeId) => {
-                props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, {
-                  botId: bot.id,
-                  botName: bot.name,
-                })
-              }}
+              onOpenProject={(projectPath, nodeId) =>
+                props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
+              }
               showCronMenu
               onOpenGovernance={target => {
                 setSideTab(target === 'crons' ? 'flow' : 'scope')
@@ -550,14 +547,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         ) : null}
 
         {!narrow ? (
-          <Splitter
-            orientation="vertical"
-            value={chatWidth}
-            min={WORKSPACE_LIMITS.chatWidth.min}
-            max={WORKSPACE_LIMITS.chatWidth.max}
-            onChange={setChatWidth}
-            label="调整 Bot 对话列宽度"
-          />
+          <Splitter orientation="vertical" value={chatWidth} min={WORKSPACE_LIMITS.chatWidth.min} max={WORKSPACE_LIMITS.chatWidth.max} onChange={setChatWidth} label="调整 Bot 对话列宽度" />
         ) : null}
 
         {!narrow || mobilePane === 'panel' ? (
@@ -574,14 +564,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               treeWidth={treeWidth}
               onSideTabChange={setSideTab}
               onTreeWidth={setTreeWidth}
-              onToggleTree={() => {
-                treeUserToggledRef.current = true
-                setTreeCollapsed(v => !v)
-              }}
-              onShowTree={() => {
-                treeUserToggledRef.current = true
-                setTreeCollapsed(false)
-              }}
+              onToggleTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(v => !v) }}
+              onShowTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(false) }}
               subtasks={subtasks}
               proposals={session.proposals}
               crons={session.crons}
@@ -601,9 +585,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onInspectTask={chatId => handleInspectTask(chatId)}
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
-              {...(props.onArchiveProjectChat !== undefined
-                ? { onArchiveTask: handleArchiveTask }
-                : {})}
+              {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
