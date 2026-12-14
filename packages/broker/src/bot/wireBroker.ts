@@ -1,16 +1,22 @@
-import type { BrokerEvtBody, FlowRemoteCheckResponse, HostAgentStreamEvent } from '@starhive/protocol'
+import {
+  hostBotIdForDevice,
+  type BrokerEvtBody,
+  type FlowRemoteCheckResponse,
+  type HostAgentStreamEvent,
+} from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
-import type { CronScheduler } from '../cron/scheduler.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
+import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
+import type { HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import type { Logger } from '../log.js'
@@ -41,7 +47,6 @@ export interface CreateBrokerBotBundleInput {
   getWorkspaceAgentConfig?: () => WorkspaceAgentConfigService | null
   onAgentConfigChanged?: (rev: number) => void
   getDeviceHostAgent: () => HostAgentManager | null
-  cron?: CronScheduler | null
   getPeerPool: () => HostRemotePeerPool | null
   remote?: HostRemoteBridgeOptions
   sharedBoardCache?: SharedStateBoardCache
@@ -56,6 +61,8 @@ export interface BrokerBotBundle {
   flowStore: ScenarioFlowStore
   flowEngine: ScenarioFlowEngine
   onboarding: StarhiveOnboardingService
+  /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
+  deviceCronCompatBridge: HostCronBridge
 }
 
 /**
@@ -67,6 +74,8 @@ export interface BrokerBotBundle {
 export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): BrokerBotBundle {
   const registry = new WorkspaceBotRegistryService(input.workspace)
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
+  let flowStoreRef: ScenarioFlowStore | null = null
+  let flowEngineRef: ScenarioFlowEngine | null = null
 
   const manager: BotManager = new BotManager({
     brokerRoot: input.root,
@@ -135,9 +144,24 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ...(input.remote !== undefined ? { remote: input.remote } : {}),
         ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
         ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
-        getCronBridge: () => input.cron?.forBot(bot.id) ?? null,
+        getCronBridge: () =>
+          flowStoreRef !== null && flowEngineRef !== null
+            ? createFlowCronCompatBridge({
+                botId: bot.id,
+                selfDeviceId: input.selfDeviceId,
+                store: flowStoreRef,
+                engine: flowEngineRef,
+              })
+            : null,
+        getFlowToolsContext: () =>
+          flowStoreRef !== null && flowEngineRef !== null
+            ? { botId: bot.id, store: flowStoreRef, engine: flowEngineRef }
+            : null,
         onCronEventTrigger: (event, scope) => {
-          void input.cron?.triggerByEvent(event, scope, bot.id)
+          void flowEngineRef?.emitEvent(event, {
+            deviceId: input.selfDeviceId,
+            ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
+          })
         },
         onIdleReview: async () => {
           try {
@@ -149,36 +173,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         logger: input.logger,
       }),
   })
-
-  if (input.cron !== undefined && input.cron !== null) {
-    input.cron.attachBotResolver({
-      selfDeviceId: input.selfDeviceId,
-      hostname: input.hostname,
-      resolveBot: botId => registry.getBot(botId) ?? null,
-      getBotRuntime: botId => {
-        const bot = registry.getBot(botId)
-        if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) {
-          return null
-        }
-        try {
-          return manager.getOrCreateRuntime(botId)
-        } catch {
-          return null
-        }
-      },
-      onBotCronsChanged: (botId, jobs) => {
-        const bot = registry.getBot(botId)
-        if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) {
-          return
-        }
-        try {
-          manager.getOrCreateRuntime(botId).broadcastCronsChanged({ kind: 'device' }, jobs)
-        } catch {
-          // 忽略暂未就绪的 Bot 运行时
-        }
-      },
-    })
-  }
 
   const flowStore = new ScenarioFlowStore({
     brokerRoot: input.root,
@@ -311,11 +305,31 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
     logger: input.logger,
   })
+  flowStoreRef = flowStore
+  flowEngineRef = flowEngine
   manager.attachFlowRuntime(flowStore, flowEngine)
-  void flowStore.migrateLegacyCronJobs(input.selfDeviceId).catch(err => {
-    input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
-  })
+  const selfHostBotId = hostBotIdForDevice(input.selfDeviceId)
+  void flowStore
+    .migrateLegacyCronJobs(input.selfDeviceId, {
+      resolveBotId: job => {
+        if (job.botId !== undefined) {
+          const target = registry.getBot(job.botId)
+          if (target !== undefined && target.archived !== true) return target.id
+        }
+        return selfHostBotId
+      },
+    })
+    .catch(err => {
+      input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
+    })
   flowEngine.start()
+
+  const deviceCronCompatBridge = createFlowCronCompatBridge({
+    botId: selfHostBotId,
+    selfDeviceId: input.selfDeviceId,
+    store: flowStore,
+    engine: flowEngine,
+  })
 
   const onboarding = new StarhiveOnboardingService({
     brokerRoot: input.root,
@@ -331,5 +345,5 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
-  return { registry, manager, flowStore, flowEngine, onboarding }
+  return { registry, manager, flowStore, flowEngine, onboarding, deviceCronCompatBridge }
 }
