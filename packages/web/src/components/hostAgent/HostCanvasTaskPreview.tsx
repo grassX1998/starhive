@@ -12,6 +12,11 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { basename, KIND_LABEL } from '../../copy'
 import { ReadOnlyChatFooter, StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
 import { DecisionCardItem, decisionKeyOf } from './DecisionCardItem'
+import {
+  HostCanvasMissionPreview,
+  isMissionTask,
+  type MissionStageTarget,
+} from './HostCanvasMissionPreview'
 import previewStyles from './HostTaskPreview.module.css'
 import { HostTaskStatusSidebar } from './HostTaskStatusSidebar'
 import styles from './HostWorkspace.module.css'
@@ -45,7 +50,11 @@ export interface HostCanvasTaskPreviewProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  /** 可选：点击 Mission 阶段关联子任务时的原地预览回调（未传时回退 onEnterTask）。 */
+  onPreviewStageTask?: (target: MissionStageTarget) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  /** 可选：Mission 状态变更后的刷新回调。 */
+  onMissionChanged?: () => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast?: (message: string) => void
   /** 可选：开启可交互模式（用于 Scenario 子 Task 弹窗，允许发指令与停止/归档）。 */
@@ -598,6 +607,32 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
       <div className={styles.docShell}>
         <div className={styles.emptyCard}>该任务已归档或不在当前活跃列表中。</div>
       </div>
+    )
+  }
+  if (isMissionTask(props.task, props.liveSummary)) {
+    return (
+      <HostCanvasMissionPreview
+        key={`mission:${props.task.chatId}`}
+        deviceId={props.deviceId}
+        connection={props.connection}
+        connectionOpen={props.connectionOpen}
+        deviceOnline={props.deviceOnline}
+        task={props.task}
+        {...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {})}
+        disabled={props.disabled}
+        onEnterTask={props.onEnterTask}
+        {...(props.onPreviewStageTask !== undefined
+          ? { onPreviewStageTask: props.onPreviewStageTask }
+          : {})}
+        {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+        {...(props.onMissionChanged !== undefined
+          ? { onMissionChanged: props.onMissionChanged }
+          : {})}
+        {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+        {...(props.extraHeaderActions !== undefined
+          ? { extraHeaderActions: props.extraHeaderActions }
+          : {})}
+      />
     )
   }
   return <HostCanvasTaskPreviewBody key={props.task.chatId} {...props} task={props.task} />

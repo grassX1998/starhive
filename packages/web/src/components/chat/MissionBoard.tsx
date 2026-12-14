@@ -22,6 +22,8 @@ export interface MissionBoardProps {
   chatId: string
   /** 可选：测试或预加载数据注入。 */
   initialData?: MissionGetResponse | null
+  /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
+  onDataChange?: (data: MissionGetResponse) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
   onMissionChanged?: () => void
   onNotice?: (message: string) => void
@@ -197,6 +199,7 @@ export function MissionBoard({
   deviceId,
   chatId,
   initialData,
+  onDataChange,
   onOpenStageTask,
   onMissionChanged,
   onNotice,
@@ -214,13 +217,14 @@ export function MissionBoard({
     try {
       const res = await connection.scm.missionGet(deviceId, chatId)
       setData(res)
+      onDataChange?.(res)
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setLoading(false)
     }
-  }, [ready, connection, deviceId, chatId, data])
+  }, [ready, connection, deviceId, chatId, data, onDataChange])
 
   useEffect(() => {
     if (initialData !== undefined) {
@@ -249,11 +253,13 @@ export function MissionBoard({
           : {}),
         ...(extra?.reason !== undefined ? { reason: extra.reason } : {}),
       })
-      setData(prev =>
-        prev
+      setData(prev => {
+        const next: MissionGetResponse = prev
           ? { ...prev, ledger: res.ledger, progress: res.progress }
-          : { chatId, ledger: res.ledger, progress: res.progress },
-      )
+          : { chatId, ledger: res.ledger, progress: res.progress }
+        onDataChange?.(next)
+        return next
+      })
       setError(null)
       onMissionChanged?.()
       const toastMap: Record<MissionControlAction, string> = {
@@ -298,11 +304,22 @@ export function MissionBoard({
   }
 
   const { ledger, progress } = data
+  const totalStages = progress.totalStages ?? stages.length
+  const doneStages = progress.doneStages ?? 0
+  const progressPct = totalStages > 0 ? Math.min(100, Math.round((doneStages / totalStages) * 100)) : 0
   const hasFailedStages = (progress.failedStages ?? 0) > 0
   const isTerminal = ledger.phase === 'completed' || ledger.phase === 'cancelled'
   const isPaused = ledger.phase === 'paused'
   const isPlanning = ledger.phase === 'planning'
   const isActive = !isTerminal && !isPaused && !isPlanning
+  const progressFillClass =
+    ledger.phase === 'completed'
+      ? `${styles.progressFill} ${styles.progressFillOk}`
+      : hasFailedStages
+        ? `${styles.progressFill} ${styles.progressFillErr}`
+        : isPaused
+          ? `${styles.progressFill} ${styles.progressFillWarn}`
+          : styles.progressFill ?? ''
 
   return (
     <div className={styles.board} data-testid="mission-board">
@@ -382,6 +399,24 @@ export function MissionBoard({
             </button>
           </div>
         </div>
+
+        {totalStages > 0 ? (
+          <div className={styles.progressRow} data-testid="mission-progress-bar">
+            <div
+              className={styles.progressTrack}
+              role="progressbar"
+              aria-label="Mission 阶段完成进度"
+              aria-valuemin={0}
+              aria-valuemax={totalStages}
+              aria-valuenow={doneStages}
+            >
+              <div className={progressFillClass} style={{ width: `${progressPct}%` }} />
+            </div>
+            <span className={styles.progressText}>
+              {doneStages}/{totalStages}（{progressPct}%）
+            </span>
+          </div>
+        ) : null}
 
         <div className={styles.metaRow}>
           <span>
@@ -472,6 +507,9 @@ export function MissionBoard({
                             ) : (
                               <span>尚未派发任务</span>
                             )}
+                            {stage.artifacts?.branch ? (
+                              <code className={styles.stageCode}>{stage.artifacts.branch}</code>
+                            ) : null}
                             {stage.artifacts?.prNumber !== undefined ? (
                               stage.artifacts.prUrl ? (
                                 <a
@@ -481,9 +519,13 @@ export function MissionBoard({
                                   rel="noreferrer"
                                 >
                                   PR #{stage.artifacts.prNumber}
+                                  {stage.artifacts.prState ? ` · ${stage.artifacts.prState}` : ''}
                                 </a>
                               ) : (
-                                <span className={styles.pill}>PR #{stage.artifacts.prNumber}</span>
+                                <span className={styles.pill}>
+                                  PR #{stage.artifacts.prNumber}
+                                  {stage.artifacts.prState ? ` · ${stage.artifacts.prState}` : ''}
+                                </span>
                               )
                             ) : null}
                           </div>

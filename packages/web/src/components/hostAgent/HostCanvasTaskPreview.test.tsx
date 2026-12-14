@@ -1,9 +1,10 @@
-import type { ChatSummary, HostAgentTaskDigest } from '@starhive/protocol'
+import type { ChatSummary, HostAgentTaskDigest, MissionGetResponse } from '@starhive/protocol'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ConnectionEvent } from '../../conn/types'
+import { BotSubtaskModal, resolveBotSubtaskDigest } from '../bot/BotSubtaskModal'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
 
 type Listener = (ev: ConnectionEvent) => void
@@ -445,5 +446,205 @@ describe('HostCanvasTaskPreview', () => {
       expect(mock.subscribeChat).toHaveBeenCalledWith('dev-1', 'taskbbbb0002', 0)
     })
     expect(screen.getByTestId('host-canvas-task-taskbbbb0002')).toBeTruthy()
+  })
+
+  it('Mission 任务预览直接展示阶段拓扑、进度条、状态侧栏与控制操作，而非空白会话', async () => {
+    const mock = makeMockConnection()
+    const missionLedger: MissionGetResponse = {
+      chatId: 'mission00001',
+      title: '自动化发布 Mission',
+      projectPath: '/workspace/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '分阶段完成协议、后端与前端发布',
+        phase: 'running',
+        milestones: [],
+        ownerBotId: 'bot:starhive',
+        stages: [
+          {
+            id: 's1',
+            title: '阶段1：协议层',
+            prompt: '定义协议',
+            projectPath: '/workspace/starhive',
+            dependsOn: [],
+            status: 'merged',
+            advanceOn: 'pr_merged',
+            chatId: 'stagechat001',
+            artifacts: { branch: 'task/s1', prNumber: 247, prState: 'merged' },
+            summary: 'PR #247 已合入',
+            failureCount: 0,
+            updatedAt: '2026-12-14T10:00:00.000Z',
+          },
+          {
+            id: 's2',
+            title: '阶段2：前端 UI',
+            prompt: '落地前端',
+            projectPath: '/workspace/starhive',
+            dependsOn: ['s1'],
+            status: 'running',
+            advanceOn: 'completed',
+            chatId: 'stagechat002',
+            failureCount: 0,
+            updatedAt: '2026-12-14T10:05:00.000Z',
+          },
+        ],
+        budget: {
+          maxAutoTurns: 10,
+          autoTurnsUsed: 0,
+          maxChildTasks: 8,
+          childTasksCreated: 2,
+          autoAdvanceEnabled: true,
+        },
+        updatedAt: '2026-12-14T10:05:00.000Z',
+      },
+      progress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 2,
+        runningStages: 1,
+        failedStages: 0,
+        pausedStages: 0,
+      },
+      triggers: [],
+    }
+    const missionGet = vi.fn(async () => missionLedger)
+    const missionControl = vi.fn(async () => ({
+      chatId: 'mission00001',
+      ledger: { ...missionLedger.ledger, phase: 'paused' as const, pausedReason: '用户手动暂停 Mission' },
+      progress: { ...missionLedger.progress, phase: 'paused' as const, runningStages: 0, pausedStages: 1 },
+    }))
+    ;(mock.connection as unknown as { scm: { missionGet: typeof missionGet; missionControl: typeof missionControl } }).scm = {
+      missionGet,
+      missionControl,
+    }
+
+    const missionTask: HostAgentTaskDigest = {
+      chatId: 'mission00001',
+      title: '自动化发布 Mission',
+      engine: 'claude',
+      projectPath: '/workspace/starhive',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      missionProgress: missionLedger.progress,
+      updatedAt: '2026-12-14T10:05:00.000Z',
+    }
+    const onPreviewStageTask = vi.fn()
+    const onMissionChanged = vi.fn()
+
+    render(
+      <HostCanvasTaskPreview
+        deviceId="dev-1"
+        connection={mock.connection}
+        connectionOpen
+        deviceOnline
+        task={missionTask}
+        decisions={[]}
+        confirmation={undefined}
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onPreviewStageTask={onPreviewStageTask}
+        onMissionChanged={onMissionChanged}
+      />,
+    )
+
+    await waitFor(() => {
+      expect(missionGet).toHaveBeenCalledWith('dev-1', 'mission00001')
+      expect(screen.getByTestId('mission-dag-layers')).toBeTruthy()
+    })
+
+    // 绝不订阅空对话流，也绝不显示普通 Task 空白兜底文案
+    expect(mock.subscribeChat).not.toHaveBeenCalled()
+    expect(screen.queryByText('暂无会话消息')).toBeNull()
+    expect(screen.queryByText('暂无计划步骤')).toBeNull()
+    expect(screen.getByTestId('mission-progress-bar')).toBeTruthy()
+    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
+    expect(screen.getByText('分阶段完成协议、后端与前端发布')).toBeTruthy()
+
+    // 点击阶段关联子任务触发原地预览回调
+    fireEvent.click(screen.getByTestId('mission-stage-open-task-s1'))
+    expect(onPreviewStageTask).toHaveBeenCalledWith({
+      chatId: 'stagechat001',
+      projectPath: '/workspace/starhive',
+    })
+
+    // 点击暂停控制按钮调用 missionControl 并同步状态
+    fireEvent.click(screen.getByTestId('mission-btn-pause'))
+    await waitFor(() => {
+      expect(missionControl).toHaveBeenCalledWith('dev-1', {
+        chatId: 'mission00001',
+        action: 'pause',
+        reason: '用户手动暂停 Mission',
+      })
+      expect(onMissionChanged).toHaveBeenCalled()
+      expect(screen.getByTestId('mission-paused-reason')).toBeTruthy()
+    })
+  })
+
+  it('BotSubtaskModal 打开 Mission 时隐藏 LLM 补充指令输入框，且 resolveBotSubtaskDigest 保留 Mission 标识', async () => {
+    const liveSummary: ChatSummary = {
+      chatId: 'mission00002',
+      engine: 'claude',
+      cwd: '/workspace/starhive',
+      projectPath: '/workspace/starhive',
+      mode: 'default',
+      title: '历史卡片 Mission',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 4,
+        runningStages: 1,
+      },
+      createdAt: '2026-12-14T09:00:00.000Z',
+      updatedAt: '2026-12-14T10:00:00.000Z',
+      lastSeq: 0,
+    }
+
+    const resolved = resolveBotSubtaskDigest({
+      target: { chatId: 'mission00002' },
+      subtaskList: [],
+      board: null,
+      chatsByDevice: { 'dev-1': [liveSummary] },
+      defaultDeviceId: 'dev-1',
+      devices: [],
+    })
+    expect(resolved.task.taskKind).toBe('orchestrator')
+    expect(resolved.task.missionProgress?.totalStages).toBe(4)
+
+    render(
+      <BotSubtaskModal
+        connection={null}
+        connectionOpen={false}
+        canWrite
+        hostDeviceId="dev-1"
+        hostOffline={false}
+        task={resolved.task}
+        liveSummary={liveSummary}
+        decisions={[]}
+        confirmation={undefined}
+        onReloadBoard={vi.fn(async () => undefined)}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onClose={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('bot-subtask-modal')).toBeTruthy()
+    expect(screen.getByTestId('host-mission-status-sidebar')).toBeTruthy()
+    expect(screen.queryByTestId('bot-subtask-composer')).toBeNull()
+    expect(screen.queryByTestId('bot-subtask-stop-btn')).toBeNull()
+    expect(screen.queryByText('暂无会话消息')).toBeNull()
   })
 })
