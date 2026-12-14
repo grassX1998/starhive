@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import {
   hostProposalSchema,
   type EngineName,
+  type FlowStagingDraft,
+  type FlowTrustTier,
   type HostAgentScope,
   type HostProposal,
   type ProposalApplyAction,
@@ -50,6 +52,9 @@ export interface CreateProposalInput {
   occurrenceCount?: number
   evidenceRefs?: string[]
   applyAction?: ProposalApplyAction
+  trustTier?: FlowTrustTier
+  taintSources?: string[]
+  stagingDrafts?: FlowStagingDraft[]
 }
 
 function mergeEvidenceRefs(
@@ -257,6 +262,13 @@ export class ProposalStore {
       occurrenceCount: initialCount,
       ...(initialRefs !== undefined ? { evidenceRefs: initialRefs } : {}),
       ...(input.applyAction !== undefined ? { applyAction: input.applyAction } : {}),
+      ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
+      ...(input.taintSources !== undefined && input.taintSources.length > 0
+        ? { taintSources: input.taintSources.slice(0, 50) }
+        : {}),
+      ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0
+        ? { stagingDrafts: input.stagingDrafts.slice(0, 20) }
+        : {}),
       createdAt: nowIso,
       updatedAt: nowIso,
     })

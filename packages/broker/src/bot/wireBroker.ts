@@ -220,7 +220,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         signal,
       })
     },
-    onProposals: async ({ bot, flow, proposals }) => {
+    onProposals: async ({ bot, flow, run, proposals }) => {
       const runtime = manager.getOrCreateRuntime(bot.id)
       const created: Array<{ proposalId: string; projectPath?: string }> = []
       for (const p of proposals) {
@@ -245,6 +245,13 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           ...(p.occurrenceCount !== undefined ? { occurrenceCount: p.occurrenceCount } : {}),
           ...(p.evidenceRefs !== undefined ? { evidenceRefs: p.evidenceRefs } : {}),
           ...(p.applyAction !== undefined ? { applyAction: p.applyAction } : {}),
+          ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
+          ...(run.taintSources !== undefined && run.taintSources.length > 0
+            ? { taintSources: run.taintSources }
+            : {}),
+          ...(p.stagingDrafts !== undefined && p.stagingDrafts.length > 0
+            ? { stagingDrafts: p.stagingDrafts }
+            : {}),
         })
         if (saved !== null) {
           created.push({

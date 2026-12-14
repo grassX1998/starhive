@@ -4,6 +4,7 @@ import {
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
+import { evaluateFlowActionGuard } from './actionGuard.js'
 import type { ScenarioFlowEngine } from './engine.js'
 import type { ScenarioFlowStore } from './store.js'
 
@@ -11,8 +12,10 @@ export interface BotFlowToolContext {
   botId: string
   store: ScenarioFlowStore
   engine: ScenarioFlowEngine
-  /** 当前是否处于后台事件/定时轮次（Origin Gate：禁止直接写入含 shell command 的 Flow）。 */
+  /** 当前是否处于后台事件/定时轮次（Origin Gate：禁止直接执行 Flow 写操作）。 */
   isEventTurn?: boolean
+  /** 当前是否携带外部不可信 Taint 上下文（硬禁止持久化 Flow 写操作）。 */
+  isTaintedContext?: boolean
 }
 
 export interface FlowDraftCardPayload {
@@ -105,11 +108,23 @@ export async function executeBotFlowTool(
     return card
   }
 
-  if (ctx.isEventTurn === true && FLOW_WRITE_TOOLS.has(toolName)) {
-    return {
-      ok: false,
-      blockedByOriginGate: true,
-      error: `后台事件轮次禁止直接执行 Flow 写操作（${toolName}），请改用 draft_flow 生成预览卡等待用户确认。`,
+  if (FLOW_WRITE_TOOLS.has(toolName)) {
+    const guard = evaluateFlowActionGuard(
+      toolName as 'upsert_flow' | 'toggle_flow' | 'delete_flow' | 'run_flow_now',
+      {
+        ...(ctx.isEventTurn !== undefined ? { isEventTurn: ctx.isEventTurn } : {}),
+        ...(ctx.isTaintedContext !== undefined ? { tainted: ctx.isTaintedContext } : {}),
+      },
+    )
+    if (!guard.allowed) {
+      return {
+        ok: false,
+        blockedByOriginGate: true,
+        ...(guard.blockCode !== undefined ? { blockCode: guard.blockCode } : {}),
+        error:
+          guard.reason ??
+          `后台事件或不可信上下文禁止直接执行 Flow 写操作（${toolName}），请改用 draft_flow 生成预览卡等待用户确认。`,
+      }
     }
   }
 

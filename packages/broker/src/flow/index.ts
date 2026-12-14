@@ -1,10 +1,39 @@
 export {
+  dispatchApprovedStagingDraft,
+  enforceFlowStepGuard,
+  evaluateCommandExfilGuard,
+  evaluateFlowActionGuard,
+  guardProposalsForTrust,
+  stagePublicWriteDraft,
+  type CommandExfilGuardResult,
+  type CreateStagingDraftInput,
+  type DispatchStagingDraftResult,
+  type FlowActionGuardContext,
+  type FlowActionGuardDecision,
+  type GuardedFlowAction,
+  type StagePublicWriteResult,
+  type StepSecurityGuardResult,
+} from './actionGuard.js'
+export {
   AttentionGateEvaluator,
   computeFlowFingerprint,
   isWithinQuietHours,
   type AttentionGateDecision,
   type AttentionGateInput,
 } from './attentionGate.js'
+export {
+  evaluateAutoApproveGate,
+  evaluateExternalInputTrust,
+  isTriggerContextTainted,
+  lowestTrustTier,
+  resolveAuthorTrustTier,
+  type AutoApproveGateDecision,
+  type AutoApproveGateInput,
+  type ExternalCommentActor,
+  type ExternalInputTrustRequest,
+  type ExternalTrustEvaluation,
+  type FlowTrustContext,
+} from './trustGuard.js'
 export {
   BOT_FLOW_TOOL_NAMES,
   executeBotFlowTool,

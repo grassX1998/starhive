@@ -22,7 +22,9 @@ import {
 } from '../cron/gateRunner.js'
 import { extractProposalsFromText, type ParsedScoutProposal } from '../cron/scoutRunner.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
+import { enforceFlowStepGuard } from './actionGuard.js'
 import { computeFlowFingerprint } from './attentionGate.js'
+import type { FlowTrustContext } from './trustGuard.js'
 
 export interface FlowDispatchTaskInput {
   botId: string
@@ -305,13 +307,39 @@ export async function runFlowStep(
   deps: FlowStepRunnerDeps,
   bot: BotDefinition,
   flow: ScenarioFlow,
-  step: FlowStep,
+  rawStep: FlowStep,
   runId: string,
   prevById: ReadonlyMap<string, FlowStepResult>,
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
-): Promise<{ result: FlowStepResult; synth?: FlowSynthesizeResult; proposals?: FlowStepProposal[] }> {
+  triggerContext?: FlowTrustContext,
+): Promise<{
+  result: FlowStepResult
+  synth?: FlowSynthesizeResult
+  proposals?: FlowStepProposal[]
+  guardBlocks?: string[]
+  downgradedReason?: string
+}> {
   const started = deps.now()
+  const guard = enforceFlowStepGuard(rawStep, triggerContext)
+  if (guard.blocked) {
+    return {
+      result: {
+        stepId: rawStep.id,
+        kind: rawStep.kind,
+        status: 'failed',
+        summary: guard.blockReason ?? '步骤被安全动作护栏拦截',
+        durationMs: Math.max(0, deps.now() - started),
+      },
+      guardBlocks: guard.guardBlocks,
+      ...(guard.downgradedReason !== undefined ? { downgradedReason: guard.downgradedReason } : {}),
+    }
+  }
+  const step = guard.step
+  const guardMeta = {
+    ...(guard.guardBlocks.length > 0 ? { guardBlocks: guard.guardBlocks } : {}),
+    ...(guard.downgradedReason !== undefined ? { downgradedReason: guard.downgradedReason } : {}),
+  }
 
   if (step.kind === 'remote_check') {
     const devices =
@@ -512,6 +540,7 @@ export async function runFlowStep(
         durationMs: Math.max(0, deps.now() - started),
       },
       ...(collectedProposals.length > 0 ? { proposals: collectedProposals } : {}),
+      ...guardMeta,
     }
   }
 
