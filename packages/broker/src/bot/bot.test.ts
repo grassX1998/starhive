@@ -510,6 +510,61 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     }
   })
 
+  it('rejects hostAgent.remote.delegate from untrusted bots even with valid callerBotId and in-scope projectPath', async () => {
+    const { rootWs, nasWs, syncAll } = setupThreeNodeCluster()
+    const rootReg = new WorkspaceBotRegistryService(rootWs)
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_all',
+      kind: 'scenario',
+      name: 'Ivo All Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: { mode: 'cluster' },
+    })
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_scoped',
+      kind: 'scenario',
+      name: 'Ivo Scoped Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        projects: [{ deviceId: 'nas-box', projectPath: '/srv/infra' }],
+        enforceScope: true,
+      },
+    })
+    syncAll()
+
+    const makeFrame = (body: Record<string, unknown>): BrokerRequestFrame =>
+      ({ t: 'req', id: 'req-del', op: 'hostAgent.remote.delegate', body }) as unknown as BrokerRequestFrame
+
+    for (const [targetDeviceId, targetWs, body] of [
+      ['dev-root', rootWs, { callerBotId: 'bot:scn_ivo_all', instruction: 'run on root' }],
+      ['nas-box', nasWs, { callerBotId: 'bot:scn_ivo_all', instruction: 'run on trusted' }],
+      [
+        'nas-box',
+        nasWs,
+        {
+          callerBotId: 'bot:scn_ivo_scoped',
+          projectPath: '/srv/infra',
+          instruction: 'run in scope',
+        },
+      ],
+    ] as const) {
+      let caught: unknown
+      try {
+        assertPeerRequestAuthorized({
+          frame: makeFrame(body),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: targetDeviceId,
+          workspace: targetWs,
+        })
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toMatchObject({ code: 'UNAUTHORIZED' })
+      expect((caught as Error).message).toMatch(/Bot 横向通道不允许调用 hostAgent\.remote\.delegate/)
+    }
+  })
+
   it('blocks local control/management actions on untrusted nodes via control.sock dispatcher', async () => {
     const { wslWs } = setupThreeNodeCluster()
     const baseCtx = {

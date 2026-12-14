@@ -99,11 +99,12 @@ export function createSudoClusterDispatcher(
       }))
     },
 
-    async getStatus(targetNode?: string): Promise<unknown> {
+    async getStatus(targetNode?: string, opts?: { isSubtask?: boolean }): Promise<unknown> {
       const target = resolveTarget(targetNode)
       if (target.isSelf) {
         return deps.sudoService.getStatus()
       }
+      assertCanCallRemote('查询远端 sudo 状态', opts?.isSubtask === true)
       return deps.requestPeer(target.deviceId, 'sudo.status', {}, 15_000)
     },
 
@@ -111,6 +112,9 @@ export function createSudoClusterDispatcher(
       req: SudoExecRequest,
       opts: { targetNode?: string; isSubtask: boolean },
     ): Promise<unknown> {
+      if (opts.isSubtask) {
+        throw new BrokerRequestError('UNAUTHORIZED', '跨项目 Subtask 会话禁止执行 sudo 命令')
+      }
       const target = resolveTarget(opts.targetNode)
       if (target.isSelf) {
         return deps.sudoService.exec(req, {
@@ -129,6 +133,9 @@ export function createSudoClusterDispatcher(
       limit?: number
       isSubtask: boolean
     }): Promise<unknown> {
+      if (opts.isSubtask) {
+        throw new BrokerRequestError('UNAUTHORIZED', '跨项目 Subtask 会话禁止查询 sudo 审计日志')
+      }
       const target = resolveTarget(opts.targetNode)
       const limit = opts.limit ?? 20
       if (target.isSelf) {

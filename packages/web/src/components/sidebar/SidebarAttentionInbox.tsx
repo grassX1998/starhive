@@ -81,25 +81,26 @@ export function SidebarAttentionInbox({
   onApproveJoinRequest,
   onRejectJoinRequest,
 }: SidebarAttentionInboxProps): ReactNode {
+  const badgeCount = countBadgeAttentionItems(items)
   const [collapsed, setCollapsed] = useState<boolean>(() =>
-    items.length === 0 ? true : (readAttentionInboxCollapsed() ?? false),
+    badgeCount === 0 ? true : (readAttentionInboxCollapsed() ?? false),
   )
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set())
   const [ratio, setRatio] = useState<number>(() => readAttentionInboxRatio())
   const [resizing, setResizing] = useState<boolean>(false)
   const sectionRef = useRef<HTMLElement | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
-  const prevCountRef = useRef<number>(items.length)
+  const prevBadgeCountRef = useRef<number>(badgeCount)
 
   useEffect(() => {
-    const prev = prevCountRef.current
-    prevCountRef.current = items.length
-    if (prev === 0 && items.length > 0 && readAttentionInboxCollapsed() !== true) {
+    const prev = prevBadgeCountRef.current
+    prevBadgeCountRef.current = badgeCount
+    if (prev === 0 && badgeCount > 0 && readAttentionInboxCollapsed() !== true) {
       setCollapsed(false)
-    } else if (prev > 0 && items.length === 0) {
+    } else if (prev > 0 && badgeCount === 0) {
       setCollapsed(true)
     }
-  }, [items.length])
+  }, [badgeCount])
 
   const toggleExpandEntry = (id: string): void => {
     setExpandedIds(prev => {
@@ -437,7 +438,6 @@ export function SidebarAttentionInbox({
     )
   }
 
-  const badgeCount = countBadgeAttentionItems(items)
   const ratioPercent = Math.round(ratio * 1000) / 10
   const dockStyle = collapsed
     ? undefined

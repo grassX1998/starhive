@@ -14,6 +14,7 @@ import { makeDevice } from '../test/fixtures'
 import { projectKey } from '../state/projects'
 import { createWorkspaceState, type DeviceGroups } from '../state/workspaceState'
 import { Sidebar, type SidebarProps } from './Sidebar'
+import type { UnifiedAttentionItem } from './sidebar/taskQueue'
 
 function makeProject(deviceId: string, path: string): Project {
   return { deviceId, path, addedAt: '2026-11-20T00:00:00.000Z' }
@@ -821,5 +822,89 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(within(highCard).getByTestId('attention-detail-proposal:p-high')).toHaveTextContent('备份旧证书')
     fireEvent.click(within(highCard).getByRole('button', { name: '批准派发' }))
     expect(onApproveProposal).toHaveBeenCalledTimes(1)
+  })
+
+  it('仅含低危提案（badgeCount === 0）时收件箱保持静默折叠，出现高危/审批项后自动展开', () => {
+    localStorage.clear()
+    const dev = makeDevice({ deviceId: 'd-1', hostname: 'alpha', status: 'online' })
+    const lowProposalItem: UnifiedAttentionItem = {
+      kind: 'proposal',
+      id: 'proposal:p-low-only',
+      priority: 5,
+      updatedAtMs: 1000,
+      proposal: {
+        id: 'p-low-only',
+        deviceId: 'd-1',
+        hostname: 'alpha',
+        hostId: 'device',
+        scope: { kind: 'device' },
+        proposal: {
+          id: 'p-low-only',
+          hostId: 'device',
+          scope: { kind: 'device' },
+          status: 'pending',
+          title: '低危依赖巡检',
+          category: 'maintenance',
+          severity: 'low',
+          fingerprint: 'fp-low-only',
+          summary: '建议升级 minor 依赖',
+          context: 'ctx',
+          proposedPlan: 'pnpm up',
+          affectedFiles: [],
+          suggestedEngine: 'claude',
+          createdAt: '2026-12-10T08:00:00.000Z',
+          updatedAt: '2026-12-10T08:00:00.000Z',
+        },
+      },
+    }
+    const botAttentionItem: UnifiedAttentionItem = {
+      kind: 'host_attention',
+      id: 'host_att:bot:scn-1',
+      priority: 0,
+      updatedAtMs: 2000,
+      attention: {
+        id: 'bot:scn-1',
+        sourceKind: 'bot',
+        targetId: 'scn-1',
+        label: '发布管家',
+        pendingDecisionsCount: 1,
+        unconfirmedTasksCount: 0,
+        updatedAtMs: 2000,
+      },
+    }
+
+    const { rerender } = render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [lowProposalItem],
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
+    expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('attention-inbox-resizer')).toBeNull()
+
+    // 新增需要角标的待处理项 -> 自动展开
+    rerender(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [botAttentionItem, lowProposalItem],
+        })}
+      />,
+    )
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'true')
+
+    // 审批清零只剩低危提案 -> 自动折叠
+    rerender(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [lowProposalItem],
+        })}
+      />,
+    )
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
+    expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
   })
 })
