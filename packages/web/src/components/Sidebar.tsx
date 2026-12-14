@@ -243,6 +243,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
           id: `host:${item.key}`,
           sourceKind: 'host',
           targetId: item.deviceId,
+          hostDeviceId: item.deviceId,
           label: item.name,
           pendingDecisionsCount: decisions,
           unconfirmedTasksCount: unconfirmed,
@@ -256,14 +257,28 @@ export function Sidebar(props: SidebarProps): ReactNode {
       const decisions = item.summary.pendingDecisionsCount
       const unconfirmed = item.summary.unconfirmedTasksCount ?? 0
       if (decisions > 0 || unconfirmed > 0) {
+        const scope = item.bot.scope
         pendingHostAttention.push({
           id: `bot:${item.bot.id}`,
           sourceKind: 'bot',
           targetId: item.bot.id,
+          hostDeviceId: item.bot.hostDeviceId,
           label: item.bot.name,
           pendingDecisionsCount: decisions,
           unconfirmedTasksCount: unconfirmed,
           updatedAtMs: item.lastInteractionMs,
+          ...(scope.mode === 'cluster'
+            ? { clusterScope: true }
+            : scope.mode === 'host'
+              ? { scopeDeviceIds: [scope.hostDeviceId ?? item.bot.hostDeviceId] }
+              : {
+                  ...(scope.deviceIds !== undefined && scope.deviceIds.length > 0
+                    ? { scopeDeviceIds: scope.deviceIds }
+                    : {}),
+                  ...(scope.projects !== undefined && scope.projects.length > 0
+                    ? { scopeProjectKeys: scope.projects.map(p => `${p.deviceId}\u0000${p.projectPath}`) }
+                    : {}),
+                }),
         })
       }
     }
@@ -507,7 +522,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
         />
       </div>
       <div className="sfoot">
-        <Button onClick={props.onAddDevice} disabled={!props.canWrite}>
+        <Button onClick={props.onAddDevice} disabled={!props.canWrite} data-testid="sidebar-add-device-btn">
           <Icon name="plus" />
           添加设备
         </Button>

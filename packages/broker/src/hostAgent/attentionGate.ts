@@ -109,7 +109,14 @@ export function shouldSuppressEventByAttentionGate(
     return !isDecisionStillPending(ev, board)
   }
   const task = findBoardTask(ev, board)
-  if (task === undefined) return false
+  if (task === undefined) {
+    // 建任务失败已回滚/已删除的本地孤儿 task.error 在最新状态板中无对应活跃任务，静默拦截免唤醒 LLM；
+    // 远端任务的状态板来自周期拉取快照，存在最终一致延迟，不以本地快照误杀远端 task.error。
+    if (ev.source === 'task.error' && ev.chatId !== undefined && ev.deviceId === undefined) {
+      return true
+    }
+    return false
+  }
   if (ev.source === 'task.completed') {
     return task.turnState === 'running' || isBoardTaskAutoHandled(task)
   }

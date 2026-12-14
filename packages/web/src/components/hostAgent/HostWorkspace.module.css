@@ -133,6 +133,10 @@
     gap: 10px;
   }
 
+  .sideScroll > * {
+    flex-shrink: 0;
+  }
+
   .kpiGrid {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -194,6 +198,7 @@
     border-radius: 9px;
     background: var(--card);
     overflow: hidden;
+    flex-shrink: 0;
   }
 
   .cardHead {

@@ -175,7 +175,7 @@ export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>
 /**
  * 宿主在 `untrusted` 设备上的 Scenario Bot 允许发起的受控横向工作面 RPC 白名单。
  *
- * 严格排除一切 `ADMIN_ONLY_OPS`、裸 `exec`/`term`/`fs`、本地 `hostAgent.*` 写操作以及 NS1/NS2 管理操作。
+ * 严格排除一切 `ADMIN_ONLY_OPS`、`hostAgent.remote.delegate`、裸 `exec`/`term`/`fs`、本地 `hostAgent.*` 写操作以及 NS1/NS2 管理操作。
  */
 export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'hostAgent.remote.board',
@@ -186,7 +186,6 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'hostAgent.remote.taskArchive',
   'hostAgent.remote.taskAnswer',
   'hostAgent.remote.taskConfirmation',
-  'hostAgent.remote.delegate',
   'projects.list',
   'task.create',
   'task.archive',
@@ -415,6 +414,8 @@ export const BOT_RPC_ACTIONS = [
   'flow.runNow',
   'flow.runs',
   'session.reviewNow',
+  'session.reviewList',
+  'session.reviewResolve',
   'delegate',
   'delegationCallback',
 ] as const

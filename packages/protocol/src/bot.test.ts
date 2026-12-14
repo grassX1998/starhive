@@ -94,6 +94,7 @@ describe('bot domain schemas and scope matching', () => {
 
   it('excludes admin ops from BOT_LATERAL_ALLOWED_OPS and preserves backward-compatible orchestrator/remote schemas', () => {
     expect(BOT_LATERAL_ALLOWED_OPS.has('hostAgent.remote.taskCreate')).toBe(true)
+    expect(BOT_LATERAL_ALLOWED_OPS.has('hostAgent.remote.delegate')).toBe(false)
     expect(BOT_LATERAL_ALLOWED_OPS.has('broker.directUpdate')).toBe(false)
     expect(BOT_LATERAL_ALLOWED_OPS.has('sudo.exec')).toBe(false)
     expect(BOT_LATERAL_ALLOWED_OPS.has('exec.start')).toBe(false)

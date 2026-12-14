@@ -36,6 +36,9 @@ const OpenFolderDialog = lazyWithRecovery(() =>
 const ProjectScmDrawer = lazyWithRecovery(() =>
   import('../project/ProjectScmDrawer').then(module => ({ default: module.ProjectScmDrawer })),
 )
+const AddDeviceWizardModal = lazyWithRecovery(() =>
+  import('../AddDeviceWizardModal').then(module => ({ default: module.AddDeviceWizardModal })),
+)
 const SettingsWindow = lazyWithRecovery(() =>
   import('../SettingsWindow').then(module => ({ default: module.SettingsWindow })),
 )
@@ -324,10 +327,30 @@ export function AppModals(props: AppModalsProps): ReactNode {
     }
 
     case 'add-device':
+      return wrapLazy(
+        <AddDeviceWizardModal
+          api={props.api}
+          canWrite={props.canWrite}
+          workspaceCanWrite={props.canWrite && (props.gatewayInfo?.workspace?.canWrite ?? true)}
+          now={props.clock}
+          onClose={close}
+          {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+          onDevicesChanged={() => {
+            void props.api
+              .getDevices()
+              .then(result => {
+                dispatch({ type: 'devices', devices: result.devices })
+                wsDispatch({ type: 'devices', devices: result.devices })
+              })
+              .catch(() => undefined)
+          }}
+        />,
+      )
+
     case 'prefs':
       return wrapLazy(
         <SettingsWindow
-          pane={modal.type === 'add-device' ? 'workspace' : modal.pane}
+          pane={modal.pane}
           devices={ws.devices}
           config={props.config}
           gatewayInfo={props.gatewayInfo}

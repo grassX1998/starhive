@@ -1220,7 +1220,8 @@ describe('AgentConfigView', () => {
     const previewText = document.querySelector('.preview-box')?.textContent ?? ''
     expect(previewText).toContain('Agy 专属指令内容')
     expect(previewText).not.toContain('starhive-plan')
-    expect(previewText).toContain('starhive-cross-task')
+    expect(previewText).not.toContain('starhive-cross-task')
+    expect(previewText).toContain('starhive-task-delivery')
 
     // 4. 保存后核对 v4 配置字段完整落盘
     fireEvent.click(screen.getByRole('button', { name: '保存' }))

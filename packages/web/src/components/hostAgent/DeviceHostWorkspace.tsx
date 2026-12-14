@@ -67,7 +67,10 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const [canvasTab, setCanvasTab] = useState<HostCanvasTabId>('overview')
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
-  const [treeCollapsed, setTreeCollapsed] = useState(false)
+  const [treeCollapsed, setTreeCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1440 : false,
+  )
+  const treeUserToggledRef = useRef(false)
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 960 : false,
   )
@@ -95,7 +98,10 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const onResize = (): void => setNarrow(window.innerWidth < 960)
+    const onResize = (): void => {
+      setNarrow(window.innerWidth < 960)
+      if (!treeUserToggledRef.current) setTreeCollapsed(window.innerWidth < 1440)
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
@@ -343,8 +349,14 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               onSideTabChange={setSideTab}
               onCanvasTabChange={setCanvasTab}
               onTreeWidth={setTreeWidth}
-              onToggleTree={() => setTreeCollapsed(v => !v)}
-              onShowTree={() => setTreeCollapsed(false)}
+              onToggleTree={() => {
+                treeUserToggledRef.current = true
+                setTreeCollapsed(v => !v)
+              }}
+              onShowTree={() => {
+                treeUserToggledRef.current = true
+                setTreeCollapsed(false)
+              }}
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}

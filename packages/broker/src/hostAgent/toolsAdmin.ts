@@ -133,41 +133,57 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
       },
     },
     {
-      name: 'upsert_skill_source',
-      description: '新增或更新 Workspace Skills Git 订阅源（仅管理节点可写）。',
+      name: 'manage_skill_source',
+      description: '管理 Workspace Skills Git 订阅源（action: upsert/sync/delete，仅管理节点可写）。',
       inputSchema: {
         type: 'object',
+        required: ['action'],
         properties: {
-          id: { type: 'string' },
+          action: { type: 'string', enum: ['upsert', 'sync', 'delete'] },
+          sourceId: { type: 'string', description: 'sync/delete 必填' },
+          id: { type: 'string', description: 'upsert 源 ID' },
           name: { type: 'string' },
           repoUrl: { type: 'string', description: 'https://、ssh:// 或 user@host:path' },
           branch: { type: 'string', description: '分支/Tag/Commit（空串追踪默认分支）' },
-          subdir: { type: 'string', description: '扫描子目录（默认 skills，空串为根）' },
+          subdir: { type: 'string', description: '子目录（默认 skills，空串为根）' },
           authType: { type: 'string', enum: ['ssh', 'token'], description: '默认 ssh' },
-          tokenSecretId: { type: 'string', description: 'authType=token 时的 Secret ID' },
-          enabled: { type: 'boolean', description: '批量启停全部默认引擎' },
-          defaultEngines: {
-            type: 'object',
-            description: '按引擎覆写默认启停',
-            properties: {
-              claude: { type: 'boolean' },
-              codex: { type: 'boolean' },
-              opencode: { type: 'boolean' },
-              agy: { type: 'boolean' },
-            },
-            additionalProperties: false,
-          },
-          autoSyncIntervalMin: {
-            type: ['number', 'null'],
-            description: '自动同步间隔分钟（5..10080，null/0 关闭）',
-          },
-          syncNow: { type: 'boolean', description: '保存后立即同步（默认 false）' },
+          tokenSecretId: { type: 'string' },
+          enabled: { type: 'boolean' },
+          defaultEngines: { type: 'object', description: 'claude/codex/opencode/agy 布尔映射' },
+          autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080，null/0 关闭' },
+          syncNow: { type: 'boolean' },
         },
         additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async input => {
+        const action = asString(input.action)
+        if (action === 'sync') {
+          if (backend.syncSkillSource === undefined) {
+            return { text: '当前节点未启用 Skills 订阅源同步能力', isError: true }
+          }
+          const sourceId = asString(input.sourceId) ?? asString(input.id)
+          if (sourceId === undefined) {
+            return { text: '缺少必填参数 sourceId', isError: true }
+          }
+          const res = await backend.syncSkillSource(sourceId)
+          return { text: JSON.stringify(res, null, 2), ...(res.ok ? {} : { isError: true }) }
+        }
+        if (action === 'delete') {
+          if (backend.deleteSkillSource === undefined) {
+            return { text: '当前节点未启用 Skills 订阅源删除能力', isError: true }
+          }
+          const sourceId = asString(input.sourceId) ?? asString(input.id)
+          if (sourceId === undefined) {
+            return { text: '缺少必填参数 sourceId', isError: true }
+          }
+          const res = await backend.deleteSkillSource(sourceId)
+          return { text: JSON.stringify(res, null, 2) }
+        }
+        if (action !== 'upsert') {
+          return { text: '参数无效：action 仅支持 upsert、sync 或 delete', isError: true }
+        }
         if (backend.upsertSkillSource === undefined) {
           return { text: '当前节点未启用 Skills 订阅源管理能力', isError: true }
         }
@@ -216,52 +232,6 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
           ...(typeof input.syncNow === 'boolean' ? { syncNow: input.syncNow } : {}),
         }
         const res = await backend.upsertSkillSource(payload)
-        return { text: JSON.stringify(res, null, 2) }
-      },
-    },
-    {
-      name: 'sync_skill_source',
-      description: '同步指定 Skills Git 订阅源。',
-      inputSchema: {
-        type: 'object',
-        required: ['sourceId'],
-        properties: { sourceId: { type: 'string' } },
-        additionalProperties: false,
-      },
-      resultKind: 'mutation',
-      allowInEventTurn: false,
-      execute: async input => {
-        if (backend.syncSkillSource === undefined) {
-          return { text: '当前节点未启用 Skills 订阅源同步能力', isError: true }
-        }
-        const sourceId = asString(input.sourceId)
-        if (sourceId === undefined) {
-          return { text: '缺少必填参数 sourceId', isError: true }
-        }
-        const res = await backend.syncSkillSource(sourceId)
-        return { text: JSON.stringify(res, null, 2), ...(res.ok ? {} : { isError: true }) }
-      },
-    },
-    {
-      name: 'delete_skill_source',
-      description: '删除指定 Skills Git 订阅源及关联缓存。',
-      inputSchema: {
-        type: 'object',
-        required: ['sourceId'],
-        properties: { sourceId: { type: 'string' } },
-        additionalProperties: false,
-      },
-      resultKind: 'mutation',
-      allowInEventTurn: false,
-      execute: async input => {
-        if (backend.deleteSkillSource === undefined) {
-          return { text: '当前节点未启用 Skills 订阅源删除能力', isError: true }
-        }
-        const sourceId = asString(input.sourceId)
-        if (sourceId === undefined) {
-          return { text: '缺少必填参数 sourceId', isError: true }
-        }
-        const res = await backend.deleteSkillSource(sourceId)
         return { text: JSON.stringify(res, null, 2) }
       },
     },
