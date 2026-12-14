@@ -15,9 +15,8 @@ const BASE_TITLE = 'Starhive'
 export const ATTENTION_NOTIFICATION_COALESCE_MS = 3_000
 
 export type AttentionNotificationCategory =
-  | 'chat:waiting'
+  | 'decision'
   | 'chat:ci_failed'
-  | 'host_attention'
   | 'join_request'
   | 'proposal'
 
@@ -25,12 +24,12 @@ export function notificationCategoryOf(
   entry: UnifiedAttentionItem,
 ): AttentionNotificationCategory | null {
   if (entry.kind === 'chat') {
-    if (entry.item.attentionKind === 'waiting') return 'chat:waiting'
+    if (entry.item.attentionKind === 'waiting') return 'decision'
     if (entry.item.attentionKind === 'ci_failed') return 'chat:ci_failed'
     return null
   }
   if (entry.kind === 'host_attention') {
-    return entry.attention.pendingDecisionsCount > 0 ? 'host_attention' : null
+    return entry.attention.pendingDecisionsCount > 0 ? 'decision' : null
   }
   if (entry.kind === 'join_request') return 'join_request'
   if (
@@ -43,9 +42,8 @@ export function notificationCategoryOf(
 }
 
 const CATEGORY_MERGED_LABEL: Record<AttentionNotificationCategory, string> = {
-  'chat:waiting': '待审批',
+  decision: '待审批',
   'chat:ci_failed': 'CI 失败',
-  host_attention: '待拍板确认',
   join_request: '新设备入域申请',
   proposal: '高危提案',
 }
@@ -91,13 +89,13 @@ export function buildAttentionNotification(
       title: `待确认 · ${attention.label}`,
       body: `${attention.pendingDecisionsCount} 项待拍板`,
       target:
-        attention.sourceKind === 'host'
-          ? {
+        attention.sourceKind === 'bot'
+          ? { kind: 'bot', botId: attention.targetId }
+          : {
               kind: 'host',
               deviceId: attention.targetId,
               ...(attention.projectKey !== undefined ? { projectKey: attention.projectKey } : {}),
-            }
-          : { kind: 'host', deviceId: attention.targetId },
+            },
     }
   }
   if (entry.kind === 'join_request') {
@@ -169,6 +167,8 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
       if (target === undefined) return
       if (target.kind === 'chat') {
         onOpenProjectChat(target.projectKey, target.chatId)
+      } else if (target.kind === 'bot') {
+        onOpenBot?.(target.botId)
       } else if (target.kind === 'host') {
         if (target.projectKey !== undefined) onOpenProject(target.projectKey)
         else onOpenDeviceHost(target.deviceId)
@@ -176,7 +176,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
         onOpenWorkspaceSettings()
       }
     },
-    [onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
+    [onOpenBot, onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
   )
 
   const navigateItem = useCallback(
