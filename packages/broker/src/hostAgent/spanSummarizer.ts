@@ -400,3 +400,39 @@ export async function summarizeSpanWithLlm(
     return fallback(reason, diagCode)
   }
 }
+
+export const DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT = 2
+
+/** 用合并/升级后的单个 span 替换被其完全覆盖的历史 span，并保持按 startSeq 严格有序。 */
+export function replaceMergedSpanGroup(
+  existingSpans: readonly CompressionSpan[],
+  mergedSpan: CompressionSpan,
+): CompressionSpan[] {
+  const remaining = existingSpans.filter(
+    span => span.startSeq < mergedSpan.startSeq || span.endSeq > mergedSpan.endSeq,
+  )
+  return mergeCompressionSpan(remaining, mergedSpan)
+}
+
+/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic 摘要段（优先最近的段）。 */
+export function selectDeterministicUpgradeSpans(
+  existingSpans: readonly CompressionSpan[],
+  entries: readonly HostAgentTranscriptEntry[],
+  options?: {
+    maxCount?: number
+    excludeRanges?: readonly SeqRange[]
+  },
+): CompressionSpan[] {
+  const maxCount = Math.max(0, options?.maxCount ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
+  if (maxCount === 0 || existingSpans.length === 0 || entries.length === 0) return []
+  const exclude = options?.excludeRanges ?? []
+  const candidates = existingSpans
+    .filter(span => {
+      if (span.source !== 'deterministic') return false
+      if (exclude.some(r => r.startSeq <= span.endSeq && r.endSeq >= span.startSeq)) return false
+      return entries.some(entry => entry.seq >= span.startSeq && entry.seq <= span.endSeq)
+    })
+    .sort((a, b) => b.startSeq - a.startSeq)
+    .slice(0, maxCount)
+  return candidates.sort((a, b) => a.startSeq - b.startSeq)
+}

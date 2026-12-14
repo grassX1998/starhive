@@ -7,6 +7,7 @@ import {
   HostIdleCompressor,
   replaceMergedSpanGroup,
   selectAdjacentMicroSpanGroups,
+  selectDeterministicUpgradeSpans,
   selectIdleCompressionRanges,
 } from './idleCompression.js'
 import { HostAgentManager } from './manager.js'
@@ -31,15 +32,16 @@ function makeTurnEntries(userTurns: number, bodyLen = 200): HostAgentTranscriptE
   const pad = '技术上下文细节'.repeat(Math.ceil(bodyLen / 7)).slice(0, bodyLen)
   let seq = 1
   for (let i = 1; i <= userTurns; i += 1) {
+    const mm = String(i).padStart(2, '0')
     entries.push({
       seq: seq++,
-      at: `2026-12-09T01:0${i}:00.000Z`,
+      at: `2026-12-09T01:${mm}:00.000Z`,
       kind: 'user',
       text: `第 ${i} 轮需求：${pad}`,
     })
     entries.push({
       seq: seq++,
-      at: `2026-12-09T01:0${i}:05.000Z`,
+      at: `2026-12-09T01:${mm}:05.000Z`,
       kind: 'assistant',
       text: `第 ${i} 轮结论：${pad}`,
       origin: 'user',
@@ -610,6 +612,98 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       expect(idleReviewCalls).toBe(1)
     } finally {
       manager.stop()
+    }
+  })
+
+  it('absorbs isolated 2-seq micro-span into shorter adjacent span and upgrades historical deterministic spans with idle cap', async () => {
+    const entries = makeTurnEntries(15, 60) // seq 1..30
+    // 孤立 2-seq 微碎片 [17..18] 两侧分别为较长 [1..16]（16 seq）与较短 [19..24]（6 seq）
+    const spansWithOrphan = [
+      { startSeq: 1, endSeq: 16, summary: 'det-long', createdAt: '2026-12-14T01:00:00.000Z', source: 'deterministic' as const },
+      { startSeq: 17, endSeq: 18, summary: 'micro-2seq', createdAt: '2026-12-14T01:01:00.000Z', source: 'deterministic' as const },
+      { startSeq: 19, endSeq: 24, summary: 'det-short', createdAt: '2026-12-14T01:02:00.000Z', source: 'deterministic' as const },
+      { startSeq: 25, endSeq: 30, summary: 'det-tail', createdAt: '2026-12-14T01:03:00.000Z', source: 'deterministic' as const },
+    ]
+    const groups = selectAdjacentMicroSpanGroups(spansWithOrphan, entries)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({ startSeq: 17, endSeq: 24 })
+
+    // 限量挑选待升级 deterministic span（排除已被微碎片合并覆盖的 [17..24]，且最多取 1 段）
+    const upgrades = selectDeterministicUpgradeSpans(spansWithOrphan, entries, {
+      maxCount: 1,
+      excludeRanges: groups,
+    })
+    expect(upgrades.map(s => [s.startSeq, s.endSeq])).toEqual([[25, 30]])
+
+    // 端到端验证：空闲窗口同时吸收孤立 2-seq 碎片并限量将 1 段 deterministic 摘要升级为 llm
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store.appendTranscriptEntry(meta, entry)
+    store.writeCompressions(DEVICE_HOST_ID, spansWithOrphan)
+
+    let llmCalls = 0
+    const compressor = new HostIdleCompressor(
+      {
+        store,
+        proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
+        taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
+        buildStateBoard: async () => ({
+          scope: { kind: 'device' },
+          generatedAt: '2026-12-14T02:00:00.000Z',
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        }),
+        listManagedProjects: () => [],
+        listCrons: () => [],
+        resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+        now: () => new Date('2026-12-14T02:00:00.000Z'),
+        ensureMeta: () => meta,
+        emit: () => undefined,
+        buildSummary: async m => ({
+          hostId: m.hostId,
+          scope: { kind: 'device' },
+          title: m.title,
+          turnState: 'idle',
+          modelSelection: m.modelSelection,
+          activeTasksCount: 0,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: m.compression,
+          lastSeq: m.lastSeq,
+          updatedAt: m.updatedAt,
+        }),
+        isStopped: () => false,
+        isDraining: () => false,
+        isBusy: () => false,
+        streamImpl: async () => {
+          llmCalls += 1
+          return {
+            text: `LLM 重摘要升级结果 #${llmCalls}：已完整保留关键任务与结论。`,
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 100, outputTokens: 25 },
+          }
+        },
+      },
+      { idleAfterMs: 20, maxDeterministicUpgradesPerIdle: 1 },
+    )
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => llmCalls === 2)
+      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 3)
+      const after = store.readCompressions(DEVICE_HOST_ID)
+      expect(after.map(s => [s.startSeq, s.endSeq, s.source])).toEqual([
+        [1, 16, 'deterministic'],
+        [17, 24, 'llm'],
+        [25, 30, 'llm'],
+      ])
+    } finally {
+      compressor.stop()
     }
   })
 })

@@ -8,15 +8,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
-import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
-import { Button } from '../../ui'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
 import { BotWorkspaceModals, type BotInspectedTaskRef } from './BotSubtaskModal'
+import { BotWorkspaceHeader } from './BotWorkspaceHeader'
 import {
   BotWorkspaceRightPane,
   filterBotDispatchedSubtasks,
@@ -24,7 +23,6 @@ import {
   type BotSideTab,
 } from './BotWorkspaceRightPane'
 import {
-  StarhiveOnboardingCards,
   readOnboardingDismissed,
   writeOnboardingDismissed,
 } from './OnboardingCards'
@@ -37,8 +35,8 @@ export interface BotWorkspaceProps {
   tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
-  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
   enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
+  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
   api?: ApiClient
   connection: UiConnection | null
   connectionOpen: boolean
@@ -48,6 +46,8 @@ export interface BotWorkspaceProps {
   onOpenUpdates: () => void
   onOpenSettings?: () => void
   onOpenFolder?: (deviceId: string) => void
+  onActivateProject?: (projectKey: string) => void
+  onAddDevice?: () => void
   onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
@@ -357,128 +357,23 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       data-bot-id={bot.id}
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
     >
-      <header
-        data-testid="bot-workspace-header"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          padding: '8px 14px',
-          borderBottom: '1px solid var(--line)',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          {!props.sidebarVisible ? (
-            <button
-              type="button"
-              className="ibtn"
-              aria-label="展开侧栏"
-              onClick={props.onShowSidebar}
-            >
-              <Icon name="expand" />
-            </button>
-          ) : null}
-          <span style={{ fontSize: 18, lineHeight: 1 }} aria-hidden="true">
-            {bot.avatar || (bot.kind === 'starhive' ? '✦' : '🧭')}
-          </span>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <strong style={{ fontSize: 14 }}>{bot.name}</strong>
-              <span
-                className={`hq-pill ${hostOffline ? 'err' : 'neutral'}`}
-                data-testid="bot-host-badge"
-              >
-                宿主: {hostLabel} · {hostOffline ? '离线' : '在线'}
-              </span>
-              <span className="hq-pill neutral">
-                {bot.scope.mode === 'cluster'
-                  ? `全集群 · ${devices.length} 台设备`
-                  : `${scopedDeviceCount} 台设备 / ${scopedProjects.length} 项目`}
-              </span>
-            </div>
-            {bot.description ? (
-              <div
-                style={{
-                  fontSize: 11,
-                  opacity: 0.72,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {bot.description}
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {bot.kind === 'starhive' && onboardingDismissed ? (
-            <Button onClick={() => handleOnboardingDismissChange(false)} data-testid="onboarding-reopen-btn">
-              新手引导
-            </Button>
-          ) : null}
-          {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
-            <Button
-              disabled={!props.canWrite}
-              onClick={() => props.onEditBot?.(bot)}
-              data-testid="bot-header-edit-btn"
-            >
-              编辑领地
-            </Button>
-          ) : null}
-        </div>
-      </header>
-
-      {hostOffline ? (
-        <div
-          data-testid="bot-host-offline-banner"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            padding: '8px 14px',
-            background: 'rgba(245, 158, 11, 0.12)',
-            borderBottom: '1px solid rgba(245, 158, 11, 0.25)',
-            fontSize: 12,
-          }}
-        >
-          <span>
-            宿主设备 <strong>{hostLabel}</strong> 当前离线，无法发起新对话或任务。你可以等待设备恢复，或将该 Bot 迁移至其他在线宿主继续运行。
-          </span>
-          {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
-            <Button disabled={!props.canWrite} onClick={() => props.onEditBot?.(bot)} data-testid="bot-offline-migrate-btn">
-              迁移宿主
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {narrow ? (
-        <div className="seg" role="tablist" aria-label="Scenario Bot 工作区视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobilePane === 'chat'}
-            className={mobilePane === 'chat' ? 'on' : ''}
-            onClick={() => setMobilePane('chat')}
-          >
-            对话与待确认
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobilePane === 'panel'}
-            className={mobilePane === 'panel' ? 'on' : ''}
-            onClick={() => setMobilePane('panel')}
-          >
-            子任务与配置
-          </button>
-        </div>
-      ) : null}
+      <BotWorkspaceHeader
+        bot={bot}
+        hostLabel={hostLabel}
+        hostOffline={hostOffline}
+        totalDeviceCount={devices.length}
+        scopedDeviceCount={scopedDeviceCount}
+        scopedProjectCount={scopedProjects.length}
+        sidebarVisible={props.sidebarVisible}
+        canWrite={props.canWrite}
+        onboardingDismissed={onboardingDismissed}
+        narrow={narrow}
+        mobilePane={mobilePane}
+        onShowSidebar={props.onShowSidebar}
+        onReopenOnboarding={() => handleOnboardingDismissChange(false)}
+        {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+        onMobilePaneChange={setMobilePane}
+      />
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
         {!narrow || mobilePane === 'chat' ? (
@@ -495,23 +390,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               borderRight: narrow ? 'none' : '1px solid var(--line)',
             }}
           >
-            {bot.kind === 'starhive' && props.api !== undefined ? (
-              <StarhiveOnboardingCards
-                api={props.api}
-                botsApi={props.api.bots}
-                rootDeviceId={bot.hostDeviceId}
-                devices={devices}
-                projects={projects}
-                {...(props.enabledEnginesByDevice !== undefined ? { enabledEnginesByDevice: props.enabledEnginesByDevice } : {})}
-                dismissed={onboardingDismissed}
-                onDismissChange={handleOnboardingDismissChange}
-                canWrite={props.canWrite}
-                onToast={onToast}
-                {...(props.onOpenFolder !== undefined ? { onOpenFolder: props.onOpenFolder } : {})}
-                {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
-                {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
-              />
-            ) : null}
             <HostAgentView
               variant="column"
               deviceId={bot.hostDeviceId}
@@ -530,12 +408,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onOpenFile={(path, line) => preview.openFile(path, line)}
               onOpenTask={handleInspectTask}
               onInspectProposal={setInspectedProposalId}
-              onOpenProject={(projectPath, nodeId) => {
-                props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, {
-                  botId: bot.id,
-                  botName: bot.name,
-                })
-              }}
+              onOpenProject={(projectPath, nodeId) =>
+                props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
+              }
               showCronMenu
               onOpenGovernance={target => {
                 setSideTab(target === 'crons' ? 'flow' : 'scope')
@@ -550,14 +425,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         ) : null}
 
         {!narrow ? (
-          <Splitter
-            orientation="vertical"
-            value={chatWidth}
-            min={WORKSPACE_LIMITS.chatWidth.min}
-            max={WORKSPACE_LIMITS.chatWidth.max}
-            onChange={setChatWidth}
-            label="调整 Bot 对话列宽度"
-          />
+          <Splitter orientation="vertical" value={chatWidth} min={WORKSPACE_LIMITS.chatWidth.min} max={WORKSPACE_LIMITS.chatWidth.max} onChange={setChatWidth} label="调整 Bot 对话列宽度" />
         ) : null}
 
         {!narrow || mobilePane === 'panel' ? (
@@ -574,14 +442,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               treeWidth={treeWidth}
               onSideTabChange={setSideTab}
               onTreeWidth={setTreeWidth}
-              onToggleTree={() => {
-                treeUserToggledRef.current = true
-                setTreeCollapsed(v => !v)
-              }}
-              onShowTree={() => {
-                treeUserToggledRef.current = true
-                setTreeCollapsed(false)
-              }}
+              onToggleTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(v => !v) }}
+              onShowTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(false) }}
               subtasks={subtasks}
               proposals={session.proposals}
               crons={session.crons}
@@ -601,12 +463,22 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onInspectTask={chatId => handleInspectTask(chatId)}
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
-              {...(props.onArchiveProjectChat !== undefined
-                ? { onArchiveTask: handleArchiveTask }
-                : {})}
+              {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+              onboarding={{
+                ...(props.api !== undefined ? { api: props.api } : {}),
+                ...(props.enabledEnginesByDevice !== undefined
+                  ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+                  : {}),
+                ...(props.onOpenFolder !== undefined ? { onOpenFolder: props.onOpenFolder } : {}),
+                ...(props.onActivateProject !== undefined
+                  ? { onActivateProject: props.onActivateProject }
+                  : {}),
+                ...(props.onAddDevice !== undefined ? { onAddDevice: props.onAddDevice } : {}),
+                onDismissChange: handleOnboardingDismissChange,
+              }}
               canWrite={props.canWrite}
               onUpsertCron={handleUpsertCron}
               onToggleCron={handleToggleCron}

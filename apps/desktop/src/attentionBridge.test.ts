@@ -63,6 +63,33 @@ describe('attentionBridge & tray badge', () => {
 
     expect(
       sanitizeNotificationPayload({
+        id: 'host_att:bot:scn-1',
+        title: '待确认 · 发布管家',
+        body: '1 项待拍板',
+        target: { kind: 'bot', botId: 'scn-1' },
+      }),
+    ).toEqual({
+      id: 'host_att:bot:scn-1',
+      title: '待确认 · 发布管家',
+      body: '1 项待拍板',
+      target: { kind: 'bot', botId: 'scn-1' },
+    })
+
+    expect(
+      sanitizeNotificationPayload({
+        id: 'host_att:bot:bad',
+        title: '待确认 · 异常',
+        body: '1 项待拍板',
+        target: { kind: 'bot', botId: '' },
+      }),
+    ).toEqual({
+      id: 'host_att:bot:bad',
+      title: '待确认 · 异常',
+      body: '1 项待拍板',
+    })
+
+    expect(
+      sanitizeNotificationPayload({
         id: 'join:1',
         title: '新设备入域申请',
         body: 'SAS 123456',

@@ -1,0 +1,136 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
+import type { DesktopAttentionNotificationPayload, DesktopNotificationTarget } from '../lib/clientBridge'
+import { makeDevice } from '../test/fixtures'
+import { useAttentionNotifications } from './useAttentionNotifications'
+
+afterEach(() => {
+  vi.useRealTimers()
+  delete window.__STARHIVE_DESKTOP__
+})
+
+describe('useAttentionNotifications', () => {
+  it('合并同源 chat waiting 与 host_attention 为单次通知，且点击 Bot 通知精准跳转目标 Bot', () => {
+    vi.useFakeTimers()
+    const showNotification = vi.fn<(payload: DesktopAttentionNotificationPayload) => Promise<boolean>>(
+      async () => true,
+    )
+    const setAttentionBadge = vi.fn<(count: number) => Promise<number>>(async count => count)
+    let clickListener: ((target?: DesktopNotificationTarget) => void) | null = null
+
+    window.__STARHIVE_DESKTOP__ = {
+      platform: 'darwin',
+      arch: 'arm64',
+      getBackendInfo: vi.fn(),
+      openExternal: vi.fn(),
+      probeLocalBroker: vi.fn(),
+      attachLocalBroker: vi.fn(),
+      restartHost: vi.fn(),
+      checkForUpdates: vi.fn(),
+      installUpdate: vi.fn(),
+      setAttentionBadge,
+      showNotification,
+      onNotificationClick: listener => {
+        clickListener = listener
+        return () => {
+          clickListener = null
+        }
+      },
+    }
+
+    const onOpenProjectChat = vi.fn()
+    const onOpenProject = vi.fn()
+    const onOpenDeviceHost = vi.fn()
+    const onOpenBot = vi.fn()
+    const onOpenWorkspaceSettings = vi.fn()
+    const onToast = vi.fn()
+
+    const { rerender } = renderHook(
+      ({ items }: { items: readonly UnifiedAttentionItem[] }) =>
+        useAttentionNotifications({
+          items,
+          onOpenProjectChat,
+          onOpenProject,
+          onOpenDeviceHost,
+          onOpenBot,
+          onOpenWorkspaceSettings,
+          onToast,
+          coalesceWindowMs: 3000,
+        }),
+      { initialProps: { items: [] as readonly UnifiedAttentionItem[] } },
+    )
+
+    const dev = makeDevice({ deviceId: 'd-1', hostname: 'alpha', status: 'online' })
+    const botItem: UnifiedAttentionItem = {
+      kind: 'host_attention',
+      id: 'host_att:bot:scn-1',
+      priority: 0,
+      updatedAtMs: 2000,
+      attention: {
+        id: 'bot:scn-1',
+        sourceKind: 'bot',
+        targetId: 'scn-1',
+        label: '发布管家',
+        pendingDecisionsCount: 1,
+        unconfirmedTasksCount: 0,
+        updatedAtMs: 2000,
+      },
+    }
+    const chatItem: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:d-1::/repo\u0000c-1',
+      priority: 0,
+      updatedAtMs: 2100,
+      item: {
+        hotkeyId: 'chat:d-1::/repo\u0000c-1',
+        projectKey: 'd-1::/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId: 'c-1',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '发布校验',
+          kind: 'task',
+          turnState: 'idle',
+          pendingApprovals: 1,
+          createdAt: '2026-12-10T00:00:00Z',
+          updatedAt: '2026-12-10T00:01:00Z',
+          lastSeq: 1,
+        },
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+
+    // 3s 合并窗内先后到达 bot host_attention 与 chat waiting -> 合并为 1 次桌面通知
+    rerender({ items: [botItem] })
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+    rerender({ items: [botItem, chatItem] })
+    act(() => {
+      vi.advanceTimersByTime(2500)
+    })
+
+    expect(showNotification).toHaveBeenCalledTimes(1)
+    const sent = showNotification.mock.calls[0]?.[0]
+    expect(sent?.target).toEqual({ kind: 'bot', botId: 'scn-1' })
+
+    // 点击该 Bot 通知 -> 精准跳转目标 Bot，而非错误跳 Host
+    act(() => {
+      clickListener?.(sent?.target)
+    })
+    expect(onOpenBot).toHaveBeenCalledWith('scn-1')
+    expect(onOpenDeviceHost).not.toHaveBeenCalled()
+  })
+})

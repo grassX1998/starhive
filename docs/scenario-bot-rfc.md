@@ -1,6 +1,6 @@
 # RFC: Starhive Scenario Bot（场景控制面代理）架构与产品方案
 
-- **状态**：Draft（待审阅拍板）
+- **状态**：已实施（Implemented，核心架构与 Phase 1–4 均已落地，详见 [architecture.md](./architecture.md) 与 [ops.md](./ops.md)）
 - **范围**：`@starhive/protocol` / `@starhive/broker` / `@starhive/web-server` / `@starhive/web`
 - **北极星目标**：注意力管理、尽量节省注意力、聚焦最小关键决策——将用户交互心智从「按物理机器思考（Host）」升级为「按业务场景思考（Scenario）」。
 - **架构约束**：严格遵守 6 包无环 DAG、单文件 `≤ 650` 行、`state/` 隔离、零秘密泄露，以及 Zero-Hub 去中心化同步基线。

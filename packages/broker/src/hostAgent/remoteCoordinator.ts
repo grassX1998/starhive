@@ -6,6 +6,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
+import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent, HostEventBatch } from './eventBus.js'
 import { HostOwnerGuard } from './ownerGuard.js'
@@ -309,9 +310,13 @@ export function createRemoteCoordinatorForManager(input: {
     },
     delegateLocalHost: async (scope, instruction, opts) => {
       const projHint = scope.kind === 'project' ? `【聚焦项目：${scope.projectPath}】\n` : ''
+      const fencedInstruction = fenceUntrustedContent(instruction, {
+        source: 'bot_delegation',
+        label: `remote-host@${opts.delegatedFromDeviceId}`,
+      })
       return input.runDelegatedTurn(
         scope,
-        `【跨设备远端委托 · 来源节点 ${opts.delegatedFromDeviceId}】\n${projHint}${instruction}`,
+        `【跨设备远端委托 · 来源节点 ${opts.delegatedFromDeviceId}】\n${projHint}${fencedInstruction}`,
       )
     },
     ...(input.remote !== undefined ? { remote: input.remote } : {}),
