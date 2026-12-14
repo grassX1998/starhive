@@ -28,6 +28,7 @@ import {
 import {
   emptyMetrics,
   summarizeChatEventsJsonl,
+  summarizeChatSnapshotJson,
   summarizeCompressionSpans,
   summarizeHostTranscriptEntries,
 } from './transcriptMetrics.js'
@@ -189,10 +190,17 @@ function collectChatDigest(
     typeof meta.cronJobId === 'string' ||
     meta.origin === 'cron' ||
     (typeof meta.title === 'string' && /^\[?cron\b/i.test(meta.title.trim()))
-  const parsed =
-    eventsRaw !== null
-      ? summarizeChatEventsJsonl(eventsRaw, { isCronChat, sanitizeOpts })
-      : { metrics: emptyMetrics(), snippets: [] as string[] }
+  let parsed: ReturnType<typeof summarizeChatEventsJsonl>
+  if (eventsRaw !== null) {
+    parsed = summarizeChatEventsJsonl(eventsRaw, { isCronChat, sanitizeOpts })
+  } else {
+    const snapshotPath = join(brokerRoot, 'state', 'chats', chatId, 'snapshot.json')
+    const snapshotRaw = readAllowedFileLimited(brokerRoot, snapshotPath)
+    parsed =
+      snapshotRaw !== null
+        ? summarizeChatSnapshotJson(snapshotRaw, { isCronChat, sanitizeOpts })
+        : { metrics: emptyMetrics(), snippets: [] as string[] }
+  }
   const { metrics, snippets } = parsed
   const hostInstances = Array.isArray(meta.hostInstances) ? meta.hostInstances : []
   if (hostInstances.length > 1) metrics.hostRestartCount = hostInstances.length - 1

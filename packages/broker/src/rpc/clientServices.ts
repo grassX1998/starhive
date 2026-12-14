@@ -639,6 +639,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
     getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
+    onIdleReview: () => botManagerRef?.runDeviceHostSessionReview().catch(err => logger.warn(`host idle sessionReview failed: ${String(err)}`)),
   })
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent
