@@ -7,6 +7,7 @@ import {
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasMeshV1,
@@ -218,8 +219,8 @@ export class PeerSession {
       throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer session is closed')
     }
 
-    const brokerRoot = this.runtime.deps.brokerRoot ?? null
     const ws = this.runtime.deps.workspace ?? null
+    const brokerRoot = this.runtime.deps.brokerRoot ?? ws?.root ?? null
     const authorizedBot = assertPeerRequestAuthorized({
       frame,
       peerDeviceId: this.peerDeviceId,
@@ -496,6 +497,7 @@ export class DeviceRuntime {
     for (const session of this.sessions) {
       if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
+      if (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(session.negotiated)) continue
       let projected = hasHostAgentV2(session.negotiated)
         ? body
         : projectHostAgentEventWithoutV2(body)

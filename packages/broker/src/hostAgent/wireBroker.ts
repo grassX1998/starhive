@@ -2,6 +2,7 @@ import {
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
   projectHostAgentEventWithoutProjectVcsV1,
@@ -91,7 +92,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     isLlmConfigPendingSync: () => input.agentConfig?.isPendingInitialSync?.() ?? false,
     publishEvent: body => {
       const negotiated = input.getNegotiated()
-      const queueGated = body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)
+      const eventGated =
+        (body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)) ||
+        (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(negotiated))
       let projected = hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body)
       if (!hasHostAgentProjectVcsV1(negotiated)) {
         projected = projectHostAgentEventWithoutProjectVcsV1(projected)
@@ -100,7 +103,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
         projected = projectHostAgentEventWithoutRemoteV1(projected)
       }
       const hubSent =
-        hasHostAgentV1(negotiated) && !queueGated
+        hasHostAgentV1(negotiated) && !eventGated
           ? input.sendEvent('hostAgent.event', projected)
           : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false

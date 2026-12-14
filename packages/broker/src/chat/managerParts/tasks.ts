@@ -492,7 +492,7 @@ export function createTaskOpHandlers(
             .catch(() => undefined)
         }
         if (createdCopyPath !== null) {
-          await removeCopyWorkspace(root, input.opId, worktreesDir, createdCopyPath).catch(
+          await removeCopyWorkspace(root, null, worktreesDir, createdCopyPath).catch(
             () => undefined,
           )
         }

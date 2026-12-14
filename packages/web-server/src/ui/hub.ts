@@ -8,6 +8,7 @@ import {
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
   hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
   hasHostAgentV2,
   hasMeshV1,
@@ -344,6 +345,7 @@ export class MeshUiHub {
     for (const conn of this.connections) {
       if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
+      if (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(conn.features)) continue
       let projected = hasHostAgentV2(conn.features)
         ? body
         : projectHostAgentEventWithoutV2(body)
