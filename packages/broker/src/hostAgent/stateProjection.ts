@@ -15,9 +15,7 @@ import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord }
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 
-const CORE_SYSTEM_PROMPT = `你是 Starhive 单机 Host Agent（本设备工程研发控制面代理）。
-
-核心准则：
+const CORE_SYSTEM_RULES = `核心准则：
 1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。
 2. 统一管理本机托管项目：create_task / upsert_cron 须显式提供白名单 projectPath，以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI。按最新 VCS/远端状态决策：有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal；新建/注册项目调 register_project(createDir=true, initGit=true, scaffold=true)，设备级运维用 create_device_task。
 3. 提案先行：proposal 模式或诊断建议先沉淀 Proposal，经用户显式确认后再 approve_proposal。
@@ -101,9 +99,28 @@ function formatBotScopeHint(scope: BotScope): string {
   return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
+function formatIdentityHeader(botContext?: HostAgentBotContext): string {
+  if (botContext === undefined) {
+    return '你是 Starhive 单机 Host Agent（本设备工程研发控制面代理，负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。'
+  }
+  const roleLabel =
+    botContext.kind === 'starhive'
+      ? `Starhive 创世总控 Meta-Bot「${botContext.name}」(${botContext.id})（工程研发控制面总控代理）`
+      : `Starhive Scenario Bot「${botContext.name}」(${botContext.id})（工程研发控制面场景代理）`
+  const desc = botContext.description.trim()
+  return desc.length > 0 ? `你是 ${roleLabel}。职责：${desc}` : `你是 ${roleLabel}。`
+}
+
+function formatMemorySectionTitle(botContext?: HostAgentBotContext): string {
+  if (botContext === undefined) return '## 设备全局长期记忆 (memory.md)'
+  return botContext.kind === 'starhive'
+    ? '## Meta-Bot 全局长期记忆 (memory.md)'
+    : '## Bot 长期记忆 (memory.md)'
+}
+
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
- * 包含 System Prompt + 设备全局 memory.md + 稳定项目记忆目录索引。
+ * 包含 System Prompt + 长期记忆 memory.md + 稳定项目记忆目录索引。
  * 不包含当前时间、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
  */
 export function buildLayer0SystemPrefix(input: {
@@ -112,11 +129,7 @@ export function buildLayer0SystemPrefix(input: {
   projectMemories?: Readonly<Record<string, string>>
   botContext?: HostAgentBotContext
 }): string {
-  const scopeIntro =
-    input.botContext !== undefined
-      ? `当前身份：${input.botContext.kind === 'starhive' ? 'Starhive 创世总控 Meta-Bot' : 'Scenario Bot'}「${input.botContext.name}」(${input.botContext.id})。${input.botContext.description ? `职责：${input.botContext.description}` : ''}`
-      : '当前作用域：单机唯一 Host Agent（负责统筹本设备全部已托管项目的任务派发、进度跟踪、定时任务与提案审阅协调）。'
-  const parts: string[] = [CORE_SYSTEM_PROMPT, scopeIntro]
+  const parts: string[] = [formatIdentityHeader(input.botContext), CORE_SYSTEM_RULES]
   if (input.botContext !== undefined && input.botContext.kind === 'scenario') {
     const scopeHint =
       input.botContext.scope !== undefined ? formatBotScopeHint(input.botContext.scope) : '全集群范围'
@@ -131,7 +144,7 @@ export function buildLayer0SystemPrefix(input: {
   }
   const mem = input.memory.trim()
   if (mem.length > 0) {
-    parts.push(`## 设备全局长期记忆 (memory.md)\n${mem}`)
+    parts.push(`${formatMemorySectionTitle(input.botContext)}\n${mem}`)
   }
 
   const projMemEntries = Object.entries(input.projectMemories ?? {})

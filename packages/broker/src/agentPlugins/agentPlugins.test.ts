@@ -158,18 +158,35 @@ describe('broker agentPlugins', () => {
         taskBrief,
       ),
     ).toContain('starhive-task-delivery')
-    // 配置停用时返回空串且不注入
+    // 配置停用或未提供 taskDeliveryBrief 时均不被硬渲染绕过
     const disabledBrief = renderTaskScopedSkillBriefs('agy', {
       builtinSkills: { 'starhive-task-delivery': { enabled: false, engines: {} } },
     })
     expect(disabledBrief).toBe('')
-    expect(
-      composeAgyInstructions(
-        agyRuntimeMd,
-        undefined,
-        { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_BRANCH: 'feat/x', STARHIVE_TASK_BASE_BRANCH: 'main' },
-        disabledBrief,
-      ),
-    ).not.toContain('starhive-task-delivery')
+    for (const brief of [disabledBrief, undefined]) {
+      expect(
+        composeAgyInstructions(
+          agyRuntimeMd,
+          undefined,
+          { STARHIVE_TASK_MODE: '1', STARHIVE_TASK_BRANCH: 'feat/x', STARHIVE_TASK_BASE_BRANCH: 'main' },
+          brief,
+        ),
+      ).not.toContain('starhive-task-delivery')
+    }
+
+    // Cron Scout / Subtask 上下文跳过且从运行时指令中剥离 starhive-cross-task
+    const { withSystemSkillInstructions } = await import('./shared/instructionsAndSkills.js')
+    const crossTaskSkipEnvs: Readonly<Record<string, string>>[] = [
+      { STARHIVE_CRON_SCOUT: '1' },
+      { STARHIVE_SUBTASK_PARENT: '/repo/parent:chat-1' },
+    ]
+    for (const env of crossTaskSkipEnvs) {
+      expect(withSystemSkillInstructions('base', 'agy', config, undefined, { env })).not.toContain(
+        'starhive-cross-task',
+      )
+      expect(composeAgyInstructions(agyRuntimeMd, undefined, env, taskBrief)).not.toContain(
+        'starhive-cross-task',
+      )
+    }
   })
 })

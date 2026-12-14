@@ -68,6 +68,40 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(layer2).toContain('[proposal:p3] 采纳空闲微碎片整理提案')
   })
 
+  it('parameterizes identity header and memory title for Scenario Bot and Meta-Bot without single-host conflict', () => {
+    const scope = { kind: 'device' as const }
+    const scenarioPrefix = buildLayer0SystemPrefix({
+      scope,
+      memory: '场景记忆',
+      botContext: {
+        id: 'bot-ops',
+        kind: 'scenario',
+        name: '运维助手',
+        description: '负责日常巡检',
+        personaPrompt: '',
+      },
+    })
+    expect(scenarioPrefix).toContain('你是 Starhive Scenario Bot「运维助手」(bot-ops)')
+    expect(scenarioPrefix).toContain('## Bot 长期记忆 (memory.md)')
+    expect(scenarioPrefix).not.toContain('单机 Host Agent')
+    expect(scenarioPrefix).not.toContain('设备全局长期记忆')
+
+    const metaPrefix = buildLayer0SystemPrefix({
+      scope,
+      memory: '总控记忆',
+      botContext: {
+        id: 'bot-starhive',
+        kind: 'starhive',
+        name: 'Starhive',
+        description: '全局编排',
+        personaPrompt: '',
+      },
+    })
+    expect(metaPrefix).toContain('你是 Starhive 创世总控 Meta-Bot「Starhive」(bot-starhive)')
+    expect(metaPrefix).toContain('## Meta-Bot 全局长期记忆 (memory.md)')
+    expect(metaPrefix).not.toContain('单机 Host Agent')
+  })
+
   it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and surfaces route hint in SessionReview', () => {
     let diag = updateHostCacheDiagnostics(null, {
       inputTokens: 8_000,
