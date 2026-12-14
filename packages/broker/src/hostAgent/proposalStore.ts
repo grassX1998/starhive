@@ -390,6 +390,28 @@ export class ProposalStore {
     return updated
   }
 
+  /** 更新提案关联的 Staging Draft 状态（例如人工确认外发后标记 `approved_sent`）。 */
+  updateStagingDrafts(
+    filterHostId: string,
+    proposalId: string,
+    stagingDrafts: readonly FlowStagingDraft[],
+    nowIso: string,
+  ): HostProposal | null {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
+    if (idx === -1) return null
+    const updated = hostProposalSchema.parse({
+      ...all[idx]!,
+      stagingDrafts: stagingDrafts.slice(0, 20),
+      updatedAt: nowIso,
+    })
+    all[idx] = updated
+    this.writeAllRaw(all)
+    return updated
+  }
+
   markRejected(
     filterHostId: string,
     proposalId: string,

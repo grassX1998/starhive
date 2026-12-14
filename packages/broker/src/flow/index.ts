@@ -32,8 +32,15 @@ export {
   type ExternalCommentActor,
   type ExternalInputTrustRequest,
   type ExternalTrustEvaluation,
+  type FlowTriggerPayload,
   type FlowTrustContext,
 } from './trustGuard.js'
+export {
+  GitHubIssuePoller,
+  type GitHubIssuePollFlowResult,
+  type GitHubIssuePollerDeps,
+  type IssueFlowCursor,
+} from './githubIssuePoller.js'
 export {
   BOT_FLOW_TOOL_NAMES,
   executeBotFlowTool,

@@ -11,6 +11,7 @@ import type { ChatManager } from '../chat/manager.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
 import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
+import { GitHubIssuePoller } from '../flow/githubIssuePoller.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
@@ -60,6 +61,7 @@ export interface BrokerBotBundle {
   manager: BotManager
   flowStore: ScenarioFlowStore
   flowEngine: ScenarioFlowEngine
+  githubIssuePoller: GitHubIssuePoller
   onboarding: StarhiveOnboardingService
   /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
   deviceCronCompatBridge: HostCronBridge
@@ -266,6 +268,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         scope: DEVICE_HOST_SCOPE,
         proposalId,
         userNote: 'Unified Flow auto_if_trusted 自动批准',
+        humanConfirmed: false,
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
       })
       return { ...(res.taskChatId !== undefined ? { taskChatId: res.taskChatId } : {}) }
@@ -323,6 +326,21 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
     })
   flowEngine.start()
+  const githubIssuePoller = new GitHubIssuePoller({
+    store: flowStore,
+    engine: flowEngine,
+    listHostedBots: () => manager.listHostedBots(),
+    getBotStateDir: botId => manager.store.dirFor(botId),
+    resolveTarget: async source => {
+      const scm = input.getScm?.()
+      if (scm === null || scm === undefined || scm.resolveGitHubIssueTarget === undefined) {
+        return null
+      }
+      return scm.resolveGitHubIssueTarget(source)
+    },
+    logger: input.logger,
+  })
+  githubIssuePoller.start()
 
   const deviceCronCompatBridge = createFlowCronCompatBridge({
     botId: selfHostBotId,
@@ -345,5 +363,5 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
-  return { registry, manager, flowStore, flowEngine, onboarding, deviceCronCompatBridge }
+  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, deviceCronCompatBridge }
 }
