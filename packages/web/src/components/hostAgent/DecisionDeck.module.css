@@ -891,6 +891,29 @@
   .cardRiskLow {
     box-shadow: inset 3px 0 0 var(--ok);
   }
+
+  .kbdHint {
+    font-size: 10.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    margin-right: 4px;
+  }
+
+  .rejectBox {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .rejectCheck {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--muted);
+    cursor: pointer;
+    user-select: none;
+  }
 }
 
 .remoteBadge {

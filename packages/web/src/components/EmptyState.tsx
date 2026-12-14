@@ -19,22 +19,12 @@ import {
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
 import { lazyWithRecovery } from '../lazy'
-import { humanError } from '../lib/errors'
 import { keyForProject } from '../state/workspaceState'
-import { engineState, pickerEngines } from './chat/chatCache'
+import { computeOnboardingReadiness, importLocalAgentConfig } from './onboarding/readiness'
 
 const ImportWizard = lazyWithRecovery(() =>
   import('./agent/ImportWizard').then(module => ({ default: module.ImportWizard })),
 )
-
-function scanNeedsSecret(scan: ImportScan): boolean {
-  if (scan.model?.needsSecret === true) return true
-  return scan.mcp.some(
-    server =>
-      server.transport.type !== 'stdio' &&
-      (server.transport.headers ?? []).some(header => 'needsSecret' in header.value),
-  )
-}
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -81,67 +71,37 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
     setSelected(online[0]?.deviceId)
   }, [online, selected])
 
-  const device = props.devices.find(item => item.deviceId === selected)
-  const deviceReady = device !== undefined && device.status === 'online'
   const projects = props.projects ?? []
-  const enabledEngines =
-    device !== undefined ? props.enabledEnginesByDevice?.[device.deviceId] : undefined
-  const readyEngines = deviceReady
-    ? pickerEngines(device, enabledEngines).filter(eng => engineState(device, eng) === 'ready')
-    : []
-
-  const step1Done = online.length > 0
-  const step2Done = projects.length > 0
-  const step3Done = readyEngines.length > 0
-  const allReady = step1Done && step2Done && step3Done
+  const readiness = computeOnboardingReadiness({
+    devices: props.devices,
+    projects,
+    ...(props.enabledEnginesByDevice !== undefined
+      ? { enabledEnginesByDevice: props.enabledEnginesByDevice }
+      : {}),
+    ...(selected !== undefined ? { preferredDeviceId: selected } : {}),
+  })
+  const { readyEngines, step1Done, step2Done, step3Done, allReady } = readiness
 
   const handleImportLocalConfig = async (): Promise<void> => {
-    if (props.api === undefined || selected === undefined || importing) {
-      props.onOpenAgentConfig?.()
-      return
-    }
+    if (importing) return
     setImporting(true)
     try {
-      const [current, scan] = await Promise.all([
-        props.api.getAgentConfig(),
-        props.api.scanAgentConfigImport({ deviceId: selected }),
-      ])
-      const hasAnything =
-        scan.model !== undefined ||
-        scan.instructions !== undefined ||
-        scan.skills.length > 0 ||
-        scan.mcp.length > 0 ||
-        scan.agents.length > 0
-      if (!hasAnything) {
-        props.onToast?.('未在本机扫描到可导入的 AI 引擎配置，请在设置页手动添加')
-        props.onOpenAgentConfig?.()
-        return
-      }
-      if (scanNeedsSecret(scan)) {
-        props.onToast?.('检测到本机配置缺少 API Key，请补填后完成导入')
-        setSecretWizard({
-          scan,
-          config: current.config,
-          expectedRev: current.config.rev,
-          sourceId: selected,
-        })
-        return
-      }
-      await props.api.applyAgentConfigImport({
-        scanId: scan.scanId,
-        expectedRev: current.config.rev,
-        scope: 'global',
-        selection: {
-          ...(scan.model !== undefined ? { model: true } : {}),
-          ...(scan.instructions !== undefined ? { instructions: true } : {}),
-          ...(scan.skills.length > 0 ? { skills: scan.skills.map(s => ({ id: s.id })) } : {}),
-          ...(scan.mcp.length > 0 ? { mcp: scan.mcp.map(m => ({ id: m.id })) } : {}),
-          ...(scan.agents.length > 0 ? { agents: scan.agents.map(a => ({ id: a.id })) } : {}),
+      await importLocalAgentConfig({
+        api: props.api,
+        deviceId: selected,
+        ...(props.onToast !== undefined ? { onToast: props.onToast } : {}),
+        ...(props.onOpenAgentConfig !== undefined
+          ? { onOpenAgentConfig: props.onOpenAgentConfig }
+          : {}),
+        onNeedsSecret: ctx => {
+          setSecretWizard({
+            scan: ctx.scan,
+            config: ctx.config,
+            expectedRev: ctx.expectedRev,
+            sourceId: ctx.deviceId,
+          })
         },
       })
-      props.onToast?.('已一键导入本机 Agent 配置')
-    } catch (error) {
-      props.onToast?.(`导入本机配置失败：${humanError(error)}`)
     } finally {
       setImporting(false)
     }

@@ -686,7 +686,10 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. 顶部待确认锚点条收敛展示非决策类待确认汇报，待拍板选择卡统一由底部 DecisionDeck 承载，避免同屏重复
+    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条，避免重复展示；收起 DecisionDeck 后恢复展示且不重复展示选择卡
+    await screen.findByTestId('host-agent-decision-bar')
+    expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '收起工作台' }))
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
     expect(strip.textContent).toContain('1 个任务待确认回复')
     expect(screen.getByTestId('host-agent-decision-bar')).toBeInTheDocument()
