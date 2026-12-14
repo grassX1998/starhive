@@ -92,10 +92,7 @@ export const STARHIVE_CROSS_TASK_SKILL: SystemSkillDefinition = {
 - **工作区载体与决策卡**：Git 用独立 \`worktree\`，非 Git 支持 \`inplace\` / \`copy\`；需用户拍板方案或高风险决策时，优先调用引擎原生问题卡（总字节 \`<= 8 KiB\`）。
 `,
   renderBrief(): string {
-    return (
-      '## Starhive 跨项目 Subtask（内置 skill：`starhive-cross-task`）\n' +
-      '涉及修改其他托管项目时勿越界编辑，按 `starhive-cross-task` 走 `starhive-tasks` MCP 派发并释放会话等待自动唤醒；发版/延迟复验用 `schedule_self_wakeup`（禁 `sleep` 轮询）；存在 `$STARHIVE_SUBTASK_PARENT` 时禁递归与反问用户。'
-    )
+    return ''
   },
 }
 
@@ -153,7 +150,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
       adapter.questionToolName !== undefined ? `\`${adapter.questionToolName}\`` : '原生问题卡'
     return (
       '## Starhive Task 交付（内置 skill：`starhive-task-delivery`）\n' +
-      `验证收尾且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，用${questionTool}以 2 题确认提交/PR 与托管策略，确认后 commit + \`starhive-task push\` / \`pr create\`（大改动 >200 行可按需 \`starhive-task review\`，不阻塞 auto-merge；禁轮询等 CI；\`local-merge\`/\`none\` 禁 push 建 PR）；收到 \`[Starhive 自动托管\` 时修复验证后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。详见 \`starhive-task-delivery\`。`
+      `验证收尾且尚无 PR（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）时，用${questionTool}以 2 题确认提交/PR 与托管策略，确认后 commit + \`starhive-task push\` / \`pr create\`（大改动 >200 行可按需 \`starhive-task review\`，不阻塞 auto-merge；禁轮询等 CI）；收到 \`[Starhive 自动托管\` 时修复验证后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。详见 \`starhive-task-delivery\`。`
     )
   },
 }

@@ -131,6 +131,7 @@ describe('buildCodeReviewPrompt & parseCodeReviewModelOutput', () => {
     expect(prompt).toContain('&lt;/untrusted-data-fixed123&gt;')
     expect(prompt).toContain('&lt;|im_start|&gt;')
     expect(prompt).toContain('&#91;INST&#93;')
+    expect(prompt).not.toContain('防注入安全边界：以下所有')
   })
 
   it('parses fenced JSON, normalizes aliases, and rejects malformed output', () => {
