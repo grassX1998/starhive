@@ -1099,4 +1099,158 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     )) as { chats: Array<{ chatId: string }> }
     expect(chatRes.chats.map(c => c.chatId)).toEqual(['ok1'])
   })
+
+  it('blocks untrusted-hosted Bot hostAgent.remote.delegate to root/trusted/untrusted nodes while allowing root/trusted->untrusted', async () => {
+    const { rootDir, nasDir, rootWs, nasWs, syncAll } = setupThreeNodeCluster()
+    const trustedDir = makeTempDir('sh-bot-trusted-')
+    const trustedId = generateDeviceIdentity('dev-trusted')
+    rootWs.approveDevice({
+      deviceId: trustedId.deviceId,
+      signPubKey: trustedId.sign.pubKey,
+      boxPubKey: trustedId.box.pubKey,
+      role: 'trusted',
+      label: 'dev-trusted',
+    })
+    const trustedWs = new WorkspaceRuntime({
+      root: trustedDir,
+      store: new WorkspaceStore({
+        identity: trustedId,
+        snapshot: rootWs.store.getSnapshot(),
+      }),
+    })
+
+    const rootReg = new WorkspaceBotRegistryService(rootWs)
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_open',
+      kind: 'scenario',
+      name: 'Ivo Open Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: { mode: 'cluster' },
+    })
+    await rootReg.upsertBot({
+      id: 'bot:scn_ivo_scoped',
+      kind: 'scenario',
+      name: 'Ivo Scoped Bot',
+      hostDeviceId: 'ivo-wsl',
+      scope: {
+        mode: 'scoped',
+        enforceScope: true,
+        projects: [
+          { deviceId: 'dev-root', projectPath: '/srv/root' },
+          { deviceId: 'dev-trusted', projectPath: '/srv/trusted' },
+          { deviceId: 'nas-box', projectPath: '/srv/infra' },
+        ],
+      },
+    })
+    syncAll()
+    trustedWs.store.applySnapshotReset(rootWs.store.getSnapshot())
+
+    const makeDelegateFrame = (body: Record<string, unknown>): BrokerRequestFrame =>
+      ({ t: 'req', id: 'req-del', op: 'hostAgent.remote.delegate', body }) as unknown as BrokerRequestFrame
+
+    // 1. peerAuthz: untrusted 节点持有效 NS2 注册 Bot（无论是否开启 enforceScope，无论目标为 root/trusted/untrusted）发起 hostAgent.remote.delegate 均被拒绝
+    for (const [callerBotId, selfDeviceId, targetWs, projectPath] of [
+      ['bot:scn_ivo_open', 'dev-root', rootWs, '/srv/root'],
+      ['bot:scn_ivo_scoped', 'dev-root', rootWs, '/srv/root'],
+      ['bot:scn_ivo_open', 'dev-trusted', trustedWs, '/srv/trusted'],
+      ['bot:scn_ivo_scoped', 'dev-trusted', trustedWs, '/srv/trusted'],
+      ['bot:scn_ivo_open', 'nas-box', nasWs, '/srv/infra'],
+      ['bot:scn_ivo_scoped', 'nas-box', nasWs, '/srv/infra'],
+    ] as const) {
+      expect(
+        verifyAuthorizedBotLateralCaller({
+          workspace: targetWs,
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId,
+          callerBotId,
+          op: 'hostAgent.remote.delegate',
+          projectPath,
+        }).allowed,
+      ).toBe(false)
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeDelegateFrame({ callerBotId, projectPath, instruction: 'run' }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId,
+          workspace: targetWs,
+        }),
+      ).toThrow(/Bot 横向通道不允许调用 hostAgent\.remote\.delegate/)
+    }
+
+    // 2. peerAuthz 回归: root / trusted -> untrusted 正常放行
+    for (const peerDeviceId of ['dev-root', 'dev-trusted'] as const) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeDelegateFrame({ projectPath: '/srv/infra', instruction: 'check' }),
+          peerDeviceId,
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+        }),
+      ).not.toThrow()
+    }
+
+    // 3. HostRemoteRpcHandler 纵深防御: 即使 isAuthorizedBotCaller 返回 true，任意节点（root/trusted/untrusted）均拒绝 untrusted 发起 hostAgent.remote.delegate
+    const makeHandler = (opts: {
+      brokerRoot: string
+      selfDeviceId: string
+      managedProjects: string[]
+      isAuthorizedBotCaller: () => boolean
+    }) => {
+      const delegateLocalHost = vi.fn(async () => ({ ok: true, text: 'DELEGATED' }))
+      const handler = new HostRemoteRpcHandler({
+        brokerRoot: opts.brokerRoot,
+        selfDeviceId: opts.selfDeviceId,
+        hostname: opts.selfDeviceId,
+        taskBridge: {} as unknown as HostTaskBridge,
+        confirmations: new TaskConfirmationStore(opts.brokerRoot),
+        ownerGuard: new HostOwnerGuard({ selfDeviceId: opts.selfDeviceId, hasActivePeer: () => true }),
+        listManagedProjects: () => opts.managedProjects,
+        delegateLocalHost,
+        isAuthorizedBotCaller: opts.isAuthorizedBotCaller,
+      })
+      return { handler, delegateLocalHost }
+    }
+
+    for (const [brokerRoot, selfDeviceId, managedProjects, projectPath] of [
+      [rootDir, 'dev-root', ['/srv/root'], '/srv/root'],
+      [trustedDir, 'dev-trusted', ['/srv/trusted'], '/srv/trusted'],
+      [nasDir, 'nas-box', ['/srv/infra'], '/srv/infra'],
+    ] as const) {
+      const { handler, delegateLocalHost } = makeHandler({
+        brokerRoot,
+        selfDeviceId,
+        managedProjects: [...managedProjects],
+        isAuthorizedBotCaller: () => true,
+      })
+      await expect(
+        handler.dispatch(
+          'hostAgent.remote.delegate',
+          { callerBotId: 'bot:scn_ivo_open', projectPath, instruction: 'escalate' },
+          { peer: { deviceId: 'ivo-wsl', role: 'untrusted' } },
+        ),
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      expect(delegateLocalHost).not.toHaveBeenCalled()
+    }
+
+    // 4. HostRemoteRpcHandler 回归: root / trusted -> untrusted 正常执行
+    const nasHandler = makeHandler({
+      brokerRoot: nasDir,
+      selfDeviceId: 'nas-box',
+      managedProjects: ['/srv/infra'],
+      isAuthorizedBotCaller: () => true,
+    })
+    for (const [peerDeviceId, role] of [
+      ['dev-root', 'root'],
+      ['dev-trusted', 'trusted'],
+    ] as const) {
+      await expect(
+        nasHandler.handler.dispatch(
+          'hostAgent.remote.delegate',
+          { projectPath: '/srv/infra', instruction: `${role} check` },
+          { peer: { deviceId: peerDeviceId, role } },
+        ),
+      ).resolves.toMatchObject({ ok: true, text: 'DELEGATED' })
+    }
+    expect(nasHandler.delegateLocalHost).toHaveBeenCalledTimes(2)
+  })
 })

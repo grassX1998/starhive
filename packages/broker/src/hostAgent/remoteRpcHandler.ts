@@ -21,7 +21,7 @@ import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostOwnerGuard } from './ownerGuard.js'
 import { normalizeProjectPath } from './store.js'
 import type { HostTaskBridge } from './taskBridge.js'
-import type { HostAgentRpcCallerContext } from './types.js'
+import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
 
 const MAX_REMOTE_DELEGATION_DEPTH = 1
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
@@ -55,7 +55,7 @@ function assertPeerForOp(
   op: string,
   body: Record<string, unknown>,
   isAuthorizedBotCaller?: HostRemoteRpcDeps['isAuthorizedBotCaller'],
-): { peerDeviceId: string; untrustedBotId?: string } {
+): { peerDeviceId: string; peerRole: PeerEffectiveRole; untrustedBotId?: string } {
   const peer = caller?.peer
   if (peer === undefined) {
     throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：缺少可信 mTLS 调用方身份`)
@@ -64,7 +64,7 @@ function assertPeerForOp(
     throw new BrokerRequestError('UNAUTHORIZED', `拒绝执行 ${op}：调用方设备已吊销或未授权`)
   }
   if (peer.role === 'root' || peer.role === 'trusted') {
-    return { peerDeviceId: peer.deviceId }
+    return { peerDeviceId: peer.deviceId, peerRole: peer.role }
   }
   if (op === 'hostAgent.remote.delegate') {
     throw new BrokerRequestError(
@@ -89,7 +89,7 @@ function assertPeerForOp(
       ...(projectPath !== undefined ? { projectPath } : {}),
     }) === true
   ) {
-    return { peerDeviceId: peer.deviceId, untrustedBotId: callerBotId }
+    return { peerDeviceId: peer.deviceId, peerRole: peer.role, untrustedBotId: callerBotId }
   }
   if (isHostAgentRemoteWriteOp(op)) {
     throw new BrokerRequestError(
@@ -167,7 +167,7 @@ export class HostRemoteRpcHandler {
         `${op} requires hostAgent.remote.v1 negotiation`,
       )
     }
-    const { peerDeviceId, untrustedBotId } = assertPeerForOp(
+    const { peerDeviceId, peerRole, untrustedBotId } = assertPeerForOp(
       caller,
       op,
       body,
@@ -196,7 +196,7 @@ export class HostRemoteRpcHandler {
       case 'hostAgent.remote.taskConfirmation':
         return this.handleTaskConfirmation(body, botCheck)
       case 'hostAgent.remote.delegate':
-        return this.handleDelegate(body, peerDeviceId)
+        return this.handleDelegate(body, peerDeviceId, peerRole)
       default:
         throw new BrokerRequestError('BAD_REQUEST', `unsupported remote hostAgent op: ${op}`)
     }
@@ -478,7 +478,15 @@ export class HostRemoteRpcHandler {
   private async handleDelegate(
     body: Record<string, unknown>,
     peerDeviceId: string,
+    peerRole: PeerEffectiveRole,
   ): Promise<HostAgentRemoteDelegateResponse> {
+    if (peerRole !== 'root' && peerRole !== 'trusted') {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `权限拒绝：节点 "${peerDeviceId}" 角色为 "${peerRole}"，仅 root / trusted 节点允许发起跨设备委托 hostAgent.remote.delegate（FORBIDDEN_UNTRUSTED_PEER）`,
+      )
+    }
+
     const incomingChain = Array.isArray(body.delegationChain)
       ? body.delegationChain.filter((x): x is string => typeof x === 'string' && x.length > 0)
       : []

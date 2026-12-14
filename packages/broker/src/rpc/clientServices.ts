@@ -239,7 +239,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const git = createGitManager({
     env: toolsEnv,
     home,
-    ...(root !== null ? { worktreesDir: join(root, 'worktrees') } : {}),
+    ...(root !== null ? { worktreesDir: join(root, 'worktrees'), deniedRoots: [join(root, 'state')] } : {}),
     beforeCheckout: async checkoutRoot => {
       if (chatRef !== null && (await chatRef.hasRunningChatInCheckout(checkoutRoot))) {
         throw new GitError('CONFLICT', '当前工作区存在运行中的对话，请先暂停或新建独立 Task')

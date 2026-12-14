@@ -1,13 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { HostAgentTranscriptEntry } from '@starhive/protocol'
+import type { CronJob, HostAgentTranscriptEntry } from '@starhive/protocol'
 
+import { runCronGate } from '../cron/gateRunner.js'
 import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
-import { collectSessionTelemetry, readSessionReviewWatermark } from './collector.js'
+import { HostAgentManager } from '../hostAgent/manager.js'
+import { collectSessionTelemetry, readSessionReviewWatermark, watermarkPath } from './collector.js'
 import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
 import { isAllowedReviewPath } from './sanitizer.js'
 import { evaluateSignalGate, type ReviewSignalKind } from './signalGate.js'
@@ -304,5 +307,112 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(botHit!.digest.metrics.staleDecisionNagCount).toBe(3)
     expect(botHit!.digest.metrics.memoryBytes).toBe(0)
     expect(botHit!.digest.metrics.totalTranscriptSeq).toBe(120)
+  })
+
+  it('检出 orphan_task_error_wakeup 信号并在空闲窗口自动落盘 watermark.json', async () => {
+    const root = makeTempRoot()
+    const botDir = 'bot_orphan-99887766'
+    const agentDir = join(root, 'state', 'bots', botDir, 'agent', 'device-self')
+    writeJsonl(join(agentDir, 'transcript.jsonl'), [
+      {
+        seq: 1,
+        kind: 'system_event',
+        source: 'task.error',
+        summary: '孤儿任务异常',
+        at: '2026-12-11T08:00:00.000Z',
+      },
+      {
+        seq: 2,
+        kind: 'assistant',
+        origin: 'event',
+        text: '未找到该任务，可能已归档',
+        at: '2026-12-11T08:01:00.000Z',
+      },
+    ])
+
+    let extraReviewCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      now: () => now,
+      getChat: () => null,
+      listManagedProjects: () => [],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'no route' }),
+      publishEvent: () => true,
+      idleCompression: { idleAfterMs: 15, minEntries: 50, minTokens: 50_000 },
+      onIdleReview: () => {
+        extraReviewCalls += 1
+      },
+    })
+    try {
+      await manager.sendUserMessageAndWait({ kind: 'device' }, 'ping')
+      const deadline = Date.now() + 1500
+      while (Date.now() < deadline && !existsSync(watermarkPath(root))) {
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+      expect(existsSync(watermarkPath(root))).toBe(true)
+      expect(extraReviewCalls).toBe(1)
+      const wm = readSessionReviewWatermark(root)
+      expect(wm.signalHistory.length).toBeGreaterThanOrEqual(1)
+      expect(wm.signalHistory.at(-1)?.counts.orphan_task_error_wakeup).toBe(1)
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('cron/gateRunner 叠加模式：Git 与 sessionReview 协同工作且仅高信号时附加脱敏摘要', async () => {
+    const root = makeTempRoot()
+    const repoDir = join(root, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repoDir, stdio: 'ignore' })
+    writeFileSync(join(repoDir, 'a.txt'), 'v1\n', 'utf8')
+    execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' })
+    const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim()
+
+    const baseJob: CronJob = {
+      id: 'cron-overlay',
+      scope: { kind: 'project', projectPath: repoDir },
+      name: 'Overlay Review',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 * * * *' },
+      gate: { sessionReview: true, requireGitChangesSinceLastRun: true },
+      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'review' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      consecutiveFailures: 0,
+    }
+
+    // 1. 有代码变更 + 无高信号 -> 放行、带 headSha/recentChanges、不附加 sessionReviewContext
+    const res1 = await runCronGate(baseJob, { brokerRoot: root, now })
+    expect(res1.pass).toBe(true)
+    expect(res1.headSha).toBe(headSha)
+    expect(res1.recentChanges).toContain('init')
+    expect(res1.sessionReviewContext).toBeUndefined()
+
+    // 2. 无代码变更 + 无高信号 -> 0-Token 跳过
+    const res2 = await runCronGate({ ...baseJob, lastHeadSha: headSha }, { brokerRoot: root, now })
+    expect(res2.pass).toBe(false)
+    expect(res2.headSha).toBe(headSha)
+    expect(res2.reason).toContain('0 Token')
+
+    // 3. 无代码变更 + 有高信号 -> 放行并附加脱敏摘要
+    writeJson(join(root, 'state', 'chats', 'c-proj-err', 'meta.json'), {
+      chatId: 'c-proj-err',
+      engine: 'claude',
+      projectPath: repoDir,
+      updatedAt: '2026-12-11T09:00:00.000Z',
+      closedAt: '2026-12-11T09:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'c-proj-err', 'events.jsonl'), [
+      { seq: 1, event: { type: 'error', kind: 'engine', message: 'boom' } },
+    ])
+    const res3 = await runCronGate({ ...baseJob, lastHeadSha: headSha }, { brokerRoot: root, now })
+    expect(res3.pass).toBe(true)
+    expect(res3.headSha).toBe(headSha)
+    expect(res3.sessionReviewContext).toContain('c-proj-err')
   })
 })

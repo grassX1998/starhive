@@ -21,6 +21,9 @@ const DECISION_NAG_SOURCE_RE = /(?:decision|confirm|approval|question)/i
 const DECISION_NAG_TEXT_RE =
   /(?:待决策|待确认|等待确认|等待审批|仍等待|尚未确认|再次提醒|请尽快确认|decision_needed|awaiting_confirmation|pending.*decision|still waiting.*confirm)/i
 
+const ORPHAN_TASK_EVIDENCE_RE =
+  /(?:未找到.*任务|任务不存在|已归档|不在.*状态板|无此任务|不属于.*领地|孤儿任务|task not found|not_found|does not exist|already archived|unknown task|orphan)/i
+
 export function emptyMetrics(): SessionTelemetryMetrics {
   return {
     turnCount: 0,
@@ -43,6 +46,7 @@ export function emptyMetrics(): SessionTelemetryMetrics {
     microCompressionSpanCount: 0,
     dcpLlmFallbackCount: 0,
     staleDecisionNagCount: 0,
+    orphanTaskErrorWakeupCount: 0,
     cronApprovalBlockedCount: 0,
     maxContextRatio: 0,
     brokerDiagErrorCount: 0,
@@ -112,6 +116,7 @@ export function summarizeHostTranscriptEntries(
   const errorSigCounts = new Map<string, number>()
   const decisionNagCounts = new Map<string, number>()
   let consecutiveFail = 0
+  let lastTaskErrorEvent: { chatId?: string; summary: string } | null = null
 
   const trackDecisionNag = (key: string): void => {
     const next = (decisionNagCounts.get(key) ?? 0) + 1
@@ -124,6 +129,7 @@ export function summarizeHostTranscriptEntries(
   for (const entry of entries) {
     const kind = typeof entry.kind === 'string' ? entry.kind : ''
     if (kind === 'user') {
+      lastTaskErrorEvent = null
       metrics.userTurnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
       metrics.redactedCount += countRedactedMarkers(text)
@@ -140,9 +146,11 @@ export function summarizeHostTranscriptEntries(
       const toolCalls = Array.isArray(entry.toolCalls)
         ? (entry.toolCalls as Array<Record<string, unknown>>)
         : []
+      const toolOutputs: string[] = []
       for (const tc of toolCalls) {
         const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
         const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
+        if (outText.length > 0) toolOutputs.push(outText)
         const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
         if (redactions > 0) {
           metrics.redactedCount += redactions
@@ -189,16 +197,35 @@ export function summarizeHostTranscriptEntries(
               : 'event-reply'
           trackDecisionNag(`assistant:${firstChatId}`)
         }
+        if (lastTaskErrorEvent !== null) {
+          const combinedToolOut = toolOutputs.join('\n')
+          const missingChatId = lastTaskErrorEvent.chatId === undefined
+          const orphanEvidence =
+            ORPHAN_TASK_EVIDENCE_RE.test(text) || ORPHAN_TASK_EVIDENCE_RE.test(combinedToolOut)
+          const dismissiveNoOp = toolCalls.length === 0 && USELESS_EVENT_REPLY_RE.test(text)
+          if (missingChatId || orphanEvidence || dismissiveNoOp) {
+            metrics.orphanTaskErrorWakeupCount = (metrics.orphanTaskErrorWakeupCount ?? 0) + 1
+            if (snippets.length < 4) {
+              snippets.push(
+                `orphan_error:${sanitizeReviewText(text || lastTaskErrorEvent.summary, sanitizeOpts).slice(0, 120)}`,
+              )
+            }
+          }
+        }
       }
+      lastTaskErrorEvent = null
     } else if (kind === 'system_event') {
       const source = typeof entry.source === 'string' ? entry.source : ''
       const summary = typeof entry.summary === 'string' ? entry.summary : ''
+      const chatId =
+        typeof entry.chatId === 'string' && entry.chatId.trim().length > 0
+          ? entry.chatId.trim()
+          : undefined
+      lastTaskErrorEvent =
+        source === 'task.error' ? { summary, ...(chatId !== undefined ? { chatId } : {}) } : null
       if (DECISION_NAG_SOURCE_RE.test(source) || DECISION_NAG_TEXT_RE.test(summary)) {
-        const chatId =
-          typeof entry.chatId === 'string' && entry.chatId.length > 0
-            ? entry.chatId
-            : normalizeErrorSignature(source || 'decision', summary, sanitizeOpts)
-        trackDecisionNag(`sys:${chatId}`)
+        const nagKey = chatId ?? normalizeErrorSignature(source || 'decision', summary, sanitizeOpts)
+        trackDecisionNag(`sys:${nagKey}`)
       }
     } else if (kind === 'error') {
       metrics.errorCount += 1

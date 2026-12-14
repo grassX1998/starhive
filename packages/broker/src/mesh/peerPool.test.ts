@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import type { DeviceSummary, PeerDirectoryDocument } from '@starhive/protocol'
-import { afterEach, describe, expect, it } from 'vitest'
-import { WebSocketServer } from 'ws'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { WebSocket, WebSocketServer } from 'ws'
 
 import { generateDeviceIdentity } from '../workspace/crypto.js'
-import { ensureWorkspaceSelfSignedTls } from '../workspace/tls.js'
+import { ensureWorkspaceSelfSignedTls, REVOKE_PROOF_HEADER } from '../workspace/tls.js'
 import { MtlsPeerPool } from './peerPool.js'
+import { PeerServer } from './peerServer.js'
+import type { DeviceRuntime, PeerSession } from './peerSession.js'
 
 describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
   const cleanups: Array<() => Promise<void> | void> = []
@@ -254,5 +256,218 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     const gap1 = openTimestamps[1]! - openTimestamps[0]!
     const gap3 = openTimestamps[3]! - openTimestamps[2]!
     expect(gap3).toBeGreaterThan(gap1 * 2)
+  })
+
+  it('terminates blackhole no-pong connections on both MtlsPeerPool and PeerServer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-heartbeat-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('hb-self')
+    const peerId = generateDeviceIdentity('hb-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    // 1) MtlsPeerPool 出站连接对端不回 pong（autoPong: false）→ 心跳超时自动断开并触发 onPeerDisconnected
+    const blackholeWss = new WebSocketServer({ noServer: true, autoPong: false })
+    const blackholeServer = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (_req, res) => { res.statusCode = 404; res.end() },
+    )
+    blackholeServer.on('upgrade', (req, socket, head) => {
+      blackholeWss.handleUpgrade(req, socket, head, () => undefined)
+    })
+    cleanups.push(async () => {
+      for (const client of blackholeWss.clients) client.terminate()
+      blackholeWss.close()
+      await new Promise<void>(resolve => blackholeServer.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => blackholeServer.listen(0, '127.0.0.1', () => resolve()))
+    const blackholePort = (blackholeServer.address() as { port: number }).port
+
+    let disconnectedCount = 0
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port: blackholePort }),
+      pingIntervalMs: 40,
+      reconnectMinMs: 5_000,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => { disconnectedCount += 1 },
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'blackhole',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.40.0',
+          peerPort: blackholePort,
+          webEnabled: false,
+          features: [],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    })
+    expect(await pool.ensureConnected(peerId.deviceId, 3_000)).toBe(true)
+    await vi.waitFor(() => {
+      expect(disconnectedCount).toBeGreaterThanOrEqual(1)
+      expect(pool.isOnline(peerId.deviceId)).toBe(false)
+    }, { timeout: 2_000 })
+
+    // 2) PeerServer 入站连接客户端不回 pong（autoPong: false）→ 心跳超时强制 terminate 并关闭 PeerSession
+    const sessionClose = vi.fn(async () => undefined)
+    const fakeRuntime: DeviceRuntime = {
+      createSession: () =>
+        ({
+          sessionId: 'sess-hb-1',
+          negotiated: [],
+          dispatch: async () => ({}),
+          writeTerminal: () => undefined,
+          close: sessionClose,
+        }) as unknown as PeerSession,
+    } as unknown as DeviceRuntime
+    const peerServer = new PeerServer({
+      runtime: fakeRuntime,
+      tls: peerTls,
+      isRevoked: () => false,
+      verifyPeerCert: () => selfId.deviceId,
+      getSummary: () => ({
+        deviceId: peerId.deviceId,
+        hostname: 'peer-srv',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.40.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+        caps: [],
+      }),
+      pingIntervalMs: 40,
+    })
+    cleanups.push(() => peerServer.close())
+    const { port: peerSrvPort } = await peerServer.listen(['127.0.0.1'], 0)
+    const silentClient = new WebSocket(`wss://127.0.0.1:${peerSrvPort}/ws/peer`, {
+      key: selfTls.keyPem,
+      cert: selfTls.certPem,
+      rejectUnauthorized: false,
+      autoPong: false,
+    })
+    cleanups.push(() => { silentClient.terminate() })
+    await new Promise<void>((resolve, reject) => {
+      silentClient.once('open', () => resolve())
+      silentClient.once('error', reject)
+    })
+    expect(peerServer.listConnectedPeers()).toEqual([selfId.deviceId])
+    await vi.waitFor(() => {
+      expect(peerServer.listConnectedPeers()).toEqual([])
+      expect(sessionClose).toHaveBeenCalledTimes(1)
+    }, { timeout: 2_000 })
+  })
+
+  it('clears reconnectTimer after verified onRevokeProof and blocks connectLink when selfDeviceId is revoked', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-revoke-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('rev-self')
+    const peerId = generateDeviceIdentity('rev-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    let attempts = 0
+    const server = createHttpsServer(
+      { key: peerTls.keyPem, cert: peerTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (_req, res) => { res.statusCode = 404; res.end() },
+    )
+    server.on('upgrade', (_req, socket) => {
+      attempts += 1
+      socket.write(
+        `HTTP/1.1 403 Forbidden\r\n${REVOKE_PROOF_HEADER}: signed-proof-ok\r\nConnection: close\r\n\r\n`,
+      )
+      socket.destroy()
+    })
+    cleanups.push(() => new Promise<void>(resolve => server.close(() => resolve())))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as { port: number }).port
+
+    let selfRevoked = false
+    const onSelfRevoked = vi.fn()
+    const pool = new MtlsPeerPool({
+      selfDeviceId: selfId.deviceId,
+      getTls: () => selfTls,
+      isRevoked: id => selfRevoked && id === selfId.deviceId,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port }),
+      reconnectMinMs: 60,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+        onRevokeProof: async () => {
+          await new Promise(r => setTimeout(r, 15))
+          selfRevoked = true
+          return true
+        },
+        onSelfRevoked,
+      },
+    })
+    cleanups.push(() => pool.close())
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: peerId.deviceId,
+          hostname: 'rev-peer',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.40.0',
+          peerPort: port,
+          webEnabled: false,
+          features: [],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    })
+
+    await vi.waitFor(() => expect(onSelfRevoked).toHaveBeenCalledTimes(1), { timeout: 2_000 })
+    const attemptsAfterRevoke = attempts
+    await new Promise(r => setTimeout(r, 220))
+    expect(attempts).toBe(attemptsAfterRevoke)
   })
 })

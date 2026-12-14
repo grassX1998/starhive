@@ -10,6 +10,12 @@ import {
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { KIND_LABEL, basename } from '../../copy'
+import {
+  classifyApprovalRisk,
+  DECISION_HOTKEY,
+  RISK_LABEL,
+  type ApprovalRiskLevel,
+} from '../chat/ApprovalBar'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './DecisionDeck.module.css'
 import {
@@ -72,6 +78,16 @@ function formatShortClock(iso: string): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
+export function decisionRiskOf(item: HostAgentPendingDecision): ApprovalRiskLevel | null {
+  if (item.kind !== 'approval') return null
+  return classifyApprovalRisk({
+    kind: item.approvalKind ?? 'other',
+    command: item.command,
+    target: item.target,
+    summary: item.summary,
+  })
+}
+
 export interface DecisionCardProps {
   item: HostAgentPendingDecision
   busy: boolean
@@ -79,6 +95,10 @@ export interface DecisionCardProps {
   wide?: boolean
   inDeck?: boolean
   highlighted?: boolean
+  /** 当卡片为当前快捷键焦点时展示快捷键提示（单卡或唯一卡）。 */
+  hotkeyActive?: boolean
+  /** 队列中有多条卡片时在提示中补充 ←/→ 切换提示。 */
+  hasMultiple?: boolean
   triggerRejectSeq?: number
   onAnswerApproval: (decision: ChatApprovalDecision, message?: string) => Promise<void>
   onAnswerQuestion: (answers: Record<string, string[]>) => Promise<void>
@@ -110,6 +130,7 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
   )
 
   const questions = item.kind === 'question' ? resolveDecisionQuestions(item) : null
+  const risk = decisionRiskOf(item)
   const isBusy = disabled || busy
   const legacyPartialMulti =
     item.kind === 'question' &&
@@ -123,6 +144,16 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       >
         {item.kind === 'approval' ? '审批' : '选择卡'}
       </span>
+      {risk !== null ? (
+        <span
+          className={`${styles.riskBadge} ${
+            risk === 'high' ? styles.riskHigh : risk === 'medium' ? styles.riskMedium : styles.riskLow
+          }`}
+          data-testid={`decision-risk-${decisionKeyOf(item)}`}
+        >
+          {RISK_LABEL[risk]}
+        </span>
+      ) : null}
       {busy || props.inDeck !== true ? (
         <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
           {busy ? '提交中…' : '待确认'}
@@ -199,9 +230,23 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       item.tool ??
       '操作审批'
 
+    const effectiveRisk: ApprovalRiskLevel = risk ?? 'medium'
+    const riskCardClass =
+      effectiveRisk === 'high'
+        ? styles.cardRiskHigh
+        : effectiveRisk === 'medium'
+          ? styles.cardRiskMedium
+          : styles.cardRiskLow
+    const kbdHint =
+      effectiveRisk === 'high'
+        ? `高风险已禁用 Y/A 快捷放行${choices.includes('reject') ? ` · ${DECISION_HOTKEY.reject} 拒绝` : ''}`
+        : choices.map(c => `${DECISION_HOTKEY[c]} ${APPROVAL_CHOICE_LABEL[c]}`).join(' · ')
+    const navHint = props.hasMultiple === true ? ' · ←/→ 切换' : ''
+
     return (
       <div
-        className={`${styles.cardItem} ${props.highlighted ? styles.cardItemFlash : ''}`}
+        className={`${styles.cardItem} ${riskCardClass ?? ''} ${props.highlighted ? styles.cardItemFlash : ''}`}
+        data-risk={effectiveRisk}
         data-testid={`decision-card-${decisionKeyOf(item)}`}
       >
         {metaBar}
@@ -254,6 +299,7 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
             <button
               type="button"
               className={`${styles.btn} ${styles.btnDanger}`}
+              title={`${APPROVAL_CHOICE_LABEL.reject}（快捷键 ${DECISION_HOTKEY.reject}）`}
               disabled={isBusy}
               onClick={() => {
                 if (!rejectOpen) {
@@ -273,11 +319,18 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
               {rejectOpen ? '确认拒绝' : APPROVAL_CHOICE_LABEL.reject}
             </button>
           ) : null}
-          <span className={styles.footHint} />
+          <span className={styles.footHint} data-testid={`decision-kbd-hint-${decisionKeyOf(item)}`}>
+            {props.hotkeyActive === true && !disabled ? `快捷键：${kbdHint}${navHint}` : ''}
+          </span>
           {choices.includes('session') ? (
             <button
               type="button"
               className={styles.btn}
+              title={
+                effectiveRisk === 'high'
+                  ? `${APPROVAL_CHOICE_LABEL.session}（高风险操作请手动点击确认）`
+                  : `${APPROVAL_CHOICE_LABEL.session}（快捷键 ${DECISION_HOTKEY.session}）`
+              }
               disabled={isBusy}
               onClick={() => void props.onAnswerApproval('session')}
             >
@@ -288,6 +341,11 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
             <button
               type="button"
               className={`${styles.btn} ${styles.btnPri}`}
+              title={
+                effectiveRisk === 'high'
+                  ? `${APPROVAL_CHOICE_LABEL.once}（高风险操作请手动点击确认）`
+                  : `${APPROVAL_CHOICE_LABEL.once}（快捷键 ${DECISION_HOTKEY.once}）`
+              }
               disabled={isBusy}
               onClick={() => void props.onAnswerApproval('once')}
             >

@@ -129,4 +129,43 @@ describe('dispatchBrokerRequest agentConfig.apply projection chain (P2-2)', () =
     expect(received.skills[0]?.engines.agy).toBeUndefined()
     expect(received.skills[0]?.source).toBeUndefined()
   })
+
+  it('emits failed agentConfig.applied event when agentConfig.apply rejects asynchronously', async () => {
+    const sendEvent = vi.fn()
+    const applyMock = vi.fn(async () => {
+      throw new Error('disk full during apply')
+    })
+
+    const negotiated = ['agentConfig.v1'] as const
+    const ctx = {
+      negotiated,
+      hasFeature: (feature: string) => (negotiated as readonly string[]).includes(feature),
+      requireFeature: (feature: string) => {
+        if (!(negotiated as readonly string[]).includes(feature)) {
+          throw new Error(`missing ${feature}`)
+        }
+      },
+      requireAgentConfig: () => ({ apply: applyMock }),
+      sendEvent,
+      logger: silentLogger,
+    } as unknown as RouterContext
+
+    const effective = resolveAgentConfig(makeFullConfig(), 'dev-1')
+    const frame: BrokerRequestFrame = {
+      t: 'req',
+      id: 'apply-fail-1',
+      op: 'agentConfig.apply',
+      body: { deliveryId: 'del-fail-1', config: effective, secrets: {} },
+    }
+
+    await dispatchBrokerRequest(frame, ctx)
+    await vi.waitFor(() => expect(sendEvent).toHaveBeenCalledTimes(1))
+
+    expect(sendEvent).toHaveBeenCalledWith('agentConfig.applied', {
+      deliveryId: 'del-fail-1',
+      rev: effective.rev,
+      ok: false,
+      error: { kind: 'internal', message: 'disk full during apply' },
+    })
+  })
 })
