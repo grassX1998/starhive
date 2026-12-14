@@ -33,7 +33,7 @@ import {
   type HostAgentBotContext,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, safeSliceChars } from './storeHelpers.js'
+import { DEVICE_HOST_ID, resolveAdaptiveSoftBudgetTokens, safeSliceChars } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import {
   HOST_TURN_RETRY_DELAYS_MS,
@@ -345,9 +345,12 @@ export async function executeHostTurn(
           (origin === 'user' || (tool.resultKind !== 'mutation' && tool.allowInEventTurn)),
       )
       .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
-    const { softBudgetTokens, hardBudgetTokens } = computeContextBudgets(
-      routeRes.route.contextWindow,
-      { cacheDiagnostics: deps.store.readCacheDiagnostics(hostId) },
+    const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
+    const hardBudgetTokens = baseBudgets.hardBudgetTokens
+    const softBudgetTokens = resolveAdaptiveSoftBudgetTokens(
+      baseBudgets.softBudgetTokens,
+      hardBudgetTokens,
+      deps.store.readCacheDiagnostics(hostId),
     )
 
     const pruned = buildPrunedLlmMessages({

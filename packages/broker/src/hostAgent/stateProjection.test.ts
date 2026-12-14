@@ -7,12 +7,10 @@ import type { HostAgentStateBoard } from '@starhive/protocol'
 
 import { collectSessionTelemetry } from '../sessionReview/collector.js'
 import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
-import { computeContextBudgets } from './contextPruner.js'
 import { buildDeviceHostSummary } from './managerHelpers.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import {
-  HOST_ZERO_CACHE_SOFT_BUDGET_CAP_TOKENS,
   isZeroCacheDegraded,
   readTranscriptTailPage,
   updateHostCacheDiagnostics,
@@ -180,50 +178,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(emitted.some(e => e.type === 'entry_appended')).toBe(true)
   })
 
-  it('tightens softBudgetTokens after consecutive 0-cache alerts and exposes low-noise cacheDiagnostics in HostAgentSummary', async () => {
-    const baseBudgets = computeContextBudgets(200_000)
-    expect(baseBudgets.softBudgetTokens).toBe(80_000)
-
-    let diag = updateHostCacheDiagnostics(null, {
-      inputTokens: 12_000,
-      cacheReadTokens: 0,
-      routeProtocol: 'anthropic-messages',
-      at: '2026-12-11T03:01:00.000Z',
-    })
-    diag = updateHostCacheDiagnostics(diag, {
-      inputTokens: 12_000,
-      cacheReadTokens: 0,
-      routeProtocol: 'anthropic-messages',
-      at: '2026-12-11T03:02:00.000Z',
-    })
-    expect(isZeroCacheDegraded(diag)).toBe(false)
-    expect(computeContextBudgets(200_000, { cacheDiagnostics: diag }).softBudgetTokens).toBe(80_000)
-
-    // 第 3 轮连续 0-Cache 触发告警：自动收紧软水位至 <= 24_000，硬水位保持不变
-    diag = updateHostCacheDiagnostics(diag, {
-      inputTokens: 12_000,
-      cacheReadTokens: 0,
-      routeProtocol: 'anthropic-messages',
-      at: '2026-12-11T03:03:00.000Z',
-    })
-    expect(isZeroCacheDegraded(diag)).toBe(true)
-    const degradedBudgets = computeContextBudgets(200_000, { cacheDiagnostics: diag })
-    expect(degradedBudgets.softBudgetTokens).toBe(HOST_ZERO_CACHE_SOFT_BUDGET_CAP_TOKENS)
-    expect(degradedBudgets.hardBudgetTokens).toBe(baseBudgets.hardBudgetTokens)
-
-    // 恢复缓存命中后自动解除降级保护
-    const recovered = updateHostCacheDiagnostics(diag, {
-      inputTokens: 12_000,
-      cacheReadTokens: 6_000,
-      routeProtocol: 'anthropic-messages',
-      at: '2026-12-11T03:04:00.000Z',
-    })
-    expect(isZeroCacheDegraded(recovered)).toBe(false)
-    expect(computeContextBudgets(200_000, { cacheDiagnostics: recovered }).softBudgetTokens).toBe(
-      80_000,
-    )
-
-    // 验证 buildDeviceHostSummary 暴露低噪 cacheDiagnostics 字段
+  it('exposes low-noise cacheDiagnostics in HostAgentSummary across degraded and recovered states', async () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
     const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T03:00:00.000Z')
@@ -245,10 +200,25 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
         at: `2026-12-11T03:0${i}:00.000Z`,
       })
     }
+    expect(isZeroCacheDegraded(store.readCacheDiagnostics(DEVICE_HOST_ID))).toBe(true)
     expect((await buildDeviceHostSummary(deps, meta)).cacheDiagnostics).toEqual({
       hitRatePct: 0,
       consecutiveZeroCacheTurns: 3,
       zeroCacheDegraded: true,
+      zeroCacheAlertCount: 1,
+    })
+
+    // 恢复缓存命中后自动解除降级态并更新命中率
+    store.recordCacheUsage(DEVICE_HOST_ID, {
+      inputTokens: 10_000,
+      cacheReadTokens: 8_000,
+      routeProtocol: 'anthropic-messages',
+      at: '2026-12-11T03:04:00.000Z',
+    })
+    expect((await buildDeviceHostSummary(deps, meta)).cacheDiagnostics).toEqual({
+      hitRatePct: 20,
+      consecutiveZeroCacheTurns: 0,
+      zeroCacheDegraded: false,
       zeroCacheAlertCount: 1,
     })
   })
@@ -274,17 +244,15 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(all).toHaveLength(25)
 
     // 强制极小 chunkBytes=1024 验证跨多块拼接与 UTF-8 边界安全
-    expect(readTranscriptTailPage(transcriptFile, { limit: 1, chunkBytes: 1024 })).toEqual({
+    expect(readTranscriptTailPage(transcriptFile, 1, undefined, 1024)).toEqual({
       entries: all.slice(-1),
       hasMore: true,
     })
-    expect(readTranscriptTailPage(transcriptFile, { limit: 25, chunkBytes: 1024 })).toEqual({
+    expect(readTranscriptTailPage(transcriptFile, 25, undefined, 1024)).toEqual({
       entries: all,
       hasMore: false,
     })
-    expect(
-      readTranscriptTailPage(transcriptFile, { beforeSeq: 10, limit: 4, chunkBytes: 1024 }),
-    ).toEqual({
+    expect(readTranscriptTailPage(transcriptFile, 4, 10, 1024)).toEqual({
       entries: all.slice(5, 9),
       hasMore: true,
     })

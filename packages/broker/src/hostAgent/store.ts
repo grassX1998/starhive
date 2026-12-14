@@ -26,10 +26,11 @@ import {
   parseCompressionSpan,
   parseHostAgentMetaRecord,
   projectPathHash,
-  readTranscriptTailPage,
   safeSliceChars,
   sanitizeTranscriptDraft,
   parseHostCacheDiagnostics,
+  readTranscriptTailPage,
+  resolveAdaptiveSoftBudgetTokens,
   updateHostCacheDiagnostics,
   type ArchiveDigestRecord,
   type CompressionSpan,
@@ -51,6 +52,7 @@ export {
   hostIdForScope,
   normalizeProjectPath,
   projectPathHash,
+  resolveAdaptiveSoftBudgetTokens,
   safeSliceChars,
 }
 export type { ArchiveDigestRecord, CompressionSpan, HostAgentMetaRecord, TranscriptEntryDraft }
@@ -111,12 +113,10 @@ export class HostAgentStore {
   }
 
   private maxTranscriptSeq(hostId: string): number {
-    const entries = this.readAllTranscript(hostId)
-    let max = 0
-    for (const entry of entries) {
-      if (entry.seq > max) max = entry.seq
-    }
-    return max
+    const tail = readTranscriptTailPage(this.transcriptPath(hostId), 1)
+    const last = tail.entries[tail.entries.length - 1]
+    if (last !== undefined) return last.seq
+    return 0
   }
 
   readMeta(hostId: string): HostAgentMetaRecord | null {
@@ -351,10 +351,7 @@ export class HostAgentStore {
     const safeLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100
     const limit = Math.max(1, Math.min(safeLimit, 500))
     if (options.aroundSeq === undefined && options.afterSeq === undefined) {
-      return readTranscriptTailPage(this.transcriptPath(hostId), {
-        limit,
-        ...(options.beforeSeq !== undefined ? { beforeSeq: options.beforeSeq } : {}),
-      })
+      return readTranscriptTailPage(this.transcriptPath(hostId), limit, options.beforeSeq)
     }
     const all = this.readAllTranscript(hostId)
     if (options.aroundSeq !== undefined) {

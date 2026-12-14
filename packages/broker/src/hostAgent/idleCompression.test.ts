@@ -7,14 +7,10 @@ import {
   HostIdleCompressor,
   replaceMergedSpanGroup,
   selectAdjacentMicroSpanGroups,
+  selectDeterministicUpgradeSpans,
   selectIdleCompressionRanges,
-  selectIsolatedMicroSpanAbsorptions,
 } from './idleCompression.js'
 import { HostAgentManager } from './manager.js'
-import {
-  isDeterministicCompressionSpan,
-  selectDeterministicUpgradeSpans,
-} from './spanSummarizer.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { useTempRoots } from './testFixtures.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -582,83 +578,93 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     }
   })
 
-  it('absorbs isolated micro-span (<=4 seq) into shorter adjacent span and upgrades deterministic spans with quota during idle', async () => {
-    const entries = makeTurnEntries(12, 80) // seq 1..24
-    // 1. 孤立 2-seq 碎片 [11..12] 夹在较长段 [1..10](10) 与较短段 [13..18](6) 之间，优先吸收进较短右邻 [13..18]
-    const spansWithIsolated = [
-      { startSeq: 1, endSeq: 10, summary: '用户诉求/决策：[#1] 旧版未标 source 退化摘要', createdAt: '2026-12-09T01:00:00.000Z' },
-      { startSeq: 11, endSeq: 12, summary: 'micro-2seq', createdAt: '2026-12-09T01:01:00.000Z', source: 'deterministic' as const },
-      { startSeq: 13, endSeq: 18, summary: '高质量 LLM 摘要', createdAt: '2026-12-09T01:02:00.000Z', source: 'llm' as const },
-      { startSeq: 19, endSeq: 24, summary: '显式确定性退化段', createdAt: '2026-12-09T01:03:00.000Z', source: 'deterministic' as const, fallbackReason: 'timeout' },
+  it('absorbs isolated 2-seq micro-span into shorter adjacent span and upgrades historical deterministic spans with idle cap', async () => {
+    const entries = makeTurnEntries(15, 60) // seq 1..30
+    // 孤立 2-seq 微碎片 [17..18] 两侧分别为较长 [1..16]（16 seq）与较短 [19..24]（6 seq）
+    const spansWithOrphan = [
+      { startSeq: 1, endSeq: 16, summary: 'det-long', createdAt: '2026-12-14T01:00:00.000Z', source: 'deterministic' as const },
+      { startSeq: 17, endSeq: 18, summary: 'micro-2seq', createdAt: '2026-12-14T01:01:00.000Z', source: 'deterministic' as const },
+      { startSeq: 19, endSeq: 24, summary: 'det-short', createdAt: '2026-12-14T01:02:00.000Z', source: 'deterministic' as const },
+      { startSeq: 25, endSeq: 30, summary: 'det-tail', createdAt: '2026-12-14T01:03:00.000Z', source: 'deterministic' as const },
     ]
-    expect(isDeterministicCompressionSpan(spansWithIsolated[0]!)).toBe(true)
-    expect(isDeterministicCompressionSpan(spansWithIsolated[2]!)).toBe(false)
-    expect(isDeterministicCompressionSpan(spansWithIsolated[3]!)).toBe(true)
+    const groups = selectAdjacentMicroSpanGroups(spansWithOrphan, entries)
+    expect(groups).toHaveLength(1)
+    expect(groups[0]).toMatchObject({ startSeq: 17, endSeq: 24 })
 
-    const absorbed = selectIsolatedMicroSpanAbsorptions(spansWithIsolated, entries)
-    expect(absorbed).toHaveLength(1)
-    expect(absorbed[0]).toMatchObject({ startSeq: 11, endSeq: 18 })
-
-    // 未覆盖 gap 阻断孤立吸收
-    const withGap = [
-      { startSeq: 1, endSeq: 8, summary: 'left', createdAt: '2026-12-09T01:00:00.000Z', source: 'llm' as const },
-      { startSeq: 10, endSeq: 11, summary: 'micro', createdAt: '2026-12-09T01:01:00.000Z', source: 'deterministic' as const },
-      { startSeq: 13, endSeq: 18, summary: 'right', createdAt: '2026-12-09T01:02:00.000Z', source: 'llm' as const },
-    ]
-    expect(selectIsolatedMicroSpanAbsorptions(withGap, entries)).toEqual([])
-
-    // 限量重升级：排除已吸收区间 [11..18]，仅限量选出最新的 1 段 [19..24]
-    const toUpgrade = selectDeterministicUpgradeSpans(spansWithIsolated, entries, {
-      excludedRanges: absorbed,
+    // 限量挑选待升级 deterministic span（排除已被微碎片合并覆盖的 [17..24]，且最多取 1 段）
+    const upgrades = selectDeterministicUpgradeSpans(spansWithOrphan, entries, {
       maxCount: 1,
+      excludeRanges: groups,
     })
-    expect(toUpgrade.map(s => [s.startSeq, s.endSeq])).toEqual([[19, 24]])
+    expect(upgrades.map(s => [s.startSeq, s.endSeq])).toEqual([[25, 30]])
 
-    // 2. 端到端验证空闲窗口同时完成孤立微碎片吸收 + 限量 1 段确定性摘要 LLM 升级
+    // 端到端验证：空闲窗口同时吸收孤立 2-seq 碎片并限量将 1 段 deterministic 摘要升级为 llm
     const root = makeRoot()
     const store = new HostAgentStore(root)
-    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z')
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
     for (const entry of entries) store.appendTranscriptEntry(meta, entry)
-    store.writeCompressions(DEVICE_HOST_ID, spansWithIsolated)
+    store.writeCompressions(DEVICE_HOST_ID, spansWithOrphan)
 
-    const calledRanges: string[] = []
+    let llmCalls = 0
     const compressor = new HostIdleCompressor(
       {
         store,
         proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
         taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
-        buildStateBoard: async () => ({ scope: { kind: 'device' }, generatedAt: '2026-12-09T02:00:00.000Z', activeTasks: [], pendingDecisions: [], pendingProposalsCount: 0, enabledCronsCount: 0 }),
-        ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-09T01:00:00.000Z'),
+        buildStateBoard: async () => ({
+          scope: { kind: 'device' },
+          generatedAt: '2026-12-14T02:00:00.000Z',
+          activeTasks: [],
+          pendingDecisions: [],
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+        }),
         listManagedProjects: () => [],
         listCrons: () => [],
         resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
-        now: () => new Date('2026-12-09T02:00:00.000Z'),
+        now: () => new Date('2026-12-14T02:00:00.000Z'),
+        ensureMeta: () => meta,
         emit: () => undefined,
-        buildSummary: async m => ({ hostId: m.hostId, scope: { kind: 'device' }, title: m.title, turnState: 'idle', modelSelection: m.modelSelection, activeTasksCount: 0, pendingDecisionsCount: 0, pendingProposalsCount: 0, enabledCronsCount: 0, compression: m.compression, lastSeq: m.lastSeq, updatedAt: m.updatedAt }),
+        buildSummary: async m => ({
+          hostId: m.hostId,
+          scope: { kind: 'device' },
+          title: m.title,
+          turnState: 'idle',
+          modelSelection: m.modelSelection,
+          activeTasksCount: 0,
+          pendingDecisionsCount: 0,
+          pendingProposalsCount: 0,
+          enabledCronsCount: 0,
+          compression: m.compression,
+          lastSeq: m.lastSeq,
+          updatedAt: m.updatedAt,
+        }),
         isStopped: () => false,
         isDraining: () => false,
         isBusy: () => false,
-        streamImpl: async (_route, req) => {
-          const content = req.messages[0]?.role === 'user' ? req.messages[0].content : ''
-          const match = /\[seq:(\d+-\d+)\]/.exec(content)
-          if (match?.[1]) calledRanges.push(match[1])
-          return { text: `LLM 自愈升级摘要（覆盖 ${match?.[1] ?? 'unknown'}），保留完整决策与关键结论。`, toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 120, outputTokens: 30 } }
+        streamImpl: async () => {
+          llmCalls += 1
+          return {
+            text: `LLM 重摘要升级结果 #${llmCalls}：已完整保留关键任务与结论。`,
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 100, outputTokens: 25 },
+          }
         },
       },
-      { idleAfterMs: 20, maxUpgradeDeterministicSpans: 1 },
+      { idleAfterMs: 20, maxDeterministicUpgradesPerIdle: 1 },
     )
 
     try {
       compressor.schedule()
-      await waitForCondition(() => calledRanges.length === 2)
+      await waitForCondition(() => llmCalls === 2)
       await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 3)
       const after = store.readCompressions(DEVICE_HOST_ID)
       expect(after.map(s => [s.startSeq, s.endSeq, s.source])).toEqual([
-        [1, 10, undefined],
-        [11, 18, 'llm'],
-        [19, 24, 'llm'],
+        [1, 16, 'deterministic'],
+        [17, 24, 'llm'],
+        [25, 30, 'llm'],
       ])
-      expect(after[2]?.fallbackReason).toBeUndefined()
     } finally {
       compressor.stop()
     }

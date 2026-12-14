@@ -29,10 +29,10 @@ export const MAX_ARCHIVE_DIGEST_LINES = 200
 export const LAYER0_ARCHIVE_DIGEST_COUNT = 30
 export const HOST_ZERO_CACHE_ALERT_MIN_TURNS = 3
 export const HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS = 20_000
-export const HOST_ZERO_CACHE_SOFT_BUDGET_FACTOR = 0.55
-export const HOST_ZERO_CACHE_SOFT_BUDGET_CAP_TOKENS = 24_000
-export const HOST_ZERO_CACHE_MIN_SOFT_BUDGET_TOKENS = 1_200
-export const TRANSCRIPT_TAIL_CHUNK_BYTES = 64 * 1024
+export const HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS = 2
+export const HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS = 20_000
+export const HOST_ZERO_CACHE_TIGHT_SOFT_MIN_TOKENS = 24_000
+export const HOST_ZERO_CACHE_TIGHT_SOFT_MAX_TOKENS = 32_000
 
 /** 脱敏后的 Prompt Cache 诊断计数（不含任何密钥、URL 或主机名）。 */
 export interface HostCacheDiagnostics {
@@ -280,34 +280,56 @@ export function updateHostCacheDiagnostics(
   }
 }
 
-/** 判断当前是否处于连续 0-Cache 命中降级保护态（一旦恢复缓存命中即自动解除）。 */
-export function isZeroCacheDegraded(
+/**
+ * 连续 >=2 轮高输入 0-Cache 时临时收紧 softBudgetTokens 至 [24k, 32k] 区间，
+ * 避免上游未命中 Prompt Cache 时每轮重复发送 70k-100k 全价输入；
+ * 一旦恢复缓存命中（consecutiveZeroCacheTurns 归零）立即恢复原始软水位。
+ */
+export function resolveAdaptiveSoftBudgetTokens(
+  baseSoftBudgetTokens: number,
+  hardBudgetTokens: number,
   diagnostics: HostCacheDiagnostics | null | undefined,
-  thresholds?: { minTurns?: number; minInputTokens?: number },
-): boolean {
-  if (diagnostics === null || diagnostics === undefined) return false
-  const minTurns = Math.max(1, thresholds?.minTurns ?? HOST_ZERO_CACHE_ALERT_MIN_TURNS)
+  options?: {
+    minTurns?: number
+    minInputTokens?: number
+    tightMinTokens?: number
+    tightMaxTokens?: number
+  },
+): number {
+  if (diagnostics === null || diagnostics === undefined) return baseSoftBudgetTokens
+  const minTurns = Math.max(1, options?.minTurns ?? HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS)
   const minInputTokens = Math.max(
     1,
-    thresholds?.minInputTokens ?? HOST_ZERO_CACHE_ALERT_MIN_INPUT_TOKENS,
+    options?.minInputTokens ?? HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS,
   )
-  return (
-    diagnostics.consecutiveZeroCacheTurns >= minTurns &&
-    diagnostics.consecutiveZeroCacheInputTokens >= minInputTokens
+  if (
+    diagnostics.consecutiveZeroCacheTurns < minTurns ||
+    diagnostics.consecutiveZeroCacheInputTokens < minInputTokens
+  ) {
+    return baseSoftBudgetTokens
+  }
+  const tightMin = Math.max(
+    1_200,
+    options?.tightMinTokens ?? HOST_ZERO_CACHE_TIGHT_SOFT_MIN_TOKENS,
   )
+  const tightMax = Math.max(
+    tightMin,
+    options?.tightMaxTokens ?? HOST_ZERO_CACHE_TIGHT_SOFT_MAX_TOKENS,
+  )
+  const extraTurns = Math.max(0, diagnostics.consecutiveZeroCacheTurns - minTurns)
+  const target = Math.max(tightMin, tightMax - extraTurns * 4_000)
+  return Math.min(baseSoftBudgetTokens, target, Math.max(1_200, hardBudgetTokens - 256))
 }
 
-/** 在连续 0-Cache 告警激活时自动收紧上下文软水位，避免每轮发送超大未缓存上下文。 */
-export function applyZeroCacheSoftBudgetCap(
-  softBudgetTokens: number,
+/** 判断当前是否处于连续 0-Cache 命中降级保护态（与自适应软水位收紧阈值保持一致）。 */
+export function isZeroCacheDegraded(
   diagnostics: HostCacheDiagnostics | null | undefined,
-): number {
-  if (!isZeroCacheDegraded(diagnostics)) return softBudgetTokens
-  const tightened = Math.min(
-    Math.floor(softBudgetTokens * HOST_ZERO_CACHE_SOFT_BUDGET_FACTOR),
-    HOST_ZERO_CACHE_SOFT_BUDGET_CAP_TOKENS,
+): boolean {
+  if (diagnostics === null || diagnostics === undefined) return false
+  return (
+    diagnostics.consecutiveZeroCacheTurns >= HOST_ZERO_CACHE_TIGHTEN_MIN_TURNS &&
+    diagnostics.consecutiveZeroCacheInputTokens >= HOST_ZERO_CACHE_TIGHTEN_MIN_INPUT_TOKENS
   )
-  return Math.max(HOST_ZERO_CACHE_MIN_SOFT_BUDGET_TOKENS, Math.min(softBudgetTokens, tightened))
 }
 
 /** 生成暴露给 HostAgentSummary 的低噪、脱敏缓存诊断摘要。 */
@@ -440,103 +462,92 @@ export function durableAppendJsonLine(filePath: string, line: string): void {
   }
 }
 
-function extractQuickTranscriptSeq(line: string): number | undefined {
-  const match = /^\{\s*"seq"\s*:\s*(\d+)/.exec(line)
-  if (match?.[1] === undefined) return undefined
-  const value = Number(match[1])
-  return Number.isSafeInteger(value) && value > 0 ? value : undefined
-}
+const TRANSCRIPT_TAIL_CHUNK_BYTES = 64 * 1024
 
 /**
- * 从 transcript.jsonl 尾部逆向分块读取最近 limit 条记录（可选 beforeSeq 过滤），
- * 按字节换行边界拼接，避免全量读盘/全量 Zod 解析与 UTF-8 多字节截断。
+ * 尾部逆向分块读取 JSONL transcript（按 0x0a 字节切分保证多字节 UTF-8 零截断）：
+ * - 支持默认尾读与 `beforeSeq` 向前翻页，结果与全量解析后过滤切片完全等价；
+ * - 遇到足够条数且确认更早仍有至少一条有效记录时立即停止读盘。
  */
 export function readTranscriptTailPage(
   filePath: string,
-  options: { beforeSeq?: number; limit: number; chunkBytes?: number },
+  limit: number,
+  beforeSeq?: number,
+  chunkBytes = TRANSCRIPT_TAIL_CHUNK_BYTES,
 ): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
-  const limit = Math.max(1, options.limit)
-  const beforeSeq = options.beforeSeq
-  const chunkBytes = Math.max(1024, options.chunkBytes ?? TRANSCRIPT_TAIL_CHUNK_BYTES)
-
   let fd: number
   try {
     fd = openSync(filePath, 'r')
   } catch {
     return { entries: [], hasMore: false }
   }
-
-  const revEntries: HostAgentTranscriptEntry[] = []
-  let hasMore = false
-  let stopReading = false
-
   try {
-    const fileSize = fstatSync(fd).size
-    if (fileSize <= 0) return { entries: [], hasMore: false }
+    const size = fstatSync(fd).size
+    if (size <= 0) return { entries: [], hasMore: false }
+    const step = Math.max(256, Math.floor(chunkBytes))
+    const collectedRev: HostAgentTranscriptEntry[] = []
+    let hasMore = false
+    let pos = size
+    let remainder: Buffer = Buffer.alloc(0)
 
-    let pos = fileSize
-    let trailing: Buffer = Buffer.alloc(0)
-
-    while (pos > 0 && !stopReading) {
-      const readLen = Math.min(chunkBytes, pos)
-      const chunkStart = pos - readLen
-      const chunk = Buffer.allocUnsafe(readLen)
-      let filled = 0
-      while (filled < readLen) {
-        const bytesRead = readSync(fd, chunk, filled, readLen - filled, chunkStart + filled)
-        if (bytesRead <= 0) break
-        filled += bytesRead
-      }
-      pos = chunkStart
-      const slice = filled === readLen ? chunk : chunk.subarray(0, filled)
-      const combined = trailing.length > 0 ? Buffer.concat([slice, trailing]) : slice
-
-      let complete: Buffer
-      if (chunkStart > 0) {
-        const firstNl = combined.indexOf(0x0a)
-        if (firstNl < 0) {
-          trailing = combined
-          continue
-        }
-        trailing = combined.subarray(0, firstNl)
-        complete = combined.subarray(firstNl + 1)
-      } else {
-        trailing = Buffer.alloc(0)
-        complete = combined
-      }
-
-      const lines = complete.toString('utf8').split('\n')
+    const processLinesBlock = (block: Buffer): boolean => {
+      if (block.length === 0) return false
+      const lines = block.toString('utf8').split('\n')
       for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const trimmed = lines[i]?.trim() ?? ''
+        const trimmed = lines[i]!.trim()
         if (trimmed.length === 0) continue
-        if (beforeSeq !== undefined) {
-          const quickSeq = extractQuickTranscriptSeq(trimmed)
-          if (quickSeq !== undefined && quickSeq >= beforeSeq) continue
-        }
-        let parsedEntry: HostAgentTranscriptEntry | null = null
         try {
           const parsed = hostAgentTranscriptEntrySchema.safeParse(JSON.parse(trimmed))
-          if (parsed.success) parsedEntry = parsed.data
+          if (!parsed.success) continue
+          const entry = parsed.data
+          if (beforeSeq !== undefined && entry.seq >= beforeSeq) continue
+          if (collectedRev.length < limit) {
+            collectedRev.push(entry)
+          } else {
+            hasMore = true
+            return true
+          }
         } catch {
-          // 忽略损坏单行，避免阻断恢复
+          // 忽略损坏单行，与全量解析行为保持一致
         }
-        if (parsedEntry === null) continue
-        if (beforeSeq !== undefined && parsedEntry.seq >= beforeSeq) continue
+      }
+      return false
+    }
 
-        if (revEntries.length >= limit) {
-          hasMore = true
-          stopReading = true
-          break
+    while (pos > 0) {
+      const readSize = Math.min(step, pos)
+      pos -= readSize
+      const chunk = Buffer.allocUnsafe(readSize)
+      let offset = 0
+      while (offset < readSize) {
+        const n = readSync(fd, chunk, offset, readSize - offset, pos + offset)
+        if (n <= 0) break
+        offset += n
+      }
+      const validChunk = offset === readSize ? chunk : chunk.subarray(0, offset)
+      const combined = remainder.length > 0 ? Buffer.concat([validChunk, remainder]) : validChunk
+      if (pos > 0) {
+        const firstNl = combined.indexOf(0x0a)
+        if (firstNl === -1) {
+          remainder = combined
+          continue
         }
-        revEntries.push(parsedEntry)
+        remainder = combined.subarray(0, firstNl)
+        if (processLinesBlock(combined.subarray(firstNl + 1))) {
+          return { entries: collectedRev.reverse(), hasMore }
+        }
+      } else {
+        remainder = Buffer.alloc(0)
+        processLinesBlock(combined)
       }
     }
+    if (remainder.length > 0 && !hasMore) {
+      processLinesBlock(remainder)
+    }
+    return { entries: collectedRev.reverse(), hasMore }
   } finally {
     closeSync(fd)
   }
-
-  revEntries.reverse()
-  return { entries: revEntries, hasMore }
 }
 
 const MAX_TRANSCRIPT_USER_CHARS = 32_000

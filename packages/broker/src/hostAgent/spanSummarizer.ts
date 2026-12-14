@@ -27,95 +27,6 @@ export interface SeqRange {
   endSeq: number
 }
 
-export interface MicroSpanMergeGroup {
-  startSeq: number
-  endSeq: number
-  spans: CompressionSpan[]
-}
-
-export function areSpansAdjacent(
-  prev: CompressionSpan,
-  curr: CompressionSpan,
-  entries?: readonly HostAgentTranscriptEntry[],
-): boolean {
-  if (curr.startSeq <= prev.endSeq + 1) return true
-  if (entries === undefined || entries.length === 0) return false
-  for (const entry of entries) {
-    if (entry.seq > prev.endSeq && entry.seq < curr.startSeq) return false
-  }
-  return true
-}
-
-/**
- * 筛选可被相邻较短正常 span 吸收合并的孤立微碎片（<= maxMicroSpanSeq，默认 <= 4 seq）：
- * - 跳过已被连续微碎片组选中的区间；
- * - 仅向严格相邻（中间无未覆盖 transcript 条目）的非微碎片宿主 span 吸收，优先选择较短邻段；
- * - 受 maxAbsorbMergedSeq（默认 160）上限保护，防止吸收出超大段。
- */
-export function selectIsolatedMicroSpanAbsorptions(
-  existingSpans: readonly CompressionSpan[],
-  entries?: readonly HostAgentTranscriptEntry[],
-  excludedGroups: readonly MicroSpanMergeGroup[] = [],
-  options?: { microSpanMaxSeq?: number; microSpanMaxAbsorbMergedSeq?: number },
-): MicroSpanMergeGroup[] {
-  const maxMicroSpanSeq = Math.max(1, options?.microSpanMaxSeq ?? 4)
-  const maxMergedSeq = Math.max(maxMicroSpanSeq + 2, options?.microSpanMaxAbsorbMergedSeq ?? 160)
-  if (existingSpans.length < 2) return []
-
-  const sorted = [...existingSpans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
-  const used = new Set<number>()
-  for (let i = 0; i < sorted.length; i += 1) {
-    const span = sorted[i]!
-    if (excludedGroups.some(g => span.startSeq <= g.endSeq && span.endSeq >= g.startSeq)) {
-      used.add(i)
-    }
-  }
-
-  const groups: MicroSpanMergeGroup[] = []
-  for (let i = 0; i < sorted.length; i += 1) {
-    if (used.has(i)) continue
-    const micro = sorted[i]!
-    if (micro.endSeq - micro.startSeq + 1 > maxMicroSpanSeq) continue
-
-    const candidates: Array<{ idx: number; host: CompressionSpan; hostLen: number }> = []
-    if (i > 0 && !used.has(i - 1)) {
-      const left = sorted[i - 1]!
-      const leftLen = left.endSeq - left.startSeq + 1
-      if (
-        leftLen > maxMicroSpanSeq &&
-        areSpansAdjacent(left, micro, entries) &&
-        micro.endSeq - left.startSeq + 1 <= maxMergedSeq
-      ) {
-        candidates.push({ idx: i - 1, host: left, hostLen: leftLen })
-      }
-    }
-    if (i + 1 < sorted.length && !used.has(i + 1)) {
-      const right = sorted[i + 1]!
-      const rightLen = right.endSeq - right.startSeq + 1
-      if (
-        rightLen > maxMicroSpanSeq &&
-        areSpansAdjacent(micro, right, entries) &&
-        right.endSeq - micro.startSeq + 1 <= maxMergedSeq
-      ) {
-        candidates.push({ idx: i + 1, host: right, hostLen: rightLen })
-      }
-    }
-    if (candidates.length === 0) continue
-
-    candidates.sort((a, b) => a.hostLen - b.hostLen || a.idx - b.idx)
-    const chosen = candidates[0]!
-    used.add(i)
-    used.add(chosen.idx)
-    const pair = chosen.idx < i ? [chosen.host, micro] : [micro, chosen.host]
-    groups.push({
-      startSeq: pair[0]!.startSeq,
-      endSeq: pair[1]!.endSeq,
-      spans: pair,
-    })
-  }
-  return groups.sort((a, b) => a.startSeq - b.startSeq)
-}
-
 /**
  * 找出 entries 中 seq <= maxEndSeq 且尚未被任何现有 CompressionSpan 覆盖的连续 seq 区间。
  * 保证 compressNow 与自动压缩只处理未覆盖区间，绝不重头覆盖已有高质量分段。
@@ -169,50 +80,6 @@ export function findOverlappingSpans(
   endSeq: number,
 ): CompressionSpan[] {
   return existingSpans.filter(span => span.startSeq <= endSeq && span.endSeq >= startSeq)
-}
-
-const DETERMINISTIC_SUMMARY_PATTERN =
-  /^(?:用户诉求\/决策：\[#\d+\]|执行与结论：\[#\d+\]|关键事件：\[#\d+|seq \d+-\d+ 已归档$)/
-
-/**
- * 判断压缩段是否为确定性退化摘要：
- * - 显式标记 `source: 'deterministic'` 返回 true；`source: 'llm'` 返回 false；
- * - 兼容升级前未写 `source` 的存量 compressions.json，按确定性模板前缀特征识别。
- */
-export function isDeterministicCompressionSpan(span: CompressionSpan): boolean {
-  if (span.source === 'deterministic') return true
-  if (span.source === 'llm') return false
-  return DETERMINISTIC_SUMMARY_PATTERN.test(span.summary.trim())
-}
-
-/**
- * 筛选空闲窗口可限量重升级为 LLM 语义摘要的历史确定性退化段：
- * - 排除已纳入本轮微碎片合并的区间；
- * - 仅挑选 transcript 中仍有原始记录覆盖的段；
- * - 优先升级较近的段（按 endSeq 降序截断），最终按 startSeq 升序返回。
- */
-export function selectDeterministicUpgradeSpans(
-  existingSpans: readonly CompressionSpan[],
-  entries: readonly HostAgentTranscriptEntry[],
-  options?: {
-    excludedRanges?: readonly SeqRange[]
-    maxCount?: number
-  },
-): CompressionSpan[] {
-  const maxCount = Math.max(0, Math.floor(options?.maxCount ?? 2))
-  if (maxCount === 0 || existingSpans.length === 0 || entries.length === 0) return []
-  const excluded = options?.excludedRanges ?? []
-  const candidates = existingSpans.filter(span => {
-    if (!isDeterministicCompressionSpan(span)) return false
-    if (excluded.some(range => span.startSeq <= range.endSeq && span.endSeq >= range.startSeq)) {
-      return false
-    }
-    return entries.some(entry => entry.seq >= span.startSeq && entry.seq <= span.endSeq)
-  })
-  return candidates
-    .sort((a, b) => b.endSeq - a.endSeq || b.startSeq - a.startSeq)
-    .slice(0, maxCount)
-    .sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
 }
 
 /**
@@ -532,4 +399,40 @@ export async function summarizeSpanWithLlm(
     const { diagCode, reason } = classifySummarizeError(error, timeoutSignal.aborted)
     return fallback(reason, diagCode)
   }
+}
+
+export const DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT = 2
+
+/** 用合并/升级后的单个 span 替换被其完全覆盖的历史 span，并保持按 startSeq 严格有序。 */
+export function replaceMergedSpanGroup(
+  existingSpans: readonly CompressionSpan[],
+  mergedSpan: CompressionSpan,
+): CompressionSpan[] {
+  const remaining = existingSpans.filter(
+    span => span.startSeq < mergedSpan.startSeq || span.endSeq > mergedSpan.endSeq,
+  )
+  return mergeCompressionSpan(remaining, mergedSpan)
+}
+
+/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic 摘要段（优先最近的段）。 */
+export function selectDeterministicUpgradeSpans(
+  existingSpans: readonly CompressionSpan[],
+  entries: readonly HostAgentTranscriptEntry[],
+  options?: {
+    maxCount?: number
+    excludeRanges?: readonly SeqRange[]
+  },
+): CompressionSpan[] {
+  const maxCount = Math.max(0, options?.maxCount ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
+  if (maxCount === 0 || existingSpans.length === 0 || entries.length === 0) return []
+  const exclude = options?.excludeRanges ?? []
+  const candidates = existingSpans
+    .filter(span => {
+      if (span.source !== 'deterministic') return false
+      if (exclude.some(r => r.startSeq <= span.endSeq && r.endSeq >= span.startSeq)) return false
+      return entries.some(entry => entry.seq >= span.startSeq && entry.seq <= span.endSeq)
+    })
+    .sort((a, b) => b.startSeq - a.startSeq)
+    .slice(0, maxCount)
+  return candidates.sort((a, b) => a.startSeq - b.startSeq)
 }
