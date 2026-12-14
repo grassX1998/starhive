@@ -15,9 +15,8 @@ const BASE_TITLE = 'Starhive'
 export const ATTENTION_NOTIFICATION_COALESCE_MS = 3_000
 
 export type AttentionNotificationCategory =
-  | 'chat:waiting'
+  | 'decision'
   | 'chat:ci_failed'
-  | 'host_attention'
   | 'join_request'
   | 'proposal'
 
@@ -25,12 +24,12 @@ export function notificationCategoryOf(
   entry: UnifiedAttentionItem,
 ): AttentionNotificationCategory | null {
   if (entry.kind === 'chat') {
-    if (entry.item.attentionKind === 'waiting') return 'chat:waiting'
+    if (entry.item.attentionKind === 'waiting') return 'decision'
     if (entry.item.attentionKind === 'ci_failed') return 'chat:ci_failed'
     return null
   }
   if (entry.kind === 'host_attention') {
-    return entry.attention.pendingDecisionsCount > 0 ? 'host_attention' : null
+    return entry.attention.pendingDecisionsCount > 0 ? 'decision' : null
   }
   if (entry.kind === 'join_request') return 'join_request'
   if (
@@ -43,9 +42,8 @@ export function notificationCategoryOf(
 }
 
 const CATEGORY_MERGED_LABEL: Record<AttentionNotificationCategory, string> = {
-  'chat:waiting': '待审批',
+  decision: '待审批',
   'chat:ci_failed': 'CI 失败',
-  host_attention: '待拍板确认',
   join_request: '新设备入域申请',
   proposal: '高危提案',
 }
