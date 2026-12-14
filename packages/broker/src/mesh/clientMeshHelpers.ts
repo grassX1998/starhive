@@ -97,6 +97,7 @@ export function createBrokerZeroHubServices(input: {
   updater: Updater | null
   getSelfSummary: () => DeviceSummary
   getPeerTransport: () => PeerAutoUpdateTransport | null
+  isSelfBusyForAutoUpdate?: () => boolean
   meshOptions: BrokerClientOptions['mesh']
   logger: Logger
 }): BrokerZeroHubServices {
@@ -146,6 +147,7 @@ export function createBrokerZeroHubServices(input: {
           updater: input.updater,
           workspace: input.workspace,
           getPeerTransport: input.getPeerTransport,
+          ...(input.isSelfBusyForAutoUpdate !== undefined ? { isSelfBusy: input.isSelfBusyForAutoUpdate } : {}),
           logger: input.logger,
         })
       : null

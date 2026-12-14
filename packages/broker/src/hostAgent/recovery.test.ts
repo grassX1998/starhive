@@ -628,4 +628,56 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     expect(seenToolsByTurn[2]).toContain('approve_proposal')
     mgr.stop()
   })
+
+  it('drains a just-submitted turn before KeyedLock resolves and queues delivery sends during drain', async () => {
+    const root = makeRoot()
+    const streamEntered = createDeferred<void>()
+    const allowFinish = createDeferred<void>()
+    let completed = false
+
+    const mgr1 = createManager(root, async () => {
+      streamEntered.resolve()
+      await allowFinish.promise
+      completed = true
+      return {
+        text: '刚提交的轮次完整回复',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 40, outputTokens: 10 },
+      }
+    })
+
+    // 发送后立刻（不等待 streamEntered / KeyedLock 微任务）触发排空
+    const sent = await mgr1.sendUserMessageWithDelivery(PROJECT_SCOPE, {
+      text: '竞态边界消息',
+      delivery: 'queue',
+      clientMessageId: 'race-msg-1',
+    })
+    expect(sent.outcome).toBe('started')
+    expect(mgr1.isBusy()).toBe(true)
+    expect(mgr1.activeTurnCount()).toBeGreaterThanOrEqual(1)
+
+    const drainPromise = mgr1.drainAndStop({
+      timeoutMs: 2_000,
+      pollMs: 10,
+      reason: 'broker_updating',
+    })
+
+    // 排空期间再发一条 steer 请求：不得插话，应安全排队并落盘待重启续跑
+    const duringDrain = await mgr1.sendUserMessageWithDelivery(PROJECT_SCOPE, {
+      text: '排空期间到达的插话',
+      delivery: 'steer',
+      clientMessageId: 'race-msg-2',
+    })
+    expect(duringDrain.outcome).toBe('queued')
+
+    await streamEntered.promise
+    allowFinish.resolve()
+    await drainPromise
+
+    expect(completed).toBe(true)
+    const saved = mgr1.checkpoints.read(DEVICE_HOST_ID)
+    expect(saved?.interruptedTurn).toBeUndefined()
+    expect(saved?.pendingTurns.map(p => p.payloadText)).toEqual(['排空期间到达的插话'])
+  })
 })

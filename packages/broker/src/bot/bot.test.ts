@@ -1253,4 +1253,67 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
     }
     expect(nasHandler.delegateLocalHost).toHaveBeenCalledTimes(2)
   })
+
+  it('tracks Scenario Bot busy/active counts and drains active turns gracefully before update exit', async () => {
+    const dir = makeTempDir('starhive-bot-drain-')
+    const { runtime: ws } = await WorkspaceRuntime.initRoot({
+      root: dir,
+      deviceId: 'dev-root',
+      label: 'root',
+      webPassphrase: 'test-passphrase-1234',
+    })
+    try {
+      const registry = new WorkspaceBotRegistryService(ws)
+      await registry.upsertBot({
+        id: 'bot:scn_drain_guard',
+        kind: 'scenario',
+        name: 'Drain Guard Bot',
+        hostDeviceId: 'dev-root',
+        scope: { mode: 'cluster' },
+      })
+
+      let releaseDrain!: () => void
+      let drained = false
+      let busy = true
+      const mgr = new BotManager({
+        brokerRoot: dir,
+        selfDeviceId: 'dev-root',
+        hostname: 'dev-root',
+        registry,
+        getLocalTaskBridge: () => null,
+        getPeerPool: () => null,
+        createBotHostAgent: () =>
+          ({
+            store: { readMemory: () => '', writeMemory: () => '' },
+            start: () => undefined,
+            isBusy: () => busy,
+            activeTurnCount: () => (busy ? 1 : 0),
+            beginDrain: () => undefined,
+            drainAndStop: async () => {
+              await new Promise<void>(resolve => {
+                releaseDrain = resolve
+              })
+              busy = false
+              drained = true
+            },
+            stop: () => undefined,
+          }) as unknown as HostAgentManager,
+      })
+
+      // 触发懒创建 Scenario Bot 运行时
+      mgr.getOrCreateRuntime('bot:scn_drain_guard')
+      expect(mgr.isBusy()).toBe(true)
+      expect(mgr.activeTurnCount()).toBe(1)
+
+      const drainPromise = mgr.drainAndStop({ timeoutMs: 2_000, reason: 'broker_updating' })
+      expect(drained).toBe(false)
+      releaseDrain()
+      await drainPromise
+      expect(drained).toBe(true)
+      expect(mgr.isBusy()).toBe(false)
+      expect(mgr.activeTurnCount()).toBe(0)
+    } finally {
+      ws.close()
+    }
+  })
 })

@@ -22,9 +22,9 @@ import type { ScenarioFlowEngine } from '../flow/engine.js'
 import { SessionReviewStore, resolveBotReviewSuggestion } from '../flow/reviewStore.js'
 import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
-import type { HostAgentManager } from '../hostAgent/manager.js'
+import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
-import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import { notifyTriggerArchived, notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
@@ -179,6 +179,7 @@ export class BotManager {
   readonly reviewStore: SessionReviewStore
   private flowStore: ScenarioFlowStore | undefined
   private flowEngine: ScenarioFlowEngine | undefined
+  private drainingReason: 'broker_updating' | 'broker_restarting' | null = null
 
   constructor(private readonly deps: BotManagerDeps) {
     this.store = new BotInstanceStore(deps.brokerRoot)
@@ -241,6 +242,8 @@ export class BotManager {
       }
     }
     this.runtimes.set(bot.id, runtime)
+    if (this.drainingReason !== null) runtime.beginDrain?.(this.drainingReason)
+    else runtime.start?.()
     return runtime
   }
 
@@ -490,12 +493,23 @@ export class BotManager {
     return summaries
   }
 
-  /** 关闭并释放所有托管 Bot 的运行时资源。 */
-  dispose(): void {
-    this.flowEngine?.stop()
-    for (const rt of this.runtimes.values()) rt.stop()
-    this.runtimes.clear()
+  /** 扫描并自动恢复存在断点/待执行队列的托管 Bot；供 Broker 启动就绪后调用。 */
+  start(): void {
+    if (this.deps.createBotHostAgent === undefined) return
+    const selfHostBotId = hostBotIdForDevice(this.deps.selfDeviceId)
+    for (const bot of this.listHostedBots()) {
+      if (bot.id === selfHostBotId) continue
+      if (!existsSync(join(this.store.dirFor(bot.id), 'agent', hostDirNameForId(DEVICE_HOST_ID), 'recovery.json'))) continue
+      try { this.getOrCreateRuntime(bot.id) } catch { /* 单个 Bot 恢复失败不阻塞其余 Bot */ }
+    }
   }
+  onAgentConfigApplied(): void { for (const rt of this.runtimes.values()) rt.onAgentConfigApplied?.() }
+  isBusy(): boolean { for (const rt of this.runtimes.values()) { if (rt.isBusy?.() === true) return true } return false }
+  activeTurnCount(): number { let total = 0; for (const rt of this.runtimes.values()) total += rt.activeTurnCount?.() ?? 0; return total }
+  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.drainingReason = reason; this.flowEngine?.stop(); for (const rt of this.runtimes.values()) rt.beginDrain?.(reason) }
+  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
+  /** 关闭并释放所有托管 Bot 的运行时资源。 */
+  dispose(): void { this.flowEngine?.stop(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] {
@@ -542,79 +556,34 @@ export class BotManager {
   async dispatchTask(input: BotDispatchTaskInput): Promise<HostAgentRemoteTaskCreateResponse> {
     const bot = this.requireHostedBot(input.botId)
     const tags = this.deps.registry.readTagsRecord()
-    const allowed = isTargetAllowedForBot(
-      bot,
-      { deviceId: input.targetDeviceId, projectPath: input.projectPath },
-      tags,
-    )
-    if (!allowed) {
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `目标 (${input.targetDeviceId}:${input.projectPath}) 不在 Bot "${bot.name}" (${bot.id}) 领地范围内`,
-      )
+    if (!isTargetAllowedForBot(bot, { deviceId: input.targetDeviceId, projectPath: input.projectPath }, tags)) {
+      throw new BrokerRequestError('UNAUTHORIZED', `目标 (${input.targetDeviceId}:${input.projectPath}) 不在 Bot "${bot.name}" (${bot.id}) 领地范围内`)
     }
-
     this.store.touchInteraction(bot.id, this.now().getTime())
-
+    const common = {
+      projectPath: input.projectPath, title: input.title, prompt: input.prompt,
+      ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
+      ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+      ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+    }
     if (input.targetDeviceId === this.deps.selfDeviceId) {
       const bridge = this.deps.getLocalTaskBridge()
-      if (bridge === null) {
-        throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
-      }
+      if (bridge === null) throw new BrokerRequestError('INTERNAL', 'local task bridge is not ready')
       try {
-        const created = await bridge.createTask({
-          projectPath: input.projectPath,
-          title: input.title,
-          prompt: input.prompt,
-          ...(input.engine !== undefined ? { engine: input.engine } : {}),
-          ...(input.model !== undefined ? { model: input.model } : {}),
-          ...(input.branch !== undefined ? { branch: input.branch } : {}),
-          ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
-          ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
-          ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-        })
+        const created = await bridge.createTask(common)
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
-          orchestrator: {
-            deviceId: this.deps.selfDeviceId,
-            hostId: bot.id,
-            botId: bot.id,
-            botName: bot.name,
-            ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}),
-            hostname: this.deps.hostname,
-            boundAt: this.now().toISOString(),
-          },
+          orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
         })
-        return {
-          chatId: created.chatId,
-          ...(created.branch !== undefined ? { branch: created.branch } : {}),
-          projectPath: input.projectPath,
-          ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}),
-        }
+        return { chatId: created.chatId, ...(created.branch !== undefined ? { branch: created.branch } : {}), projectPath: input.projectPath, ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}) }
       } catch (error) {
         throw await this.enrichLocalInplaceConflictError(error)
       }
     }
-
     const pool = this.deps.getPeerPool()
-    if (pool === null) {
-      throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer pool is unavailable for remote dispatch')
-    }
+    if (pool === null) throw new BrokerRequestError('BROKER_DISCONNECTED', 'peer pool is unavailable for remote dispatch')
     const created = (await pool.request(input.targetDeviceId, 'hostAgent.remote.taskCreate', {
-      projectPath: input.projectPath,
-      title: input.title,
-      prompt: input.prompt,
-      ...(input.engine !== undefined ? { engine: input.engine } : {}),
-      ...(input.model !== undefined ? { model: input.model } : {}),
-      ...(input.branch !== undefined ? { branch: input.branch } : {}),
-      ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
-      ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
-      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-      ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
-      callerHostId: bot.id,
-      callerHostname: this.deps.hostname,
-      callerBotId: bot.id,
-      callerBotName: bot.name,
-      ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}),
+      ...common, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+      callerHostId: bot.id, callerHostname: this.deps.hostname, callerBotId: bot.id, callerBotName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}),
     })) as HostAgentRemoteTaskCreateResponse
     if (this.deps.createBotHostAgent !== undefined || this.runtimes.has(bot.id)) {
       try {

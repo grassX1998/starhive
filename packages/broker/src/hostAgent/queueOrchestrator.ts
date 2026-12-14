@@ -48,6 +48,8 @@ export interface HostQueueOrchestratorDeps {
   isStopped: () => boolean
   /** 排空期间禁止自动启动下一条排队消息（留待停机落盘并在重启后自动恢复）。 */
   isDraining?: () => boolean
+  /** 排空期间收到新消息（且无在途轮次）时直接登记为重启后自动续跑的待执行轮次。 */
+  deferPendingTurn?: (scope: HostAgentScope, text: string, seq: number) => void
   /** 队列持久化 / 自动出队失败时的日志回调。 */
   logWarning?: (message: string) => void
 }
@@ -207,6 +209,10 @@ export class HostAgentQueueOrchestrator {
     return this.runtimeOf(scope).inflight > 0
   }
 
+  hasPending(scope: HostAgentScope): boolean {
+    return (this.hosts.get(hostIdForScope(scope))?.queue.size ?? 0) > 0
+  }
+
   /** runTurn 进入时调用（同步执行，早于任何 await）。 */
   turnStarted(scope: HostAgentScope): void {
     this.runtimeOf(scope).inflight += 1
@@ -271,12 +277,20 @@ export class HostAgentQueueOrchestrator {
     if (prior !== undefined) {
       return { hostId, clientMessageId, ...prior }
     }
+    const draining = this.deps.isDraining?.() === true
     if (rt.inflight === 0) {
+      if (draining) {
+        const seq = this.deps.appendUserEntry(rt.scope, input.text, input.attachments, input.replyTo)
+        this.deps.deferPendingTurn?.(rt.scope, input.text, seq)
+        this.rememberAccepted(rt, clientMessageId, 'queued', seq)
+        return { hostId, clientMessageId, outcome: 'queued', acceptedSeq: seq }
+      }
       const seq = this.startTurn(rt.scope, input.text, input.attachments, input.replyTo)
       this.rememberAccepted(rt, clientMessageId, 'started', seq)
       return { hostId, clientMessageId, outcome: 'started', acceptedSeq: seq }
     }
-    const steer = input.delivery === 'steer' && rt.activeOrigin === 'user' && !rt.activeSteerLocked
+    const steer =
+      !draining && input.delivery === 'steer' && rt.activeOrigin === 'user' && !rt.activeSteerLocked
     rt.queue.enqueue({
       clientMessageId,
       text: input.text,

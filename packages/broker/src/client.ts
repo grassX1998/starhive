@@ -226,6 +226,7 @@ export class BrokerClient {
       onAgentConfigApplied: () => this.services.chat?.onAgentConfigApplied(),
       getSelfSummary: () => this.buildLocalSummary(),
       getPeerTransport: () => this.localWebService?.createAutoUpdateTransport() ?? null,
+      isSelfBusyForAutoUpdate: () => (this.services.hostAgent?.isBusy() ?? false) || (this.services.botManager?.isBusy() ?? false),
       meshOptions: cfg.meshOptions, logger: cfg.logger,
     })
     this.runtime.setWorkspaceAgentConfig(this.zh.workspaceAgentConfig)

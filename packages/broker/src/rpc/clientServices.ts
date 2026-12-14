@@ -284,8 +284,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             },
           },
           hostAgent: {
-            activeCount: () => hostAgentRef?.activeTurnCount() ?? 0,
-            drainAndFreeze: input => hostAgentRef?.drainAndStop(input) ?? Promise.resolve(),
+            activeCount: () => (hostAgentRef?.activeTurnCount() ?? 0) + (botManagerRef?.activeTurnCount() ?? 0),
+            isBusy: () => (hostAgentRef?.isBusy() ?? false) || (botManagerRef?.isBusy() ?? false),
+            drainAndFreeze: async input => {
+              await Promise.all([hostAgentRef?.drainAndStop(input) ?? Promise.resolve(), botManagerRef?.drainAndStop(input) ?? Promise.resolve()])
+            },
           },
           ...(options.updaterTimeouts !== undefined ? { timeouts: options.updaterTimeouts } : {}),
           ...(params.beforeUpdaterExit !== undefined ? { beforeExit: params.beforeUpdaterExit } : {}),
@@ -344,7 +347,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             }
             return params.request('agentConfig.blobGet', { sha256, offset, length })
           },
-          onApplied: () => hostAgentRef?.onAgentConfigApplied(),
+          onApplied: () => { hostAgentRef?.onAgentConfigApplied(); botManagerRef?.onAgentConfigApplied() },
           logger,
         })
   agentConfigRef = agentConfig
