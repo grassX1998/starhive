@@ -15,6 +15,7 @@ import {
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
+import { scenarioFlowSchema } from './flow.js'
 import {
   hostAgentReplyContextSchema,
   hostAgentTaskConfirmationSchema,
@@ -594,6 +595,12 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('crons_changed'),
       jobs: z.array(cronJobSchema).max(200),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('flows_changed'),
+      flows: z.array(scenarioFlowSchema).max(200),
     })
     .strict(),
   z

@@ -414,9 +414,8 @@ export class BotManager {
     if (this.flowStore === undefined || this.flowEngine === undefined) {
       throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'ScenarioFlow runtime is not initialized')
     }
-    if (action === 'flow.list') {
-      return { flows: this.flowStore.listFlows(bot.id), recentRuns: this.flowStore.listRecentRuns(bot.id, 30) }
-    }
+    if (action === 'flow.list') return { flows: this.flowStore.listFlows(bot.id), recentRuns: this.flowStore.listRecentRuns(bot.id, 30) }
+    if (action === 'flow.get') { const f = this.flowStore.getFlow(bot.id, String(payload.flowId ?? '')); if (f === undefined) throw new BrokerRequestError('NOT_FOUND', `未找到 Flow "${String(payload.flowId ?? '')}"`); return { flow: f } }
     if (action === 'flow.runs') {
       const flowId = typeof payload.flowId === 'string' ? payload.flowId : undefined
       const limit = typeof payload.limit === 'number' ? Math.min(100, Math.max(1, payload.limit)) : 30

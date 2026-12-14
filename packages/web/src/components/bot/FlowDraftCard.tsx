@@ -17,6 +17,10 @@ function formatTrigger(trigger: ScenarioFlowUpsertInput['trigger']): string {
   if (trigger.kind === 'event') {
     return `事件 ${trigger.on}`
   }
+  if (trigger.kind === 'github_issue') {
+    const src = 'owner' in trigger.source ? `${trigger.source.owner}/${trigger.source.repo}` : trigger.source.projectPath
+    return `GitHub Issue ${src} (${trigger.events.join('/')})`
+  }
   return `指标 ${trigger.metric} ${trigger.op} ${trigger.value}% (${trigger.durationSec}s)`
 }
 

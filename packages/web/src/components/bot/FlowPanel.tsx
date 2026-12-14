@@ -29,6 +29,10 @@ export interface FlowPanelProps {
 function triggerLabel(flow: ScenarioFlow): string {
   if (flow.trigger.kind === 'schedule') return `定时 ${flow.trigger.expr}`
   if (flow.trigger.kind === 'event') return `事件 ${flow.trigger.on}`
+  if (flow.trigger.kind === 'github_issue') {
+    const src = 'owner' in flow.trigger.source ? `${flow.trigger.source.owner}/${flow.trigger.source.repo}` : flow.trigger.source.projectPath
+    return `Issue ${src}`
+  }
   return `指标 ${flow.trigger.metric}${flow.trigger.op}${flow.trigger.value}%`
 }
 

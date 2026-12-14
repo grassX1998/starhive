@@ -4,6 +4,7 @@ import { botIdSchema, botTagSchema, type BotNotifySeverity } from './bot.js'
 import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
 import type { CronJob } from './cron.js'
 import { engineNameSchema } from './engines.js'
+import { taskDeliveryOverrideSchema } from './scmStatus.js'
 
 /**
  * Vibe Flow（Scenario Flow）跨机声明式自动化编排协议。
@@ -29,6 +30,27 @@ export const FLOW_EVENT_TRIGGERS = [
 export type FlowEventTrigger = (typeof FLOW_EVENT_TRIGGERS)[number]
 export const flowEventTriggerSchema = z.enum(FLOW_EVENT_TRIGGERS)
 
+export const GITHUB_ISSUE_EVENTS = ['opened', 'labeled', 'commented', 'assigned'] as const
+export type GitHubIssueEvent = (typeof GITHUB_ISSUE_EVENTS)[number]
+export const githubIssueEventSchema = z.enum(GITHUB_ISSUE_EVENTS)
+
+export const githubIssueTriggerSourceSchema = z.union([
+  z
+    .object({
+      projectPath: filePathSchema,
+      deviceId: nonEmptyStringSchema.max(128).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      accountId: nonEmptyStringSchema.max(128),
+      owner: nonEmptyStringSchema.max(128),
+      repo: nonEmptyStringSchema.max(128),
+    })
+    .strict(),
+])
+export type GitHubIssueTriggerSource = z.infer<typeof githubIssueTriggerSourceSchema>
+
 export const flowTriggerSchema = z.discriminatedUnion('kind', [
   z
     .object({
@@ -53,6 +75,17 @@ export const flowTriggerSchema = z.discriminatedUnion('kind', [
       durationSec: z.number().int().min(10).max(86_400),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal('github_issue'),
+      source: githubIssueTriggerSourceSchema,
+      events: z.array(githubIssueEventSchema).min(1).max(4),
+      labelFilter: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
+      requireMaintainerLabel: z.boolean().optional(),
+      includeComments: z.boolean().optional(),
+      pollIntervalSec: z.number().int().min(60).max(3600).optional(),
+    })
+    .strict(),
 ])
 export type FlowTrigger = z.infer<typeof flowTriggerSchema>
 
@@ -67,12 +100,54 @@ export const flowPreflightGateSchema = z
   .object({
     target: flowPreflightTargetSchema.default('any_scoped_device'),
     requireGitChangesSinceLastRun: z.boolean().optional(),
+    requireDirChangesSinceLastRun: z.boolean().optional(),
+    sessionReview: z.boolean().optional(),
     command: nonEmptyStringSchema.max(1024).optional(),
     commandTriggerOn: z.enum(['non_zero', 'zero']).optional(),
     timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
   })
   .strict()
 export type FlowPreflightGate = z.infer<typeof flowPreflightGateSchema>
+
+export const FLOW_MIN_AUTHOR_TIERS = [
+  'maintainer_only',
+  'contributor_or_above',
+  'any_with_taint',
+] as const
+export type FlowMinAuthorTier = (typeof FLOW_MIN_AUTHOR_TIERS)[number]
+export const flowMinAuthorTierSchema = z.enum(FLOW_MIN_AUTHOR_TIERS)
+
+export const FLOW_TRUST_TIERS = ['T0', 'T1', 'T2'] as const
+export type FlowTrustTier = (typeof FLOW_TRUST_TIERS)[number]
+export const flowTrustTierSchema = z.enum(FLOW_TRUST_TIERS)
+
+export const flowInputGuardSchema = z
+  .object({
+    minAuthorTier: flowMinAuthorTierSchema.default('maintainer_only'),
+    trustedAuthors: z.array(nonEmptyStringSchema.max(64)).max(100).optional(),
+    maxInputChars: z.number().int().min(500).max(64_000).optional(),
+    /** 硬性防绕过：禁止对外部不可信内容自动写入或自动批准。 */
+    allowAutoWriteOnUntrusted: z.literal(false).optional(),
+  })
+  .strict()
+export type FlowInputGuard = z.infer<typeof flowInputGuardSchema>
+
+export const FLOW_APPROVAL_MODES = ['report_only', 'manual', 'auto_if_trusted'] as const
+export type FlowApprovalMode = (typeof FLOW_APPROVAL_MODES)[number]
+export const flowApprovalModeSchema = z.enum(FLOW_APPROVAL_MODES)
+
+export const FLOW_PUBLIC_WRITE_MODES = ['disabled', 'draft_for_approval'] as const
+export type FlowPublicWriteMode = (typeof FLOW_PUBLIC_WRITE_MODES)[number]
+
+export const flowApprovalPolicySchema = z
+  .object({
+    mode: flowApprovalModeSchema.default('manual'),
+    maxAutoDispatchesPerDay: z.number().int().min(1).max(100).optional(),
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    publicWriteMode: z.enum(FLOW_PUBLIC_WRITE_MODES).optional(),
+  })
+  .strict()
+export type FlowApprovalPolicy = z.infer<typeof flowApprovalPolicySchema>
 
 export const flowTargetDeviceOrTagSchema = z.union([
   z
@@ -99,6 +174,8 @@ export const flowStepDispatchTaskSchema = z
     model: nonEmptyStringSchema.max(200).optional(),
     promptTemplate: nonEmptyStringSchema.max(16_000),
     parallel: z.boolean().optional(),
+    awaitCompletion: z.boolean().optional(),
+    autoRecycleWorktree: z.boolean().optional(),
   })
   .strict()
 
@@ -186,7 +263,9 @@ export const scenarioFlowSchema = z
     enabled: z.boolean(),
     trigger: flowTriggerSchema,
     preflight: flowPreflightGateSchema.optional(),
+    inputGuard: flowInputGuardSchema.optional(),
     steps: z.array(flowStepSchema).min(1).max(16),
+    approvalPolicy: flowApprovalPolicySchema.optional(),
     attentionGate: flowAttentionGateSchema.default(DEFAULT_FLOW_ATTENTION_GATE),
     guardrails: flowGuardrailsSchema.default(DEFAULT_FLOW_GUARDRAILS),
     createdBy: z.enum(FLOW_CREATED_BY).default('user'),
@@ -194,6 +273,7 @@ export const scenarioFlowSchema = z
     updatedAt: z.number().int().nonnegative(),
     /** 运行态统计字段（本地持久化，可选同步） */
     lastRunAt: z.number().int().nonnegative().optional(),
+    lastHeadSha: nonEmptyStringSchema.max(128).optional(),
     lastStatus: z.enum(['completed', 'silent', 'skipped', 'notified', 'failed', 'timed_out']).optional(),
     lastSummary: z.string().max(1000).optional(),
     consecutiveFailures: z.number().int().nonnegative().default(0),
@@ -202,6 +282,7 @@ export const scenarioFlowSchema = z
   })
   .strict()
 export type ScenarioFlow = z.infer<typeof scenarioFlowSchema>
+export type UnifiedFlow = ScenarioFlow
 
 export const scenarioFlowUpsertInputSchema = z
   .object({
@@ -211,13 +292,16 @@ export const scenarioFlowUpsertInputSchema = z
     enabled: z.boolean().default(true),
     trigger: flowTriggerSchema,
     preflight: flowPreflightGateSchema.optional(),
+    inputGuard: flowInputGuardSchema.optional(),
     steps: z.array(flowStepSchema).min(1).max(16),
+    approvalPolicy: flowApprovalPolicySchema.optional(),
     attentionGate: flowAttentionGateSchema.optional(),
     guardrails: flowGuardrailsSchema.optional(),
     createdBy: z.enum(FLOW_CREATED_BY).optional(),
   })
   .strict()
 export type ScenarioFlowUpsertInput = z.infer<typeof scenarioFlowUpsertInputSchema>
+export type UnifiedFlowUpsertInput = ScenarioFlowUpsertInput
 
 export const botFlowsRecordSchema = z
   .object({
@@ -268,7 +352,7 @@ export const scenarioFlowRunRecordSchema = z
     runId: nonEmptyStringSchema.max(64),
     flowId: nonEmptyStringSchema.max(64),
     botId: botIdSchema,
-    triggerSource: z.enum(['schedule', 'event', 'metric', 'manual']),
+    triggerSource: z.enum(['schedule', 'event', 'metric', 'manual', 'github_issue']),
     status: z.enum(['running', 'completed', 'silent', 'skipped', 'notified', 'failed', 'timed_out']),
     startedAt: timestampSchema,
     finishedAt: timestampSchema.optional(),
@@ -280,11 +364,17 @@ export const scenarioFlowRunRecordSchema = z
     fingerprint: z.string().max(128).optional(),
     attentionOutcome: z.enum(FLOW_ATTENTION_OUTCOMES).optional(),
     proposalIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
+    autoDispatchedProposalIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
+    trustTier: flowTrustTierSchema.optional(),
+    taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
+    guardBlocks: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
+    downgradedReason: z.string().max(500).optional(),
     summary: z.string().max(2000).optional(),
     error: z.string().max(2000).optional(),
   })
   .strict()
 export type ScenarioFlowRunRecord = z.infer<typeof scenarioFlowRunRecordSchema>
+export type UnifiedFlowRunRecord = ScenarioFlowRunRecord
 
 export const flowRemoteCheckBodySchema = z
   .object({
@@ -392,6 +482,12 @@ export function cronJobToScenarioFlow(
           ...(job.gate.requireGitChangesSinceLastRun !== undefined
             ? { requireGitChangesSinceLastRun: job.gate.requireGitChangesSinceLastRun }
             : {}),
+          ...(job.gate.requireDirChangesSinceLastRun !== undefined
+            ? { requireDirChangesSinceLastRun: job.gate.requireDirChangesSinceLastRun }
+            : {}),
+          ...(job.gate.sessionReview !== undefined
+            ? { sessionReview: job.gate.sessionReview }
+            : {}),
           ...(job.gate.command !== undefined ? { command: job.gate.command } : {}),
           ...(job.gate.commandTriggerOn !== undefined
             ? { commandTriggerOn: job.gate.commandTriggerOn }
@@ -400,6 +496,7 @@ export function cronJobToScenarioFlow(
         }
       : undefined
 
+  const isWorktreeTask = job.action.mode === 'task'
   const step: FlowStep = {
     id: 'step-1',
     kind: 'dispatch_task',
@@ -407,10 +504,21 @@ export function cronJobToScenarioFlow(
       deviceId: hostDeviceId,
       ...(job.scope.kind === 'project' ? { projectPath: job.scope.projectPath } : {}),
     },
-    mode: job.action.mode === 'task' ? 'worktree_task' : 'readonly_scout',
+    mode: isWorktreeTask ? 'worktree_task' : 'readonly_scout',
     engine: job.action.engine,
     ...(job.action.model !== undefined ? { model: job.action.model } : {}),
     promptTemplate: job.action.promptTemplate,
+    awaitCompletion: true,
+    ...(!isWorktreeTask ? { autoRecycleWorktree: true } : {}),
+  }
+
+  const approvalPolicy: FlowApprovalPolicy = {
+    mode:
+      job.action.mode === 'report_only'
+        ? 'report_only'
+        : job.action.mode === 'task'
+          ? 'auto_if_trusted'
+          : 'manual',
   }
 
   const notifyWhen: FlowNotifyWhen =
@@ -432,6 +540,7 @@ export function cronJobToScenarioFlow(
     trigger,
     ...(preflight !== undefined ? { preflight } : {}),
     steps: [step],
+    approvalPolicy,
     attentionGate: {
       notifyWhen,
       minSeverity: 'medium',
@@ -447,6 +556,7 @@ export function cronJobToScenarioFlow(
     version: 1,
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : Date.now(),
     ...(lastRunMs !== undefined && Number.isFinite(lastRunMs) ? { lastRunAt: lastRunMs } : {}),
+    ...(job.lastHeadSha !== undefined ? { lastHeadSha: job.lastHeadSha } : {}),
     ...(job.lastSummary !== undefined ? { lastSummary: job.lastSummary } : {}),
     consecutiveFailures: job.consecutiveFailures ?? 0,
     ...(job.pausedReason !== undefined ? { pausedReason: job.pausedReason } : {}),

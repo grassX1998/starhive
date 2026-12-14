@@ -4,12 +4,14 @@ import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { CronScheduler } from '../cron/scheduler.js'
+import { waitForTaskCompletion } from '../cron/scoutRunner.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import type { GitManager } from '../git/runner.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -70,7 +72,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     selfDeviceId: input.selfDeviceId,
     hostname: input.hostname,
     registry,
-    getLocalTaskBridge: () => null,
+    getLocalTaskBridge: () => input.getDeviceHostAgent()?.getTaskBridge() ?? null,
     getPeerPool: input.getPeerPool,
     getDeviceHostAgent: input.getDeviceHostAgent,
     publishBotEvent: (botId: string, event: HostAgentStreamEvent) =>
@@ -181,6 +183,15 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     brokerRoot: input.root,
     getBotStateDir: botId => manager.store.dirFor(botId),
     workspace: input.workspace,
+    onFlowsChanged: (botId, flows) => {
+      const bot = registry.getBot(botId)
+      if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) return
+      try {
+        manager.getOrCreateRuntime(botId).broadcastFlowsChanged(flows)
+      } catch {
+        // Bot 运行时暂未就绪时忽略广播
+      }
+    },
   })
   const flowEngine = new ScenarioFlowEngine({
     selfDeviceId: input.selfDeviceId,
@@ -194,8 +205,92 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         .filter(m => !m.revoked)
         .map(m => m.deviceId),
     listDeviceProjects: deviceId =>
-      deviceId === input.selfDeviceId ? listManaged() : [],
+      deviceId === input.selfDeviceId
+        ? listManaged()
+        : input.getDeviceHostAgent()?.remote.cluster.getCachedDeviceProjects(deviceId) ?? [],
     dispatchTask: taskInput => manager.dispatchTask(taskInput),
+    waitForTaskCompletion: async ({ deviceId, chatId, timeoutMs, signal }) => {
+      if (deviceId !== input.selfDeviceId) {
+        return { finalAssistantText: '', timedOut: false, aborted: false }
+      }
+      return waitForTaskCompletion({
+        brokerRoot: input.root,
+        chatId,
+        timeoutMs,
+        signal,
+      })
+    },
+    onProposals: async ({ bot, flow, proposals }) => {
+      const runtime = manager.getOrCreateRuntime(bot.id)
+      const created: Array<{ proposalId: string; projectPath?: string }> = []
+      for (const p of proposals) {
+        const scope =
+          p.projectPath !== undefined
+            ? ({ kind: 'project', projectPath: p.projectPath } as const)
+            : DEVICE_HOST_SCOPE
+        const saved = runtime.createProposal({
+          scope,
+          title: p.title,
+          category: p.category,
+          severity: p.severity,
+          fingerprint: p.fingerprint,
+          summary: p.summary,
+          context: p.context,
+          proposedPlan: p.proposedPlan,
+          affectedFiles: p.affectedFiles,
+          ...(p.verificationPlan !== undefined ? { verificationPlan: p.verificationPlan } : {}),
+          ...(p.suggestedEngine !== undefined ? { suggestedEngine: p.suggestedEngine } : {}),
+          sourceCronJobId: flow.id,
+          ...(p.sourceChatId !== undefined ? { sourceScoutChatId: p.sourceChatId } : {}),
+          ...(p.occurrenceCount !== undefined ? { occurrenceCount: p.occurrenceCount } : {}),
+          ...(p.evidenceRefs !== undefined ? { evidenceRefs: p.evidenceRefs } : {}),
+          ...(p.applyAction !== undefined ? { applyAction: p.applyAction } : {}),
+        })
+        if (saved !== null) {
+          created.push({
+            proposalId: saved.id,
+            ...(p.projectPath !== undefined ? { projectPath: p.projectPath } : {}),
+          })
+        }
+      }
+      return created
+    },
+    autoApproveProposal: async ({ bot, proposalId }) => {
+      const runtime = manager.getOrCreateRuntime(bot.id)
+      const res = await runtime.approveProposal({
+        scope: DEVICE_HOST_SCOPE,
+        proposalId,
+        userNote: 'Unified Flow auto_if_trusted 自动批准',
+      })
+      return { ...(res.taskChatId !== undefined ? { taskChatId: res.taskChatId } : {}) }
+    },
+    onNotify: ({ bot, flow, run }) => {
+      try {
+        const runtime = manager.getOrCreateRuntime(bot.id)
+        runtime.publishControlEvent({
+          scope: DEVICE_HOST_SCOPE,
+          source: run.status === 'failed' || run.status === 'timed_out' ? 'cron.failed' : 'cron.reported',
+          summary: run.summary ?? `Flow「${flow.name}」执行结束（${run.status}）`,
+          dedupeKey: `flow:${flow.id}:${run.runId}`,
+          at: run.finishedAt ?? new Date().toISOString(),
+        })
+      } catch {
+        // 忽略暂未就绪的 Bot 运行时
+      }
+    },
+    onSilentDigest: ({ bot, flow, run }) => {
+      try {
+        const runtime = manager.getOrCreateRuntime(bot.id)
+        runtime.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at: run.finishedAt ?? new Date().toISOString(),
+          kind: 'cron',
+          refId: flow.id,
+          line: `[Flow 静默] ${flow.name}: ${(run.summary ?? run.status).slice(0, 200)}`,
+        })
+      } catch {
+        // 忽略暂未就绪的 Bot 运行时
+      }
+    },
     runRemoteCheck: async (deviceId, payload) => {
       const pool = input.getPeerPool()
       if (pool === null) throw new Error('peer pool is unavailable for flow.remoteCheck')

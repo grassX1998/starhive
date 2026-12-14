@@ -25,11 +25,14 @@ import type { WorkspaceRuntime } from '../workspace/runtime.js'
 
 interface FlowLocalStats {
   lastRunAt?: number
+  lastHeadSha?: string
   lastStatus?: ScenarioFlow['lastStatus']
   lastSummary?: string
   consecutiveFailures: number
   pausedReason?: string
   silentCount: number
+  autoDispatchDay?: string
+  autoDispatchCount?: number
 }
 
 function generateFlowId(): string {
@@ -51,6 +54,7 @@ export class ScenarioFlowStore {
       brokerRoot: string
       getBotStateDir: (botId: string) => string
       workspace?: WorkspaceRuntime | null
+      onFlowsChanged?: (botId: string, flows: ScenarioFlow[]) => void
       now?: () => number
     },
   ) {
@@ -128,6 +132,7 @@ export class ScenarioFlowStore {
     if (ws !== undefined && ws !== null && ws.isTrusted) {
       await ws.putConfig(botFlowsNs2Key(botId), record)
     }
+    this.deps.onFlowsChanged?.(botId, this.listFlows(botId))
   }
 
   listFlows(botId: string): ScenarioFlow[] {
@@ -139,6 +144,7 @@ export class ScenarioFlowStore {
       return {
         ...flow,
         ...(st.lastRunAt !== undefined ? { lastRunAt: st.lastRunAt } : {}),
+        ...(st.lastHeadSha !== undefined ? { lastHeadSha: st.lastHeadSha } : {}),
         ...(st.lastStatus !== undefined ? { lastStatus: st.lastStatus } : {}),
         ...(st.lastSummary !== undefined ? { lastSummary: st.lastSummary } : {}),
         consecutiveFailures: st.consecutiveFailures,
@@ -167,7 +173,9 @@ export class ScenarioFlowStore {
       enabled: input.enabled,
       trigger: input.trigger,
       ...(input.preflight !== undefined ? { preflight: input.preflight } : {}),
+      ...(input.inputGuard !== undefined ? { inputGuard: input.inputGuard } : {}),
       steps: input.steps,
+      ...(input.approvalPolicy !== undefined ? { approvalPolicy: input.approvalPolicy } : {}),
       attentionGate: input.attentionGate ?? prev?.attentionGate ?? DEFAULT_FLOW_ATTENTION_GATE,
       guardrails: input.guardrails ?? prev?.guardrails ?? DEFAULT_FLOW_GUARDRAILS,
       createdBy: input.createdBy ?? prev?.createdBy ?? 'user',
@@ -226,6 +234,7 @@ export class ScenarioFlowStore {
     patch: {
       status: NonNullable<ScenarioFlow['lastStatus']>
       summary?: string
+      headSha?: string
       failed: boolean
       silent: boolean
       pausedReason?: string
@@ -236,8 +245,11 @@ export class ScenarioFlowStore {
       consecutiveFailures: 0,
       silentCount: 0,
     }
+    const nextHeadSha = patch.headSha ?? cur.lastHeadSha
     statsMap[flowId] = {
+      ...cur,
       lastRunAt: this.now(),
+      ...(nextHeadSha !== undefined ? { lastHeadSha: nextHeadSha } : {}),
       lastStatus: patch.status,
       ...(patch.summary !== undefined ? { lastSummary: patch.summary.slice(0, 1000) } : {}),
       consecutiveFailures: patch.failed ? cur.consecutiveFailures + 1 : 0,
@@ -245,6 +257,29 @@ export class ScenarioFlowStore {
       silentCount: patch.silent ? cur.silentCount + 1 : cur.silentCount,
     }
     this.writeLocalStatsMap(botId, statsMap)
+  }
+
+  getAutoDispatchCountToday(botId: string, flowId: string, dayKey: string): number {
+    const st = this.readLocalStatsMap(botId)[flowId]
+    if (st === undefined || st.autoDispatchDay !== dayKey) return 0
+    return st.autoDispatchCount ?? 0
+  }
+
+  incrementAutoDispatchCount(botId: string, flowId: string, dayKey: string, delta = 1): number {
+    const statsMap = this.readLocalStatsMap(botId)
+    const cur: FlowLocalStats = statsMap[flowId] ?? {
+      consecutiveFailures: 0,
+      silentCount: 0,
+    }
+    const base = cur.autoDispatchDay === dayKey ? (cur.autoDispatchCount ?? 0) : 0
+    const next = base + Math.max(0, delta)
+    statsMap[flowId] = {
+      ...cur,
+      autoDispatchDay: dayKey,
+      autoDispatchCount: next,
+    }
+    this.writeLocalStatsMap(botId, statsMap)
+    return next
   }
 
   appendRun(botId: string, run: ScenarioFlowRunRecord): void {
@@ -313,3 +348,5 @@ export class ScenarioFlowStore {
     }
   }
 }
+
+export { ScenarioFlowStore as UnifiedFlowStore }
