@@ -1,12 +1,18 @@
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { describe, expect, it } from 'vitest'
 
 import type { HostAgentStateBoard } from '@starhive/protocol'
 
 import { collectSessionTelemetry } from '../sessionReview/collector.js'
 import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
+import { buildDeviceHostSummary } from './managerHelpers.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import {
+  isZeroCacheDegraded,
+  readTranscriptTailPage,
   updateHostCacheDiagnostics,
   type ArchiveDigestRecord,
 } from './storeHelpers.js'
@@ -186,5 +192,93 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       .filter(e => e.kind === 'system_event' && e.source === 'host.zero_cache_alert')
     expect(alertEntries).toHaveLength(1)
     expect(emitted.some(e => e.type === 'entry_appended')).toBe(true)
+  })
+
+  it('exposes low-noise cacheDiagnostics in HostAgentSummary across degraded and recovered states', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T03:00:00.000Z')
+    const deps = {
+      store,
+      proposals: { list: () => [] } as unknown as Parameters<typeof buildDeviceHostSummary>[0]['proposals'],
+      taskBridge: {} as unknown as Parameters<typeof buildDeviceHostSummary>[0]['taskBridge'],
+      buildStateBoard: async () => makeBoard(),
+      resolveLlmRoute: () => ({ ok: false as const, reason: 'none' }),
+      getTurnState: () => 'idle' as const,
+    }
+    expect((await buildDeviceHostSummary(deps, meta)).cacheDiagnostics).toBeUndefined()
+
+    for (let i = 1; i <= 3; i += 1) {
+      store.recordCacheUsage(DEVICE_HOST_ID, {
+        inputTokens: 10_000,
+        cacheReadTokens: 0,
+        routeProtocol: 'anthropic-messages',
+        at: `2026-12-11T03:0${i}:00.000Z`,
+      })
+    }
+    expect(isZeroCacheDegraded(store.readCacheDiagnostics(DEVICE_HOST_ID))).toBe(true)
+    expect((await buildDeviceHostSummary(deps, meta)).cacheDiagnostics).toEqual({
+      hitRatePct: 0,
+      consecutiveZeroCacheTurns: 3,
+      zeroCacheDegraded: true,
+      zeroCacheAlertCount: 1,
+    })
+
+    // 恢复缓存命中后自动解除降级态并更新命中率
+    store.recordCacheUsage(DEVICE_HOST_ID, {
+      inputTokens: 10_000,
+      cacheReadTokens: 8_000,
+      routeProtocol: 'anthropic-messages',
+      at: '2026-12-11T03:04:00.000Z',
+    })
+    expect((await buildDeviceHostSummary(deps, meta)).cacheDiagnostics).toEqual({
+      hitRatePct: 20,
+      consecutiveZeroCacheTurns: 0,
+      zeroCacheDegraded: false,
+      zeroCacheAlertCount: 1,
+    })
+  })
+
+  it('reads transcript tail pages identically to full-file parsing across chunk boundaries, UTF-8 text, and corrupt lines', () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T04:00:00.000Z')
+    for (let i = 1; i <= 25; i += 1) {
+      const at = `2026-12-11T04:${String(i).padStart(2, '0')}:00.000Z`
+      const text = `第${i}条多字节中文测试内容🚀：${'校验尾部逆向分块读取一致性'.repeat(8)}`
+      store.appendTranscriptEntry(
+        meta,
+        i % 2 === 1
+          ? { at, kind: 'user', text }
+          : { at, kind: 'assistant', text, origin: 'user' },
+      )
+    }
+    const transcriptFile = join(store.dirFor(DEVICE_HOST_ID), 'transcript.jsonl')
+    appendFileSync(transcriptFile, '\n{broken-json-line\n{"seq":999,"kind":"unknown"}\n\n', 'utf8')
+
+    const all = store.readAllTranscript(DEVICE_HOST_ID)
+    expect(all).toHaveLength(25)
+
+    // 强制极小 chunkBytes=1024 验证跨多块拼接与 UTF-8 边界安全
+    expect(readTranscriptTailPage(transcriptFile, 1, undefined, 1024)).toEqual({
+      entries: all.slice(-1),
+      hasMore: true,
+    })
+    expect(readTranscriptTailPage(transcriptFile, 25, undefined, 1024)).toEqual({
+      entries: all,
+      hasMore: false,
+    })
+    expect(readTranscriptTailPage(transcriptFile, 4, 10, 1024)).toEqual({
+      entries: all.slice(5, 9),
+      hasMore: true,
+    })
+    expect(store.readTranscriptPage(DEVICE_HOST_ID, { limit: 1 })).toEqual({
+      entries: all.slice(-1),
+      hasMore: true,
+    })
+    expect(store.readTranscriptPage(DEVICE_HOST_ID, { beforeSeq: 6, limit: 10 })).toEqual({
+      entries: all.slice(0, 5),
+      hasMore: false,
+    })
   })
 })
