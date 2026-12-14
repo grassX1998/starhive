@@ -18,6 +18,10 @@ export interface ImportWizardProps {
   config: AgentConfig
   expectedRev: number
   canWrite: boolean
+  /** 从 EmptyState 一键导入检测到缺密钥时，直接预填扫描结果并停留在第 3 步补填密钥。 */
+  initialStep?: number
+  initialScan?: ImportScan
+  initialSourceId?: string
   onClose: () => void
   onImported: (options: { focus: 'providers' }) => void
   onToast: (message: string) => void
@@ -139,17 +143,29 @@ function secretPrompts(scan: ImportScan, config: AgentConfig): SecretPrompt[] {
   return prompts
 }
 
+function defaultPickForScan(scan: ImportScan, config: AgentConfig, selectAll: boolean): Record<string, boolean> {
+  const next: Record<string, boolean> = {}
+  for (const group of buildGroups(scan, config)) {
+    for (const row of group.rows) next[row.key] = selectAll ? true : !row.existing
+  }
+  return next
+}
+
 export function ImportWizard(props: ImportWizardProps): ReactNode {
   const online = useMemo(
     () => props.devices.filter(device => device.status === 'online'),
     [props.devices],
   )
-  const [step, setStep] = useState(1)
-  const [sourceId, setSourceId] = useState<string | undefined>(online[0]?.deviceId)
+  const [step, setStep] = useState(() => (props.initialScan !== undefined ? (props.initialStep ?? 3) : 1))
+  const [sourceId, setSourceId] = useState<string | undefined>(
+    () => props.initialSourceId ?? online[0]?.deviceId,
+  )
   const [scanning, setScanning] = useState(false)
-  const [scan, setScan] = useState<ImportScan | undefined>(undefined)
+  const [scan, setScan] = useState<ImportScan | undefined>(props.initialScan)
   const [empty, setEmpty] = useState(false)
-  const [pick, setPick] = useState<Record<string, boolean>>({})
+  const [pick, setPick] = useState<Record<string, boolean>>(() =>
+    props.initialScan !== undefined ? defaultPickForScan(props.initialScan, props.config, true) : {},
+  )
   const [secretValues, setSecretValues] = useState<Record<string, string>>({})
   const [secretDraft, setSecretDraft] = useState<Record<string, string>>({})
   const [target, setTarget] = useState<'global' | string>('global')

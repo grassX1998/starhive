@@ -32,6 +32,7 @@ const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 function createMockConnection(overrides?: {
   proposals?: HostProposal[]
   entries?: HostAgentTranscriptEntry[]
+  estimatedTokens?: number
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
@@ -57,7 +58,7 @@ function createMockConnection(overrides?: {
           pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
           compression: {
-            estimatedTokens: 1200,
+            estimatedTokens: overrides?.estimatedTokens ?? 1200,
             softBudgetTokens: 14000,
             hardBudgetTokens: 24000,
             compressedSpans: 0,
@@ -1372,5 +1373,32 @@ describe('HostAgentView', () => {
       ),
     )
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('已共享主目录并派发执行任务 task-shared-2'))
+  })
+
+  it('上下文占用 >=80% 展示可关闭轻提示条并支持一键压缩，且弹窗不再暴露 DCP 缩写', async () => {
+    const mock = createMockConnection({ estimatedTokens: 20_400 })
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={{ kind: 'device' }}
+        title="dev-box"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    const banner = await screen.findByTestId('host-context-warning-banner')
+    expect(banner.textContent).toContain('85%')
+
+    fireEvent.click(screen.getByRole('button', { name: '上下文占用与压缩' }))
+    expect(screen.getByText('上下文容量')).toBeInTheDocument()
+    expect(screen.queryByText(/DCP/)).toBeNull()
+
+    fireEvent.click(screen.getByTestId('host-context-warning-compress'))
+    await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByTestId('host-context-warning-banner')).toBeNull())
   })
 })

@@ -285,6 +285,11 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     [appendResolved, props.onApproveProposal, showFeedback],
   )
 
+  const focusedEntry: DecisionDeckPendingEntry | undefined =
+    !collapsed && effectiveTab === 'pending' && pendingCount > 0 && (layout === 'single' || pendingCount === 1)
+      ? pendingItems[safeSingleIdx]
+      : undefined
+
   const triggerCardReject = useCallback((cardId: string): void => {
     rejectSeqRef.current += 1
     setRejectTrigger({ id: cardId, seq: rejectSeqRef.current })
@@ -312,7 +317,6 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     layout === 'single' && pendingCount > 1
       ? [pendingItems[safeSingleIdx]!]
       : pendingItems
-
   const renderPendingEntry = (entry: DecisionDeckPendingEntry): ReactNode => {
     if (entry.kind === 'decision') {
       const item = entry.item
@@ -327,6 +331,8 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           inDeck
           {...(props.wide !== undefined ? { wide: props.wide } : {})}
           highlighted={highlightedKey === dKey}
+          hotkeyActive={focusedEntry?.id === cardId}
+          hasMultiple={pendingCount > 1 && layout === 'single'}
           {...(rejectTrigger?.id === cardId ? { triggerRejectSeq: rejectTrigger.seq } : {})}
           {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
           {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
@@ -344,29 +350,16 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
                   : await props.onAnswerQuestion(item.chatId, item.requestId, answers)
               if (ok) {
                 const count = Object.keys(answers).length
-                const flatSummary = Object.values(answers)
-                  .flat()
-                  .join(' / ')
-                  .slice(0, 120)
+                const flatSummary = Object.values(answers).flat().join(' / ').slice(0, 120)
                 appendResolved({
-                  id: cardId,
-                  kind: 'question',
-                  title: item.taskTitle,
-                  summary: item.summary,
-                  chatId: item.chatId,
-                  projectPath: item.projectPath,
+                  id: cardId, kind: 'question', title: item.taskTitle, summary: item.summary,
+                  chatId: item.chatId, projectPath: item.projectPath,
                   ...(item.branch !== undefined ? { branch: item.branch } : {}),
                   source: 'host',
-                  resolutionText: flatSummary
-                    ? `已回答：${flatSummary}`
-                    : `已提交 ${count} 项回答`,
+                  resolutionText: flatSummary ? `已回答：${flatSummary}` : `已提交 ${count} 项回答`,
                   resolvedAt: new Date().toISOString(),
                 })
-                showFeedback(
-                  count > 1
-                    ? `已将 ${count} 项回答直接转发至「${item.taskTitle}」`
-                    : `已将回答转发至「${item.taskTitle}」`,
-                )
+                showFeedback(count > 1 ? `已将 ${count} 项回答直接转发至「${item.taskTitle}」` : `已将回答转发至「${item.taskTitle}」`)
               } else {
                 localHandledRef.current.delete(dKey)
               }
@@ -384,16 +377,10 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
                   : await props.onCancelQuestion(item.chatId, item.requestId)
               if (ok) {
                 appendResolved({
-                  id: cardId,
-                  kind: 'question',
-                  title: item.taskTitle,
-                  summary: item.summary,
-                  chatId: item.chatId,
-                  projectPath: item.projectPath,
+                  id: cardId, kind: 'question', title: item.taskTitle, summary: item.summary,
+                  chatId: item.chatId, projectPath: item.projectPath,
                   ...(item.branch !== undefined ? { branch: item.branch } : {}),
-                  source: 'host',
-                  resolutionText: '已跳过该提问',
-                  resolvedAt: new Date().toISOString(),
+                  source: 'host', resolutionText: '已跳过该提问', resolvedAt: new Date().toISOString(),
                 })
                 showFeedback(`已跳过「${item.taskTitle}」的提问`)
               } else {

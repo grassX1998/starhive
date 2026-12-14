@@ -27,6 +27,8 @@ function normalizePath(p: string): string {
 export interface PendingConfirmationsStripProps {
   confirmations: readonly HostAgentTaskConfirmation[]
   decisions?: readonly HostAgentPendingDecision[]
+  /** 当同屏已有 DecisionDeck 承载待拍板决策时，收敛重复展示，仅渲染非决策类待确认汇报。 */
+  hideDecisions?: boolean
   tasks?: readonly HostAgentTaskDigest[]
   focusedProjectPath?: string | null
   disabled?: boolean

@@ -39,7 +39,7 @@ export interface WorktreeOpsDeps {
   worktreesDir: string
   writeTimeoutMs: number
   fetchTimeoutMs: number
-  resolveRoot: (input: string) => string
+  resolveRoot: (input: string, opts?: { forbidAncestors?: boolean }) => Promise<string>
   resolveRepoTopLevel: (root: string) => Promise<string>
   resolveRepoLockKey: (root: string) => Promise<string>
   serialize: <T>(root: string, task: () => Promise<T>) => Promise<T>
@@ -101,7 +101,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
   async function worktreeList(
     input: BrokerReqBody<'git.worktreeList'>,
   ): Promise<BrokerResBody<'git.worktreeList'>> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     if (worktreeListZSupported) {
       const check = await deps.execGitWithStatus(root, ['worktree', 'list', '--porcelain', '-z'])
       if (check.exitCode === 0) {
@@ -130,7 +130,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
       throw new GitError('BAD_REQUEST', `非法目标分支名：${branch}`)
     }
 
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
     const lockKey = await deps.resolveRepoLockKey(repoRoot)
 
@@ -381,9 +381,9 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
   }
 
   async function worktreeRemove(input: BrokerReqBody<'git.worktreeRemove'>): Promise<void> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     const repoRoot = await deps.resolveRepoTopLevel(root)
-    const targetPath = deps.resolveRoot(input.path)
+    const targetPath = await deps.resolveRoot(input.path, { forbidAncestors: true })
 
     const { worktrees } = await worktreeList({ root: repoRoot })
     const [realTargetPath, realRepoRoot] = await Promise.all([
@@ -452,7 +452,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
   async function branchRename(
     input: BrokerReqBody<'git.branchRename'>,
   ): Promise<BrokerResBody<'git.branchRename'>> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     if (!isValidGitRefName(input.oldBranch) || !isValidGitRefName(input.newBranch)) {
       throw new GitError('BAD_REQUEST', '非法分支名')
     }
@@ -466,7 +466,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
   }
 
   async function branchDelete(input: BrokerReqBody<'git.branchDelete'>): Promise<void> {
-    const root = deps.resolveRoot(input.root)
+    const root = await deps.resolveRoot(input.root)
     if (!isValidGitRefName(input.branch)) {
       throw new GitError('BAD_REQUEST', `非法分支名：${input.branch}`)
     }

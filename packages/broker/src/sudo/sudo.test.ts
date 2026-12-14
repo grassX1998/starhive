@@ -140,6 +140,46 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(okSibling.allowed).toBe(true)
   })
 
+  it('rejects accessing starhive-net and starhive-hub sensitive roots via path, ~/, or symlink', () => {
+    const fakeHome = makeTempRoot()
+    const brokerRoot = join(fakeHome, 'custom-broker')
+    const netDir = join(fakeHome, '.local', 'share', 'starhive-net')
+    const hubDir = join(fakeHome, '.config', 'starhive-hub')
+    const workDir = join(fakeHome, 'work')
+    mkdirSync(netDir, { recursive: true })
+    mkdirSync(hubDir, { recursive: true })
+    mkdirSync(workDir, { recursive: true })
+    const netLink = join(workDir, 'net-link')
+    const hubLink = join(workDir, 'hub-link')
+    symlinkSync(netDir, netLink)
+    symlinkSync(hubDir, hubLink)
+
+    const policy = { enabled: true, allowRemote: true }
+    const blocked: Array<{ name: string; req: Parameters<typeof evaluateSudoPolicy>[1] }> = [
+      { name: 'starhive-net absolute', req: { argv: ['cat', join(netDir, 'secret.key')] } },
+      { name: 'starhive-net tilde', req: { argv: ['cat', '~/.local/share/starhive-net/secret.key'] } },
+      { name: 'starhive-net symlink', req: { argv: ['cat', join(netLink, 'secret.key')] } },
+      { name: 'starhive-net cwd', req: { argv: ['ls'], cwd: netDir } },
+      { name: 'starhive-hub absolute', req: { argv: ['cat', join(hubDir, 'token.json')] } },
+      { name: 'starhive-hub tilde', req: { argv: ['cat', '~/.config/starhive-hub/token.json'] } },
+      { name: 'starhive-hub symlink', req: { argv: ['cat', join(hubLink, 'token.json')] } },
+      { name: 'starhive-hub shell cd', req: { shell: `cd "${hubDir}" && ls` } },
+    ]
+    for (const c of blocked) {
+      const res = evaluateSudoPolicy(policy, c.req, false, brokerRoot, fakeHome)
+      expect(res.allowed, c.name).toBe(false)
+    }
+
+    const okSibling = evaluateSudoPolicy(
+      policy,
+      { argv: ['cat', join(fakeHome, '.local', 'share', 'starhive-net-other', 'ok.txt')] },
+      false,
+      brokerRoot,
+      fakeHome,
+    )
+    expect(okSibling.allowed).toBe(true)
+  })
+
   it('hardens sudod socket directory to 0700, socket to 0600, and rejects unauthorized peer UID', async () => {
     const root = makeTempRoot()
     const sockDir = join(root, 'sudod-run')

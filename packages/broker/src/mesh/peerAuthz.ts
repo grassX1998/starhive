@@ -256,6 +256,17 @@ export function verifyAuthorizedBotLateralCaller(input: {
     return { allowed: true, bot }
   }
 
+  if (
+    op === 'hostAgent.remote.delegate' &&
+    !workspace.isTrustedRole(peerDeviceId) &&
+    workspace.isTrustedRole(selfDeviceId)
+  ) {
+    return {
+      allowed: false,
+      reason: `禁止 untrusted 节点托管 Bot "${callerBotId}" 通过 hostAgent.remote.delegate 委派给受信任节点 "${selfDeviceId}"`,
+    }
+  }
+
   const tags = readSignedBotTags(workspace)
   const inScope = isTargetAllowedForBot(
     bot,

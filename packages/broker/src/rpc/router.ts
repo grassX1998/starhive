@@ -507,25 +507,25 @@ export async function dispatchBrokerRequest(
     case 'agentConfig.apply': {
       ctx.requireFeature('agentConfig.v1')
       const agentConfig = ctx.requireAgentConfig()
-      const appliedBody = projectAgentConfigApplyForNegotiated(
-        frame.body,
-        ctx.negotiated,
-        ctx.hasFeature,
-      )
+      const appliedBody = projectAgentConfigApplyForNegotiated(frame.body, ctx.negotiated, ctx.hasFeature)
       // ACK 先回，实际应用（含 blob 拉取与渲染）在后台完成，结果经 applied 事件上报。
       setImmediate(() => {
         void agentConfig
           .apply(appliedBody)
           .then(applied => {
-            if (applied.ok) {
-              ctx.chat?.onAgentConfigApplied()
-            }
-            if (ctx.hasFeature('agentConfig.v1')) {
-              ctx.sendEvent('agentConfig.applied', applied)
-            }
+            if (applied.ok) ctx.chat?.onAgentConfigApplied()
+            if (ctx.hasFeature('agentConfig.v1')) ctx.sendEvent('agentConfig.applied', applied)
           })
           .catch((error: unknown) => {
-            ctx.logger.warn(`agent config apply failed: ${(error as Error).message}`)
+            const raw = error instanceof Error ? error.message : String(error)
+            const message = raw.trim().length > 0 ? raw.slice(0, 500) : 'agent config apply failed'
+            ctx.logger.warn(`agent config apply failed: ${message}`)
+            if (ctx.hasFeature('agentConfig.v1')) {
+              ctx.sendEvent('agentConfig.applied', {
+                deliveryId: appliedBody.deliveryId, rev: appliedBody.config.rev,
+                ok: false, error: { kind: 'internal', message },
+              })
+            }
           })
       })
       return {}

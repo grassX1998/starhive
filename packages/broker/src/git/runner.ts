@@ -18,9 +18,14 @@ import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { expandHome } from '../shared/paths.js'
 import {
+  assertPathAllowed as assertSensitivePathAllowed,
+  defaultSensitiveRoots,
+} from '../shared/sensitivePaths.js'
+import {
   resolveEffectiveBaseRef,
   resolveRefSha as resolveCommitRefSha,
   runBranchMergeCheck,
+  runDiffBranch,
   runDiffPatch,
 } from './baseRef.js'
 import {
@@ -39,8 +44,6 @@ import type { ResolvedGitAuth } from './gitAuth.js'
 import {
   BRANCH_REF_FORMAT,
   parseBranches,
-  parseDiffBranchCommits,
-  parseDiffBranchFiles,
   parseStatus,
 } from './parser.js'
 import { createGitRemoteOps } from './remoteOps.js'
@@ -78,6 +81,8 @@ export interface GitManagerOptions {
   env?: NodeJS.ProcessEnv
   /** `~` 与相对 root 的展开目标。 */
   home?: string
+  /** 额外禁止 `git.*` 访问的敏感根目录（如 `<broker-root>/state`）。 */
+  deniedRoots?: readonly string[]
   logger?: Logger
   /** 只读命令超时，默认 15s。 */
   readTimeoutMs?: number
@@ -167,6 +172,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   const locateTimeoutMs = Math.max(1, Math.trunc(options.locateTimeoutMs ?? DEFAULT_LOCATE_TIMEOUT_MS))
   const platform = options.platform ?? process.platform
   const worktreesDir = options.worktreesDir ?? join(home, '.starhive-worktrees')
+  const deniedRoots = defaultSensitiveRoots(home, options.deniedRoots)
   const fetchTimeoutMs = 60_000
 
   let locatedGit: LocatedGit | null = null
@@ -267,47 +273,62 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     })
   }
 
-  function resolveRoot(input: string): string {
+  async function assertGitPathAllowed(target: string, opts?: { forbidAncestors?: boolean }): Promise<void> {
+    await assertSensitivePathAllowed(target, deniedRoots, {
+      ...(opts?.forbidAncestors === true ? { forbidAncestors: true } : {}),
+      createError: message => new GitError('UNAUTHORIZED', message),
+      insideMessage: '禁止通过 Git 访问受保护的系统敏感目录',
+      ancestorMessage: '禁止对包含受保护系统敏感目录的祖先目录执行 Git 操作',
+    })
+  }
+
+  async function resolveRoot(input: string, opts?: { forbidAncestors?: boolean }): Promise<string> {
     const expanded = expandHome(input, home)
-    return isAbsolute(expanded) ? resolve(expanded) : resolve(home, expanded)
+    const resolved = isAbsolute(expanded) ? resolve(expanded) : resolve(home, expanded)
+    await assertGitPathAllowed(resolved, opts)
+    return resolved
   }
 
-  async function readStatus(
-    root: string,
-    untrackedMode: 'all' | 'normal',
-  ): Promise<BrokerResBody<'git.status'>> {
-    const untrackedArg = untrackedMode === 'normal' ? '--untracked-files=normal' : '-uall'
-    const output = await runRead(root, ['status', '--porcelain=v1', '-z', '-b', untrackedArg])
-    const parsed = parseStatus(output)
-    try {
-      await options.onBranchChanged?.(root, parsed.branch)
-    } catch {
-      // ignore observer error
-    }
-    return parsed
+  async function normalizeAndGuardPaths(root: string, rawPaths: readonly string[], forbidAncestors = false): Promise<string[]> {
+    const paths = rawPaths.map(path => normalizeGitPath(root, path))
+    for (const relPath of paths) await assertGitPathAllowed(join(root, relPath), { forbidAncestors })
+    return paths
   }
 
-  async function status(input: BrokerReqBody<'git.status'>): Promise<BrokerResBody<'git.status'>> {
-    return readStatus(resolveRoot(input.root), 'all')
-  }
-
-  async function syncBranch(inputRoot: string): Promise<string | null> {
-    const root = resolveRoot(inputRoot)
-    const check = await execGitWithStatus(root, ['symbolic-ref', '--short', '-q', 'HEAD'])
-    const branch = check.exitCode === 0 ? check.stdout.toString('utf8').trim() || null : null
+  async function notifyBranchChanged(root: string, branch: string | null): Promise<void> {
     try {
       await options.onBranchChanged?.(root, branch)
     } catch {
       // ignore observer error
     }
+  }
+
+  async function readStatus(root: string, untrackedMode: 'all' | 'normal'): Promise<BrokerResBody<'git.status'>> {
+    const untrackedArg = untrackedMode === 'normal' ? '--untracked-files=normal' : '-uall'
+    const output = await runRead(root, ['status', '--porcelain=v1', '-z', '-b', untrackedArg])
+    const parsed = parseStatus(output)
+    await notifyBranchChanged(root, parsed.branch)
+    return parsed
+  }
+
+  async function status(input: BrokerReqBody<'git.status'>): Promise<BrokerResBody<'git.status'>> {
+    return readStatus(await resolveRoot(input.root), 'all')
+  }
+
+  async function syncBranch(inputRoot: string): Promise<string | null> {
+    const root = await resolveRoot(inputRoot)
+    const check = await execGitWithStatus(root, ['symbolic-ref', '--short', '-q', 'HEAD'])
+    const branch = check.exitCode === 0 ? check.stdout.toString('utf8').trim() || null : null
+    await notifyBranchChanged(root, branch)
     return branch
   }
 
   async function diffBase(
     input: BrokerReqBody<'git.diffBase'>,
   ): Promise<BrokerResBody<'git.diffBase'>> {
-    const root = resolveRoot(input.root)
+    const root = await resolveRoot(input.root)
     const relPath = normalizeGitPath(root, input.path)
+    await assertGitPathAllowed(join(root, relPath))
     let spec: string
     if (input.ref === 'HEAD') {
       spec = `HEAD:${relPath}`
@@ -369,14 +390,14 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   }
 
   async function stage(input: BrokerReqBody<'git.stage'>): Promise<void> {
-    const root = resolveRoot(input.root)
-    const paths = input.paths.map(path => normalizeGitPath(root, path))
+    const root = await resolveRoot(input.root)
+    const paths = await normalizeAndGuardPaths(root, input.paths)
     await runWrite(root, ['add', '--', ...paths])
   }
 
   async function unstage(input: BrokerReqBody<'git.unstage'>): Promise<void> {
-    const root = resolveRoot(input.root)
-    const paths = input.paths.map(path => normalizeGitPath(root, path))
+    const root = await resolveRoot(input.root)
+    const paths = await normalizeAndGuardPaths(root, input.paths)
     try {
       await runWrite(root, ['reset', '-q', 'HEAD', '--', ...paths])
     } catch (error) {
@@ -386,8 +407,8 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   }
 
   async function discard(input: BrokerReqBody<'git.discard'>): Promise<void> {
-    const root = resolveRoot(input.root)
-    const paths = input.paths.map(path => normalizeGitPath(root, path))
+    const root = await resolveRoot(input.root)
+    const paths = await normalizeAndGuardPaths(root, input.paths, true)
     const output = await runRead(root, ['status', '--porcelain=v1', '-z', '--', ...paths])
     const records = output.split('\0')
 
@@ -399,6 +420,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
       if (path.length === 0) continue
 
       const absolute = join(root, path)
+      await assertGitPathAllowed(absolute, { forbidAncestors: true })
       if (x === 'R' || x === 'C') {
         const origPath = records[index + 1]
         if (origPath !== undefined) index += 1
@@ -434,14 +456,14 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   }
 
   async function commit(input: BrokerReqBody<'git.commit'>): Promise<void> {
-    const root = resolveRoot(input.root)
+    const root = await resolveRoot(input.root)
     await runWrite(root, ['commit', '-m', input.message])
   }
 
   async function branches(
     input: BrokerReqBody<'git.branches'>,
   ): Promise<BrokerResBody<'git.branches'>> {
-    const root = resolveRoot(input.root)
+    const root = await resolveRoot(input.root)
     const output = await runRead(root, [
       'for-each-ref',
       `--format=${BRANCH_REF_FORMAT}`,
@@ -452,7 +474,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   }
 
   async function checkout(input: BrokerReqBody<'git.checkout'>): Promise<void> {
-    const root = resolveRoot(input.root)
+    const root = await resolveRoot(input.root)
     const branch = input.branch
     if (!isValidGitRefName(branch)) {
       throw new GitError('BAD_REQUEST', `非法分支名：${branch}`)
@@ -462,8 +484,11 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   }
 
   async function resolveRepoTopLevel(root: string): Promise<string> {
+    await assertGitPathAllowed(root)
     const top = (await runRead(root, ['rev-parse', '--show-toplevel'])).trim()
-    return top.length > 0 ? resolve(top) : root
+    const resolvedTop = top.length > 0 ? resolve(top) : root
+    await assertGitPathAllowed(resolvedTop)
+    return resolvedTop
   }
 
   /** 将同仓库的所有 worktree 映射到同一共享 .git 公共目录锁键，避免并发写冲突。 */
@@ -472,14 +497,19 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     if (common !== null && common.exitCode === 0) {
       const raw = common.stdout.toString('utf8').trim()
       if (raw.length > 0) {
-        return isAbsolute(raw) ? resolve(raw) : resolve(root, raw)
+        const commonDir = isAbsolute(raw) ? resolve(raw) : resolve(root, raw)
+        await assertGitPathAllowed(commonDir)
+        return commonDir
       }
     }
-    return resolveRepoTopLevel(root).catch(() => root)
+    return resolveRepoTopLevel(root).catch(error => {
+      if (error instanceof GitError && error.code === 'UNAUTHORIZED') throw error
+      return root
+    })
   }
 
   async function resolveRefSha(inputRoot: string, ref: string): Promise<string | null> {
-    const root = resolveRoot(inputRoot)
+    const root = await resolveRoot(inputRoot)
     if (!isValidGitRefName(ref)) {
       throw new GitError('BAD_REQUEST', `非法引用名：${ref}`)
     }
@@ -489,40 +519,17 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
   async function diffBranch(
     input: BrokerReqBody<'git.diffBranch'>,
   ): Promise<BrokerResBody<'git.diffBranch'>> {
-    const root = resolveRoot(input.root)
+    const root = await resolveRoot(input.root)
     if (!isValidGitRefName(input.baseRef)) {
       throw new GitError('BAD_REQUEST', `非法基准分支名：${input.baseRef}`)
     }
-    let mergeBase: string
-    try {
-      const effectiveBase = await resolveEffectiveBaseRef(execGitWithStatus, root, input.baseRef)
-      mergeBase = (await runRead(root, ['merge-base', effectiveBase, 'HEAD'])).trim()
-    } catch (error) {
-      if (isMissingBase(error) || isUnbornHead(error)) {
-        return { baseRef: input.baseRef, aheadCommits: [], files: [] }
-      }
-      throw error
-    }
-    if (mergeBase.length === 0) {
-      return { baseRef: input.baseRef, aheadCommits: [], files: [] }
-    }
-    const range = `${mergeBase}..HEAD`
-    const [logOut, nameStatusOut, numstatOut] = await Promise.all([
-      runRead(root, ['log', '--format=%H%x00%s%x00%aI%x1e', range]),
-      runRead(root, ['diff', '--name-status', '-z', range]),
-      runRead(root, ['diff', '--numstat', '-z', range]),
-    ])
-    return {
-      baseRef: input.baseRef,
-      aheadCommits: parseDiffBranchCommits(logOut),
-      files: parseDiffBranchFiles(nameStatusOut, numstatOut),
-    }
+    return runDiffBranch({ execGitWithStatus, runRead, root, baseRef: input.baseRef })
   }
 
   async function mergeCheck(
     input: BrokerReqBody<'git.mergeCheck'>,
   ): Promise<BrokerResBody<'git.mergeCheck'>> {
-    const root = resolveRoot(input.root)
+    const root = await resolveRoot(input.root)
     if (!isValidGitRefName(input.branch) || !isValidGitRefName(input.baseRef)) {
       throw new GitError('BAD_REQUEST', '非法分支名')
     }
@@ -579,6 +586,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     home,
     platform,
     resolveRoot,
+    assertPathAllowed: assertGitPathAllowed,
     resolveRepoTopLevel,
     resolveRepoLockKey,
     serialize,
@@ -612,7 +620,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     branchDelete: worktreeOps.branchDelete,
     diffBranch,
     diffPatch: async input => {
-      const repoRoot = await resolveRepoTopLevel(input.root)
+      const repoRoot = await resolveRepoTopLevel(await resolveRoot(input.root))
       return runDiffPatch({
         execGitWithStatus,
         root: repoRoot,

@@ -383,6 +383,67 @@ describe('DecisionDeck', () => {
     )
   })
 
+  it('审批卡片展示风险分级徽标，中低风险支持 Y/A/N 与 ←/→ 快捷键，高风险锁定 Y/A 防盲批', async () => {
+    const onAnswerApproval = vi.fn(async () => true)
+    const mediumApproval: HostAgentPendingDecision = {
+      chatId: 'chat-med',
+      taskTitle: '运行单测',
+      projectPath: '/workspace/demo',
+      kind: 'approval',
+      approvalKind: 'command',
+      command: 'pnpm test',
+      requestId: 'req-med',
+      summary: '执行项目单元测试',
+      choices: ['once', 'session', 'reject'],
+      createdAt: '2026-12-03T08:00:00.000Z',
+    }
+    const highApproval: HostAgentPendingDecision = {
+      chatId: 'chat-high',
+      taskTitle: '清理目录',
+      projectPath: '/workspace/demo',
+      kind: 'approval',
+      approvalKind: 'command',
+      command: 'rm -rf /tmp/build',
+      requestId: 'req-high',
+      summary: '强制删除构建目录',
+      choices: ['once', 'session', 'reject'],
+      createdAt: '2026-12-03T08:01:00.000Z',
+    }
+
+    render(
+      <DecisionDeck
+        decisions={[mediumApproval, highApproval]}
+        proposals={[]}
+        disabled={false}
+        onAnswerApproval={onAnswerApproval}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    // 首张为中风险：展示中风险徽标，按 → 切到高风险
+    expect(screen.getByTestId('decision-risk-chat-med:req-med')).toHaveTextContent('中风险')
+    fireEvent.keyDown(window, { key: 'ArrowRight' })
+    expect(screen.getByTestId('decision-risk-chat-high:req-high')).toHaveTextContent('高风险')
+    expect(screen.getByTestId('decision-kbd-hint-chat-high:req-high').textContent).toContain(
+      '高风险已禁用 Y/A 快捷放行',
+    )
+
+    // 高风险按 Y / A 均不放行
+    fireEvent.keyDown(window, { code: 'KeyY', key: 'y' })
+    fireEvent.keyDown(window, { code: 'KeyA', key: 'a' })
+    expect(onAnswerApproval).not.toHaveBeenCalled()
+
+    // 切回中风险按 Y 直接放行 once
+    fireEvent.keyDown(window, { key: 'ArrowLeft' })
+    fireEvent.keyDown(window, { code: 'KeyY', key: 'y' })
+    await waitFor(() => {
+      expect(onAnswerApproval).toHaveBeenCalledWith('chat-med', 'req-med', 'once', undefined)
+    })
+  })
+
   it('支持 J/K/Y/N/Esc 键盘速审、KIND_LABEL 引擎展示与提案驳回原因/临时忽略', async () => {
     const onAnswerApproval = vi.fn(async () => true)
     const onRejectProposal = vi.fn(async () => undefined)

@@ -4,14 +4,13 @@ import {
   mkdir,
   open,
   readdir,
-  realpath,
   rename,
   rm,
   rmdir,
   stat,
   type FileHandle,
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import {
   FS_CHUNK_BYTES,
@@ -34,6 +33,10 @@ import {
 } from './fsWatcherAndUploads.js'
 import { silentLogger, type Logger } from './log.js'
 import { expandHome } from './shared/paths.js'
+import {
+  assertPathAllowed as assertSensitivePathAllowed,
+  defaultSensitiveRoots,
+} from './shared/sensitivePaths.js'
 
 export { FsError }
 
@@ -128,46 +131,6 @@ function compareEntries(a: BrokerResBody<'fs.list'>['entries'][number], b: typeo
   return 0
 }
 
-function isInsideDeniedRoot(deniedRoot: string, candidate: string): boolean {
-  const normRoot = process.platform === 'win32' ? deniedRoot.toLowerCase() : deniedRoot
-  const normCandidate = process.platform === 'win32' ? candidate.toLowerCase() : candidate
-  const rel = relative(normRoot, normCandidate)
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
-
-async function resolveWithNearestExistingRealpath(target: string): Promise<string> {
-  const normalized = resolve(target)
-  try {
-    return await realpath(normalized)
-  } catch {
-    // 路径或其末尾段尚未存在时，向上定位最近的已存在祖先并解析其 realpath。
-  }
-  const trailing: string[] = []
-  let current = normalized
-  while (true) {
-    const parent = dirname(current)
-    if (parent === current) return normalized
-    trailing.unshift(basename(current))
-    current = parent
-    try {
-      const ancestorReal = await realpath(current)
-      return resolve(ancestorReal, ...trailing)
-    } catch {
-      // 继续向上探测
-    }
-  }
-}
-
-function defaultSensitiveRoots(home: string, extra?: readonly string[]): string[] {
-  const roots = [
-    resolve(home, '.local', 'share', 'starhive-net'),
-    resolve(home, '.local', 'share', 'starhive-broker2', 'state'),
-    resolve(home, '.config', 'starhive-hub'),
-    ...(extra ?? []).filter(r => r.trim().length > 0).map(r => resolve(r)),
-  ]
-  return [...new Set(roots)]
-}
-
 /**
  * broker 侧文件系统服务：以 broker 用户身份读写设备文件。
  *
@@ -196,30 +159,12 @@ export function createFsManager(options: FsManagerOptions): FsManager {
     target: string,
     opts?: { forbidAncestors?: boolean },
   ): Promise<void> {
-    const lexical = resolve(target)
-    const canonical = await resolveWithNearestExistingRealpath(lexical)
-    const forbidAncestors = opts?.forbidAncestors === true
-    for (const root of deniedRoots) {
-      if (isInsideDeniedRoot(root, lexical) || isInsideDeniedRoot(root, canonical)) {
-        throw new FsError('UNAUTHORIZED', '禁止访问受保护的系统敏感目录')
-      }
-      const rootReal = await resolveWithNearestExistingRealpath(root)
-      if (
-        rootReal !== root &&
-        (isInsideDeniedRoot(rootReal, lexical) || isInsideDeniedRoot(rootReal, canonical))
-      ) {
-        throw new FsError('UNAUTHORIZED', '禁止访问受保护的系统敏感目录')
-      }
-      if (
-        forbidAncestors &&
-        (isInsideDeniedRoot(lexical, root) ||
-          isInsideDeniedRoot(canonical, root) ||
-          isInsideDeniedRoot(lexical, rootReal) ||
-          isInsideDeniedRoot(canonical, rootReal))
-      ) {
-        throw new FsError('UNAUTHORIZED', '禁止移动或删除包含受保护系统敏感目录的祖先目录')
-      }
-    }
+    await assertSensitivePathAllowed(target, deniedRoots, {
+      ...(opts?.forbidAncestors === true ? { forbidAncestors: true } : {}),
+      createError: message => new FsError('UNAUTHORIZED', message),
+      insideMessage: '禁止访问受保护的系统敏感目录',
+      ancestorMessage: '禁止移动或删除包含受保护系统敏感目录的祖先目录',
+    })
   }
 
   const uploadCtrl = createFsUploadController({
