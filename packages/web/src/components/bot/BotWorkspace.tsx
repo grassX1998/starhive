@@ -8,21 +8,24 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
-import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
-import { Button } from '../../ui'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
 import { BotWorkspaceModals, type BotInspectedTaskRef } from './BotSubtaskModal'
+import { BotWorkspaceHeader } from './BotWorkspaceHeader'
 import {
   BotWorkspaceRightPane,
   filterBotDispatchedSubtasks,
   type BotRightCanvasTab,
   type BotSideTab,
 } from './BotWorkspaceRightPane'
+import {
+  readOnboardingDismissed,
+  writeOnboardingDismissed,
+} from './OnboardingCards'
 
 const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
@@ -64,7 +67,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [canvasTab, setCanvasTab] = useState<BotRightCanvasTab>(null)
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [treeWidth, setTreeWidth] = useState<number>(280)
-  const [treeCollapsed, setTreeCollapsed] = useState(false)
+  const [treeCollapsed, setTreeCollapsed] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 1440 : false,
+  )
+  const treeUserToggledRef = useRef(false)
   const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 960 : false))
   const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
   const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(null)
@@ -74,9 +80,11 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
+  const [reviewSuggestions, setReviewSuggestions] = useState<SessionReviewSuggestion[]>([])
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
   const [inspectedProposalId, setInspectedProposalId] = useState<string | null>(null)
-  useEffect(() => setInspectedProposalId(null), [bot.id])
+  useEffect(() => { setInspectedProposalId(null); setReviewSuggestions([]) }, [bot.id])
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -85,19 +93,27 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    const onResize = (): void => setNarrow(window.innerWidth < 960)
+    const onResize = (): void => {
+      setNarrow(window.innerWidth < 960)
+      if (!treeUserToggledRef.current) setTreeCollapsed(window.innerWidth < 1440)
+    }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
   const reloadFlows = useCallback(async () => {
-    if (connection === null || !ready || connection.bot?.listFlows === undefined) return
-    try {
-      const res = await connection.bot.listFlows(bot.id)
-      setFlows(res.flows)
-      setFlowRuns(res.recentRuns)
-    } catch {
-      // 忽略旧节点或离线场景
+    if (connection === null || !ready) return
+    if (connection.bot?.listFlows !== undefined) {
+      try {
+        const res = await connection.bot.listFlows(bot.id)
+        setFlows(res.flows); setFlowRuns(res.recentRuns)
+      } catch { /* ignore */ }
+    }
+    if (connection.bot?.listReviewSuggestions !== undefined) {
+      try {
+        const rev = await connection.bot.listReviewSuggestions(bot.id)
+        setReviewSuggestions(rev.suggestions)
+      } catch { /* ignore */ }
     }
   }, [bot.id, connection, ready])
 
@@ -279,58 +295,58 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [adaptedConn, bot.hostDeviceId, onToast, ready, session],
   )
 
+  const runFlowAction = useCallback(
+    (fn: () => Promise<unknown>, toast?: string): Promise<boolean> =>
+      connection === null || !ready
+        ? Promise.resolve(false)
+        : session.runAction(async () => { await fn(); await reloadFlows() }, toast),
+    [connection, ready, reloadFlows, session],
+  )
   const handleUpsertFlow = useCallback(
-    async (flow: ScenarioFlowUpsertInput): Promise<boolean> => {
-      if (connection === null || !ready || connection.bot?.upsertFlow === undefined) return false
-      return session.runAction(async () => {
-        await connection.bot.upsertFlow(bot.id, flow)
-        await reloadFlows()
-      }, '已保存 Scenario Flow')
-    },
-    [bot.id, connection, ready, reloadFlows, session],
+    (flow: ScenarioFlowUpsertInput) =>
+      connection?.bot?.upsertFlow ? runFlowAction(() => connection.bot.upsertFlow(bot.id, flow), '已保存 Scenario Flow') : Promise.resolve(false),
+    [bot.id, connection, runFlowAction],
   )
-
   const handleToggleFlow = useCallback(
-    async (flowId: string, enabled: boolean): Promise<boolean> => {
-      if (connection === null || !ready || connection.bot?.toggleFlow === undefined) return false
-      return session.runAction(async () => {
-        await connection.bot.toggleFlow(bot.id, flowId, enabled)
-        await reloadFlows()
-      })
-    },
-    [bot.id, connection, ready, reloadFlows, session],
+    (flowId: string, enabled: boolean) =>
+      connection?.bot?.toggleFlow ? runFlowAction(() => connection.bot.toggleFlow(bot.id, flowId, enabled)) : Promise.resolve(false),
+    [bot.id, connection, runFlowAction],
   )
-
   const handleDeleteFlow = useCallback(
-    async (flowId: string): Promise<boolean> => {
-      if (connection === null || !ready || connection.bot?.deleteFlow === undefined) return false
-      return session.runAction(async () => {
-        await connection.bot.deleteFlow(bot.id, flowId)
-        await reloadFlows()
-      }, '已删除 Scenario Flow')
-    },
-    [bot.id, connection, ready, reloadFlows, session],
+    (flowId: string) =>
+      connection?.bot?.deleteFlow ? runFlowAction(() => connection.bot.deleteFlow(bot.id, flowId), '已删除 Scenario Flow') : Promise.resolve(false),
+    [bot.id, connection, runFlowAction],
   )
-
   const handleRunFlowNow = useCallback(
-    async (flowId: string): Promise<boolean> => {
-      if (connection === null || !ready || connection.bot?.runFlowNow === undefined) return false
-      return session.runAction(async () => {
-        await connection.bot.runFlowNow(bot.id, flowId)
-        await reloadFlows()
-      }, '已触发 Flow 立即执行')
-    },
-    [bot.id, connection, ready, reloadFlows, session],
+    (flowId: string) =>
+      connection?.bot?.runFlowNow ? runFlowAction(() => connection.bot.runFlowNow(bot.id, flowId), '已触发 Flow 立即执行') : Promise.resolve(false),
+    [bot.id, connection, runFlowAction],
   )
 
   const handleReviewSessionNow = useCallback(async (): Promise<SessionReviewSuggestion[]> => {
     if (connection === null || !ready || connection.bot?.reviewSessionNow === undefined) return []
     const res = await connection.bot.reviewSessionNow(bot.id)
-    if (res.suggestions.length === 0) {
-      onToast('近期对话暂无新的可沉淀建议')
-    }
+    setReviewSuggestions(res.suggestions)
+    if ((res.newCount ?? res.suggestions.length) === 0) onToast('近期对话暂无新的可沉淀建议')
     return res.suggestions
   }, [bot.id, connection, onToast, ready])
+
+  const handleResolveReviewSuggestion = useCallback(
+    async (fingerprint: string, decision: 'apply' | 'dismiss'): Promise<boolean> => {
+      if (connection === null || !ready || connection.bot?.resolveReviewSuggestion === undefined) return false
+      return session.runAction(async () => {
+        const res = await connection.bot.resolveReviewSuggestion(bot.id, fingerprint, decision)
+        setReviewSuggestions(res.suggestions)
+        if (res.memory !== undefined) session.setMemoryDraft(res.memory)
+        if (res.flow !== undefined) await reloadFlows()
+      }, decision === 'apply' ? '已采纳复盘建议' : '已忽略该建议')
+    },
+    [bot.id, connection, ready, reloadFlows, session],
+  )
+
+  const handleOnboardingDismissChange = useCallback((next: boolean) => {
+    writeOnboardingDismissed(next); setOnboardingDismissed(next)
+  }, [])
 
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
 
@@ -341,123 +357,23 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       data-bot-id={bot.id}
       style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
     >
-      <header
-        data-testid="bot-workspace-header"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          padding: '8px 14px',
-          borderBottom: '1px solid var(--line)',
-          flexShrink: 0,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          {!props.sidebarVisible ? (
-            <button
-              type="button"
-              className="ibtn"
-              aria-label="展开侧栏"
-              onClick={props.onShowSidebar}
-            >
-              <Icon name="expand" />
-            </button>
-          ) : null}
-          <span style={{ fontSize: 18, lineHeight: 1 }} aria-hidden="true">
-            {bot.avatar || (bot.kind === 'starhive' ? '✦' : '🧭')}
-          </span>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <strong style={{ fontSize: 14 }}>{bot.name}</strong>
-              <span
-                className={`hq-pill ${hostOffline ? 'err' : 'neutral'}`}
-                data-testid="bot-host-badge"
-              >
-                宿主: {hostLabel} · {hostOffline ? '离线' : '在线'}
-              </span>
-              <span className="hq-pill neutral">
-                {bot.scope.mode === 'cluster'
-                  ? `全集群 · ${devices.length} 台设备`
-                  : `${scopedDeviceCount} 台设备 / ${scopedProjects.length} 项目`}
-              </span>
-            </div>
-            {bot.description ? (
-              <div
-                style={{
-                  fontSize: 11,
-                  opacity: 0.72,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {bot.description}
-              </div>
-            ) : null}
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-          {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
-            <Button
-              disabled={!props.canWrite}
-              onClick={() => props.onEditBot?.(bot)}
-              data-testid="bot-header-edit-btn"
-            >
-              编辑领地
-            </Button>
-          ) : null}
-        </div>
-      </header>
-
-      {hostOffline ? (
-        <div
-          data-testid="bot-host-offline-banner"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-            padding: '8px 14px',
-            background: 'rgba(245, 158, 11, 0.12)',
-            borderBottom: '1px solid rgba(245, 158, 11, 0.25)',
-            fontSize: 12,
-          }}
-        >
-          <span>
-            宿主设备 <strong>{hostLabel}</strong> 当前离线，无法发起新对话或任务。你可以等待设备恢复，或将该 Bot 迁移至其他在线宿主继续运行。
-          </span>
-          {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
-            <Button disabled={!props.canWrite} onClick={() => props.onEditBot?.(bot)} data-testid="bot-offline-migrate-btn">
-              迁移宿主
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {narrow ? (
-        <div className="seg" role="tablist" aria-label="Scenario Bot 工作区视图">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobilePane === 'chat'}
-            className={mobilePane === 'chat' ? 'on' : ''}
-            onClick={() => setMobilePane('chat')}
-          >
-            对话与待确认
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobilePane === 'panel'}
-            className={mobilePane === 'panel' ? 'on' : ''}
-            onClick={() => setMobilePane('panel')}
-          >
-            子任务与配置
-          </button>
-        </div>
-      ) : null}
+      <BotWorkspaceHeader
+        bot={bot}
+        hostLabel={hostLabel}
+        hostOffline={hostOffline}
+        totalDeviceCount={devices.length}
+        scopedDeviceCount={scopedDeviceCount}
+        scopedProjectCount={scopedProjects.length}
+        sidebarVisible={props.sidebarVisible}
+        canWrite={props.canWrite}
+        onboardingDismissed={onboardingDismissed}
+        narrow={narrow}
+        mobilePane={mobilePane}
+        onShowSidebar={props.onShowSidebar}
+        onReopenOnboarding={() => handleOnboardingDismissChange(false)}
+        {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+        onMobilePaneChange={setMobilePane}
+      />
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
         {!narrow || mobilePane === 'chat' ? (
@@ -502,6 +418,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onOpenGovernance={target => {
                 setSideTab(target === 'crons' ? 'flow' : 'scope')
                 if (target === 'crons') setCanvasTab('crons')
+                treeUserToggledRef.current = true
                 setTreeCollapsed(false)
                 if (narrow) setMobilePane('panel')
               }}
@@ -535,8 +452,14 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               treeWidth={treeWidth}
               onSideTabChange={setSideTab}
               onTreeWidth={setTreeWidth}
-              onToggleTree={() => setTreeCollapsed(v => !v)}
-              onShowTree={() => setTreeCollapsed(false)}
+              onToggleTree={() => {
+                treeUserToggledRef.current = true
+                setTreeCollapsed(v => !v)
+              }}
+              onShowTree={() => {
+                treeUserToggledRef.current = true
+                setTreeCollapsed(false)
+              }}
               subtasks={subtasks}
               proposals={session.proposals}
               crons={session.crons}
@@ -572,6 +495,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                   ? { onActivateProject: props.onActivateProject }
                   : {}),
                 ...(props.onAddDevice !== undefined ? { onAddDevice: props.onAddDevice } : {}),
+                onDismissChange: handleOnboardingDismissChange,
               }}
               canWrite={props.canWrite}
               onUpsertCron={handleUpsertCron}
@@ -583,6 +507,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onDeleteFlow={handleDeleteFlow}
               onRunFlowNow={handleRunFlowNow}
               onReviewSessionNow={handleReviewSessionNow}
+              reviewSuggestions={reviewSuggestions}
+              onResolveReviewSuggestion={handleResolveReviewSuggestion}
+              onboardingDismissed={onboardingDismissed}
+              onReopenOnboarding={() => handleOnboardingDismissChange(false)}
               busyAction={session.busyAction}
             />
           </div>

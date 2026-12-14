@@ -93,6 +93,10 @@ export interface BotWorkspaceRightPaneProps {
   onDeleteFlow?: (flowId: string) => Promise<boolean>
   onRunFlowNow?: (flowId: string) => Promise<boolean>
   onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
+  reviewSuggestions?: readonly SessionReviewSuggestion[]
+  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
+  onboardingDismissed?: boolean
+  onReopenOnboarding?: () => void
   busyAction: boolean
 }
 
@@ -400,6 +404,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       {...(props.onReviewSessionNow !== undefined
                         ? { onReviewSessionNow: props.onReviewSessionNow }
                         : {})}
+                      {...(props.reviewSuggestions !== undefined
+                        ? { reviewSuggestions: props.reviewSuggestions }
+                        : {})}
+                      currentMemory={props.memoryDraft}
+                      {...(props.onResolveReviewSuggestion !== undefined
+                        ? { onResolveSuggestion: props.onResolveReviewSuggestion }
+                        : {})}
                       onApplyMemoryAddition={addition =>
                         props.onSaveMemory(
                           props.memoryDraft.trim().length > 0
@@ -620,6 +631,11 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
               {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+              {...(props.reviewSuggestions !== undefined ? { reviewSuggestions: props.reviewSuggestions } : {})}
+              memoryDraft={props.memoryDraft}
+              {...(props.onResolveReviewSuggestion !== undefined ? { onResolveReviewSuggestion: props.onResolveReviewSuggestion } : {})}
+              {...(props.onboardingDismissed !== undefined ? { onboardingDismissed: props.onboardingDismissed } : {})}
+              {...(props.onReopenOnboarding !== undefined ? { onReopenOnboarding: props.onReopenOnboarding } : {})}
             />
           )}
         </div>

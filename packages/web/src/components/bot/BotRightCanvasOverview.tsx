@@ -1,4 +1,10 @@
-import type { BotDefinition, ChatEngine, DeviceSummary, Project } from '@starhive/protocol'
+import type {
+  BotDefinition,
+  ChatEngine,
+  DeviceSummary,
+  Project,
+  SessionReviewSuggestion,
+} from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
@@ -12,6 +18,7 @@ import {
   writeOnboardingDismissed,
   type OnboardingPanelMode,
 } from './OnboardingCards'
+import { SessionReviewCards } from './SessionReviewCards'
 
 export interface BotOnboardingBridge {
   api?: ApiClient
@@ -19,6 +26,7 @@ export interface BotOnboardingBridge {
   onOpenFolder?: (deviceId: string) => void
   onActivateProject?: (projectKey: string) => void
   onAddDevice?: () => void
+  onDismissChange?: (dismissed: boolean) => void
 }
 
 export interface BotRightCanvasOverviewProps {
@@ -39,13 +47,18 @@ export interface BotRightCanvasOverviewProps {
   onCreateBot?: () => void
   onOpenSettings?: () => void
   onEditBot?: () => void
+  reviewSuggestions?: readonly SessionReviewSuggestion[]
+  memoryDraft?: string
+  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
+  onboardingDismissed?: boolean
+  onReopenOnboarding?: () => void
 }
 
 /**
  * Bot 右侧主画布默认就绪卡 / 集群摘要：
  * - 创世 ✦ Starhive 承载统一「就绪引导流」（3 步清单 + 一键导入配置 + SSH 纳管 + 孵化向导）；
  * - 引导完成后自动折叠为右上角可随时召回的「新手向导 / SSH 纳管」入口；
- * - 展示集群设备在线概览、纳管项目、场景 Bot 数量与高频入口。
+ * - 展示集群设备在线概览、纳管项目、场景 Bot 数量、自动复盘建议与高频入口。
  */
 export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): ReactNode {
   const {
@@ -65,8 +78,9 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
   const scenarioBots = allBots.filter(b => b.kind === 'scenario' && b.archived !== true)
   const projectsForOnboarding = props.allProjects ?? scopedProjects
 
-  const [dismissed, setDismissed] = useState<boolean>(() => readOnboardingDismissed())
+  const [localDismissed, setLocalDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [manualRecall, setManualRecall] = useState<OnboardingPanelMode | null>(null)
+  const dismissed = props.onboardingDismissed ?? localDismissed
 
   const readiness = computeOnboardingReadiness({
     devices,
@@ -83,13 +97,16 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
 
   const reopenOnboarding = (mode: OnboardingPanelMode): void => {
     writeOnboardingDismissed(false)
-    setDismissed(false)
+    setLocalDismissed(false)
+    onboarding?.onDismissChange?.(false)
+    props.onReopenOnboarding?.()
     setManualRecall(mode)
   }
 
   const handleDismissOnboarding = (): void => {
     writeOnboardingDismissed(true)
-    setDismissed(true)
+    setLocalDismissed(true)
+    onboarding?.onDismissChange?.(true)
     setManualRecall(null)
   }
 
@@ -226,6 +243,14 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
           <Button onClick={props.onOpenCrons} data-testid="overview-open-crons-btn">
             管理定时任务（{flowCount}）
           </Button>
+          {!hasOnboardingFlow &&
+          isStarhive &&
+          props.onboardingDismissed === true &&
+          props.onReopenOnboarding !== undefined ? (
+            <Button onClick={props.onReopenOnboarding} data-testid="overview-reopen-onboarding-btn">
+              打开新手引导
+            </Button>
+          ) : null}
           {!isStarhive && props.onEditBot !== undefined ? (
             <Button disabled={!canWrite} onClick={props.onEditBot}>
               编辑领地与宿主
@@ -235,6 +260,20 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
           )}
         </div>
       </div>
+
+      {(props.reviewSuggestions ?? []).some(s => (s.status ?? 'pending') === 'pending') ? (
+        <div className={styles.card} style={{ padding: 12, marginBottom: 12 }}>
+          <SessionReviewCards
+            suggestions={props.reviewSuggestions ?? []}
+            currentMemory={props.memoryDraft ?? ''}
+            disabled={!canWrite}
+            variant="overview"
+            {...(props.onResolveReviewSuggestion !== undefined
+              ? { onResolveSuggestion: props.onResolveReviewSuggestion }
+              : {})}
+          />
+        </div>
+      ) : null}
 
       {isStarhive && devices.length > 0 ? (
         <div className={styles.card} style={{ padding: 12 }}>

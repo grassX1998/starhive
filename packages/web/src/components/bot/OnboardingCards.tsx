@@ -44,6 +44,8 @@ export interface OnboardingCardsProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
+  dismissed?: boolean
+  onDismissChange?: (dismissed: boolean) => void
   canWrite: boolean
   onToast: (message: string) => void
   onOpenSettings?: () => void
@@ -68,6 +70,7 @@ export interface OnboardingCardsProps {
 export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode {
   const { botsApi, rootDeviceId, devices, projects, canWrite, onToast } = props
   const [localDismissed, setLocalDismissed] = useState<boolean>(() => readOnboardingDismissed())
+  const dismissed = props.dismissed ?? localDismissed
   const [panelMode, setPanelMode] = useState<OnboardingPanelMode>(
     () => props.initialPanelMode ?? 'collapsed',
   )
@@ -102,6 +105,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
       await importLocalAgentConfig({
         api: props.api,
         deviceId: targetDeviceId,
+        successMessage: '已一键导入本机配置',
         onToast,
         ...(props.onOpenSettings !== undefined ? { onOpenAgentConfig: props.onOpenSettings } : {}),
       })
@@ -149,12 +153,14 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
     }
   }
 
-  if (props.onDismiss === undefined && localDismissed) return null
+  if (props.onDismiss === undefined && dismissed) return null
 
   const handleDismiss = (): void => {
     writeOnboardingDismissed(true)
     if (props.onDismiss !== undefined) {
       props.onDismiss()
+    } else if (props.onDismissChange !== undefined) {
+      props.onDismissChange(true)
     } else {
       setLocalDismissed(true)
     }
@@ -192,7 +198,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
             onClick={() => setPanelMode(m => (m === 'ssh' ? 'collapsed' : 'ssh'))}
             data-testid="onboarding-open-ssh-btn"
           >
-            纳管一台新机器 (SSH)
+            添加远程设备 (SSH)
           </Button>
           <Button
             variant={panelMode === 'discover' ? 'primary' : 'default'}
@@ -200,7 +206,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
             onClick={() => void handleDiscover(rootDeviceId)}
             data-testid="onboarding-discover-root-btn"
           >
-            盘点项目并孵化 Bot
+            盘点项目并创建助手
           </Button>
           <Button
             onClick={handleDismiss}
@@ -293,7 +299,12 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
         </div>
       ) : null}
 
-      <ol className="empty-steps" aria-label="就绪检查清单" style={{ margin: 0 }}>
+      <ol
+        className="empty-steps"
+        aria-label="就绪检查清单"
+        data-testid="onboarding-readiness-checklist"
+        style={{ margin: 0 }}
+      >
         <li
           className={`empty-step${step1Done ? ' done' : ' active'}`}
           data-testid="onboarding-step-device"

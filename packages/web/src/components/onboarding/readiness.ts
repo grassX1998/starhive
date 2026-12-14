@@ -51,6 +51,7 @@ export function computeOnboardingReadiness(params: {
 export async function importLocalAgentConfig(params: {
   api: ApiClient | undefined
   deviceId: string | undefined
+  successMessage?: string
   onToast?: (message: string) => void
   onOpenAgentConfig?: () => void
 }): Promise<boolean> {
@@ -86,7 +87,7 @@ export async function importLocalAgentConfig(params: {
         ...(scan.agents.length > 0 ? { agents: scan.agents.map(a => ({ id: a.id })) } : {}),
       },
     })
-    params.onToast?.('已一键导入本机 Agent 配置')
+    params.onToast?.(params.successMessage ?? '已一键导入本机 Agent 配置')
     return true
   } catch (error) {
     params.onToast?.(`导入本机配置失败：${humanError(error)}`)
