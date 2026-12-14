@@ -55,6 +55,7 @@ export interface SidebarAttentionInboxProps {
   onOpenWorkspaceSettings?: () => void
   onApproveProposal?: (item: InboxProposalItem) => void
   onRejectProposal?: (item: InboxProposalItem) => void
+  onQuickApproveChat?: (item: Extract<UnifiedAttentionItem, { kind: 'chat' }>['item'], decision: 'once' | 'reject') => void
   onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
 }
@@ -78,6 +79,7 @@ export function SidebarAttentionInbox({
   onOpenWorkspaceSettings,
   onApproveProposal,
   onRejectProposal,
+  onQuickApproveChat,
   onApproveJoinRequest,
   onRejectJoinRequest,
 }: SidebarAttentionInboxProps): ReactNode {
@@ -212,6 +214,28 @@ export function SidebarAttentionInbox({
             <span>{projectLabel}</span>
             {item.chat.worktree !== undefined ? <code>{item.chat.worktree.branch}</code> : null}
           </div>
+          {canWrite && item.attentionKind === 'waiting' && onQuickApproveChat !== undefined ? (
+            <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
+              <button
+                type="button"
+                className="btn xs pri"
+                disabled={busyIds?.has(`chat:${item.chat.chatId}`) === true}
+                data-testid={`attention-quick-approve-${item.chat.chatId}`}
+                onClick={() => onQuickApproveChat(item, 'once')}
+              >
+                允许本次
+              </button>
+              <button
+                type="button"
+                className="btn xs"
+                disabled={busyIds?.has(`chat:${item.chat.chatId}`) === true}
+                data-testid={`attention-quick-reject-${item.chat.chatId}`}
+                onClick={() => onQuickApproveChat(item, 'reject')}
+              >
+                拒绝
+              </button>
+            </div>
+          ) : null}
         </div>
       )
     }

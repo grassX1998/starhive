@@ -1,8 +1,17 @@
-import type { ChatEngine, DeviceSummary, Project } from '@starhive/protocol'
+import type { AgentConfig, ChatEngine, DeviceSummary, ImportScan, Project } from '@starhive/protocol'
 
 import type { ApiClient } from '../../api/client'
 import { humanError } from '../../lib/errors'
 import { engineState, pickerEngines } from '../chat/chatCache'
+
+export function scanNeedsSecret(scan: ImportScan): boolean {
+  if (scan.model?.needsSecret === true) return true
+  return scan.mcp.some(
+    server =>
+      server.transport.type !== 'stdio' &&
+      (server.transport.headers ?? []).some(header => 'needsSecret' in header.value),
+  )
+}
 
 export interface OnboardingReadiness {
   onlineDevices: DeviceSummary[]
@@ -54,6 +63,12 @@ export async function importLocalAgentConfig(params: {
   successMessage?: string
   onToast?: (message: string) => void
   onOpenAgentConfig?: () => void
+  onNeedsSecret?: (ctx: {
+    scan: ImportScan
+    config: AgentConfig
+    expectedRev: number
+    deviceId: string
+  }) => void
 }): Promise<boolean> {
   if (params.api === undefined || params.deviceId === undefined) {
     params.onOpenAgentConfig?.()
@@ -71,8 +86,18 @@ export async function importLocalAgentConfig(params: {
       scan.mcp.length > 0 ||
       scan.agents.length > 0
     if (!hasAnything) {
-      params.onToast?.('未在本机扫描到可导入的 Agent 配置，请在 Agent 配置页手动添加')
+      params.onToast?.('未在本机扫描到可导入的 AI 引擎配置，请在设置页手动添加')
       params.onOpenAgentConfig?.()
+      return false
+    }
+    if (scanNeedsSecret(scan) && params.onNeedsSecret !== undefined) {
+      params.onToast?.('检测到本机配置缺少 API Key，请补填后完成导入')
+      params.onNeedsSecret({
+        scan,
+        config: current.config,
+        expectedRev: current.config.rev,
+        deviceId: params.deviceId,
+      })
       return false
     }
     await params.api.applyAgentConfigImport({

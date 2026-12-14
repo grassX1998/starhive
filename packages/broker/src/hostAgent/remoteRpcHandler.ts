@@ -40,8 +40,6 @@ export interface HostRemoteRpcDeps {
     opts: { delegatedFromDeviceId: string; delegationChain: string[] },
   ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   onBoardMutated?: (projectPath?: string) => void
-  /** 查询本机在 Zero-Hub 中的有效角色（缺省按 root 处理，用于跨信任边界委派纵深防御）。 */
-  getSelfRole?: () => PeerEffectiveRole
   /** 校验宿主在 untrusted 设备上的受控 Bot 横向调用是否已获 NS2 签名与领地授权。 */
   isAuthorizedBotCaller?: (input: {
     peerDeviceId: string
@@ -482,13 +480,10 @@ export class HostRemoteRpcHandler {
     peerDeviceId: string,
     peerRole: PeerEffectiveRole,
   ): Promise<HostAgentRemoteDelegateResponse> {
-    const selfRole = this.deps.getSelfRole?.() ?? 'root'
-    const selfIsTrusted = selfRole === 'root' || selfRole === 'trusted'
-    const peerIsTrusted = peerRole === 'root' || peerRole === 'trusted'
-    if (selfIsTrusted && !peerIsTrusted) {
+    if (peerRole !== 'root' && peerRole !== 'trusted') {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `禁止非受信任节点 "${peerDeviceId}"（角色：${peerRole}）向受信任节点 "${this.deps.selfDeviceId}"（角色：${selfRole}）发起 hostAgent.remote.delegate`,
+        `权限拒绝：节点 "${peerDeviceId}" 角色为 "${peerRole}"，仅 root / trusted 节点允许发起跨设备委托 hostAgent.remote.delegate（FORBIDDEN_UNTRUSTED_PEER）`,
       )
     }
 

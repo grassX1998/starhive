@@ -5,9 +5,16 @@ import type { GitMergeCheckResult } from '../../conn/types'
 import { TASK_CI_UI } from '../../copy'
 import { Icon } from '../../icons'
 
+export interface TaskDiffStatSummary {
+  files: number
+  additions?: number
+  deletions?: number
+}
+
 export interface TaskReviewSummaryCardProps {
   baseBranch: string
   mergeCheck: GitMergeCheckResult | null
+  diffStat?: TaskDiffStatSummary | null
   pr?: TaskRemoteStatus['pr']
   ci?: TaskRemoteStatus['ci']
   merged: boolean
@@ -25,6 +32,7 @@ export interface TaskReviewSummaryCardProps {
 export function TaskReviewSummaryCard({
   baseBranch,
   mergeCheck,
+  diffStat,
   pr,
   ci,
   merged,
@@ -38,6 +46,16 @@ export function TaskReviewSummaryCard({
   onDismiss,
 }: TaskReviewSummaryCardProps): ReactNode {
   const parts: string[] = []
+  const diffParts: string[] = []
+  if (diffStat != null && diffStat.files > 0) {
+    diffParts.push(`${diffStat.files} 个文件`)
+    if (diffStat.additions !== undefined || diffStat.deletions !== undefined) {
+      diffParts.push(`+${diffStat.additions ?? 0} / -${diffStat.deletions ?? 0}`)
+    }
+  } else if (mergeCheck !== null) {
+    if (mergeCheck.dirtyFiles > 0) diffParts.push(`${mergeCheck.dirtyFiles} 个未提交改动`)
+    if (mergeCheck.unpushedCommits > 0) diffParts.push(`${mergeCheck.unpushedCommits} 个待推送提交`)
+  }
   if (merged) {
     parts.push('已合并到目标分支，可回收工作树')
   } else if (pr !== undefined) {
@@ -54,9 +72,7 @@ export function TaskReviewSummaryCard({
       )
     }
   } else if (mergeCheck !== null) {
-    if (mergeCheck.dirtyFiles > 0) parts.push(`${mergeCheck.dirtyFiles} 个未提交改动`)
-    if (mergeCheck.unpushedCommits > 0) parts.push(`${mergeCheck.unpushedCommits} 个待推送提交`)
-    else if (mergeCheck.hasCommits === true) parts.push('已有分支提交待审阅')
+    if (diffParts.length === 0 && mergeCheck.hasCommits === true) parts.push('已有分支提交待审阅')
   }
 
   return (
@@ -71,6 +87,12 @@ export function TaskReviewSummaryCard({
         <span className="task-review-text">
           <strong>{merged ? '交付完成' : '待审阅交付'}</strong>
           {parts.length > 0 ? <span className="muted"> · {parts.join(' · ')}</span> : null}
+          {!merged && diffParts.length > 0 ? (
+            <span className="muted" data-testid="task-review-diff-summary">
+              {' · '}
+              {diffParts.join(' ')}
+            </span>
+          ) : null}
         </span>
       </div>
       <div className="task-review-acts">

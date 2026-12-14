@@ -9,11 +9,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import { KIND_LABEL } from '../../copy'
 
+import { isEditableOrTerminalTarget } from '../chat/ApprovalBar'
 import {
   DecisionCardItem,
   ProposalCardItem,
   ResolvedCardItem,
   decisionKeyOf,
+  decisionRiskOf,
   type ResolvedConfirmationItem,
 } from './DecisionCardItem'
 import styles from './DecisionDeck.module.css'
@@ -282,14 +284,17 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     [appendResolved, props.onApproveProposal],
   )
 
-  // 键盘速审：J/K 切换、Y 允许/派发、N 触发拒绝/驳回说明、Esc 收起工作台（输入框内自动屏蔽）
+  const focusedEntry: UnifiedPendingItem | undefined =
+    !collapsed && effectiveTab === 'pending' && pendingCount > 0 && (layout === 'single' || pendingCount === 1)
+      ? pendingItems[safeSingleIdx]
+      : undefined
+
+  // 键盘速审：J/K/←/→ 切换、中低风险 Y/A 快捷放行（高风险锁定防盲批）、N 触发拒绝/驳回说明、Esc 收起
   useEffect(() => {
     if (collapsed || props.disabled || busyId !== null) return
-    const isEditable = (el: EventTarget | null): boolean =>
-      el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return
-      if (isEditable(event.target) || isEditable(document.activeElement)) return
+      if (isEditableOrTerminalTarget(event.target) || isEditableOrTerminalTarget(document.activeElement)) return
       if (document.querySelector('[role="dialog"][aria-modal="true"]') !== null) return
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -298,15 +303,16 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
       }
       if (effectiveTab !== 'pending' || pendingCount === 0) return
       const key = event.key.toLowerCase()
-      if (key === 'j') {
+      if (key === 'j' || (pendingCount > 1 && layout === 'single' && event.key === 'ArrowRight')) {
         event.preventDefault()
         setSingleIdx(i => Math.min(pendingCount - 1, i + 1))
-      } else if (key === 'k') {
+      } else if (key === 'k' || (pendingCount > 1 && layout === 'single' && event.key === 'ArrowLeft')) {
         event.preventDefault()
         setSingleIdx(i => Math.max(0, i - 1))
-      } else if (key === 'y') {
+      } else if (key === 'y' || event.code === 'KeyY') {
         const active = pendingItems[safeSingleIdx]
         if (active?.kind === 'decision' && active.item.kind === 'approval') {
+          if (decisionRiskOf(active.item) === 'high') return
           const choices = active.item.choices
           if (choices === undefined || choices.length === 0 || choices.includes('once')) {
             event.preventDefault()
@@ -316,7 +322,17 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           event.preventDefault()
           void submitProposalApprove(active.item, active.id, active.item.suggestedEngine ?? DEFAULT_ENGINE)
         }
-      } else if (key === 'n') {
+      } else if (key === 'a' || event.code === 'KeyA') {
+        const active = pendingItems[safeSingleIdx]
+        if (active?.kind === 'decision' && active.item.kind === 'approval') {
+          if (decisionRiskOf(active.item) === 'high') return
+          const choices = active.item.choices
+          if (choices === undefined || choices.length === 0 || choices.includes('session')) {
+            event.preventDefault()
+            void submitApproval(active.item, active.id, 'session')
+          }
+        }
+      } else if (key === 'n' || event.code === 'KeyN') {
         const active = pendingItems[safeSingleIdx]
         if (
           active !== undefined &&
@@ -331,7 +347,7 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busyId, collapsed, effectiveTab, pendingCount, pendingItems, props.disabled, safeSingleIdx, setCollapsed, submitApproval, submitProposalApprove])
+  }, [busyId, collapsed, effectiveTab, layout, pendingCount, pendingItems, props.disabled, safeSingleIdx, setCollapsed, submitApproval, submitProposalApprove])
 
   if (pendingCount === 0 && resolvedCount === 0 && feedbackBanner === null) {
     return null
@@ -341,7 +357,6 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     layout === 'single' && pendingCount > 1
       ? [pendingItems[safeSingleIdx]!]
       : pendingItems
-
   const renderPendingEntry = (entry: UnifiedPendingItem): ReactNode => {
     if (entry.kind === 'decision') {
       const item = entry.item
@@ -356,6 +371,8 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
           inDeck
           {...(props.wide !== undefined ? { wide: props.wide } : {})}
           highlighted={highlightedKey === dKey}
+          hotkeyActive={focusedEntry?.id === cardId}
+          hasMultiple={pendingCount > 1 && layout === 'single'}
           {...(rejectTrigger?.id === cardId ? { triggerRejectSeq: rejectTrigger.seq } : {})}
           {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
           {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
@@ -373,29 +390,16 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
                   : await props.onAnswerQuestion(item.chatId, item.requestId, answers)
               if (ok) {
                 const count = Object.keys(answers).length
-                const flatSummary = Object.values(answers)
-                  .flat()
-                  .join(' / ')
-                  .slice(0, 120)
+                const flatSummary = Object.values(answers).flat().join(' / ').slice(0, 120)
                 appendResolved({
-                  id: cardId,
-                  kind: 'question',
-                  title: item.taskTitle,
-                  summary: item.summary,
-                  chatId: item.chatId,
-                  projectPath: item.projectPath,
+                  id: cardId, kind: 'question', title: item.taskTitle, summary: item.summary,
+                  chatId: item.chatId, projectPath: item.projectPath,
                   ...(item.branch !== undefined ? { branch: item.branch } : {}),
                   source: 'host',
-                  resolutionText: flatSummary
-                    ? `已回答：${flatSummary}`
-                    : `已提交 ${count} 项回答`,
+                  resolutionText: flatSummary ? `已回答：${flatSummary}` : `已提交 ${count} 项回答`,
                   resolvedAt: new Date().toISOString(),
                 })
-                showFeedback(
-                  count > 1
-                    ? `已将 ${count} 项回答直接转发至「${item.taskTitle}」`
-                    : `已将回答转发至「${item.taskTitle}」`,
-                )
+                showFeedback(count > 1 ? `已将 ${count} 项回答直接转发至「${item.taskTitle}」` : `已将回答转发至「${item.taskTitle}」`)
               } else {
                 localHandledRef.current.delete(dKey)
               }
@@ -413,16 +417,10 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
                   : await props.onCancelQuestion(item.chatId, item.requestId)
               if (ok) {
                 appendResolved({
-                  id: cardId,
-                  kind: 'question',
-                  title: item.taskTitle,
-                  summary: item.summary,
-                  chatId: item.chatId,
-                  projectPath: item.projectPath,
+                  id: cardId, kind: 'question', title: item.taskTitle, summary: item.summary,
+                  chatId: item.chatId, projectPath: item.projectPath,
                   ...(item.branch !== undefined ? { branch: item.branch } : {}),
-                  source: 'host',
-                  resolutionText: '已跳过该提问',
-                  resolvedAt: new Date().toISOString(),
+                  source: 'host', resolutionText: '已跳过该提问', resolvedAt: new Date().toISOString(),
                 })
                 showFeedback(`已跳过「${item.taskTitle}」的提问`)
               } else {

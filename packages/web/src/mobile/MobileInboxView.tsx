@@ -1,7 +1,8 @@
 import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type Project } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
-import { relativeTime } from '../copy'
+import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
+import { basename, relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -18,6 +19,8 @@ export interface MobileInboxViewProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
+  /** 统一待处理收件箱（Host 待确认、入域审批、自动化提案等非 Chat 项）。 */
+  attentionItems?: readonly UnifiedAttentionItem[]
   now: number
   connectionPhase: string
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
@@ -68,7 +71,12 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
     })
   }, [props.chatsByDevice, props.devices])
 
-  const pendingCount = entries.filter(e => isPendingChat(e.chat)).length
+  const extraAttention = useMemo(
+    () => (props.attentionItems ?? []).filter(item => item.kind !== 'chat'),
+    [props.attentionItems],
+  )
+
+  const pendingCount = entries.filter(e => isPendingChat(e.chat)).length + extraAttention.length
   const runningCount = entries.filter(e => isRunningChat(e.chat)).length
 
   const filtered = entries.filter(e => {
@@ -77,6 +85,7 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
     if (filter === 'done') return !isPendingChat(e.chat) && !isRunningChat(e.chat)
     return true
   })
+  const showExtraAttention = (filter === 'all' || filter === 'pending') && extraAttention.length > 0
 
   const onlineDevices = props.devices.filter(d => d.status === 'online')
   const activeDevId = onlineDevices.some(d => d.deviceId === selectedDeviceId)
@@ -144,7 +153,91 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
           </button>
         </div>
 
-        {filtered.length === 0 ? (
+        {showExtraAttention ? (
+          <div data-testid="mobile-unified-attention">
+            {extraAttention.map(entry => {
+              if (entry.kind === 'host_attention') {
+                const total =
+                  entry.attention.pendingDecisionsCount + entry.attention.unconfirmedTasksCount
+                return (
+                  <div
+                    key={entry.id}
+                    className="m-card urgent"
+                    data-testid={`mobile-attention-host-${entry.attention.id}`}
+                  >
+                    <div className="m-card-row">
+                      <StatusDot tone="warn" />
+                      <span className="m-card-title">{entry.attention.label}</span>
+                      <span className="m-badge">{total}</span>
+                    </div>
+                    <div className="m-card-meta">
+                      <span>{entry.attention.sourceKind === 'bot' ? '场景助手' : 'Host Agent'}</span>
+                      <span>·</span>
+                      <span>{entry.attention.pendingDecisionsCount} 项待拍板</span>
+                      {entry.attention.unconfirmedTasksCount > 0 ? (
+                        <>
+                          <span>·</span>
+                          <span>{entry.attention.unconfirmedTasksCount} 项待确认</span>
+                        </>
+                      ) : null}
+                    </div>
+                  </div>
+                )
+              }
+              if (entry.kind === 'join_request') {
+                return (
+                  <div
+                    key={entry.id}
+                    className="m-card urgent"
+                    data-testid={`mobile-attention-join-${entry.request.requestId}`}
+                  >
+                    <div className="m-card-row">
+                      <StatusDot tone="warn" />
+                      <span className="m-card-title">入域审批 · {entry.request.hostname}</span>
+                      <code style={{ fontSize: 11 }}>{entry.request.sasCode}</code>
+                    </div>
+                    <div className="m-card-meta">
+                      <span>
+                        {entry.request.os}/{entry.request.arch}
+                      </span>
+                      <span>·</span>
+                      <span>请在管理端核对 6 位确认码</span>
+                    </div>
+                  </div>
+                )
+              }
+              if (entry.kind === 'proposal') {
+                const scopeLabel =
+                  entry.proposal.projectPath !== undefined
+                    ? `${basename(entry.proposal.projectPath)}@${entry.proposal.hostname}`
+                    : entry.proposal.hostname
+                return (
+                  <div
+                    key={entry.id}
+                    className="m-card urgent"
+                    data-testid={`mobile-attention-proposal-${entry.proposal.id}`}
+                  >
+                    <div className="m-card-row">
+                      <StatusDot tone="warn" />
+                      <span className="m-card-title">{entry.proposal.proposal.title}</span>
+                      <span className="muted" style={{ fontSize: 11 }}>
+                        提案·{entry.proposal.proposal.severity}
+                      </span>
+                    </div>
+                    <div className="m-card-meta">
+                      <span>{scopeLabel}</span>
+                      <span>·</span>
+                      <span>{entry.proposal.proposal.category}</span>
+                    </div>
+                  </div>
+                )
+              }
+              return null
+            })}
+          </div>
+        ) : null}
+
+        {filtered.length === 0 && !showExtraAttention ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 40 }}>
             当前筛选下暂无任务，点击右下角「+」快速发起新对话。
           </div>

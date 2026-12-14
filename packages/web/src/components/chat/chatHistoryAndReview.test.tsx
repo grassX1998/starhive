@@ -9,6 +9,7 @@ import { ChatComposer } from './ChatComposer'
 import { featureSet as features, makeChatViewProps, makeComposerProps } from './chatTestHarness'
 import { ChatView } from './ChatView'
 import { PlanCard } from './PlanCard'
+import { TaskReviewSummaryCard } from './TaskReviewSummaryCard'
 
 const catalog: ChatCatalogResponse = {
   configRev: 1,
@@ -108,6 +109,38 @@ describe('chat.v3 第三批：计划审阅卡 PlanCard', () => {
       decision: 'reject',
       message: '请补充并发场景',
     })
+  })
+
+  it('PlanCard 执行模式菜单接入 FloatingMenu 支持 Esc 与外部点击关闭，TaskReviewSummaryCard 展示 Diff 规模摘要', () => {
+    render(
+      <>
+        <PlanCard request={planEvent} disabled={false} onDecide={vi.fn()} />
+        <TaskReviewSummaryCard
+          baseBranch="main"
+          mergeCheck={{ isAncestor: false, hasCommits: true, dirtyFiles: 2, unpushedCommits: 1, headSha: 'abc123' }}
+          diffStat={{ files: 4, additions: 58, deletions: 12 }}
+          merged={false}
+          canLocalMerge
+          hasPendingChanges={false}
+          disabled={false}
+          onOpenLocalMerge={vi.fn()}
+          onArchive={vi.fn()}
+          onDismiss={vi.fn()}
+        />
+      </>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planExecMenu }))
+    expect(screen.getByRole('menu', { name: CHAT_UI.planExecMenu })).toBeInTheDocument()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('menu', { name: CHAT_UI.planExecMenu })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: CHAT_UI.planExecMenu }))
+    expect(screen.getByRole('menu', { name: CHAT_UI.planExecMenu })).toBeInTheDocument()
+    fireEvent.mouseDown(document.body)
+    expect(screen.queryByRole('menu', { name: CHAT_UI.planExecMenu })).toBeNull()
+
+    expect(screen.getByTestId('task-review-diff-summary')).toHaveTextContent('4 个文件 +58 / -12')
   })
 })
 
