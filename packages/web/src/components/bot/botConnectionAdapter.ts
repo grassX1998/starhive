@@ -97,6 +97,8 @@ export function createBotConnectionAdapter(
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.allowSharedInplace !== undefined ? { allowSharedInplace: input.allowSharedInplace } : {}),
+        ...(input.approvedDraftIds !== undefined ? { approvedDraftIds: input.approvedDraftIds } : {}),
+        ...(input.editedDrafts !== undefined ? { editedDrafts: input.editedDrafts } : {}),
       }),
     rejectProposal: (_deviceId, input) =>
       botClient.rejectProposal(botId, {

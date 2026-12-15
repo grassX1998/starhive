@@ -441,7 +441,7 @@ export class HostAgentManager {
   }
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; approvedDraftIds?: string[]; humanConfirmed?: boolean }): Promise<HostAgentProposalApproveResponse> {
+  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; approvedDraftIds?: string[]; editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]; humanConfirmed?: boolean }): Promise<HostAgentProposalApproveResponse> {
     this.assertManagedScope(input.scope); this.taskBridge.invalidateStateBoardCache()
     return approveDeviceProposal(this.helperDeps(), input)
   }
