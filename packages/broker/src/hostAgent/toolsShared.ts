@@ -45,6 +45,9 @@ import type {
   TaskTriggerStatus,
 } from '@starhive/protocol'
 import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
+import type { TaskDetailTextOptions } from '../shared/textSlice.js'
+
+export type { TaskDetailTextOptions }
 
 export interface HostMissionToolsBridge {
   createMission(input: CreateMissionInput): Promise<CreateMissionResult>
@@ -128,6 +131,7 @@ export interface HostToolsBackend {
     chatId: string,
     scope: HostAgentScope,
     deviceId?: string,
+    options?: TaskDetailTextOptions,
   ): Promise<Record<string, unknown>>
   createTask(input: {
     deviceId?: string

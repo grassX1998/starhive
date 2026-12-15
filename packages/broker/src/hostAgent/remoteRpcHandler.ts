@@ -18,6 +18,7 @@ import {
 import { listChatMetas, patchChatMeta, readChatMeta } from '../chat/log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
+import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostOwnerGuard } from './ownerGuard.js'
 import { normalizeProjectPath } from './store.js'
@@ -279,7 +280,11 @@ export class HostRemoteRpcHandler {
   ): Promise<HostAgentRemoteTaskDetailResponse> {
     const chatId = String(body.chatId ?? '')
     await this.assertTaskInManagedProject(chatId, botCheck)
-    const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' })
+    const textOptions = normalizeTaskDetailTextOptions({
+      ...(typeof body.textOffset === 'number' ? { textOffset: body.textOffset } : {}),
+      ...(typeof body.textMaxChars === 'number' ? { textMaxChars: body.textMaxChars } : {}),
+    })
+    const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' }, textOptions)
     return { detail }
   }
 

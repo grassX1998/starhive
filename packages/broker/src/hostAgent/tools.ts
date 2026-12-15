@@ -61,13 +61,22 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description: '获取单个任务详情（结论、Plan、变更文件、失败 CI）。',
+      description:
+        '获取单个任务详情（结论、Plan、变更文件、失败 CI）。超长回复默认头尾保留（≤6000 字完整返回），支持通过 textOffset / textMaxChars 分页无损拉取全文。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
           deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
+          textOffset: {
+            type: 'number',
+            description: '可选：按字符偏移切片读取 lastAssistantText（从 0 开始）',
+          },
+          textMaxChars: {
+            type: 'number',
+            description: '可选：单次切片最大字符数（上限自动限制为 9000）',
+          },
         },
         additionalProperties: false,
       },
@@ -77,7 +86,16 @@ export function buildHostControlTools(
         const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
-        const detail = await backend.getTaskDetail(chatId, scope, deviceId)
+        const textOffset = asNumber(input.textOffset)
+        const textMaxChars = asNumber(input.textMaxChars)
+        const textOptions =
+          textOffset !== undefined || textMaxChars !== undefined
+            ? {
+                ...(textOffset !== undefined ? { textOffset } : {}),
+                ...(textMaxChars !== undefined ? { textMaxChars } : {}),
+              }
+            : undefined
+        const detail = await backend.getTaskDetail(chatId, scope, deviceId, textOptions)
         return { text: JSON.stringify(detail, null, 2) }
       },
     },
