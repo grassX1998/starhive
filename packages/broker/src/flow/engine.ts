@@ -16,7 +16,7 @@ import {
 import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
 import { guardProposalsForTrust } from './actionGuard.js'
-import { AttentionGateEvaluator } from './attentionGate.js'
+import { AttentionGateEvaluator, mergeProposalSignalsIntoSynth, type FlowProposalParseFailure } from './attentionGate.js'
 import {
   defaultSynthesizeFlow,
   runFlowPreflight,
@@ -28,14 +28,9 @@ import {
   type FlowTaskCompletionResult,
 } from './stepRunner.js'
 import type { ScenarioFlowStore } from './store.js'
-import { evaluateAutoApproveGate, type FlowTrustContext } from './trustGuard.js'
+import { evaluateAutoApproveGate, isExternalTriggerSource, type FlowTrustContext } from './trustGuard.js'
 
-export type {
-  FlowDispatchTaskInput,
-  FlowStepProposal,
-  FlowSynthesizeResult,
-  FlowTaskCompletionResult,
-} from './stepRunner.js'
+export type { FlowDispatchTaskInput, FlowStepProposal, FlowSynthesizeResult, FlowTaskCompletionResult } from './stepRunner.js'
 
 export interface FlowRunTriggerContext extends FlowTrustContext {
   trustTier?: FlowTrustTier
@@ -370,52 +365,42 @@ export class ScenarioFlowEngine {
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
       const stepProposals: FlowStepProposal[] = []
+      const proposalParseFailures: FlowProposalParseFailure[] = []
       const collectedGuardBlocks = new Set<string>(triggerContext?.guardBlocks ?? [])
       let downgradedReason = triggerContext?.downgradedReason
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
+      const stepTriggerOrigin = isExternalTriggerSource(triggerSource, triggerContext) ? ('external' as const) : undefined
       for (const step of flow.steps) {
         if (abortCtrl.signal.aborted) {
-          throw new Error(
-            timedOut ? `flow timed out after ${flow.guardrails.timeoutMs}ms` : 'flow aborted by engine stop',
-          )
+          throw new Error(timedOut ? `flow timed out after ${flow.guardrails.timeoutMs}ms` : 'flow aborted by engine stop')
         }
         const {
           result,
           synth,
           proposals,
+          proposalParseFailures: stepParseFailures,
           guardBlocks: stepBlocks,
           downgradedReason: stepDowngraded,
-        } = await runFlowStep(
-          runnerDeps,
-          bot,
-          flow,
-          step,
-          runId,
-          prevById,
-          stepResults,
-          abortCtrl.signal,
-          triggerContext,
-        )
+        } = await runFlowStep(runnerDeps, bot, flow, step, runId, prevById, stepResults, abortCtrl.signal, triggerContext, stepTriggerOrigin)
         stepResults.push(result)
         prevById.set(step.id, result)
         if (result.status === 'failed') anyFailed = true
         if (synth !== undefined) synthesized = synth
         if (proposals !== undefined && proposals.length > 0) stepProposals.push(...proposals)
+        if (stepParseFailures !== undefined && stepParseFailures.length > 0) proposalParseFailures.push(...stepParseFailures)
         for (const b of stepBlocks ?? []) collectedGuardBlocks.add(b)
-        if (downgradedReason === undefined && stepDowngraded !== undefined) {
-          downgradedReason = stepDowngraded
-        }
+        if (downgradedReason === undefined && stepDowngraded !== undefined) downgradedReason = stepDowngraded
       }
 
-      const finalSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
+      const baseSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
       const rawProposals: FlowStepProposal[] = [
         ...stepProposals,
-        ...(finalSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
+        ...(baseSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
           title: p.title,
           category: 'general',
-          severity: finalSynth.severity,
+          severity: baseSynth.severity,
           fingerprint: `${flow.id}:synth:${idx}:${p.title.slice(0, 48)}`,
           summary: p.summary,
           context: p.rationale ?? p.summary,
@@ -432,7 +417,9 @@ export class ScenarioFlowEngine {
       })
       const allProposals = guardedProposalsRes.proposals
       for (const b of guardedProposalsRes.guardBlocks) collectedGuardBlocks.add(b)
-      const hasProposals = allProposals.length > 0
+      const effectiveProposals = policy.mode === 'report_only' ? [] : allProposals
+      const finalSynth = mergeProposalSignalsIntoSynth(flow, baseSynth, effectiveProposals, proposalParseFailures)
+      const hasProposals = effectiveProposals.length > 0
       const gateDecision = this.attentionGate.evaluate({
         flowId: flow.id,
         botId: bot.id,

@@ -5,6 +5,7 @@ import {
   type HostAgentReplyContext, type HostAgentStateBoard,
   type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
   type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -17,6 +18,8 @@ import { CronPanel } from '../hostAgent/CronPanel'
 import { HostControlPanel } from '../hostAgent/HostControlPanel'
 import { HostCronDetailView, resolveCronActiveTasks } from '../hostAgent/HostCronDetailView'
 import styles from '../hostAgent/HostWorkspace.module.css'
+import { buildTriggerTaskTitleMap, countActiveTriggers } from '../hostAgent/taskTriggerFormat'
+import { TaskTriggerCompactBanner, TaskTriggerPanelCard } from '../hostAgent/TaskTriggerSection'
 import { BotRightCanvasOverview, type BotOnboardingBridge } from './BotRightCanvasOverview'
 import { FlowPanel } from './FlowPanel'
 
@@ -60,6 +63,8 @@ export interface BotWorkspaceRightPaneProps {
   proposals?: readonly HostProposal[]
   crons: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
+  triggers?: readonly TaskTriggerRecord[]
+  onCancelTrigger?: (triggerId: string) => Promise<boolean>
   canvasTab?: BotRightCanvasTab
   onCanvasTabChange?: (tab: BotRightCanvasTab) => void
   onToast?: (message: string) => void
@@ -148,27 +153,25 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     subtasks.confirmations.filter(c => c.state === 'pending').length
   const taskCount = subtasks.tasks.length
   const enabledCronsCount = props.crons.filter(j => j.enabled).length
+  const triggers = props.triggers ?? []
+  const activeTriggerCount = useMemo(() => countActiveTriggers(triggers), [triggers])
+  const triggerTaskTitles = useMemo(() => buildTriggerTaskTitleMap(subtasks.tasks), [subtasks.tasks])
   const flowCount = (props.flows?.length ?? 0) + props.crons.length
+  const flowBadgeCount = flowCount + activeTriggerCount
   const proposals = props.proposals ?? []
   const hostName = deviceNameById.get(bot.hostDeviceId) ?? bot.hostDeviceId
 
   const clickTab = (target: BotSideTab): void => {
-    if (sideTab === target && !treeCollapsed) {
-      props.onToggleTree()
-      return
-    }
+    if (sideTab === target && !treeCollapsed) { props.onToggleTree(); return }
     props.onSideTabChange(target)
     if (treeCollapsed) props.onShowTree()
   }
 
-  const handleOpenTaskById = (chatId: string): void => {
-    if (props.onInspectTask !== undefined) {
-      props.onInspectTask(chatId)
-      return
-    }
+  const handleOpenTaskById = (chatId: string, targetDeviceId?: string): void => {
+    if (props.onInspectTask !== undefined) { props.onInspectTask(chatId); return }
     const task = subtasks.tasks.find(t => t.chatId === chatId)
-    if (task === undefined) return
-    props.onEnterTask(task.chatId, task.projectPath, task.deviceId ?? bot.hostDeviceId)
+    if (task === undefined) { props.onToast?.('该目标任务已归档或不在当前活跃列表中'); return }
+    props.onEnterTask(task.chatId, task.projectPath, targetDeviceId ?? task.deviceId ?? bot.hostDeviceId)
   }
 
   const overlapHintNode =
@@ -209,13 +212,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
           role="tab"
           aria-selected={sideTab === 'flow' && !treeCollapsed}
           className={`${styles.actBtn} ${sideTab === 'flow' && !treeCollapsed ? styles.actBtnOn : ''}`}
-          title={`Flow 与定时任务（${flowCount}）`}
+          title={`Flow 与定时任务（${flowBadgeCount}）`}
           aria-label="Flow 与定时任务"
           data-testid="bot-side-tab-flow"
           onClick={() => clickTab('flow')}
         >
           <Icon name="clock" />
-          {flowCount > 0 ? <span className={styles.actBadge}>{flowCount}</span> : null}
+          {flowBadgeCount > 0 ? <span className={styles.actBadge}>{flowBadgeCount}</span> : null}
         </button>
 
         <button
@@ -251,24 +254,26 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 disabled={hostOffline || props.busyAction}
                 emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按领地派发并追踪子任务。"
                 onFocusDecision={props.onFocusDecision}
-                {...(props.onLocateReport !== undefined
-                  ? { onLocateReport: props.onLocateReport }
-                  : {})}
-                {...(props.onQuickReplyTask !== undefined
-                  ? { onQuickReplyTask: props.onQuickReplyTask }
-                  : {})}
+                {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
+                {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
                 onPreviewTask={handleOpenTaskById}
                 onEnterTask={props.onEnterTask}
-                {...(props.onInspectProposal !== undefined
-                  ? { onInspectProposal: props.onInspectProposal }
-                  : {})}
-                {...(props.onArchiveTask !== undefined
-                  ? { onArchiveTask: props.onArchiveTask }
-                  : {})}
-                {...(props.onBatchPauseDelivery !== undefined
-                  ? { onBatchPauseDelivery: props.onBatchPauseDelivery }
-                  : {})}
-                footer={overlapHintNode}
+                {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
+                {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+                {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
+                footer={
+                  <>
+                    <TaskTriggerCompactBanner
+                      triggers={triggers}
+                      taskTitles={triggerTaskTitles}
+                      disabled={hostOffline || props.busyAction}
+                      {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
+                      onOpenTask={handleOpenTaskById}
+                      onManage={() => clickTab('flow')}
+                    />
+                    {overlapHintNode}
+                  </>
+                }
               />
             ) : null}
 
@@ -345,26 +350,14 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                                   }}
                                 />
                               </div>
-                              <div className={styles.rowMeta}>
-                                <span className={styles.pill}>
-                                  {job.scope.kind === 'project'
-                                    ? basename(job.scope.projectPath)
-                                    : '设备'}
-                                </span>
-                                <span className={styles.branchTag}>{triggerText}</span>
-                                <span className={styles.pill}>
-                                  {job.action.mode === 'task'
-                                    ? '直接执行'
-                                    : job.action.mode === 'proposal'
-                                      ? '提案先行'
-                                      : '仅汇报'}
-                                </span>
-                                {activeCount > 0 ? (
-                                  <span className={`${styles.pill} ${styles.pillRun}`}>
-                                    {activeCount} 个未归档任务
-                                  </span>
-                                ) : null}
-                              </div>
+                      <div className={styles.rowMeta}>
+                        <span className={styles.pill}>{job.scope.kind === 'project' ? basename(job.scope.projectPath) : '设备'}</span>
+                        <span className={styles.branchTag}>{triggerText}</span>
+                        <span className={styles.pill}>
+                          {job.action.mode === 'task' ? '直接执行' : job.action.mode === 'proposal' ? '提案先行' : '仅汇报'}
+                        </span>
+                        {activeCount > 0 ? <span className={`${styles.pill} ${styles.pillRun}`}>{activeCount} 个未归档任务</span> : null}
+                      </div>
                               <div
                                 className={styles.rowActs}
                                 style={{ justifyContent: 'space-between' }}
@@ -392,6 +385,14 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       </div>
                     )}
                   </div>
+                  <TaskTriggerPanelCard
+                    triggers={triggers}
+                    taskTitles={triggerTaskTitles}
+                    disabled={hostOffline || props.busyAction}
+                    testId="bot-triggers-card"
+                    {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
+                    onOpenTask={handleOpenTaskById}
+                  />
                   {props.onUpsertFlow !== undefined ? (
                     <FlowPanel
                       hostDeviceId={bot.hostDeviceId}
@@ -402,21 +403,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       onToggleFlow={props.onToggleFlow ?? (async () => false)}
                       onDeleteFlow={props.onDeleteFlow ?? (async () => false)}
                       onRunFlowNow={props.onRunFlowNow ?? (async () => false)}
-                      {...(props.onReviewSessionNow !== undefined
-                        ? { onReviewSessionNow: props.onReviewSessionNow }
-                        : {})}
-                      {...(props.reviewSuggestions !== undefined
-                        ? { reviewSuggestions: props.reviewSuggestions }
-                        : {})}
+                      {...(props.onReviewSessionNow !== undefined ? { onReviewSessionNow: props.onReviewSessionNow } : {})}
+                      {...(props.reviewSuggestions !== undefined ? { reviewSuggestions: props.reviewSuggestions } : {})}
                       currentMemory={props.memoryDraft}
-                      {...(props.onResolveReviewSuggestion !== undefined
-                        ? { onResolveSuggestion: props.onResolveReviewSuggestion }
-                        : {})}
+                      {...(props.onResolveReviewSuggestion !== undefined ? { onResolveSuggestion: props.onResolveReviewSuggestion } : {})}
                       onApplyMemoryAddition={addition =>
                         props.onSaveMemory(
-                          props.memoryDraft.trim().length > 0
-                            ? `${props.memoryDraft.trimEnd()}\n${addition}\n`
-                            : `${addition}\n`,
+                          props.memoryDraft.trim().length > 0 ? `${props.memoryDraft.trimEnd()}\n${addition}\n` : `${addition}\n`,
                         )
                       }
                     />
@@ -608,11 +601,8 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   onPreviewTask={handleOpenTaskById}
                   onEnterTask={props.onEnterTask}
                   onInspectProposal={id => {
-                    if (props.onInspectProposal !== undefined) {
-                      props.onInspectProposal(id)
-                    } else {
-                      props.onSideTabChange('tasks')
-                    }
+                    if (props.onInspectProposal !== undefined) props.onInspectProposal(id)
+                    else props.onSideTabChange('tasks')
                   }}
                   {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
                 />

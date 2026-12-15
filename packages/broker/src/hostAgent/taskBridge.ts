@@ -14,8 +14,7 @@ import {
   type HostAgentTaskDigest,
   type HostAgentTaskRef,
   type HostProposal,
-  type TaskArchiveResponse,
-  type TaskRemoteStatus,
+  type TaskArchiveResponse, type TaskDeliveryOverride, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
@@ -57,6 +56,7 @@ export interface HostTaskBridgeDeps {
   proposals: ProposalStore
   confirmations?: TaskConfirmationStore
   countEnabledCrons: (scope?: HostAgentScope) => number
+  countActiveTriggers?: () => number
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
@@ -125,8 +125,9 @@ export class HostTaskBridge {
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
     const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
-    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount) return board
-    return { ...board, pendingProposalsCount, enabledCronsCount }
+    const activeTriggersCount = this.deps.countActiveTriggers?.()
+    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
+    return { ...board, pendingProposalsCount, enabledCronsCount, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
   }
 
   private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
@@ -310,14 +311,11 @@ export class HostTaskBridge {
         })
     }
 
+    const activeTriggersCount = this.deps.countActiveTriggers?.()
     return {
-      generatedAt: nowIso,
-      scope,
-      activeTasks: activeTasks.slice(0, 200),
-      pendingDecisions: pendingDecisions.slice(0, 100),
-      pendingTaskConfirmations: filteredConfirmations.slice(0, 200),
-      pendingProposalsCount,
-      enabledCronsCount,
+      generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), pendingProposalsCount, enabledCronsCount,
+      ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
     }
   }
@@ -403,9 +401,9 @@ export class HostTaskBridge {
       ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
       ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
-      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined
-        ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
-        : {}),
+      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       clientProto: 3 as const,
     }
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -477,7 +475,7 @@ export class HostTaskBridge {
 
   async dispatchApprovedProposal(
     proposal: HostProposal,
-    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean } = {},
+    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride } = {},
   ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
     if (proposal.scope.kind !== 'project') {
       throw new Error('仅项目级提案支持派发隔离 Worktree Task')
@@ -500,8 +498,8 @@ export class HostTaskBridge {
       title: proposal.title,
       prompt: promptParts.join('\n\n'),
       engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
-      ...(options.model !== undefined ? { model: options.model } : {}),
-      ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(options.model !== undefined ? { model: options.model } : {}), ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}), ...(proposal.triggerOrigin !== undefined ? { triggerOrigin: proposal.triggerOrigin } : {}),
     })
   }
 

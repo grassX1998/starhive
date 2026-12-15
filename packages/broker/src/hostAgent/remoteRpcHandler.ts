@@ -332,6 +332,9 @@ export class HostRemoteRpcHandler {
         ...(typeof body.baseRef === 'string' ? { baseRef: body.baseRef } : {}),
         ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
         ...(body.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+        ...(body.triggerOrigin === 'external' || body.triggerOrigin === 'local'
+          ? { triggerOrigin: body.triggerOrigin }
+          : {}),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
