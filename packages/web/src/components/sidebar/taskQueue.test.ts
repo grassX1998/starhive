@@ -746,4 +746,57 @@ describe('selectSidebarTaskQueue', () => {
     expect(pickNextAttentionItem([a!, b!, c!], b!.id, null)?.id).toBe(c!.id)
     expect(pickNextAttentionItem([a!, b!, c!], c!.id, null)?.id).toBe(a!.id)
   })
+
+  it('侧栏任务队列自动收拢归属活跃 Mission 的阶段子任务并聚合待处理态到父 Mission', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const k1 = projectKey('dev-1', '/work/starhive')
+    const groups: DeviceGroups[] = [
+      {
+        device: dev,
+        groups: [{ key: k1, path: '/work/starhive', project: makeProject('dev-1', '/work/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const missionChat = makeChat({
+      chatId: 'm-1',
+      title: '多阶段发布',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    })
+    const stageChild = makeChat({
+      chatId: 's-1',
+      title: '阶段 1',
+      pendingApprovals: 1,
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'mission:m-1',
+        parentTaskId: 'm-1',
+        parentTaskTitle: '多阶段发布',
+        milestoneId: 's1',
+        boundAt: '2026-12-15T10:01:00.000Z',
+      },
+      updatedAt: '2026-12-15T10:01:00.000Z',
+    })
+
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: { [k1]: [missionChat, stageChild] },
+    })
+    expect(res.items.map(i => i.chat.chatId)).toEqual(['m-1'])
+    expect(res.items[0]?.bucket).toBe('attention')
+    expect(res.items[0]?.attentionKind).toBe('subtask_attention')
+    expect(res.items[0]?.subtaskRollup?.items.map(s => s.targetChatId)).toEqual(['s-1'])
+  })
 })

@@ -52,6 +52,8 @@ export interface CreateMissionResult {
 
 export interface MissionServiceDeps {
   brokerRoot: string
+  selfDeviceId?: string
+  hostname?: string
   runner: MissionRunner
   getChat: () => ChatManager | null
   listRelatedTriggers?: (chatIds: ReadonlySet<string>) => TaskTriggerRecord[]
@@ -126,18 +128,20 @@ export class MissionService {
     })
     await writeMissionLedger(this.deps.brokerRoot, created.chatId, initialLedger)
 
-    if (input.ownerBotId !== undefined) {
-      await patchChatMeta(this.deps.brokerRoot, created.chatId, {
-        orchestrator: {
-          deviceId: 'local',
-          hostId: input.ownerBotId,
-          boundAt: nowIso,
-          botId: input.ownerBotId,
-          ...(input.ownerBotName !== undefined ? { botName: input.ownerBotName } : {}),
-        },
-        updatedAt: nowIso,
-      }).catch(() => undefined)
-    }
+    const selfDeviceId = this.deps.selfDeviceId ?? 'local'
+    await patchChatMeta(this.deps.brokerRoot, created.chatId, {
+      orchestrator: {
+        deviceId: selfDeviceId,
+        hostId: input.ownerBotId ?? `mission:${created.chatId}`,
+        boundAt: nowIso,
+        ...(input.ownerBotId !== undefined ? { botId: input.ownerBotId } : {}),
+        ...(input.ownerBotName !== undefined ? { botName: input.ownerBotName } : {}),
+        ...(this.deps.hostname !== undefined && this.deps.hostname.length > 0
+          ? { hostname: this.deps.hostname }
+          : {}),
+      },
+      updatedAt: nowIso,
+    }).catch(() => undefined)
 
     let finalLedger = initialLedger
     if (input.autoStart !== false) {

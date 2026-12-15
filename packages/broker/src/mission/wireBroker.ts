@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
@@ -17,6 +17,8 @@ import { MissionService } from './missionService.js'
 
 export interface CreateBrokerMissionRunnerInput {
   brokerRoot: string
+  selfDeviceId?: string
+  hostname?: string
   getChat: () => ChatManager | null
   getGit: () => GitManager | null
   getHostAgent: () => HostAgentManager | null
@@ -67,6 +69,37 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               },
             },
       )) as { chatId: string; worktree?: { branch?: string } }
+      const parentMeta = await readChatMeta(input.brokerRoot, stageInput.missionChatId).catch(
+        () => null,
+      )
+      const selfDeviceId = input.selfDeviceId ?? parentMeta?.orchestrator?.deviceId ?? 'local'
+      const ownerBotId = stageInput.ownerBotId ?? parentMeta?.orchestrator?.botId
+      const ownerBotName =
+        parentMeta?.orchestrator?.botName ??
+        (ownerBotId !== undefined
+          ? input.getBotManager()?.listHostedBots().find(b => b.id === ownerBotId)?.name
+          : undefined)
+      const parentTaskTitle = parentMeta?.title?.trim() || undefined
+      const boundAt = new Date().toISOString()
+      await patchChatMeta(input.brokerRoot, res.chatId, {
+        orchestrator: {
+          deviceId: selfDeviceId,
+          hostId: ownerBotId ?? `mission:${stageInput.missionChatId}`,
+          ...(ownerBotId !== undefined ? { botId: ownerBotId } : {}),
+          ...(ownerBotName !== undefined && ownerBotName.length > 0 ? { botName: ownerBotName } : {}),
+          parentTaskId: stageInput.missionChatId,
+          parentDeviceId: selfDeviceId,
+          ...(parentTaskTitle !== undefined ? { parentTaskTitle: parentTaskTitle.slice(0, 200) } : {}),
+          milestoneId: stageInput.stageId,
+          ...(input.hostname !== undefined && input.hostname.length > 0
+            ? { hostname: input.hostname }
+            : {}),
+          boundAt,
+        },
+        updatedAt: boundAt,
+      }).catch(() => undefined)
+      chat.invalidateChatSummary?.(res.chatId)
+      input.getHostAgent()?.getTaskBridge().invalidateStateBoardCache()
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,
@@ -149,6 +182,8 @@ export function createBrokerMissionService(
 ): MissionService {
   return new MissionService({
     brokerRoot: input.brokerRoot,
+    ...(input.selfDeviceId !== undefined ? { selfDeviceId: input.selfDeviceId } : {}),
+    ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     runner: input.runner,
     getChat: input.getChat,
     listRelatedTriggers: chatIds => {

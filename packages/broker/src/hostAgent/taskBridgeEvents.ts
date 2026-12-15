@@ -1,6 +1,6 @@
 import type { BrokerEvtBody, TaskRemoteStatus } from '@starhive/protocol'
 
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, readChatMeta, readMissionLedger } from '../chat/log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
@@ -150,6 +150,19 @@ export class TaskBridgeEventTranslator {
         const hasErrorEvent = loaded?.log.events.some(entry => entry.event.type === 'error') === true
         const hasAssistantReply = loaded?.state.messages.some(m => m.role === 'assistant') === true
         if (!hasErrorEvent || hasAssistantReply) {
+          return null
+        }
+      }
+      // 0-Token Mission 阶段静默：由 Broker MissionRunner 确定性推进的阶段子任务常规 idle 不唤醒 Bot LLM
+      const parentMissionId = meta.orchestrator?.parentTaskId
+      if (parentMissionId !== undefined) {
+        const parentLedger = await readMissionLedger(this.deps.brokerRoot, parentMissionId).catch(
+          () => null,
+        )
+        if (
+          parentLedger !== null &&
+          (parentLedger.phase === 'running' || parentLedger.phase === 'waiting_trigger')
+        ) {
           return null
         }
       }

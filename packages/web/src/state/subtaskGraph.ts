@@ -251,6 +251,80 @@ export function resolveSubtasksForParent(options: {
   }
 }
 
+/** 聚合归属指定 Mission（`orchestrator.parentTaskId === missionChatId`）的活跃阶段子任务，复用统一 Rollup 视图。 */
+export function resolveMissionStageChildren(options: {
+  missionChatId: string
+  allProjectChats: Readonly<Record<string, readonly ChatSummary[]>>
+  devices: readonly DeviceSummary[]
+}): ParentSubtaskRollup {
+  const { missionChatId, allProjectChats, devices } = options
+  const deviceById = new Map(devices.map(d => [d.deviceId, d]))
+  const items: ResolvedSubtask[] = []
+  const seen = new Set<string>()
+  for (const [pKey, list] of Object.entries(allProjectChats)) {
+    const parsed = parseProjectKey(pKey)
+    if (parsed === undefined) continue
+    const device = deviceById.get(parsed.deviceId)
+    const online = device !== undefined && device.status === 'online'
+    const hostname = device?.hostname ?? parsed.deviceId
+    for (const chat of list) {
+      if (chat.archived === true || chat.chatId === missionChatId) continue
+      if (chat.orchestrator?.parentTaskId !== missionChatId) continue
+      const coord = `${parsed.deviceId}\u0000${chat.chatId}`
+      if (seen.has(coord)) continue
+      seen.add(coord)
+      const status = classifySubtask(chat, online)
+      const merged =
+        chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
+      const pr = chat.remoteStatus?.pr
+      const ci = chat.remoteStatus?.ci
+      const stagePrefix = chat.orchestrator.milestoneId ? `[${chat.orchestrator.milestoneId}] ` : ''
+      items.push({
+        linkId: `mission:${missionChatId}:${chat.chatId}`,
+        targetNodeId: parsed.deviceId,
+        targetChatId: chat.chatId,
+        targetProjectKey: pKey,
+        targetProjectPath: parsed.path,
+        targetProjectName: basename(parsed.path),
+        hostname,
+        online,
+        relation: 'subtask',
+        goal: chat.title ?? chat.chatId,
+        title: `${stagePrefix}${chat.title ?? chat.chatId}`,
+        ...(chat.worktree?.branch !== undefined ? { branch: chat.worktree.branch } : {}),
+        ...(chat.worktree?.baseBranch !== undefined ? { baseBranch: chat.worktree.baseBranch } : {}),
+        createdAt: chat.createdAt,
+        updatedAt: chat.updatedAt,
+        status,
+        merged,
+        archived: false,
+        pendingApprovals: chat.pendingApprovals,
+        ...(pr !== undefined ? { pr } : {}),
+        ...(ci !== undefined ? { ci } : {}),
+        liveSummary: chat,
+      })
+    }
+  }
+  items.sort((a, b) => {
+    const rankDiff = SUBTASK_STATUS_RANK[a.status] - SUBTASK_STATUS_RANK[b.status]
+    if (rankDiff !== 0) return rankDiff
+    return b.updatedAt.localeCompare(a.updatedAt)
+  })
+  let attention = 0
+  let running = 0
+  let finished = 0
+  let merged = 0
+  let offline = 0
+  for (const item of items) {
+    if (item.status === 'waiting' || item.status === 'ci_failed') attention += 1
+    else if (item.status === 'running') running += 1
+    else if (item.status === 'offline') offline += 1
+    else finished += 1
+    if (item.merged) merged += 1
+  }
+  return { total: items.length, attention, running, finished, merged, offline, items }
+}
+
 export function resolveParentForSubtask(options: {
   subtask: ChatSummary
   allProjectChats?: Record<string, ChatSummary[]>

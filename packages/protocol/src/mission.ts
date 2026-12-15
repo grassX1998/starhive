@@ -260,6 +260,20 @@ export function isMissionStageSatisfied(stage: Pick<MissionStage, 'status'>): bo
   return stage.status === 'merged' || stage.status === 'completed' || stage.status === 'skipped'
 }
 
+/** 判定 Mission 轻量进度是否处于非阻塞的自动推进运行态。 */
+export function isMissionProgressRunning(mp: MissionProgress | undefined): boolean {
+  if (mp === undefined) return false
+  if (
+    mp.phase === 'paused' ||
+    mp.phase === 'waiting_decision' ||
+    mp.phase === 'completed' ||
+    mp.phase === 'cancelled'
+  ) {
+    return false
+  }
+  return mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0
+}
+
 /** 校验多阶段 DAG 定义：ID 唯一、依赖存在、无循环依赖。 */
 export function validateMissionStagesDag(
   stages: ReadonlyArray<Pick<MissionStage, 'id' | 'dependsOn'>>,

@@ -228,6 +228,12 @@ export function collectTaskPendingDecisions(
       ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
       ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
       ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
+      ...(meta.orchestrator?.parentTaskId !== undefined
+        ? { parentTaskId: meta.orchestrator.parentTaskId }
+        : {}),
+      ...(meta.orchestrator?.parentTaskTitle !== undefined
+        ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
+        : {}),
       createdAt: meta.updatedAt,
     })
   }
@@ -251,6 +257,12 @@ export function collectTaskPendingDecisions(
       ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
       ...(ap.target !== undefined ? { target: ap.target } : {}),
       choices: [...ap.choices],
+      ...(meta.orchestrator?.parentTaskId !== undefined
+        ? { parentTaskId: meta.orchestrator.parentTaskId }
+        : {}),
+      ...(meta.orchestrator?.parentTaskTitle !== undefined
+        ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
+        : {}),
       createdAt: meta.updatedAt,
     })
   }
