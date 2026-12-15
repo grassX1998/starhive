@@ -1,11 +1,12 @@
-import type {
-  BotDefinition,
-  BotTagsRecord,
-  ChatEngine,
-  ChatSummary,
-  DeviceSummary,
-  SessionInfo,
-  SessionKind,
+import {
+  isHiddenDeviceWorkspacePath,
+  type BotDefinition,
+  type BotTagsRecord,
+  type ChatEngine,
+  type ChatSummary,
+  type DeviceSummary,
+  type SessionInfo,
+  type SessionKind,
 } from '@starhive/protocol'
 import {
   Suspense,
@@ -381,6 +382,10 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                   : {})}
                 {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
                 onOpenProject={(projectPath, nodeId) => {
+                  if (isHiddenDeviceWorkspacePath(projectPath)) {
+                    props.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
+                    return
+                  }
                   const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
                   const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
                   if (

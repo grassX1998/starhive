@@ -1,4 +1,9 @@
-import type { DeviceSummary } from '@starhive/protocol'
+import {
+  isHiddenDeviceWorkspacePath,
+  STARHIVE_BOT_ID,
+  type BotDefinition,
+  type DeviceSummary,
+} from '@starhive/protocol'
 import { useEffect, useRef, type Dispatch, type MutableRefObject } from 'react'
 
 import type { ApiClient } from '../api/client'
@@ -27,6 +32,8 @@ export interface UseWorkspaceBootstrapParams {
   api: ApiClient
   auth: AuthState
   devices: DeviceSummary[]
+  bots: readonly BotDefinition[]
+  botsLoaded: boolean
   ws: WorkspaceV2State
   wsRef: MutableRefObject<WorkspaceV2State>
   connectionRef: MutableRefObject<UiConnection | null>
@@ -44,6 +51,8 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
     api,
     auth,
     devices,
+    bots,
+    botsLoaded,
     ws,
     wsRef,
     connectionRef,
@@ -55,23 +64,44 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
   const activeInitRef = useRef(false)
   const migrationRef = useRef(false)
 
-  // 启动后：等设备快照与项目列表（或「不支持」）到位，恢复本窗口选中项。
+  // 启动后：等设备快照、项目列表（或「不支持」）与 Bot 列表全部到位，统一恢复或计算默认落点，消除首屏竞态。
   useEffect(() => {
     if (auth !== 'authed' || activeInitRef.current) return
     if (ws.projectsSync === 'unloaded' || ws.projectsSync === 'loading') return
-    if (devices.length === 0) return
+    if (devices.length === 0 || !botsLoaded) return
     activeInitRef.current = true
+    const activeBots = bots.filter(bot => bot.archived !== true)
     let stored: ActiveSelection = null
     try {
       stored = readActive()
     } catch {
       stored = null
     }
-    if (stored !== null && applyActive(stored)) return
+    if (stored !== null) {
+      if (stored.type === 'bot') {
+        if (activeBots.some(bot => bot.id === stored.botId)) {
+          wsDispatch({ type: 'activate-bot', botId: stored.botId })
+          return
+        }
+      } else if (applyActive(stored)) {
+        return
+      }
+    }
     if (wsRef.current.active !== null) return
-    const first = ws.projects[0]
-    if (first !== undefined) wsDispatch({ type: 'activate-project', key: keyForProject(first) })
-  }, [auth, devices.length, ws.projectsSync, ws.projects, wsRef, applyActive, wsDispatch])
+    const defaultBot =
+      activeBots.find(bot => bot.id === STARHIVE_BOT_ID || bot.kind === 'starhive') ?? activeBots[0]
+    if (defaultBot !== undefined) {
+      wsDispatch({ type: 'activate-bot', botId: defaultBot.id })
+      writeActive({ type: 'bot', botId: defaultBot.id })
+      return
+    }
+    const first = ws.projects.find(project => !isHiddenDeviceWorkspacePath(project.path))
+    if (first !== undefined) {
+      const key = keyForProject(first)
+      wsDispatch({ type: 'activate-project', key })
+      writeActive({ type: 'project', key })
+    }
+  }, [auth, bots, botsLoaded, devices.length, ws.projectsSync, ws.projects, wsRef, applyActive, wsDispatch])
 
   // 项目列表到位后补齐本浏览器保存的现场（只在缺失时写，不覆盖已加载的值）。
   useEffect(() => {
@@ -111,6 +141,17 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
       dock = readV1Dock()
       existing = readWorkspaces()
     } catch {
+      return
+    }
+    // 无 v1 旧标签时直接标记迁移完成，避免空迁移把 projects[0] 写入 active 抢占默认落点。
+    if (v1Tabs.length === 0) {
+      if (ws.projectsSync !== 'unsupported') {
+        try {
+          writeMigrationMarker()
+        } catch {
+          // 静默忽略存储受限。
+        }
+      }
       return
     }
     const hub = ws.projectsSync === 'unsupported' ? 'unsupported' : ws.projects

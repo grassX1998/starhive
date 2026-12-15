@@ -205,19 +205,6 @@ export function App(props: AppProps): ReactNode {
 
   const enabledEnginesByDevice = useEnabledEngines(api, state.auth, connection, ws.devices)
 
-  useWorkspaceBootstrap({
-    api,
-    auth: state.auth,
-    devices: ws.devices,
-    ws,
-    wsRef,
-    connectionRef,
-    connGenRef,
-    wsDispatch,
-    applyActive,
-    loadProjects,
-  })
-
   const requireConnection = (): UiConnection => {
     if (connectionRef.current === null) throw new ConnectionError('INTERNAL', 'connection is not open')
     return connectionRef.current
@@ -327,6 +314,20 @@ export function App(props: AppProps): ReactNode {
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
   const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
+  useWorkspaceBootstrap({
+    api,
+    auth: state.auth,
+    devices: ws.devices,
+    bots: botShell.bots,
+    botsLoaded: botShell.loaded,
+    ws,
+    wsRef,
+    connectionRef,
+    connGenRef,
+    wsDispatch,
+    applyActive,
+    loadProjects,
+  })
   const pendingHostAttention = useMemo(
     () =>
       collectPendingHostAttention({

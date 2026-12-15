@@ -1,4 +1,5 @@
 import {
+  isHiddenDeviceWorkspacePath,
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
   type Project, type ScenarioFlow, type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
@@ -165,6 +166,17 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [projects, bot.hostDeviceId],
   )
 
+  const handleInspectTask = useCallback(
+    (chatId: string, projectPath?: string, targetDeviceId?: string): void => {
+      setInspectedTaskRef({
+        chatId,
+        ...(projectPath !== undefined && projectPath.trim() !== '' ? { projectPath } : {}),
+        ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
+      })
+    },
+    [],
+  )
+
   const handleEnterTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string) => {
       const digest =
@@ -172,6 +184,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.board?.activeTasks.find(t => t.chatId === chatId)
       const resolvedDeviceId = targetDeviceId ?? digest?.deviceId ?? bot.hostDeviceId
       const resolvedPath = projectPath.trim() !== '' ? projectPath : (digest?.projectPath ?? '')
+      if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
+        handleInspectTask(chatId, resolvedPath, resolvedDeviceId)
+        return
+      }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
       const fromBot = { botId: bot.id, botName: bot.name }
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
@@ -182,18 +198,17 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
       }
     },
-    [bot.hostDeviceId, bot.id, bot.name, findProjectKey, onToast, props, session.board?.activeTasks, subtasks.tasks],
-  )
-
-  const handleInspectTask = useCallback(
-    (chatId: string, projectPath?: string, targetDeviceId?: string): void => {
-      setInspectedTaskRef({
-        chatId,
-        ...(projectPath !== undefined && projectPath.trim() !== '' ? { projectPath } : {}),
-        ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
-      })
-    },
-    [],
+    [
+      bot.hostDeviceId,
+      bot.id,
+      bot.name,
+      findProjectKey,
+      handleInspectTask,
+      onToast,
+      props,
+      session.board?.activeTasks,
+      subtasks.tasks,
+    ],
   )
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {

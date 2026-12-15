@@ -1,9 +1,10 @@
-import type {
-  ChatSummary,
-  DeviceSummary,
-  HostAgentReplyContext,
-  HostAgentScope,
-  Project,
+import {
+  isHiddenDeviceWorkspacePath,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentReplyContext,
+  type HostAgentScope,
+  type Project,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -134,6 +135,12 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
           : taskDigest?.projectPath ??
             props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
             ''
+      if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
+        setSideTab('control')
+        setCanvasTab(`task:${chatId}`)
+        if (narrow) setMobilePane('panel')
+        return
+      }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
         props.onOpenProjectChat(key, chatId)
@@ -146,6 +153,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     [
       device.deviceId,
       findProjectKey,
+      narrow,
       props.deviceChats,
       props.onOpenProject,
       props.onOpenProjectChat,

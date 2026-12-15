@@ -1,7 +1,11 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { peerProjectItemSchema, type PeerProjectItem } from '@starhive/protocol'
+import {
+  isHiddenDeviceWorkspacePath,
+  peerProjectItemSchema,
+  type PeerProjectItem,
+} from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 
@@ -25,15 +29,21 @@ export function normalizeLocalProjectPath(raw: string): string {
  * 分布式架构下，项目归属各设备自身，由本地 Web 节点连接各 Peer 后聚合展示。
  */
 export class LocalProjectsStore {
+  private readonly root: string
   private readonly filePath: string
   private readonly items = new Map<string, PeerProjectItem>()
   private readonly listeners = new Set<(projects: PeerProjectItem[]) => void>()
   readonly existedOnDisk: boolean
 
   constructor(root: string) {
+    this.root = root
     this.filePath = join(root, 'state', 'projects.json')
     this.existedOnDisk = existsSync(this.filePath)
     this.load()
+  }
+
+  private isReservedPath(path: string): boolean {
+    return isHiddenDeviceWorkspacePath(path, this.root)
   }
 
   onChange(listener: (projects: PeerProjectItem[]) => void): () => void {
@@ -42,14 +52,19 @@ export class LocalProjectsStore {
   }
 
   list(): PeerProjectItem[] {
-    return [...this.items.values()].sort((a, b) => {
-      if (a.addedAt !== b.addedAt) return a.addedAt.localeCompare(b.addedAt)
-      return a.path.localeCompare(b.path)
-    })
+    return [...this.items.values()]
+      .filter(item => !this.isReservedPath(item.path))
+      .sort((a, b) => {
+        if (a.addedAt !== b.addedAt) return a.addedAt.localeCompare(b.addedAt)
+        return a.path.localeCompare(b.path)
+      })
   }
 
   add(rawPath: string, nowIso = new Date().toISOString()): { project: PeerProjectItem; changed: boolean } {
     const path = normalizeLocalProjectPath(rawPath)
+    if (this.isReservedPath(path)) {
+      throw new Error('设备级隐藏系统工作区不允许注册为常规项目')
+    }
     const existing = this.items.get(path)
     if (existing !== undefined) return { project: existing, changed: false }
     const project: PeerProjectItem = { path, addedAt: nowIso }
@@ -72,7 +87,7 @@ export class LocalProjectsStore {
     let changed = false
     for (const item of remote) {
       const path = normalizeLocalProjectPath(item.path)
-      if (this.items.has(path)) continue
+      if (this.isReservedPath(path) || this.items.has(path)) continue
       this.items.set(path, { path, addedAt: item.addedAt })
       changed = true
     }
@@ -103,6 +118,7 @@ export class LocalProjectsStore {
 
   private load(): void {
     if (!existsSync(this.filePath)) return
+    let prunedReserved = false
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<StoredProjectsFile>
       if (parsed.version !== PROJECTS_FILE_VERSION || !Array.isArray(parsed.projects)) return
@@ -110,10 +126,21 @@ export class LocalProjectsStore {
         const valid = peerProjectItemSchema.safeParse(entry)
         if (!valid.success) continue
         const path = normalizeLocalProjectPath(valid.data.path)
+        if (this.isReservedPath(path)) {
+          prunedReserved = true
+          continue
+        }
         this.items.set(path, { path, addedAt: valid.data.addedAt })
       }
     } catch {
       // 文件损坏时保持空集合，避免阻断启动。
+    }
+    if (prunedReserved) {
+      try {
+        this.persist()
+      } catch {
+        // 清理失败不阻断启动，list() 仍会兜底过滤。
+      }
     }
   }
 
