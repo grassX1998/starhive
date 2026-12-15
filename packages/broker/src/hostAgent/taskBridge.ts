@@ -123,7 +123,7 @@ export class HostTaskBridge {
     const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
     const key = `${this.deps.botOwnership?.botId ?? 'device'}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
-    const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const pendingProposalsCount = (filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).filter(p => !p.fingerprint.startsWith('review:') && !p.fingerprint.startsWith('session-review:')).length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
     const activeTriggersCount = this.deps.countActiveTriggers?.()
     if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
@@ -273,10 +273,7 @@ export class HostTaskBridge {
           )
         : allConfirmations
 
-    const pendingProposalsCount =
-      effectiveFilter !== undefined
-        ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter).length
-        : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const pendingProposalsCount = (effectiveFilter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).filter(p => !p.fingerprint.startsWith('review:') && !p.fingerprint.startsWith('session-review:')).length
 
     const enabledCronsCount =
       effectiveFilter !== undefined

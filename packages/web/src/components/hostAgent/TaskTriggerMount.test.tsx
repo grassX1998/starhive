@@ -250,11 +250,11 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
     fireEvent.click(screen.getByTestId('bot-active-triggers-manage'))
     expect(onSideTabChange).toHaveBeenCalledWith('flow')
 
-    // 3. flow 页签与定时任务卡片并列渲染完整触发器列表卡片
+    // 3. flow 页签与 Unified Flow 面板并列渲染完整触发器列表卡片
     rerender(
       <BotWorkspaceRightPane {...baseProps} sideTab="flow" triggers={[activeTrg, firedTrg]} />,
     )
-    expect(screen.getByTestId('bot-cron-list-card')).toBeTruthy()
+    expect(screen.getByTestId('bot-flow-panel')).toBeTruthy()
     expect(screen.getByTestId('bot-triggers-card').textContent).toContain('联动触发器（1/2）')
     expect(screen.getByTestId('task-trigger-card-trg_bot_1')).toBeTruthy()
   })

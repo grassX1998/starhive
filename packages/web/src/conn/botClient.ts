@@ -28,6 +28,7 @@ import type {
   ScenarioFlowRunRecord,
   ScenarioFlowUpsertInput,
   SessionReviewSuggestion,
+  StagingDraftEdit,
   TaskTriggerCategory,
   TaskTriggerStatus,
   UiResBody,
@@ -151,6 +152,8 @@ export class BotRpcClient {
       engine?: HostProposal['suggestedEngine']
       model?: string
       allowSharedInplace?: boolean
+      approvedDraftIds?: string[]
+      editedDrafts?: StagingDraftEdit[]
     },
   ): Promise<HostAgentProposalApproveResponse> {
     return this.rpc<HostAgentProposalApproveResponse>(botId, 'proposals.approve', input)

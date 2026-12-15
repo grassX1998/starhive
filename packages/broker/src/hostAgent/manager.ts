@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import {
   ChatSummaryChangeTracker, isHostAgentRemoteOp,
-  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentProposalsListResponse, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlow, type TaskDeliveryOverride, type TaskRemoteStatus,
+  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentProposalsListResponse, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlow, type ScenarioFlowUpsertInput, type TaskDeliveryOverride, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -11,8 +11,8 @@ import type { GitManager } from '../git/runner.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
-import { collectSessionTelemetry } from '../sessionReview/collector.js'
 import { brokerDiagBuffer } from '../sessionReview/diagBuffer.js'
+import { runSilentTelemetryReview } from '../sessionReview/proposalSync.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import { InFlightDecisionEventGuard } from './attentionGate.js'
@@ -81,7 +81,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions; onIdleReview?: () => void | Promise<void>
   /** 定时巡检任务（proposal / report_only）自动安全回收静置宽限期（默认 10 分钟）。 */
   cronAutoRecycleGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
 }
 
 export class HostAgentManager {
@@ -197,7 +197,7 @@ export class HostAgentManager {
       onFinalizeStop: () => { this.activeAborts.clear(); this.pendingSeqs.clear(); this.queues.clearAll(); this.chatSummaryTracker.clear() },
     })
     this.checkpoints = this.lifecycle.checkpoints
-    this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), onIdleReview: async () => { try { collectSessionTelemetry({ brokerRoot: options.brokerRoot, now: this.now(), diagBuffer: brokerDiagBuffer, ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}) }) } catch (error) { this.logger.warn(`hostAgent idle sessionReview failed: ${String(error)}`) }; await options.onIdleReview?.() }, logger: this.logger }, options.idleCompression)
+    this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), onIdleReview: async () => { try { runSilentTelemetryReview({ brokerRoot: options.brokerRoot, proposals: this.proposals, now: this.now(), diagBuffer: brokerDiagBuffer, ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}), onProposalsChanged: proposals => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals }) }) } catch (error) { this.logger.warn(`hostAgent idle sessionReview failed: ${String(error)}`) }; await options.onIdleReview?.() }, logger: this.logger }, options.idleCompression)
     this.cronRecycler = new CronScoutAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), logger: this.logger }, options.cronAutoRecycleGraceMs)
     this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) }, now: this.now, logger: this.logger }); triggersRef = this.triggers
   }
@@ -390,7 +390,7 @@ export class HostAgentManager {
       buildSummary: (m, b, f) => this.buildSummary(m, b, f), broadcastDeviceState: () => this.broadcastDeviceState(),
       runWithProposalLock: fn => this.proposalLocks.run(DEVICE_HOST_ID, fn),
       listToolSchemas: () => buildHostControlTools(DEVICE_HOST_SCOPE, this.store, this.buildToolsBackend(), { includeFlowTools: this.options.botContext !== undefined && this.options.botContext.kind !== 'host' }).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-      ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}), ...(this.options.getScm !== undefined ? { getScm: this.options.getScm } : {}),
+      ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}), ...(this.options.getScm !== undefined ? { getScm: this.options.getScm } : {}), ...(this.options.upsertFlow !== undefined ? { upsertFlow: this.options.upsertFlow } : {}),
       ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
       ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
     }
@@ -441,7 +441,7 @@ export class HostAgentManager {
   }
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; approvedDraftIds?: string[]; humanConfirmed?: boolean }): Promise<HostAgentProposalApproveResponse> {
+  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; approvedDraftIds?: string[]; editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]; humanConfirmed?: boolean }): Promise<HostAgentProposalApproveResponse> {
     this.assertManagedScope(input.scope); this.taskBridge.invalidateStateBoardCache()
     return approveDeviceProposal(this.helperDeps(), input)
   }
@@ -482,7 +482,7 @@ export class HostAgentManager {
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)
   }
-  onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId) }
+  onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId); if (this.options.botContext === undefined) void Promise.resolve().then(() => { if (this.stopped) return; runSilentTelemetryReview({ brokerRoot: this.options.brokerRoot, proposals: this.proposals, now: this.now(), ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}), chatIdFilter: chatId, maxDigests: 1, maxProposals: 2, onProposalsChanged: proposals => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals }) }) }).catch(err => this.logger.warn(`task archive review failed (${chatId}): ${String(err)}`)) }
 
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }

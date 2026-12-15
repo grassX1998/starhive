@@ -99,7 +99,12 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
       const key = scopeBucketKey(deviceId, hostId)
       try {
         const res = await connection.hostAgent.listProposals(deviceId, scope, 'pending')
-        const pending = res.proposals.filter(p => p.status === 'pending')
+        const pending = res.proposals.filter(
+          p =>
+            p.status === 'pending' &&
+            !p.fingerprint.startsWith('review:') &&
+            !p.fingerprint.startsWith('session-review:'),
+        )
         setProposalsByKey(prev => {
           const existing = prev[key]
           if (pending.length === 0 && (existing === undefined || existing.length === 0)) {
@@ -202,7 +207,12 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
       }
       if (ev.type === 'host-agent-event' && ev.event.type === 'proposals_changed') {
         const key = scopeBucketKey(ev.deviceId, ev.hostId)
-        const pending = ev.event.proposals.filter(p => p.status === 'pending')
+        const pending = ev.event.proposals.filter(
+          p =>
+            p.status === 'pending' &&
+            !p.fingerprint.startsWith('review:') &&
+            !p.fingerprint.startsWith('session-review:'),
+        )
         fetchedCountRef.current.set(key, pending.length)
         setProposalsByKey(prev => {
           if (pending.length === 0) {

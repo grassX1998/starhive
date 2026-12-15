@@ -7,7 +7,7 @@ import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
-import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema } from './flow.js'
+import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema, scenarioFlowUpsertInputSchema } from './flow.js'
 import { taskTriggerOriginSchema } from './scmStatus.js'
 import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
 import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
@@ -182,7 +182,7 @@ export const PROPOSAL_SEVERITIES = ['low', 'medium', 'high', 'critical'] as cons
 export const proposalSeveritySchema = z.enum(PROPOSAL_SEVERITIES)
 export type ProposalSeverity = z.infer<typeof proposalSeveritySchema>
 
-export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'append_memory'] as const
+export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'append_memory', 'upsert_flow'] as const
 export const proposalApplyActionSchema = z.enum(PROPOSAL_APPLY_ACTIONS)
 export type ProposalApplyAction = z.infer<typeof proposalApplyActionSchema>
 
@@ -211,8 +211,10 @@ export const hostProposalSchema = z
     occurrenceCount: z.number().int().positive().max(10_000).optional(),
     /** 脱敏证据引用（如 chat:<id>、host:seq-<n>、cron:<runId>）。 */
     evidenceRefs: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
-    /** 采纳动作：默认派发任务（dispatch_task），或安全追加写入 memory.md（append_memory）。 */
+    /** 采纳动作：默认派发任务（dispatch_task）、安全追加写入 memory.md（append_memory）或创建流程（upsert_flow）。 */
     applyAction: proposalApplyActionSchema.optional(),
+    draftFlow: scenarioFlowUpsertInputSchema.optional(),
+    targetBotId: nonEmptyStringSchema.max(128).optional(),
     /** 提案采纳时间戳（ISO8601），用于下周期自动对比同类异常信号频次变化。 */
     adoptedAt: timestampSchema.optional(),
     trustTier: flowTrustTierSchema.optional(),

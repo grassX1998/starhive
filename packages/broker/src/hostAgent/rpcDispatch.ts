@@ -83,6 +83,7 @@ export interface HostAgentDispatchTarget {
     model?: string
     allowSharedInplace?: boolean
     approvedDraftIds?: string[]
+    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
   }): Promise<unknown>
   rejectProposal(input: {
     scope: HostAgentScope
@@ -210,6 +211,7 @@ export async function dispatchHostAgentRpc(
           model?: string
           allowSharedInplace?: boolean
           approvedDraftIds?: string[]
+    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
         },
       )
     case 'hostAgent.proposals.reject':

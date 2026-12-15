@@ -48,8 +48,16 @@ export function isAllowedReviewPath(brokerRoot: string, targetPath: string): boo
     ) {
       return true
     }
+    // state/bots/<botDir>/flow-runs.jsonl
+    if (parts.length === 3 && parts[0] === 'bots' && parts[2] === 'flow-runs.jsonl') {
+      return true
+    }
     // state/cron/{jobs.json,runs.jsonl}
     if (parts.length === 2 && parts[0] === 'cron' && ALLOWED_CRON_FILES.has(parts[1]!)) {
+      return true
+    }
+    // state/update-log.jsonl（用于剔除计划内 exit 75 热更新导致的 host_restart 误报）
+    if (parts.length === 1 && parts[0] === 'update-log.jsonl') {
       return true
     }
     return false
