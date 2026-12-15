@@ -450,8 +450,18 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
       pending: [],
       messages: [
         { role: 'user', text: '不对，改错目录了，重新来' },
-        { role: 'assistant', text: 'output=[REDACTED]' },
+        { role: 'assistant', text: '讨论 `[REDACTED]` 与 [REDACTED] 规则不应误报' },
         { role: 'user', text: '不是这样，请撤回' },
+      ],
+      runningTools: [
+        {
+          type: 'tool_call',
+          id: 'tc-snap-1',
+          name: 'bash',
+          summary: 'ls',
+          status: 'running',
+          output: 'path=/[REDACTED]/worktrees/task-1',
+        },
       ],
       usage: {
         turn: { inputTokens: 8000, cacheReadTokens: 0 },
@@ -470,6 +480,50 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(res.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
       expect.arrayContaining(['high_correction', 'redacted_pollution', 'context_pressure']),
     )
+  })
+
+  it('用户/助手对话正文与代码字面量提及 [REDACTED] 不误报 redacted_pollution', () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-15T13:00:00.000Z')
+    const chatDir = join(root, 'state', 'chats', 'c-redacted-fp')
+    writeJson(join(chatDir, 'meta.json'), {
+      chatId: 'c-redacted-fp',
+      engine: 'agy',
+      cwd: '/home/alice/repo',
+      updatedAt: '2026-12-15T12:58:00.000Z',
+      closedAt: '2026-12-15T12:58:00.000Z',
+    })
+    writeJsonl(join(chatDir, 'events.jsonl'), [
+      {
+        seq: 1,
+        event: {
+          type: 'message',
+          message: { role: 'user', text: '排查日志出现 2 处 `[REDACTED]` 为何标高危' },
+        },
+      },
+      {
+        seq: 2,
+        event: {
+          type: 'tool_output',
+          text: `packages/broker/src/chat/adapters/shared/redactor.ts:160: result.split(secret).join('[REDACTED]')`,
+        },
+      },
+      {
+        seq: 3,
+        event: {
+          type: 'message',
+          message: {
+            role: 'assistant',
+            text: '出现 2 处 `[REDACTED]` 即 high；无差别统计字面量 [REDACTED] 导致误报。',
+          },
+        },
+      },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res.scannedDigests).toHaveLength(1)
+    expect(res.scannedDigests[0]!.metrics.redactedCount).toBe(0)
+    expect(res.highSignal).toHaveLength(0)
   })
 
   it('剔除 exit 75 热更新窗口（±5s）与 exitReason=hot_update 的计划内重启，仅保留真实异常重启', () => {

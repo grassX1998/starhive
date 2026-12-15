@@ -201,7 +201,22 @@ function isLegitimateRedactionAt(text: string, start: number): boolean {
   return kvMatch?.[1] !== undefined && isLegitimateSecretKey(kvMatch[1])
 }
 
-/** 统计原文本中疑似上游脱敏误伤污染的 `[REDACTED]` 出现次数（排除显式密钥/凭据的合法脱敏）。 */
+/**
+ * 判断位于 `start` 的 `[REDACTED]` 是否被成对反引号或引号包裹的字面量引用
+ * （如 Markdown 行内代码 `` `[REDACTED]` ``、源码/测试字符串 `'[REDACTED]'` / `"[REDACTED]"`）。
+ */
+function isQuotedRedactedLiteralAt(text: string, start: number): boolean {
+  const end = start + REDACTED_MARKER.length
+  const prev = start > 0 ? text[start - 1] : ''
+  const next = end < text.length ? text[end] : ''
+  return (
+    (prev === '`' && next === '`') ||
+    (prev === "'" && next === "'") ||
+    (prev === '"' && next === '"')
+  )
+}
+
+/** 统计原文本中疑似上游脱敏误伤污染的 `[REDACTED]` 出现次数（排除显式密钥合法脱敏与字面量引用）。 */
 export function countRedactedMarkers(text: string): number {
   if (!text.includes(REDACTED_MARKER)) return 0
   let count = 0
@@ -209,7 +224,7 @@ export function countRedactedMarkers(text: string): number {
   while (true) {
     const found = text.indexOf(REDACTED_MARKER, idx)
     if (found === -1) break
-    if (!isLegitimateRedactionAt(text, found)) {
+    if (!isQuotedRedactedLiteralAt(text, found) && !isLegitimateRedactionAt(text, found)) {
       count += 1
     }
     idx = found + REDACTED_MARKER.length

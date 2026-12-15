@@ -138,10 +138,19 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
       expected: 0,
     },
     {
-      name: '路径或非敏感字段被误伤脱敏准确计入污染',
+      name: 'Markdown 反引号与代码引号字面量提及不计入污染',
+      text: [
+        '讨论 `[REDACTED]` 输出污染规则',
+        `result.split(secret).join('[REDACTED]')`,
+        '{"token":"[REDACTED]","pattern":"[REDACTED]"}',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: '路径或非敏感字段被误伤脱敏准确计入污染（含混合字面量场景）',
       text: [
         'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
-        'path=/[REDACTED]/worktrees/task-1',
+        '混合 `[REDACTED]` 与真实污染 path=/[REDACTED]/worktrees/task-1',
         'output=[REDACTED]',
         'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]',
         'token_path=[REDACTED]',
