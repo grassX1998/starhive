@@ -93,6 +93,7 @@ export interface HostCanvasViewProps {
     proposalId: string,
     opts: { reason?: string; dismissPermanently: boolean },
   ) => Promise<void>
+  onAskHostAdvice?: (prefillText: string) => void
   onMemoryChange: (next: string, projectPath?: string) => void
   onSaveMemory: (projectPath?: string) => Promise<void>
 }
@@ -145,6 +146,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
           onApproveProposal={props.onApproveProposal}
           onRejectProposal={props.onRejectProposal}
+          {...(props.onAskHostAdvice !== undefined ? { onAskHostAdvice: props.onAskHostAdvice } : {})}
         />
       )
     }

@@ -9,6 +9,7 @@ import { useEffect, type RefObject } from 'react'
 
 import { isEditableOrTerminalTarget } from '../chat/ApprovalBar'
 import { decisionRiskOf } from './DecisionCardItem'
+import { proposalActionMode } from './proposalActionMode'
 
 export type DecisionDeckPendingEntry =
   | { kind: 'decision'; id: string; item: HostAgentPendingDecision }
@@ -24,7 +25,7 @@ export interface UseDecisionDeckHotkeysOptions {
   onNext: () => void
   onCollapse: () => void
   onApprove: (item: HostAgentPendingDecision, cardId: string, dec: ChatApprovalDecision) => Promise<void>
-  onApproveProposal: (prop: HostProposal, cardId: string, engine: EngineName) => Promise<void>
+  onApproveProposal: (prop: HostProposal, cardId: string, engine?: EngineName) => Promise<void>
   onTriggerReject: (cardId: string) => void
 }
 
@@ -97,11 +98,12 @@ export function useDecisionDeckHotkeys({
       } else if (activeEntry.kind === 'proposal') {
         if (lower === 'y' || event.code === 'KeyY') {
           event.preventDefault()
-          void onApproveProposal(
-            activeEntry.item,
-            activeEntry.id,
-            activeEntry.item.suggestedEngine ?? DEFAULT_ENGINE,
-          )
+          const mode = proposalActionMode(activeEntry.item)
+          const engine =
+            mode === 'append_memory' || activeEntry.item.applyAction === 'upsert_flow'
+              ? undefined
+              : (activeEntry.item.suggestedEngine ?? DEFAULT_ENGINE)
+          void onApproveProposal(activeEntry.item, activeEntry.id, engine)
         } else if (lower === 'n' || event.code === 'KeyN') {
           event.preventDefault()
           onTriggerReject(activeEntry.id)

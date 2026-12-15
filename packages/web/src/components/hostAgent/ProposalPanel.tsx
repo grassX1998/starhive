@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './HostAgentView.module.css'
+import { buildProposalHostAdvicePrompt, proposalActionMode } from './proposalActionMode'
 import {
   ProposalStagingDrafts,
   ProposalTrustMeta,
@@ -19,6 +20,7 @@ export interface ProposalPanelProps {
   loadImage?: (path: string, mimeType: string) => Promise<string>
   onApprove: (proposalId: string, options: ProposalApproveOptions) => Promise<boolean | void>
   onReject: (proposalId: string, options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
+  onAskHostAdvice?: (prefillText: string) => void
 }
 
 const ENGINES: readonly EngineName[] = ENGINE_NAMES
@@ -38,10 +40,14 @@ function ProposalCardItem(props: {
   onNoteChange: (note: string) => void
   onApprove: (options: ProposalApproveOptions) => Promise<void>
   onReject: (options: { reason?: string; dismissPermanently: boolean }) => Promise<void>
+  onAskHostAdvice?: (prefillText: string) => void
 }): ReactNode {
   const { prop, expanded, busy, isCompact, note, selectedEngine } = props
   const draftState = useProposalStagingDraftState(prop)
   const stagedCount = (prop.stagingDrafts ?? []).filter(d => d.status === 'staged').length
+  const actionMode = proposalActionMode(prop)
+  const isUpsertFlow = prop.applyAction === 'upsert_flow'
+  const showEngineSelect = actionMode !== 'append_memory' && !isUpsertFlow
 
   return (
     <div className={styles.card} data-testid={`proposal-card-${prop.id}`}>
@@ -51,6 +57,14 @@ function ProposalCardItem(props: {
           <span className={styles.badge}>
             {prop.severity} · {prop.category}
           </span>
+          {actionMode === 'device_task' ? (
+            <>
+              {' '}
+              <span className={styles.badge} data-testid={`proposal-scope-badge-${prop.id}`}>
+                设备级
+              </span>
+            </>
+          ) : null}
           {isCompact ? null : (
             <>
               {' '}
@@ -117,7 +131,7 @@ function ProposalCardItem(props: {
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
           {!isCompact || expanded ? (
             <>
-              {prop.applyAction !== 'append_memory' && prop.applyAction !== 'upsert_flow' ? (
+              {showEngineSelect ? (
                 <select
                   aria-label="选择执行引擎"
                   className={styles.select}
@@ -151,9 +165,7 @@ function ProposalCardItem(props: {
               const trimmed = note.trim()
               const draftPayload = draftState.buildApproveDraftPayload()
               void props.onApprove({
-                ...(prop.applyAction !== 'append_memory' && prop.applyAction !== 'upsert_flow'
-                  ? { engine: selectedEngine }
-                  : {}),
+                ...(showEngineSelect ? { engine: selectedEngine } : {}),
                 ...(trimmed ? { userNote: trimmed } : {}),
                 ...draftPayload,
               })
@@ -161,12 +173,24 @@ function ProposalCardItem(props: {
           >
             {draftState.selectedIds.size > 0
               ? `确认派发并写回（${draftState.selectedIds.size}）`
-              : prop.applyAction === 'append_memory'
+              : actionMode === 'append_memory'
                 ? '确认写入记忆'
-                : prop.applyAction === 'upsert_flow'
+                : isUpsertFlow
                   ? '一键创建流程'
-                  : '确认派发执行'}
+                  : actionMode === 'device_task'
+                    ? '派发设备运维任务'
+                    : '确认派发执行'}
           </button>
+          {actionMode === 'device_task' && props.onAskHostAdvice !== undefined ? (
+            <button
+              type="button"
+              className={styles.btn}
+              disabled={busy}
+              onClick={() => props.onAskHostAdvice?.(buildProposalHostAdvicePrompt(prop))}
+            >
+              转交 Host 诊断
+            </button>
+          ) : null}
           <button
             type="button"
             className={`${styles.btn} ${styles.btnDanger}`}
@@ -183,7 +207,10 @@ function ProposalCardItem(props: {
           </button>
         </div>
       ) : prop.dispatchedTaskChatId ? (
-        <div className={styles.muted}>已派发隔离任务：{prop.dispatchedTaskChatId}</div>
+        <div className={styles.muted}>
+          {actionMode === 'device_task' ? '已派发设备运维任务：' : '已派发隔离任务：'}
+          {prop.dispatchedTaskChatId}
+        </div>
       ) : prop.adoptedAt ? (
         <div className={styles.muted}>
           {prop.applyAction === 'upsert_flow' ? '已采纳并创建流程' : '已采纳并写入长期记忆'}
@@ -226,6 +253,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
           {...(props.baseDir !== undefined ? { baseDir: props.baseDir } : {})}
           {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
           {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
+          {...(props.onAskHostAdvice !== undefined ? { onAskHostAdvice: props.onAskHostAdvice } : {})}
           onToggleExpand={() => setExpandedId(expandedId === prop.id ? null : prop.id)}
           onEngineChange={eng => setEngines(prev => ({ ...prev, [prop.id]: eng }))}
           onNoteChange={val => setNotes(prev => ({ ...prev, [prop.id]: val }))}

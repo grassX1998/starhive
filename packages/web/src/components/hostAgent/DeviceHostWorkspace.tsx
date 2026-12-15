@@ -88,6 +88,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(
     null,
   )
+  const [externalPrefill, setExternalPrefill] = useState<{ text: string; seq: number } | null>(null)
   const seqRef = useRef(0)
 
   useEffect(() => {
@@ -217,6 +218,15 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     [narrow],
   )
 
+  const triggerAskHostAdvice = useCallback(
+    (text: string) => {
+      seqRef.current += 1
+      setExternalPrefill({ text, seq: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
   return (
     <section
       className={`proj-ws${narrow ? ' narrow' : ''}`}
@@ -282,6 +292,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               focusedProjectPath={focusedProjectPath}
               externalReply={externalReply}
               externalJumpSeq={externalJumpSeq}
+              externalPrefill={externalPrefill}
               sidebarVisible={props.sidebarVisible}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
@@ -362,6 +373,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}
+              onAskHostAdvice={triggerAskHostAdvice}
               onEnterTask={handleEnterTask}
               onArchiveTask={handleArchiveTask}
               {...(props.onTasksArchived !== undefined

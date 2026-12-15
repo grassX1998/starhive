@@ -470,15 +470,17 @@ describe('DecisionDeck', () => {
     expect(Array.from(engineSelect.options).map(o => o.textContent)).toContain('Claude')
     expect(Array.from(engineSelect.options).map(o => o.textContent)).not.toContain('claude')
 
-    // 按 N 展开提案驳回说明，默认勾选为临时忽略（dismissPermanently: false），填写原因后按 Enter 提交
+    // 按 N 展开提案驳回说明，默认勾选永久忽略（dismissPermanently: true），填写原因后按 Enter 提交
     fireEvent.keyDown(window, { key: 'n' })
     const reasonInput = screen.getByLabelText(/驳回说明/)
+    const permanentCheck = screen.getByRole('checkbox') as HTMLInputElement
+    expect(permanentCheck.checked).toBe(true)
     fireEvent.change(reasonInput, { target: { value: '下个迭代再做' } })
     fireEvent.keyDown(reasonInput, { key: 'Enter' })
     await waitFor(() => {
       expect(onRejectProposal).toHaveBeenCalledWith('prop-1', {
         reason: '下个迭代再做',
-        dismissPermanently: false,
+        dismissPermanently: true,
       })
       expect(screen.queryByLabelText(/驳回说明/)).toBeNull()
       expect(screen.queryByText('处理中…')).toBeNull()

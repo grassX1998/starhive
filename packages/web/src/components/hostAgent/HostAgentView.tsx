@@ -48,6 +48,7 @@ export interface HostAgentViewProps {
   focusedProjectPath?: string | null
   externalReply?: { replyTo: HostAgentReplyContext; seq: number } | null
   externalJumpSeq?: { seq: number; nonce: number } | null
+  externalPrefill?: { text: string; seq: number } | null
   sidebarVisible?: boolean
   onShowSidebar?: () => void
   onOpenUpdates?: () => void
@@ -136,6 +137,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   useEffect(() => {
     setMenuOpen(false); setDeckCollapsed(false); setExtrasModal(null); images.clear()
   }, [viewKey])
+
+  useEffect(() => {
+    if (!props.externalPrefill) return
+    setDraftText(props.externalPrefill.text)
+    window.setTimeout(() => composerRef.current?.focus(), 10)
+  }, [props.externalPrefill])
 
   useEffect(() => {
     if (prevDraftKeyRef.current !== draftKey) {
@@ -608,6 +615,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`定时任务执行完成：${r.run.status}`) })}
               onApproveProposal={handleApproveProposal}
               onRejectProposal={handleRejectProposal}
+              onAskHostAdvice={prefill => { setExtrasModal(null); setDraftText(prefill); window.setTimeout(() => composerRef.current?.focus(), 10) }}
               onClose={() => setExtrasModal(null)}
             />
           ) : null}
