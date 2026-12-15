@@ -28,8 +28,14 @@ import { taskProjectOf } from './taskBridgeHelpers.js'
 /** 默认静置宽限期（`on_idle_grace` / `ops` / `explore` / Cron 巡检）：10 分钟。 */
 export const DEFAULT_IDLE_GRACE_MS = 10 * 60 * 1000
 
+/** 默认方案设计任务静置宽限期（`taskIntent === 'plan'` 且未显式覆写为 `on_stage_done`）：30 天。 */
+export const DEFAULT_PLAN_IDLE_GRACE_MS = 30 * 24 * 60 * 60 * 1000
+
 /** 默认阶段完成宽限期（`on_stage_done`：Mission 无 PR 阶段 / Flow 已提取产出子任务）：60 秒。 */
 export const DEFAULT_STAGE_DONE_GRACE_MS = 60 * 1000
+
+/** Node.js `setTimeout` 最大安全延迟（32-bit signed int 上限，约 24.85 天），超限会溢出为 1ms。 */
+export const MAX_SAFE_TIMEOUT_MS = 2_147_483_647
 
 /** 向后兼容别名：默认 Cron 巡检任务静置宽限期。 */
 export const DEFAULT_CRON_RECYCLE_GRACE_MS = DEFAULT_IDLE_GRACE_MS
@@ -62,10 +68,8 @@ export function isCronInspectTaskMeta(meta: ChatMeta): boolean {
  * 判定任务是否满足统一 0-Token 自动安全回收资格，并返回生效回收策略：
  * - `recyclePolicy === 'manual'` 永不自动回收；
  * - 显式 `recyclePolicy === 'on_stage_done'` → `'on_stage_done'`（默认 60s）；
- * - 显式 `recyclePolicy === 'on_idle_grace'` → `'on_idle_grace'`（默认 10m）；
- * - `cronScout === true && cronActionMode !== 'task'` → `'on_idle_grace'`；
- * - `taskIntent ∈ {'ops', 'explore'}` → `'on_idle_grace'`；
- * - `taskIntent === 'plan'` → `'on_stage_done'`；
+ * - 显式 `recyclePolicy === 'on_idle_grace'` → `'on_idle_grace'`（`plan` 默认 30 天，其余默认 10m）；
+ * - `cronScout === true && cronActionMode !== 'task'` / `taskIntent ∈ {'ops', 'explore', 'plan'}` → `'on_idle_grace'`；
  * - 其余（`execute` / `on_merged` / `orchestrator` / 普通对话）返回 `null`。
  */
 export function resolveTaskAutoRecyclePolicy(meta: ChatMeta): EffectiveAutoRecyclePolicy | null {
@@ -74,8 +78,9 @@ export function resolveTaskAutoRecyclePolicy(meta: ChatMeta): EffectiveAutoRecyc
   if (meta.recyclePolicy === 'on_stage_done') return 'on_stage_done'
   if (meta.recyclePolicy === 'on_idle_grace') return 'on_idle_grace'
   if (meta.cronScout === true && meta.cronActionMode !== 'task') return 'on_idle_grace'
-  if (meta.taskIntent === 'ops' || meta.taskIntent === 'explore') return 'on_idle_grace'
-  if (meta.taskIntent === 'plan') return 'on_stage_done'
+  if (meta.taskIntent === 'ops' || meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
+    return 'on_idle_grace'
+  }
   return null
 }
 
@@ -84,12 +89,12 @@ export function isAutoRecyclableTaskMeta(meta: ChatMeta): boolean {
   return resolveTaskAutoRecyclePolicy(meta) !== null
 }
 
-/**
- * 判定可自动回收任务是否已熔断滞留超过 24 小时（不强删，仅用于状态板与前端轻量提醒）：
- * - 须处于未归档/未关闭且非运行态；
- * - 满足可自动回收策略（排除 `manual` / `execute` / `orchestrator`）；
- * - 距 `updatedAt` 超过 24 小时。
- */
+function defaultGraceMsFor(meta: ChatMeta, policy: EffectiveAutoRecyclePolicy): number {
+  if (policy === 'on_stage_done') return DEFAULT_STAGE_DONE_GRACE_MS
+  return meta.taskIntent === 'plan' ? DEFAULT_PLAN_IDLE_GRACE_MS : DEFAULT_IDLE_GRACE_MS
+}
+
+/** 判定可自动回收任务是否已熔断滞留超过阈值（`max(24h, 默认宽限期)`，不强删，仅用于状态板与前端轻量提醒）。 */
 export function isRecycleStalledTaskMeta(
   meta: ChatMeta,
   nowMs: number,
@@ -97,10 +102,12 @@ export function isRecycleStalledTaskMeta(
 ): boolean {
   if (meta.archived === true || meta.closedAt !== undefined) return false
   if (isRunning) return false
-  if (resolveTaskAutoRecyclePolicy(meta) === null) return false
+  const policy = resolveTaskAutoRecyclePolicy(meta)
+  if (policy === null) return false
   const updatedMs = Date.parse(meta.updatedAt)
   if (!Number.isFinite(updatedMs)) return false
-  return nowMs - updatedMs >= TASK_RECYCLE_STALL_THRESHOLD_MS
+  const thresholdMs = Math.max(TASK_RECYCLE_STALL_THRESHOLD_MS, defaultGraceMsFor(meta, policy))
+  return nowMs - updatedMs >= thresholdMs
 }
 
 /**
@@ -207,6 +214,7 @@ export type CronRecycleOutcome = TaskRecycleOutcome
 export interface TaskAutoRecycleOptions {
   idleGraceMs?: number
   stageDoneGraceMs?: number
+  planIdleGraceMs?: number
 }
 
 export interface TaskAutoRecycleDeps {
@@ -329,6 +337,7 @@ function describeAutoArchivedTask(
 export class TaskAutoRecycler {
   private readonly idleGraceMs: number
   private readonly stageDoneGraceMs: number
+  private readonly planIdleGraceMs: number
   private readonly timers = new Map<string, NodeJS.Timeout>()
   private readonly scheduledAt = new Map<string, string>()
   private readonly blockedReasons = new Map<string, string>()
@@ -342,12 +351,11 @@ export class TaskAutoRecycler {
     if (typeof options === 'number') {
       this.idleGraceMs = Math.max(0, Math.trunc(options))
       this.stageDoneGraceMs = DEFAULT_STAGE_DONE_GRACE_MS
+      this.planIdleGraceMs = DEFAULT_PLAN_IDLE_GRACE_MS
     } else {
       this.idleGraceMs = Math.max(0, Math.trunc(options?.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS))
-      this.stageDoneGraceMs = Math.max(
-        0,
-        Math.trunc(options?.stageDoneGraceMs ?? DEFAULT_STAGE_DONE_GRACE_MS),
-      )
+      this.stageDoneGraceMs = Math.max(0, Math.trunc(options?.stageDoneGraceMs ?? DEFAULT_STAGE_DONE_GRACE_MS))
+      this.planIdleGraceMs = Math.max(0, Math.trunc(options?.planIdleGraceMs ?? DEFAULT_PLAN_IDLE_GRACE_MS))
     }
   }
 
@@ -437,20 +445,53 @@ export class TaskAutoRecycler {
       if (this.timers.has(meta.chatId) || this.inFlight.has(meta.chatId)) continue
       const updatedMs = Date.parse(meta.updatedAt)
       const elapsedMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0
-      const delayMs = Math.max(0, this.graceMsFor(policy) - elapsedMs)
+      const delayMs = Math.max(0, this.graceMsFor(meta, policy) - elapsedMs)
       const gen = this.bumpGeneration(meta.chatId)
       await this.scheduleIfEligible(meta.chatId, gen, delayMs).catch(() => undefined)
     }
   }
 
-  private graceMsFor(policy: EffectiveAutoRecyclePolicy): number {
-    return policy === 'on_stage_done' ? this.stageDoneGraceMs : this.idleGraceMs
+  private graceMsFor(meta: ChatMeta, policy: EffectiveAutoRecyclePolicy): number {
+    if (policy === 'on_stage_done') return this.stageDoneGraceMs
+    return meta.taskIntent === 'plan' ? this.planIdleGraceMs : this.idleGraceMs
   }
 
   private bumpGeneration(chatId: string): number {
     const next = (this.generations.get(chatId) ?? 0) + 1
     this.generations.set(chatId, next)
     return next
+  }
+
+  /** 分段挂起定时器，单次延迟钳制在 `MAX_SAFE_TIMEOUT_MS` 内以规避 32-bit 溢出。 */
+  private armTimer(chatId: string, expectedGen: number, remainingMs: number): void {
+    const existing = this.timers.get(chatId)
+    if (existing !== undefined) clearTimeout(existing)
+
+    const clamped = Math.max(0, Math.trunc(remainingMs))
+    const sliceMs = Math.min(clamped, MAX_SAFE_TIMEOUT_MS)
+    const startedAtMs = this.deps.now().getTime()
+    const timer = setTimeout(() => {
+      if (this.timers.get(chatId) === timer) this.timers.delete(chatId)
+      if (this.generations.get(chatId) !== expectedGen) return
+      if (this.deps.isStopped() || this.deps.isDraining()) {
+        this.scheduledAt.delete(chatId)
+        return
+      }
+      const elapsedMs = Math.max(sliceMs, this.deps.now().getTime() - startedAtMs)
+      const leftMs = Math.max(0, clamped - elapsedMs)
+      if (leftMs > 0) {
+        this.armTimer(chatId, expectedGen, leftMs)
+        return
+      }
+      this.scheduledAt.delete(chatId)
+      void this.tryRecycle(chatId).catch(error => {
+        this.deps.logger.warn(
+          `task auto-recycle failed for ${chatId}: ${error instanceof Error ? error.message : String(error)}`,
+        )
+      })
+    }, sliceMs)
+    timer.unref?.()
+    this.timers.set(chatId, timer)
   }
 
   private async scheduleIfEligible(
@@ -469,24 +510,8 @@ export class TaskAutoRecycler {
     if (this.generations.get(chatId) !== expectedGen) return
     if (this.deps.isStopped() || this.deps.isDraining()) return
 
-    const delayMs = Math.max(0, Math.trunc(delayOverrideMs ?? this.graceMsFor(policy)))
-    const existing = this.timers.get(chatId)
-    if (existing !== undefined) clearTimeout(existing)
-
-    const timer = setTimeout(() => {
-      if (this.timers.get(chatId) === timer) {
-        this.timers.delete(chatId)
-        this.scheduledAt.delete(chatId)
-      }
-      if (this.generations.get(chatId) !== expectedGen) return
-      void this.tryRecycle(chatId).catch(error => {
-        this.deps.logger.warn(
-          `task auto-recycle failed for ${chatId}: ${error instanceof Error ? error.message : String(error)}`,
-        )
-      })
-    }, delayMs)
-    timer.unref?.()
-    this.timers.set(chatId, timer)
+    const delayMs = Math.max(0, Math.trunc(delayOverrideMs ?? this.graceMsFor(meta, policy)))
+    this.armTimer(chatId, expectedGen, delayMs)
     this.blockedReasons.delete(chatId)
     this.scheduledAt.set(chatId, new Date(this.deps.now().getTime() + delayMs).toISOString())
     this.deps.onScheduleChanged?.(chatId)
