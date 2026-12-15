@@ -555,10 +555,7 @@ export class HostRemoteCluster {
   }
 
   async archiveRemoteTask(
-    deviceId: string,
-    chatId: string,
-    force: boolean,
-    origin: 'user' | 'event',
+    deviceId: string, chatId: string, force: boolean, origin: 'user' | 'event', callerBotId?: string,
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
@@ -566,7 +563,7 @@ export class HostRemoteCluster {
     return pool.request(
       deviceId,
       'hostAgent.remote.taskArchive',
-      { chatId, force, origin },
+      { chatId, force, origin, ...(callerBotId !== undefined ? { callerBotId } : {}) },
       ARCHIVE_RPC_TIMEOUT_MS,
     )
   }

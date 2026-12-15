@@ -342,7 +342,13 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         : deps.taskBridge.stopTask(chatId, scope),
     archiveTask: async (chatId, scope, force, origin, deviceId) => {
       if (isRemoteDevice(deviceId)) {
-        const res = await deps.remote!.cluster.archiveRemoteTask(deviceId, chatId, force, origin)
+        const res = await deps.remote!.cluster.archiveRemoteTask(
+          deviceId,
+          chatId,
+          force,
+          origin,
+          deps.botContext?.id,
+        )
         if (res.ok) {
           deps.remote!.tracker.untrack(deviceId, chatId)
           deps.confirmations.resolve(chatId, deps.now().toISOString())
