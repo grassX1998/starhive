@@ -310,6 +310,10 @@ export async function dispatchBrokerRequest(
       ctx.hostAgent?.invalidateProjectVcsCache(frame.body.projectPath); ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
       return saved
     }
+    case 'scm.nodeDeliveryGet':
+      return requireScm(ctx, frame.op).nodeDeliveryGet()
+    case 'scm.nodeDeliveryPut':
+      return requireScm(ctx, frame.op).nodeDeliveryPut(frame.body.deliveryDefaults)
     case 'scm.prCreate': {
       const created = await requireScm(ctx, frame.op).prCreate(frame.body)
       if (

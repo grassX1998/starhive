@@ -67,14 +67,30 @@ export function createTaskRuntimePatchResolver(deps: {
     const hasRemote =
       remoteCtx !== null ||
       (projectInfo !== null ? projectInfo.detected.remotes.length > 0 : vcsKind === 'git-remote')
-    const defaults =
-      deps.scm !== null && meta.projectPath !== undefined
-        ? (await deps.scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))
-            ?.deliveryDefaults
-        : undefined
+    const [projectDefaults, nodeDefaults] =
+      deps.scm !== null
+        ? await Promise.all([
+            meta.projectPath !== undefined
+              ? deps.scm
+                  .getProjectTaskDefaults(meta.projectPath)
+                  .then(d => d?.deliveryDefaults)
+                  .catch(() => undefined)
+              : Promise.resolve(undefined),
+            typeof deps.scm.nodeDeliveryGet === 'function'
+              ? deps.scm
+                  .nodeDeliveryGet()
+                  .then(d => d.deliveryDefaults)
+                  .catch(() => undefined)
+              : Promise.resolve(undefined),
+          ])
+        : [undefined, undefined]
     const deliveryMode = hasRemote ? 'pr' : 'local-merge'
     const scmBound = remoteCtx !== null
-    const effectivePolicy = resolveEffectiveDeliveryPolicy(defaults, meta.deliveryOverride)
+    const effectivePolicy = resolveEffectiveDeliveryPolicy(
+      projectDefaults,
+      meta.deliveryOverride,
+      nodeDefaults,
+    )
     const promptEnabled =
       meta.parentTask === undefined && scmBound && effectivePolicy.mode === 'prompt'
 

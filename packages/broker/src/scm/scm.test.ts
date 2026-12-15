@@ -1045,7 +1045,7 @@ describe('broker scm.v1 模块', () => {
     expect(unboundPrompt).toContain('尚未在 Starhive 绑定对应 SCM 账号')
     expect(unboundPrompt).not.toContain('纯本地 Git Worktree 会话')
 
-    // 3) 绑定 GitHub 账号后自动切换为完整 PR 交付确认模式
+    // 3) 绑定 GitHub 账号后自动切换为全局默认 autopilot PR 交付模式
     await scm.accountPut({
       provider: 'github',
       name: 'GH',
@@ -1057,9 +1057,21 @@ describe('broker scm.v1 模块', () => {
     expect(boundPatch?.env).toMatchObject({
       STARHIVE_TASK_VCS: 'git-remote',
       STARHIVE_TASK_DELIVERY_MODE: 'pr',
+      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'autopilot',
       STARHIVE_TASK_SCM_BOUND: '1',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+
+    // 3.5) 节点级默认切为 prompt 后持久化在 <root>/state/ 并立即对未覆写项目生效
+    await scm.nodeDeliveryPut({ mode: 'prompt' })
+    expect(await scm.nodeDeliveryGet()).toEqual({ deliveryDefaults: { mode: 'prompt' } })
+    const nodePromptPatch = await resolvePatch(taskMeta)
+    expect(nodePromptPatch?.env).toMatchObject({
+      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'prompt',
       STARHIVE_TASK_DELIVERY_PROMPT: '1',
     })
+    await scm.nodeDeliveryPut(undefined)
+    expect(await scm.nodeDeliveryGet()).toEqual({})
 
     // 4) 若用户在已有 remote 后显式关闭 ciMonitorEnabled，则尊重用户设置不再自动翻回 true
     await scm.projectPut(repoDir, {

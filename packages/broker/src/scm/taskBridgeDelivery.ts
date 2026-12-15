@@ -33,11 +33,21 @@ export async function resolveTaskEffectiveDeliveryPolicy(
   scm: ScmManager,
   meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride'>,
 ): Promise<EffectiveDeliveryPolicy> {
-  const projectDefaults =
+  const [projectDefaults, nodeDefaults] = await Promise.all([
     meta.projectPath !== undefined
-      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))?.deliveryDefaults
-      : undefined
-  return resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride)
+      ? scm
+          .getProjectTaskDefaults(meta.projectPath)
+          .then(d => d?.deliveryDefaults)
+          .catch(() => undefined)
+      : Promise.resolve(undefined),
+    typeof scm.nodeDeliveryGet === 'function'
+      ? scm
+          .nodeDeliveryGet()
+          .then(d => d.deliveryDefaults)
+          .catch(() => undefined)
+      : Promise.resolve(undefined),
+  ])
+  return resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride, nodeDefaults)
 }
 
 export async function executeBridgePrCreate(args: {

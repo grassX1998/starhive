@@ -1,4 +1,4 @@
-import type { ProjectDeliveryDefaults } from './scm.js'
+import type { NodeDeliveryDefaults, ProjectDeliveryDefaults } from './scm.js'
 import type { ProjectDeliveryMode, TaskDeliveryOverride } from './scmStatus.js'
 
 /**
@@ -35,13 +35,17 @@ export const BUILTIN_HIGH_RISK_PATHS: readonly string[] = [
   'SECURITY.md',
 ] as const
 
+export type DeliveryPolicySource = 'task' | 'project' | 'node' | 'global'
+
 export interface EffectiveDeliveryPolicy {
   mode: ProjectDeliveryMode
+  /** 有效 `mode` 的继承来源（四层优先级：`task > project > node > global`）。 */
+  modeSource: DeliveryPolicySource
   autoMerge: boolean
   autoFixCi: boolean
   autoFixConflict: boolean
   draft: boolean
-  /** 项目自定义高危路径规则（评估时与 BUILTIN_HIGH_RISK_PATHS 合并）。 */
+  /** 节点级与项目级合并去重后的自定义高危路径规则（评估时与 BUILTIN_HIGH_RISK_PATHS 合并）。 */
   highRiskPaths: string[]
 }
 
@@ -59,33 +63,48 @@ export interface HighRiskEvaluationResult {
 
 /**
  * 解析任务的有效 PR 交付策略：
- * 优先级 `deliveryOverride` > `ProjectDeliveryDefaults` > 默认 `prompt`。
+ * 四层优先级：`Task.deliveryOverride > Project.deliveryDefaults > Node.deliveryDefaults > Global(autopilot)`。
  *
- * 向后兼容：
- * - 未配置 `mode` 且 `deliveryPromptEnabled === false` 时映射为 `manual`；
- * - 未配置 `mode` 且 `deliveryPromptEnabled` 未设置或为 `true` 时映射为 `prompt`；
  * - `autopilot` 模式下 `autoMerge` / `autoFixCi` / `autoFixConflict` 缺省均为 `true`，
- *   其他模式下缺省均为 `false`。
+ *   其他模式下缺省均为 `false`；
+ * - `highRiskPaths` 合并去重节点级与项目级自定义规则。
  */
 export function resolveEffectiveDeliveryPolicy(
-  defaults?: ProjectDeliveryDefaults,
+  projectDefaults?: ProjectDeliveryDefaults,
   override?: TaskDeliveryOverride,
+  nodeDefaults?: NodeDeliveryDefaults,
 ): EffectiveDeliveryPolicy {
-  const mode: ProjectDeliveryMode =
-    override?.mode ??
-    defaults?.mode ??
-    (defaults?.deliveryPromptEnabled === false ? 'manual' : 'prompt')
+  let mode: ProjectDeliveryMode
+  let modeSource: DeliveryPolicySource
+  if (override?.mode !== undefined) {
+    mode = override.mode
+    modeSource = 'task'
+  } else if (projectDefaults?.mode !== undefined) {
+    mode = projectDefaults.mode
+    modeSource = 'project'
+  } else if (nodeDefaults?.mode !== undefined) {
+    mode = nodeDefaults.mode
+    modeSource = 'node'
+  } else {
+    mode = 'autopilot'
+    modeSource = 'global'
+  }
 
   const modeDefaultToggle = mode === 'autopilot'
-  const autoMerge = override?.autoMerge ?? defaults?.autoMerge ?? modeDefaultToggle
-  const autoFixCi = override?.autoFixCi ?? defaults?.autoFixCi ?? modeDefaultToggle
+  const autoMerge =
+    override?.autoMerge ?? projectDefaults?.autoMerge ?? nodeDefaults?.autoMerge ?? modeDefaultToggle
+  const autoFixCi =
+    override?.autoFixCi ?? projectDefaults?.autoFixCi ?? nodeDefaults?.autoFixCi ?? modeDefaultToggle
   const autoFixConflict =
-    override?.autoFixConflict ?? defaults?.autoFixConflict ?? modeDefaultToggle
+    override?.autoFixConflict ??
+    projectDefaults?.autoFixConflict ??
+    nodeDefaults?.autoFixConflict ??
+    modeDefaultToggle
   const draft = override?.draft ?? false
 
   const seen = new Set<string>()
   const highRiskPaths: string[] = []
-  for (const raw of defaults?.highRiskPaths ?? []) {
+  for (const raw of [...(nodeDefaults?.highRiskPaths ?? []), ...(projectDefaults?.highRiskPaths ?? [])]) {
     const trimmed = raw.trim()
     if (trimmed.length === 0 || seen.has(trimmed)) continue
     seen.add(trimmed)
@@ -94,6 +113,7 @@ export function resolveEffectiveDeliveryPolicy(
 
   return {
     mode,
+    modeSource,
     autoMerge,
     autoFixCi,
     autoFixConflict,

@@ -1,19 +1,8 @@
 import type {
-  GitRemoteEntry,
-  GitRemoteInfoResponse,
-  ProjectDeliveryDefaults,
-  ProjectScmConfig,
-  ScmAccountPutBody,
-  ScmAccountSummary,
-  ScmAccountTestResponse,
-  ScmPrCreateBody,
-  ScmPrCreateResponse,
-  ScmProjectGetResponse,
-  ScmProjectPutResponse,
-  ScmProvider,
-  TaskCiSummary,
-  TaskMergeMethod,
-  TaskRemoteStatus,
+  GitRemoteEntry, GitRemoteInfoResponse, NodeDeliveryDefaults, ProjectDeliveryDefaults, ProjectScmConfig,
+  ScmAccountPutBody, ScmAccountSummary, ScmAccountTestResponse, ScmNodeDeliveryGetResponse,
+  ScmNodeDeliveryPutResponse, ScmPrCreateBody, ScmPrCreateResponse, ScmProjectGetResponse,
+  ScmProjectPutResponse, ScmProvider, TaskCiSummary, TaskMergeMethod, TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
@@ -74,6 +63,8 @@ export interface ScmManager {
   accountTest(accountId: string): Promise<ScmAccountTestResponse>
   projectGet(projectPath: string): Promise<ScmProjectGetResponse>
   projectPut(projectPath: string, config: ProjectScmConfig): Promise<ScmProjectPutResponse>
+  nodeDeliveryGet(): Promise<ScmNodeDeliveryGetResponse>
+  nodeDeliveryPut(defaults: NodeDeliveryDefaults | undefined): Promise<ScmNodeDeliveryPutResponse>
   prCreate(input: ScmPrCreateBody): Promise<ScmPrCreateResponse>
   prUpdate(input: ScmPrUpdateInput): Promise<ScmPrCreateResponse>
   resolveGitAuth(repoRoot: string, remoteName?: string): Promise<ResolvedGitAuth | null>
@@ -211,6 +202,8 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
 
   async function projectGet(projectPath: string): Promise<ScmProjectGetResponse> {
     const git = deps.getGit()
+    const nodeDeliveryDefaults = await store.getNodeDeliveryDefaults()
+    const nodeField = nodeDeliveryDefaults !== null ? { nodeDeliveryDefaults } : {}
     if (git !== undefined && git.inspectDirectory !== undefined) {
       const inspected = await git.inspectDirectory(projectPath)
       const saved = await store.getProjectConfig(projectPath, { hasRemotes: inspected.hasRemotes })
@@ -218,41 +211,35 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
         remotes: inspected.remotes,
         ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
       }
-      const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
       const config: ProjectScmConfig = saved ?? {
-        remoteName: fallbackRemote,
+        remoteName: pickRemote(detected)?.name ?? 'origin',
         ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
         ciMonitorEnabled: inspected.hasRemotes,
       }
-      return {
-        detected,
-        config,
-        vcsKind: inspected.vcsKind,
-        isGitRepo: inspected.isGitRepo,
-      }
+      return { detected, config, ...nodeField, vcsKind: inspected.vcsKind, isGitRepo: inspected.isGitRepo }
     }
     const reqGit = requireGit()
     let detected: GitRemoteInfoResponse = { remotes: [] }
     let isGitRepo = true
-    try {
-      detected = await reqGit.remoteInfo({ root: projectPath })
-    } catch {
-      isGitRepo = false
-    }
+    try { detected = await reqGit.remoteInfo({ root: projectPath }) } catch { isGitRepo = false }
     const hasRemotes = isGitRepo && detected.remotes.length > 0
     const saved = await store.getProjectConfig(projectPath, { hasRemotes })
-    const fallbackRemote = pickRemote(detected)?.name ?? 'origin'
     const config: ProjectScmConfig = saved ?? {
-      remoteName: fallbackRemote,
+      remoteName: pickRemote(detected)?.name ?? 'origin',
       ...(detected.defaultBranch !== undefined ? { defaultBranch: detected.defaultBranch } : {}),
       ciMonitorEnabled: hasRemotes,
     }
-    return {
-      detected,
-      config,
-      vcsKind: !isGitRepo ? 'non-git' : hasRemotes ? 'git-remote' : 'git-local',
-      isGitRepo,
-    }
+    return { detected, config, ...nodeField, vcsKind: !isGitRepo ? 'non-git' : hasRemotes ? 'git-remote' : 'git-local', isGitRepo }
+  }
+
+  async function nodeDeliveryGet(): Promise<ScmNodeDeliveryGetResponse> {
+    const deliveryDefaults = await store.getNodeDeliveryDefaults()
+    return deliveryDefaults !== null ? { deliveryDefaults } : {}
+  }
+
+  async function nodeDeliveryPut(defaults: NodeDeliveryDefaults | undefined): Promise<ScmNodeDeliveryPutResponse> {
+    const saved = await store.putNodeDeliveryDefaults(defaults)
+    return saved !== null ? { deliveryDefaults: saved } : {}
   }
 
   async function projectPut(projectPath: string, config: ProjectScmConfig): Promise<ScmProjectPutResponse> {
@@ -626,6 +613,8 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     accountTest,
     projectGet,
     projectPut,
+    nodeDeliveryGet,
+    nodeDeliveryPut,
     prCreate,
     prUpdate,
     resolveGitAuth,

@@ -22,6 +22,10 @@ import {
   scmAccountPutResponseSchema,
   scmAccountTestBodySchema,
   scmAccountTestResponseSchema,
+  scmNodeDeliveryGetBodySchema,
+  scmNodeDeliveryGetResponseSchema,
+  scmNodeDeliveryPutBodySchema,
+  scmNodeDeliveryPutResponseSchema,
   scmPrCreateBodySchema,
   scmPrCreateResponseSchema,
   scmProjectGetBodySchema,
@@ -67,6 +71,8 @@ export const uiScmAccountDeleteBodySchema = withDeviceId(scmAccountDeleteBodySch
 export const uiScmAccountTestBodySchema = withDeviceId(scmAccountTestBodySchema)
 export const uiScmProjectGetBodySchema = withDeviceId(scmProjectGetBodySchema)
 export const uiScmProjectPutBodySchema = withDeviceId(scmProjectPutBodySchema)
+export const uiScmNodeDeliveryGetBodySchema = withDeviceId(scmNodeDeliveryGetBodySchema)
+export const uiScmNodeDeliveryPutBodySchema = withDeviceId(scmNodeDeliveryPutBodySchema)
 export const uiScmPrCreateBodySchema = withDeviceIdChat(scmPrCreateBodySchema)
 
 export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
@@ -130,6 +136,18 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiScmProjectPutBodySchema,
     response: scmProjectPutResponseSchema,
+  },
+  'scm.nodeDeliveryGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmNodeDeliveryGetBodySchema,
+    response: scmNodeDeliveryGetResponseSchema,
+  },
+  'scm.nodeDeliveryPut': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmNodeDeliveryPutBodySchema,
+    response: scmNodeDeliveryPutResponseSchema,
   },
   'scm.prCreate': {
     kind: 'req',

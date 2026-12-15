@@ -248,12 +248,46 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     expect(statusRes.body.ok).toBe(true)
     expect(statusRes.body.data?.deliveryPolicy).toEqual({
       mode: 'autopilot',
+      modeSource: 'project',
       autoMerge: true,
       autoFixCi: true,
       autoFixConflict: false,
       draft: false,
       highRiskPaths: ['deploy/prod/**'],
     })
+  })
+
+  it('resolves four-layer delivery precedence (Task > Project > Node > Global autopilot)', async () => {
+    const fx = await setupFixture({
+      changedFiles: [{ relPath: 'src/feature.ts', content: 'export const ok = true\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+    const resolvePatch = createTaskRuntimePatchResolver({ scm: fx.scm, taskBridge: fx.bridge })
+
+    // Global default: autopilot
+    const globalPatch = await resolvePatch(fx.meta)
+    expect(globalPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('autopilot')
+    expect(globalPatch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('0')
+
+    // Node default overrides global
+    await fx.scm.nodeDeliveryPut({ mode: 'prompt' })
+    const nodePatch = await resolvePatch(fx.meta)
+    expect(nodePatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('prompt')
+    expect(nodePatch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('1')
+
+    // Project default overrides node
+    await fx.scm.projectPut(fx.repoDir, {
+      remoteName: 'origin',
+      ciMonitorEnabled: true,
+      deliveryDefaults: { mode: 'manual' },
+    })
+    const projectPatch = await resolvePatch(fx.meta)
+    expect(projectPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('manual')
+    expect(projectPatch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('0')
+
+    // Task deliveryOverride overrides project
+    const taskPatch = await resolvePatch({ ...fx.meta, deliveryOverride: { mode: 'autopilot' } })
+    expect(taskPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('autopilot')
   })
 
   it('auto-inherits autopilot policy on pr.create for safe files without extra flags', async () => {
@@ -287,7 +321,7 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
   })
 
   it.each([
-    ['prompt', undefined],
+    ['prompt', { mode: 'prompt' as const }],
     ['manual', { mode: 'manual' as const }],
   ])('does not auto-enable autopilot in %s mode when flags are omitted', async (expectedMode, defaults) => {
     const fx = await setupFixture({

@@ -57,6 +57,10 @@ function makeScmConnection() {
       scopes: ['repo'],
       latencyMs: 45,
     })),
+    nodeDeliveryGet: vi.fn(async () => ({})),
+    nodeDeliveryPut: vi.fn(async (_dev: string, deliveryDefaults?: Record<string, unknown>) => ({
+      ...(deliveryDefaults !== undefined ? { deliveryDefaults } : {}),
+    })),
     projectGet: vi.fn(async () => ({
       detected: {
         remotes: [
@@ -215,7 +219,7 @@ describe('Web SCM 凭据管理、项目设置抽屉与 ScmView 远端操作', ()
     expect(onClose).toHaveBeenCalled()
   })
 
-  it('ProjectScmDrawer 支持三档自治策略切换、autopilot 选项与自定义高危路径持久化', async () => {
+  it('ProjectScmDrawer 展示四层默认继承来源、支持节点默认配置与项目自治策略持久化', async () => {
     const { connection, scm } = makeScmConnection()
     const onToast = vi.fn()
     render(
@@ -232,17 +236,35 @@ describe('Web SCM 凭据管理、项目设置抽屉与 ScmView 远端操作', ()
       />,
     )
 
-    // 默认 prompt 档位，不展示 autopilot 子项
-    const promptBtn = await screen.findByTestId('delivery-mode-prompt')
-    expect(promptBtn).toHaveAttribute('aria-checked', 'true')
-    expect(screen.queryByTestId('delivery-autopilot-options')).toBeNull()
-
-    // 切换至全自动直交（autopilot），展示自动合并/修 CI/解冲突与高危路径提示
-    fireEvent.click(screen.getByTestId('delivery-mode-autopilot'))
+    // 默认未显式覆盖项目时，选中「继承默认」且生效全局默认 autopilot（展示继承来源与 autopilot 子项）
+    const inheritBtn = await screen.findByTestId('delivery-mode-inherit')
+    expect(inheritBtn).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByTestId('delivery-inheritance-badge')).toHaveTextContent(
+      /当前生效：全自动直交（来自全局默认）/,
+    )
     expect(screen.getByTestId('delivery-autopilot-options')).toBeInTheDocument()
     expect(screen.getByTestId('delivery-builtin-high-risk-hint')).toHaveTextContent(
       /内置高危路径保护仅对外部触发来源生效/,
     )
+
+    // 展开节点级默认配置并将该节点设为「提交前确认（prompt）」，生效来源实时切换为节点默认
+    fireEvent.click(screen.getByTestId('toggle-node-delivery-btn'))
+    fireEvent.click(screen.getByTestId('node-delivery-mode-prompt'))
+    fireEvent.click(screen.getByTestId('node-delivery-save-btn'))
+    await waitFor(() =>
+      expect(scm.nodeDeliveryPut).toHaveBeenCalledWith('dev-1', { mode: 'prompt' }),
+    )
+    expect(screen.getByTestId('delivery-inheritance-badge')).toHaveTextContent(
+      /当前生效：提交前确认（来自节点默认）/,
+    )
+    expect(screen.queryByTestId('delivery-autopilot-options')).toBeNull()
+
+    // 项目显式覆写为全自动直交（autopilot），并配置自定义高危路径
+    fireEvent.click(screen.getByTestId('delivery-mode-autopilot'))
+    expect(screen.getByTestId('delivery-inheritance-badge')).toHaveTextContent(
+      /当前生效：全自动直交（来自项目设置）/,
+    )
+    expect(screen.getByTestId('delivery-autopilot-options')).toBeInTheDocument()
     expect(screen.getByTestId('delivery-auto-merge')).toBeChecked()
 
     fireEvent.click(screen.getByTestId('delivery-auto-fix-conflict'))
@@ -258,7 +280,6 @@ describe('Web SCM 凭据管理、项目设置抽屉与 ScmView 远端操作', ()
         expect.objectContaining({
           deliveryDefaults: expect.objectContaining({
             mode: 'autopilot',
-            deliveryPromptEnabled: false,
             autoMerge: true,
             autoFixCi: true,
             autoFixConflict: false,
@@ -267,6 +288,10 @@ describe('Web SCM 凭据管理、项目设置抽屉与 ScmView 远端操作', ()
         }),
       ),
     )
+    const savedDelivery = (
+      scm.projectPut.mock.calls[0] as unknown[]
+    )[2] as { deliveryDefaults?: Record<string, unknown> }
+    expect(savedDelivery.deliveryDefaults).not.toHaveProperty('deliveryPromptEnabled')
     expect(onToast).toHaveBeenCalledWith('已保存项目远端与 Task 配置')
   })
 

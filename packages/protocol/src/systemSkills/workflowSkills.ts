@@ -110,10 +110,10 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 
 ## 1. 按有效交付模式决定收尾动作（精准触发，避免打扰）
 
-先读取环境变量 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\`（也可通过 \`starhive-task status\` 的 \`deliveryPolicy.mode\` 核对；缺省按 \`STARHIVE_TASK_DELIVERY_PROMPT=1\` 视为 \`prompt\`），在完成核心开发、本地校验（如 typecheck / test / lint）、存在未提交或未推送改动且当前分支尚未打开/合并 PR/MR 时按模式执行：
+先读取环境变量 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\`（也可通过 \`starhive-task status\` 的 \`deliveryPolicy.mode\` 核对；四层优先级 \`Task.deliveryOverride > Project.deliveryDefaults > Node.deliveryDefaults > Global(autopilot)\`，缺省为 \`autopilot\`），在完成核心开发、本地校验（如 typecheck / test / lint）、存在未提交或未推送改动且当前分支尚未打开/合并 PR/MR 时按模式执行：
 
-- **\`autopilot\`（免审批直交）**：**跳过** 2 题确认提问，直接执行第 2 节的 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（无需手传托管 flags，Broker 自动继承自动合并与 CI/冲突自愈；本地触发任务不因高危路径降级，仅外部触发来源命中高危路径时 Broker 会确定性降级为 Draft PR 并禁用自动合并，按返回结果的 \`downgradeReason\` 如实汇报即可）。
-- **\`prompt\`（默认，\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）**：在准备结束本轮前调用原生问题卡向用户确认交付方式（若用户本会话内已明确拒绝提交/建 PR 则跳过）。
+- **\`autopilot\`（全局默认，免审批直交）**：**跳过** 2 题确认提问，直接执行第 2 节的 commit、\`starhive-task push\` 与 \`starhive-task pr create --title "<标题>"\`（无需手传托管 flags，Broker 自动继承自动合并与 CI/冲突自愈；本地触发任务不因高危路径降级，仅外部不可信触发来源命中高危路径时 Broker 会确定性降级为 Draft PR 并禁用自动合并，按返回结果的 \`downgradeReason\` 如实汇报即可）。
+- **\`prompt\`（节点/项目/任务显式开启，\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）**：在准备结束本轮前调用原生问题卡向用户确认交付方式（若用户本会话内已明确拒绝提交/建 PR 则跳过）。
 - **\`manual\`**：完成本地开发、提交与验证后仅向用户汇报结果，**不主动**执行 \`starhive-task push\` 或创建 PR（除非用户明确要求）。
 
 **以下场景禁止弹窗或直交建 PR**：纯讨论/调研无代码改动、多阶段任务的中间阶段、PR 已存在后的 CI 修复或冲突处理轮次。
@@ -149,7 +149,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
       adapter.questionToolName !== undefined ? `\`${adapter.questionToolName}\`` : '原生问题卡'
     return (
       '## Starhive Task 交付（内置 skill：`starhive-task-delivery`）\n' +
-      `收尾尚无 PR 时按 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\` 分流：\`autopilot\` 跳过确认直接 commit + \`starhive-task push\` / \`pr create\`（自动托管，外部触发命中高危路径降级 Draft）；\`prompt\`（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）用${questionTool} 2 题确认；\`manual\` 仅汇报。禁轮询等 CI；收到 \`[Starhive 自动托管\` 修复后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。`
+      `收尾尚无 PR 时按 \`STARHIVE_TASK_DELIVERY_POLICY_MODE\` 分流（全局默认 \`autopilot\`）：\`autopilot\` 跳过确认直接 commit + \`starhive-task push\` / \`pr create\`（自动托管，仅外部不可信触发命中高危路径降级 Draft）；\`prompt\`（\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）用${questionTool} 2 题确认；\`manual\` 仅汇报。禁轮询等 CI；收到 \`[Starhive 自动托管\` 修复后 \`starhive-task push\`，高风险冲突先 \`starhive-task pause\`。`
     )
   },
 }
