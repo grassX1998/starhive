@@ -24,6 +24,7 @@ import {
   type GitHubAdapter,
   type MergePrResult,
 } from './github.js'
+import { resolveGitHubIssueTargetFromStore, type GitHubIssueTarget, type GitHubIssueTargetSource } from './githubIssues.js'
 import { createGitLabAdapter, type GitLabAdapter } from './gitlab.js'
 import type { ResolvedGitAuth } from '../git/gitAuth.js'
 import { ScmError } from './errors.js'
@@ -114,6 +115,7 @@ export interface ScmManager {
     opts: { prNumber: number; headSha?: string; mergeMethod: TaskMergeMethod },
   ): Promise<MergePrResult>
   fetchFailedCheckLog(ctx: ResolvedTaskRemoteContext, checkId: string): Promise<FailedCheckLogResult>
+  resolveGitHubIssueTarget?(source: GitHubIssueTargetSource): Promise<GitHubIssueTarget | null>
 }
 
 function emptyCiSummary(): TaskCiSummary {
@@ -635,5 +637,6 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     disableAutoMerge,
     mergePr,
     fetchFailedCheckLog,
+    resolveGitHubIssueTarget: source => resolveGitHubIssueTargetFromStore({ store, resolveProjectRemote: async p => { const { config, detected } = await resolveProjectConfigForRoot(p); return { config, remote: pickRemote(detected, config?.remoteName) } }, ...(deps.getProxyEnv !== undefined ? { getProxyEnv: deps.getProxyEnv } : {}) }, source),
   }
 }

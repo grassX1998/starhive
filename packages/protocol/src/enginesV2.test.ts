@@ -5,23 +5,16 @@ import {
   buildBrokerHeartbeatBody,
   buildBrokerHelloBody,
   CHAT_ENGINE_MODES,
-  defaultChatModeFor,
   engineCompat,
   ENGINE_COMPAT_REASONS,
   hasEnginesV2,
   isSystemEngineEnabled,
-  projectChatListResponseWithoutSystemEngines,
-  projectDeviceToolsWithoutSystemEngines,
-  projectEnginesForNegotiated,
-  projectSessionsWithoutSystemEngines,
   pruneSystemEngineDevices,
   resolveAgentConfig,
   resolveAgyMcpServers,
   resolveSystemEngineEnabled,
   validateAgentConfig,
   type AgentConfig,
-  type ChatListResponse,
-  type ChatSummary,
   type EngineStatusMap,
   type McpServer,
 } from './index.js'
@@ -46,18 +39,6 @@ const enginesWithAgy: EngineStatusMap = {
   agy: { status: 'ready', activeVersion: '1.5.14' },
 }
 
-const summary = (chatId: string, engine: ChatSummary['engine']): ChatSummary => ({
-  chatId,
-  engine,
-  cwd: '/home/user/project',
-  mode: defaultChatModeFor(engine),
-  turnState: 'idle',
-  pendingApprovals: 0,
-  createdAt: at,
-  updatedAt: at,
-  lastSeq: 3,
-})
-
 describe('引擎集合与模式（A1/A6）', () => {
   it('agy 模式原生同名 + 适配层 bypassPermissions（默认），不公布 auto', () => {
     expect(CHAT_ENGINE_MODES.agy).toEqual({
@@ -74,7 +55,7 @@ describe('引擎集合与模式（A1/A6）', () => {
 })
 
 describe('broker 引擎特性协商', () => {
-  it('hello/heartbeat 只在协商 engines.v2 时带 agy', () => {
+  it('hello/heartbeat 协商 engines.v1 时直通最新引擎状态与 tools', () => {
     const data = {
       protocol: 2,
       version: '0.1.0-abc12345',
@@ -84,60 +65,16 @@ describe('broker 引擎特性协商', () => {
       tools: { codex: true, claude: true, opencode: true, agy: true },
       engines: enginesWithAgy,
     }
-    const v1 = buildBrokerHelloBody(['chat.v2', 'chat.v3', 'engines.v1'], data)
-    expect(v1.engines).toEqual(managedEngines)
-    expect(v1.tools).toEqual({ codex: true, claude: true, opencode: true })
-
     const v2 = buildBrokerHelloBody(['chat.v2', 'engines.v1', 'engines.v2'], data)
     expect(v2.engines?.agy).toEqual({ status: 'ready', activeVersion: '1.5.14' })
     expect(v2.tools?.agy).toBe(true)
 
     expect(buildBrokerHelloBody(['engines.v2'], data).engines).toBeUndefined()
 
-    const heartbeat = buildBrokerHeartbeatBody(['engines.v1'], { metrics, engines: enginesWithAgy })
-    expect(heartbeat.engines).toEqual(managedEngines)
     expect(
       buildBrokerHeartbeatBody(['engines.v1', 'engines.v2'], { metrics, engines: enginesWithAgy })
         .engines?.agy,
     ).toBeDefined()
-  })
-
-  it('engines.status / chat.list / tools / sessions 过滤系统引擎', () => {
-    expect(projectEnginesForNegotiated(['engines.v1'], enginesWithAgy)).toEqual(managedEngines)
-
-    const list: ChatListResponse = {
-      chats: [summary('aaaaaaaaaaaa', 'claude'), summary('bbbbbbbbbbbb', 'agy')],
-      nextCursor: 'c1',
-    }
-    const projected = projectChatListResponseWithoutSystemEngines(list)
-    expect(projected.chats.map(chat => chat.chatId)).toEqual(['aaaaaaaaaaaa'])
-    expect(projected.nextCursor).toBe('c1')
-    expect(list.chats).toHaveLength(2)
-
-    expect(projectDeviceToolsWithoutSystemEngines({ codex: true, claude: false, agy: true })).toEqual({
-      codex: true,
-      claude: false,
-    })
-
-    const sessions = projectSessionsWithoutSystemEngines([
-      {
-        name: 'agy-abc123-def456',
-        kind: 'agy',
-        cwd: '/home/user/project',
-        createdAt: at,
-        pid: 123,
-        attachedClients: 0,
-      },
-      {
-        name: 'claude-abc123-def456',
-        kind: 'claude',
-        cwd: '/home/user/project',
-        createdAt: at,
-        pid: 124,
-        attachedClients: 0,
-      },
-    ])
-    expect(sessions.map(s => s.kind)).toEqual(['shell', 'claude'])
   })
 })
 

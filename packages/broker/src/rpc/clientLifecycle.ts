@@ -1,5 +1,4 @@
 import {
-  projectEnginesForNegotiated,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -162,7 +161,7 @@ export function startBrokerBackgroundServices(
   })
   services.authProbe?.start()
   services.taskMonitor?.start()
-  services.cron?.start()
+  // 旧 CronScheduler 已退场，全部定时/事件自动化由 UnifiedFlowEngine 统一调度，严禁再启动 services.cron.start() 防止双跑。
   void services.taskBridge?.start().catch(error => {
     logger.warn(`task bridge start failed: ${(error as Error).message}`)
   })
@@ -369,9 +368,7 @@ function handleHelloAccepted(ctx: HelloHandshakeContext, response: BrokerResBody
   ctx.onReady?.({ connGen: response.connGen, configRev: response.config.rev })
   ctx.sendEvent('config.applied', { rev: response.config.rev })
   if (services.engines !== null && ctx.hasFeature('engines.v1')) {
-    ctx.sendEvent('engines.status', {
-      engines: projectEnginesForNegotiated(transport.negotiatedFeatures, services.engines.status()),
-    })
+    ctx.sendEvent('engines.status', { engines: services.engines.status() })
   }
   if (services.usage !== null && ctx.hasFeature('usage.v1')) {
     void services.usage

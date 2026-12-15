@@ -13,10 +13,6 @@ import {
   type ChatToolStatus,
 } from '@starhive/protocol'
 
-import {
-  shouldSkipCrossTaskSkill,
-  stripCrossTaskSkillBrief,
-} from '../../../agentPlugins/shared/instructionsAndSkills.js'
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
 import { isRecord, stringField } from '../shared/parse.js'
@@ -263,10 +259,7 @@ export function composeAgyInstructions(
 ): string {
   const parts: string[] = []
   if (base !== undefined && base.length > 0) {
-    const normalizedBase = shouldSkipCrossTaskSkill(taskEnv)
-      ? stripCrossTaskSkillBrief(base, 'agy')
-      : base
-    if (normalizedBase.length > 0) parts.push(normalizedBase)
+    parts.push(base)
   }
   if (planDir !== undefined && planDir.length > 0) {
     parts.push(`当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`)
@@ -294,7 +287,7 @@ export function composeAgyInstructions(
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       const policySummary =
         policyMode === 'autopilot'
-          ? '交付策略：autopilot（免审批直交，命中高危路径将自动降级 Draft）'
+          ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
           : policyMode === 'manual'
             ? '交付策略：manual（仅汇报完成，不自动建 PR）'
             : `收尾交付确认：${promptFlag}`

@@ -9,8 +9,6 @@ import {
   parseBrokerResponse,
   parseUiFrame,
   parseUiResponse,
-  projectChatSummaryToV2,
-  projectChatSummaryWithoutTasks,
   type BrokerEvtOp,
   type BrokerReqOp,
   type ChatSummary,
@@ -320,19 +318,6 @@ describe('tasks.v1 legacy projections and fixture compatibility', () => {
     updatedAt: createdAt,
     lastSeq: 2,
   }
-
-  it('projects Task fields out for v2 and non-tasks.v1 v3 peers', () => {
-    const withoutTasks = projectChatSummaryWithoutTasks(taskSummary)
-    expect('kind' in withoutTasks).toBe(false)
-    expect('projectPath' in withoutTasks).toBe(false)
-    expect('worktree' in withoutTasks).toBe(false)
-    expect('archiveReason' in withoutTasks).toBe(false)
-    expect(withoutTasks.archived).toBe(false)
-
-    const v2Summary = projectChatSummaryToV2(taskSummary)
-    expect('archived' in v2Summary).toBe(false)
-    expect('kind' in v2Summary).toBe(false)
-  })
 
   it('accepts git.mergeCheck response without optional hasCommits field', () => {
     const legacyMergeCheck = {

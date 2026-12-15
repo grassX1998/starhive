@@ -4,19 +4,12 @@ import {
   ChatSummaryChangeTracker,
   hasEnginesV2,
   hasBotV1,
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
   hasMeshV1,
   hasScmV1,
   hasTasksV1,
-  projectEnginesForNegotiated,
-  projectHostAgentEventWithoutProjectVcsV1,
-  projectHostAgentEventWithoutRemoteV1,
-  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -42,7 +35,6 @@ import {
   isMeshRpcOp,
   type WebConfigController,
 } from '../rpc/meshHandlers.js'
-import { projectChatEventForFeatures } from '../rpc/projectChatEvent.js'
 import { BrokerRequestError, dispatchBrokerRequest } from '../rpc/router.js'
 import type { CodeReviewService } from '../scm/codeReview.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -460,10 +452,7 @@ export class DeviceRuntime {
       } else if (!summaryChanged && !session.ownsChat(body.chatId)) {
         continue
       }
-      const finalBody = projectChatEventForFeatures(body, session.negotiated, f =>
-        session.hasFeature(f),
-      )
-      if (session.sendEvent('chat.event', finalBody)) delivered = true
+      if (session.sendEvent('chat.event', body)) delivered = true
     }
     return delivered
   }
@@ -501,16 +490,7 @@ export class DeviceRuntime {
       if (session.isClosed || !hasHostAgentV1(session.negotiated)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(session.negotiated)) continue
       if (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(session.negotiated)) continue
-      let projected = hasHostAgentV2(session.negotiated)
-        ? body
-        : projectHostAgentEventWithoutV2(body)
-      if (!hasHostAgentProjectVcsV1(session.negotiated)) {
-        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
-      }
-      if (!hasHostAgentRemoteV1(session.negotiated)) {
-        projected = projectHostAgentEventWithoutRemoteV1(projected)
-      }
-      if (session.sendEvent('hostAgent.event', projected)) delivered = true
+      if (session.sendEvent('hostAgent.event', body)) delivered = true
     }
     return delivered
   }
@@ -518,9 +498,7 @@ export class DeviceRuntime {
   fanoutEnginesStatus(engines: EngineStatusMap): void {
     for (const session of this.sessions) {
       if (session.isClosed || !session.hasFeature('engines.v1')) continue
-      session.sendEvent('engines.status', {
-        engines: projectEnginesForNegotiated(session.negotiated, engines),
-      })
+      session.sendEvent('engines.status', { engines })
     }
   }
 
