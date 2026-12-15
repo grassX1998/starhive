@@ -419,7 +419,36 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: s
     }
     case 'mode_changed':
       return { ...state, mode: event.mode }
-    case 'workspace_promoted':
+    case 'workspace_promoted': {
+      const next = finalizeDrafts(state)
+      const { id, next: nextItemId } = itemId(next, 'ws-promo')
+      return {
+        ...next,
+        nextItemId,
+        items: [
+          ...next.items,
+          {
+            kind: 'workspace_promoted',
+            id,
+            fromMode: event.fromMode,
+            toMode: event.toMode,
+            ...(event.previousIntent === undefined ? {} : { previousIntent: event.previousIntent }),
+            taskIntent: event.taskIntent,
+            cwd: event.cwd,
+            ...(event.branch === undefined ? {} : { branch: event.branch }),
+            ...(event.baseBranch === undefined ? {} : { baseBranch: event.baseBranch }),
+            deliveryMode: event.deliveryMode,
+            ...(event.effectiveDeliveryMode === undefined
+              ? {}
+              : { effectiveDeliveryMode: event.effectiveDeliveryMode }),
+            ...(event.carriedUncommitted === undefined
+              ? {}
+              : { carriedUncommitted: event.carriedUncommitted }),
+            promotedAt: event.promotedAt,
+          },
+        ],
+      }
+    }
     case 'workspace_promotion_req':
       return state
     case 'gap':

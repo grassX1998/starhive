@@ -2,7 +2,6 @@ import {
   deriveTaskDeliveryMode,
   isSubtaskSummary,
   type ChatSummary,
-  type TaskDeliveryState,
   type TaskIntent,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
@@ -17,10 +16,13 @@ import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 import { TaskDeliveryPopover, type TaskDeliveryUpdatePayload } from './TaskDeliveryPopover'
 import {
+  ciPillText,
+  deliveryPillText,
   formatIntentSwitchToast,
+  prPillText,
   TaskIntentBadge,
-  TaskPromoteToExecuteButton,
 } from './TaskIntentControls'
+import { TaskPlanDualTrackControls } from './TaskPlanDualTrackControls'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
 import { TaskRecycleControls } from './TaskRecycleControls'
@@ -34,62 +36,19 @@ export interface TaskContextBarProps {
   subtaskRollup?: ParentSubtaskRollup
   onOpenTaskPanel?: () => void
   onOpenParentTask?: () => void
+  onOpenMission?: (missionChatId: string) => void
+  onProposeMission?: (prompt: string) => void
+  onWorkspacePromoted?: () => void
   onRequestArchive: (chat: ChatSummary) => void
   onFixCi?: (prompt: string) => void
   onRemoteUpdated?: (status: TaskRemoteStatus) => void
   onNotice?: (message: string) => void
 }
 
-function prPillText(pr: NonNullable<TaskRemoteStatus['pr']>): string {
-  if (pr.state === 'merged') return TASK_CI_UI.prMerged(pr.number)
-  if (pr.state === 'closed') return TASK_CI_UI.prClosed(pr.number)
-  return pr.draft ? TASK_CI_UI.prDraft(pr.number) : TASK_CI_UI.prOpen(pr.number)
-}
-
-function ciPillText(ci: TaskRemoteStatus['ci']): string {
-  switch (ci.state) {
-    case 'running':
-      return TASK_CI_UI.ciRunning(ci.passed + ci.failed, ci.total)
-    case 'pending':
-      return TASK_CI_UI.ciPending
-    case 'passed':
-      return TASK_CI_UI.ciPassed(ci.passed, ci.total)
-    case 'failed':
-      return TASK_CI_UI.ciFailed(ci.failed, ci.total)
-    case 'cancelled':
-      return TASK_CI_UI.ciCancelled
-    default:
-      return TASK_CI_UI.ciNone
-  }
-}
-
-function deliveryPillText(delivery: TaskDeliveryState): string {
-  switch (delivery.phase) {
-    case 'watching':
-      return delivery.policy.autoMerge
-        ? TASK_CI_UI.deliveryWatchingAutoMerge
-        : TASK_CI_UI.deliveryWatching
-    case 'fixing_ci':
-      return TASK_CI_UI.deliveryFixingCi(delivery.ciFixRounds, delivery.policy.maxCiFixRounds)
-    case 'resolving_conflict':
-      return TASK_CI_UI.deliveryResolvingConflict(
-        delivery.conflictRounds,
-        delivery.policy.maxConflictRounds,
-      )
-    case 'merging':
-      return TASK_CI_UI.deliveryMerging
-    case 'merged':
-      return TASK_CI_UI.deliveryMerged
-    case 'paused':
-      return TASK_CI_UI.deliveryPaused
-    default:
-      return TASK_CI_UI.deliveryConfigureBtn
-  }
-}
-
 export function TaskContextBar({
   connection, connectionOpen, deviceOnline, deviceId, chat, subtaskRollup,
-  onOpenTaskPanel, onOpenParentTask, onRequestArchive, onFixCi, onRemoteUpdated, onNotice,
+  onOpenTaskPanel, onOpenParentTask, onOpenMission, onProposeMission, onWorkspacePromoted,
+  onRequestArchive, onFixCi, onRemoteUpdated, onNotice,
 }: TaskContextBarProps): ReactNode {
   const worktree = chat.worktree
   const worktreePath = worktree?.path
@@ -245,9 +204,15 @@ export function TaskContextBar({
           </div>
           {isNonGitTask ? (
             <div className="task-ctx-acts">
-              {!wsCleaned && effectiveIntent === 'plan' ? (
-                <TaskPromoteToExecuteButton disabled={!connectionOpen || !deviceOnline} busy={switchingIntent} onClick={() => void promoteToExecute()} />
-              ) : null}
+              <TaskPlanDualTrackControls
+                connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+                chat={chat} effectiveIntent={effectiveIntent} cleaned={wsCleaned} switchingIntent={switchingIntent}
+                onFallbackPromoteInplace={() => void promoteToExecute()}
+                {...(onOpenMission !== undefined ? { onOpenMission } : {})}
+                {...(onProposeMission !== undefined ? { onProposeMission } : {})}
+                {...(onWorkspacePromoted !== undefined ? { onWorkspacePromoted } : {})}
+                {...(onNotice !== undefined ? { onNotice } : {})}
+              />
               {!wsCleaned ? (
                 <button
                   type="button"
@@ -476,9 +441,15 @@ export function TaskContextBar({
         </div>
 
         <div className="task-ctx-acts">
-          {!cleaned && effectiveIntent === 'plan' ? (
-            <TaskPromoteToExecuteButton disabled={!connectionOpen || !deviceOnline} busy={switchingIntent} onClick={() => void promoteToExecute()} />
-          ) : null}
+          <TaskPlanDualTrackControls
+            connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+            chat={chat} effectiveIntent={effectiveIntent} cleaned={cleaned} switchingIntent={switchingIntent}
+            onFallbackPromoteInplace={() => void promoteToExecute()}
+            {...(onOpenMission !== undefined ? { onOpenMission } : {})}
+            {...(onProposeMission !== undefined ? { onProposeMission } : {})}
+            {...(onWorkspacePromoted !== undefined ? { onWorkspacePromoted } : {})}
+            {...(onNotice !== undefined ? { onNotice } : {})}
+          />
           {isDeliveryAutopilotActive ? (
             emergencyConfirmOpen ? (
               <span className="task-emergency-confirm" data-testid="task-emergency-stop-confirm-group">

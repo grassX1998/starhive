@@ -268,6 +268,23 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
         </div>
 
         <div className={previewStyles.headerActions}>
+          {ledger?.ownerPlanChatId !== undefined ? (
+            <button
+              type="button"
+              className={`${styles.btn} ${styles.btnXs}`}
+              data-testid="host-mission-open-owner-plan-btn"
+              title="查看该 Mission 的来源 Plan Task"
+              onClick={() =>
+                props.onEnterTask(
+                  ledger.ownerPlanChatId!,
+                  missionData?.projectPath ?? task.projectPath,
+                  effectiveDeviceId,
+                )
+              }
+            >
+              查看来源 Plan
+            </button>
+          ) : null}
           {rpcReady && isPlanning ? (
             <button
               type="button"

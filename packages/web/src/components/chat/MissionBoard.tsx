@@ -34,13 +34,8 @@ import { MissionStageDrawer } from './MissionStageDrawer'
 import { MissionStageNode } from './MissionStageNode'
 
 export {
-  collectActiveChatIds,
-  computeMissionStageLevels,
-  extractStageObjective,
-  formatMissionBadge,
-  formatStageDuration,
-  missionPhaseLabel,
-  missionStageStatusLabel,
+  collectActiveChatIds, computeMissionStageLevels, extractStageObjective,
+  formatMissionBadge, formatStageDuration, missionPhaseLabel, missionStageStatusLabel,
 }
 
 export interface MissionBoardProps {
@@ -60,6 +55,8 @@ export interface MissionBoardProps {
   /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
   onDataChange?: (data: MissionGetResponse) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  /** 当 Mission 由 Plan Task 托管时，一键跳回来源 Plan Task。 */
+  onOpenOwnerPlan?: (target: { chatId: string; projectPath?: string }) => void
   /** 一键验收/归档当前 Mission 主控任务。 */
   onArchiveMission?: () => void
   onMissionChanged?: () => void
@@ -82,36 +79,18 @@ const EDGE_TONE_CLASS: Record<DagEdgeTone, string | undefined> = {
 const edgeToneClass = (tone: DagEdgeTone): string => EDGE_TONE_CLASS[tone] ?? styles.edgeIdle ?? ''
 
 export function MissionBoard({
-  connection,
-  connectionOpen,
-  deviceOnline,
-  deviceId,
-  chatId,
-  embedded = false,
-  activeChatIds,
-  allowArchivedStageOpen = false,
-  initialData,
-  onDataChange,
-  onOpenStageTask,
-  onArchiveMission,
-  onMissionChanged,
-  onNotice,
+  connection, connectionOpen, deviceOnline, deviceId, chatId,
+  embedded = false, activeChatIds, allowArchivedStageOpen = false,
+  initialData, onDataChange, onOpenStageTask, onOpenOwnerPlan, onArchiveMission, onMissionChanged, onNotice,
 }: MissionBoardProps): ReactNode {
   const [data, setData] = useState<MissionGetResponse | null>(initialData ?? null)
   const [loading, setLoading] = useState(initialData === undefined)
   const [error, setError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
-  const [selectedStageId, setSelectedStageId] = useState<string | null>(() =>
-    pickFocusStageId(initialData?.ledger.stages ?? []),
-  )
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(
-    () => (initialData?.ledger.stages?.length ?? 0) > 0,
-  )
+  const [selectedStageId, setSelectedStageId] = useState<string | null>(() => pickFocusStageId(initialData?.ledger.stages ?? []))
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(() => (initialData?.ledger.stages?.length ?? 0) > 0)
   const [overlayDrawer, setOverlayDrawer] = useState<boolean>(false)
-  const [svgSize, setSvgSize] = useState<{ width: number; height: number }>({
-    width: 1,
-    height: 1,
-  })
+  const [svgSize, setSvgSize] = useState<{ width: number; height: number }>({ width: 1, height: 1 })
   const [edges, setEdges] = useState<ComputedDagEdge[]>([])
 
   const boardRef = useRef<HTMLDivElement | null>(null)
@@ -409,6 +388,22 @@ export function MissionBoard({
               </p>
             </div>
             <div className={styles.actions}>
+              {ledger.ownerPlanChatId !== undefined && onOpenOwnerPlan !== undefined ? (
+                <button
+                  type="button"
+                  className={styles.btn}
+                  data-testid="mission-open-owner-plan-btn"
+                  title="返回并查看该 Mission 的来源 Plan Task"
+                  onClick={() =>
+                    onOpenOwnerPlan({
+                      chatId: ledger.ownerPlanChatId!,
+                      ...(data.projectPath !== undefined ? { projectPath: data.projectPath } : {}),
+                    })
+                  }
+                >
+                  查看来源 Plan
+                </button>
+              ) : null}
               {isPlanning ? (
                 <button
                   type="button"

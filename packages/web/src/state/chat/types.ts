@@ -20,6 +20,9 @@ import type {
   ChatTurnReason,
   ChatTurnState,
   ChatUsageState,
+  TaskDeliveryMode,
+  TaskIntent,
+  TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 export type ChatApprovalRequest = Extract<ChatStreamEvent, { type: 'approval_req' }>
@@ -156,6 +159,23 @@ export type ChatAnsweredItem = {
   questions: { header?: string; question: string }[]
 }
 
+/** chat.v3：Task 工作区动态晋升里程碑（inplace → worktree / copy）。 */
+export type ChatWorkspacePromotedItem = {
+  kind: 'workspace_promoted'
+  id: string
+  fromMode: TaskWorkspaceMode
+  toMode: TaskWorkspaceMode
+  previousIntent?: TaskIntent
+  taskIntent: TaskIntent
+  cwd: string
+  branch?: string
+  baseBranch?: string
+  deliveryMode: TaskDeliveryMode
+  effectiveDeliveryMode?: 'autopilot' | 'prompt' | 'manual' | 'none'
+  carriedUncommitted?: boolean
+  promotedAt: string
+}
+
 export type ChatItem =
   | ChatUserItem
   | ChatAssistantItem
@@ -165,6 +185,7 @@ export type ChatItem =
   | ChatNoticeItem
   | ChatCompactionItem
   | ChatAnsweredItem
+  | ChatWorkspacePromotedItem
 
 export interface ChatState {
   deviceId: string

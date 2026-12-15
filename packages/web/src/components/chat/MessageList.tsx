@@ -150,6 +150,64 @@ export function computeVisualBlockStarts(
   return starts
 }
 
+function formatPromotedDeliveryLabel(
+  deliveryMode: Extract<ChatItem, { kind: 'workspace_promoted' }>['deliveryMode'],
+  effectiveDeliveryMode?: Extract<ChatItem, { kind: 'workspace_promoted' }>['effectiveDeliveryMode'],
+): string {
+  if (deliveryMode === 'local-merge') return '已启用本地合并交付'
+  if (deliveryMode === 'none') return '无远端 PR 交付'
+  switch (effectiveDeliveryMode) {
+    case 'autopilot':
+      return '已启用 PR 自动托管'
+    case 'prompt':
+      return '已启用 PR 收尾确认'
+    case 'manual':
+      return '已启用手动 PR 交付'
+    default:
+      return '已启用 PR 交付'
+  }
+}
+
+function WorkspacePromotedMilestone({
+  item,
+}: {
+  item: Extract<ChatItem, { kind: 'workspace_promoted' }>
+}): ReactNode {
+  const title = item.toMode === 'copy' ? '已晋升为隔离副本工作区' : '已晋升为隔离 Worktree'
+  const deliveryLabel = formatPromotedDeliveryLabel(item.deliveryMode, item.effectiveDeliveryMode)
+  const cwdTail = item.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') || item.cwd
+  return (
+    <div
+      className="cworkspace-milestone"
+      role="status"
+      data-testid="workspace-promoted-milestone"
+      data-to-mode={item.toMode}
+    >
+      <div className="cworkspace-milestone-card">
+        <div className="cworkspace-milestone-head">
+          <Icon name={item.toMode === 'copy' ? 'layers' : 'branch'} />
+          <strong>{title}</strong>
+          <span className="cworkspace-milestone-pill ok">{deliveryLabel}</span>
+          {item.carriedUncommitted === true ? (
+            <span className="cworkspace-milestone-pill warn">已迁移未提交改动</span>
+          ) : null}
+        </div>
+        <div className="cworkspace-milestone-meta">
+          {item.branch !== undefined ? (
+            <span className="cworkspace-milestone-item">
+              分支 <code>{item.branch}</code>
+              {item.baseBranch !== undefined ? <> · 基准 <code>{item.baseBranch}</code></> : null}
+            </span>
+          ) : null}
+          <span className="cworkspace-milestone-item" title={item.cwd}>
+            工作区 <code>{cwdTail}</code>
+          </span>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 function CompactionDivider({ item }: { item: Extract<ChatItem, { kind: 'compaction' }> }): ReactNode {
   const text =
     item.phase === 'failed'
@@ -446,6 +504,8 @@ export const MessageList = memo(function MessageList({
         return features?.has('compaction') === true ? <CompactionDivider item={item} /> : null
       case 'answered':
         return <AnsweredRecord item={item} />
+      case 'workspace_promoted':
+        return <WorkspacePromotedMilestone item={item} />
     }
   }
 

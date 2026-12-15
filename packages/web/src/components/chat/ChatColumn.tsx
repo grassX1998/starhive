@@ -399,6 +399,16 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 parentResolved.link.parent.chatId,
               )
           : undefined
+      const openChatById = (targetChatId: string, projectPathHint?: string): void => {
+        const targetKey =
+          projectPathHint !== undefined
+            ? keyForProject({ deviceId: props.deviceId, path: projectPathHint })
+            : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
+                list.some(entry => entry.chatId === targetChatId),
+              )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+        if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, targetChatId)
+        else props.onPatch({ activeChatId: targetChatId })
+      }
       const showTaskContextBar =
         active.kind === 'task' ||
         (subtaskRollup !== undefined && subtaskRollup.total > 0)
@@ -414,6 +424,15 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               {...(subtaskRollup !== undefined && subtaskRollup.total > 0 ? { subtaskRollup } : {})}
               {...(props.onOpenTaskPanel === undefined ? {} : { onOpenTaskPanel: props.onOpenTaskPanel })}
               {...(openParent === undefined ? {} : { onOpenParentTask: openParent })}
+              onOpenMission={missionChatId => openChatById(missionChatId)}
+              onProposeMission={prompt => {
+                prefillSeq.current += 1
+                setPrefill({ seq: prefillSeq.current, text: prompt })
+              }}
+              onWorkspacePromoted={() => {
+                if (!managedByDeviceCache) void refreshList()
+                props.onChatListChanged?.(props.deviceId)
+              }}
               onRequestArchive={chat => props.onArchiveChat?.(chat)}
               onFixCi={prompt => {
                 prefillSeq.current += 1
@@ -457,6 +476,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })
               }}
+              onOpenOwnerPlan={target => openChatById(target.chatId, target.projectPath)}
               onMissionChanged={() => {
                 if (!managedByDeviceCache) void refreshList()
                 props.onChatListChanged?.(props.deviceId)
