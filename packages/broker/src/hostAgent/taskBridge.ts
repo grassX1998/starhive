@@ -60,7 +60,7 @@ export interface HostTaskBridgeDeps {
   countActiveTriggers?: () => number
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
-  checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
+  checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event', actorDeviceId?: string) => { allowed: boolean; reason?: string }
   botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   sharedBoardCache?: SharedStateBoardCache
   now?: () => Date
@@ -536,10 +536,7 @@ export class HostTaskBridge {
   }
 
   async archiveTask(
-    chatId: string,
-    scope: HostAgentScope,
-    force: boolean,
-    origin: 'user' | 'event' = 'user',
+    chatId: string, scope: HostAgentScope, force: boolean, origin: 'user' | 'event' = 'user', actorDeviceId?: string,
   ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
@@ -547,7 +544,7 @@ export class HostTaskBridge {
     if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
-    const ownerCheck = this.deps.checkArchiveOwnership?.(meta, origin)
+    const ownerCheck = force ? this.deps.checkArchiveOwnership?.(meta, origin, actorDeviceId) : undefined
     if (ownerCheck !== undefined && !ownerCheck.allowed) return { ok: false, ...(ownerCheck.reason !== undefined ? { reason: ownerCheck.reason } : {}) }
     const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {

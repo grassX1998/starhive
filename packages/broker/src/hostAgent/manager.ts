@@ -136,7 +136,7 @@ export class HostAgentManager {
       countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0, countActiveTriggers: () => countActiveTriggers(triggersRef),
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
-      checkArchiveOwnership: (meta, origin) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
+      checkArchiveOwnership: (meta, origin, actorDeviceId) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin, actorDeviceId) ?? { allowed: true },
       ...(botOwnership !== undefined ? { botOwnership } : {}), ...(options.sharedBoardCache !== undefined ? { sharedBoardCache: options.sharedBoardCache } : {}), now: this.now,
     })
     this.stateBroadcaster = new CoalescedBroadcaster(() => this.broadcastDeviceStateNow(), options.broadcastDebounceMs, () => this.now().getTime())

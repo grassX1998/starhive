@@ -418,14 +418,13 @@ export class HostRemoteRpcHandler {
         '权限拒绝：后台事件 Turn 不允许强制归档远端任务（force=true）',
       )
     }
-    const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta !== null) {
-      const check = this.deps.ownerGuard.checkArchiveOwnership(meta, origin, peerDeviceId)
-      if (!check.allowed) {
-        return { ok: false, reason: check.reason }
-      }
-    }
-    const res = await this.deps.taskBridge.archiveTask(chatId, { kind: 'device' }, force, origin)
+    const res = await this.deps.taskBridge.archiveTask(
+      chatId,
+      { kind: 'device' },
+      force,
+      origin,
+      peerDeviceId,
+    )
     if (res.ok) this.deps.onBoardMutated?.(projectPath)
     return res
   }
