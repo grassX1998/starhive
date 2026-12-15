@@ -114,13 +114,50 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
   })
 
   it.each([
-    { text: 'path=/[REDACTED]/worktrees/task-1', expected: 1 },
-    { text: 'err: [REDACTED] rejected and output=[REDACTED]', expected: 2 },
-    { text: '讨论 `[REDACTED]` 输出污染规则', expected: 0 },
-    { text: `result.split(secret).join('[REDACTED]')`, expected: 0 },
-    { text: '{"token":"[REDACTED]","pattern":"[REDACTED]"}', expected: 0 },
-    { text: '混合 `[REDACTED]` 与真实污染 path=/[REDACTED]/repo', expected: 1 },
-  ])('countRedactedMarkers 跳过引号/反引号字面量且保留真实污染：$text', ({ text, expected }) => {
+    {
+      name: '环境变量中的显式密钥脱敏（含桥接令牌与代理凭据）不计入污染',
+      text: [
+        'Command exited with code 0.',
+        'STARHIVE_TASK_SCM_BOUND=1',
+        'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]',
+        'OPENAI_API_KEY="[REDACTED]"',
+        'HTTPS_PROXY=[REDACTED]',
+        'DATABASE_URL=[REDACTED]',
+      ].join('\r\n'),
+      expected: 0,
+    },
+    {
+      name: 'JSON/Query/HTTP 鉴权头与 URL 内嵌凭据的合法脱敏不计入污染',
+      text: [
+        '{"accessToken": "[REDACTED]", "x-api-key": "[REDACTED]"}',
+        'Authorization: Bearer [REDACTED]',
+        'https://alice:[REDACTED]@proxy.corp:8080/api?token=[REDACTED]&ok=1',
+        'tmux new-session -e STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: 'Markdown 反引号与代码引号字面量提及不计入污染',
+      text: [
+        '讨论 `[REDACTED]` 输出污染规则',
+        `result.split(secret).join('[REDACTED]')`,
+        '{"token":"[REDACTED]","pattern":"[REDACTED]"}',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: '路径或非敏感字段被误伤脱敏准确计入污染（含混合字面量场景）',
+      text: [
+        'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        '混合 `[REDACTED]` 与真实污染 path=/[REDACTED]/worktrees/task-1',
+        'output=[REDACTED]',
+        'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]',
+        'token_path=[REDACTED]',
+      ].join('\n'),
+      expected: 4,
+    },
+  ])('countRedactedMarkers：$name', ({ text, expected }) => {
     expect(countRedactedMarkers(text)).toBe(expected)
   })
 
