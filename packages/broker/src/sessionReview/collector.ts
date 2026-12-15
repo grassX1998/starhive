@@ -10,6 +10,7 @@ import {
   countUnexpectedHostRestarts,
   readAllowedFileLimited,
   readHotUpdateTimestampsMs,
+  resolveChatTerminalState,
   sortChatIdsByMtimeDesc,
 } from './reviewHelpers.js'
 import {
@@ -165,7 +166,8 @@ function collectChatDigest(
     return null
   }
   const updatedAt = typeof meta.updatedAt === 'string' ? meta.updatedAt : ''
-  const closed = typeof meta.closedAt === 'string' && meta.closedAt.length > 0
+  const { archived, taskMerged } = resolveChatTerminalState(brokerRoot, chatId, meta)
+  const closed = (typeof meta.closedAt === 'string' && meta.closedAt.length > 0) || archived
   const updatedMs = Date.parse(updatedAt)
   if (!closed && (!Number.isFinite(updatedMs) || nowMs - updatedMs < idleThresholdMs)) {
     return null
@@ -223,6 +225,8 @@ function collectChatDigest(
     ...(title !== undefined ? { title } : {}),
     updatedAt: updatedAt || new Date(nowMs).toISOString(),
     closed,
+    ...(archived ? { archived: true } : {}),
+    ...(taskMerged ? { taskMerged: true } : {}),
     metrics,
     snippets,
   })
@@ -319,7 +323,7 @@ function collectHostTranscriptDigests(
     const cRaw = readAllowedFileLimited(brokerRoot, cPath)
     const compStats =
       cRaw !== null
-        ? summarizeCompressionSpans(cRaw)
+        ? summarizeCompressionSpans(cRaw, lastSeq)
         : { total: 0, micro: 0, deterministicFallback: 0 }
 
     const memRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'memory.md'))
@@ -352,10 +356,12 @@ function collectHostTranscriptDigests(
     metrics.memoryBytes = memoryBytes
     metrics.totalTranscriptSeq = metaLastSeq
 
+    let cacheProtocol: string | undefined
     const diagRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'cache-diagnostics.json'))
     if (diagRaw !== null) {
       try {
         const diag = parseHostCacheDiagnostics(JSON.parse(diagRaw))
+        if (diag?.routeProtocol !== undefined) cacheProtocol = diag.routeProtocol
         if (diag !== null && diag.zeroCacheAlertCount > 0) {
           snippets.push(
             `cache_diag:zero_cache_alerts=${diag.zeroCacheAlertCount},streak_turns=${diag.consecutiveZeroCacheTurns},streak_input=${diag.consecutiveZeroCacheInputTokens},protocol=${diag.routeProtocol ?? 'unknown'}`,
@@ -370,21 +376,15 @@ function collectHostTranscriptDigests(
       maxSeq,
       compStats.total > 0 || metaLastSeq > 0 ? Math.max(1, metaLastSeq) : maxSeq,
     )
+    const refSuffix = entries.length > 0 ? `seq-${lastSeq + 1}-${maxSeq}` : 'compressions'
+    const titleSuffix = entries.length > 0 ? `(seq ${lastSeq + 1}..${maxSeq})` : '(compressions)'
     out.push(
       capDigestBytes<SessionTelemetryDigest>({
         sourceKind: 'host_transcript',
-        refId:
-          entries.length > 0
-            ? `${target.refPrefix}:seq-${lastSeq + 1}-${maxSeq}`
-            : `${target.refPrefix}:compressions`,
-        evidenceRef:
-          entries.length > 0
-            ? `host:${target.refPrefix}:seq-${lastSeq + 1}-${maxSeq}`
-            : `host:${target.refPrefix}:compressions`,
-        title:
-          entries.length > 0
-            ? `${target.titlePrefix} (seq ${lastSeq + 1}..${maxSeq})`
-            : `${target.titlePrefix} (compressions)`,
+        refId: `${target.refPrefix}:${refSuffix}`,
+        evidenceRef: `host:${target.refPrefix}:${refSuffix}`,
+        ...(cacheProtocol !== undefined ? { cacheProtocol } : {}),
+        title: `${target.titlePrefix} ${titleSuffix}`,
         updatedAt: latestAt || new Date(nowMs).toISOString(),
         closed: false,
         metrics,
@@ -592,29 +592,16 @@ export function collectSessionTelemetry(
       scannedDigests.push(d)
     }
   }
-
   if (options.chatIdFilter === undefined && scannedDigests.length < maxDigests) {
-    const cronDigests = collectCronRunDigests(
-      options.brokerRoot,
-      nowMs,
-      watermark,
-      sanitizeOpts,
-      options.projectPathFilter,
-    )
+    const cronDigests = collectCronRunDigests(options.brokerRoot, nowMs, watermark, sanitizeOpts, options.projectPathFilter)
     for (const d of cronDigests) {
       if (scannedDigests.length >= maxDigests) break
       scannedDigests.push(d)
     }
   }
-
   if (options.chatIdFilter === undefined && scannedDigests.length < maxDigests) {
     watermark.botFlowRunAt = watermark.botFlowRunAt ?? {}
-    const flowDigests = collectFlowRunDigests(
-      options.brokerRoot,
-      nowMs,
-      watermark.botFlowRunAt,
-      sanitizeOpts,
-    )
+    const flowDigests = collectFlowRunDigests(options.brokerRoot, nowMs, watermark.botFlowRunAt, sanitizeOpts)
     for (const d of flowDigests) {
       if (scannedDigests.length >= maxDigests) break
       scannedDigests.push(d)
@@ -626,7 +613,8 @@ export function collectSessionTelemetry(
     if (diagDigest !== null) scannedDigests.push(diagDigest)
   }
 
-  const highSignal = filterHighSignalDigests(scannedDigests)
+  const previousZeroCacheHitCount = watermark.signalHistory.at(-1)?.counts.zero_cache_hit ?? 0
+  const highSignal = filterHighSignalDigests(scannedDigests, { previousZeroCacheHitCount })
   const signalCounts = aggregateSignalCounts(highSignal)
 
   watermark.lastScanAt = nowIso

@@ -181,7 +181,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
     const meta = store.ensureMeta({ kind: 'device' }, '2026-12-11T00:00:00.000Z')
-    for (let i = 1; i <= 3; i += 1) {
+    for (let i = 1; i <= 4; i += 1) {
       const at = `2026-12-11T00:0${i}:00.000Z`
       store.appendTranscriptEntry(meta, {
         at,
@@ -209,7 +209,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(zeroCacheSig?.detail).toContain('排查 LLM 路由/代理是否正确透传 Prompt Cache')
     expect(
       hostEval!.digest.snippets.some(s =>
-        s.includes('cache_diag:zero_cache_alerts=1,streak_turns=3,streak_input=24000,protocol=anthropic-messages'),
+        s.includes('cache_diag:zero_cache_alerts=2,streak_turns=4,streak_input=32000,protocol=anthropic-messages'),
       ),
     ).toBe(true)
 

@@ -1,9 +1,10 @@
 import type { HostAgentPendingDecision, HostProposal } from '@starhive/protocol'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DecisionCardItem } from './DecisionCardItem'
 import { DecisionDeck } from './DecisionDeck'
+import { ProposalPanel } from './ProposalPanel'
 
 const MULTI_QUESTION_DECISION: HostAgentPendingDecision = {
   chatId: 'nipoxl8gc5ok',
@@ -69,7 +70,7 @@ const SAMPLE_PROPOSAL: HostProposal = {
   status: 'pending',
   title: '消除断线重连重复订阅',
   category: 'reliability',
-  severity: 'medium',
+  severity: 'high',
   fingerprint: 'fp-1',
   summary: '重连前清理旧监听句柄',
   context: '诊断上下文',
@@ -528,5 +529,85 @@ describe('DecisionDeck', () => {
     fireEvent.click(approveBtn)
     await waitFor(() => expect(onApproveProposal).toHaveBeenCalledWith('prop-mem-1', {}))
     expect(screen.getByText(/已采纳提案「沉淀全局排障经验」并写入记忆/)).toBeTruthy()
+  })
+
+  it('分级注意力路由：仅 high / critical 提案进入顶部待我确认，low / medium 提案留在提案面板异步审阅', () => {
+    const lowProposal: HostProposal = {
+      ...SAMPLE_PROPOSAL,
+      id: 'prop-low',
+      severity: 'low',
+      title: '低优：清理冗余日志',
+    }
+    const mediumProposal: HostProposal = {
+      ...SAMPLE_PROPOSAL,
+      id: 'prop-med',
+      severity: 'medium',
+      title: '中优：优化 Prompt Cache 命中',
+    }
+    const highProposal: HostProposal = {
+      ...SAMPLE_PROPOSAL,
+      id: 'prop-high',
+      severity: 'high',
+      title: '高危：修复重复重试风暴',
+    }
+    const criticalProposal: HostProposal = {
+      ...SAMPLE_PROPOSAL,
+      id: 'prop-crit',
+      severity: 'critical',
+      title: '严重：阻断数据损坏风险',
+    }
+    const allProposals = [lowProposal, mediumProposal, highProposal, criticalProposal]
+
+    const { rerender } = render(
+      <div>
+        <DecisionDeck
+          decisions={[]}
+          proposals={allProposals}
+          disabled={false}
+          onAnswerApproval={vi.fn(async () => true)}
+          onAnswerQuestion={vi.fn(async () => true)}
+          onCancelQuestion={vi.fn(async () => true)}
+          onApproveProposal={vi.fn(async () => undefined)}
+          onRejectProposal={vi.fn(async () => undefined)}
+        />
+        <ProposalPanel
+          proposals={allProposals}
+          disabled={false}
+          onApprove={vi.fn(async () => undefined)}
+          onReject={vi.fn(async () => undefined)}
+        />
+      </div>,
+    )
+
+    // 顶部「待我确认」仅包含 high + critical（2 项）
+    const deck = screen.getByTestId('host-agent-decision-bar')
+    expect(deck.textContent).toContain('待我确认')
+    expect(deck.textContent).toContain('2')
+    fireEvent.click(within(deck).getByRole('button', { name: '全部卡片' }))
+    expect(within(deck).getByTestId('proposal-card-prop-high')).toBeTruthy()
+    expect(within(deck).getByTestId('proposal-card-prop-crit')).toBeTruthy()
+    expect(within(deck).queryByTestId('proposal-card-prop-low')).toBeNull()
+    expect(within(deck).queryByTestId('proposal-card-prop-med')).toBeNull()
+
+    // 提案面板完整保留 low / medium / high / critical 供异步审阅
+    expect(screen.getByTestId('proposal-card-prop-low')).toBeTruthy()
+    expect(screen.getByTestId('proposal-card-prop-med')).toBeTruthy()
+    expect(screen.getByText('低优：清理冗余日志')).toBeTruthy()
+    expect(screen.getByText('中优：优化 Prompt Cache 命中')).toBeTruthy()
+
+    // 仅存在 low / medium 且无待拍板决策时，DecisionDeck 静默不渲染
+    rerender(
+      <DecisionDeck
+        decisions={[]}
+        proposals={[lowProposal, mediumProposal]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={vi.fn(async () => undefined)}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+    expect(screen.queryByTestId('host-agent-decision-bar')).toBeNull()
   })
 })

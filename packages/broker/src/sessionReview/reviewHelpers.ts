@@ -151,6 +151,46 @@ function readRegisteredFlowIds(brokerRoot: string, botDirPath: string): Set<stri
 }
 
 /**
+ * 解析会话的归档与任务合并/交付终态（用于已合并/已归档且末轮正常收敛任务的自愈消解）。
+ */
+export function resolveChatTerminalState(
+  brokerRoot: string,
+  chatId: string,
+  meta: Record<string, unknown>,
+): { archived: boolean; taskMerged: boolean } {
+  const archived = meta.archived === true
+  const archiveReason = typeof meta.archiveReason === 'string' ? meta.archiveReason : ''
+  const workspace =
+    meta.workspace && typeof meta.workspace === 'object' && !Array.isArray(meta.workspace)
+      ? (meta.workspace as Record<string, unknown>)
+      : undefined
+  const mergedLocally =
+    typeof workspace?.mergedLocallyAt === 'string' && workspace.mergedLocallyAt.length > 0
+  let taskMerged = archiveReason === 'merged' || archiveReason === 'completed' || mergedLocally
+
+  if (!taskMerged) {
+    const remoteRaw = readAllowedFileLimited(
+      brokerRoot,
+      join(brokerRoot, 'state', 'chats', chatId, 'remote-status.json'),
+    )
+    if (remoteRaw !== null) {
+      try {
+        const remote = JSON.parse(remoteRaw) as {
+          mergedIntoBase?: unknown
+          pr?: { state?: unknown }
+        }
+        if (remote.mergedIntoBase === true || remote.pr?.state === 'merged') {
+          taskMerged = true
+        }
+      } catch {
+        // ignore invalid remote-status.json
+      }
+    }
+  }
+  return { archived, taskMerged }
+}
+
+/**
  * 增量采集 `state/bots/<botDir>/flow-runs.jsonl` 遥测，按 (botDir, flowId) 聚合为 SessionTelemetryDigest。
  */
 export function collectFlowRunDigests(

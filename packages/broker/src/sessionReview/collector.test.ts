@@ -93,11 +93,12 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
         { seq: 2, event: { type: 'tool_call', id: 'c1', name: 'bash', status: 'failed', summary: 'err1' } },
         { seq: 3, event: { type: 'tool_call', id: 'c2', name: 'bash', status: 'failed', summary: 'err2' } },
         { seq: 4, event: { type: 'tool_call', id: 'c3', name: 'bash', status: 'failed', summary: 'err3' } },
-        { seq: 5, event: { type: 'tool_call', id: 'c4', name: 'bash', status: 'succeeded', summary: 'ok' } },
-        { seq: 6, event: { type: 'tool_call', id: 'c5', name: 'bash', status: 'failed', summary: 'err4' } },
+        { seq: 5, event: { type: 'tool_call', id: 'c4', name: 'bash', status: 'failed', summary: 'err4' } },
+        { seq: 6, event: { type: 'tool_call', id: 'c5', name: 'bash', status: 'succeeded', summary: 'ok' } },
+        { seq: 7, event: { type: 'tool_call', id: 'c6', name: 'bash', status: 'failed', summary: 'err5' } },
       ],
       expectedEngine: 'agy',
-      expectedMetrics: { maxConsecutiveFailures: 3 },
+      expectedMetrics: { maxConsecutiveFailures: 4 },
       expectedSignals: ['consecutive_failures'] as ReviewSignalKind[],
     },
     {
@@ -113,7 +114,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
           seq: 1,
           event: {
             type: 'usage',
-            turn: { inputTokens: 6000, cacheReadTokens: 0 },
+            turn: { inputTokens: 4500, cacheReadTokens: 0 },
             context: { usedTokens: 176_000, limitTokens: 200_000 },
           },
         },
@@ -121,13 +122,29 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
           seq: 2,
           event: {
             type: 'usage',
-            turn: { inputTokens: 7000, cacheReadTokens: 0 },
+            turn: { inputTokens: 4500, cacheReadTokens: 0 },
+            context: { usedTokens: 180_000, limitTokens: 200_000 },
+          },
+        },
+        {
+          seq: 3,
+          event: {
+            type: 'usage',
+            turn: { inputTokens: 4500, cacheReadTokens: 0 },
+            context: { usedTokens: 182_000, limitTokens: 200_000 },
+          },
+        },
+        {
+          seq: 4,
+          event: {
+            type: 'usage',
+            turn: { inputTokens: 4500, cacheReadTokens: 0 },
             context: { usedTokens: 184_000, limitTokens: 200_000 },
           },
         },
       ],
       expectedEngine: 'claude',
-      expectedMetrics: { cacheEligibleTurns: 2, totalInputTokens: 13_000, totalCacheReadTokens: 0 },
+      expectedMetrics: { cacheEligibleTurns: 4, totalInputTokens: 18_000, totalCacheReadTokens: 0 },
       expectedSignals: ['zero_cache_hit', 'context_pressure'] as ReviewSignalKind[],
     },
     {
@@ -302,7 +319,14 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
         source: 'deterministic',
         fallbackReason: 'timeout',
       },
-      { startSeq: 41, endSeq: 60, summary: '用户诉求/决策：[#41] 旧版本遗留无 source 字段摘要' },
+      {
+        startSeq: 41,
+        endSeq: 50,
+        summary: '执行与结论：[#41] 第三次降级摘要',
+        source: 'deterministic',
+        fallbackReason: 'timeout',
+      },
+      { startSeq: 51, endSeq: 60, summary: '用户诉求/决策：[#51] 旧版本遗留无 source 字段摘要' },
       { startSeq: 61, endSeq: 80, summary: 'LLM 正常摘要', source: 'llm' },
     ])
 
@@ -317,7 +341,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(kinds).toEqual(
       expect.arrayContaining(['dcp_llm_fallback', 'stale_decision_nag', 'memory_underutilized']),
     )
-    expect(botHit!.digest.metrics.dcpLlmFallbackCount).toBe(2)
+    expect(botHit!.digest.metrics.dcpLlmFallbackCount).toBe(3)
     expect(botHit!.digest.metrics.staleDecisionNagCount).toBe(3)
     expect(botHit!.digest.metrics.memoryBytes).toBe(0)
     expect(botHit!.digest.metrics.totalTranscriptSeq).toBe(120)
@@ -469,7 +493,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
           name: 'bash',
           summary: 'ls',
           status: 'running',
-          output: 'path=/[REDACTED]/worktrees/task-1',
+          output: Array.from({ length: 5 }, (_, i) => `path=/[REDACTED]/worktrees/task-${i}`).join('\n'),
         },
       ],
       usage: {
@@ -484,7 +508,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(digest.metrics.userTurnCount).toBe(2)
     expect(digest.metrics.correctionCount).toBe(2)
     expect(digest.metrics.interruptedCount).toBe(1)
-    expect(digest.metrics.redactedCount).toBe(1)
+    expect(digest.metrics.redactedCount).toBe(5)
     expect(digest.metrics.maxContextRatio).toBeCloseTo(0.9, 5)
     expect(res.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
       expect.arrayContaining(['high_correction', 'redacted_pollution', 'context_pressure']),
@@ -805,5 +829,110 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     const res2 = collectSessionTelemetry({ brokerRoot: root, now })
     expect(res2.scannedDigests.filter(d => d.sourceKind === 'flow_runs')).toHaveLength(0)
     expect(readSessionReviewWatermark(root).botFlowRunAt?.[staleBot]).toBe('2026-12-10T08:00:00.000Z')
+  })
+
+  it('summarizeCompressionSpans(rawJson, sinceSeq) 仅统计 endSeq > lastSeq 新增 span，消除全量历史重复告警', () => {
+    const raw = JSON.stringify([
+      { startSeq: 1, endSeq: 4, summary: 'old-micro-1', source: 'deterministic' },
+      { startSeq: 5, endSeq: 8, summary: 'old-micro-2', source: 'deterministic' },
+      { startSeq: 9, endSeq: 12, summary: 'old-micro-3', source: 'deterministic' },
+      { startSeq: 13, endSeq: 30, summary: 'new-span', source: 'deterministic' },
+    ])
+    expect(summarizeCompressionSpans(raw, 0)).toEqual({ total: 4, micro: 3, deterministicFallback: 4 })
+    expect(summarizeCompressionSpans(raw, 12)).toEqual({ total: 1, micro: 0, deterministicFallback: 1 })
+    expect(summarizeCompressionSpans(raw, 30)).toEqual({ total: 0, micro: 0, deterministicFallback: 0 })
+
+    // 端到端增量扫描：首次扫描触发 dcp_llm_fallback，后续新增正常 seq 时历史压缩不再重复触发
+    const root = makeTempRoot()
+    const hostDir = join(root, 'state', 'host-agents', 'device-self')
+    writeJson(join(hostDir, 'meta.json'), { lastSeq: 30 })
+    writeJson(join(hostDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 10, summary: 'fb-1', source: 'deterministic' },
+      { startSeq: 11, endSeq: 20, summary: 'fb-2', source: 'deterministic' },
+      { startSeq: 21, endSeq: 30, summary: 'fb-3', source: 'deterministic' },
+    ])
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 29, kind: 'user', text: '查看状态', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 30, kind: 'assistant', text: '正常', at: '2026-12-11T08:01:00.000Z' },
+    ])
+
+    const first = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(first.highSignal).toHaveLength(1)
+    expect(first.highSignal[0]!.digest.metrics.dcpLlmFallbackCount).toBe(3)
+    expect(first.highSignal[0]!.gate.signals.some(s => s.kind === 'dcp_llm_fallback')).toBe(true)
+
+    // 新增两条正常对话（seq 31..32），compressions.json 仍保留历史 3 条 <= 30 的记录 -> 不得重复告警
+    writeJson(join(hostDir, 'meta.json'), { lastSeq: 32 })
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 29, kind: 'user', text: '查看状态', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 30, kind: 'assistant', text: '正常', at: '2026-12-11T08:01:00.000Z' },
+      { seq: 31, kind: 'user', text: '继续', at: '2026-12-11T08:10:00.000Z' },
+      { seq: 32, kind: 'assistant', text: '已完成', at: '2026-12-11T08:11:00.000Z' },
+    ])
+    const second = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(second.scannedDigests).toHaveLength(1)
+    expect(second.scannedDigests[0]!.metrics.dcpLlmFallbackCount).toBe(0)
+    expect(second.highSignal).toHaveLength(0)
+  })
+
+  it('已归档/已合并且末轮正常收敛的任务自动豁免过程性 consecutive_failures 与 error_or_crash，未自愈任务仍告警', () => {
+    const root = makeTempRoot()
+    // 1. 已归档且末轮恢复成功（4 次连续失败 + 1 次过程错误，但最终工具成功并 turn_state=idle）
+    const healedDir = join(root, 'state', 'chats', 'healed00001')
+    writeJson(join(healedDir, 'meta.json'), {
+      chatId: 'healed00001',
+      engine: 'claude',
+      archived: true,
+      archiveReason: 'merged',
+      updatedAt: '2026-12-11T09:00:00.000Z',
+      closedAt: '2026-12-11T09:00:00.000Z',
+    })
+    writeJsonl(join(healedDir, 'events.jsonl'), [
+      { seq: 1, event: { type: 'message', message: { role: 'user', text: '修复单测' } } },
+      { seq: 2, event: { type: 'error', kind: 'engine', message: 'transient timeout' } },
+      { seq: 3, event: { type: 'message', message: { role: 'user', text: '继续' } } },
+      { seq: 4, event: { type: 'tool_call', id: 't1', status: 'failed' } },
+      { seq: 5, event: { type: 'tool_call', id: 't2', status: 'failed' } },
+      { seq: 6, event: { type: 'tool_call', id: 't3', status: 'failed' } },
+      { seq: 7, event: { type: 'tool_call', id: 't4', status: 'failed' } },
+      { seq: 8, event: { type: 'tool_call', id: 't5', status: 'succeeded' } },
+      { seq: 9, event: { type: 'message', message: { role: 'assistant', text: '已全部通过' } } },
+      { seq: 10, event: { type: 'turn_state', state: 'idle' } },
+    ])
+
+    // 2. 通过 remote-status.json 识别已合并但末轮仍报错未恢复的任务 -> 仍须告警
+    const unhealedDir = join(root, 'state', 'chats', 'unhealed001')
+    writeJson(join(unhealedDir, 'meta.json'), {
+      chatId: 'unhealed001',
+      engine: 'claude',
+      archived: true,
+      updatedAt: '2026-12-11T09:05:00.000Z',
+      closedAt: '2026-12-11T09:05:00.000Z',
+    })
+    writeJson(join(unhealedDir, 'remote-status.json'), {
+      pr: { number: 300, state: 'merged' },
+      mergedIntoBase: true,
+    })
+    writeJsonl(join(unhealedDir, 'events.jsonl'), [
+      { seq: 1, event: { type: 'tool_call', id: 'u1', status: 'failed' } },
+      { seq: 2, event: { type: 'tool_call', id: 'u2', status: 'failed' } },
+      { seq: 3, event: { type: 'tool_call', id: 'u3', status: 'failed' } },
+      { seq: 4, event: { type: 'tool_call', id: 'u4', status: 'failed' } },
+      { seq: 5, event: { type: 'error', kind: 'engine', message: 'fatal crash' } },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const healedDigest = res.scannedDigests.find(d => d.refId === 'healed00001')
+    expect(healedDigest?.archived).toBe(true)
+    expect(healedDigest?.taskMerged).toBe(true)
+    expect(healedDigest?.metrics.recoveredAtEnd).toBe(true)
+    expect(res.highSignal.some(h => h.digest.refId === 'healed00001')).toBe(false)
+
+    const unhealedHit = res.highSignal.find(h => h.digest.refId === 'unhealed001')
+    expect(unhealedHit).toBeDefined()
+    expect(unhealedHit!.digest.metrics.recoveredAtEnd).toBe(false)
+    expect(unhealedHit!.gate.signals.map(s => s.kind)).toEqual(
+      expect.arrayContaining(['consecutive_failures', 'error_or_crash']),
+    )
   })
 })

@@ -57,6 +57,7 @@ export function emptyMetrics(): SessionTelemetryMetrics {
     cronApprovalBlockedCount: 0,
     maxContextRatio: 0,
     brokerDiagErrorCount: 0,
+    recoveredAtEnd: false,
   }
 }
 
@@ -77,8 +78,14 @@ export function normalizeErrorSignature(
   return `${kind ?? 'error'}:${cleaned || 'empty'}`
 }
 
-/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与 LLM 降级确定性摘要次数。 */
-export function summarizeCompressionSpans(rawJson: string): {
+/**
+ * 解析 compressions.json，统计增量窗口（`endSeq > sinceSeq`）内的新增 span 数、
+ * <=4 seq 微碎片数与 LLM 降级确定性摘要次数，避免全量历史压缩记录在后续增量扫描中重复告警。
+ */
+export function summarizeCompressionSpans(
+  rawJson: string,
+  sinceSeq = 0,
+): {
   total: number
   micro: number
   deterministicFallback: number
@@ -86,6 +93,7 @@ export function summarizeCompressionSpans(rawJson: string): {
   try {
     const parsed = JSON.parse(rawJson) as unknown
     if (!Array.isArray(parsed)) return { total: 0, micro: 0, deterministicFallback: 0 }
+    const cutoff = Number.isFinite(sinceSeq) && sinceSeq > 0 ? sinceSeq : 0
     let total = 0
     let micro = 0
     let deterministicFallback = 0
@@ -95,6 +103,7 @@ export function summarizeCompressionSpans(rawJson: string): {
       const startSeq = typeof rec.startSeq === 'number' ? rec.startSeq : NaN
       const endSeq = typeof rec.endSeq === 'number' ? rec.endSeq : NaN
       if (!Number.isFinite(startSeq) || !Number.isFinite(endSeq) || endSeq < startSeq) continue
+      if (cutoff > 0 && endSeq <= cutoff) continue
       total += 1
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
@@ -123,6 +132,7 @@ export function summarizeHostTranscriptEntries(
   const decisionNagCounts = new Map<string, number>()
   let consecutiveFail = 0
   let lastTaskErrorEvent: { chatId?: string; summary: string } | null = null
+  let lastOutcome: 'none' | 'clean' | 'failed' = 'none'
 
   const trackDecisionNag = (key: string): void => {
     const next = (decisionNagCounts.get(key) ?? 0) + 1
@@ -154,15 +164,14 @@ export function summarizeHostTranscriptEntries(
       for (const tc of toolCalls) {
         const toolName = typeof tc.name === 'string' ? tc.name : ''
         const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
-        const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
         if (outText.length > 0) toolOutputs.push(outText)
         if (!HOST_INTROSPECTION_TOOLS.has(toolName)) {
-          const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
+          const redactions = countRedactedMarkers(outText)
           if (redactions > 0) {
             metrics.redactedCount += redactions
             if (snippets.length < 4) {
               snippets.push(
-                `redacted:${sanitizeReviewText(outText || inText, sanitizeOpts).slice(0, 120)}`,
+                `redacted:${sanitizeReviewText(outText, sanitizeOpts).slice(0, 120)}`,
               )
             }
           }
@@ -176,6 +185,7 @@ export function summarizeHostTranscriptEntries(
           consecutiveFail = 0
         }
       }
+      lastOutcome = consecutiveFail === 0 ? 'clean' : 'failed'
       const usage = entry.usage as Record<string, unknown> | undefined
       if (usage && typeof usage === 'object') {
         const inp = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
@@ -236,6 +246,7 @@ export function summarizeHostTranscriptEntries(
       }
     } else if (kind === 'error') {
       metrics.errorCount += 1
+      lastOutcome = 'failed'
       const msg = typeof entry.message === 'string' ? entry.message : ''
       metrics.redactedCount += countRedactedMarkers(msg)
       const sig = normalizeErrorSignature('host_error', msg, sanitizeOpts)
@@ -250,6 +261,7 @@ export function summarizeHostTranscriptEntries(
     }
   }
 
+  metrics.recoveredAtEnd = lastOutcome === 'clean'
   return { metrics, snippets }
 }
 
@@ -268,6 +280,8 @@ export function summarizeChatEventsJsonl(
   const metrics = emptyMetrics()
   const snippets: string[] = []
   let consecutiveFail = 0
+  let errorInCurrentTurn = false
+  let lastOutcome: 'none' | 'clean' | 'failed' = 'none'
   const errorSigCounts = new Map<string, number>()
   const pendingApprovals = new Set<string>()
   let expiredApprovals = 0
@@ -302,6 +316,7 @@ export function summarizeChatEventsJsonl(
             ? ev.text
             : ''
       if (role === 'user') {
+        errorInCurrentTurn = false
         metrics.userTurnCount += 1
         if (CORRECTION_RE.test(text)) {
           metrics.correctionCount += 1
@@ -309,13 +324,21 @@ export function summarizeChatEventsJsonl(
             snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
           }
         }
+      } else if (role === 'assistant') {
+        if (!errorInCurrentTurn && consecutiveFail === 0) {
+          lastOutcome = 'clean'
+        }
       }
     } else if (type === 'turn_state') {
-      if (ev.state === 'idle') {
+      if (ev.state === 'running') {
+        errorInCurrentTurn = false
+      } else if (ev.state === 'idle') {
         metrics.turnCount += 1
+        lastOutcome = errorInCurrentTurn || consecutiveFail > 0 ? 'failed' : 'clean'
       } else if (ev.state === 'interrupted') {
         metrics.turnCount += 1
         metrics.interruptedCount += 1
+        lastOutcome = 'failed'
       }
     } else if (type === 'usage') {
       const turnUsage =
@@ -348,7 +371,13 @@ export function summarizeChatEventsJsonl(
       }
     } else if (type === 'turn_end') {
       metrics.turnCount += 1
-      if (ev.interrupted === true || ev.reason === 'interrupted') metrics.interruptedCount += 1
+      const interrupted = ev.interrupted === true || ev.reason === 'interrupted'
+      if (interrupted) {
+        metrics.interruptedCount += 1
+        lastOutcome = 'failed'
+      } else {
+        lastOutcome = errorInCurrentTurn || consecutiveFail > 0 ? 'failed' : 'clean'
+      }
       const usage = ev.usage as Record<string, unknown> | undefined
       if (usage && typeof usage === 'object') {
         const inp = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
@@ -361,6 +390,8 @@ export function summarizeChatEventsJsonl(
       }
     } else if (type === 'error') {
       metrics.errorCount += 1
+      errorInCurrentTurn = true
+      lastOutcome = 'failed'
       const msg = typeof ev.message === 'string' ? ev.message : ''
       const kind = typeof ev.kind === 'string' ? ev.kind : 'error'
       metrics.redactedCount += countRedactedMarkers(msg)
@@ -379,9 +410,7 @@ export function summarizeChatEventsJsonl(
           ? ev.text
           : typeof ev.output === 'string'
             ? ev.output
-            : typeof ev.input === 'string'
-              ? ev.input
-              : ''
+            : ''
       const redactions = countRedactedMarkers(text)
       if (redactions > 0) {
         metrics.redactedCount += redactions
@@ -391,6 +420,7 @@ export function summarizeChatEventsJsonl(
       }
       if (ev.isError === true || ev.status === 'failed' || ev.status === 'error') {
         consecutiveFail += 1
+        lastOutcome = 'failed'
         if (consecutiveFail > metrics.maxConsecutiveFailures) {
           metrics.maxConsecutiveFailures = consecutiveFail
         }
@@ -412,11 +442,14 @@ export function summarizeChatEventsJsonl(
     }
   }
 
+  metrics.recoveredAtEnd = lastOutcome === 'clean'
+
   if (options.isCronChat && (pendingApprovals.size > 0 || expiredApprovals > 0)) {
     metrics.cronApprovalBlockedCount =
       (metrics.cronApprovalBlockedCount ?? 0) + pendingApprovals.size + expiredApprovals
   }
 
+  metrics.recoveredAtEnd = lastOutcome === 'clean'
   return { metrics, snippets }
 }
 
@@ -446,12 +479,14 @@ export function summarizeChatSnapshotJson(
     return { metrics, snippets }
   }
 
+  let lastMessageRole = ''
   if (Array.isArray(snap.messages)) {
     for (const item of snap.messages) {
       if (item === null || typeof item !== 'object') continue
       const msg = item as Record<string, unknown>
       const role = typeof msg.role === 'string' ? msg.role : ''
       const text = typeof msg.text === 'string' ? msg.text : ''
+      if (role.length > 0) lastMessageRole = role
       if (role === 'user') {
         metrics.userTurnCount += 1
         if (CORRECTION_RE.test(text)) {
@@ -470,12 +505,7 @@ export function summarizeChatSnapshotJson(
     for (const item of snap.runningTools) {
       if (item === null || typeof item !== 'object') continue
       const tool = item as Record<string, unknown>
-      const text =
-        typeof tool.output === 'string'
-          ? tool.output
-          : typeof tool.input === 'string'
-            ? tool.input
-            : ''
+      const text = typeof tool.output === 'string' ? tool.output : ''
       const redactions = countRedactedMarkers(text)
       if (redactions > 0) {
         metrics.redactedCount += redactions
@@ -489,6 +519,9 @@ export function summarizeChatSnapshotJson(
   if (snap.turnState === 'interrupted') {
     metrics.interruptedCount += 1
     if (metrics.turnCount === 0) metrics.turnCount = 1
+    metrics.recoveredAtEnd = false
+  } else {
+    metrics.recoveredAtEnd = lastMessageRole === 'assistant' && snap.turnState !== 'running'
   }
 
   const usage =

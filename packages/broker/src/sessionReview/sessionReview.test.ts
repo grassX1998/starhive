@@ -7,7 +7,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CronJob, HostProposal } from '@starhive/protocol'
 
 import { runCronGate } from '../cron/gateRunner.js'
-import { extractProposalsFromText, selectTopRoiProposals } from '../cron/scoutRunner.js'
+import {
+  buildScoutPrompt,
+  extractProposalsFromText,
+  normalizeStableFingerprint,
+  selectTopRoiProposals,
+  toCreateProposalInput,
+} from '../cron/scoutRunner.js'
 import { approveDeviceProposal } from '../hostAgent/managerHelpers.js'
 import { ProposalStore } from '../hostAgent/proposalStore.js'
 import { DEVICE_HOST_ID, HostAgentStore } from '../hostAgent/store.js'
@@ -23,7 +29,11 @@ import {
   isAllowedReviewPath,
   sanitizeReviewText,
 } from './sanitizer.js'
-import { evaluateSignalGate, type SessionTelemetryDigest } from './signalGate.js'
+import {
+  evaluateSignalGate,
+  filterHighSignalDigests,
+  type SessionTelemetryDigest,
+} from './signalGate.js'
 
 const tempDirs: string[] = []
 
@@ -273,40 +283,99 @@ describe('SessionReviewer 确定性 SignalGate 与增量采集', () => {
 
   it.each([
     {
-      name: '0% Cache 命中 -> dcp_memory',
-      patch: { cacheEligibleTurns: 3, totalInputTokens: 12_000, totalCacheReadTokens: 0 },
+      name: '0% Cache 命中 -> dcp_memory (单会话标 medium)',
+      engine: 'claude',
+      patch: { cacheEligibleTurns: 4, totalInputTokens: 16_000, totalCacheReadTokens: 0 },
       expectedKind: 'zero_cache_hit',
       expectedCategory: 'dcp_memory',
+      expectedSeverity: 'medium',
     },
     {
       name: '高频纠偏 -> prompt_skill',
+      engine: 'claude',
       patch: { userTurnCount: 4, correctionCount: 3 },
       expectedKind: 'high_correction',
       expectedCategory: 'prompt_skill',
+      expectedSeverity: 'medium',
     },
     {
-      name: '[REDACTED] 污染 -> engine_adapter',
-      patch: { redactedCount: 2 },
+      name: '[REDACTED] 污染 >=5 -> engine_adapter (low)',
+      engine: 'claude',
+      patch: { redactedCount: 5 },
       expectedKind: 'redacted_pollution',
       expectedCategory: 'engine_adapter',
+      expectedSeverity: 'low',
+    },
+    {
+      name: '[REDACTED] 污染 >=15 -> engine_adapter (medium)',
+      engine: 'claude',
+      patch: { redactedCount: 15 },
+      expectedKind: 'redacted_pollution',
+      expectedCategory: 'engine_adapter',
+      expectedSeverity: 'medium',
     },
     {
       name: '无效唤醒 >30% -> ux_attention',
+      engine: 'claude',
       patch: { eventTurnCount: 5, uselessEventTurnCount: 3 },
       expectedKind: 'useless_wakeup',
       expectedCategory: 'ux_attention',
+      expectedSeverity: 'high',
     },
     {
-      name: '连续失败 -> engine_adapter',
-      patch: { maxConsecutiveFailures: 3 },
+      name: '连续失败 >=4 -> engine_adapter (medium)',
+      engine: 'claude',
+      patch: { maxConsecutiveFailures: 4 },
       expectedKind: 'consecutive_failures',
       expectedCategory: 'engine_adapter',
+      expectedSeverity: 'medium',
     },
-  ])('SignalGate 精准识别：$name', ({ patch, expectedKind, expectedCategory }) => {
+    {
+      name: '连续失败 >=6 -> engine_adapter (high)',
+      engine: 'claude',
+      patch: { maxConsecutiveFailures: 6 },
+      expectedKind: 'consecutive_failures',
+      expectedCategory: 'engine_adapter',
+      expectedSeverity: 'high',
+    },
+    {
+      name: '连续失败 >=8 未自愈 -> engine_adapter (critical)',
+      engine: 'claude',
+      patch: { maxConsecutiveFailures: 8, recoveredAtEnd: false },
+      expectedKind: 'consecutive_failures',
+      expectedCategory: 'engine_adapter',
+      expectedSeverity: 'critical',
+    },
+    {
+      name: '连续失败 >=8 已自愈未归档 -> engine_adapter (high，不升 critical)',
+      engine: 'claude',
+      patch: { maxConsecutiveFailures: 8, recoveredAtEnd: true },
+      expectedKind: 'consecutive_failures',
+      expectedCategory: 'engine_adapter',
+      expectedSeverity: 'high',
+    },
+    {
+      name: 'DCP LLM 降级 >=3 -> dcp_memory (medium)',
+      engine: 'claude',
+      patch: { dcpLlmFallbackCount: 3 },
+      expectedKind: 'dcp_llm_fallback',
+      expectedCategory: 'dcp_memory',
+      expectedSeverity: 'medium',
+    },
+    {
+      name: 'DCP LLM 降级 >=6 -> dcp_memory (high)',
+      engine: 'claude',
+      patch: { dcpLlmFallbackCount: 6 },
+      expectedKind: 'dcp_llm_fallback',
+      expectedCategory: 'dcp_memory',
+      expectedSeverity: 'high',
+    },
+  ])('SignalGate 精准识别与阈值分档：$name', ({ engine, patch, expectedKind, expectedCategory, expectedSeverity }) => {
     const digest: SessionTelemetryDigest = {
       sourceKind: 'chat',
       refId: 'case-1',
       evidenceRef: 'chat:case-1',
+      engine,
       updatedAt: '2026-12-10T09:00:00.000Z',
       closed: true,
       metrics: {
@@ -331,8 +400,112 @@ describe('SessionReviewer 确定性 SignalGate 与增量采集', () => {
     }
     const res = evaluateSignalGate(digest)
     expect(res.passed).toBe(true)
-    expect(res.signals.some(s => s.kind === expectedKind)).toBe(true)
+    const matched = res.signals.find(s => s.kind === expectedKind)
+    expect(matched).toBeDefined()
+    expect(matched?.severity).toBe(expectedSeverity)
     expect(res.suggestedCategory).toBe(expectedCategory)
+  })
+
+  it.each([
+    {
+      name: '连续失败 3 次（<4）不触发',
+      digestPatch: { engine: 'claude' },
+      metricsPatch: { maxConsecutiveFailures: 3 },
+    },
+    {
+      name: '[REDACTED] 污染 4 处（<5）不触发',
+      digestPatch: { engine: 'claude' },
+      metricsPatch: { redactedCount: 4 },
+    },
+    {
+      name: 'DCP 降级 2 次（<3）不触发',
+      digestPatch: { engine: 'claude' },
+      metricsPatch: { dcpLlmFallbackCount: 2 },
+    },
+    {
+      name: 'zero_cache_hit 仅 3 轮或 12k tokens 不触发',
+      digestPatch: { engine: 'claude' },
+      metricsPatch: { cacheEligibleTurns: 3, totalInputTokens: 20_000, totalCacheReadTokens: 0 },
+    },
+    {
+      name: 'zero_cache_hit 未确认支持 Prompt Cache 的引擎（opencode）不触发',
+      digestPatch: { engine: 'opencode' },
+      metricsPatch: { cacheEligibleTurns: 6, totalInputTokens: 32_000, totalCacheReadTokens: 0 },
+    },
+    {
+      name: '已合并且末轮成功恢复的自愈任务豁免 consecutive_failures 与 error_or_crash',
+      digestPatch: { engine: 'claude', taskMerged: true },
+      metricsPatch: { maxConsecutiveFailures: 6, errorCount: 3, recoveredAtEnd: true },
+    },
+  ])('SignalGate 降噪静默跳过：$name', ({ digestPatch, metricsPatch }) => {
+    const digest: SessionTelemetryDigest = {
+      sourceKind: 'chat',
+      refId: 'quiet-1',
+      evidenceRef: 'chat:quiet-1',
+      updatedAt: '2026-12-10T09:00:00.000Z',
+      closed: true,
+      ...digestPatch,
+      metrics: {
+        turnCount: 4,
+        userTurnCount: 2,
+        errorCount: 0,
+        hostRestartCount: 0,
+        maxConsecutiveFailures: 0,
+        correctionCount: 0,
+        interruptedCount: 0,
+        cacheEligibleTurns: 0,
+        totalInputTokens: 0,
+        totalCacheReadTokens: 0,
+        eventTurnCount: 0,
+        uselessEventTurnCount: 0,
+        redactedCount: 0,
+        cronFailedCount: 0,
+        cronTimedOutCount: 0,
+        ...metricsPatch,
+      },
+      snippets: [],
+    }
+    expect(evaluateSignalGate(digest).passed).toBe(false)
+  })
+
+  it('zero_cache_hit 单会话标 medium，同批或跨周期连续多会话自动升为 high', () => {
+    const makeZeroCacheDigest = (id: string): SessionTelemetryDigest => ({
+      sourceKind: 'host_transcript',
+      refId: id,
+      evidenceRef: `host:${id}`,
+      cacheProtocol: 'anthropic-messages',
+      updatedAt: '2026-12-10T09:00:00.000Z',
+      closed: false,
+      metrics: {
+        turnCount: 4,
+        userTurnCount: 4,
+        errorCount: 0,
+        hostRestartCount: 0,
+        maxConsecutiveFailures: 0,
+        correctionCount: 0,
+        interruptedCount: 0,
+        cacheEligibleTurns: 4,
+        totalInputTokens: 18_000,
+        totalCacheReadTokens: 0,
+        eventTurnCount: 0,
+        uselessEventTurnCount: 0,
+        redactedCount: 0,
+        cronFailedCount: 0,
+        cronTimedOutCount: 0,
+      },
+      snippets: [],
+    })
+
+    const single = filterHighSignalDigests([makeZeroCacheDigest('s1')])
+    expect(single[0]?.gate.signals[0]?.severity).toBe('medium')
+
+    const multiSameBatch = filterHighSignalDigests([makeZeroCacheDigest('s1'), makeZeroCacheDigest('s2')])
+    expect(multiSameBatch.every(i => i.gate.signals[0]?.severity === 'high')).toBe(true)
+
+    const consecutiveCycle = filterHighSignalDigests([makeZeroCacheDigest('s3')], {
+      previousZeroCacheHitCount: 1,
+    })
+    expect(consecutiveCycle[0]?.gate.signals[0]?.severity).toBe('high')
   })
 
   it('端到端采集命中 0% Cache、高频纠偏与 [REDACTED] 污染时准确入池', () => {
@@ -349,10 +522,18 @@ describe('SessionReviewer 确定性 SignalGate 与增量采集', () => {
     })
     writeJsonl(join(root, 'state', 'chats', 'noisy01', 'events.jsonl'), [
       { seq: 1, event: { type: 'user_message', text: '不对，你改错目录了，重新来' } },
-      { seq: 2, event: { type: 'tool_output', text: 'path=/[REDACTED]/worktrees/task-1' } },
-      { seq: 3, event: { type: 'turn_end', usage: { inputTokens: 5000, cacheReadTokens: 0 } } },
+      {
+        seq: 2,
+        event: {
+          type: 'tool_output',
+          text: Array.from({ length: 5 }, (_, i) => `path=/[REDACTED]/worktrees/task-${i}`).join('\n'),
+        },
+      },
+      { seq: 3, event: { type: 'turn_end', usage: { inputTokens: 4500, cacheReadTokens: 0 } } },
       { seq: 4, event: { type: 'user_message', text: '不是这样，别这样处理' } },
-      { seq: 5, event: { type: 'turn_end', usage: { inputTokens: 6000, cacheReadTokens: 0 } } },
+      { seq: 5, event: { type: 'turn_end', usage: { inputTokens: 4500, cacheReadTokens: 0 } } },
+      { seq: 6, event: { type: 'turn_end', usage: { inputTokens: 4500, cacheReadTokens: 0 } } },
+      { seq: 7, event: { type: 'turn_end', usage: { inputTokens: 4500, cacheReadTokens: 0 } } },
     ])
 
     const res = collectSessionTelemetry({ brokerRoot: root, now, homeDir: '/home/alice' })
@@ -571,5 +752,79 @@ describe('ProposalStore 聚重、Top 3 限流、append_memory 与 Phase C 效果
       item.gate.signals.some(sig => sig.kind === 'host_restart'),
     )
     expect(hasHostRestart).toBe(expectSignal)
+  })
+
+  it('scoutRunner 稳定指纹规范剥离动态 seq/时间戳/次数并保障 ProposalStore 永久忽略生效', () => {
+    expect(
+      normalizeStableFingerprint({
+        fingerprint: 'dcp_memory:dcp_llm_fallback:device-self:seq-101-120',
+        category: 'dcp_memory',
+        title: 'DCP 降级',
+      }),
+    ).toBe('dcp_memory:dcp_llm_fallback:device-self')
+    expect(
+      normalizeStableFingerprint({
+        fingerprint: 'engine_adapter:retry_storm:opencode-2026-12-15T10:00:00.000Z-5times',
+        category: 'engine_adapter',
+        title: 'OpenCode 重试风暴',
+      }),
+    ).toBe('engine_adapter:retry_storm:opencode')
+
+    const job: CronJob = {
+      id: 'cron-review',
+      scope: { kind: 'device' },
+      name: 'Session Review',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 * * * *' },
+      gate: { sessionReview: true },
+      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'review' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
+      createdAt: '2026-12-15T00:00:00.000Z',
+      updatedAt: '2026-12-15T00:00:00.000Z',
+      consecutiveFailures: 0,
+    }
+    const prompt = buildScoutPrompt({
+      job,
+      gate: {
+        pass: true,
+        reason: 'sessionReview high signal',
+        sessionReviewContext: '- [host:device-self:seq-1-20] dcp_llm_fallback',
+      },
+      memory: '',
+      dismissed: [],
+    })
+    expect(prompt).toContain('<category>:<signalKind>:<targetKey>')
+
+    const root = makeTempRoot()
+    const store = new ProposalStore(root)
+    const firstInput = toCreateProposalInput(job, 'scout-1', {
+      title: 'DCP 摘要降级',
+      category: 'dcp_memory',
+      severity: 'high',
+      fingerprint: 'dcp_memory:dcp_llm_fallback:device-self:seq-10-20',
+      summary: '降级频发',
+      context: 'ctx',
+      proposedPlan: 'plan',
+      affectedFiles: [],
+    })
+    const created = store.createOrAccumulate(firstInput, '2026-12-15T09:00:00.000Z')
+    expect(created?.proposal.fingerprint).toBe('dcp_memory:dcp_llm_fallback:device-self')
+    store.markRejected(DEVICE_HOST_ID, created!.proposal.id, '2026-12-15T09:05:00.000Z', {
+      dismissPermanently: true,
+    })
+
+    // 下一周期带不同 seq 与时间戳 -> 归一化后命中永久忽略，返回 null
+    const secondInput = toCreateProposalInput(job, 'scout-2', {
+      title: 'DCP 摘要降级',
+      category: 'dcp_memory',
+      severity: 'high',
+      fingerprint: 'dcp_memory:dcp_llm_fallback:device-self:seq-21-40:2026-12-15T10:00:00Z',
+      summary: '降级频发',
+      context: 'ctx',
+      proposedPlan: 'plan',
+      affectedFiles: [],
+    })
+    expect(secondInput.fingerprint).toBe('dcp_memory:dcp_llm_fallback:device-self')
+    expect(store.createOrAccumulate(secondInput, '2026-12-15T10:00:00.000Z')).toBeNull()
   })
 })

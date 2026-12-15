@@ -80,7 +80,10 @@ const DECISION_RESULT_LABEL: Record<ChatApprovalDecision, string> = {
  */
 export function DecisionDeck(props: DecisionDeckProps): ReactNode {
   const pendingProposals = useMemo(
-    () => props.proposals.filter(p => p.status === 'pending'),
+    () =>
+      props.proposals.filter(
+        p => p.status === 'pending' && (p.severity === 'high' || p.severity === 'critical'),
+      ),
     [props.proposals],
   )
   const pendingItems = useMemo<DecisionDeckPendingEntry[]>(

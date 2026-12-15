@@ -1297,7 +1297,7 @@ describe('HostAgentView', () => {
       status: 'pending',
       title: '更新 NAS 影视推荐脚本',
       category: 'maintenance',
-      severity: 'medium',
+      severity: 'high',
       fingerprint: 'nas:anime-sync',
       summary: '同步本周影视推荐清单',
       context: '非 Git 原地项目',
