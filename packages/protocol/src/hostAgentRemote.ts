@@ -5,7 +5,7 @@ import { engineNameSchema } from './engines.js'
 import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
 import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgentCore.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
-import { taskIntentSchema } from './taskWorkspacePrimitives.js'
+import { taskIntentSchema, taskRecyclePolicySchema } from './taskWorkspacePrimitives.js'
 
 /**
  * Host Agent 跨设备 Broker-to-Broker 控制面 RPC 协议定义（hostAgent.remote.v1）。
@@ -73,6 +73,7 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     triggerOrigin: taskTriggerOriginSchema.optional(),
     taskIntent: taskIntentSchema.optional(),
+    recyclePolicy: taskRecyclePolicySchema.optional(),
   })
   .strict()
 

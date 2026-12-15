@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   TASKS_V1_ONLY_OPS,
   applyTaskIntentToDeliveryPolicy,
+  deriveDefaultRecyclePolicy,
+  deriveTaskDeliveryMode,
   evaluateHighRiskPaths,
   matchHighRiskGlob,
   projectDeliveryDefaultsSchema,
@@ -232,10 +234,44 @@ describe('taskIntent schemas & delivery policy overlay', () => {
       }).success,
     ).toBe(true)
     expect(
+      taskCreateBodySchema.safeParse({
+        opId: 'op-intent-ops',
+        projectPath: '/repo',
+        engine: 'agy',
+        taskIntent: 'ops',
+        recyclePolicy: 'on_idle_grace',
+      }).success,
+    ).toBe(true)
+    expect(
       taskSetIntentBodySchema.safeParse({
         chatId: 'taskintent01',
         taskIntent: 'invalid',
       }).success,
     ).toBe(false)
+  })
+
+  it.each([
+    ['execute', 'on_merged'],
+    ['ops', 'on_idle_grace'],
+    ['explore', 'on_idle_grace'],
+    ['plan', 'on_stage_done'],
+    [undefined, 'on_merged'],
+  ] as const)('derives default recyclePolicy for taskIntent=%s', (intent, expected) => {
+    expect(deriveDefaultRecyclePolicy(intent)).toBe(expected)
+  })
+
+  it.each([
+    [{ taskIntent: 'ops', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'ops', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
+    [{ taskIntent: 'explore', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'explore', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
+    [{ taskIntent: 'plan', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'plan', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
+    [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'pr'],
+    [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'local-merge'],
+    [{ taskIntent: 'execute', workspaceMode: 'inplace', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'non-git' }, 'none'],
+  ] as const)('derives deliveryMode for %o -> %s', (input, expected) => {
+    expect(deriveTaskDeliveryMode(input)).toBe(expected)
   })
 })

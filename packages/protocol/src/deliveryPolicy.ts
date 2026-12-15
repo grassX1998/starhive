@@ -125,14 +125,14 @@ export function resolveEffectiveDeliveryPolicy(
 
 /**
  * 将任务意图阶段叠加到有效交付策略（与四层配置正交解耦）：
- * - `plan`：运行期有效交付策略暂挂为 `manual`（允许写计划文档、禁止直交 PR）；
- * - `execute` / `explore`：保持基础策略（`explore` 在运行期额外由 `STARHIVE_TASK_DELIVERY_MODE=none` 与 taskBridge 硬门禁拦截）。
+ * - `plan` / `ops`：运行期有效交付策略暂挂为 `manual`（禁止自动合并与直交 PR）；
+ * - `execute` / `explore`：保持基础策略（非 `execute` 均在运行期由 `STARHIVE_TASK_DELIVERY_MODE=none` 与 taskBridge 硬门禁拦截）。
  */
 export function applyTaskIntentToDeliveryPolicy(
   policy: EffectiveDeliveryPolicy,
   taskIntent?: TaskIntent,
 ): EffectiveDeliveryPolicy {
-  if (taskIntent === 'plan') {
+  if (taskIntent === 'plan' || taskIntent === 'ops') {
     return {
       ...policy,
       mode: 'manual',

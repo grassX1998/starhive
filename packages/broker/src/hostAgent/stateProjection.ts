@@ -1,14 +1,16 @@
 import { basename } from 'node:path'
 
-import type {
-  BotKind,
-  BotScope,
-  BotTagsRecord,
-  CronJob,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostProposal,
-  TaskTriggerRecord,
+import {
+  deriveTaskDeliveryMode,
+  type BotKind,
+  type BotScope,
+  type BotTagsRecord,
+  type CronJob,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostProposal,
+  type TaskIntent,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
@@ -245,8 +247,16 @@ export function renderLayer2LiveStateBoard(input: {
   } else {
     for (const t of board.activeTasks.slice(0, 30)) {
       const wsMode = t.workspaceMode ?? (t.branch !== undefined ? 'worktree' : 'inplace')
-      const isNonGit = wsMode !== 'worktree' || t.vcsKind === 'non-git'
-      const isLocalGit = !isNonGit && t.vcsKind === 'git-local'
+      const intent: TaskIntent = t.taskIntent ?? 'execute'
+      const effectiveVcsKind = t.vcsKind ?? (wsMode === 'worktree' ? 'git-remote' : 'non-git')
+      const deliveryMode =
+        t.deliveryMode ??
+        deriveTaskDeliveryMode({
+          taskIntent: intent,
+          workspaceMode: wsMode,
+          vcsKind: effectiveVcsKind,
+        })
+      const isNonGit = wsMode !== 'worktree' || effectiveVcsKind === 'non-git'
       const bgTotal = (t.runningSubagents ?? 0) + (t.runningBgTasks ?? 0)
       const turnLabel =
         t.turnState !== 'running' && bgTotal > 0
@@ -255,22 +265,33 @@ export function renderLayer2LiveStateBoard(input: {
             ? `${t.turnState}(含子任务:${bgTotal})`
             : t.turnState
       const prLabel =
-        t.prNumber !== undefined
-          ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
-          : '无PR'
-      const statusTag = isNonGit
-        ? wsMode === 'copy'
-          ? '非Git·副本隔离'
-          : '非Git·主目录任务'
-        : isLocalGit
-          ? t.mergedLocally === true
-            ? '本地Git(已合入，可归档)'
-            : t.autoMergeLocal === true
-              ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
-              : '本地Git(待本地合并)'
-          : prLabel
+        t.prState === 'closed' && t.mergedLocally !== true
+          ? t.prNumber !== undefined
+            ? `PR#${t.prNumber} PR已关闭(待确认回收)`
+            : 'PR已关闭(待确认回收)'
+          : t.prNumber !== undefined
+            ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
+            : '无PR'
+      const statusTag =
+        intent === 'ops'
+          ? '设备运维'
+          : intent === 'explore'
+            ? '只读调研'
+            : intent === 'plan'
+              ? '方案设计'
+              : deliveryMode === 'local-merge'
+                ? t.mergedLocally === true
+                  ? '本地Git(已合入，可归档)'
+                  : t.autoMergeLocal === true
+                    ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
+                    : '本地Git(待本地合并)'
+                : deliveryMode === 'none'
+                  ? wsMode === 'copy'
+                    ? '非Git·副本隔离'
+                    : '非Git·主目录任务'
+                  : prLabel
       const ci =
-        !isNonGit && !isLocalGit && t.prNumber !== undefined && t.ciState !== undefined
+        deliveryMode === 'pr' && t.prNumber !== undefined && t.prState !== 'closed' && t.ciState !== undefined
           ? `CI:${t.ciState}`
           : ''
       const blocked =

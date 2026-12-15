@@ -139,5 +139,21 @@ describe('PendingConfirmationsStrip「已阅」一键关闭', () => {
     })
     fireEvent.click(screen.getByRole('button', { expanded: false }))
     expect(screen.queryByTestId('host-pending-merge-local-task-auth')).toBeNull()
+
+    for (const patch of [
+      { taskIntent: 'ops' as const },
+      { taskIntent: 'explore' as const },
+      { taskIntent: 'plan' as const },
+      { deliveryMode: 'none' as const },
+    ]) {
+      cleanup()
+      renderStrip({
+        decisions: [],
+        tasks: [{ ...localTask, ...patch }],
+        onMergeLocalAndArchive,
+      })
+      fireEvent.click(screen.getByRole('button', { expanded: false }))
+      expect(screen.queryByTestId('host-pending-merge-local-task-auth')).toBeNull()
+    }
   })
 })

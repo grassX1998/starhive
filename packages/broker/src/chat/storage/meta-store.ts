@@ -4,15 +4,9 @@ import { link, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from '
 import { dirname, join } from 'node:path'
 
 import {
-  CHAT_ENGINES,
-  chatWorktreeSchema,
-  chatTaskWorkspaceSchema,
-  isSystemEngine,
-  linkedSubtaskRefSchema,
-  parentTaskLinkSchema,
-  taskOrchestratorRefSchema,
-  type ChatEngine,
-  type LinkedSubtaskRef,
+  CHAT_ENGINES, TASK_INTENTS, TASK_RECYCLE_POLICIES, chatWorktreeSchema, chatTaskWorkspaceSchema,
+  isSystemEngine, linkedSubtaskRefSchema, parentTaskLinkSchema, taskOrchestratorRefSchema,
+  type ChatEngine, type LinkedSubtaskRef, type TaskIntent, type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
@@ -58,7 +52,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -470,7 +464,8 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof record.archived === 'boolean') meta.archived = record.archived
   if (record.kind === 'session' || record.kind === 'task') meta.kind = record.kind
   if (record.taskKind === 'execution' || record.taskKind === 'orchestrator') meta.taskKind = record.taskKind
-  if (record.taskIntent === 'execute' || record.taskIntent === 'plan' || record.taskIntent === 'explore') meta.taskIntent = record.taskIntent
+  if (typeof record.taskIntent === 'string' && (TASK_INTENTS as readonly string[]).includes(record.taskIntent)) meta.taskIntent = record.taskIntent as TaskIntent
+  if (typeof record.recyclePolicy === 'string' && (TASK_RECYCLE_POLICIES as readonly string[]).includes(record.recyclePolicy)) meta.recyclePolicy = record.recyclePolicy as TaskRecyclePolicy
   if (typeof record.projectPath === 'string' && record.projectPath.length > 0) {
     meta.projectPath = record.projectPath
   }

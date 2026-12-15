@@ -362,6 +362,12 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
             '当前任务处于只读调研模式（explore），禁止执行 push；如需提交代码请先将任务意图切换为 execute',
           )
         }
+        if (meta.taskIntent === 'ops') {
+          throw new ScmError(
+            'BAD_REQUEST',
+            '当前任务处于设备运维模式（ops），无远端代码交付流程，禁止执行 push',
+          )
+        }
         const forceWithLease = payload.forceWithLease === true
         const pushed = await git.push({
           root: workRoot,
@@ -382,7 +388,13 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         if (meta.taskIntent === 'plan') {
           throw new ScmError(
             'BAD_REQUEST',
-            '当前任务处于方案设计阶段（plan），有效交付策略暂挂为 manual，禁止直接创建 PR；请先将任务意图切换为 execute 后再交付',
+            '当前任务处于方案设计阶段（plan），当前不启用 PR 交付，禁止直接创建 PR；请先将任务意图切换为 execute 后再交付',
+          )
+        }
+        if (meta.taskIntent === 'ops') {
+          throw new ScmError(
+            'BAD_REQUEST',
+            '当前任务处于设备运维模式（ops），无远端代码交付流程，禁止创建 PR',
           )
         }
         return executeBridgePrCreate({

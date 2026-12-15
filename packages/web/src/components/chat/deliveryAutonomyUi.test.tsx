@@ -429,4 +429,37 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
     expect(screen.queryByTestId('task-intent-to-execute-btn')).toBeNull()
     expect(onNotice).toHaveBeenCalledWith('已热切换为执行阶段（生效交付策略：自动托管 (autopilot)）')
   })
+
+  it.each([
+    { label: 'ops intent', patch: { taskIntent: 'ops' as const } },
+    { label: 'explore intent', patch: { taskIntent: 'explore' as const } },
+    { label: 'plan intent', patch: { taskIntent: 'plan' as const } },
+    { label: 'deliveryMode none', patch: { taskIntent: 'execute' as const, deliveryMode: 'none' as const } },
+  ])('hides local merge button in TaskContextBar when $label', ({ patch }) => {
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: true,
+        dirtyFiles: 0,
+        unpushedCommits: 1,
+        headSha: 'abc1234',
+      })),
+    } as unknown as UiConnection
+    const baseChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      workspace: { mode: 'worktree', rootPath: '/wt/task', vcsKind: 'git-local' },
+      ...patch,
+    }
+    render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={baseChat}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('local-merge-open-btn')).toBeNull()
+  })
 })

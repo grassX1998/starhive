@@ -274,6 +274,14 @@ export function composeAgyInstructions(
       parts.push(
         `当前为 Starhive 只读调研 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=explore，只读模式；请仅调研分析并输出结论，禁止修改交付、执行 push 或创建 PR）。`,
       )
+    } else if (taskIntent === 'ops') {
+      parts.push(
+        `当前为 Starhive 设备运维 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=ops，无 PR 或本地合并流程；请专注完成设备运维/诊断并汇报结果，切勿执行 git push 或创建 PR）。`,
+      )
+    } else if (taskIntent === 'plan') {
+      parts.push(
+        `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR，等待热切为 execute 后再交付）。`,
+      )
     } else if (wsMode !== 'worktree' || deliveryMode === 'none') {
       const modeLabel = wsMode === 'copy' ? '受控副本隔离 Task' : '非 Git 主目录 Task'
       parts.push(

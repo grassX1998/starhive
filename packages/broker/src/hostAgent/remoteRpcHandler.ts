@@ -345,8 +345,15 @@ export class HostRemoteRpcHandler {
           : {}),
         ...(body.taskIntent === 'execute' ||
         body.taskIntent === 'plan' ||
-        body.taskIntent === 'explore'
+        body.taskIntent === 'explore' ||
+        body.taskIntent === 'ops'
           ? { taskIntent: body.taskIntent }
+          : {}),
+        ...(body.recyclePolicy === 'on_merged' ||
+        body.recyclePolicy === 'on_idle_grace' ||
+        body.recyclePolicy === 'on_stage_done' ||
+        body.recyclePolicy === 'manual'
+          ? { recyclePolicy: body.recyclePolicy }
           : {}),
       })
 
@@ -393,7 +400,8 @@ export class HostRemoteRpcHandler {
     const taskIntent =
       body.taskIntent === 'execute' ||
       body.taskIntent === 'plan' ||
-      body.taskIntent === 'explore'
+      body.taskIntent === 'explore' ||
+      body.taskIntent === 'ops'
         ? body.taskIntent
         : undefined
     const res = await this.deps.taskBridge.sendToTask({

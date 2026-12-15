@@ -12,7 +12,12 @@ import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from '../mission.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
-import { chatTaskWorkspaceSchema, taskIntentSchema } from '../taskWorkspacePrimitives.js'
+import {
+  chatTaskWorkspaceSchema,
+  taskDeliveryModeSchema,
+  taskIntentSchema,
+  taskRecyclePolicySchema,
+} from '../taskWorkspacePrimitives.js'
 
 export * from './state.js'
 
@@ -525,8 +530,12 @@ const chatSummaryObjectSchema = z
     kind: chatKindSchema.optional(),
     /** 长程编排任务类型（execution | orchestrator）；缺省视为 execution。 */
     taskKind: taskKindSchema.optional(),
-    /** 任务意图阶段（execute | plan | explore）；缺省视为 execute。 */
+    /** 任务意图阶段（execute | plan | explore | ops）；缺省视为 execute。 */
     taskIntent: taskIntentSchema.optional(),
+    /** 任务回收策略（on_merged | on_idle_grace | on_stage_done | manual）。 */
+    recyclePolicy: taskRecyclePolicySchema.optional(),
+    /** 任务有效交付模式（pr | local-merge | none；非 execute 一律为 none）。 */
+    deliveryMode: taskDeliveryModeSchema.optional(),
     /** 长程编排任务轻量进度摘要（仅 taskKind === 'orchestrator' 时存在）。 */
     missionProgress: missionProgressSchema.optional(),
     /** tasks.v1：主项目根目录绝对路径（用于按项目归类）。 */

@@ -290,6 +290,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             ? { deliveryOverride: input.deliveryOverride }
             : {}),
           ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+          ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined
@@ -613,9 +614,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       assertBotTargetAllowed(selfDeviceId)
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
       return deps.taskBridge.createTask({
-        projectPath: workspacePath,
-        title: input.title,
-        prompt: input.prompt,
+        projectPath: workspacePath, title: input.title, prompt: input.prompt,
+        taskIntent: input.taskIntent ?? 'ops',
+        workspaceMode: input.workspaceMode ?? 'inplace',
+        allowSharedInplace: input.allowSharedInplace ?? true,
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.branch !== undefined ? { branch: input.branch } : {}),

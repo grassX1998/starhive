@@ -17,6 +17,7 @@ import type {
   TaskIntent,
   TaskKind,
   TaskOrchestratorRef,
+  TaskRecyclePolicy,
   TaskTriggerOrigin,
 } from '@starhive/protocol'
 
@@ -116,8 +117,10 @@ export interface ChatMeta {
   notifyOn?: TaskNotifyPolicy
   /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
   triggerOrigin?: TaskTriggerOrigin
-  /** 任务意图阶段（execute | plan | explore，缺省 execute；与交付策略正交解耦）。 */
+  /** 任务意图阶段（execute | plan | explore | ops，缺省 execute；与交付策略正交解耦）。 */
   taskIntent?: TaskIntent
+  /** 任务自回收策略（on_merged | on_idle_grace | on_stage_done | manual；缺省按 taskIntent 推导）。 */
+  recyclePolicy?: TaskRecyclePolicy
 }
 
 export interface LoggedChatEvent {
