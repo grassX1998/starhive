@@ -3,16 +3,28 @@ import {
   type MissionControlAction,
   type MissionGetResponse,
   type MissionPhase,
-  type MissionProgress,
-  type MissionStage,
   type MissionStageStatus,
-  type TaskTriggerRecord,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
+import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename } from '../../copy'
 import styles from './MissionBoard.module.css'
+import {
+  computeMissionStageLevels,
+  describeMissionTrigger,
+  formatMissionBadge,
+  missionPhaseLabel,
+  missionStageStatusLabel,
+} from './missionBoardHelpers'
+
+export {
+  computeMissionStageLevels,
+  formatMissionBadge,
+  missionPhaseLabel,
+  missionStageStatusLabel,
+}
 
 export interface MissionBoardProps {
   connection: UiConnection | null
@@ -27,107 +39,6 @@ export interface MissionBoardProps {
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
   onMissionChanged?: () => void
   onNotice?: (message: string) => void
-}
-
-export function missionPhaseLabel(phase: MissionPhase): string {
-  switch (phase) {
-    case 'planning':
-      return '规划中'
-    case 'running':
-      return '执行中'
-    case 'waiting_trigger':
-      return '等待推进'
-    case 'waiting_decision':
-      return '待决策'
-    case 'paused':
-      return '已暂停'
-    case 'completed':
-      return '已完成'
-    case 'cancelled':
-      return '已取消'
-  }
-}
-
-export function missionStageStatusLabel(status: MissionStageStatus): string {
-  switch (status) {
-    case 'pending':
-      return '待派发'
-    case 'running':
-      return '执行中'
-    case 'pr_open':
-      return 'PR 已开'
-    case 'merged':
-      return '已合并'
-    case 'completed':
-      return '已完成'
-    case 'paused':
-      return '已暂停'
-    case 'failed':
-      return '失败'
-    case 'skipped':
-      return '已跳过'
-  }
-}
-
-/** 格式化侧栏/列表用的 Mission 轻量进度徽标。 */
-export function formatMissionBadge(progress: MissionProgress): {
-  label: string
-  tone: 'run' | 'ok' | 'warn' | 'err' | 'neutral'
-} {
-  const done = progress.doneStages ?? progress.doneMilestones
-  const total = progress.totalStages ?? progress.totalMilestones
-  const ratio = total > 0 ? `${done}/${total}` : ''
-  if (progress.phase === 'completed') {
-    return { label: ratio ? `Mission 完成 ${ratio}` : 'Mission 完成', tone: 'ok' }
-  }
-  if (progress.phase === 'cancelled') {
-    return { label: 'Mission 已取消', tone: 'neutral' }
-  }
-  if ((progress.failedStages ?? 0) > 0) {
-    return { label: ratio ? `Mission 失败 ${ratio}` : 'Mission 失败', tone: 'err' }
-  }
-  if (progress.phase === 'paused' || (progress.pausedStages ?? 0) > 0) {
-    return { label: ratio ? `Mission 暂停 ${ratio}` : 'Mission 暂停', tone: 'warn' }
-  }
-  if (progress.phase === 'running' || progress.phase === 'waiting_trigger') {
-    return { label: ratio ? `Mission ${ratio}` : 'Mission 执行中', tone: 'run' }
-  }
-  return { label: ratio ? `Mission ${ratio}` : 'Mission', tone: 'neutral' }
-}
-
-/** 按依赖关系对阶段做拓扑分层（Level 0 = 入口阶段，Level k = max(上游层级) + 1）。 */
-export function computeMissionStageLevels(stages: readonly MissionStage[]): MissionStage[][] {
-  if (stages.length === 0) return []
-  const byId = new Map<string, MissionStage>()
-  for (const s of stages) byId.set(s.id, s)
-  const memo = new Map<string, number>()
-  const visiting = new Set<string>()
-  const depthOf = (id: string): number => {
-    const cached = memo.get(id)
-    if (cached !== undefined) return cached
-    if (visiting.has(id)) return 0
-    visiting.add(id)
-    const stage = byId.get(id)
-    let depth = 0
-    if (stage !== undefined) {
-      for (const depId of stage.dependsOn) {
-        if (byId.has(depId)) {
-          depth = Math.max(depth, depthOf(depId) + 1)
-        }
-      }
-    }
-    visiting.delete(id)
-    memo.set(id, depth)
-    return depth
-  }
-  const layers = new Map<number, MissionStage[]>()
-  for (const stage of stages) {
-    const level = depthOf(stage.id)
-    const bucket = layers.get(level) ?? []
-    bucket.push(stage)
-    layers.set(level, bucket)
-  }
-  return [...layers.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list)
 }
 
 function phasePillClass(phase: MissionPhase): string {
@@ -179,19 +90,6 @@ function stageCardClass(status: MissionStageStatus): string {
   }
 }
 
-function describeTrigger(t: TaskTriggerRecord): string {
-  if (t.when.kind === 'timer') {
-    return `定时触发 · 动作 ${t.then.kind}`
-  }
-  if (t.when.kind === 'task_event') {
-    return `监听 ${t.when.target.chatId} (${t.when.on.join('/')}) → ${t.then.kind}`
-  }
-  if (t.when.kind === 'task_barrier') {
-    return `汇聚 ${t.when.targets.length} 个任务 (${t.when.mode}) → ${t.then.kind}`
-  }
-  return `版本监听 (${t.when.kind}) → ${t.then.kind}`
-}
-
 export function MissionBoard({
   connection,
   connectionOpen,
@@ -209,22 +107,41 @@ export function MissionBoard({
   const [error, setError] = useState<string | null>(null)
   const [busyAction, setBusyAction] = useState<string | null>(null)
 
+  const hasDataRef = useRef(data !== null)
+  hasDataRef.current = data !== null
+  const onDataChangeRef = useRef(onDataChange)
+  onDataChangeRef.current = onDataChange
+  const fetchGenRef = useRef(0)
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const trackedChatIdsRef = useRef<Set<string>>(new Set([chatId]))
+
   const ready = connection !== null && connectionOpen && deviceOnline
 
   const fetchMission = useCallback(async (): Promise<void> => {
     if (!ready) return
-    setLoading(prev => (data === null ? true : prev))
+    const gen = ++fetchGenRef.current
+    if (!hasDataRef.current) setLoading(true)
     try {
       const res = await connection.scm.missionGet(deviceId, chatId)
+      if (fetchGenRef.current !== gen) return
       setData(res)
-      onDataChange?.(res)
+      onDataChangeRef.current?.(res)
       setError(null)
     } catch (err) {
+      if (fetchGenRef.current !== gen) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (fetchGenRef.current === gen) setLoading(false)
     }
-  }, [ready, connection, deviceId, chatId, data, onDataChange])
+  }, [ready, connection, deviceId, chatId])
+
+  useEffect(() => {
+    const ids = new Set<string>([chatId])
+    for (const stage of data?.ledger.stages ?? []) {
+      if (stage.chatId !== undefined) ids.add(stage.chatId)
+    }
+    trackedChatIdsRef.current = ids
+  }, [chatId, data?.ledger.stages])
 
   useEffect(() => {
     if (initialData !== undefined) {
@@ -234,7 +151,64 @@ export function MissionBoard({
     }
     if (!ready) return
     void fetchMission()
-  }, [initialData, ready, deviceId, chatId])
+  }, [initialData, ready, fetchMission])
+
+  useEffect(() => {
+    if (!ready || typeof connection.subscribe !== 'function') return
+    const scheduleRefresh = (): void => {
+      if (refreshTimerRef.current !== null) clearTimeout(refreshTimerRef.current)
+      refreshTimerRef.current = setTimeout(() => {
+        refreshTimerRef.current = null
+        void fetchMission()
+      }, 180)
+    }
+    const unsub = connection.subscribe((event: ConnectionEvent) => {
+      if (event.type === 'chats-changed' && event.deviceId === deviceId) {
+        scheduleRefresh()
+        return
+      }
+      if (
+        event.type === 'task-remote-status' &&
+        event.deviceId === deviceId &&
+        trackedChatIdsRef.current.has(event.chatId)
+      ) {
+        scheduleRefresh()
+        return
+      }
+      if (
+        event.type === 'chat-event' &&
+        event.deviceId === deviceId &&
+        trackedChatIdsRef.current.has(event.chatId)
+      ) {
+        const t = event.event.type
+        if (
+          t === 'turn_state' ||
+          t === 'approval_req' ||
+          t === 'approval_res' ||
+          t === 'question_req' ||
+          t === 'question_res' ||
+          t === 'error'
+        ) {
+          scheduleRefresh()
+        }
+        return
+      }
+      if (
+        event.type === 'host-agent-event' &&
+        event.deviceId === deviceId &&
+        event.event.type === 'state_board'
+      ) {
+        scheduleRefresh()
+      }
+    })
+    return () => {
+      unsub()
+      if (refreshTimerRef.current !== null) {
+        clearTimeout(refreshTimerRef.current)
+        refreshTimerRef.current = null
+      }
+    }
+  }, [connection, deviceId, fetchMission, ready])
 
   const runControl = async (
     action: MissionControlAction,
@@ -606,7 +580,7 @@ export function MissionBoard({
                 <div className={styles.listMain}>
                   <strong>{trigger.name}</strong>
                   <span className={styles.pill}>{trigger.status}</span>
-                  <span>{describeTrigger(trigger)}</span>
+                  <span>{describeMissionTrigger(trigger)}</span>
                 </div>
                 <span className={styles.pill}>
                   {trigger.firedAt ? '已触发' : trigger.status}

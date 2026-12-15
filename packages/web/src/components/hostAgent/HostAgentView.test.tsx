@@ -686,10 +686,8 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条；收起 DecisionDeck 后仅展示待验收汇报（不重复展示选择卡）
+    // 1. DecisionDeck 展开时顶部待验收条与决策卡共存（且待验收条仅展示待验收汇报，不重复展示选择卡）
     await screen.findByTestId('host-agent-decision-bar')
-    expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '收起工作台' }))
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
     expect(strip.textContent).toContain('1 个任务待验收汇报')
     expect(strip.textContent).not.toContain('数据库迁移')

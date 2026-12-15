@@ -412,7 +412,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         />
       }
       banners={
-        online && !state.unsupported && !(pendingDecisions.length + pendingProposals.length > 0 && !deckCollapsed) ? (
+        online && !state.unsupported ? (
           <PendingConfirmationsStrip
             confirmations={pendingConfirmations}
             tasks={state.board?.activeTasks ?? []}
