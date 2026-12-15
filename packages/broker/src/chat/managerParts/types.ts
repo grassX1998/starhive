@@ -168,6 +168,8 @@ export interface ChatManager {
     linkId: string,
     patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
   ): Promise<void>
+  /** 向指定对话原子追加并广播一条 chat.v3 事件（用于交互确认卡、里程碑等）。 */
+  appendAndEmitEvent?(chatId: string, event: ChatStreamEvent): Promise<number>
 }
 
 export interface PendingHostOp {

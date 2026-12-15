@@ -4,10 +4,12 @@ import { join, resolve } from 'node:path'
 
 import {
   DEFAULT_ENGINE,
+  MAX_MISSION_STAGES,
   validateMissionStagesDag,
   type MissionBudgetInput,
   type MissionControlBody,
   type MissionControlResponse,
+  type MissionCreateBody,
   type MissionGetResponse,
   type MissionLedger,
   type MissionListBody,
@@ -16,6 +18,7 @@ import {
   type MissionProgress,
   type MissionStageInput,
   type TaskDeliveryOverride,
+  type TaskRecyclePolicy,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
 
@@ -31,6 +34,12 @@ import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { areStageArtifactsEqual, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { computeMissionProgress } from './ledgerTransitions.js'
 import type { MissionRunner } from './missionRunner.js'
+import {
+  assertEligibleOwnerPlanMeta,
+  assertNoActiveManagedMission,
+  assertPlanMissionBudgetGuard,
+  bindPlanTaskToMission,
+} from './ownerPlanBinding.js'
 
 export interface CreateMissionInput {
   goal: string
@@ -42,6 +51,7 @@ export interface CreateMissionInput {
   budget?: MissionBudgetInput
   ownerBotId?: string
   ownerBotName?: string
+  ownerPlanChatId?: string
   scopeProjects?: readonly string[]
   autoStart?: boolean
 }
@@ -59,6 +69,9 @@ export interface MissionServiceDeps {
   runner: MissionRunner
   getChat: () => ChatManager | null
   listRelatedTriggers?: (chatIds: ReadonlySet<string>) => TaskTriggerRecord[]
+  listManagedProjects?: () => string[]
+  assertBotTargetAllowed?: (botId: string, targetDeviceId: string, projectPath: string) => void
+  onPlanRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   now?: () => Date
 }
 
@@ -73,6 +86,7 @@ function normalizePath(p: string): string {
  */
 export class MissionService {
   private readonly now: () => Date
+  private readonly inFlightPlanBindings = new Set<string>()
 
   constructor(private readonly deps: MissionServiceDeps) {
     this.now = deps.now ?? (() => new Date())
@@ -86,6 +100,12 @@ export class MissionService {
     if (input.stages.length === 0) {
       throw new BrokerRequestError('BAD_REQUEST', 'Mission 至少需要定义一个阶段 (stages)')
     }
+    if (input.stages.length > MAX_MISSION_STAGES) {
+      throw new BrokerRequestError(
+        'BAD_REQUEST',
+        `Mission 阶段数量超出上限（最多 ${MAX_MISSION_STAGES} 个，当前 ${input.stages.length} 个）`,
+      )
+    }
     const dag = validateMissionStagesDag(
       input.stages.map(s => ({ id: s.id, dependsOn: s.dependsOn ?? [] })),
     )
@@ -93,68 +113,134 @@ export class MissionService {
       throw new BrokerRequestError('BAD_REQUEST', dag.error)
     }
 
-    const chat = this.deps.getChat()
-    if (chat === null) {
-      throw new BrokerRequestError('INTERNAL', 'ChatManager 未初始化，无法创建 Mission')
+    const ownerPlanChatId = input.ownerPlanChatId?.trim() || undefined
+    if (ownerPlanChatId !== undefined) {
+      if (this.inFlightPlanBindings.has(ownerPlanChatId)) {
+        throw new BrokerRequestError('CONFLICT', '该 Plan Task 正在提议 Mission，请勿重复提交')
+      }
+      this.inFlightPlanBindings.add(ownerPlanChatId)
     }
 
-    const primaryProjectPath = input.projectPath ?? input.stages[0]!.projectPath
-    const title = input.title?.trim() || goal.slice(0, 80)
-    const scopeProjects =
-      input.scopeProjects !== undefined && input.scopeProjects.length > 0
-        ? [...input.scopeProjects]
-        : [...new Set(input.stages.map(s => s.projectPath))]
+    try {
+      let effectiveOwnerBotId = input.ownerBotId
+      let effectiveOwnerBotName = input.ownerBotName
+      if (ownerPlanChatId !== undefined) {
+        assertPlanMissionBudgetGuard({
+          stages: input.stages,
+          ...(input.budget !== undefined ? { budget: input.budget } : {}),
+          ...(input.maxStageFailures !== undefined
+            ? { maxStageFailures: input.maxStageFailures }
+            : {}),
+        })
+        const planMeta = await readChatMeta(this.deps.brokerRoot, ownerPlanChatId)
+        assertEligibleOwnerPlanMeta(planMeta, ownerPlanChatId)
+        await assertNoActiveManagedMission(this.deps.brokerRoot, planMeta)
+        effectiveOwnerBotId = effectiveOwnerBotId ?? planMeta.orchestrator?.botId
+        effectiveOwnerBotName = effectiveOwnerBotName ?? planMeta.orchestrator?.botName
+      }
 
-    const created = (await chat.dispatch('task.create', {
-      opId: `mission-create-${randomUUID().slice(0, 12)}`,
-      projectPath: primaryProjectPath,
-      engine: DEFAULT_ENGINE,
-      taskKind: 'orchestrator',
-      title,
-      missionGoal: goal,
-      missionScopeProjects: scopeProjects,
-      ...(input.budget !== undefined ? { missionBudget: input.budget } : {}),
-      clientProto: 3,
-    })) as { chatId: string }
+      const selfDeviceId = this.deps.selfDeviceId ?? 'local'
+      const managed = this.deps.listManagedProjects?.().map(normalizePath) ?? []
+      for (const stage of input.stages) {
+        const targetDev = stage.deviceId ?? selfDeviceId
+        if (effectiveOwnerBotId !== undefined && this.deps.assertBotTargetAllowed !== undefined) {
+          this.deps.assertBotTargetAllowed(effectiveOwnerBotId, targetDev, stage.projectPath)
+        }
+        if (
+          targetDev === selfDeviceId &&
+          managed.length > 0 &&
+          !managed.includes(normalizePath(stage.projectPath))
+        ) {
+          throw new BrokerRequestError('BAD_REQUEST', `项目不在托管白名单内：${stage.projectPath}`)
+        }
+      }
 
-    const nowIso = this.now().toISOString()
-    const initialLedger = createInitialMissionLedger({
-      goal,
-      stages: input.stages,
-      scopeProjects,
-      ...(input.budget !== undefined ? { budget: input.budget } : {}),
-      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
-      ...(input.maxStageFailures !== undefined ? { maxStageFailures: input.maxStageFailures } : {}),
-      ...(input.ownerBotId !== undefined ? { ownerBotId: input.ownerBotId } : {}),
-      nowIso,
-    })
-    await writeMissionLedger(this.deps.brokerRoot, created.chatId, initialLedger)
+      const chat = this.deps.getChat()
+      if (chat === null) {
+        throw new BrokerRequestError('INTERNAL', 'ChatManager 未初始化，无法创建 Mission')
+      }
 
-    const selfDeviceId = this.deps.selfDeviceId ?? 'local'
-    await patchChatMeta(this.deps.brokerRoot, created.chatId, {
-      orchestrator: {
-        deviceId: selfDeviceId,
-        hostId: input.ownerBotId ?? `mission:${created.chatId}`,
-        boundAt: nowIso,
-        ...(input.ownerBotId !== undefined ? { botId: input.ownerBotId } : {}),
-        ...(input.ownerBotName !== undefined ? { botName: input.ownerBotName } : {}),
-        ...(this.deps.hostname !== undefined && this.deps.hostname.length > 0
-          ? { hostname: this.deps.hostname }
+      const primaryProjectPath = input.projectPath ?? input.stages[0]!.projectPath
+      const title = input.title?.trim() || goal.slice(0, 80)
+      const scopeProjects =
+        input.scopeProjects !== undefined && input.scopeProjects.length > 0
+          ? [...input.scopeProjects]
+          : [...new Set(input.stages.map(s => s.projectPath))]
+
+      const created = (await chat.dispatch('task.create', {
+        opId: `mission-create-${randomUUID().slice(0, 12)}`,
+        projectPath: primaryProjectPath,
+        engine: DEFAULT_ENGINE,
+        taskKind: 'orchestrator',
+        title,
+        missionGoal: goal,
+        missionScopeProjects: scopeProjects,
+        ...(input.budget !== undefined ? { missionBudget: input.budget } : {}),
+        clientProto: 3,
+      })) as { chatId: string }
+
+      const nowIso = this.now().toISOString()
+      const initialLedger = createInitialMissionLedger({
+        goal,
+        stages: input.stages,
+        scopeProjects,
+        ...(input.budget !== undefined ? { budget: input.budget } : {}),
+        ...(input.deliveryOverride !== undefined
+          ? { deliveryOverride: input.deliveryOverride }
           : {}),
-      },
-      updatedAt: nowIso,
-    }).catch(() => undefined)
+        ...(input.maxStageFailures !== undefined
+          ? { maxStageFailures: input.maxStageFailures }
+          : {}),
+        ...(effectiveOwnerBotId !== undefined ? { ownerBotId: effectiveOwnerBotId } : {}),
+        ...(ownerPlanChatId !== undefined ? { ownerPlanChatId } : {}),
+        nowIso,
+      })
+      await writeMissionLedger(this.deps.brokerRoot, created.chatId, initialLedger)
 
-    let finalLedger = initialLedger
-    if (input.autoStart !== false) {
-      finalLedger = await this.deps.runner.startMission(created.chatId)
-    }
-    chat.invalidateChatSummary?.(created.chatId)
+      await patchChatMeta(this.deps.brokerRoot, created.chatId, {
+        orchestrator: {
+          deviceId: selfDeviceId,
+          hostId: effectiveOwnerBotId ?? `mission:${created.chatId}`,
+          boundAt: nowIso,
+          ...(effectiveOwnerBotId !== undefined ? { botId: effectiveOwnerBotId } : {}),
+          ...(effectiveOwnerBotName !== undefined ? { botName: effectiveOwnerBotName } : {}),
+          ...(this.deps.hostname !== undefined && this.deps.hostname.length > 0
+            ? { hostname: this.deps.hostname }
+            : {}),
+        },
+        updatedAt: nowIso,
+      }).catch(() => undefined)
 
-    return {
-      chatId: created.chatId,
-      ledger: finalLedger,
-      progress: computeMissionProgress(finalLedger),
+      if (ownerPlanChatId !== undefined) {
+        await bindPlanTaskToMission({
+          brokerRoot: this.deps.brokerRoot,
+          planChatId: ownerPlanChatId,
+          missionChatId: created.chatId,
+          nowIso,
+          ...(this.deps.onPlanRecyclePolicyChanged !== undefined
+            ? { onRecyclePolicyChanged: this.deps.onPlanRecyclePolicyChanged }
+            : {}),
+          invalidateChatSummary: id => chat.invalidateChatSummary?.(id),
+        })
+      }
+
+      // Plan Task 提议的 Mission 强制 Draft-First（phase: 'planning'），绝不直接启动 Stage。
+      const shouldAutoStart = ownerPlanChatId === undefined && input.autoStart !== false
+      let finalLedger = initialLedger
+      if (shouldAutoStart) {
+        finalLedger = await this.deps.runner.startMission(created.chatId)
+      }
+      chat.invalidateChatSummary?.(created.chatId)
+
+      return {
+        chatId: created.chatId,
+        ledger: finalLedger,
+        progress: computeMissionProgress(finalLedger),
+      }
+    } finally {
+      if (ownerPlanChatId !== undefined) {
+        this.inFlightPlanBindings.delete(ownerPlanChatId)
+      }
     }
   }
 
@@ -200,6 +286,12 @@ export class MissionService {
       if (filter.ownerBotId !== undefined && ledger.ownerBotId !== filter.ownerBotId) {
         continue
       }
+      if (
+        filter.ownerPlanChatId !== undefined &&
+        ledger.ownerPlanChatId !== filter.ownerPlanChatId
+      ) {
+        continue
+      }
       const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
       const projectPath = meta?.projectPath ?? ledger.stages?.[0]?.projectPath ?? meta?.cwd ?? '/'
       if (normProj !== undefined) {
@@ -215,6 +307,9 @@ export class MissionService {
         phase: ledger.phase,
         progress: computeMissionProgress(ledger),
         ...(ledger.ownerBotId !== undefined ? { ownerBotId: ledger.ownerBotId } : {}),
+        ...(ledger.ownerPlanChatId !== undefined
+          ? { ownerPlanChatId: ledger.ownerPlanChatId }
+          : {}),
         ...(ledger.pausedReason !== undefined ? { pausedReason: ledger.pausedReason } : {}),
         updatedAt: ledger.updatedAt,
       })
@@ -289,9 +384,24 @@ export class MissionService {
 
 export async function dispatchMissionRpc(
   service: MissionService,
-  op: 'mission.get' | 'mission.list' | 'mission.control',
+  op: 'mission.create' | 'mission.get' | 'mission.list' | 'mission.control',
   body: unknown,
 ): Promise<unknown> {
+  if (op === 'mission.create') {
+    const req = body as MissionCreateBody
+    return service.createMission({
+      goal: req.goal,
+      stages: req.stages,
+      ...(req.title !== undefined ? { title: req.title } : {}),
+      ...(req.projectPath !== undefined ? { projectPath: req.projectPath } : {}),
+      ...(req.deliveryOverride !== undefined ? { deliveryOverride: req.deliveryOverride } : {}),
+      ...(req.maxStageFailures !== undefined ? { maxStageFailures: req.maxStageFailures } : {}),
+      ...(req.budget !== undefined ? { budget: req.budget } : {}),
+      ...(req.ownerPlanChatId !== undefined ? { ownerPlanChatId: req.ownerPlanChatId } : {}),
+      // 受控 mission.create RPC 默认 Draft-First（phase: 'planning'），需显式 autoStart: true 且非 Plan 提议才启动。
+      autoStart: req.autoStart ?? false,
+    })
+  }
   if (op === 'mission.get') {
     const req = body as { chatId: string }
     const res = await service.getMission(req.chatId)

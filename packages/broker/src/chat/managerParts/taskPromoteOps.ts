@@ -209,7 +209,7 @@ export async function handleTaskPromoteWorkspaceOp(
     if (meta.parentTask !== undefined) {
       throw new ChatOpError('BAD_REQUEST', '托管 Subtask 禁止自升维工作区')
     }
-    if (meta.orchestrator?.parentTaskId !== undefined) {
+    if (meta.missionId !== undefined || meta.orchestrator?.parentTaskId !== undefined) {
       throw new ChatOpError('BAD_REQUEST', 'Mission 阶段子任务禁止自升维工作区')
     }
     if (meta.cronScout === true) {

@@ -420,6 +420,7 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: s
     case 'mode_changed':
       return { ...state, mode: event.mode }
     case 'workspace_promoted':
+    case 'workspace_promotion_req':
       return state
     case 'gap':
       if (event.reason === 'unsupported_event') {

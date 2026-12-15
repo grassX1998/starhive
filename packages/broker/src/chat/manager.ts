@@ -1,11 +1,18 @@
 import { stat } from 'node:fs/promises'
 
-import { chatIdSchema, type ChatTurnState } from '@starhive/protocol'
+import { chatIdSchema, type ChatStreamEvent, type ChatTurnState } from '@starhive/protocol'
 
 import { silentLogger } from '../log.js'
 import { ChatOpError } from './errors.js'
 import { agentHostSessionName } from './launcher.js'
-import { chatPaths, readChatMeta, type ChatMeta } from './log.js'
+import {
+  appendChatEvent,
+  chatPaths,
+  loadChatState,
+  readChatMeta,
+  withChatMetaLock,
+  type ChatMeta,
+} from './log.js'
 import { createChatHostPool } from './managerParts/hostPool.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
@@ -216,6 +223,20 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     notifyChatsChanged()
   }
 
+  async function appendAndEmitEvent(chatId: string, event: ChatStreamEvent): Promise<number> {
+    const seq = await withChatMetaLock(root, chatId, async () => {
+      const meta = await requireMeta(chatId)
+      const loaded = await loadChatState(root, meta)
+      const nextSeq = loaded.state.lastSeq + 1
+      await appendChatEvent(root, chatId, nextSeq, event)
+      return nextSeq
+    })
+    hostPool.emit(chatId, seq, event)
+    listSummaryCache.delete(chatId)
+    notifyChatsChanged()
+    return seq
+  }
+
   return {
     start: hostPool.start,
     stop: hostPool.stop,
@@ -228,6 +249,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     invalidateChatSummary,
     attachSubtaskLink: subtaskHandlers.attachSubtaskLink,
     updateSubtaskLinkSnapshot: subtaskHandlers.updateSubtaskLinkSnapshot,
+    appendAndEmitEvent,
   }
 }
 

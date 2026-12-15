@@ -20,6 +20,7 @@ export interface CreateInitialMissionOptions {
   deliveryOverride?: TaskDeliveryOverride
   maxStageFailures?: number
   ownerBotId?: string
+  ownerPlanChatId?: string
   nowIso: string
 }
 
@@ -64,6 +65,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
     ...(options.maxStageFailures !== undefined ? { maxStageFailures: options.maxStageFailures } : {}),
     ...(options.ownerBotId !== undefined ? { ownerBotId: options.ownerBotId } : {}),
+    ...(options.ownerPlanChatId !== undefined ? { ownerPlanChatId: options.ownerPlanChatId } : {}),
     ...(options.scopeProjects !== undefined && options.scopeProjects.length > 0
       ? { scopeProjects: [...options.scopeProjects] }
       : {}),

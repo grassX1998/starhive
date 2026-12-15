@@ -5,6 +5,7 @@ import {
   ENGINE_NAMES,
   type EngineName,
   type TaskArchiveResponse,
+  type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
@@ -31,6 +32,9 @@ export interface CreateBrokerMissionRunnerInput {
   getHostAgent: () => HostAgentManager | null
   getBotManager: () => BotManager | null
   getTaskMonitor?: () => TaskMonitor | null
+  listManagedProjects?: () => string[]
+  assertBotTargetAllowed?: (botId: string, targetDeviceId: string, projectPath: string) => void
+  onPlanRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   autoRecycleGraceMs?: number
   logger: Logger
 }
@@ -123,9 +127,10 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
           : undefined)
       const parentTaskTitle = parentMeta?.title?.trim() || undefined
       const boundAt = new Date().toISOString()
-      // Mission 阶段任务由 MissionRunner 统一推进与终态汇报，写入完整 orchestrator 并设为静默免唤醒 Bot
+      // Mission 阶段任务由 MissionRunner 统一推进与终态汇报，写入完整 orchestrator 与 missionId 并设为静默免唤醒 Bot
       await patchChatMeta(input.brokerRoot, res.chatId, {
         notifyOn: 'silent',
+        missionId: stageInput.missionChatId,
         orchestrator: {
           deviceId: selfDeviceId,
           hostId: ownerBotId ?? `mission:${stageInput.missionChatId}`,
@@ -223,6 +228,10 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     onMissionUpdated: missionChatId => {
       input.getChat()?.invalidateChatSummary?.(missionChatId)
     },
+    onOwnerPlanRecycleReleased: (planChatId, policy) => {
+      input.onPlanRecyclePolicyChanged?.(planChatId, policy)
+      input.getChat()?.invalidateChatSummary?.(planChatId)
+    },
     scheduleStageTaskRecycle: ({ chatId, deviceId, ownerBotId }) => {
       if (deviceId !== undefined) return
       const botMgr = input.getBotManager()
@@ -251,6 +260,15 @@ export function createBrokerMissionService(
     ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     runner: input.runner,
     getChat: input.getChat,
+    ...(input.listManagedProjects !== undefined
+      ? { listManagedProjects: input.listManagedProjects }
+      : {}),
+    ...(input.assertBotTargetAllowed !== undefined
+      ? { assertBotTargetAllowed: input.assertBotTargetAllowed }
+      : {}),
+    ...(input.onPlanRecyclePolicyChanged !== undefined
+      ? { onPlanRecyclePolicyChanged: input.onPlanRecyclePolicyChanged }
+      : {}),
     listRelatedTriggers: chatIds => {
       const triggersById = new Map<string, import('@starhive/protocol').TaskTriggerRecord>()
       const engine = input.getHostAgent()?.triggers

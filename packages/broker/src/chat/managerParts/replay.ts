@@ -123,6 +123,8 @@ export function buildSummaryFromCached(
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
   if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
   if (cached.missionProgress !== undefined) summary.missionProgress = cached.missionProgress
+  if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
+  if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (hostAlive && meta.closedAt === undefined) {
     if (cached.runningSubagents > 0) summary.runningSubagents = cached.runningSubagents
     if (cached.runningBgTasks > 0) summary.runningBgTasks = cached.runningBgTasks

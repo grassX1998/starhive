@@ -542,6 +542,10 @@ const chatSummaryObjectSchema = z
     deliveryMode: taskDeliveryModeSchema.optional(),
     /** 长程编排任务轻量进度摘要（仅 taskKind === 'orchestrator' 时存在）。 */
     missionProgress: missionProgressSchema.optional(),
+    /** 若当前 Plan Task 绑定并托管了长程 Mission，记录其 Mission chatId。 */
+    managedMissionId: chatIdSchema.optional(),
+    /** 若当前 Task 为 Mission Runner 派发的阶段子任务，记录所属 Mission chatId。 */
+    missionId: chatIdSchema.optional(),
     /** tasks.v1：主项目根目录绝对路径（用于按项目归类）。 */
     projectPath: filePathSchema.optional(),
     /** tasks.v1：Task 关联的隔离 worktree 元数据。 */

@@ -7,10 +7,14 @@ import {
   timestampSchema,
 } from './common.js'
 import {
+  MAX_MISSION_STAGES,
+  missionBudgetInputSchema,
   missionLedgerSchema,
   missionPhaseSchema,
   missionProgressSchema,
+  missionStageInputSchema,
 } from './mission.js'
+import { taskDeliveryOverrideSchema } from './scmStatus.js'
 import { taskTriggerRecordSchema } from './taskTrigger.js'
 
 export const MISSION_CONTROL_ACTIONS = [
@@ -34,6 +38,7 @@ export const missionListItemSchema = z
     phase: missionPhaseSchema,
     progress: missionProgressSchema,
     ownerBotId: nonEmptyStringSchema.max(128).optional(),
+    ownerPlanChatId: opaqueIdSchema.optional(),
     pausedReason: z.string().max(1000).optional(),
     updatedAt: timestampSchema,
   })
@@ -66,6 +71,7 @@ export const missionListBodySchema = z
   .object({
     phase: z.union([missionPhaseSchema, z.enum(['active', 'all'])]).optional(),
     ownerBotId: nonEmptyStringSchema.max(128).optional(),
+    ownerPlanChatId: opaqueIdSchema.optional(),
     projectPath: filePathSchema.optional(),
     limit: z.number().int().min(1).max(200).optional(),
   })
@@ -102,3 +108,30 @@ export const missionControlResponseSchema = z
   .strict()
 
 export type MissionControlResponse = z.infer<typeof missionControlResponseSchema>
+
+/** 受控创建多阶段 Mission（默认 Draft-First：`phase: 'planning'`，不自动启动）。 */
+export const missionCreateBodySchema = z
+  .object({
+    goal: z.string().min(1).max(4000),
+    title: z.string().max(200).optional(),
+    projectPath: filePathSchema.optional(),
+    stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    maxStageFailures: z.number().int().min(1).max(10).optional(),
+    budget: missionBudgetInputSchema.optional(),
+    ownerPlanChatId: opaqueIdSchema.optional(),
+    autoStart: z.boolean().optional(),
+  })
+  .strict()
+
+export type MissionCreateBody = z.infer<typeof missionCreateBodySchema>
+
+export const missionCreateResponseSchema = z
+  .object({
+    chatId: opaqueIdSchema,
+    ledger: missionLedgerSchema,
+    progress: missionProgressSchema,
+  })
+  .strict()
+
+export type MissionCreateResponse = z.infer<typeof missionCreateResponseSchema>
