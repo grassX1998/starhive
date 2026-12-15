@@ -539,9 +539,6 @@ export function createTaskOpHandlers(
     if (!ctx.tasksAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
     }
-    if (!isRecord(body) || body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 chat.v3')
-    }
     const parsed = taskArchiveBodySchema.safeParse(body)
     if (!parsed.success) {
       throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')

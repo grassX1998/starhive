@@ -26,12 +26,11 @@ import {
 } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import {
-  isApprovalDecision,
   type ChatApprovalRequestEvent,
   type ChatMeta,
   type ReconstructedChat,
 } from '../log.js'
-import { isRecord, type ChatApproveInput } from '../wire.js'
+import { isRecord } from '../wire.js'
 import { buildHostApprovalBatchResponse, executeHostApproveBatch } from './batchApproval.js'
 import {
   buildPlanApproval,
@@ -363,47 +362,19 @@ export class HostInteractionController {
     const meta = this.ctx.getMeta()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
-    const clientProto = body.clientProto === 3 ? 3 : 2
 
-    let requestId: string
-    let decision: ChatApprovalDecision
-    let note: string | undefined
-    let proposalId: string | undefined
-    let editedText: string | undefined
-    let nextMode: ChatMode | undefined
-    const v3Shape =
-      clientProto === 3 ||
-      'message' in body ||
-      'edited' in body ||
-      'proposalId' in body ||
-      'nextMode' in body
-    if (v3Shape) {
-      const parsed = chatApproveV3BodySchema.safeParse({ chatId: meta.chatId, ...body })
-      if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
-      if (clientProto === 2) {
-        throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-      }
-      requestId = parsed.data.requestId
-      decision = parsed.data.decision
-      proposalId = parsed.data.proposalId
-      editedText = parsed.data.edited?.text
-      nextMode = parsed.data.nextMode
-      if (parsed.data.message !== undefined) note = parsed.data.message.slice(0, MAX_CHAT_TEXT_CHARS)
-    } else {
-      const input = body as unknown as ChatApproveInput
-      if (typeof input.requestId !== 'string' || !isApprovalDecision(input.decision)) {
-        throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
-      }
-      requestId = input.requestId
-      decision = input.decision
-    }
+    const parsed = chatApproveV3BodySchema.safeParse({ chatId: meta.chatId, ...body })
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.approve body')
+    const requestId = parsed.data.requestId
+    const decision = parsed.data.decision
+    const proposalId = parsed.data.proposalId
+    const editedText = parsed.data.edited?.text
+    const nextMode = parsed.data.nextMode
+    const note = parsed.data.message?.slice(0, MAX_CHAT_TEXT_CHARS)
 
     const entry = this.pending.get(requestId)
     if (entry === undefined) {
       throw new ChatOpError('APPROVAL_STALE', '审批已失效或已被处理')
-    }
-    if (clientProto === 2 && (entry.request.kind === 'edit' || entry.request.kind === 'plan')) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '该审批需要协商 chat.v3 才能处理')
     }
     if (!entry.request.choices.includes(decision)) {
       throw new ChatOpError('BAD_REQUEST', `decision ${decision} is not offered`)
