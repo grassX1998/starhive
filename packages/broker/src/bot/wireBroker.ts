@@ -5,6 +5,10 @@ import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.j
 import type { ChatManager } from '../chat/manager.js'
 import type { CronScheduler } from '../cron/scheduler.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
+import {
+  canManageCrossBotFlows,
+  executeBotFlowTool,
+} from '../flow/botFlowTools.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import type { GitManager } from '../git/runner.js'
@@ -66,6 +70,11 @@ export interface BrokerBotBundle {
 export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): BrokerBotBundle {
   const registry = new WorkspaceBotRegistryService(input.workspace)
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
+  const listActiveNonHostBots = () =>
+    registry.listBots({ includeBuiltinHosts: false, includeArchived: false })
+
+  let flowStoreRef: ScenarioFlowStore | null = null
+  let flowEngineRef: ScenarioFlowEngine | null = null
 
   const manager: BotManager = new BotManager({
     brokerRoot: input.root,
@@ -92,6 +101,49 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           getBotTags: () => registry.readTagsRecord(),
         },
         getBotCollaboration: () => manager.getCollaborationBridge(),
+        ...(bot.kind !== 'host'
+          ? {
+              getFlowToolsBridge: () => {
+                if (flowStoreRef === null || flowEngineRef === null) return null
+                const store = flowStoreRef
+                const engine = flowEngineRef
+                const allowCrossBot = canManageCrossBotFlows({
+                  botId: bot.id,
+                  botKind: bot.kind,
+                  isTrustedNode: input.workspace.isTrusted,
+                })
+                return {
+                  canManageCrossBotFlows: allowCrossBot,
+                  execute: (toolName, args) =>
+                    executeBotFlowTool(
+                      {
+                        botId: bot.id,
+                        botKind: bot.kind,
+                        isTrustedNode: input.workspace.isTrusted,
+                        store,
+                        engine,
+                        listAllBots: () =>
+                          registry.listBots({ includeBuiltinHosts: true, includeArchived: false }),
+                        selfDeviceId: input.selfDeviceId,
+                        dispatchRemoteFlowRpc: async (targetBot, action, payload) => {
+                          const pool = input.getPeerPool()
+                          if (pool === null) {
+                            throw new Error(`peer pool is unavailable for remote ${action}`)
+                          }
+                          return pool.request(targetBot.hostDeviceId, 'bot.rpc', {
+                            botId: targetBot.id,
+                            action,
+                            payload,
+                          })
+                        },
+                      },
+                      toolName,
+                      args,
+                    ),
+                }
+              },
+            }
+          : {}),
         listActiveScenarioBotIds: () =>
           new Set(
             registry
@@ -197,6 +249,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     selfDeviceId: input.selfDeviceId,
     store: flowStore,
     listHostedBots: () => manager.listHostedBots(),
+    listActiveNonHostBots,
     getBot: botId => registry.getBot(botId),
     getTags: () => registry.readTagsRecord(),
     listKnownDeviceIds: () =>
@@ -306,10 +359,58 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
     logger: input.logger,
   })
+  flowStoreRef = flowStore
+  flowEngineRef = flowEngine
   manager.attachFlowRuntime(flowStore, flowEngine)
-  void flowStore.migrateLegacyCronJobs(input.selfDeviceId).catch(err => {
-    input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
-  })
+
+  let reconcileInFlight = false
+  let reconcilePending = false
+  const runLegacyHostFlowReconcile = async (): Promise<void> => {
+    if (reconcileInFlight) {
+      reconcilePending = true
+      return
+    }
+    reconcileInFlight = true
+    try {
+      const targetDeviceIds = input.workspace.isTrusted
+        ? input.workspace
+            .listMembers()
+            .filter(m => !m.revoked)
+            .map(m => m.deviceId)
+        : [input.selfDeviceId]
+      const res = await flowStore.reconcileLegacyHostFlows({
+        selfDeviceId: input.selfDeviceId,
+        activeNonHostBots: listActiveNonHostBots(),
+        targetDeviceIds,
+        tags: registry.readTagsRecord(),
+      })
+      for (const item of res.cleaned) {
+        input.logger.info(
+          `cleaned ${item.removedFlowIds.length} superseded legacy host flow(s) on ${item.hostBotId}: ${item.removedFlowIds.join(', ')}`,
+        )
+      }
+    } catch (err) {
+      input.logger.warn(`legacy host flow reconcile skipped: ${String(err)}`)
+    } finally {
+      reconcileInFlight = false
+      if (reconcilePending) {
+        reconcilePending = false
+        void runLegacyHostFlowReconcile()
+      }
+    }
+  }
+
+  void flowStore
+    .migrateLegacyCronJobs(input.selfDeviceId, {
+      listActiveNonHostBots,
+      getTags: () => registry.readTagsRecord(),
+    })
+    .catch(err => {
+      input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
+    })
+    .finally(() => {
+      void runLegacyHostFlowReconcile()
+    })
   flowEngine.start()
 
   const onboarding = new StarhiveOnboardingService({
@@ -323,6 +424,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     onStateChanged: () => {
       manager.reconcileRuntimes()
       input.sharedBoardCache?.invalidateBoard()
+      void runLegacyHostFlowReconcile()
     },
   })
 

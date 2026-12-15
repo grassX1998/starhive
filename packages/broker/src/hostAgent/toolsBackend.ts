@@ -36,7 +36,7 @@ import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
-import type { HostBotCollaborationBridge } from './toolsShared.js'
+import type { HostBotCollaborationBridge, HostFlowToolsBridge } from './toolsShared.js'
 
 export interface CreateToolsBackendDeps {
   brokerRoot: string
@@ -81,6 +81,7 @@ export interface CreateToolsBackendDeps {
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
+  getFlowToolsBridge?: () => HostFlowToolsBridge | null
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -120,8 +121,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     }
   }
 
+  const flowBridge = deps.getFlowToolsBridge?.() ?? null
   return {
     listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
+    ...(flowBridge !== null ? { flows: flowBridge } : {}),
     ...(deps.getMissionService !== undefined
       ? {
           missions: {

@@ -22,7 +22,7 @@ import { DEVICE_HOST_ID } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
-import type { HostBotCollaborationBridge } from './toolsShared.js'
+import type { HostBotCollaborationBridge, HostFlowToolsBridge } from './toolsShared.js'
 
 export function buildDeviceToolsBackend(
   deps: {
@@ -79,6 +79,7 @@ export function buildDeviceToolsBackend(
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
     getMissionService?: () => MissionService | null
+    getFlowToolsBridge?: () => HostFlowToolsBridge | null
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -129,6 +130,9 @@ export function buildDeviceToolsBackend(
       : {}),
     ...(deps.getMissionService !== undefined
       ? { getMissionService: deps.getMissionService }
+      : {}),
+    ...(deps.getFlowToolsBridge !== undefined
+      ? { getFlowToolsBridge: deps.getFlowToolsBridge }
       : {}),
   })
 }

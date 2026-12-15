@@ -17,6 +17,7 @@ import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
 import { guardProposalsForTrust } from './actionGuard.js'
 import { AttentionGateEvaluator } from './attentionGate.js'
+import { createSupersededHostFlowChecker } from './legacyCleanup.js'
 import {
   defaultSynthesizeFlow,
   runFlowPreflight,
@@ -48,6 +49,8 @@ export interface ScenarioFlowEngineDeps {
   selfDeviceId: string
   store: ScenarioFlowStore
   listHostedBots: () => BotDefinition[]
+  /** 列出集群内活跃（未归档）非 Host Bot，用于运行时防双跑兜底（跳过已被 Scenario Bot 接管的旧 Host Flow）。 */
+  listActiveNonHostBots?: () => BotDefinition[]
   getBot: (botId: string) => BotDefinition | undefined
   getTags: () => BotTagsRecord
   listKnownDeviceIds: () => string[]
@@ -109,6 +112,7 @@ export class ScenarioFlowEngine {
   private readonly activeRuns = new Map<string, number>()
   private readonly nextRunCache = new Map<string, { spec: string; nextDue: number }>()
   private readonly metricHighSince = new Map<string, number>()
+  private readonly supersededLogged = new Set<string>()
   private timer: NodeJS.Timeout | null = null
   private started = false
 
@@ -159,13 +163,29 @@ export class ScenarioFlowEngine {
     }
   }
 
+  private buildHostDedupeChecker(): (bot: BotDefinition, flow: ScenarioFlow) => boolean {
+    return createSupersededHostFlowChecker({
+      activeNonHostBots: this.deps.listActiveNonHostBots?.() ?? this.deps.listHostedBots(),
+      listFlows: botId => this.deps.store.listFlows(botId),
+      tags: this.deps.getTags(),
+      onSuperseded: (bot, flow, match) => {
+        const logKey = `${bot.id}::${flow.id}::${match.botId}`
+        if (this.supersededLogged.has(logKey)) return
+        this.supersededLogged.add(logKey)
+        this.logger.info(`skipping superseded legacy host flow ${bot.id}/${flow.id} -> ${match.botId}/${match.flowId} (${match.matchKind})`)
+      },
+    })
+  }
+
   async tickSchedule(): Promise<number> {
     const nowMs = this.now()
     let triggered = 0
     const activeKeys = new Set<string>()
+    const isSupersededHostFlow = this.buildHostDedupeChecker()
     for (const bot of this.deps.listHostedBots()) {
       for (const flow of this.deps.store.listFlows(bot.id)) {
         if (!flow.enabled || flow.trigger.kind !== 'schedule') continue
+        if (isSupersededHostFlow(bot, flow)) continue
         const key = `${bot.id}::${flow.id}`
         activeKeys.add(key)
         const spec = `${flow.trigger.expr}\0${flow.trigger.timezone ?? ''}`
@@ -207,6 +227,7 @@ export class ScenarioFlowEngine {
   ): Promise<ScenarioFlowRunRecord[]> {
     const tags = this.deps.getTags()
     const runs: ScenarioFlowRunRecord[] = []
+    const isSupersededHostFlow = this.buildHostDedupeChecker()
     for (const bot of this.deps.listHostedBots()) {
       if (
         context?.deviceId !== undefined &&
@@ -225,6 +246,7 @@ export class ScenarioFlowEngine {
         if (!flow.enabled || flow.trigger.kind !== 'event' || flow.trigger.on !== eventType) {
           continue
         }
+        if (isSupersededHostFlow(bot, flow)) continue
         runs.push(await this.executeFlow(bot.id, flow.id, 'event'))
       }
     }
@@ -239,6 +261,7 @@ export class ScenarioFlowEngine {
     const nowMs = this.now()
     const tags = this.deps.getTags()
     const runs: ScenarioFlowRunRecord[] = []
+    const isSupersededHostFlow = this.buildHostDedupeChecker()
 
     for (const bot of this.deps.listHostedBots()) {
       if (!isTargetInBotScope(bot, { deviceId }, tags)) continue
@@ -250,6 +273,7 @@ export class ScenarioFlowEngine {
         ) {
           continue
         }
+        if (isSupersededHostFlow(bot, flow)) continue
         const hit =
           flow.trigger.op === '>' ? value > flow.trigger.value : value >= flow.trigger.value
         const key = `${bot.id}::${flow.id}::${deviceId}`

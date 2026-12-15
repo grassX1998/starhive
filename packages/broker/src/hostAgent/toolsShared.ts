@@ -45,6 +45,12 @@ import type {
   TaskTriggerStatus,
 } from '@starhive/protocol'
 import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
+import type { BotFlowToolName } from '../flow/botFlowTools.js'
+
+export interface HostFlowToolsBridge {
+  canManageCrossBotFlows: boolean
+  execute(toolName: BotFlowToolName, args: Record<string, unknown>): Promise<unknown>
+}
 
 export interface HostMissionToolsBridge {
   createMission(input: CreateMissionInput): Promise<CreateMissionResult>
@@ -117,6 +123,7 @@ export interface HostToolsBackend {
   listManagedProjects(): string[]
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
+  flows?: HostFlowToolsBridge
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(

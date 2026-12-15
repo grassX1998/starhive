@@ -36,11 +36,24 @@ export {
 } from './trustGuard.js'
 export {
   BOT_FLOW_TOOL_NAMES,
+  canManageCrossBotFlows,
   executeBotFlowTool,
   type BotFlowToolContext,
   type BotFlowToolName,
   type FlowDraftCardPayload,
+  type RemoteFlowRpcAction,
 } from './botFlowTools.js'
+export {
+  buildActiveBotFlowIndex,
+  createSupersededHostFlowChecker,
+  extractFlowProjectPath,
+  findSupersedingActiveBotForLegacyHostFlow,
+  isLegacyCronMigratedFlow,
+  normalizeFlowNameForDedupe,
+  type ActiveBotFlowEntry,
+  type ActiveBotFlowIndex,
+  type LegacyHostFlowSupersedeMatch,
+} from './legacyCleanup.js'
 export {
   ScenarioFlowEngine,
   UnifiedFlowEngine,
@@ -56,7 +69,14 @@ export {
   type SessionReviewerInput,
   type SessionReviewRunResult,
 } from './sessionReviewer.js'
-export { ScenarioFlowStore, UnifiedFlowStore } from './store.js'
+export {
+  ScenarioFlowStore,
+  UnifiedFlowStore,
+  type LegacyCronMigrationOptions,
+  type ReconcileLegacyHostFlowsInput,
+  type ReconcileLegacyHostFlowsItem,
+  type ReconcileLegacyHostFlowsResult,
+} from './store.js'
 export {
   DEFAULT_SPEC_LOOP_LOCK_TTL_MS,
   SpecLoopSingleFlightLock,
