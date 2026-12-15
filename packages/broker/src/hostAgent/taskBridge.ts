@@ -119,17 +119,17 @@ export class HostTaskBridge {
     return bg.runningSubagents > 0 || bg.runningBgTasks > 0
   }
 
-  async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
+  async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
     const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
-    const key = `${this.deps.botOwnership?.botId ?? 'device'}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
-    const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
+    const key = `${opts?.includeAllBots ? 'all' : (this.deps.botOwnership?.botId ?? 'device')}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
+    const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter, opts))
     const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
     if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount) return board
     return { ...board, pendingProposalsCount, enabledCronsCount }
   }
 
-  private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
+  private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
     const nowIso = this.now().toISOString()
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
     const managedSet = new Set(managedProjects)
@@ -157,7 +157,7 @@ export class HostTaskBridge {
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
-      if (this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
+      if (opts?.includeAllBots !== true && this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
       const proj = taskProjectOf(meta)
       if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
       allActiveChatIds.add(meta.chatId)

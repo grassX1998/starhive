@@ -275,6 +275,8 @@ export interface HostToolWorkBlockProps {
   defaultOpen?: boolean
   /** 当前活跃任务集合（传入后仅对仍活跃的任务显示「会话 ↗」快捷跳转，避免跳转已归档任务）。 */
   activeTaskIds?: ReadonlySet<string>
+  /** 同条回复中独立渲染为委派/派发卡片的工具数量，用于消除与顶部工具计数的割裂感。 */
+  delegatedCount?: number
   onOpenTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
 }
@@ -284,6 +286,7 @@ export function HostToolWorkBlock({
   tools,
   defaultOpen = false,
   activeTaskIds,
+  delegatedCount = 0,
   onOpenTask,
   onInspectProposal,
 }: HostToolWorkBlockProps): ReactNode {
@@ -442,10 +445,11 @@ export function HostToolWorkBlock({
   }
 
   // 多条工具聚合为可展开分组卡
+  const delegatedSuffix = delegatedCount > 0 ? ` · 另含 ${delegatedCount} 项派发` : ''
   const groupTitle =
     runningCount > 0
-      ? `正在执行控制面工具（${tools.length - runningCount}/${tools.length}）`
-      : `已调用 ${tools.length} 个控制面工具`
+      ? `正在执行控制面工具（${tools.length - runningCount}/${tools.length}）${delegatedSuffix}`
+      : `已调用 ${tools.length} 个控制面工具${delegatedSuffix}`
   const groupStatusLabel =
     runningCount > 0
       ? '执行中…'

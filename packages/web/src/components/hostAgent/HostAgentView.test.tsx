@@ -1401,4 +1401,162 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByTestId('host-context-warning-banner')).toBeNull())
   })
+
+  it('派发任务卡片按子任务实时状态同步（运行中/已完成/已归档），工具折叠栏标明另含派发数，且流式态无双重转圈', async () => {
+    const entry: HostAgentTranscriptEntry = {
+      seq: 1,
+      at: '2026-12-15T08:22:00.000Z',
+      kind: 'assistant',
+      origin: 'user',
+      text: '已向 tencent-sh1 派发只读排查任务。',
+      toolCalls: [
+        {
+          callId: 'c1',
+          name: 'list_projects',
+          inputJson: '{"deviceId":"dev-b"}',
+          outputText: '{"projects":[]}',
+        },
+        {
+          callId: 'c2',
+          name: 'get_state_board',
+          isError: true,
+          inputJson: '{"deviceId":"dev-b"}',
+          outputText: '{"error":"timeout"}',
+        },
+        {
+          callId: 'c3',
+          name: 'create_task',
+          inputJson: JSON.stringify({
+            deviceId: 'dev-b',
+            projectPath: '/home/ubuntu/magpie-docker',
+            title: '排查 Magpie 容器异常',
+            prompt: 'check logs',
+          }),
+          outputText: JSON.stringify({
+            chatId: 'jg9vav6my3i4',
+            projectPath: '/home/ubuntu/magpie-docker',
+            deviceId: 'dev-b',
+          }),
+        },
+      ],
+    }
+
+    const mock = createMockConnection({ entries: [entry] })
+
+    const emit = (event: HostAgentStreamEvent): void =>
+      mock.emit({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: DEVICE_SCOPE,
+        event,
+      })
+
+    const { container } = render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="infra-ops"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 工具折叠栏标明「另含 1 项派发」，消除与下方独立派发卡片的计数割裂
+    const workBlock = await screen.findByTestId('host-tool-work-block')
+    expect(workBlock.textContent).toContain('已调用 2 个控制面工具 · 另含 1 项派发')
+
+    // 2. 派发任务卡片实时绑定子任务态：运行中 -> 已完成 -> 已归档
+    const delegCard = container.querySelector('.cdeleg') as HTMLElement
+    expect(delegCard).not.toBeNull()
+    emit({
+      type: 'state_board',
+      board: {
+        scope: DEVICE_SCOPE,
+        generatedAt: '2026-12-15T08:22:01.000Z',
+        activeTasks: [
+          {
+            chatId: 'jg9vav6my3i4',
+            title: '排查 Magpie 容器异常',
+            engine: 'claude',
+            projectPath: '/home/ubuntu/magpie-docker',
+            turnState: 'running',
+            deviceId: 'dev-b',
+            deviceHostname: 'tencent-sh1',
+            isRemote: true,
+            updatedAt: '2026-12-15T08:22:01.000Z',
+          },
+        ],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+    })
+    await waitFor(() =>
+      expect(delegCard.querySelector('.cdeleg-status')?.textContent).toBe('运行中'),
+    )
+
+    emit({
+      type: 'state_board',
+      board: {
+        scope: DEVICE_SCOPE,
+        generatedAt: '2026-12-15T08:25:00.000Z',
+        activeTasks: [
+          {
+            chatId: 'jg9vav6my3i4',
+            title: '排查 Magpie 容器异常',
+            engine: 'claude',
+            projectPath: '/home/ubuntu/magpie-docker',
+            turnState: 'idle',
+            deviceId: 'dev-b',
+            deviceHostname: 'tencent-sh1',
+            isRemote: true,
+            updatedAt: '2026-12-15T08:25:00.000Z',
+          },
+        ],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+    })
+    await waitFor(() =>
+      expect(delegCard.querySelector('.cdeleg-status')?.textContent).toBe('已完成'),
+    )
+
+    emit({
+      type: 'state_board',
+      board: {
+        scope: DEVICE_SCOPE,
+        generatedAt: '2026-12-15T09:16:15.000Z',
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+    })
+    await waitFor(() =>
+      expect(delegCard.querySelector('.cdeleg-status')?.textContent).toBe('已归档'),
+    )
+
+    // 3. 流式态不出现双重转圈：思考中仅 1 个 spinner；工具开始/完成后顶部思考块收尾，不卡在「正在思考…」
+    emit({ type: 'turn_start', origin: 'user' })
+    emit({ type: 'reasoning_delta', delta: '先查询远端任务详情' })
+    const streamingEl = await screen.findByTestId('host-agent-streaming')
+    await waitFor(() => expect(streamingEl.textContent).toContain('正在思考…'))
+    expect(streamingEl.querySelectorAll('.spin')).toHaveLength(1)
+
+    emit({ type: 'tool_start', callId: 't1', name: 'get_task_detail', inputJson: '{"chatId":"jg9vav6my3i4"}' })
+    await waitFor(() => expect(streamingEl.textContent).toContain('思考过程'))
+    expect(streamingEl.textContent).not.toContain('正在思考…')
+    expect(streamingEl.textContent).not.toContain('正在处理…')
+    expect(streamingEl.textContent).not.toContain('正在生成回复…')
+
+    emit({ type: 'tool_end', callId: 't1', name: 'get_task_detail', outputText: '{"ok":true}' })
+    await waitFor(() => expect(streamingEl.textContent).toContain('正在生成回复…'))
+    expect(streamingEl.textContent).not.toContain('正在思考…')
+    expect(streamingEl.querySelectorAll('.spin')).toHaveLength(1)
+  })
 })

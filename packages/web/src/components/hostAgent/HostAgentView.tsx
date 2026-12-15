@@ -481,6 +481,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
               {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
+              {...(state.board !== null ? { activeTasks: state.board.activeTasks } : {})}
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}

@@ -62,6 +62,7 @@ function trackKey(deviceId: string, chatId: string): string {
  */
 export class RemoteTaskTracker {
   private readonly storePath: string
+  private readonly keepAliveReason: string
   private readonly tracked = new Map<string, TrackedRemoteTask>()
   private readonly overlayFailedAt = new Map<string, number>()
   private readonly overlayRpcTimeoutMs: number
@@ -78,6 +79,8 @@ export class RemoteTaskTracker {
       deps.stateDir !== undefined
         ? join(deps.stateDir, 'tracked-remote-tasks.json')
         : join(deps.brokerRoot, 'state', 'host-agents', 'device-self', 'tracked-remote-tasks.json')
+    this.keepAliveReason =
+      deps.stateDir !== undefined ? `${KEEP_ALIVE_REASON}:${deps.stateDir}` : KEEP_ALIVE_REASON
     this.overlayRpcTimeoutMs = deps.overlayRpcTimeoutMs ?? OVERLAY_RPC_TIMEOUT_MS
     this.overlayFailureCooldownMs = deps.overlayFailureCooldownMs ?? OVERLAY_FAILURE_COOLDOWN_MS
     this.now = deps.now ?? (() => new Date())
@@ -167,7 +170,7 @@ export class RemoteTaskTracker {
 
   private detachFromPool(): void {
     if (this.keepAliveHeld && this.attachedPool !== null) {
-      this.attachedPool.releaseKeepAlive?.(KEEP_ALIVE_REASON)
+      this.attachedPool.releaseKeepAlive?.(this.keepAliveReason)
       this.keepAliveHeld = false
     }
     this.unsubscribePool?.()
@@ -179,10 +182,10 @@ export class RemoteTaskTracker {
     if (this.attachedPool === null) return
     const shouldHold = this.tracked.size > 0 && !this.stopped
     if (shouldHold && !this.keepAliveHeld) {
-      this.attachedPool.acquireKeepAlive?.(KEEP_ALIVE_REASON)
+      this.attachedPool.acquireKeepAlive?.(this.keepAliveReason)
       this.keepAliveHeld = true
     } else if (!shouldHold && this.keepAliveHeld) {
-      this.attachedPool.releaseKeepAlive?.(KEEP_ALIVE_REASON)
+      this.attachedPool.releaseKeepAlive?.(this.keepAliveReason)
       this.keepAliveHeld = false
     }
   }
@@ -220,6 +223,7 @@ export class RemoteTaskTracker {
         title: input.title && input.title.length > 0 ? input.title : input.chatId,
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         relation: input.relation,
+        ...(input.relation === 'owner' ? { lastTurnState: 'running' } : {}),
         createdAt: nowIso,
         updatedAt: nowIso,
       })
@@ -402,6 +406,7 @@ export class RemoteTaskTracker {
         if (remoteDigest === undefined) {
           this.tracked.delete(trackKey(deviceId, entry.chatId))
           dirty = true
+          this.emitMissedArchivedCompletionIfNeeded(entry, hostLabel, nowIso)
           this.deps.onRemoteArchived?.(entry)
           continue
         }
@@ -425,8 +430,28 @@ export class RemoteTaskTracker {
             at: nowIso,
           })
         } else if (entry.lastTurnState !== remoteDigest.turnState) {
+          const prevTurnState = entry.lastTurnState
           entry.lastTurnState = remoteDigest.turnState
           dirty = true
+          if (
+            entry.relation === 'owner' &&
+            prevTurnState === 'running' &&
+            (remoteDigest.turnState === 'idle' || remoteDigest.turnState === 'interrupted') &&
+            remoteDigest.blockedKind === undefined
+          ) {
+            this.deps.onControlEvent({
+              scope: { kind: 'device' },
+              projectPath: entry.projectPath,
+              chatId: entry.chatId,
+              taskTitle: entry.title,
+              deviceId,
+              deviceHostname: hostLabel,
+              source: 'task.completed',
+              summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${remoteDigest.turnState}（重连对账发现）`,
+              dedupeKey: `rem-reconcile-end:${deviceId}:${entry.chatId}:${remoteDigest.updatedAt}`,
+              at: nowIso,
+            })
+          }
         }
       }
 
@@ -456,6 +481,32 @@ export class RemoteTaskTracker {
     } catch (error) {
       this.logger.debug(`reconcile remote tasks for ${deviceId} failed: ${String(error)}`)
     }
+  }
+
+  private emitMissedArchivedCompletionIfNeeded(
+    entry: TrackedRemoteTask,
+    hostLabel: string,
+    at: string,
+  ): void {
+    if (
+      entry.relation !== 'owner' ||
+      entry.lastTurnState === 'idle' ||
+      entry.lastTurnState === 'interrupted'
+    ) {
+      return
+    }
+    this.deps.onControlEvent({
+      scope: { kind: 'device' },
+      projectPath: entry.projectPath,
+      chatId: entry.chatId,
+      taskTitle: entry.title,
+      deviceId: entry.deviceId,
+      deviceHostname: hostLabel,
+      source: 'task.completed',
+      summary: `[${hostLabel}|${entry.deviceId}] 任务「${entry.title}」(${entry.chatId}) 已在目标节点结束并归档（对账补发，请查看任务详情并向用户汇报）`,
+      dedupeKey: `rem-archived-end:${entry.deviceId}:${entry.chatId}`,
+      at,
+    })
   }
 
   private pushOfflineFallback(
@@ -526,6 +577,30 @@ export class RemoteTaskTracker {
               entry.deviceHostname = hostname
               entry.engine = task.engine
               entry.updatedAt = task.updatedAt
+              if (
+                entry.relation === 'owner' &&
+                entry.lastTurnState === 'running' &&
+                (task.turnState === 'idle' || task.turnState === 'interrupted') &&
+                task.blockedKind === undefined
+              ) {
+                entry.lastTurnState = task.turnState
+                removedAny = true
+                this.deps.onControlEvent({
+                  scope: { kind: 'device' },
+                  projectPath: entry.projectPath,
+                  chatId: entry.chatId,
+                  taskTitle: entry.title,
+                  deviceId,
+                  deviceHostname: hostname,
+                  source: 'task.completed',
+                  summary: `[${hostname}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 已进入 ${task.turnState}（状态板对账发现）`,
+                  dedupeKey: `rem-board-end:${deviceId}:${entry.chatId}:${task.updatedAt}`,
+                  at: this.now().toISOString(),
+                })
+              } else if (task.turnState === 'running' && entry.lastTurnState !== 'running') {
+                entry.lastTurnState = 'running'
+                removedAny = true
+              }
             }
             activeTasks.push({
               ...task,
@@ -546,6 +621,8 @@ export class RemoteTaskTracker {
             if (!activeIds.has(item.chatId)) {
               this.tracked.delete(trackKey(deviceId, item.chatId))
               removedAny = true
+              this.emitMissedArchivedCompletionIfNeeded(item, hostname, this.now().toISOString())
+              this.deps.onRemoteArchived?.(item)
             }
           }
         } catch {

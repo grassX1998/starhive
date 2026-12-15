@@ -96,7 +96,8 @@ export class HostRemoteCoordinator {
       ...(r?.getSelfRole !== undefined ? { getSelfRole: r.getSelfRole } : {}),
       ...(r?.getPeerRole !== undefined ? { getPeerRole: r.getPeerRole } : {}),
       listLocalManagedProjects: deps.listManagedProjects,
-      getLocalDeviceBoard: () => deps.taskBridge.buildStateBoard({ kind: 'device' }),
+      getLocalDeviceBoard: () =>
+        deps.taskBridge.buildStateBoard({ kind: 'device' }, undefined, { includeAllBots: true }),
       getPeerPool,
       ...(r?.overviewRpcTimeoutMs !== undefined
         ? { overviewRpcTimeoutMs: r.overviewRpcTimeoutMs }

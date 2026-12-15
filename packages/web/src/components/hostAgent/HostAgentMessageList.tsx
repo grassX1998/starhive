@@ -1,8 +1,6 @@
 import type {
-  ChatAttachment,
-  HostAgentTaskRef,
-  HostAgentTranscriptEntry,
-  HostAgentUsage,
+  ChatAttachment, HostAgentTaskDigest, HostAgentTaskRef,
+  HostAgentTranscriptEntry, HostAgentUsage,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 
@@ -177,6 +175,8 @@ export interface HostAgentMessageListProps {
   onInspectProposal?: (proposalId: string) => void
   /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
   activeTaskIds?: ReadonlySet<string>
+  /** 当前状态板中的活跃任务列表（传入后为「派发任务」独立卡片同步子任务真实运行态）。 */
+  activeTasks?: readonly HostAgentTaskDigest[]
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
@@ -184,6 +184,10 @@ export interface HostAgentMessageListProps {
 
 export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNode {
   const groupedBlocks = useMemo(() => groupTranscriptEntries(props.entries), [props.entries])
+  const activeTasksById = useMemo(
+    () => (props.activeTasks === undefined ? undefined : new Map(props.activeTasks.map(t => [t.chatId, t]))),
+    [props.activeTasks],
+  )
   const now = useRelativeClock(props.entries)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
@@ -254,14 +258,13 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
   const lastEntrySeq = props.entries[props.entries.length - 1]?.seq
   const quickPrompts = props.scopeKind === 'device' ? DEVICE_QUICK_PROMPTS : PROJECT_QUICK_PROMPTS
+  const hasLiveBoard = props.activeTasks !== undefined
   const liveNormalizedTools = fromLiveTools(props.liveTools)
-  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } =
-    partitionHostTools(liveNormalizedTools)
-  const hasStreaming =
-    props.isRunning ||
-    props.streamingText.length > 0 ||
-    props.streamingReasoning.length > 0 ||
-    liveNormalizedTools.length > 0
+  const { delegationTools: liveDelegationTools, regularTools: liveRegularTools } = partitionHostTools(liveNormalizedTools)
+  const hasRunningLiveTool = liveNormalizedTools.some(t => t.status === 'running')
+  const reasoningDraft = props.streamingText.length === 0 && liveNormalizedTools.length === 0
+  const hasActiveInlineSpinner = (props.streamingReasoning.length > 0 && reasoningDraft) || hasRunningLiveTool
+  const hasStreaming = props.isRunning || props.streamingText.length > 0 || props.streamingReasoning.length > 0 || liveNormalizedTools.length > 0
 
   return (
     <div className="cmessages" role="log" aria-live="polite">
@@ -442,24 +445,20 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             <div className="cwork">
               <ReasoningBlock text={entry.reasoning!} draft={false} />
               <HostToolWorkBlock
-                tools={regularTools}
+                tools={regularTools} delegatedCount={delegationTools.length}
                 {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                 {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-                {...(props.onInspectProposal !== undefined
-                  ? { onInspectProposal: props.onInspectProposal }
-                  : {})}
+                {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               />
             </div>
           ) : hasReasoning ? (
             <ReasoningBlock text={entry.reasoning!} draft={false} />
           ) : hasRegularTools ? (
             <HostToolWorkBlock
-              tools={regularTools}
+              tools={regularTools} delegatedCount={delegationTools.length}
               {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
               {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-              {...(props.onInspectProposal !== undefined
-                ? { onInspectProposal: props.onInspectProposal }
-                : {})}
+              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
             />
           ) : null
 
@@ -478,12 +477,11 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             {workSection !== null ? <div className={styles.workWrap}>{workSection}</div> : null}
             {delegationTools.length > 0 ? (
               <HostAgentDelegationCards
-                tools={delegationTools}
+                tools={delegationTools} hasLiveBoard={hasLiveBoard}
+                {...(activeTasksById !== undefined ? { activeTasksById } : {})}
                 {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
                 {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
-                {...(props.onOpenProject !== undefined
-                  ? { onOpenProject: props.onOpenProject }
-                  : {})}
+                {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
               />
             ) : null}
             <MarkdownView
@@ -560,34 +558,22 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             <div className={styles.workWrap}>
               {props.streamingReasoning.length > 0 && liveRegularTools.length > 0 ? (
                 <div className="cwork">
-                  <ReasoningBlock
-                    text={props.streamingReasoning}
-                    draft={props.streamingText.length === 0}
-                  />
+                  <ReasoningBlock text={props.streamingReasoning} draft={reasoningDraft} />
                   <HostToolWorkBlock
-                    tools={liveRegularTools}
-                    defaultOpen
+                    tools={liveRegularTools} delegatedCount={liveDelegationTools.length} defaultOpen
                     {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                     {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-                    {...(props.onInspectProposal !== undefined
-                      ? { onInspectProposal: props.onInspectProposal }
-                      : {})}
+                    {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                   />
                 </div>
               ) : props.streamingReasoning.length > 0 ? (
-                <ReasoningBlock
-                  text={props.streamingReasoning}
-                  draft={props.streamingText.length === 0}
-                />
+                <ReasoningBlock text={props.streamingReasoning} draft={reasoningDraft} />
               ) : (
                 <HostToolWorkBlock
-                  tools={liveRegularTools}
-                  defaultOpen
+                  tools={liveRegularTools} delegatedCount={liveDelegationTools.length} defaultOpen
                   {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                   {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-                  {...(props.onInspectProposal !== undefined
-                    ? { onInspectProposal: props.onInspectProposal }
-                    : {})}
+                  {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                 />
               )}
             </div>
@@ -595,12 +581,11 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
 
           {liveDelegationTools.length > 0 ? (
             <HostAgentDelegationCards
-              tools={liveDelegationTools}
+              tools={liveDelegationTools} hasLiveBoard={hasLiveBoard}
+              {...(activeTasksById !== undefined ? { activeTasksById } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
-              {...(props.onOpenProject !== undefined
-                ? { onOpenProject: props.onOpenProject }
-                : {})}
+              {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
             />
           ) : null}
 
@@ -611,14 +596,14 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
             />
-          ) : (
+          ) : !hasActiveInlineSpinner ? (
             <div className={styles.thinkingRow}>
               <span className="spin" aria-hidden="true" />
               <span className={styles.muted}>
-                {liveNormalizedTools.length > 0 ? '正在处理…' : '正在思考…'}
+                {liveNormalizedTools.length > 0 ? '正在生成回复…' : '正在思考…'}
               </span>
             </div>
-          )}
+          ) : null}
         </div>
       ) : null}
 

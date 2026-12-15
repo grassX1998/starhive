@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -442,6 +442,173 @@ describe('Scenario Bot task callback routing', () => {
     } finally {
       manager.dispose()
       deviceHost.stop()
+    }
+  })
+
+  it('preserves Scenario Bot remote tasks in hostAgent.remote.board when remote host filters by hostBotId, reconciles missed completions, and isolates per-bot keepAlive', async () => {
+    const rootA = mkdtempSync(join(tmpdir(), 'starhive-bot-src-'))
+    const rootB = mkdtempSync(join(tmpdir(), 'starhive-bot-dst-'))
+    tempDirs.push(rootA, rootB)
+    const projB = join(rootB, 'magpie-docker')
+    mkdirSync(projB, { recursive: true })
+
+    // 远端节点 B 开启 hostBotId + listActiveScenarioBotIds（还原线上生产配置）
+    const activeScenarioIds = new Set(['bot:scn_infra_ops'])
+    const chatB = makeFakeChat(rootB, projB)
+    const remoteHostB = new HostAgentManager({
+      brokerRoot: rootB,
+      hostname: 'tencent-sh1',
+      hostBotId: 'bot:host:dev-b',
+      listActiveScenarioBotIds: () => activeScenarioIds,
+      getChat: () => chatB,
+      listManagedProjects: () => [projB],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'unused' }),
+      publishEvent: () => true,
+      remote: { selfDeviceId: 'dev-b', getSelfHostname: () => 'tencent-sh1' },
+    })
+
+    // 模拟在远端节点 B 创建归属 bot:scn_infra_ops 的任务
+    const created = (await remoteHostB.dispatch(
+      'hostAgent.remote.taskCreate',
+      {
+        projectPath: projB,
+        title: '排查 Magpie 容器状态',
+        prompt: 'check docker',
+        callerHostId: 'bot:scn_infra_ops',
+        callerBotId: 'bot:scn_infra_ops',
+        callerBotName: 'Infra Ops',
+        callerHostname: 'root-node',
+      },
+      { peer: { deviceId: 'dev-a', role: 'root' } },
+    )) as { chatId: string; projectPath: string }
+
+    // 1. 远端 hostAgent.remote.board 必须包含 bot:scn_infra_ops 的任务（不能被远端 hostBotId 过滤掉）
+    const remoteBoardRes = (await remoteHostB.dispatch(
+      'hostAgent.remote.board',
+      { chatIds: [created.chatId] },
+      { peer: { deviceId: 'dev-a', role: 'root' } },
+    )) as { board: { activeTasks: Array<{ chatId: string; orchestrator?: { botId?: string } }> } }
+    expect(remoteBoardRes.board.activeTasks.map(t => t.chatId)).toEqual([created.chatId])
+    expect(remoteBoardRes.board.activeTasks[0]?.orchestrator?.botId).toBe('bot:scn_infra_ops')
+
+    // 2. 源节点 Bot 追踪该任务，拉取状态板后仍在活跃列表且不被误删；重连对账发现已转 idle 时补发 task.completed
+    const listeners = new Set<PeerPoolEventListener>()
+    const keepAlives = new Set<string>()
+    let remoteTurnState: 'running' | 'idle' = 'running'
+    const remoteSummary: DeviceSummary = {
+      deviceId: 'dev-b',
+      hostname: 'tencent-sh1',
+      status: 'online',
+      version: '0.90.1',
+      os: 'linux',
+      arch: 'x64',
+      lastSeenAt: new Date().toISOString(),
+      tools: { claude: true, codex: false, agy: false },
+    }
+    const peerPool: HostRemotePeerPool = {
+      listSummaries: () => [remoteSummary],
+      getSummary: id => (id === 'dev-b' ? remoteSummary : undefined),
+      isOnline: id => id === 'dev-b',
+      hasFeature: () => true,
+      ensureConnected: async () => true,
+      request: (async (_deviceId: string, op: string, body: Record<string, unknown>) => {
+        if (op === 'hostAgent.remote.board') {
+          const res = (await remoteHostB.dispatch('hostAgent.remote.board', body, {
+            peer: { deviceId: 'dev-a', role: 'root' },
+          })) as {
+            deviceId: string
+            hostname: string
+            board: { activeTasks: Array<Record<string, unknown>>; pendingDecisions: unknown[] }
+            managedProjects: string[]
+          }
+          return {
+            ...res,
+            board: {
+              ...res.board,
+              activeTasks: res.board.activeTasks.map(t => ({ ...t, turnState: remoteTurnState })),
+            },
+          }
+        }
+        return {}
+      }) as HostRemotePeerPool['request'],
+      addEventListener: l => {
+        listeners.add(l)
+        return () => listeners.delete(l)
+      },
+      acquireKeepAlive: r => { keepAlives.add(r) },
+      releaseKeepAlive: r => { keepAlives.delete(r) },
+    }
+
+    let botWakes = 0
+    const botA = makeHostManager({
+      rootDir: rootA,
+      projectPath: projB,
+      chat: makeFakeChat(rootA, projB),
+      stateDir: join(rootA, 'state', 'bots', 'bot-scn-infra'),
+      peerPool,
+      botContext: {
+        id: 'bot:scn_infra_ops',
+        kind: 'scenario',
+        name: 'Infra Ops',
+        description: 'ops',
+        personaPrompt: 'ops',
+        hostDeviceId: 'dev-a',
+      },
+      onLlmCall: () => { botWakes += 1 },
+    })
+    const botB = makeHostManager({
+      rootDir: rootA,
+      projectPath: projB,
+      chat: makeFakeChat(rootA, projB),
+      stateDir: join(rootA, 'state', 'bots', 'bot-scn-other'),
+      peerPool,
+      botContext: {
+        id: 'bot:scn_other',
+        kind: 'scenario',
+        name: 'Other',
+        description: 'other',
+        personaPrompt: 'other',
+        hostDeviceId: 'dev-a',
+      },
+    })
+
+    try {
+      botA.remote.tracker.track({
+        deviceId: 'dev-b',
+        deviceHostname: 'tencent-sh1',
+        chatId: created.chatId,
+        projectPath: projB,
+        title: '排查 Magpie 容器状态',
+        relation: 'owner',
+      })
+      botB.remote.tracker.track({
+        deviceId: 'dev-b',
+        deviceHostname: 'tencent-sh1',
+        chatId: 'other-chat',
+        projectPath: projB,
+        title: 'Other task',
+        relation: 'owner',
+      })
+      // 3. 多 Bot 保活键隔离：botB untrack 不影响 botA 的 keepAlive
+      expect(keepAlives.size).toBe(2)
+      botB.remote.tracker.untrack('dev-b', 'other-chat')
+      expect(keepAlives.size).toBe(1)
+
+      // 4. 拉取 botA 状态板：跨设备任务可见且保留在追踪表
+      const agentSnap = await botA.getAgent({ kind: 'device' })
+      expect(agentSnap.board.activeTasks.some(t => t.chatId === created.chatId && t.isRemote)).toBe(true)
+      expect(botA.remote.tracker.list().some(t => t.chatId === created.chatId)).toBe(true)
+
+      // 5. 模拟断线期间远端任务完成（错过实时 chat.event），Peer 重连对账必须补发 task.completed 唤醒 botA
+      remoteTurnState = 'idle'
+      for (const l of listeners) l.onPeerConnected?.('dev-b')
+      await waitUntil(() => botWakes >= 1)
+      expect(botWakes).toBe(1)
+    } finally {
+      botA.stop()
+      botB.stop()
+      remoteHostB.stop()
     }
   })
 })
