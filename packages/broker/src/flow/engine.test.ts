@@ -5,9 +5,10 @@ import { join } from 'node:path'
 import type { BotDefinition, BotTagsRecord, ScenarioFlowUpsertInput } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
+import { extractProposalsWithStatus } from '../cron/proposalProtocol.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
 import { executeBotFlowTool, type BotFlowToolName } from './botFlowTools.js'
 import { ScenarioFlowEngine } from './engine.js'
 import { ScenarioFlowStore } from './store.js'
@@ -68,7 +69,10 @@ function makeScheduleFlowInput(
   }
 }
 
-function createEngineFixture(startIso = '2026-01-01T00:00:00.000Z') {
+function createEngineFixture(
+  startIso = '2026-01-01T00:00:00.000Z',
+  overrides: Partial<ConstructorParameters<typeof ScenarioFlowEngine>[0]> = {},
+) {
   const root = makeTempRoot()
   let nowMs = Date.parse(startIso)
   const store = new ScenarioFlowStore({
@@ -87,6 +91,7 @@ function createEngineFixture(startIso = '2026-01-01T00:00:00.000Z') {
     listDeviceProjects: () => ['/srv/app'],
     dispatchTask,
     now: () => nowMs,
+    ...overrides,
   })
 
   return {
@@ -589,8 +594,12 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
     })
 
     const flowTools = buildFlowControlTools({
-      executeBotFlowTool: (toolName: BotFlowToolName, args: Record<string, unknown>, isEventTurn: boolean) =>
-        executeBotFlowTool({ botId: TEST_BOT.id, store, engine, isEventTurn }, toolName, args),
+      executeFlowTool: (toolName: BotFlowToolName, args: Record<string, unknown>, opts?: { isEventTurn?: boolean }) =>
+        executeBotFlowTool(
+          { botId: TEST_BOT.id, store, engine, ...(opts?.isEventTurn === true ? { isEventTurn: true } : {}) },
+          toolName,
+          args,
+        ),
     } as never)
     const runFlowTool = flowTools.find(t => t.name === 'run_flow_now')
     expect(runFlowTool?.allowInEventTurn).toBe(false)
@@ -600,6 +609,13 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
     const seenPayloads: string[] = []
     const hostAgent = new HostAgentManager({
       brokerRoot: root,
+      botContext: {
+        id: TEST_BOT.id,
+        kind: 'scenario',
+        name: TEST_BOT.name,
+        description: TEST_BOT.description,
+        personaPrompt: TEST_BOT.personaPrompt,
+      },
       getChat: () => null,
       listManagedProjects: () => ['/srv/app'],
       listLlmModels: () => [],
@@ -616,8 +632,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       }),
       publishEvent: () => true,
       eventCoalesceWindowMs: 20,
-      executeBotFlowTool: (toolName, args, isEventTurn) =>
-        executeBotFlowTool({ botId: TEST_BOT.id, store, engine, isEventTurn }, toolName, args),
+      getFlowToolsContext: () => ({ botId: TEST_BOT.id, store, engine }),
       streamImpl: async (_route, req) => {
         turnCount += 1
         const lastMsg = req.messages[req.messages.length - 1]
@@ -674,5 +689,396 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
 
     hostAgent.stop()
     engine.stop()
+  })
+})
+
+describe('ScenarioFlowEngine shutdown abort, concurrent failures, notify resilience & metric dispatch', () => {
+  it('aborts in-flight tasks on stop() and unrefs execution timeout timer', async () => {
+    let observedSignal: AbortSignal | undefined
+    let releaseWait!: () => void
+    const waitStarted = new Promise<void>(resolve => {
+      releaseWait = resolve
+    })
+    const { store, engine } = createEngineFixture('2026-06-01T00:00:00.000Z', {
+      waitForTaskCompletion: async ({ signal }) => {
+        observedSignal = signal
+        releaseWait()
+        await new Promise<void>(resolve => {
+          if (signal.aborted) return resolve()
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { finalAssistantText: '', timedOut: false, aborted: true }
+      },
+    })
+
+    const flow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        name: '长耗时巡检',
+        steps: [
+          {
+            id: 'scout',
+            kind: 'dispatch_task',
+            target: { deviceId: 'dev-1', projectPath: '/srv/app' },
+            mode: 'readonly_scout',
+            engine: 'claude',
+            promptTemplate: 'long task',
+            awaitCompletion: true,
+          },
+        ],
+      }),
+    )
+
+    const origSetTimeout = globalThis.setTimeout
+    let unrefCalled = false
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const handle = origSetTimeout(fn, ms, ...args)
+      if (ms === 60_000) {
+        const origUnref = handle.unref.bind(handle)
+        handle.unref = () => {
+          unrefCalled = true
+          return origUnref()
+        }
+      }
+      return handle
+    }) as typeof setTimeout)
+
+    try {
+      const runPromise = engine.executeFlow(TEST_BOT.id, flow.id, 'manual')
+      await waitStarted
+      expect(observedSignal?.aborted).toBe(false)
+      expect(unrefCalled).toBe(true)
+
+      engine.stop()
+      expect(observedSignal?.aborted).toBe(true)
+      expect((await runPromise).status).toBe('failed')
+    } finally {
+      setTimeoutSpy.mockRestore()
+    }
+  })
+
+  it('accumulates consecutiveFailures atomically across concurrent failures and trips circuit breaker', async () => {
+    const { store, engine, dispatchTask } = createEngineFixture('2026-06-01T00:00:00.000Z')
+    const flow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        guardrails: { maxConcurrent: 2, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
+      }),
+    )
+
+    let started = 0
+    let releaseBoth!: () => void
+    const bothEntered = new Promise<void>(resolve => {
+      releaseBoth = resolve
+    })
+    dispatchTask.mockImplementation(async () => {
+      started += 1
+      if (started === 2) releaseBoth()
+      await bothEntered
+      throw new Error('simulated failure')
+    })
+
+    const [r1, r2] = await Promise.all([
+      engine.executeFlow(TEST_BOT.id, flow.id, 'manual'),
+      engine.executeFlow(TEST_BOT.id, flow.id, 'manual'),
+    ])
+    expect([r1.status, r2.status]).toEqual(['failed', 'failed'])
+
+    const updated = store.getFlow(TEST_BOT.id, flow.id)
+    expect(updated?.consecutiveFailures).toBe(2)
+    expect(updated?.enabled).toBe(false)
+    expect(updated?.pausedReason).toContain('连续失败 2 次')
+    expect(store.listRecentRuns(TEST_BOT.id, 10, flow.id)).toHaveLength(2)
+  })
+
+  it('still records run stats and appends run when onNotify throws in catch block', async () => {
+    const onNotify = vi.fn(async () => {
+      throw new Error('notify transport down')
+    })
+    const { store, engine, dispatchTask } = createEngineFixture('2026-06-01T00:00:00.000Z', {
+      onNotify,
+    })
+    dispatchTask.mockImplementationOnce(async () => {
+      engine.stop()
+      return { chatId: 'chat_1' }
+    })
+
+    const stepBase = {
+      kind: 'dispatch_task' as const,
+      target: { deviceId: 'dev-1' },
+      mode: 'readonly_scout' as const,
+      engine: 'claude' as const,
+    }
+    const flow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        steps: [
+          { id: 'step1', ...stepBase, promptTemplate: 'step 1' },
+          { id: 'step2', ...stepBase, promptTemplate: 'step 2' },
+        ],
+      }),
+    )
+    const record = await engine.executeFlow(TEST_BOT.id, flow.id, 'manual')
+
+    expect(record.status).toBe('failed')
+    expect(record.error).toContain('aborted')
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    expect(store.getFlow(TEST_BOT.id, flow.id)?.consecutiveFailures).toBe(1)
+    expect(store.getFlow(TEST_BOT.id, flow.id)?.lastStatus).toBe('failed')
+    expect(store.listRecentRuns(TEST_BOT.id, 10, flow.id).map(r => r.runId)).toEqual([record.runId])
+  })
+
+  it('dispatches emitEvent concurrently and prunes stale metricHighSince on flow delete/reload', async () => {
+    const { store, engine, dispatchTask, setNow } = createEngineFixture('2026-06-01T00:00:00.000Z')
+    const f1 = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', { name: 'evt-1', trigger: { kind: 'event', on: 'ci_failed' } }),
+    )
+    const f2 = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', { name: 'evt-2', trigger: { kind: 'event', on: 'ci_failed' } }),
+    )
+
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
+    dispatchTask
+      .mockImplementationOnce(async () => {
+        await firstGate
+        return { chatId: 'chat_1' }
+      })
+      .mockImplementationOnce(async () => {
+        releaseFirst()
+        return { chatId: 'chat_2' }
+      })
+
+    const eventRuns = await engine.emitEvent('ci_failed', { deviceId: 'dev-1' })
+    expect(eventRuns.map(r => r.flowId)).toEqual([f1.id, f2.id])
+
+    const metricFlow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        name: 'cpu-watch',
+        trigger: { kind: 'metric_threshold', metric: 'cpu', op: '>', value: 80, durationSec: 60 },
+      }),
+    )
+
+    // 00:00:00Z 首次超阈值，记录 high-since
+    expect(await engine.reportMetric('dev-1', 'cpu', 90)).toHaveLength(0)
+
+    // 删除并清理后，00:01:10Z 同 ID 重建不应沿用旧 high-since 立刻误触发
+    expect(await store.deleteFlow(TEST_BOT.id, metricFlow.id)).toBe(true)
+    engine.pruneMetricStates(TEST_BOT.id, store.listFlows(TEST_BOT.id))
+    await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        id: metricFlow.id,
+        name: 'cpu-watch',
+        trigger: { kind: 'metric_threshold', metric: 'cpu', op: '>', value: 80, durationSec: 60 },
+      }),
+    )
+    setNow('2026-06-01T00:01:10.000Z')
+    expect(await engine.reportMetric('dev-1', 'cpu', 90)).toHaveLength(0)
+
+    // 持续 60s 到 00:02:10Z 才正常触发
+    setNow('2026-06-01T00:02:10.000Z')
+    const metricRuns = await engine.reportMetric('dev-1', 'cpu', 90)
+    expect(metricRuns).toHaveLength(1)
+    expect(metricRuns[0]?.flowId).toBe(metricFlow.id)
+  })
+})
+
+describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly & AttentionGate', () => {
+  it.each([
+    ['空白回复', '   \n  ', 'empty_text', 0],
+    ['明确空数组', '巡检正常。\n```json-proposals\n[]\n```', 'parsed', 0],
+    ['明确空 proposals 对象', '```json\n{"proposals": []}\n```', 'parsed', 0],
+    [
+      '合法提案数组',
+      '报告完成。\n```json-proposals\n[{"title":"修复泄漏","summary":"句柄未关闭","severity":"critical"}]\n```',
+      'parsed',
+      1,
+    ],
+    ['自由文本报告缺少 json-proposals', '发现 3 项 P0 问题，详见 proposal.md。', 'missing_block', 0],
+    ['仅含非提案普通 JSON 块', '配置示例：\n```json\n{"foo": 1}\n```', 'missing_block', 0],
+    ['损坏 json-proposals 语法', '```json-proposals\n[{bad json\n```', 'invalid_json', 0],
+    ['条目缺少必填 title/summary', '```json-proposals\n[{"severity":"high"}]\n```', 'invalid_json', 0],
+  ] as const)('extractProposalsWithStatus handles %s', (_label, text, expectedStatus, expectedLen) => {
+    const res = extractProposalsWithStatus(text)
+    expect(res.status).toBe(expectedStatus)
+    expect(res.proposals).toHaveLength(expectedLen)
+  })
+
+  it('injects proposal protocol for cron_migration readonly_scout, persists proposals & penetrates quietHours on critical', async () => {
+    const root = makeTempRoot()
+    // 凌晨 04:00 Asia/Shanghai（20:00 UTC），处于 23:00-08:00 静默期内
+    const nowMs = Date.parse('2026-12-14T20:00:05.000Z')
+    const botWithQuietHours: BotDefinition = {
+      ...TEST_BOT,
+      attentionPolicy: {
+        notifyMinSeverity: 'medium',
+        autoHandleRoutine: true,
+        quietHours: { start: '23:00', end: '08:00', timezone: 'Asia/Shanghai' },
+      },
+    }
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      now: () => nowMs,
+    })
+
+    let assistantReply = ''
+    const dispatchTask = vi.fn(async (_input: { prompt: string }) => ({ chatId: 'scout_znb9p5kbaoiv' }))
+    const onProposals = vi.fn(async ({ proposals }: { proposals: unknown[] }) =>
+      proposals.map((_item, i) => ({ proposalId: `prop_${i + 1}` })),
+    )
+    const onNotify = vi.fn()
+    const onSilentDigest = vi.fn()
+
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [botWithQuietHours],
+      getBot: id => (id === botWithQuietHours.id ? botWithQuietHours : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/starhive'],
+      dispatchTask,
+      waitForTaskCompletion: async () => ({
+        finalAssistantText: assistantReply,
+        timedOut: false,
+        aborted: false,
+      }),
+      onProposals,
+      onNotify,
+      onSilentDigest,
+      now: () => nowMs,
+    })
+
+    const migratedFlow = await store.upsertFlow(botWithQuietHours.id, {
+      id: 'cron_cron-58995071',
+      name: 'Starhive 每日全量 Code Review 巡检',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 4 * * *', timezone: 'Asia/Shanghai' },
+      steps: [
+        {
+          id: 'step-1',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
+          mode: 'readonly_scout',
+          engine: 'claude',
+          promptTemplate: '请对仓库做全量 Code Review 并列出高优先级问题',
+          awaitCompletion: true,
+          autoRecycleWorktree: true,
+        },
+      ],
+      approvalPolicy: { mode: 'manual' },
+      attentionGate: {
+        notifyWhen: 'on_anomaly_or_proposal',
+        minSeverity: 'medium',
+        dedupeCooldownMinutes: 60,
+        recordDigestOnSilent: true,
+      },
+      createdBy: 'cron_migration',
+    })
+
+    // 1. 成功沉淀 P0(critical) 提案：自动注入协议、入库 Proposal、提升 severity 穿透静默期并唤醒 Bot
+    assistantReply = [
+      '完成全量审查，发现 1 项 P0 缺陷：',
+      '```json-proposals',
+      JSON.stringify([
+        {
+          title: '修复权限绕过漏洞',
+          category: 'security',
+          severity: 'critical',
+          fingerprint: 'sec:auth-bypass:src/auth.ts',
+          summary: '未校验设备角色导致越权',
+          context: 'src/auth.ts:42',
+          proposedPlan: '补齐角色校验并加单测',
+          affectedFiles: ['src/auth.ts'],
+        },
+      ]),
+      '```',
+    ].join('\n')
+
+    const propRun = await engine.executeFlow(botWithQuietHours.id, migratedFlow.id, 'schedule')
+    expect(dispatchTask).toHaveBeenCalledTimes(1)
+    expect(dispatchTask.mock.calls[0]![0].prompt).toContain('```json-proposals')
+    expect(onProposals).toHaveBeenCalledTimes(1)
+    expect(propRun.proposalIds).toEqual(['prop_1'])
+    expect(propRun.severity).toBe('critical')
+    expect(propRun.attentionOutcome).toBe('notify')
+    expect(propRun.status).toBe('notified')
+    expect(propRun.summary).toContain('产出 1 条待审提案')
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    expect(onSilentDigest).not.toHaveBeenCalled()
+
+    // 2. 巡检产出非空报告但缺少 json-proposals（解析失败）：标记为 anomaly 且不静默吞通知
+    const activeEngine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [TEST_BOT],
+      getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/starhive'],
+      dispatchTask,
+      waitForTaskCompletion: async () => ({
+        finalAssistantText: assistantReply,
+        timedOut: false,
+        aborted: false,
+      }),
+      onProposals,
+      onNotify,
+      onSilentDigest,
+      now: () => nowMs + 1_000,
+    })
+
+    assistantReply = '审查完成：发现 3 项 P0 问题与 6 个 Batch，完整报告已写入 plan/proposal.md。'
+    const parseFailRun = await activeEngine.executeFlow(TEST_BOT.id, migratedFlow.id, 'schedule')
+    expect(parseFailRun.anomalyDetected).toBe(true)
+    expect(parseFailRun.severity).toBe('medium')
+    expect(parseFailRun.attentionOutcome).toBe('notify')
+    expect(parseFailRun.status).toBe('notified')
+    expect(parseFailRun.summary).toContain('未能解析结构化 Proposal')
+    expect(parseFailRun.summary).toContain('scout_znb9p5kbaoiv')
+    expect(onNotify).toHaveBeenCalledTimes(2)
+    expect(onProposals).toHaveBeenCalledTimes(1)
+
+    // 3. 无问题时明确返回空数组 []：正常静默归档，零打扰
+    assistantReply = '今日代码无明显缺陷。\n```json-proposals\n[]\n```'
+    const cleanRun = await activeEngine.executeFlow(TEST_BOT.id, migratedFlow.id, 'schedule')
+    expect(cleanRun.anomalyDetected).toBe(false)
+    expect(cleanRun.severity).toBe('low')
+    expect(cleanRun.attentionOutcome).toBe('silent')
+    expect(cleanRun.status).toBe('silent')
+    expect(onNotify).toHaveBeenCalledTimes(2)
+    expect(onSilentDigest).toHaveBeenCalledTimes(1)
+
+    // 4. report_only 模式不注入 json-proposals 协议，也不因纯文本报告误报解析失败
+    const reportFlow = await store.upsertFlow(TEST_BOT.id, {
+      name: '每日纯报告',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 9 * * *' },
+      steps: migratedFlow.steps,
+      approvalPolicy: { mode: 'report_only' },
+      attentionGate: {
+        notifyWhen: 'always',
+        minSeverity: 'low',
+        dedupeCooldownMinutes: 0,
+        recordDigestOnSilent: true,
+      },
+    })
+    assistantReply = '系统运行平稳，无异常。'
+    const reportRun = await activeEngine.executeFlow(TEST_BOT.id, reportFlow.id, 'schedule')
+    const lastDispatchPrompt = dispatchTask.mock.calls.at(-1)![0].prompt
+    expect(lastDispatchPrompt).not.toContain('```json-proposals')
+    expect(reportRun.anomalyDetected).toBe(false)
+    expect(reportRun.attentionOutcome).toBe('notify')
   })
 })

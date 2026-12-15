@@ -19,6 +19,7 @@ import {
   extractArchivedTaskIds,
   HostAgentDelegationCards,
   partitionHostTools,
+  type HostAgentTriggerContext,
 } from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
 import {
@@ -177,6 +178,7 @@ export interface HostAgentMessageListProps {
   onInspectProposal?: (proposalId: string) => void
   /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
   activeTaskIds?: ReadonlySet<string>
+  triggerContext?: HostAgentTriggerContext
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
@@ -479,11 +481,10 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             {delegationTools.length > 0 ? (
               <HostAgentDelegationCards
                 tools={delegationTools}
+                {...(props.triggerContext !== undefined ? { triggerContext: props.triggerContext } : {})}
                 {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
                 {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
-                {...(props.onOpenProject !== undefined
-                  ? { onOpenProject: props.onOpenProject }
-                  : {})}
+                {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
               />
             ) : null}
             <MarkdownView
@@ -596,11 +597,10 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
           {liveDelegationTools.length > 0 ? (
             <HostAgentDelegationCards
               tools={liveDelegationTools}
+              {...(props.triggerContext !== undefined ? { triggerContext: props.triggerContext } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
-              {...(props.onOpenProject !== undefined
-                ? { onOpenProject: props.onOpenProject }
-                : {})}
+              {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
             />
           ) : null}
 

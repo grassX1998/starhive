@@ -97,24 +97,20 @@ export function classifyPeerFromSocket(
   classifyPeerCert: ((cert: X509Certificate) => PeerCertClassification) | undefined,
   verifyPeerCert: ((cert: X509Certificate) => string | undefined) | undefined,
   isRevoked: (deviceId: string) => boolean,
-  allowLegacyCa: boolean,
 ): PeerCertClassification {
   const tlsSocket = req.socket as TLSSocket
   if (typeof tlsSocket.getPeerX509Certificate !== 'function') return { status: 'invalid' }
   const peerCert = tlsSocket.getPeerX509Certificate()
   if (peerCert === undefined) return { status: 'invalid' }
   if (classifyPeerCert !== undefined) {
-    const res = classifyPeerCert(peerCert)
-    if (res.status !== 'invalid') return res
-    if (!allowLegacyCa || !tlsSocket.authorized) return { status: 'invalid' }
-  } else if (verifyPeerCert !== undefined) {
+    return classifyPeerCert(peerCert)
+  }
+  if (verifyPeerCert !== undefined) {
     const verifiedId = verifyPeerCert(peerCert)
-    if (verifiedId !== undefined) {
-      return isRevoked(verifiedId)
-        ? { status: 'revoked', deviceId: verifiedId }
-        : { status: 'ok', deviceId: verifiedId }
-    }
-    if (!allowLegacyCa || !tlsSocket.authorized) return { status: 'invalid' }
+    if (verifiedId === undefined) return { status: 'invalid' }
+    return isRevoked(verifiedId)
+      ? { status: 'revoked', deviceId: verifiedId }
+      : { status: 'ok', deviceId: verifiedId }
   }
   const legacyId = extractDeviceIdFromCert(peerCert)
   if (legacyId === undefined) return { status: 'invalid' }

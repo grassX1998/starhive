@@ -11,6 +11,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -43,11 +44,10 @@ export function buildDeviceToolsBackend(
     onProjectRegistered?: (projectPath: string) => Promise<void> | void
     getCronBridge: () => {
       list: (scope?: HostAgentScope) => { jobs: CronJob[]; recentRuns: unknown[] }
-      upsert: (input: never, callerScope?: HostAgentScope) => CronJob
-      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob
-      delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null
+      upsert: (input: never, callerScope?: HostAgentScope) => CronJob | Promise<CronJob>
+      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob | Promise<CronJob>
+      delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null | Promise<HostAgentScope | null>
       runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) => Promise<unknown>
-      startNow?: (jobId: string, callerScope?: HostAgentScope) => unknown
       countEnabled: (scope?: HostAgentScope) => number
     } | null
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
@@ -80,7 +80,7 @@ export function buildDeviceToolsBackend(
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
     getMissionService?: () => MissionService | null
-    executeBotFlowTool?: HostToolsBackend['executeBotFlowTool']
+    getFlowToolsContext?: () => BotFlowToolContext | null
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -132,8 +132,8 @@ export function buildDeviceToolsBackend(
     ...(deps.getMissionService !== undefined
       ? { getMissionService: deps.getMissionService }
       : {}),
-    ...(deps.executeBotFlowTool !== undefined
-      ? { executeBotFlowTool: deps.executeBotFlowTool }
+    ...(deps.getFlowToolsContext !== undefined
+      ? { getFlowToolsContext: deps.getFlowToolsContext }
       : {}),
   })
 }

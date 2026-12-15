@@ -487,6 +487,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               proposals={session.proposals}
               crons={session.crons}
               recentRuns={session.recentRuns}
+              triggers={session.triggers}
+              onCancelTrigger={session.cancelTrigger}
               canvasTab={canvasTab}
               onCanvasTabChange={setCanvasTab}
               onToast={onToast}

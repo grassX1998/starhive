@@ -24,10 +24,12 @@ import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtra
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
+import type { HostAgentTriggerContext } from './HostAgentToolCalls'
 import type { HostDeviceOperations } from './HostOverviewPanel'
 import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
+import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
 import { useHostAgentReply } from './useHostAgentReply'
 import { useHostAgentScrollWindow } from './useHostAgentScrollWindow'
 import { scopeKeyOf, useHostAgentSession, type HostAgentSessionState } from './useHostAgentSession'
@@ -188,6 +190,22 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     () => (state.board !== null ? new Set(state.board.activeTasks.map(t => t.chatId)) : undefined),
     [state.board],
   )
+  const triggerContext = useMemo<HostAgentTriggerContext>(() => {
+    const activeTasks = state.board?.activeTasks ?? []
+    return {
+      triggers: state.triggers, taskTitles: buildTriggerTaskTitleMap(activeTasks),
+      disabled: actionDisabled, onCancelTrigger: state.cancelTrigger,
+      onOpenTask: (chatId, targetDeviceId) => {
+        const digest = activeTasks.find(t => t.chatId === chatId)
+        if (digest !== undefined) {
+          if (props.onInspectTask !== undefined) props.onInspectTask(chatId)
+          else props.onOpenTask?.(chatId, digest.projectPath, targetDeviceId ?? digest.deviceId)
+          return
+        }
+        props.onToast('该目标任务已归档或不在当前活跃列表中')
+      },
+    }
+  }, [state.board, state.triggers, state.cancelTrigger, actionDisabled, props.onInspectTask, props.onOpenTask, props.onToast])
   const pendingProposals = useMemo(() => {
     const all = state.proposals.filter(item => item.status === 'pending')
     if (!props.focusedProjectPath) return all
@@ -416,9 +434,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           <PendingConfirmationsStrip
             confirmations={pendingConfirmations}
             tasks={state.board?.activeTasks ?? []}
-            {...(props.focusedProjectPath !== undefined
-              ? { focusedProjectPath: props.focusedProjectPath }
-              : {})}
+            {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
             disabled={decisionDisabled}
             onLocateReport={seq => void reply.jumpToSeq(seq)}
             onQuickReply={reply.startReply}
@@ -481,6 +497,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
               {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
+              triggerContext={triggerContext}
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}
@@ -512,9 +529,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               wide={props.variant === 'page'}
               collapsed={deckCollapsed}
               onCollapsedChange={setDeckCollapsed}
-              {...(props.focusedDecisionKey !== undefined
-                ? { focusedDecisionKey: props.focusedDecisionKey }
-                : {})}
+              {...(props.focusedDecisionKey !== undefined ? { focusedDecisionKey: props.focusedDecisionKey } : {})}
               onAnswerApproval={handleAnswerApproval}
               onAnswerQuestion={handleAnswerQuestion}
               onCancelQuestion={handleCancelQuestion}
@@ -522,9 +537,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onRejectProposal={handleRejectProposal}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
-              {...(props.onInspectProposal !== undefined
-                ? { onInspectProposal: props.onInspectProposal }
-                : {})}
+              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               onAskHostAdvice={prefill => {
                 setDraftText(prefill)
                 window.setTimeout(() => composerRef.current?.focus(), 10)

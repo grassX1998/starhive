@@ -11,7 +11,7 @@ import type {
 
 import type { Logger } from '../log.js'
 import { guardProposalsForTrust } from './actionGuard.js'
-import type { AttentionGateEvaluator } from './attentionGate.js'
+import type { AttentionGateDecision, AttentionGateEvaluator } from './attentionGate.js'
 import type {
   FlowDispatchTaskInput,
   FlowStepProposal,
@@ -221,4 +221,35 @@ export async function dispatchFlowProposals(
     }
   }
   if (autoDispatched.length > 0) record.autoDispatchedProposalIds = autoDispatched
+}
+
+export function evaluateFlowAttentionGate(
+  evaluator: AttentionGateEvaluator,
+  input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    failed: boolean
+    anomalyDetected: boolean
+    hasProposals: boolean
+    severity: 'low' | 'medium' | 'high' | 'critical'
+    fingerprint?: string
+    nowMs: number
+    forceNotify: boolean
+  },
+): AttentionGateDecision {
+  const raw = evaluator.evaluate({
+    flowId: input.flow.id,
+    botId: input.bot.id,
+    gate: input.flow.attentionGate,
+    botPolicy: input.bot.attentionPolicy,
+    failed: input.failed,
+    anomalyDetected: input.anomalyDetected,
+    hasProposals: input.hasProposals,
+    severity: input.severity,
+    ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
+    nowMs: input.nowMs,
+  })
+  return input.forceNotify && !raw.shouldNotify
+    ? { ...raw, outcome: 'notify', shouldNotify: true, reason: '手动触发强制汇报结果' }
+    : raw
 }

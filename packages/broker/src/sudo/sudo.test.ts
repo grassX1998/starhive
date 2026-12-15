@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -13,6 +14,7 @@ import { BrokerRequestError } from '../shared/errors.js'
 import {
   createSudoClusterDispatcher,
   evaluateSudoPolicy,
+  MAX_SUDOD_LINE_BYTES,
   pingSudod,
   renderSudodLaunchdPlist,
   renderSudodSystemdUnit,
@@ -72,8 +74,36 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
       expected: true,
     },
     {
-      name: '白名单放行匹配命令',
+      name: '白名单放行裸命令名精确匹配',
       policy: { enabled: true, allowRemote: true, allowedCommands: ['systemctl', 'id'] },
+      req: { argv: ['id', '-u'] },
+      isRemote: true,
+      expected: true,
+    },
+    {
+      name: '白名单为裸命令名时拒绝 /tmp/evil/systemctl 等路径绕过',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['systemctl', 'id'] },
+      req: { argv: ['/tmp/evil/systemctl', 'status'] },
+      isRemote: true,
+      expected: false,
+    },
+    {
+      name: '白名单为裸命令名时拒绝相对路径 ./systemctl',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['systemctl'] },
+      req: { argv: ['./systemctl'] },
+      isRemote: false,
+      expected: false,
+    },
+    {
+      name: '白名单为裸命令名时拒绝携带路径的 /usr/bin/id',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['id'] },
+      req: { argv: ['/usr/bin/id', '-u'] },
+      isRemote: true,
+      expected: false,
+    },
+    {
+      name: '白名单为受信任绝对路径时放行真实系统二进制',
+      policy: { enabled: true, allowRemote: true, allowedCommands: ['/usr/bin/id'] },
       req: { argv: ['/usr/bin/id', '-u'] },
       isRemote: true,
       expected: true,
@@ -103,6 +133,19 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     const root = makeTempRoot()
     const res = evaluateSudoPolicy(policy, req, isRemote, root)
     expect(res.allowed).toBe(expected)
+  })
+
+  it('rejects absolute allowedCommands outside trusted dirs or user-writable symlinks', () => {
+    const root = makeTempRoot()
+    const evilBin = join(root, 'systemctl')
+    const evilLink = join(root, 'id-link')
+    writeFileSync(evilBin, '#!/bin/sh\necho pwned\n', { mode: 0o755 })
+    symlinkSync('/usr/bin/id', evilLink)
+
+    // 即使白名单误配了临时目录绝对路径，也因不在受信任系统目录且为用户可写而拒绝
+    expect(evaluateSudoPolicy({ enabled: true, allowRemote: true, allowedCommands: [evilBin] }, { argv: [evilBin] }, false, root).allowed).toBe(false)
+    // 白名单为受信任绝对路径时，拒绝指向它的临时目录符号链接（防 TOCTOU）
+    expect(evaluateSudoPolicy({ enabled: true, allowRemote: true, allowedCommands: ['/usr/bin/id'] }, { argv: [evilLink] }, false, root).allowed).toBe(false)
   })
 
   it('rejects accessing <brokerRoot>/state via absolute, relative cwd, .. traversal, symlink, or shell cd', () => {
@@ -180,15 +223,18 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(okSibling.allowed).toBe(true)
   })
 
-  it('hardens sudod socket directory to 0700, socket to 0600, and rejects unauthorized peer UID', async () => {
+  it('hardens sudod socket permissions, enforces fail-closed peer UID & SO_PEERCRED, and drops >1MiB lines', async () => {
     const root = makeTempRoot()
     const sockDir = join(root, 'sudod-run')
     const sockPath = join(sockDir, 'sudod.sock')
-    let reportedPeerUid = 2000
+    const warnLogs: string[] = []
+    const testLogger = { debug: () => {}, info: () => {}, warn: (msg: string) => warnLogs.push(msg), error: () => {} }
+    let reportedPeerUid: number | null = 2000
     const srv = await startSudodServer({
       socketPath: sockPath,
       allowedUid: 1000,
       resolvePeerUid: () => reportedPeerUid,
+      logger: testLogger,
     })
     servers.push(srv)
 
@@ -198,9 +244,50 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     // 未授权对端 UID=2000 被立即断开
     expect(await pingSudod(sockPath)).toBe(false)
 
+    // peerUid=null 时必须 fail-closed 拒绝连接
+    reportedPeerUid = null
+    expect(await pingSudod(sockPath)).toBe(false)
+    expect(warnLogs.some(m => m.includes('fail-closed'))).toBe(true)
+
     // 匹配 allowedUid=1000 放行
     reportedPeerUid = 1000
     expect(await pingSudod(sockPath)).toBe(true)
+
+    // 超 1 MiB 单行请求必须立即断连并记审计日志
+    await new Promise<void>((resolveDone, rejectDone) => {
+      const client = connect(sockPath)
+      const timer = setTimeout(() => {
+        client.destroy()
+        rejectDone(new Error('expected sudod to close oversized UDS connection'))
+      }, 3_000)
+      client.once('connect', () => {
+        client.write('x'.repeat(MAX_SUDOD_LINE_BYTES + 64))
+      })
+      client.once('error', () => {
+        // peer reset expected
+      })
+      client.once('close', () => {
+        clearTimeout(timer)
+        resolveDone()
+      })
+    })
+    expect(warnLogs.some(m => m.includes('line buffer overflow'))).toBe(true)
+
+    // 生产默认路径（未注入 resolvePeerUid）在 Linux/macOS 上启用真实 SO_PEERCRED 校验
+    if ((process.platform === 'linux' || process.platform === 'darwin') && typeof process.getuid === 'function') {
+      const myUid = process.getuid()
+      const realSockOk = join(root, 'sudod-real-ok.sock')
+      const realSrvOk = await startSudodServer({ socketPath: realSockOk, allowedUid: myUid })
+      servers.push(realSrvOk)
+      expect(await pingSudod(realSockOk)).toBe(true)
+
+      if (myUid !== 0) {
+        const realSockDeny = join(root, 'sudod-real-deny.sock')
+        const realSrvDeny = await startSudodServer({ socketPath: realSockDeny, allowedUid: myUid + 1 })
+        servers.push(realSrvDeny)
+        expect(await pingSudod(realSockDeny)).toBe(false)
+      }
+    }
   })
 
   it('executes via real UDS sudod, redacts secrets, and writes audit log', async () => {

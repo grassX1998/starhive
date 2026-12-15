@@ -3,7 +3,6 @@ import type {
   BotKind,
   BotScope,
   CronJob,
-  CronJobUpsertInput,
   CronRunRecord,
   EngineName,
   HostAgentDeviceOverview,
@@ -16,7 +15,6 @@ import type {
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
-import type { BotFlowToolName } from '../flow/botFlowTools.js'
 import type {
   ManagedProjectDetail,
   RegisterProjectInput,
@@ -45,6 +43,7 @@ import type {
   TaskTriggerRunRecord,
   TaskTriggerStatus,
 } from '@starhive/protocol'
+import type { BotFlowToolName } from '../flow/botFlowTools.js'
 import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
 
 export interface HostMissionToolsBridge {
@@ -229,15 +228,10 @@ export interface HostToolsBackend {
     dismissPermanently?: boolean
   }): Promise<HostProposal>
   listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  upsertCron?(input: CronJobUpsertInput, callerScope: HostAgentScope): CronJob
-  toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
-  deleteCron?(jobId: string, callerScope: HostAgentScope): void
-  runCronNow?(jobId: string, callerScope: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
-  startCronNow?(jobId: string, callerScope: HostAgentScope): CronRunRecord
-  executeBotFlowTool?(
+  executeFlowTool?(
     toolName: BotFlowToolName,
     args: Record<string, unknown>,
-    isEventTurn: boolean,
+    opts?: { isEventTurn?: boolean },
   ): Promise<unknown>
   getMemory(projectPath?: string): string
   updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>

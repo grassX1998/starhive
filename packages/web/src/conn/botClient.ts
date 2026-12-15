@@ -21,11 +21,15 @@ import type {
   HostAgentRetryResponse,
   HostAgentSendResponse,
   HostAgentSubscribeResponse,
+  HostAgentTriggersCancelResponse,
+  HostAgentTriggersListResponse,
   HostProposal,
   ScenarioFlow,
   ScenarioFlowRunRecord,
   ScenarioFlowUpsertInput,
   SessionReviewSuggestion,
+  TaskTriggerCategory,
+  TaskTriggerStatus,
   UiResBody,
 } from '@starhive/protocol'
 
@@ -204,6 +208,48 @@ export class BotRpcClient {
 
   runFlowNow(botId: string, flowId: string): Promise<{ run: ScenarioFlowRunRecord; accepted?: boolean }> {
     return this.rpc<{ run: ScenarioFlowRunRecord; accepted?: boolean }>(botId, 'flow.runNow', { flowId })
+  }
+
+  listTriggers(
+    botId: string,
+    options?: {
+      status?: TaskTriggerStatus | 'active' | 'all'
+      chatId?: string
+      ownerChatId?: string
+      category?: TaskTriggerCategory
+      limit?: number
+    },
+  ): Promise<HostAgentTriggersListResponse> {
+    const payload =
+      options !== undefined
+        ? {
+            ...(options.status !== undefined ? { status: options.status } : {}),
+            ...(options.chatId !== undefined ? { chatId: options.chatId } : {}),
+            ...(options.ownerChatId !== undefined ? { ownerChatId: options.ownerChatId } : {}),
+            ...(options.category !== undefined ? { category: options.category } : {}),
+            ...(options.limit !== undefined ? { limit: options.limit } : {}),
+          }
+        : undefined
+    return this.rpc<HostAgentTriggersListResponse>(botId, 'triggers.list', payload)
+  }
+
+  cancelTrigger(
+    botId: string,
+    input: {
+      triggerId?: string
+      chatId?: string
+      ownerChatId?: string
+      category?: TaskTriggerCategory
+      reason?: string
+    },
+  ): Promise<HostAgentTriggersCancelResponse> {
+    return this.rpc<HostAgentTriggersCancelResponse>(botId, 'triggers.cancel', {
+      ...(input.triggerId !== undefined ? { triggerId: input.triggerId } : {}),
+      ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+      ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
+      ...(input.category !== undefined ? { category: input.category } : {}),
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    })
   }
 
   reviewSessionNow(botId: string): Promise<{

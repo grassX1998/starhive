@@ -1,48 +1,52 @@
-import type { BotFlowToolName } from '../flow/botFlowTools.js'
+import { executeBotFlowTool, type BotFlowToolName } from '../flow/botFlowTools.js'
 import type { HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
-function wrapFlowToolResult(res: unknown): { text: string; isError?: true } {
-  const isErr =
-    typeof res === 'object' &&
-    res !== null &&
-    'ok' in res &&
-    (res as { ok?: unknown }).ok === false
-  return {
-    text: JSON.stringify(res, null, 2),
-    ...(isErr ? { isError: true } : {}),
-  }
-}
-
 /**
- * 构建 Scenario / Unified Flow 控制面工具集：
- * - 只读/起草工具（事件轮次可用）：`list_flows` / `get_flow` / `list_flow_runs` / `draft_flow`；
- * - 写工具（事件轮次硬禁止）：`upsert_flow` / `toggle_flow` / `delete_flow` / `run_flow_now`；
- * - `run_flow_now` 默认后台异步触发立即返回，完成后由事件链路自动唤醒汇报，严禁阻塞会话或轮询。
+ * 构建统一的 Unified Flow 控制面 LLM 工具集（替代旧版 5 个 `*_cron` 工具）：
+ * - 只读 / 零副作用工具（事件轮次可用）：`list_flows`、`get_flow`、`list_flow_runs`、`draft_flow`；
+ * - 写工具（受 Origin Gate 硬拦截，事件轮次禁止执行）：`upsert_flow`、`toggle_flow`、`delete_flow`、`run_flow_now`。
  */
 export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefinition[] {
-  if (backend.executeBotFlowTool === undefined) return []
-  const runTool = backend.executeBotFlowTool
-
-  const exec =
-    (toolName: BotFlowToolName): HostToolDefinition['execute'] =>
-    async (input, ctx) => {
-      const res = await runTool(toolName, input, ctx.origin === 'event')
-      return wrapFlowToolResult(res)
+  const runFlowTool = async (
+    toolName: BotFlowToolName,
+    input: Record<string, unknown>,
+    isEventTurn: boolean,
+  ): Promise<{ text: string; isError?: boolean }> => {
+    if (backend.executeFlowTool === undefined) {
+      return { text: 'Unified Flow 引擎尚未就绪', isError: true }
     }
+    try {
+      const result = await backend.executeFlowTool(toolName, input, { isEventTurn })
+      const isErr =
+        result !== null &&
+        typeof result === 'object' &&
+        (result as { ok?: unknown }).ok === false
+      return { text: JSON.stringify(result, null, 2), ...(isErr ? { isError: true } : {}) }
+    } catch (error) {
+      return {
+        text: error instanceof Error ? error.message : String(error),
+        isError: true,
+      }
+    }
+  }
 
   return [
     {
       name: 'list_flows',
-      description: '列出当前 Bot 归属的全部 Flow 定义与最近执行统计。',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      description: '查看当前 Bot 归属的全部 Unified Flow（含定时/事件/指标/Issue 触发）与近期运行统计。',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
       resultKind: 'snapshot',
       allowInEventTurn: true,
-      execute: exec('list_flows'),
+      execute: (input, ctx) => runFlowTool('list_flows', input, ctx.origin === 'event'),
     },
     {
       name: 'get_flow',
-      description: '获取指定 Flow 的完整步骤、预检与打扰门禁配置。',
+      description: '读取单个 Unified Flow 的完整定义（触发器、预检、步骤链、审批策略与运行统计）。',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
@@ -51,26 +55,27 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
       },
       resultKind: 'detail',
       allowInEventTurn: true,
-      execute: exec('get_flow'),
+      execute: (input, ctx) => runFlowTool('get_flow', input, ctx.origin === 'event'),
     },
     {
       name: 'list_flow_runs',
-      description: '查询最近 Flow 执行记录（可按 flowId 过滤）。',
+      description: '查看当前 Bot 或指定 Flow 的最近执行历史记录。',
       inputSchema: {
         type: 'object',
         properties: {
-          flowId: { type: 'string' },
-          limit: { type: 'number', description: '返回条数上限（1~100，默认 20）' },
+          flowId: { type: 'string', description: '可选：按单个 Flow 过滤' },
+          limit: { type: 'number', description: '返回条数上限（1-100，默认 20）' },
         },
         additionalProperties: false,
       },
-      resultKind: 'snapshot',
+      resultKind: 'detail',
       allowInEventTurn: true,
-      execute: exec('list_flow_runs'),
+      execute: (input, ctx) => runFlowTool('list_flow_runs', input, ctx.origin === 'event'),
     },
     {
       name: 'draft_flow',
-      description: '起草 Flow 预览卡供用户在对话中确认启用（零副作用）。',
+      description:
+        '零副作用起草 Unified Flow 预览卡供用户在对话中一键确认启用（后台事件轮次可用；含 Shell 命令的 Flow 必须经用户确认）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'steps'],
@@ -81,20 +86,22 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
           enabled: { type: 'boolean' },
           trigger: { type: 'object' },
           preflight: { type: 'object' },
+          inputGuard: { type: 'object' },
           steps: { type: 'array', items: { type: 'object' } },
           approvalPolicy: { type: 'object' },
           attentionGate: { type: 'object' },
           guardrails: { type: 'object' },
         },
-        additionalProperties: true,
+        additionalProperties: false,
       },
-      resultKind: 'snapshot',
+      resultKind: 'detail',
       allowInEventTurn: true,
-      execute: exec('draft_flow'),
+      execute: (input, ctx) => runFlowTool('draft_flow', input, ctx.origin === 'event'),
     },
     {
       name: 'upsert_flow',
-      description: '新增或更新归属当前 Bot 的 Flow 定义。',
+      description:
+        '新增或更新归属当前 Bot 的 Unified Flow（支持 schedule / event / metric_threshold / github_issue 触发；后台事件轮次禁止直接调用）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'trigger', 'steps'],
@@ -105,20 +112,21 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
           enabled: { type: 'boolean' },
           trigger: { type: 'object' },
           preflight: { type: 'object' },
+          inputGuard: { type: 'object' },
           steps: { type: 'array', items: { type: 'object' } },
           approvalPolicy: { type: 'object' },
           attentionGate: { type: 'object' },
           guardrails: { type: 'object' },
         },
-        additionalProperties: true,
+        additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: exec('upsert_flow'),
+      execute: (input, ctx) => runFlowTool('upsert_flow', input, ctx.origin === 'event'),
     },
     {
       name: 'toggle_flow',
-      description: '启用或暂停指定 Flow。',
+      description: '启用或暂停指定 Unified Flow（后台事件轮次禁止调用）。',
       inputSchema: {
         type: 'object',
         required: ['flowId', 'enabled'],
@@ -130,11 +138,11 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: exec('toggle_flow'),
+      execute: (input, ctx) => runFlowTool('toggle_flow', input, ctx.origin === 'event'),
     },
     {
       name: 'delete_flow',
-      description: '删除指定 Flow。',
+      description: '删除指定 Unified Flow（后台事件轮次禁止调用）。',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
@@ -143,12 +151,12 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: exec('delete_flow'),
+      execute: (input, ctx) => runFlowTool('delete_flow', input, ctx.origin === 'event'),
     },
     {
       name: 'run_flow_now',
       description:
-        '异步触发指定 Flow 在后台立即执行并立刻返回 runId；完成后系统会自动唤醒汇报。调用后请立即回复用户并结束本轮，禁止轮询 list_flow_runs。',
+        '异步触发指定 Unified Flow 在后台立即执行并立刻返回 runId；完成后系统会自动唤醒汇报。调用后请立即回复用户并结束本轮，禁止轮询 list_flow_runs（后台事件轮次禁止调用）。',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
@@ -164,7 +172,9 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: exec('run_flow_now'),
+      execute: (input, ctx) => runFlowTool('run_flow_now', input, ctx.origin === 'event'),
     },
   ]
 }
+
+export { executeBotFlowTool }

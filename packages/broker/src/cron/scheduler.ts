@@ -97,15 +97,20 @@ export class CronScheduler implements HostCronBridge {
   }
 
   /** 返回绑定到指定 Scenario/Starhive Bot 的隔离 `HostCronBridge` 视图。 */
-  forBot(botId: string): HostCronBridge {
+  forBot(botId: string) {
     return {
-      list: scope => this.list(scope, botId),
-      upsert: (input, callerScope) => this.upsert({ ...input, botId }, callerScope, botId),
-      toggle: (jobId, enabled, callerScope) => this.toggle(jobId, enabled, callerScope, botId),
-      delete: (jobId, callerScope) => this.delete(jobId, callerScope, botId),
-      runNow: (jobId, callerScope, signal) => this.runNow(jobId, callerScope, signal, botId),
-      startNow: (jobId, callerScope) => this.startNow(jobId, callerScope, botId),
-      countEnabled: scope => this.countEnabled(scope, botId),
+      list: (scope?: HostAgentScope) => this.list(scope, botId),
+      upsert: (input: CronJobUpsertInput, callerScope?: HostAgentScope) =>
+        this.upsert({ ...input, botId }, callerScope, botId),
+      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) =>
+        this.toggle(jobId, enabled, callerScope, botId),
+      delete: (jobId: string, callerScope?: HostAgentScope) =>
+        this.delete(jobId, callerScope, botId),
+      runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) =>
+        this.runNow(jobId, callerScope, signal, botId),
+      startNow: (jobId: string, callerScope?: HostAgentScope) =>
+        this.startNow(jobId, callerScope, botId),
+      countEnabled: (scope?: HostAgentScope) => this.countEnabled(scope, botId),
     }
   }
 
