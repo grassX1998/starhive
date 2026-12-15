@@ -66,16 +66,14 @@ export type TaskDeliveryMode = z.infer<typeof taskDeliveryModeSchema>
 /**
  * 按任务意图推导默认回收策略：
  * - `execute`（或缺省）：`on_merged`（PR 合并或本地合入后回收）
- * - `ops` / `explore`：`on_idle_grace`（完成后经静置宽限期回收）
- * - `plan`：`on_stage_done`（方案阶段完成后回收或热切执行）
+ * - `ops` / `explore` / `plan`：`on_idle_grace`（完成后经静置宽限期回收；其中 `plan` 默认 30 天，`ops`/`explore` 默认 10 分钟；Mission/Flow 子任务可按需显式覆写为 `on_stage_done`）
  */
 export function deriveDefaultRecyclePolicy(taskIntent?: TaskIntent): TaskRecyclePolicy {
   switch (taskIntent ?? 'execute') {
     case 'ops':
     case 'explore':
-      return 'on_idle_grace'
     case 'plan':
-      return 'on_stage_done'
+      return 'on_idle_grace'
     case 'execute':
       return 'on_merged'
   }
