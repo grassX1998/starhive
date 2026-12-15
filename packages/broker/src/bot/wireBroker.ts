@@ -16,10 +16,11 @@ import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
+import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import type { HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from '../hostAgent/storeHelpers.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -221,11 +222,18 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     onProposals: async ({ bot, flow, run, proposals }) => {
       const runtime = manager.getOrCreateRuntime(bot.id)
       const created: Array<{ proposalId: string; projectPath?: string }> = []
+      const managedSet = new Set(listManaged().map(normalizeProjectPath))
       for (const p of proposals) {
-        const scope =
+        const baseScope =
           p.projectPath !== undefined
             ? ({ kind: 'project', projectPath: p.projectPath } as const)
             : DEVICE_HOST_SCOPE
+        const scope = await resolveProposalScopeForCreation(
+          input.root,
+          baseScope,
+          p.evidenceRefs,
+          managedSet.size > 0 ? proj => managedSet.has(normalizeProjectPath(proj)) : undefined,
+        )
         const saved = runtime.createProposal({
           scope,
           title: p.title,

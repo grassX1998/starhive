@@ -269,6 +269,7 @@ export function useProposalApproveFlow({
         })
         await reloadAll()
         if (isStillCurrent() && !suppressSuccessToast) {
+          const title = targetOverride?.proposalTitle ?? res.proposal?.title
           onToast(
             res.taskChatId !== undefined
               ? targetOverride?.proposalTitle !== undefined
@@ -276,7 +277,11 @@ export function useProposalApproveFlow({
                 : `已派发执行任务 ${res.taskChatId}`
               : (opts.approvedDraftIds?.length ?? 0) > 0
                 ? '已确认提案并执行公开写回草稿'
-                : '已确认采纳提案',
+                : res.proposal?.applyAction === 'append_memory'
+                  ? title
+                    ? `已采纳提案并写入记忆：${title}`
+                    : '已采纳提案并写入记忆'
+                  : '已确认采纳提案',
           )
         }
       }

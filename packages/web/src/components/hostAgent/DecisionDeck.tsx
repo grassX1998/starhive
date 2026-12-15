@@ -271,13 +271,21 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
     async (prop: HostProposal, cardId: string, engine: EngineName): Promise<void> => {
       setBusyId(cardId)
       try {
-        const ok = await props.onApproveProposal(prop.id, { engine })
+        const isMemoryAction = prop.applyAction === 'append_memory'
+        const ok = await props.onApproveProposal(prop.id, isMemoryAction ? {} : { engine })
         if (ok === false) return
         appendResolved({
           id: cardId, kind: 'proposal', title: prop.title, summary: prop.summary, source: 'host',
-          resolutionText: `已确认并派发执行（引擎：${KIND_LABEL[engine]}）`, resolvedAt: new Date().toISOString(),
+          resolutionText: isMemoryAction
+            ? '已采纳并写入长期记忆'
+            : `已确认并派发执行（引擎：${KIND_LABEL[engine]}）`,
+          resolvedAt: new Date().toISOString(),
         })
-        showFeedback(`已派发执行任务「${prop.title}」`)
+        showFeedback(
+          isMemoryAction
+            ? `已采纳提案「${prop.title}」并写入记忆`
+            : `已派发执行任务「${prop.title}」`,
+        )
       } finally {
         setBusyId(null)
       }

@@ -5,10 +5,10 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { CronJob } from '@starhive/protocol'
+import type { CronJob, HostAgentScope } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { chatPaths } from '../chat/log.js'
+import { chatPaths, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import { ProposalStore } from '../hostAgent/proposalStore.js'
@@ -897,5 +897,97 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(res.pass).toBe(true)
     expect(res.reason).not.toContain('检测到代码变更')
     expect(res.reason).toContain('未启用代码变更门禁')
+  })
+
+  it('设备级 Cron 产出提案时，若 evidenceRefs 全部指向同一已托管项目则自动收敛为项目级 scope', async () => {
+    const root = makeRoot()
+    const mkMeta = (chatId: string, projectPath: string) => ({
+      chatId,
+      engine: 'claude' as const,
+      cwd: projectPath,
+      projectPath,
+      mode: 'default' as const,
+      createdAt: '2026-12-15T01:00:00.000Z',
+      updatedAt: '2026-12-15T01:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await writeChatMeta(root, mkMeta('c-starhive-1', '/repo/starhive'))
+    await writeChatMeta(root, mkMeta('c-starhive-2', '/repo/starhive'))
+    await writeChatMeta(root, mkMeta('c-other-1', '/repo/other'))
+    const createdProposals: Array<{ scope: HostAgentScope; title: string }> = []
+    const fakeHostAgent = {
+      proposals: {
+        list: () => [],
+        listDismissed: () => [],
+      },
+      store: {
+        readCombinedMemory: () => '',
+      },
+      createProposal: vi.fn((input: { scope: HostAgentScope; title: string }) => {
+        createdProposals.push({ scope: input.scope, title: input.title })
+        return { id: `prop-${createdProposals.length}`, ...input }
+      }),
+      publishControlEvent: vi.fn(),
+    } as unknown as HostAgentManager
+
+    const scheduler = new CronScheduler({
+      brokerRoot: root,
+      getChat: () => ({ dispatch: vi.fn() }) as unknown as ChatManager,
+      getHostAgent: () => fakeHostAgent,
+      isManagedProject: p => p === '/repo/starhive' || p === '/repo/other',
+      gateImpl: async () => ({ pass: true, reason: 'ok' }),
+      scoutImpl: async () => ({
+        scoutChatId: 'scout-dev-1',
+        summary: 'done',
+        timedOut: false,
+        aborted: false,
+        proposals: [
+          {
+            title: '单项目证据提案',
+            category: 'engine_adapter',
+            severity: 'high',
+            fingerprint: 'fp:single',
+            summary: '来自 starhive 的两个会话',
+            context: 'ctx',
+            proposedPlan: 'plan',
+            affectedFiles: ['packages/broker/src/a.ts'],
+            evidenceRefs: ['chat:c-starhive-1', 'chat:c-starhive-2'],
+            applyAction: 'dispatch_task',
+          },
+          {
+            title: '跨项目证据提案',
+            category: 'engine_adapter',
+            severity: 'medium',
+            fingerprint: 'fp:multi',
+            summary: '跨越两个项目',
+            context: 'ctx',
+            proposedPlan: 'plan',
+            affectedFiles: [],
+            evidenceRefs: ['chat:c-starhive-1', 'chat:c-other-1'],
+            applyAction: 'dispatch_task',
+          },
+        ],
+      }),
+    })
+    const job = scheduler.upsert({
+      scope: { kind: 'device' },
+      name: '全设备遥测复盘',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 4 * * *' },
+      gate: { sessionReview: true },
+      action: { mode: 'proposal', engine: 'agy', promptTemplate: '复盘' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
+    })
+
+    const run = await scheduler.executeJob(job, 'manual')
+    expect(run.status).toBe('scouted')
+    expect(createdProposals).toEqual([
+      { scope: { kind: 'project', projectPath: '/repo/starhive' }, title: '单项目证据提案' },
+      { scope: { kind: 'device' }, title: '跨项目证据提案' },
+    ])
+    await scheduler.stop()
   })
 })

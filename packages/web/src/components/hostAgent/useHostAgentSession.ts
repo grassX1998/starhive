@@ -406,13 +406,14 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     async (
       fn: (isStillCurrent: () => boolean) => Promise<void>,
       successToast?: string,
-      options?: { onError?: (err: unknown) => boolean },
+      options?: { onError?: (err: unknown) => boolean; reportToBanner?: boolean },
     ): Promise<boolean> => {
       const originKey = activeKeyRef.current
       const isStillCurrent = (): boolean => activeKeyRef.current === originKey
+      const reportToBanner = options?.reportToBanner === true
       busyCountRef.current += 1
       setBusyAction(true)
-      setErrorMsg(null)
+      if (reportToBanner) setErrorMsg(null)
       try {
         await fn(isStillCurrent)
         if (successToast && isStillCurrent()) onToast(successToast)
@@ -422,7 +423,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           if (options?.onError?.(err) === true) return false
           const rawMsg = err instanceof Error ? err.message : String(err)
           const friendly = humanizeInplaceLockedError(rawMsg, { concise: true })
-          setErrorMsg(friendly)
+          if (reportToBanner) setErrorMsg(friendly)
           onToast(friendly === rawMsg ? `操作失败：${friendly}` : friendly)
         }
         return false

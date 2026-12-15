@@ -145,26 +145,32 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
           <div style={{ fontSize: 12, fontWeight: 600 }}>
             {prop.applyAction === 'append_memory'
               ? '确认采纳并写入记忆'
-              : prop.scope.kind !== 'project' && draftState.selectedIds.size > 0
-                ? `确认并执行 ${draftState.selectedIds.size} 条公开写回草稿`
-                : '拍板派发隔离 Worktree 任务'}
+              : prop.applyAction === 'upsert_flow'
+                ? '确认采纳并创建自动化流程'
+                : prop.scope.kind !== 'project' && draftState.selectedIds.size > 0
+                  ? `确认并执行 ${draftState.selectedIds.size} 条公开写回草稿`
+                  : prop.scope.kind === 'device'
+                    ? '拍板派发设备级隔离 Worktree 任务'
+                    : '拍板派发隔离 Worktree 任务'}
           </div>
           <div className={styles.actionRow}>
-            <select
-              aria-label="选择执行引擎"
-              className={styles.selectSm}
-              value={engine}
-              disabled={busy}
-              onChange={e =>
-                setPropEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
-              }
-            >
-              {ENGINES.map(eng => (
-                <option key={eng} value={eng}>
-                  执行引擎：{KIND_LABEL[eng] ?? eng}
-                </option>
-              ))}
-            </select>
+            {prop.applyAction !== 'append_memory' && prop.applyAction !== 'upsert_flow' ? (
+              <select
+                aria-label="选择执行引擎"
+                className={styles.selectSm}
+                value={engine}
+                disabled={busy}
+                onChange={e =>
+                  setPropEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
+                }
+              >
+                {ENGINES.map(eng => (
+                  <option key={eng} value={eng}>
+                    执行引擎：{KIND_LABEL[eng] ?? eng}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <input
               aria-label="补充约束或驳回原因"
               className={styles.inputSm}
@@ -202,7 +208,7 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
                   const userNote = propNotes[prop.id]?.trim()
                   const draftPayload = draftState.buildApproveDraftPayload()
                   await props.onApproveProposal(prop.id, {
-                    engine,
+                    ...(prop.applyAction !== 'append_memory' ? { engine } : {}),
                     ...(userNote ? { userNote } : {}),
                     ...draftPayload,
                   })
@@ -215,7 +221,11 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
                 ? prop.scope.kind !== 'project' && prop.applyAction !== 'append_memory'
                   ? `确认写回（${draftState.selectedIds.size} 条草稿）`
                   : `确认派发并写回（${draftState.selectedIds.size}）`
-                : '确认派发执行'}
+                : prop.applyAction === 'append_memory'
+                  ? '确认写入记忆'
+                  : prop.applyAction === 'upsert_flow'
+                    ? '一键创建流程'
+                    : '确认派发执行'}
             </button>
           </div>
         </div>

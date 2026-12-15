@@ -117,19 +117,21 @@ function ProposalCardItem(props: {
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
           {!isCompact || expanded ? (
             <>
-              <select
-                aria-label="选择执行引擎"
-                className={styles.select}
-                value={selectedEngine}
-                disabled={busy}
-                onChange={e => props.onEngineChange(e.target.value as EngineName)}
-              >
-                {ENGINES.map(eng => (
-                  <option key={eng} value={eng}>
-                    引擎: {eng}
-                  </option>
-                ))}
-              </select>
+              {prop.applyAction !== 'append_memory' && prop.applyAction !== 'upsert_flow' ? (
+                <select
+                  aria-label="选择执行引擎"
+                  className={styles.select}
+                  value={selectedEngine}
+                  disabled={busy}
+                  onChange={e => props.onEngineChange(e.target.value as EngineName)}
+                >
+                  {ENGINES.map(eng => (
+                    <option key={eng} value={eng}>
+                      引擎: {eng}
+                    </option>
+                  ))}
+                </select>
+              ) : null}
               <input
                 aria-label="补充约束或驳回原因"
                 className={styles.select}
@@ -149,7 +151,9 @@ function ProposalCardItem(props: {
               const trimmed = note.trim()
               const draftPayload = draftState.buildApproveDraftPayload()
               void props.onApprove({
-                engine: selectedEngine,
+                ...(prop.applyAction !== 'append_memory' && prop.applyAction !== 'upsert_flow'
+                  ? { engine: selectedEngine }
+                  : {}),
                 ...(trimmed ? { userNote: trimmed } : {}),
                 ...draftPayload,
               })
@@ -158,7 +162,7 @@ function ProposalCardItem(props: {
             {draftState.selectedIds.size > 0
               ? `确认派发并写回（${draftState.selectedIds.size}）`
               : prop.applyAction === 'append_memory'
-                ? '一键采纳到记忆'
+                ? '确认写入记忆'
                 : prop.applyAction === 'upsert_flow'
                   ? '一键创建流程'
                   : '确认派发执行'}
@@ -180,6 +184,10 @@ function ProposalCardItem(props: {
         </div>
       ) : prop.dispatchedTaskChatId ? (
         <div className={styles.muted}>已派发隔离任务：{prop.dispatchedTaskChatId}</div>
+      ) : prop.adoptedAt ? (
+        <div className={styles.muted}>
+          {prop.applyAction === 'upsert_flow' ? '已采纳并创建流程' : '已采纳并写入长期记忆'}
+        </div>
       ) : prop.rejectedReason ? (
         <div className={styles.muted}>驳回原因：{prop.rejectedReason}</div>
       ) : null}

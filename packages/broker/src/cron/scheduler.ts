@@ -13,6 +13,7 @@ import {
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
+import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -509,9 +510,11 @@ export class CronScheduler implements HostCronBridge {
             ? selectTopRoiProposals(scoutRes.proposals, 3)
             : scoutRes.proposals.slice(0, 50)
         for (const item of candidates) {
-          const created = targetHostAgent.createProposal(
-            toCreateProposalInput(job, scoutRes.scoutChatId, item),
+          const proposalInput = toCreateProposalInput(job, scoutRes.scoutChatId, item)
+          proposalInput.scope = await resolveProposalScopeForCreation(
+            this.options.brokerRoot, proposalInput.scope, item.evidenceRefs, this.options.isManagedProject,
           )
+          const created = targetHostAgent.createProposal(proposalInput)
           if (created !== null) createdProposalIds.push(created.id)
         }
       }
