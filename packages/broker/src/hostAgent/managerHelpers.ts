@@ -16,6 +16,7 @@ import {
   type HostAgentSummary,
   type HostAgentTurnState,
   type HostProposal,
+  type ScenarioFlowUpsertInput,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -73,6 +74,7 @@ export interface ManagerHelperDeps {
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
   getProxyEnv?: () => Promise<Record<string, string>>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }
@@ -240,6 +242,40 @@ export async function approveDeviceProposal(
       refId: updated.id,
       line: `已采纳提案「${updated.title}」并安全写入 memory.md`,
       ...(updated.scope.kind === 'project' ? { projectPath: updated.scope.projectPath } : {}),
+    })
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+      type: 'proposals_changed',
+      proposals: deps.proposals.list(DEVICE_HOST_ID),
+    })
+    await deps.broadcastDeviceState()
+    return { proposal: updated }
+  }
+
+  if (reserved.applyAction === 'upsert_flow') {
+    if (reserved.draftFlow === undefined || deps.upsertFlow === undefined) {
+      await deps.runWithProposalLock(async () => {
+        deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
+      })
+      throw new Error(`提案 ${reserved.id} 缺少 Flow 草案或当前节点未启用 Scenario Flow 服务`)
+    }
+    try {
+      await deps.upsertFlow(reserved.targetBotId, reserved.draftFlow)
+    } catch (error) {
+      await deps.runWithProposalLock(async () => {
+        deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
+      })
+      throw error
+    }
+    const nowIso = deps.now().toISOString()
+    const updated = await deps.runWithProposalLock(async () =>
+      deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote),
+    )
+    if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
+    deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+      at: nowIso,
+      kind: 'proposal',
+      refId: updated.id,
+      line: `已采纳提案「${updated.title}」并自动创建 Scenario Flow「${reserved.draftFlow.name}」`,
     })
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
       type: 'proposals_changed',

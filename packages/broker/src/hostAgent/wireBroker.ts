@@ -10,6 +10,7 @@ import {
   projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
@@ -55,6 +56,7 @@ export interface CreateBrokerHostAgentInput {
   listActiveScenarioBotIds?: () => ReadonlySet<string>
   getMissionService?: () => MissionService | null
   onIdleReview?: () => void | Promise<void>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   logger: Logger
 }
 
@@ -137,6 +139,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       void cronRef?.triggerByEvent(event, scope)
     },
     ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),
+    ...(input.upsertFlow !== undefined ? { upsertFlow: input.upsertFlow } : {}),
     logger: input.logger,
   })
 

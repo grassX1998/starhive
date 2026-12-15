@@ -12,6 +12,7 @@ import {
   type ProposalApplyAction,
   type ProposalSeverity,
   type ProposalStatus,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -52,6 +53,8 @@ export interface CreateProposalInput {
   occurrenceCount?: number
   evidenceRefs?: string[]
   applyAction?: ProposalApplyAction
+  draftFlow?: ScenarioFlowUpsertInput
+  targetBotId?: string
   trustTier?: FlowTrustTier
   taintSources?: string[]
   stagingDrafts?: FlowStagingDraft[]
@@ -262,6 +265,8 @@ export class ProposalStore {
       occurrenceCount: initialCount,
       ...(initialRefs !== undefined ? { evidenceRefs: initialRefs } : {}),
       ...(input.applyAction !== undefined ? { applyAction: input.applyAction } : {}),
+      ...(input.draftFlow !== undefined ? { draftFlow: input.draftFlow } : {}),
+      ...(input.targetBotId !== undefined ? { targetBotId: input.targetBotId } : {}),
       ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0
         ? { taintSources: input.taintSources.slice(0, 50) }

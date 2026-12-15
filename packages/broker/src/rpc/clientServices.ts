@@ -628,6 +628,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
     hostBotId: hostBotIdForDevice(credentials.deviceId), listActiveScenarioBotIds: () => botManagerRef?.listActiveScenarioBotIds() ?? new Set<string>(),
     onIdleReview: () => botManagerRef?.runDeviceHostSessionReview().catch(err => logger.warn(`host idle sessionReview failed: ${String(err)}`)),
+    upsertFlow: (botId, flow) => botManagerRef !== null ? botManagerRef.upsertFlowForProposal(botId, flow) : Promise.reject(new Error('Scenario Flow 服务未就绪')),
   })
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null
   hostAgentRef = hostAgent

@@ -40,6 +40,8 @@ export interface ChatHostInstanceRecord {
   instance: string
   startedAt: string
   endedAt?: string
+  /** 退出原因（如 hot_update / broker_updating / crash / shutdown），用于区分计划内热更新与异常重启。 */
+  exitReason?: string
 }
 
 /**
