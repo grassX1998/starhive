@@ -1,6 +1,8 @@
 import {
+  TASK_REOPEN_RECYCLE_POLICIES,
   type HostAgentScope,
   type ProposalStatus,
+  type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
 
 import {
@@ -376,6 +378,50 @@ export function buildHostControlTools(
           text: JSON.stringify(res, null, 2),
           ...(res.ok ? {} : { isError: true }),
         }
+      },
+    })
+  }
+
+  if (backend.reopenTask !== undefined) {
+    tools.push({
+      name: 'reopen_task',
+      description: '恢复已归档且工作区完整的原地任务（explore / plan / inplace）继续对话，默认将自动回收策略切为 manual。',
+      inputSchema: {
+        type: 'object',
+        required: ['chatId'],
+        properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          chatId: { type: 'string' },
+          recyclePolicy: {
+            type: 'string',
+            enum: [...TASK_REOPEN_RECYCLE_POLICIES],
+            description: '恢复后的自动回收策略（默认 manual）',
+          },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'safe_mutation',
+      allowInEventTurn: false,
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
+          return {
+            text: '权限拒绝：当前正处于跨设备被委托执行上下文中，禁止再次发起跨设备写操作（防环保护）',
+            isError: true,
+          }
+        }
+        const chatId = asString(input.chatId)
+        if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
+        const rawPolicy = asString(input.recyclePolicy)
+        const recyclePolicy: TaskReopenRecyclePolicy | undefined =
+          rawPolicy === 'manual' || rawPolicy === 'on_idle_grace' ? rawPolicy : undefined
+        const res = await backend.reopenTask!({
+          chatId,
+          scope,
+          ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
+          ...(deviceId !== undefined ? { deviceId } : {}),
+        })
+        return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     })
   }

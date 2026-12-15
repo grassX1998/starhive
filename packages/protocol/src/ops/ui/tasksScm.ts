@@ -53,6 +53,8 @@ import {
   taskCreateResponseSchema,
   taskPromoteWorkspaceBodySchema,
   taskPromoteWorkspaceResponseSchema,
+  taskReopenBodySchema,
+  taskReopenResponseSchema,
   taskSetIntentBodySchema,
   taskSetIntentResponseSchema,
   taskSetRecyclePolicyBodySchema,
@@ -92,6 +94,7 @@ export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
 
 export const uiTaskCancelSetupBodySchema = withDeviceId(taskCancelSetupBodySchema)
 export const uiTaskArchiveBodySchema = withDeviceIdChat(taskArchiveBodySchema)
+export const uiTaskReopenBodySchema = withDeviceIdChat(taskReopenBodySchema)
 export const uiTaskSetIntentBodySchema = withDeviceIdChat(taskSetIntentBodySchema)
 export const uiTaskSetRecyclePolicyBodySchema = withDeviceIdChat(taskSetRecyclePolicyBodySchema)
 export const uiTaskPromoteWorkspaceBodySchema = withDeviceIdChat(taskPromoteWorkspaceBodySchema)
@@ -187,6 +190,12 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskArchiveBodySchema,
     response: taskArchiveResponseSchema,
+  },
+  'task.reopen': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskReopenBodySchema,
+    response: taskReopenResponseSchema,
   },
   'task.setIntent': {
     kind: 'req',
