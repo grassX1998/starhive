@@ -462,4 +462,176 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
     )
     expect(screen.queryByTestId('local-merge-open-btn')).toBeNull()
   })
+
+  it('TaskContextBar 展示自动归档倒计时与「保持活跃」锁定防回收，以及 PR关闭/滞留>24h 提醒', async () => {
+    const setTaskRecyclePolicy = vi.fn(async () => ({
+      chatId: 'task-auto-1',
+      previousRecyclePolicy: 'on_idle_grace' as const,
+      recyclePolicy: 'manual' as const,
+    }))
+    const onRequestArchive = vi.fn()
+    const onNotice = vi.fn()
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc',
+      })),
+      setTaskRecyclePolicy,
+    } as unknown as UiConnection
+
+    const opsChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      taskIntent: 'ops',
+      recyclePolicy: 'on_idle_grace',
+      autoRecycleAt: new Date(Date.now() + 7 * 60_000).toISOString(),
+    }
+    const { rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={opsChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+
+    expect(screen.getByTestId('task-auto-recycle-countdown').textContent).toContain('已完成 · 将在 7 分钟后自动归档')
+    fireEvent.click(screen.getByTestId('task-recycle-now-btn'))
+    expect(onRequestArchive).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('task-keep-active-btn'))
+    await waitFor(() =>
+      expect(setTaskRecyclePolicy).toHaveBeenCalledWith('dev-1', {
+        chatId: 'task-auto-1',
+        recyclePolicy: 'manual',
+      }),
+    )
+    expect(screen.queryByTestId('task-auto-recycle-countdown')).toBeNull()
+    expect(screen.getByTestId('task-recycle-locked-badge').textContent).toContain('已锁定防回收')
+
+    // PR 已关闭未合并提示
+    const closedPrChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/repo',
+        branch: 'task/a1',
+        baseBranch: 'main',
+        pr: {
+          number: 99,
+          title: 'Closed PR',
+          url: 'https://example.com/pr/99',
+          state: 'closed',
+          draft: false,
+          hasConflicts: false,
+          autoMergeEnabled: false,
+        },
+        ci: { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: false,
+        syncedAt: '2026-12-15T00:00:00.000Z',
+      },
+    }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={closedPrChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-pr-closed-badge').textContent).toContain('PR已关闭 · 待确认回收')
+
+    // 滞留 >24h 提示
+    const stalledChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      taskIntent: 'explore',
+      recyclePolicy: 'on_idle_grace',
+      recycleStalled: true,
+    }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={stalledChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-recycle-stalled-badge').textContent).toContain('已滞留 >24h · 需手动处理/归档')
+  })
+
+  it('HostControlPanel 展示滞留>24h、PR已关闭提醒与默认折叠的「最近自动回收」回溯入口', () => {
+    const onInspectArchivedTask = vi.fn()
+    const onArchiveTask = vi.fn()
+    render(
+      <HostControlPanel
+        tasks={[
+          {
+            chatId: 't-stalled',
+            title: '滞留只读调研',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            taskIntent: 'explore',
+            recycleStalled: true,
+            recycleBlockedReason: 'dirty_files',
+            updatedAt: '2026-12-14T00:00:00.000Z',
+          },
+          {
+            chatId: 't-closed-pr',
+            title: '已关闭PR任务',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            prNumber: 42,
+            prState: 'closed',
+            updatedAt: '2026-12-15T00:00:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        proposals={[]}
+        recentAutoArchived={[
+          {
+            chatId: 't-auto-1',
+            title: '磁盘巡检任务',
+            projectPath: '/repo/demo',
+            archivedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+            summary: '设备运维完成，自动安全归档',
+            taskIntent: 'ops',
+          },
+        ]}
+        activeCanvasId=""
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onArchiveTask={onArchiveTask}
+        onInspectArchivedTask={onInspectArchivedTask}
+      />,
+    )
+
+    expect(screen.getByTestId('host-control-task-stalled-t-stalled').textContent).toContain('已滞留 >24h · 需手动处理/归档')
+    expect(screen.getByTestId('host-control-task-pr-closed-t-closed-pr').textContent).toContain('PR已关闭 · 待确认回收')
+
+    // 最近自动回收默认折叠，不计入活跃任务数（活跃任务仅 2 个）
+    expect(screen.getByText('活跃任务（2）')).toBeTruthy()
+    expect(screen.queryByTestId('recent-auto-archived-list')).toBeNull()
+    fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
+    expect(screen.getByTestId('recent-auto-archived-list')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('recent-auto-archived-item-t-auto-1'))
+    expect(onInspectArchivedTask).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 't-auto-1', title: '磁盘巡检任务' }),
+    )
+  })
 })

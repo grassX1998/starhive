@@ -187,7 +187,13 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
         listSummaryCache.set(meta.chatId, cached)
       }
       const hostAlive = runtimes.get(meta.chatId)?.connected ?? false
-      entries.push(buildSummaryFromCached(meta, cached, hostAlive))
+      const autoRecycleAt = ctx.getTaskAutoRecycleAt?.(meta.chatId)
+      entries.push(
+        buildSummaryFromCached(meta, cached, hostAlive, {
+          ...(autoRecycleAt !== undefined ? { autoRecycleAt } : {}),
+          nowMs: ctx.now().getTime(),
+        }),
+      )
     }
     entries.sort((left, right) => {
       if (left.updatedAt === right.updatedAt) return left.chatId.localeCompare(right.chatId)

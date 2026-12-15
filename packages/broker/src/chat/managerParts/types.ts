@@ -10,6 +10,7 @@ import type {
   NodeDeliveryDefaults,
   ProjectDeliveryDefaults,
   SubtaskNodeOp,
+  TaskRecyclePolicy,
   TaskRemoteStatus,
   TaskWorkspaceMode,
   UsageLedgerRecord,
@@ -125,6 +126,10 @@ export interface ChatManagerOptions {
   onChatClosed?: (chatId: string) => void
   /** 对话/任务归档完成回调（用于驱动 archived 触发器与 MissionRunner）。 */
   onChatArchived?: (chatId: string) => void
+  /** 任务自动回收策略变更回调（用于实时取消或重新挂起 TaskAutoRecycler 定时器）。 */
+  onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  /** 查询指定任务当前挂起的自动归档预计时间（ISO8601），供 ChatSummary 透出倒计时。 */
+  getTaskAutoRecycleAt?: (chatId: string) => string | undefined
 }
 
 export interface SendSystemPromptInput {
@@ -250,6 +255,8 @@ export interface ChatManagerOpsContext {
   onUserChatSend?: (chatId: string) => void
   onChatClosed?: (chatId: string) => void
   onChatArchived?: (chatId: string) => void
+  onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  getTaskAutoRecycleAt?: (chatId: string) => string | undefined
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>

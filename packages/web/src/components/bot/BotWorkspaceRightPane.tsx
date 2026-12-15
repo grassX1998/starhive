@@ -3,7 +3,7 @@ import {
   filterBotOwnedSubtasks, inferBotKindFromId, isTargetInBotScope, listActiveScenarioBotIdsFromBots,
   type BotDefinition, type BotScopedSubtasks, type BotTagsRecord, type CronJob,
   type CronJobUpsertInput, type CronRunRecord, type DeviceSummary,
-  type HostAgentReplyContext, type HostAgentStateBoard,
+  type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentStateBoard,
   type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
   type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
   type TaskTriggerRecord,
@@ -59,6 +59,7 @@ export interface BotWorkspaceRightPaneProps {
   onToggleTree: () => void
   onShowTree: () => void
   subtasks: BotScopedSubtasks
+  recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   proposals?: readonly HostProposal[]
   crons: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
@@ -77,6 +78,7 @@ export interface BotWorkspaceRightPaneProps {
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onInspectTask?: (chatId: string) => void
+  onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
   onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
@@ -256,6 +258,8 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 onPreviewTask={handleOpenTaskById}
                 onEnterTask={props.onEnterTask}
                 {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
+                {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
+                {...(props.onInspectArchivedTask !== undefined ? { onInspectArchivedTask: props.onInspectArchivedTask } : {})}
                 {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
                 {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
                 {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}

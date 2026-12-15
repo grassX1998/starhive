@@ -1,4 +1,5 @@
 import type {
+  HostAgentAutoArchivedTask,
   HostAgentPendingDecision,
   HostAgentReplyContext,
   HostAgentTaskConfirmation,
@@ -14,12 +15,15 @@ import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import styles from './HostWorkspace.module.css'
 import { ProposalTrustMeta } from './ProposalStagingDrafts'
+import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
   compareTaskUrgency,
   countHostTasks,
   hasActivePrCiFailure,
   isTaskDeliveryActive,
   isTaskMerged,
+  isTaskPrClosedUnmerged,
+  isTaskRecycleStalled,
   matchesTaskFilter,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
@@ -50,15 +54,12 @@ export interface HostControlPanelProps {
   onPreviewTask: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
-  onArchiveMergedTasks?: (
-    tasks: readonly HostAgentTaskDigest[],
-    onProgress?: (progress: BatchArchiveProgress) => void,
-  ) => void | Promise<void>
+  onArchiveMergedTasks?: (tasks: readonly HostAgentTaskDigest[], onProgress?: (progress: BatchArchiveProgress) => void) => void | Promise<void>
   onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
   onInspectProposal?: (proposalId: string) => void
-  showProposals?: boolean
-  emptyTasksText?: string
-  footer?: ReactNode
+  recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
+  onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
+  showProposals?: boolean; emptyTasksText?: string; footer?: ReactNode
 }
 
 function normalizePath(p: string): string {
@@ -86,14 +87,10 @@ function primaryPillClass(t: HostAgentTaskDigest, status: HostTaskPrimaryStatus)
 
 function secondaryCiPillClass(tone: SecondaryCiTone): string {
   switch (tone) {
-    case 'err':
-      return `${styles.pill} ${styles.pillErr}`
-    case 'run':
-      return `${styles.pill} ${styles.pillRun}`
-    case 'ok':
-      return `${styles.pill} ${styles.pillOk}`
-    case 'neutral':
-      return styles.pill ?? ''
+    case 'err': return `${styles.pill} ${styles.pillErr}`
+    case 'run': return `${styles.pill} ${styles.pillRun}`
+    case 'ok': return `${styles.pill} ${styles.pillOk}`
+    case 'neutral': return styles.pill ?? ''
   }
 }
 
@@ -188,6 +185,11 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     }
     return map
   }, [props.decisions])
+
+  const filteredAutoArchived = useMemo(() => {
+    const list = props.recentAutoArchived ?? []
+    return normFocus === null ? list : list.filter(item => normalizePath(item.projectPath) === normFocus)
+  }, [props.recentAutoArchived, normFocus])
 
   const projectOptions = useMemo(() => {
     const set = new Set<string>()
@@ -331,7 +333,9 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const decKey = decisionKeyByChat.get(task.chatId)
                 const selected = props.activeCanvasId === `task:${task.chatId}`
                 const projName = basename(task.projectPath)
-                const canArchive = isTaskMerged(task)
+                const prClosedUnmerged = isTaskPrClosedUnmerged(task)
+                const recycleStalled = isTaskRecycleStalled(task)
+                const canArchive = isTaskMerged(task) || prClosedUnmerged || recycleStalled
                 return (
                   <div
                     key={task.chatId}
@@ -427,12 +431,13 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </span>
                       ) : null}
                       {ciBadge !== null ? (
-                        <span
-                          data-testid={`host-control-task-ci-${task.chatId}`}
-                          className={secondaryCiPillClass(ciBadge.tone)}
-                        >
-                          {ciBadge.label}
-                        </span>
+                        <span data-testid={`host-control-task-ci-${task.chatId}`} className={secondaryCiPillClass(ciBadge.tone)}>{ciBadge.label}</span>
+                      ) : null}
+                      {prClosedUnmerged ? (
+                        <span data-testid={`host-control-task-pr-closed-${task.chatId}`} className={`${styles.pill} ${styles.pillWarn}`}>PR已关闭 · 待确认回收</span>
+                      ) : null}
+                      {recycleStalled ? (
+                        <span data-testid={`host-control-task-stalled-${task.chatId}`} className={`${styles.pill} ${styles.pillWarn}`} title={task.recycleBlockedReason ?? '因安全边界被熔断跳过回收超过 24 小时'}>已滞留 &gt;24h · 需手动处理/归档</span>
                       ) : null}
                     </div>
 
@@ -620,6 +625,17 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
               </div>
             )}
           </div>
+        ) : null}
+
+        {filteredAutoArchived.length > 0 ? (
+          <RecentAutoArchivedSection
+            items={filteredAutoArchived}
+            onInspect={item =>
+              props.onInspectArchivedTask !== undefined
+                ? props.onInspectArchivedTask(item)
+                : props.onPreviewTask(item.chatId)
+            }
+          />
         ) : null}
 
         {props.footer ?? null}

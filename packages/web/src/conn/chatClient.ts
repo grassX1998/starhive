@@ -273,6 +273,13 @@ export class ChatRpcClient {
     return this.host.request('task.setIntent', { deviceId, ...body })
   }
 
+  async setTaskRecyclePolicy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setRecyclePolicy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setRecyclePolicy'>> {
+    return this.host.request('task.setRecyclePolicy', { deviceId, ...body })
+  }
+
   async archiveTask(
     deviceId: string,
     chatId: string,

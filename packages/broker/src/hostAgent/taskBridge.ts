@@ -26,8 +26,10 @@ import {
   hostIdForScope,
   normalizeProjectPath,
   safeSliceChars,
+  type ArchiveDigestRecord,
 } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
+import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import { buildApprovedProposalTaskInput } from './proposalDispatch.js'
 import {
@@ -55,6 +57,9 @@ export interface HostTaskBridgeDeps {
   checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event', actorDeviceId?: string) => { allowed: boolean; reason?: string }
   botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   sharedBoardCache?: SharedStateBoardCache
+  getAutoRecycleAt?: (chatId: string) => string | undefined
+  getRecycleBlockedReason?: (chatId: string) => string | undefined
+  readArchiveDigests?: () => readonly ArchiveDigestRecord[]
   now?: () => Date
 }
 
@@ -174,24 +179,12 @@ export class HostTaskBridge {
 
       pendingDecisions.push(...taskDecisions)
       const chatMgr = this.deps.getChat()
-      const hostAlive =
-        chatMgr !== null && chatMgr.isHostAlive !== undefined
-          ? chatMgr.isHostAlive(meta.chatId)
-          : true
-      const bgCounts =
-        state !== null && hostAlive && meta.closedAt === undefined
-          ? countRunningTasks(state.runningTools, state.turnState)
-          : { runningSubagents: 0, runningBgTasks: 0 }
+      const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
+      const bgCounts = state !== null && hostAlive && meta.closedAt === undefined ? countRunningTasks(state.runningTools, state.turnState) : { runningSubagents: 0, runningBgTasks: 0 }
       const pr = remote?.pr
       const effectiveDelivery = delivery ?? remote?.delivery ?? null
-      const autoMerge =
-        effectiveDelivery !== null
-          ? effectiveDelivery.policy.autoMerge
-          : pr?.autoMergeEnabled === true
-      const prCiState =
-        pr !== undefined && remote !== null && remote.ci.state !== 'none'
-          ? remote.ci.state
-          : undefined
+      const autoMerge = effectiveDelivery !== null ? effectiveDelivery.policy.autoMerge : pr?.autoMergeEnabled === true
+      const prCiState = pr !== undefined && remote !== null && remote.ci.state !== 'none' ? remote.ci.state : undefined
 
       const liveProjVcs = projectVcsMap.get(proj)
       let effectiveVcsKind = meta.workspace?.vcsKind
@@ -211,6 +204,10 @@ export class HostTaskBridge {
         })
       }
 
+      const isRunningNow = (state?.turnState ?? 'idle') === 'running' || bgCounts.runningSubagents > 0 || bgCounts.runningBgTasks > 0
+      const autoRecycleAt = this.deps.getAutoRecycleAt?.(meta.chatId)
+      const recycleBlockedReason = this.deps.getRecycleBlockedReason?.(meta.chatId)
+      const recycleStalled = pr === undefined && isRecycleStalledTaskMeta(meta, this.now().getTime(), isRunningNow)
       activeTasks.push({
         chatId: meta.chatId,
         title: safeSliceChars(meta.title ?? meta.chatId, 200),
@@ -238,6 +235,9 @@ export class HostTaskBridge {
         ...(meta.taskKind !== undefined ? { taskKind: meta.taskKind } : {}),
         ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
         ...(meta.recyclePolicy !== undefined ? { recyclePolicy: meta.recyclePolicy } : {}),
+        ...(autoRecycleAt !== undefined ? { autoRecycleAt } : {}),
+        ...(recycleStalled ? { recycleStalled: true } : {}),
+        ...(recycleBlockedReason !== undefined ? { recycleBlockedReason: safeSliceChars(recycleBlockedReason, 200) } : {}),
         deliveryMode: deriveTaskDeliveryMode({
           ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
           workspaceMode: meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace'),
@@ -309,11 +309,13 @@ export class HostTaskBridge {
     }
 
     const activeTriggersCount = this.deps.countActiveTriggers?.()
+      const recentAutoArchived = this.deps.readArchiveDigests !== undefined ? buildRecentAutoArchivedTasks({ digests: this.deps.readArchiveDigests(), metas, nowMs: this.now().getTime(), ...(effectiveFilter !== undefined ? { projectPathFilter: effectiveFilter } : {}) }) : []
     return {
       generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
       pendingTaskConfirmations: filteredConfirmations.slice(0, 200), pendingProposalsCount, enabledCronsCount,
       ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
+      ...(recentAutoArchived.length > 0 ? { recentAutoArchived } : {}),
     }
   }
 
@@ -348,6 +350,8 @@ export class HostTaskBridge {
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
       ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
+      ...(meta.recyclePolicy !== undefined ? { recyclePolicy: meta.recyclePolicy } : {}),
+      ...(this.deps.getAutoRecycleAt?.(meta.chatId) !== undefined ? { autoRecycleAt: this.deps.getAutoRecycleAt(meta.chatId) } : {}),
       archived: meta.archived === true, closedAt: meta.closedAt,
     }
   }

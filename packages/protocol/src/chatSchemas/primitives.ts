@@ -534,6 +534,10 @@ const chatSummaryObjectSchema = z
     taskIntent: taskIntentSchema.optional(),
     /** 任务回收策略（on_merged | on_idle_grace | on_stage_done | manual）。 */
     recyclePolicy: taskRecyclePolicySchema.optional(),
+    /** 处于自动归档倒计时时的预计回收时间（ISO8601）。 */
+    autoRecycleAt: timestampSchema.optional(),
+    /** 操作/只读类任务因安全边界被熔断跳过回收超过 24 小时。 */
+    recycleStalled: z.boolean().optional(),
     /** 任务有效交付模式（pr | local-merge | none；非 execute 一律为 none）。 */
     deliveryMode: taskDeliveryModeSchema.optional(),
     /** 长程编排任务轻量进度摘要（仅 taskKind === 'orchestrator' 时存在）。 */

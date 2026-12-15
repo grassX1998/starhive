@@ -49,6 +49,8 @@ import {
   taskCreateResponseSchema,
   taskSetIntentBodySchema,
   taskSetIntentResponseSchema,
+  taskSetRecyclePolicyBodySchema,
+  taskSetRecyclePolicyResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
 import {
@@ -85,6 +87,7 @@ export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
 export const uiTaskCancelSetupBodySchema = withDeviceId(taskCancelSetupBodySchema)
 export const uiTaskArchiveBodySchema = withDeviceIdChat(taskArchiveBodySchema)
 export const uiTaskSetIntentBodySchema = withDeviceIdChat(taskSetIntentBodySchema)
+export const uiTaskSetRecyclePolicyBodySchema = withDeviceIdChat(taskSetRecyclePolicyBodySchema)
 export const uiTaskSetupProgressBodySchema = withDeviceId(taskSetupProgressBodySchema)
 export const uiTaskRefreshRemoteBodySchema = withDeviceId(taskRefreshRemoteBodySchema)
 export const uiTaskFailedCheckLogBodySchema = withDeviceId(taskFailedCheckLogBodySchema)
@@ -181,6 +184,12 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskSetIntentBodySchema,
     response: taskSetIntentResponseSchema,
+  },
+  'task.setRecyclePolicy': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskSetRecyclePolicyBodySchema,
+    response: taskSetRecyclePolicyResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

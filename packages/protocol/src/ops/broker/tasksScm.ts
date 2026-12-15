@@ -63,6 +63,8 @@ import {
   taskCreateResponseSchema,
   taskSetIntentBodySchema,
   taskSetIntentResponseSchema,
+  taskSetRecyclePolicyBodySchema,
+  taskSetRecyclePolicyResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
 import {
@@ -159,6 +161,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskSetIntentBodySchema,
     response: taskSetIntentResponseSchema,
+  },
+  'task.setRecyclePolicy': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskSetRecyclePolicyBodySchema,
+    response: taskSetRecyclePolicyResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

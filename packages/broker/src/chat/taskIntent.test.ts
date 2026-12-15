@@ -11,7 +11,7 @@ import {
 } from '../hostAgent/taskBridgeHelpers.js'
 import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { ensureChatDir, readChatMeta, writeChatMeta, type ChatMeta } from './log.js'
-import { handleTaskSetIntentOp } from './managerParts/taskIntentOps.js'
+import { handleTaskSetIntentOp, handleTaskSetRecyclePolicyOp } from './managerParts/taskIntentOps.js'
 import type { ChatManagerOpsContext } from './managerParts/types.js'
 
 const tempDirs: string[] = []
@@ -240,5 +240,23 @@ describe('task.setIntent hot-switch & host tools', () => {
     }
     expect(deriveProjectDeliveryMode('git-local', false, 'worktree', 'ops')).toBe('none')
     expect(deriveProjectDeliveryMode('git-local', false, 'worktree', 'execute')).toBe('local-merge')
+  })
+
+  it('updates recyclePolicy to manual via task.setRecyclePolicy without waking LLM', async () => {
+    const fx = await makeOpsCtx({ taskIntent: 'explore' })
+    const onTaskRecyclePolicyChanged = vi.fn()
+    fx.ctx.onTaskRecyclePolicyChanged = onTaskRecyclePolicyChanged
+
+    const res = await handleTaskSetRecyclePolicyOp(fx.ctx, {
+      chatId: fx.chatId,
+      recyclePolicy: 'manual',
+    })
+    expect(res).toEqual({
+      chatId: fx.chatId,
+      recyclePolicy: 'manual',
+    })
+    expect((await readChatMeta(fx.root, fx.chatId))?.recyclePolicy).toBe('manual')
+    expect(onTaskRecyclePolicyChanged).toHaveBeenCalledWith(fx.chatId, 'manual')
+    expect(fx.sentPayloads).toHaveLength(0)
   })
 })
