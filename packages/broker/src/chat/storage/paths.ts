@@ -14,8 +14,10 @@ import type {
   LinkedSubtaskRef,
   ParentTaskLink,
   TaskDeliveryOverride,
+  TaskIntent,
   TaskKind,
   TaskOrchestratorRef,
+  TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
@@ -36,10 +38,17 @@ export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approva
 export type ChatApprovalResponseEvent = Extract<ChatStreamEvent, { type: 'approval_res' }>
 export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'question_req' }>
 
+/** 子任务完成/合入时的控制面 Bot 唤醒策略。 */
+export type TaskNotifyPolicy = 'terminal' | 'every_turn' | 'silent'
+
+export type ChatHostPlannedExitReason = 'version_recycle' | 'proxy_recycle' | 'graceful_close'
+
 export interface ChatHostInstanceRecord {
   instance: string
   startedAt: string
   endedAt?: string
+  /** 退出原因（如 version_recycle / proxy_recycle / graceful_close / hot_update / broker_updating），用于区分计划内重启与异常重启。 */
+  exitReason?: string
 }
 
 /**
@@ -103,6 +112,12 @@ export interface ChatMeta {
   cronActionMode?: 'proposal' | 'report_only' | 'task'
   /** 单任务级 PR 交付策略覆写（优先于项目级 ProjectDeliveryDefaults）。 */
   deliveryOverride?: TaskDeliveryOverride
+  /** 控制面 Bot 唤醒汇报策略：terminal（默认）| every_turn（每轮完成唤醒）| silent（静默）。 */
+  notifyOn?: TaskNotifyPolicy
+  /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
+  triggerOrigin?: TaskTriggerOrigin
+  /** 任务意图阶段（execute | plan | explore，缺省 execute；与交付策略正交解耦）。 */
+  taskIntent?: TaskIntent
 }
 
 export interface LoggedChatEvent {

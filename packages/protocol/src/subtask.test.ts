@@ -8,9 +8,6 @@ import {
   hasSubtasksV1,
   isSubtaskSummary,
   isSubtasksV1OnlyOp,
-  projectChatSummaryToV2,
-  projectChatSummaryWithoutSubtasks,
-  projectChatSummaryWithoutTasks,
   renderSystemSkillBrief,
   subtaskArchiveBodySchema,
   subtaskArchiveResponseSchema,
@@ -153,18 +150,6 @@ describe('subtasks.v1 protocol', () => {
     }
     expect(chatSummarySchema.safeParse(child).success).toBe(true)
     expect(isSubtaskSummary(child)).toBe(true)
-
-    const withoutSubtasks = projectChatSummaryWithoutSubtasks(child)
-    expect(withoutSubtasks.parentTask).toBeUndefined()
-    expect(withoutSubtasks.kind).toBe('task')
-
-    const withoutTasks = projectChatSummaryWithoutTasks(parent)
-    expect(withoutTasks.subtasks).toBeUndefined()
-    expect(withoutTasks.kind).toBeUndefined()
-
-    const v2 = projectChatSummaryToV2(child)
-    expect(v2.parentTask).toBeUndefined()
-    expect(v2.subtasks).toBeUndefined()
   })
 
   it('blocks cyclic project dispatch and excessive nesting depth without central DB', () => {

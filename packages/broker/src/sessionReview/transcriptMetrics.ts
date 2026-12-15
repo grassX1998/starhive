@@ -149,7 +149,6 @@ export function summarizeHostTranscriptEntries(
       lastTaskErrorEvent = null
       metrics.userTurnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       if (CORRECTION_RE.test(text)) {
         metrics.correctionCount += 1
         if (snippets.length < 3) {
@@ -159,7 +158,6 @@ export function summarizeHostTranscriptEntries(
     } else if (kind === 'assistant') {
       metrics.turnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       const toolCalls = Array.isArray(entry.toolCalls)
         ? (entry.toolCalls as Array<Record<string, unknown>>)
         : []
@@ -320,7 +318,6 @@ export function summarizeChatEventsJsonl(
           }
         }
       }
-      metrics.redactedCount += countRedactedMarkers(text)
     } else if (type === 'turn_state') {
       if (ev.state === 'idle') {
         metrics.turnCount += 1
@@ -474,6 +471,19 @@ export function summarizeChatSnapshotJson(
       } else if (role === 'assistant') {
         metrics.turnCount += 1
       }
+    }
+  }
+
+  if (Array.isArray(snap.runningTools)) {
+    for (const item of snap.runningTools) {
+      if (item === null || typeof item !== 'object') continue
+      const tool = item as Record<string, unknown>
+      const text =
+        typeof tool.output === 'string'
+          ? tool.output
+          : typeof tool.input === 'string'
+            ? tool.input
+            : ''
       const redactions = countRedactedMarkers(text)
       if (redactions > 0) {
         metrics.redactedCount += redactions

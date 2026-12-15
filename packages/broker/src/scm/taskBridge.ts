@@ -348,6 +348,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
           ci: remoteStatus?.ci ?? null,
           delivery: delivery ?? remoteStatus?.delivery ?? null,
           deliveryPolicy,
+          taskIntent: meta.taskIntent ?? 'execute',
         }
       }
       case 'fetch': {
@@ -355,6 +356,12 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return { ok: true, baseBranch: meta.worktree.baseBranch }
       }
       case 'push': {
+        if (meta.taskIntent === 'explore' || meta.workspace?.readonly === true) {
+          throw new ScmError(
+            'BAD_REQUEST',
+            '当前任务处于只读调研模式（explore），禁止执行 push；如需提交代码请先将任务意图切换为 execute',
+          )
+        }
         const forceWithLease = payload.forceWithLease === true
         const pushed = await git.push({
           root: workRoot,
@@ -366,6 +373,18 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return pushed
       }
       case 'pr.create': {
+        if (meta.taskIntent === 'explore' || meta.workspace?.readonly === true) {
+          throw new ScmError(
+            'BAD_REQUEST',
+            '当前任务处于只读调研模式（explore），禁止创建 PR；如需提交代码请先将任务意图切换为 execute',
+          )
+        }
+        if (meta.taskIntent === 'plan') {
+          throw new ScmError(
+            'BAD_REQUEST',
+            '当前任务处于方案设计阶段（plan），有效交付策略暂挂为 manual，禁止直接创建 PR；请先将任务意图切换为 execute 后再交付',
+          )
+        }
         return executeBridgePrCreate({
           scm: deps.scm,
           getTaskMonitor: deps.getTaskMonitor,
