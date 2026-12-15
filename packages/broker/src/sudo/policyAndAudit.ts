@@ -113,13 +113,24 @@ const TRUSTED_SYSTEM_BIN_DIRS = [
   '/bin',
 ] as const
 
+/** 系统二进制符号链接允许解析到的受信任系统目录（如 Ubuntu uutils `/usr/lib/cargo/bin/coreutils/*`、`/usr/libexec/*`）。 */
+const TRUSTED_SYSTEM_REALPATH_DIRS = [
+  ...TRUSTED_SYSTEM_BIN_DIRS,
+  '/usr/lib',
+  '/usr/libexec',
+  '/lib',
+] as const
+
 function hasPathSeparator(value: string): boolean {
   return value.includes('/') || value.includes('\\')
 }
 
-function isInsideTrustedSystemDir(filePath: string): boolean {
+function matchTrustedDir(filePath: string, dirs: readonly string[]): string | null {
   const norm = resolve(filePath)
-  return TRUSTED_SYSTEM_BIN_DIRS.some(dir => norm.startsWith(`${dir}/`))
+  for (const dir of dirs) {
+    if (norm.startsWith(`${dir}/`)) return dir
+  }
+  return null
 }
 
 function isNonUserWritablePath(targetPath: string, requireRegularFile: boolean): boolean {
@@ -136,9 +147,20 @@ function isNonUserWritablePath(targetPath: string, requireRegularFile: boolean):
   }
 }
 
+function areAncestorsNonUserWritable(filePath: string, rootDir: string): boolean {
+  let cur = dirname(resolve(filePath))
+  while (true) {
+    if (!isNonUserWritablePath(cur, false)) return false
+    if (cur === rootDir) return true
+    const parent = dirname(cur)
+    if (parent === cur) return false
+    cur = parent
+  }
+}
+
 function isTrustedAbsoluteExecutable(bin: string, allowedItem: string): boolean {
   if (!isAbsolute(bin) || !isAbsolute(allowedItem)) return false
-  if (!isInsideTrustedSystemDir(bin)) return false
+  if (matchTrustedDir(bin, TRUSTED_SYSTEM_BIN_DIRS) === null) return false
   let realBin: string
   let realItem: string
   try {
@@ -148,9 +170,10 @@ function isTrustedAbsoluteExecutable(bin: string, allowedItem: string): boolean 
     return false
   }
   if (realBin !== realItem) return false
-  if (!isInsideTrustedSystemDir(realBin)) return false
+  const realRoot = matchTrustedDir(realBin, TRUSTED_SYSTEM_REALPATH_DIRS)
+  if (realRoot === null) return false
   if (!isNonUserWritablePath(realBin, true)) return false
-  if (!isNonUserWritablePath(dirname(realBin), false)) return false
+  if (!areAncestorsNonUserWritable(realBin, realRoot)) return false
   if (!isNonUserWritablePath(dirname(resolve(bin)), false)) return false
   return true
 }
