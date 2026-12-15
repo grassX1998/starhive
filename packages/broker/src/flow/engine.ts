@@ -16,7 +16,11 @@ import {
 import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
 import { guardProposalsForTrust } from './actionGuard.js'
-import { AttentionGateEvaluator } from './attentionGate.js'
+import {
+  AttentionGateEvaluator,
+  mergeProposalSignalsIntoSynth,
+  type FlowProposalParseFailure,
+} from './attentionGate.js'
 import {
   defaultSynthesizeFlow,
   runFlowPreflight,
@@ -357,6 +361,7 @@ export class ScenarioFlowEngine {
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
       const stepProposals: FlowStepProposal[] = []
+      const proposalParseFailures: FlowProposalParseFailure[] = []
       const collectedGuardBlocks = new Set<string>(triggerContext?.guardBlocks ?? [])
       let downgradedReason = triggerContext?.downgradedReason
       let synthesized: FlowSynthesizeResult | undefined
@@ -373,6 +378,7 @@ export class ScenarioFlowEngine {
           result,
           synth,
           proposals,
+          proposalParseFailures: stepParseFailures,
           guardBlocks: stepBlocks,
           downgradedReason: stepDowngraded,
         } = await runFlowStep(
@@ -392,19 +398,22 @@ export class ScenarioFlowEngine {
         if (result.status === 'failed') anyFailed = true
         if (synth !== undefined) synthesized = synth
         if (proposals !== undefined && proposals.length > 0) stepProposals.push(...proposals)
+        if (stepParseFailures !== undefined && stepParseFailures.length > 0) {
+          proposalParseFailures.push(...stepParseFailures)
+        }
         for (const b of stepBlocks ?? []) collectedGuardBlocks.add(b)
         if (downgradedReason === undefined && stepDowngraded !== undefined) {
           downgradedReason = stepDowngraded
         }
       }
 
-      const finalSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
+      const baseSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
       const rawProposals: FlowStepProposal[] = [
         ...stepProposals,
-        ...(finalSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
+        ...(baseSynth.proposals ?? []).map((p, idx): FlowStepProposal => ({
           title: p.title,
           category: 'general',
-          severity: finalSynth.severity,
+          severity: baseSynth.severity,
           fingerprint: `${flow.id}:synth:${idx}:${p.title.slice(0, 48)}`,
           summary: p.summary,
           context: p.rationale ?? p.summary,
@@ -421,7 +430,14 @@ export class ScenarioFlowEngine {
       })
       const allProposals = guardedProposalsRes.proposals
       for (const b of guardedProposalsRes.guardBlocks) collectedGuardBlocks.add(b)
-      const hasProposals = allProposals.length > 0
+      const effectiveProposals = policy.mode === 'report_only' ? [] : allProposals
+      const finalSynth = mergeProposalSignalsIntoSynth(
+        flow,
+        baseSynth,
+        effectiveProposals,
+        proposalParseFailures,
+      )
+      const hasProposals = effectiveProposals.length > 0
       const gateDecision = this.attentionGate.evaluate({
         flowId: flow.id,
         botId: bot.id,

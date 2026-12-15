@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { BotDefinition, BotTagsRecord, ScenarioFlowUpsertInput } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { extractProposalsWithStatus } from '../cron/proposalProtocol.js'
 import { executeBotFlowTool } from './botFlowTools.js'
 import { ScenarioFlowEngine } from './engine.js'
 import { ScenarioFlowStore } from './store.js'
@@ -418,5 +419,195 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
     )) as { ok: boolean; deleted: boolean }
     expect(deleted.ok).toBe(true)
     expect(deleted.deleted).toBe(true)
+  })
+})
+
+describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly & AttentionGate', () => {
+  it.each([
+    ['空白回复', '   \n  ', 'empty_text', 0],
+    ['明确空数组', '巡检正常。\n```json-proposals\n[]\n```', 'parsed', 0],
+    ['明确空 proposals 对象', '```json\n{"proposals": []}\n```', 'parsed', 0],
+    [
+      '合法提案数组',
+      '报告完成。\n```json-proposals\n[{"title":"修复泄漏","summary":"句柄未关闭","severity":"critical"}]\n```',
+      'parsed',
+      1,
+    ],
+    ['自由文本报告缺少 json-proposals', '发现 3 项 P0 问题，详见 proposal.md。', 'missing_block', 0],
+    ['仅含非提案普通 JSON 块', '配置示例：\n```json\n{"foo": 1}\n```', 'missing_block', 0],
+    ['损坏 json-proposals 语法', '```json-proposals\n[{bad json\n```', 'invalid_json', 0],
+    ['条目缺少必填 title/summary', '```json-proposals\n[{"severity":"high"}]\n```', 'invalid_json', 0],
+  ] as const)('extractProposalsWithStatus handles %s', (_label, text, expectedStatus, expectedLen) => {
+    const res = extractProposalsWithStatus(text)
+    expect(res.status).toBe(expectedStatus)
+    expect(res.proposals).toHaveLength(expectedLen)
+  })
+
+  it('injects proposal protocol for cron_migration readonly_scout, persists proposals & penetrates quietHours on critical', async () => {
+    const root = makeTempRoot()
+    // 凌晨 04:00 Asia/Shanghai（20:00 UTC），处于 23:00-08:00 静默期内
+    const nowMs = Date.parse('2026-12-14T20:00:05.000Z')
+    const botWithQuietHours: BotDefinition = {
+      ...TEST_BOT,
+      attentionPolicy: {
+        notifyMinSeverity: 'medium',
+        autoHandleRoutine: true,
+        quietHours: { start: '23:00', end: '08:00', timezone: 'Asia/Shanghai' },
+      },
+    }
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      now: () => nowMs,
+    })
+
+    let assistantReply = ''
+    const dispatchTask = vi.fn(async (_input: { prompt: string }) => ({ chatId: 'scout_znb9p5kbaoiv' }))
+    const onProposals = vi.fn(async ({ proposals }: { proposals: unknown[] }) =>
+      proposals.map((_item, i) => ({ proposalId: `prop_${i + 1}` })),
+    )
+    const onNotify = vi.fn()
+    const onSilentDigest = vi.fn()
+
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [botWithQuietHours],
+      getBot: id => (id === botWithQuietHours.id ? botWithQuietHours : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/starhive'],
+      dispatchTask,
+      waitForTaskCompletion: async () => ({
+        finalAssistantText: assistantReply,
+        timedOut: false,
+        aborted: false,
+      }),
+      onProposals,
+      onNotify,
+      onSilentDigest,
+      now: () => nowMs,
+    })
+
+    const migratedFlow = await store.upsertFlow(botWithQuietHours.id, {
+      id: 'cron_cron-58995071',
+      name: 'Starhive 每日全量 Code Review 巡检',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 4 * * *', timezone: 'Asia/Shanghai' },
+      steps: [
+        {
+          id: 'step-1',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
+          mode: 'readonly_scout',
+          engine: 'claude',
+          promptTemplate: '请对仓库做全量 Code Review 并列出高优先级问题',
+          awaitCompletion: true,
+          autoRecycleWorktree: true,
+        },
+      ],
+      approvalPolicy: { mode: 'manual' },
+      attentionGate: {
+        notifyWhen: 'on_anomaly_or_proposal',
+        minSeverity: 'medium',
+        dedupeCooldownMinutes: 60,
+        recordDigestOnSilent: true,
+      },
+      createdBy: 'cron_migration',
+    })
+
+    // 1. 成功沉淀 P0(critical) 提案：自动注入协议、入库 Proposal、提升 severity 穿透静默期并唤醒 Bot
+    assistantReply = [
+      '完成全量审查，发现 1 项 P0 缺陷：',
+      '```json-proposals',
+      JSON.stringify([
+        {
+          title: '修复权限绕过漏洞',
+          category: 'security',
+          severity: 'critical',
+          fingerprint: 'sec:auth-bypass:src/auth.ts',
+          summary: '未校验设备角色导致越权',
+          context: 'src/auth.ts:42',
+          proposedPlan: '补齐角色校验并加单测',
+          affectedFiles: ['src/auth.ts'],
+        },
+      ]),
+      '```',
+    ].join('\n')
+
+    const propRun = await engine.executeFlow(botWithQuietHours.id, migratedFlow.id, 'schedule')
+    expect(dispatchTask).toHaveBeenCalledTimes(1)
+    expect(dispatchTask.mock.calls[0]![0].prompt).toContain('```json-proposals')
+    expect(onProposals).toHaveBeenCalledTimes(1)
+    expect(propRun.proposalIds).toEqual(['prop_1'])
+    expect(propRun.severity).toBe('critical')
+    expect(propRun.attentionOutcome).toBe('notify')
+    expect(propRun.status).toBe('notified')
+    expect(propRun.summary).toContain('产出 1 条待审提案')
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    expect(onSilentDigest).not.toHaveBeenCalled()
+
+    // 2. 巡检产出非空报告但缺少 json-proposals（解析失败）：标记为 anomaly 且不静默吞通知
+    const activeEngine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [TEST_BOT],
+      getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/starhive'],
+      dispatchTask,
+      waitForTaskCompletion: async () => ({
+        finalAssistantText: assistantReply,
+        timedOut: false,
+        aborted: false,
+      }),
+      onProposals,
+      onNotify,
+      onSilentDigest,
+      now: () => nowMs + 1_000,
+    })
+
+    assistantReply = '审查完成：发现 3 项 P0 问题与 6 个 Batch，完整报告已写入 plan/proposal.md。'
+    const parseFailRun = await activeEngine.executeFlow(TEST_BOT.id, migratedFlow.id, 'schedule')
+    expect(parseFailRun.anomalyDetected).toBe(true)
+    expect(parseFailRun.severity).toBe('medium')
+    expect(parseFailRun.attentionOutcome).toBe('notify')
+    expect(parseFailRun.status).toBe('notified')
+    expect(parseFailRun.summary).toContain('未能解析结构化 Proposal')
+    expect(parseFailRun.summary).toContain('scout_znb9p5kbaoiv')
+    expect(onNotify).toHaveBeenCalledTimes(2)
+    expect(onProposals).toHaveBeenCalledTimes(1)
+
+    // 3. 无问题时明确返回空数组 []：正常静默归档，零打扰
+    assistantReply = '今日代码无明显缺陷。\n```json-proposals\n[]\n```'
+    const cleanRun = await activeEngine.executeFlow(TEST_BOT.id, migratedFlow.id, 'schedule')
+    expect(cleanRun.anomalyDetected).toBe(false)
+    expect(cleanRun.severity).toBe('low')
+    expect(cleanRun.attentionOutcome).toBe('silent')
+    expect(cleanRun.status).toBe('silent')
+    expect(onNotify).toHaveBeenCalledTimes(2)
+    expect(onSilentDigest).toHaveBeenCalledTimes(1)
+
+    // 4. report_only 模式不注入 json-proposals 协议，也不因纯文本报告误报解析失败
+    const reportFlow = await store.upsertFlow(TEST_BOT.id, {
+      name: '每日纯报告',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 9 * * *' },
+      steps: migratedFlow.steps,
+      approvalPolicy: { mode: 'report_only' },
+      attentionGate: {
+        notifyWhen: 'always',
+        minSeverity: 'low',
+        dedupeCooldownMinutes: 0,
+        recordDigestOnSilent: true,
+      },
+    })
+    assistantReply = '系统运行平稳，无异常。'
+    const reportRun = await activeEngine.executeFlow(TEST_BOT.id, reportFlow.id, 'schedule')
+    const lastDispatchPrompt = dispatchTask.mock.calls.at(-1)![0].prompt
+    expect(lastDispatchPrompt).not.toContain('```json-proposals')
+    expect(reportRun.anomalyDetected).toBe(false)
+    expect(reportRun.attentionOutcome).toBe('notify')
   })
 })
