@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
   discoverNodeProjectsRequestSchema,
   incubateScenarioBotsRequestSchema,
   onboardRemoteNodeRequestSchema,
+  projectDisplayName,
   sshTargetInputSchema,
   type BotDefinition,
   type DiscoverNodeProjectsRequest,
@@ -301,7 +302,7 @@ export class StarhiveOnboardingService {
       for (const item of online) {
         projects.push({
           path: item.path,
-          name: item.name ?? basename(item.path),
+          name: item.name ?? projectDisplayName(item.path),
           kind: 'git',
         })
       }
@@ -312,7 +313,7 @@ export class StarhiveOnboardingService {
       for (const dir of probe.discoveredDirs) {
         projects.push({
           path: dir,
-          name: basename(dir),
+          name: projectDisplayName(dir),
           kind: probe.dockerDetected && /docker|compose|srv/i.test(dir) ? 'docker_compose' : 'git',
         })
       }

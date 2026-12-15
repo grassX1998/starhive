@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
+  areProjectPathsEqual,
   DEFAULT_ENGINE,
   MAX_MISSION_STAGES,
   validateMissionStagesDag,
@@ -85,10 +86,6 @@ export interface MissionServiceDeps {
     at: string
   }) => void
   now?: () => Date
-}
-
-function normalizePath(p: string): string {
-  return p.replace(/[\\/]+$/, '')
 }
 
 /**
@@ -271,7 +268,7 @@ export class MissionService {
     } catch {
       return { missions: [] }
     }
-    const normProj = filter.projectPath !== undefined ? normalizePath(filter.projectPath) : undefined
+    const filterProjectPath = filter.projectPath
     const phaseFilter = filter.phase ?? 'all'
     const items: MissionListItem[] = []
     for (const chatId of entries) {
@@ -293,9 +290,11 @@ export class MissionService {
       }
       const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
       const projectPath = meta?.projectPath ?? ledger.stages?.[0]?.projectPath ?? meta?.cwd ?? '/'
-      if (normProj !== undefined) {
-        const matchesMain = normalizePath(projectPath) === normProj
-        const matchesStage = (ledger.stages ?? []).some(s => normalizePath(s.projectPath) === normProj)
+      if (filterProjectPath !== undefined) {
+        const matchesMain = areProjectPathsEqual(projectPath, filterProjectPath)
+        const matchesStage = (ledger.stages ?? []).some(s =>
+          areProjectPathsEqual(s.projectPath, filterProjectPath),
+        )
         if (!matchesMain && !matchesStage) continue
       }
       items.push({
@@ -449,7 +448,7 @@ export class MissionService {
     ownerBotId: string | undefined,
     selfDeviceId: string,
   ): void {
-    const managed = this.deps.listManagedProjects?.().map(normalizePath) ?? []
+    const managed = this.deps.listManagedProjects?.() ?? []
     for (const stage of stages) {
       const targetDev = stage.deviceId ?? selfDeviceId
       if (ownerBotId !== undefined && this.deps.assertBotTargetAllowed !== undefined) {
@@ -458,7 +457,7 @@ export class MissionService {
       if (
         targetDev === selfDeviceId &&
         managed.length > 0 &&
-        !managed.includes(normalizePath(stage.projectPath))
+        !managed.some(item => areProjectPathsEqual(item, stage.projectPath))
       ) {
         throw new BrokerRequestError('BAD_REQUEST', `项目不在托管白名单内：${stage.projectPath}`)
       }

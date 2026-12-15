@@ -1,9 +1,8 @@
-import { basename } from 'node:path'
-
 import {
   isExplicitBgToolCall,
   isInteractiveQuestionToolName,
   isSubagentToolCall,
+  projectDisplayName,
   type BrokerEvtBody,
   type ChatSummaryChangeTracker,
   type HostAgentScope,
@@ -96,7 +95,7 @@ async function inspectSubtaskSyncEvent(
   }
 
   const title = meta.title ?? meta.chatId
-  const projTag = `[${basename(projectPath)}] `
+  const projTag = `[${projectDisplayName(projectPath)}] `
   if (ev.type === 'approval_res') {
     const label =
       ev.decision !== undefined

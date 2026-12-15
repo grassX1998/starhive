@@ -1,7 +1,6 @@
-import { basename } from 'node:path'
-
 import {
   deriveTaskDeliveryMode,
+  projectDisplayName,
   type BotKind,
   type BotScope,
   type BotTagsRecord,
@@ -48,7 +47,7 @@ function summarizeProjectMemory(content: string, maxChars = MAX_PROJECT_MEMORY_S
 }
 
 function projectTag(projectPath: string): string {
-  return `[${basename(projectPath) || projectPath}]`
+  return `[${projectDisplayName(projectPath)}]`
 }
 
 function formatProjectVcsTag(p: NonNullable<HostAgentStateBoard['projectOverviews']>[number]): string {
