@@ -10,6 +10,7 @@ import {
   asEngine,
   asNonEmptyStringRecord,
   asString,
+  asTaskNotifyPolicy,
   type HostToolsBackend,
 } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
@@ -57,6 +58,11 @@ export function buildScopedControlTools(
           allowSharedInplace: { type: 'boolean', description: '非 Git 原地跳过独占锁' },
           autoMergeLocal: { type: 'boolean', description: '仅纯本地 Git：允许完成后自动本地合并' },
           autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'], description: '默认 ff-only' },
+          notifyOn: {
+            type: 'string',
+            enum: ['terminal', 'every_turn', 'silent'],
+            description: '任务汇报唤醒策略：terminal（默认，CI/AutoMerge 静默，PR 合并自动归档后唤醒汇报）| every_turn（每轮完成均唤醒）| silent（全程静默）',
+          },
           idempotencyKey: { type: 'string' },
         },
         additionalProperties: false,
@@ -91,6 +97,7 @@ export function buildScopedControlTools(
           input.autoMergeLocalStrategy === 'squash'
             ? input.autoMergeLocalStrategy
             : undefined
+        const notifyOn = asTaskNotifyPolicy(input.notifyOn)
         const res = await backend.createTask({
           ...(deviceId !== undefined ? { deviceId } : {}),
           projectPath,
@@ -106,6 +113,7 @@ export function buildScopedControlTools(
           ...(input.autoMergeLocal === true && autoMergeLocalStrategy !== undefined
             ? { autoMergeLocalStrategy }
             : {}),
+          ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(asString(input.idempotencyKey) !== undefined
             ? { idempotencyKey: asString(input.idempotencyKey) }
             : {}),
@@ -160,6 +168,11 @@ export function buildScopedControlTools(
           chatId: { type: 'string' },
           text: { type: 'string' },
           delivery: { type: 'string', enum: ['queue', 'steer', 'interrupt'] },
+          notifyOn: {
+            type: 'string',
+            enum: ['terminal', 'every_turn', 'silent'],
+            description: '可选：更新该任务的汇报唤醒策略（terminal / every_turn / silent）',
+          },
         },
         additionalProperties: false,
       },
@@ -176,12 +189,14 @@ export function buildScopedControlTools(
           input.delivery === 'steer' || input.delivery === 'interrupt' || input.delivery === 'queue'
             ? input.delivery
             : 'queue'
+        const notifyOn = asTaskNotifyPolicy(input.notifyOn)
         const res = await backend.sendToTask({
           ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           text,
           delivery,
+          ...(notifyOn !== undefined ? { notifyOn } : {}),
         })
         return { text: JSON.stringify(res) }
       },

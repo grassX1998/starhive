@@ -11,18 +11,28 @@ import type {
   HostAgentReplyContext,
   HostAgentScope,
   HostAgentStreamEvent,
+  HostAgentTriggersCancelResponse,
+  HostAgentTriggersListResponse,
   HostProposal,
+  TaskTriggerCategory,
+  TaskTriggerStatus,
 } from '@starhive/protocol'
 
 import { BrokerRequestError } from '../shared/errors.js'
 import type { HostSendQueueInput } from './queueOrchestrator.js'
 import { DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath } from './storeHelpers.js'
 
+/**
+ * @deprecated 3-day compatibility window — forwards legacy `cron.*` RPCs to Unified Flow.
+ */
 export interface HostCronBridge {
   list(scope?: HostAgentScope): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob
-  toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob
-  delete(jobId: string, callerScope?: HostAgentScope): HostAgentScope | null
+  upsert(input: CronJobUpsertInput, callerScope?: HostAgentScope): CronJob | Promise<CronJob>
+  toggle(jobId: string, enabled: boolean, callerScope?: HostAgentScope): CronJob | Promise<CronJob>
+  delete(
+    jobId: string,
+    callerScope?: HostAgentScope,
+  ): HostAgentScope | null | Promise<HostAgentScope | null>
   runNow(jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
   countEnabled(scope?: HostAgentScope): number
 }
@@ -71,6 +81,8 @@ export interface HostAgentDispatchTarget {
     engine?: HostProposal['suggestedEngine']
     model?: string
     allowSharedInplace?: boolean
+    approvedDraftIds?: string[]
+    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
   }): Promise<unknown>
   rejectProposal(input: {
     scope: HostAgentScope
@@ -79,6 +91,22 @@ export interface HostAgentDispatchTarget {
     dismissPermanently?: boolean
   }): Promise<unknown>
   getCronBridge(): HostCronBridge | null
+  listTriggers?: (input: {
+    scope?: HostAgentScope
+    status?: TaskTriggerStatus | 'active' | 'all'
+    chatId?: string
+    ownerChatId?: string
+    category?: TaskTriggerCategory
+    limit?: number
+  }) => Promise<HostAgentTriggersListResponse>
+  cancelTriggers?: (input: {
+    scope?: HostAgentScope
+    triggerId?: string
+    chatId?: string
+    ownerChatId?: string
+    category?: TaskTriggerCategory
+    reason?: string
+  }) => Promise<HostAgentTriggersCancelResponse>
   emitEvent(scope: HostAgentScope, event: HostAgentStreamEvent): void
 }
 
@@ -181,6 +209,8 @@ export async function dispatchHostAgentRpc(
           engine?: HostProposal['suggestedEngine']
           model?: string
           allowSharedInplace?: boolean
+          approvedDraftIds?: string[]
+    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
         },
       )
     case 'hostAgent.proposals.reject':
@@ -192,6 +222,7 @@ export async function dispatchHostAgentRpc(
           dismissPermanently?: boolean
         },
       )
+    /** @deprecated 3-day compatibility window — forwards to Unified Flow via HostCronBridge. */
     case 'hostAgent.cron.list': {
       const projectPath = body.projectPath as string | undefined
       const effectiveScope =
@@ -203,7 +234,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.upsert': {
       const cron = requireCron()
-      const job = cron.upsert(body.job as CronJobUpsertInput)
+      const job = await cron.upsert(body.job as CronJobUpsertInput)
       const res: HostAgentCronUpsertResponse = { job }
       target.emitEvent(DEVICE_HOST_SCOPE, {
         type: 'crons_changed',
@@ -213,7 +244,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.toggle': {
       const cron = requireCron()
-      const job = cron.toggle(body.jobId as string, body.enabled as boolean)
+      const job = await cron.toggle(body.jobId as string, body.enabled as boolean)
       const res: HostAgentCronToggleResponse = { job }
       target.emitEvent(DEVICE_HOST_SCOPE, {
         type: 'crons_changed',
@@ -223,7 +254,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.delete': {
       const cron = requireCron()
-      const deletedScope = cron.delete(body.jobId as string)
+      const deletedScope = await cron.delete(body.jobId as string)
       if (deletedScope !== null) {
         target.emitEvent(DEVICE_HOST_SCOPE, {
           type: 'crons_changed',
@@ -237,6 +268,34 @@ export async function dispatchHostAgentRpc(
       const run = await cron.runNow(body.jobId as string)
       const res: HostAgentCronRunNowResponse = { run }
       return res
+    }
+    case 'hostAgent.triggers.list': {
+      if (target.listTriggers === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'TaskTrigger 运行时未启用')
+      }
+      return target.listTriggers({
+        ...(body.scope !== undefined ? { scope: body.scope as HostAgentScope } : {}),
+        ...(body.status !== undefined
+          ? { status: body.status as TaskTriggerStatus | 'active' | 'all' }
+          : {}),
+        ...(body.chatId !== undefined ? { chatId: body.chatId as string } : {}),
+        ...(body.ownerChatId !== undefined ? { ownerChatId: body.ownerChatId as string } : {}),
+        ...(body.category !== undefined ? { category: body.category as TaskTriggerCategory } : {}),
+        ...(body.limit !== undefined ? { limit: body.limit as number } : {}),
+      })
+    }
+    case 'hostAgent.triggers.cancel': {
+      if (target.cancelTriggers === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'TaskTrigger 运行时未启用')
+      }
+      return target.cancelTriggers({
+        ...(body.scope !== undefined ? { scope: body.scope as HostAgentScope } : {}),
+        ...(body.triggerId !== undefined ? { triggerId: body.triggerId as string } : {}),
+        ...(body.chatId !== undefined ? { chatId: body.chatId as string } : {}),
+        ...(body.ownerChatId !== undefined ? { ownerChatId: body.ownerChatId as string } : {}),
+        ...(body.category !== undefined ? { category: body.category as TaskTriggerCategory } : {}),
+        ...(body.reason !== undefined ? { reason: body.reason as string } : {}),
+      })
     }
     default:
       throw new Error(`unsupported hostAgent op: ${op}`)

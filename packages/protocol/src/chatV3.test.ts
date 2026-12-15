@@ -42,8 +42,6 @@ import {
   isChatSendV3Body,
   negotiateFeatures,
   parseFeatureHeader,
-  projectChatFrameToV2,
-  projectChatSummaryToV2,
   ERROR_CODES,
   uiChatAnswerBodySchema,
   uiChatApproveBodySchema,
@@ -294,183 +292,6 @@ describe('chat.v3 event schemas', () => {
     // 整事件超 8 KiB：联合校验与构建器都必须拒绝，而不是产出超限事件。
     expect(chatInteractionEventFitsBytes(oversized as unknown as ChatStreamEvent)).toBe(false)
     expect(chatStreamEventSchema.safeParse(oversized).success).toBe(false)
-  })
-})
-
-describe('chat.v3 → v2 projection', () => {
-  const cases: { name: string; event: ChatStreamEvent; gap: boolean }[] = [
-    { name: 'reasoning_end', event: parseEvent({ type: 'reasoning_end', blockId: 'b', durationMs: 1 }), gap: true },
-    { name: 'tool_output', event: parseEvent({ type: 'tool_output', id: 't', cursor: 0, text: 'x' }), gap: true },
-    { name: 'todo', event: parseEvent({ type: 'todo', items: [] }), gap: true },
-    { name: 'usage', event: parseEvent({ type: 'usage' }), gap: true },
-    { name: 'compaction', event: parseEvent({ type: 'compaction', phase: 'completed', trigger: 'auto' }), gap: true },
-    { name: 'catalog_changed', event: parseEvent({ type: 'catalog_changed' }), gap: true },
-    { name: 'revert_state', event: parseEvent({ type: 'revert_state', staged: false, version: 0 }), gap: true },
-    { name: 'notice', event: parseEvent({ type: 'notice', level: 'info', code: 'c', message: 'm' }), gap: true },
-    { name: 'model_changed', event: parseEvent({ type: 'model_changed', model: 'm' }), gap: true },
-    {
-      name: 'queue',
-      event: parseEvent({
-        type: 'queue',
-        items: [
-          {
-            clientMessageId: 'c',
-            preview: 'p',
-            delivery: 'queue',
-            state: 'queued',
-            version: 0,
-            actions: [],
-          },
-        ],
-      }),
-      gap: true,
-    },
-    { name: 'question_req', event: questionRequest(), gap: true },
-    {
-      name: 'question_res',
-      event: parseEvent({ type: 'question_res', requestId: REQUEST_ID, status: 'answered', by: 'user' }),
-      gap: true,
-    },
-    { name: 'edit approval', event: editApproval(), gap: true },
-    { name: 'plan approval', event: planApproval(), gap: true },
-    {
-      name: 'edit approval result',
-      event: parseEvent({
-        type: 'approval_res',
-        requestId: REQUEST_ID,
-        status: 'decided',
-        decision: 'once',
-        by: 'user',
-        requestKind: 'edit',
-      }),
-      gap: true,
-    },
-    {
-      name: 'plan approval result',
-      event: parseEvent({
-        type: 'approval_res',
-        requestId: REQUEST_ID,
-        status: 'expired',
-        by: 'host',
-        requestKind: 'plan',
-      }),
-      gap: true,
-    },
-  ]
-
-  it('projects every unsupported event to exactly one same-seq gap and keeps subscriptionId', () => {
-    for (const { name, event, gap } of cases) {
-      const projected = projectChatFrameToV2({ seq: 9, event, subscriptionId: 'sub-1' })
-      expect(projected.seq).toBe(9)
-      expect(projected.subscriptionId).toBe('sub-1')
-      if (gap) {
-        expect(projected.event).toMatchObject({
-          type: 'gap',
-          fromSeq: 9,
-          toSeq: 9,
-          reason: 'unsupported_event',
-        })
-      }
-    }
-  })
-
-  it('strips v3 fields from message/tool_call/reasoning/ordinary approval and result', () => {
-    const message = parseEvent({
-      type: 'message',
-      message: { role: 'user', text: 'hi', at: AT, id: 'm1', clientMessageId: 'c1', actions: ['fork'] },
-    })
-    const projectedMessage = projectChatFrameToV2({ seq: 1, event: message })
-    expect(projectedMessage.event).toEqual({ type: 'message', message: { role: 'user', text: 'hi', at: AT } })
-
-    const tool = parseEvent({
-      type: 'tool_call',
-      id: 't1',
-      name: 'Bash',
-      status: 'succeeded',
-      summary: 's',
-      kind: 'shell',
-      detail: { command: 'ls' },
-      durationMs: 1,
-    })
-    expect(projectChatFrameToV2({ seq: 2, event: tool }).event).toEqual({
-      type: 'tool_call',
-      id: 't1',
-      name: 'Bash',
-      status: 'succeeded',
-      summary: 's',
-    })
-
-    const reasoning = parseEvent({ type: 'reasoning_delta', text: '想', blockId: 'b1' })
-    expect(projectChatFrameToV2({ seq: 3, event: reasoning }).event).toEqual({
-      type: 'reasoning_delta',
-      text: '想',
-    })
-
-    const approval = ordinaryApproval({ reason: '因为', defaultToNo: true })
-    expect(projectChatFrameToV2({ seq: 4, event: approval }).event).not.toHaveProperty('reason')
-    expect(projectChatFrameToV2({ seq: 4, event: approval }).event).not.toHaveProperty('defaultToNo')
-
-    const result = parseEvent({
-      type: 'approval_res',
-      requestId: REQUEST_ID,
-      status: 'decided',
-      decision: 'once',
-      by: 'user',
-      requestKind: 'command',
-    })
-    expect(projectChatFrameToV2({ seq: 5, event: result }).event).toEqual({
-      type: 'approval_res',
-      requestId: REQUEST_ID,
-      status: 'decided',
-      decision: 'once',
-      by: 'user',
-    })
-  })
-
-  it('projects a valid snapshot and keeps it parseable by the old v2 parser', () => {
-    const snapshot = parseEvent({
-      type: 'snapshot',
-      baseSeq: 7,
-      messages: [
-        { role: 'assistant', text: 'hi', at: AT, id: 'm1', clientMessageId: 'c1', actions: ['fork'] },
-      ],
-      pending: [ordinaryApproval({ reason: 'r' }), editApproval()],
-      turnState: 'idle',
-      mode: 'default',
-      truncated: false,
-      todo: { items: [{ text: 't', status: 'pending' }] },
-      usage: { costUsd: 1 },
-      queue: { items: [] },
-      model: { model: 'group/main' },
-      revert: { staged: true, version: 1 },
-      questions: [questionRequest()],
-    })
-    const projected = projectChatFrameToV2({ seq: 7, event: snapshot })
-    const event = projected.event
-    expect(event.type).toBe('snapshot')
-    if (event.type !== 'snapshot') throw new Error('expected snapshot')
-    expect(event.messages).toEqual([{ role: 'assistant', text: 'hi', at: AT }])
-    expect(event.pending).toHaveLength(1)
-    expect(event.pending[0]).not.toHaveProperty('reason')
-    expect(event).not.toHaveProperty('todo')
-    expect(event).not.toHaveProperty('usage')
-    expect(event).not.toHaveProperty('queue')
-    expect(event).not.toHaveProperty('model')
-    expect(event).not.toHaveProperty('revert')
-    expect(event).not.toHaveProperty('questions')
-  })
-
-  it('does not mutate the input frame', () => {
-    const message = parseEvent({
-      type: 'message',
-      message: { role: 'user', text: 'hi', at: AT, id: 'm1', actions: ['fork'] },
-    })
-    projectChatFrameToV2({ seq: 1, event: message })
-    expect(message.type).toBe('message')
-    if (message.type === 'message') {
-      expect(message.message.id).toBe('m1')
-      expect(message.message.actions).toEqual(['fork'])
-    }
   })
 })
 
@@ -871,13 +692,6 @@ describe('chat.v3 第二批：上行 op 与快照 pending', () => {
     expect(event.pending.at(-1)?.kind).toBe('edit')
     expect(event.questions).toHaveLength(1)
     expect(event.draft?.truncated).toBe(true)
-
-    const projected = projectChatFrameToV2({ seq: 20, event })
-    expect(projected.event.type).toBe('snapshot')
-    if (projected.event.type !== 'snapshot') return
-    expect(projected.event.pending).toHaveLength(MAX_PENDING_APPROVALS - 1)
-    expect(projected.event.pending.some(request => request.kind === 'edit')).toBe(false)
-    expect(projected.event).not.toHaveProperty('questions')
   })
 
   it('rejects a question_req in snapshot when it is structurally invalid', () => {
@@ -1010,23 +824,5 @@ describe('chat.v3 第三批：会话操作、MCP、导出、diff 与子会话历
         cursor: 'c1',
       }).success,
     ).toBe(true)
-  })
-
-  it('projects ChatSummary.archived away for v2 connections', () => {
-    const base = {
-      chatId: CHAT_ID,
-      engine: 'claude' as const,
-      cwd: '/repo',
-      mode: 'default',
-      turnState: 'idle' as const,
-      pendingApprovals: 0,
-      createdAt: AT,
-      updatedAt: AT,
-      lastSeq: 1,
-    }
-    expect(projectChatSummaryToV2(base)).toBe(base)
-    const archived = { ...base, archived: true }
-    expect(projectChatSummaryToV2(archived)).toEqual(base)
-    expect(projectChatSummaryToV2(archived)).not.toHaveProperty('archived')
   })
 })

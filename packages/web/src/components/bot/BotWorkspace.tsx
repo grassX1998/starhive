@@ -124,6 +124,15 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     void reloadFlows()
   }, [reloadFlows])
 
+  useEffect(() => {
+    if (connection === null || !ready) return
+    return connection.subscribe(ev => {
+      if (ev.type === 'bot-event' && ev.botId === bot.id && ev.event.type === 'flows_changed') {
+        setFlows(ev.event.flows)
+      }
+    })
+  }, [bot.id, connection, ready])
+
   const adaptedConn = useMemo(
     () => createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId),
     [connection, bot.id, bot.hostDeviceId],
@@ -465,7 +474,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               showCronMenu
               onOpenGovernance={target => {
                 setSideTab(target === 'crons' ? 'flow' : 'scope')
-                if (target === 'crons') setCanvasTab('crons')
                 treeUserToggledRef.current = true
                 setTreeCollapsed(false)
                 if (narrow) setMobilePane('panel')
@@ -499,6 +507,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               proposals={session.proposals}
               crons={session.crons}
               recentRuns={session.recentRuns}
+              triggers={session.triggers}
+              onCancelTrigger={session.cancelTrigger}
               canvasTab={canvasTab}
               onCanvasTabChange={setCanvasTab}
               onToast={onToast}

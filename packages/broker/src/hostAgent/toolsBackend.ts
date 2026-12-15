@@ -4,7 +4,6 @@ import {
   type BotKind,
   type BotScope,
   type BotTagsRecord,
-  type CronJob,
   type HostAgentScope,
   type HostAgentStreamEvent,
   type HostProposal,
@@ -12,6 +11,7 @@ import {
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import { executeBotFlowTool, type BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -81,6 +81,7 @@ export interface CreateToolsBackendDeps {
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
+  getFlowToolsContext?: () => BotFlowToolContext | null
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -90,9 +91,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     deviceId.length > 0 &&
     deps.remote !== undefined &&
     deviceId !== deps.remote.selfDeviceId
-  const emitCrons = (jobs: CronJob[]): void => {
-    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs })
-  }
   const skillDeps = {
     ...(deps.getWorkspaceAgentConfig !== undefined
       ? { getWorkspaceAgentConfig: deps.getWorkspaceAgentConfig }
@@ -267,10 +265,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return deps.taskBridge.buildStateBoard(scope, projectPath)
     },
-    getTaskDetail: (chatId, scope, deviceId) =>
+    getTaskDetail: (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId)
-        : deps.taskBridge.getTaskDetail(chatId, scope),
+        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options)
+        : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
       assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)
       if (isRemoteDevice(input.deviceId)) {
@@ -518,31 +516,21 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return bridge.list(DEVICE_HOST_SCOPE)
     },
-    upsertCron: (input, callerScope) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      const job = bridge.upsert(input, callerScope)
-      emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
-      return job
-    },
-    toggleCron: (jobId, enabled, callerScope) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      const job = bridge.toggle(jobId, enabled, callerScope)
-      emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
-      return job
-    },
-    deleteCron: (jobId, callerScope) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      const deletedScope = bridge.delete(jobId, callerScope)
-      if (deletedScope !== null) emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
-    },
-    runCronNow: async (jobId, callerScope, signal) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      return bridge.runNow(jobId, callerScope, signal)
-    },
+    ...(deps.getFlowToolsContext !== undefined
+      ? {
+          executeFlowTool: async (toolName, args, opts) => {
+            const ctx = deps.getFlowToolsContext!()
+            if (ctx === null) {
+              return { ok: false, error: 'Unified Flow 引擎尚未就绪' }
+            }
+            return executeBotFlowTool(
+              { ...ctx, ...(opts?.isEventTurn === true ? { isEventTurn: true } : {}) },
+              toolName,
+              args,
+            )
+          },
+        }
+      : {}),
     getMemory: projectPath => {
       if (projectPath === undefined) return deps.store.readMemory(DEVICE_HOST_ID)
       const norm = normalizeProjectPath(projectPath)

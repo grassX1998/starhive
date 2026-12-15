@@ -415,6 +415,8 @@ export const BOT_RPC_ACTIONS = [
   'flow.delete',
   'flow.runNow',
   'flow.runs',
+  'triggers.list',
+  'triggers.cancel',
   'session.reviewNow',
   'session.reviewList',
   'session.reviewResolve',

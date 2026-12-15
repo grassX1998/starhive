@@ -170,6 +170,21 @@ describe('L1 trustGuard: author trust tiers, taint propagation & high-risk downg
       affectedFiles: ['src/index.ts'],
     })
     expect(missingTrustDecision.allowed).toBe(false)
+
+    // 本地触发源（schedule / manual 等且无外部 Taint）命中高危路径不触发 Draft 降级
+    for (const localSource of ['schedule', 'event', 'metric', 'manual'] as const) {
+      const localHighRiskDecision = evaluateAutoApproveGate({
+        policy: { mode: 'auto_if_trusted', deliveryOverride: { mode: 'autopilot', autoMerge: true } },
+        triggerSource: localSource,
+        affectedFiles: ['.github/workflows/release.yml'],
+      })
+      expect(localHighRiskDecision.allowed).toBe(true)
+      expect(localHighRiskDecision.highRiskDowngraded).toBe(false)
+      expect(localHighRiskDecision.effectiveDeliveryOverride).toEqual({
+        mode: 'autopilot',
+        autoMerge: true,
+      })
+    }
   })
 })
 
@@ -270,7 +285,7 @@ describe('L3/L4/L5 actionGuard: step downgrade, exfil blocking, memory poisoning
   })
 })
 
-describe('End-to-end UnifiedFlowEngine anti-injection defense & botFlowTools taint gate', () => {
+describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools taint gate', () => {
   it('downgrades tainted worktree_task to readonly_scout, blocks append_memory, stages drafts, and enforces high-risk Draft PR for T0', async () => {
     const root = makeTempRoot()
     const store = new ScenarioFlowStore({

@@ -34,6 +34,9 @@ const AgentConfigView = lazyWithRecovery(() =>
 const NetworkPolicyView = lazyWithRecovery(() =>
   import('../network/NetworkPolicyView').then(module => ({ default: module.NetworkPolicyView })),
 )
+const SessionReviewView = lazyWithRecovery(() =>
+  import('../review/SessionReviewView').then(module => ({ default: module.SessionReviewView })),
+)
 const ExecPanel = lazyWithRecovery(() =>
   import('../ExecPanel').then(module => ({ default: module.ExecPanel })),
 )
@@ -64,6 +67,7 @@ export interface AppMainContentProps {
   canWrite: boolean
   showAgentConfig: boolean
   showNetworkPolicy?: boolean
+  showSessionReview?: boolean
   networkPolicyDeviceId?: string
   looseSession: SessionInfo | undefined
   looseDevice: DeviceSummary | undefined
@@ -473,11 +477,26 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
+        {props.showSessionReview === true ? (
+          <ErrorBoundary variant="panel" resetKey="session-review">
+            <Suspense fallback={null}>
+              <SessionReviewView
+                devices={ws.devices}
+                connection={props.connection}
+                canWrite={props.canWrite && (state.gatewayInfo?.workspace?.canWrite ?? true)}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={props.onShowSidebar}
+                onToast={props.onToast}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         {ws.active?.type === 'project' ||
         (ws.active?.type === 'bot' && activeBotTarget !== undefined) ||
         (ws.active?.type === 'device' && activeDeviceTarget !== undefined) ||
         props.showAgentConfig ||
         props.showNetworkPolicy === true ||
+        props.showSessionReview === true ||
         (ws.active?.type === 'loose' && props.looseSession !== undefined) ? null : (
           <EmptyState
             devices={ws.devices}

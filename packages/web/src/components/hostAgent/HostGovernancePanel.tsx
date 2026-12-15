@@ -15,7 +15,6 @@ export interface HostGovernancePanelProps {
   disabled: boolean
   isRunning: boolean
   onOpenMemoryEditor: (projectPath?: string) => void
-  onCompressContext: () => Promise<void>
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -29,8 +28,11 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
     ([, content]) => content.trim().length > 0,
   )
   const used = props.compression?.estimatedTokens ?? 0
-  const budget = props.compression?.hardBudgetTokens ?? 32000
-  const pct = budget > 0 ? Math.min(100, Math.round((used / budget) * 100)) : 0
+  const budget =
+    props.compression !== undefined && props.compression.hardBudgetTokens > 0
+      ? props.compression.hardBudgetTokens
+      : undefined
+  const pct = budget !== undefined ? Math.min(100, Math.round((used / budget) * 100)) : undefined
   const archives = props.compression?.archiveDigestCount ?? 0
 
   return (
@@ -69,7 +71,7 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>上下文预算</span>
-            <span className={styles.cardHint}>{pct}%</span>
+            <span className={styles.cardHint}>{pct !== undefined ? `${pct}%` : '只读'}</span>
           </div>
           <div style={{ padding: 10 }}>
             <div
@@ -84,24 +86,19 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
             >
               <span>估算占用</span>
               <strong style={{ color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
-                {formatCompactTokens(used)} / {formatCompactTokens(budget)}
+                {budget !== undefined
+                  ? `${formatCompactTokens(used)} / ${formatCompactTokens(budget)}`
+                  : `${formatCompactTokens(used)} tokens`}
               </strong>
             </div>
-            <div className={styles.meterTrack}>
-              <div className={styles.meterFill} style={{ width: `${pct}%` }} />
+            {pct !== undefined ? (
+              <div className={styles.meterTrack}>
+                <div className={styles.meterFill} style={{ width: `${pct}%` }} />
+              </div>
+            ) : null}
+            <div className={styles.cardHint} style={{ whiteSpace: 'normal' }}>
+              已归档 {archives} 条里程碑 · 自动命中缓存（手动压缩请点击底部上下文环）
             </div>
-            <div className={styles.cardHint} style={{ marginBottom: 8, whiteSpace: 'normal' }}>
-              已归档 {archives} 条里程碑 · 自动命中缓存
-            </div>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnXs}`}
-              style={{ width: '100%' }}
-              disabled={props.disabled || props.isRunning}
-              onClick={() => void props.onCompressContext()}
-            >
-              立即压缩上下文
-            </button>
           </div>
         </div>
       </div>

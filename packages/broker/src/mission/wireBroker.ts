@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
@@ -12,6 +12,7 @@ import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
 import type { Logger } from '../log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
 
@@ -21,6 +22,7 @@ export interface CreateBrokerMissionRunnerInput {
   getGit: () => GitManager | null
   getHostAgent: () => HostAgentManager | null
   getBotManager: () => BotManager | null
+  getTaskMonitor?: () => TaskMonitor | null
   logger: Logger
 }
 
@@ -53,6 +55,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(stageInput.deliveryOverride !== undefined
           ? { deliveryOverride: stageInput.deliveryOverride }
           : {}),
+        triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }
       const res = (await chat.dispatch(
@@ -67,6 +70,8 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               },
             },
       )) as { chatId: string; worktree?: { branch?: string } }
+      // Mission 阶段任务由 MissionRunner 统一推进与终态汇报，PR 自动归档后免唤醒 Bot
+      await patchChatMeta(input.brokerRoot, res.chatId, { notifyOn: 'silent' }).catch(() => undefined)
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,
@@ -109,6 +114,12 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         delivery,
         archived: meta.archived === true,
       }
+    },
+    refreshTaskRemoteStatus: async chatId => {
+      const monitor = input.getTaskMonitor?.() ?? null
+      if (monitor === null) return null
+      const refreshed = await monitor.refreshTask(chatId, { force: true }).catch(() => null)
+      return refreshed?.remoteStatus ?? null
     },
     stopTask: async chatId => {
       const chat = input.getChat()
