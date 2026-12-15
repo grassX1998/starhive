@@ -13,6 +13,7 @@ import {
 import type { UiConnection } from '../../conn/UiConnection'
 import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
 import styles from './MissionBoard.module.css'
+import { useMissionLiveRefresh } from './useMissionLiveRefresh'
 import {
   collectActiveChatIds,
   computeMissionStageLevels,
@@ -67,35 +68,18 @@ export interface MissionBoardProps {
 
 const OVERLAY_DRAWER_WIDTH_THRESHOLD = 920
 
-function badgeToneClass(tone: SemanticTone): string {
-  switch (tone) {
-    case 'run':
-      return `${styles.badge} ${styles.badgeRun}`
-    case 'ok':
-      return `${styles.badge} ${styles.badgeOk}`
-    case 'warn':
-      return `${styles.badge} ${styles.badgeWarn}`
-    case 'err':
-      return `${styles.badge} ${styles.badgeErr}`
-    default:
-      return styles.badge ?? ''
-  }
+const BADGE_TONE_CLASS: Partial<Record<SemanticTone, string>> = {
+  run: `${styles.badge} ${styles.badgeRun}`,
+  ok: `${styles.badge} ${styles.badgeOk}`,
+  warn: `${styles.badge} ${styles.badgeWarn}`,
+  err: `${styles.badge} ${styles.badgeErr}`,
 }
+const badgeToneClass = (tone: SemanticTone): string => BADGE_TONE_CLASS[tone] ?? styles.badge ?? ''
 
-function edgeToneClass(tone: DagEdgeTone): string {
-  switch (tone) {
-    case 'ok':
-      return styles.edgeOk ?? ''
-    case 'run':
-      return styles.edgeRun ?? ''
-    case 'warn':
-      return styles.edgeWarn ?? ''
-    case 'err':
-      return styles.edgeErr ?? ''
-    default:
-      return styles.edgeIdle ?? ''
-  }
+const EDGE_TONE_CLASS: Record<DagEdgeTone, string | undefined> = {
+  ok: styles.edgeOk, run: styles.edgeRun, warn: styles.edgeWarn, err: styles.edgeErr, idle: styles.edgeIdle,
 }
+const edgeToneClass = (tone: DagEdgeTone): string => EDGE_TONE_CLASS[tone] ?? styles.edgeIdle ?? ''
 
 export function MissionBoard({
   connection,
@@ -137,22 +121,31 @@ export function MissionBoard({
     (initialData?.ledger.stages?.length ?? 0) > 0,
   )
 
+  const hasDataRef = useRef(data !== null)
+  hasDataRef.current = data !== null
+  const onDataChangeRef = useRef(onDataChange)
+  onDataChangeRef.current = onDataChange
+  const fetchGenRef = useRef(0)
+
   const ready = connection !== null && connectionOpen && deviceOnline
 
   const fetchMission = useCallback(async (): Promise<void> => {
     if (!ready) return
-    setLoading(prev => (data === null ? true : prev))
+    const gen = ++fetchGenRef.current
+    if (!hasDataRef.current) setLoading(true)
     try {
       const res = await connection.scm.missionGet(deviceId, chatId)
+      if (fetchGenRef.current !== gen) return
       setData(res)
-      onDataChange?.(res)
+      onDataChangeRef.current?.(res)
       setError(null)
     } catch (err) {
+      if (fetchGenRef.current !== gen) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (fetchGenRef.current === gen) setLoading(false)
     }
-  }, [ready, connection, deviceId, chatId, data, onDataChange])
+  }, [ready, connection, deviceId, chatId])
 
   useEffect(() => {
     if (initialData !== undefined) {
@@ -162,9 +155,18 @@ export function MissionBoard({
     }
     if (!ready) return
     void fetchMission()
-  }, [initialData, ready, deviceId, chatId])
+  }, [initialData, ready, fetchMission])
 
   const stages = data?.ledger.stages ?? []
+  const stageChatIds = useMemo(() => stages.map(s => s.chatId), [stages])
+  useMissionLiveRefresh({
+    connection,
+    ready,
+    deviceId,
+    chatId,
+    stageChatIds,
+    onRefresh: fetchMission,
+  })
   const layers = useMemo(() => computeMissionStageLevels(stages), [stages])
   const stageTaskTitles = useMemo(() => buildTriggerTaskTitleMap(stages), [stages])
   const triggers = data?.triggers ?? []

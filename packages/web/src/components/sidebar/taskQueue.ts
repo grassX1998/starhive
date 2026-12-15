@@ -145,9 +145,30 @@ export type UnifiedAttentionItem =
       proposal: InboxProposalItem
     }
 
-/** 低危巡检提案仅在收件箱静默展示，不计入红点与 Dock 角标。 */
+/** 判断 CI 失败是否处于自动修复阶段（fixing_ci），自动修复期间降级静默不计入红点与桌面通知。 */
+export function isAutoFixingCi(chat: ChatSummary): boolean {
+  return chat.remoteStatus?.delivery?.phase === 'fixing_ci'
+}
+
+/**
+ * 判断统一待处理条目是否计入红点、标题计数与 Dock 角标：
+ * 仅阻塞审批/提问、高危/紧急提案（critical / high）、入域 SAS 核验与非自动修复中的 CI 失败计入；
+ * medium/low 提案、fixing_ci 与无待拍板决策的 Host 提醒降级静默。
+ */
 export function isBadgeAttentionItem(entry: UnifiedAttentionItem): boolean {
-  if (entry.kind === 'proposal' && entry.proposal.proposal.severity === 'low') return false
+  if (entry.kind === 'proposal') {
+    const sev = entry.proposal.proposal.severity
+    return sev === 'critical' || sev === 'high'
+  }
+  if (entry.kind === 'host_attention') {
+    return entry.attention.pendingDecisionsCount > 0
+  }
+  if (entry.kind === 'chat') {
+    if (entry.item.attentionKind === 'ci_failed' && isAutoFixingCi(entry.item.chat)) {
+      return false
+    }
+    return true
+  }
   return true
 }
 

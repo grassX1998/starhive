@@ -38,6 +38,8 @@ export const hostAgentRemoteTaskDetailBodySchema = z
     chatId: nonEmptyStringSchema.max(64),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    textOffset: z.number().int().min(0).max(10_000_000).optional(),
+    textMaxChars: z.number().int().min(1).max(9_000).optional(),
   })
   .strict()
 

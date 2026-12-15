@@ -17,13 +17,14 @@ import {
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { listChatMetas, loadChatState, readChatMeta, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -40,7 +41,7 @@ import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
 
@@ -123,7 +124,7 @@ export class HostTaskBridge {
     const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
     const key = `${this.deps.botOwnership?.botId ?? 'device'}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
-    const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const pendingProposalsCount = (filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).filter(p => !p.fingerprint.startsWith('review:') && !p.fingerprint.startsWith('session-review:')).length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
     const activeTriggersCount = this.deps.countActiveTriggers?.()
     if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
@@ -273,10 +274,7 @@ export class HostTaskBridge {
           )
         : allConfirmations
 
-    const pendingProposalsCount =
-      effectiveFilter !== undefined
-        ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter).length
-        : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const pendingProposalsCount = (effectiveFilter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).filter(p => !p.fingerprint.startsWith('review:') && !p.fingerprint.startsWith('session-review:')).length
 
     const enabledCronsCount =
       effectiveFilter !== undefined
@@ -320,7 +318,7 @@ export class HostTaskBridge {
     }
   }
 
-  async getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>> {
+  async getTaskDetail(chatId: string, scope: HostAgentScope, options?: TaskDetailTextOptions): Promise<Record<string, unknown>> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
     if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或不属于当前设备已托管项目：${chatId}`)
@@ -329,16 +327,12 @@ export class HostTaskBridge {
     const state = loaded?.state ?? null
     const remote = await readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null)
     const delivery = await readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null)
-    const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+    const assistantText = formatTaskDetailAssistantText(extractLatestAssistantText(state) ?? '', options)
     const chatMgr = this.deps.getChat()
-    const hostAlive =
-      chatMgr !== null && chatMgr.isHostAlive !== undefined
-        ? chatMgr.isHostAlive(meta.chatId)
-        : true
-    const bgCounts =
-      state !== null && hostAlive && meta.closedAt === undefined
-        ? countRunningTasks(state.runningTools, state.turnState)
-        : { runningSubagents: 0, runningBgTasks: 0 }
+    const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
+    const bgCounts = state !== null && hostAlive && meta.closedAt === undefined
+      ? countRunningTasks(state.runningTools, state.turnState)
+      : { runningSubagents: 0, runningBgTasks: 0 }
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.())
     return {
       chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
@@ -350,10 +344,11 @@ export class HostTaskBridge {
       turnState: state?.turnState ?? 'idle',
       ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
       ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
-      lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '', plan: state?.plan,
+      lastAssistantText: assistantText.text, lastAssistantTextMeta: assistantText.meta, plan: state?.plan,
       remoteStatus: remote, delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
+      ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
       archived: meta.archived === true, closedAt: meta.closedAt,
     }
   }
@@ -416,6 +411,7 @@ export class HostTaskBridge {
       await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
       chat.invalidateChatSummary?.(res.chatId)
     }
+    if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, res.chatId, input.notifyOn)
     if (hasModel) {
       await chat
         .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
@@ -503,18 +499,14 @@ export class HostTaskBridge {
     })
   }
 
-  async sendToTask(input: {
-    chatId: string
-    scope: HostAgentScope
-    text: string
-    delivery?: 'queue' | 'steer' | 'interrupt'
-  }): Promise<{ ok: boolean }> {
+  async sendToTask(input: { chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'; notifyOn?: TaskNotifyPolicy }): Promise<{ ok: boolean }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
     if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
+    if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, input.chatId, input.notifyOn)
     if (input.delivery === 'interrupt') {
       await chat.dispatch('chat.interrupt', { chatId: input.chatId }).catch(() => undefined)
     }

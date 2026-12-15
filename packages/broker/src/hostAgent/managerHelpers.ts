@@ -1,22 +1,5 @@
 import {
-  summarizeBotBoardCounts,
-  type BrokerEvtBody,
-  type ChatAttachment,
-  type ChatSummaryChangeTracker,
-  type CronJob,
-  type HostAgentCompressResponse,
-  type HostAgentConfigureResponse,
-  type HostAgentModelSelection,
-  type HostAgentProposalApproveResponse,
-  type HostAgentProposalRejectResponse,
-  type HostAgentReplyContext,
-  type HostAgentScope,
-  type HostAgentStateBoard,
-  type HostAgentStreamEvent,
-  type HostAgentSummary,
-  type HostAgentTurnState,
-  type HostProposal,
-  type TaskRemoteStatus,
+  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlowUpsertInput, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -75,7 +58,9 @@ export interface ManagerHelperDeps {
   runWithProposalLock: <T>(fn: () => Promise<T>) => Promise<T>
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
+  isMissionStageTask?: (chatId: string) => boolean
   getProxyEnv?: () => Promise<Record<string, string>>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   getScm?: () => ScmManager | null | undefined
   executeStagingDraft?: StagingDraftExecutorFn
   fetchImpl?: HostLlmFetch
@@ -214,6 +199,7 @@ export async function approveDeviceProposal(
     allowSharedInplace?: boolean
     deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
     approvedDraftIds?: string[]
+    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
     humanConfirmed?: boolean
   },
 ): Promise<HostAgentProposalApproveResponse> {
@@ -231,6 +217,7 @@ export async function approveDeviceProposal(
     executeApprovedProposalStagingDrafts({
       proposal,
       ...(input.approvedDraftIds ? { approvedDraftIds: input.approvedDraftIds } : {}),
+      ...(input.editedDrafts ? { editedDrafts: input.editedDrafts } : {}),
       humanConfirmed: input.humanConfirmed !== false,
       proposals: deps.proposals,
       store: deps.store,
@@ -238,12 +225,21 @@ export async function approveDeviceProposal(
       nowIso,
     })
 
-  if (reserved.applyAction === 'append_memory' || isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)) {
+  if (
+    reserved.applyAction === 'append_memory' ||
+    reserved.applyAction === 'upsert_flow' ||
+    isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)
+  ) {
     const nowIso = deps.now().toISOString()
     try {
       if (reserved.applyAction === 'append_memory') {
         const heading = `### [${reserved.category}] ${reserved.title}`
         deps.store.appendScopedMemoryBlock(reserved.scope, heading, reserved.proposedPlan.trim() || reserved.summary.trim(), input.userNote)
+      } else if (reserved.applyAction === 'upsert_flow') {
+        if (reserved.draftFlow === undefined || deps.upsertFlow === undefined) {
+          throw new Error(`提案 ${reserved.id} 缺少 Flow 草案或当前节点未启用 Scenario Flow 服务`)
+        }
+        await deps.upsertFlow(reserved.targetBotId, reserved.draftFlow)
       } else {
         await runDrafts(reserved, nowIso)
       }
@@ -254,10 +250,12 @@ export async function approveDeviceProposal(
     const updated = await deps.runWithProposalLock(async () => deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote))
     if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
     const finalProposal = reserved.applyAction === 'append_memory' ? await runDrafts(updated, nowIso) : updated
-    if (reserved.applyAction === 'append_memory') {
+    if (reserved.applyAction === 'append_memory' || reserved.applyAction === 'upsert_flow') {
       deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
         at: nowIso, kind: 'proposal', refId: finalProposal.id,
-        line: `已采纳提案「${finalProposal.title}」并安全写入 memory.md`,
+        line: reserved.applyAction === 'upsert_flow'
+          ? `已采纳提案「${finalProposal.title}」并自动创建 Scenario Flow「${reserved.draftFlow?.name ?? ''}」`
+          : `已采纳提案「${finalProposal.title}」并安全写入 memory.md`,
         ...(finalProposal.scope.kind === 'project' ? { projectPath: finalProposal.scope.projectPath } : {}),
       })
     }
@@ -335,7 +333,7 @@ export async function rejectDeviceProposal(
 export async function processDeviceEventBatch(
   deps: Pick<
     ManagerHelperDeps,
-    'store' | 'confirmations' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary'
+    'store' | 'confirmations' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary' | 'isMissionStageTask'
   > & {
     ensureMeta: () => HostAgentMetaRecord
     addPendingSeq: (hostId: string, seq: number) => void
@@ -379,18 +377,19 @@ export async function processDeviceEventBatch(
           at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
           ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
         })
-        return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
+        const silent = ev.notifyOn === 'silent' || ev.silentAutoArchive === true || deps.isMissionStageTask?.(ev.chatId) === true
+        return {
+          archived: true,
+          silent,
+          summary: silent
+            ? `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree`
+            : `${label} PR 已合并，已由系统自动安全归档回收 Worktree（无需再次调用 archive_task）`,
+        }
       },
       {
-        isLocalTaskActive: async chatId =>
-          (await deps.taskBridge.resolveTaskRef(chatId, { activeOnly: true })) !== null,
+        isLocalTaskActive: async chatId => (await deps.taskBridge.resolveTaskRef(chatId, { activeOnly: true })) !== null,
         onSuppressed: (ev, reason) => {
-          if (ev.source === 'task.error') {
-            deps.logger?.info('hostAgent.orphan_task_error_suppressed', {
-              chatId: ev.chatId,
-              reason,
-            })
-          }
+          if (ev.source === 'task.error') deps.logger?.info('hostAgent.orphan_task_error_suppressed', { chatId: ev.chatId, reason })
         },
       },
     )
@@ -434,8 +433,12 @@ export async function processDeviceEventBatch(
     return
   }
   deps.addPendingSeq(DEVICE_HOST_ID, entry.seq)
+  const hasAutoArchived = effectiveEvents.some(ev => ev.autoArchived === true)
+  const guidance = hasAutoArchived
+    ? '请按系统准则结合实时状态板处理：上述已标注「自动安全归档回收」的任务已完成 Worktree 回收，无需再次调用 archive_task，请直接向用户汇报合并结果与子任务最终产出（如需细节可调用 get_task_detail 查看）。'
+    : '请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。'
   await deps.runEventTurn({
-    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。`,
+    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n${guidance}`,
     currentSeq: entry.seq,
     triggerEvents: effectiveEvents,
   })
@@ -627,22 +630,13 @@ export async function buildDrainedSteerResult(drained: {
     if (entry.text.length > 0) parts.push(entry.text)
     if (entry.attachments !== undefined && entry.attachments.length > 0) {
       const { blocks, missingNotes } = await loadHostImageBlocks(entry.attachments)
-      if (blocks.length > 0) {
-        imagesByIndex ??= new Map()
-        imagesByIndex.set(i, blocks)
-      }
+      if (blocks.length > 0) { (imagesByIndex ??= new Map()).set(i, blocks) }
       if (missingNotes.length > 0) parts.push(...missingNotes)
-      if (entry.text.trim().length === 0 && blocks.length > 0) {
-        parts.push('（请结合附带图片分析并答复）')
-      }
+      if (entry.text.trim().length === 0 && blocks.length > 0) parts.push('（请结合附带图片分析并答复）')
     }
     texts.push(`${HOST_STEER_PREFIX}${parts.join('\n')}`)
   }
-  return {
-    texts,
-    ...(imagesByIndex !== undefined ? { imagesByIndex } : {}),
-    segmented: drained.segmented,
-  }
+  return { texts, ...(imagesByIndex !== undefined ? { imagesByIndex } : {}), segmented: drained.segmented }
 }
 
 export { buildDeviceToolsBackend } from './deviceToolsBackend.js'

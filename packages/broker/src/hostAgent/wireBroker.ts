@@ -5,6 +5,7 @@ import {
   type BrokerEvtBody,
   type BrokerFeature,
   type HostAgentScope,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
@@ -55,6 +56,7 @@ export interface CreateBrokerHostAgentInput {
   /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
   onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   onIdleReview?: () => void | Promise<void>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   logger: Logger
 }
 
@@ -134,6 +136,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       void cronRef?.triggerByEvent(event, scope)
     },
     ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),
+    ...(input.upsertFlow !== undefined ? { upsertFlow: input.upsertFlow } : {}),
     logger: input.logger,
   })
 

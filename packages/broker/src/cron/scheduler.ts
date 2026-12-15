@@ -108,6 +108,8 @@ export class CronScheduler implements HostCronBridge {
         this.delete(jobId, callerScope, botId),
       runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) =>
         this.runNow(jobId, callerScope, signal, botId),
+      startNow: (jobId: string, callerScope?: HostAgentScope) =>
+        this.startNow(jobId, callerScope, botId),
       countEnabled: (scope?: HostAgentScope) => this.countEnabled(scope, botId),
     }
   }
@@ -243,6 +245,60 @@ export class CronScheduler implements HostCronBridge {
     return this.executeJob(job, 'manual', signal)
   }
 
+  /** 异步触发定时任务立即在后台执行（防阻塞会话 Turn），同步完成权限与并发锁校验。 */
+  startNow(
+    jobId: string,
+    callerScope?: HostAgentScope,
+    callerBotId?: string,
+  ): CronRunRecord {
+    const job = this.store.getJob(jobId)
+    if (job === null) throw new Error(`未找到定时任务：${jobId}`)
+    assertCronOwnedByScope(job.scope, callerScope)
+    if (callerBotId !== undefined && job.botId !== callerBotId) {
+      throw new Error('权限拒绝：不允许跨 Bot 手动触发其他 Scenario Bot 的定时任务')
+    }
+    const startedAt = this.now().toISOString()
+    const runId = `run-${randomUUID().slice(0, 10)}`
+    if (this.runningJobs.has(job.id)) {
+      const skipped: CronRunRecord = {
+        runId,
+        jobId: job.id,
+        ...(job.botId !== undefined ? { botId: job.botId } : {}),
+        scope: job.scope,
+        triggerSource: 'manual',
+        status: 'skipped',
+        startedAt,
+        finishedAt: startedAt,
+        durationMs: 0,
+        gateReason: '上一次执行仍在进行中（maxConcurrent=1），本次跳过',
+      }
+      this.store.appendRun(skipped)
+      return skipped
+    }
+    this.runningJobs.add(job.id)
+    const runningRec: CronRunRecord = {
+      runId,
+      jobId: job.id,
+      ...(job.botId !== undefined ? { botId: job.botId } : {}),
+      scope: job.scope,
+      triggerSource: 'manual',
+      status: 'running',
+      startedAt,
+    }
+    const p = this.executeJobInner(job, 'manual', undefined, {
+      preAcquiredLock: true,
+      runId,
+      startedAt,
+    })
+    this.inFlightPromises.add(p)
+    void p
+      .catch(err => {
+        this.logger.warn(`async manual cron job ${job.id} failed: ${String(err)}`)
+      })
+      .finally(() => this.inFlightPromises.delete(p))
+    return runningRec
+  }
+
   async triggerByEvent(
     event: CronEventTrigger,
     scope: HostAgentScope,
@@ -310,10 +366,10 @@ export class CronScheduler implements HostCronBridge {
     job: CronJob,
     triggerSource: 'schedule' | 'event' | 'manual',
     parentSignal?: AbortSignal,
+    prepared?: { preAcquiredLock: boolean; runId: string; startedAt: string },
   ): Promise<CronRunRecord> {
-    const startedDate = this.now()
-    const startedAt = startedDate.toISOString()
-    const runId = `run-${randomUUID().slice(0, 10)}`
+    const startedAt = prepared?.startedAt ?? this.now().toISOString()
+    const runId = prepared?.runId ?? `run-${randomUUID().slice(0, 10)}`
     const runBase = {
       runId,
       jobId: job.id,
@@ -335,23 +391,25 @@ export class CronScheduler implements HostCronBridge {
       ...(scoutChatId !== undefined ? { scoutChatId } : {}),
     })
 
-    if (this.runningJobs.has(job.id)) {
-      const skipped = makeSkipped('上一次执行仍在进行中（maxConcurrent=1），本次跳过')
-      this.store.appendRun(skipped)
-      return skipped
-    }
+    if (prepared?.preAcquiredLock !== true) {
+      if (this.runningJobs.has(job.id)) {
+        const skipped = makeSkipped('上一次执行仍在进行中（maxConcurrent=1），本次跳过')
+        this.store.appendRun(skipped)
+        return skipped
+      }
 
-    if (triggerSource !== 'manual' && this.runningJobs.size >= this.maxGlobalConcurrent) {
-      const skipped = makeSkipped(`达到全局并发定时任务上限（${this.maxGlobalConcurrent}），本次跳过`)
-      this.store.appendRun(skipped)
-      return skipped
-    }
+      if (triggerSource !== 'manual' && this.runningJobs.size >= this.maxGlobalConcurrent) {
+        const skipped = makeSkipped(`达到全局并发定时任务上限（${this.maxGlobalConcurrent}），本次跳过`)
+        this.store.appendRun(skipped)
+        return skipped
+      }
 
-    if (parentSignal?.aborted) {
-      return makeSkipped('调用方已中止本次手动触发')
-    }
+      if (parentSignal?.aborted) {
+        return makeSkipped('调用方已中止本次手动触发')
+      }
 
-    this.runningJobs.add(job.id)
+      this.runningJobs.add(job.id)
+    }
     const abortCtrl = new AbortController()
     this.activeAborts.set(job.id, abortCtrl)
     const onParentAbort = (): void => {

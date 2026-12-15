@@ -740,7 +740,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     expect(blockedApprove.proposal.stagingDrafts![0]!.status).toBe('staged')
     expect(mockState.requests.filter(r => r.method !== 'GET')).toHaveLength(0)
 
-    // 2. 人工显式勾选确认后，Broker 确定性执行 comment / add_labels / remove_labels / close_issue
+    // 2. 人工显式勾选确认（并支持原地编辑草稿正文/标签）后，Broker 确定性执行 comment / add_labels / remove_labels / close_issue
     const approved = await approveDeviceProposal(helperDeps, {
       proposalId: created.id,
       approvedDraftIds: [
@@ -749,11 +749,15 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
         'draft_remove_labels',
         'draft_close',
       ],
+      editedDrafts: [
+        { id: 'draft_comment', body: '人工核验后回复：已复现该问题，将在下个版本修复。' },
+      ],
       humanConfirmed: true,
     })
     expect(approved.taskChatId).toBe('chat_approved_42')
     const byId = new Map(approved.proposal.stagingDrafts!.map(d => [d.id, d]))
     expect(byId.get('draft_comment')!.status).toBe('approved_sent')
+    expect(byId.get('draft_comment')!.body).toBe('人工核验后回复：已复现该问题，将在下个版本修复。')
     expect(byId.get('draft_add_labels')!.status).toBe('approved_sent')
     expect(byId.get('draft_remove_labels')!.status).toBe('approved_sent')
     expect(byId.get('draft_close')!.status).toBe('approved_sent')
@@ -767,7 +771,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       'DELETE /repos/acme/app/issues/42/labels/needs-triage',
       'PATCH /repos/acme/app/issues/42',
     ])
-    expect(writes[0]!.body).toEqual({ body: '已复现该问题，将在下一个版本修复。' })
+    expect(writes[0]!.body).toEqual({ body: '人工核验后回复：已复现该问题，将在下个版本修复。' })
     expect(writes[1]!.body).toEqual({ labels: ['triaged', 'confirmed-bug'] })
     expect(writes[3]!.body).toEqual({ state: 'closed' })
 

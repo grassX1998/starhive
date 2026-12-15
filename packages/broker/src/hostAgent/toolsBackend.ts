@@ -265,10 +265,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return deps.taskBridge.buildStateBoard(scope, projectPath)
     },
-    getTaskDetail: (chatId, scope, deviceId) =>
+    getTaskDetail: (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId)
-        : deps.taskBridge.getTaskDetail(chatId, scope),
+        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options)
+        : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
       assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)
       if (isRemoteDevice(input.deviceId)) {

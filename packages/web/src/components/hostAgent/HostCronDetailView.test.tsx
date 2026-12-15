@@ -119,7 +119,7 @@ describe('resolveCronActiveTasks', () => {
 })
 
 describe('HostGovernancePanel', () => {
-  it('彻底隐藏定时任务入口，仅展示长期记忆与上下文压缩', () => {
+  it('彻底隐藏定时任务入口与重复压缩按钮，仅展示长期记忆与只读上下文预算', () => {
     render(
       <HostGovernancePanel
         memoryDraft=""
@@ -127,13 +127,13 @@ describe('HostGovernancePanel', () => {
         disabled={false}
         isRunning={false}
         onOpenMemoryEditor={vi.fn()}
-        onCompressContext={vi.fn(async () => undefined)}
       />,
     )
 
     expect(screen.getByText('长期记忆与上下文')).toBeTruthy()
     expect(screen.queryByText(/定时任务/)).toBeNull()
     expect(screen.queryByRole('button', { name: '立即运行' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '立即压缩上下文' })).toBeNull()
   })
 })
 

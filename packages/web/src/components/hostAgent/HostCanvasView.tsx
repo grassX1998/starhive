@@ -25,6 +25,7 @@ import {
   type HostDeviceOperations,
 } from './HostOverviewPanel'
 import { HostProposalDetailView } from './HostProposalDetailView'
+import type { ProposalApproveOptions } from './ProposalStagingDrafts'
 import styles from './HostWorkspace.module.css'
 
 export type { HostCanvasTabId }
@@ -86,7 +87,7 @@ export interface HostCanvasViewProps {
   onToast?: (message: string) => void
   onApproveProposal: (
     proposalId: string,
-    opts: { userNote?: string; engine?: EngineName },
+    opts: ProposalApproveOptions,
   ) => Promise<boolean | void>
   onRejectProposal: (
     proposalId: string,

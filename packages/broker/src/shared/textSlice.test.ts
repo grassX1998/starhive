@@ -1,0 +1,136 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS,
+  MAX_TASK_DETAIL_TEXT_SLICE_CHARS,
+  extractLatestAssistantText,
+  formatHeadTailText,
+  formatTaskDetailAssistantText,
+} from './textSlice.js'
+
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return true
+      i += 1
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true
+    }
+  }
+  return false
+}
+
+describe('textSlice helpers', () => {
+  it('returns text verbatim when length <= 6,000 and applies head-tail with offset hint when > 6,000', () => {
+    const exact = 'A'.repeat(DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS)
+    const fullRes = formatTaskDetailAssistantText(exact)
+    expect(fullRes.text).toBe(exact)
+    expect(fullRes.meta).toEqual({
+      totalChars: DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS,
+      returnedChars: DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS,
+      truncated: false,
+      mode: 'full',
+    })
+
+    const longText = `HEAD_MARKER_${'X'.repeat(8_000)}_TAIL_MARKER`
+    const htRes = formatTaskDetailAssistantText(longText)
+    expect(htRes.meta.truncated).toBe(true)
+    expect(htRes.meta.mode).toBe('head_tail')
+    expect(htRes.meta.totalChars).toBe(longText.length)
+    expect(htRes.text.length).toBeLessThanOrEqual(DEFAULT_TASK_DETAIL_TEXT_MAX_CHARS)
+    expect(htRes.text.startsWith('HEAD_MARKER_')).toBe(true)
+    expect(htRes.text.endsWith('_TAIL_MARKER')).toBe(true)
+    expect(htRes.text).toContain(`中间省略 ${htRes.meta.omittedChars} 字`)
+    expect(htRes.text).toContain(`textOffset=${htRes.meta.nextOffset}`)
+  })
+
+  it('never splits UTF-16 surrogate pairs in head-tail or slice mode', () => {
+    const emojiHeavy = '🚀'.repeat(4_500)
+    const ht = formatTaskDetailAssistantText(emojiHeavy)
+    expect(ht.meta.truncated).toBe(true)
+    expect(hasLoneSurrogate(ht.text)).toBe(false)
+
+    // Odd textMaxChars forces boundary onto middle of a surrogate pair
+    const slice = formatTaskDetailAssistantText(emojiHeavy, { textOffset: 0, textMaxChars: 101 })
+    expect(hasLoneSurrogate(slice.text)).toBe(false)
+    expect(slice.text.length).toBe(100)
+    expect(slice.meta.nextOffset).toBe(100)
+  })
+
+  it('supports exact pagination slicing, clamps textMaxChars to 9,000, reconstructs full text, and handles offset >= totalChars', () => {
+    const full = Array.from({ length: 200 }, (_, i) => `[段${i}]🚀${'a'.repeat(110)}`).join('\n')
+    expect(full.length).toBeGreaterThan(20_000)
+
+    // Clamp > 9,000
+    const clamped = formatTaskDetailAssistantText(full, { textOffset: 0, textMaxChars: 50_000 })
+    expect(clamped.text.length).toBeLessThanOrEqual(MAX_TASK_DETAIL_TEXT_SLICE_CHARS)
+    expect(clamped.meta.truncated).toBe(true)
+    expect(clamped.meta.mode).toBe('slice')
+
+    // Continuous paging reconstructs exact original string without loss
+    let rebuilt = ''
+    let offset = 0
+    let pages = 0
+    while (true) {
+      const page = formatTaskDetailAssistantText(full, { textOffset: offset, textMaxChars: 4_001 })
+      expect(hasLoneSurrogate(page.text)).toBe(false)
+      rebuilt += page.text
+      pages += 1
+      if (!page.meta.truncated) {
+        expect(page.meta.nextOffset).toBeUndefined()
+        break
+      }
+      expect(page.meta.nextOffset).toBeGreaterThan(offset)
+      offset = page.meta.nextOffset!
+    }
+    expect(pages).toBeGreaterThan(4)
+    expect(rebuilt).toBe(full)
+
+    // Offset >= totalChars returns empty string & truncated=false
+    const pastEnd = formatTaskDetailAssistantText(full, { textOffset: full.length, textMaxChars: 500 })
+    expect(pastEnd.text).toBe('')
+    expect(pastEnd.meta.truncated).toBe(false)
+    expect(pastEnd.meta.returnedChars).toBe(0)
+    expect(pastEnd.meta.nextOffset).toBeUndefined()
+  })
+
+  it('falls back to previous non-empty assistant message and prefers running draftText', () => {
+    expect(
+      extractLatestAssistantText({
+        turnState: 'idle',
+        draftText: 'stale draft',
+        messages: [
+          { role: 'assistant', text: '真实有效结论' },
+          { role: 'assistant', text: '   \n\t  ' },
+        ],
+      }),
+    ).toBe('真实有效结论')
+
+    expect(
+      extractLatestAssistantText({
+        turnState: 'running',
+        draftText: '正在流式输出的草稿内容',
+        messages: [{ role: 'assistant', text: '上一轮旧回复' }],
+      }),
+    ).toBe('正在流式输出的草稿内容')
+
+    expect(
+      extractLatestAssistantText({
+        turnState: 'running',
+        draftText: '   ',
+        messages: [{ role: 'assistant', text: '上一轮旧回复' }],
+      }),
+    ).toBe('上一轮旧回复')
+  })
+
+  it('preserves head and tail for subtask 8,000-char limit', () => {
+    const longSubtask = `SUBTASK_HEAD_${'M'.repeat(10_000)}_SUBTASK_TAIL`
+    const res = formatHeadTailText(longSubtask, 8_000)
+    expect(res.truncated).toBe(true)
+    expect(res.text.length).toBeLessThanOrEqual(8_000)
+    expect(res.text.startsWith('SUBTASK_HEAD_')).toBe(true)
+    expect(res.text.endsWith('_SUBTASK_TAIL')).toBe(true)
+  })
+})

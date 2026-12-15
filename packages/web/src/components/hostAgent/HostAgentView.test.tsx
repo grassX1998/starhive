@@ -426,9 +426,12 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.configure).toHaveBeenCalled())
     fireEvent.click(screen.getByRole('button', { name: '关闭' }))
 
-    // 打开轻量菜单 -> 压缩上下文
+    // 顶部菜单不再重复展示「压缩上下文」，统一收敛到底部 ContextRing
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: /压缩上下文/ }))
+    expect(screen.queryByRole('menuitem', { name: /压缩上下文/ })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
+    fireEvent.click(screen.getByTestId('context-ring-trigger'))
+    fireEvent.click(screen.getByTestId('context-ring-compact-btn'))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledWith('dev-1', DEVICE_SCOPE))
 
     // Scenario Bot 开启 showCronMenu 时展示定时任务入口，新建表单默认选中 agy
@@ -686,10 +689,8 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条；收起 DecisionDeck 后仅展示待验收汇报（不重复展示选择卡）
+    // 1. DecisionDeck 展开时顶部待验收条与决策卡共存（且待验收条仅展示待验收汇报，不重复展示选择卡）
     await screen.findByTestId('host-agent-decision-bar')
-    expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '收起工作台' }))
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
     expect(strip.textContent).toContain('1 个任务待验收汇报')
     expect(strip.textContent).not.toContain('数据库迁移')
@@ -1375,7 +1376,7 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('已共享主目录并派发执行任务 task-shared-2'))
   })
 
-  it('上下文占用 >=80% 展示可关闭轻提示条并支持一键压缩，且弹窗不再暴露 DCP 缩写', async () => {
+  it('上下文占用 >=80% 时统一 ContextRing 标红高亮并作为唯一压缩入口，不再渲染重复提示横幅', async () => {
     const mock = createMockConnection({ estimatedTokens: 20_400 })
     render(
       <HostAgentView
@@ -1390,15 +1391,16 @@ describe('HostAgentView', () => {
       />,
     )
 
-    const banner = await screen.findByTestId('host-context-warning-banner')
-    expect(banner.textContent).toContain('85%')
+    const trigger = await screen.findByTestId('context-ring-trigger')
+    expect(trigger.className).toContain('err')
+    expect(trigger.textContent).toContain('85%')
+    expect(screen.queryByTestId('host-context-warning-banner')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '上下文占用与压缩' }))
-    expect(screen.getByText('上下文容量')).toBeInTheDocument()
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('context-ring-compressed-spans').textContent).toContain('0 段')
     expect(screen.queryByText(/DCP/)).toBeNull()
 
-    fireEvent.click(screen.getByTestId('host-context-warning-compress'))
+    fireEvent.click(screen.getByTestId('context-ring-compact-btn'))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.queryByTestId('host-context-warning-banner')).toBeNull())
   })
 })

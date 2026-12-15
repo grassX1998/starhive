@@ -1,7 +1,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import type { FlowStagingDraft, HostProposal } from '@starhive/protocol'
+import type { FlowStagingDraft, HostProposal, StagingDraftEdit } from '@starhive/protocol'
 
 import { dispatchApprovedStagingDraft } from '../flow/actionGuard.js'
 import {
@@ -107,13 +107,14 @@ export function createGitHubStagingDraftExecutor(deps: {
 export async function executeApprovedProposalStagingDrafts(input: {
   proposal: HostProposal
   approvedDraftIds?: readonly string[]
+  editedDrafts?: readonly StagingDraftEdit[]
   humanConfirmed: boolean
   proposals: ProposalStore
   store: HostAgentStore
   executor?: StagingDraftExecutorFn
   nowIso: string
 }): Promise<HostProposal> {
-  const { proposal, approvedDraftIds, humanConfirmed, proposals, store, executor, nowIso } = input
+  const { proposal, approvedDraftIds, editedDrafts, humanConfirmed, proposals, store, executor, nowIso } = input
   if (
     approvedDraftIds === undefined ||
     approvedDraftIds.length === 0 ||
@@ -124,14 +125,27 @@ export async function executeApprovedProposalStagingDrafts(input: {
   }
 
   const wantedIds = new Set(approvedDraftIds)
+  const editsById = new Map<string, StagingDraftEdit>()
+  for (const edit of editedDrafts ?? []) {
+    editsById.set(edit.id, edit)
+  }
   const nextDrafts: FlowStagingDraft[] = []
   let changed = false
 
-  for (const draft of proposal.stagingDrafts) {
-    if (!wantedIds.has(draft.id)) {
-      nextDrafts.push(draft)
+  for (const rawDraft of proposal.stagingDrafts) {
+    if (!wantedIds.has(rawDraft.id)) {
+      nextDrafts.push(rawDraft)
       continue
     }
+    const edit = editsById.get(rawDraft.id)
+    const draft: FlowStagingDraft =
+      edit !== undefined
+        ? {
+            ...rawDraft,
+            ...(edit.body !== undefined ? { body: edit.body } : {}),
+            ...(edit.labels !== undefined ? { labels: edit.labels } : {}),
+          }
+        : rawDraft
 
     if (!humanConfirmed) {
       const blocked = await dispatchApprovedStagingDraft(draft, {

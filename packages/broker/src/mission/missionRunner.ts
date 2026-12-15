@@ -125,7 +125,7 @@ export class MissionRunner {
     })
   }
 
-  /** 接收结构化任务事件并确定性推进对应 Mission 阶段。 */
+  isStageTask(chatId: string): boolean { return this.taskToStage.has(chatId) }
   async onTaskSignal(signal: MissionTaskSignal): Promise<boolean> {
     if (this.stopped) return false
     const binding = this.taskToStage.get(signal.chatId)

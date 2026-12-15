@@ -6,13 +6,32 @@ import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
 import { Button } from '../../ui'
 import { formatTokenCount } from './formatTokens'
 
+export interface ContextRingCompactionStats {
+  /** 已自动/手动压缩的段数（常规 Chat 的 DCP/compaction 次数或 Host Agent compressedSpans）。 */
+  compressedSpans: number
+  /** 估算累计节省 Token（如有）。 */
+  savedTokens?: number
+  /** 已裁剪工具输出条数（Host Agent）。 */
+  prunedToolResults?: number
+  /** 已归档里程碑条数（Host Agent）。 */
+  archiveDigestCount?: number
+  /** 长期记忆字节数（Host Agent）。 */
+  memoryBytes?: number
+}
+
 export interface ContextRingProps {
   usage?: ChatUsageState
   /** catalog 里当前模型的 contextWindow；usage.context.limitTokens 优先。 */
   contextLimit?: number
-  /** chat.v3 第三批：是否支持主动压缩（catalog.features 含 compact）。 */
+  /** 自动压缩（DCP / Host Agent）统计反馈。 */
+  compaction?: ContextRingCompactionStats
+  /** chat.v3 第三批 / Host Agent：是否支持主动压缩。 */
   canCompact?: boolean
   compacting?: boolean
+  /** 外部禁用压缩按钮（例如运行中或离线）。 */
+  compactDisabled?: boolean
+  /** 当 usedTokens 为 0 时是否仍显示环（Host Agent 统一入口用）。 */
+  showWhenZero?: boolean
   onCompact?: () => void
 }
 
@@ -23,19 +42,22 @@ function toneFor(percent: number | undefined): 'warn' | 'err' | '' {
   return ''
 }
 
-/** 上下文环：<50% 只画环不显示数字；上限未知时只显示 token 数；点开是详情。 */
+/** 统一上下文环：常规 Chat 与 Host Agent 共享；展示容量占用、DCP/自动压缩反馈与唯一手动压缩入口。 */
 export function ContextRing({
   usage,
   contextLimit,
+  compaction,
   canCompact,
   compacting,
+  compactDisabled,
+  showWhenZero,
   onCompact,
 }: ContextRingProps): ReactNode {
   const [anchor, setAnchor] = useState<FloatingRectAnchor | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const used = usage?.context?.usedTokens
 
-  if (used === undefined || used === 0) return null
+  if (used === undefined || (used === 0 && showWhenZero !== true)) return null
 
   const open = anchor !== null
   const limit = usage?.context?.limitTokens ?? contextLimit
@@ -43,6 +65,23 @@ export function ContextRing({
   const percent = known ? Math.min(100, Math.round((used / limit) * 100)) : undefined
   const tone = toneFor(percent)
   const turn = usage?.turn
+  const hasCompactionFeedback =
+    compaction !== undefined &&
+    (compaction.compressedSpans > 0 ||
+      (compaction.savedTokens ?? 0) > 0 ||
+      (compaction.prunedToolResults ?? 0) > 0 ||
+      compaction.archiveDigestCount !== undefined ||
+      compaction.memoryBytes !== undefined)
+  const titleParts: string[] = [
+    known ? CHAT_UI.contextUsage(percent ?? 0) : CHAT_UI.contextLimitUnknown,
+  ]
+  if (compaction !== undefined && compaction.compressedSpans > 0) {
+    titleParts.push(
+      compaction.savedTokens !== undefined && compaction.savedTokens > 0
+        ? `已自动压缩 ${compaction.compressedSpans} 段（省 ~${formatTokenCount(compaction.savedTokens)}）`
+        : `已自动压缩 ${compaction.compressedSpans} 段`,
+    )
+  }
 
   return (
     <div className="cpop-wrap">
@@ -50,9 +89,10 @@ export function ContextRing({
         ref={triggerRef}
         type="button"
         className={`cpill cctx${tone === '' ? '' : ` ${tone}`}`}
-        title={known ? CHAT_UI.contextUsage(percent ?? 0) : CHAT_UI.contextLimitUnknown}
+        title={titleParts.join(' · ')}
         aria-label={CHAT_UI.contextTitle}
         aria-expanded={open}
+        data-testid="context-ring-trigger"
         onClick={event => {
           if (open) {
             setAnchor(null)
@@ -90,7 +130,7 @@ export function ContextRing({
         anchorEl={triggerRef.current}
         placement="top-end"
         width={280}
-        estimatedHeight={260}
+        estimatedHeight={280}
         role="dialog"
         label={CHAT_UI.contextTitle}
         className="cctx-pop"
@@ -115,25 +155,70 @@ export function ContextRing({
           </div>
         ) : null}
         <dl className="cstat">
+          {hasCompactionFeedback && compaction !== undefined ? (
+            <>
+              <dt>自动压缩</dt>
+              <dd data-testid="context-ring-compressed-spans">{compaction.compressedSpans} 段</dd>
+              {compaction.savedTokens !== undefined && compaction.savedTokens > 0 ? (
+                <>
+                  <dt>节省 Token</dt>
+                  <dd data-testid="context-ring-saved-tokens">
+                    ~{formatTokenCount(compaction.savedTokens)}
+                  </dd>
+                </>
+              ) : null}
+              {compaction.prunedToolResults !== undefined && compaction.prunedToolResults > 0 ? (
+                <>
+                  <dt>裁剪工具输出</dt>
+                  <dd>{compaction.prunedToolResults} 条</dd>
+                </>
+              ) : null}
+              {compaction.archiveDigestCount !== undefined ? (
+                <>
+                  <dt>归档里程碑</dt>
+                  <dd>{compaction.archiveDigestCount} 条</dd>
+                </>
+              ) : null}
+              {compaction.memoryBytes !== undefined ? (
+                <>
+                  <dt>长期记忆</dt>
+                  <dd>{compaction.memoryBytes} B</dd>
+                </>
+              ) : null}
+            </>
+          ) : null}
           <dt>{CHAT_UI.contextInput}</dt>
           <dd>{tokenText(turn?.inputTokens)}</dd>
           <dt>{CHAT_UI.contextOutput}</dt>
           <dd>{tokenText(turn?.outputTokens)}</dd>
-          <dt>{CHAT_UI.contextThinking}</dt>
-          <dd>{tokenText(turn?.thinkingTokens)}</dd>
+          {turn?.thinkingTokens !== undefined ? (
+            <>
+              <dt>{CHAT_UI.contextThinking}</dt>
+              <dd>{tokenText(turn.thinkingTokens)}</dd>
+            </>
+          ) : null}
           <dt>{CHAT_UI.contextCacheRead}</dt>
           <dd>{tokenText(turn?.cacheReadTokens)}</dd>
-          <dt>{CHAT_UI.contextCacheWrite}</dt>
-          <dd>{tokenText(turn?.cacheWriteTokens)}</dd>
-          <dt>{CHAT_UI.contextCost}</dt>
-          <dd>{usage?.costUsd === undefined ? '—' : CHAT_UI.contextCostValue(usage.costUsd)}</dd>
+          {turn?.cacheWriteTokens !== undefined ? (
+            <>
+              <dt>{CHAT_UI.contextCacheWrite}</dt>
+              <dd>{tokenText(turn.cacheWriteTokens)}</dd>
+            </>
+          ) : null}
+          {usage?.costUsd !== undefined ? (
+            <>
+              <dt>{CHAT_UI.contextCost}</dt>
+              <dd>{CHAT_UI.contextCostValue(usage.costUsd)}</dd>
+            </>
+          ) : null}
         </dl>
         <div className="ctx-foot">{CHAT_UI.contextCostNote}</div>
         {canCompact === true && onCompact !== undefined ? (
           <div className="ccard-acts" style={{ padding: '4px 6px 2px' }}>
             <Button
               size="sm"
-              disabled={compacting === true}
+              disabled={compacting === true || compactDisabled === true}
+              data-testid="context-ring-compact-btn"
               onClick={() => {
                 setAnchor(null)
                 onCompact()

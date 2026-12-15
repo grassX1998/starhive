@@ -275,6 +275,16 @@ export function createFlowCronCompatBridge(
       const scope = existing !== undefined ? extractJobScope(existing) : DEVICE_HOST_SCOPE
       return flowRunToLegacyCronRun(run, scope)
     },
+    startNow: (jobId: string, callerScope?: HostAgentScope) => {
+      const flowId = resolveFlowId(jobId)
+      const existing = store.getFlow(botId, flowId)
+      if (existing !== undefined) {
+        assertCronOwnedByScope(extractJobScope(existing), callerScope)
+      }
+      const started = engine.startFlowNow(botId, flowId, { forceNotify: true })
+      const scope = existing !== undefined ? extractJobScope(existing) : DEVICE_HOST_SCOPE
+      return flowRunToLegacyCronRun(started.run, scope)
+    },
     countEnabled: (scope?: HostAgentScope) => list(scope).jobs.filter(j => j.enabled).length,
   }
 }

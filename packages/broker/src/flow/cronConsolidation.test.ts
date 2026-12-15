@@ -254,13 +254,16 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
     expect(listRes.jobs.map(j => j.id)).toEqual(['daily_audit'])
     expect(bridge.countEnabled()).toBe(1)
 
-    // 3. hostAgent.cron.runNow -> 经 UnifiedFlowEngine 执行并传递 autoRecycleWorktree=true
+    // 3. hostAgent.cron.runNow -> 异步经 UnifiedFlowEngine 启动并传递 autoRecycleWorktree=true
     const runRes = (await dispatchHostAgentRpc(dispatchTarget, 'hostAgent.cron.runNow', {
       jobId: 'daily_audit',
     })) as { run: { jobId: string; status: string } }
     expect(runRes.run.jobId).toBe('daily_audit')
-    expect(runRes.run.status).toBe('completed')
-    expect(dispatched).toEqual([{ autoRecycleWorktree: true, cronActionMode: 'proposal' }])
+    expect(runRes.run.status).toBe('running')
+    await vi.waitFor(() => {
+      expect(dispatched).toEqual([{ autoRecycleWorktree: true, cronActionMode: 'proposal' }])
+      expect(store.listRecentRuns(botId, 5, 'daily_audit')[0]?.status).toBe('notified')
+    })
 
     // 校验产出的 ChatMeta 标记符合 CronScoutAutoRecycler 自动回收条件
     expect(
