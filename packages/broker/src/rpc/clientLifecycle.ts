@@ -1,5 +1,4 @@
 import {
-  projectEnginesForNegotiated,
   protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
@@ -369,9 +368,7 @@ function handleHelloAccepted(ctx: HelloHandshakeContext, response: BrokerResBody
   ctx.onReady?.({ connGen: response.connGen, configRev: response.config.rev })
   ctx.sendEvent('config.applied', { rev: response.config.rev })
   if (services.engines !== null && ctx.hasFeature('engines.v1')) {
-    ctx.sendEvent('engines.status', {
-      engines: projectEnginesForNegotiated(transport.negotiatedFeatures, services.engines.status()),
-    })
+    ctx.sendEvent('engines.status', { engines: services.engines.status() })
   }
   if (services.usage !== null && ctx.hasFeature('usage.v1')) {
     void services.usage

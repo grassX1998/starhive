@@ -322,26 +322,6 @@ export const deviceToolsSchema = z
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>
 
-/** 未协商 engines.v2 的对端不认识 tools.agy（strict schema），投影时剥离。 */
-export function projectDeviceToolsWithoutSystemEngines(tools: DeviceTools): DeviceTools {
-  if (tools.agy === undefined) return tools
-  const { agy: _agy, ...rest } = tools
-  return rest
-}
-
-/** 未协商 engines.v2 的对端不认识 session.kind === 'agy'，降级投影为 shell 以保持可见与可关闭。 */
-export function projectSessionsWithoutSystemEngines(
-  sessions: readonly SessionInfo[],
-): SessionInfo[] {
-  let changed = false
-  const projected = sessions.map(session => {
-    if (session.kind !== 'agy') return session
-    changed = true
-    return { ...session, kind: 'shell' as const }
-  })
-  return changed ? projected : [...sessions]
-}
-
 /** 设备在 tailnet 中的身份（broker 读取 `tailscale status --json` 的 Self）。 */
 export const tailnetInfoSchema = z
   .object({ ip: nonEmptyStringSchema, name: nonEmptyStringSchema })

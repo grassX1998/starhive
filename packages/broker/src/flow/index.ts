@@ -43,7 +43,6 @@ export {
 } from './botFlowTools.js'
 export {
   ScenarioFlowEngine,
-  UnifiedFlowEngine,
   type FlowDispatchTaskInput,
   type FlowRunTriggerContext,
   type FlowStepProposal,

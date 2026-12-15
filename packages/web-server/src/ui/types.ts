@@ -1,24 +1,9 @@
 import type { RawData, WebSocket } from 'ws'
 
 import {
-  downgradeChatEventImages,
-  hasChatLazyV1,
-  hasScmV1,
-  hasSubtasksV1,
-  hasTasksV1,
-  hasTasksV2,
-  projectChatEventWithoutLazy,
-  projectChatFrameToV2,
-  projectChatSummaryToV2,
-  projectChatSummaryWithoutScm,
-  projectChatSummaryWithoutSubtasks,
-  projectChatSummaryWithoutTasks,
-  projectChatSummaryWithoutTasksV2,
   protocolError,
   type AuthPrincipal,
   type BotDefinition,
-  type ChatStreamEvent,
-  type ChatSummary,
   type DeviceCap,
   type ProtocolError,
   type UpdateRecord,
@@ -101,23 +86,6 @@ export function asProtocolError(error: unknown): ProtocolError {
   return protocolError('INTERNAL', error instanceof Error ? error.message : String(error))
 }
 
-export function chatEventFor(
-  conn: { features: ReadonlySet<string> },
-  frame: { seq: number; event: ChatStreamEvent; subscriptionId?: string },
-): ChatStreamEvent {
-  let event = conn.features.has('chat.v3')
-    ? frame.event
-    : projectChatFrameToV2({
-        seq: frame.seq,
-        event: frame.event,
-        ...(frame.subscriptionId === undefined ? {} : { subscriptionId: frame.subscriptionId }),
-      }).event
-  if (conn.features.has('chat.v3') && !hasChatLazyV1(conn.features)) {
-    event = projectChatEventWithoutLazy(frame.seq, event)
-  }
-  return conn.features.has('chat.images.v1') ? event : downgradeChatEventImages(event)
-}
-
 export function rawDataToBytes(data: RawData): Uint8Array {
   if (Array.isArray(data)) return new Uint8Array(Buffer.concat(data))
   if (data instanceof ArrayBuffer) return new Uint8Array(data)
@@ -149,19 +117,4 @@ export function capabilityForOp(op: string): DeviceCap | undefined {
     return 'chat'
   }
   return undefined
-}
-
-export function projectChatSummaryForConn(
-  conn: { features: ReadonlySet<string> },
-  summary: ChatSummary,
-): ChatSummary {
-  if (!conn.features.has('chat.v3')) return projectChatSummaryToV2(summary)
-  let next = hasTasksV1(conn.features)
-    ? hasTasksV2(conn.features)
-      ? summary
-      : projectChatSummaryWithoutTasksV2(summary)
-    : projectChatSummaryWithoutTasks(summary)
-  if (!hasScmV1(conn.features)) next = projectChatSummaryWithoutScm(next)
-  if (!hasSubtasksV1(conn.features)) next = projectChatSummaryWithoutSubtasks(next)
-  return next
 }

@@ -674,12 +674,6 @@ describe('broker scm.v1 模块', () => {
       dispatchBrokerRequest({ t: 'req', id: 'r1', op: 'scm.accountList', body: {} }, baseCtx),
     ).rejects.toBeInstanceOf(BrokerRequestError)
 
-    const oldList = (await dispatchBrokerRequest(
-      { t: 'req', id: 'r2', op: 'chat.list', body: { clientProto: 3 } },
-      baseCtx,
-    )) as { chats: Array<{ chatId: string; remoteStatus?: unknown }> }
-    expect(oldList.chats[0]?.remoteStatus).toBeUndefined()
-
     const newCtx: BrokerDispatchContext = {
       ...baseCtx,
       negotiated: [...BROKER_FEATURES],

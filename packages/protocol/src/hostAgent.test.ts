@@ -23,16 +23,6 @@ import {
   parseUiFrame,
   parseUiResponse,
   presenceSafeFeatures,
-  projectHostAgentEventWithoutProjectVcsV1,
-  projectHostAgentEventWithoutRemoteV1,
-  projectHostAgentEventWithoutV2,
-  projectHostAgentRpcResultWithoutProjectVcsV1,
-  projectHostAgentRpcResultWithoutRemoteV1,
-  projectHostAgentRpcResultWithoutV2,
-  projectHostAgentStateBoardWithoutProjectVcsV1,
-  projectHostAgentStateBoardWithoutRemoteV1,
-  projectHostAgentStateBoardWithoutV2,
-  projectHostAgentTaskDigestWithoutV2,
   uiOps,
 } from './index.js'
 
@@ -262,51 +252,6 @@ describe('hostAgent.v1 protocol', () => {
     expect(digestV2.autoMerge).toBe(true)
     expect(digestV2.autoMergeLocal).toBe(true)
     expect(digestV2.autoMergeLocalStrategy).toBe('squash')
-
-    const strippedDigest = projectHostAgentTaskDigestWithoutV2(digestV2)
-    expect('runningSubagents' in strippedDigest).toBe(false)
-    expect('runningBgTasks' in strippedDigest).toBe(false)
-    expect('prDraft' in strippedDigest).toBe(false)
-    expect('autoMerge' in strippedDigest).toBe(false)
-    expect('autoMergeLocal' in strippedDigest).toBe(false)
-    expect('autoMergeLocalStrategy' in strippedDigest).toBe(false)
-    expect(strippedDigest.prNumber).toBe(88)
-    expect(strippedDigest.deliveryPhase).toBe('watching')
-    // 无 v2 字段时原样返回避免冗余拷贝
-    expect(projectHostAgentTaskDigestWithoutV2(strippedDigest)).toBe(strippedDigest)
-
-    const board = {
-      generatedAt: '2026-12-04T06:00:00.000Z',
-      scope: { kind: 'device' as const },
-      activeTasks: [digestV2],
-      pendingDecisions: [],
-      pendingProposalsCount: 0,
-      enabledCronsCount: 0,
-    }
-    const strippedBoard = projectHostAgentStateBoardWithoutV2(board)
-    expect(strippedBoard.activeTasks[0]).toEqual(strippedDigest)
-
-    const evtBody = {
-      hostId: 'device:self',
-      scope: { kind: 'device' as const },
-      event: { type: 'state_board' as const, board },
-    }
-    const strippedEvt = projectHostAgentEventWithoutV2(evtBody)
-    expect(strippedEvt.event.type === 'state_board' && strippedEvt.event.board.activeTasks[0]).toEqual(
-      strippedDigest,
-    )
-
-    const getRes = projectHostAgentRpcResultWithoutV2('hostAgent.get', { board, memory: '' }) as {
-      board: typeof board
-    }
-    expect(getRes.board.activeTasks[0]).toEqual(strippedDigest)
-
-    const subRes = projectHostAgentRpcResultWithoutV2('hostAgent.subscribe', {
-      hostId: 'device:self',
-      board,
-      entries: [],
-    }) as { board: typeof board }
-    expect(subRes.board.activeTasks[0]).toEqual(strippedDigest)
   })
 })
 
@@ -427,29 +372,12 @@ describe('hostAgent.remote.v1 protocol', () => {
         },
       ],
     }
-    const stripped = projectHostAgentStateBoardWithoutRemoteV1(board)
-    expect('clusterDevices' in stripped).toBe(false)
-    expect('deviceId' in stripped.activeTasks[0]!).toBe(false)
-    expect('orchestrator' in stripped.activeTasks[0]!).toBe(false)
-    expect('deviceId' in stripped.pendingDecisions[0]!).toBe(false)
-
-    const evtRes = projectHostAgentEventWithoutRemoteV1({
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: { type: 'state_board', board },
-    })
-    expect(evtRes.event.type === 'state_board' && 'clusterDevices' in evtRes.event.board).toBe(false)
-
-    const rpcRes = projectHostAgentRpcResultWithoutRemoteV1('hostAgent.get', {
-      board,
-      memory: '',
-    }) as { board: typeof board }
-    expect('clusterDevices' in rpcRes.board).toBe(false)
+    expect(board.clusterDevices).toHaveLength(1)
   })
 })
 
 describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
-  it('registers hostAgent.projectVcs.v1 as handshake-only and strips projectVcs fields for legacy 0.62.2 peers', () => {
+  it('registers hostAgent.projectVcs.v1 as handshake-only', () => {
     expect(BROKER_FEATURES).toContain('hostAgent.projectVcs.v1')
     expect(HANDSHAKE_ONLY_FEATURES).toContain('hostAgent.projectVcs.v1')
     expect(presenceSafeFeatures([...BROKER_FEATURES])).not.toContain('hostAgent.projectVcs.v1')
@@ -460,68 +388,6 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
     expect(
       hasHostAgentProjectVcsV1(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.projectVcs.v1']),
     ).toBe(true)
-
-    const board = {
-      generatedAt: '2026-12-09T03:00:00.000Z',
-      scope: { kind: 'device' as const },
-      activeTasks: [
-        {
-          chatId: 't-1',
-          title: 'v2 task',
-          engine: 'claude' as const,
-          projectPath: '/workspace/demo',
-          turnState: 'idle',
-          autoMerge: true,
-          updatedAt: '2026-12-09T03:00:00.000Z',
-        },
-      ],
-      pendingDecisions: [],
-      pendingProposalsCount: 0,
-      enabledCronsCount: 0,
-      projectOverviews: [
-        {
-          projectPath: '/workspace/demo',
-          hostId: 'project:/workspace/demo',
-          activeTasks: 1,
-          blockedDecisions: 0,
-          pendingProposals: 0,
-          enabledCrons: 0,
-          vcsKind: 'git-remote' as const,
-          remoteProvider: 'github' as const,
-          remoteRepo: 'org/demo',
-          scmBound: true,
-        },
-      ],
-    }
-
-    const strippedBoard = projectHostAgentStateBoardWithoutProjectVcsV1(board)
-    expect(strippedBoard.activeTasks[0]?.autoMerge).toBe(true)
-    const strippedProj = strippedBoard.projectOverviews?.[0]
-    expect(strippedProj).toBeDefined()
-    expect('vcsKind' in strippedProj!).toBe(false)
-    expect('remoteProvider' in strippedProj!).toBe(false)
-    expect('remoteRepo' in strippedProj!).toBe(false)
-    expect('scmBound' in strippedProj!).toBe(false)
-    expect(projectHostAgentStateBoardWithoutProjectVcsV1(strippedBoard)).toBe(strippedBoard)
-
-    for (const op of ['hostAgent.get', 'hostAgent.subscribe', 'hostAgent.remote.board'] as const) {
-      const rpcProjected = projectHostAgentRpcResultWithoutProjectVcsV1(op, {
-        board,
-        managedProjects: ['/workspace/demo'],
-      }) as { board: typeof board }
-      expect('vcsKind' in (rpcProjected.board.projectOverviews?.[0] ?? {})).toBe(false)
-      expect(rpcProjected.board.activeTasks[0]?.autoMerge).toBe(true)
-    }
-
-    const evtProjected = projectHostAgentEventWithoutProjectVcsV1({
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      event: { type: 'state_board', board },
-    })
-    expect(
-      evtProjected.event.type === 'state_board' &&
-        'vcsKind' in (evtProjected.event.board.projectOverviews?.[0] ?? {}),
-    ).toBe(false)
   })
 
   it('strips future unknown keys in hostAgent responses/events while keeping sensitive ScmAccountSummary strict', () => {

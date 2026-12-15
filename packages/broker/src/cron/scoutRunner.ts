@@ -381,7 +381,7 @@ export interface WaitForTaskCompletionResult {
 
 /**
  * 轮询等待本地 Task/Chat 会话收敛（非 running 且无挂起审批/提问），并返回最终助手回复文本。
- * 供 `cron/scoutRunner` 与 `UnifiedFlowEngine` 的 `dispatch_task (awaitCompletion: true)` 共享复用。
+ * 供 `cron/scoutRunner` 与 `ScenarioFlowEngine` 的 `dispatch_task (awaitCompletion: true)` 共享复用。
  */
 export async function waitForTaskCompletion(input: {
   brokerRoot: string
