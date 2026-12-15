@@ -11,7 +11,7 @@ import {
   type SubtaskInterruptResponse, type SubtaskNodeOp,
 } from '@starhive/protocol'
 import type { MissionService } from '../mission/missionService.js'
-import { handleGetManagedMission, handleProposeMission, handleRequestWorkspacePromotion } from './subtaskPlanMission.js'
+import { handlePlanMissionTool, handleRequestWorkspacePromotion, isPlanMissionIpcTool } from './subtaskPlanMission.js'
 
 import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -72,6 +72,8 @@ export interface SubtaskIpcRequest {
     | 'cancel_self_wakeup'
     | 'propose_mission'
     | 'get_managed_mission'
+    | 'update_mission_stages'
+    | 'control_mission'
     | 'request_workspace_promotion'
   args?: Record<string, unknown>
 }
@@ -183,12 +185,10 @@ export function createSubtaskIpcServer(options: {
       throw new ChatOpError('NOT_FOUND', '当前父对话元数据不存在')
     }
 
-    if (req.tool === 'propose_mission' || req.tool === 'get_managed_mission') {
+    if (isPlanMissionIpcTool(req.tool)) {
       const missionSvc = options.getMissionService?.() ?? null
       if (missionSvc === null) throw new ChatOpError('INTERNAL', '当前节点未启用 Mission 编排服务')
-      return req.tool === 'propose_mission'
-        ? handleProposeMission(missionSvc, parentChatId, parentMeta, args)
-        : handleGetManagedMission(missionSvc, parentChatId, parentMeta)
+      return handlePlanMissionTool(req.tool, missionSvc, parentChatId, parentMeta, args)
     }
 
     if (req.tool === 'request_workspace_promotion') {

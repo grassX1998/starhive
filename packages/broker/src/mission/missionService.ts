@@ -17,6 +17,8 @@ import {
   type MissionListResponse,
   type MissionProgress,
   type MissionStageInput,
+  type MissionUpdateStagesBody,
+  type MissionUpdateStagesResponse,
   type TaskDeliveryOverride,
   type TaskRecyclePolicy,
   type TaskTriggerRecord,
@@ -26,6 +28,7 @@ import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import {
   createInitialMissionLedger,
+  patchMissionLedger,
   readMissionLedger,
   writeMissionLedger,
 } from '../chat/storage/missionStore.js'
@@ -40,6 +43,7 @@ import {
   assertPlanMissionBudgetGuard,
   bindPlanTaskToMission,
 } from './ownerPlanBinding.js'
+import { buildPlanEscalationSummary } from './ownerPlanNotify.js'
 
 export interface CreateMissionInput {
   goal: string
@@ -72,6 +76,14 @@ export interface MissionServiceDeps {
   listManagedProjects?: () => string[]
   assertBotTargetAllowed?: (botId: string, targetDeviceId: string, projectPath: string) => void
   onPlanRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  onPlanDecisionEscalated?: (input: {
+    missionChatId: string
+    planChatId: string
+    ownerBotId?: string
+    stageId?: string
+    summary: string
+    at: string
+  }) => void
   now?: () => Date
 }
 
@@ -140,20 +152,7 @@ export class MissionService {
       }
 
       const selfDeviceId = this.deps.selfDeviceId ?? 'local'
-      const managed = this.deps.listManagedProjects?.().map(normalizePath) ?? []
-      for (const stage of input.stages) {
-        const targetDev = stage.deviceId ?? selfDeviceId
-        if (effectiveOwnerBotId !== undefined && this.deps.assertBotTargetAllowed !== undefined) {
-          this.deps.assertBotTargetAllowed(effectiveOwnerBotId, targetDev, stage.projectPath)
-        }
-        if (
-          targetDev === selfDeviceId &&
-          managed.length > 0 &&
-          !managed.includes(normalizePath(stage.projectPath))
-        ) {
-          throw new BrokerRequestError('BAD_REQUEST', `项目不在托管白名单内：${stage.projectPath}`)
-        }
-      }
+      this.assertStagesTargetsAllowed(input.stages, effectiveOwnerBotId, selfDeviceId)
 
       const chat = this.deps.getChat()
       if (chat === null) {
@@ -351,8 +350,119 @@ export class MissionService {
     }
   }
 
+  async updateMissionStages(
+    input: MissionUpdateStagesBody & { expectedOwnerPlanChatId?: string },
+  ): Promise<MissionUpdateStagesResponse> {
+    const existing = await readMissionLedger(this.deps.brokerRoot, input.chatId)
+    if (existing === null) {
+      throw new BrokerRequestError('NOT_FOUND', `Mission 不存在：${input.chatId}`)
+    }
+    if (
+      input.expectedOwnerPlanChatId !== undefined &&
+      existing.ownerPlanChatId !== input.expectedOwnerPlanChatId
+    ) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `无权修改 Mission ${input.chatId}：当前 Plan Task (${input.expectedOwnerPlanChatId}) 不是该 Mission 的归属方案任务`,
+      )
+    }
+    const selfDeviceId = this.deps.selfDeviceId ?? 'local'
+    const updated = await this.deps.runner.updateMissionStages(input.chatId, input.stages, {
+      validateChangedStages: (changed, ledger) => {
+        if (changed.length > 0) {
+          this.assertStagesTargetsAllowed(changed, ledger.ownerBotId, selfDeviceId)
+        }
+      },
+    })
+    return {
+      chatId: input.chatId,
+      ledger: updated.ledger,
+      progress: computeMissionProgress(updated.ledger),
+      updatedStageIds: updated.updatedStageIds,
+      addedStageIds: updated.addedStageIds,
+      removedStageIds: updated.removedStageIds,
+    }
+  }
+
+  /** Owner Plan Task 显式向 HostAgent / Bot 上报「需人工决策」摘要。 */
+  async escalateMissionDecision(input: {
+    chatId: string
+    planChatId: string
+    reason: string
+    stageId?: string
+    recommendation?: string
+  }): Promise<{ chatId: string; summary: string; ledger: MissionLedger; progress: MissionProgress }> {
+    const existing = await readMissionLedger(this.deps.brokerRoot, input.chatId)
+    if (existing === null) {
+      throw new BrokerRequestError('NOT_FOUND', `Mission 不存在：${input.chatId}`)
+    }
+    if (existing.ownerPlanChatId !== input.planChatId) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `无权上报 Mission ${input.chatId}：当前 Plan Task (${input.planChatId}) 不是该 Mission 的归属方案任务`,
+      )
+    }
+    if (existing.phase === 'completed' || existing.phase === 'cancelled') {
+      throw new BrokerRequestError('CONFLICT', `Mission ${input.chatId} 已处于终态 (${existing.phase})，无需上报人工决策`)
+    }
+    const nowIso = this.now().toISOString()
+    const waitingReason = `需人工决策：${input.reason.slice(0, 280)}`
+    const updated = await patchMissionLedger(this.deps.brokerRoot, input.chatId, prev => ({
+      ...prev,
+      waitingReason,
+      updatedAt: nowIso,
+    }))
+    if (updated === null) {
+      throw new BrokerRequestError('NOT_FOUND', `Mission 不存在：${input.chatId}`)
+    }
+    const summary = buildPlanEscalationSummary({
+      missionChatId: input.chatId,
+      planChatId: input.planChatId,
+      ledger: updated,
+      reason: input.reason,
+      ...(input.stageId !== undefined ? { stageId: input.stageId } : {}),
+      ...(input.recommendation !== undefined ? { recommendation: input.recommendation } : {}),
+    })
+    this.deps.onPlanDecisionEscalated?.({
+      missionChatId: input.chatId,
+      planChatId: input.planChatId,
+      ...(updated.ownerBotId !== undefined ? { ownerBotId: updated.ownerBotId } : {}),
+      ...(input.stageId !== undefined ? { stageId: input.stageId } : {}),
+      summary,
+      at: nowIso,
+    })
+    this.deps.getChat()?.invalidateChatSummary?.(input.chatId)
+    return {
+      chatId: input.chatId,
+      summary,
+      ledger: updated,
+      progress: computeMissionProgress(updated),
+    }
+  }
+
   isStageTask(chatId: string): boolean {
     return this.deps.runner.isStageTask(chatId)
+  }
+
+  private assertStagesTargetsAllowed(
+    stages: readonly MissionStageInput[],
+    ownerBotId: string | undefined,
+    selfDeviceId: string,
+  ): void {
+    const managed = this.deps.listManagedProjects?.().map(normalizePath) ?? []
+    for (const stage of stages) {
+      const targetDev = stage.deviceId ?? selfDeviceId
+      if (ownerBotId !== undefined && this.deps.assertBotTargetAllowed !== undefined) {
+        this.deps.assertBotTargetAllowed(ownerBotId, targetDev, stage.projectPath)
+      }
+      if (
+        targetDev === selfDeviceId &&
+        managed.length > 0 &&
+        !managed.includes(normalizePath(stage.projectPath))
+      ) {
+        throw new BrokerRequestError('BAD_REQUEST', `项目不在托管白名单内：${stage.projectPath}`)
+      }
+    }
   }
 
   /** 读时轻量对账：叠加各阶段最新本地 `remoteStatus.json`，避免已合并/状态变化的 PR 卡片长期展示陈旧快照。 */
@@ -384,7 +494,7 @@ export class MissionService {
 
 export async function dispatchMissionRpc(
   service: MissionService,
-  op: 'mission.create' | 'mission.get' | 'mission.list' | 'mission.control',
+  op: 'mission.create' | 'mission.get' | 'mission.list' | 'mission.control' | 'mission.updateStages',
   body: unknown,
 ): Promise<unknown> {
   if (op === 'mission.create') {
@@ -412,6 +522,9 @@ export async function dispatchMissionRpc(
   }
   if (op === 'mission.list') {
     return service.listMissions((body ?? {}) as MissionListBody)
+  }
+  if (op === 'mission.updateStages') {
+    return service.updateMissionStages(body as MissionUpdateStagesBody)
   }
   return service.controlMission(body as MissionControlBody)
 }

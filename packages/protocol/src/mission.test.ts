@@ -15,6 +15,7 @@ import {
   missionGetBodySchema,
   missionLedgerSchema,
   missionListBodySchema,
+  missionUpdateStagesBodySchema,
   taskCreateBodySchema,
   taskMergeGateBlockSchema,
   taskOrchestratorRefSchema,
@@ -307,5 +308,22 @@ describe('mission & orchestrator protocol contracts', () => {
     })
     expect(summary.managedMissionId).toBe('mission00001')
     expect(summary.missionId).toBe('mission00002')
+
+    const updateReq = missionUpdateStagesBodySchema.parse({
+      chatId: 'mission00001',
+      reason: '修订失败阶段',
+      stages: [
+        {
+          id: 's1',
+          title: '阶段 1（修订）',
+          prompt: '拆分为更小改动',
+          projectPath: '/repo/starhive',
+        },
+      ],
+    })
+    expect(updateReq.stages).toHaveLength(1)
+    expect(missionUpdateStagesBodySchema.safeParse({ chatId: 'mission00001', stages: [] }).success).toBe(
+      false,
+    )
   })
 })

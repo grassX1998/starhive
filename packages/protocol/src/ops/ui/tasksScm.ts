@@ -15,6 +15,8 @@ import {
   missionGetResponseSchema,
   missionListBodySchema,
   missionListResponseSchema,
+  missionUpdateStagesBodySchema,
+  missionUpdateStagesResponseSchema,
 } from '../../missionRpc.js'
 import {
   scmAccountDeleteBodySchema,
@@ -110,6 +112,7 @@ export const uiMissionCreateBodySchema = withDeviceId(missionCreateBodySchema)
 export const uiMissionGetBodySchema = withDeviceId(missionGetBodySchema)
 export const uiMissionListBodySchema = withDeviceId(missionListBodySchema)
 export const uiMissionControlBodySchema = withDeviceId(missionControlBodySchema)
+export const uiMissionUpdateStagesBodySchema = withDeviceId(missionUpdateStagesBodySchema)
 
 /** /ws/ui SCM 与并行 Task op 定义。 */
 export const uiTasksScmOps = {
@@ -302,5 +305,11 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiMissionControlBodySchema,
     response: missionControlResponseSchema,
+  },
+  'mission.updateStages': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiMissionUpdateStagesBodySchema,
+    response: missionUpdateStagesResponseSchema,
   },
 } as const
