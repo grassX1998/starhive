@@ -2,6 +2,7 @@ import {
   TASK_TRIGGER_STATUSES,
   taskTriggerActionSchema,
   taskTriggerConditionSchema,
+  type HostAgentTaskDigest,
   type TaskTriggerAction,
   type TaskTriggerCondition,
   type TaskTriggerRecord,
@@ -13,7 +14,7 @@ import type { ReactNode } from 'react'
 
 import type { ChatToolItem } from '../../state/chat/types'
 import { DelegationToolCard, type DelegationTaskTarget } from '../chat/DelegationToolCard'
-import { isDelegationToolName } from '../chat/delegationTool'
+import { isDelegationToolName, parseDelegationPayload } from '../chat/delegationTool'
 import { SendMessageCard } from '../chat/SendMessageCard'
 import { isSendMessageToolName } from '../chat/sendMessageTool'
 import styles from './HostAgentView.module.css'
@@ -200,12 +201,16 @@ function toChatToolItem(tool: NormalizedHostTool): ChatToolItem {
 /** 独立渲染 Host Agent 的 Subtask / 委派 / 发消息 / 联动触发器类工具卡片，不与思考过程及普通工具聚合。 */
 export function HostAgentDelegationCards({
   tools,
+  activeTasksById,
+  hasLiveBoard,
   triggerContext,
   onOpenFile,
   onOpenTask,
   onOpenProject,
 }: {
   tools: readonly NormalizedHostTool[]
+  activeTasksById?: ReadonlyMap<string, HostAgentTaskDigest>
+  hasLiveBoard?: boolean
   triggerContext?: HostAgentTriggerContext
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (target: DelegationTaskTarget) => void
@@ -249,11 +254,20 @@ export function HostAgentDelegationCards({
             />
           )
         }
+        const parsedTargetId = parseDelegationPayload(item.input, item.output, item.detail).targetChatId
+        const liveTask = parsedTargetId !== undefined ? activeTasksById?.get(parsedTargetId) : undefined
+        const taskArchived =
+          hasLiveBoard === true &&
+          parsedTargetId !== undefined &&
+          liveTask === undefined &&
+          item.status === 'succeeded'
         return (
           <DelegationToolCard
             key={item.id}
             item={item}
             {...(tool.durationMs !== undefined ? { durationMs: tool.durationMs } : {})}
+            {...(liveTask !== undefined ? { liveTask } : {})}
+            {...(taskArchived ? { taskArchived: true } : {})}
             {...(onOpenFile !== undefined ? { onOpenFile } : {})}
             {...(onOpenTask !== undefined ? { onOpenTask } : {})}
             {...(onOpenProject !== undefined ? { onOpenProject } : {})}

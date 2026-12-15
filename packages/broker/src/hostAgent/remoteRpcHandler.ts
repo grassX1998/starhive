@@ -236,7 +236,9 @@ export class HostRemoteRpcHandler {
       : undefined
     const scope: HostAgentScope =
       projectPath !== undefined ? { kind: 'project', projectPath } : { kind: 'device' }
-    const rawBoard = await this.deps.taskBridge.buildStateBoard(scope)
+    const rawBoard = await this.deps.taskBridge.buildStateBoard(scope, undefined, {
+      includeAllBots: true,
+    })
     const managedProjects = this.deps
       .listManagedProjects()
       .map(normalizeProjectPath)
