@@ -13,10 +13,6 @@ import {
   type ChatToolStatus,
 } from '@starhive/protocol'
 
-import {
-  shouldSkipCrossTaskSkill,
-  stripCrossTaskSkillBrief,
-} from '../../../agentPlugins/shared/instructionsAndSkills.js'
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
 import { isRecord, stringField } from '../shared/parse.js'
@@ -263,10 +259,7 @@ export function composeAgyInstructions(
 ): string {
   const parts: string[] = []
   if (base !== undefined && base.length > 0) {
-    const normalizedBase = shouldSkipCrossTaskSkill(taskEnv)
-      ? stripCrossTaskSkillBrief(base, 'agy')
-      : base
-    if (normalizedBase.length > 0) parts.push(normalizedBase)
+    parts.push(base)
   }
   if (planDir !== undefined && planDir.length > 0) {
     parts.push(`当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`)
