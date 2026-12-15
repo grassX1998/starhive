@@ -2,6 +2,7 @@ import {
   hasAgentConfigV6,
   hasAgentConfigV8,
   hasMeshV1,
+  isHiddenDeviceWorkspacePath,
   type BrokerFeature,
   type BrokerRequestFrame,
   type NodeWebConfig,
@@ -82,7 +83,7 @@ export async function dispatchMeshRequest(
   }
   switch (frame.op) {
     case 'projects.list': {
-      const all = ctx.projects?.list() ?? []
+      const all = (ctx.projects?.list() ?? []).filter(p => !isHiddenDeviceWorkspacePath(p.path))
       return {
         projects:
           ctx.isProjectAllowed !== undefined ? all.filter(p => ctx.isProjectAllowed!(p.path)) : all,
@@ -91,6 +92,9 @@ export async function dispatchMeshRequest(
     case 'projects.add': {
       if (ctx.projects === null) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
+      }
+      if (isHiddenDeviceWorkspacePath(frame.body.path)) {
+        throw new BrokerRequestError('BAD_REQUEST', '设备级隐藏系统工作区不允许注册为常规项目')
       }
       const { project } = ctx.projects.add(frame.body.path)
       return { project }
@@ -169,9 +173,7 @@ export async function dispatchMeshRequest(
       return svc.getStatus()
     }
     case 'sudo.exec': {
-      if (ctx.isRemote !== false) {
-        assertTrustedCaller(ctx, '远程执行免密 sudo 命令')
-      }
+      assertTrustedCaller(ctx, '执行免密 sudo 命令')
       const svc = requireSudoService(ctx)
       return svc.exec(frame.body, {
         deviceId: ctx.peerDeviceId ?? 'local',
@@ -180,9 +182,7 @@ export async function dispatchMeshRequest(
       })
     }
     case 'sudo.audit': {
-      if (ctx.isRemote !== false) {
-        assertTrustedCaller(ctx, '查询远端 sudo 审计日志')
-      }
+      assertTrustedCaller(ctx, '查询 sudo 审计日志')
       const svc = requireSudoService(ctx)
       return svc.listAudit(frame.body.limit)
     }

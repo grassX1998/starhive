@@ -19,6 +19,7 @@ import {
 import { listChatMetas, patchChatMeta, readChatMeta } from '../chat/log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
+import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostOwnerGuard } from './ownerGuard.js'
 import { normalizeProjectPath } from './store.js'
@@ -281,7 +282,11 @@ export class HostRemoteRpcHandler {
   ): Promise<HostAgentRemoteTaskDetailResponse> {
     const chatId = String(body.chatId ?? '')
     await this.assertTaskInManagedProject(chatId, botCheck)
-    const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' })
+    const textOptions = normalizeTaskDetailTextOptions({
+      ...(typeof body.textOffset === 'number' ? { textOffset: body.textOffset } : {}),
+      ...(typeof body.textMaxChars === 'number' ? { textMaxChars: body.textMaxChars } : {}),
+    })
+    const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' }, textOptions)
     return { detail }
   }
 
@@ -334,6 +339,24 @@ export class HostRemoteRpcHandler {
         ...(typeof body.baseRef === 'string' ? { baseRef: body.baseRef } : {}),
         ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
         ...(body.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+        ...(body.deliveryOverride !== undefined && typeof body.deliveryOverride === 'object' && body.deliveryOverride !== null
+          ? { deliveryOverride: body.deliveryOverride as import('@starhive/protocol').TaskDeliveryOverride }
+          : {}),
+        ...(body.triggerOrigin === 'external' || body.triggerOrigin === 'local'
+          ? { triggerOrigin: body.triggerOrigin }
+          : {}),
+        ...(body.taskIntent === 'execute' ||
+        body.taskIntent === 'plan' ||
+        body.taskIntent === 'explore' ||
+        body.taskIntent === 'ops'
+          ? { taskIntent: body.taskIntent }
+          : {}),
+        ...(body.recyclePolicy === 'on_merged' ||
+        body.recyclePolicy === 'on_idle_grace' ||
+        body.recyclePolicy === 'on_stage_done' ||
+        body.recyclePolicy === 'manual'
+          ? { recyclePolicy: body.recyclePolicy }
+          : {}),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
@@ -376,11 +399,19 @@ export class HostRemoteRpcHandler {
       body.delivery === 'steer' || body.delivery === 'interrupt' || body.delivery === 'queue'
         ? body.delivery
         : undefined
+    const taskIntent =
+      body.taskIntent === 'execute' ||
+      body.taskIntent === 'plan' ||
+      body.taskIntent === 'explore' ||
+      body.taskIntent === 'ops'
+        ? body.taskIntent
+        : undefined
     const res = await this.deps.taskBridge.sendToTask({
       chatId,
       scope: { kind: 'device' },
       text: String(body.text ?? ''),
       ...(delivery !== undefined ? { delivery } : {}),
+      ...(taskIntent !== undefined ? { taskIntent } : {}),
     })
     this.deps.onBoardMutated?.(projectPath)
     return res
@@ -412,14 +443,13 @@ export class HostRemoteRpcHandler {
         '权限拒绝：后台事件 Turn 不允许强制归档远端任务（force=true）',
       )
     }
-    const meta = await readChatMeta(this.deps.brokerRoot, chatId)
-    if (meta !== null) {
-      const check = this.deps.ownerGuard.checkArchiveOwnership(meta, origin, peerDeviceId)
-      if (!check.allowed) {
-        return { ok: false, reason: check.reason }
-      }
-    }
-    const res = await this.deps.taskBridge.archiveTask(chatId, { kind: 'device' }, force, origin)
+    const res = await this.deps.taskBridge.archiveTask(
+      chatId,
+      { kind: 'device' },
+      force,
+      origin,
+      peerDeviceId,
+    )
     if (res.ok) this.deps.onBoardMutated?.(projectPath)
     return res
   }

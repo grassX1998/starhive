@@ -1,9 +1,15 @@
 import { randomUUID } from 'node:crypto'
 
-import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
+import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  type EngineName,
+  type TaskArchiveResponse,
+  type TaskRecyclePolicy,
+} from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
@@ -12,15 +18,25 @@ import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
 import type { Logger } from '../log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import type { TaskMonitor } from '../scm/taskMonitor.js'
+import { MissionAutoRecycler } from './missionAutoRecycle.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
+import { routeMissionNotification } from './ownerPlanNotify.js'
 
 export interface CreateBrokerMissionRunnerInput {
   brokerRoot: string
+  selfDeviceId?: string
+  hostname?: string
   getChat: () => ChatManager | null
   getGit: () => GitManager | null
   getHostAgent: () => HostAgentManager | null
   getBotManager: () => BotManager | null
+  getTaskMonitor?: () => TaskMonitor | null
+  listManagedProjects?: () => string[]
+  assertBotTargetAllowed?: (botId: string, targetDeviceId: string, projectPath: string) => void
+  onPlanRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  autoRecycleGraceMs?: number
   logger: Logger
 }
 
@@ -31,10 +47,42 @@ function resolveEngine(raw?: string): EngineName {
   return DEFAULT_ENGINE
 }
 
-/** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务）。 */
+/** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务与自动安全回收）。 */
 export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput): MissionRunner {
+  const autoRecycler = new MissionAutoRecycler(
+    {
+      brokerRoot: input.brokerRoot,
+      archiveMissionTask: async chatId => {
+        const host = input.getHostAgent()
+        if (host !== null) {
+          return host.getTaskBridge().archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
+        }
+        const chat = input.getChat()
+        if (chat === null) return { ok: false, reason: 'ChatManager 未初始化' }
+        const res = (await chat.dispatch('task.archive', {
+          chatId,
+          force: false,
+          clientProto: 3,
+        })) as TaskArchiveResponse | undefined
+        if (res !== undefined && res.archived === false) {
+          return { ok: false, reason: res.blocked?.reason ?? 'archive_blocked' }
+        }
+        return { ok: true }
+      },
+      onAutoArchived: info => {
+        input.getChat()?.invalidateChatSummary?.(info.chatId)
+        input.logger.info(
+          `mission auto-recycled (${info.chatId}, stages=${info.stageCount}): ${info.title}`,
+        )
+      },
+      logger: input.logger,
+    },
+    input.autoRecycleGraceMs,
+  )
+
   return new MissionRunner({
     brokerRoot: input.brokerRoot,
+    autoRecycler,
     createStageTask: async stageInput => {
       const chat = input.getChat()
       if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
@@ -53,6 +101,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(stageInput.deliveryOverride !== undefined
           ? { deliveryOverride: stageInput.deliveryOverride }
           : {}),
+        triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }
       const res = (await chat.dispatch(
@@ -67,6 +116,40 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               },
             },
       )) as { chatId: string; worktree?: { branch?: string } }
+      const parentMeta = await readChatMeta(input.brokerRoot, stageInput.missionChatId).catch(
+        () => null,
+      )
+      const selfDeviceId = input.selfDeviceId ?? parentMeta?.orchestrator?.deviceId ?? 'local'
+      const ownerBotId = stageInput.ownerBotId ?? parentMeta?.orchestrator?.botId
+      const ownerBotName =
+        parentMeta?.orchestrator?.botName ??
+        (ownerBotId !== undefined
+          ? input.getBotManager()?.listHostedBots().find(b => b.id === ownerBotId)?.name
+          : undefined)
+      const parentTaskTitle = parentMeta?.title?.trim() || undefined
+      const boundAt = new Date().toISOString()
+      // Mission 阶段任务由 MissionRunner 统一推进与终态汇报，写入完整 orchestrator 与 missionId 并设为静默免唤醒 Bot
+      await patchChatMeta(input.brokerRoot, res.chatId, {
+        notifyOn: 'silent',
+        missionId: stageInput.missionChatId,
+        orchestrator: {
+          deviceId: selfDeviceId,
+          hostId: ownerBotId ?? `mission:${stageInput.missionChatId}`,
+          ...(ownerBotId !== undefined ? { botId: ownerBotId } : {}),
+          ...(ownerBotName !== undefined && ownerBotName.length > 0 ? { botName: ownerBotName } : {}),
+          parentTaskId: stageInput.missionChatId,
+          parentDeviceId: selfDeviceId,
+          ...(parentTaskTitle !== undefined ? { parentTaskTitle: parentTaskTitle.slice(0, 200) } : {}),
+          milestoneId: stageInput.stageId,
+          ...(input.hostname !== undefined && input.hostname.length > 0
+            ? { hostname: input.hostname }
+            : {}),
+          boundAt,
+        },
+        updatedAt: boundAt,
+      }).catch(() => undefined)
+      chat.invalidateChatSummary?.(res.chatId)
+      input.getHostAgent()?.getTaskBridge().invalidateStateBoardCache()
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,
@@ -110,35 +193,79 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         archived: meta.archived === true,
       }
     },
+    refreshTaskRemoteStatus: async chatId => {
+      const monitor = input.getTaskMonitor?.() ?? null
+      if (monitor === null) return null
+      const refreshed = await monitor.refreshTask(chatId, { force: true }).catch(() => null)
+      return refreshed?.remoteStatus ?? null
+    },
     stopTask: async chatId => {
       const chat = input.getChat()
       if (chat === null) return
       await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
     },
     notifyMissionEvent: ev => {
-      if (ev.kind === 'stage_dispatched') return
+      const resolveHost = (ownerBotId?: string): HostAgentManager | null => {
+        const botMgr = input.getBotManager()
+        if (ownerBotId !== undefined && botMgr !== null) {
+          try {
+            return botMgr.getOrCreateRuntime(ownerBotId)
+          } catch {
+            return input.getHostAgent()
+          }
+        }
+        return input.getHostAgent()
+      }
+      void routeMissionNotification(ev, {
+        brokerRoot: input.brokerRoot,
+        deliverToOwnerPlan: async (planChatId, text) => {
+          const chat = input.getChat()
+          if (chat === null) return false
+          await chat.dispatch('chat.send', {
+            chatId: planChatId,
+            clientMessageId: `mission-notice-${randomUUID().slice(0, 12)}`,
+            text,
+            delivery: 'queue',
+            clientProto: 3,
+          })
+          return true
+        },
+        deliverToHostAgent: payload => {
+          resolveHost(payload.ownerBotId)?.publishControlEvent({
+            scope: DEVICE_HOST_SCOPE,
+            source: 'trigger.fired',
+            summary: payload.summary,
+            dedupeKey: payload.dedupeKey,
+            chatId: payload.chatId,
+            at: payload.at,
+          })
+        },
+        logger: input.logger,
+      }).catch(err => {
+        input.logger.warn(`routeMissionNotification failed (${ev.missionChatId}): ${String(err)}`)
+      })
+    },
+    onMissionUpdated: missionChatId => {
+      input.getChat()?.invalidateChatSummary?.(missionChatId)
+    },
+    onOwnerPlanRecycleReleased: (planChatId, policy) => {
+      input.onPlanRecyclePolicyChanged?.(planChatId, policy)
+      input.getChat()?.invalidateChatSummary?.(planChatId)
+    },
+    scheduleStageTaskRecycle: ({ chatId, deviceId, ownerBotId }) => {
+      if (deviceId !== undefined) return
       const botMgr = input.getBotManager()
       const host =
-        ev.ownerBotId !== undefined && botMgr !== null
+        ownerBotId !== undefined && botMgr !== null
           ? (() => {
               try {
-                return botMgr.getOrCreateRuntime(ev.ownerBotId)
+                return botMgr.getOrCreateRuntime(ownerBotId)
               } catch {
                 return input.getHostAgent()
               }
             })()
           : input.getHostAgent()
-      host?.publishControlEvent({
-        scope: DEVICE_HOST_SCOPE,
-        source: 'trigger.fired',
-        summary: ev.summary,
-        dedupeKey: `mission:${ev.missionChatId}:${ev.kind}:${ev.stageId ?? 'all'}:${ev.at}`,
-        chatId: ev.stageChatId ?? ev.missionChatId,
-        at: ev.at,
-      })
-    },
-    onMissionUpdated: missionChatId => {
-      input.getChat()?.invalidateChatSummary?.(missionChatId)
+      host?.scheduleTaskAutoRecycle(chatId)
     },
     logger: input.logger,
   })
@@ -149,8 +276,40 @@ export function createBrokerMissionService(
 ): MissionService {
   return new MissionService({
     brokerRoot: input.brokerRoot,
+    ...(input.selfDeviceId !== undefined ? { selfDeviceId: input.selfDeviceId } : {}),
+    ...(input.hostname !== undefined ? { hostname: input.hostname } : {}),
     runner: input.runner,
     getChat: input.getChat,
+    ...(input.listManagedProjects !== undefined
+      ? { listManagedProjects: input.listManagedProjects }
+      : {}),
+    ...(input.assertBotTargetAllowed !== undefined
+      ? { assertBotTargetAllowed: input.assertBotTargetAllowed }
+      : {}),
+    ...(input.onPlanRecyclePolicyChanged !== undefined
+      ? { onPlanRecyclePolicyChanged: input.onPlanRecyclePolicyChanged }
+      : {}),
+    onPlanDecisionEscalated: payload => {
+      const botMgr = input.getBotManager()
+      const host =
+        payload.ownerBotId !== undefined && botMgr !== null
+          ? (() => {
+              try {
+                return botMgr.getOrCreateRuntime(payload.ownerBotId)
+              } catch {
+                return input.getHostAgent()
+              }
+            })()
+          : input.getHostAgent()
+      host?.publishControlEvent({
+        scope: DEVICE_HOST_SCOPE,
+        source: 'trigger.fired',
+        summary: payload.summary,
+        dedupeKey: `mission:${payload.missionChatId}:plan_escalate:${payload.stageId ?? 'all'}:${payload.at}`,
+        chatId: payload.missionChatId,
+        at: payload.at,
+      })
+    },
     listRelatedTriggers: chatIds => {
       const triggersById = new Map<string, import('@starhive/protocol').TaskTriggerRecord>()
       const engine = input.getHostAgent()?.triggers

@@ -1,6 +1,5 @@
 import {
   humanizeInplaceLockedError,
-  summarizeBotBoardCounts,
   type CronJob,
   type CronRunRecord,
   type HostAgentModelOption,
@@ -10,66 +9,29 @@ import {
   type HostAgentSummary,
   type HostAgentTranscriptEntry,
   type HostProposal,
+  type TaskTriggerRecord,
+  type TaskTriggerRunRecord,
+  type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_UI } from '../../copy'
+import {
+  applyBoardToSummary,
+  applyCancelledTriggers,
+  isHostAgentUnsupportedError,
+  mergeEntriesBySeq,
+  normalizeHostPath,
+  sameHostScope,
+  scopeKeyOf,
+  type ActiveToolStatus,
+  type HostAgentRetryStatus,
+} from './hostAgentSessionHelpers'
+import { countActiveTriggers } from './taskTriggerFormat'
 
-export interface ActiveToolStatus {
-  callId: string
-  name: string
-  inputJson?: string
-  outputText?: string
-  done: boolean
-  isError?: boolean
-  startedAt?: number
-  durationMs?: number
-}
-
-/** hostAgent.retry.v1：当前轮次的自动重试提示。 */
-export interface HostAgentRetryStatus {
-  attempt: number
-  maxRetries: number
-  message: string
-}
-
-function normalizePath(p: string): string {
-  return p.replace(/[\\/]+$/, '')
-}
-
-function sameScope(a: HostAgentScope, b: HostAgentScope): boolean {
-  if (a.kind !== b.kind) return false
-  if (a.kind === 'device') return true
-  return (
-    normalizePath(a.projectPath) ===
-    normalizePath((b as { kind: 'project'; projectPath: string }).projectPath)
-  )
-}
-
-export function scopeKeyOf(deviceId: string, scope: HostAgentScope): string {
-  return scope.kind === 'device'
-    ? `${deviceId}::device`
-    : `${deviceId}::project::${normalizePath(scope.projectPath)}`
-}
-
-function mergeEntriesBySeq(
-  prev: readonly HostAgentTranscriptEntry[],
-  incoming: readonly HostAgentTranscriptEntry[],
-): HostAgentTranscriptEntry[] {
-  if (prev.length === 0) return [...incoming].sort((a, b) => a.seq - b.seq)
-  if (incoming.length === 0) return [...prev]
-  const bySeq = new Map<number, HostAgentTranscriptEntry>()
-  for (const item of prev) bySeq.set(item.seq, item)
-  for (const item of incoming) bySeq.set(item.seq, item)
-  return [...bySeq.values()].sort((a, b) => a.seq - b.seq)
-}
-
-function isUnsupportedError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err)
-  return msg.includes('PROTOCOL_UNSUPPORTED') || msg.includes('hostAgent.v1')
-}
+export { scopeKeyOf, type ActiveToolStatus, type HostAgentRetryStatus }
 
 export interface UseHostAgentSessionOptions {
   enabled: boolean
@@ -92,6 +54,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [proposals, setProposals] = useState<HostProposal[]>([])
   const [crons, setCrons] = useState<CronJob[]>([])
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
+  const [triggers, setTriggers] = useState<TaskTriggerRecord[]>([])
+  const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>([])
+  const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>({})
+  const [triggersLoaded, setTriggersLoaded] = useState(false)
   const [memoryDraft, setMemoryDraft] = useState('')
   const [projectMemories, setProjectMemories] = useState<Record<string, string>>({})
   const [streamingText, setStreamingText] = useState('')
@@ -145,11 +111,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setHasMore(cached?.hasMore ?? false)
     setLoadingOlder(false)
     setLoading(false)
-    setProposals(cached?.proposals ?? [])
-    setCrons(cached?.crons ?? [])
-    setRecentRuns(cached?.recentRuns ?? [])
-    setMemoryDraft(cached?.memoryDraft ?? '')
-    setProjectMemories(cached?.projectMemories ?? {})
+    setProposals(cached?.proposals ?? []); setCrons(cached?.crons ?? []); setRecentRuns(cached?.recentRuns ?? [])
+    setTriggers(cached?.triggers ?? []); setTriggerRecentRuns(cached?.triggerRecentRuns ?? []); setTriggerTaskMeta(cached?.triggerTaskMeta ?? {}); setTriggersLoaded(cached?.triggers !== undefined)
+    setMemoryDraft(cached?.memoryDraft ?? ''); setProjectMemories(cached?.projectMemories ?? {})
     setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
     queueEventSeqRef.current = 0; setQueue(cached?.queue ?? []); setQueueSupported(cached?.queueSupported ?? false)
     abortingRef.current = false; setAborting(false)
@@ -163,9 +127,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     if (summary === null && entries.length === 0) return
     writeCachedHostAgent(connection, scopeKey, {
       summary, board, models, entries, hasMore, proposals, crons, recentRuns,
-      memoryDraft, projectMemories, queue, queueSupported,
+      triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
     })
-  }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, memoryDraft, projectMemories, queue, queueSupported])
+  }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
   // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅，防止订阅泄漏
   useEffect(() => {
@@ -194,11 +158,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       if (isInitial) setLoading(true)
       setErrorMsg(null)
       try {
-        const [subRes, getRes, propRes, cronRes] = await Promise.all([
+        const [subRes, getRes, propRes, cronRes, triggerRes] = await Promise.all([
           connection.hostAgent.subscribe(deviceId, reqScope, lastSeq),
           needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
           connection.hostAgent.listProposals(deviceId, reqScope).catch(() => ({ proposals: [] })),
           connection.hostAgent.listCrons(deviceId, reqScope).catch(() => ({ jobs: [], recentRuns: [] })),
+          connection.hostAgent.listTriggers?.(deviceId, { scope: reqScope, status: 'all' }).catch(() => null) ??
+            Promise.resolve(null),
         ])
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) {
           if (activeKeyRef.current !== reqKey) {
@@ -238,6 +204,12 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         setProposals(propRes.proposals)
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
+        if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
+          setTriggers(triggerRes.triggers)
+          setTriggerRecentRuns(Array.isArray(triggerRes.recentRuns) ? triggerRes.recentRuns : [])
+          setTriggerTaskMeta(triggerRes.taskMeta ?? {})
+          setTriggersLoaded(true)
+        }
         if (opts.clearStream || subRes.summary.turnState !== 'running') {
           setStreamingText('')
           setStreamingReasoning('')
@@ -246,7 +218,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         }
       } catch (err) {
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
-        if (isUnsupportedError(err)) {
+        if (isHostAgentUnsupportedError(err)) {
           setUnsupported(true)
           setErrorMsg(null)
         } else {
@@ -311,7 +283,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       const matches =
         hostIdRef.current !== null
           ? ev.hostId === hostIdRef.current
-          : sameScope(ev.scope, scopeRef.current)
+          : sameHostScope(ev.scope, scopeRef.current)
       if (!matches) return
       const payload = ev.event
       switch (payload.type) {
@@ -373,20 +345,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           break
         case 'state_board':
           setBoard(payload.board)
-          setSummary(prev =>
-            prev
-              ? {
-                  ...prev,
-                  ...summarizeBotBoardCounts({
-                    tasks: payload.board.activeTasks,
-                    decisions: payload.board.pendingDecisions,
-                    confirmations: payload.board.pendingTaskConfirmations ?? [],
-                  }),
-                  pendingProposalsCount: payload.board.pendingProposalsCount,
-                  enabledCronsCount: payload.board.enabledCronsCount,
-                }
-              : prev,
-          )
+          setSummary(prev => applyBoardToSummary(prev, payload.board))
           break
         case 'summary_updated':
           turnStateRef.current = payload.summary.turnState
@@ -402,6 +361,14 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'crons_changed':
           setCrons(payload.jobs)
           break
+        case 'triggers_changed': {
+          const nextTriggers = Array.isArray(payload.triggers) ? payload.triggers : []
+          setTriggers(nextTriggers)
+          setTriggersLoaded(true)
+          const nextActiveCount = countActiveTriggers(nextTriggers)
+          setBoard(prev => (prev ? { ...prev, activeTriggersCount: nextActiveCount } : prev))
+          break
+        }
         case 'queue':
           queueEventSeqRef.current += 1
           setQueue(payload.items)
@@ -442,13 +409,14 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     async (
       fn: (isStillCurrent: () => boolean) => Promise<void>,
       successToast?: string,
-      options?: { onError?: (err: unknown) => boolean },
+      options?: { onError?: (err: unknown) => boolean; reportToBanner?: boolean },
     ): Promise<boolean> => {
       const originKey = activeKeyRef.current
       const isStillCurrent = (): boolean => activeKeyRef.current === originKey
+      const reportToBanner = options?.reportToBanner === true
       busyCountRef.current += 1
       setBusyAction(true)
-      setErrorMsg(null)
+      if (reportToBanner) setErrorMsg(null)
       try {
         await fn(isStillCurrent)
         if (successToast && isStillCurrent()) onToast(successToast)
@@ -458,7 +426,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           if (options?.onError?.(err) === true) return false
           const rawMsg = err instanceof Error ? err.message : String(err)
           const friendly = humanizeInplaceLockedError(rawMsg, { concise: true })
-          setErrorMsg(friendly)
+          if (reportToBanner) setErrorMsg(friendly)
           onToast(friendly === rawMsg ? `操作失败：${friendly}` : friendly)
         }
         return false
@@ -495,7 +463,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   )
 
   const setProjectMemoryDraft = useCallback((projectPath: string, next: string): void => {
-    const norm = normalizePath(projectPath)
+    const norm = normalizeHostPath(projectPath)
     setProjectMemories(prev => ({ ...prev, [norm]: next }))
   }, [])
 
@@ -604,45 +572,50 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [connection, deviceId, onToast],
   )
 
+  const cancelTriggersBatch = useCallback(
+    async (triggerIds: readonly string[], reason?: string): Promise<boolean> => {
+      if (!connection?.hostAgent?.cancelTrigger || !deviceId || triggerIds.length === 0) return false
+      const toastMsg = triggerIds.length > 1 ? `已取消 ${triggerIds.length} 条触发器` : '已取消触发器'
+      return runAction(async isStillCurrent => {
+        const cancelledIds: string[] = []
+        for (const triggerId of triggerIds) {
+          const res = await connection.hostAgent.cancelTrigger(deviceId, {
+            scope: scopeRef.current, triggerId, ...(reason !== undefined ? { reason } : {}),
+          })
+          cancelledIds.push(...res.cancelledIds)
+        }
+        if (!isStillCurrent() || cancelledIds.length === 0) return
+        setTriggers(prev => {
+          const next = applyCancelledTriggers(prev, cancelledIds, reason)
+          setBoard(cur => (cur ? { ...cur, activeTriggersCount: countActiveTriggers(next) } : cur))
+          return next
+        })
+      }, toastMsg)
+    },
+    [connection, deviceId, runAction],
+  )
+
+  const cancelTrigger = useCallback(
+    (triggerId: string, reason?: string): Promise<boolean> => cancelTriggersBatch([triggerId], reason),
+    [cancelTriggersBatch],
+  )
+
+  const activeTriggersCount = useMemo(
+    () => (triggersLoaded ? countActiveTriggers(triggers) : (board?.activeTriggersCount ?? 0)),
+    [triggersLoaded, triggers, board?.activeTriggersCount],
+  )
+
   return {
-    scopeKey,
-    summary,
-    setSummary,
-    board,
-    models,
-    entries,
-    hasMore,
-    loadingOlder,
-    loadOlderHistory,
-    loadHistoryAround,
-    proposals,
-    crons,
-    recentRuns,
-    memoryDraft,
-    setMemoryDraft,
-    projectMemories,
-    setProjectMemoryDraft,
-    dismissConfirmation,
-    streamingText,
-    streamingReasoning,
-    retryStatus,
-    liveTools,
-    queue,
-    setQueue,
-    queueSupported,
-    queueEdit,
-    loading,
-    busyAction,
-    aborting,
-    abortTurn,
-    retryingFailedTurn,
-    retryFailedTurnError,
-    retryFailedTurn,
-    errorMsg,
-    clearError: useCallback(() => setErrorMsg(null), []),
-    unsupported,
-    reloadAll,
-    runAction,
+    scopeKey, summary, setSummary, board, models, entries, hasMore, loadingOlder,
+    loadOlderHistory, loadHistoryAround, proposals, crons, recentRuns,
+    triggers, triggerRecentRuns, triggerTaskMeta, activeTriggersCount,
+    cancelTrigger, cancelTriggersBatch, memoryDraft, setMemoryDraft,
+    projectMemories, setProjectMemoryDraft, dismissConfirmation,
+    streamingText, streamingReasoning, retryStatus, liveTools,
+    queue, setQueue, queueSupported, queueEdit, loading, busyAction,
+    aborting, abortTurn, retryingFailedTurn, retryFailedTurnError, retryFailedTurn,
+    errorMsg, clearError: useCallback(() => setErrorMsg(null), []),
+    unsupported, reloadAll, runAction,
   }
 }
 

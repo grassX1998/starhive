@@ -33,6 +33,21 @@ export {
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
 
+/**
+ * 判断路径是否为设备级隐藏系统工作区（`<brokerRoot>/state/device-workspace` 及其子路径）。
+ * 用于前后端统一拦截与过滤，避免隐藏工作区混入常规托管项目列表。
+ */
+export function isHiddenDeviceWorkspacePath(rawPath: string, brokerRoot?: string): boolean {
+  const norm = rawPath.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  if (norm === '') return false
+  const lower = norm.toLowerCase()
+  if (brokerRoot !== undefined && brokerRoot.trim() !== '') {
+    const normRoot = brokerRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+    const hiddenRoot = `${normRoot}/state/device-workspace`.toLowerCase()
+    if (lower === hiddenRoot || lower.startsWith(`${hiddenRoot}/`)) return true
+  }
+  return /(?:^|\/)state\/device-workspace(?:\/|$)/.test(lower)
+}
 /** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
 export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
 
@@ -335,26 +350,6 @@ export const deviceToolsSchema = z
   .strict()
 
 export type DeviceTools = z.infer<typeof deviceToolsSchema>
-
-/** 未协商 engines.v2 的对端不认识 tools.agy（strict schema），投影时剥离。 */
-export function projectDeviceToolsWithoutSystemEngines(tools: DeviceTools): DeviceTools {
-  if (tools.agy === undefined) return tools
-  const { agy: _agy, ...rest } = tools
-  return rest
-}
-
-/** 未协商 engines.v2 的对端不认识 session.kind === 'agy'，降级投影为 shell 以保持可见与可关闭。 */
-export function projectSessionsWithoutSystemEngines(
-  sessions: readonly SessionInfo[],
-): SessionInfo[] {
-  let changed = false
-  const projected = sessions.map(session => {
-    if (session.kind !== 'agy') return session
-    changed = true
-    return { ...session, kind: 'shell' as const }
-  })
-  return changed ? projected : [...sessions]
-}
 
 /** 设备在 tailnet 中的身份（broker 读取 `tailscale status --json` 的 Self）。 */
 export const tailnetInfoSchema = z

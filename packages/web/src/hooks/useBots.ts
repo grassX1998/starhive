@@ -21,6 +21,7 @@ export interface UseBotsResult {
   summaries: Record<string, HostAgentSummary>
   offlineBotIds: ReadonlySet<string>
   loading: boolean
+  loaded: boolean
   refresh: () => Promise<void>
   upsertBot: (input: BotUpsertInput) => Promise<BotDefinition>
   archiveBot: (botId: string) => Promise<BotDefinition>
@@ -45,6 +46,7 @@ export function useBots(
   const [summaries, setSummaries] = useState<Record<string, HostAgentSummary>>({})
   const [offlineBotIds, setOfflineBotIds] = useState<ReadonlySet<string>>(() => new Set())
   const [loading, setLoading] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const refreshSummaries = useCallback(async (conn: UiConnection | null) => {
@@ -80,6 +82,7 @@ export function useBots(
       // 非 Zero-Hub 节点或旧版 web-server 降级为空列表
     } finally {
       setLoading(false)
+      setLoaded(true)
     }
     if (connection !== null && connectionOpen) {
       await refreshSummaries(connection)
@@ -92,6 +95,7 @@ export function useBots(
       setTags(EMPTY_TAGS)
       setSummaries({})
       setOfflineBotIds(new Set())
+      setLoaded(false)
       return
     }
     void refresh()
@@ -248,6 +252,7 @@ export function useBots(
     summaries,
     offlineBotIds,
     loading,
+    loaded,
     refresh,
     upsertBot,
     archiveBot,

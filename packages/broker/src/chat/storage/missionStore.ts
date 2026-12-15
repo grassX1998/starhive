@@ -20,6 +20,7 @@ export interface CreateInitialMissionOptions {
   deliveryOverride?: TaskDeliveryOverride
   maxStageFailures?: number
   ownerBotId?: string
+  ownerPlanChatId?: string
   nowIso: string
 }
 
@@ -28,24 +29,28 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
   const budgetInput = options.budget
   const stages =
     options.stages !== undefined && options.stages.length > 0
-      ? options.stages.map(s => ({
-          id: s.id,
-          title: s.title,
-          prompt: s.prompt,
-          projectPath: s.projectPath,
-          dependsOn: s.dependsOn ?? [],
-          status: 'pending' as const,
-          advanceOn: s.advanceOn ?? ('pr_merged' as const),
-          ...(s.deliveryOverride !== undefined ? { deliveryOverride: s.deliveryOverride } : {}),
-          ...(s.baseRef !== undefined ? { baseRef: s.baseRef } : {}),
-          ...(s.branch !== undefined ? { branch: s.branch } : {}),
-          ...(s.engine !== undefined ? { engine: s.engine } : {}),
-          ...(s.model !== undefined ? { model: s.model } : {}),
-          ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
-          ...(s.deviceId !== undefined ? { deviceId: s.deviceId } : {}),
-          failureCount: 0,
-          updatedAt: options.nowIso,
-        }))
+      ? options.stages.map(s => {
+          const desc = s.description?.trim()
+          return {
+            id: s.id,
+            title: s.title,
+            ...(desc !== undefined && desc.length > 0 ? { description: desc } : {}),
+            prompt: s.prompt,
+            projectPath: s.projectPath,
+            dependsOn: s.dependsOn ?? [],
+            status: 'pending' as const,
+            advanceOn: s.advanceOn ?? ('pr_merged' as const),
+            ...(s.deliveryOverride !== undefined ? { deliveryOverride: s.deliveryOverride } : {}),
+            ...(s.baseRef !== undefined ? { baseRef: s.baseRef } : {}),
+            ...(s.branch !== undefined ? { branch: s.branch } : {}),
+            ...(s.engine !== undefined ? { engine: s.engine } : {}),
+            ...(s.model !== undefined ? { model: s.model } : {}),
+            ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
+            ...(s.deviceId !== undefined ? { deviceId: s.deviceId } : {}),
+            failureCount: 0,
+            updatedAt: options.nowIso,
+          }
+        })
       : undefined
   if (stages !== undefined) {
     const dag = validateMissionStagesDag(stages)
@@ -60,6 +65,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
     ...(options.maxStageFailures !== undefined ? { maxStageFailures: options.maxStageFailures } : {}),
     ...(options.ownerBotId !== undefined ? { ownerBotId: options.ownerBotId } : {}),
+    ...(options.ownerPlanChatId !== undefined ? { ownerPlanChatId: options.ownerPlanChatId } : {}),
     ...(options.scopeProjects !== undefined && options.scopeProjects.length > 0
       ? { scopeProjects: [...options.scopeProjects] }
       : {}),

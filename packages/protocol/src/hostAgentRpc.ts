@@ -20,11 +20,7 @@ import {
   hostAgentSummarySchema,
   hostAgentTranscriptEntrySchema,
   hostProposalSchema,
-  projectHostAgentStateBoardWithoutProjectVcsV1,
-  projectHostAgentStateBoardWithoutRemoteV1,
-  projectHostAgentStateBoardWithoutV2,
   proposalStatusSchema,
-  type HostAgentStateBoard,
 } from './hostAgentCore.js'
 import {
   MAX_HOST_MEMORY_CHARS,
@@ -39,6 +35,12 @@ import {
   hostAgentQueueItemsSchema,
   hostAgentSendOutcomeSchema,
 } from './hostAgentQueue.js'
+import {
+  taskTriggerCategorySchema,
+  taskTriggerRecordSchema,
+  taskTriggerRunRecordSchema,
+  taskTriggerStatusSchema,
+} from './taskTrigger.js'
 
 export {
   hostAgentConfirmationDismissBodySchema,
@@ -222,6 +224,15 @@ export const hostAgentProposalsListResponseSchema = z
   .strict()
 export type HostAgentProposalsListResponse = z.infer<typeof hostAgentProposalsListResponseSchema>
 
+export const stagingDraftEditSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64),
+    body: z.string().max(8000).optional(),
+    labels: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+  })
+  .strict()
+export type StagingDraftEdit = z.infer<typeof stagingDraftEditSchema>
+
 export const hostAgentProposalApproveBodySchema = z
   .object({
     scope: hostAgentScopeSchema,
@@ -230,6 +241,8 @@ export const hostAgentProposalApproveBodySchema = z
     engine: engineNameSchema.optional(),
     model: nonEmptyStringSchema.max(200).optional(),
     allowSharedInplace: z.boolean().optional(),
+    approvedDraftIds: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+    editedDrafts: z.array(stagingDraftEditSchema).max(20).optional(),
   })
   .strict()
 export const hostAgentProposalApproveResponseSchema = z
@@ -312,6 +325,51 @@ export const hostAgentCronRunNowResponseSchema = z
   .strict()
 export type HostAgentCronRunNowResponse = z.infer<typeof hostAgentCronRunNowResponseSchema>
 
+export const hostAgentTriggersListBodySchema = z
+  .object({
+    scope: hostAgentScopeSchema.optional(),
+    status: z.union([taskTriggerStatusSchema, z.enum(['active', 'all'])]).optional(),
+    chatId: nonEmptyStringSchema.max(128).optional(),
+    ownerChatId: nonEmptyStringSchema.max(128).optional(),
+    category: taskTriggerCategorySchema.optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .strict()
+export const taskTriggerTaskMetaSchema = z
+  .object({
+    title: nonEmptyStringSchema.max(200),
+    projectName: nonEmptyStringSchema.max(128).optional(),
+    archived: z.boolean().optional(),
+  })
+  .strict()
+export type TaskTriggerTaskMeta = z.infer<typeof taskTriggerTaskMetaSchema>
+
+export const hostAgentTriggersListResponseSchema = z
+  .object({
+    triggers: z.array(taskTriggerRecordSchema).max(200),
+    recentRuns: z.array(taskTriggerRunRecordSchema).max(200),
+    taskMeta: z.record(nonEmptyStringSchema.max(128), taskTriggerTaskMetaSchema).optional(),
+  })
+  .strict()
+export type HostAgentTriggersListResponse = z.infer<typeof hostAgentTriggersListResponseSchema>
+
+export const hostAgentTriggersCancelBodySchema = z
+  .object({
+    scope: hostAgentScopeSchema.optional(),
+    triggerId: nonEmptyStringSchema.max(128).optional(),
+    chatId: nonEmptyStringSchema.max(128).optional(),
+    ownerChatId: nonEmptyStringSchema.max(128).optional(),
+    category: taskTriggerCategorySchema.optional(),
+    reason: z.string().max(400).optional(),
+  })
+  .strict()
+export const hostAgentTriggersCancelResponseSchema = z
+  .object({
+    cancelledIds: z.array(nonEmptyStringSchema.max(128)).max(200),
+  })
+  .strict()
+export type HostAgentTriggersCancelResponse = z.infer<typeof hostAgentTriggersCancelResponseSchema>
+
 export const hostAgentEventBodySchema = z
   .object({
     hostId: hostAgentIdSchema,
@@ -341,6 +399,8 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.cron.toggle',
   'hostAgent.cron.delete',
   'hostAgent.cron.runNow',
+  'hostAgent.triggers.list',
+  'hostAgent.triggers.cancel',
 ] as const
 
 export function isHostAgentV1OnlyOp(op: string): boolean {
@@ -349,91 +409,4 @@ export function isHostAgentV1OnlyOp(op: string): boolean {
     op === 'hostAgent.event' ||
     op === 'hostAgent.queueEdit'
   )
-}
-
-/** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的 v2 字段）。 */
-export function projectHostAgentEventWithoutV2(body: HostAgentEventBody): HostAgentEventBody {
-  if (body.event.type !== 'state_board') return body
-  const projectedBoard = projectHostAgentStateBoardWithoutV2(body.event.board)
-  if (projectedBoard === body.event.board) return body
-  return {
-    ...body,
-    event: {
-      ...body.event,
-      board: projectedBoard,
-    },
-  }
-}
-
-/** 对未协商 `hostAgent.projectVcs.v1` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的项目 VCS/远端字段）。 */
-export function projectHostAgentEventWithoutProjectVcsV1(
-  body: HostAgentEventBody,
-): HostAgentEventBody {
-  if (body.event.type !== 'state_board') return body
-  const projectedBoard = projectHostAgentStateBoardWithoutProjectVcsV1(body.event.board)
-  if (projectedBoard === body.event.board) return body
-  return {
-    ...body,
-    event: {
-      ...body.event,
-      board: projectedBoard,
-    },
-  }
-}
-
-/** 对未协商 `hostAgent.remote.v1` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的跨设备字段）。 */
-export function projectHostAgentEventWithoutRemoteV1(body: HostAgentEventBody): HostAgentEventBody {
-  if (body.event.type !== 'state_board') return body
-  const projectedBoard = projectHostAgentStateBoardWithoutRemoteV1(body.event.board)
-  if (projectedBoard === body.event.board) return body
-  return {
-    ...body,
-    event: {
-      ...body.event,
-      board: projectedBoard,
-    },
-  }
-}
-
-function isHostAgentBoardResultOp(op: string): boolean {
-  return op === 'hostAgent.get' || op === 'hostAgent.subscribe' || op === 'hostAgent.remote.board'
-}
-
-/** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` / `hostAgent.remote.board` 响应载荷。 */
-export function projectHostAgentRpcResultWithoutV2(op: string, result: unknown): unknown {
-  if (!isHostAgentBoardResultOp(op) || typeof result !== 'object' || result === null) {
-    return result
-  }
-  const record = result as { board?: HostAgentStateBoard }
-  if (record.board === undefined) return result
-  const projectedBoard = projectHostAgentStateBoardWithoutV2(record.board)
-  if (projectedBoard === record.board) return result
-  return { ...record, board: projectedBoard }
-}
-
-/** 对未协商 `hostAgent.projectVcs.v1` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` / `hostAgent.remote.board` 响应载荷。 */
-export function projectHostAgentRpcResultWithoutProjectVcsV1(
-  op: string,
-  result: unknown,
-): unknown {
-  if (!isHostAgentBoardResultOp(op) || typeof result !== 'object' || result === null) {
-    return result
-  }
-  const record = result as { board?: HostAgentStateBoard }
-  if (record.board === undefined) return result
-  const projectedBoard = projectHostAgentStateBoardWithoutProjectVcsV1(record.board)
-  if (projectedBoard === record.board) return result
-  return { ...record, board: projectedBoard }
-}
-
-/** 对未协商 `hostAgent.remote.v1` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` / `hostAgent.remote.board` 响应载荷。 */
-export function projectHostAgentRpcResultWithoutRemoteV1(op: string, result: unknown): unknown {
-  if (!isHostAgentBoardResultOp(op) || typeof result !== 'object' || result === null) {
-    return result
-  }
-  const record = result as { board?: HostAgentStateBoard }
-  if (record.board === undefined) return result
-  const projectedBoard = projectHostAgentStateBoardWithoutRemoteV1(record.board)
-  if (projectedBoard === record.board) return result
-  return { ...record, board: projectedBoard }
 }

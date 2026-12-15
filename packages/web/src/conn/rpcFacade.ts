@@ -332,6 +332,18 @@ export class UiRpcFacade {
   cancelTaskSetup(deviceId: string, opId: string): Promise<{ cancelled: boolean }> {
     return this.chatClient.cancelTaskSetup(deviceId, opId)
   }
+  setTaskIntent(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setIntent'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setIntent'>> {
+    return this.chatClient.setTaskIntent(deviceId, body)
+  }
+  setTaskRecyclePolicy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setRecyclePolicy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setRecyclePolicy'>> {
+    return this.chatClient.setTaskRecyclePolicy(deviceId, body)
+  }
   archiveTask(
     deviceId: string,
     chatId: string,
@@ -339,6 +351,8 @@ export class UiRpcFacade {
     options?: {
       archiveSubtasks?: boolean
       forceSubtasks?: boolean
+      archiveChildren?: boolean
+      forceChildren?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
     },

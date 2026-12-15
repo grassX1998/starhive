@@ -1,4 +1,10 @@
-import type { RenameDeviceResponse, SessionInfo, SessionKind, UpdateRecord } from '@starhive/protocol'
+import {
+  isHiddenDeviceWorkspacePath,
+  type RenameDeviceResponse,
+  type SessionInfo,
+  type SessionKind,
+  type UpdateRecord,
+} from '@starhive/protocol'
 import { useCallback, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import { isApiError, type ApiClient } from '../api/client'
@@ -421,6 +427,10 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
       }
       if (normalized.status !== 'ok') {
         showToast('请填写设备的绝对路径')
+        return
+      }
+      if (isHiddenDeviceWorkspacePath(normalized.path)) {
+        showToast('设备级隐藏系统工作区不支持注册为常规项目')
         return
       }
       if (!canWrite || connectionRef.current === null || !connectionRef.current.isOpen) {

@@ -1,4 +1,5 @@
 import {
+  applyTaskIntentToDeliveryPolicy,
   evaluateHighRiskPaths,
   resolveEffectiveDeliveryPolicy,
   type EffectiveDeliveryPolicy,
@@ -11,6 +12,7 @@ import {
 import type { ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import { isWritableWorktreeTaskMeta } from './autopilotActions.js'
 import type { DeliveryAutopilot } from './deliveryAutopilot.js'
 import { ScmError } from './errors.js'
 import type { ScmManager } from './manager.js'
@@ -29,15 +31,60 @@ function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
   return value === 'squash' || value === 'merge' || value === 'rebase'
 }
 
+export function assertWritableBridgeWriteAllowed(
+  meta: ChatMeta,
+  action: 'push' | 'pr.create' | 'pr.update',
+): void {
+  const actionLabel =
+    action === 'push' ? '执行 push' : action === 'pr.create' ? '创建 PR' : '更新 PR 或交付托管'
+  if (meta.taskIntent === 'explore') {
+    throw new ScmError(
+      'BAD_REQUEST',
+      `当前任务处于只读调研模式（explore），禁止${actionLabel}；如需提交代码请先将任务意图切换为 execute`,
+    )
+  }
+  if (action === 'pr.create' && meta.taskIntent === 'plan') {
+    throw new ScmError(
+      'BAD_REQUEST',
+      '当前任务处于方案设计阶段（plan），当前不启用 PR 交付，禁止直接创建 PR；请先将任务意图切换为 execute 后再交付',
+    )
+  }
+  if (meta.taskIntent === 'ops') {
+    throw new ScmError(
+      'BAD_REQUEST',
+      `当前任务处于设备运维模式（ops），无远端代码交付流程，禁止${actionLabel}`,
+    )
+  }
+  if (!isWritableWorktreeTaskMeta(meta)) {
+    throw new ScmError(
+      'BAD_REQUEST',
+      `当前任务工作区为只读或未绑定独立 Worktree，禁止${actionLabel}`,
+    )
+  }
+}
+
 export async function resolveTaskEffectiveDeliveryPolicy(
   scm: ScmManager,
-  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride'>,
+  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride' | 'taskIntent'>,
 ): Promise<EffectiveDeliveryPolicy> {
-  const projectDefaults =
+  const [projectDefaults, nodeDefaults] = await Promise.all([
     meta.projectPath !== undefined
-      ? (await scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))?.deliveryDefaults
-      : undefined
-  return resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride)
+      ? scm
+          .getProjectTaskDefaults(meta.projectPath)
+          .then(d => d?.deliveryDefaults)
+          .catch(() => undefined)
+      : Promise.resolve(undefined),
+    typeof scm.nodeDeliveryGet === 'function'
+      ? scm
+          .nodeDeliveryGet()
+          .then(d => d.deliveryDefaults)
+          .catch(() => undefined)
+      : Promise.resolve(undefined),
+  ])
+  return applyTaskIntentToDeliveryPolicy(
+    resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride, nodeDefaults),
+    meta.taskIntent,
+  )
 }
 
 export async function executeBridgePrCreate(args: {
@@ -70,13 +117,15 @@ export async function executeBridgePrCreate(args: {
   const wantAutoFixCi = payloadAutoFixCi ?? effective.autoFixCi
   const wantAutoResolveConflict = payloadAutoResolveConflict ?? effective.autoFixConflict
 
-  // 确定性高危路径检查：检查当前分支相对基准分支的全部变更文件（含重命名原路径）。
+  // 确定性高危路径检查：仅外部触发来源（triggerOrigin === 'external'）执行高危路径审批/Draft 降级；
+  // 本地触发任务（本地用户、本地 Host/Scenario Bot、本地 Mission、本地定时任务等）跳过高危路径降级。
+  const enforceHighRiskGuard = meta.triggerOrigin === 'external'
   const diffBaseRef = baseBranch ?? meta.worktree.baseBranch
   let downgradedToDraft = false
   let downgradeReason: string | undefined
   let highRiskMatchedPaths: string[] = []
 
-  if (typeof git.diffBranch === 'function') {
+  if (enforceHighRiskGuard && typeof git.diffBranch === 'function') {
     try {
       const diff = await git.diffBranch({ root: meta.worktree.path, baseRef: diffBaseRef })
       const changedPaths: string[] = []

@@ -7,7 +7,10 @@ import type {
   ChatTurnState,
   LinkedSubtaskRef,
   MissionProgress,
+  NodeDeliveryDefaults,
+  ProjectDeliveryDefaults,
   SubtaskNodeOp,
+  TaskRecyclePolicy,
   TaskRemoteStatus,
   TaskWorkspaceMode,
   UsageLedgerRecord,
@@ -82,7 +85,10 @@ export interface ChatManagerOptions {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
+  /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
+  getNodeDeliveryDefaults?: () => Promise<NodeDeliveryDefaults | undefined>
   /** tasks.v2：探测项目是否已绑定有效 SCM 账号（供 project.inspect 返回 scmBound）。 */
   isProjectScmBound?: (projectPath: string) => Promise<boolean>
   /** tasks.v2：受控副本隔离根目录（默认 `<root>/worktrees`）。 */
@@ -120,6 +126,12 @@ export interface ChatManagerOptions {
   onChatClosed?: (chatId: string) => void
   /** 对话/任务归档完成回调（用于驱动 archived 触发器与 MissionRunner）。 */
   onChatArchived?: (chatId: string) => void
+  /** 任务自动回收策略变更回调（用于实时取消或重新挂起 TaskAutoRecycler 定时器）。 */
+  onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  /** 任务工作区晋升完成回调（用于注册 TaskMonitor 远端 PR/CI 监控）。 */
+  onTaskWorkspacePromoted?: (chatId: string) => void
+  /** 查询指定任务当前挂起的自动归档预计时间（ISO8601），供 ChatSummary 透出倒计时。 */
+  getTaskAutoRecycleAt?: (chatId: string) => string | undefined
 }
 
 export interface SendSystemPromptInput {
@@ -156,6 +168,8 @@ export interface ChatManager {
     linkId: string,
     patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
   ): Promise<void>
+  /** 向指定对话原子追加并广播一条 chat.v3 事件（用于交互确认卡、里程碑等）。 */
+  appendAndEmitEvent?(chatId: string, event: ChatStreamEvent): Promise<number>
 }
 
 export interface PendingHostOp {
@@ -235,13 +249,19 @@ export interface ChatManagerOpsContext {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
+  /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
+  getNodeDeliveryDefaults?: () => Promise<NodeDeliveryDefaults | undefined>
   isProjectScmBound?: (projectPath: string) => Promise<boolean>
   worktreesDir?: string
   onChatInterrupt?: (chatId: string) => void | Promise<void>
   onUserChatSend?: (chatId: string) => void
   onChatClosed?: (chatId: string) => void
   onChatArchived?: (chatId: string) => void
+  onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  onTaskWorkspacePromoted?: (chatId: string) => void
+  getTaskAutoRecycleAt?: (chatId: string) => string | undefined
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>

@@ -220,21 +220,41 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     },
   )
 
-  it('allows local sudo.exec and sudo.audit when isRemote=false even for non-trusted deviceId', async () => {
-    const ctx = createMeshContext({ peerDeviceId: 'dev-untrusted', peerRole: 'untrusted', isRemote: false })
-    await dispatchMeshRequest(
-      { t: 'req', id: 'l1', op: 'sudo.exec', body: { command: 'id' } } as BrokerRequestFrame,
-      ctx,
-    )
-    await dispatchMeshRequest(
-      { t: 'req', id: 'l2', op: 'sudo.audit', body: { limit: 10 } } as BrokerRequestFrame,
-      ctx,
-    )
-    expect(ctx.sudoService!.exec).toHaveBeenCalledWith(
+  it('rejects local untrusted sudo.exec and sudo.audit (aligned with peerAuthz) while allowing local trusted callers', async () => {
+    const execFrame = { t: 'req', id: 'l1', op: 'sudo.exec', body: { command: 'id' } } as BrokerRequestFrame
+    const auditFrame = { t: 'req', id: 'l2', op: 'sudo.audit', body: { limit: 10 } } as BrokerRequestFrame
+
+    const untrustedCtx = createMeshContext({
+      peerDeviceId: 'dev-untrusted',
+      peerRole: 'untrusted',
+      isRemote: false,
+    })
+    for (const frame of [execFrame, auditFrame]) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame,
+          peerDeviceId: 'dev-untrusted',
+          selfDeviceId: 'dev-untrusted',
+          workspace: untrustedCtx.workspace ?? null,
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
+      await expect(dispatchMeshRequest(frame, untrustedCtx)).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      })
+    }
+
+    const trustedCtx = createMeshContext({
+      peerDeviceId: 'dev-trusted',
+      peerRole: 'trusted',
+      isRemote: false,
+    })
+    await dispatchMeshRequest(execFrame, trustedCtx)
+    await dispatchMeshRequest(auditFrame, trustedCtx)
+    expect(trustedCtx.sudoService!.exec).toHaveBeenCalledWith(
       { command: 'id' },
-      expect.objectContaining({ deviceId: 'dev-untrusted', isRemote: false }),
+      expect.objectContaining({ deviceId: 'dev-trusted', isRemote: false }),
     )
-    expect(ctx.sudoService!.listAudit).toHaveBeenCalledWith(10)
+    expect(trustedCtx.sudoService!.listAudit).toHaveBeenCalledWith(10)
   })
 
   it('enforces feature negotiation, project scope filtering, updater error mapping, and op classification', async () => {

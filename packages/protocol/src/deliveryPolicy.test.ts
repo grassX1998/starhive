@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BOT_LATERAL_ALLOWED_OPS,
+  ChatSummaryChangeTracker,
+  TASKS_V1_ONLY_OPS,
+  applyTaskIntentToDeliveryPolicy,
+  chatStreamEventSchema,
+  deriveDefaultRecyclePolicy,
+  deriveTaskDeliveryMode,
   evaluateHighRiskPaths,
   matchHighRiskGlob,
   projectDeliveryDefaultsSchema,
@@ -8,6 +15,10 @@ import {
   taskCreateBodySchema,
   taskDeliveryOverrideSchema,
   taskDeliveryStateSchema,
+  taskPromoteWorkspaceBodySchema,
+  taskPromoteWorkspaceResponseSchema,
+  taskSetIntentBodySchema,
+  type NodeDeliveryDefaults,
   type ProjectDeliveryDefaults,
   type TaskDeliveryOverride,
 } from './index.js'
@@ -17,49 +28,56 @@ describe('deliveryPolicy resolution & schemas', () => {
     name: string
     defaults?: ProjectDeliveryDefaults
     override?: TaskDeliveryOverride
+    nodeDefaults?: NodeDeliveryDefaults
     expected: ReturnType<typeof resolveEffectiveDeliveryPolicy>
   }>([
     {
-      name: 'defaults to prompt when nothing is configured',
-      expected: {
-        mode: 'prompt',
-        autoMerge: false,
-        autoFixCi: false,
-        autoFixConflict: false,
-        draft: false,
-        highRiskPaths: [],
-      },
-    },
-    {
-      name: 'maps legacy deliveryPromptEnabled=false to manual for backward compatibility',
-      defaults: { deliveryPromptEnabled: false },
-      expected: {
-        mode: 'manual',
-        autoMerge: false,
-        autoFixCi: false,
-        autoFixConflict: false,
-        draft: false,
-        highRiskPaths: [],
-      },
-    },
-    {
-      name: 'enables autoMerge/autoFixCi/autoFixConflict by default in autopilot mode',
-      defaults: { mode: 'autopilot', highRiskPaths: ['infra/prod/**', ' infra/prod/** '] },
+      name: 'defaults to global autopilot when nothing is configured',
       expected: {
         mode: 'autopilot',
+        modeSource: 'global',
         autoMerge: true,
         autoFixCi: true,
         autoFixConflict: true,
         draft: false,
-        highRiskPaths: ['infra/prod/**'],
+        highRiskPaths: [],
       },
     },
     {
-      name: 'lets deliveryOverride override project autopilot defaults',
+      name: 'inherits nodeDefaults when project and task do not override',
+      nodeDefaults: { mode: 'prompt', highRiskPaths: ['ops/node/**'] },
+      expected: {
+        mode: 'prompt',
+        modeSource: 'node',
+        autoMerge: false,
+        autoFixCi: false,
+        autoFixConflict: false,
+        draft: false,
+        highRiskPaths: ['ops/node/**'],
+      },
+    },
+    {
+      name: 'lets projectDefaults override nodeDefaults and merges highRiskPaths',
+      nodeDefaults: { mode: 'prompt', highRiskPaths: ['ops/node/**', 'infra/prod/**'] },
+      defaults: { mode: 'autopilot', highRiskPaths: ['infra/prod/**', ' infra/prod/** ', 'billing/**'] },
+      expected: {
+        mode: 'autopilot',
+        modeSource: 'project',
+        autoMerge: true,
+        autoFixCi: true,
+        autoFixConflict: true,
+        draft: false,
+        highRiskPaths: ['ops/node/**', 'infra/prod/**', 'billing/**'],
+      },
+    },
+    {
+      name: 'lets deliveryOverride override project and node autopilot defaults',
+      nodeDefaults: { mode: 'manual' },
       defaults: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true },
       override: { mode: 'prompt', autoMerge: false, draft: true },
       expected: {
         mode: 'prompt',
+        modeSource: 'task',
         autoMerge: false,
         autoFixCi: true,
         autoFixConflict: true,
@@ -73,6 +91,7 @@ describe('deliveryPolicy resolution & schemas', () => {
       override: { mode: 'autopilot', autoFixConflict: false },
       expected: {
         mode: 'autopilot',
+        modeSource: 'task',
         autoMerge: true,
         autoFixCi: true,
         autoFixConflict: false,
@@ -80,8 +99,17 @@ describe('deliveryPolicy resolution & schemas', () => {
         highRiskPaths: [],
       },
     },
-  ])('$name', ({ defaults, override, expected }) => {
-    expect(resolveEffectiveDeliveryPolicy(defaults, override)).toEqual(expected)
+  ])('$name', ({ defaults, override, nodeDefaults, expected }) => {
+    expect(resolveEffectiveDeliveryPolicy(defaults, override, nodeDefaults)).toEqual(expected)
+  })
+
+  it('rejects removed legacy deliveryPromptEnabled field in strict ProjectDeliveryDefaults', () => {
+    expect(
+      projectDeliveryDefaultsSchema.safeParse({
+        mode: 'prompt',
+        deliveryPromptEnabled: true,
+      }).success,
+    ).toBe(false)
   })
 
   it('validates extended ProjectDeliveryDefaults, TaskDeliveryOverride, task.create, and TaskDeliveryState', () => {
@@ -176,5 +204,132 @@ describe('high-risk path matching', () => {
     expect(customHit.matches).toEqual([
       { path: 'deploy/prod/values.yaml', pattern: 'deploy/prod/**', source: 'project' },
     ])
+  })
+})
+
+describe('taskIntent schemas & delivery policy overlay', () => {
+  it('suspends delivery policy to manual in plan intent and preserves in execute', () => {
+    const base = resolveEffectiveDeliveryPolicy({ mode: 'autopilot', autoMerge: true })
+    expect(applyTaskIntentToDeliveryPolicy(base, 'plan')).toEqual({
+      ...base,
+      mode: 'manual',
+      autoMerge: false,
+      autoFixCi: false,
+      autoFixConflict: false,
+    })
+    expect(applyTaskIntentToDeliveryPolicy(base, 'execute')).toEqual(base)
+  })
+
+  it('validates taskIntent on task.create and task.setIntent ops', () => {
+    expect(TASKS_V1_ONLY_OPS).toContain('task.setIntent')
+    expect(
+      taskCreateBodySchema.safeParse({
+        opId: 'op-intent-1',
+        projectPath: '/repo',
+        engine: 'agy',
+        taskIntent: 'explore',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskSetIntentBodySchema.safeParse({
+        chatId: 'taskintent01',
+        taskIntent: 'execute',
+        message: '开始执行',
+        delivery: 'queue',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskCreateBodySchema.safeParse({
+        opId: 'op-intent-ops',
+        projectPath: '/repo',
+        engine: 'agy',
+        taskIntent: 'ops',
+        recyclePolicy: 'on_idle_grace',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskSetIntentBodySchema.safeParse({
+        chatId: 'taskintent01',
+        taskIntent: 'invalid',
+      }).success,
+    ).toBe(false)
+  })
+
+  it.each([
+    ['execute', 'on_merged'],
+    ['ops', 'on_idle_grace'],
+    ['explore', 'manual'],
+    ['plan', 'manual'],
+    [undefined, 'on_merged'],
+  ] as const)('derives default recyclePolicy for taskIntent=%s', (intent, expected) => {
+    expect(deriveDefaultRecyclePolicy(intent)).toBe(expected)
+  })
+
+  it.each([
+    [{ taskIntent: 'ops', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'ops', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
+    [{ taskIntent: 'explore', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'explore', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
+    [{ taskIntent: 'plan', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'plan', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
+    [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'pr'],
+    [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'local-merge'],
+    [{ taskIntent: 'execute', workspaceMode: 'inplace', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'non-git' }, 'none'],
+  ] as const)('derives deliveryMode for %o -> %s', (input, expected) => {
+    expect(deriveTaskDeliveryMode(input)).toBe(expected)
+  })
+
+  it('validates task.promoteWorkspace RPC schemas and workspace_promoted event', () => {
+    expect(TASKS_V1_ONLY_OPS).toContain('task.promoteWorkspace')
+    expect(BOT_LATERAL_ALLOWED_OPS.has('task.promoteWorkspace')).toBe(true)
+
+    expect(
+      taskPromoteWorkspaceBodySchema.safeParse({
+        chatId: 'promote00001',
+        targetMode: 'worktree',
+        baseRef: 'main',
+        branch: 'task/demo',
+        fetchRemote: true,
+        carryUncommitted: 'patch',
+        deliveryOverride: { mode: 'autopilot' },
+        message: '开始实施',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskPromoteWorkspaceBodySchema.safeParse({
+        chatId: 'promote00001',
+        targetMode: 'inplace',
+      }).success,
+    ).toBe(false)
+
+    expect(
+      taskPromoteWorkspaceResponseSchema.safeParse({
+        promoted: false,
+        chatId: 'promote00001',
+        blocked: {
+          reason: 'dirty_workspace',
+          dirtyFiles: 2,
+          samplePaths: ['src/a.ts'],
+        },
+      }).success,
+    ).toBe(true)
+
+    const ev = chatStreamEventSchema.parse({
+      type: 'workspace_promoted',
+      fromMode: 'inplace',
+      toMode: 'worktree',
+      previousIntent: 'plan',
+      taskIntent: 'execute',
+      cwd: '/tmp/wt',
+      branch: 'task/demo',
+      baseBranch: 'main',
+      deliveryMode: 'pr',
+      effectiveDeliveryMode: 'autopilot',
+      carriedUncommitted: true,
+      promotedAt: '2026-12-15T02:00:00.000Z',
+    })
+    const tracker = new ChatSummaryChangeTracker()
+    expect(tracker.observe('dev:promote00001', ev)).toBe(true)
   })
 })

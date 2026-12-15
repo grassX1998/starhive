@@ -22,7 +22,6 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 /** 允许注入非空常驻 Brief 的高频工作流白名单（其余 Skill 必须保持零常驻按需挂载）。 */
 export const ALLOWED_BRIEF_SKILL_IDS = new Set([
   'starhive-plan',
-  'starhive-cross-task',
   'starhive-task-delivery',
 ])
 
