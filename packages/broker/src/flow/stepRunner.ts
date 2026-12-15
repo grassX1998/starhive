@@ -20,10 +20,15 @@ import {
   resolveGitBaseline as defaultResolveGitBaseline,
   runSanitizedShellCheck,
 } from '../cron/gateRunner.js'
-import { extractProposalsFromText, type ParsedScoutProposal } from '../cron/scoutRunner.js'
+import {
+  buildProposalOutputProtocol,
+  extractProposalsWithStatus,
+  hasProposalOutputProtocol,
+  type ParsedScoutProposal,
+} from '../cron/proposalProtocol.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { enforceFlowStepGuard } from './actionGuard.js'
-import { computeFlowFingerprint } from './attentionGate.js'
+import { computeFlowFingerprint, type FlowProposalParseFailure } from './attentionGate.js'
 import type { FlowTrustContext } from './trustGuard.js'
 
 export interface FlowDispatchTaskInput {
@@ -317,6 +322,7 @@ export async function runFlowStep(
   result: FlowStepResult
   synth?: FlowSynthesizeResult
   proposals?: FlowStepProposal[]
+  proposalParseFailures?: FlowProposalParseFailure[]
   guardBlocks?: string[]
   downgradedReason?: string
 }> {
@@ -408,7 +414,18 @@ export async function runFlowStep(
   }
 
   if (step.kind === 'dispatch_task') {
-    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const shouldAwait =
+      step.awaitCompletion === true ||
+      (flow.createdBy === 'cron_migration' &&
+        step.mode === 'readonly_scout' &&
+        step.awaitCompletion !== false)
+    const expectsProposals =
+      step.mode === 'readonly_scout' && shouldAwait && flow.approvalPolicy?.mode !== 'report_only'
+    const basePrompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const prompt =
+      expectsProposals && !hasProposalOutputProtocol(basePrompt)
+        ? `${basePrompt.trimEnd()}\n\n${buildProposalOutputProtocol(step.engine)}`
+        : basePrompt
     const targets: Array<{ deviceId: string; projectPath: string }> = []
     if ('deviceId' in step.target) {
       const projects =
@@ -438,6 +455,7 @@ export async function runFlowStep(
     }
 
     const collectedProposals: FlowStepProposal[] = []
+    const proposalParseFailures: FlowProposalParseFailure[] = []
     const runOne = async (t: { deviceId: string; projectPath: string }) => {
       try {
         const created = await deps.dispatchTask({
@@ -451,7 +469,7 @@ export async function runFlowStep(
           workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
           flowRunId: runId,
         })
-        if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {
+        if (shouldAwait && deps.waitForTaskCompletion !== undefined) {
           const waited = await deps.waitForTaskCompletion({
             deviceId: t.deviceId,
             chatId: created.chatId,
@@ -482,12 +500,27 @@ export async function runFlowStep(
               error: `子任务已中止 (${created.chatId})`,
             }
           }
-          const parsed = extractProposalsFromText(waited.finalAssistantText)
-          for (const p of parsed) {
-            collectedProposals.push({
-              ...p,
+          const extracted = extractProposalsWithStatus(waited.finalAssistantText)
+          if (extracted.status === 'parsed') {
+            for (const p of extracted.proposals) {
+              collectedProposals.push({
+                ...p,
+                projectPath: t.projectPath,
+                sourceChatId: created.chatId,
+              })
+            }
+          } else if (
+            expectsProposals &&
+            (extracted.status === 'missing_block' || extracted.status === 'invalid_json')
+          ) {
+            proposalParseFailures.push({
+              stepId: step.id,
+              deviceId: t.deviceId,
               projectPath: t.projectPath,
-              sourceChatId: created.chatId,
+              chatId: created.chatId,
+              status: extracted.status,
+              reason: extracted.reason ?? '未解析出合法的 json-proposals 结构化提案块',
+              excerpt: waited.finalAssistantText.replace(/\s+/g, ' ').trim().slice(0, 240),
             })
           }
           return {
@@ -540,6 +573,7 @@ export async function runFlowStep(
         durationMs: Math.max(0, deps.now() - started),
       },
       ...(collectedProposals.length > 0 ? { proposals: collectedProposals } : {}),
+      ...(proposalParseFailures.length > 0 ? { proposalParseFailures } : {}),
       ...guardMeta,
     }
   }
