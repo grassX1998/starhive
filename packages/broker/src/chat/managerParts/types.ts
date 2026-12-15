@@ -128,6 +128,8 @@ export interface ChatManagerOptions {
   onChatArchived?: (chatId: string) => void
   /** 任务自动回收策略变更回调（用于实时取消或重新挂起 TaskAutoRecycler 定时器）。 */
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  /** 任务工作区晋升完成回调（用于注册 TaskMonitor 远端 PR/CI 监控）。 */
+  onTaskWorkspacePromoted?: (chatId: string) => void
   /** 查询指定任务当前挂起的自动归档预计时间（ISO8601），供 ChatSummary 透出倒计时。 */
   getTaskAutoRecycleAt?: (chatId: string) => string | undefined
 }
@@ -256,6 +258,7 @@ export interface ChatManagerOpsContext {
   onChatClosed?: (chatId: string) => void
   onChatArchived?: (chatId: string) => void
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
+  onTaskWorkspacePromoted?: (chatId: string) => void
   getTaskAutoRecycleAt?: (chatId: string) => string | undefined
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>

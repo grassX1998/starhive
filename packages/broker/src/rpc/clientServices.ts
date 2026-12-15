@@ -561,6 +561,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId) },
           onChatArchived: chatId => { if (botManagerRef !== null) void botManagerRef.onTaskArchived(chatId).catch(() => undefined); else hostAgentRef?.onTaskArchived(chatId); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined) },
           onTaskRecyclePolicyChanged: (chatId, policy) => { if (botManagerRef !== null) void botManagerRef.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined); else hostAgentRef?.onTaskRecyclePolicyChanged(chatId, policy) },
+          onTaskWorkspacePromoted: chatId => { taskMonitorRef?.triggerForChat(chatId) },
           getTaskAutoRecycleAt: chatId => botManagerRef?.getTaskAutoRecycleAt(chatId) ?? hostAgentRef?.getTaskAutoRecycleAt(chatId),
           ...(options.chat?.launcher === undefined && options.chat?.agentHostEntry === undefined
             ? { brokerVersion: version }

@@ -47,6 +47,8 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodyObjectSchema,
   taskCreateResponseSchema,
+  taskPromoteWorkspaceBodySchema,
+  taskPromoteWorkspaceResponseSchema,
   taskSetIntentBodySchema,
   taskSetIntentResponseSchema,
   taskSetRecyclePolicyBodySchema,
@@ -88,6 +90,7 @@ export const uiTaskCancelSetupBodySchema = withDeviceId(taskCancelSetupBodySchem
 export const uiTaskArchiveBodySchema = withDeviceIdChat(taskArchiveBodySchema)
 export const uiTaskSetIntentBodySchema = withDeviceIdChat(taskSetIntentBodySchema)
 export const uiTaskSetRecyclePolicyBodySchema = withDeviceIdChat(taskSetRecyclePolicyBodySchema)
+export const uiTaskPromoteWorkspaceBodySchema = withDeviceIdChat(taskPromoteWorkspaceBodySchema)
 export const uiTaskSetupProgressBodySchema = withDeviceId(taskSetupProgressBodySchema)
 export const uiTaskRefreshRemoteBodySchema = withDeviceId(taskRefreshRemoteBodySchema)
 export const uiTaskFailedCheckLogBodySchema = withDeviceId(taskFailedCheckLogBodySchema)
@@ -190,6 +193,12 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskSetRecyclePolicyBodySchema,
     response: taskSetRecyclePolicyResponseSchema,
+  },
+  'task.promoteWorkspace': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskPromoteWorkspaceBodySchema,
+    response: taskPromoteWorkspaceResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

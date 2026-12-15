@@ -42,7 +42,11 @@ export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'questio
 /** 子任务完成/合入时的控制面 Bot 唤醒策略。 */
 export type TaskNotifyPolicy = 'terminal' | 'every_turn' | 'silent'
 
-export type ChatHostPlannedExitReason = 'version_recycle' | 'proxy_recycle' | 'graceful_close'
+export type ChatHostPlannedExitReason =
+  | 'version_recycle'
+  | 'proxy_recycle'
+  | 'graceful_close'
+  | 'workspace_promote'
 
 export interface ChatHostInstanceRecord {
   instance: string
@@ -121,6 +125,8 @@ export interface ChatMeta {
   taskIntent?: TaskIntent
   /** 任务自回收策略（on_merged | on_idle_grace | on_stage_done | manual；缺省按 taskIntent 推导）。 */
   recyclePolicy?: TaskRecyclePolicy
+  /** 若当前 Plan Task 托管了长程 Mission，记录绑定的 Mission chatId。 */
+  managedMissionId?: string
 }
 
 export interface LoggedChatEvent {

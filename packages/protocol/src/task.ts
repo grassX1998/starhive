@@ -349,6 +349,72 @@ export const taskSetRecyclePolicyResponseSchema = z
 
 export type TaskSetRecyclePolicyResponse = z.infer<typeof taskSetRecyclePolicyResponseSchema>
 
+export const TASK_PROMOTE_TARGET_MODES = ['worktree', 'copy'] as const
+
+export const taskPromoteTargetModeSchema = z.enum(TASK_PROMOTE_TARGET_MODES)
+
+export type TaskPromoteTargetMode = z.infer<typeof taskPromoteTargetModeSchema>
+
+export const TASK_PROMOTE_UNCOMMITTED_STRATEGIES = ['none', 'patch'] as const
+
+export const taskPromoteUncommittedStrategySchema = z.enum(TASK_PROMOTE_UNCOMMITTED_STRATEGIES)
+
+export type TaskPromoteUncommittedStrategy = z.infer<typeof taskPromoteUncommittedStrategySchema>
+
+export const taskPromoteWorkspaceBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    targetMode: taskPromoteTargetModeSchema,
+    baseRef: nonEmptyStringSchema.optional(),
+    branch: nonEmptyStringSchema.optional(),
+    fetchRemote: z.boolean().optional(),
+    copyPatterns: z.array(nonEmptyStringSchema).max(128).optional(),
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    carryUncommitted: taskPromoteUncommittedStrategySchema.optional(),
+    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskPromoteWorkspaceBody = z.infer<typeof taskPromoteWorkspaceBodySchema>
+
+export const taskPromoteWorkspaceBlockedDirtySchema = z
+  .object({
+    reason: z.literal('dirty_workspace'),
+    dirtyFiles: z.number().int().positive(),
+    samplePaths: z.array(filePathSchema).max(20).optional(),
+    message: z.string().max(1000).optional(),
+  })
+  .strict()
+
+export type TaskPromoteWorkspaceBlockedDirty = z.infer<
+  typeof taskPromoteWorkspaceBlockedDirtySchema
+>
+
+export const taskPromoteWorkspaceResponseSchema = z.discriminatedUnion('promoted', [
+  z
+    .object({
+      promoted: z.literal(true),
+      chatId: chatIdSchema,
+      worktree: taskCreateWorktreeSchema.optional(),
+      workspace: chatTaskWorkspaceSchema,
+      taskIntent: taskIntentSchema,
+      deliveryMode: taskDeliveryModeSchema,
+      effectiveDeliveryMode: z.enum(['autopilot', 'prompt', 'manual', 'none']),
+      carriedUncommitted: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      promoted: z.literal(false),
+      chatId: chatIdSchema,
+      blocked: taskPromoteWorkspaceBlockedDirtySchema,
+    })
+    .strict(),
+])
+
+export type TaskPromoteWorkspaceResponse = z.infer<typeof taskPromoteWorkspaceResponseSchema>
+
 /** 仅在协商 tasks.v1 后才可收发的 op/evt 集合。 */
 export const TASKS_V1_ONLY_OPS = [
   'task.create',
@@ -356,6 +422,7 @@ export const TASKS_V1_ONLY_OPS = [
   'task.archive',
   'task.setIntent',
   'task.setRecyclePolicy',
+  'task.promoteWorkspace',
   'task.setupProgress',
   ...GIT_TASKS_V1_OPS,
 ] as const

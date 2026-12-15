@@ -61,6 +61,8 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodySchema,
   taskCreateResponseSchema,
+  taskPromoteWorkspaceBodySchema,
+  taskPromoteWorkspaceResponseSchema,
   taskSetIntentBodySchema,
   taskSetIntentResponseSchema,
   taskSetRecyclePolicyBodySchema,
@@ -167,6 +169,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskSetRecyclePolicyBodySchema,
     response: taskSetRecyclePolicyResponseSchema,
+  },
+  'task.promoteWorkspace': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskPromoteWorkspaceBodySchema,
+    response: taskPromoteWorkspaceResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

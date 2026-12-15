@@ -195,7 +195,7 @@ export async function reportHostUsageEvent(
   })
 }
 
-async function markHostInstancesEnded(
+export async function markHostInstancesEnded(
   root: string,
   meta: ChatMeta,
   now: () => Date,

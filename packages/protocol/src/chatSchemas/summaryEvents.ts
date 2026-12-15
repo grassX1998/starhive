@@ -114,7 +114,8 @@ export class ChatSummaryChangeTracker {
       event.type === 'approval_res' ||
       event.type === 'question_req' ||
       event.type === 'question_res' ||
-      event.type === 'mode_changed'
+      event.type === 'mode_changed' ||
+      event.type === 'workspace_promoted'
     ) {
       return true
     }
