@@ -586,7 +586,7 @@ export class HostAgentManager {
             clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),
             recordFailedTurn: (id, record) => this.failedTurns.write(id, record),
             clearFailedTurn: id => this.failedTurns.clear(id),
-            resolveTrackedTaskRef: cid => this.remote.resolveTrackedTaskRef(cid),
+            resolveTrackedTaskRef: cid => this.remote.resolveTrackedTaskRef(cid), logger: this.logger,
           },
           {
             hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, payloadText, currentSeq: input.currentSeq,

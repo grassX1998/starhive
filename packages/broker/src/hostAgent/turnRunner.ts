@@ -5,14 +5,11 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import { errorMessageOf } from '../shared/retry.js'
 import { loadHostImageBlocks } from './attachments.js'
 import { areTriggerEventsStale } from './attentionGate.js'
-import type {
-  HostPendingTurnRecord,
-  HostTurnCheckpoint,
-  HostTurnInterruptReason,
-} from './checkpointStore.js'
+import type { HostPendingTurnRecord, HostTurnCheckpoint, HostTurnInterruptReason } from './checkpointStore.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
@@ -22,38 +19,15 @@ import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import type { ProposalStore } from './proposalStore.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
-import {
-  buildRecoveryTailPayload,
-  emitShutdownInterruptState,
-  mergeRecoveryPartialText,
-  mergeRecoveryToolCalls,
-} from './recovery.js'
-import {
-  attachLiveBoardToPayload,
-  buildLayer0SystemPrefix,
-  renderLayer2LiveStateBoard,
-  type HostAgentBotContext,
-} from './stateProjection.js'
+import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
+import { attachLiveBoardToPayload, buildLayer0SystemPrefix, renderLayer2LiveStateBoard, type HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, resolveAdaptiveSoftBudgetTokens, safeSliceChars } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
-import {
-  HOST_TURN_RETRY_DELAYS_MS,
-  isRetryableHostTurnError,
-  type FailedHostTurnRecord,
-} from './turnRetry.js'
-import {
-  collectTurnRelatedTasks,
-  reconcileTurnConfirmations,
-} from './turnConfirmations.js'
+import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
+import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type {
-  HostSteerDrainResult,
-  HostSteerSegment,
-  HostTurnOrigin,
-  LlmStreamRequest,
-  LlmStreamResponse,
-} from './types.js'
+import type { HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -112,6 +86,7 @@ export interface ExecuteHostTurnDeps {
   /** 彻底失败时持久化失败轮次（供手动重试按原 origin/载荷重放）；任一轮正常结束时清除。 */
   recordFailedTurn?: (hostId: string, record: FailedHostTurnRecord) => void
   clearFailedTurn?: (hostId: string) => void
+  logger?: Logger
 }
 
 function extractEntryText(entry: HostAgentTranscriptEntry): string {
@@ -417,6 +392,7 @@ export async function executeHostTurn(
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
       ...(origin === 'user' && !priorMutation && drainSteer !== undefined
         ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
         : {}),
