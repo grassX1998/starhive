@@ -15,6 +15,7 @@ import type {
   TaskDeliveryOverride,
   TaskIntent,
   TaskLocalMergeStrategy,
+  TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import type {
@@ -151,6 +152,7 @@ export interface HostToolsBackend {
     autoMergeLocalStrategy?: TaskLocalMergeStrategy
     deliveryOverride?: TaskDeliveryOverride
     taskIntent?: TaskIntent
+    recyclePolicy?: TaskRecyclePolicy
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
   }): Promise<{
@@ -259,6 +261,9 @@ export interface HostToolsBackend {
     model?: string
     branch?: string
     baseRef?: string
+    taskIntent?: TaskIntent
+    workspaceMode?: TaskCreateWorkspaceMode
+    allowSharedInplace?: boolean
   }): Promise<{ chatId: string; branch?: string; projectPath: string; workspaceMode?: string }>
   getDeviceWorkspaceView?(): DeviceWorkspaceStateView
   canManageSkillSources?(): boolean

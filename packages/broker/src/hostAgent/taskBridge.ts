@@ -1,19 +1,10 @@
 import { randomUUID } from 'node:crypto'
 
 import {
-  DEFAULT_ENGINE,
-  getAgentPlugin,
-  type BrokerEvtBody,
-  type ChatApprovalDecision,
-  type EngineName,
-  type HostAgentPendingDecision,
-  type HostAgentProjectOverview,
-  type HostAgentScope,
-  type HostAgentStateBoard,
-  type HostAgentTaskConfirmation,
-  type HostAgentTaskDigest,
-  type HostAgentTaskRef,
-  type HostProposal,
+  DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
+  type BrokerEvtBody, type ChatApprovalDecision, type EngineName, type HostAgentPendingDecision,
+  type HostAgentProjectOverview, type HostAgentScope, type HostAgentStateBoard,
+  type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef, type HostProposal,
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -42,7 +33,7 @@ import { buildApprovedProposalTaskInput } from './proposalDispatch.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
 
@@ -246,6 +237,12 @@ export class HostTaskBridge {
         ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
         ...(meta.taskKind !== undefined ? { taskKind: meta.taskKind } : {}),
         ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+        ...(meta.recyclePolicy !== undefined ? { recyclePolicy: meta.recyclePolicy } : {}),
+        deliveryMode: deriveTaskDeliveryMode({
+          ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+          workspaceMode: meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace'),
+          vcsKind: effectiveVcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git'),
+        }),
         ...(missionProgress !== undefined ? { missionProgress } : {}),
         updatedAt: meta.updatedAt,
       })
@@ -376,10 +373,12 @@ export class HostTaskBridge {
       isRemoteRepo && scm !== null && scm !== undefined
         ? (await scm.projectGet(normalizedProj).catch(() => null))?.config.defaultBranch
         : undefined
-    const baseRef = isGitReady
+    const resolved = resolveHostCreateTaskOptions({ input, normalizedProj, deviceWorkspacePath: this.deviceWorkspacePath, isGitReady })
+    const useWorktreeHints = isGitReady && resolved.workspaceMode !== 'inplace' && resolved.workspaceMode !== 'none'
+    const baseRef = useWorktreeHints
       ? (input.baseRef ?? scmDefaultBranch ?? liveVcs?.defaultBranch ?? (await detectBaseRef(git, normalizedProj)))
       : undefined
-    const allowAutoMergeLocal = !isRemoteRepo && input.autoMergeLocal === true
+    const allowAutoMergeLocal = resolved.taskIntent === 'execute' && !isRemoteRepo && input.autoMergeLocal === true
     const engine: EngineName = input.engine ?? DEFAULT_ENGINE
     const trimmedModel = input.model?.trim()
     const questionToolName = getAgentPlugin(engine).builtinSkillAdapter.questionToolName
@@ -393,15 +392,17 @@ export class HostTaskBridge {
       opId: `host-${randomUUID().slice(0, 12)}`,
       projectPath: normalizedProj,
       engine,
-      workspaceMode: input.workspaceMode ?? 'auto',
+      workspaceMode: resolved.workspaceMode,
       ...(baseRef !== undefined ? { baseRef } : {}),
-      ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
-      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
+      ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}),
+      ...(resolved.readonly ? { readonly: true } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
       ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
-      ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+      taskIntent: resolved.taskIntent,
+      ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
       clientProto: 3 as const,
     }
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -426,7 +427,7 @@ export class HostTaskBridge {
         clientProto: 3,
       })
     }
-    const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode)
+    const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode, resolved.taskIntent)
     this.invalidateStateBoardCache()
     return {
       chatId: res.chatId,

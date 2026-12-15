@@ -4,11 +4,13 @@ import {
   PROJECT_DELIVERY_MODES,
   TASK_CONFIRMATION_CATEGORIES,
   TASK_INTENTS,
+  TASK_RECYCLE_POLICIES,
   taskDeliveryOverrideSchema,
   type HostAgentScope,
   type TaskConfirmationCategory,
   type TaskDeliveryOverride,
   type TaskIntent,
+  type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import {
@@ -45,7 +47,15 @@ function parseDeliveryOverride(
 }
 
 function asTaskIntent(raw: unknown): TaskIntent | undefined {
-  return raw === 'execute' || raw === 'plan' || raw === 'explore' ? raw : undefined
+  return typeof raw === 'string' && (TASK_INTENTS as readonly string[]).includes(raw)
+    ? (raw as TaskIntent)
+    : undefined
+}
+
+function asTaskRecyclePolicy(raw: unknown): TaskRecyclePolicy | undefined {
+  return typeof raw === 'string' && (TASK_RECYCLE_POLICIES as readonly string[]).includes(raw)
+    ? (raw as TaskRecyclePolicy)
+    : undefined
 }
 
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
@@ -96,7 +106,12 @@ export function buildScopedControlTools(
             type: 'string',
             enum: [...TASK_INTENTS],
             description:
-              '任务意图阶段：execute（默认，按四层策略交付）| plan（方案设计，暂挂交付为 manual 禁直交 PR）| explore（只读调研，自动 readonly 且禁 push/PR）',
+              '任务意图阶段：execute（默认，按四层策略交付）| plan（方案设计，Git 默认原地只读且 deliveryMode=none）| explore（只读调研，默认原地只读且禁 push/PR）| ops（设备运维，无 PR/本地合并流程）',
+          },
+          recyclePolicy: {
+            type: 'string',
+            enum: [...TASK_RECYCLE_POLICIES],
+            description: '可选：任务自回收策略（缺省按 taskIntent 自动推导）',
           },
           notifyOn: {
             type: 'string',
@@ -139,6 +154,7 @@ export function buildScopedControlTools(
             : undefined
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
         const taskIntent = asTaskIntent(input.taskIntent)
+        const recyclePolicy = asTaskRecyclePolicy(input.recyclePolicy)
         const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
         if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
         const res = await backend.createTask({
@@ -158,6 +174,7 @@ export function buildScopedControlTools(
             : {}),
           ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
           ...(taskIntent !== undefined ? { taskIntent } : {}),
+          ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(asString(input.idempotencyKey) !== undefined
             ? { idempotencyKey: asString(input.idempotencyKey) }
@@ -168,7 +185,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'create_device_task',
-      description: '在隐藏系统工作区派发设备级运维/诊断 Task。',
+      description: '在隐藏系统工作区派发设备级运维/诊断 Task（默认 taskIntent=ops、原地共享执行，不建 Worktree 与分支）。',
       inputSchema: {
         type: 'object',
         required: ['title', 'prompt'],
@@ -198,6 +215,9 @@ export function buildScopedControlTools(
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
+          taskIntent: 'ops',
+          workspaceMode: 'inplace',
+          allowSharedInplace: true,
         })
         return { text: JSON.stringify(res, null, 2) }
       },

@@ -1,4 +1,5 @@
 import {
+  deriveTaskDeliveryMode,
   isSubtaskSummary,
   type ChatSummary,
   type TaskDeliveryState,
@@ -330,14 +331,22 @@ export function TaskContextBar({
     pr === undefined &&
     mergeCheck !== null &&
     (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)
-  const canLocalMerge = !cleaned && !merged && effectiveIntent === 'execute' && (isLocalGitOnly || pr === undefined)
+  const effectiveDeliveryMode =
+    chat.deliveryMode ??
+    deriveTaskDeliveryMode({
+      taskIntent: effectiveIntent,
+      workspaceMode: chat.workspace?.mode ?? 'worktree',
+      vcsKind: chat.workspace?.vcsKind ?? 'git-remote',
+    })
+  const isDeliveryAllowed = effectiveIntent === 'execute' && effectiveDeliveryMode !== 'none'
+  const canLocalMerge = !cleaned && !merged && isDeliveryAllowed && (isLocalGitOnly || pr === undefined)
   const hasReviewableChanges =
     !cleaned &&
     !merged &&
     (pr !== undefined ||
       (mergeCheck !== null &&
         (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)))
-  const deliverNowIsPrimary = hasPendingChanges && effectiveIntent === 'execute' && onFixCi !== undefined
+  const deliverNowIsPrimary = hasPendingChanges && isDeliveryAllowed && onFixCi !== undefined
 
   const updateDelivery = async (
     body: TaskDeliveryUpdatePayload,

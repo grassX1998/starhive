@@ -517,6 +517,7 @@ export class HostRemoteCluster {
       allowSharedInplace?: boolean
       deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
       taskIntent?: import('@starhive/protocol').TaskIntent
+      recyclePolicy?: import('@starhive/protocol').TaskRecyclePolicy
       idempotencyKey?: string
       callerHostId?: string
       callerBotId?: string

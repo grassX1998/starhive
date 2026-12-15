@@ -14,7 +14,13 @@ import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
 import { hostAgentDeviceOverviewSchema, taskOrchestratorRefSchema } from './hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from './mission.js'
 import { taskTriggerRecordSchema } from './taskTrigger.js'
-import { taskIntentSchema, taskLocalMergeStrategySchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
+import {
+  taskDeliveryModeSchema,
+  taskIntentSchema,
+  taskLocalMergeStrategySchema,
+  taskRecyclePolicySchema,
+  taskWorkspaceModeSchema,
+} from './taskWorkspacePrimitives.js'
 
 export const hostAgentScopeSchema = z.discriminatedUnion('kind', [
   z
@@ -76,6 +82,8 @@ export const hostAgentTaskDigestSchema = z
     workspaceMode: taskWorkspaceModeSchema.optional(),
     taskKind: taskKindSchema.optional(),
     taskIntent: taskIntentSchema.optional(),
+    recyclePolicy: taskRecyclePolicySchema.optional(),
+    deliveryMode: taskDeliveryModeSchema.optional(),
     missionProgress: missionProgressSchema.optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),

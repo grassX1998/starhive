@@ -2,21 +2,10 @@ import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
-  CHAT_ENGINES,
-  defaultChatModeFor,
-  isChatModeFor,
-  isSystemEngine,
-  taskArchiveBodySchema,
-  taskCancelSetupBodySchema,
-  taskCreateBodySchema,
-  type BrokerEvtBody,
-  type ChatEngine,
-  type ChatMode,
-  type ChatTaskWorkspace,
-  type ProjectVcsKind,
-  type TaskArchiveResponse,
-  type TaskCreateResponse,
-  type TaskWorkspaceMode,
+  CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor, isSystemEngine,
+  taskArchiveBodySchema, taskCancelSetupBodySchema, taskCreateBodySchema,
+  type BrokerEvtBody, type ChatEngine, type ChatMode, type ChatTaskWorkspace, type ProjectVcsKind,
+  type TaskArchiveResponse, type TaskCreateResponse, type TaskIntent, type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
@@ -153,11 +142,19 @@ export function createTaskOpHandlers(
         vcsKind = 'non-git'
       }
 
+      const effectiveIntent: TaskIntent = input.taskIntent ?? 'execute'
       const requestedMode = input.workspaceMode ?? 'auto'
-      const effectiveReadonly = input.readonly === true || input.taskIntent === 'explore'
+      const isGitRepo = vcsKind === 'git-remote' || vcsKind === 'git-local'
+      const autoInplaceForIntent =
+        requestedMode === 'auto' &&
+        (effectiveIntent === 'explore' || effectiveIntent === 'plan' || effectiveIntent === 'ops')
+      const effectiveReadonly =
+        input.readonly === true ||
+        effectiveIntent === 'explore' ||
+        (effectiveIntent === 'plan' && requestedMode === 'auto' && isGitRepo)
       let resolvedMode: TaskWorkspaceMode = 'worktree'
-      if (vcsKind === 'git-remote' || vcsKind === 'git-local') {
-        resolvedMode = requestedMode === 'inplace' ? 'inplace' : 'worktree'
+      if (isGitRepo) {
+        resolvedMode = requestedMode === 'inplace' || autoInplaceForIntent ? 'inplace' : 'worktree'
       } else if (vcsKind === 'git-empty') {
         if (input.emptyRepoStrategy === 'fail') {
           throw new ChatOpError(
@@ -411,6 +408,7 @@ export function createTaskOpHandlers(
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
           ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
           ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+          recyclePolicy: input.recyclePolicy ?? deriveDefaultRecyclePolicy(effectiveIntent),
           ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import {
+  deriveDefaultRecyclePolicy,
   resolveEffectiveDeliveryPolicy,
   taskSetIntentBodySchema,
   type TaskIntent,
@@ -44,7 +45,11 @@ function buildIntentTransitionText(args: {
   } else if (nextIntent === 'plan') {
     notice =
       `[Starhive 任务意图热切换：${previousIntent} → plan] 任务已切换为方案设计阶段，` +
-      `有效交付策略已暂挂为 manual（允许编写计划文档，禁止直接创建 PR）。`
+      `当前不启用 PR 或本地合并交付（允许编写计划文档，禁止直接创建 PR）。`
+  } else if (nextIntent === 'ops') {
+    notice =
+      `[Starhive 任务意图热切换：${previousIntent} → ops] 任务已切换为设备运维阶段，` +
+      `无 PR 或本地合并交付流程，禁止执行 push 或创建 PR。`
   } else {
     notice =
       `[Starhive 任务意图热切换：${previousIntent} → explore] 任务已切换为只读调研阶段，` +
@@ -97,24 +102,29 @@ export async function handleTaskSetIntentOp(
           })()
       : undefined
 
+  const nextRecyclePolicy =
+    meta.recyclePolicy === undefined ||
+    meta.recyclePolicy === deriveDefaultRecyclePolicy(previousIntent)
+      ? deriveDefaultRecyclePolicy(nextIntent)
+      : meta.recyclePolicy
+
   await patchChatMeta(ctx.root, input.chatId, {
     taskIntent: nextIntent,
+    recyclePolicy: nextRecyclePolicy,
     ...(nextWorkspace !== undefined ? { workspace: nextWorkspace } : {}),
     updatedAt: ctx.now().toISOString(),
   })
   ctx.listSummaryCache.delete(input.chatId)
   ctx.notifyChatsChanged()
 
-  // 实时按 Task > Project > Node > Global 重算有效交付策略
+  // 实时按 Task > Project > Node > Global 重算有效交付策略（非 execute 强制 none）
   let effectiveDeliveryMode: TaskSetIntentResponse['effectiveDeliveryMode']
   if (
-    nextIntent === 'explore' ||
+    nextIntent !== 'execute' ||
     meta.worktree === undefined ||
     meta.workspace?.vcsKind === 'git-local'
   ) {
     effectiveDeliveryMode = 'none'
-  } else if (nextIntent === 'plan') {
-    effectiveDeliveryMode = 'manual'
   } else {
     const projectPath = meta.projectPath ?? meta.cwd
     const [projectDefaults, nodeDefaults] = await Promise.all([

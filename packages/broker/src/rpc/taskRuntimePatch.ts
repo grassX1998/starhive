@@ -1,4 +1,8 @@
-import { applyTaskIntentToDeliveryPolicy, resolveEffectiveDeliveryPolicy } from '@starhive/protocol'
+import {
+  applyTaskIntentToDeliveryPolicy,
+  deriveTaskDeliveryMode,
+  resolveEffectiveDeliveryPolicy,
+} from '@starhive/protocol'
 
 import type { ChatMeta } from '../chat/log.js'
 import type { ScmManager } from '../scm/manager.js'
@@ -87,14 +91,20 @@ export function createTaskRuntimePatchResolver(deps: {
               : Promise.resolve(undefined),
           ])
         : [undefined, undefined]
-    const deliveryMode = isExplore ? 'none' : hasRemote ? 'pr' : 'local-merge'
+    const effectiveVcsKind = hasRemote ? 'git-remote' : vcsKind
+    const deliveryMode = deriveTaskDeliveryMode({
+      taskIntent,
+      workspaceMode: 'worktree',
+      vcsKind: effectiveVcsKind,
+    })
+    const isDeliveryDisabled = deliveryMode === 'none'
     const scmBound = remoteCtx !== null
     const effectivePolicy = applyTaskIntentToDeliveryPolicy(
       resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride, nodeDefaults),
       taskIntent,
     )
     const promptEnabled =
-      !isExplore && meta.parentTask === undefined && scmBound && effectivePolicy.mode === 'prompt'
+      !isDeliveryDisabled && meta.parentTask === undefined && scmBound && effectivePolicy.mode === 'prompt'
 
     const bridgeCtx =
       deps.taskBridge !== null ? await deps.taskBridge.issueForChat(meta.chatId) : null
@@ -106,11 +116,11 @@ export function createTaskRuntimePatchResolver(deps: {
         STARHIVE_TASK_MODE: '1',
         STARHIVE_TASK_INTENT: taskIntent,
         STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
-        STARHIVE_TASK_VCS: hasRemote ? 'git-remote' : vcsKind,
+        STARHIVE_TASK_VCS: effectiveVcsKind,
         STARHIVE_TASK_BRANCH: meta.worktree.branch,
         STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
         STARHIVE_TASK_DELIVERY_MODE: deliveryMode,
-        ...(!isExplore && scmBound ? { STARHIVE_TASK_DELIVERY_POLICY_MODE: effectivePolicy.mode } : {}),
+        ...(!isDeliveryDisabled && scmBound ? { STARHIVE_TASK_DELIVERY_POLICY_MODE: effectivePolicy.mode } : {}),
         STARHIVE_TASK_SCM_BOUND: scmBound ? '1' : '0',
         STARHIVE_TASK_DELIVERY_PROMPT: promptEnabled ? '1' : '0',
         ...(bridgeCtx !== null

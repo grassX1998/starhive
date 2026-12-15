@@ -21,7 +21,14 @@ export const TASK_INTENT_UI: Record<
     shortLabel: '调研',
     hint: '强制只读模式，禁止执行 push 与创建 PR',
   },
+  ops: {
+    label: '设备运维',
+    shortLabel: '运维',
+    hint: '设备级运维与诊断任务，原地执行且无 PR 或本地合并交付流程',
+  },
 }
+
+const PICKABLE_TASK_INTENTS: readonly TaskIntent[] = TASK_INTENTS.filter(i => i !== 'ops')
 
 export function formatIntentSwitchToast(
   mode: TaskSetIntentResponse['effectiveDeliveryMode'],
@@ -53,7 +60,7 @@ export function TaskIntentPicker({
       aria-label="任务意图阶段"
       data-testid="draft-intent-group"
     >
-      {TASK_INTENTS.map(intent => {
+      {PICKABLE_TASK_INTENTS.map(intent => {
         const meta = TASK_INTENT_UI[intent]
         return (
           <button

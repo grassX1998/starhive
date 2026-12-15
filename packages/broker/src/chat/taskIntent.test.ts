@@ -5,6 +5,10 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildScopedControlTools } from '../hostAgent/toolsScoped.js'
+import {
+  deriveProjectDeliveryMode,
+  resolveHostCreateTaskOptions,
+} from '../hostAgent/taskBridgeHelpers.js'
 import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { ensureChatDir, readChatMeta, writeChatMeta, type ChatMeta } from './log.js'
 import { handleTaskSetIntentOp } from './managerParts/taskIntentOps.js'
@@ -170,5 +174,71 @@ describe('task.setIntent hot-switch & host tools', () => {
     expect(sendToTask).toHaveBeenCalledWith(
       expect.objectContaining({ chatId: 't1', text: '确认方案，开始执行', taskIntent: 'execute' }),
     )
+  })
+
+  it('defaults create_device_task to ops + inplace + allowSharedInplace and explore/plan to inplace readonly', async () => {
+    const createDeviceTask = vi.fn(async () => ({ chatId: 'dev1', projectPath: '/state/device-workspace', workspaceMode: 'inplace' }))
+    const tools = buildScopedControlTools(
+      { kind: 'device' },
+      { listManagedProjects: () => ['/repo'], createDeviceTask } as unknown as HostToolsBackend,
+    )
+    const devTool = tools.find(t => t.name === 'create_device_task')!
+    await devTool.execute({ title: '检查磁盘', prompt: '查看磁盘占用' }, {} as never)
+    expect(createDeviceTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: '检查磁盘',
+        taskIntent: 'ops',
+        workspaceMode: 'inplace',
+        allowSharedInplace: true,
+      }),
+    )
+
+    expect(
+      resolveHostCreateTaskOptions({
+        input: { projectPath: '/state/device-workspace', title: '运维', prompt: '巡检' },
+        normalizedProj: '/state/device-workspace',
+        deviceWorkspacePath: '/state/device-workspace',
+        isGitReady: true,
+      }),
+    ).toEqual({
+      taskIntent: 'ops',
+      workspaceMode: 'inplace',
+      allowSharedInplace: true,
+      readonly: false,
+    })
+
+    for (const intent of ['explore', 'plan'] as const) {
+      expect(
+        resolveHostCreateTaskOptions({
+          input: { projectPath: '/repo', title: '调研', prompt: '读代码', taskIntent: intent },
+          normalizedProj: '/repo',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: true,
+        }),
+      ).toEqual({
+        taskIntent: intent,
+        workspaceMode: 'inplace',
+        allowSharedInplace: false,
+        readonly: true,
+      })
+      expect(
+        resolveHostCreateTaskOptions({
+          input: {
+            projectPath: '/repo',
+            title: '隔离方案',
+            prompt: '写方案',
+            taskIntent: intent,
+            workspaceMode: 'worktree',
+          },
+          normalizedProj: '/repo',
+          deviceWorkspacePath: '/state/device-workspace',
+          isGitReady: true,
+        }).workspaceMode,
+      ).toBe('worktree')
+      expect(deriveProjectDeliveryMode('git-remote', true, 'worktree', intent)).toBe('none')
+      expect(deriveProjectDeliveryMode('git-local', false, 'worktree', intent)).toBe('none')
+    }
+    expect(deriveProjectDeliveryMode('git-local', false, 'worktree', 'ops')).toBe('none')
+    expect(deriveProjectDeliveryMode('git-local', false, 'worktree', 'execute')).toBe('local-merge')
   })
 })

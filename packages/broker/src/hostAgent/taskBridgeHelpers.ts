@@ -6,7 +6,9 @@ import {
   type MissionProgress,
   type ProjectVcsKind,
   type TaskDeliveryOverride,
+  type TaskIntent,
   type TaskLocalMergeStrategy,
+  type TaskRecyclePolicy,
   type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
@@ -68,12 +70,53 @@ export interface HostCreateTaskInput {
   baseRef?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
   allowSharedInplace?: boolean
+  readonly?: boolean
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
   deliveryOverride?: TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
-  taskIntent?: import('@starhive/protocol').TaskIntent
+  taskIntent?: TaskIntent
+  recyclePolicy?: TaskRecyclePolicy
   notifyOn?: TaskNotifyPolicy
+}
+
+/**
+ * 解析 Host Agent 派发 Task 的默认语义与工作区策略：
+ * - `device-workspace`：默认 `taskIntent: 'ops'` + `workspaceMode: 'inplace'` + `allowSharedInplace: true`，不再建 Worktree/分支；
+ * - `explore` / `plan` 且未显式指定 `workspaceMode`：在 Git 仓库下默认 `workspaceMode: 'inplace'` + `readonly: true`；
+ * - 显式指定 `workspaceMode: 'worktree'` 则保留隔离工作区（但 `deliveryMode` 仍强制 `'none'`）。
+ */
+export function resolveHostCreateTaskOptions(args: {
+  input: HostCreateTaskInput
+  normalizedProj: string
+  deviceWorkspacePath: string
+  isGitReady: boolean
+}): {
+  taskIntent: TaskIntent
+  workspaceMode: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
+  allowSharedInplace: boolean
+  readonly: boolean
+} {
+  const isDeviceWorkspace = args.normalizedProj === args.deviceWorkspacePath
+  const taskIntent: TaskIntent = args.input.taskIntent ?? (isDeviceWorkspace ? 'ops' : 'execute')
+  const explicitMode = args.input.workspaceMode
+  let workspaceMode: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none' = explicitMode ?? 'auto'
+  let readonly = args.input.readonly === true || taskIntent === 'explore'
+  let allowSharedInplace = args.input.allowSharedInplace === true
+
+  if (isDeviceWorkspace) {
+    if (explicitMode === undefined || explicitMode === 'auto') workspaceMode = 'inplace'
+    if (args.input.allowSharedInplace === undefined) allowSharedInplace = true
+  } else if (
+    (taskIntent === 'explore' || taskIntent === 'plan') &&
+    (explicitMode === undefined || explicitMode === 'auto') &&
+    args.isGitReady
+  ) {
+    workspaceMode = 'inplace'
+    readonly = true
+  }
+
+  return { taskIntent, workspaceMode, allowSharedInplace, readonly }
 }
 
 /** 持久化任务汇报策略 `notifyOn` 到 `meta.json`。 */
@@ -199,7 +242,9 @@ export function deriveProjectDeliveryMode(
   vcsKind: ProjectVcsKind | undefined,
   scmBound: boolean | undefined,
   workspaceMode?: string,
+  taskIntent?: TaskIntent,
 ): ProjectDeliveryMode {
+  if (taskIntent !== undefined && taskIntent !== 'execute') return 'none'
   if (workspaceMode !== undefined && workspaceMode !== 'worktree') return 'none'
   if (vcsKind === 'git-remote') return scmBound === true ? 'pr' : 'pr-unbound'
   if (vcsKind === 'git-local') return 'local-merge'

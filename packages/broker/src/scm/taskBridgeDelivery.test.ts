@@ -67,7 +67,7 @@ async function setupFixture(opts: {
   deliveryDefaults?: ProjectDeliveryDefaults
   deliveryOverride?: TaskDeliveryOverride
   triggerOrigin?: 'local' | 'external'
-  taskIntent?: 'execute' | 'plan' | 'explore'
+  taskIntent?: 'execute' | 'plan' | 'explore' | 'ops'
   changedFiles: Array<{ relPath: string; content: string }>
 }) {
   const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-bridge-delivery-'))
@@ -501,10 +501,35 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     const planPatch = await resolvePlanPatch(planFx.meta)
     expect(planPatch?.env).toMatchObject({
       STARHIVE_TASK_INTENT: 'plan',
-      STARHIVE_TASK_DELIVERY_MODE: 'pr',
-      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'manual',
+      STARHIVE_TASK_DELIVERY_MODE: 'none',
       STARHIVE_TASK_DELIVERY_PROMPT: '0',
     })
+    expect(planPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBeUndefined()
+
+    const opsFx = await setupFixture({
+      taskIntent: 'ops',
+      changedFiles: [{ relPath: 'ops/check.txt', content: 'ok\n' }],
+    })
+    track(opsFx.bridge, opsFx.brokerRoot)
+    const resolveOpsPatch = createTaskRuntimePatchResolver({
+      scm: opsFx.scm,
+      taskBridge: opsFx.bridge,
+    })
+    const opsPatch = await resolveOpsPatch(opsFx.meta)
+    expect(opsPatch?.env).toMatchObject({
+      STARHIVE_TASK_INTENT: 'ops',
+      STARHIVE_TASK_DELIVERY_MODE: 'none',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+    expect(opsPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBeUndefined()
+    const opsPush = await callBridgeRpc(opsFx.ctx.socketPath, opsFx.ctx.token, 'push', {})
+    expect(opsPush.body.ok).toBe(false)
+    expect(opsPush.body.error).toContain('ops')
+    const opsPr = await callBridgeRpc(opsFx.ctx.socketPath, opsFx.ctx.token, 'pr.create', {
+      title: 'blocked in ops',
+    })
+    expect(opsPr.body.ok).toBe(false)
+    expect(opsPr.body.error).toContain('ops')
 
     const planStatus = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'status', {})
     expect(planStatus.body.ok).toBe(true)

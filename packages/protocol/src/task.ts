@@ -16,16 +16,36 @@ import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
+  TASK_DELIVERY_MODES,
   TASK_INTENTS,
+  TASK_RECYCLE_POLICIES,
   chatTaskWorkspaceSchema,
+  deriveDefaultRecyclePolicy,
+  deriveTaskDeliveryMode,
   taskCreateWorkspaceModeSchema,
+  taskDeliveryModeSchema,
   taskEmptyRepoStrategySchema,
   taskIntentSchema,
   taskLocalMergeStrategySchema,
+  taskRecyclePolicySchema,
+  type TaskDeliveryMode,
   type TaskIntent,
+  type TaskRecyclePolicy,
 } from './taskWorkspacePrimitives.js'
 
-export { TASK_INTENTS, taskIntentSchema, type TaskIntent }
+export {
+  TASK_DELIVERY_MODES,
+  TASK_INTENTS,
+  TASK_RECYCLE_POLICIES,
+  deriveDefaultRecyclePolicy,
+  deriveTaskDeliveryMode,
+  taskDeliveryModeSchema,
+  taskIntentSchema,
+  taskRecyclePolicySchema,
+  type TaskDeliveryMode,
+  type TaskIntent,
+  type TaskRecyclePolicy,
+}
 
 export const TASK_SETUP_STAGE_IDS = ['fetch', 'checkout', 'files', 'setup-script', 'agent'] as const
 
@@ -131,8 +151,10 @@ export const taskCreateBodyObjectSchema = z
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
     triggerOrigin: taskTriggerOriginSchema.optional(),
-    /** 任务意图阶段（execute | plan | explore，缺省 execute；与交付策略正交解耦）。 */
+    /** 任务意图阶段（execute | plan | explore | ops，缺省 execute；与交付策略正交解耦）。 */
     taskIntent: taskIntentSchema.optional(),
+    /** 任务回收策略（缺省按 taskIntent 推导）。 */
+    recyclePolicy: taskRecyclePolicySchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
