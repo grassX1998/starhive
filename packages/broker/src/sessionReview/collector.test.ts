@@ -609,4 +609,38 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(syncedSuggestions.some(p => p.applyAction === 'append_memory')).toBe(true)
     expect(syncedSuggestions.some(p => p.applyAction === 'upsert_flow' && p.draftFlow !== undefined)).toBe(true)
   })
+
+  it('collectFlowRunDigests 跳过超 72h 陈旧记录与已删除孤儿 Flow，但仍推进水位并保留 72h 内熔断暂停 Flow 告警', () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-15T10:00:00.000Z')
+    const botDirName = 'bot_host_88314a98'
+    const botDir = join(root, 'state', 'bots', botDirName)
+    writeJson(join(botDir, 'flows.json'), {
+      flows: [{ id: 'flow_tripped', enabled: false }],
+    })
+    writeJsonl(join(botDir, 'flow-runs.jsonl'), [
+      { runId: 'r1', flowId: 'flow_tripped', status: 'failed', startedAt: '2026-12-10T09:00:00.000Z', error: 'stale-1' },
+      { runId: 'r2', flowId: 'flow_tripped', status: 'failed', startedAt: '2026-12-10T10:00:00.000Z', error: 'stale-2' },
+      { runId: 'r3', flowId: 'flow_deleted', status: 'failed', startedAt: '2026-12-15T08:00:00.000Z', error: 'orphan-1' },
+      { runId: 'r4', flowId: 'flow_deleted', status: 'failed', startedAt: '2026-12-15T08:30:00.000Z', error: 'orphan-2' },
+      { runId: 'r5', flowId: 'flow_tripped', status: 'failed', startedAt: '2026-12-15T09:00:00.000Z', error: 'recent-1' },
+      { runId: 'r6', flowId: 'flow_tripped', status: 'failed', startedAt: '2026-12-15T09:30:00.000Z', error: 'recent-2' },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const flowHits = res.highSignal.filter(h => h.digest.sourceKind === 'flow_runs')
+    expect(flowHits).toHaveLength(1)
+    expect(flowHits[0]?.digest.evidenceRef).toBe(`flow:${botDirName}:flow_tripped`)
+    expect(flowHits[0]?.digest.metrics.cronFailedCount).toBe(2)
+    expect(flowHits[0]?.digest.metrics.maxConsecutiveFailures).toBe(2)
+
+    const staleBot = 'bot_stale_only'
+    writeJsonl(join(root, 'state', 'bots', staleBot, 'flow-runs.jsonl'), [
+      { runId: 's1', flowId: 'flow_old', status: 'failed', startedAt: '2026-12-09T08:00:00.000Z', error: 'old-1' },
+      { runId: 's2', flowId: 'flow_old', status: 'failed', startedAt: '2026-12-10T08:00:00.000Z', error: 'old-2' },
+    ])
+    const res2 = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res2.scannedDigests.filter(d => d.sourceKind === 'flow_runs')).toHaveLength(0)
+    expect(readSessionReviewWatermark(root).botFlowRunAt?.[staleBot]).toBe('2026-12-10T08:00:00.000Z')
+  })
 })
