@@ -1,15 +1,17 @@
 import {
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
-  type Project, type ScenarioFlow, type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
-  type SessionReviewSuggestion,
+  type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
+  type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
+import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
@@ -51,6 +53,7 @@ export interface BotWorkspaceProps {
   onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenProjectChat?: (projectKey: string, chatId: string, fromBot: { botId: string; botName: string }) => void
   onOpenProject?: (projectPath: string, deviceId: string, fromBot: { botId: string; botName: string }) => void
   onToast: (message: string) => void
@@ -216,6 +219,31 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       }
     },
     [bot.hostDeviceId, findProjectKey, onToast, props],
+  )
+
+  const handleArchiveMergedTasks = useCallback(
+    async (
+      targets: readonly HostAgentTaskDigest[],
+      onProgress?: (progress: BatchArchiveProgress) => void,
+    ): Promise<void> => {
+      if (connection === null || targets.length === 0) return
+      await session.runAction(async () => {
+        const result = await batchArchiveMerged({
+          connection,
+          defaultDeviceId: bot.hostDeviceId,
+          tasks: targets,
+          ...(onProgress !== undefined ? { onProgress } : {}),
+        })
+        if (result.archived.length > 0) {
+          props.onTasksArchived?.(result.archived)
+        }
+        await session.reloadAll()
+        if (result.toastMessage !== '') {
+          onToast(result.toastMessage)
+        }
+      })
+    },
+    [bot.hostDeviceId, connection, onToast, props, session],
   )
 
   const handleBatchPauseDelivery = useCallback(
@@ -513,6 +541,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
+              {...(connection !== null ? { onArchiveMergedTasks: handleArchiveMergedTasks } : {})}
               {...(connection?.scm !== undefined ? { onBatchPauseDelivery: handleBatchPauseDelivery } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}

@@ -10,11 +10,13 @@ import type {
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import { loadChatImagePreview } from '../chat/chatImages'
+import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
 import { HostControlPanel } from './HostControlPanel'
 import { HostGovernancePanel } from './HostGovernancePanel'
@@ -59,6 +61,7 @@ export interface HostWorkspaceRightPaneProps {
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
   /** 可选：仅旧项目兼容模式传入，单机设备 Host 工作区不传。 */
@@ -179,6 +182,28 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true })
       await state.reloadAll()
     }, '已跳过提问')
+
+  const handleArchiveMergedTasks = async (
+    targets: readonly HostAgentTaskDigest[],
+    onProgress?: (progress: BatchArchiveProgress) => void,
+  ): Promise<void> => {
+    if (conn === null || targets.length === 0) return
+    await state.runAction(async () => {
+      const result = await batchArchiveMerged({
+        connection: conn,
+        defaultDeviceId: props.deviceId,
+        tasks: targets,
+        ...(onProgress !== undefined ? { onProgress } : {}),
+      })
+      if (result.archived.length > 0) {
+        props.onTasksArchived?.(result.archived)
+      }
+      await state.reloadAll()
+      if (result.toastMessage !== '') {
+        props.onToast(result.toastMessage)
+      }
+    })
+  }
 
   const handleBatchPauseDelivery = async (
     targets: readonly HostAgentTaskDigest[],
@@ -334,6 +359,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     onEnterTask={props.onEnterTask}
                     {...(props.onArchiveTask !== undefined
                       ? { onArchiveTask: props.onArchiveTask }
+                      : {})}
+                    {...(conn !== null
+                      ? { onArchiveMergedTasks: handleArchiveMergedTasks }
                       : {})}
                     {...(conn?.scm !== undefined
                       ? { onBatchPauseDelivery: handleBatchPauseDelivery }

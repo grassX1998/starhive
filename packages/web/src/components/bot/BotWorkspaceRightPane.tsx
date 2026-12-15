@@ -14,6 +14,7 @@ import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import { Button } from '../../ui'
+import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { HostControlPanel } from '../hostAgent/HostControlPanel'
 import styles from '../hostAgent/HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap, countActiveTriggers } from '../hostAgent/taskTriggerFormat'
@@ -79,6 +80,7 @@ export interface BotWorkspaceRightPaneProps {
   onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveMergedTasks?: (tasks: readonly HostAgentTaskDigest[], onProgress?: (progress: BatchArchiveProgress) => void) => void | Promise<void>
   onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
   onEditBot?: () => void
   onCreateBot?: () => void
@@ -255,6 +257,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 onEnterTask={props.onEnterTask}
                 {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                 {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+                {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
                 {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
                 footer={
                   <>
