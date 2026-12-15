@@ -493,6 +493,7 @@ export function App(props: AppProps): ReactNode {
           draftRequests={chatActions.taskDraftRequests}
           onDraftDismiss={chatActions.dismissTaskDraft}
           onArchiveChat={chatActions.handleArchiveProjectChat}
+          onTasksArchived={chatActions.syncArchivedChats}
           onOpenProjectChat={chatActions.openProjectChat}
           onOpenDeviceHost={handleActivateDevice}
           onOpenProjectFile={(projectKey, filePath) => {

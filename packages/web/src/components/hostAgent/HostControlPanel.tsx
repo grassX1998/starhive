@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
 import { formatMissionBadge } from '../chat/MissionBoard'
+import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import styles from './HostWorkspace.module.css'
@@ -48,6 +49,10 @@ export interface HostControlPanelProps {
   onPreviewTask: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveMergedTasks?: (
+    tasks: readonly HostAgentTaskDigest[],
+    onProgress?: (progress: BatchArchiveProgress) => void,
+  ) => void | Promise<void>
   onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
   onInspectProposal?: (proposalId: string) => void
   showProposals?: boolean
@@ -94,7 +99,15 @@ function secondaryCiPillClass(tone: SecondaryCiTone): string {
 export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   const [filter, setFilter] = useState<HostTaskFilter>('all')
   const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null)
+  const [archiveProgress, setArchiveProgress] = useState<{ completed: number; total: number } | null>(null)
   const openMenuRef = useRef<HTMLDivElement | null>(null)
+  const archivingMergedRef = useRef(false)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     if (openMenuChatId === null) return
@@ -258,24 +271,31 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>活跃任务（{shownTasks.length}）</span>
-            {counts.merged > 0 && props.onArchiveTask !== undefined ? (
+            {(counts.merged > 0 || archiveProgress !== null) && props.onArchiveMergedTasks !== undefined ? (
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
-                disabled={props.disabled}
+                disabled={props.disabled || archiveProgress !== null}
                 data-testid="host-archive-all-merged"
                 onClick={() => {
-                  for (const task of filteredTasks) {
-                    if (!isTaskMerged(task)) continue
-                    if (task.deviceId !== undefined) {
-                      props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
-                    } else {
-                      props.onArchiveTask?.(task.chatId, task.projectPath)
-                    }
-                  }
+                  if (archivingMergedRef.current) return
+                  const mergedTasks = filteredTasks.filter(isTaskMerged)
+                  if (mergedTasks.length === 0) return
+                  archivingMergedRef.current = true
+                  setArchiveProgress({ completed: 0, total: mergedTasks.length })
+                  void Promise.resolve(
+                    props.onArchiveMergedTasks?.(mergedTasks, p => {
+                      if (mountedRef.current) setArchiveProgress({ completed: p.completed, total: p.total })
+                    }),
+                  ).finally(() => {
+                    archivingMergedRef.current = false
+                    if (mountedRef.current) setArchiveProgress(null)
+                  })
                 }}
               >
-                一键归档已合并 ({counts.merged})
+                {archiveProgress !== null
+                  ? `归档中 (${archiveProgress.completed}/${archiveProgress.total})…`
+                  : `一键归档已合并 (${counts.merged})`}
               </button>
             ) : (
               <span className={styles.cardHint}>按紧迫度</span>
@@ -429,13 +449,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         disabled?: boolean
                         run: () => void
                       }
-                      const enterTask = (): void => {
-                        if (task.deviceId !== undefined) {
-                          props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
-                        } else {
-                          props.onEnterTask(task.chatId, task.projectPath)
-                        }
-                      }
+                      const enterTask = (): void =>
+                        task.deviceId !== undefined
+                          ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+                          : props.onEnterTask(task.chatId, task.projectPath)
                       const quickReply = (): void => {
                         props.onQuickReplyTask?.({
                           replyToSeq: conf?.reportSeq ?? 1,
@@ -447,68 +464,32 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                             projectPath: task.projectPath,
                             ...(task.branch !== undefined ? { branch: task.branch } : {}),
                             ...(task.deviceId !== undefined ? { deviceId: task.deviceId } : {}),
-                            ...(task.deviceHostname !== undefined
-                              ? { deviceHostname: task.deviceHostname }
-                              : {}),
+                            ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
                           },
                           ...(conf !== undefined ? { confirmationId: conf.id } : {}),
                         })
                       }
                       const archiveTask = (): void => {
-                        if (task.deviceId !== undefined) {
-                          props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
-                        } else {
-                          props.onArchiveTask?.(task.chatId, task.projectPath)
-                        }
+                        if (task.deviceId !== undefined) props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                        else props.onArchiveTask?.(task.chatId, task.projectPath)
                       }
 
                       const actions: TaskAction[] = []
                       if (decKey !== undefined) {
-                        actions.push({
-                          id: 'decision',
-                          label: '去拍板',
-                          btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`,
-                          run: () => props.onFocusDecision(decKey),
-                        })
+                        actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
                       }
                       if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({
-                          id: 'reply',
-                          label: '引用回复',
-                          btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnPri}`,
-                          run: quickReply,
-                        })
+                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnPri}`, run: quickReply })
                       }
                       if (canArchive && props.onArchiveTask !== undefined) {
-                        actions.push({
-                          id: 'archive',
-                          label: '归档',
-                          btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnOk}`,
-                          disabled: props.disabled,
-                          run: archiveTask,
-                        })
+                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnOk}`, disabled: props.disabled, run: archiveTask })
                       }
-                      actions.push({
-                        id: 'enter',
-                        label: '进会话 ↗',
-                        btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`,
-                        run: enterTask,
-                      })
+                      actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
                       if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({
-                          id: 'reply',
-                          label: '引用回复',
-                          btnClass: `${styles.btn} ${styles.btnXs}`,
-                          run: quickReply,
-                        })
+                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
                       }
                       if (conf?.reportSeq !== undefined && props.onLocateReport !== undefined) {
-                        actions.push({
-                          id: 'locate',
-                          label: '定位汇报',
-                          btnClass: `${styles.btn} ${styles.btnXs}`,
-                          run: () => props.onLocateReport?.(conf.reportSeq!),
-                        })
+                        actions.push({ id: 'locate', label: '定位汇报', btnClass: `${styles.btn} ${styles.btnXs}`, run: () => props.onLocateReport?.(conf.reportSeq!) })
                       }
 
                       const primary = actions[0]!
