@@ -155,16 +155,31 @@ export function sanitizeReviewPath(
   return sanitizeReviewText(rawPath.trim(), options).slice(0, 200)
 }
 
-/** 统计原文本中已存在的 `[REDACTED]` 出现次数（用于识别上游脱敏误伤污染）。 */
+const REDACTED_MARKER = '[REDACTED]'
+
+/**
+ * 统计原文本中已存在的 `[REDACTED]` 出现次数（用于识别上游脱敏误伤污染）。
+ * 自动跳过被成对反引号或引号包裹的字面量提及（如 Markdown 行内代码 `` `[REDACTED]` ``、
+ * 源码/测试字符串 `'[REDACTED]'` / `"[REDACTED]"` 或 JSON 密钥字段正常脱敏），避免把讨论脱敏规则或源码检索误报为污染。
+ */
 export function countRedactedMarkers(text: string): number {
-  if (!text.includes('[REDACTED]')) return 0
+  if (!text.includes(REDACTED_MARKER)) return 0
   let count = 0
   let idx = 0
   while (true) {
-    const found = text.indexOf('[REDACTED]', idx)
+    const found = text.indexOf(REDACTED_MARKER, idx)
     if (found === -1) break
-    count += 1
-    idx = found + '[REDACTED]'.length
+    const end = found + REDACTED_MARKER.length
+    const prev = found > 0 ? text[found - 1] : ''
+    const next = end < text.length ? text[end] : ''
+    const isQuotedLiteral =
+      (prev === '`' && next === '`') ||
+      (prev === "'" && next === "'") ||
+      (prev === '"' && next === '"')
+    if (!isQuotedLiteral) {
+      count += 1
+    }
+    idx = end
   }
   return count
 }

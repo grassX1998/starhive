@@ -19,6 +19,7 @@ import {
 import {
   MAX_DIGEST_BYTES,
   capDigestBytes,
+  countRedactedMarkers,
   isAllowedReviewPath,
   sanitizeReviewText,
 } from './sanitizer.js'
@@ -110,6 +111,17 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     expect(sanitized).toContain('~/.local/share/starhive-broker2/worktrees/starhive/task-123')
     expect(sanitized).toContain('~/workspace/app')
     expect(sanitized).not.toContain('[REDACTED]')
+  })
+
+  it.each([
+    { text: 'path=/[REDACTED]/worktrees/task-1', expected: 1 },
+    { text: 'err: [REDACTED] rejected and output=[REDACTED]', expected: 2 },
+    { text: '讨论 `[REDACTED]` 输出污染规则', expected: 0 },
+    { text: `result.split(secret).join('[REDACTED]')`, expected: 0 },
+    { text: '{"token":"[REDACTED]","pattern":"[REDACTED]"}', expected: 0 },
+    { text: '混合 `[REDACTED]` 与真实污染 path=/[REDACTED]/repo', expected: 1 },
+  ])('countRedactedMarkers 跳过引号/反引号字面量且保留真实污染：$text', ({ text, expected }) => {
+    expect(countRedactedMarkers(text)).toBe(expected)
   })
 
   it('capDigestBytes 严格限制序列化摘要 <= 1.5KB', () => {
