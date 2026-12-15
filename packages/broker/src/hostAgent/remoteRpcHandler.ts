@@ -1,4 +1,5 @@
 import {
+  areProjectPathsEqual,
   hasHostAgentRemoteV1,
   isHostAgentRemoteWriteOp,
   TASK_CONFIRMATION_CATEGORIES,
@@ -121,13 +122,14 @@ export class HostRemoteRpcHandler {
   private assertManagedProject(projectPath: string): string {
     const norm = normalizeProjectPath(projectPath)
     const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
-    if (!managed.includes(norm)) {
+    const matched = managed.find(item => areProjectPathsEqual(item, norm))
+    if (matched === undefined) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
         `拒绝操作：项目路径 "${norm}" 不在目标节点已托管项目白名单中`,
       )
     }
-    return norm
+    return matched
   }
 
   private async assertTaskInManagedProject(

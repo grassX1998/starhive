@@ -1,6 +1,9 @@
-import { basename } from 'node:path'
-
-import type { HostAgentScope, TaskOrchestratorRef } from '@starhive/protocol'
+import {
+  normalizeCrossPlatformPath,
+  projectDisplayName,
+  type HostAgentScope,
+  type TaskOrchestratorRef,
+} from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
@@ -210,11 +213,15 @@ export class HostEventBus {
 
   publish(rawEvent: HostControlEvent): void {
     if (this.stopped) return
+    const normalizeEventProjectPath = (rawPath: string): string =>
+      rawEvent.deviceId !== undefined
+        ? normalizeCrossPlatformPath(rawPath)
+        : normalizeProjectPath(rawPath)
     const projectPath =
       rawEvent.projectPath !== undefined
-        ? normalizeProjectPath(rawEvent.projectPath)
+        ? normalizeEventProjectPath(rawEvent.projectPath)
         : rawEvent.scope.kind === 'project'
-          ? normalizeProjectPath(rawEvent.scope.projectPath)
+          ? normalizeEventProjectPath(rawEvent.scope.projectPath)
           : undefined
     const event: HostControlEvent = {
       ...rawEvent,
@@ -392,12 +399,12 @@ export class HostEventBus {
 export function formatEventBatchSummary(events: readonly HostControlEvent[]): string {
   if (events.length === 1) {
     const e = events[0]!
-    const projTag = e.projectPath !== undefined ? `[${basename(e.projectPath)}] ` : ''
+    const projTag = e.projectPath !== undefined ? `[${projectDisplayName(e.projectPath)}] ` : ''
     return `[${e.source}] ${projTag}${e.summary}`
   }
   const byProject = new Map<string, HostControlEvent[]>()
   for (const e of events) {
-    const key = e.projectPath !== undefined ? basename(e.projectPath) : '设备全局'
+    const key = e.projectPath !== undefined ? projectDisplayName(e.projectPath) : '设备全局'
     const list = byProject.get(key) ?? []
     list.push(e)
     byProject.set(key, list)

@@ -1,6 +1,7 @@
-import { basename } from 'node:path'
-
 import {
+  isWindowsPath,
+  normalizeCrossPlatformPath,
+  projectDisplayName,
   type BrokerFeature,
   type BrokerReqBody,
   type BrokerReqOp,
@@ -91,9 +92,10 @@ function isTrustedRole(role: PeerEffectiveRole): boolean {
   return role === 'root' || role === 'trusted'
 }
 
-function projectNameOf(projectPath: string): string {
-  const norm = normalizeProjectPath(projectPath)
-  return basename(norm) || norm
+function projectNameOf(projectPath: string): string { return projectDisplayName(projectPath) }
+function remoteProjectKey(projectPath: string): string {
+  const norm = normalizeCrossPlatformPath(projectPath)
+  return isWindowsPath(norm) ? norm.toLowerCase() : norm
 }
 
 function extractEngines(summary: DeviceSummary | undefined): EngineName[] | undefined {
@@ -247,33 +249,32 @@ export class HostRemoteCluster {
           timeoutMs,
           `hostAgent.remote.board(${summary.deviceId})`,
         )
-        const overviews = res.board.projectOverviews ?? []
-        const byPath = new Map(overviews.map(o => [normalizeProjectPath(o.projectPath), o]))
-        const allPaths = new Set([
-          ...res.managedProjects.map(normalizeProjectPath),
-          ...byPath.keys(),
-        ])
-        const projects: ClusterProjectItem[] = [...allPaths]
-          .sort((a, b) => a.localeCompare(b))
-          .map(p => {
-            const ov = byPath.get(p)
+        const byKey = new Map(
+          (res.board.projectOverviews ?? []).map(o => {
+            const norm = normalizeCrossPlatformPath(o.projectPath)
+            return [remoteProjectKey(norm), { path: norm, overview: o }] as const
+          }),
+        )
+        const canonicalByKey = new Map<string, string>()
+        for (const rawPath of res.managedProjects) {
+          const norm = normalizeCrossPlatformPath(rawPath)
+          const key = remoteProjectKey(norm)
+          if (!canonicalByKey.has(key)) canonicalByKey.set(key, norm)
+        }
+        for (const [key, entry] of byKey) if (!canonicalByKey.has(key)) canonicalByKey.set(key, entry.path)
+        const host = res.hostname || summary.hostname
+        const projects: ClusterProjectItem[] = [...canonicalByKey.entries()]
+          .sort((a, b) => a[1].localeCompare(b[1]))
+          .map(([key, p]) => {
+            const ov = byKey.get(key)?.overview
             return {
-              deviceId: summary.deviceId,
-              hostname: res.hostname || summary.hostname,
-              online: true,
-              projectPath: p,
-              projectName: projectNameOf(p),
-              activeTasks: ov?.activeTasks ?? 0,
-              blockedDecisions: ov?.blockedDecisions ?? 0,
-              pendingProposals: ov?.pendingProposals ?? 0,
+              deviceId: summary.deviceId, hostname: host, online: true, projectPath: p, projectName: projectNameOf(p),
+              activeTasks: ov?.activeTasks ?? 0, blockedDecisions: ov?.blockedDecisions ?? 0, pendingProposals: ov?.pendingProposals ?? 0,
             }
           })
         const next: CachedPeerOverview = {
-          fetchedAt: this.now().getTime(),
-          managedProjectsCount: projects.length,
-          activeTasksCount: res.board.activeTasks.length,
-          blockedDecisionsCount: res.board.pendingDecisions.length,
-          projects,
+          fetchedAt: this.now().getTime(), managedProjectsCount: projects.length,
+          activeTasksCount: res.board.activeTasks.length, blockedDecisionsCount: res.board.pendingDecisions.length, projects,
         }
         this.overviewFailedAt.delete(summary.deviceId)
         this.overviewCache.set(summary.deviceId, next)
@@ -286,22 +287,15 @@ export class HostRemoteCluster {
           timeoutMs,
           `projects.list(${summary.deviceId})`,
         )
-        const projects: ClusterProjectItem[] = res.projects.map(p => ({
-          deviceId: summary.deviceId,
-          hostname: summary.hostname,
-          online: true,
-          projectPath: normalizeProjectPath(p.path),
-          projectName: projectNameOf(p.path),
-          activeTasks: 0,
-          blockedDecisions: 0,
-          pendingProposals: 0,
-        }))
+        const projects: ClusterProjectItem[] = res.projects.map(p => {
+          const norm = normalizeCrossPlatformPath(p.path)
+          return {
+            deviceId: summary.deviceId, hostname: summary.hostname, online: true,
+            projectPath: norm, projectName: projectNameOf(norm), activeTasks: 0, blockedDecisions: 0, pendingProposals: 0,
+          }
+        })
         const next: CachedPeerOverview = {
-          fetchedAt: this.now().getTime(),
-          managedProjectsCount: projects.length,
-          activeTasksCount: 0,
-          blockedDecisionsCount: 0,
-          projects,
+          fetchedAt: this.now().getTime(), managedProjectsCount: projects.length, activeTasksCount: 0, blockedDecisionsCount: 0, projects,
         }
         this.overviewFailedAt.delete(summary.deviceId)
         this.overviewCache.set(summary.deviceId, next)
@@ -481,7 +475,9 @@ export class HostRemoteCluster {
         deviceId,
         'hostAgent.remote.board',
         {
-          ...(opts?.projectPath !== undefined ? { projectPath: opts.projectPath } : {}),
+          ...(opts?.projectPath !== undefined
+            ? { projectPath: normalizeCrossPlatformPath(opts.projectPath) }
+            : {}),
           ...(opts?.chatIds !== undefined ? { chatIds: opts.chatIds } : {}),
         },
         timeoutMs,
@@ -533,6 +529,7 @@ export class HostRemoteCluster {
       'hostAgent.remote.taskCreate',
       {
         ...input,
+        projectPath: normalizeCrossPlatformPath(input.projectPath),
         callerHostname: this.deps.getSelfHostname(),
       },
       CREATE_RPC_TIMEOUT_MS,
@@ -625,7 +622,9 @@ export class HostRemoteCluster {
       deviceId,
       'hostAgent.remote.delegate',
       {
-        ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
+        ...(input.projectPath !== undefined
+          ? { projectPath: normalizeCrossPlatformPath(input.projectPath) }
+          : {}),
         instruction: input.instruction,
         delegationChain: input.delegationChain ?? [this.deps.selfDeviceId],
       },

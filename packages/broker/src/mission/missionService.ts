@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
+  areProjectPathsEqual,
   DEFAULT_ENGINE,
   validateMissionStagesDag,
   type MissionBudgetInput,
@@ -56,10 +57,6 @@ export interface MissionServiceDeps {
   getChat: () => ChatManager | null
   listRelatedTriggers?: (chatIds: ReadonlySet<string>) => TaskTriggerRecord[]
   now?: () => Date
-}
-
-function normalizePath(p: string): string {
-  return p.replace(/[\\/]+$/, '')
 }
 
 /**
@@ -179,7 +176,7 @@ export class MissionService {
     } catch {
       return { missions: [] }
     }
-    const normProj = filter.projectPath !== undefined ? normalizePath(filter.projectPath) : undefined
+    const filterProjectPath = filter.projectPath
     const phaseFilter = filter.phase ?? 'all'
     const items: MissionListItem[] = []
     for (const chatId of entries) {
@@ -195,9 +192,11 @@ export class MissionService {
       }
       const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
       const projectPath = meta?.projectPath ?? ledger.stages?.[0]?.projectPath ?? meta?.cwd ?? '/'
-      if (normProj !== undefined) {
-        const matchesMain = normalizePath(projectPath) === normProj
-        const matchesStage = (ledger.stages ?? []).some(s => normalizePath(s.projectPath) === normProj)
+      if (filterProjectPath !== undefined) {
+        const matchesMain = areProjectPathsEqual(projectPath, filterProjectPath)
+        const matchesStage = (ledger.stages ?? []).some(s =>
+          areProjectPathsEqual(s.projectPath, filterProjectPath),
+        )
         if (!matchesMain && !matchesStage) continue
       }
       items.push({

@@ -1,14 +1,13 @@
-import { basename } from 'node:path'
-
-import type {
-  BotKind,
-  BotScope,
-  BotTagsRecord,
-  CronJob,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostProposal,
-  TaskTriggerRecord,
+import {
+  projectDisplayName,
+  type BotKind,
+  type BotScope,
+  type BotTagsRecord,
+  type CronJob,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostProposal,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
@@ -49,7 +48,7 @@ function summarizeProjectMemory(content: string, maxChars = MAX_PROJECT_MEMORY_S
 }
 
 function projectTag(projectPath: string): string {
-  return `[${basename(projectPath) || projectPath}]`
+  return `[${projectDisplayName(projectPath)}]`
 }
 
 function formatProjectVcsTag(p: NonNullable<HostAgentStateBoard['projectOverviews']>[number]): string {

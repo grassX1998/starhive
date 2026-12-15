@@ -7,13 +7,17 @@ import {
   readSync,
   writeSync,
 } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import {
   hostAgentCompressionStatsSchema,
   hostAgentModelSelectionSchema,
   hostAgentScopeSchema,
   hostAgentTranscriptEntrySchema,
+  isAbsolutePath,
+  isWindowsPath,
+  normalizeCrossPlatformPath,
+  projectDisplayName,
   type HostAgentCacheDiagnosticsSummary,
   type HostAgentCompressionStats,
   type HostAgentModelSelection,
@@ -394,7 +398,11 @@ export function safeSliceChars(text: string, maxChars: number): string {
 }
 
 export function normalizeProjectPath(projectPath: string): string {
-  const resolved = resolve(projectPath)
+  const trimmed = projectPath.trim()
+  if (isAbsolutePath(trimmed)) {
+    return normalizeCrossPlatformPath(trimmed)
+  }
+  const resolved = resolve(trimmed)
   if (resolved === '/' || /^[a-zA-Z]:[\\/]?$/.test(resolved)) {
     return resolved
   }
@@ -403,7 +411,10 @@ export function normalizeProjectPath(projectPath: string): string {
 
 export function projectPathHash(projectPath: string): string {
   const normalized = normalizeProjectPath(projectPath)
-  const hashInput = process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  const hashInput =
+    process.platform === 'win32' || isWindowsPath(normalized)
+      ? normalized.toLowerCase()
+      : normalized
   return createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 16)
 }
 
@@ -427,7 +438,7 @@ export function defaultTitleForScope(scope: HostAgentScope, hostname?: string): 
       ? `${hostname.trim()} · Host Agent`
       : 'Host Agent'
   }
-  const base = basename(normalizeProjectPath(scope.projectPath)) || scope.projectPath
+  const base = projectDisplayName(normalizeProjectPath(scope.projectPath))
   return `${base} · Host Agent`
 }
 

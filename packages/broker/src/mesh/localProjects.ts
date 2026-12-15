@@ -1,7 +1,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { peerProjectItemSchema, type PeerProjectItem } from '@starhive/protocol'
+import {
+  isAbsolutePath,
+  normalizeCrossPlatformPath,
+  peerProjectItemSchema,
+  type PeerProjectItem,
+} from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 
@@ -12,9 +17,12 @@ interface StoredProjectsFile {
   projects: PeerProjectItem[]
 }
 
-/** 规范化绝对路径：去掉尾部 `/`（根 `/` 保留）。 */
+/** 规范化绝对路径：按跨平台规则去除非根尾部斜杠（保留 `/`、`C:\`、`\\server\share`）。 */
 export function normalizeLocalProjectPath(raw: string): string {
   const trimmed = raw.trim()
+  if (isAbsolutePath(trimmed)) {
+    return normalizeCrossPlatformPath(trimmed)
+  }
   if (trimmed === '/') return '/'
   const stripped = trimmed.replace(/\/+$/, '')
   return stripped.length === 0 ? '/' : stripped
