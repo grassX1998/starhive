@@ -16,7 +16,7 @@ import type {
 } from '../../state/chatStore'
 import { ApprovalBar } from './ApprovalBar'
 import { BackgroundTasksBar } from './BackgroundTasksBar'
-import { PlanCard, type PlanDecision } from './PlanCard'
+import { PlanCard, type PlanCardDualTrack, type PlanDecision } from './PlanCard'
 import { ProposalCard, type ProposalDecision } from './ProposalCard'
 import { QuestionCard } from './QuestionCard'
 import { TodoBar } from './TodoBar'
@@ -55,6 +55,7 @@ export interface ChatInteractionDockProps {
   onCancelQuestion?: (requestId: string) => void
   onDecideProposal?: (requestId: string, decision: ProposalDecision) => void
   onDecidePlan?: (requestId: string, decision: PlanDecision) => void
+  planDualTrack?: PlanCardDualTrack
   onDecide: (requestId: string, decision: ChatApprovalDecision) => void
   onOpenDiff: (path: string) => void
 }
@@ -93,6 +94,7 @@ export function ChatInteractionDock({
   onCancelQuestion,
   onDecideProposal,
   onDecidePlan,
+  planDualTrack,
   onDecide,
   onOpenDiff,
 }: ChatInteractionDockProps): ReactNode {
@@ -188,6 +190,7 @@ export function ChatInteractionDock({
             disabled={offline || !synced}
             submitting={submittingPlan === plan.request.requestId}
             {...(loadBlob === undefined ? {} : { loadBlob })}
+            {...(planDualTrack === undefined ? {} : { dualTrack: planDualTrack })}
             onDecide={decision => onDecidePlan?.(plan.request.requestId, decision)}
           />
         </div>

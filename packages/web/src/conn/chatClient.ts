@@ -280,6 +280,13 @@ export class ChatRpcClient {
     return this.host.request('task.setRecyclePolicy', { deviceId, ...body })
   }
 
+  async promoteTaskWorkspace(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.promoteWorkspace'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.promoteWorkspace'>> {
+    return this.host.request('task.promoteWorkspace', { deviceId, ...body })
+  }
+
   async reopenTask(
     deviceId: string,
     body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,

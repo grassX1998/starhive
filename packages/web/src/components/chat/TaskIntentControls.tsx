@@ -1,5 +1,13 @@
-import { TASK_INTENTS, type TaskIntent, type TaskSetIntentResponse } from '@starhive/protocol'
+import {
+  TASK_INTENTS,
+  type TaskDeliveryState,
+  type TaskIntent,
+  type TaskRemoteStatus,
+  type TaskSetIntentResponse,
+} from '@starhive/protocol'
 import type { ReactNode } from 'react'
+
+import { TASK_CI_UI } from '../../copy'
 
 export const TASK_INTENT_UI: Record<
   TaskIntent,
@@ -118,4 +126,51 @@ export function TaskPromoteToExecuteButton({
       转为执行
     </button>
   )
+}
+
+export function prPillText(pr: NonNullable<TaskRemoteStatus['pr']>): string {
+  if (pr.state === 'merged') return TASK_CI_UI.prMerged(pr.number)
+  if (pr.state === 'closed') return TASK_CI_UI.prClosed(pr.number)
+  return pr.draft ? TASK_CI_UI.prDraft(pr.number) : TASK_CI_UI.prOpen(pr.number)
+}
+
+export function ciPillText(ci: TaskRemoteStatus['ci']): string {
+  switch (ci.state) {
+    case 'running':
+      return TASK_CI_UI.ciRunning(ci.passed + ci.failed, ci.total)
+    case 'pending':
+      return TASK_CI_UI.ciPending
+    case 'passed':
+      return TASK_CI_UI.ciPassed(ci.passed, ci.total)
+    case 'failed':
+      return TASK_CI_UI.ciFailed(ci.failed, ci.total)
+    case 'cancelled':
+      return TASK_CI_UI.ciCancelled
+    default:
+      return TASK_CI_UI.ciNone
+  }
+}
+
+export function deliveryPillText(delivery: TaskDeliveryState): string {
+  switch (delivery.phase) {
+    case 'watching':
+      return delivery.policy.autoMerge
+        ? TASK_CI_UI.deliveryWatchingAutoMerge
+        : TASK_CI_UI.deliveryWatching
+    case 'fixing_ci':
+      return TASK_CI_UI.deliveryFixingCi(delivery.ciFixRounds, delivery.policy.maxCiFixRounds)
+    case 'resolving_conflict':
+      return TASK_CI_UI.deliveryResolvingConflict(
+        delivery.conflictRounds,
+        delivery.policy.maxConflictRounds,
+      )
+    case 'merging':
+      return TASK_CI_UI.deliveryMerging
+    case 'merged':
+      return TASK_CI_UI.deliveryMerged
+    case 'paused':
+      return TASK_CI_UI.deliveryPaused
+    default:
+      return TASK_CI_UI.deliveryConfigureBtn
+  }
 }

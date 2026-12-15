@@ -344,6 +344,12 @@ export class UiRpcFacade {
   ): Promise<UiResBody<'task.setRecyclePolicy'>> {
     return this.chatClient.setTaskRecyclePolicy(deviceId, body)
   }
+  promoteTaskWorkspace(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.promoteWorkspace'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.promoteWorkspace'>> {
+    return this.chatClient.promoteTaskWorkspace(deviceId, body)
+  }
   reopenTask(
     deviceId: string,
     body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,
