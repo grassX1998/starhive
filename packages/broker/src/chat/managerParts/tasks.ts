@@ -151,7 +151,7 @@ export function createTaskOpHandlers(
       const effectiveReadonly =
         input.readonly === true ||
         effectiveIntent === 'explore' ||
-        (effectiveIntent === 'plan' && requestedMode === 'auto' && isGitRepo)
+        (effectiveIntent === 'plan' && input.readonly !== false)
       let resolvedMode: TaskWorkspaceMode = 'worktree'
       if (isGitRepo) {
         resolvedMode = requestedMode === 'inplace' || autoInplaceForIntent ? 'inplace' : 'worktree'
@@ -408,7 +408,11 @@ export function createTaskOpHandlers(
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
           ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
           ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
-          recyclePolicy: input.recyclePolicy ?? deriveDefaultRecyclePolicy(effectiveIntent),
+          recyclePolicy:
+            input.recyclePolicy ??
+            (input.cronScout === true && input.cronActionMode !== 'task'
+              ? 'on_idle_grace'
+              : deriveDefaultRecyclePolicy(effectiveIntent)),
           ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)

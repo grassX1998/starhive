@@ -58,6 +58,23 @@ function asTaskRecyclePolicy(raw: unknown): TaskRecyclePolicy | undefined {
     : undefined
 }
 
+function isPipelineTriggerOrigin(raw: unknown): boolean {
+  if (typeof raw !== 'object' || raw === null) return false
+  const kind = (raw as { kind?: unknown }).kind
+  return kind === 'flow' || kind === 'cron'
+}
+
+function isInteractiveExploreOrPlanDetail(detail: Record<string, unknown> | null): boolean {
+  if (detail === null) return false
+  const intent = detail.taskIntent
+  if (intent !== 'explore' && intent !== 'plan') return false
+  if (detail.cronScout === true) return false
+  if (typeof detail.missionId === 'string' && detail.missionId.trim().length > 0) return false
+  if (detail.recyclePolicy === 'on_stage_done') return false
+  if (isPipelineTriggerOrigin(detail.triggerOrigin)) return false
+  return true
+}
+
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
 
 /**
@@ -322,6 +339,15 @@ export function buildScopedControlTools(
         const force = input.force === true
         if (force && ctx.origin === 'event') {
           return { text: '权限拒绝：后台事件 Turn 不允许强制归档（force=true）', isError: true }
+        }
+        if (ctx.origin === 'event') {
+          const detail = await backend.getTaskDetail(chatId, scope, deviceId).catch(() => null)
+          if (isInteractiveExploreOrPlanDetail(detail)) {
+            return {
+              text: '权限拒绝：explore / plan 为面向用户审阅的交互型任务，后台事件 Turn 严禁擅自归档。请向用户汇报结果并在需要拍板时登记 awaiting_confirmation，由用户决定继续追问、转为执行或手动归档。',
+              isError: true,
+            }
+          }
         }
         const res = await backend.archiveTask(chatId, scope, force, ctx.origin, deviceId)
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }

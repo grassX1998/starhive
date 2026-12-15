@@ -580,10 +580,19 @@ export async function readTaskMissionProgress(
   return buildMissionProgress(ledger, active)
 }
 
+function isPipelineTaskMeta(meta: ChatMeta): boolean {
+  if (meta.cronScout === true) return true
+  if (meta.missionId !== undefined && meta.missionId.trim().length > 0) return true
+  const originKind = (meta.triggerOrigin as { kind?: unknown } | undefined)?.kind
+  return originKind === 'flow' || originKind === 'cron'
+}
+
 /**
  * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
  * - `taskKind === 'orchestrator'`：仅放行 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
- * - 非强制（`force=false`）且 `taskIntent ∈ {'ops', 'explore', 'plan'}` 或 `workspace.readonly === true`：放行自动安全归档；
+ * - `recyclePolicy === 'manual'` 或 `force=true`：一律拦截；
+ * - `explore` / `plan`：仅放行显式配置自动回收策略（`on_stage_done` / `on_idle_grace`）或自动化流水线来源（Cron / Flow / Mission Stage）的任务；交互型 `explore` / `plan` 严格拦截；
+ * - 非强制（`force=false`）且 `taskIntent === 'ops'` 或非交互只读任务（`workspace.readonly === true`）：放行自动安全归档；
  * - 普通 `[主目录]` / `[副本]` 写任务（如 `execute`）与未完成 Mission 仍严格拦截，交由用户显式确认归档。
  */
 export async function evaluateEventArchiveNonWorktreeGate(
@@ -601,13 +610,30 @@ export async function evaluateEventArchiveNonWorktreeGate(
       reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
     }
   }
-  if (
-    !force &&
-    (meta.taskIntent === 'ops' ||
-      meta.taskIntent === 'explore' ||
-      meta.taskIntent === 'plan' ||
-      meta.workspace?.readonly === true)
-  ) {
+  if (force) {
+    return {
+      allowed: false,
+      reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档',
+    }
+  }
+  if (meta.recyclePolicy === 'manual') {
+    return {
+      allowed: false,
+      reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档',
+    }
+  }
+  if (meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
+    const allowedAutoPolicy =
+      meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
+    if (allowedAutoPolicy || isPipelineTaskMeta(meta)) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行',
+    }
+  }
+  if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) {
     return { allowed: true }
   }
   return {
