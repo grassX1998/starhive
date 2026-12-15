@@ -64,7 +64,7 @@ export interface HostAgentManagerOptions {
   resolveLlmRoute: (selection?: HostAgentModelSelection) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   isLlmConfigPendingSync?: () => boolean
   publishEvent: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
-  getCronBridge?: () => HostCronBridge | null
+  getCronBridge?: () => HostCronBridge | null; executeBotFlowTool?: HostToolsBackend['executeBotFlowTool']
   isIgnoredChat?: (chatId: string) => boolean
   onCronEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   eventCoalesceWindowMs?: number
@@ -525,7 +525,7 @@ export class HostAgentManager {
         ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
         onProjectRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() }, getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
-        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}),
+        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.executeBotFlowTool !== undefined ? { executeBotFlowTool: o.executeBotFlowTool } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
     }

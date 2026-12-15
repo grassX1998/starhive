@@ -298,10 +298,13 @@ export class ScenarioFlowStore {
         .map(l => l.trim())
         .filter(Boolean)
       const out: ScenarioFlowRunRecord[] = []
+      const seenRunIds = new Set<string>()
       for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
         const parsed = scenarioFlowRunRecordSchema.safeParse(JSON.parse(lines[i]!))
         if (!parsed.success) continue
         if (flowId !== undefined && parsed.data.flowId !== flowId) continue
+        if (seenRunIds.has(parsed.data.runId)) continue
+        seenRunIds.add(parsed.data.runId)
         out.push(parsed.data)
       }
       return out

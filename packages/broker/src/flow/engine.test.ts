@@ -5,7 +5,10 @@ import { join } from 'node:path'
 import type { BotDefinition, BotTagsRecord, ScenarioFlowUpsertInput } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { executeBotFlowTool } from './botFlowTools.js'
+import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
+import { HostAgentManager } from '../hostAgent/manager.js'
+import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { executeBotFlowTool, type BotFlowToolName } from './botFlowTools.js'
 import { ScenarioFlowEngine } from './engine.js'
 import { ScenarioFlowStore } from './store.js'
 
@@ -418,5 +421,258 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
     )) as { ok: boolean; deleted: boolean }
     expect(deleted.ok).toBe(true)
     expect(deleted.deleted).toBe(true)
+  })
+
+  it('startFlowNow returns immediately, enforces concurrency lock, deduplicates running->terminal runs, and forces notify through AttentionGate', async () => {
+    const root = makeTempRoot()
+    const nowMs = Date.parse('2026-06-01T23:30:00.000Z') // 命中 23:00-08:00 静默期
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      now: () => nowMs,
+    })
+    const quietBot: BotDefinition = {
+      ...TEST_BOT,
+      attentionPolicy: {
+        quietHours: { start: '23:00', end: '08:00', timezone: 'UTC' },
+        notifyMinSeverity: 'high',
+        autoHandleRoutine: true,
+      },
+    }
+
+    let releaseTask!: (res: { finalAssistantText: string; timedOut: boolean; aborted: boolean }) => void
+    const onNotify = vi.fn()
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [quietBot],
+      getBot: id => (id === quietBot.id ? quietBot : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/app'],
+      dispatchTask: async () => ({ chatId: 'scout_async_1' }),
+      waitForTaskCompletion: () =>
+        new Promise(resolve => {
+          releaseTask = resolve
+        }),
+      onNotify,
+      now: () => nowMs,
+    })
+
+    const flow = await store.upsertFlow(quietBot.id, {
+      name: '长耗时代码巡检',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 3 * * *' },
+      steps: [
+        {
+          id: 'scout',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/app' },
+          mode: 'readonly_scout',
+          engine: 'claude',
+          promptTemplate: 'inspect',
+          awaitCompletion: true,
+        },
+      ],
+      attentionGate: {
+        notifyWhen: 'on_anomaly_or_proposal',
+        minSeverity: 'high',
+        dedupeCooldownMinutes: 60,
+        recordDigestOnSilent: true,
+      },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 900_000 },
+    })
+
+    // 1. 不存在的 bot/flow 快速失败
+    expect(() => engine.startFlowNow('missing-bot', flow.id)).toThrow('bot not found')
+    expect(() => engine.startFlowNow(quietBot.id, 'missing-flow')).toThrow('flow not found')
+
+    // 2. 异步启动立即返回 running，不阻塞等待子任务
+    const started = engine.startFlowNow(quietBot.id, flow.id, { forceNotify: true })
+    expect(started.accepted).toBe(true)
+    expect(started.run.status).toBe('running')
+    expect(started.willNotifyOnComplete).toBe(true)
+    expect(store.listRecentRuns(quietBot.id, 10, flow.id)[0]?.status).toBe('running')
+
+    // 3. 并发冲突快速返回 skipped
+    const conflict = engine.startFlowNow(quietBot.id, flow.id)
+    expect(conflict.accepted).toBe(false)
+    expect(conflict.run.status).toBe('skipped')
+
+    // 4. 后台完成后释放锁、强制穿透 AttentionGate 通知、且 listRecentRuns 同 runId 去重
+    await vi.waitFor(() => expect(releaseTask).toBeTypeOf('function'), { timeout: 1000 })
+    releaseTask({ finalAssistantText: '全部正常，无异常发现', timedOut: false, aborted: false })
+    const finished = await started.completion!
+    expect(finished.status).toBe('notified')
+    expect(finished.attentionOutcome).toBe('notify')
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    const runsForFirst = store
+      .listRecentRuns(quietBot.id, 10, flow.id)
+      .filter(r => r.runId === started.run.runId)
+    expect(runsForFirst).toHaveLength(1)
+    expect(runsForFirst[0]?.status).toBe('notified')
+
+    // 5. 锁已释放，再次触发可正常启动；run_flow_now 对 awaitCompletion=true 强制降级异步
+    releaseTask = undefined as unknown as typeof releaseTask
+    const toolRes = (await executeBotFlowTool(
+      { botId: quietBot.id, store, engine, isEventTurn: false },
+      'run_flow_now',
+      { flowId: flow.id, wait: true },
+    )) as {
+      ok: boolean
+      accepted: boolean
+      async: boolean
+      waitDowngraded?: boolean
+      status: string
+      message: string
+    }
+    expect(toolRes.ok).toBe(true)
+    expect(toolRes.accepted).toBe(true)
+    expect(toolRes.async).toBe(true)
+    expect(toolRes.waitDowngraded).toBe(true)
+    expect(toolRes.status).toBe('running')
+    expect(toolRes.message).toContain('禁止轮询')
+
+    await vi.waitFor(() => expect(releaseTask).toBeTypeOf('function'), { timeout: 1000 })
+    releaseTask({ finalAssistantText: '第二次巡检完成', timedOut: false, aborted: false })
+    engine.stop()
+  })
+
+  it('registers run_flow_now in HostAgent tools without blocking user turns and wakes Bot on async completion', async () => {
+    const root = makeTempRoot()
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+    })
+    let releaseTask!: (res: { finalAssistantText: string; timedOut: boolean; aborted: boolean }) => void
+    let hostAgentRef: HostAgentManager | null = null
+
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [TEST_BOT],
+      getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/app'],
+      dispatchTask: async () => ({ chatId: 'scout_wake_1' }),
+      waitForTaskCompletion: () =>
+        new Promise(resolve => {
+          releaseTask = resolve
+        }),
+      onNotify: ({ flow, run }) => {
+        hostAgentRef?.publishControlEvent({
+          scope: DEVICE_HOST_SCOPE,
+          source: 'cron.reported',
+          summary: `[手动触发] ${run.summary ?? flow.name}`,
+          dedupeKey: `flow:${flow.id}:${run.runId}`,
+          at: run.finishedAt ?? new Date().toISOString(),
+        })
+      },
+    })
+
+    const flow = await store.upsertFlow(TEST_BOT.id, {
+      name: '异步唤醒巡检',
+      enabled: true,
+      trigger: { kind: 'event', on: 'manual' },
+      steps: [
+        {
+          id: 'scout',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/app' },
+          mode: 'readonly_scout',
+          engine: 'claude',
+          promptTemplate: 'check',
+          awaitCompletion: true,
+        },
+      ],
+    })
+
+    const flowTools = buildFlowControlTools({
+      executeBotFlowTool: (toolName: BotFlowToolName, args: Record<string, unknown>, isEventTurn: boolean) =>
+        executeBotFlowTool({ botId: TEST_BOT.id, store, engine, isEventTurn }, toolName, args),
+    } as never)
+    const runFlowTool = flowTools.find(t => t.name === 'run_flow_now')
+    expect(runFlowTool?.allowInEventTurn).toBe(false)
+    expect(runFlowTool?.description).toContain('禁止轮询')
+
+    let turnCount = 0
+    const seenPayloads: string[] = []
+    const hostAgent = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => ['/srv/app'],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({
+        ok: true,
+        route: {
+          providerId: 'mock',
+          providerName: 'mock',
+          model: 'mock-model',
+          protocol: 'anthropic-messages',
+          endpointUrl: 'http://127.0.0.1:9/v1/messages',
+          apiKey: 'test',
+        },
+      }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 20,
+      executeBotFlowTool: (toolName, args, isEventTurn) =>
+        executeBotFlowTool({ botId: TEST_BOT.id, store, engine, isEventTurn }, toolName, args),
+      streamImpl: async (_route, req) => {
+        turnCount += 1
+        const lastMsg = req.messages[req.messages.length - 1]
+        const lastText =
+          lastMsg !== undefined && 'text' in lastMsg && typeof lastMsg.text === 'string'
+            ? lastMsg.text
+            : JSON.stringify(lastMsg ?? '')
+        seenPayloads.push(lastText)
+        if (turnCount === 1) {
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'tc-1',
+                name: 'run_flow_now',
+                input: { flowId: flow.id },
+                rawInputJson: JSON.stringify({ flowId: flow.id }),
+              },
+            ],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 10, outputTokens: 10 },
+          }
+        }
+        if (turnCount === 2) {
+          return {
+            text: '已在后台启动巡检，完成后会自动汇报。',
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 10, outputTokens: 10 },
+          }
+        }
+        return {
+          text: turnCount === 3 ? '收到你的插话消息！' : '巡检已完成，结果正常。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 10, outputTokens: 10 },
+        }
+      },
+    })
+    hostAgentRef = hostAgent
+
+    // 1. 用户触发巡检 → 首轮立刻完成不阻塞
+    await hostAgent.sendUserMessage(DEVICE_HOST_SCOPE, '触发巡检')
+    await vi.waitFor(() => expect(turnCount).toBe(2), { timeout: 2000 })
+    // 2. 后台任务仍在挂起期间，用户插话立刻被消费
+    await hostAgent.sendUserMessage(DEVICE_HOST_SCOPE, '顺便问下别的事')
+    await vi.waitFor(() => expect(turnCount).toBe(3), { timeout: 2000 })
+
+    // 3. 后台 Flow 完成 → 自动通过 HostEventBus 唤醒 Bot 汇报
+    await vi.waitFor(() => expect(releaseTask).toBeTypeOf('function'), { timeout: 1000 })
+    releaseTask({ finalAssistantText: '巡检无异常', timedOut: false, aborted: false })
+    await vi.waitFor(() => expect(turnCount).toBe(4), { timeout: 2000 })
+    expect(seenPayloads[3]).toContain('[手动触发]')
+
+    hostAgent.stop()
+    engine.stop()
   })
 })

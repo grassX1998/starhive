@@ -81,6 +81,7 @@ export interface CreateToolsBackendDeps {
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
+  executeBotFlowTool?: HostToolsBackend['executeBotFlowTool']
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -543,6 +544,16 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       if (bridge === null) throw new Error('Cron 调度器未就绪')
       return bridge.runNow(jobId, callerScope, signal)
     },
+    ...(cron()?.startNow !== undefined
+      ? {
+          startCronNow: (jobId, callerScope) => {
+            const bridge = cron()
+            if (bridge === null) throw new Error('Cron 调度器未就绪')
+            return bridge.startNow!(jobId, callerScope)
+          },
+        }
+      : {}),
+    ...(deps.executeBotFlowTool !== undefined ? { executeBotFlowTool: deps.executeBotFlowTool } : {}),
     getMemory: projectPath => {
       if (projectPath === undefined) return deps.store.readMemory(DEVICE_HOST_ID)
       const norm = normalizeProjectPath(projectPath)

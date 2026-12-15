@@ -274,7 +274,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
               }}
             >
               <div>
-                <strong>{run.status}</strong> · {run.triggerSource}
+                <strong>{run.status === 'running' ? '执行中 (running)' : run.status}</strong> · {run.triggerSource}
                 {run.attentionOutcome ? ` · ${run.attentionOutcome}` : ''}
               </div>
               {run.summary ? <div style={{ opacity: 0.78 }}>{run.summary.slice(0, 120)}</div> : null}

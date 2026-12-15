@@ -21,6 +21,7 @@ import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildBotCollaborationTools } from './toolsBots.js'
+import { buildFlowControlTools } from './toolsFlow.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { buildTriggerControlTools } from './toolsTriggers.js'
@@ -322,7 +323,8 @@ export function buildHostControlTools(
           },
           {
             name: 'run_cron_now',
-            description: '立即触发指定定时任务。',
+            description:
+              '异步触发指定定时任务在后台执行并立刻返回，完成后会自动唤醒汇报；调用后请直接回复用户并结束本轮，禁止轮询等待。',
             inputSchema: {
               type: 'object',
               required: ['jobId'],
@@ -332,10 +334,31 @@ export function buildHostControlTools(
             resultKind: 'mutation',
             allowInEventTurn: false,
             execute: async (input, ctx) => {
-              if (backend.runCronNow === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
+              if (backend.startCronNow === undefined && backend.runCronNow === undefined) {
+                return { text: 'Cron 调度器尚未启用', isError: true }
+              }
               const jobId = asString(input.jobId)
               if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-              const run = await backend.runCronNow(jobId, scope, ctx.signal)
+              if (backend.startCronNow !== undefined) {
+                const run = backend.startCronNow(jobId, scope)
+                return {
+                  text: JSON.stringify(
+                    {
+                      ok: run.status !== 'skipped',
+                      accepted: run.status !== 'skipped',
+                      async: true,
+                      run,
+                      message:
+                        run.status === 'skipped'
+                          ? run.gateReason ?? '任务已在运行中，跳过本次触发'
+                          : '定时任务已在后台启动，完成后会自动唤醒汇报，请立即回复用户并结束本轮。',
+                    },
+                    null,
+                    2,
+                  ),
+                }
+              }
+              const run = await backend.runCronNow!(jobId, scope, ctx.signal)
               return { text: JSON.stringify(run, null, 2) }
             },
           },
@@ -601,6 +624,7 @@ export function buildHostControlTools(
   }
 
   tools.push(...buildBotCollaborationTools(backend, options))
+  tools.push(...buildFlowControlTools(backend))
   tools.push(...buildTriggerControlTools(backend))
   tools.push(...buildMissionControlTools(backend))
   return tools

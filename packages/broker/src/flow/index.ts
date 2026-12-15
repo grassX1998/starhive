@@ -45,11 +45,13 @@ export {
   ScenarioFlowEngine,
   UnifiedFlowEngine,
   type FlowDispatchTaskInput,
+  type FlowExecutionOptions,
   type FlowRunTriggerContext,
   type FlowStepProposal,
   type FlowSynthesizeResult,
   type FlowTaskCompletionResult,
   type ScenarioFlowEngineDeps,
+  type StartFlowRunResult,
 } from './engine.js'
 export {
   reviewSessionTranscript,

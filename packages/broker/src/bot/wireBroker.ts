@@ -5,6 +5,7 @@ import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.j
 import type { ChatManager } from '../chat/manager.js'
 import type { CronScheduler } from '../cron/scheduler.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
+import { executeBotFlowTool } from '../flow/botFlowTools.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import type { GitManager } from '../git/runner.js'
@@ -66,6 +67,8 @@ export interface BrokerBotBundle {
 export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): BrokerBotBundle {
   const registry = new WorkspaceBotRegistryService(input.workspace)
   const listManaged = (): string[] => (input.localProjects?.list() ?? []).map(p => p.path)
+  let flowStoreRef: ScenarioFlowStore | null = null
+  let flowEngineRef: ScenarioFlowEngine | null = null
 
   const manager: BotManager = new BotManager({
     brokerRoot: input.root,
@@ -135,6 +138,16 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
         ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
         getCronBridge: () => input.cron?.forBot(bot.id) ?? null,
+        executeBotFlowTool: async (toolName, args, isEventTurn) => {
+          if (flowStoreRef === null || flowEngineRef === null) {
+            return { ok: false, error: 'ScenarioFlow 运行时尚未就绪' }
+          }
+          return executeBotFlowTool(
+            { botId: bot.id, store: flowStoreRef, engine: flowEngineRef, isEventTurn },
+            toolName,
+            args,
+          )
+        },
         onCronEventTrigger: (event, scope) => {
           void input.cron?.triggerByEvent(event, scope, bot.id)
         },
@@ -274,10 +287,20 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     onNotify: ({ bot, flow, run }) => {
       try {
         const runtime = manager.getOrCreateRuntime(bot.id)
+        const prefix = run.triggerSource === 'manual' ? '[手动触发] ' : ''
+        const durationNote =
+          typeof run.durationMs === 'number' && run.durationMs > 0
+            ? `（耗时 ${Math.max(1, Math.round(run.durationMs / 1000))}s）`
+            : ''
+        const proposalNote =
+          run.proposalIds !== undefined && run.proposalIds.length > 0
+            ? `；产出 ${run.proposalIds.length} 条提案`
+            : ''
+        const baseSummary = run.summary ?? `Flow「${flow.name}」执行结束（${run.status}）`
         runtime.publishControlEvent({
           scope: DEVICE_HOST_SCOPE,
           source: run.status === 'failed' || run.status === 'timed_out' ? 'cron.failed' : 'cron.reported',
-          summary: run.summary ?? `Flow「${flow.name}」执行结束（${run.status}）`,
+          summary: `${prefix}${baseSummary}${durationNote}${proposalNote}`,
           dedupeKey: `flow:${flow.id}:${run.runId}`,
           at: run.finishedAt ?? new Date().toISOString(),
         })
@@ -306,6 +329,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
     logger: input.logger,
   })
+  flowStoreRef = flowStore
+  flowEngineRef = flowEngine
   manager.attachFlowRuntime(flowStore, flowEngine)
   void flowStore.migrateLegacyCronJobs(input.selfDeviceId).catch(err => {
     input.logger.warn(`legacy cron migration skipped: ${String(err)}`)

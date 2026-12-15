@@ -16,6 +16,7 @@ import type {
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
+import type { BotFlowToolName } from '../flow/botFlowTools.js'
 import type {
   ManagedProjectDetail,
   RegisterProjectInput,
@@ -232,6 +233,12 @@ export interface HostToolsBackend {
   toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
   deleteCron?(jobId: string, callerScope: HostAgentScope): void
   runCronNow?(jobId: string, callerScope: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
+  startCronNow?(jobId: string, callerScope: HostAgentScope): CronRunRecord
+  executeBotFlowTool?(
+    toolName: BotFlowToolName,
+    args: Record<string, unknown>,
+    isEventTurn: boolean,
+  ): Promise<unknown>
   getMemory(projectPath?: string): string
   updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }

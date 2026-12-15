@@ -47,6 +47,7 @@ export function buildDeviceToolsBackend(
       toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob
       delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null
       runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) => Promise<unknown>
+      startNow?: (jobId: string, callerScope?: HostAgentScope) => unknown
       countEnabled: (scope?: HostAgentScope) => number
     } | null
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
@@ -79,6 +80,7 @@ export function buildDeviceToolsBackend(
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
     getMissionService?: () => MissionService | null
+    executeBotFlowTool?: HostToolsBackend['executeBotFlowTool']
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -129,6 +131,9 @@ export function buildDeviceToolsBackend(
       : {}),
     ...(deps.getMissionService !== undefined
       ? { getMissionService: deps.getMissionService }
+      : {}),
+    ...(deps.executeBotFlowTool !== undefined
+      ? { executeBotFlowTool: deps.executeBotFlowTool }
       : {}),
   })
 }
