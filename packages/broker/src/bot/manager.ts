@@ -28,7 +28,7 @@ import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manag
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
-import type { HostBotCollaborationBridge, HostFlowToolsBridge } from '../hostAgent/toolsShared.js'
+import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
@@ -39,7 +39,6 @@ import {
   type BotDelegationCallerPeer,
   type BotDelegationDeps,
 } from './delegation.js'
-import { createBotFlowToolsBridge } from './flowGovernance.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
 
 export interface BotInstanceMeta {
@@ -204,24 +203,19 @@ export class BotManager {
 
   private delegationDeps(): BotDelegationDeps {
     return {
-      brokerRoot: this.deps.brokerRoot, selfDeviceId: this.deps.selfDeviceId, registry: this.deps.registry,
-      getPeerPool: this.deps.getPeerPool, getOrCreateRuntime: id => this.getOrCreateRuntime(id),
-      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs), now: this.now,
+      brokerRoot: this.deps.brokerRoot,
+      selfDeviceId: this.deps.selfDeviceId,
+      registry: this.deps.registry,
+      getPeerPool: this.deps.getPeerPool,
+      getOrCreateRuntime: id => this.getOrCreateRuntime(id),
+      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs),
+      now: this.now,
     }
   }
 
   /** 构建供 Host Agent 与 Scenario Bot 共用的集群 Bot 查询与跨 Bot 需求转发桥接。 */
-  getCollaborationBridge(): HostBotCollaborationBridge { return createBotCollaborationBridge(this.delegationDeps()) }
-
-  /** 构建指定 Bot（含内置 `bot:host:*` / `bot:scn_*` / `bot:starhive`）的 Unified Flow 工具桥接。 */
-  getFlowBridgeForBot(botId: string): HostFlowToolsBridge | null {
-    if (this.flowStore === undefined || this.flowEngine === undefined) return null
-    const bot = this.deps.registry.getBot(botId)
-    if (bot === undefined || bot.archived === true) return null
-    return createBotFlowToolsBridge({
-      selfBotId: bot.id, selfBotKind: bot.kind, selfDeviceId: this.deps.selfDeviceId,
-      registry: this.deps.registry, flowStore: this.flowStore, flowEngine: this.flowEngine, getPeerPool: this.deps.getPeerPool,
-    })
+  getCollaborationBridge(): HostBotCollaborationBridge {
+    return createBotCollaborationBridge(this.delegationDeps())
   }
 
   /** 获取或懒创建指定 Bot 的隔离 HostAgentManager 运行时。 */
@@ -638,9 +632,16 @@ export class BotManager {
 
   private async enrichLocalInplaceConflictError(error: unknown): Promise<unknown> {
     const msg = error instanceof Error ? error.message : String(error)
-    const holderChatId = INPLACE_CONFLICT_RE.exec(msg)?.[1]?.trim()
-    if (!holderChatId) return error
-    const holderBotName = (await readChatMeta(this.deps.brokerRoot, holderChatId).catch(() => null))?.orchestrator?.botName
-    return holderBotName !== undefined ? new BrokerRequestError('CONFLICT', `${msg}（当前由 Bot「${holderBotName}」占用写锁）`) : error
+    const match = INPLACE_CONFLICT_RE.exec(msg)
+    if (match === null) return error
+    const holderChatId = match[1]?.trim()
+    if (holderChatId === undefined || holderChatId.length === 0) return error
+    const holderMeta = await readChatMeta(this.deps.brokerRoot, holderChatId).catch(() => null)
+    const holderBotName = holderMeta?.orchestrator?.botName
+    if (holderBotName === undefined) return error
+    return new BrokerRequestError(
+      'CONFLICT',
+      `${msg}（当前由 Bot「${holderBotName}」占用写锁）`,
+    )
   }
 }

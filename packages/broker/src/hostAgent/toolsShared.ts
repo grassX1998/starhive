@@ -59,27 +59,6 @@ export interface HostMissionToolsBridge {
   controlMission(input: MissionControlBody): Promise<MissionControlResponse>
 }
 
-export type HostFlowToolName =
-  | 'list_flows'
-  | 'get_flow'
-  | 'list_flow_runs'
-  | 'draft_flow'
-  | 'upsert_flow'
-  | 'toggle_flow'
-  | 'delete_flow'
-  | 'run_flow_now'
-
-export interface HostFlowToolsBridge {
-  /** 是否允许在受控前提下通过 targetBotId 进行跨 Bot Flow 治理（仅 Root/Trusted 的 bot:starhive 为 true）。 */
-  canCrossBotGovern: boolean
-  execute(input: {
-    toolName: HostFlowToolName
-    args: Record<string, unknown>
-    origin: 'user' | 'event'
-    isRemoteDelegatedTurn?: boolean
-  }): Promise<unknown>
-}
-
 export interface HostTriggerToolsBridge {
   upsertTrigger(
     input: UpsertTaskTriggerInput,
@@ -144,7 +123,6 @@ export interface HostToolsBackend {
   listManagedProjects(): string[]
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
-  flows?: HostFlowToolsBridge
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(
@@ -263,10 +241,11 @@ export interface HostToolsBackend {
     dismissPermanently?: boolean
   }): Promise<HostProposal>
   listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
+  canManageCrossBotFlows?(): boolean
   executeFlowTool?(
     toolName: BotFlowToolName,
     args: Record<string, unknown>,
-    opts?: { isEventTurn?: boolean },
+    opts?: { isEventTurn?: boolean; isRemoteDelegatedTurn?: boolean },
   ): Promise<unknown>
   getMemory(projectPath?: string): string
   updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>

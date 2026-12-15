@@ -12,6 +12,7 @@ import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import { CronScheduler } from '../cron/scheduler.js'
+import type { BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -23,7 +24,7 @@ import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import type { HostCronBridge } from './rpcDispatch.js'
 import type { SharedStateBoardCache } from './stateBoardCache.js'
 import { normalizeProjectPath } from './store.js'
-import type { HostBotCollaborationBridge, HostFlowToolsBridge } from './toolsShared.js'
+import type { HostBotCollaborationBridge } from './toolsShared.js'
 
 export interface CreateBrokerHostAgentInput {
   root: string
@@ -48,12 +49,13 @@ export interface CreateBrokerHostAgentInput {
   sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   getBotCollaboration?: () => HostBotCollaborationBridge | null
-  getFlowBridge?: () => HostFlowToolsBridge | null
   hostBotId?: string
   listActiveScenarioBotIds?: () => ReadonlySet<string>
   getMissionService?: () => MissionService | null
   /** 3 天兼容窗口：优先将 `hostAgent.cron.*` 薄转发至 Unified Flow。 */
   getFlowCronBridge?: () => HostCronBridge | null
+  /** 为单机内置 Host Bot（`bot:host:<deviceId>`）注入自管理 Unified Flow 工具上下文（严格限定自身 Flow）。 */
+  getFlowToolsContext?: () => BotFlowToolContext | null
   /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
   onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   onIdleReview?: () => void | Promise<void>
@@ -125,10 +127,12 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
     ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
     ...(input.getBotCollaboration !== undefined ? { getBotCollaboration: input.getBotCollaboration } : {}),
-    ...(input.getFlowBridge !== undefined ? { getFlowBridge: input.getFlowBridge } : {}),
     ...(input.hostBotId !== undefined ? { hostBotId: input.hostBotId } : {}),
     ...(input.listActiveScenarioBotIds !== undefined ? { listActiveScenarioBotIds: input.listActiveScenarioBotIds } : {}),
     getCronBridge: () => input.getFlowCronBridge?.() ?? cronRef,
+    ...(input.getFlowToolsContext !== undefined
+      ? { getFlowToolsContext: input.getFlowToolsContext }
+      : {}),
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {
       if (input.onFlowEventTrigger !== undefined) {

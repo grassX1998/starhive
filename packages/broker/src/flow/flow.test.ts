@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -170,97 +170,10 @@ describe('ScenarioFlowStore legacy Cron migration', () => {
     expect(flows[0]!.createdBy).toBe('cron_migration')
     expect(flows[0]!.steps[0]!.kind).toBe('dispatch_task')
 
-    // 第二次迁移幂等，不产生重复条目，且源 jobs.json 对应任务已自动停用防双跑
+    // 第二次迁移幂等，不产生重复条目
     const second = await store.migrateLegacyCronJobs('dev-root')
     expect(second.migratedCount).toBe(0)
     expect(store.listFlows(hostBotId)).toHaveLength(1)
-    const afterJobs = JSON.parse(readFileSync(join(cronDir, 'jobs.json'), 'utf8')) as {
-      jobs: CronJob[]
-    }
-    expect(afterJobs.jobs[0]!.enabled).toBe(false)
-    expect(afterJobs.jobs[0]!.pausedReason).toBe('migrated_to_unified_flow')
-
-    // 删除迁移后的 Flow 再重启迁移：受墓碑保护，绝不复活
-    expect(await store.deleteFlow(hostBotId, 'cron_job_nightly')).toBe(true)
-    expect(store.listFlows(hostBotId)).toHaveLength(0)
-    const third = await store.migrateLegacyCronJobs('dev-root')
-    expect(third.migratedCount).toBe(0)
-    expect(store.listFlows(hostBotId)).toHaveLength(0)
-  })
-
-  it('skips bot-owned CronJobs and auto-disables host duplicates superseded by active Scenario Bot flows', async () => {
-    const root = makeTempRoot()
-    const cronDir = join(root, 'state', 'cron')
-    mkdirSync(cronDir, { recursive: true })
-    const jobs: CronJob[] = [
-      {
-        id: 'cron-dup',
-        scope: { kind: 'project', projectPath: '/srv/trade' },
-        name: '交易盘后复盘',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 16 * * 1-5' },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: '盘后复盘' },
-        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-        consecutiveFailures: 0,
-      },
-      {
-        id: 'cron-bot-owned',
-        botId: 'bot:scn_trade',
-        scope: { kind: 'project', projectPath: '/srv/trade' },
-        name: '场景专属任务',
-        enabled: true,
-        trigger: { kind: 'schedule', expr: '0 9 * * 1-5' },
-        action: { mode: 'report_only', engine: 'claude', promptTemplate: '开盘巡检' },
-        guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
-        createdAt: '2026-01-01T00:00:00.000Z',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-        consecutiveFailures: 0,
-      },
-    ]
-    atomicWriteJsonSync(join(cronDir, 'jobs.json'), jobs)
-
-    const store = new ScenarioFlowStore({
-      brokerRoot: root,
-      getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
-    })
-    await store.upsertFlow('bot:scn_trade', {
-      name: '交易盘后复盘',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 16 * * 1-5' },
-      steps: [
-        {
-          id: 's1',
-          kind: 'dispatch_task',
-          target: { deviceId: 'dev-root', projectPath: '/srv/trade' },
-          mode: 'readonly_scout',
-          engine: 'claude',
-          promptTemplate: '盘后复盘',
-        },
-      ],
-    })
-
-    const res = await store.migrateLegacyCronJobs('dev-root', {
-      otherActiveBotIds: ['bot:scn_trade'],
-    })
-    const hostBotId = hostBotIdForDevice('dev-root')
-    // bot-owned CronJob 按归属迁入 bot:scn_trade（不混入 bot:host）；同源重复副本在 bot:host 侧自动停用
-    expect(res.flowIds).toEqual(['cron_cron-dup', 'cron_cron-bot-owned'])
-    expect(res.supersededFlowIds).toEqual(['cron_cron-dup'])
-    expect(res.disabledLegacyJobIds).toEqual(['cron-dup', 'cron-bot-owned'])
-    expect(store.listFlows('bot:scn_trade').map(f => f.id)).toContain('cron_cron-bot-owned')
-
-    const hostFlows = store.listFlows(hostBotId)
-    expect(hostFlows).toHaveLength(1)
-    expect(hostFlows[0]!.id).toBe('cron_cron-dup')
-    expect(hostFlows[0]!.enabled).toBe(false)
-    expect(hostFlows[0]!.pausedReason).toBe('superseded_by_scenario_bot:bot:scn_trade')
-
-    // 源 jobs.json 保持数组格式：已迁移旧记录均置为 disabled 防双跑
-    const persistedJobs = JSON.parse(readFileSync(join(cronDir, 'jobs.json'), 'utf8')) as CronJob[]
-    expect(persistedJobs.find(j => j.id === 'cron-dup')?.enabled).toBe(false)
-    expect(persistedJobs.find(j => j.id === 'cron-bot-owned')?.enabled).toBe(false)
   })
 })
 
