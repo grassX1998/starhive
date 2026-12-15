@@ -14,6 +14,7 @@ import { collectSessionTelemetry, readSessionReviewWatermark, watermarkPath } fr
 import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
 import { isAllowedReviewPath } from './sanitizer.js'
 import { evaluateSignalGate, type ReviewSignalKind } from './signalGate.js'
+import { summarizeCompressionSpans } from './transcriptMetrics.js'
 
 const tempDirs: string[] = []
 
@@ -289,7 +290,15 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     ])
     writeJson(join(botAgentDir, 'compressions.json'), [
       { startSeq: 1, endSeq: 20, summary: '用户诉求/决策：[#1] 测试降级摘要', source: 'deterministic' },
-      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要' },
+      {
+        startSeq: 21,
+        endSeq: 40,
+        summary: '执行与结论：[#25] 第二次降级摘要',
+        source: 'deterministic',
+        fallbackReason: 'timeout',
+      },
+      { startSeq: 41, endSeq: 60, summary: '用户诉求/决策：[#41] 旧版本遗留无 source 字段摘要' },
+      { startSeq: 61, endSeq: 80, summary: 'LLM 正常摘要', source: 'llm' },
     ])
 
     const res = collectSessionTelemetry({ brokerRoot: root, now })
@@ -465,5 +474,49 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(res.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
       expect.arrayContaining(['high_correction', 'redacted_pollution', 'context_pressure']),
     )
+  })
+
+  it('summarizeCompressionSpans 仅统计明确 source=deterministic 的降级，不误报历史遗留无 source 确定性摘要', () => {
+    const legacyOnlyJson = JSON.stringify([
+      { startSeq: 1, endSeq: 15, summary: '用户诉求/决策：[#1] 旧版无 source 字段摘要' },
+      { startSeq: 16, endSeq: 30, summary: '执行与结论：[#16] 旧版无 source 字段摘要' },
+      { startSeq: 31, endSeq: 45, summary: 'LLM 摘要', source: 'llm' },
+    ])
+    expect(summarizeCompressionSpans(legacyOnlyJson)).toEqual({
+      total: 3,
+      micro: 0,
+      deterministicFallback: 0,
+    })
+
+    const mixedJson = JSON.stringify([
+      { startSeq: 1, endSeq: 10, summary: '用户诉求/决策：[#1] 旧版无 source 字段摘要' },
+      { startSeq: 11, endSeq: 20, summary: '真实降级无 reason', source: 'deterministic' },
+      {
+        startSeq: 21,
+        endSeq: 30,
+        summary: '真实降级带 reason',
+        source: 'deterministic',
+        fallbackReason: 'timeout',
+      },
+      { startSeq: 31, endSeq: 40, summary: '正常 LLM 摘要', source: 'llm' },
+    ])
+    expect(summarizeCompressionSpans(mixedJson)).toEqual({
+      total: 4,
+      micro: 0,
+      deterministicFallback: 2,
+    })
+
+    // 端到端确认：仅存在历史遗留无 source 确定性摘要时，不触发 dcp_llm_fallback 告警
+    const root = makeTempRoot()
+    const hostDir = join(root, 'state', 'host-agents', 'device-self')
+    writeJson(join(hostDir, 'meta.json'), { lastSeq: 30 })
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '查看状态', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'assistant', text: '一切正常', at: '2026-12-11T08:01:00.000Z' },
+    ])
+    writeFileSync(join(hostDir, 'compressions.json'), legacyOnlyJson, 'utf8')
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const hostHit = res.highSignal.find(item => item.digest.refId === 'device-self')
+    expect(hostHit?.gate.signals.some(s => s.kind === 'dcp_llm_fallback') ?? false).toBe(false)
   })
 })
