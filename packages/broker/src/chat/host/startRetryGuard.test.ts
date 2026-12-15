@@ -37,7 +37,7 @@ afterEach(async () => {
     await closeFns.pop()!().catch(() => undefined)
   }
   while (tempDirs.length > 0) {
-    await rm(tempDirs.pop()!, { recursive: true, force: true })
+    await rm(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 })
 
