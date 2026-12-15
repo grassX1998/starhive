@@ -4,15 +4,9 @@ import { link, mkdir, open, readFile, readdir, rename, rm, stat, unlink } from '
 import { dirname, join } from 'node:path'
 
 import {
-  CHAT_ENGINES,
-  chatWorktreeSchema,
-  chatTaskWorkspaceSchema,
-  isSystemEngine,
-  linkedSubtaskRefSchema,
-  parentTaskLinkSchema,
-  taskOrchestratorRefSchema,
-  type ChatEngine,
-  type LinkedSubtaskRef,
+  CHAT_ENGINES, TASK_INTENTS, TASK_RECYCLE_POLICIES, chatWorktreeSchema, chatTaskWorkspaceSchema,
+  isSystemEngine, linkedSubtaskRefSchema, parentTaskLinkSchema, taskOrchestratorRefSchema,
+  type ChatEngine, type LinkedSubtaskRef, type TaskIntent, type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
@@ -58,8 +52,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout',
-  'cronActionMode',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -471,6 +464,8 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof record.archived === 'boolean') meta.archived = record.archived
   if (record.kind === 'session' || record.kind === 'task') meta.kind = record.kind
   if (record.taskKind === 'execution' || record.taskKind === 'orchestrator') meta.taskKind = record.taskKind
+  if (typeof record.taskIntent === 'string' && (TASK_INTENTS as readonly string[]).includes(record.taskIntent)) meta.taskIntent = record.taskIntent as TaskIntent
+  if (typeof record.recyclePolicy === 'string' && (TASK_RECYCLE_POLICIES as readonly string[]).includes(record.recyclePolicy)) meta.recyclePolicy = record.recyclePolicy as TaskRecyclePolicy
   if (typeof record.projectPath === 'string' && record.projectPath.length > 0) {
     meta.projectPath = record.projectPath
   }
@@ -553,13 +548,12 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     if (planFiles.length > 0) meta.planFiles = planFiles
   }
   if (record.cronScout === true) meta.cronScout = true
-  if (
-    record.cronActionMode === 'proposal' ||
-    record.cronActionMode === 'report_only' ||
-    record.cronActionMode === 'task'
-  ) {
+  if (record.cronActionMode === 'proposal' || record.cronActionMode === 'report_only' || record.cronActionMode === 'task') {
     meta.cronActionMode = record.cronActionMode
   }
+  if (record.notifyOn === 'terminal' || record.notifyOn === 'every_turn' || record.notifyOn === 'silent') meta.notifyOn = record.notifyOn
+  if (record.deliveryOverride !== null && typeof record.deliveryOverride === 'object') meta.deliveryOverride = record.deliveryOverride as ChatMeta['deliveryOverride']
+  if (record.triggerOrigin === 'local' || record.triggerOrigin === 'external') meta.triggerOrigin = record.triggerOrigin
   return meta
 }
 

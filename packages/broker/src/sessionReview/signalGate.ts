@@ -1,6 +1,6 @@
 import type { HostProposal, ProposalSeverity } from '@starhive/protocol'
 
-export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'broker_diag'
+export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'flow_runs' | 'broker_diag'
 
 export type ReviewSignalKind =
   | 'error_or_crash'
@@ -52,6 +52,8 @@ export interface SessionTelemetryMetrics {
   cronApprovalBlockedCount?: number
   maxContextRatio?: number
   brokerDiagErrorCount?: number
+  /** 末轮是否无报错正常结束（用于已合并/已归档任务的自愈消解）。 */
+  recoveredAtEnd?: boolean
 }
 
 /** 经脱敏与 1.5KB 硬上限裁剪后的单会话/批次遥测摘要。 */
@@ -61,9 +63,13 @@ export interface SessionTelemetryDigest {
   evidenceRef: string
   projectPath?: string
   engine?: string
+  /** 确认支持 Prompt Cache 的协议/渠道标识（如 anthropic-messages / openai-chat）。 */
+  cacheProtocol?: string
   title?: string
   updatedAt: string
   closed: boolean
+  archived?: boolean
+  taskMerged?: boolean
   metrics: SessionTelemetryMetrics
   /** 脱敏后的关键异常片段（严格受 1.5KB 预算约束）。 */
   snippets: string[]
@@ -96,18 +102,43 @@ const SEVERITY_SCORE: Record<ProposalSeverity, number> = {
   critical: 80,
 }
 
-export const ZERO_CACHE_MIN_TURNS = 2
-export const ZERO_CACHE_MIN_INPUT_TOKENS = 4_000
+export const ZERO_CACHE_MIN_TURNS = 4
+export const ZERO_CACHE_MIN_INPUT_TOKENS = 16_000
+export const ZERO_CACHE_ESCALATE_MIN_SESSIONS = 2
+export const CONSECUTIVE_FAILURES_MEDIUM_MIN = 4
+export const CONSECUTIVE_FAILURES_HIGH_MIN = 6
+export const CONSECUTIVE_FAILURES_CRITICAL_MIN = 8
+export const REDACTED_POLLUTION_LOW_MIN = 5
+export const REDACTED_POLLUTION_MEDIUM_MIN = 15
 export const USELESS_WAKEUP_MIN_TURNS = 3
 export const USELESS_WAKEUP_RATIO_THRESHOLD = 0.3
 export const RETRY_STORM_MIN_COUNT = 5
 export const DCP_MICRO_SPAN_MAX_SEQ = 4
 export const DCP_MICRO_SPAN_MIN_COUNT = 8
 export const DCP_MICRO_SPAN_RATIO_THRESHOLD = 0.3
-export const DCP_LLM_FALLBACK_MIN_COUNT = 2
+export const DCP_LLM_FALLBACK_MIN_COUNT = 3
+export const DCP_LLM_FALLBACK_HIGH_MIN = 6
 export const STALE_DECISION_NAG_MIN_COUNT = 3
 export const MEMORY_UNDERUTILIZED_MIN_SEQ = 50
 export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
+
+const PROMPT_CACHE_SUPPORTED_PROTOCOLS = new Set([
+  'anthropic-messages',
+  'openai-chat',
+  'openai-responses',
+])
+const PROMPT_CACHE_SUPPORTED_ENGINES = new Set(['claude', 'codex'])
+
+/** 判定当前会话/渠道是否确认支持 Prompt Cache（未确认协议/第三方透传渠道不误报 zero_cache_hit）。 */
+export function supportsPromptCache(digest: SessionTelemetryDigest): boolean {
+  if (digest.cacheProtocol !== undefined) {
+    return PROMPT_CACHE_SUPPORTED_PROTOCOLS.has(digest.cacheProtocol.trim().toLowerCase())
+  }
+  if (digest.engine !== undefined) {
+    return PROMPT_CACHE_SUPPORTED_ENGINES.has(digest.engine.trim().toLowerCase())
+  }
+  return false
+}
 
 /**
  * 纯确定性 SignalGate：仅基于结构化指标判定会话是否具备高优化信号。
@@ -116,8 +147,13 @@ export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
 export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateResult {
   const m = digest.metrics
   const signals: SignalMatch[] = []
+  const isSelfHealedTerminal =
+    (digest.taskMerged === true || digest.archived === true) && m.recoveredAtEnd === true
 
-  if (m.errorCount >= 1 || m.cronFailedCount >= 1 || m.cronTimedOutCount >= 1) {
+  if (
+    !isSelfHealedTerminal &&
+    (m.errorCount >= 1 || m.cronFailedCount >= 1 || m.cronTimedOutCount >= 1)
+  ) {
     const totalErrs = m.errorCount + m.cronFailedCount + m.cronTimedOutCount
     const severity: ProposalSeverity = totalErrs >= 3 ? 'high' : 'medium'
     signals.push({
@@ -140,8 +176,13 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     })
   }
 
-  if (m.maxConsecutiveFailures >= 2) {
-    const severity: ProposalSeverity = m.maxConsecutiveFailures >= 4 ? 'critical' : 'high'
+  if (!isSelfHealedTerminal && m.maxConsecutiveFailures >= CONSECUTIVE_FAILURES_MEDIUM_MIN) {
+    const severity: ProposalSeverity =
+      m.maxConsecutiveFailures >= CONSECUTIVE_FAILURES_CRITICAL_MIN && m.recoveredAtEnd !== true
+        ? 'critical'
+        : m.maxConsecutiveFailures >= CONSECUTIVE_FAILURES_HIGH_MIN
+          ? 'high'
+          : 'medium'
     signals.push({
       kind: 'consecutive_failures',
       category: 'engine_adapter',
@@ -169,6 +210,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
   }
 
   if (
+    supportsPromptCache(digest) &&
     m.cacheEligibleTurns >= ZERO_CACHE_MIN_TURNS &&
     m.totalInputTokens >= ZERO_CACHE_MIN_INPUT_TOKENS &&
     m.totalCacheReadTokens === 0
@@ -180,8 +222,8 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     signals.push({
       kind: 'zero_cache_hit',
       category: 'dcp_memory',
-      severity: 'high',
-      score: SEVERITY_SCORE.high + 15,
+      severity: 'medium',
+      score: SEVERITY_SCORE.medium + 15,
       detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens, cacheRead=0${routeHint}）`,
     })
   }
@@ -200,13 +242,14 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     }
   }
 
-  if (m.redactedCount >= 1) {
-    const severity: ProposalSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
+  if (m.redactedCount >= REDACTED_POLLUTION_LOW_MIN) {
+    const severity: ProposalSeverity =
+      m.redactedCount >= REDACTED_POLLUTION_MEDIUM_MIN ? 'medium' : 'low'
     signals.push({
       kind: 'redacted_pollution',
       category: 'engine_adapter',
       severity,
-      score: SEVERITY_SCORE[severity] + Math.min(20, m.redactedCount * 6),
+      score: SEVERITY_SCORE[severity] + Math.min(20, m.redactedCount * 2),
       detail: `检测到 [REDACTED] 输出污染 ${m.redactedCount} 处`,
     })
   }
@@ -268,7 +311,8 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
 
   const dcpFallbackCount = m.dcpLlmFallbackCount ?? 0
   if (dcpFallbackCount >= DCP_LLM_FALLBACK_MIN_COUNT) {
-    const severity: ProposalSeverity = dcpFallbackCount >= 5 ? 'high' : 'medium'
+    const severity: ProposalSeverity =
+      dcpFallbackCount >= DCP_LLM_FALLBACK_HIGH_MIN ? 'high' : 'medium'
     signals.push({
       kind: 'dcp_llm_fallback',
       category: 'dcp_memory',
@@ -336,15 +380,43 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
   }
 }
 
-/** 批量过滤并按信号总分降序返回高信号摘要。 */
+export interface FilterHighSignalOptions {
+  /** 上一扫描周期的 zero_cache_hit 命中会话数；用于跨周期连续多会话升级为 high。 */
+  previousZeroCacheHitCount?: number
+}
+
+/** 批量过滤并按信号总分降序返回高信号摘要；连续多会话命中 zero_cache_hit 时自动升为 high。 */
 export function filterHighSignalDigests(
   digests: readonly SessionTelemetryDigest[],
+  options: FilterHighSignalOptions = {},
 ): EvaluatedDigest[] {
   const out: EvaluatedDigest[] = []
   for (const digest of digests) {
     const gate = evaluateSignalGate(digest)
     if (gate.passed) out.push({ digest, gate })
   }
+
+  const zeroCacheItems = out.filter(item =>
+    item.gate.signals.some(sig => sig.kind === 'zero_cache_hit'),
+  )
+  const shouldEscalateZeroCache =
+    zeroCacheItems.length >= ZERO_CACHE_ESCALATE_MIN_SESSIONS ||
+    ((options.previousZeroCacheHitCount ?? 0) >= 1 && zeroCacheItems.length >= 1)
+
+  if (shouldEscalateZeroCache) {
+    for (const item of zeroCacheItems) {
+      for (const sig of item.gate.signals) {
+        if (sig.kind === 'zero_cache_hit' && sig.severity === 'medium') {
+          sig.severity = 'high'
+          sig.score = SEVERITY_SCORE.high + 15
+        }
+      }
+      item.gate.signals.sort((a, b) => b.score - a.score)
+      item.gate.score = item.gate.signals.reduce((sum, s) => sum + s.score, 0)
+      item.gate.suggestedCategory = item.gate.signals[0]!.category
+    }
+  }
+
   out.sort((a, b) => b.gate.score - a.gate.score)
   return out
 }

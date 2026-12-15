@@ -22,6 +22,8 @@ export interface TaskArchiveDialogProps {
   chat: ChatSummary
   terminalCount: number
   sharedForkCount: number
+  /** 直归档回退弹窗时预置服务端返回的阻塞信息（如 `active_children`）。 */
+  initialBlocked?: import('./useTaskArchiveFlow').BlockedArchiveInfo | null
   /** 若待归档任务为父 Task，透传关联跨项目 Subtask 聚合结果，默认随父 Task 一并归档。 */
   subtaskRollup?: ParentSubtaskRollup | null
   onOpenSubtask?: (projectKey: string, chatId: string) => void
@@ -38,6 +40,7 @@ export function TaskArchiveDialog({
   connection,
   deviceId,
   chat,
+  initialBlocked = null,
   terminalCount,
   sharedForkCount,
   subtaskRollup,
@@ -50,12 +53,14 @@ export function TaskArchiveDialog({
     connection,
     deviceId,
     chat,
+    initialBlocked,
     subtaskRollup,
     onSubtasksArchived,
     onArchived,
   })
   const {
     worktree,
+    isOrchestratorTask,
     isWorktreeTask,
     isNonWorktreeTask,
     nonGitMode,
@@ -97,17 +102,24 @@ export function TaskArchiveDialog({
     blocked !== null &&
     blocked.reason === 'not_merged' &&
     (blocked.hasRemote === false || chat.workspace?.vcsKind === 'git-local')
-  const title = isNonWorktreeTask
-    ? nonGitMode === 'copy'
-      ? '归档副本隔离任务'
-      : '归档主目录任务'
-    : !isWorktreeTask
-      ? '归档主目录会话'
-      : cleaned
-        ? TASK_UI.archiveModalTitleCleaned
-        : isBlocked
-          ? TASK_UI.archiveModalTitleBlocked
-          : TASK_UI.archiveModalTitleMerged
+  const isCompletedMission = isOrchestratorTask && chat.missionProgress?.phase === 'completed'
+  const title = isOrchestratorTask
+    ? blocked?.reason === 'active_children'
+      ? 'Mission 存在未归档子任务'
+      : isCompletedMission
+        ? '验收并归档 Mission'
+        : '归档 Mission 编排任务'
+    : isNonWorktreeTask
+      ? nonGitMode === 'copy'
+        ? '归档副本隔离任务'
+        : '归档主目录任务'
+      : !isWorktreeTask
+        ? '归档主目录会话'
+        : cleaned
+          ? TASK_UI.archiveModalTitleCleaned
+          : isBlocked
+            ? TASK_UI.archiveModalTitleBlocked
+            : TASK_UI.archiveModalTitleMerged
 
   return (
     <Modal
@@ -130,7 +142,56 @@ export function TaskArchiveDialog({
       </div>
 
       <div className="db">
-        {isNonWorktreeTask ? (
+        {isOrchestratorTask ? (
+          blocked?.reason === 'active_children' ? (
+            <>
+              <div className="note warn" role="alert" data-testid="mission-archive-active-children">
+                <Icon name="warn" />
+                <div>
+                  Mission「<strong>{label}</strong>」下仍有{' '}
+                  <strong>{blocked.activeChildIds.length}</strong> 个未归档的子阶段任务，安全归档已拦截。
+                </div>
+              </div>
+              <ul className="task-arch-list">
+                <li>
+                  未归档子任务：{blocked.activeChildIds.slice(0, 5).map((id, idx) => (
+                    <span key={id}>
+                      {idx > 0 ? '、' : ''}
+                      <code>{id}</code>
+                    </span>
+                  ))}
+                  {blocked.activeChildIds.length > 5
+                    ? ` 等共 ${blocked.activeChildIds.length} 个`
+                    : ''}
+                </li>
+                <li>可先一并级联归档已合并的子任务，或勾选确认后仅强制归档 Mission 主控记录。</li>
+              </ul>
+              <label className="task-arch-confirm">
+                <input
+                  type="checkbox"
+                  checked={confirmedForce}
+                  disabled={submitting}
+                  data-testid="mission-archive-force-checkbox"
+                  onChange={event => flow.setConfirmedForce(event.target.checked)}
+                />
+                <span>我确认保留上述活跃子任务，仅强制归档 Mission 主控记录</span>
+              </label>
+            </>
+          ) : (
+            <>
+              <div className="note info" role="status">
+                <Icon name="check" />
+                <div>
+                  <strong>{label}</strong> · 将收口 Mission 账本状态并归档主控记录，不会修改或清理项目主目录代码与 Worktree。
+                </div>
+              </div>
+              <ul className="task-arch-list">
+                <li>归档后仍可在历史记录中回溯 Mission 账本与各阶段产出</li>
+                <li>不会删除任何项目代码或 Git 分支</li>
+              </ul>
+            </>
+          )
+        ) : isNonWorktreeTask ? (
           <>
             {blocked?.reason === 'unapplied_copy' ? (
               <>
@@ -489,6 +550,18 @@ export function TaskArchiveDialog({
             回写主目录并归档
           </button>
         ) : null}
+        {isOrchestratorTask && blocked?.reason === 'active_children' ? (
+          <button
+            type="button"
+            className="btn pri"
+            disabled={submitting}
+            data-testid="mission-archive-children-btn"
+            onClick={() => void flow.submitArchive(false, { archiveChildren: true })}
+          >
+            {submitting ? <span className="spin" aria-hidden="true" /> : null}
+            级联归档子任务并归档
+          </button>
+        ) : null}
         {isBlocked ? (
           <button
             type="button"
@@ -498,7 +571,11 @@ export function TaskArchiveDialog({
             onClick={() => void flow.submitArchive(true)}
           >
             {submitting ? <span className="spin" aria-hidden="true" /> : null}
-            {keepBranch ? '保留分支并归档' : TASK_UI.archiveSubmitForce}
+            {isOrchestratorTask && blocked?.reason === 'active_children'
+              ? '仅强制归档 Mission'
+              : keepBranch
+                ? '保留分支并归档'
+                : TASK_UI.archiveSubmitForce}
           </button>
         ) : (
           <button
@@ -513,15 +590,19 @@ export function TaskArchiveDialog({
             onClick={() => void flow.submitArchive(false)}
           >
             {submitting ? <span className="spin" aria-hidden="true" /> : null}
-            {isNonWorktreeTask
-              ? rollbackChanges
-                ? '回滚改动并归档'
-                : '确认完成并归档'
-              : !isWorktreeTask
-                ? '归档会话'
-                : cleaned
-                  ? TASK_UI.archiveSubmitCleaned
-                  : TASK_UI.archiveSubmitMerged}
+            {isOrchestratorTask
+              ? isCompletedMission
+                ? '确认验收并归档'
+                : '归档 Mission'
+              : isNonWorktreeTask
+                ? rollbackChanges
+                  ? '回滚改动并归档'
+                  : '确认完成并归档'
+                : !isWorktreeTask
+                  ? '归档会话'
+                  : cleaned
+                    ? TASK_UI.archiveSubmitCleaned
+                    : TASK_UI.archiveSubmitMerged}
           </button>
         )}
       </div>

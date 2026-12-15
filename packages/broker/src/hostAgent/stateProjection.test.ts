@@ -181,7 +181,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
     const meta = store.ensureMeta({ kind: 'device' }, '2026-12-11T00:00:00.000Z')
-    for (let i = 1; i <= 3; i += 1) {
+    for (let i = 1; i <= 4; i += 1) {
       const at = `2026-12-11T00:0${i}:00.000Z`
       store.appendTranscriptEntry(meta, {
         at,
@@ -209,7 +209,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(zeroCacheSig?.detail).toContain('排查 LLM 路由/代理是否正确透传 Prompt Cache')
     expect(
       hostEval!.digest.snippets.some(s =>
-        s.includes('cache_diag:zero_cache_alerts=1,streak_turns=3,streak_input=24000,protocol=anthropic-messages'),
+        s.includes('cache_diag:zero_cache_alerts=2,streak_turns=4,streak_input=32000,protocol=anthropic-messages'),
       ),
     ).toBe(true)
 
@@ -329,5 +329,89 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       entries: all.slice(0, 5),
       hasMore: false,
     })
+  })
+
+  it('renders taskIntent/deliveryMode labels and closed PR recycle label without local-merge misguidance', () => {
+    const board = makeBoard()
+    board.activeTasks = [
+      {
+        chatId: 't-ops',
+        title: '检查节点磁盘',
+        engine: 'claude',
+        projectPath: '/state/device-workspace',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-local',
+        taskIntent: 'ops',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        chatId: 't-explore',
+        title: '调研调度架构',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-local',
+        taskIntent: 'explore',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:01:00.000Z',
+      },
+      {
+        chatId: 't-plan',
+        title: '设计回收方案',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/plan',
+        vcsKind: 'git-local',
+        taskIntent: 'plan',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:02:00.000Z',
+      },
+      {
+        chatId: 't-local',
+        title: '本地功能实现',
+        engine: 'claude',
+        projectPath: '/workspace/local-app',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/local',
+        vcsKind: 'git-local',
+        taskIntent: 'execute',
+        deliveryMode: 'local-merge',
+        updatedAt: '2026-12-15T00:03:00.000Z',
+      },
+      {
+        chatId: 't-closed-pr',
+        title: '已关闭PR任务',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/closed',
+        vcsKind: 'git-remote',
+        taskIntent: 'execute',
+        deliveryMode: 'pr',
+        prNumber: 42,
+        prState: 'closed',
+        updatedAt: '2026-12-15T00:04:00.000Z',
+      },
+    ]
+
+    const text = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const lines = text.split('\n')
+    const lineOf = (id: string) => lines.find(l => l.includes(id)) ?? ''
+
+    expect(lineOf('t-ops')).toContain('| 设备运维')
+    expect(lineOf('t-ops')).not.toContain('待本地合并')
+    expect(lineOf('t-explore')).toContain('| 只读调研')
+    expect(lineOf('t-explore')).not.toContain('待本地合并')
+    expect(lineOf('t-plan')).toContain('| 方案设计')
+    expect(lineOf('t-plan')).not.toContain('待本地合并')
+    expect(lineOf('t-local')).toContain('| 本地Git(待本地合并)')
+    expect(lineOf('t-closed-pr')).toContain('PR已关闭(待确认回收)')
   })
 })

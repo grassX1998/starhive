@@ -32,31 +32,66 @@ export {
   type ExternalCommentActor,
   type ExternalInputTrustRequest,
   type ExternalTrustEvaluation,
+  type FlowTriggerPayload,
   type FlowTrustContext,
 } from './trustGuard.js'
 export {
+  GitHubIssuePoller,
+  type GitHubIssuePollFlowResult,
+  type GitHubIssuePollerDeps,
+  type IssueFlowCursor,
+} from './githubIssuePoller.js'
+export {
   BOT_FLOW_TOOL_NAMES,
+  canManageCrossBotFlows,
   executeBotFlowTool,
   type BotFlowToolContext,
   type BotFlowToolName,
   type FlowDraftCardPayload,
+  type RemoteFlowRpcAction,
 } from './botFlowTools.js'
 export {
+  buildActiveBotFlowIndex,
+  createSupersededHostFlowChecker,
+  extractFlowProjectPath,
+  findSupersedingActiveBotForLegacyHostFlow,
+  isLegacyCronMigratedFlow,
+  normalizeFlowNameForDedupe,
+  type ActiveBotFlowEntry,
+  type ActiveBotFlowIndex,
+  type LegacyHostFlowSupersedeMatch,
+} from './legacyCleanup.js'
+export {
+  CRON_COMPAT_WINDOW_NOTE,
+  createFlowCronCompatBridge,
+  flowRunToLegacyCronRun,
+  flowToLegacyCronJob,
+  type CreateFlowCronCompatBridgeInput,
+} from './cronCompatBridge.js'
+export {
   ScenarioFlowEngine,
-  UnifiedFlowEngine,
   type FlowDispatchTaskInput,
+  type FlowExecutionOptions,
   type FlowRunTriggerContext,
   type FlowStepProposal,
   type FlowSynthesizeResult,
   type FlowTaskCompletionResult,
   type ScenarioFlowEngineDeps,
+  type StartFlowRunResult,
 } from './engine.js'
 export {
   reviewSessionTranscript,
   type SessionReviewerInput,
   type SessionReviewRunResult,
 } from './sessionReviewer.js'
-export { ScenarioFlowStore, UnifiedFlowStore } from './store.js'
+export {
+  ScenarioFlowStore,
+  UnifiedFlowStore,
+  type LegacyCronMigrationOptions,
+  type ReconcileLegacyHostFlowsInput,
+  type ReconcileLegacyHostFlowsItem,
+  type ReconcileLegacyHostFlowsResult,
+} from './store.js'
 export {
   DEFAULT_SPEC_LOOP_LOCK_TTL_MS,
   SpecLoopSingleFlightLock,

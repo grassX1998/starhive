@@ -12,6 +12,8 @@ import {
   type ProposalApplyAction,
   type ProposalSeverity,
   type ProposalStatus,
+  type ScenarioFlowUpsertInput,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -52,8 +54,11 @@ export interface CreateProposalInput {
   occurrenceCount?: number
   evidenceRefs?: string[]
   applyAction?: ProposalApplyAction
+  draftFlow?: ScenarioFlowUpsertInput
+  targetBotId?: string
   trustTier?: FlowTrustTier
   taintSources?: string[]
+  triggerOrigin?: TaskTriggerOrigin
   stagingDrafts?: FlowStagingDraft[]
 }
 
@@ -262,10 +267,13 @@ export class ProposalStore {
       occurrenceCount: initialCount,
       ...(initialRefs !== undefined ? { evidenceRefs: initialRefs } : {}),
       ...(input.applyAction !== undefined ? { applyAction: input.applyAction } : {}),
+      ...(input.draftFlow !== undefined ? { draftFlow: input.draftFlow } : {}),
+      ...(input.targetBotId !== undefined ? { targetBotId: input.targetBotId } : {}),
       ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0
         ? { taintSources: input.taintSources.slice(0, 50) }
         : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0
         ? { stagingDrafts: input.stagingDrafts.slice(0, 20) }
         : {}),
@@ -382,6 +390,28 @@ export class ProposalStore {
         : {}),
       updatedAt: nowIso,
     }
+    all[idx] = updated
+    this.writeAllRaw(all)
+    return updated
+  }
+
+  /** 更新提案关联的 Staging Draft 状态（例如人工确认外发后标记 `approved_sent`）。 */
+  updateStagingDrafts(
+    filterHostId: string,
+    proposalId: string,
+    stagingDrafts: readonly FlowStagingDraft[],
+    nowIso: string,
+  ): HostProposal | null {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
+    if (idx === -1) return null
+    const updated = hostProposalSchema.parse({
+      ...all[idx]!,
+      stagingDrafts: stagingDrafts.slice(0, 20),
+      updatedAt: nowIso,
+    })
     all[idx] = updated
     this.writeAllRaw(all)
     return updated

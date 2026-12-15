@@ -1,0 +1,405 @@
+import {
+  isMissionStageSatisfied,
+  type ChatSummary,
+  type MissionPhase,
+  type MissionProgress,
+  type MissionStage,
+  type MissionStageStatus,
+} from '@starhive/protocol'
+
+const BOILERPLATE_PREFIXES: readonly RegExp[] = [
+  /^请先完整阅读[^\n。！!?？]*[。！!?？\n]*/i,
+  /^请先阅读[^\n。！!?？]*[。！!?？\n]*/i,
+  /^你正在执行[^\n。！!?？]*[。！!?？\n]*/i,
+  /^背景[：:][^\n]*\n*/i,
+  /^上下文[：:][^\n]*\n*/i,
+  /^要求[：:][^\n]*\n*/i,
+]
+
+export interface ExtractedStageObjective {
+  text: string
+  source: 'description' | 'prompt_extracted'
+}
+
+/**
+ * 提取阶段节点的简明任务目标：
+ * - 优先使用 `stage.description`；
+ * - 否则从 `stage.prompt` 智能清洗常见模板前缀与代码块，提取核心目标句。
+ */
+export function extractStageObjective(
+  stage: Pick<MissionStage, 'title' | 'description' | 'prompt'>,
+): ExtractedStageObjective {
+  const desc = stage.description?.trim()
+  if (desc !== undefined && desc.length > 0) {
+    return { text: desc, source: 'description' }
+  }
+  let raw = (stage.prompt ?? '').replace(/\r\n/g, '\n').trim()
+  raw = raw.replace(/```[\s\S]*?```/g, ' ').replace(/^#+\s*/gm, '')
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const re of BOILERPLATE_PREFIXES) {
+      const next = raw.replace(re, '').trim()
+      if (next !== raw) {
+        raw = next
+        changed = true
+      }
+    }
+  }
+  const tagged = raw.match(/(?:本阶段目标|核心目标|目标|任务|核心改动)[：:]\s*([^\n]+)/)
+  let candidate = tagged?.[1]
+    ? tagged[1].trim()
+    : raw
+        .split(/\n+/)
+        .map(s => s.replace(/^[-*•\d.]+\s*/, '').trim())
+        .find(Boolean) ?? ''
+  if (candidate.length > 96) {
+    const cut = candidate.slice(0, 96)
+    const punct = Math.max(cut.lastIndexOf('。'), cut.lastIndexOf('；'), cut.lastIndexOf('. '))
+    candidate = punct > 32 ? cut.slice(0, punct + 1) : `${cut}…`
+  }
+  return { text: candidate || stage.title, source: 'prompt_extracted' }
+}
+
+/** 格式化阶段耗时（ISO 时间戳 -> `45s` / `18m` / `1h24m`）。 */
+export function formatStageDuration(
+  startedAt?: string,
+  completedAt?: string,
+  nowMs: number = Date.now(),
+): string | null {
+  if (!startedAt) return null
+  const startMs = Date.parse(startedAt)
+  if (Number.isNaN(startMs)) return null
+  const parsedEnd = completedAt ? Date.parse(completedAt) : nowMs
+  const endMs = Number.isNaN(parsedEnd) ? nowMs : parsedEnd
+  const sec = Math.max(1, Math.round((endMs - startMs) / 1000))
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  if (min < 60) return `${min}m`
+  return `${Math.floor(min / 60)}h${min % 60}m`
+}
+
+export function missionPhaseLabel(phase: MissionPhase): string {
+  switch (phase) {
+    case 'planning':
+      return '规划中'
+    case 'running':
+      return '执行中'
+    case 'waiting_trigger':
+      return '等待推进'
+    case 'waiting_decision':
+      return '待决策'
+    case 'paused':
+      return '已暂停'
+    case 'completed':
+      return '已完成'
+    case 'cancelled':
+      return '已取消'
+  }
+}
+
+export function missionStageStatusLabel(status: MissionStageStatus): string {
+  switch (status) {
+    case 'pending':
+      return '待派发'
+    case 'running':
+      return '执行中'
+    case 'pr_open':
+      return 'PR 已开'
+    case 'merged':
+      return '已合并'
+    case 'completed':
+      return '已完成'
+    case 'paused':
+      return '已暂停'
+    case 'failed':
+      return '失败'
+    case 'skipped':
+      return '已跳过'
+  }
+}
+
+export type SemanticTone = 'run' | 'ok' | 'warn' | 'err' | 'skip' | 'idle'
+
+export function stageStatusTone(status: MissionStageStatus): SemanticTone {
+  switch (status) {
+    case 'merged':
+    case 'completed':
+      return 'ok'
+    case 'running':
+    case 'pr_open':
+      return 'run'
+    case 'paused':
+      return 'warn'
+    case 'failed':
+      return 'err'
+    case 'skipped':
+      return 'skip'
+    default:
+      return 'idle'
+  }
+}
+
+export function missionPhaseTone(phase: MissionPhase): SemanticTone {
+  switch (phase) {
+    case 'running':
+    case 'waiting_trigger':
+      return 'run'
+    case 'completed':
+      return 'ok'
+    case 'paused':
+    case 'waiting_decision':
+      return 'warn'
+    default:
+      return 'idle'
+  }
+}
+
+/** 格式化侧栏/列表用的 Mission 轻量进度徽标。 */
+export function formatMissionBadge(progress: MissionProgress): {
+  label: string
+  tone: 'run' | 'ok' | 'warn' | 'err' | 'neutral'
+} {
+  const done = progress.doneStages ?? progress.doneMilestones
+  const total = progress.totalStages ?? progress.totalMilestones
+  const ratio = total > 0 ? `${done}/${total}` : ''
+  if (progress.phase === 'completed') {
+    return { label: ratio ? `Mission 完成 ${ratio}` : 'Mission 完成', tone: 'ok' }
+  }
+  if (progress.phase === 'cancelled') {
+    return { label: 'Mission 已取消', tone: 'neutral' }
+  }
+  if ((progress.failedStages ?? 0) > 0) {
+    return { label: ratio ? `Mission 失败 ${ratio}` : 'Mission 失败', tone: 'err' }
+  }
+  if (progress.phase === 'paused' || (progress.pausedStages ?? 0) > 0) {
+    return { label: ratio ? `Mission 暂停 ${ratio}` : 'Mission 暂停', tone: 'warn' }
+  }
+  if (progress.phase === 'running' || progress.phase === 'waiting_trigger') {
+    return { label: ratio ? `Mission ${ratio}` : 'Mission 执行中', tone: 'run' }
+  }
+  return { label: ratio ? `Mission ${ratio}` : 'Mission', tone: 'neutral' }
+}
+
+/** 按依赖关系对阶段做拓扑分层（Level 0 = 入口阶段，Level k = max(上游层级) + 1）。 */
+export function computeMissionStageLevels(stages: readonly MissionStage[]): MissionStage[][] {
+  if (stages.length === 0) return []
+  const byId = new Map<string, MissionStage>()
+  for (const s of stages) byId.set(s.id, s)
+  const memo = new Map<string, number>()
+  const visiting = new Set<string>()
+  const depthOf = (id: string): number => {
+    const cached = memo.get(id)
+    if (cached !== undefined) return cached
+    if (visiting.has(id)) return 0
+    visiting.add(id)
+    const stage = byId.get(id)
+    let depth = 0
+    if (stage !== undefined) {
+      for (const depId of stage.dependsOn) {
+        if (byId.has(depId)) {
+          depth = Math.max(depth, depthOf(depId) + 1)
+        }
+      }
+    }
+    visiting.delete(id)
+    memo.set(id, depth)
+    return depth
+  }
+  const layers = new Map<number, MissionStage[]>()
+  for (const stage of stages) {
+    const level = depthOf(stage.id)
+    const bucket = layers.get(level) ?? []
+    bucket.push(stage)
+    layers.set(level, bucket)
+  }
+  return [...layers.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list)
+}
+
+/** 选取默认聚焦的阶段（卡点 > 进行中 > 首阶段）。 */
+export function pickFocusStageId(stages: readonly MissionStage[]): string | null {
+  const blocker = stages.find(s => s.status === 'paused' || s.status === 'failed')
+  if (blocker !== undefined) return blocker.id
+  const active = stages.find(s => s.status === 'pr_open' || s.status === 'running')
+  if (active !== undefined) return active.id
+  return stages[0]?.id ?? null
+}
+
+export type StagePrTagInfo =
+  | { kind: 'pr'; text: string; tone: 'merged' | 'open' | 'conflict' | 'neutral'; url?: string }
+  | { kind: 'status'; text: string }
+
+export function getStagePrTag(stage: MissionStage): StagePrTagInfo {
+  const a = stage.artifacts
+  if (a?.prNumber !== undefined) {
+    const st = (a.prState ?? '').toUpperCase()
+    const urlProp = a.prUrl ? { url: a.prUrl } : {}
+    if (st === 'MERGED') {
+      return { kind: 'pr', text: `#${a.prNumber}`, tone: 'merged', ...urlProp }
+    }
+    if (st === 'CONFLICT') {
+      return { kind: 'pr', text: `#${a.prNumber} 冲突`, tone: 'conflict', ...urlProp }
+    }
+    if (st === 'OPEN') {
+      return { kind: 'pr', text: `#${a.prNumber} Open`, tone: 'open', ...urlProp }
+    }
+    return { kind: 'pr', text: `#${a.prNumber}`, tone: 'neutral', ...urlProp }
+  }
+  return { kind: 'status', text: missionStageStatusLabel(stage.status) }
+}
+
+export type DagEdgeTone = 'idle' | 'ok' | 'run' | 'warn' | 'err'
+
+export function computeDagEdgeStyle(
+  upstream: MissionStage,
+  stage: MissionStage,
+): { tone: DagEdgeTone; flowing: boolean } {
+  if (stage.status === 'running' || stage.status === 'pr_open') {
+    return { tone: 'run', flowing: isMissionStageSatisfied(upstream) }
+  }
+  if (stage.status === 'paused' || upstream.status === 'paused') {
+    return { tone: 'warn', flowing: false }
+  }
+  if (stage.status === 'failed' || upstream.status === 'failed') {
+    return { tone: 'err', flowing: false }
+  }
+  if (isMissionStageSatisfied(upstream)) {
+    return { tone: 'ok', flowing: false }
+  }
+  return { tone: 'idle', flowing: false }
+}
+
+export interface ComputedDagEdge {
+  key: string
+  d: string
+  x2: number
+  y2: number
+  tone: DagEdgeTone
+  flowing: boolean
+  related: boolean
+  dim: boolean
+}
+
+/** 测量画布内各阶段节点的 DOM 坐标并生成自上而下的 SVG 贝塞尔连线集合。 */
+export function measureVerticalDagEdges(
+  canvas: HTMLElement,
+  stages: readonly MissionStage[],
+  activeStageId: string | null,
+): { width: number; height: number; edges: ComputedDagEdge[] } {
+  const cRect = canvas.getBoundingClientRect()
+  const width = Math.max(1, cRect.width)
+  const height = Math.max(1, cRect.height)
+  const nodeMap = new Map<string, { x: number; top: number; bottom: number }>()
+  canvas.querySelectorAll<HTMLElement>('[data-stage-id]').forEach(el => {
+    const id = el.dataset.stageId
+    if (!id) return
+    const r = el.getBoundingClientRect()
+    nodeMap.set(id, {
+      x: r.left - cRect.left + r.width / 2,
+      top: r.top - cRect.top,
+      bottom: r.bottom - cRect.top,
+    })
+  })
+  const byId = new Map(stages.map(s => [s.id, s]))
+  const edges: ComputedDagEdge[] = []
+  for (const stage of stages) {
+    const to = nodeMap.get(stage.id)
+    if (!to) continue
+    for (const depId of stage.dependsOn) {
+      const from = nodeMap.get(depId)
+      const upstream = byId.get(depId)
+      if (!from || !upstream) continue
+      const x1 = from.x
+      const y1 = from.bottom + 1
+      const x2 = to.x
+      const y2 = to.top - 4
+      const dy = Math.max(18, (y2 - y1) * 0.55)
+      const d = `M ${x1} ${y1} C ${x1} ${y1 + dy}, ${x2} ${y2 - dy}, ${x2} ${y2}`
+      const { tone, flowing } = computeDagEdgeStyle(upstream, stage)
+      const related = activeStageId !== null && (activeStageId === stage.id || activeStageId === depId)
+      edges.push({
+        key: `${depId}->${stage.id}`,
+        d,
+        x2,
+        y2,
+        tone,
+        flowing,
+        related,
+        dim: activeStageId !== null && !related,
+      })
+    }
+  }
+  return { width, height, edges }
+}
+
+/** 汇集当前所有非归档会话 ID，供 MissionBoard 判断子任务是否仍在活跃会话列表中。 */
+export function collectActiveChatIds(
+  activeChats: readonly ChatSummary[],
+  knownChats?: readonly ChatSummary[],
+  allProjectChats?: Record<string, ChatSummary[]>,
+  allDeviceChats?: Record<string, ChatSummary[]>,
+): Set<string> {
+  const ids = new Set<string>()
+  for (const c of activeChats) ids.add(c.chatId)
+  if (knownChats !== undefined) {
+    for (const c of knownChats) if (c.archived !== true) ids.add(c.chatId)
+  }
+  if (allProjectChats !== undefined) {
+    for (const list of Object.values(allProjectChats)) {
+      for (const c of list) if (c.archived !== true) ids.add(c.chatId)
+    }
+  }
+  if (allDeviceChats !== undefined) {
+    for (const list of Object.values(allDeviceChats)) {
+      for (const c of list) if (c.archived !== true) ids.add(c.chatId)
+    }
+  }
+  return ids
+}
+
+export interface MissionDeliveredPrItem {
+  stageId: string
+  stageTitle: string
+  prNumber: number
+  prState?: string
+  prUrl?: string
+  merged: boolean
+}
+
+export interface MissionDeliverySummary {
+  prs: MissionDeliveredPrItem[]
+  mergedCount: number
+  skippedCount: number
+  completedCount: number
+}
+
+/** 纯基于阶段快照派生已完成 Mission 的交付 PR 清单与跳过统计。 */
+export function collectMissionDeliverySummary(
+  stages: readonly MissionStage[],
+): MissionDeliverySummary {
+  const prs: MissionDeliveredPrItem[] = []
+  let mergedCount = 0
+  let skippedCount = 0
+  let completedCount = 0
+  for (const stage of stages) {
+    if (stage.status === 'merged') mergedCount += 1
+    else if (stage.status === 'skipped') skippedCount += 1
+    else if (stage.status === 'completed') completedCount += 1
+
+    const prNumber = stage.artifacts?.prNumber
+    if (prNumber !== undefined) {
+      const prState = stage.artifacts?.prState
+      const merged =
+        stage.status === 'merged' || (prState ?? '').toUpperCase() === 'MERGED'
+      prs.push({
+        stageId: stage.id,
+        stageTitle: stage.title,
+        prNumber,
+        ...(prState !== undefined ? { prState } : {}),
+        ...(stage.artifacts?.prUrl !== undefined ? { prUrl: stage.artifacts.prUrl } : {}),
+        merged,
+      })
+    }
+  }
+  return { prs, mergedCount, skippedCount, completedCount }
+}

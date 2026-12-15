@@ -119,15 +119,13 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 - **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\` 或 \`<rev>/opencode/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`，重复写入会导致全局指令双份加载）。
 - **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
 
-## 2. 定时任务（Cron）模型与执行策略
+## 2. Unified Flow（定时 × 事件统一自动化）与执行策略
 
-- **定时任务（Cron）与 Scenario Flow（Vibe Flow）**：
-  - 归属与隔离：定时任务（\`CronJob\` / \`CronRunRecord\`）按 \`botId\` 归属 Scenario Bot（或创世总控 \`bot:starhive\`）；\`bot.rpc\` 的 \`cron.{list,upsert,toggle,delete,runNow}\` 与 Bot 控制面工具（\`list_crons\` / \`upsert_cron\` 等，单机 Host 不暴露）均按当前 Bot 自动隔离过滤并绑定 \`botId\`，触发产出的 Task / Proposal / \`report_only\` 汇报自动路由回所属 Bot 会话。
-  - 平滑迁移：Broker 启动时幂等将存量无 \`botId\` 或 \`bot:host:*\` 的定时任务按项目/设备作用域自动匹配至对应 Scenario Bot，未匹配到的兜底归属 \`bot:starhive\`；前端 Cron 管理与详情入口统一收口于 Scenario Bot 视图（Host Device 视图不再暴露 Cron 入口）。
-  - Scenario Flow 与 Bot 协作：\`bot.rpc\` 支持 \`flow.{list,upsert,toggle,delete,runNow,runs}\`、\`session.reviewNow\` 与 \`delegate\`/\`delegationCallback\`（Host Agent / Scenario Bot 控制面提供 \`list_bots\` 与 \`delegate_to_bot\` 跨 Bot 需求转发与回调追踪）；Scenario Bot 默认拥有完整控制面权限（\`scope\` 仅作聚焦上下文，仅 \`scope.enforceScope=true\` 时硬拦截）；跨机探查经 \`flow.remoteCheck\`（仅 \`root\`/\`trusted\` 管理角色，且须协商 \`bot.v1\`）。
-  - 核心能力：支持 \`schedule\` / \`event\` / \`metric_threshold\` 触发、零 Token \`preflight\`、跨机 \`remote_check\` / \`dispatch_task\`（支持并行扇出）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_proposal\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
-  - 自进化与 Session 复盘：空闲窗口、Cron \`gate.sessionReview\` 或手动 \`session.reviewNow\` 共享统一 \`sessionReview\` 信号管线（0-Token 确定性门控，支持 \`retry_storm\` / \`dcp_fragmentation\` / \`cron_approval_blocked\` / \`context_pressure\` 等信号及脱敏 \`BrokerDiagRingBuffer\` 增量采集），产出 \`memory_update\` 与 \`flow_proposal\`（去重并尊重驳回）。
-  - 安全门禁：后台事件轮次严禁直接启用含 Shell 命令的 Flow，须经 \`draft_flow\` 预览卡由 \`root\`/\`trusted\` 显式确认后写入 NS2 \`bots.flows.<botId>\`。
+- **Cron 收编与唯一调度引擎（\`UnifiedFlowEngine\`）**：
+  - 一次性幂等迁移：Broker 启动时自动将旧版 \`<root>/state/cron/jobs.json\` 无损迁移至对应 Bot 的 Unified Flow（\`trigger.kind: 'schedule' | 'event'\`）并落盘 \`<root>/state/cron/migrated-to-flow.json\` 标记，同时停用旧 \`CronScheduler\` 定时器与源 \`jobs.json\` 记录根治双跑；\`bot.rpc\` 的 \`cron.*\` 与 \`hostAgent.cron.*\` 仅保留 3 天薄兼容转发层，控制面默认能力全面收敛至 \`flow.{list,get,upsert,toggle,delete,runNow,runs}\`。
+  - 统一控制面工具与 Origin Gate：全部 Bot（含内置 \`bot:host:*\` 自管理）控制面提供 8 个统一 Flow 工具——只读/预览 \`list_flows\` / \`get_flow\` / \`list_flow_runs\` / \`draft_flow\`（事件轮可用），写操作 \`upsert_flow\` / \`toggle_flow\` / \`delete_flow\` / \`run_flow_now\`（受 Origin Gate 硬拦截，后台事件轮禁止直接执行，须经 \`draft_flow\` 预览卡确认后写入）。仅创世总控 \`bot:starhive\` 在 \`root\`/\`trusted\` 节点上支持 \`targetBotId\`（\`list_flows\` 支持 \`"*"\`）跨 Bot 核查与清理遗留 Host Bot 旧 Flow（委托轮次禁止跨 Bot 写操作）；启动、NS2 对账与调度层自动跳过并清理已被活跃 Scenario Bot 接管的 \`bot:host:*\` 迁移旧副本以防双跑。
+  - 核心能力与闭环：支持 \`schedule\` / \`event\` / \`metric_threshold\` / \`github_issue\` 触发、零 Token \`preflight\`（Git/目录变更指纹与 Shell 门控）、跨机 \`remote_check\`（\`flow.remoteCheck\` 仅 \`root\`/\`trusted\` 且须协商 \`bot.v1\`）/ \`dispatch_task\`（支持等待收敛、Proposal 提取与 \`readonly_scout\` 完成后交由 \`CronScoutAutoRecycler\` 0-Token 自动安全回收 Worktree）/ \`bot_synthesize\` 与 \`AttentionGate\`（默认 \`on_anomaly_or_proposal\` 正常零打扰 + 同指纹冷却防刷屏 + 静默期推迟）。
+  - 自进化与 Session 复盘：空闲窗口、\`preflight.sessionReview\` 或手动 \`session.reviewNow\` 共享统一 \`sessionReview\` 信号管线（0-Token 确定性门控，支持 \`retry_storm\` / \`dcp_fragmentation\` / \`cron_approval_blocked\` / \`context_pressure\` 等信号及脱敏 \`BrokerDiagRingBuffer\` 增量采集），产出 \`memory_update\` 与 \`flow_proposal\`（去重并尊重驳回）。
 
 ## 3. 安全红线
 

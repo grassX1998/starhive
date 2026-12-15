@@ -13,13 +13,14 @@ export const CORRECTION_RE =
 
 /**
  * 写入任务/会话 user 通道的系统自动注入提示前缀（来源：`triggerHelpers.ts`、`subtaskTriggers.ts`、
- * `autopilotPrompts.ts`、`managerParts/subtasks.ts`、`specLoopPolicy.ts`）。
+ * `autopilotPrompts.ts`、`managerParts/subtasks.ts`、`managerParts/taskIntentOps.ts`、`specLoopPolicy.ts`）。
  */
 export const SYSTEM_INJECTED_USER_MESSAGE_PREFIXES: readonly string[] = [
   '[Starhive 自唤醒通知',
   '[Starhive 自动托管',
   '[Starhive Subtask 生命周期通知',
   '[Starhive Subtask 约束]',
+  '[Starhive 任务意图热切换',
   '[Spec-Loop PLAN ·',
   '[Spec-Loop BUILD ·',
 ]
@@ -37,15 +38,22 @@ export function isSystemInjectedUserMessage(text: string): boolean {
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
-const DETERMINISTIC_SPAN_SUMMARY_RE =
-  /^(?:用户诉求\/决策：|执行与结论：|关键事件：|seq \d+-\d+ 已归档)/m
-
 const DECISION_NAG_SOURCE_RE = /(?:decision|confirm|approval|question)/i
 const DECISION_NAG_TEXT_RE =
   /(?:待决策|待确认|等待确认|等待审批|仍等待|尚未确认|再次提醒|请尽快确认|decision_needed|awaiting_confirmation|pending.*decision|still waiting.*confirm)/i
 
 const ORPHAN_TASK_EVIDENCE_RE =
   /(?:未找到.*任务|任务不存在|已归档|不在.*状态板|无此任务|不属于.*领地|孤儿任务|task not found|not_found|does not exist|already archived|unknown task|orphan)/i
+
+/** HostAgent 自身提案管理与历史自省类控制面工具：直接读写内部元数据，不经子进程 redactor 管道。 */
+const HOST_INTROSPECTION_TOOLS = new Set([
+  'get_proposal',
+  'list_proposals',
+  'approve_proposal',
+  'reject_proposal',
+  'read_history',
+  'search_history',
+])
 
 export function emptyMetrics(): SessionTelemetryMetrics {
   return {
@@ -73,6 +81,7 @@ export function emptyMetrics(): SessionTelemetryMetrics {
     cronApprovalBlockedCount: 0,
     maxContextRatio: 0,
     brokerDiagErrorCount: 0,
+    recoveredAtEnd: false,
   }
 }
 
@@ -93,8 +102,14 @@ export function normalizeErrorSignature(
   return `${kind ?? 'error'}:${cleaned || 'empty'}`
 }
 
-/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与 LLM 降级确定性摘要次数。 */
-export function summarizeCompressionSpans(rawJson: string): {
+/**
+ * 解析 compressions.json，统计增量窗口（`endSeq > sinceSeq`）内的新增 span 数、
+ * <=4 seq 微碎片数与 LLM 降级确定性摘要次数，避免全量历史压缩记录在后续增量扫描中重复告警。
+ */
+export function summarizeCompressionSpans(
+  rawJson: string,
+  sinceSeq = 0,
+): {
   total: number
   micro: number
   deterministicFallback: number
@@ -102,6 +117,7 @@ export function summarizeCompressionSpans(rawJson: string): {
   try {
     const parsed = JSON.parse(rawJson) as unknown
     if (!Array.isArray(parsed)) return { total: 0, micro: 0, deterministicFallback: 0 }
+    const cutoff = Number.isFinite(sinceSeq) && sinceSeq > 0 ? sinceSeq : 0
     let total = 0
     let micro = 0
     let deterministicFallback = 0
@@ -111,12 +127,12 @@ export function summarizeCompressionSpans(rawJson: string): {
       const startSeq = typeof rec.startSeq === 'number' ? rec.startSeq : NaN
       const endSeq = typeof rec.endSeq === 'number' ? rec.endSeq : NaN
       if (!Number.isFinite(startSeq) || !Number.isFinite(endSeq) || endSeq < startSeq) continue
+      if (cutoff > 0 && endSeq <= cutoff) continue
       total += 1
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
       }
-      const summary = typeof rec.summary === 'string' ? rec.summary : ''
-      if (rec.source === 'deterministic' || DETERMINISTIC_SPAN_SUMMARY_RE.test(summary)) {
+      if (rec.source === 'deterministic') {
         deterministicFallback += 1
       }
     }
@@ -140,6 +156,7 @@ export function summarizeHostTranscriptEntries(
   const decisionNagCounts = new Map<string, number>()
   let consecutiveFail = 0
   let lastTaskErrorEvent: { chatId?: string; summary: string } | null = null
+  let lastOutcome: 'none' | 'clean' | 'failed' = 'none'
 
   const trackDecisionNag = (key: string): void => {
     const next = (decisionNagCounts.get(key) ?? 0) + 1
@@ -154,7 +171,6 @@ export function summarizeHostTranscriptEntries(
     if (kind === 'user') {
       lastTaskErrorEvent = null
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       if (!isSystemInjectedUserMessage(text)) {
         metrics.userTurnCount += 1
         if (CORRECTION_RE.test(text)) {
@@ -167,22 +183,23 @@ export function summarizeHostTranscriptEntries(
     } else if (kind === 'assistant') {
       metrics.turnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       const toolCalls = Array.isArray(entry.toolCalls)
         ? (entry.toolCalls as Array<Record<string, unknown>>)
         : []
       const toolOutputs: string[] = []
       for (const tc of toolCalls) {
+        const toolName = typeof tc.name === 'string' ? tc.name : ''
         const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
-        const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
         if (outText.length > 0) toolOutputs.push(outText)
-        const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
-        if (redactions > 0) {
-          metrics.redactedCount += redactions
-          if (snippets.length < 4) {
-            snippets.push(
-              `redacted:${sanitizeReviewText(outText || inText, sanitizeOpts).slice(0, 120)}`,
-            )
+        if (!HOST_INTROSPECTION_TOOLS.has(toolName)) {
+          const redactions = countRedactedMarkers(outText)
+          if (redactions > 0) {
+            metrics.redactedCount += redactions
+            if (snippets.length < 4) {
+              snippets.push(
+                `redacted:${sanitizeReviewText(outText, sanitizeOpts).slice(0, 120)}`,
+              )
+            }
           }
         }
         if (tc.isError === true) {
@@ -194,6 +211,7 @@ export function summarizeHostTranscriptEntries(
           consecutiveFail = 0
         }
       }
+      lastOutcome = consecutiveFail === 0 ? 'clean' : 'failed'
       const usage = entry.usage as Record<string, unknown> | undefined
       if (usage && typeof usage === 'object') {
         const inp = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
@@ -254,6 +272,7 @@ export function summarizeHostTranscriptEntries(
       }
     } else if (kind === 'error') {
       metrics.errorCount += 1
+      lastOutcome = 'failed'
       const msg = typeof entry.message === 'string' ? entry.message : ''
       metrics.redactedCount += countRedactedMarkers(msg)
       const sig = normalizeErrorSignature('host_error', msg, sanitizeOpts)
@@ -268,6 +287,7 @@ export function summarizeHostTranscriptEntries(
     }
   }
 
+  metrics.recoveredAtEnd = lastOutcome === 'clean'
   return { metrics, snippets }
 }
 
@@ -286,6 +306,8 @@ export function summarizeChatEventsJsonl(
   const metrics = emptyMetrics()
   const snippets: string[] = []
   let consecutiveFail = 0
+  let errorInCurrentTurn = false
+  let lastOutcome: 'none' | 'clean' | 'failed' = 'none'
   const errorSigCounts = new Map<string, number>()
   const pendingApprovals = new Set<string>()
   let expiredApprovals = 0
@@ -319,22 +341,32 @@ export function summarizeChatEventsJsonl(
           : typeof ev.text === 'string'
             ? ev.text
             : ''
-      if (role === 'user' && !isSystemInjectedUserMessage(text)) {
-        metrics.userTurnCount += 1
-        if (CORRECTION_RE.test(text)) {
-          metrics.correctionCount += 1
-          if (snippets.length < 3) {
-            snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+      if (role === 'user') {
+        errorInCurrentTurn = false
+        if (!isSystemInjectedUserMessage(text)) {
+          metrics.userTurnCount += 1
+          if (CORRECTION_RE.test(text)) {
+            metrics.correctionCount += 1
+            if (snippets.length < 3) {
+              snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+            }
           }
         }
+      } else if (role === 'assistant') {
+        if (!errorInCurrentTurn && consecutiveFail === 0) {
+          lastOutcome = 'clean'
+        }
       }
-      metrics.redactedCount += countRedactedMarkers(text)
     } else if (type === 'turn_state') {
-      if (ev.state === 'idle') {
+      if (ev.state === 'running') {
+        errorInCurrentTurn = false
+      } else if (ev.state === 'idle') {
         metrics.turnCount += 1
+        lastOutcome = errorInCurrentTurn || consecutiveFail > 0 ? 'failed' : 'clean'
       } else if (ev.state === 'interrupted') {
         metrics.turnCount += 1
         metrics.interruptedCount += 1
+        lastOutcome = 'failed'
       }
     } else if (type === 'usage') {
       const turnUsage =
@@ -367,7 +399,13 @@ export function summarizeChatEventsJsonl(
       }
     } else if (type === 'turn_end') {
       metrics.turnCount += 1
-      if (ev.interrupted === true || ev.reason === 'interrupted') metrics.interruptedCount += 1
+      const interrupted = ev.interrupted === true || ev.reason === 'interrupted'
+      if (interrupted) {
+        metrics.interruptedCount += 1
+        lastOutcome = 'failed'
+      } else {
+        lastOutcome = errorInCurrentTurn || consecutiveFail > 0 ? 'failed' : 'clean'
+      }
       const usage = ev.usage as Record<string, unknown> | undefined
       if (usage && typeof usage === 'object') {
         const inp = typeof usage.inputTokens === 'number' ? usage.inputTokens : 0
@@ -380,6 +418,8 @@ export function summarizeChatEventsJsonl(
       }
     } else if (type === 'error') {
       metrics.errorCount += 1
+      errorInCurrentTurn = true
+      lastOutcome = 'failed'
       const msg = typeof ev.message === 'string' ? ev.message : ''
       const kind = typeof ev.kind === 'string' ? ev.kind : 'error'
       metrics.redactedCount += countRedactedMarkers(msg)
@@ -398,9 +438,7 @@ export function summarizeChatEventsJsonl(
           ? ev.text
           : typeof ev.output === 'string'
             ? ev.output
-            : typeof ev.input === 'string'
-              ? ev.input
-              : ''
+            : ''
       const redactions = countRedactedMarkers(text)
       if (redactions > 0) {
         metrics.redactedCount += redactions
@@ -410,6 +448,7 @@ export function summarizeChatEventsJsonl(
       }
       if (ev.isError === true || ev.status === 'failed' || ev.status === 'error') {
         consecutiveFail += 1
+        lastOutcome = 'failed'
         if (consecutiveFail > metrics.maxConsecutiveFailures) {
           metrics.maxConsecutiveFailures = consecutiveFail
         }
@@ -431,11 +470,14 @@ export function summarizeChatEventsJsonl(
     }
   }
 
+  metrics.recoveredAtEnd = lastOutcome === 'clean'
+
   if (options.isCronChat && (pendingApprovals.size > 0 || expiredApprovals > 0)) {
     metrics.cronApprovalBlockedCount =
       (metrics.cronApprovalBlockedCount ?? 0) + pendingApprovals.size + expiredApprovals
   }
 
+  metrics.recoveredAtEnd = lastOutcome === 'clean'
   return { metrics, snippets }
 }
 
@@ -465,12 +507,14 @@ export function summarizeChatSnapshotJson(
     return { metrics, snippets }
   }
 
+  let lastMessageRole = ''
   if (Array.isArray(snap.messages)) {
     for (const item of snap.messages) {
       if (item === null || typeof item !== 'object') continue
       const msg = item as Record<string, unknown>
       const role = typeof msg.role === 'string' ? msg.role : ''
       const text = typeof msg.text === 'string' ? msg.text : ''
+      if (role.length > 0) lastMessageRole = role
       if (role === 'user') {
         if (!isSystemInjectedUserMessage(text)) {
           metrics.userTurnCount += 1
@@ -484,6 +528,14 @@ export function summarizeChatSnapshotJson(
       } else if (role === 'assistant') {
         metrics.turnCount += 1
       }
+    }
+  }
+
+  if (Array.isArray(snap.runningTools)) {
+    for (const item of snap.runningTools) {
+      if (item === null || typeof item !== 'object') continue
+      const tool = item as Record<string, unknown>
+      const text = typeof tool.output === 'string' ? tool.output : ''
       const redactions = countRedactedMarkers(text)
       if (redactions > 0) {
         metrics.redactedCount += redactions
@@ -497,6 +549,9 @@ export function summarizeChatSnapshotJson(
   if (snap.turnState === 'interrupted') {
     metrics.interruptedCount += 1
     if (metrics.turnCount === 0) metrics.turnCount = 1
+    metrics.recoveredAtEnd = false
+  } else {
+    metrics.recoveredAtEnd = lastMessageRole === 'assistant' && snap.turnState !== 'running'
   }
 
   const usage =

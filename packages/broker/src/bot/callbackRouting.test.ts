@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { readChatMeta, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
+import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -438,6 +440,99 @@ describe('Scenario Bot task callback routing', () => {
       }
       for (const l of listeners) l.onChatEvent?.('dev-nas', remoteEv2)
       await waitUntil(() => botLlmCalls > prevCalls)
+      expect(deviceLlmCalls).toBe(0)
+    } finally {
+      manager.dispose()
+      deviceHost.stop()
+    }
+  })
+
+  it('triggers Bot-registered task_event(completed -> wake_bot) even when the task is under AutoMerge/CI', async () => {
+    const rootDir = makeTempDir('starhive-bot-trigger-automerge-')
+    const projectPath = join(rootDir, 'repo-app')
+    const ws = setupRootWorkspace(rootDir, 'dev-root')
+    const registry = new WorkspaceBotRegistryService(ws)
+    await registry.upsertBot({
+      id: 'bot:scn_release',
+      kind: 'scenario',
+      name: 'Release Bot',
+      hostDeviceId: 'dev-root',
+      scope: { mode: 'cluster' },
+    })
+
+    const chat = makeFakeChat(rootDir, projectPath)
+    let botLlmCalls = 0
+    let deviceLlmCalls = 0
+    const deviceHost = makeHostManager({
+      rootDir,
+      projectPath,
+      chat,
+      onLlmCall: () => { deviceLlmCalls += 1 },
+    })
+    const manager = new BotManager({
+      brokerRoot: rootDir,
+      selfDeviceId: 'dev-root',
+      hostname: 'Root-Mac',
+      registry,
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+      getDeviceHostAgent: () => deviceHost,
+      createBotHostAgent: (bot, stateDir, publishBotEvent) =>
+        makeHostManager({
+          rootDir,
+          projectPath,
+          chat,
+          stateDir,
+          botContext: {
+            id: bot.id,
+            kind: bot.kind === 'starhive' ? 'starhive' : 'scenario',
+            name: bot.name,
+            description: bot.description,
+            personaPrompt: bot.personaPrompt,
+            hostDeviceId: bot.hostDeviceId,
+          },
+          onEvent: publishBotEvent,
+          onLlmCall: () => { botLlmCalls += 1 },
+        }),
+    })
+
+    try {
+      const botRuntime = manager.getOrCreateRuntime('bot:scn_release')
+      const backend = (botRuntime as unknown as { buildToolsBackend(): HostToolsBackend }).buildToolsBackend()
+      const created = await backend.createTask({ projectPath, title: 'AutoMerge PR Task', prompt: 'run dry-run' })
+
+      // 标记该任务处于 AutoMerge + CI 运行中
+      await writeTaskRemoteStatus(rootDir, created.chatId, {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/app',
+        branch: `task/${created.chatId}`,
+        baseBranch: 'main',
+        pr: { number: 88, title: 'Auto PR', url: 'https://example/88', state: 'open', draft: false, autoMergeEnabled: true },
+        ci: { state: 'running', total: 1, passed: 0, failed: 0, pending: 1, checks: [] },
+        mergedIntoBase: false,
+        syncedAt: new Date().toISOString(),
+      })
+      await writeTaskDeliveryState(rootDir, created.chatId, {
+        phase: 'watching',
+        policy: { autoMerge: true, mergeMethod: 'squash', autoFixCi: true, autoResolveConflict: true, conflictStrategy: 'merge', maxCiFixRounds: 3, maxConflictRounds: 2 },
+        ciFixRounds: 0,
+        conflictRounds: 0,
+        updatedAt: new Date().toISOString(),
+      })
+
+      // Bot 显式注册 task_event(on: ['completed'], then: wake_bot)
+      const { trigger } = await botRuntime.triggers.upsertTrigger(
+        {
+          name: '子任务完成后唤醒汇报',
+          when: { kind: 'task_event', target: { chatId: created.chatId }, on: ['completed'] },
+          then: { kind: 'wake_bot', instruction: '请读取子任务产出并向用户汇报', includeSourceContext: false, severity: 'medium' },
+        },
+        { origin: 'user' },
+      )
+
+      await manager.onChatEvent({ chatId: created.chatId, seq: 20, event: { type: 'turn_state', state: 'idle' } })
+      await waitUntil(() => botLlmCalls >= 1 && botRuntime.triggers.store.get(trigger.id)?.status === 'fired')
       expect(deviceLlmCalls).toBe(0)
     } finally {
       manager.dispose()

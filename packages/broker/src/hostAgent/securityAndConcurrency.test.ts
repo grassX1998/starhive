@@ -5,6 +5,7 @@ import type { CronJob, HostAgentScope, TaskLocalMergeStrategy } from '@starhive/
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
+import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import { HostAgentManager } from './manager.js'
 import { ProposalStore } from './proposalStore.js'
 import { HostRemoteCluster } from './remoteCluster.js'
@@ -50,7 +51,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
 
-    const tools = buildHostControlTools(scope, store, backend, { includeCronTools: true })
+    const tools = buildHostControlTools(scope, store, backend, { includeFlowTools: true })
     const answerTool = tools.find(t => t.name === 'answer_task_decision')!
     const ctx = {
       hostId: 'project:demo',
@@ -258,43 +259,88 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     )
     await bridge.dispatchApprovedProposal(prop!)
     expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
+
+    // 设备级存量提案：evidenceRefs 全部指向同一托管项目时推导派发到该项目
+    const makeEvidenceMeta = (chatId: string, projectPath: string): ChatMeta => ({
+      chatId,
+      engine: 'claude',
+      cwd: projectPath,
+      projectPath,
+      mode: 'default',
+      createdAt: '2026-12-07T00:00:00.000Z',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await writeChatMeta(root, makeEvidenceMeta('ev-chat-1', '/workspace/app-a'))
+    await writeChatMeta(root, makeEvidenceMeta('ev-chat-2', '/workspace/app-a'))
+    const devPropSingleProject = propStore.create(
+      {
+        scope: { kind: 'device' },
+        title: '单项目证据的存量设备提案',
+        category: 'engine_adapter',
+        severity: 'high',
+        fingerprint: 'engine:single-proj',
+        summary: '证据会话全部属于 app-a',
+        context: 'context',
+        proposedPlan: 'plan',
+        affectedFiles: ['src/adapter.ts'],
+        evidenceRefs: ['chat:ev-chat-1', 'chat:ev-chat-2'],
+        applyAction: 'dispatch_task',
+      },
+      '2026-12-07T00:02:00.000Z',
+    )
+    ops.length = 0
+    const singleRes = await bridge.dispatchApprovedProposal(devPropSingleProject!)
+    expect(singleRes.projectPath).toBe('/workspace/app-a')
+    expect((ops[0]?.body as { projectPath?: string }).projectPath).toBe('/workspace/app-a')
+
+    // 设备级存量提案：跨项目或无匹配证据时自动初始化并派发至 device-workspace
+    await writeChatMeta(root, makeEvidenceMeta('ev-chat-other', '/workspace/app-b'))
+    const devPropMultiProject = propStore.create(
+      {
+        scope: { kind: 'device' },
+        title: '跨项目证据的设备提案',
+        category: 'engine_adapter',
+        severity: 'medium',
+        fingerprint: 'engine:multi-proj',
+        summary: '跨多个项目，回退到设备工作区',
+        context: 'context',
+        proposedPlan: 'plan',
+        affectedFiles: [],
+        evidenceRefs: ['chat:ev-chat-1', 'chat:ev-chat-other'],
+        applyAction: 'dispatch_task',
+      },
+      '2026-12-07T00:04:00.000Z',
+    )
+    ops.length = 0
+    const multiRes = await bridge.dispatchApprovedProposal(devPropMultiProject!)
+    expect(multiRes.projectPath).toBe(deviceWorkspacePathFor(root))
+    expect((ops[0]?.body as { projectPath?: string }).projectPath).toBe(deviceWorkspacePathFor(root))
   })
 
-  it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & preserves gate.command on upsert_cron', async () => {
+  it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & Flow Origin Gate', async () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
     const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
 
-    // 1. compress_history rejects invalid ranges; upsert_cron preserves existing gate.command
-    const existingJob: CronJob = {
-      id: 'cron-existing',
-      scope,
-      name: 'old',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      gate: {
-        requireGitChangesSinceLastRun: true,
-        command: 'pnpm test',
-        commandTriggerOn: 'non_zero',
-        timeoutMs: 30_000,
-      },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'old prompt' },
-      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 600_000 },
-      createdAt: '2026-12-02T00:00:00.000Z',
-      updatedAt: '2026-12-02T00:00:00.000Z',
-      consecutiveFailures: 0,
-    }
-    let upsertedInput: unknown
+    // 1. compress_history rejects invalid ranges; Flow write tools forward isEventTurn for Origin Gate
+    const flowCalls: Array<{ toolName: string; isEventTurn?: boolean }> = []
     const backend = {
-      listCrons: () => ({ jobs: [existingJob], recentRuns: [] }),
-      upsertCron: (input: unknown) => {
-        upsertedInput = input
-        return existingJob
+      listCrons: () => ({ jobs: [], recentRuns: [] }),
+      executeFlowTool: async (toolName: string, _args: Record<string, unknown>, opts?: { isEventTurn?: boolean }) => {
+        flowCalls.push({ toolName, ...(opts?.isEventTurn !== undefined ? { isEventTurn: opts.isEventTurn } : {}) })
+        if (opts?.isEventTurn === true && toolName === 'upsert_flow') {
+          return { ok: false, blockedByOriginGate: true, error: 'blocked' }
+        }
+        return { ok: true }
       },
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
 
-    const tools = buildHostControlTools(scope, store, backend, { includeCronTools: true })
+    const tools = buildHostControlTools(scope, store, backend, { includeFlowTools: true })
     const ctx = {
       hostId: 'project:app',
       scope,
@@ -309,31 +355,27 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       true,
     )
 
-    const upsertTool = tools.find(t => t.name === 'upsert_cron')!
+    const upsertTool = tools.find(t => t.name === 'upsert_flow')!
+    expect(upsertTool.allowInEventTurn).toBe(false)
+    expect(upsertTool.resultKind).toBe('mutation')
     const upsertRes = await upsertTool.execute(
       {
-        id: 'cron-existing',
-        name: 'new name',
+        name: 'nightly',
         trigger: { kind: 'schedule', expr: '0 4 * * *' },
-        engine: 'claude',
-        promptTemplate: 'new prompt',
+        steps: [],
       },
       ctx,
     )
     expect(upsertRes.isError).toBeUndefined()
-    expect((upsertedInput as { gate?: { command?: string } }).gate?.command).toBe('pnpm test')
-
-    // 新建 Cron 省略 engine 时默认使用 agy
-    const defaultCronRes = await upsertTool.execute(
-      {
-        name: 'default engine cron',
-        trigger: { kind: 'schedule', expr: '0 5 * * *' },
-        promptTemplate: 'inspect default',
-      },
-      ctx,
+    const blockedEventRes = await upsertTool.execute(
+      { name: 'nightly', trigger: { kind: 'schedule', expr: '0 4 * * *' }, steps: [] },
+      { ...ctx, origin: 'event' as const },
     )
-    expect(defaultCronRes.isError).toBeUndefined()
-    expect((upsertedInput as { action?: { engine?: string } }).action?.engine).toBe('agy')
+    expect(blockedEventRes.isError).toBe(true)
+    expect(flowCalls).toEqual([
+      { toolName: 'upsert_flow', isEventTurn: false },
+      { toolName: 'upsert_flow', isEventTurn: true },
+    ])
 
     // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
     let step = 0

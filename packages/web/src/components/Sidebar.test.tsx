@@ -907,4 +907,68 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
   })
+
+  it('侧栏收件箱透传 onQuickApproveChat 与首条待审批摘要并支持原地允许/拒绝', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha' })
+    const onQuickApproveChat = vi.fn()
+    const waitingChat = {
+      chatId: 'chat-approve-1',
+      engine: 'claude' as const,
+      cwd: '/repo/starhive',
+      mode: 'default' as const,
+      title: '执行迁移脚本',
+      turnState: 'idle' as const,
+      pendingApprovals: 1,
+      createdAt: '2026-04-01T00:00:00.000Z',
+      updatedAt: '2026-04-01T00:01:00.000Z',
+      lastSeq: 3,
+    }
+    const chatItem: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:chat-approve-1',
+      priority: 1,
+      updatedAtMs: Date.parse(waitingChat.updatedAt),
+      item: {
+        hotkeyId: 'chat-approve-1',
+        projectKey: 'dev-1\u0000/repo/starhive',
+        projectName: 'starhive',
+        projectPath: '/repo/starhive',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: waitingChat,
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [chatItem],
+          chatApprovalPreviews: {
+            'dev-1\u0000chat-approve-1': {
+              requestId: 'req-1',
+              kind: 'approval',
+              tool: 'Bash',
+              command: 'pnpm db:migrate',
+              summary: '执行数据库迁移',
+            },
+          },
+          onQuickApproveChat,
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('attention-chat-summary-chat-approve-1')).toHaveTextContent(
+      'Bash: pnpm db:migrate',
+    )
+    fireEvent.click(screen.getByTestId('attention-quick-approve-chat-approve-1'))
+    expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'once')
+    fireEvent.click(screen.getByTestId('attention-quick-reject-chat-approve-1'))
+    expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'reject')
+  })
 })

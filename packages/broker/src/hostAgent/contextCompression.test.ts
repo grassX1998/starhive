@@ -698,7 +698,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(indexMsgs[0]?.role === 'user' && indexMsgs[0].content).toContain('[seq:1-4] 阶段一：完成网关接入')
     expect(indexMsgs[0]?.role === 'user' && indexMsgs[0].content).toContain('[seq:9-10] 阶段三：完成告警收敛')
     const ackMsgs = pruned.messages.filter(
-      m => m.role === 'assistant' && m.text.includes('已记录上述历史阶段索引'),
+      m => m.role === 'assistant' && m.text === '已记录。',
     )
     expect(ackMsgs).toHaveLength(1)
     expect(ackMsgs[0]?.role === 'assistant' && ackMsgs[0].cacheBreakpoint).toBe(true)
