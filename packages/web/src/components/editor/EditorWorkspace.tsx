@@ -30,6 +30,7 @@ import { sessionStatusOf } from '../chat/SessionStatusIcon'
 import { Splitter } from '../../layout/Splitter'
 import { resolveSubtasksForParent } from '../../state/subtaskGraph'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
+import type { PlanDecision } from '../chat/PlanCard'
 import { AgentInspectorPanel } from './AgentInspectorPanel'
 import { TaskInspectorPanel } from './TaskInspectorPanel'
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
@@ -100,6 +101,7 @@ export interface EditorWorkspaceProps {
   onOpenChildSession?: (childRef: string, title: string) => void
   onFocusTool?: (toolId: string) => void
   onStopTask?: (toolId: string, childRef?: string) => void
+  onDecidePlan?: (requestId: string, decision: PlanDecision) => void
   /** 首次挂载时恢复的打开文件现场。 */
   initialScene?: ProjectFilesScene | null
   /** 打开的文件/当前文件/左栏视图变化时回调，用于持久化现场。 */
@@ -466,6 +468,7 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       : { onOpenChildSession: props.onOpenChildSession })}
                     {...(props.onFocusTool === undefined ? {} : { onFocusTool: props.onFocusTool })}
                     {...(props.onStopTask === undefined ? {} : { onStopTask: props.onStopTask })}
+                    {...(props.onDecidePlan === undefined ? {} : { onDecidePlan: props.onDecidePlan })}
                   />
                 </div>
                 <div className={`ed-side-pane${files.view === 'task' ? '' : ' hidden'}`}>

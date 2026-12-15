@@ -169,9 +169,7 @@ export async function dispatchMeshRequest(
       return svc.getStatus()
     }
     case 'sudo.exec': {
-      if (ctx.isRemote !== false) {
-        assertTrustedCaller(ctx, '远程执行免密 sudo 命令')
-      }
+      assertTrustedCaller(ctx, '执行免密 sudo 命令')
       const svc = requireSudoService(ctx)
       return svc.exec(frame.body, {
         deviceId: ctx.peerDeviceId ?? 'local',
@@ -180,9 +178,7 @@ export async function dispatchMeshRequest(
       })
     }
     case 'sudo.audit': {
-      if (ctx.isRemote !== false) {
-        assertTrustedCaller(ctx, '查询远端 sudo 审计日志')
-      }
+      assertTrustedCaller(ctx, '查询 sudo 审计日志')
       const svc = requireSudoService(ctx)
       return svc.listAudit(frame.body.limit)
     }

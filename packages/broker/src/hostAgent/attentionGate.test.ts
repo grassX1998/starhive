@@ -14,6 +14,7 @@ import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
   areTriggerEventsStale,
+  evaluateEventBatchAttentionGate,
   InFlightDecisionEventGuard,
   isCiFailureHandledByAutopilot,
   isTaskAutoHandledByDeliveryOrCi,
@@ -449,5 +450,114 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
         board,
       ),
     ).toBe(false)
+  })
+
+  it('drops delayed task.error for cleaned/closed orphan tasks without waking LLM', async () => {
+    const root = makeRoot()
+    const proj = '/workspace/app-orphan'
+    const nowIso = '2026-12-15T01:00:00.000Z'
+
+    // 1. 即使状态板快照滞后仍包含该 chatId，isLocalTaskActive 返回 false 时仍静默拦截
+    const staleBoard: HostAgentStateBoard = {
+      scope: { kind: 'device' },
+      generatedAt: nowIso,
+      activeTasks: [
+        {
+          chatId: '5t5cruyvevf0',
+          title: '已清理孤儿任务',
+          engine: 'agy',
+          projectPath: proj,
+          turnState: 'idle',
+          updatedAt: nowIso,
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    const suppressedReasons: string[] = []
+    const gateRes = await evaluateEventBatchAttentionGate(
+      [
+        {
+          scope: { kind: 'device' },
+          source: 'task.error',
+          chatId: '5t5cruyvevf0',
+          projectPath: proj,
+          summary: '任务发生延迟错误',
+          at: nowIso,
+        },
+      ],
+      staleBoard,
+      undefined,
+      {
+        isLocalTaskActive: async () => false,
+        onSuppressed: (_ev, reason) => suppressedReasons.push(reason),
+      },
+    )
+    expect(gateRes.wakeEvents).toHaveLength(0)
+    expect(gateRes.suppressedCount).toBe(1)
+    expect(suppressedReasons).toEqual(['orphan_local_task_error'])
+
+    // 2. 端到端验证：已关闭（closedAt）及已删除（无 meta）的本地孤儿任务 task.error 均不唤醒 LLM
+    await ensureChatDir(root, 't-closed-orphan')
+    await writeChatMeta(root, {
+      chatId: 't-closed-orphan',
+      engine: 'claude',
+      cwd: proj,
+      projectPath: proj,
+      mode: 'bypassPermissions',
+      kind: 'task',
+      title: '已关闭任务',
+      baseSeq: 0,
+      configRev: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      closedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+
+    let llmCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [proj],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 15,
+      streamImpl: async () => {
+        llmCalls += 1
+        return {
+          text: 'should-not-wake',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 0, outputTokens: 0 },
+        }
+      },
+    })
+    try {
+      // 2a. chat.event 入口遇到 closedAt 任务直接丢弃
+      manager.onChatEvent({
+        chatId: 't-closed-orphan',
+        seq: 1,
+        event: { type: 'error', kind: 'engine', message: 'delayed error after close' },
+      })
+      // 2b. 直接入队已清理/不存在的孤儿任务 task.error 也不触发 LLM 唤醒
+      manager.publishControlEvent({
+        scope: { kind: 'device' },
+        projectPath: proj,
+        chatId: '5t5cruyvevf0',
+        source: 'task.error',
+        summary: '任务「孤儿」(5t5cruyvevf0) 发生错误：process exited',
+        dedupeKey: 'err:5t5cruyvevf0:1',
+        at: nowIso,
+      })
+      await new Promise(resolve => setTimeout(resolve, 120))
+      expect(llmCalls).toBe(0)
+      expect(manager.store.readAllTranscript('device:self')).toHaveLength(0)
+    } finally {
+      manager.stop()
+    }
   })
 })

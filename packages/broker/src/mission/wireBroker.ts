@@ -12,6 +12,7 @@ import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
 import type { Logger } from '../log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
 
@@ -21,6 +22,7 @@ export interface CreateBrokerMissionRunnerInput {
   getGit: () => GitManager | null
   getHostAgent: () => HostAgentManager | null
   getBotManager: () => BotManager | null
+  getTaskMonitor?: () => TaskMonitor | null
   logger: Logger
 }
 
@@ -53,6 +55,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(stageInput.deliveryOverride !== undefined
           ? { deliveryOverride: stageInput.deliveryOverride }
           : {}),
+        triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }
       const res = (await chat.dispatch(
@@ -109,6 +112,12 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         delivery,
         archived: meta.archived === true,
       }
+    },
+    refreshTaskRemoteStatus: async chatId => {
+      const monitor = input.getTaskMonitor?.() ?? null
+      if (monitor === null) return null
+      const refreshed = await monitor.refreshTask(chatId, { force: true }).catch(() => null)
+      return refreshed?.remoteStatus ?? null
     },
     stopTask: async chatId => {
       const chat = input.getChat()

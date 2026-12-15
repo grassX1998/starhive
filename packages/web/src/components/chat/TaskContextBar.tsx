@@ -16,7 +16,6 @@ import { TaskChecksPopover } from './TaskChecksPopover'
 import { TaskDeliveryPopover, type TaskDeliveryUpdatePayload } from './TaskDeliveryPopover'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
-import { TaskReviewSummaryCard } from './TaskReviewSummaryCard'
 
 export interface TaskContextBarProps {
   connection: UiConnection | null
@@ -109,7 +108,6 @@ export function TaskContextBar({
   const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
   const [updatingDelivery, setUpdatingDelivery] = useState(false)
   const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
-  const [reviewDismissed, setReviewDismissed] = useState(false)
 
   const onRemoteUpdatedRef = useRef(onRemoteUpdated)
   onRemoteUpdatedRef.current = onRemoteUpdated
@@ -123,7 +121,6 @@ export function TaskContextBar({
     setNonGitChangesOpen(false)
     setChecking(false)
     setEmergencyConfirmOpen(false)
-    setReviewDismissed(false)
   }, [chat.chatId])
 
   useEffect(() => {
@@ -325,15 +322,13 @@ export function TaskContextBar({
     mergeCheck !== null &&
     (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)
   const canLocalMerge = !cleaned && !merged && (isLocalGitOnly || pr === undefined)
-  const showReviewCard =
+  const hasReviewableChanges =
     !cleaned &&
-    !reviewDismissed &&
-    chat.turnState === 'idle' &&
-    chat.pendingApprovals === 0 &&
-    (merged ||
-      pr !== undefined ||
+    !merged &&
+    (pr !== undefined ||
       (mergeCheck !== null &&
         (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)))
+  const deliverNowIsPrimary = hasPendingChanges && onFixCi !== undefined
 
   const updateDelivery = async (
     body: TaskDeliveryUpdatePayload,
@@ -521,10 +516,22 @@ export function TaskContextBar({
               {TASK_CI_UI.deliveryResumeBtn}
             </button>
           ) : null}
-          {canLocalMerge ? (
+          {hasReviewableChanges && onOpenTaskPanel !== undefined ? (
             <button
               type="button"
               className="btn sm"
+              disabled={!connectionOpen || !deviceOnline}
+              data-testid="task-review-open-diff"
+              onClick={onOpenTaskPanel}
+            >
+              <Icon name="diff" />
+              审阅变更
+            </button>
+          ) : null}
+          {canLocalMerge ? (
+            <button
+              type="button"
+              className={`btn sm${!deliverNowIsPrimary ? ' pri' : ''}`}
               disabled={!connectionOpen || !deviceOnline}
               data-testid="local-merge-open-btn"
               onClick={() => {
@@ -537,11 +544,12 @@ export function TaskContextBar({
               合并到 {worktree.baseBranch}
             </button>
           ) : null}
-          {hasPendingChanges && onFixCi !== undefined ? (
+          {deliverNowIsPrimary ? (
             <button
               type="button"
-              className="btn sm"
+              className="btn sm pri"
               disabled={!connectionOpen || !deviceOnline}
+              data-testid="task-deliver-now-btn"
               onClick={() => onFixCi(TASK_CI_UI.deliverNowPrompt)}
             >
               <Icon name="pr" />
@@ -564,6 +572,7 @@ export function TaskContextBar({
             type="button"
             className={`btn sm${merged ? ' ok' : ''}`}
             disabled={!connectionOpen || !deviceOnline}
+            data-testid="task-archive-btn"
             onClick={() => onRequestArchive(chat)}
           >
             <Icon name={merged ? 'recycle' : 'archive'} />
@@ -571,30 +580,6 @@ export function TaskContextBar({
           </button>
         </div>
       </div>
-
-      {showReviewCard ? (
-        <TaskReviewSummaryCard
-          baseBranch={worktree.baseBranch}
-          mergeCheck={mergeCheck}
-          {...(pr !== undefined ? { pr } : {})}
-          {...(ci !== undefined ? { ci } : {})}
-          merged={merged}
-          canLocalMerge={canLocalMerge}
-          hasPendingChanges={hasPendingChanges}
-          disabled={!connectionOpen || !deviceOnline}
-          {...(onOpenTaskPanel !== undefined ? { onReviewChanges: onOpenTaskPanel } : {})}
-          onOpenLocalMerge={() => {
-            setChecksOpen(false)
-            setDeliveryOpen(false)
-            setLocalMergeOpen(true)
-          }}
-          {...(onFixCi !== undefined
-            ? { onDeliverNow: () => onFixCi(TASK_CI_UI.deliverNowPrompt) }
-            : {})}
-          onArchive={() => onRequestArchive(chat)}
-          onDismiss={() => setReviewDismissed(true)}
-        />
-      ) : null}
 
       {deliveryOpen && showDeliveryPill ? (
         <TaskDeliveryPopover

@@ -4,7 +4,7 @@ import type {
   ChatEngine,
   ChatTodoState,
 } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
@@ -96,7 +96,29 @@ export function ChatInteractionDock({
   onDecide,
   onOpenDiff,
 }: ChatInteractionDockProps): ReactNode {
+  const [selectedSlot, setSelectedSlot] = useState<'question' | 'plan' | 'proposal' | 'approval' | null>(null)
+
   if (!visible) return null
+
+  type FocusSlot = {
+    kind: 'question' | 'plan' | 'proposal' | 'approval'
+    label: string
+  }
+  const activeSlots: FocusSlot[] = []
+  if (question !== undefined) activeSlots.push({ kind: 'question', label: '待回答提问' })
+  if (plan !== undefined) activeSlots.push({ kind: 'plan', label: '计划审阅' })
+  if (proposal !== undefined) activeSlots.push({ kind: 'proposal', label: '变更提案' })
+  if (pendingApprovals.length > 0) {
+    activeSlots.push({
+      kind: 'approval',
+      label: pendingApprovals.length > 1 ? `操作审批 (${pendingApprovals.length})` : '操作审批',
+    })
+  }
+
+  const activeIndex =
+    selectedSlot !== null ? activeSlots.findIndex(slot => slot.kind === selectedSlot) : -1
+  const resolvedIndex = activeIndex >= 0 ? activeIndex : 0
+  const focusedSlot = activeSlots[resolvedIndex]
 
   return (
     <>
@@ -114,7 +136,39 @@ export function ChatInteractionDock({
         />
       ) : null}
       {features.has('todo') && todo !== undefined ? <TodoBar todo={todo} /> : null}
-      {question !== undefined ? (
+      {activeSlots.length > 1 ? (
+        <div className="cdock">
+          <div
+            className="cdock-stack-bar"
+            role="tablist"
+            aria-label="待处理决策卡片切换"
+            data-testid="interaction-dock-stack-bar"
+          >
+            <span className="cdock-stack-count">
+              待决策 {resolvedIndex + 1}/{activeSlots.length}
+            </span>
+            <div className="cdock-stack-tabs">
+              {activeSlots.map(slot => {
+                const selected = focusedSlot?.kind === slot.kind
+                return (
+                  <button
+                    key={slot.kind}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    className={`cdock-stack-tab${selected ? ' on' : ''}`}
+                    data-testid={`interaction-dock-tab-${slot.kind}`}
+                    onClick={() => setSelectedSlot(slot.kind)}
+                  >
+                    {slot.label}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {focusedSlot?.kind === 'question' && question !== undefined ? (
         <div className="cdock">
           <QuestionCard
             key={question.request.requestId}
@@ -127,7 +181,18 @@ export function ChatInteractionDock({
           />
         </div>
       ) : null}
-      {proposal !== undefined ? (
+      {focusedSlot?.kind === 'plan' && plan !== undefined ? (
+        <div className="cdock">
+          <PlanCard
+            request={plan.request}
+            disabled={offline || !synced}
+            submitting={submittingPlan === plan.request.requestId}
+            {...(loadBlob === undefined ? {} : { loadBlob })}
+            onDecide={decision => onDecidePlan?.(plan.request.requestId, decision)}
+          />
+        </div>
+      ) : null}
+      {focusedSlot?.kind === 'proposal' && proposal !== undefined ? (
         <div className="cdock">
           <ProposalCard
             request={proposal.request}
@@ -141,43 +206,43 @@ export function ChatInteractionDock({
           />
         </div>
       ) : null}
-      {expiredProposal !== undefined && proposal === undefined ? (
-        <div className="cdock">
-          <div className="capprove expired" role="status" aria-live="polite">
-            <Icon name="warn" />
-            <span className="grow">{CHAT_UI.proposalExpiredHint}</span>
-            <span className="badge">{CHAT_UI.approvalExpired}</span>
-          </div>
-        </div>
+      {focusedSlot?.kind === 'approval' ? (
+        <ApprovalBar
+          approvals={pendingApprovals}
+          disabled={offline || !synced}
+          reconnected={reconnected && synced}
+          submittingRequestId={submittingApproval}
+          onDecide={onDecide}
+        />
       ) : null}
-      {plan !== undefined ? (
-        <div className="cdock">
-          <PlanCard
-            request={plan.request}
+      {focusedSlot === undefined ? (
+        expiredProposal !== undefined ? (
+          <div className="cdock">
+            <div className="capprove expired" role="status" aria-live="polite">
+              <Icon name="warn" />
+              <span className="grow">{CHAT_UI.proposalExpiredHint}</span>
+              <span className="badge">{CHAT_UI.approvalExpired}</span>
+            </div>
+          </div>
+        ) : expiredPlan !== undefined ? (
+          <div className="cdock">
+            <div className="capprove expired" role="status" aria-live="polite">
+              <Icon name="warn" />
+              <span className="grow">{CHAT_UI.planExpiredHint}</span>
+              <span className="badge">{CHAT_UI.approvalExpired}</span>
+            </div>
+          </div>
+        ) : expiredApproval !== undefined ? (
+          <ApprovalBar
+            approvals={[]}
+            expired={expiredApproval}
             disabled={offline || !synced}
-            submitting={submittingPlan === plan.request.requestId}
-            {...(loadBlob === undefined ? {} : { loadBlob })}
-            onDecide={decision => onDecidePlan?.(plan.request.requestId, decision)}
+            reconnected={reconnected && synced}
+            submittingRequestId={submittingApproval}
+            onDecide={onDecide}
           />
-        </div>
+        ) : null
       ) : null}
-      {expiredPlan !== undefined && plan === undefined ? (
-        <div className="cdock">
-          <div className="capprove expired" role="status" aria-live="polite">
-            <Icon name="warn" />
-            <span className="grow">{CHAT_UI.planExpiredHint}</span>
-            <span className="badge">{CHAT_UI.approvalExpired}</span>
-          </div>
-        </div>
-      ) : null}
-      <ApprovalBar
-        approvals={pendingApprovals}
-        expired={expiredApproval}
-        disabled={offline || !synced}
-        reconnected={reconnected && synced}
-        submittingRequestId={submittingApproval}
-        onDecide={onDecide}
-      />
     </>
   )
 }

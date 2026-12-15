@@ -280,14 +280,6 @@ export function hasImageAttachment(attachments: readonly ChatAttachment[] | unde
   return attachments?.some(attachment => attachment.kind === 'image') ?? false
 }
 
-/** 把图片附件降级成旧端认识的 `{kind:'file', path}`；无图片时原样返回同一数组。 */
-export function downgradeImageAttachments(attachments: ChatAttachment[]): ChatAttachment[] {
-  if (!hasImageAttachment(attachments)) return attachments
-  return attachments.map(attachment =>
-    attachment.kind === 'image' ? { kind: 'file', path: attachment.path } : attachment,
-  )
-}
-
 /**
  * chat.v3 内容 blob 引用（V3）。blobId 只能通过本对话的 blobs/index.jsonl 解析；
  * 知道 sha256 不等于有读取权限。单 blob ≤ MAX_CHAT_BLOB_BYTES，单对话 ≤

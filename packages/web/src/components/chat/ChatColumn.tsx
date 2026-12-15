@@ -31,7 +31,8 @@ import {
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
-import { MissionBoard } from './MissionBoard'
+import type { PlanDecision } from './PlanCard'
+import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
 import { useChatColumnList } from './useChatColumnList'
@@ -53,15 +54,11 @@ export interface ChatListEntry {
 }
 
 export interface ChatColumnHandle {
-  /** 从编辑器「引用此文件 / 引用选区」加入当前对话的输入区。 */
   attach: (attachment: ChatAttachment) => void
-  /** 从右侧 Agent 状态面板打开子会话下钻抽屉。 */
   openChildSession: (childRef: string, title: string) => void
-  /** 从右侧 Agent 状态面板定位并展开对应工具卡片。 */
   focusTool: (toolId: string) => void
-  /** 从右侧 Agent 状态面板手动停止运行中的后台任务或子代理。 */
   stopTask: (toolId: string, childRef?: string) => void
-  /** 从右侧 Task 状态面板把 Subtask 摘要回填到父 Task 输入框。 */
+  decidePlan: (requestId: string, decision: PlanDecision) => void
   prefillInput: (text: string) => void
 }
 
@@ -167,6 +164,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     })
 
     const activeChats = useMemo(() => chats.filter(chat => chat.archived !== true), [chats])
+    const activeMissionChatIds = useMemo(() => collectActiveChatIds(activeChats, props.knownChats, props.allProjectChats, props.allDeviceChats), [activeChats, props.knownChats, props.allProjectChats, props.allDeviceChats])
     const active = useMemo(() => {
       if (props.activeChatId === null) return undefined
       const local = activeChats.find(chat => chat.chatId === props.activeChatId)
@@ -261,6 +259,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         },
         stopTask: (toolId, childRef) => {
           sessionRef.current?.stopTask(toolId, childRef)
+        },
+        decidePlan: (requestId, decision) => {
+          sessionRef.current?.decidePlan(requestId, decision)
         },
         prefillInput: text => {
           props.onPatch({ layout: { chatCollapsed: false } })
@@ -449,7 +450,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               deviceOnline={online}
               deviceId={props.deviceId}
               chatId={active.chatId}
+              activeChatIds={activeMissionChatIds}
               onOpenStageTask={target => {
+                if (loaded && !activeMissionChatIds.has(target.chatId)) return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
                 const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })
@@ -465,15 +468,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ref={sessionRef}
               key={`${active.chatId}:${active.engine}`}
               connection={props.connection}
-              {...(parentResolved !== null
-                ? {
-                    subtaskReadOnly: {
-                      parentProjectName: parentResolved.parentProjectName,
-                      goal: parentResolved.link.goal,
-                      ...(openParent === undefined ? {} : { onOpenParent: openParent }),
-                    },
-                  }
-                : {})}
+              {...(parentResolved !== null ? { subtaskReadOnly: { parentProjectName: parentResolved.parentProjectName, goal: parentResolved.link.goal, ...(openParent === undefined ? {} : { onOpenParent: openParent }) } } : {})}
               deviceId={props.deviceId}
               chatId={active.chatId}
               engine={active.engine}

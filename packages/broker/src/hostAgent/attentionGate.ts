@@ -160,6 +160,10 @@ export async function evaluateEventBatchAttentionGate(
   archiveMergedTask?: (
     ev: HostControlEvent,
   ) => Promise<{ archived: boolean; summary?: string }>,
+  options?: {
+    isLocalTaskActive?: (chatId: string) => Promise<boolean>
+    onSuppressed?: (ev: HostControlEvent, reason: string) => void
+  },
 ): Promise<AttentionGateBatchResult> {
   const wakeEvents: HostControlEvent[] = []
   const autoArchivedSummaries: string[] = []
@@ -167,8 +171,22 @@ export async function evaluateEventBatchAttentionGate(
 
   for (const ev of events) {
     if (shouldSuppressEventByAttentionGate(ev, board)) {
+      options?.onSuppressed?.(ev, 'attention_gate')
       suppressedCount += 1
       continue
+    }
+    if (
+      ev.source === 'task.error' &&
+      ev.chatId !== undefined &&
+      ev.deviceId === undefined &&
+      options?.isLocalTaskActive !== undefined
+    ) {
+      const alive = await options.isLocalTaskActive(ev.chatId).catch(() => false)
+      if (!alive) {
+        options.onSuppressed?.(ev, 'orphan_local_task_error')
+        suppressedCount += 1
+        continue
+      }
     }
     if (
       ev.source === 'task.pr_merged' &&

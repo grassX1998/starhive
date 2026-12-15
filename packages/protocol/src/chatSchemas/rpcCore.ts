@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { base64DataSchema, filePathSchema, nonEmptyStringSchema, opaqueIdSchema } from '../common.js'
 import { MAX_CHAT_BLOB_CHUNK_BYTES, MAX_CHAT_IMAGES_PER_MESSAGE, MAX_CHAT_LIST_ITEMS, MAX_CHAT_TEXT_CHARS } from '../constants.js'
-import { isSystemEngine } from '../engines.js'
 import {
   chatApprovalDecisionSchema,
   chatApprovalRequestIdSchema,
@@ -60,17 +59,6 @@ export const chatListResponseSchema = z
   .strict()
 
 export type ChatListResponse = z.infer<typeof chatListResponseSchema>
-
-/**
- * 未协商 `engines.v2` 的对端（A4）：chat.list 过滤系统引擎（agy）对话。
- * nextCursor 原样保留（本页条数可能少于上限，翻页语义不变）；返回新对象，不修改输入。
- */
-export function projectChatListResponseWithoutSystemEngines(
-  response: ChatListResponse,
-): ChatListResponse {
-  if (!response.chats.some(chat => isSystemEngine(chat.engine))) return response
-  return { ...response, chats: response.chats.filter(chat => !isSystemEngine(chat.engine)) }
-}
 
 /** 不含联合级校验的对象形状，供 UI 侧 extend deviceId 后再套 validateChatSendBody。 */
 export const chatSendBodyObjectSchema = z
