@@ -415,11 +415,41 @@ export const taskPromoteWorkspaceResponseSchema = z.discriminatedUnion('promoted
 
 export type TaskPromoteWorkspaceResponse = z.infer<typeof taskPromoteWorkspaceResponseSchema>
 
+export const TASK_REOPEN_RECYCLE_POLICIES = ['manual', 'on_idle_grace'] as const
+
+export const taskReopenRecyclePolicySchema = z.enum(TASK_REOPEN_RECYCLE_POLICIES)
+
+export type TaskReopenRecyclePolicy = z.infer<typeof taskReopenRecyclePolicySchema>
+
+export const taskReopenBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    /** 恢复后的自动回收策略；缺省为 manual，防止刚恢复又被倒计时回收。 */
+    recyclePolicy: taskReopenRecyclePolicySchema.optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskReopenBody = z.infer<typeof taskReopenBodySchema>
+
+export const taskReopenResponseSchema = z
+  .object({
+    reopened: z.literal(true),
+    chatId: chatIdSchema,
+    recyclePolicy: taskRecyclePolicySchema,
+    /** 幂等提示：任务原本就处于活跃（未归档且未关闭）状态。 */
+    alreadyActive: z.boolean().optional(),
+  })
+  .strict()
+
+export type TaskReopenResponse = z.infer<typeof taskReopenResponseSchema>
+
 /** 仅在协商 tasks.v1 后才可收发的 op/evt 集合。 */
 export const TASKS_V1_ONLY_OPS = [
   'task.create',
   'task.cancelSetup',
   'task.archive',
+  'task.reopen',
   'task.setIntent',
   'task.setRecyclePolicy',
   'task.promoteWorkspace',

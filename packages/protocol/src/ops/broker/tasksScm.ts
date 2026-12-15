@@ -67,6 +67,8 @@ import {
   taskCreateResponseSchema,
   taskPromoteWorkspaceBodySchema,
   taskPromoteWorkspaceResponseSchema,
+  taskReopenBodySchema,
+  taskReopenResponseSchema,
   taskSetIntentBodySchema,
   taskSetIntentResponseSchema,
   taskSetRecyclePolicyBodySchema,
@@ -161,6 +163,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskArchiveBodySchema,
     response: taskArchiveResponseSchema,
+  },
+  'task.reopen': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskReopenBodySchema,
+    response: taskReopenResponseSchema,
   },
   'task.setIntent': {
     kind: 'req',
