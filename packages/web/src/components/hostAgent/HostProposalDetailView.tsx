@@ -130,23 +130,31 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
 
       {prop.status === 'pending' ? (
         <div className={styles.actionDock}>
-          <div style={{ fontSize: 12, fontWeight: 600 }}>拍板派发隔离 Worktree 任务</div>
+          <div style={{ fontSize: 12, fontWeight: 600 }}>
+            {prop.applyAction === 'append_memory'
+              ? '拍板写入长期记忆 (memory.md)'
+              : prop.scope.kind === 'device'
+                ? '拍板派发设备级隔离 Worktree 任务'
+                : '拍板派发隔离 Worktree 任务'}
+          </div>
           <div className={styles.actionRow}>
-            <select
-              aria-label="选择执行引擎"
-              className={styles.selectSm}
-              value={engine}
-              disabled={busy}
-              onChange={e =>
-                setPropEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
-              }
-            >
-              {ENGINES.map(eng => (
-                <option key={eng} value={eng}>
-                  执行引擎：{KIND_LABEL[eng] ?? eng}
-                </option>
-              ))}
-            </select>
+            {prop.applyAction !== 'append_memory' ? (
+              <select
+                aria-label="选择执行引擎"
+                className={styles.selectSm}
+                value={engine}
+                disabled={busy}
+                onChange={e =>
+                  setPropEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
+                }
+              >
+                {ENGINES.map(eng => (
+                  <option key={eng} value={eng}>
+                    执行引擎：{KIND_LABEL[eng] ?? eng}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <input
               aria-label="补充约束或驳回原因"
               className={styles.inputSm}
@@ -183,7 +191,7 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
                 try {
                   const userNote = propNotes[prop.id]?.trim()
                   await props.onApproveProposal(prop.id, {
-                    engine,
+                    ...(prop.applyAction !== 'append_memory' ? { engine } : {}),
                     ...(userNote ? { userNote } : {}),
                   })
                 } finally {
@@ -191,7 +199,7 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
                 }
               }}
             >
-              确认派发执行
+              {prop.applyAction === 'append_memory' ? '确认写入记忆' : '确认派发执行'}
             </button>
           </div>
         </div>

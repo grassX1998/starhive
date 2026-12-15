@@ -39,7 +39,7 @@ import {
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
-  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  bindTaskBotOrchestrator, buildApprovedProposalTaskInput, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
   isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
@@ -479,30 +479,18 @@ export class HostTaskBridge {
     proposal: HostProposal,
     options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean } = {},
   ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
-    if (proposal.scope.kind !== 'project') {
-      throw new Error('仅项目级提案支持派发隔离 Worktree Task')
-    }
-    const promptParts = [
-      `## 背景与诊断上下文\n${proposal.context}`,
-      `## 已确认修改方案\n${proposal.proposedPlan}`,
-      proposal.affectedFiles.length > 0
-        ? `## 预计涉及文件\n${proposal.affectedFiles.map(f => `- ${f}`).join('\n')}`
-        : '',
-      proposal.verificationPlan ? `## 验证计划\n${proposal.verificationPlan}` : '',
-      options.userNote && options.userNote.trim().length > 0
-        ? `## 用户确认附言与补充约束\n${options.userNote.trim()}`
-        : '',
-      '## 交付要求\n请严格按上述已确认方案在当前独立 Worktree 中实现并完成本地测试验证。',
-    ].filter(Boolean)
-
-    return this.createTask({
-      projectPath: proposal.scope.projectPath,
-      title: proposal.title,
-      prompt: promptParts.join('\n\n'),
-      engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
-      ...(options.model !== undefined ? { model: options.model } : {}),
-      ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-    })
+    const taskInput = await buildApprovedProposalTaskInput(
+      {
+        brokerRoot: this.deps.brokerRoot,
+        deviceWorkspacePath: this.deviceWorkspacePath,
+        listManagedProjects: this.deps.listManagedProjects,
+        ...(this.deps.getGit !== undefined ? { getGit: this.deps.getGit } : {}),
+        ...(this.deps.logger !== undefined ? { logger: this.deps.logger } : {}),
+      },
+      proposal,
+      options,
+    )
+    return this.createTask(taskInput)
   }
 
   async sendToTask(input: {

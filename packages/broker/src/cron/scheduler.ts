@@ -12,9 +12,11 @@ import {
 
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
+import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
+import { resolveProposalEvidenceProjectPath } from '../hostAgent/taskBridgeHelpers.js'
 import { silentLogger, type Logger } from '../log.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
@@ -446,10 +448,24 @@ export class CronScheduler implements HostCronBridge {
           job.gate?.sessionReview === true
             ? selectTopRoiProposals(scoutRes.proposals, 3)
             : scoutRes.proposals.slice(0, 50)
+        const deviceWorkspacePath = deviceWorkspacePathFor(this.options.brokerRoot)
         for (const item of candidates) {
-          const created = targetHostAgent.createProposal(
-            toCreateProposalInput(job, scoutRes.scoutChatId, item),
-          )
+          const proposalInput = toCreateProposalInput(job, scoutRes.scoutChatId, item)
+          if (
+            proposalInput.scope.kind === 'device' &&
+            this.options.isManagedProject !== undefined
+          ) {
+            const inferredProject = await resolveProposalEvidenceProjectPath(
+              this.options.brokerRoot,
+              item.evidenceRefs,
+              this.options.isManagedProject,
+              deviceWorkspacePath,
+            )
+            if (inferredProject !== undefined) {
+              proposalInput.scope = { kind: 'project', projectPath: inferredProject }
+            }
+          }
+          const created = targetHostAgent.createProposal(proposalInput)
           if (created !== null) createdProposalIds.push(created.id)
         }
       }

@@ -268,10 +268,15 @@ export function useProposalApproveFlow({
         })
         await reloadAll()
         if (isStillCurrent() && !suppressSuccessToast) {
+          const title = targetOverride?.proposalTitle ?? res.proposal?.title
           onToast(
-            targetOverride?.proposalTitle !== undefined
-              ? `已批准提案并派发任务：${targetOverride.proposalTitle}`
-              : `已派发执行任务 ${res.taskChatId}`,
+            res.taskChatId !== undefined
+              ? targetOverride?.proposalTitle !== undefined
+                ? `已批准提案并派发任务：${targetOverride.proposalTitle}`
+                : `已派发执行任务 ${res.taskChatId}`
+              : title
+                ? `已采纳提案并写入记忆：${title}`
+                : '已采纳提案并写入记忆',
           )
         }
       }

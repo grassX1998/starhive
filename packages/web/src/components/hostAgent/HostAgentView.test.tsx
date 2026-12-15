@@ -1401,4 +1401,52 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByTestId('host-context-warning-banner')).toBeNull())
   })
+
+  it('提案审批失败时仅弹出 Toast，不污染 Host Agent 对话顶部错误横幅或触发重试上一条按钮', async () => {
+    const deviceProposal: HostProposal = {
+      id: 'prop-dev-fail',
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      status: 'pending',
+      title: '设备级提案审批失败测试',
+      category: 'engine_adapter',
+      severity: 'high',
+      fingerprint: 'engine:dev-fail',
+      summary: '验证审批失败只走 Toast',
+      context: 'ctx',
+      proposedPlan: 'plan',
+      affectedFiles: [],
+      applyAction: 'dispatch_task',
+      createdAt: '2026-12-15T10:00:00.000Z',
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    }
+    const mock = createMockConnection({
+      proposals: [deviceProposal],
+      entries: [
+        { seq: 1, kind: 'user', text: '之前发过的一条对话', at: '2026-12-15T09:50:00.000Z' },
+      ],
+    })
+    mock.hostAgent.approveProposal.mockRejectedValueOnce(new Error('模拟后端临时故障'))
+    const onToast = vi.fn()
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={{ kind: 'device' }}
+        title="dev-box"
+        connection={mock.connection}
+        connectionOpen
+        onToast={onToast}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('proposal-card-prop-dev-fail')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
+
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith('操作失败：模拟后端临时故障'))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重试上一条' })).toBeNull()
+  })
 })

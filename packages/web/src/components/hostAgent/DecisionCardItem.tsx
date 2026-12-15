@@ -528,19 +528,21 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
             取消
           </button>
         ) : null}
-        <select
-          aria-label="选择提案执行引擎"
-          className={styles.selectCompact}
-          value={engine}
-          disabled={isBusy}
-          onChange={e => setEngine(e.target.value as EngineName)}
-        >
-          {ENGINES.map(eng => (
-            <option key={eng} value={eng}>
-              {KIND_LABEL[eng]}
-            </option>
-          ))}
-        </select>
+        {prop.applyAction !== 'append_memory' ? (
+          <select
+            aria-label="选择提案执行引擎"
+            className={styles.selectCompact}
+            value={engine}
+            disabled={isBusy}
+            onChange={e => setEngine(e.target.value as EngineName)}
+          >
+            {ENGINES.map(eng => (
+              <option key={eng} value={eng}>
+                {KIND_LABEL[eng]}
+              </option>
+            ))}
+          </select>
+        ) : null}
         <button
           type="button"
           className={`${styles.btn} ${styles.btnPri}`}
@@ -548,7 +550,7 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
           disabled={isBusy}
           onClick={() => void props.onApprove(engine)}
         >
-          确认派发执行
+          {prop.applyAction === 'append_memory' ? '确认写入记忆' : '确认派发执行'}
         </button>
       </div>
     </div>

@@ -107,21 +107,23 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginTop: 2 }}>
                 {!isCompact || expanded ? (
                   <>
-                    <select
-                      aria-label="选择执行引擎"
-                      className={styles.select}
-                      value={selectedEngine}
-                      disabled={busy}
-                      onChange={e =>
-                        setEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
-                      }
-                    >
-                      {ENGINES.map(eng => (
-                        <option key={eng} value={eng}>
-                          引擎: {eng}
-                        </option>
-                      ))}
-                    </select>
+                    {prop.applyAction !== 'append_memory' ? (
+                      <select
+                        aria-label="选择执行引擎"
+                        className={styles.select}
+                        value={selectedEngine}
+                        disabled={busy}
+                        onChange={e =>
+                          setEngines(prev => ({ ...prev, [prop.id]: e.target.value as EngineName }))
+                        }
+                      >
+                        {ENGINES.map(eng => (
+                          <option key={eng} value={eng}>
+                            引擎: {eng}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
                     <input
                       aria-label="补充约束或驳回原因"
                       className={styles.select}
@@ -142,7 +144,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
                     try {
                       const note = notes[prop.id]?.trim()
                       await props.onApprove(prop.id, {
-                        engine: selectedEngine,
+                        ...(prop.applyAction !== 'append_memory' ? { engine: selectedEngine } : {}),
                         ...(note ? { userNote: note } : {}),
                       })
                     } finally {
@@ -150,7 +152,7 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
                     }
                   }}
                 >
-                  确认派发执行
+                  {prop.applyAction === 'append_memory' ? '确认写入记忆' : '确认派发执行'}
                 </button>
                 <button
                   type="button"
@@ -174,6 +176,8 @@ export function ProposalPanel(props: ProposalPanelProps): ReactNode {
               </div>
             ) : prop.dispatchedTaskChatId ? (
               <div className={styles.muted}>已派发隔离任务：{prop.dispatchedTaskChatId}</div>
+            ) : prop.adoptedAt ? (
+              <div className={styles.muted}>已采纳并写入长期记忆</div>
             ) : prop.rejectedReason ? (
               <div className={styles.muted}>驳回原因：{prop.rejectedReason}</div>
             ) : null}
