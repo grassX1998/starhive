@@ -65,6 +65,8 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     // 合法白名单路径放行
     expect(isAllowedReviewPath(root, join(root, 'state', 'chats', 'chat001', 'meta.json'))).toBe(true)
     expect(isAllowedReviewPath(root, join(root, 'state', 'host-agents', 'device-self', 'transcript.jsonl'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', 'bot_ops-1234', 'flows.json'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', 'bot_ops-1234', 'flow-runs.jsonl'))).toBe(true)
     expect(isAllowedReviewPath(root, join(root, 'state', 'cron', 'runs.jsonl'))).toBe(true)
 
     // 密钥目录、配置目录、路径穿越、symlink 逃逸一律拦截

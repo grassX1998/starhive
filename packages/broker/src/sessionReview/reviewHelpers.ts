@@ -14,6 +14,9 @@ import { emptyMetrics } from './transcriptMetrics.js'
 /** 计划内热更新（exit 75）时间窗口半径：±5s。 */
 export const HOT_UPDATE_WINDOW_MS = 5_000
 
+/** Flow 执行历史回看上限（72 小时），避免首次采集将数天前的陈旧失败记录误报为高优信号。 */
+export const FLOW_RUN_MAX_AGE_MS = 72 * 60 * 60 * 1000
+
 const MAX_READ_BYTES = 2 * 1024 * 1024
 const PLANNED_UPDATE_REASONS = new Set([
   'hot_update',
@@ -128,6 +131,25 @@ export function sortChatIdsByMtimeDesc(chatsRoot: string, chatIds: readonly stri
   return entries.map(item => item.chatId)
 }
 
+function readRegisteredFlowIds(brokerRoot: string, botDirPath: string): Set<string> | null {
+  const raw = readAllowedFileLimited(brokerRoot, join(botDirPath, 'flows.json'))
+  if (raw === null) return null
+  try {
+    const parsed = JSON.parse(raw) as { flows?: unknown }
+    if (!Array.isArray(parsed?.flows)) return null
+    const ids = new Set<string>()
+    for (const item of parsed.flows) {
+      const id = (item as { id?: unknown } | null)?.id
+      if (typeof id === 'string' && id.length > 0) {
+        ids.add(id)
+      }
+    }
+    return ids
+  } catch {
+    return null
+  }
+}
+
 /**
  * 增量采集 `state/bots/<botDir>/flow-runs.jsonl` 遥测，按 (botDir, flowId) 聚合为 SessionTelemetryDigest。
  */
@@ -148,10 +170,12 @@ export function collectFlowRunDigests(
 
   const out: SessionTelemetryDigest[] = []
   for (const botDir of botDirs) {
-    const runsPath = join(botsRoot, botDir, 'flow-runs.jsonl')
+    const botDirPath = join(botsRoot, botDir)
+    const runsPath = join(botDirPath, 'flow-runs.jsonl')
     const raw = readAllowedFileLimited(brokerRoot, runsPath)
     if (raw === null) continue
 
+    const registeredFlowIds = readRegisteredFlowIds(brokerRoot, botDirPath)
     const since = botFlowRunAt[botDir] ?? ''
     let maxStartedAt = since
     const byFlow = new Map<string, Array<Record<string, unknown>>>()
@@ -164,6 +188,8 @@ export function collectFlowRunDigests(
         const startedAt = typeof rec.startedAt === 'string' ? rec.startedAt : ''
         if (startedAt.length === 0 || (since.length > 0 && startedAt <= since)) continue
         if (startedAt > maxStartedAt) maxStartedAt = startedAt
+        const startedAtMs = Date.parse(startedAt)
+        if (Number.isFinite(startedAtMs) && nowMs - startedAtMs > FLOW_RUN_MAX_AGE_MS) continue
         const flowId = typeof rec.flowId === 'string' && rec.flowId.length > 0 ? rec.flowId : 'unknown'
         const list = byFlow.get(flowId) ?? []
         list.push(rec)
@@ -178,6 +204,7 @@ export function collectFlowRunDigests(
     }
 
     for (const [flowId, runs] of byFlow) {
+      if (registeredFlowIds !== null && !registeredFlowIds.has(flowId)) continue
       const metrics = emptyMetrics()
       const snippets: string[] = []
       let consecutiveFail = 0

@@ -15,6 +15,7 @@ const ALLOWED_HOST_AGENT_FILES = new Set([
   'memory.md',
 ])
 const ALLOWED_CRON_FILES = new Set(['jobs.json', 'runs.jsonl'])
+const ALLOWED_BOT_FLOW_FILES = new Set(['flows.json', 'flow-runs.jsonl'])
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
 
 /**
@@ -50,8 +51,8 @@ export function isAllowedReviewPath(brokerRoot: string, targetPath: string): boo
     ) {
       return true
     }
-    // state/bots/<botDir>/flow-runs.jsonl
-    if (parts.length === 3 && parts[0] === 'bots' && parts[2] === 'flow-runs.jsonl') {
+    // state/bots/<botDir>/{flows.json,flow-runs.jsonl}
+    if (parts.length === 3 && parts[0] === 'bots' && ALLOWED_BOT_FLOW_FILES.has(parts[2]!)) {
       return true
     }
     // state/cron/{jobs.json,runs.jsonl}
