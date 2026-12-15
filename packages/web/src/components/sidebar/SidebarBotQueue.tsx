@@ -1,16 +1,16 @@
 import type { BotDefinition } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import { formatMessageRelativeTime } from '../../copy'
 import { Icon } from '../../icons'
 import type { ActiveSelection } from '../../state/workspaceState'
 import { IconButton } from '../../ui'
+import { RelativeTime } from '../RelativeTime'
 import { writeBotSeenSeq, type BotQueueItem, type BotQueueResult } from './botQueue'
 
 export interface SidebarBotQueueProps {
   queue: BotQueueResult
   active: ActiveSelection
-  now: number
+  now?: number
   canWrite: boolean
   onActivateBot: (botId: string) => void
   onCreateBot?: () => void
@@ -34,7 +34,10 @@ export function SidebarBotQueue({
 
   const renderCard = (item: BotQueueItem, pinned = false): ReactNode => {
     const selected = active?.type === 'bot' && active.botId === item.bot.id
-    const timeLabel = formatMessageRelativeTime(new Date(item.lastInteractionMs).toISOString(), now)
+    const interactionIso =
+      Number.isFinite(item.lastInteractionMs) && item.lastInteractionMs > 0
+        ? new Date(item.lastInteractionMs).toISOString()
+        : null
     const toneClass =
       item.actionCount > 0
         ? ' urgent'
@@ -159,8 +162,13 @@ export function SidebarBotQueue({
           <span className="hq-name">
             {item.bot.name}
           </span>
-          {timeLabel !== null ? (
-            <span className={`hq-time${hasActions ? ' hide' : ''}`}>{timeLabel}</span>
+          {interactionIso !== null ? (
+            <RelativeTime
+              timestamp={interactionIso}
+              variant="message"
+              {...(now !== undefined ? { now } : {})}
+              className={`hq-time${hasActions ? ' hide' : ''}`}
+            />
           ) : null}
           {hasActions ? (
             <span className="hq-acts">
