@@ -10,7 +10,12 @@ import { basename } from '../../copy'
 import { parseProjectKey } from '../../state/projects'
 import type { DeviceGroups } from '../../state/workspaceState'
 import { readChatSeenSeqRecord } from '../chat/chatCache'
-import { resolveSubtasksForParent, type ParentSubtaskRollup } from '../../state/subtaskGraph'
+import {
+  indexSidebarTaskRelations,
+  resolveMissionStageChildren,
+  resolveSubtasksForParent,
+  type ParentSubtaskRollup,
+} from '../../state/subtaskGraph'
 import type { TaskQueueScope } from './taskQueueStorage'
 
 export {
@@ -509,29 +514,7 @@ export function selectSidebarTaskQueue(options: {
   let hasAnySession = false
   const ranked: Array<{ item: TaskQueueItem; subRank: number }> = []
 
-  // 预索引所有入边父坐标，避免对毫无子任务关联的普通会话做多余全量扫描。
-  const incomingParentCoords = new Set<string>()
-  for (const [pKey, list] of Object.entries(projectChats)) {
-    if (parseProjectKey(pKey) === undefined) continue
-    for (const candidate of list) {
-      if (isSubtaskSummary(candidate) && candidate.parentTask !== undefined) {
-        incomingParentCoords.add(
-          `${candidate.parentTask.parent.nodeId}\u0000${candidate.parentTask.parent.chatId}`,
-        )
-      }
-    }
-  }
-  if (deviceChats !== undefined) {
-    for (const list of Object.values(deviceChats)) {
-      for (const candidate of list) {
-        if (isSubtaskSummary(candidate) && candidate.parentTask !== undefined) {
-          incomingParentCoords.add(
-            `${candidate.parentTask.parent.nodeId}\u0000${candidate.parentTask.parent.chatId}`,
-          )
-        }
-      }
-    }
-  }
+  const { incomingParentCoords, activeMissionIds } = indexSidebarTaskRelations(projectChats, deviceChats)
 
   const allDevices = groups.map(group => group.device)
   for (const group of groups) {
@@ -542,25 +525,40 @@ export function selectSidebarTaskQueue(options: {
       const duplicateProject = (projectNameCounts.get(projectName) ?? 0) > 1
       for (const chat of chats) {
         if (chat.archived === true) continue
-        // 严格只读跨项目 Subtask 收敛在父对话下追踪，不作为顶层队列独立刷屏。
+        // 严格只读跨项目 Subtask 与归属活跃 Mission 的阶段子任务收敛在父条目下追踪，不作为顶层队列刷屏。
         if (isSubtaskSummary(chat)) continue
+        const parentMissionId = chat.orchestrator?.parentTaskId
+        if (
+          parentMissionId !== undefined &&
+          parentMissionId !== chat.chatId &&
+          activeMissionIds.has(parentMissionId)
+        ) {
+          continue
+        }
         const isTask = chat.kind === 'task'
         if (isTask) hasAnyTask = true
         else hasAnySession = true
 
+        const isMission = chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
         const hasPotentialSubtasks =
           (chat.subtasks !== undefined && chat.subtasks.length > 0) ||
           incomingParentCoords.has(`${group.device.deviceId}\u0000${chat.chatId}`)
-        const rollup = hasPotentialSubtasks
-          ? resolveSubtasksForParent({
-              parentNodeId: group.device.deviceId,
-              parentChat: chat,
+        const rollup = isMission
+          ? resolveMissionStageChildren({
+              missionChatId: chat.chatId,
               allProjectChats: projectChats,
-              ...(deviceChats === undefined ? {} : { allDeviceChats: deviceChats }),
-              ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
               devices: allDevices,
             })
-          : undefined
+          : hasPotentialSubtasks
+            ? resolveSubtasksForParent({
+                parentNodeId: group.device.deviceId,
+                parentChat: chat,
+                allProjectChats: projectChats,
+                ...(deviceChats === undefined ? {} : { allDeviceChats: deviceChats }),
+                ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
+                devices: allDevices,
+              })
+            : undefined
         const hasVisibleSubtasks =
           rollup !== undefined && rollup.items.some(subtask => !subtask.archived)
 

@@ -1,6 +1,7 @@
 import {
   cronJobToScenarioFlow,
   filterBotOwnedSubtasks, inferBotKindFromId, isTargetInBotScope, listActiveScenarioBotIdsFromBots,
+  summarizeBotBoardCounts,
   type BotDefinition, type BotScopedSubtasks, type BotTagsRecord, type CronJob,
   type CronJobUpsertInput, type CronRunRecord, type DeviceSummary,
   type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentStateBoard,
@@ -144,7 +145,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   const attentionCount =
     subtasks.decisions.length +
     subtasks.confirmations.filter(c => c.state === 'pending').length
-  const taskCount = subtasks.tasks.length
+  const taskCount = useMemo(() => summarizeBotBoardCounts(subtasks).activeTasksCount, [subtasks])
   const enabledFlowsCount = unifiedFlows.filter(f => f.enabled).length
   const triggers = props.triggers ?? []
   const activeTriggerCount = useMemo(() => countActiveTriggers(triggers), [triggers])

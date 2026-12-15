@@ -172,6 +172,15 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       <span className={styles.projectPill} title={item.projectPath}>
         {basename(item.projectPath)}
       </span>
+      {item.parentTaskTitle !== undefined || item.parentTaskId !== undefined ? (
+        <span
+          className={styles.projectPill}
+          data-testid={`decision-mission-badge-${item.chatId}`}
+          title={`所属 Mission：${item.parentTaskTitle ?? item.parentTaskId}`}
+        >
+          Mission · {item.parentTaskTitle ?? item.parentTaskId}
+        </span>
+      ) : null}
       <div className={styles.identity}>
         <span className={styles.taskName} title={item.taskTitle}>
           {item.taskTitle}

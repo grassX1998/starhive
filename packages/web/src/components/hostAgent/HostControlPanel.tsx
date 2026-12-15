@@ -13,12 +13,14 @@ import { formatMissionBadge } from '../chat/MissionBoard'
 import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
+import { HostMissionChildrenList } from './HostMissionChildrenList'
 import styles from './HostWorkspace.module.css'
 import { ProposalTrustMeta } from './ProposalStagingDrafts'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
   compareTaskUrgency,
   countHostTasks,
+  groupMissionTasks,
   hasActivePrCiFailure,
   isTaskDeliveryActive,
   isTaskMerged,
@@ -62,41 +64,33 @@ export interface HostControlPanelProps {
   showProposals?: boolean; emptyTasksText?: string; footer?: ReactNode
 }
 
-function normalizePath(p: string): string {
-  return p.replace(/[\\/]+$/, '')
+function callTaskTarget(
+  fn: ((chatId: string, projectPath: string, targetDeviceId?: string) => void) | undefined,
+  t: Pick<HostAgentTaskDigest, 'chatId' | 'projectPath' | 'deviceId'>,
+): void {
+  if (t.deviceId !== undefined) fn?.(t.chatId, t.projectPath, t.deviceId)
+  else fn?.(t.chatId, t.projectPath)
 }
 
+const normalizePath = (p: string): string => p.replace(/[\\/]+$/, '')
+
 function primaryPillClass(t: HostAgentTaskDigest, status: HostTaskPrimaryStatus): string {
-  switch (status) {
-    case 'blocked':
-      return t.blockedKind === 'approval' ? `${styles.pill} ${styles.pillErr}` : `${styles.pill} ${styles.pillWarn}`
-    case 'running':
-      return `${styles.pill} ${styles.pillRun}`
-    case 'subrunning':
-      return `${styles.pill} ${styles.pillSubRun}`
-    case 'auto_merging':
-      return `${styles.pill} ${styles.pillAutoMerge}`
-    case 'unconfirmed':
-      return `${styles.pill} ${styles.pillWarn}`
-    case 'merged':
-      return `${styles.pill} ${styles.pillOk}`
-    case 'idle':
-      return styles.pill ?? ''
+  if (status === 'blocked') return `${styles.pill} ${t.blockedKind === 'approval' ? styles.pillErr : styles.pillWarn}`
+  const map: Partial<Record<HostTaskPrimaryStatus, string | undefined>> = {
+    running: styles.pillRun, subrunning: styles.pillSubRun, auto_merging: styles.pillAutoMerge, unconfirmed: styles.pillWarn, merged: styles.pillOk,
   }
+  return map[status] ? `${styles.pill} ${map[status]}` : (styles.pill ?? '')
 }
 
 function secondaryCiPillClass(tone: SecondaryCiTone): string {
-  switch (tone) {
-    case 'err': return `${styles.pill} ${styles.pillErr}`
-    case 'run': return `${styles.pill} ${styles.pillRun}`
-    case 'ok': return `${styles.pill} ${styles.pillOk}`
-    case 'neutral': return styles.pill ?? ''
-  }
+  const map: Partial<Record<SecondaryCiTone, string | undefined>> = { err: styles.pillErr, run: styles.pillRun, ok: styles.pillOk }
+  return map[tone] ? `${styles.pill} ${map[tone]}` : (styles.pill ?? '')
 }
 
 export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   const [filter, setFilter] = useState<HostTaskFilter>('all')
   const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null)
+  const [expandedMissions, setExpandedMissions] = useState<Record<string, boolean>>({})
   const [archiveProgress, setArchiveProgress] = useState<{ completed: number; total: number } | null>(null)
   const openMenuRef = useRef<HTMLDivElement | null>(null)
   const archivingMergedRef = useRef(false)
@@ -109,20 +103,13 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
 
   useEffect(() => {
     if (openMenuChatId === null) return
-    const onPointerDown = (event: MouseEvent): void => {
-      if (openMenuRef.current && !openMenuRef.current.contains(event.target as Node)) {
-        setOpenMenuChatId(null)
-      }
+    const onPointerDown = (e: MouseEvent): void => {
+      if (openMenuRef.current && !openMenuRef.current.contains(e.target as Node)) setOpenMenuChatId(null)
     }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpenMenuChatId(null)
-    }
+    const onKeyDown = (e: KeyboardEvent): void => { if (e.key === 'Escape') setOpenMenuChatId(null) }
     window.addEventListener('mousedown', onPointerDown)
     window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', onPointerDown)
-      window.removeEventListener('keydown', onKeyDown)
-    }
+    return () => { window.removeEventListener('mousedown', onPointerDown); window.removeEventListener('keydown', onKeyDown) }
   }, [openMenuChatId])
 
   const normFocus = props.focusedProjectPath ? normalizePath(props.focusedProjectPath) : null
@@ -153,9 +140,14 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     return map
   }, [props.confirmations])
 
+  const grouped = useMemo(
+    () => groupMissionTasks(filteredTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending'),
+    [filteredTasks, confirmationByChat],
+  )
+
   const sortedTasks = useMemo(
     () =>
-      [...filteredTasks].sort((a, b) =>
+      [...grouped.topLevelTasks].sort((a, b) =>
         compareTaskUrgency(
           a,
           confirmationByChat.get(a.chatId)?.state === 'pending',
@@ -163,12 +155,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           confirmationByChat.get(b.chatId)?.state === 'pending',
         ),
       ),
-    [filteredTasks, confirmationByChat],
+    [grouped.topLevelTasks, confirmationByChat],
   )
 
   const counts = useMemo(
-    () => countHostTasks(filteredTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending'),
-    [filteredTasks, confirmationByChat],
+    () => countHostTasks(grouped.topLevelTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending'),
+    [grouped.topLevelTasks, confirmationByChat],
   )
 
   const shownTasks = useMemo(() => {
@@ -231,44 +223,28 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
         ) : null}
 
         <div className={styles.kpiGrid}>
-          <button
-            type="button"
-            className={`${styles.kpi} ${filter === 'attention' ? styles.kpiOn : ''}`}
-            onClick={() => setFilter(f => (f === 'attention' ? 'all' : 'attention'))}
-          >
-            <span className={`${styles.kpiNum} ${counts.attention > 0 ? styles.kpiWarn : ''}`}>
-              {counts.attention}
-            </span>
-            <span className={styles.kpiLbl}>待确认</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.kpi} ${filter === 'running' ? styles.kpiOn : ''}`}
-            onClick={() => setFilter(f => (f === 'running' ? 'all' : 'running'))}
-          >
-            <span className={`${styles.kpiNum} ${counts.running > 0 ? styles.kpiRun : ''}`}>
-              {counts.running}
-            </span>
-            <span className={styles.kpiLbl}>运行</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.kpi} ${filter === 'merged' ? styles.kpiOn : ''}`}
-            onClick={() => setFilter(f => (f === 'merged' ? 'all' : 'merged'))}
-          >
-            <span className={`${styles.kpiNum} ${counts.merged > 0 ? styles.kpiOk : ''}`}>
-              {counts.merged}
-            </span>
-            <span className={styles.kpiLbl}>回收</span>
-          </button>
-          <button
-            type="button"
-            className={`${styles.kpi} ${filter === 'all' ? styles.kpiOn : ''}`}
-            onClick={() => setFilter('all')}
-          >
-            <span className={styles.kpiNum}>{counts.total}</span>
-            <span className={styles.kpiLbl}>全部</span>
-          </button>
+          {(
+            [
+              { id: 'attention', label: '待确认', value: counts.attention, tone: styles.kpiWarn },
+              { id: 'running', label: '运行', value: counts.running, tone: styles.kpiRun },
+              { id: 'merged', label: '回收', value: counts.merged, tone: styles.kpiOk },
+              { id: 'all', label: '全部', value: counts.total, tone: undefined },
+            ] as const
+          ).map(kpi => (
+            <button
+              key={kpi.id}
+              type="button"
+              className={`${styles.kpi} ${filter === kpi.id ? styles.kpiOn : ''}`}
+              onClick={() =>
+                setFilter(f => (kpi.id === 'all' ? 'all' : f === kpi.id ? 'all' : kpi.id))
+              }
+            >
+              <span className={`${styles.kpiNum} ${kpi.value > 0 && kpi.tone ? kpi.tone : ''}`}>
+                {kpi.value}
+              </span>
+              <span className={styles.kpiLbl}>{kpi.label}</span>
+            </button>
+          ))}
         </div>
 
         <div className={styles.card}>
@@ -282,7 +258,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 data-testid="host-archive-all-merged"
                 onClick={() => {
                   if (archivingMergedRef.current) return
-                  const mergedTasks = filteredTasks.filter(isTaskMerged)
+                  const mergedTasks = grouped.topLevelTasks.filter(isTaskMerged)
                   if (mergedTasks.length === 0) return
                   archivingMergedRef.current = true
                   setArchiveProgress({ completed: 0, total: mergedTasks.length })
@@ -330,15 +306,24 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const bgDetail = taskBackgroundDetail(task)
                 const ciBadge = secondaryCiBadgeOf(task)
                 const prCiFailed = hasActivePrCiFailure(task)
-                const decKey = decisionKeyByChat.get(task.chatId)
+                const decKey =
+                  decisionKeyByChat.get(task.chatId) ??
+                  (grouped.childrenByMissionId.get(task.chatId)?.blockedChild !== undefined
+                    ? decisionKeyByChat.get(
+                        grouped.childrenByMissionId.get(task.chatId)!.blockedChild!.chatId,
+                      )
+                    : undefined)
+                const missionRollup = grouped.childrenByMissionId.get(task.chatId)
+                const missionChildren = missionRollup?.children ?? []
+                const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
                 const selected = props.activeCanvasId === `task:${task.chatId}`
                 const projName = basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
                 const canArchive = isTaskMerged(task) || prClosedUnmerged || recycleStalled
                 return (
-                  <div
-                    key={task.chatId}
+                  <div key={task.chatId}>
+                    <div
                     role="button"
                     tabIndex={0}
                     aria-pressed={selected}
@@ -455,10 +440,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         disabled?: boolean
                         run: () => void
                       }
-                      const enterTask = (): void =>
-                        task.deviceId !== undefined
-                          ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
-                          : props.onEnterTask(task.chatId, task.projectPath)
+                      const enterTask = (): void => callTaskTarget(props.onEnterTask, task)
+                      const archiveTask = (): void => callTaskTarget(props.onArchiveTask, task)
                       const quickReply = (): void => {
                         props.onQuickReplyTask?.({
                           replyToSeq: conf?.reportSeq ?? 1,
@@ -474,10 +457,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           },
                           ...(conf !== undefined ? { confirmationId: conf.id } : {}),
                         })
-                      }
-                      const archiveTask = (): void => {
-                        if (task.deviceId !== undefined) props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
-                        else props.onArchiveTask?.(task.chatId, task.projectPath)
                       }
 
                       const actions: TaskAction[] = []
@@ -503,6 +482,24 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       const isMenuOpen = openMenuChatId === task.chatId
                       return (
                         <div className={styles.rowActs} data-testid={`host-control-task-acts-${task.chatId}`}>
+                          {missionChildren.length > 0 ? (
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
+                              aria-expanded={missionExpanded}
+                              data-testid={`host-mission-toggle-${task.chatId}`}
+                              title={missionExpanded ? '收起阶段子任务' : '展开阶段子任务'}
+                              onClick={event => {
+                                event.stopPropagation()
+                                setExpandedMissions(prev => ({
+                                  ...prev,
+                                  [task.chatId]: !missionExpanded,
+                                }))
+                              }}
+                            >
+                              {missionExpanded ? '▾' : '▸'} {missionChildren.length} 阶段
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className={primary.btnClass}
@@ -564,6 +561,19 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </div>
                       )
                     })()}
+                    </div>
+                    {missionExpanded ? (
+                      <HostMissionChildrenList
+                        missionChatId={task.chatId}
+                        childrenTasks={missionChildren}
+                        activeCanvasId={props.activeCanvasId}
+                        confirmationByChat={confirmationByChat}
+                        decisionKeyByChat={decisionKeyByChat}
+                        onPreviewTask={props.onPreviewTask}
+                        onFocusDecision={props.onFocusDecision}
+                        onEnterTask={props.onEnterTask}
+                      />
+                    ) : null}
                   </div>
                 )
               })}
@@ -593,32 +603,21 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     style={{ cursor: 'pointer' }}
                     onClick={() => props.onInspectProposal?.(prop.id)}
                     onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        props.onInspectProposal?.(prop.id)
-                      }
+                      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onInspectProposal?.(prop.id) }
                     }}
                   >
                     <div className={styles.rowTop}>
-                      <span className={styles.rowTitle} title={prop.title}>
-                        {prop.title}
-                      </span>
+                      <span className={styles.rowTitle} title={prop.title}>{prop.title}</span>
                       <span className={styles.pill}>{prop.severity}</span>
                     </div>
                     <div className={styles.rowMeta}>
-                      <span className={styles.pill}>
-                        {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}
-                      </span>
+                      <span className={styles.pill}>{prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}</span>
                       <ProposalTrustMeta proposal={prop} compact />
                       {(prop.stagingDrafts?.some(d => d.status === 'staged') ?? false) ? (
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>
-                          {prop.stagingDrafts!.filter(d => d.status === 'staged').length} 条草稿
-                        </span>
+                        <span className={`${styles.pill} ${styles.pillWarn}`}>{prop.stagingDrafts!.filter(d => d.status === 'staged').length} 条草稿</span>
                       ) : null}
                       <span>{prop.category}</span>
-                      {prop.affectedFiles.length > 0 ? (
-                        <span>· {prop.affectedFiles.length} 个文件</span>
-                      ) : null}
+                      {prop.affectedFiles.length > 0 ? <span>· {prop.affectedFiles.length} 个文件</span> : null}
                     </div>
                   </div>
                 ))}

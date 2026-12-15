@@ -12,7 +12,7 @@ import { taskTriggerOriginSchema } from './scmStatus.js'
 import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
 import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
 import { hostAgentDeviceOverviewSchema, taskOrchestratorRefSchema } from './hostAgentShared.js'
-import { missionProgressSchema, taskKindSchema } from './mission.js'
+import { isMissionProgressRunning, missionProgressSchema, taskKindSchema } from './mission.js'
 import { taskTriggerRecordSchema } from './taskTrigger.js'
 import {
   taskDeliveryModeSchema,
@@ -121,24 +121,20 @@ export const hostAgentTaskDigestSchema = z
 
 export type HostAgentTaskDigest = z.infer<typeof hostAgentTaskDigestSchema>
 
-/** 判定托管任务摘要当前是否处于非阻塞的活跃运行态（主 Turn 运行中或存在活跃子代理/后台任务）。 */
+/** 判定托管任务摘要当前是否处于非阻塞的活跃运行态（主 Turn / 子代理 / 后台任务 / 运行中的 Mission）。 */
 export function isHostAgentTaskRunning(
-  task: Pick<HostAgentTaskDigest, 'turnState' | 'blockedKind' | 'runningSubagents' | 'runningBgTasks'>,
+  task: Pick<HostAgentTaskDigest, 'turnState' | 'blockedKind' | 'runningSubagents' | 'runningBgTasks' | 'taskKind' | 'missionProgress'>,
 ): boolean {
   if (task.blockedKind !== undefined) return false
-  return (
-    task.turnState === 'running' ||
-    (task.runningSubagents ?? 0) > 0 ||
-    (task.runningBgTasks ?? 0) > 0
-  )
+  if (task.taskKind === 'orchestrator' || task.missionProgress !== undefined) {
+    return isMissionProgressRunning(task.missionProgress)
+  }
+  return task.turnState === 'running' || (task.runningSubagents ?? 0) > 0 || (task.runningBgTasks ?? 0) > 0
 }
 
 /** 统计状态板活跃任务中当前处于非阻塞运行态的任务数。 */
 export function countRunningHostAgentTasks(
-  tasks: readonly Pick<
-    HostAgentTaskDigest,
-    'turnState' | 'blockedKind' | 'runningSubagents' | 'runningBgTasks'
-  >[],
+  tasks: readonly Pick<HostAgentTaskDigest, 'turnState' | 'blockedKind' | 'runningSubagents' | 'runningBgTasks' | 'taskKind' | 'missionProgress'>[],
 ): number {
   let count = 0
   for (const task of tasks) {

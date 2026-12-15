@@ -53,8 +53,44 @@ export function taskBackgroundDetail(t: HostAgentTaskDigest): string | undefined
   return parts.length > 0 ? `${parts.join(' · ')}运行中` : undefined
 }
 
-/** 是否已合并（远端 PR 已合并或本地 Git 已合入）。 */
+/** 判断是否为 L2 编排型 Mission 任务。 */
+export function isMissionDigest(
+  t: Pick<HostAgentTaskDigest, 'taskKind' | 'missionProgress'>,
+): boolean {
+  return t.taskKind === 'orchestrator' || t.missionProgress !== undefined
+}
+
+/** 判定 Mission 是否处于暂停、待决策或含失败阶段（需人工介入）。 */
+export function isMissionPausedOrFailed(
+  t: Pick<HostAgentTaskDigest, 'taskKind' | 'missionProgress'>,
+): boolean {
+  if (!isMissionDigest(t) || t.missionProgress === undefined) return false
+  return (
+    t.missionProgress.phase === 'paused' ||
+    t.missionProgress.phase === 'waiting_decision' ||
+    (t.missionProgress.failedStages ?? 0) > 0
+  )
+}
+
+/** 判定 Mission 是否处于自动推进运行态。 */
+export function isMissionRunning(
+  t: Pick<HostAgentTaskDigest, 'taskKind' | 'missionProgress'>,
+): boolean {
+  if (!isMissionDigest(t) || t.missionProgress === undefined) return false
+  if (isMissionPausedOrFailed(t)) return false
+  if (t.missionProgress.phase === 'completed' || t.missionProgress.phase === 'cancelled') {
+    return false
+  }
+  return (
+    t.missionProgress.phase === 'running' ||
+    t.missionProgress.phase === 'waiting_trigger' ||
+    (t.missionProgress.runningStages ?? 0) > 0
+  )
+}
+
+/** 是否已合并（远端 PR 已合并、本地 Git 已合入，或 Mission 已完成可回收）。 */
 export function isTaskMerged(t: HostAgentTaskDigest): boolean {
+  if (isMissionDigest(t) && t.missionProgress?.phase === 'completed') return true
   return t.prState === 'merged' || t.mergedLocally === true
 }
 
@@ -146,6 +182,13 @@ export function taskPrimaryStatus(
   hasPendingConf: boolean,
 ): HostTaskPrimaryStatus {
   if (t.blockedKind !== undefined) return 'blocked'
+  if (isMissionDigest(t)) {
+    if (isMissionPausedOrFailed(t)) return 'unconfirmed'
+    if (isMissionRunning(t)) return 'running'
+    if (hasPendingConf) return 'unconfirmed'
+    if (t.missionProgress?.phase === 'completed') return 'merged'
+    return 'idle'
+  }
   if (t.turnState === 'running') return 'running'
   if (taskBackgroundCount(t) > 0) return 'subrunning'
   if (isTaskAutoMerging(t)) return 'auto_merging'
@@ -160,6 +203,23 @@ export function primaryBadgeLabel(
   status: HostTaskPrimaryStatus,
   conf?: HostAgentTaskConfirmation,
 ): string {
+  if (isMissionDigest(t)) {
+    switch (status) {
+      case 'blocked':
+        return t.blockedKind === 'approval' ? '阶段待审批' : '阶段待作答'
+      case 'unconfirmed':
+        if ((t.missionProgress?.failedStages ?? 0) > 0) return '阶段失败'
+        if (t.missionProgress?.phase === 'paused') return '已暂停'
+        if (t.missionProgress?.phase === 'waiting_decision') return '待决策'
+        return conf !== undefined ? CONF_LABEL[conf.category] : '待处理'
+      case 'running':
+        return '推进中'
+      case 'merged':
+        return '已完成'
+      default:
+        return t.missionProgress?.phase === 'planning' ? '规划中' : '空闲'
+    }
+  }
   switch (status) {
     case 'blocked':
       return t.blockedKind === 'approval' ? '待审批' : '待作答'
@@ -192,14 +252,15 @@ export function secondaryConfirmationBadgeOf(
   return CONF_LABEL[conf.category]
 }
 
-/** 判定任务是否需要关注（阻塞待决策或挂有未消解待确认）。 */
+/** 判定任务是否需要关注（阻塞待决策、挂有未消解待确认，或 Mission 处于暂停/失败阶段）。 */
 export function taskNeedsAttention(t: HostAgentTaskDigest, hasPendingConf: boolean): boolean {
-  return t.blockedKind !== undefined || hasPendingConf
+  return t.blockedKind !== undefined || hasPendingConf || isMissionPausedOrFailed(t)
 }
 
-/** 判定任务是否处于活跃执行态（主 Turn 运行中、后台子任务运行中或 PR 自动合并中；阻塞态除外）。 */
+/** 判定任务是否处于活跃执行态（主 Turn / 后台子任务 / PR 自动合并 / 运行中的 Mission；阻塞态除外）。 */
 export function isTaskRunning(t: HostAgentTaskDigest): boolean {
   if (t.blockedKind !== undefined) return false
+  if (isMissionDigest(t)) return isMissionRunning(t)
   return t.turnState === 'running' || taskBackgroundCount(t) > 0 || isTaskAutoMerging(t)
 }
 
@@ -267,4 +328,78 @@ export function countHostTasks(
     if (isTaskMerged(t)) merged += 1
   }
   return { attention, running, merged, total: tasks.length }
+}
+
+export interface MissionChildrenRollup {
+  children: HostAgentTaskDigest[]
+  blockedChild?: HostAgentTaskDigest
+  runningCount: number
+  attentionCount: number
+}
+
+export interface GroupedHostTasks {
+  topLevelTasks: HostAgentTaskDigest[]
+  childrenByMissionId: ReadonlyMap<string, MissionChildrenRollup>
+}
+
+/**
+ * 将归属同列表内 Mission 的阶段子任务（`orchestrator.parentTaskId`）收拢到所属 Mission 下，
+ * 并将子阶段的阻塞态聚合上浮至父 Mission 摘要，避免顶层重复展示与重复计数。
+ */
+export function groupMissionTasks(
+  tasks: readonly HostAgentTaskDigest[],
+  hasPendingConfOf: (chatId: string) => boolean,
+): GroupedHostTasks {
+  const missionIds = new Set<string>()
+  for (const t of tasks) {
+    if (isMissionDigest(t)) missionIds.add(t.chatId)
+  }
+  if (missionIds.size === 0) {
+    return { topLevelTasks: [...tasks], childrenByMissionId: new Map() }
+  }
+  const childrenMap = new Map<string, HostAgentTaskDigest[]>()
+  const rawTop: HostAgentTaskDigest[] = []
+  for (const t of tasks) {
+    const parentId = t.orchestrator?.parentTaskId
+    if (parentId !== undefined && parentId !== t.chatId && missionIds.has(parentId)) {
+      const bucket = childrenMap.get(parentId)
+      if (bucket !== undefined) bucket.push(t)
+      else childrenMap.set(parentId, [t])
+    } else {
+      rawTop.push(t)
+    }
+  }
+  const rollupMap = new Map<string, MissionChildrenRollup>()
+  const topLevelTasks = rawTop.map(t => {
+    const children = childrenMap.get(t.chatId)
+    if (children === undefined || children.length === 0) return t
+    let blockedChild: HostAgentTaskDigest | undefined
+    let runningCount = 0
+    let attentionCount = 0
+    for (const child of children) {
+      const childConf = hasPendingConfOf(child.chatId)
+      if (child.blockedKind !== undefined || childConf) {
+        attentionCount += 1
+        if (blockedChild === undefined || (blockedChild.blockedKind === undefined && child.blockedKind !== undefined)) {
+          blockedChild = child
+        }
+      }
+      if (isTaskRunning(child)) runningCount += 1
+    }
+    rollupMap.set(t.chatId, {
+      children,
+      ...(blockedChild !== undefined ? { blockedChild } : {}),
+      runningCount,
+      attentionCount,
+    })
+    if (blockedChild?.blockedKind !== undefined && t.blockedKind === undefined) {
+      return {
+        ...t,
+        blockedKind: blockedChild.blockedKind,
+        blockedSummary: `阶段「${blockedChild.title}」：${blockedChild.blockedSummary ?? (blockedChild.blockedKind === 'approval' ? '等待审批' : '等待回答')}`,
+      }
+    }
+    return t
+  })
+  return { topLevelTasks, childrenByMissionId: rollupMap }
 }

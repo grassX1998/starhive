@@ -387,7 +387,12 @@ export function SidebarTaskQueue({
               onClick={() => toggleSubtasks(parentKey)}
             >
               <Icon name="chev" className={`chev${subtasksExpanded ? ' open' : ''}`} />
-              <span className="tq-sub-toggle-lbl">{visibleSubtasks.length} 子任务</span>
+              <span className="tq-sub-toggle-lbl">
+                {visibleSubtasks.length}{' '}
+                {chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
+                  ? '阶段'
+                  : '子任务'}
+              </span>
               {activeSubAttention > 0 ? (
                 <span className="tq-pill wait">{activeSubAttention} 待处理</span>
               ) : null}
