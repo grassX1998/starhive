@@ -7,6 +7,8 @@ import {
   type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
   type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
   type TaskTriggerRecord,
+  type TaskTriggerRunRecord,
+  type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 import { useMemo, type ReactNode } from 'react'
 
@@ -64,7 +66,10 @@ export interface BotWorkspaceRightPaneProps {
   crons: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
   triggers?: readonly TaskTriggerRecord[]
+  triggerRecentRuns?: readonly TaskTriggerRunRecord[]
+  triggerTaskMeta?: Readonly<Record<string, TaskTriggerTaskMeta>>
   onCancelTrigger?: (triggerId: string) => Promise<boolean>
+  onCancelTriggersBatch?: (triggerIds: readonly string[], reason?: string) => Promise<boolean>
   canvasTab?: BotRightCanvasTab
   onCanvasTabChange?: (tab: BotRightCanvasTab) => void
   onToast?: (message: string) => void
@@ -261,7 +266,9 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   <>
                     <TaskTriggerCompactBanner
                       triggers={triggers}
+                      {...(props.triggerRecentRuns !== undefined ? { recentRuns: props.triggerRecentRuns } : {})}
                       taskTitles={triggerTaskTitles}
+                      {...(props.triggerTaskMeta !== undefined ? { taskMeta: props.triggerTaskMeta } : {})}
                       disabled={hostOffline || props.busyAction}
                       {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
                       onOpenTask={handleOpenTaskById}
@@ -302,10 +309,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                   />
                   <TaskTriggerPanelCard
                     triggers={triggers}
+                    {...(props.triggerRecentRuns !== undefined ? { recentRuns: props.triggerRecentRuns } : {})}
                     taskTitles={triggerTaskTitles}
+                    {...(props.triggerTaskMeta !== undefined ? { taskMeta: props.triggerTaskMeta } : {})}
                     disabled={hostOffline || props.busyAction}
                     testId="bot-triggers-card"
                     {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
+                    {...(props.onCancelTriggersBatch !== undefined ? { onCancelBatch: props.onCancelTriggersBatch } : {})}
                     onOpenTask={handleOpenTaskById}
                   />
                 </div>

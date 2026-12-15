@@ -335,10 +335,20 @@ export const hostAgentTriggersListBodySchema = z
     limit: z.number().int().min(1).max(200).optional(),
   })
   .strict()
+export const taskTriggerTaskMetaSchema = z
+  .object({
+    title: nonEmptyStringSchema.max(200),
+    projectName: nonEmptyStringSchema.max(128).optional(),
+    archived: z.boolean().optional(),
+  })
+  .strict()
+export type TaskTriggerTaskMeta = z.infer<typeof taskTriggerTaskMetaSchema>
+
 export const hostAgentTriggersListResponseSchema = z
   .object({
     triggers: z.array(taskTriggerRecordSchema).max(200),
     recentRuns: z.array(taskTriggerRunRecordSchema).max(200),
+    taskMeta: z.record(nonEmptyStringSchema.max(128), taskTriggerTaskMetaSchema).optional(),
   })
   .strict()
 export type HostAgentTriggersListResponse = z.infer<typeof hostAgentTriggersListResponseSchema>

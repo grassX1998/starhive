@@ -11,6 +11,7 @@ import {
   type HostProposal,
   type TaskTriggerRecord,
   type TaskTriggerRunRecord,
+  type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
@@ -55,6 +56,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
   const [triggers, setTriggers] = useState<TaskTriggerRecord[]>([])
   const [triggerRecentRuns, setTriggerRecentRuns] = useState<TaskTriggerRunRecord[]>([])
+  const [triggerTaskMeta, setTriggerTaskMeta] = useState<Record<string, TaskTriggerTaskMeta>>({})
   const [triggersLoaded, setTriggersLoaded] = useState(false)
   const [memoryDraft, setMemoryDraft] = useState('')
   const [projectMemories, setProjectMemories] = useState<Record<string, string>>({})
@@ -110,7 +112,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setLoadingOlder(false)
     setLoading(false)
     setProposals(cached?.proposals ?? []); setCrons(cached?.crons ?? []); setRecentRuns(cached?.recentRuns ?? [])
-    setTriggers(cached?.triggers ?? []); setTriggerRecentRuns(cached?.triggerRecentRuns ?? []); setTriggersLoaded(cached?.triggers !== undefined)
+    setTriggers(cached?.triggers ?? []); setTriggerRecentRuns(cached?.triggerRecentRuns ?? []); setTriggerTaskMeta(cached?.triggerTaskMeta ?? {}); setTriggersLoaded(cached?.triggers !== undefined)
     setMemoryDraft(cached?.memoryDraft ?? ''); setProjectMemories(cached?.projectMemories ?? {})
     setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
     queueEventSeqRef.current = 0; setQueue(cached?.queue ?? []); setQueueSupported(cached?.queueSupported ?? false)
@@ -125,9 +127,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     if (summary === null && entries.length === 0) return
     writeCachedHostAgent(connection, scopeKey, {
       summary, board, models, entries, hasMore, proposals, crons, recentRuns,
-      triggers, triggerRecentRuns, memoryDraft, projectMemories, queue, queueSupported,
+      triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
     })
-  }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, triggers, triggerRecentRuns, memoryDraft, projectMemories, queue, queueSupported])
+  }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
   // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅，防止订阅泄漏
   useEffect(() => {
@@ -205,6 +207,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
           setTriggers(triggerRes.triggers)
           setTriggerRecentRuns(Array.isArray(triggerRes.recentRuns) ? triggerRes.recentRuns : [])
+          setTriggerTaskMeta(triggerRes.taskMeta ?? {})
           setTriggersLoaded(true)
         }
         if (opts.clearStream || subRes.summary.turnState !== 'running') {
@@ -569,26 +572,32 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     [connection, deviceId, onToast],
   )
 
-  const cancelTrigger = useCallback(
-    async (triggerId: string, reason?: string): Promise<boolean> => {
-      if (!connection?.hostAgent?.cancelTrigger || !deviceId) return false
+  const cancelTriggersBatch = useCallback(
+    async (triggerIds: readonly string[], reason?: string): Promise<boolean> => {
+      if (!connection?.hostAgent?.cancelTrigger || !deviceId || triggerIds.length === 0) return false
+      const toastMsg = triggerIds.length > 1 ? `已取消 ${triggerIds.length} 条触发器` : '已取消触发器'
       return runAction(async isStillCurrent => {
-        const res = await connection.hostAgent.cancelTrigger(deviceId, {
-          scope: scopeRef.current,
-          triggerId,
-          ...(reason !== undefined ? { reason } : {}),
-        })
-        if (!isStillCurrent()) return
-        if (res.cancelledIds.length > 0) {
-          setTriggers(prev => {
-            const next = applyCancelledTriggers(prev, res.cancelledIds, reason)
-            setBoard(cur => (cur ? { ...cur, activeTriggersCount: countActiveTriggers(next) } : cur))
-            return next
+        const cancelledIds: string[] = []
+        for (const triggerId of triggerIds) {
+          const res = await connection.hostAgent.cancelTrigger(deviceId, {
+            scope: scopeRef.current, triggerId, ...(reason !== undefined ? { reason } : {}),
           })
+          cancelledIds.push(...res.cancelledIds)
         }
-      }, '已取消触发器')
+        if (!isStillCurrent() || cancelledIds.length === 0) return
+        setTriggers(prev => {
+          const next = applyCancelledTriggers(prev, cancelledIds, reason)
+          setBoard(cur => (cur ? { ...cur, activeTriggersCount: countActiveTriggers(next) } : cur))
+          return next
+        })
+      }, toastMsg)
     },
     [connection, deviceId, runAction],
+  )
+
+  const cancelTrigger = useCallback(
+    (triggerId: string, reason?: string): Promise<boolean> => cancelTriggersBatch([triggerId], reason),
+    [cancelTriggersBatch],
   )
 
   const activeTriggersCount = useMemo(
@@ -597,48 +606,16 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   )
 
   return {
-    scopeKey,
-    summary,
-    setSummary,
-    board,
-    models,
-    entries,
-    hasMore,
-    loadingOlder,
-    loadOlderHistory,
-    loadHistoryAround,
-    proposals,
-    crons,
-    recentRuns,
-    triggers,
-    triggerRecentRuns,
-    activeTriggersCount,
-    cancelTrigger,
-    memoryDraft,
-    setMemoryDraft,
-    projectMemories,
-    setProjectMemoryDraft,
-    dismissConfirmation,
-    streamingText,
-    streamingReasoning,
-    retryStatus,
-    liveTools,
-    queue,
-    setQueue,
-    queueSupported,
-    queueEdit,
-    loading,
-    busyAction,
-    aborting,
-    abortTurn,
-    retryingFailedTurn,
-    retryFailedTurnError,
-    retryFailedTurn,
-    errorMsg,
-    clearError: useCallback(() => setErrorMsg(null), []),
-    unsupported,
-    reloadAll,
-    runAction,
+    scopeKey, summary, setSummary, board, models, entries, hasMore, loadingOlder,
+    loadOlderHistory, loadHistoryAround, proposals, crons, recentRuns,
+    triggers, triggerRecentRuns, triggerTaskMeta, activeTriggersCount,
+    cancelTrigger, cancelTriggersBatch, memoryDraft, setMemoryDraft,
+    projectMemories, setProjectMemoryDraft, dismissConfirmation,
+    streamingText, streamingReasoning, retryStatus, liveTools,
+    queue, setQueue, queueSupported, queueEdit, loading, busyAction,
+    aborting, abortTurn, retryingFailedTurn, retryFailedTurnError, retryFailedTurn,
+    errorMsg, clearError: useCallback(() => setErrorMsg(null), []),
+    unsupported, reloadAll, runAction,
   }
 }
 
