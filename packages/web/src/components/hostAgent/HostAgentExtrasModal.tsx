@@ -43,6 +43,7 @@ export interface HostAgentExtrasModalProps {
     proposalId: string,
     options: { reason?: string; dismissPermanently: boolean },
   ) => Promise<void>
+  onAskHostAdvice?: (prefillText: string) => void
   onClose: () => void
 }
 
@@ -176,6 +177,7 @@ export function HostAgentExtrasModal(props: HostAgentExtrasModalProps): ReactNod
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
               onApprove={props.onApproveProposal}
               onReject={props.onRejectProposal}
+              {...(props.onAskHostAdvice !== undefined ? { onAskHostAdvice: props.onAskHostAdvice } : {})}
             />
           ) : null}
         </div>

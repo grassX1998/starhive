@@ -1017,13 +1017,13 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     )
     await waitFor(() => expect(screen.queryByTestId('bot-proposal-modal')).toBeNull())
 
-    // 4. 点击第二条提案并点击「驳回并忽略」 -> 调用 bot.rejectProposal 并关闭弹窗
+    // 4. 点击第二条提案并点击「驳回并永久忽略」 -> 调用 bot.rejectProposal 并关闭弹窗
     fireEvent.click(screen.getByTestId('host-proposal-card-prop-log-2'))
     const modal2 = await screen.findByTestId('bot-proposal-modal')
     fireEvent.change(within(modal2).getByLabelText('补充约束或驳回原因'), {
       target: { value: '审计合规要求保留 90 天' },
     })
-    fireEvent.click(within(modal2).getByRole('button', { name: '驳回并忽略' }))
+    fireEvent.click(within(modal2).getByRole('button', { name: '驳回并永久忽略' }))
     await waitFor(() =>
       expect(rejectProposal).toHaveBeenCalledWith('bot:scn_proxy', {
         proposalId: 'prop-log-2',

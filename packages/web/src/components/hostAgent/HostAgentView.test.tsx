@@ -1445,7 +1445,7 @@ describe('HostAgentView', () => {
     )
 
     await waitFor(() => expect(screen.getByTestId('proposal-card-prop-dev-fail')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
+    fireEvent.click(screen.getByRole('button', { name: '派发设备运维任务' }))
 
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('操作失败：模拟后端临时故障'))
     expect(screen.queryByRole('alert')).toBeNull()

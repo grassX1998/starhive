@@ -9,6 +9,7 @@ import { useState, type ReactNode } from 'react'
 import { basename, KIND_LABEL } from '../../copy'
 import { MarkdownView } from '../chat/MarkdownView'
 import styles from './HostWorkspace.module.css'
+import { buildProposalHostAdvicePrompt, proposalActionMode } from './proposalActionMode'
 import {
   ProposalStagingDrafts,
   ProposalTrustMeta,
@@ -33,6 +34,7 @@ export interface HostProposalDetailViewProps {
     proposalId: string,
     opts: { reason?: string; dismissPermanently: boolean },
   ) => Promise<boolean | void>
+  onAskHostAdvice?: (prefillText: string) => void
 }
 
 /**
@@ -65,6 +67,9 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
   }
   const engine = propEngines[prop.id] ?? prop.suggestedEngine ?? DEFAULT_ENGINE
   const busy = props.disabled || busyId === prop.id
+  const actionMode = proposalActionMode(prop)
+  const isUpsertFlow = prop.applyAction === 'upsert_flow'
+  const showEngineSelect = actionMode !== 'append_memory' && !isUpsertFlow
 
   return (
     <div
@@ -80,8 +85,12 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
             >
               {prop.status === 'pending' ? '待审提案' : prop.status}
             </span>
-            <span className={styles.pill}>
-              {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备全局'}
+            <span className={styles.pill} data-testid={`proposal-scope-badge-${prop.id}`}>
+              {prop.scope.kind === 'project'
+                ? basename(prop.scope.projectPath)
+                : actionMode === 'device_task'
+                  ? '设备级'
+                  : '设备全局'}
             </span>
             <span className={styles.pill}>{prop.severity}</span>
             <span className={styles.pill}>{prop.category}</span>
@@ -143,18 +152,18 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
       {prop.status === 'pending' ? (
         <div className={styles.actionDock}>
           <div style={{ fontSize: 12, fontWeight: 600 }}>
-            {prop.applyAction === 'append_memory'
+            {actionMode === 'append_memory'
               ? '确认采纳并写入记忆'
-              : prop.applyAction === 'upsert_flow'
+              : isUpsertFlow
                 ? '确认采纳并创建自动化流程'
                 : prop.scope.kind !== 'project' && draftState.selectedIds.size > 0
                   ? `确认并执行 ${draftState.selectedIds.size} 条公开写回草稿`
-                  : prop.scope.kind === 'device'
-                    ? '拍板派发设备级隔离 Worktree 任务'
+                  : actionMode === 'device_task'
+                    ? '拍板派发设备运维任务'
                     : '拍板派发隔离 Worktree 任务'}
           </div>
           <div className={styles.actionRow}>
-            {prop.applyAction !== 'append_memory' && prop.applyAction !== 'upsert_flow' ? (
+            {showEngineSelect ? (
               <select
                 aria-label="选择执行引擎"
                 className={styles.selectSm}
@@ -196,8 +205,18 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
                 }
               }}
             >
-              驳回并忽略
+              驳回并永久忽略
             </button>
+            {actionMode === 'device_task' && props.onAskHostAdvice !== undefined ? (
+              <button
+                type="button"
+                className={styles.btn}
+                disabled={busy}
+                onClick={() => props.onAskHostAdvice?.(buildProposalHostAdvicePrompt(prop))}
+              >
+                转交 Host 诊断
+              </button>
+            ) : null}
             <button
               type="button"
               className={`${styles.btn} ${styles.btnPri}`}
@@ -208,7 +227,7 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
                   const userNote = propNotes[prop.id]?.trim()
                   const draftPayload = draftState.buildApproveDraftPayload()
                   await props.onApproveProposal(prop.id, {
-                    ...(prop.applyAction !== 'append_memory' ? { engine } : {}),
+                    ...(showEngineSelect ? { engine } : {}),
                     ...(userNote ? { userNote } : {}),
                     ...draftPayload,
                   })
@@ -218,14 +237,16 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
               }}
             >
               {draftState.selectedIds.size > 0
-                ? prop.scope.kind !== 'project' && prop.applyAction !== 'append_memory'
+                ? prop.scope.kind !== 'project' && actionMode !== 'append_memory'
                   ? `确认写回（${draftState.selectedIds.size} 条草稿）`
                   : `确认派发并写回（${draftState.selectedIds.size}）`
-                : prop.applyAction === 'append_memory'
+                : actionMode === 'append_memory'
                   ? '确认写入记忆'
-                  : prop.applyAction === 'upsert_flow'
+                  : isUpsertFlow
                     ? '一键创建流程'
-                    : '确认派发执行'}
+                    : actionMode === 'device_task'
+                      ? '派发设备运维任务'
+                      : '确认派发执行'}
             </button>
           </div>
         </div>

@@ -59,6 +59,7 @@ export interface HostWorkspaceRightPaneProps {
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
+  onAskHostAdvice?: (prefillText: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
@@ -454,6 +455,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
               : {})}
             {...(props.onQuickReplyTask !== undefined
               ? { onQuickReplyTask: props.onQuickReplyTask }
+              : {})}
+            {...(props.onAskHostAdvice !== undefined
+              ? { onAskHostAdvice: props.onAskHostAdvice }
               : {})}
             onEnterTask={props.onEnterTask}
             {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
