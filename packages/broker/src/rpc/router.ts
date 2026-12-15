@@ -525,7 +525,7 @@ export async function dispatchBrokerRequest(
         assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
         return ctx.chat.dispatch(frame.op, frame.body)
       }
-      if (frame.op === 'mission.create' || frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control') {
+      if (frame.op === 'mission.create' || frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control' || frame.op === 'mission.updateStages') {
         if (!ctx.missionService) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mission service`)
         return dispatchMissionRpc(ctx.missionService, frame.op, frame.body)
       }

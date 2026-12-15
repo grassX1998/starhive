@@ -56,11 +56,13 @@ export interface MissionRunnerNotification {
   kind: 'mission_paused' | 'mission_completed' | 'mission_cancelled' | 'stage_dispatched'
   missionChatId: string
   ownerBotId?: string
+  ownerPlanChatId?: string
   stageId?: string
   stageChatId?: string
   reason?: string
   summary: string
   progress: MissionProgress
+  ledger?: MissionLedger
   at: string
 }
 

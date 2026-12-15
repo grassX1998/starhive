@@ -247,6 +247,72 @@ const PLAN_MISSION_TOOLS = [
     },
   },
   {
+    name: 'update_mission_stages',
+    description:
+      '动态修订当前 Plan Task 绑定的 Mission 阶段拓扑（仅允许在 planning / paused 态修改 pending / failed 阶段或增删未执行阶段，严禁篡改已运行/已合并阶段）。',
+    inputSchema: {
+      type: 'object',
+      required: ['stages'],
+      properties: {
+        missionChatId: { type: 'string', description: '可选：目标 Mission ID（默认取当前绑定 Mission，不匹配将越权拒绝）' },
+        reason: { type: 'string', description: '本次改图原因说明' },
+        stages: {
+          type: 'array',
+          description: '完整目标 DAG 阶段数组（1..32 项；所有非 pending/failed 阶段必须原样保留）',
+          items: {
+            type: 'object',
+            required: ['id', 'title', 'prompt', 'projectPath'],
+            properties: {
+              id: { type: 'string' },
+              title: { type: 'string' },
+              description: { type: 'string' },
+              prompt: { type: 'string' },
+              projectPath: { type: 'string' },
+              dependsOn: { type: 'array', items: { type: 'string' } },
+              advanceOn: { type: 'string', enum: ['pr_merged', 'completed'] },
+              deliveryOverride: { type: 'object' },
+              baseRef: { type: 'string' },
+              branch: { type: 'string' },
+              engine: { type: 'string' },
+              model: { type: 'string' },
+              workspaceMode: { type: 'string', enum: ['auto', 'worktree', 'inplace', 'copy'] },
+              deviceId: { type: 'string' },
+            },
+          },
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'control_mission',
+    description:
+      '对当前 Plan Task 绑定的 Mission 执行受控监护操作（支持 pause / resume[仅 paused 态] / skip_stage[仅 paused 态] / escalate[向 HostAgent 上报需人工决策]；严禁 start 或 cancel）。',
+    inputSchema: {
+      type: 'object',
+      required: ['action'],
+      properties: {
+        missionChatId: { type: 'string', description: '可选：目标 Mission ID（默认取当前绑定 Mission，不匹配将越权拒绝）' },
+        action: {
+          type: 'string',
+          enum: ['pause', 'resume', 'skip_stage', 'escalate'],
+          description: '受控控制动作',
+        },
+        reason: { type: 'string', description: '暂停/跳过/上报人工决策的原因说明（escalate 必填）' },
+        stageId: { type: 'string', description: 'skip_stage 必填；resume / escalate 可选指定阶段 ID' },
+        retryFailedStages: {
+          type: 'boolean',
+          description: 'resume 时是否重置并重试失败阶段（默认 true）',
+        },
+        recommendation: {
+          type: 'string',
+          description: 'escalate 时附带的建议方案（如建议跳过/取消/修改高危路径）',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'request_workspace_promotion',
     description:
       '向用户发送工作区晋升确认卡（申请 inplace → worktree/copy；仅弹确认卡，不经用户确认绝不创建分支或解除只读）。',

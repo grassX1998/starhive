@@ -22,6 +22,7 @@ import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { MissionAutoRecycler } from './missionAutoRecycle.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
+import { routeMissionNotification } from './ownerPlanNotify.js'
 
 export interface CreateBrokerMissionRunnerInput {
   brokerRoot: string
@@ -204,25 +205,44 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
     },
     notifyMissionEvent: ev => {
-      if (ev.kind === 'stage_dispatched') return
-      const botMgr = input.getBotManager()
-      const host =
-        ev.ownerBotId !== undefined && botMgr !== null
-          ? (() => {
-              try {
-                return botMgr.getOrCreateRuntime(ev.ownerBotId)
-              } catch {
-                return input.getHostAgent()
-              }
-            })()
-          : input.getHostAgent()
-      host?.publishControlEvent({
-        scope: DEVICE_HOST_SCOPE,
-        source: 'trigger.fired',
-        summary: ev.summary,
-        dedupeKey: `mission:${ev.missionChatId}:${ev.kind}:${ev.stageId ?? 'all'}:${ev.at}`,
-        chatId: ev.stageChatId ?? ev.missionChatId,
-        at: ev.at,
+      const resolveHost = (ownerBotId?: string): HostAgentManager | null => {
+        const botMgr = input.getBotManager()
+        if (ownerBotId !== undefined && botMgr !== null) {
+          try {
+            return botMgr.getOrCreateRuntime(ownerBotId)
+          } catch {
+            return input.getHostAgent()
+          }
+        }
+        return input.getHostAgent()
+      }
+      void routeMissionNotification(ev, {
+        brokerRoot: input.brokerRoot,
+        deliverToOwnerPlan: async (planChatId, text) => {
+          const chat = input.getChat()
+          if (chat === null) return false
+          await chat.dispatch('chat.send', {
+            chatId: planChatId,
+            clientMessageId: `mission-notice-${randomUUID().slice(0, 12)}`,
+            text,
+            delivery: 'queue',
+            clientProto: 3,
+          })
+          return true
+        },
+        deliverToHostAgent: payload => {
+          resolveHost(payload.ownerBotId)?.publishControlEvent({
+            scope: DEVICE_HOST_SCOPE,
+            source: 'trigger.fired',
+            summary: payload.summary,
+            dedupeKey: payload.dedupeKey,
+            chatId: payload.chatId,
+            at: payload.at,
+          })
+        },
+        logger: input.logger,
+      }).catch(err => {
+        input.logger.warn(`routeMissionNotification failed (${ev.missionChatId}): ${String(err)}`)
       })
     },
     onMissionUpdated: missionChatId => {
@@ -269,6 +289,27 @@ export function createBrokerMissionService(
     ...(input.onPlanRecyclePolicyChanged !== undefined
       ? { onPlanRecyclePolicyChanged: input.onPlanRecyclePolicyChanged }
       : {}),
+    onPlanDecisionEscalated: payload => {
+      const botMgr = input.getBotManager()
+      const host =
+        payload.ownerBotId !== undefined && botMgr !== null
+          ? (() => {
+              try {
+                return botMgr.getOrCreateRuntime(payload.ownerBotId)
+              } catch {
+                return input.getHostAgent()
+              }
+            })()
+          : input.getHostAgent()
+      host?.publishControlEvent({
+        scope: DEVICE_HOST_SCOPE,
+        source: 'trigger.fired',
+        summary: payload.summary,
+        dedupeKey: `mission:${payload.missionChatId}:plan_escalate:${payload.stageId ?? 'all'}:${payload.at}`,
+        chatId: payload.missionChatId,
+        at: payload.at,
+      })
+    },
     listRelatedTriggers: chatIds => {
       const triggersById = new Map<string, import('@starhive/protocol').TaskTriggerRecord>()
       const engine = input.getHostAgent()?.triggers

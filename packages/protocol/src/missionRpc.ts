@@ -135,3 +135,27 @@ export const missionCreateResponseSchema = z
   .strict()
 
 export type MissionCreateResponse = z.infer<typeof missionCreateResponseSchema>
+
+/** 受控更新多阶段 Mission DAG（仅允许在 planning / paused 态修改 pending / failed 阶段，严禁篡改已运行/已合并阶段）。 */
+export const missionUpdateStagesBodySchema = z
+  .object({
+    chatId: opaqueIdSchema,
+    stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
+    reason: z.string().max(1000).optional(),
+  })
+  .strict()
+
+export type MissionUpdateStagesBody = z.infer<typeof missionUpdateStagesBodySchema>
+
+export const missionUpdateStagesResponseSchema = z
+  .object({
+    chatId: opaqueIdSchema,
+    ledger: missionLedgerSchema,
+    progress: missionProgressSchema,
+    updatedStageIds: z.array(nonEmptyStringSchema.max(64)).max(MAX_MISSION_STAGES),
+    addedStageIds: z.array(nonEmptyStringSchema.max(64)).max(MAX_MISSION_STAGES),
+    removedStageIds: z.array(nonEmptyStringSchema.max(64)).max(MAX_MISSION_STAGES),
+  })
+  .strict()
+
+export type MissionUpdateStagesResponse = z.infer<typeof missionUpdateStagesResponseSchema>

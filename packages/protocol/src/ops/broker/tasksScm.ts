@@ -14,6 +14,8 @@ import {
   missionGetResponseSchema,
   missionListBodySchema,
   missionListResponseSchema,
+  missionUpdateStagesBodySchema,
+  missionUpdateStagesResponseSchema,
 } from '../../missionRpc.js'
 import {
   scmAccountDeleteBodySchema,
@@ -319,5 +321,11 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: missionControlBodySchema,
     response: missionControlResponseSchema,
+  },
+  'mission.updateStages': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionUpdateStagesBodySchema,
+    response: missionUpdateStagesResponseSchema,
   },
 } as const
