@@ -127,6 +127,8 @@ export interface ChatMeta {
   recyclePolicy?: TaskRecyclePolicy
   /** 若当前 Plan Task 托管了长程 Mission，记录绑定的 Mission chatId。 */
   managedMissionId?: string
+  /** 若当前 Task 为 Mission Runner 派发的阶段子任务，记录所属 Mission chatId（物理禁止嵌套造 Mission）。 */
+  missionId?: string
 }
 
 export interface LoggedChatEvent {

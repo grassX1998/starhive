@@ -9,16 +9,10 @@ import {
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionStore.js'
 import { silentLogger, type Logger } from '../log.js'
-import {
-  areStageArtifactsEqual, buildCreateStageTaskInput, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail,
-} from './contextBuilder.js'
-import {
-  applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart,
-  applyStageDispatched, applyStageDone, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage,
-} from './ledgerTransitions.js'
-import {
-  buildStalledMissionPauseReason, decideStageAfterReconcile, extractReconcileSignal, extractSignalsFromRemoteStatus,
-} from './reconcile.js'
+import { areStageArtifactsEqual, buildCreateStageTaskInput, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
+import { applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart, applyStageDispatched, applyStageDone, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage } from './ledgerTransitions.js'
+import { buildStalledMissionPauseReason, decideStageAfterReconcile, extractReconcileSignal, extractSignalsFromRemoteStatus } from './reconcile.js'
+import { releasePlanTaskMissionLock } from './ownerPlanBinding.js'
 import type { MissionRunnerDeps, MissionRunnerNotification, MissionTaskSignal } from './types.js'
 
 interface StageBinding {
@@ -579,6 +573,9 @@ export class MissionRunner {
   ): Promise<MissionLedger> {
     const updated = await patchMissionLedger(this.deps.brokerRoot, missionChatId, updater)
     if (updated === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
+    if (updated.ownerPlanChatId !== undefined && (updated.phase === 'completed' || updated.phase === 'cancelled')) {
+      await releasePlanTaskMissionLock({ brokerRoot: this.deps.brokerRoot, planChatId: updated.ownerPlanChatId, missionChatId, nowIso: updated.updatedAt, ...(this.deps.onOwnerPlanRecycleReleased !== undefined ? { onRecyclePolicyChanged: this.deps.onOwnerPlanRecycleReleased } : {}) }).catch(() => undefined)
+    }
     this.deps.onMissionUpdated?.(missionChatId, updated); this.deps.autoRecycler?.onMissionUpdated(missionChatId, updated)
     return updated
   }

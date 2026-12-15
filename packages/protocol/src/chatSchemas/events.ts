@@ -441,6 +441,22 @@ export const chatWorkspacePromotedEventSchema = z
 
 export type ChatWorkspacePromotedEvent = z.infer<typeof chatWorkspacePromotedEventSchema>
 
+/** chat.v3：Plan Task 申请晋升工作区的交互确认卡事件（仅前端展示确认，绝不未授权写盘）。 */
+export const chatWorkspacePromotionRequestEventSchema = z
+  .object({
+    type: z.literal('workspace_promotion_req'),
+    requestId: opaqueIdSchema,
+    targetMode: z.enum(['worktree', 'copy']),
+    reason: z.string().min(1).max(2000),
+    baseRef: nonEmptyStringSchema.max(200).optional(),
+    branch: nonEmptyStringSchema.max(200).optional(),
+    suggestedMessage: z.string().max(2000).optional(),
+    requestedAt: timestampSchema,
+  })
+  .strict()
+
+export type ChatWorkspacePromotionRequestEvent = z.infer<typeof chatWorkspacePromotionRequestEventSchema>
+
 export const chatTurnStateEventSchema = z
   .object({
     type: z.literal('turn_state'),
@@ -599,6 +615,7 @@ export const chatEventSchemaV3 = z
     chatNoticeEventSchema,
     chatModelChangedEventSchema,
     chatWorkspacePromotedEventSchema,
+    chatWorkspacePromotionRequestEventSchema,
     chatSnapshotEventV3Schema,
   ])
   .superRefine((event, ctx) => {

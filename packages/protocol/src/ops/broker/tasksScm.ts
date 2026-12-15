@@ -8,6 +8,8 @@ import {
 import {
   missionControlBodySchema,
   missionControlResponseSchema,
+  missionCreateBodySchema,
+  missionCreateResponseSchema,
   missionGetBodySchema,
   missionGetResponseSchema,
   missionListBodySchema,
@@ -293,6 +295,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskReviewGetBodySchema,
     response: taskReviewGetResponseSchema,
+  },
+  'mission.create': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionCreateBodySchema,
+    response: missionCreateResponseSchema,
   },
   'mission.get': {
     kind: 'req',

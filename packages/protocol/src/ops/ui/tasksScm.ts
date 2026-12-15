@@ -9,6 +9,8 @@ import {
 import {
   missionControlBodySchema,
   missionControlResponseSchema,
+  missionCreateBodySchema,
+  missionCreateResponseSchema,
   missionGetBodySchema,
   missionGetResponseSchema,
   missionListBodySchema,
@@ -104,6 +106,7 @@ export const uiTaskRollbackBodySchema = withDeviceId(taskRollbackBodySchema)
 export const uiTaskApplyCopyBodySchema = withDeviceId(taskApplyCopyBodySchema)
 export const uiTaskReviewRunBodySchema = withDeviceId(taskReviewRunBodySchema)
 export const uiTaskReviewGetBodySchema = withDeviceId(taskReviewGetBodySchema)
+export const uiMissionCreateBodySchema = withDeviceId(missionCreateBodySchema)
 export const uiMissionGetBodySchema = withDeviceId(missionGetBodySchema)
 export const uiMissionListBodySchema = withDeviceId(missionListBodySchema)
 export const uiMissionControlBodySchema = withDeviceId(missionControlBodySchema)
@@ -275,6 +278,12 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskReviewGetBodySchema,
     response: taskReviewGetResponseSchema,
+  },
+  'mission.create': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiMissionCreateBodySchema,
+    response: missionCreateResponseSchema,
   },
   'mission.get': {
     kind: 'req',

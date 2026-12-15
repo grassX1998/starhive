@@ -484,6 +484,20 @@ export class BotManager {
     return bot
   }
 
+  /** 校验指定目标（设备 + 项目路径）是否在指定 Bot 的受限领地范围内。 */
+  assertBotTargetAllowed(botId: string, targetDeviceId: string, projectPath?: string): void {
+    const bot = this.deps.registry.getBot(botId)
+    if (bot === undefined || bot.archived === true) return
+    if (bot.scope?.enforceScope !== true) return
+    const tags = this.deps.registry.readTagsRecord()
+    if (!isTargetAllowedForBot(bot, { deviceId: targetDeviceId, ...(projectPath !== undefined ? { projectPath } : {}) }, tags)) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `权限拒绝：目标 (${targetDeviceId}${projectPath !== undefined ? `:${projectPath}` : ''}) 不在 Bot "${bot.name}" (${bot.id}) 领地范围内`,
+      )
+    }
+  }
+
   readBotMemory(botId: string): string {
     this.requireHostedBot(botId)
     const localIdx = this.memoryStore.readIndex({ kind: 'bot', botId })

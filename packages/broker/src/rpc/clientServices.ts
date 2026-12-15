@@ -489,8 +489,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
               STARHIVE_TASK_IPC: subtaskIpcRef.socketPath,
               STARHIVE_TASK_TOKEN: token,
             }
-            if (meta.parentTask !== undefined) {
-              env.STARHIVE_SUBTASK_PARENT = `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`
+            if (meta.parentTask !== undefined) env.STARHIVE_SUBTASK_PARENT = `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`
+            if (meta.kind === 'task') {
+              env.STARHIVE_TASK_INTENT = meta.taskIntent ?? 'execute'
+              if (meta.taskKind !== undefined) env.STARHIVE_TASK_KIND = meta.taskKind
+              if (meta.missionId !== undefined) env.STARHIVE_MISSION_ID = meta.missionId
             }
             return {
               env,
@@ -608,9 +611,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             dispatch: (op, body) => chat.dispatch(op, body),
             attachSubtaskLink: (parentChatId, link) => { if (chat.attachSubtaskLink === undefined) throw new Error('chat manager does not support attachSubtaskLink'); return chat.attachSubtaskLink(parentChatId, link) },
             updateSubtaskLinkSnapshot: (parentChatId, linkId, patch) => chat.updateSubtaskLinkSnapshot === undefined ? Promise.resolve() : chat.updateSubtaskLinkSnapshot(parentChatId, linkId, patch),
+            emitWorkspacePromotionRequest: (chatId, event) => { if (chat.appendAndEmitEvent === undefined) throw new Error('chat manager does not support appendAndEmitEvent'); return chat.appendAndEmitEvent(chatId, event) },
           },
           transport: clusterTransport,
           getTriggers: getSubtaskTriggers,
+          getMissionService: () => missionServiceRef,
           logger,
         })
   subtaskIpcRef = subtaskIpc
@@ -634,7 +639,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
   const hostAgent = hostBundle?.hostAgent ?? null, cron = hostBundle?.cron ?? null; hostAgentRef = hostAgent; const wsForBots = params.getWorkspace?.() ?? null
   botBundleRef = root !== null && wsForBots !== null ? createBrokerBotBundle({ root, selfDeviceId: credentials.deviceId, hostname: params.hostname ?? credentials.deviceId, homeDir: params.home, workspace: wsForBots, getChat: () => chatRef, git, getScm: () => scmRef, getDeliveryAutopilot: () => deliveryAutopilot, getMissionService: () => missionServiceRef, onTriggerTaskMonitorRepo: repo => taskMonitorRef?.triggerForRepo(repo), onTriggerTaskMonitorChat: chatId => taskMonitorRef?.triggerForChat(chatId), agentConfig, localProjects: params.localProjects ?? null, ...(sharedBoardCache !== undefined ? { sharedBoardCache } : {}), ...(params.getWorkspaceAgentConfig !== undefined ? { getWorkspaceAgentConfig: params.getWorkspaceAgentConfig } : {}), ...(params.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: params.onAgentConfigChanged } : {}), getDeviceHostAgent: () => hostAgentRef, getPeerPool: () => params.getMeshPeerPool?.() ?? null, ...(params.hostAgentRemote !== undefined ? { remote: params.hostAgentRemote } : {}), getProxyEnv: () => systemEngines?.proxyEnv() ?? Promise.resolve({}), ...(params.onFanoutBotEvent !== undefined ? { onFanoutBotEvent: params.onFanoutBotEvent } : {}), logger }) : null
   const botManager = botBundleRef?.manager ?? null; botManagerRef = botManager
-  const missionRunner = root !== null ? createBrokerMissionRunner({ brokerRoot: root, selfDeviceId: credentials.deviceId, ...(params.hostname !== undefined ? { hostname: params.hostname } : {}), getChat: () => chatRef, getGit: () => git, getHostAgent: () => hostAgentRef, getBotManager: () => botManagerRef, getTaskMonitor: () => taskMonitorRef, logger }) : null; missionRunnerRef = missionRunner
-  const missionService = root !== null && missionRunner !== null ? createBrokerMissionService({ brokerRoot: root, selfDeviceId: credentials.deviceId, ...(params.hostname !== undefined ? { hostname: params.hostname } : {}), runner: missionRunner, getChat: () => chatRef, getGit: () => git, getHostAgent: () => hostAgentRef, getBotManager: () => botManagerRef, logger }) : null; missionServiceRef = missionService
+  const onPlanRecyclePolicyChanged = (chatId: string, policy: import('@starhive/protocol').TaskRecyclePolicy): void => { if (botManagerRef !== null) void botManagerRef.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined); else hostAgentRef?.onTaskRecyclePolicyChanged(chatId, policy) }
+  const missionCommon = { brokerRoot: root ?? '', selfDeviceId: credentials.deviceId, ...(params.hostname !== undefined ? { hostname: params.hostname } : {}), getChat: () => chatRef, getGit: () => git, getHostAgent: () => hostAgentRef, getBotManager: () => botManagerRef, getTaskMonitor: () => taskMonitorRef, listManagedProjects: () => params.localProjects?.list().map(p => p.path) ?? [], assertBotTargetAllowed: (botId: string, targetDeviceId: string, projectPath: string) => botManagerRef?.assertBotTargetAllowed(botId, targetDeviceId, projectPath), onPlanRecyclePolicyChanged, logger }
+  const missionRunner = root !== null ? createBrokerMissionRunner(missionCommon) : null; missionRunnerRef = missionRunner
+  const missionService = root !== null && missionRunner !== null ? createBrokerMissionService({ ...missionCommon, runner: missionRunner }) : null; missionServiceRef = missionService
   return { tmux, exec, terminal, fs, git, updater, engines, systemEngines, engineLogin, authProbe, usage, agentConfig, chat, subtaskIpc, scm, taskMonitor, deliveryAutopilot, codeReview, taskBridge, hostAgent, botManager, missionRunner, missionService, cron, sudo }
 }

@@ -52,7 +52,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'missionId',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -555,6 +555,7 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (record.deliveryOverride !== null && typeof record.deliveryOverride === 'object') meta.deliveryOverride = record.deliveryOverride as ChatMeta['deliveryOverride']
   if (record.triggerOrigin === 'local' || record.triggerOrigin === 'external') meta.triggerOrigin = record.triggerOrigin
   if (typeof record.managedMissionId === 'string' && record.managedMissionId.length > 0) meta.managedMissionId = record.managedMissionId
+  if (typeof record.missionId === 'string' && record.missionId.length > 0) meta.missionId = record.missionId
   return meta
 }
 

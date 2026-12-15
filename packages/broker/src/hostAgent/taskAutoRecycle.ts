@@ -419,6 +419,7 @@ export class TaskAutoRecycler {
       ev.type === 'approval_req' ||
       ev.type === 'error' ||
       ev.type === 'workspace_promoted' ||
+      ev.type === 'workspace_promotion_req' ||
       (ev.type === 'turn_state' && ev.state !== 'idle')
     ) {
       this.cancel(body.chatId)
