@@ -942,4 +942,34 @@ describe('selectSidebarTaskQueue', () => {
     expect(res.items[0]?.attentionKind).toBe('subtask_attention')
     expect(res.items[0]?.subtaskRollup?.items.map(s => s.targetChatId)).toEqual(['s-1'])
   })
+
+  it('空闲的 explore / plan 任务归入「待确认 / 方案待拍板」分区，与运行中和已完成未归档清晰隔离', () => {
+    const d1 = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
+    const k1 = projectKey('dev-1', '/repo/app')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/repo/app', project: makeProject('dev-1', '/repo/app'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [k1]: [
+          makeChat({ chatId: 't-run', turnState: 'running', taskIntent: 'execute', updatedAt: '2026-12-15T10:03:00Z' }),
+          makeChat({ chatId: 't-plan', turnState: 'idle', taskIntent: 'plan', recyclePolicy: 'manual', updatedAt: '2026-12-15T10:02:00Z' }),
+          makeChat({ chatId: 't-explore', turnState: 'idle', taskIntent: 'explore', recyclePolicy: 'manual', updatedAt: '2026-12-15T10:01:00Z' }),
+          makeChat({ chatId: 't-exec-done', turnState: 'idle', taskIntent: 'execute', updatedAt: '2026-12-15T10:00:00Z' }),
+        ],
+      },
+    })
+    expect(res.sections.map(s => [s.bucket, s.label, s.items.map(i => i.chat.chatId)])).toEqual([
+      ['review', '待确认 / 方案待拍板', ['t-plan', 't-explore']],
+      ['finished', '已完成未归档', ['t-exec-done']],
+      ['running', '运行中', ['t-run']],
+    ])
+  })
 })

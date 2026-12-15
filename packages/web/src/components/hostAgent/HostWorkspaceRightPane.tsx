@@ -3,6 +3,7 @@ import type {
   ChatSummary,
   DeviceSummary,
   EngineName,
+  HostAgentAutoArchivedTask,
   HostAgentReplyContext,
   HostAgentScope,
   HostAgentTaskDigest,
@@ -72,6 +73,7 @@ export interface HostWorkspaceRightPaneProps {
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
   const state = props.session
   const conn = props.connection
+  const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
   const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !props.ready || state.loading || state.busyAction || state.unsupported
   const tasks = state.board?.activeTasks ?? []
@@ -189,6 +191,27 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
         props.onToast(result.toastMessage)
       }
     })
+  }
+
+  const handleReopenArchivedTask = async (item: HostAgentAutoArchivedTask): Promise<void> => {
+    if (conn === null || reopeningArchivedChatId !== null) return
+    setReopeningArchivedChatId(item.chatId)
+    try {
+      await state.runAction(async () => {
+        const res = await conn.reopenTask(item.deviceId ?? props.deviceId, {
+          chatId: item.chatId,
+          recyclePolicy: 'manual',
+        })
+        await state.reloadAll()
+        props.onToast(
+          res.alreadyActive
+            ? `任务「${item.title}」已处于活跃态`
+            : `已恢复任务「${item.title}」，可继续对话`,
+        )
+      })
+    } finally {
+      setReopeningArchivedChatId(null)
+    }
   }
 
   const handleBatchPauseDelivery = async (
@@ -357,6 +380,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                       ? { recentAutoArchived: state.board.recentAutoArchived }
                       : {})}
                     onInspectArchivedTask={item => openCanvasView(`task:${item.chatId}`)}
+                    {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+                    reopeningArchivedChatId={reopeningArchivedChatId}
                     footer={
                       <TaskTriggerPanelCard
                         triggers={state.triggers}
@@ -444,6 +469,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
               : {})}
             onEnterTask={props.onEnterTask}
             {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+            {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+            reopeningArchivedChatId={reopeningArchivedChatId}
             onToast={props.onToast}
             onApproveProposal={handleApproveProposal}
             onRejectProposal={handleRejectProposal}

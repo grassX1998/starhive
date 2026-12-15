@@ -16,6 +16,7 @@ import type {
   TaskIntent,
   TaskLocalMergeStrategy,
   TaskRecyclePolicy,
+  TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
 
 import type {
@@ -188,6 +189,18 @@ export interface HostToolsBackend {
     origin: 'user' | 'event',
     deviceId?: string,
   ): Promise<{ ok: boolean; reason?: string }>
+  reopenTask?(input: {
+    chatId: string
+    scope: HostAgentScope
+    recyclePolicy?: TaskReopenRecyclePolicy
+    deviceId?: string
+  }): Promise<{
+    ok: boolean
+    chatId?: string
+    recyclePolicy?: TaskRecyclePolicy
+    alreadyActive?: boolean
+    reason?: string
+  }>
   answerDecision(input: {
     deviceId?: string
     chatId: string

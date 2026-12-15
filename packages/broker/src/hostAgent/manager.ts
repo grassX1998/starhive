@@ -11,7 +11,7 @@ import type { GitManager } from '../git/runner.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
-import { HierarchicalMemoryStore, migrateLegacyMemoryOnce } from '../memory/index.js'
+import { HierarchicalMemoryStore, clearMemoryScopeForOps, deleteMemoryTopicForOps, inspectMemoryScopes, migrateLegacyMemoryOnce, readMemoryTopicForOps } from '../memory/index.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import { InFlightDecisionEventGuard } from './attentionGate.js'
@@ -40,7 +40,7 @@ import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
-import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'
+import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'; import { isActiveTriggerStatus, triggerInvolvesChatId } from './triggerStore.js'
 import type { HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export type { HostAgentDrainOptions, HostCronBridge, HostIdleCompressionOptions, HostRemoteBridgeOptions }
@@ -200,7 +200,7 @@ export class HostAgentManager {
     })
     this.checkpoints = this.lifecycle.checkpoints
     this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), ...(options.resolveDreamLlmRoute !== undefined ? { resolveDreamLlmRoute: options.resolveDreamLlmRoute } : {}), ...(options.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: options.onBotMemoryMutated } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), logger: this.logger }, options.idleCompression)
-    this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), onScheduleChanged: cid => { this.taskBridge.invalidateStateBoardCache(); this.options.getChat()?.invalidateChatSummary?.(cid); this.broadcastDeviceState() }, logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
+    this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), hasActiveTriggers: cid => triggersRef?.store.listAll().some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, cid)) ?? false, isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), onScheduleChanged: cid => { this.taskBridge.invalidateStateBoardCache(); this.options.getChat()?.invalidateChatSummary?.(cid); this.broadcastDeviceState() }, logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
     this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) }, now: this.now, logger: this.logger }); triggersRef = this.triggers
   }
 
@@ -586,7 +586,7 @@ export class HostAgentManager {
             clearRetryCancel: (id, ctrl) => this.retryCancels.clear(id, ctrl),
             recordFailedTurn: (id, record) => this.failedTurns.write(id, record),
             clearFailedTurn: id => this.failedTurns.clear(id),
-            resolveTrackedTaskRef: cid => this.remote.resolveTrackedTaskRef(cid),
+            resolveTrackedTaskRef: cid => this.remote.resolveTrackedTaskRef(cid), logger: this.logger,
           },
           {
             hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: input.origin, payloadText, currentSeq: input.currentSeq,
@@ -640,6 +640,8 @@ export class HostAgentManager {
       listProposals: (s, st, p) => this.listProposals(s, st, p), approveProposal: i => this.approveProposal(i),
       rejectProposal: i => this.rejectProposal(i), getCronBridge: () => this.options.getCronBridge?.() ?? null, emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
       listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
+      memoryInspect: s => inspectMemoryScopes({ store: this.memoryStore, managedProjects: this.options.listManagedProjects(), activeBotIds: this.options.listActiveScenarioBotIds ? [...this.options.listActiveScenarioBotIds()] : [], ...(s !== undefined ? { scope: s } : {}) }),
+      memoryReadTopic: (t, slug) => readMemoryTopicForOps(this.memoryStore, t, slug), memoryDeleteTopic: (t, slug) => deleteMemoryTopicForOps(this.memoryStore, t, slug), memoryClearScope: t => clearMemoryScopeForOps(this.memoryStore, t),
     }, op, body)
   }
   stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); this.taskRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }

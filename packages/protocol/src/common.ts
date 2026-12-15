@@ -4,20 +4,34 @@ import { base64DecodedBytes, isStandardBase64 } from './base64.js'
 import { MAX_BASE64_CHUNK_CHARS, MAX_PATH_CHARS, MAX_U32 } from './constants.js'
 import { engineStatusMapSchema } from './engines.js'
 
-export { base64DecodedBytes, isStandardBase64 }
+import {
+  areProjectPathsEqual,
+  crossPlatformBasename,
+  isAbsolutePath,
+  isPosixAbsolutePath,
+  isWindowsAbsolutePath,
+  isWindowsPath,
+  isWindowsUncPath,
+  normalizeCrossPlatformPath,
+  projectDisplayName,
+} from './pathUtils.js'
+
+export {
+  areProjectPathsEqual,
+  base64DecodedBytes,
+  crossPlatformBasename,
+  isAbsolutePath,
+  isPosixAbsolutePath,
+  isStandardBase64,
+  isWindowsAbsolutePath,
+  isWindowsPath,
+  isWindowsUncPath,
+  normalizeCrossPlatformPath,
+  projectDisplayName,
+}
 
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
-
-/** 是否为 Windows 盘符绝对路径（如 `C:\repo` 或 `C:/repo`）。 */
-export function isWindowsAbsolutePath(value: string): boolean {
-  return /^[A-Za-z]:[\\/]/.test(value)
-}
-
-/** 是否为跨平台绝对路径（POSIX `/...` 或 Windows 盘符 `C:\...` / `C:/...`）。 */
-export function isAbsolutePath(value: string): boolean {
-  return value.startsWith('/') || isWindowsAbsolutePath(value)
-}
 
 /**
  * 判断路径是否为设备级隐藏系统工作区（`<brokerRoot>/state/device-workspace` 及其子路径）。
@@ -34,7 +48,6 @@ export function isHiddenDeviceWorkspacePath(rawPath: string, brokerRoot?: string
   }
   return /(?:^|\/)state\/device-workspace(?:\/|$)/.test(lower)
 }
-
 /** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
 export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
 

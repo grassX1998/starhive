@@ -17,6 +17,8 @@ import {
   taskDeliveryStateSchema,
   taskPromoteWorkspaceBodySchema,
   taskPromoteWorkspaceResponseSchema,
+  taskReopenBodySchema,
+  taskReopenResponseSchema,
   taskSetIntentBodySchema,
   type NodeDeliveryDefaults,
   type ProjectDeliveryDefaults,
@@ -258,8 +260,8 @@ describe('taskIntent schemas & delivery policy overlay', () => {
   it.each([
     ['execute', 'on_merged'],
     ['ops', 'on_idle_grace'],
-    ['explore', 'on_idle_grace'],
-    ['plan', 'on_idle_grace'],
+    ['explore', 'manual'],
+    ['plan', 'manual'],
     [undefined, 'on_merged'],
   ] as const)('derives default recyclePolicy for taskIntent=%s', (intent, expected) => {
     expect(deriveDefaultRecyclePolicy(intent)).toBe(expected)
@@ -331,5 +333,40 @@ describe('taskIntent schemas & delivery policy overlay', () => {
     })
     const tracker = new ChatSummaryChangeTracker()
     expect(tracker.observe('dev:promote00001', ev)).toBe(true)
+  })
+
+  it('validates task.reopen RPC schemas and allowlists', () => {
+    expect(TASKS_V1_ONLY_OPS).toContain('task.reopen')
+    expect(BOT_LATERAL_ALLOWED_OPS.has('task.reopen')).toBe(true)
+
+    expect(taskReopenBodySchema.safeParse({ chatId: 'reopen000001' }).success).toBe(true)
+    expect(
+      taskReopenBodySchema.safeParse({
+        chatId: 'reopen000001',
+        recyclePolicy: 'on_idle_grace',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskReopenBodySchema.safeParse({
+        chatId: 'reopen000001',
+        recyclePolicy: 'on_merged',
+      }).success,
+    ).toBe(false)
+
+    expect(
+      taskReopenResponseSchema.safeParse({
+        reopened: true,
+        chatId: 'reopen000001',
+        recyclePolicy: 'manual',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskReopenResponseSchema.safeParse({
+        reopened: true,
+        chatId: 'reopen000001',
+        recyclePolicy: 'manual',
+        alreadyActive: true,
+      }).success,
+    ).toBe(true)
   })
 })

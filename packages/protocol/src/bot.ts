@@ -197,6 +197,7 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'projects.list',
   'task.create',
   'task.archive',
+  'task.reopen',
   'task.setIntent',
   'task.setRecyclePolicy',
   'task.promoteWorkspace',
@@ -222,10 +223,26 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'subtask.archive',
 ])
 
-/** 规范化路径用于跨平台领地匹配（等价于 path.posix.normalize，消解 `.`/`..` 与冗余斜杠，移除末尾斜杠）。 */
+/** 规范化路径用于跨平台领地匹配（消解 `.`/`..` 与冗余斜杠，移除末尾斜杠，保留 UNC `//server/share` 前缀）。 */
 export function normalizeBotProjectPath(projectPath: string): string {
   const replaced = projectPath.trim().replaceAll('\\', '/')
   if (replaced.length === 0) return ''
+  const uncMatch = /^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/.exec(replaced)
+  if (uncMatch !== null) {
+    const server = uncMatch[1]!
+    const share = uncMatch[2]!
+    const rest = uncMatch[3] ?? ''
+    const stack: string[] = []
+    for (const segment of rest.split('/')) {
+      if (segment === '' || segment === '.') continue
+      if (segment === '..') {
+        if (stack.length > 0) stack.pop()
+      } else {
+        stack.push(segment)
+      }
+    }
+    return stack.length > 0 ? `//${server}/${share}/${stack.join('/')}` : `//${server}/${share}`
+  }
   const driveMatch = /^([a-zA-Z]:)(.*)$/.exec(replaced)
   const drive = driveMatch?.[1] ?? ''
   const rest = driveMatch !== null ? (driveMatch[2] ?? '') : replaced

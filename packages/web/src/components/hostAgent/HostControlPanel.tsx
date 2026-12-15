@@ -15,18 +15,20 @@ import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import { HostMissionChildrenList } from './HostMissionChildrenList'
 import styles from './HostWorkspace.module.css'
-import { ProposalTrustMeta } from './ProposalStagingDrafts'
+import { PendingProposalsCard } from './ProposalStagingDrafts'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
   compareTaskUrgency,
   countHostTasks,
   groupMissionTasks,
   hasActivePrCiFailure,
+  isAwaitingReviewTask,
   isTaskDeliveryActive,
   isTaskMerged,
   isTaskPrClosedUnmerged,
   isTaskRecycleStalled,
   matchesTaskFilter,
+  partitionHostTasks,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
   secondaryConfirmationBadgeOf,
@@ -34,6 +36,7 @@ import {
   taskBackgroundDetail,
   taskPrimaryStatus,
   type HostTaskFilter,
+  type HostTaskGroupKey,
   type HostTaskPrimaryStatus,
   type SecondaryCiTone,
 } from './taskDigestStatus'
@@ -61,6 +64,8 @@ export interface HostControlPanelProps {
   onInspectProposal?: (proposalId: string) => void
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
+  onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
+  reopeningArchivedChatId?: string | null
   showProposals?: boolean; emptyTasksText?: string; footer?: ReactNode
 }
 
@@ -80,6 +85,13 @@ function primaryPillClass(t: HostAgentTaskDigest, status: HostTaskPrimaryStatus)
     running: styles.pillRun, subrunning: styles.pillSubRun, auto_merging: styles.pillAutoMerge, unconfirmed: styles.pillWarn, merged: styles.pillOk,
   }
   return map[status] ? `${styles.pill} ${map[status]}` : (styles.pill ?? '')
+}
+
+const GROUP_DOT_CLASS: Record<HostTaskGroupKey, string | undefined> = {
+  attention: styles.taskGroupDotAttention,
+  running: styles.taskGroupDotRunning,
+  review: styles.taskGroupDotReview,
+  completed: styles.taskGroupDotCompleted,
 }
 
 function secondaryCiPillClass(tone: SecondaryCiTone): string {
@@ -170,6 +182,15 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     )
   }, [sortedTasks, filter, confirmationByChat])
 
+  const taskGroups = useMemo(
+    () =>
+      filter === 'all'
+        ? partitionHostTasks(shownTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending')
+        : [{ key: (filter === 'merged' ? 'completed' : filter) as HostTaskGroupKey, label: '', tasks: shownTasks }],
+    [filter, shownTasks, confirmationByChat],
+  )
+  const showGroupHeaders = filter === 'all' && (taskGroups.length > 1 || taskGroups[0]?.key === 'review')
+
   const decisionKeyByChat = useMemo(() => {
     const map = new Map<string, string>()
     for (const d of props.decisions) {
@@ -179,9 +200,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   }, [props.decisions])
 
   const filteredAutoArchived = useMemo(() => {
-    const list = props.recentAutoArchived ?? []
+    const activeIds = new Set(props.tasks.map(t => t.chatId))
+    const list = (props.recentAutoArchived ?? []).filter(item => !activeIds.has(item.chatId))
     return normFocus === null ? list : list.filter(item => normalizePath(item.projectPath) === normFocus)
-  }, [props.recentAutoArchived, normFocus])
+  }, [props.recentAutoArchived, props.tasks, normFocus])
 
   const projectOptions = useMemo(() => {
     const set = new Set<string>()
@@ -296,7 +318,16 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
             </div>
           ) : (
             <div>
-              {shownTasks.map(task => {
+              {taskGroups.map(group => (
+                <div key={group.key} data-testid={`host-task-group-${group.key}`}>
+                  {showGroupHeaders ? (
+                    <div className={styles.taskGroupHead} data-testid={`host-task-group-head-${group.key}`}>
+                      <span className={`${styles.taskGroupDot} ${GROUP_DOT_CLASS[group.key] ?? ''}`} aria-hidden="true" />
+                      <span>{group.label}</span>
+                      <span className={styles.taskGroupCount}>{group.tasks.length}</span>
+                    </div>
+                  ) : null}
+                  {group.tasks.map(task => {
                 const conf = confirmationByChat.get(task.chatId)
                 const hasPendingConf = conf?.state === 'pending'
                 const status = taskPrimaryStatus(task, hasPendingConf)
@@ -320,7 +351,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const projName = basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
-                const canArchive = isTaskMerged(task) || prClosedUnmerged || recycleStalled
+                const awaitingReview = isAwaitingReviewTask(task, hasPendingConf)
+                const canArchive = isTaskMerged(task) || prClosedUnmerged || recycleStalled || awaitingReview
                 return (
                   <div key={task.chatId}>
                     <div
@@ -328,7 +360,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     tabIndex={0}
                     aria-pressed={selected}
                     data-testid={`host-control-task-${task.chatId}`}
-                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${status === 'blocked' || status === 'unconfirmed' || hasPendingConf ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : ''} ${selected ? styles.taskRowSel : ''}`}
+                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${status === 'blocked' || status === 'unconfirmed' || hasPendingConf ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''}`}
                     onClick={() => props.onPreviewTask(task.chatId)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget) return
@@ -379,6 +411,9 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </span>
                       ) : null}
                       <span className={styles.pill}>{projName}</span>
+                      {task.taskIntent === 'plan' || task.taskIntent === 'explore' ? (
+                        <span className={styles.pill}>{task.taskIntent === 'plan' ? '方案' : '调研'}</span>
+                      ) : null}
                       {task.missionProgress !== undefined ? (
                         <span
                           data-testid={`host-control-mission-badge-${task.chatId}`}
@@ -467,9 +502,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnPri}`, run: quickReply })
                       }
                       if (canArchive && props.onArchiveTask !== undefined) {
-                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnOk}`, disabled: props.disabled, run: archiveTask })
+                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
                       }
                       actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
+                      if (!canArchive && props.onArchiveTask !== undefined) {
+                        actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
+                      }
                       if (conf?.state !== 'pending' && props.onQuickReplyTask !== undefined) {
                         actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs}`, run: quickReply })
                       }
@@ -576,59 +614,27 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     ) : null}
                   </div>
                 )
-              })}
+                  })}
+                </div>
+              ))}
             </div>
           )}
         </div>
 
         {props.showProposals !== false ? (
-          <div className={styles.card}>
-            <div className={styles.cardHead}>
-              <span>待审提案（{pendingProposals.length}）</span>
-              <span className={styles.cardHint}>点开审阅</span>
-            </div>
-            {pendingProposals.length === 0 ? (
-              <div className={styles.emptyCard}>
-                暂无待审提案。启用定时任务后，诊断方案会沉淀在这里等你确认派发。
-              </div>
-            ) : (
-              <div>
-                {pendingProposals.map(prop => (
-                  <div
-                    key={prop.id}
-                    data-testid={`host-proposal-card-${prop.id}`}
-                    role="button"
-                    tabIndex={0}
-                    className={`${styles.taskRow} ${props.activeCanvasId === `proposal:${prop.id}` ? styles.taskRowSel : ''}`}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => props.onInspectProposal?.(prop.id)}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); props.onInspectProposal?.(prop.id) }
-                    }}
-                  >
-                    <div className={styles.rowTop}>
-                      <span className={styles.rowTitle} title={prop.title}>{prop.title}</span>
-                      <span className={styles.pill}>{prop.severity}</span>
-                    </div>
-                    <div className={styles.rowMeta}>
-                      <span className={styles.pill}>{prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}</span>
-                      <ProposalTrustMeta proposal={prop} compact />
-                      {(prop.stagingDrafts?.some(d => d.status === 'staged') ?? false) ? (
-                        <span className={`${styles.pill} ${styles.pillWarn}`}>{prop.stagingDrafts!.filter(d => d.status === 'staged').length} 条草稿</span>
-                      ) : null}
-                      <span>{prop.category}</span>
-                      {prop.affectedFiles.length > 0 ? <span>· {prop.affectedFiles.length} 个文件</span> : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <PendingProposalsCard
+            proposals={pendingProposals}
+            activeCanvasId={props.activeCanvasId}
+            {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
+          />
         ) : null}
 
         {filteredAutoArchived.length > 0 ? (
           <RecentAutoArchivedSection
             items={filteredAutoArchived}
+            disabled={props.disabled}
+            {...(props.onReopenArchivedTask !== undefined ? { onReopen: props.onReopenArchivedTask } : {})}
+            {...(props.reopeningArchivedChatId !== undefined ? { reopeningChatId: props.reopeningArchivedChatId } : {})}
             onInspect={item =>
               props.onInspectArchivedTask !== undefined
                 ? props.onInspectArchivedTask(item)

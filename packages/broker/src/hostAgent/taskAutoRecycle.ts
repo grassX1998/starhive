@@ -25,11 +25,8 @@ import {
 import { normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { taskProjectOf } from './taskBridgeHelpers.js'
 
-/** 默认静置宽限期（`on_idle_grace` / `ops` / `explore` / Cron 巡检）：10 分钟。 */
+/** 默认静置宽限期（`on_idle_grace` / `ops` / Cron 巡检）：10 分钟。 */
 export const DEFAULT_IDLE_GRACE_MS = 10 * 60 * 1000
-
-/** 默认方案设计任务静置宽限期（`taskIntent === 'plan'` 且未显式覆写为 `on_stage_done`）：30 天。 */
-export const DEFAULT_PLAN_IDLE_GRACE_MS = 30 * 24 * 60 * 60 * 1000
 
 /** 默认阶段完成宽限期（`on_stage_done`：Mission 无 PR 阶段 / Flow 已提取产出子任务）：60 秒。 */
 export const DEFAULT_STAGE_DONE_GRACE_MS = 60 * 1000
@@ -68,9 +65,9 @@ export function isCronInspectTaskMeta(meta: ChatMeta): boolean {
  * 判定任务是否满足统一 0-Token 自动安全回收资格，并返回生效回收策略：
  * - `recyclePolicy === 'manual'` 永不自动回收；
  * - 显式 `recyclePolicy === 'on_stage_done'` → `'on_stage_done'`（默认 60s）；
- * - 显式 `recyclePolicy === 'on_idle_grace'` → `'on_idle_grace'`（`plan` 默认 30 天，其余默认 10m）；
- * - `cronScout === true && cronActionMode !== 'task'` / `taskIntent ∈ {'ops', 'explore', 'plan'}` → `'on_idle_grace'`；
- * - 其余（`execute` / `on_merged` / `orchestrator` / 普通对话）返回 `null`。
+ * - 显式 `recyclePolicy === 'on_idle_grace'` → `'on_idle_grace'`（默认 10m）；
+ * - `cronScout === true && cronActionMode !== 'task'` / `taskIntent === 'ops'` → `'on_idle_grace'`；
+ * - 其余（`execute` / `on_merged` / 交互型 `explore` 与 `plan` / `orchestrator` / 普通对话）返回 `null`。
  */
 export function resolveTaskAutoRecyclePolicy(meta: ChatMeta): EffectiveAutoRecyclePolicy | null {
   if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') return null
@@ -78,7 +75,7 @@ export function resolveTaskAutoRecyclePolicy(meta: ChatMeta): EffectiveAutoRecyc
   if (meta.recyclePolicy === 'on_stage_done') return 'on_stage_done'
   if (meta.recyclePolicy === 'on_idle_grace') return 'on_idle_grace'
   if (meta.cronScout === true && meta.cronActionMode !== 'task') return 'on_idle_grace'
-  if (meta.taskIntent === 'ops' || meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
+  if (meta.taskIntent === 'ops') {
     return 'on_idle_grace'
   }
   return null
@@ -89,9 +86,8 @@ export function isAutoRecyclableTaskMeta(meta: ChatMeta): boolean {
   return resolveTaskAutoRecyclePolicy(meta) !== null
 }
 
-function defaultGraceMsFor(meta: ChatMeta, policy: EffectiveAutoRecyclePolicy): number {
-  if (policy === 'on_stage_done') return DEFAULT_STAGE_DONE_GRACE_MS
-  return meta.taskIntent === 'plan' ? DEFAULT_PLAN_IDLE_GRACE_MS : DEFAULT_IDLE_GRACE_MS
+function defaultGraceMsFor(policy: EffectiveAutoRecyclePolicy): number {
+  return policy === 'on_stage_done' ? DEFAULT_STAGE_DONE_GRACE_MS : DEFAULT_IDLE_GRACE_MS
 }
 
 /** 判定可自动回收任务是否已熔断滞留超过阈值（`max(24h, 默认宽限期)`，不强删，仅用于状态板与前端轻量提醒）。 */
@@ -106,7 +102,7 @@ export function isRecycleStalledTaskMeta(
   if (policy === null) return false
   const updatedMs = Date.parse(meta.updatedAt)
   if (!Number.isFinite(updatedMs)) return false
-  const thresholdMs = Math.max(TASK_RECYCLE_STALL_THRESHOLD_MS, defaultGraceMsFor(meta, policy))
+  const thresholdMs = Math.max(TASK_RECYCLE_STALL_THRESHOLD_MS, defaultGraceMsFor(policy))
   return nowMs - updatedMs >= thresholdMs
 }
 
@@ -198,6 +194,9 @@ export type TaskRecycleSkipReason =
   | 'latest_turn_error'
   | 'no_assistant_reply'
   | 'awaiting_confirmation'
+  | 'has_unconfirmed_plan'
+  | 'has_active_subtasks'
+  | 'has_active_triggers'
   | 'pr_closed_unmerged'
   | 'has_pr_or_delivery'
   | 'archive_blocked'
@@ -214,7 +213,6 @@ export type CronRecycleOutcome = TaskRecycleOutcome
 export interface TaskAutoRecycleOptions {
   idleGraceMs?: number
   stageDoneGraceMs?: number
-  planIdleGraceMs?: number
 }
 
 export interface TaskAutoRecycleDeps {
@@ -226,6 +224,8 @@ export interface TaskAutoRecycleDeps {
   /** 归属过滤：在多 Bot 宿主上限定当前运行时仅回收自身负责的任务。 */
   isOwnedTask?: (meta: ChatMeta) => boolean
   isIgnoredChat?: (chatId: string) => boolean
+  /** 若存在绑定该任务的启用态 TaskTrigger，禁止自动回收以防触发链路静默断裂。 */
+  hasActiveTriggers?: (chatId: string) => boolean | Promise<boolean>
   isStopped: () => boolean
   isDraining: () => boolean
   isTaskActivelyRunning: (chatId: string) => Promise<boolean>
@@ -327,17 +327,16 @@ function describeAutoArchivedTask(
 
 /**
  * 统一 0-Token 无交付任务自动安全回收器（覆盖所有托管 Bot 运行时）：
- * - 覆盖 `taskIntent ∈ {'ops', 'explore', 'plan'}`、`cronScout && cronActionMode !== 'task'`，
- *   以及 `recyclePolicy === 'on_idle_grace'`（默认 10 分钟）/ `'on_stage_done'`（默认 60 秒）任务；
- * - `recyclePolicy === 'manual'` 永不自动回收；严禁自动回收 `prState === 'closed'` 且未合并的代码交付任务；
+ * - 覆盖 `taskIntent === 'ops'`、`cronScout && cronActionMode !== 'task'`，
+ *   以及显式 `recyclePolicy === 'on_idle_grace'`（默认 10 分钟）/ `'on_stage_done'`（默认 60 秒）任务；
+ * - `recyclePolicy === 'manual'` 与默认交互型 `explore` / `plan` 永不自动回收；严禁自动回收 `prState === 'closed'` 且未合并的代码交付任务；
  * - 期间收到 `user` 消息、重新 `running`、出现决策或 `error` 时立即取消定时器；
- * - 宽限期满后全量实时复核保护边界，严格走 `archiveTask(force=false, origin='event')`（严禁 `force=true`）；
+ * - 宽限期满后全量实时复核保护边界（待确认、未定稿 planFiles、活跃关联 subtasks、活跃 TaskTrigger），严格走 `archiveTask(force=false, origin='event')`（严禁 `force=true`）；
  * - 归档后写入 `archiveDigest` 与 `task.auto_archived` 系统动态条，不唤醒 LLM。
  */
 export class TaskAutoRecycler {
   private readonly idleGraceMs: number
   private readonly stageDoneGraceMs: number
-  private readonly planIdleGraceMs: number
   private readonly timers = new Map<string, NodeJS.Timeout>()
   private readonly scheduledAt = new Map<string, string>()
   private readonly blockedReasons = new Map<string, string>()
@@ -351,11 +350,9 @@ export class TaskAutoRecycler {
     if (typeof options === 'number') {
       this.idleGraceMs = Math.max(0, Math.trunc(options))
       this.stageDoneGraceMs = DEFAULT_STAGE_DONE_GRACE_MS
-      this.planIdleGraceMs = DEFAULT_PLAN_IDLE_GRACE_MS
     } else {
       this.idleGraceMs = Math.max(0, Math.trunc(options?.idleGraceMs ?? DEFAULT_IDLE_GRACE_MS))
       this.stageDoneGraceMs = Math.max(0, Math.trunc(options?.stageDoneGraceMs ?? DEFAULT_STAGE_DONE_GRACE_MS))
-      this.planIdleGraceMs = Math.max(0, Math.trunc(options?.planIdleGraceMs ?? DEFAULT_PLAN_IDLE_GRACE_MS))
     }
   }
 
@@ -447,15 +444,14 @@ export class TaskAutoRecycler {
       if (this.timers.has(meta.chatId) || this.inFlight.has(meta.chatId)) continue
       const updatedMs = Date.parse(meta.updatedAt)
       const elapsedMs = Number.isFinite(updatedMs) ? Math.max(0, nowMs - updatedMs) : 0
-      const delayMs = Math.max(0, this.graceMsFor(meta, policy) - elapsedMs)
+      const delayMs = Math.max(0, this.graceMsFor(policy) - elapsedMs)
       const gen = this.bumpGeneration(meta.chatId)
       await this.scheduleIfEligible(meta.chatId, gen, delayMs).catch(() => undefined)
     }
   }
 
-  private graceMsFor(meta: ChatMeta, policy: EffectiveAutoRecyclePolicy): number {
-    if (policy === 'on_stage_done') return this.stageDoneGraceMs
-    return meta.taskIntent === 'plan' ? this.planIdleGraceMs : this.idleGraceMs
+  private graceMsFor(policy: EffectiveAutoRecyclePolicy): number {
+    return policy === 'on_stage_done' ? this.stageDoneGraceMs : this.idleGraceMs
   }
 
   private bumpGeneration(chatId: string): number {
@@ -512,7 +508,7 @@ export class TaskAutoRecycler {
     if (this.generations.get(chatId) !== expectedGen) return
     if (this.deps.isStopped() || this.deps.isDraining()) return
 
-    const delayMs = Math.max(0, Math.trunc(delayOverrideMs ?? this.graceMsFor(meta, policy)))
+    const delayMs = Math.max(0, Math.trunc(delayOverrideMs ?? this.graceMsFor(policy)))
     this.armTimer(chatId, expectedGen, delayMs)
     this.blockedReasons.delete(chatId)
     this.scheduledAt.set(chatId, new Date(this.deps.now().getTime() + delayMs).toISOString())
@@ -574,23 +570,19 @@ export class TaskAutoRecycler {
       }
 
       const confirmation = this.deps.confirmations.getByChatId(chatId)
-      if (confirmation !== null && confirmation.state !== 'resolved') {
-        return { archived: false, reason: 'awaiting_confirmation' }
-      }
+      if (confirmation !== null && confirmation.state !== 'resolved') return { archived: false, reason: 'awaiting_confirmation' }
+      if (policy !== 'on_stage_done' && meta.planFiles !== undefined && meta.planFiles.length > 0) return { archived: false, reason: 'has_unconfirmed_plan' }
+      if (await this.hasActiveSubtasks(meta)) return { archived: false, reason: 'has_active_subtasks' }
+      if (this.deps.hasActiveTriggers !== undefined && (await this.deps.hasActiveTriggers(chatId))) return { archived: false, reason: 'has_active_triggers' }
 
       const [remote, delivery] = await Promise.all([
         readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null),
         readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null),
       ])
       if (remote?.pr !== undefined) {
-        if (remote.pr.state === 'closed' && remote.mergedIntoBase !== true) {
-          return { archived: false, reason: 'pr_closed_unmerged' }
-        }
-        return { archived: false, reason: 'has_pr_or_delivery' }
+        return { archived: false, reason: remote.pr.state === 'closed' && remote.mergedIntoBase !== true ? 'pr_closed_unmerged' : 'has_pr_or_delivery' }
       }
-      if (delivery !== null && delivery.phase !== 'off') {
-        return { archived: false, reason: 'has_pr_or_delivery' }
-      }
+      if (delivery !== null && delivery.phase !== 'off') return { archived: false, reason: 'has_pr_or_delivery' }
 
       // 严格复用现有安全归档门禁（force=false，严禁 force=true）：存在脏文件或未合并提交时由底层直接拦截。
       const res = await this.deps.archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
@@ -638,5 +630,17 @@ export class TaskAutoRecycler {
     } finally {
       this.inFlight.delete(chatId)
     }
+  }
+
+  private async hasActiveSubtasks(meta: ChatMeta): Promise<boolean> {
+    if (meta.subtasks?.some(edge => edge.snapshot?.archived !== true) === true) return true
+    const metas = await listChatMetas(this.deps.brokerRoot).catch(() => [])
+    return metas.some(
+      other =>
+        other.chatId !== meta.chatId &&
+        other.archived !== true &&
+        other.closedAt === undefined &&
+        other.parentTask?.parent.chatId === meta.chatId,
+    )
   }
 }

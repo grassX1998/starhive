@@ -116,6 +116,7 @@ export async function initializeAgySession(
     options.planDir,
     options.runtime.env,
     options.runtime.taskDeliveryBrief,
+    options.runtime.taskProjectMemoryIndex,
   )
   const appendSupported = supportsSystemPromptAppend(init)
   const additionalDirs =

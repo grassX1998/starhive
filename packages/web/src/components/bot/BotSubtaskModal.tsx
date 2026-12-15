@@ -105,6 +105,7 @@ export interface BotSubtaskModalProps {
   onPreviewStageTask?: (target: MissionStageTarget) => void
   onBackToMission?: () => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onReopened?: (chatId: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onClose: () => void
   onToast: (message: string) => void
@@ -132,6 +133,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [reopening, setReopening] = useState(false)
 
   const targetDeviceId = task.deviceId ?? hostDeviceId
   const deviceOnline = task.isRemote === true ? task.turnState !== 'offline' : !hostOffline
@@ -224,6 +226,24 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     }
   }, [actionDisabled, connection, draft, onReloadBoard, onToast, sending, targetDeviceId, task.chatId])
 
+  const handleReopenTask = useCallback(async (): Promise<void> => {
+    if (connection === null || !connectionOpen || !deviceOnline || !canWrite || reopening) return
+    setReopening(true)
+    try {
+      const res = await connection.reopenTask(targetDeviceId, {
+        chatId: task.chatId,
+        recyclePolicy: 'manual',
+      })
+      await onReloadBoard()
+      onToast(res.alreadyActive ? `任务「${task.title}」已处于活跃态` : `已恢复任务「${task.title}」，可继续对话`)
+      props.onReopened?.(task.chatId)
+    } catch (error) {
+      onToast(humanError(error))
+    } finally {
+      setReopening(false)
+    }
+  }, [canWrite, connection, connectionOpen, deviceOnline, onReloadBoard, onToast, props, reopening, targetDeviceId, task.chatId, task.title])
+
   const handleStopTask = useCallback(async (): Promise<void> => {
     if (connection === null || actionDisabled || stopping) return
     setStopping(true)
@@ -257,7 +277,10 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         {...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {})}
         decisions={props.decisions}
         confirmation={props.confirmation}
-        disabled={actionDisabled}
+        disabled={isReadOnly ? (connection === null || !connectionOpen || !deviceOnline || !canWrite) : actionDisabled}
+        archived={isReadOnly}
+        reopening={reopening}
+        {...(isReadOnly && canWrite && connection !== null ? { onReopenTask: handleReopenTask } : {})}
         onFocusDecision={key => {
           onClose()
           props.onFocusDecision(key)
@@ -411,6 +434,7 @@ export interface BotWorkspaceModalsProps {
   onPreviewStageTask?: (target: MissionStageTarget) => void
   onBackToMission?: () => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onReopenedTask?: (chatId: string) => void
   onCloseTask: () => void
   onCloseProposal: () => void
   onToast: (message: string) => void
@@ -544,6 +568,7 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
             ? { onBackToMission: () => setDrilldownStageRef(null) }
             : {})}
           {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+          {...(props.onReopenedTask !== undefined ? { onReopened: props.onReopenedTask } : {})}
           onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
           onClose={() => {
             setDrilldownStageRef(null)

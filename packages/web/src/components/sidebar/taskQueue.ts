@@ -42,7 +42,7 @@ export {
   type TaskQueueScope,
 } from './taskQueueStorage'
 
-export type TaskQueueBucket = 'attention' | 'finished' | 'running' | 'offline'
+export type TaskQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'offline'
 export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
 
 export interface TaskQueueItem {
@@ -199,16 +199,18 @@ export interface TaskQueueResult {
 
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
   attention: '待处理',
-  finished: '待查看 / 就绪',
-  running: '进行中',
+  review: '待确认 / 方案待拍板',
+  finished: '已完成未归档',
+  running: '运行中',
   offline: '离线',
 }
 
 const BUCKET_RANK: Record<TaskQueueBucket, number> = {
   attention: 0,
-  finished: 1,
-  running: 2,
-  offline: 3,
+  review: 1,
+  finished: 2,
+  running: 3,
+  offline: 4,
 }
 
 export function hotkeyIdForChat(projectKey: string, chatId: string): string {
@@ -439,8 +441,10 @@ function classifyChat(
     }
   }
   const unread = unreadCandidate
+  const awaitingReview =
+    !merged && !completedMission && (chat.taskIntent === 'plan' || chat.taskIntent === 'explore')
   return {
-    bucket: 'finished',
+    bucket: awaitingReview ? 'review' : 'finished',
     subRank: completedMission ? 0 : merged && unread ? 1 : merged ? 2 : unread ? 3 : 4,
     merged,
     completedMission,
@@ -610,7 +614,7 @@ export function selectSidebarTaskQueue(options: {
   })
 
   const items = ranked.map(entry => entry.item)
-  const bucketOrder: readonly TaskQueueBucket[] = ['attention', 'finished', 'running', 'offline']
+  const bucketOrder: readonly TaskQueueBucket[] = ['attention', 'review', 'finished', 'running', 'offline']
   const sections: TaskQueueSection[] = []
   for (const bucket of bucketOrder) {
     const bucketItems = items.filter(item => item.bucket === bucket)

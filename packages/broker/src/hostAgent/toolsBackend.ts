@@ -383,6 +383,15 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
+    reopenTask: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return { ok: false, reason: '暂不支持跨设备恢复已归档任务，请在目标设备本机操作' }
+      }
+      return deps.taskBridge.reopenTask({
+        chatId: input.chatId, scope: input.scope,
+        ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
+      })
+    },
     answerDecision: async input => {
       const res = isRemoteDevice(input.deviceId)
         ? await deps.remote!.cluster.answerRemoteDecision(input.deviceId, {

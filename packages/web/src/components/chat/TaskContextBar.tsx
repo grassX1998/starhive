@@ -240,6 +240,7 @@ export function TaskContextBar({
           <TaskRecycleControls
             connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
             chat={chat} effectiveIntent={effectiveIntent} cleaned={wsCleaned} onRequestArchive={onRequestArchive}
+            onPromoteToExecute={() => void promoteToExecute()} promotingToExecute={switchingIntent}
             {...(onNotice !== undefined ? { onNotice } : {})}
           />
         ) : null}

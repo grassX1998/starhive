@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, delimiter, isAbsolute, join, relative, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, relative, resolve } from 'node:path'
+
+import { projectDisplayName } from '@starhive/protocol'
 
 import type { HostAgentStateBoard, ProjectVcsKind } from '@starhive/protocol'
 import { deriveProjectDeliveryMode, type ProjectDeliveryMode } from './taskBridgeHelpers.js'
@@ -313,7 +315,7 @@ export function extractProjectDisplayName(store: HostAgentStore, projectPath: st
       return trimmed
     }
   }
-  return basename(norm) || norm
+  return projectDisplayName(norm)
 }
 
 async function detectIsGitRepo(git: GitManager | undefined, projectPath: string): Promise<boolean> {

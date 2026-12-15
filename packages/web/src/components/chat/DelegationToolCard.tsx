@@ -1,3 +1,4 @@
+import type { HostAgentTaskDigest } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, DELEGATION_UI } from '../../copy'
@@ -36,6 +37,10 @@ export interface DelegationToolCardProps {
   onOpenTask?: (target: DelegationTaskTarget) => void
   /** 跳转到目标托管项目工作区（如 delegate_to_project_host）。 */
   onOpenProject?: (projectPath: string, nodeId?: string) => void
+  /** 可选：关联子任务的实时状态板摘要，用于将「派发任务」卡片与子任务真实生命周期态同步。 */
+  liveTask?: HostAgentTaskDigest | null
+  /** 可选：已确认该派发目标任务不在活跃列表（已归档/已回收）。 */
+  taskArchived?: boolean
   v3?: boolean
 }
 
@@ -55,12 +60,6 @@ function categoryIcon(category: DelegationCategory): IconName {
   }
 }
 
-function statusTone(status: ChatToolItem['status']): 'ok' | 'err' | 'run' {
-  if (status === 'failed') return 'err'
-  if (status === 'running' || status === 'started') return 'run'
-  return 'ok'
-}
-
 function firstLineExcerpt(text: string | undefined, maxLen = 72): string | undefined {
   if (text === undefined) return undefined
   const firstLine = text
@@ -78,15 +77,53 @@ function isRawToolNameSummary(summary: string, name: string): boolean {
   const n = name.trim().toLowerCase()
   return s === '' || s === n || s === `调用工具 ${n}` || s === `调用 ${n}`
 }
-function formatStatusLabel(status: ChatToolItem['status'], durationMs?: number): string {
-  const base =
-    status === 'failed'
-      ? DELEGATION_UI.statusFailed
-      : status === 'succeeded'
-        ? DELEGATION_UI.statusSucceeded
-        : DELEGATION_UI.statusRunning
-  if (durationMs === undefined) return base
-  return `${base} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
+
+function resolveDelegationStatus(
+  category: DelegationCategory,
+  status: ChatToolItem['status'],
+  liveTask: HostAgentTaskDigest | null | undefined,
+  taskArchived: boolean | undefined,
+  durationMs?: number,
+): { label: string; tone: 'ok' | 'err' | 'run'; icon: 'refresh' | 'check' | 'x'; spinning: boolean } {
+  const isAsyncDispatch = category === 'create_task' || category === 'create_subtask'
+  if (status === 'failed') {
+    return { label: DELEGATION_UI.statusFailed, tone: 'err', icon: 'x', spinning: false }
+  }
+  if (status === 'running' || status === 'started') {
+    const base = isAsyncDispatch ? DELEGATION_UI.statusDispatching : DELEGATION_UI.statusRunning
+    const label =
+      durationMs === undefined
+        ? base
+        : `${base} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
+    return { label, tone: 'run', icon: 'refresh', spinning: true }
+  }
+  if (isAsyncDispatch) {
+    if (liveTask !== undefined && liveTask !== null) {
+      if (liveTask.blockedKind !== undefined) {
+        return { label: DELEGATION_UI.taskBlocked, tone: 'run', icon: 'refresh', spinning: false }
+      }
+      if (liveTask.turnState === 'running') {
+        return { label: DELEGATION_UI.taskRunning, tone: 'run', icon: 'refresh', spinning: true }
+      }
+      if (liveTask.turnState === 'offline') {
+        return { label: DELEGATION_UI.taskOffline, tone: 'run', icon: 'refresh', spinning: false }
+      }
+      return { label: DELEGATION_UI.statusSucceeded, tone: 'ok', icon: 'check', spinning: false }
+    }
+    if (taskArchived === true) {
+      return { label: DELEGATION_UI.taskArchived, tone: 'ok', icon: 'check', spinning: false }
+    }
+    return { label: DELEGATION_UI.statusDispatched, tone: 'ok', icon: 'check', spinning: false }
+  }
+  if (category === 'steer_task') {
+    return { label: DELEGATION_UI.statusSent, tone: 'ok', icon: 'check', spinning: false }
+  }
+  const base = DELEGATION_UI.statusSucceeded
+  const label =
+    durationMs === undefined
+      ? base
+      : `${base} · ${CHAT_UI.toolSeconds(Math.max(1, Math.round(durationMs / 1000)))}`
+  return { label, tone: 'ok', icon: 'check', spinning: false }
 }
 
 /**
@@ -106,6 +143,8 @@ export function DelegationToolCard({
   onOpenChildSession,
   onOpenTask,
   onOpenProject,
+  liveTask,
+  taskArchived,
   v3 = false,
 }: DelegationToolCardProps): ReactNode {
   const [open, setOpen] = useState(item.status === 'failed')
@@ -127,8 +166,9 @@ export function DelegationToolCard({
   const badge = delegationBadgeLabel(item.name, category)
   const payload = parseDelegationPayload(rawInput, item.output, item.detail)
   const deliveryLabel = delegationDeliveryLabel(payload.delivery)
-  const tone = statusTone(item.status)
   const effectiveDuration = isActive ? effectiveToolDurationMs(item, nowMs) : durationMs
+  const cardStatus = resolveDelegationStatus(category, item.status, liveTask, taskArchived, effectiveDuration)
+  const tone = cardStatus.tone
 
   const subagentTitle = subagentDisplayTitle(item)
   const instructionExcerpt = firstLineExcerpt(payload.instruction)
@@ -222,8 +262,8 @@ export function DelegationToolCard({
         disabled={!hasDetail}
         onClick={() => setOpen(value => !value)}
       >
-        <span className={`cdeleg-st spin-${tone}`} aria-hidden="true">
-          <Icon name={isActive ? 'refresh' : item.status === 'failed' ? 'x' : 'check'} />
+        <span className={`cdeleg-st ${cardStatus.spinning ? 'spin-run' : `spin-${tone === 'run' ? 'ok' : tone}`}`} aria-hidden="true">
+          <Icon name={cardStatus.icon} />
         </span>
         <span className="cdeleg-badge">
           <Icon name={categoryIcon(category)} className="cdeleg-badge-ico" />
@@ -233,7 +273,7 @@ export function DelegationToolCard({
           {displayTitle}
         </span>
         <span className={`cdeleg-status tone-${tone}`}>
-          {formatStatusLabel(item.status, effectiveDuration)}
+          {cardStatus.label}
         </span>
         {hasDetail ? <Icon name="chev" className={open ? 'chev open' : 'chev'} /> : null}
       </button>

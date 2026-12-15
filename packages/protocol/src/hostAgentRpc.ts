@@ -401,6 +401,10 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.cron.runNow',
   'hostAgent.triggers.list',
   'hostAgent.triggers.cancel',
+  'hostAgent.memory.inspect',
+  'hostAgent.memory.readTopic',
+  'hostAgent.memory.deleteTopic',
+  'hostAgent.memory.clearScope',
 ] as const
 
 export function isHostAgentV1OnlyOp(op: string): boolean {

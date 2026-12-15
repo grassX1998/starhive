@@ -88,6 +88,61 @@ export function isMissionRunning(
   )
 }
 
+export type HostTaskGroupKey = 'attention' | 'running' | 'review' | 'completed'
+
+export interface HostTaskGroup {
+  key: HostTaskGroupKey
+  label: string
+  tasks: HostAgentTaskDigest[]
+}
+
+export const HOST_TASK_GROUP_LABELS: Record<HostTaskGroupKey, string> = {
+  attention: '待处理 / 待确认',
+  running: '运行中',
+  review: '待拍板 / 调研完成',
+  completed: '已完成未归档',
+}
+
+/** 判定任务是否处于已完成但待人工审阅/拍板的只读调研或方案阶段（不计入运行态焦虑）。 */
+export function isAwaitingReviewTask(
+  t: HostAgentTaskDigest,
+  hasPendingConf: boolean,
+): boolean {
+  const status = taskPrimaryStatus(t, hasPendingConf)
+  if (status !== 'idle') return false
+  return t.taskIntent === 'explore' || t.taskIntent === 'plan'
+}
+
+/** 将已排序任务按轻量视觉分区聚合（仅返回非空分组）。 */
+export function partitionHostTasks(
+  tasks: readonly HostAgentTaskDigest[],
+  hasPendingConfOf: (chatId: string) => boolean,
+): HostTaskGroup[] {
+  const buckets: Record<HostTaskGroupKey, HostAgentTaskDigest[]> = {
+    attention: [],
+    running: [],
+    review: [],
+    completed: [],
+  }
+  for (const t of tasks) {
+    const hasPendingConf = hasPendingConfOf(t.chatId)
+    const status = taskPrimaryStatus(t, hasPendingConf)
+    if (status === 'blocked' || status === 'unconfirmed') {
+      buckets.attention.push(t)
+    } else if (status === 'running' || status === 'subrunning' || status === 'auto_merging') {
+      buckets.running.push(t)
+    } else if (isAwaitingReviewTask(t, hasPendingConf)) {
+      buckets.review.push(t)
+    } else {
+      buckets.completed.push(t)
+    }
+  }
+  const order: readonly HostTaskGroupKey[] = ['attention', 'running', 'review', 'completed']
+  return order
+    .filter(key => buckets[key].length > 0)
+    .map(key => ({ key, label: HOST_TASK_GROUP_LABELS[key], tasks: buckets[key] }))
+}
+
 /** 是否已合并（远端 PR 已合并、本地 Git 已合入，或 Mission 已完成可回收）。 */
 export function isTaskMerged(t: HostAgentTaskDigest): boolean {
   if (isMissionDigest(t) && t.missionProgress?.phase === 'completed') return true
@@ -234,6 +289,8 @@ export function primaryBadgeLabel(
     case 'merged':
       return '已合并'
     case 'idle':
+      if (t.taskIntent === 'plan') return '方案待拍板'
+      if (t.taskIntent === 'explore') return '调研完成'
       return '空闲'
   }
 }
