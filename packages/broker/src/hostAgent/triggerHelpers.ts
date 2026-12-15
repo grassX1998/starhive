@@ -50,6 +50,8 @@ export interface TaskTriggerEngineDeps {
     renderedText: string,
   ) => Promise<TaskTriggerDirectActionResult>
   publishWakeEvent: (ev: TaskTriggerWakeEvent) => void
+  /** 可选：触发器创建/更新/状态流转/触发/取消/过期后通知最新列表。 */
+  onChanged?: (triggers: TaskTriggerRecord[]) => void
   /** 可选：读取本机或指定远端节点当前运行的 Broker 版本号（供 node_version 触发器 0-Token 检测）。 */
   getNodeVersion?: (nodeId?: string) => string | null
   now?: () => Date

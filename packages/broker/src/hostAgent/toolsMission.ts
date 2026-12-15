@@ -36,6 +36,10 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
               properties: {
                 id: { type: 'string' },
                 title: { type: 'string' },
+                description: {
+                  type: 'string',
+                  description: '简洁的一句话阶段目标说明（≤300字，建议填写，用于推进图节点直接展示）',
+                },
                 prompt: { type: 'string' },
                 projectPath: { type: 'string' },
                 dependsOn: { type: 'array', items: { type: 'string' } },

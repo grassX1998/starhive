@@ -287,7 +287,7 @@ export function composeAgyInstructions(
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       const policySummary =
         policyMode === 'autopilot'
-          ? '交付策略：autopilot（免审批直交，命中高危路径将自动降级 Draft）'
+          ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
           : policyMode === 'manual'
             ? '交付策略：manual（仅汇报完成，不自动建 PR）'
             : `收尾交付确认：${promptFlag}`

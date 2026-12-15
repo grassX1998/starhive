@@ -20,6 +20,7 @@ import {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { ScmManager } from '../scm/manager.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -29,6 +30,7 @@ import type { HostLlmFetch } from './llmClient.js'
 import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
+import { createGitHubStagingDraftExecutor, executeApprovedProposalStagingDrafts, isStagingDraftOnlyProposal, type StagingDraftExecutorFn } from './stagingDraftExecutor.js'
 import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import {
@@ -73,6 +75,8 @@ export interface ManagerHelperDeps {
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
   getProxyEnv?: () => Promise<Record<string, string>>
+  getScm?: () => ScmManager | null | undefined
+  executeStagingDraft?: StagingDraftExecutorFn
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }
@@ -207,6 +211,9 @@ export async function approveDeviceProposal(
     engine?: HostProposal['suggestedEngine']
     model?: string
     allowSharedInplace?: boolean
+    deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
+    approvedDraftIds?: string[]
+    humanConfirmed?: boolean
   },
 ): Promise<HostAgentProposalApproveResponse> {
   const reserved = await deps.runWithProposalLock(async () =>
@@ -218,35 +225,44 @@ export async function approveDeviceProposal(
     ),
   )
 
-  if (reserved.applyAction === 'append_memory') {
+  const stagingExecutor = deps.executeStagingDraft ?? (deps.getScm ? createGitHubStagingDraftExecutor({ getScm: deps.getScm }) : undefined)
+  const runDrafts = (proposal: HostProposal, nowIso: string): Promise<HostProposal> =>
+    executeApprovedProposalStagingDrafts({
+      proposal,
+      ...(input.approvedDraftIds ? { approvedDraftIds: input.approvedDraftIds } : {}),
+      humanConfirmed: input.humanConfirmed !== false,
+      proposals: deps.proposals,
+      store: deps.store,
+      ...(stagingExecutor ? { executor: stagingExecutor } : {}),
+      nowIso,
+    })
+
+  if (reserved.applyAction === 'append_memory' || isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)) {
+    const nowIso = deps.now().toISOString()
     try {
-      const heading = `### [${reserved.category}] ${reserved.title}`
-      const body = reserved.proposedPlan.trim() || reserved.summary.trim()
-      deps.store.appendScopedMemoryBlock(reserved.scope, heading, body, input.userNote)
+      if (reserved.applyAction === 'append_memory') {
+        const heading = `### [${reserved.category}] ${reserved.title}`
+        deps.store.appendScopedMemoryBlock(reserved.scope, heading, reserved.proposedPlan.trim() || reserved.summary.trim(), input.userNote)
+      } else {
+        await runDrafts(reserved, nowIso)
+      }
     } catch (error) {
-      await deps.runWithProposalLock(async () => {
-        deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
-      })
+      await deps.runWithProposalLock(async () => { deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString()) })
       throw error
     }
-    const nowIso = deps.now().toISOString()
-    const updated = await deps.runWithProposalLock(async () =>
-      deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote),
-    )
+    const updated = await deps.runWithProposalLock(async () => deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote))
     if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
-    deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-      at: nowIso,
-      kind: 'proposal',
-      refId: updated.id,
-      line: `已采纳提案「${updated.title}」并安全写入 memory.md`,
-      ...(updated.scope.kind === 'project' ? { projectPath: updated.scope.projectPath } : {}),
-    })
-    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-      type: 'proposals_changed',
-      proposals: deps.proposals.list(DEVICE_HOST_ID),
-    })
+    const finalProposal = reserved.applyAction === 'append_memory' ? await runDrafts(updated, nowIso) : updated
+    if (reserved.applyAction === 'append_memory') {
+      deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+        at: nowIso, kind: 'proposal', refId: finalProposal.id,
+        line: `已采纳提案「${finalProposal.title}」并安全写入 memory.md`,
+        ...(finalProposal.scope.kind === 'project' ? { projectPath: finalProposal.scope.projectPath } : {}),
+      })
+    }
+    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals: deps.proposals.list(DEVICE_HOST_ID) })
     await deps.broadcastDeviceState()
-    return { proposal: updated }
+    return { proposal: finalProposal }
   }
 
   let createdTask: { chatId: string; branch?: string; projectPath: string }
@@ -256,6 +272,7 @@ export async function approveDeviceProposal(
       ...(input.engine !== undefined ? { engine: input.engine } : {}),
       ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
     })
   } catch (error) {
     await deps.runWithProposalLock(async () => {
@@ -264,21 +281,23 @@ export async function approveDeviceProposal(
     throw error
   }
 
+  const nowIso = deps.now().toISOString()
   const updated = await deps.runWithProposalLock(async () =>
     deps.proposals.markDispatched(
       DEVICE_HOST_ID,
       reserved.id,
       createdTask.chatId,
-      deps.now().toISOString(),
+      nowIso,
       input.userNote,
     ),
   )
   if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
+  const finalProposal = await runDrafts(updated, nowIso)
   deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-    at: deps.now().toISOString(),
+    at: nowIso,
     kind: 'proposal',
-    refId: updated.id,
-    line: `已确认提案「${updated.title}」并派发任务 ${createdTask.chatId}`,
+    refId: finalProposal.id,
+    line: `已确认提案「${finalProposal.title}」并派发任务 ${createdTask.chatId}`,
     projectPath: createdTask.projectPath,
   })
   deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
@@ -286,7 +305,7 @@ export async function approveDeviceProposal(
     proposals: deps.proposals.list(DEVICE_HOST_ID),
   })
   await deps.broadcastDeviceState()
-  return { proposal: updated, taskChatId: createdTask.chatId }
+  return { proposal: finalProposal, taskChatId: createdTask.chatId }
 }
 
 export async function rejectDeviceProposal(
