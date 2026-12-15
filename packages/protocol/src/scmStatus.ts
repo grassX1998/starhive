@@ -67,6 +67,10 @@ export const PROJECT_DELIVERY_MODES = ['autopilot', 'prompt', 'manual'] as const
 export const projectDeliveryModeSchema = z.enum(PROJECT_DELIVERY_MODES)
 export type ProjectDeliveryMode = z.infer<typeof projectDeliveryModeSchema>
 
+export const TASK_TRIGGER_ORIGINS = ['local', 'external'] as const
+export const taskTriggerOriginSchema = z.enum(TASK_TRIGGER_ORIGINS)
+export type TaskTriggerOrigin = z.infer<typeof taskTriggerOriginSchema>
+
 export const taskDeliveryOverrideSchema = z
   .object({
     mode: projectDeliveryModeSchema.optional(),

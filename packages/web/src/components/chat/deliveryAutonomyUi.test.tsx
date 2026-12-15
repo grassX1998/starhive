@@ -66,7 +66,7 @@ function makeRemoteStatus(phase: NonNullable<TaskRemoteStatus['delivery']>['phas
   }
 }
 
-function makeTaskChat(remoteStatus: TaskRemoteStatus): ChatSummary {
+function makeTaskChat(remoteStatus?: TaskRemoteStatus): ChatSummary {
   return {
     chatId: 'task-auto-1',
     engine: 'agy',
@@ -86,7 +86,7 @@ function makeTaskChat(remoteStatus: TaskRemoteStatus): ChatSummary {
       baseBranch: 'master',
       managed: true,
     },
-    remoteStatus,
+    ...(remoteStatus !== undefined ? { remoteStatus } : {}),
   }
 }
 
@@ -305,5 +305,128 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
     await waitFor(() => expect(onBatchPauseDelivery).toHaveBeenCalledTimes(1))
     const pausedTargets = onBatchPauseDelivery.mock.calls[0]?.[0] ?? []
     expect(pausedTargets.map(t => t.chatId)).toEqual(['t-watch-a', 't-fix-a'])
+  })
+
+  it('TaskDraftView 支持选择 explore/plan/execute 任务意图并透传 task.create', async () => {
+    const createTask = vi.fn(async () => ({ chatId: 'new-plan-1' }))
+    const connection = {
+      projectInspect: vi.fn(async () => ({
+        projectPath: '/repo',
+        exists: true,
+        vcsKind: 'git-remote',
+        gitInstalled: true,
+        isGitRepo: true,
+        hasCommits: true,
+        hasRemotes: true,
+        remotes: [],
+        defaultBranch: 'main',
+        scmBound: true,
+        supportedTaskModes: ['worktree'],
+        defaultTaskMode: 'worktree',
+        activeInplaceTasks: [],
+      })),
+      gitBranches: vi.fn(async () => ({
+        current: 'main',
+        branches: [{ name: 'main', upstream: 'origin/main' }],
+      })),
+      scm: {
+        projectGet: vi.fn(async () => ({
+          projectPath: '/repo',
+          config: { remoteName: 'origin', ciMonitorEnabled: true },
+          detected: { remotes: [] },
+        })),
+      },
+      subscribe: vi.fn(() => () => undefined),
+      createTask,
+    } as unknown as UiConnection
+
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="dev-1"
+        projectPath="/repo"
+        device={makeDevice()}
+        onDismiss={vi.fn()}
+        onCreated={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('draft-intent-plan'))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '先出方案再执行' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(createTask).toHaveBeenCalledWith(
+        'dev-1',
+        expect.objectContaining({ taskIntent: 'plan' }),
+      ),
+    )
+  })
+
+  it('TaskContextBar 展示 explore/plan 意图标识并支持 plan 一键热切换为 execute', async () => {
+    const setTaskIntent = vi.fn(async () => ({
+      chatId: 'task-auto-1',
+      previousIntent: 'plan' as const,
+      taskIntent: 'execute' as const,
+      effectiveDeliveryMode: 'autopilot' as const,
+      notified: true,
+    }))
+    const onNotice = vi.fn()
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: true,
+        dirtyFiles: 1,
+        unpushedCommits: 1,
+        headSha: 'abc',
+      })),
+      setTaskIntent,
+    } as unknown as UiConnection
+
+    const exploreChat: ChatSummary = { ...makeTaskChat(undefined), taskIntent: 'explore' }
+    const { rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={exploreChat}
+        onRequestArchive={vi.fn()}
+        onFixCi={vi.fn()}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'explore')
+    expect(screen.queryByTestId('task-intent-to-execute-btn')).toBeNull()
+    expect(screen.queryByTestId('task-deliver-now-btn')).toBeNull()
+
+    const planChat: ChatSummary = { ...makeTaskChat(undefined), taskIntent: 'plan' }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={planChat}
+        onRequestArchive={vi.fn()}
+        onFixCi={vi.fn()}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'plan')
+    fireEvent.click(screen.getByTestId('task-intent-to-execute-btn'))
+
+    await waitFor(() =>
+      expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
+        chatId: 'task-auto-1',
+        taskIntent: 'execute',
+      }),
+    )
+    expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'execute')
+    expect(screen.queryByTestId('task-intent-to-execute-btn')).toBeNull()
+    expect(onNotice).toHaveBeenCalledWith('已热切换为执行阶段（生效交付策略：自动托管 (autopilot)）')
   })
 })

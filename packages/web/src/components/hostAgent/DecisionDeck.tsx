@@ -1,8 +1,9 @@
-import type {
-  ChatApprovalDecision,
-  EngineName,
-  HostAgentPendingDecision,
-  HostProposal,
+import {
+  DEFAULT_ENGINE,
+  type ChatApprovalDecision,
+  type EngineName,
+  type HostAgentPendingDecision,
+  type HostProposal,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -16,6 +17,7 @@ import {
   type ResolvedConfirmationItem,
 } from './DecisionCardItem'
 import styles from './DecisionDeck.module.css'
+import { proposalActionMode } from './proposalActionMode'
 import { useDecisionDeckHotkeys, type DecisionDeckPendingEntry } from './useDecisionDeckHotkeys'
 
 export { decisionKeyOf }
@@ -268,16 +270,38 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
   )
 
   const submitProposalApprove = useCallback(
-    async (prop: HostProposal, cardId: string, engine: EngineName): Promise<void> => {
+    async (prop: HostProposal, cardId: string, engine?: EngineName): Promise<void> => {
       setBusyId(cardId)
       try {
-        const ok = await props.onApproveProposal(prop.id, { engine })
+        const mode = proposalActionMode(prop)
+        const isMemoryAction = mode === 'append_memory'
+        const isUpsertFlow = prop.applyAction === 'upsert_flow'
+        const resolvedEngine = engine ?? prop.suggestedEngine ?? DEFAULT_ENGINE
+        const ok = await props.onApproveProposal(
+          prop.id,
+          isMemoryAction || isUpsertFlow ? {} : { engine: resolvedEngine },
+        )
         if (ok === false) return
         appendResolved({
           id: cardId, kind: 'proposal', title: prop.title, summary: prop.summary, source: 'host',
-          resolutionText: `已确认并派发执行（引擎：${KIND_LABEL[engine]}）`, resolvedAt: new Date().toISOString(),
+          resolutionText: isMemoryAction
+            ? '已采纳并写入长期记忆'
+            : isUpsertFlow
+              ? '已采纳并创建流程'
+              : mode === 'device_task'
+                ? `已确认并派发设备运维任务（引擎：${KIND_LABEL[resolvedEngine]}）`
+                : `已确认并派发执行（引擎：${KIND_LABEL[resolvedEngine]}）`,
+          resolvedAt: new Date().toISOString(),
         })
-        showFeedback(`已派发执行任务「${prop.title}」`)
+        showFeedback(
+          isMemoryAction
+            ? `已采纳提案「${prop.title}」并写入记忆`
+            : isUpsertFlow
+              ? `已采纳提案「${prop.title}」并创建流程`
+              : mode === 'device_task'
+                ? `已派发设备运维任务「${prop.title}」`
+                : `已派发执行任务「${prop.title}」`,
+        )
       } finally {
         setBusyId(null)
       }
@@ -406,6 +430,9 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
         {...(rejectTrigger?.id === cardId ? { triggerRejectSeq: rejectTrigger.seq } : {})}
         {...(props.onInspectProposal !== undefined
           ? { onInspectProposal: props.onInspectProposal }
+          : {})}
+        {...(props.onAskHostAdvice !== undefined
+          ? { onAskHostAdvice: props.onAskHostAdvice }
           : {})}
         onApprove={engine => submitProposalApprove(prop, cardId, engine)}
         onReject={async opts => {

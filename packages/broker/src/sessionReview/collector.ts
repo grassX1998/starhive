@@ -1,15 +1,20 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { parseHostCacheDiagnostics } from '../hostAgent/storeHelpers.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { type BrokerDiagRingBuffer } from './diagBuffer.js'
 import {
-  type BrokerDiagRingBuffer,
-} from './diagBuffer.js'
+  APPROVAL_BLOCKED_RE,
+  collectFlowRunDigests,
+  countUnexpectedHostRestarts,
+  readAllowedFileLimited,
+  readHotUpdateTimestampsMs,
+  sortChatIdsByMtimeDesc,
+} from './reviewHelpers.js'
 import {
   capDigestBytes,
   countRedactedMarkers,
-  isAllowedReviewPath,
   sanitizeReviewPath,
   sanitizeReviewText,
   type SanitizeReviewOptions,
@@ -41,12 +46,8 @@ export {
 }
 
 export const DEFAULT_IDLE_THRESHOLD_MS = 15 * 60 * 1000
-const MAX_READ_BYTES = 2 * 1024 * 1024
 const MAX_SIGNAL_HISTORY = 60
 const MAX_WATERMARK_CHATS = 2000
-
-const APPROVAL_BLOCKED_RE =
-  /(?:approval_req|approval_blocked|待审批|等待审批|pending.*approval|waiting.*approval)/i
 
 export interface SessionReviewWatermark {
   version: 1
@@ -54,6 +55,7 @@ export interface SessionReviewWatermark {
   chats: Record<string, { updatedAt: string; closed: boolean; reviewedAt: string }>
   hostTranscriptSeq: Record<string, number>
   lastCronRunAt?: string
+  botFlowRunAt?: Record<string, string>
   brokerDiagSeq?: number
   signalHistory: SignalHistoryPoint[]
 }
@@ -65,6 +67,8 @@ export interface CollectSessionTelemetryOptions {
   homeDir?: string
   extraSecrets?: readonly string[]
   projectPathFilter?: string
+  /** 可选：仅定向扫描单个 chatId（用于 Task 归档后的轻量后台复盘）。 */
+  chatIdFilter?: string
   maxDigests?: number
   /** 可选 Broker 脱敏诊断环形缓冲，供增量采集错误分类计数器。 */
   diagBuffer?: BrokerDiagRingBuffer
@@ -109,6 +113,9 @@ export function readSessionReviewWatermark(brokerRoot: string): SessionReviewWat
           ? { ...raw.hostTranscriptSeq }
           : {},
       ...(typeof raw.lastCronRunAt === 'string' ? { lastCronRunAt: raw.lastCronRunAt } : {}),
+      ...(raw.botFlowRunAt && typeof raw.botFlowRunAt === 'object'
+        ? { botFlowRunAt: { ...raw.botFlowRunAt } }
+        : {}),
       ...(typeof raw.brokerDiagSeq === 'number' && Number.isFinite(raw.brokerDiagSeq)
         ? { brokerDiagSeq: raw.brokerDiagSeq }
         : {}),
@@ -137,19 +144,6 @@ export function writeSessionReviewWatermark(
   })
 }
 
-function readAllowedFileLimited(brokerRoot: string, filePath: string): string | null {
-  if (!isAllowedReviewPath(brokerRoot, filePath)) return null
-  if (!existsSync(filePath)) return null
-  try {
-    const st = statSync(filePath)
-    if (!st.isFile() || st.size === 0) return null
-    const raw = readFileSync(filePath, 'utf8')
-    return raw.length > MAX_READ_BYTES ? raw.slice(-MAX_READ_BYTES) : raw
-  } catch {
-    return null
-  }
-}
-
 function collectChatDigest(
   brokerRoot: string,
   chatId: string,
@@ -157,6 +151,7 @@ function collectChatDigest(
   idleThresholdMs: number,
   watermark: SessionReviewWatermark,
   sanitizeOpts: SanitizeReviewOptions,
+  hotUpdateTsMs: readonly number[],
   projectPathFilter?: string,
 ): SessionTelemetryDigest | null {
   const metaPath = join(brokerRoot, 'state', 'chats', chatId, 'meta.json')
@@ -203,7 +198,8 @@ function collectChatDigest(
   }
   const { metrics, snippets } = parsed
   const hostInstances = Array.isArray(meta.hostInstances) ? meta.hostInstances : []
-  if (hostInstances.length > 1) metrics.hostRestartCount = hostInstances.length - 1
+  const unexpectedRestarts = countUnexpectedHostRestarts(hostInstances, hotUpdateTsMs)
+  if (unexpectedRestarts > 0) metrics.hostRestartCount = unexpectedRestarts
 
   watermark.chats[chatId] = {
     updatedAt,
@@ -553,14 +549,19 @@ export function collectSessionTelemetry(
 
   const watermark = readSessionReviewWatermark(options.brokerRoot)
   const scannedDigests: SessionTelemetryDigest[] = []
+  const hotUpdateTsMs = readHotUpdateTimestampsMs(options.brokerRoot)
 
   const chatsRoot = join(options.brokerRoot, 'state', 'chats')
   if (existsSync(chatsRoot)) {
     let chatIds: string[] = []
-    try {
-      chatIds = readdirSync(chatsRoot)
-    } catch {
-      chatIds = []
+    if (options.chatIdFilter !== undefined) {
+      chatIds = [options.chatIdFilter]
+    } else {
+      try {
+        chatIds = sortChatIdsByMtimeDesc(chatsRoot, readdirSync(chatsRoot))
+      } catch {
+        chatIds = []
+      }
     }
     for (const chatId of chatIds) {
       if (scannedDigests.length >= maxDigests) break
@@ -571,13 +572,14 @@ export function collectSessionTelemetry(
         idleThresholdMs,
         watermark,
         sanitizeOpts,
+        hotUpdateTsMs,
         options.projectPathFilter,
       )
       if (digest !== null) scannedDigests.push(digest)
     }
   }
 
-  if (scannedDigests.length < maxDigests) {
+  if (options.chatIdFilter === undefined && scannedDigests.length < maxDigests) {
     const hostDigests = collectHostTranscriptDigests(
       options.brokerRoot,
       nowMs,
@@ -591,7 +593,7 @@ export function collectSessionTelemetry(
     }
   }
 
-  if (scannedDigests.length < maxDigests) {
+  if (options.chatIdFilter === undefined && scannedDigests.length < maxDigests) {
     const cronDigests = collectCronRunDigests(
       options.brokerRoot,
       nowMs,
@@ -605,7 +607,21 @@ export function collectSessionTelemetry(
     }
   }
 
-  if (scannedDigests.length < maxDigests) {
+  if (options.chatIdFilter === undefined && scannedDigests.length < maxDigests) {
+    watermark.botFlowRunAt = watermark.botFlowRunAt ?? {}
+    const flowDigests = collectFlowRunDigests(
+      options.brokerRoot,
+      nowMs,
+      watermark.botFlowRunAt,
+      sanitizeOpts,
+    )
+    for (const d of flowDigests) {
+      if (scannedDigests.length >= maxDigests) break
+      scannedDigests.push(d)
+    }
+  }
+
+  if (options.chatIdFilter === undefined && scannedDigests.length < maxDigests) {
     const diagDigest = collectBrokerDiagDigest(options.diagBuffer, nowMs, watermark)
     if (diagDigest !== null) scannedDigests.push(diagDigest)
   }

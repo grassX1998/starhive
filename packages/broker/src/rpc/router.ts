@@ -1,14 +1,9 @@
 import {
-  downgradeChatEventImages,
   hasBotV1,
-  hasChatChildEventsV1,
-  hasChatLazyV1,
-  hasEnginesV2,
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1, hasHostAgentRetryV1,
+  hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
@@ -17,24 +12,13 @@ import {
   isHostAgentRemoteOp,
   isSystemEngine,
   isTasksV1DiffBaseBody,
-  projectChatEventWithoutLazy,
-  projectChatFrameToV2,
-  projectEnginesForNegotiated,
-  projectHostAgentRpcResultWithoutProjectVcsV1,
-  projectHostAgentRpcResultWithoutRemoteV1,
-  projectHostAgentRpcResultWithoutV2,
-  projectSessionsWithoutSystemEngines,
   protocolError,
-  stripHostAgentSubscribeQueue,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
   type BrokerRequestFrame,
   type BrokerResBody,
-  type ChatChildHistoryResponse,
-  type ChatHistoryResponse,
   type ChatListResponse,
-  type ChatSubscribeResponse,
   type ErrorCode,
   type ProtocolError,
 } from '@starhive/protocol'
@@ -53,7 +37,7 @@ import type { PeerEffectiveRole } from '../hostAgent/types.js'
 import type { Logger } from '../log.js'; import { dispatchMissionRpc, type MissionService } from '../mission/missionService.js'
 import type { CodeReviewService } from '../scm/codeReview.js'; import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
-import { assertTaskOrProjectOpNegotiated, projectChatSummaryForFeatures, requireCodeReviewService } from './taskRouterHelpers.js'
+import { assertTaskOrProjectOpNegotiated, requireCodeReviewService } from './taskRouterHelpers.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
 import { BrokerRequestError, isBrokerDomainError } from '../shared/errors.js'
 import type { TerminalManager } from '../terminal.js'
@@ -66,26 +50,6 @@ export function toProtocolError(error: unknown): ProtocolError {
   if (isBrokerDomainError(error)) return protocolError(error.code, error.message)
   if (error instanceof Error) return protocolError('INTERNAL', error.message)
   return protocolError('INTERNAL', String(error))
-}
-
-/**
- * broker↔gateway 未协商 chat.v3 时，把 chat.event body 投影成 v2 合法帧。
- * 投影是纯函数：不改日志、不改共享广播对象；subscriptionId / seq 原样保留。
- */
-export function projectChatEventBodyToV2(
-  body: BrokerEvtBody<'chat.event'>,
-): BrokerEvtBody<'chat.event'> {
-  const projected = projectChatFrameToV2({
-    seq: body.seq,
-    event: body.event,
-    ...(body.subscriptionId !== undefined ? { subscriptionId: body.subscriptionId } : {}),
-  })
-  return {
-    chatId: body.chatId,
-    seq: projected.seq,
-    event: projected.event,
-    ...(projected.subscriptionId !== undefined ? { subscriptionId: projected.subscriptionId } : {}),
-  }
 }
 
 export type BrokerConfigParams = BrokerResBody<'hello'>['config']['params']
@@ -154,11 +118,7 @@ export async function dispatchBrokerRequest(
     }
     case 'session.list': {
       const sessions = await ctx.tmux.list()
-      return {
-        sessions: hasEnginesV2(ctx.negotiated)
-          ? sessions
-          : projectSessionsWithoutSystemEngines(sessions),
-      }
+      return { sessions }
     }
     case 'session.create': {
       if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
@@ -350,6 +310,10 @@ export async function dispatchBrokerRequest(
       ctx.hostAgent?.invalidateProjectVcsCache(frame.body.projectPath); ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
       return saved
     }
+    case 'scm.nodeDeliveryGet':
+      return requireScm(ctx, frame.op).nodeDeliveryGet()
+    case 'scm.nodeDeliveryPut':
+      return requireScm(ctx, frame.op).nodeDeliveryPut(frame.body.deliveryDefaults)
     case 'scm.prCreate': {
       const created = await requireScm(ctx, frame.op).prCreate(frame.body)
       if (
@@ -442,9 +406,7 @@ export async function dispatchBrokerRequest(
       const engines = ctx.requireEngines()
       const auth = await probeAllLocalEngineAuth(ctx.home, ctx.toolsEnv)
       engines.setAuthStatuses(auth)
-      return {
-        engines: projectEnginesForNegotiated(ctx.negotiated, engines.status()),
-      }
+      return { engines: engines.status() }
     }
     case 'engines.loginStart': {
       ctx.requireFeature('engines.v1')
@@ -471,9 +433,7 @@ export async function dispatchBrokerRequest(
       const polled = await ctx.engineLogin.poll(frame.body.sessionId)
       return {
         session: polled.session,
-        ...(polled.engines !== undefined
-          ? { engines: projectEnginesForNegotiated(ctx.negotiated, polled.engines) }
-          : {}),
+        ...(polled.engines !== undefined ? { engines: polled.engines } : {}),
       }
     }
     case 'engines.loginSubmit': {
@@ -555,53 +515,8 @@ export async function dispatchBrokerRequest(
         const result = await ctx.chat.dispatch(frame.op, frame.body)
         if (frame.op === 'chat.list') {
           const list = result as ChatListResponse
-          const hasV3 = ctx.hasFeature('chat.v3')
           const visible = ctx.isProjectAllowed ? list.chats.filter(s => ctx.isProjectAllowed!(s.projectPath ?? s.cwd)) : list.chats
-          return { ...list, chats: visible.map(s => projectChatSummaryForFeatures(s, ctx.negotiated, hasV3)) }
-        }
-        if (frame.op === 'chat.subscribe') {
-          const sub = result as ChatSubscribeResponse
-          return {
-            ...sub,
-            summary: projectChatSummaryForFeatures(sub.summary, ctx.negotiated, ctx.hasFeature('chat.v3')),
-          }
-        }
-        if (
-          frame.op === 'chat.history' &&
-          (!hasChatLazyV1(ctx.negotiated) || !ctx.hasFeature('chat.images.v1'))
-        ) {
-          const history = result as ChatHistoryResponse
-          const allowLazy = hasChatLazyV1(ctx.negotiated)
-          const allowImages = ctx.hasFeature('chat.images.v1')
-          return {
-            ...history,
-            events: history.events.map(entry => {
-              let ev = allowLazy ? entry.event : projectChatEventWithoutLazy(entry.seq, entry.event)
-              if (!allowImages) ev = downgradeChatEventImages(ev)
-              return ev === entry.event ? entry : { seq: entry.seq, event: ev }
-            }),
-          }
-        }
-        if (frame.op === 'chat.childHistory') {
-          const child = result as ChatChildHistoryResponse
-          if (child.events === undefined) return child
-          if (!hasChatChildEventsV1(ctx.negotiated)) {
-            const { events: _events, ...rest } = child
-            return rest
-          }
-          const allowLazy = hasChatLazyV1(ctx.negotiated)
-          const allowImages = ctx.hasFeature('chat.images.v1')
-          if (!allowLazy || !allowImages) {
-            return {
-              ...child,
-              events: child.events.map((event, index) => {
-                let ev = allowLazy ? event : projectChatEventWithoutLazy(index + 1, event)
-                if (!allowImages) ev = downgradeChatEventImages(ev)
-                return ev
-              }),
-            }
-          }
-          return child
+          return { ...list, chats: visible }
         }
         return result
       }
@@ -638,10 +553,7 @@ export async function dispatchBrokerRequest(
         const res = isHostAgentRemoteOp(frame.op)
           ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, { ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}), negotiated: ctx.negotiated })
           : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
-        let projected: unknown = hasHostAgentV2(ctx.negotiated) ? res : projectHostAgentRpcResultWithoutV2(frame.op, res)
-        if (!hasHostAgentProjectVcsV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
-        if (!hasHostAgentRemoteV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
-        return frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated) ? stripHostAgentSubscribeQueue(projected as { queue?: unknown }) : projected
+        return res
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

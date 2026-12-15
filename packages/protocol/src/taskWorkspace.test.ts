@@ -6,8 +6,6 @@ import {
   humanizeInplaceLockedError,
   isTasksV2OnlyOp,
   parseInplaceLockedError,
-  projectChatSummaryWithoutTasks,
-  projectChatSummaryWithoutTasksV2,
   projectGitInitBodySchema,
   projectInspectResponseSchema,
   taskApplyCopyResponseSchema,
@@ -185,14 +183,8 @@ describe('tasks.v2 protocol schemas & projections', () => {
       updatedAt: '2026-12-04T00:00:00.000Z',
       lastSeq: 1,
     }
-    const v1 = projectChatSummaryWithoutTasksV2(summary)
-    expect(v1.workspace).toBeUndefined()
-    expect(v1.archiveReason).toBe('merged')
-
-    const legacy = projectChatSummaryWithoutTasks(summary)
-    expect(legacy.workspace).toBeUndefined()
-    expect(legacy.kind).toBeUndefined()
-    expect(legacy.archiveReason).toBeUndefined()
+    expect(summary.workspace?.mode).toBe('inplace')
+    expect(summary.archiveReason).toBe('completed')
   })
 
   it.each([

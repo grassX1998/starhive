@@ -54,9 +54,6 @@ export async function executeHostForkOp(
     throw new ChatOpError('INTERNAL', 'chat state missing')
   }
   if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
-  if (body.clientProto !== 3) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-  }
   const childChatId = typeof body.childChatId === 'string' ? body.childChatId : ''
   if (!chatIdSchema.safeParse(childChatId).success) {
     throw new ChatOpError('INTERNAL', 'missing childChatId for chat.fork')

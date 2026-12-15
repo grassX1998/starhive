@@ -2,6 +2,8 @@ import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, relative, resolve, sep } from 'node:path'
 
+import { isSecretEnvName } from '../chat/adapters/shared/redactor.js'
+
 export const MAX_DIGEST_BYTES = 1536
 
 const ALLOWED_CHAT_FILES = new Set(['meta.json', 'events.jsonl', 'snapshot.json'])
@@ -13,6 +15,7 @@ const ALLOWED_HOST_AGENT_FILES = new Set([
   'memory.md',
 ])
 const ALLOWED_CRON_FILES = new Set(['jobs.json', 'runs.jsonl'])
+const ALLOWED_BOT_FLOW_FILES = new Set(['flows.json', 'flow-runs.jsonl'])
 const SAFE_SEGMENT_RE = /^[A-Za-z0-9._-]+$/
 
 /**
@@ -48,8 +51,16 @@ export function isAllowedReviewPath(brokerRoot: string, targetPath: string): boo
     ) {
       return true
     }
+    // state/bots/<botDir>/{flows.json,flow-runs.jsonl}
+    if (parts.length === 3 && parts[0] === 'bots' && ALLOWED_BOT_FLOW_FILES.has(parts[2]!)) {
+      return true
+    }
     // state/cron/{jobs.json,runs.jsonl}
     if (parts.length === 2 && parts[0] === 'cron' && ALLOWED_CRON_FILES.has(parts[1]!)) {
+      return true
+    }
+    // state/update-log.jsonl（用于剔除计划内 exit 75 热更新导致的 host_restart 误报）
+    if (parts.length === 1 && parts[0] === 'update-log.jsonl') {
       return true
     }
     return false
@@ -156,11 +167,20 @@ export function sanitizeReviewPath(
 }
 
 const REDACTED_MARKER = '[REDACTED]'
+const LEGIT_REDACTION_SUFFIX_RE = /^(?:$|[\s"',;}\])&#])/
+const LEGIT_KV_PREFIX_RE =
+  /(?:^|[\s,;{([?&"'`])(?:-{1,2})?([A-Za-z_][A-Za-z0-9_.-]{0,80})["']?\s*[:=]\s*["']?$/
+const LEGIT_AUTH_PREFIX_RE = /(?:^|[\s"'`(])(?:Bearer|Basic|Token)\s+$/i
+const LEGIT_URL_CRED_PREFIX_RE = /[a-z][a-z0-9+.-]*:\/\/(?:[^/\s:@]+:)?$/i
+const LEGIT_TMUX_ENV_PREFIX_RE = /(?:^|\s)-e\s+[A-Za-z_][A-Za-z0-9_]*=$/
+const CREDENTIAL_URL_KEY_RE =
+  /^(?:HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|(?:[A-Z0-9_]+_)?(?:DATABASE|DB|REDIS|MONGO|POSTGRES|MYSQL|AMQP|PROXY|CONNECTION)_(?:URL|URI|DSN))$/i
 const SELF_REF_AFTER_RE = /^\s*(?:输出污染|脱敏污染|脱敏误伤|污染|误报)/
 const SELF_REF_SIGNAL_RE = /\b(?:redacted_pollution|countRedactedMarkers)\b/i
-
-const ALWAYS_LITERAL_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+const LITERAL_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['`', '`'],
+  ["'", "'"],
+  ['"', '"'],
   ['「', '」'],
   ['『', '』'],
   ['“', '”'],
@@ -168,44 +188,49 @@ const ALWAYS_LITERAL_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['《', '》'],
 ]
 
-function isPrecededByAssignmentOp(text: string, quoteIdx: number): boolean {
-  let i = quoteIdx - 1
-  while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) i -= 1
-  return i >= 0 && (text[i] === ':' || text[i] === '=')
+function isLegitimateSecretKey(rawKey: string): boolean {
+  const normalized = rawKey.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-.]+/g, '_')
+  return isSecretEnvName(normalized) || CREDENTIAL_URL_KEY_RE.test(normalized)
 }
 
 /**
- * 判断 `[REDACTED]` 是否被引号/反引号/书名号包裹作为字面量讨论引用。
- * 注意：对英文单双引号排除 `key="[REDACTED]"` / `{"field": "[REDACTED]"}` 等赋值语境，避免漏检真实脱敏污染。
+ * 判断位于 `start` 的 `[REDACTED]` 是否属于显式密钥/凭据的合法脱敏占位，
+ * 避免将 `STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]`、`Bearer [REDACTED]` 等正常安全脱敏误报为污染。
  */
-export function isQuotedRedactedLiteralAt(text: string, start: number, end: number): boolean {
-  if (start <= 0 || end >= text.length) return false
-  const prev = text[start - 1]!
-  const next = text[end]!
+function isLegitimateRedactionAt(text: string, start: number): boolean {
+  const prefix = text.slice(Math.max(0, start - 160), start)
+  const suffix = text.slice(start + REDACTED_MARKER.length, start + REDACTED_MARKER.length + 16)
 
-  for (const [open, close] of ALWAYS_LITERAL_QUOTE_PAIRS) {
-    if (prev === open && next === close) return true
+  if (LEGIT_URL_CRED_PREFIX_RE.test(prefix) && suffix.startsWith('@')) {
+    return true
   }
-
-  if ((prev === '"' && next === '"') || (prev === "'" && next === "'")) {
-    return !isPrecededByAssignmentOp(text, start - 1)
+  if (!LEGIT_REDACTION_SUFFIX_RE.test(suffix)) {
+    return false
   }
-
-  if (
-    prev === '"' &&
-    start >= 2 &&
-    text[start - 2] === '\\' &&
-    next === '\\' &&
-    end + 1 < text.length &&
-    text[end + 1] === '"'
-  ) {
-    return !isPrecededByAssignmentOp(text, start - 2)
+  if (LEGIT_AUTH_PREFIX_RE.test(prefix) || LEGIT_TMUX_ENV_PREFIX_RE.test(prefix)) {
+    return true
   }
-
-  return false
+  const kvMatch = LEGIT_KV_PREFIX_RE.exec(prefix)
+  return kvMatch?.[1] !== undefined && isLegitimateSecretKey(kvMatch[1])
 }
 
-function isSelfReferentialRedactedContextAt(text: string, start: number, end: number): boolean {
+/**
+ * 判断位于 `start` 的 `[REDACTED]` 是否被成对反引号、中英文引号或书名号包裹的字面量引用
+ * （如 `` `[REDACTED]` ``、`'[REDACTED]'`、`"[REDACTED]"`、`「[REDACTED]」`、`“[REDACTED]”`）。
+ */
+function isQuotedRedactedLiteralAt(text: string, start: number): boolean {
+  const end = start + REDACTED_MARKER.length
+  const prev = start > 0 ? text[start - 1] : ''
+  const next = end < text.length ? text[end] : ''
+  return LITERAL_QUOTE_PAIRS.some(([open, close]) => prev === open && next === close)
+}
+
+/**
+ * 判断位于 `start` 的 `[REDACTED]` 是否出现在 Session Review 自指告警/提案/复盘文案中
+ * （如 `检测到 [REDACTED] 输出污染 2 处`、`[REDACTED] 误报` 或同行邻近引用 `redacted_pollution`）。
+ */
+function isSelfReferentialRedactedContextAt(text: string, start: number): boolean {
+  const end = start + REDACTED_MARKER.length
   const lineStart = start > 0 ? text.lastIndexOf('\n', start - 1) + 1 : 0
   const rawLineEnd = text.indexOf('\n', end)
   const lineEnd = rawLineEnd === -1 ? text.length : rawLineEnd
@@ -217,7 +242,7 @@ function isSelfReferentialRedactedContextAt(text: string, start: number, end: nu
   return SELF_REF_SIGNAL_RE.test(nearby)
 }
 
-/** 统计原文本中已存在的 `[REDACTED]` 出现次数（用于识别上游脱敏误伤污染，排除字面量引用与自指复盘文案）。 */
+/** 统计原文本中疑似上游脱敏误伤污染的 `[REDACTED]` 出现次数（排除显式密钥合法脱敏、字面量引用与自指复盘文案）。 */
 export function countRedactedMarkers(text: string): number {
   if (!text.includes(REDACTED_MARKER)) return 0
   let count = 0
@@ -225,14 +250,14 @@ export function countRedactedMarkers(text: string): number {
   while (true) {
     const found = text.indexOf(REDACTED_MARKER, idx)
     if (found === -1) break
-    const end = found + REDACTED_MARKER.length
     if (
-      !isQuotedRedactedLiteralAt(text, found, end) &&
-      !isSelfReferentialRedactedContextAt(text, found, end)
+      !isQuotedRedactedLiteralAt(text, found) &&
+      !isLegitimateRedactionAt(text, found) &&
+      !isSelfReferentialRedactedContextAt(text, found)
     ) {
       count += 1
     }
-    idx = end
+    idx = found + REDACTED_MARKER.length
   }
   return count
 }

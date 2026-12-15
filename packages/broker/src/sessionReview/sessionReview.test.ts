@@ -65,6 +65,8 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     // 合法白名单路径放行
     expect(isAllowedReviewPath(root, join(root, 'state', 'chats', 'chat001', 'meta.json'))).toBe(true)
     expect(isAllowedReviewPath(root, join(root, 'state', 'host-agents', 'device-self', 'transcript.jsonl'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', 'bot_ops-1234', 'flows.json'))).toBe(true)
+    expect(isAllowedReviewPath(root, join(root, 'state', 'bots', 'bot_ops-1234', 'flow-runs.jsonl'))).toBe(true)
     expect(isAllowedReviewPath(root, join(root, 'state', 'cron', 'runs.jsonl'))).toBe(true)
 
     // 密钥目录、配置目录、路径穿越、symlink 逃逸一律拦截
@@ -113,6 +115,65 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     expect(sanitized).not.toContain('[REDACTED]')
   })
 
+  it.each([
+    {
+      name: '环境变量中的显式密钥脱敏（含桥接令牌与代理凭据）不计入污染',
+      text: [
+        'Command exited with code 0.',
+        'STARHIVE_TASK_SCM_BOUND=1',
+        'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]',
+        'OPENAI_API_KEY="[REDACTED]"',
+        'HTTPS_PROXY=[REDACTED]',
+        'DATABASE_URL=[REDACTED]',
+      ].join('\r\n'),
+      expected: 0,
+    },
+    {
+      name: 'JSON/Query/HTTP 鉴权头与 URL 内嵌凭据的合法脱敏不计入污染',
+      text: [
+        '{"accessToken": "[REDACTED]", "x-api-key": "[REDACTED]"}',
+        'Authorization: Bearer [REDACTED]',
+        'https://alice:[REDACTED]@proxy.corp:8080/api?token=[REDACTED]&ok=1',
+        'tmux new-session -e STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: 'Markdown 反引号与代码引号字面量提及不计入污染',
+      text: [
+        '讨论 `[REDACTED]` 输出污染规则',
+        `result.split(secret).join('[REDACTED]')`,
+        '{"token":"[REDACTED]","pattern":"[REDACTED]"}',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: '自指告警文案、复盘描述与中文引号字面量引用不计入污染',
+      text: [
+        '检测到 [REDACTED] 输出污染 2 处',
+        '排查 redacted_pollution：发现 [REDACTED] 误报，非真实 [REDACTED] 输出污染',
+        '核对 「[REDACTED]」、『[REDACTED]』、“[REDACTED]”、‘[REDACTED]’、《[REDACTED]》',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: '路径或非敏感字段被误伤脱敏准确计入污染（含混合字面量与自指文案场景）',
+      text: [
+        'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        '检测到 [REDACTED] 输出污染 2 处',
+        '混合 `[REDACTED]` 与真实污染 path=/[REDACTED]/worktrees/task-1',
+        'output=[REDACTED]',
+        'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]',
+        'token_path=[REDACTED]',
+        'Command output: worktree=[REDACTED]',
+      ].join('\n'),
+      expected: 5,
+    },
+  ])('countRedactedMarkers：$name', ({ text, expected }) => {
+    expect(countRedactedMarkers(text)).toBe(expected)
+  })
+
   it('capDigestBytes 严格限制序列化摘要 <= 1.5KB', () => {
     const oversized: SessionTelemetryDigest = {
       sourceKind: 'chat',
@@ -142,21 +203,6 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     }
     const capped = capDigestBytes(oversized)
     expect(Buffer.byteLength(JSON.stringify(capped), 'utf8')).toBeLessThanOrEqual(MAX_DIGEST_BYTES)
-  })
-
-  it.each([
-    { name: '自指告警文案', text: '检测到 [REDACTED] 输出污染 2 处', expected: 0 },
-    { name: '自指复盘与信号引用', text: '排查 redacted_pollution：发现 [REDACTED] 误报，非真实 [REDACTED] 输出污染', expected: 0 },
-    {
-      name: '中英文引号与反引号字面量引用',
-      text: '支持 `[REDACTED]`、\'[REDACTED]\'、"[REDACTED]"、「[REDACTED]」、『[REDACTED]』、“[REDACTED]”、‘[REDACTED]’、《[REDACTED]》',
-      expected: 0,
-    },
-    { name: '真实路径脱敏污染', text: 'cwd=/home/alice/[REDACTED]/worktrees/task-1', expected: 1 },
-    { name: '真实命令输出与非密钥字段污染', text: 'Command output: worktree="[REDACTED]" && {"worktree": "[REDACTED]"}', expected: 2 },
-    { name: '自指文案与真实污染混排仅计真实污染', text: '检测到 [REDACTED] 输出污染 2 处\nCommand output: /home/u/[REDACTED]/repo', expected: 1 },
-  ])('countRedactedMarkers 精准区分自指/字面量与真实污染：$name', ({ text, expected }) => {
-    expect(countRedactedMarkers(text)).toBe(expected)
   })
 })
 
@@ -448,5 +494,82 @@ describe('ProposalStore 聚重、Top 3 限流、append_memory 与 Phase C 效果
       delta: -6,
       status: 'improved',
     })
+  })
+
+  it.each([
+    {
+      name: '计划内版本回收与代理热更不计入 hostRestartCount',
+      hostInstances: [
+        {
+          instance: 'i1',
+          startedAt: '2026-12-10T08:00:00.000Z',
+          endedAt: '2026-12-10T08:20:00.000Z',
+          exitReason: 'version_recycle',
+        },
+        {
+          instance: 'i2',
+          startedAt: '2026-12-10T08:20:01.000Z',
+          endedAt: '2026-12-10T08:40:00.000Z',
+          exitReason: 'proxy_recycle',
+        },
+        {
+          instance: 'i3',
+          startedAt: '2026-12-10T08:40:01.000Z',
+          endedAt: '2026-12-10T08:50:00.000Z',
+          exitReason: 'graceful_close',
+        },
+        { instance: 'i4', startedAt: '2026-12-10T08:55:00.000Z' },
+      ],
+      expectedRestartCount: 0,
+      expectSignal: false,
+    },
+    {
+      name: '无计划结束标记的异常重启正常计入 hostRestartCount 并触发 host_restart',
+      hostInstances: [
+        { instance: 'i1', startedAt: '2026-12-10T08:00:00.000Z' },
+        { instance: 'i2', startedAt: '2026-12-10T08:15:00.000Z' },
+      ],
+      expectedRestartCount: 1,
+      expectSignal: true,
+    },
+    {
+      name: '混合场景仅统计非计划异常重启次数',
+      hostInstances: [
+        {
+          instance: 'i1',
+          startedAt: '2026-12-10T08:00:00.000Z',
+          endedAt: '2026-12-10T08:10:00.000Z',
+          exitReason: 'version_recycle',
+        },
+        { instance: 'i2', startedAt: '2026-12-10T08:10:01.000Z' },
+        { instance: 'i3', startedAt: '2026-12-10T08:20:00.000Z' },
+      ],
+      expectedRestartCount: 1,
+      expectSignal: true,
+    },
+  ])('$name', ({ hostInstances, expectedRestartCount, expectSignal }) => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-10T10:00:00.000Z')
+    writeJson(join(root, 'state', 'chats', 'restart01', 'meta.json'), {
+      chatId: 'restart01',
+      engine: 'claude',
+      cwd: '/home/alice/repo',
+      mode: 'agent',
+      updatedAt: '2026-12-10T09:00:00.000Z',
+      closedAt: '2026-12-10T09:00:00.000Z',
+      hostInstances,
+    })
+    writeJsonl(join(root, 'state', 'chats', 'restart01', 'events.jsonl'), [
+      { seq: 1, event: { type: 'user_message', text: '检查状态' } },
+      { seq: 2, event: { type: 'turn_end', usage: { inputTokens: 2000, cacheReadTokens: 1500 } } },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now, homeDir: '/home/alice' })
+    expect(res.scannedDigests).toHaveLength(1)
+    expect(res.scannedDigests[0]!.metrics.hostRestartCount).toBe(expectedRestartCount)
+    const hasHostRestart = res.highSignal.some(item =>
+      item.gate.signals.some(sig => sig.kind === 'host_restart'),
+    )
+    expect(hasHostRestart).toBe(expectSignal)
   })
 })

@@ -8,12 +8,13 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { appendChatEvents, ensureChatDir, readChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
   areTriggerEventsStale,
+  evaluateEventBatchAttentionGate,
   InFlightDecisionEventGuard,
   isCiFailureHandledByAutopilot,
   isTaskAutoHandledByDeliveryOrCi,
@@ -21,6 +22,9 @@ import {
 } from './attentionGate.js'
 import { HostAgentManager } from './manager.js'
 import { buildLayer0SystemPrefix, MAX_PROJECT_MEMORY_SUMMARY_CHARS } from './stateProjection.js'
+import { buildScopedControlTools } from './toolsScoped.js'
+import type { HostToolsBackend } from './toolsShared.js'
+import type { LlmStreamRequest } from './types.js'
 import { useTempRoots } from './testFixtures.js'
 
 const makeRoot = useTempRoots('starhive-host-gate-')
@@ -34,7 +38,13 @@ const MOCK_ROUTE = {
   apiKey: 'sk-test',
 }
 
-async function seedWorktreeTask(root: string, chatId: string, projectPath: string, title: string): Promise<void> {
+async function seedWorktreeTask(
+  root: string,
+  chatId: string,
+  projectPath: string,
+  title: string,
+  extra: Partial<ChatMeta> = {},
+): Promise<void> {
   await ensureChatDir(root, chatId)
   await writeChatMeta(root, {
     chatId,
@@ -51,6 +61,7 @@ async function seedWorktreeTask(root: string, chatId: string, projectPath: strin
     baseSeq: 0,
     hostInstances: [],
     pendingNativeConfirms: [],
+    ...extra,
   })
 }
 
@@ -106,7 +117,7 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     expect(isTaskAutoHandledByDeliveryOrCi(remote, delivery)).toBe(expected)
   })
 
-  it('suppresses task.completed during CI/autopilot, skips resolved decision_needed, and deterministically archives merged tasks with 0 LLM calls', async () => {
+  it('suppresses task.completed during CI/autopilot, skips resolved decision_needed, and wakes once after auto-archiving a normal merged task', async () => {
     const root = makeRoot()
     const projectPath = '/workspace/starhive'
     await seedWorktreeTask(root, 't-ci', projectPath, 'CI 运行中任务')
@@ -124,7 +135,17 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
       }),
     } as unknown as ChatManager
 
-    const streamImpl = vi.fn()
+    const wakePrompts: string[] = []
+    const streamImpl = vi.fn(async (_route: ResolvedHostLlmRoute, req: LlmStreamRequest) => {
+      const last = req.messages[req.messages.length - 1]
+      wakePrompts.push(last !== undefined && last.role === 'user' ? last.content : '')
+      return {
+        text: '已向用户汇报 PR#199 合并结果。',
+        toolCalls: [],
+        stopReason: 'end_turn' as const,
+        usage: { inputTokens: 80, outputTokens: 20 },
+      }
+    })
     const events: BrokerEvtBody<'hostAgent.event'>[] = []
     const manager = new HostAgentManager({
       brokerRoot: root,
@@ -184,7 +205,7 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
       event: { type: 'question_res', requestId: 'req-fast-1', status: 'answered', by: 'user', summary: '提交' },
     })
 
-    // 3. PR 已合并：由确定性逻辑直接调用 task.archive(force=false) 归档并记录归档里程碑，0 次唤醒 LLM
+    // 3. 普通单任务 PR 已合并：先由确定性逻辑 task.archive(force=false) 归档并记里程碑，随后唤醒 1 次汇报且明确提示无需再调 archive_task
     manager.onTaskRemoteStatus(
       't-merged',
       makeRemote({
@@ -197,12 +218,17 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     await vi.waitFor(
       () => {
         expect(archivedCalls).toEqual([{ chatId: 't-merged', force: false }])
+        expect(streamImpl).toHaveBeenCalledTimes(1)
       },
       { timeout: 1_500, interval: 15 },
     )
-    await new Promise(resolve => setTimeout(resolve, 80))
+    await new Promise(resolve => setTimeout(resolve, 60))
 
-    expect(streamImpl).not.toHaveBeenCalled()
+    expect(streamImpl).toHaveBeenCalledTimes(1)
+    const eventNotice = wakePrompts[0]?.split('\n---\n')[0] ?? ''
+    expect(eventNotice).toContain('t-merged')
+    expect(eventNotice).toContain('无需再次调用 archive_task')
+    expect(eventNotice).not.toContain('t-ci')
     expect(events.some(e => e.event.type === 'state_board')).toBe(true)
     const digests = manager.store.readArchiveDigests('device:self')
     expect(digests.some(d => d.refId === 't-merged')).toBe(true)
@@ -449,5 +475,217 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
         board,
       ),
     ).toBe(false)
+  })
+
+  it('drops delayed task.error for cleaned/closed orphan tasks without waking LLM', async () => {
+    const root = makeRoot()
+    const proj = '/workspace/app-orphan'
+    const nowIso = '2026-12-15T01:00:00.000Z'
+
+    // 1. 即使状态板快照滞后仍包含该 chatId，isLocalTaskActive 返回 false 时仍静默拦截
+    const staleBoard: HostAgentStateBoard = {
+      scope: { kind: 'device' },
+      generatedAt: nowIso,
+      activeTasks: [
+        {
+          chatId: '5t5cruyvevf0',
+          title: '已清理孤儿任务',
+          engine: 'agy',
+          projectPath: proj,
+          turnState: 'idle',
+          updatedAt: nowIso,
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    const suppressedReasons: string[] = []
+    const gateRes = await evaluateEventBatchAttentionGate(
+      [
+        {
+          scope: { kind: 'device' },
+          source: 'task.error',
+          chatId: '5t5cruyvevf0',
+          projectPath: proj,
+          summary: '任务发生延迟错误',
+          at: nowIso,
+        },
+      ],
+      staleBoard,
+      undefined,
+      {
+        isLocalTaskActive: async () => false,
+        onSuppressed: (_ev, reason) => suppressedReasons.push(reason),
+      },
+    )
+    expect(gateRes.wakeEvents).toHaveLength(0)
+    expect(gateRes.suppressedCount).toBe(1)
+    expect(suppressedReasons).toEqual(['orphan_local_task_error'])
+
+    // 2. 端到端验证：已关闭（closedAt）及已删除（无 meta）的本地孤儿任务 task.error 均不唤醒 LLM
+    await ensureChatDir(root, 't-closed-orphan')
+    await writeChatMeta(root, {
+      chatId: 't-closed-orphan',
+      engine: 'claude',
+      cwd: proj,
+      projectPath: proj,
+      mode: 'bypassPermissions',
+      kind: 'task',
+      title: '已关闭任务',
+      baseSeq: 0,
+      configRev: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      closedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    })
+
+    let llmCalls = 0
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => null,
+      listManagedProjects: () => [proj],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 15,
+      streamImpl: async () => {
+        llmCalls += 1
+        return {
+          text: 'should-not-wake',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 0, outputTokens: 0 },
+        }
+      },
+    })
+    try {
+      // 2a. chat.event 入口遇到 closedAt 任务直接丢弃
+      manager.onChatEvent({
+        chatId: 't-closed-orphan',
+        seq: 1,
+        event: { type: 'error', kind: 'engine', message: 'delayed error after close' },
+      })
+      // 2b. 直接入队已清理/不存在的孤儿任务 task.error 也不触发 LLM 唤醒
+      manager.publishControlEvent({
+        scope: { kind: 'device' },
+        projectPath: proj,
+        chatId: '5t5cruyvevf0',
+        source: 'task.error',
+        summary: '任务「孤儿」(5t5cruyvevf0) 发生错误：process exited',
+        dedupeKey: 'err:5t5cruyvevf0:1',
+        at: nowIso,
+      })
+      await new Promise(resolve => setTimeout(resolve, 120))
+      expect(llmCalls).toBe(0)
+      expect(manager.store.readAllTranscript('device:self')).toHaveLength(0)
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it.each([
+    { label: 'notifyOn=silent 任务', chatId: 't-silent', extra: { notifyOn: 'silent' as const }, isMissionStage: false },
+    { label: 'Cron 巡检任务', chatId: 't-cron', extra: { cronScout: true, cronActionMode: 'proposal' as const }, isMissionStage: false },
+    { label: 'Mission 阶段任务', chatId: 't-mission', extra: {}, isMissionStage: true },
+  ])('keeps 0 LLM wakeups after pr_merged auto-archive for $label', async tc => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    await seedWorktreeTask(root, tc.chatId, projectPath, tc.label, tc.extra)
+    const archivedCalls: string[] = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          archivedCalls.push(String(body.chatId))
+          return { archived: true }
+        }
+        return {}
+      }),
+    } as unknown as ChatManager
+    const streamImpl = vi.fn()
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      getMissionService: () => ({ isStageTask: (cid: string) => tc.isMissionStage && cid === tc.chatId }) as never,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 15,
+      streamImpl,
+    })
+    try {
+      manager.onTaskRemoteStatus(
+        tc.chatId,
+        makeRemote({
+          pr: { ...makeRemote().pr!, number: 201, state: 'merged' },
+          ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+          mergedIntoBase: true,
+        }),
+      )
+      await vi.waitFor(() => expect(archivedCalls).toEqual([tc.chatId]), { timeout: 1_500, interval: 15 })
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(streamImpl).not.toHaveBeenCalled()
+    } finally {
+      manager.stop()
+    }
+  })
+
+  it('wakes Bot on task.completed during CI/AutoMerge when notifyOn=every_turn and persists notifyOn via create_task / send_to_task', async () => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    await seedWorktreeTask(root, 't-every', projectPath, 'Dry-Run 阶段任务', { notifyOn: 'every_turn' })
+    await writeTaskRemoteStatus(root, 't-every', makeRemote({ pr: { ...makeRemote().pr!, autoMergeEnabled: true } }))
+    await writeTaskDeliveryState(root, 't-every', makeDelivery('watching', true))
+
+    const streamImpl = vi.fn(async () => ({
+      text: '已读取 Dry-Run 中间产出。',
+      toolCalls: [],
+      stopReason: 'end_turn' as const,
+      usage: { inputTokens: 60, outputTokens: 15 },
+    }))
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.create') {
+          await seedWorktreeTask(root, 't-created', projectPath, '新任务')
+          return { chatId: 't-created', worktree: { branch: 'task/t-created' }, workspace: { mode: 'worktree' } }
+        }
+        return { ok: true, body }
+      }),
+    } as unknown as ChatManager
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 15,
+      streamImpl,
+    })
+    try {
+      // 1. every_turn 即使处于 CI/AutoMerge 也正常于 task.completed 唤醒 Bot
+      manager.onChatEvent({ chatId: 't-every', seq: 1, event: { type: 'turn_state', state: 'idle' } })
+      await vi.waitFor(() => expect(streamImpl).toHaveBeenCalledTimes(1), { timeout: 1_500, interval: 15 })
+
+      // 2. create_task / send_to_task 工具暴露并持久化 notifyOn
+      const backend = (manager as unknown as { buildToolsBackend(): HostToolsBackend }).buildToolsBackend()
+      const tools = new Map(buildScopedControlTools({ kind: 'device' }, backend).map(t => [t.name, t]))
+      const toolCtx = { hostId: 'device:self', scope: { kind: 'device' as const }, origin: 'user' as const, signal: new AbortController().signal }
+      await tools.get('create_task')!.execute(
+        { projectPath, title: '新任务', prompt: '干活', notifyOn: 'every_turn' },
+        toolCtx,
+      )
+      expect((await readChatMeta(root, 't-created'))?.notifyOn).toBe('every_turn')
+      await tools.get('send_to_task')!.execute(
+        { chatId: 't-created', text: '改成静默', notifyOn: 'silent' },
+        toolCtx,
+      )
+      expect((await readChatMeta(root, 't-created'))?.notifyOn).toBe('silent')
+    } finally {
+      manager.stop()
+    }
   })
 })

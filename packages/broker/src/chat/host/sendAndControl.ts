@@ -64,15 +64,10 @@ export class HostSendAndControlOps {
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (meta.closedAt !== undefined) throw new ChatOpError('BAD_REQUEST', '对话已关闭')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
-    // clientProto 缺省视为 2；v3 形状的请求只有协商 chat.v3 的 Web 才会发出。
-    const clientProto = body.clientProto === 3 ? 3 : 2
 
     let payload: SendPayload
     let displayText: string
     if ('input' in body || 'clientMessageId' in body) {
-      if (clientProto === 2) {
-        throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3，不能使用 v3 发送形状')
-      }
       const parsed = chatSendV3BodySchema.safeParse({ chatId: meta.chatId, ...body })
       if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.send body')
       await this.ctx.events.ensureAdapterCatalog()
@@ -91,12 +86,12 @@ export class HostSendAndControlOps {
     }
 
     const state = this.ctx.getState()
-    // OpenCode 有暂存回退时：v2 / 缺 revertVersion 的 v3 发送被拒（REVERT_STAGED），防止拿过期横幅提交。
+    // OpenCode 有暂存回退时：缺 revertVersion 或版本不匹配的发送被拒（REVERT_STAGED），防止拿过期横幅提交。
     const revert = state?.revert
     if (revert?.staged === true) {
       const supplied =
         isRecord(body) && typeof body.revertVersion === 'number' ? body.revertVersion : undefined
-      if (clientProto === 2 || supplied !== revert.version) {
+      if (supplied !== revert.version) {
         throw new ChatOpError('REVERT_STAGED', '存在暂存回退：发送必须携带当前 revertVersion')
       }
     }
@@ -337,16 +332,11 @@ export class HostSendAndControlOps {
     const state = this.ctx.getState()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setMode body')
-    const clientProto = body.clientProto === 3 ? 3 : 2
     const parsed = chatSetModeBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setMode body')
     const mode = parsed.data.mode
     if (!isChatModeFor(meta.engine, mode)) {
       throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${meta.engine}`)
-    }
-    // V6：v3 放开运行中切换（按适配器原生语义即时或下一轮生效）；v2 仍要求空闲。
-    if (clientProto !== 3 && state !== null && state.turnState !== 'idle') {
-      throw new ChatOpError('CHAT_BUSY', '仅空闲时才能切换模式')
     }
     const adapter = this.ctx.getAdapter()
     if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
@@ -363,9 +353,6 @@ export class HostSendAndControlOps {
     const meta = this.ctx.getMeta()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setModel body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatSetModelBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setModel body')
     const adapter = this.ctx.getAdapter()
@@ -416,9 +403,6 @@ export class HostSendAndControlOps {
     const state = this.ctx.getState()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.queueEdit body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatQueueEditBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.queueEdit body')
     const adapter = this.ctx.getAdapter()
@@ -474,9 +458,6 @@ export class HostSendAndControlOps {
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (meta.closedAt !== undefined) return { stopped: false }
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatStopTaskBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
     const adapter = this.ctx.getAdapter()

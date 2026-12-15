@@ -7,6 +7,8 @@ import type {
   ChatTurnState,
   LinkedSubtaskRef,
   MissionProgress,
+  NodeDeliveryDefaults,
+  ProjectDeliveryDefaults,
   SubtaskNodeOp,
   TaskRemoteStatus,
   TaskWorkspaceMode,
@@ -82,7 +84,10 @@ export interface ChatManagerOptions {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
+  /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
+  getNodeDeliveryDefaults?: () => Promise<NodeDeliveryDefaults | undefined>
   /** tasks.v2：探测项目是否已绑定有效 SCM 账号（供 project.inspect 返回 scmBound）。 */
   isProjectScmBound?: (projectPath: string) => Promise<boolean>
   /** tasks.v2：受控副本隔离根目录（默认 `<root>/worktrees`）。 */
@@ -235,7 +240,10 @@ export interface ChatManagerOpsContext {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
+  /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
+  getNodeDeliveryDefaults?: () => Promise<NodeDeliveryDefaults | undefined>
   isProjectScmBound?: (projectPath: string) => Promise<boolean>
   worktreesDir?: string
   onChatInterrupt?: (chatId: string) => void | Promise<void>

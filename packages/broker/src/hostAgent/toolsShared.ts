@@ -3,7 +3,6 @@ import type {
   BotKind,
   BotScope,
   CronJob,
-  CronJobUpsertInput,
   CronRunRecord,
   EngineName,
   HostAgentDeviceOverview,
@@ -13,6 +12,8 @@ import type {
   ProposalStatus,
   TaskConfirmationCategory,
   TaskCreateWorkspaceMode,
+  TaskDeliveryOverride,
+  TaskIntent,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
@@ -44,7 +45,12 @@ import type {
   TaskTriggerRunRecord,
   TaskTriggerStatus,
 } from '@starhive/protocol'
+import type { TaskNotifyPolicy } from '../chat/storage/paths.js'
+import type { BotFlowToolName } from '../flow/botFlowTools.js'
 import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
+import type { TaskDetailTextOptions } from '../shared/textSlice.js'
+
+export type { TaskDetailTextOptions }
 
 export interface HostMissionToolsBridge {
   createMission(input: CreateMissionInput): Promise<CreateMissionResult>
@@ -128,6 +134,7 @@ export interface HostToolsBackend {
     chatId: string,
     scope: HostAgentScope,
     deviceId?: string,
+    options?: TaskDetailTextOptions,
   ): Promise<Record<string, unknown>>
   createTask(input: {
     deviceId?: string
@@ -142,6 +149,9 @@ export interface HostToolsBackend {
     allowSharedInplace?: boolean
     autoMergeLocal?: boolean
     autoMergeLocalStrategy?: TaskLocalMergeStrategy
+    deliveryOverride?: TaskDeliveryOverride
+    taskIntent?: TaskIntent
+    notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
   }): Promise<{
     deviceId?: string
@@ -164,6 +174,8 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     text: string
     delivery?: 'queue' | 'steer' | 'interrupt'
+    taskIntent?: TaskIntent
+    notifyOn?: TaskNotifyPolicy
   }): Promise<{ ok: boolean }>
   stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>
   archiveTask(
@@ -220,6 +232,7 @@ export interface HostToolsBackend {
     engine?: EngineName
     model?: string
     allowSharedInplace?: boolean
+    deliveryOverride?: TaskDeliveryOverride
   }): Promise<{ proposal: HostProposal; taskChatId?: string }>
   rejectProposal(input: {
     scope: HostAgentScope
@@ -228,10 +241,12 @@ export interface HostToolsBackend {
     dismissPermanently?: boolean
   }): Promise<HostProposal>
   listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
-  upsertCron?(input: CronJobUpsertInput, callerScope: HostAgentScope): CronJob
-  toggleCron?(jobId: string, enabled: boolean, callerScope: HostAgentScope): CronJob
-  deleteCron?(jobId: string, callerScope: HostAgentScope): void
-  runCronNow?(jobId: string, callerScope: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
+  canManageCrossBotFlows?(): boolean
+  executeFlowTool?(
+    toolName: BotFlowToolName,
+    args: Record<string, unknown>,
+    opts?: { isEventTurn?: boolean },
+  ): Promise<unknown>
   getMemory(projectPath?: string): string
   updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
@@ -265,6 +280,10 @@ export function asEngine(value: unknown): EngineName | undefined {
   return value === 'claude' || value === 'codex' || value === 'agy' || value === 'opencode'
     ? value
     : undefined
+}
+
+export function asTaskNotifyPolicy(value: unknown): TaskNotifyPolicy | undefined {
+  return value === 'terminal' || value === 'every_turn' || value === 'silent' ? value : undefined
 }
 
 export function asNonEmptyStringRecord(
