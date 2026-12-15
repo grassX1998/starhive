@@ -1472,6 +1472,10 @@ button.row {
 .tq-gdot.attention {
   background: var(--warn-dot);
 }
+.tq-gdot.review {
+  background: var(--accent, var(--warn-dot));
+  opacity: 0.85;
+}
 .tq-gdot.finished {
   background: var(--ok);
 }
@@ -1600,6 +1604,11 @@ button.row {
   background: var(--warnbg);
   color: var(--warn);
   border: 1px solid var(--warnbd);
+}
+.tq-pill.review {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .tq-pill.running {
   background: color-mix(in srgb, var(--run) 12%, transparent);

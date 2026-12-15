@@ -7,6 +7,7 @@ import type {
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 
+import { basename } from '../../copy'
 import styles from './HostWorkspace.module.css'
 
 export interface ProposalApproveOptions {
@@ -472,6 +473,64 @@ export function ProposalStagingDrafts({
           )
         })}
       </div>
+    </div>
+  )
+}
+
+export function PendingProposalsCard(props: {
+  proposals: readonly HostProposal[]
+  activeCanvasId: string
+  onInspectProposal?: (proposalId: string) => void
+}): ReactNode {
+  return (
+    <div className={styles.card}>
+      <div className={styles.cardHead}>
+        <span>待审提案（{props.proposals.length}）</span>
+        <span className={styles.cardHint}>点开审阅</span>
+      </div>
+      {props.proposals.length === 0 ? (
+        <div className={styles.emptyCard}>
+          暂无待审提案。启用定时任务后，诊断方案会沉淀在这里等你确认派发。
+        </div>
+      ) : (
+        <div>
+          {props.proposals.map(prop => (
+            <div
+              key={prop.id}
+              data-testid={`host-proposal-card-${prop.id}`}
+              role="button"
+              tabIndex={0}
+              className={`${styles.taskRow} ${props.activeCanvasId === `proposal:${prop.id}` ? styles.taskRowSel : ''}`}
+              style={{ cursor: 'pointer' }}
+              onClick={() => props.onInspectProposal?.(prop.id)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  props.onInspectProposal?.(prop.id)
+                }
+              }}
+            >
+              <div className={styles.rowTop}>
+                <span className={styles.rowTitle} title={prop.title}>{prop.title}</span>
+                <span className={styles.pill}>{prop.severity}</span>
+              </div>
+              <div className={styles.rowMeta}>
+                <span className={styles.pill}>
+                  {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}
+                </span>
+                <ProposalTrustMeta proposal={prop} compact />
+                {(prop.stagingDrafts?.some(d => d.status === 'staged') ?? false) ? (
+                  <span className={`${styles.pill} ${styles.pillWarn}`}>
+                    {prop.stagingDrafts!.filter(d => d.status === 'staged').length} 条草稿
+                  </span>
+                ) : null}
+                <span>{prop.category}</span>
+                {prop.affectedFiles.length > 0 ? <span>· {prop.affectedFiles.length} 个文件</span> : null}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

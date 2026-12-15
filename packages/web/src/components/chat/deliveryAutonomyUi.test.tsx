@@ -634,4 +634,164 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
       expect.objectContaining({ chatId: 't-auto-1', title: '磁盘巡检任务' }),
     )
   })
+
+  it('TaskRecycleControls 对默认 manual 的空闲 plan/explore 展示温和待确认条与一键归档/转为执行，对已归档 inplace 任务支持一键恢复继续对话', async () => {
+    const reopenTask = vi.fn(async () => ({
+      reopened: true as const,
+      chatId: 't-plan-1',
+      recyclePolicy: 'manual' as const,
+    }))
+    const setTaskIntent = vi.fn(async () => ({
+      chatId: 't-plan-1',
+      previousIntent: 'plan' as const,
+      taskIntent: 'execute' as const,
+      effectiveDeliveryMode: 'autopilot' as const,
+    }))
+    const connection = { reopenTask, setTaskIntent } as unknown as UiConnection
+    const onRequestArchive = vi.fn()
+    const onNotice = vi.fn()
+
+    const activePlanChat: ChatSummary = {
+      chatId: 't-plan-1',
+      engine: 'claude',
+      cwd: '/repo/demo',
+      projectPath: '/repo/demo',
+      mode: 'default',
+      title: '架构方案设计',
+      kind: 'task',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      taskIntent: 'plan',
+      recyclePolicy: 'manual',
+      workspace: { mode: 'inplace', rootPath: '/repo/demo', vcsKind: 'git-remote', readonly: true },
+      createdAt: '2026-12-15T00:00:00.000Z',
+      updatedAt: '2026-12-15T00:00:00.000Z',
+      lastSeq: 1,
+    }
+
+    const { rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={activePlanChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+
+    expect(screen.getByTestId('task-awaiting-review-badge').textContent).toContain('方案已完成 · 待拍板')
+    fireEvent.click(screen.getByTestId('task-review-archive-btn'))
+    expect(onRequestArchive).toHaveBeenCalledWith(activePlanChat)
+
+    // 切换为已归档的 inplace 任务：展示一键「恢复继续对话」按钮并调用 task.reopen
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={{ ...activePlanChat, archived: true, closedAt: '2026-12-15T01:00:00.000Z' }}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+
+    expect(screen.getByTestId('task-reopen-banner')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('task-reopen-btn'))
+    await waitFor(() =>
+      expect(reopenTask).toHaveBeenCalledWith('dev-1', { chatId: 't-plan-1' }),
+    )
+    expect(onNotice).toHaveBeenCalledWith('已恢复任务为活跃态，可继续对话')
+  })
+
+  it('HostControlPanel 对运行中、待拍板/调研完成、已完成未归档轻量分区，并支持在最近自动回收列表一键恢复继续', () => {
+    const onArchiveTask = vi.fn()
+    const onReopenArchivedTask = vi.fn()
+    const onInspectArchivedTask = vi.fn()
+    render(
+      <HostControlPanel
+        tasks={[
+          {
+            chatId: 't-run-1',
+            title: '正在执行的开发任务',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'running',
+            taskIntent: 'execute',
+            updatedAt: '2026-12-15T03:00:00.000Z',
+          },
+          {
+            chatId: 't-plan-1',
+            title: '重构方案设计',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            taskIntent: 'plan',
+            recyclePolicy: 'manual',
+            updatedAt: '2026-12-15T02:00:00.000Z',
+          },
+          {
+            chatId: 't-explore-1',
+            title: '日志链路调研',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            taskIntent: 'explore',
+            recyclePolicy: 'manual',
+            updatedAt: '2026-12-15T01:00:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        proposals={[]}
+        recentAutoArchived={[
+          {
+            chatId: 't-arch-explore',
+            title: '历史只读调研',
+            projectPath: '/repo/demo',
+            archivedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+            summary: '只读调研完成',
+            taskIntent: 'explore',
+          },
+          {
+            chatId: 't-arch-exec',
+            title: '已合并开发任务',
+            projectPath: '/repo/demo',
+            archivedAt: new Date(Date.now() - 8 * 60_000).toISOString(),
+            summary: 'PR 已合并归档',
+            taskIntent: 'execute',
+          },
+        ]}
+        activeCanvasId=""
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onArchiveTask={onArchiveTask}
+        onInspectArchivedTask={onInspectArchivedTask}
+        onReopenArchivedTask={onReopenArchivedTask}
+      />,
+    )
+
+    expect(screen.getByTestId('host-task-group-head-running').textContent).toContain('运行中')
+    expect(screen.getByTestId('host-task-group-head-review').textContent).toContain('待拍板 / 调研完成')
+    expect(screen.getByTestId('host-control-task-primary-t-plan-1').textContent).toBe('方案待拍板')
+    expect(screen.getByTestId('host-control-task-primary-t-explore-1').textContent).toBe('调研完成')
+
+    // 待拍板/调研完成卡片直接提供便捷归档按钮
+    const planArchiveBtn = screen.getByTestId('host-control-task-acts-t-plan-1').querySelector('button')!
+    expect(planArchiveBtn.textContent).toBe('归档')
+    fireEvent.click(planArchiveBtn)
+    expect(onArchiveTask).toHaveBeenCalledWith('t-plan-1', '/repo/demo')
+
+    // 最近自动回收：explore 项有「恢复继续」按钮，execute 项不展示
+    fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
+    expect(screen.queryByTestId('recent-auto-archived-reopen-t-arch-exec')).toBeNull()
+    fireEvent.click(screen.getByTestId('recent-auto-archived-reopen-t-arch-explore'))
+    expect(onReopenArchivedTask).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 't-arch-explore', taskIntent: 'explore' }),
+    )
+    expect(onInspectArchivedTask).not.toHaveBeenCalled()
+  })
 })

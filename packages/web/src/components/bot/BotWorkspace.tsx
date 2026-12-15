@@ -1,7 +1,7 @@
 import {
   isHiddenDeviceWorkspacePath,
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
-  type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
+  type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
@@ -334,6 +334,31 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [adaptedConn, bot.hostDeviceId, runCronAction],
   )
 
+  const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
+  const handleReopenArchivedTask = useCallback(
+    async (item: HostAgentAutoArchivedTask): Promise<void> => {
+      if (connection === null || !ready || reopeningArchivedChatId !== null) return
+      setReopeningArchivedChatId(item.chatId)
+      try {
+        await session.runAction(async () => {
+          const res = await connection.reopenTask(item.deviceId ?? bot.hostDeviceId, {
+            chatId: item.chatId,
+            recyclePolicy: 'manual',
+          })
+          await session.reloadAll()
+          onToast(
+            res.alreadyActive
+              ? `任务「${item.title}」已处于活跃态`
+              : `已恢复任务「${item.title}」，可继续对话`,
+          )
+        })
+      } finally {
+        setReopeningArchivedChatId(null)
+      }
+    },
+    [bot.hostDeviceId, connection, onToast, ready, reopeningArchivedChatId, session],
+  )
+
   const handleRunCronNow = useCallback(
     async (jobId: string): Promise<boolean> => {
       if (adaptedConn === null || !ready) return false
@@ -520,6 +545,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                   readOnly: true,
                 })
               }
+              {...(connection !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+              reopeningArchivedChatId={reopeningArchivedChatId}
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
@@ -581,6 +608,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onQuickReplyTask={triggerQuickReply}
         onEnterTask={handleEnterTask}
         {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
+        onReopenedTask={chatId =>
+          setInspectedTaskRef(cur => (cur !== null && cur.chatId === chatId ? { ...cur, readOnly: false } : cur))
+        }
         onCloseTask={() => setInspectedTaskRef(null)}
         onCloseProposal={() => setInspectedProposalId(null)}
         onToast={onToast}

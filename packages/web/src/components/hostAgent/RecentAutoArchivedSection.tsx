@@ -23,7 +23,14 @@ function formatArchivedAge(archivedAt: string): string {
 
 export interface RecentAutoArchivedSectionProps {
   items: readonly HostAgentAutoArchivedTask[]
+  disabled?: boolean
+  reopeningChatId?: string | null
   onInspect: (item: HostAgentAutoArchivedTask) => void
+  onReopen?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
+}
+
+export function canReopenAutoArchivedItem(item: HostAgentAutoArchivedTask): boolean {
+  return item.taskIntent !== 'execute'
 }
 
 /**
@@ -34,7 +41,10 @@ export interface RecentAutoArchivedSectionProps {
  */
 export function RecentAutoArchivedSection({
   items,
+  disabled = false,
+  reopeningChatId = null,
   onInspect,
+  onReopen,
 }: RecentAutoArchivedSectionProps): ReactNode {
   const [expanded, setExpanded] = useState(false)
   if (items.length === 0) return null
@@ -93,6 +103,21 @@ export function RecentAutoArchivedSection({
                 <span style={{ opacity: 0.78 }} title={item.summary}>
                   只读查看详情 ↗
                 </span>
+                {onReopen !== undefined && canReopenAutoArchivedItem(item) ? (
+                  <button
+                    type="button"
+                    className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
+                    style={{ marginLeft: 'auto' }}
+                    disabled={disabled || reopeningChatId === item.chatId}
+                    data-testid={`recent-auto-archived-reopen-${item.chatId}`}
+                    onClick={event => {
+                      event.stopPropagation()
+                      void onReopen(item)
+                    }}
+                  >
+                    {reopeningChatId === item.chatId ? '恢复中…' : '恢复继续'}
+                  </button>
+                ) : null}
               </div>
             </div>
           ))}
