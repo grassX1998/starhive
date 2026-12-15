@@ -8,6 +8,25 @@ import type { HostToolDefinition } from './types.js'
  * - 写工具（受 Origin Gate 硬拦截，事件轮次禁止执行）：`upsert_flow`、`toggle_flow`、`delete_flow`、`run_flow_now`。
  */
 export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefinition[] {
+  const allowCrossBot = backend.canManageCrossBotFlows?.() === true
+  const crossBotProp = allowCrossBot
+    ? {
+        targetBotId: {
+          type: 'string',
+          description:
+            '可选目标 Bot ID（仅 bot:starhive 在 root/trusted 管理节点可用，用于跨 Bot 核查/治理遗留 Host Bot 或 Scenario Bot 的 Flow）',
+        },
+      }
+    : {}
+  const crossBotListProp = allowCrossBot
+    ? {
+        targetBotId: {
+          type: 'string',
+          description: '可选目标 Bot ID（省略查自身；"*" 盘点全集群所有 Bot 与内置 Host Bot 的 Flow）',
+        },
+      }
+    : {}
+
   const runFlowTool = async (
     toolName: BotFlowToolName,
     input: Record<string, unknown>,
@@ -34,10 +53,12 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
   return [
     {
       name: 'list_flows',
-      description: '查看当前 Bot 归属的全部 Unified Flow（含定时/事件/指标/Issue 触发）与近期运行统计。',
+      description: allowCrossBot
+        ? '查看当前 Bot、指定 Bot 或全集群（targetBotId="*"）的全部 Unified Flow 与遗留迁移标记。'
+        : '查看当前 Bot 归属的全部 Unified Flow（含定时/事件/指标/Issue 触发）与近期运行统计。',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: { ...crossBotListProp },
         additionalProperties: false,
       },
       resultKind: 'snapshot',
@@ -50,7 +71,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
       inputSchema: {
         type: 'object',
         required: ['flowId'],
-        properties: { flowId: { type: 'string' } },
+        properties: { flowId: { type: 'string' }, ...crossBotProp },
         additionalProperties: false,
       },
       resultKind: 'detail',
@@ -65,6 +86,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
         properties: {
           flowId: { type: 'string', description: '可选：按单个 Flow 过滤' },
           limit: { type: 'number', description: '返回条数上限（1-100，默认 20）' },
+          ...crossBotProp,
         },
         additionalProperties: false,
       },
@@ -91,6 +113,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
           approvalPolicy: { type: 'object' },
           attentionGate: { type: 'object' },
           guardrails: { type: 'object' },
+          ...crossBotProp,
         },
         additionalProperties: false,
       },
@@ -117,6 +140,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
           approvalPolicy: { type: 'object' },
           attentionGate: { type: 'object' },
           guardrails: { type: 'object' },
+          ...crossBotProp,
         },
         additionalProperties: false,
       },
@@ -133,6 +157,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
         properties: {
           flowId: { type: 'string' },
           enabled: { type: 'boolean' },
+          ...crossBotProp,
         },
         additionalProperties: false,
       },
@@ -142,11 +167,13 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
     },
     {
       name: 'delete_flow',
-      description: '删除指定 Unified Flow（后台事件轮次禁止调用）。',
+      description: allowCrossBot
+        ? '删除指定 Unified Flow（支持 bot:starhive 传 targetBotId 跨 Bot 清理遗留 Host Bot 旧 Flow；后台事件轮次禁止调用）。'
+        : '删除指定 Unified Flow（后台事件轮次禁止调用）。',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
-        properties: { flowId: { type: 'string' } },
+        properties: { flowId: { type: 'string' }, ...crossBotProp },
         additionalProperties: false,
       },
       resultKind: 'mutation',
@@ -167,6 +194,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
             description:
               '默认 false（后台异步启动）。仅纯短耗时检查可设为 true；含 awaitCompletion=true 子任务的 Flow 会强制降级为异步。',
           },
+          ...crossBotProp,
         },
         additionalProperties: false,
       },

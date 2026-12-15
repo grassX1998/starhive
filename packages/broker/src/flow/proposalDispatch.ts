@@ -46,6 +46,8 @@ export interface ScenarioFlowEngineDeps {
   selfDeviceId: string
   store: ScenarioFlowStore
   listHostedBots: () => BotDefinition[]
+  /** 列出集群内活跃（未归档）非 Host Bot，用于运行时跳过已被 Scenario Bot 接管的旧 Host Flow。 */
+  listActiveNonHostBots?: () => BotDefinition[]
   getBot: (botId: string) => BotDefinition | undefined
   getTags: () => BotTagsRecord
   listKnownDeviceIds: () => string[]

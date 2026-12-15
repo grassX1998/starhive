@@ -16,6 +16,7 @@ import {
   mergeProposalSignalsIntoSynth,
   type FlowProposalParseFailure,
 } from './attentionGate.js'
+import { createSupersededHostFlowChecker } from './legacyCleanup.js'
 import {
   collectGuardedFlowProposals,
   dispatchFlowProposals,
@@ -64,6 +65,7 @@ export class ScenarioFlowEngine {
   private readonly activeControllers = new Set<AbortController>()
   private readonly nextRunCache = new Map<string, { spec: string; nextDue: number }>()
   private readonly metricHighSince = new Map<string, { spec: string; since: number }>()
+  private readonly supersededLogged = new Set<string>()
   private timer: NodeJS.Timeout | null = null
   private started = false
 
@@ -157,13 +159,16 @@ export class ScenarioFlowEngine {
     return results.filter((r): r is ScenarioFlowRunRecord => r !== undefined)
   }
 
+  private buildHostDedupe(): (bot: BotDefinition, flow: ScenarioFlow) => boolean { return createSupersededHostFlowChecker({ activeNonHostBots: this.deps.listActiveNonHostBots?.() ?? this.deps.listHostedBots(), listFlows: botId => this.deps.store.listFlows(botId), tags: this.deps.getTags(), loggedKeys: this.supersededLogged, onLog: msg => this.logger.info(msg) }) }
+
   async tickSchedule(): Promise<number> {
     const nowMs = this.now()
     let triggered = 0
     const activeKeys = new Set<string>()
+    const isSuperseded = this.buildHostDedupe()
     for (const bot of this.deps.listHostedBots()) {
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (!flow.enabled || flow.trigger.kind !== 'schedule') continue
+        if (!flow.enabled || flow.trigger.kind !== 'schedule' || isSuperseded(bot, flow)) continue
         const key = `${bot.id}::${flow.id}`
         activeKeys.add(key)
         const spec = `${flow.trigger.expr}\0${flow.trigger.timezone ?? ''}`
@@ -206,6 +211,7 @@ export class ScenarioFlowEngine {
   ): Promise<ScenarioFlowRunRecord[]> {
     const tags = this.deps.getTags()
     const targets: Array<{ botId: string; flowId: string }> = []
+    const isSuperseded = this.buildHostDedupe()
     for (const bot of this.deps.listHostedBots()) {
       const targetScope =
         context?.deviceId !== undefined
@@ -213,7 +219,7 @@ export class ScenarioFlowEngine {
           : undefined
       if (targetScope !== undefined && !isTargetInBotScope(bot, targetScope, tags)) continue
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (flow.enabled && flow.trigger.kind === 'event' && flow.trigger.on === eventType) {
+        if (flow.enabled && flow.trigger.kind === 'event' && flow.trigger.on === eventType && !isSuperseded(bot, flow)) {
           targets.push({ botId: bot.id, flowId: flow.id })
         }
       }
@@ -230,10 +236,11 @@ export class ScenarioFlowEngine {
     const tags = this.deps.getTags()
     this.pruneMetricStates()
     const targets: Array<{ botId: string; flowId: string }> = []
+    const isSuperseded = this.buildHostDedupe()
     for (const bot of this.deps.listHostedBots()) {
       if (!isTargetInBotScope(bot, { deviceId }, tags)) continue
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (!flow.enabled || flow.trigger.kind !== 'metric_threshold' || flow.trigger.metric !== metric) continue
+        if (!flow.enabled || flow.trigger.kind !== 'metric_threshold' || flow.trigger.metric !== metric || isSuperseded(bot, flow)) continue
         const t = flow.trigger
         const hit = t.op === '>' ? value > t.value : value >= t.value
         const key = `${bot.id}::${flow.id}::${deviceId}`

@@ -241,6 +241,7 @@ export interface HostToolsBackend {
     dismissPermanently?: boolean
   }): Promise<HostProposal>
   listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
+  canManageCrossBotFlows?(): boolean
   executeFlowTool?(
     toolName: BotFlowToolName,
     args: Record<string, unknown>,

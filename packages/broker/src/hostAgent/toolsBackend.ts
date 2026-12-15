@@ -11,7 +11,11 @@ import {
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
-import { executeBotFlowTool, type BotFlowToolContext } from '../flow/botFlowTools.js'
+import {
+  canManageCrossBotFlows,
+  executeBotFlowTool,
+  type BotFlowToolContext,
+} from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -529,6 +533,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     ...(deps.getFlowToolsContext !== undefined
       ? {
+          canManageCrossBotFlows: () => {
+            const ctx = deps.getFlowToolsContext!()
+            return ctx !== null && canManageCrossBotFlows(ctx)
+          },
           executeFlowTool: async (toolName, args, opts) => {
             const ctx = deps.getFlowToolsContext!()
             if (ctx === null) {
