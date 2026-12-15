@@ -183,7 +183,10 @@ describe('ProposalCardItem / DecisionDeck 三种模式分流与默认永久忽�
     render(
       <DecisionDeck
         decisions={[]}
-        proposals={[MEMORY_PROPOSAL, DEVICE_PROPOSAL]}
+        proposals={[
+          { ...MEMORY_PROPOSAL, severity: 'high' },
+          { ...DEVICE_PROPOSAL, severity: 'high' },
+        ]}
         disabled={false}
         onAnswerApproval={vi.fn(async () => true)}
         onAnswerQuestion={vi.fn(async () => true)}
