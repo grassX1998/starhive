@@ -16,11 +16,7 @@ import {
 import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
 import { guardProposalsForTrust } from './actionGuard.js'
-import {
-  AttentionGateEvaluator,
-  mergeProposalSignalsIntoSynth,
-  type FlowProposalParseFailure,
-} from './attentionGate.js'
+import { AttentionGateEvaluator, mergeProposalSignalsIntoSynth, type FlowProposalParseFailure } from './attentionGate.js'
 import {
   defaultSynthesizeFlow,
   runFlowPreflight,
@@ -32,18 +28,9 @@ import {
   type FlowTaskCompletionResult,
 } from './stepRunner.js'
 import type { ScenarioFlowStore } from './store.js'
-import {
-  evaluateAutoApproveGate,
-  isExternalTriggerSource,
-  type FlowTrustContext,
-} from './trustGuard.js'
+import { evaluateAutoApproveGate, isExternalTriggerSource, type FlowTrustContext } from './trustGuard.js'
 
-export type {
-  FlowDispatchTaskInput,
-  FlowStepProposal,
-  FlowSynthesizeResult,
-  FlowTaskCompletionResult,
-} from './stepRunner.js'
+export type { FlowDispatchTaskInput, FlowStepProposal, FlowSynthesizeResult, FlowTaskCompletionResult } from './stepRunner.js'
 
 export interface FlowRunTriggerContext extends FlowTrustContext {
   trustTier?: FlowTrustTier
@@ -64,10 +51,7 @@ export interface ScenarioFlowEngineDeps {
   waitForTaskCompletion?: FlowStepRunnerDeps['waitForTaskCompletion']
   resolveGitBaseline?: FlowStepRunnerDeps['resolveGitBaseline']
   computeDirFingerprint?: FlowStepRunnerDeps['computeDirFingerprint']
-  runRemoteCheck?: (
-    deviceId: string,
-    payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
-  ) => Promise<FlowRemoteCheckResponse>
+  runRemoteCheck?: (deviceId: string, payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string }) => Promise<FlowRemoteCheckResponse>
   synthesize?: (input: {
     bot: BotDefinition
     flow: ScenarioFlow
@@ -75,33 +59,16 @@ export interface ScenarioFlowEngineDeps {
     outputSchema: 'report' | 'proposals' | 'decision_request'
     stepResults: readonly FlowStepResult[]
   }) => Promise<FlowSynthesizeResult>
-  onProposals?: (input: {
-    bot: BotDefinition
-    flow: ScenarioFlow
-    run: ScenarioFlowRunRecord
-    proposals: FlowStepProposal[]
-  }) => Promise<Array<{ proposalId: string; projectPath?: string }>>
-  autoApproveProposal?: (input: {
-    bot: BotDefinition
-    flow: ScenarioFlow
-    proposalId: string
-    deliveryOverride?: FlowApprovalPolicy['deliveryOverride']
-  }) => Promise<{ taskChatId?: string }>
-  onNotify?: (input: {
-    bot: BotDefinition
-    flow: ScenarioFlow
-    run: ScenarioFlowRunRecord
-    proposals?: FlowSynthesizeResult['proposals']
-  }) => Promise<string[] | void> | string[] | void
-  onSilentDigest?: (input: {
-    bot: BotDefinition
-    flow: ScenarioFlow
-    run: ScenarioFlowRunRecord
-  }) => void
+  onProposals?: (input: { bot: BotDefinition; flow: ScenarioFlow; run: ScenarioFlowRunRecord; proposals: FlowStepProposal[] }) => Promise<Array<{ proposalId: string; projectPath?: string }>>
+  autoApproveProposal?: (input: { bot: BotDefinition; flow: ScenarioFlow; proposalId: string; deliveryOverride?: FlowApprovalPolicy['deliveryOverride'] }) => Promise<{ taskChatId?: string }>
+  onNotify?: (input: { bot: BotDefinition; flow: ScenarioFlow; run: ScenarioFlowRunRecord; proposals?: FlowSynthesizeResult['proposals'] }) => Promise<string[] | void> | string[] | void
+  onSilentDigest?: (input: { bot: BotDefinition; flow: ScenarioFlow; run: ScenarioFlowRunRecord }) => void
   attentionGate?: AttentionGateEvaluator
   now?: () => number
   logger?: Logger
 }
+
+const MAX_DISPATCH_CONCURRENCY = 4
 
 /**
  * 跨机 ScenarioFlowEngine：
@@ -115,8 +82,9 @@ export class ScenarioFlowEngine {
   private readonly now: () => number
   private readonly logger: Logger
   private readonly activeRuns = new Map<string, number>()
+  private readonly activeControllers = new Set<AbortController>()
   private readonly nextRunCache = new Map<string, { spec: string; nextDue: number }>()
-  private readonly metricHighSince = new Map<string, number>()
+  private readonly metricHighSince = new Map<string, { spec: string; since: number }>()
   private timer: NodeJS.Timeout | null = null
   private started = false
 
@@ -127,25 +95,18 @@ export class ScenarioFlowEngine {
   }
 
   private stepRunnerDeps(): FlowStepRunnerDeps {
+    const d = this.deps
     return {
-      selfDeviceId: this.deps.selfDeviceId,
-      getTags: this.deps.getTags,
-      listKnownDeviceIds: this.deps.listKnownDeviceIds,
-      ...(this.deps.listDeviceProjects !== undefined
-        ? { listDeviceProjects: this.deps.listDeviceProjects }
-        : {}),
-      dispatchTask: this.deps.dispatchTask,
-      ...(this.deps.waitForTaskCompletion !== undefined
-        ? { waitForTaskCompletion: this.deps.waitForTaskCompletion }
-        : {}),
-      ...(this.deps.resolveGitBaseline !== undefined
-        ? { resolveGitBaseline: this.deps.resolveGitBaseline }
-        : {}),
-      ...(this.deps.computeDirFingerprint !== undefined
-        ? { computeDirFingerprint: this.deps.computeDirFingerprint }
-        : {}),
-      ...(this.deps.runRemoteCheck !== undefined ? { runRemoteCheck: this.deps.runRemoteCheck } : {}),
-      ...(this.deps.synthesize !== undefined ? { synthesize: this.deps.synthesize } : {}),
+      selfDeviceId: d.selfDeviceId,
+      getTags: d.getTags,
+      listKnownDeviceIds: d.listKnownDeviceIds,
+      ...(d.listDeviceProjects !== undefined ? { listDeviceProjects: d.listDeviceProjects } : {}),
+      dispatchTask: d.dispatchTask,
+      ...(d.waitForTaskCompletion !== undefined ? { waitForTaskCompletion: d.waitForTaskCompletion } : {}),
+      ...(d.resolveGitBaseline !== undefined ? { resolveGitBaseline: d.resolveGitBaseline } : {}),
+      ...(d.computeDirFingerprint !== undefined ? { computeDirFingerprint: d.computeDirFingerprint } : {}),
+      ...(d.runRemoteCheck !== undefined ? { runRemoteCheck: d.runRemoteCheck } : {}),
+      ...(d.synthesize !== undefined ? { synthesize: d.synthesize } : {}),
       now: this.now,
     }
   }
@@ -165,6 +126,56 @@ export class ScenarioFlowEngine {
       clearInterval(this.timer)
       this.timer = null
     }
+    for (const ctrl of this.activeControllers) {
+      ctrl.abort(new Error('ScenarioFlowEngine stopped'))
+    }
+    this.activeControllers.clear()
+  }
+
+  pruneMetricStates(botId?: string, flows?: readonly ScenarioFlow[]): void {
+    if (this.metricHighSince.size === 0) return
+    const activeSpecs = new Map<string, string>()
+    const bots = botId !== undefined ? [{ id: botId }] : this.deps.listHostedBots()
+    for (const bot of bots) {
+      const list = botId !== undefined && flows !== undefined ? flows : this.deps.store.listFlows(bot.id)
+      for (const flow of list) {
+        if (!flow.enabled || flow.trigger.kind !== 'metric_threshold') continue
+        const t = flow.trigger
+        activeSpecs.set(`${bot.id}::${flow.id}`, `${t.metric}\0${t.op}\0${t.value}\0${t.durationSec}`)
+      }
+    }
+    const known = botId === undefined ? new Set([...this.deps.listKnownDeviceIds(), this.deps.selfDeviceId]) : null
+    for (const [key, entry] of this.metricHighSince) {
+      if (botId !== undefined && !key.startsWith(`${botId}::`)) continue
+      const sep = key.lastIndexOf('::')
+      const flowKey = sep >= 0 ? key.slice(0, sep) : key
+      const deviceId = sep >= 0 ? key.slice(sep + 2) : ''
+      if (activeSpecs.get(flowKey) !== entry.spec || (known !== null && !known.has(deviceId))) {
+        this.metricHighSince.delete(key)
+      }
+    }
+  }
+
+  private async dispatchBatch(
+    targets: ReadonlyArray<{ botId: string; flowId: string }>,
+    triggerSource: ScenarioFlowRunRecord['triggerSource'],
+  ): Promise<ScenarioFlowRunRecord[]> {
+    if (targets.length === 0) return []
+    const results: Array<ScenarioFlowRunRecord | undefined> = new Array(targets.length)
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      while (cursor < targets.length) {
+        const idx = cursor++
+        const { botId, flowId } = targets[idx]!
+        try {
+          results[idx] = await this.executeFlow(botId, flowId, triggerSource)
+        } catch (err) {
+          this.logger.warn(`flow ${triggerSource} dispatch failed (${botId}/${flowId}): ${String(err)}`)
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(MAX_DISPATCH_CONCURRENCY, targets.length) }, worker))
+    return results.filter((r): r is ScenarioFlowRunRecord => r !== undefined)
   }
 
   async tickSchedule(): Promise<number> {
@@ -206,6 +217,7 @@ export class ScenarioFlowEngine {
         this.nextRunCache.delete(key)
       }
     }
+    this.pruneMetricStates()
     return triggered
   }
 
@@ -214,29 +226,20 @@ export class ScenarioFlowEngine {
     context?: { deviceId?: string; projectPath?: string },
   ): Promise<ScenarioFlowRunRecord[]> {
     const tags = this.deps.getTags()
-    const runs: ScenarioFlowRunRecord[] = []
+    const targets: Array<{ botId: string; flowId: string }> = []
     for (const bot of this.deps.listHostedBots()) {
-      if (
-        context?.deviceId !== undefined &&
-        !isTargetInBotScope(
-          bot,
-          {
-            deviceId: context.deviceId,
-            ...(context.projectPath !== undefined ? { projectPath: context.projectPath } : {}),
-          },
-          tags,
-        )
-      ) {
-        continue
-      }
+      const targetScope =
+        context?.deviceId !== undefined
+          ? { deviceId: context.deviceId, ...(context.projectPath !== undefined ? { projectPath: context.projectPath } : {}) }
+          : undefined
+      if (targetScope !== undefined && !isTargetInBotScope(bot, targetScope, tags)) continue
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (!flow.enabled || flow.trigger.kind !== 'event' || flow.trigger.on !== eventType) {
-          continue
+        if (flow.enabled && flow.trigger.kind === 'event' && flow.trigger.on === eventType) {
+          targets.push({ botId: bot.id, flowId: flow.id })
         }
-        runs.push(await this.executeFlow(bot.id, flow.id, 'event'))
       }
     }
-    return runs
+    return this.dispatchBatch(targets, 'event')
   }
 
   async reportMetric(
@@ -246,37 +249,32 @@ export class ScenarioFlowEngine {
   ): Promise<ScenarioFlowRunRecord[]> {
     const nowMs = this.now()
     const tags = this.deps.getTags()
-    const runs: ScenarioFlowRunRecord[] = []
-
+    this.pruneMetricStates()
+    const targets: Array<{ botId: string; flowId: string }> = []
     for (const bot of this.deps.listHostedBots()) {
       if (!isTargetInBotScope(bot, { deviceId }, tags)) continue
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (
-          !flow.enabled ||
-          flow.trigger.kind !== 'metric_threshold' ||
-          flow.trigger.metric !== metric
-        ) {
-          continue
-        }
-        const hit =
-          flow.trigger.op === '>' ? value > flow.trigger.value : value >= flow.trigger.value
+        if (!flow.enabled || flow.trigger.kind !== 'metric_threshold' || flow.trigger.metric !== metric) continue
+        const t = flow.trigger
+        const hit = t.op === '>' ? value > t.value : value >= t.value
         const key = `${bot.id}::${flow.id}::${deviceId}`
+        const spec = `${t.metric}\0${t.op}\0${t.value}\0${t.durationSec}`
         if (!hit) {
           this.metricHighSince.delete(key)
           continue
         }
-        const since = this.metricHighSince.get(key)
-        if (since === undefined) {
-          this.metricHighSince.set(key, nowMs)
+        const entry = this.metricHighSince.get(key)
+        if (entry === undefined || entry.spec !== spec) {
+          this.metricHighSince.set(key, { spec, since: nowMs })
           continue
         }
-        if (nowMs - since >= flow.trigger.durationSec * 1_000) {
+        if (nowMs - entry.since >= t.durationSec * 1_000) {
           this.metricHighSince.delete(key)
-          runs.push(await this.executeFlow(bot.id, flow.id, 'metric'))
+          targets.push({ botId: bot.id, flowId: flow.id })
         }
       }
     }
-    return runs
+    return this.dispatchBatch(targets, 'metric')
   }
 
   async runFlowNow(botId: string, flowId: string): Promise<ScenarioFlowRunRecord> {
@@ -318,7 +316,13 @@ export class ScenarioFlowEngine {
 
     this.activeRuns.set(lockKey, runningCount + 1)
     const abortCtrl = new AbortController()
-    const timeoutTimer = setTimeout(() => abortCtrl.abort(), flow.guardrails.timeoutMs)
+    this.activeControllers.add(abortCtrl)
+    let timedOut = false
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true
+      abortCtrl.abort()
+    }, flow.guardrails.timeoutMs)
+    if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref()
     const runnerDeps = this.stepRunnerDeps()
 
     try {
@@ -367,12 +371,10 @@ export class ScenarioFlowEngine {
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
-      const stepTriggerOrigin = isExternalTriggerSource(triggerSource, triggerContext)
-        ? ('external' as const)
-        : undefined
+      const stepTriggerOrigin = isExternalTriggerSource(triggerSource, triggerContext) ? ('external' as const) : undefined
       for (const step of flow.steps) {
         if (abortCtrl.signal.aborted) {
-          throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
+          throw new Error(timedOut ? `flow timed out after ${flow.guardrails.timeoutMs}ms` : 'flow aborted by engine stop')
         }
         const {
           result,
@@ -381,30 +383,15 @@ export class ScenarioFlowEngine {
           proposalParseFailures: stepParseFailures,
           guardBlocks: stepBlocks,
           downgradedReason: stepDowngraded,
-        } = await runFlowStep(
-          runnerDeps,
-          bot,
-          flow,
-          step,
-          runId,
-          prevById,
-          stepResults,
-          abortCtrl.signal,
-          triggerContext,
-          stepTriggerOrigin,
-        )
+        } = await runFlowStep(runnerDeps, bot, flow, step, runId, prevById, stepResults, abortCtrl.signal, triggerContext, stepTriggerOrigin)
         stepResults.push(result)
         prevById.set(step.id, result)
         if (result.status === 'failed') anyFailed = true
         if (synth !== undefined) synthesized = synth
         if (proposals !== undefined && proposals.length > 0) stepProposals.push(...proposals)
-        if (stepParseFailures !== undefined && stepParseFailures.length > 0) {
-          proposalParseFailures.push(...stepParseFailures)
-        }
+        if (stepParseFailures !== undefined && stepParseFailures.length > 0) proposalParseFailures.push(...stepParseFailures)
         for (const b of stepBlocks ?? []) collectedGuardBlocks.add(b)
-        if (downgradedReason === undefined && stepDowngraded !== undefined) {
-          downgradedReason = stepDowngraded
-        }
+        if (downgradedReason === undefined && stepDowngraded !== undefined) downgradedReason = stepDowngraded
       }
 
       const baseSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
@@ -431,12 +418,7 @@ export class ScenarioFlowEngine {
       const allProposals = guardedProposalsRes.proposals
       for (const b of guardedProposalsRes.guardBlocks) collectedGuardBlocks.add(b)
       const effectiveProposals = policy.mode === 'report_only' ? [] : allProposals
-      const finalSynth = mergeProposalSignalsIntoSynth(
-        flow,
-        baseSynth,
-        effectiveProposals,
-        proposalParseFailures,
-      )
+      const finalSynth = mergeProposalSignalsIntoSynth(flow, baseSynth, effectiveProposals, proposalParseFailures)
       const hasProposals = effectiveProposals.length > 0
       const gateDecision = this.attentionGate.evaluate({
         flowId: flow.id,
@@ -559,27 +541,17 @@ export class ScenarioFlowEngine {
         this.deps.onSilentDigest?.({ bot, flow, run: record })
       }
 
-      const nextFailures = anyFailed ? flow.consecutiveFailures + 1 : 0
-      let pausedReason: string | undefined
-      if (anyFailed && nextFailures >= flow.guardrails.maxConsecutiveFailures) {
-        pausedReason = `连续失败 ${nextFailures} 次，已自动熔断暂停`
-        await this.deps.store.toggleFlow(botId, flowId, false).catch(() => undefined)
-      }
-
-      this.deps.store.recordRunStats(botId, flowId, {
+      await this.persistRunOutcome(botId, flow, record, {
         status,
         summary: finalSynth.summary,
         ...(!anyFailed && preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}),
         failed: anyFailed,
         silent: !gateDecision.shouldNotify,
-        ...(pausedReason !== undefined ? { pausedReason } : {}),
       })
-      this.deps.store.appendRun(botId, record)
       return record
     } catch (error) {
       const finishedMs = this.now()
       const errMsg = error instanceof Error ? error.message : String(error)
-      const timedOut = abortCtrl.signal.aborted
       const status: ScenarioFlowRunRecord['status'] = timedOut ? 'timed_out' : 'failed'
       const record: ScenarioFlowRunRecord = {
         runId,
@@ -612,30 +584,52 @@ export class ScenarioFlowEngine {
       record.fingerprint = gateDecision.fingerprint
 
       if (gateDecision.shouldNotify && this.deps.onNotify !== undefined) {
-        await this.deps.onNotify({ bot, flow, run: record })
+        try {
+          await this.deps.onNotify({ bot, flow, run: record })
+        } catch (notifyErr) {
+          this.logger.warn(`flow error notify failed (${botId}/${flowId}): ${String(notifyErr)}`)
+        }
       }
 
-      const nextFailures = flow.consecutiveFailures + 1
-      let pausedReason: string | undefined
-      if (nextFailures >= flow.guardrails.maxConsecutiveFailures) {
-        pausedReason = `连续失败 ${nextFailures} 次，已自动熔断暂停`
-        await this.deps.store.toggleFlow(botId, flowId, false).catch(() => undefined)
-      }
-
-      this.deps.store.recordRunStats(botId, flowId, {
+      await this.persistRunOutcome(botId, flow, record, {
         status,
-        summary: record.summary,
+        summary: record.summary ?? errMsg,
         failed: true,
         silent: !gateDecision.shouldNotify,
-        ...(pausedReason !== undefined ? { pausedReason } : {}),
       })
-      this.deps.store.appendRun(botId, record)
       return record
     } finally {
       clearTimeout(timeoutTimer)
+      this.activeControllers.delete(abortCtrl)
       const cur = this.activeRuns.get(lockKey) ?? 1
       if (cur <= 1) this.activeRuns.delete(lockKey)
       else this.activeRuns.set(lockKey, cur - 1)
+    }
+  }
+
+  private async persistRunOutcome(
+    botId: string,
+    flow: ScenarioFlow,
+    record: ScenarioFlowRunRecord,
+    opts: { status: NonNullable<ScenarioFlow['lastStatus']>; summary: string; headSha?: string; failed: boolean; silent: boolean },
+  ): Promise<void> {
+    const latest = this.deps.store.getFlow(botId, flow.id) ?? flow
+    const nextFailures = opts.failed ? latest.consecutiveFailures + 1 : 0
+    const pausedReason =
+      opts.failed && nextFailures >= latest.guardrails.maxConsecutiveFailures
+        ? `连续失败 ${nextFailures} 次，已自动熔断暂停`
+        : undefined
+    this.deps.store.recordRunStats(botId, flow.id, {
+      status: opts.status,
+      summary: opts.summary,
+      ...(!opts.failed && opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
+      failed: opts.failed,
+      silent: opts.silent,
+      ...(pausedReason !== undefined ? { pausedReason } : {}),
+    })
+    this.deps.store.appendRun(botId, record)
+    if (pausedReason !== undefined) {
+      await this.deps.store.toggleFlow(botId, flow.id, false).catch(() => undefined)
     }
   }
 }

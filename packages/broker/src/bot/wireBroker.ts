@@ -181,6 +181,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     getBotStateDir: botId => manager.store.dirFor(botId),
     workspace: input.workspace,
     onFlowsChanged: (botId, flows) => {
+      flowEngine.pruneMetricStates(botId, flows)
       const bot = registry.getBot(botId)
       if (bot === undefined || bot.archived === true || bot.hostDeviceId !== input.selfDeviceId) return
       try {

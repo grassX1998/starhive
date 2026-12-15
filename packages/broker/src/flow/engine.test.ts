@@ -66,7 +66,10 @@ function makeScheduleFlowInput(
   }
 }
 
-function createEngineFixture(startIso = '2026-01-01T00:00:00.000Z') {
+function createEngineFixture(
+  startIso = '2026-01-01T00:00:00.000Z',
+  overrides: Partial<ConstructorParameters<typeof ScenarioFlowEngine>[0]> = {},
+) {
   const root = makeTempRoot()
   let nowMs = Date.parse(startIso)
   const store = new ScenarioFlowStore({
@@ -85,6 +88,7 @@ function createEngineFixture(startIso = '2026-01-01T00:00:00.000Z') {
     listDeviceProjects: () => ['/srv/app'],
     dispatchTask,
     now: () => nowMs,
+    ...overrides,
   })
 
   return {
@@ -419,6 +423,207 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
     )) as { ok: boolean; deleted: boolean }
     expect(deleted.ok).toBe(true)
     expect(deleted.deleted).toBe(true)
+  })
+})
+
+describe('ScenarioFlowEngine shutdown abort, concurrent failures, notify resilience & metric dispatch', () => {
+  it('aborts in-flight tasks on stop() and unrefs execution timeout timer', async () => {
+    let observedSignal: AbortSignal | undefined
+    let releaseWait!: () => void
+    const waitStarted = new Promise<void>(resolve => {
+      releaseWait = resolve
+    })
+    const { store, engine } = createEngineFixture('2026-06-01T00:00:00.000Z', {
+      waitForTaskCompletion: async ({ signal }) => {
+        observedSignal = signal
+        releaseWait()
+        await new Promise<void>(resolve => {
+          if (signal.aborted) return resolve()
+          signal.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return { finalAssistantText: '', timedOut: false, aborted: true }
+      },
+    })
+
+    const flow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        name: '长耗时巡检',
+        steps: [
+          {
+            id: 'scout',
+            kind: 'dispatch_task',
+            target: { deviceId: 'dev-1', projectPath: '/srv/app' },
+            mode: 'readonly_scout',
+            engine: 'claude',
+            promptTemplate: 'long task',
+            awaitCompletion: true,
+          },
+        ],
+      }),
+    )
+
+    const origSetTimeout = globalThis.setTimeout
+    let unrefCalled = false
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      fn: (...args: unknown[]) => void,
+      ms?: number,
+      ...args: unknown[]
+    ) => {
+      const handle = origSetTimeout(fn, ms, ...args)
+      if (ms === 60_000) {
+        const origUnref = handle.unref.bind(handle)
+        handle.unref = () => {
+          unrefCalled = true
+          return origUnref()
+        }
+      }
+      return handle
+    }) as typeof setTimeout)
+
+    try {
+      const runPromise = engine.executeFlow(TEST_BOT.id, flow.id, 'manual')
+      await waitStarted
+      expect(observedSignal?.aborted).toBe(false)
+      expect(unrefCalled).toBe(true)
+
+      engine.stop()
+      expect(observedSignal?.aborted).toBe(true)
+      expect((await runPromise).status).toBe('failed')
+    } finally {
+      setTimeoutSpy.mockRestore()
+    }
+  })
+
+  it('accumulates consecutiveFailures atomically across concurrent failures and trips circuit breaker', async () => {
+    const { store, engine, dispatchTask } = createEngineFixture('2026-06-01T00:00:00.000Z')
+    const flow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        guardrails: { maxConcurrent: 2, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
+      }),
+    )
+
+    let started = 0
+    let releaseBoth!: () => void
+    const bothEntered = new Promise<void>(resolve => {
+      releaseBoth = resolve
+    })
+    dispatchTask.mockImplementation(async () => {
+      started += 1
+      if (started === 2) releaseBoth()
+      await bothEntered
+      throw new Error('simulated failure')
+    })
+
+    const [r1, r2] = await Promise.all([
+      engine.executeFlow(TEST_BOT.id, flow.id, 'manual'),
+      engine.executeFlow(TEST_BOT.id, flow.id, 'manual'),
+    ])
+    expect([r1.status, r2.status]).toEqual(['failed', 'failed'])
+
+    const updated = store.getFlow(TEST_BOT.id, flow.id)
+    expect(updated?.consecutiveFailures).toBe(2)
+    expect(updated?.enabled).toBe(false)
+    expect(updated?.pausedReason).toContain('连续失败 2 次')
+    expect(store.listRecentRuns(TEST_BOT.id, 10, flow.id)).toHaveLength(2)
+  })
+
+  it('still records run stats and appends run when onNotify throws in catch block', async () => {
+    const onNotify = vi.fn(async () => {
+      throw new Error('notify transport down')
+    })
+    const { store, engine, dispatchTask } = createEngineFixture('2026-06-01T00:00:00.000Z', {
+      onNotify,
+    })
+    dispatchTask.mockImplementationOnce(async () => {
+      engine.stop()
+      return { chatId: 'chat_1' }
+    })
+
+    const stepBase = {
+      kind: 'dispatch_task' as const,
+      target: { deviceId: 'dev-1' },
+      mode: 'readonly_scout' as const,
+      engine: 'claude' as const,
+    }
+    const flow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        steps: [
+          { id: 'step1', ...stepBase, promptTemplate: 'step 1' },
+          { id: 'step2', ...stepBase, promptTemplate: 'step 2' },
+        ],
+      }),
+    )
+    const record = await engine.executeFlow(TEST_BOT.id, flow.id, 'manual')
+
+    expect(record.status).toBe('failed')
+    expect(record.error).toContain('aborted')
+    expect(onNotify).toHaveBeenCalledTimes(1)
+    expect(store.getFlow(TEST_BOT.id, flow.id)?.consecutiveFailures).toBe(1)
+    expect(store.getFlow(TEST_BOT.id, flow.id)?.lastStatus).toBe('failed')
+    expect(store.listRecentRuns(TEST_BOT.id, 10, flow.id).map(r => r.runId)).toEqual([record.runId])
+  })
+
+  it('dispatches emitEvent concurrently and prunes stale metricHighSince on flow delete/reload', async () => {
+    const { store, engine, dispatchTask, setNow } = createEngineFixture('2026-06-01T00:00:00.000Z')
+    const f1 = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', { name: 'evt-1', trigger: { kind: 'event', on: 'ci_failed' } }),
+    )
+    const f2 = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', { name: 'evt-2', trigger: { kind: 'event', on: 'ci_failed' } }),
+    )
+
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>(resolve => {
+      releaseFirst = resolve
+    })
+    dispatchTask
+      .mockImplementationOnce(async () => {
+        await firstGate
+        return { chatId: 'chat_1' }
+      })
+      .mockImplementationOnce(async () => {
+        releaseFirst()
+        return { chatId: 'chat_2' }
+      })
+
+    const eventRuns = await engine.emitEvent('ci_failed', { deviceId: 'dev-1' })
+    expect(eventRuns.map(r => r.flowId)).toEqual([f1.id, f2.id])
+
+    const metricFlow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        name: 'cpu-watch',
+        trigger: { kind: 'metric_threshold', metric: 'cpu', op: '>', value: 80, durationSec: 60 },
+      }),
+    )
+
+    // 00:00:00Z 首次超阈值，记录 high-since
+    expect(await engine.reportMetric('dev-1', 'cpu', 90)).toHaveLength(0)
+
+    // 删除并清理后，00:01:10Z 同 ID 重建不应沿用旧 high-since 立刻误触发
+    expect(await store.deleteFlow(TEST_BOT.id, metricFlow.id)).toBe(true)
+    engine.pruneMetricStates(TEST_BOT.id, store.listFlows(TEST_BOT.id))
+    await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        id: metricFlow.id,
+        name: 'cpu-watch',
+        trigger: { kind: 'metric_threshold', metric: 'cpu', op: '>', value: 80, durationSec: 60 },
+      }),
+    )
+    setNow('2026-06-01T00:01:10.000Z')
+    expect(await engine.reportMetric('dev-1', 'cpu', 90)).toHaveLength(0)
+
+    // 持续 60s 到 00:02:10Z 才正常触发
+    setNow('2026-06-01T00:02:10.000Z')
+    const metricRuns = await engine.reportMetric('dev-1', 'cpu', 90)
+    expect(metricRuns).toHaveLength(1)
+    expect(metricRuns[0]?.flowId).toBe(metricFlow.id)
   })
 })
 
