@@ -293,16 +293,21 @@ export class HierarchicalMemoryStore {
     return true
   }
 
-  rebuildIndex(scope: MemoryScopeRef, coreRulesOverride?: readonly string[]): string {
+  rebuildIndex(
+    scope: MemoryScopeRef,
+    coreRulesOverride?: readonly string[],
+    opts: { orderedTopics?: readonly MemoryTopicMeta[] } = {},
+  ): string {
     const coreRules =
       coreRulesOverride !== undefined
         ? this.writeCoreRules(scope, coreRulesOverride)
         : this.readCoreRules(scope)
-    const topics = this.listTopics(scope)
+    const topics = opts.orderedTopics ?? this.listTopics(scope)
     const rendered = renderScopeIndexMd({
       scopeKind: scope.kind,
       coreRules,
       topics,
+      ...(opts.orderedTopics !== undefined ? { preserveOrder: true } : {}),
     })
     const idxFile = this.indexPath(scope)
     if (rendered.length === 0) {

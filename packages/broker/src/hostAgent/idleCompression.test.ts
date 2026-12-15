@@ -790,4 +790,108 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       compressor.stop()
     }
   })
+
+  it('coordinates DCP compression and Dreaming serially without concurrency and aborts Dreaming on cancel()', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of makeTurnEntries(6, 400)) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+
+    const timeline: string[] = []
+    let activeCount = 0
+    let maxConcurrent = 0
+    let dreamRouteUsed = ''
+
+    const baseDeps = makeIdleCompressorDeps(store, async (route, req) => {
+      activeCount += 1
+      maxConcurrent = Math.max(maxConcurrent, activeCount)
+      const isDream = req.systemPrefix.includes('Dreaming')
+      timeline.push(isDream ? 'dream:start' : 'dcp:start')
+      if (isDream) dreamRouteUsed = route.model
+      await new Promise(resolve => setTimeout(resolve, 25))
+      timeline.push(isDream ? 'dream:end' : 'dcp:end')
+      activeCount -= 1
+      if (isDream) {
+        return {
+          text: JSON.stringify({
+            noop: false,
+            ops: [
+              {
+                op: 'upsert_topic',
+                scope: 'global',
+                slug: 'idle-dream-rule',
+                title: '空闲巩固规则',
+                summary: 'DCP 之后串行巩固',
+                origin: 'explicit',
+                confidence: 0.95,
+                body: '- 确认 DCP 与 Dreaming 严格互斥串行',
+              },
+            ],
+            dreamSummary: '串行巩固完成',
+          }),
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 120, outputTokens: 60 },
+        }
+      }
+      return {
+        text: '压缩摘要：保留关键结论。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 40 },
+      }
+    })
+
+    // 写入显式 inbox 触发快速轨，并配置独立的 Dream 低成本模型覆盖路由
+    baseDeps.memoryStore.appendInboxNote(
+      { kind: 'global' },
+      { content: '记住 DCP 与 Dreaming 必须互斥串行', explicit: true },
+    )
+
+    const compressor = new HostIdleCompressor(
+      {
+        ...baseDeps,
+        resolveDreamLlmRoute: () => ({
+          ok: true,
+          route: {
+            providerId: 'cheap',
+            providerName: 'Cheap',
+            model: 'cheap-dream-model',
+            protocol: 'openai-chat',
+            endpointUrl: 'https://cheap.example.com/v1/chat/completions',
+            apiKey: 'sk-cheap',
+            contextWindow: 32_000,
+          },
+        }),
+      },
+      {
+        idleAfterMs: 10,
+        minEntries: 4,
+        minTokens: 500,
+        dream: {
+          enabled: true,
+          thresholds: { idleExplicitMs: 15, idlePeriodicMs: 30, explicitCooldownMs: 0 },
+        },
+      },
+    )
+
+    try {
+      compressor.schedule()
+      expect(compressor.hasPendingDreamTimer()).toBe(true)
+      await waitForCondition(() => baseDeps.memoryStore.readTopic({ kind: 'global' }, 'idle-dream-rule') !== null)
+      expect(maxConcurrent).toBe(1)
+      expect(dreamRouteUsed).toBe('cheap-dream-model')
+      expect(timeline).toEqual(['dcp:start', 'dcp:end', 'dream:start', 'dream:end'])
+
+      // 再次验证 cancel() 能立即清理 Dream 定时器
+      compressor.schedule()
+      expect(compressor.hasPendingDreamTimer()).toBe(true)
+      compressor.cancel()
+      expect(compressor.hasPendingDreamTimer()).toBe(false)
+    } finally {
+      compressor.stop()
+    }
+  })
 })

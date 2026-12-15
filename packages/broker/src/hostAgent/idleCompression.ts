@@ -20,6 +20,7 @@ export {
   replaceMergedSpanGroup,
   selectDeterministicUpgradeSpans,
 }
+import { HostIdleDreamRunner, type HostIdleDreamOptions } from './idleDreamRunner.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
@@ -61,6 +62,8 @@ export interface HostIdleCompressionOptions {
   microSpanMaxMergedSeq?: number
   /** 单次空闲窗口限量对历史 deterministic 摘要执行 LLM 重摘要升级的段数上限（默认 2，0 关闭）。 */
   maxDeterministicUpgradesPerIdle?: number
+  /** 后台无感 Dreaming 记忆巩固调度选项（默认启用，与 DCP 互斥错峰协同）。 */
+  dream?: HostIdleDreamOptions
 }
 
 export interface MicroSpanMergeGroup {
@@ -292,6 +295,8 @@ export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
   isStopped: () => boolean
   isDraining: () => boolean
   isBusy: () => boolean
+  resolveDreamLlmRoute?: CompressDeviceHostDeps['resolveLlmRoute']
+  onBotMemoryMutated?: (botId: string) => void | Promise<void>
   logger?: Logger
 }
 
@@ -313,6 +318,7 @@ export class HostIdleCompressor {
   private readonly microSpanMaxMergedSeq: number
   private readonly maxDeterministicUpgradesPerIdle: number
   private readonly logger: Logger
+  private readonly dreamRunner: HostIdleDreamRunner
   private timer: NodeJS.Timeout | null = null
   private activeAbort: AbortController | null = null
   private activeRun: Promise<boolean> | null = null
@@ -338,6 +344,7 @@ export class HostIdleCompressor {
     )
     this.maxDeterministicUpgradesPerIdle = Math.max(0, options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
     this.logger = deps.logger ?? silentLogger
+    this.dreamRunner = new HostIdleDreamRunner({ ...deps, isCompressionRunning: () => this.activeRun !== null }, options?.dream)
   }
 
   private isInterrupted(signal?: AbortSignal): boolean {
@@ -351,9 +358,8 @@ export class HostIdleCompressor {
   }
 
   /** 当前是否挂载了待触发的空闲压缩定时器（便于测试断言防空转）。 */
-  hasPendingTimer(): boolean {
-    return this.timer !== null
-  }
+  hasPendingTimer(): boolean { return this.timer !== null }
+  hasPendingDreamTimer(): boolean { return this.dreamRunner.hasPendingTimer() }
 
   /** 记录当前最大 seq 已评估（如手动 compressNow 后），无新消息前不再重复调度。 */
   markEvaluated(maxSeq?: number): void {
@@ -363,9 +369,10 @@ export class HostIdleCompressor {
     }
   }
 
-  /** 在 Host Agent 回到空闲态时调用，按需启动一次性延迟定时器。 */
+  /** 在 Host Agent 回到空闲态时调用，按需启动一次性延迟定时器（并协同调度后台 Dreaming）。 */
   schedule(): void {
     if (!this.enabled || this.isInterrupted()) return
+    this.dreamRunner.schedule()
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
     if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !this.hasPendingDeterministicUpgrade)) return
     if (this.timer !== null) {
@@ -379,8 +386,9 @@ export class HostIdleCompressor {
     if (typeof this.timer.unref === 'function') this.timer.unref()
   }
 
-  /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要请求。 */
+  /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要/Dreaming 请求。 */
   cancel(): void {
+    this.dreamRunner.cancel()
     this.hasPendingDeterministicUpgrade = false
     if (this.timer !== null) {
       clearTimeout(this.timer)
@@ -394,11 +402,12 @@ export class HostIdleCompressor {
 
   stop(): void {
     this.stopped = true
+    this.dreamRunner.stop()
     this.cancel()
   }
 
   private async runIfIdle(): Promise<boolean> {
-    if (!this.enabled || this.activeRun !== null || this.isInterrupted()) return false
+    if (!this.enabled || this.activeRun !== null || this.dreamRunner.isRunning() || this.isInterrupted()) return false
     const runPromise = this.executeOnce()
     this.activeRun = runPromise
     try {
@@ -411,6 +420,7 @@ export class HostIdleCompressor {
       if (this.hasPendingDeterministicUpgrade && !this.isInterrupted()) {
         this.schedule()
       }
+      this.dreamRunner.onCompressionFinished()
     }
   }
 

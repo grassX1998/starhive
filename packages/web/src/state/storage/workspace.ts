@@ -1,4 +1,6 @@
-import type { ShellIdentity } from '../projects'
+import { isHiddenDeviceWorkspacePath } from '@starhive/protocol'
+
+import { parseProjectKey, type ShellIdentity } from '../projects'
 import {
   applyWorkspacePatch,
   clampLayout,
@@ -190,6 +192,9 @@ export function removeWorkspace(key: string): void {
 
 function parseActive(value: unknown): ActiveSelection {
   if (!isRecord(value)) return null
+  if (value.type === 'bot' && typeof value.botId === 'string' && value.botId !== '') {
+    return { type: 'bot', botId: value.botId }
+  }
   if (value.type === 'device' && typeof value.deviceId === 'string' && value.deviceId !== '') {
     return {
       type: 'device',
@@ -200,6 +205,8 @@ function parseActive(value: unknown): ActiveSelection {
     }
   }
   if (value.type === 'project' && typeof value.key === 'string' && value.key !== '') {
+    const parsed = parseProjectKey(value.key)
+    if (parsed !== undefined && isHiddenDeviceWorkspacePath(parsed.path)) return null
     return { type: 'project', key: value.key }
   }
   if (value.type === 'agent-config') return { type: 'agent-config' }

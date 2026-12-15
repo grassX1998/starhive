@@ -1,4 +1,10 @@
-import type { ChatEngine, DeviceSummary, SessionInfo, SessionKind } from '@starhive/protocol'
+import {
+  isHiddenDeviceWorkspacePath,
+  type ChatEngine,
+  type DeviceSummary,
+  type SessionInfo,
+  type SessionKind,
+} from '@starhive/protocol'
 import { useCallback, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import type { MenuState } from '../components/ContextMenu'
@@ -16,6 +22,7 @@ import {
   writeAgentConfigSection,
   writeProjectHints,
 } from '../state/persistence'
+import { parseProjectKey } from '../state/projects'
 import {
   keyForProject,
   type ActiveSelection,
@@ -104,6 +111,8 @@ export function useAppShellActions({
         return true
       }
       if (selection.type === 'project') {
+        const ref = parseProjectKey(selection.key)
+        if (ref !== undefined && isHiddenDeviceWorkspacePath(ref.path)) return false
         const known =
           wsRef.current.projects.some(project => keyForProject(project) === selection.key) ||
           wsRef.current.workspaces[selection.key] !== undefined
@@ -159,6 +168,8 @@ export function useAppShellActions({
   const activateProject = useCallback(
     (key: string, options?: { keepActiveChat?: boolean }): void => {
       if (!confirmLeaveAgentConfig()) return
+      const ref = parseProjectKey(key)
+      if (ref !== undefined && isHiddenDeviceWorkspacePath(ref.path)) return
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === key) ||
         wsRef.current.workspaces[key] !== undefined
