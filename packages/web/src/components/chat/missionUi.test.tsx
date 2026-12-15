@@ -388,6 +388,64 @@ describe('Mission UI: vertical DAG layout, stage drawer & MissionBoard controls'
     expect(screen.getByTestId('mission-phase-badge').textContent).toBe('执行中')
   })
 
+  it('subscribes to real-time connection events and refreshes mission board automatically', async () => {
+    const listenerRef: {
+      current: ((event: { type: string; deviceId?: string; chatId?: string }) => void) | null
+    } = { current: null }
+    const first: MissionGetResponse = {
+      chatId: 'mission-live-1',
+      title: '实时推送验证',
+      projectPath: '/repo/starhive',
+      ledger: {
+        schemaVersion: 1,
+        goal: '验证实时刷新',
+        phase: 'running',
+        milestones: [],
+        stages: [makeStage('s1', '阶段一', [], { status: 'running', chatId: 'task-live-1' })],
+        budget: { maxAutoTurns: 5, autoTurnsUsed: 0, maxChildTasks: 4, childTasksCreated: 1, autoAdvanceEnabled: true },
+        updatedAt: NOW,
+      },
+      progress: { phase: 'running', doneMilestones: 0, totalMilestones: 0, activeChildCount: 1, autoAdvanceEnabled: true, doneStages: 0, totalStages: 1 },
+    }
+    const updated: MissionGetResponse = {
+      ...first,
+      ledger: {
+        ...first.ledger,
+        phase: 'completed',
+        stages: [makeStage('s1', '阶段一', [], { status: 'completed', chatId: 'task-live-1' })],
+      },
+      progress: { ...first.progress, phase: 'completed', doneStages: 1, activeChildCount: 0 },
+    }
+    const missionGet = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(updated)
+    const connection = {
+      subscribe: vi.fn(cb => {
+        listenerRef.current = cb
+        return () => {
+          listenerRef.current = null
+        }
+      }),
+      scm: {
+        missionGet,
+        missionControl: vi.fn(),
+      },
+    } as unknown as UiConnection
+
+    render(
+      <MissionBoard
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chatId="mission-live-1"
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('mission-phase-badge').textContent).toBe('执行中'))
+    listenerRef.current?.({ type: 'chats-changed', deviceId: 'dev-1' })
+    await waitFor(() => expect(screen.getByTestId('mission-phase-badge').textContent).toBe('已完成'))
+    expect(missionGet).toHaveBeenCalledTimes(2)
+  })
+
   it('hides duplicate header in embedded mode', () => {
     const initial: MissionGetResponse = {
       chatId: 'mission-embed',

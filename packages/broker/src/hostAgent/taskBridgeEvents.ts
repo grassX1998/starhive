@@ -98,6 +98,8 @@ export class TaskBridgeEventTranslator {
       taskTitle: title,
       ...(branch !== undefined ? { branch } : {}),
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+      ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
+      ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
       at,
     }
 
@@ -131,22 +133,22 @@ export class TaskBridgeEventTranslator {
         dedupeKey: `err:${meta.chatId}:${body.seq}`,
       }
     }
+    let autoHandledByDeliveryOrCi = false
     if (ev.state === 'idle') {
       if (this.activeDecisionRequests.has(body.chatId)) return null
       const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
       if (loaded !== null && (loaded.state.questions.size > 0 || loaded.state.pending.size > 0)) {
         return null
       }
-      // 0-Token AttentionGate：PR 自动合并/CI 运行中或 DeliveryAutopilot 自动处理中时仅刷新状态板，不唤醒 LLM
+      // 0-Token AttentionGate：PR 自动合并/CI 运行中或 DeliveryAutopilot 自动处理中时仅标记供门控静默，
+      // 不在翻译层直接截断，确保 Bot 显式注册的 task_event(on: ['completed']) Trigger 仍能稳定触发。
       const [remote, delivery] = await Promise.all([
         readTaskRemoteStatus(this.deps.brokerRoot, body.chatId).catch(() => null),
         readTaskDeliveryState(this.deps.brokerRoot, body.chatId).catch(() => null),
       ])
-      if (isTaskAutoHandledByDeliveryOrCi(remote, delivery)) {
-        return null
-      }
+      autoHandledByDeliveryOrCi = isTaskAutoHandledByDeliveryOrCi(remote, delivery)
       // 0-Token 巡检任务静默：Cron proposal/report_only 已有专属通知且宽限期后自动回收，正常 idle 完成不唤醒 LLM
-      if (isCronInspectTaskMeta(meta) && remote?.pr === undefined) {
+      if (meta.notifyOn !== 'every_turn' && isCronInspectTaskMeta(meta) && remote?.pr === undefined) {
         const hasErrorEvent = loaded?.log.events.some(entry => entry.event.type === 'error') === true
         const hasAssistantReply = loaded?.state.messages.some(m => m.role === 'assistant') === true
         if (!hasErrorEvent || hasAssistantReply) {
@@ -165,6 +167,7 @@ export class TaskBridgeEventTranslator {
       source: 'task.completed',
       summary: `任务「${title}」(${meta.chatId}) ${stateDesc}`,
       dedupeKey: `end:${meta.chatId}:${body.seq}`,
+      ...(autoHandledByDeliveryOrCi ? { autoHandledByDeliveryOrCi: true } : {}),
     }
   }
 
@@ -238,6 +241,8 @@ export class TaskBridgeEventTranslator {
       taskTitle: title,
       ...(branch !== undefined ? { branch } : {}),
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+      ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
+      ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
       at,
     }
 

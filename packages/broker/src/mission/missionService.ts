@@ -252,6 +252,10 @@ export class MissionService {
     }
   }
 
+  isStageTask(chatId: string): boolean {
+    return this.deps.runner.isStageTask(chatId)
+  }
+
   /** 读时轻量对账：叠加各阶段最新本地 `remoteStatus.json`，避免已合并/状态变化的 PR 卡片长期展示陈旧快照。 */
   private async projectLiveStageArtifacts(ledger: MissionLedger): Promise<MissionLedger> {
     const stages = ledger.stages

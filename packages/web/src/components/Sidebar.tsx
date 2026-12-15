@@ -36,7 +36,11 @@ import {
   subscribeHostSeenSeq,
   writeHostSeenSeq,
 } from './sidebar/hostAgentQueue'
-import { SidebarAttentionInbox } from './sidebar/SidebarAttentionInbox'
+import {
+  SidebarAttentionInbox,
+  type InboxChatApprovalPreview,
+  type SidebarAttentionInboxProps,
+} from './sidebar/SidebarAttentionInbox'
 import { SidebarBotQueue } from './sidebar/SidebarBotQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
@@ -68,7 +72,7 @@ export interface SidebarProps {
   ackedUpdates: string[]
   availableVersionFor: (device: DeviceSummary) => string | undefined
   connection: ConnectionPhase
-  now: number
+  now?: number
   canWrite: boolean
   active: ActiveSelection
   projectMarks?: Record<string, ProjectMark[]>
@@ -121,10 +125,12 @@ export interface SidebarProps {
   unifiedAttention?: readonly UnifiedAttentionItem[]
   canManageWorkspace?: boolean
   inboxBusyIds?: ReadonlySet<string>
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   onCreateTask?: () => void
   onOpenWorkspaceSettings?: () => void
   onApproveProposal?: (item: InboxProposalItem) => void
   onRejectProposal?: (item: InboxProposalItem) => void
+  onQuickApproveChat?: SidebarAttentionInboxProps['onQuickApproveChat']
   onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
 }
@@ -448,7 +454,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
               <SidebarBotQueue
                 queue={botQueue}
                 active={props.active}
-                now={props.now}
+                {...(props.now !== undefined ? { now: props.now } : {})}
                 canWrite={props.canWrite}
                 onActivateBot={botId => props.onActivateBot?.(botId)}
                 {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
@@ -467,7 +473,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                 active={props.active}
                 {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
                 connection={props.connection}
-                now={props.now}
+                {...(props.now !== undefined ? { now: props.now } : {})}
                 canWrite={props.canWrite}
                 newDeviceIds={props.newDeviceIds}
                 updates={props.updates}
@@ -498,6 +504,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
             ? { canManageWorkspace: props.canManageWorkspace }
             : {})}
           {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
+          {...(props.chatApprovalPreviews !== undefined
+            ? { chatApprovalPreviews: props.chatApprovalPreviews }
+            : {})}
           {...(props.onActivateProjectChat !== undefined
             ? { onActivateProjectChat: props.onActivateProjectChat }
             : {})}
@@ -514,6 +523,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
             : {})}
           {...(props.onRejectProposal !== undefined
             ? { onRejectProposal: props.onRejectProposal }
+            : {})}
+          {...(props.onQuickApproveChat !== undefined
+            ? { onQuickApproveChat: props.onQuickApproveChat }
             : {})}
           {...(props.onApproveJoinRequest !== undefined
             ? { onApproveJoinRequest: props.onApproveJoinRequest }

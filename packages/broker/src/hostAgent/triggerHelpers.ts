@@ -13,6 +13,7 @@ import {
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
+import { formatHeadTailText } from '../shared/textSlice.js'
 import type { TaskTriggerStore } from './triggerStore.js'
 import type { HostTurnOrigin } from './types.js'
 
@@ -192,13 +193,15 @@ export function buildSnapshotFromDetail(
           },
         }
       : {}),
-    ...(rawSummary !== undefined ? { lastAssistantText: rawSummary.slice(0, 1500) } : {}),
+    ...(rawSummary !== undefined ? { lastAssistantText: formatHeadTailText(rawSummary, 1500).text } : {}),
     ...(changedRaw !== undefined && changedRaw.length > 0 ? { changedFiles: changedRaw } : {}),
   }
 }
 
 export function formatSnapshotBlock(snapshots: readonly TaskTriggerSourceSnapshot[]): string {
   if (snapshots.length === 0) return ''
+  const summaryBudget =
+    snapshots.length <= 1 ? 1500 : Math.max(400, Math.min(1500, Math.floor(2400 / snapshots.length)))
   const parts = snapshots.map(snap => {
     const lines: string[] = [
       `- 任务：${snap.title} (${snap.deviceId !== undefined ? `${snap.deviceId}:` : ''}${snap.chatId}) | 事件：${snap.event}`,
@@ -224,13 +227,13 @@ export function formatSnapshotBlock(snapshots: readonly TaskTriggerSourceSnapsho
       lines.push(`  变更文件：${snap.changedFiles.slice(0, 15).join(', ')}`)
     }
     if (snap.lastAssistantText !== undefined) {
-      lines.push(`  最新结论：${snap.lastAssistantText.slice(0, 600)}`)
+      lines.push(`  最新结论：${formatHeadTailText(snap.lastAssistantText, summaryBudget).text}`)
     }
     return lines.join('\n')
   })
   const full = `【上游任务联动上下文】\n${parts.join('\n\n')}`
   return full.length > MAX_RENDERED_CONTEXT_CHARS
-    ? `${full.slice(0, MAX_RENDERED_CONTEXT_CHARS - 20)}\n…(已截断)`
+    ? formatHeadTailText(full, MAX_RENDERED_CONTEXT_CHARS).text
     : full
 }
 

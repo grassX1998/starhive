@@ -127,6 +127,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
     const areaRef = useRef<EditorAreaHandle>(null)
     const restoredRef = useRef(false)
     const lastSceneRef = useRef('')
+    const onSceneChangeRef = useRef(props.onSceneChange)
+    onSceneChangeRef.current = props.onSceneChange
     const [sceneReady, setSceneReady] = useState(false)
 
     useImperativeHandle(
@@ -201,14 +203,15 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
 
     // 现场变化时持久化：只在打开文件集合、当前文件或左栏视图真正变化时写。
     useEffect(() => {
-      if (props.onSceneChange === undefined) return
+      const onSceneChange = onSceneChangeRef.current
+      if (onSceneChange === undefined) return
       if (!sceneReady) return
       const scene = files.captureScene()
       const signature = JSON.stringify(scene)
       if (signature === lastSceneRef.current) return
       lastSceneRef.current = signature
-      props.onSceneChange(scene)
-    }, [files, props, sceneReady])
+      onSceneChange(scene)
+    }, [files.captureScene, files.docs, sceneReady])
 
     const guard = useMemo<EditorGuard>(
       () => ({
