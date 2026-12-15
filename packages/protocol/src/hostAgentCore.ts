@@ -197,7 +197,7 @@ export const PROPOSAL_SEVERITIES = ['low', 'medium', 'high', 'critical'] as cons
 export const proposalSeveritySchema = z.enum(PROPOSAL_SEVERITIES)
 export type ProposalSeverity = z.infer<typeof proposalSeveritySchema>
 
-export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'append_memory', 'upsert_flow'] as const
+export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'upsert_flow'] as const
 export const proposalApplyActionSchema = z.enum(PROPOSAL_APPLY_ACTIONS)
 export type ProposalApplyAction = z.infer<typeof proposalApplyActionSchema>
 
@@ -226,7 +226,7 @@ export const hostProposalSchema = z
     occurrenceCount: z.number().int().positive().max(10_000).optional(),
     /** 脱敏证据引用（如 chat:<id>、host:seq-<n>、cron:<runId>）。 */
     evidenceRefs: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
-    /** 采纳动作：默认派发任务（dispatch_task）、安全追加写入 memory.md（append_memory）或创建流程（upsert_flow）。 */
+    /** 采纳动作：默认派发任务（dispatch_task）或创建流程（upsert_flow）。 */
     applyAction: proposalApplyActionSchema.optional(),
     draftFlow: scenarioFlowUpsertInputSchema.optional(),
     targetBotId: nonEmptyStringSchema.max(128).optional(),

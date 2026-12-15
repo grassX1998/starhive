@@ -156,7 +156,6 @@ export function useWorkspaceViewModel({
   const activeSelection = ws.active
   const showAgentConfig = activeSelection?.type === 'agent-config'
   const showNetworkPolicy = activeSelection?.type === 'network-policy'
-  const showSessionReview = activeSelection?.type === 'session-review'
   const activeProjectRef =
     activeSelection?.type === 'project' ? parseProjectKey(activeSelection.key) : undefined
   const activeProject =
@@ -333,7 +332,6 @@ export function useWorkspaceViewModel({
   return {
     showAgentConfig,
     showNetworkPolicy,
-    showSessionReview,
     activePath,
     activeDeviceId,
     looseSession,

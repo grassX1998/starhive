@@ -47,7 +47,7 @@ function ProposalCardItem(props: {
   const stagedCount = (prop.stagingDrafts ?? []).filter(d => d.status === 'staged').length
   const actionMode = proposalActionMode(prop)
   const isUpsertFlow = prop.applyAction === 'upsert_flow'
-  const showEngineSelect = actionMode !== 'append_memory' && !isUpsertFlow
+  const showEngineSelect = !isUpsertFlow
 
   return (
     <div className={styles.card} data-testid={`proposal-card-${prop.id}`}>
@@ -173,11 +173,9 @@ function ProposalCardItem(props: {
           >
             {draftState.selectedIds.size > 0
               ? `确认派发并写回（${draftState.selectedIds.size}）`
-              : actionMode === 'append_memory'
-                ? '确认写入记忆'
-                : isUpsertFlow
-                  ? '一键创建流程'
-                  : actionMode === 'device_task'
+              : isUpsertFlow
+                ? '一键创建流程'
+                : actionMode === 'device_task'
                     ? '派发设备运维任务'
                     : '确认派发执行'}
           </button>

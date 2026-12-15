@@ -133,7 +133,6 @@ export function App(props: AppProps): ReactNode {
     applyActive,
     openAgentConfig,
     openNetworkPolicy,
-    openSessionReview,
     activateDevice,
     activateProject,
     activateLoose,
@@ -334,7 +333,7 @@ export function App(props: AppProps): ReactNode {
     [botShell.bots, botShell.offlineBotIds, botShell.summaries, botShell.tags, hostAgentsByDevice, ws.devices, ws.projects],
   )
   const {
-    showAgentConfig, showNetworkPolicy, showSessionReview, activePath, activeDeviceId, looseSession, looseDevice,
+    showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
     sessionLabels, sessionsMap, projectMarksByKey, projectOrder, sessionEntries, sessionOrder,
     unifiedAttention, activeAttentionId, mountedKeys,
   } = useWorkspaceViewModel({
@@ -434,7 +433,6 @@ export function App(props: AppProps): ReactNode {
           onSettings={openSettingsGeneral}
           onAgentConfig={openAgentDefault}
           onNetworkPolicy={openNetworkDefault}
-          onSessionReview={openSessionReview}
           onPalette={openPalette}
           onUnsupported={showToast}
           unifiedAttention={unifiedAttention}
@@ -458,7 +456,6 @@ export function App(props: AppProps): ReactNode {
           canWrite={canWrite}
           showAgentConfig={showAgentConfig}
           showNetworkPolicy={showNetworkPolicy}
-          showSessionReview={showSessionReview}
           {...(networkPolicyDeviceId !== undefined ? { networkPolicyDeviceId } : {})}
           looseSession={looseSession}
           looseDevice={looseDevice}

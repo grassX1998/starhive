@@ -377,10 +377,7 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
     expect(dispatchTask).toHaveBeenCalledWith(expect.objectContaining({ workspaceMode: 'auto' }))
     expect(autoApproveProposal).not.toHaveBeenCalled()
     expect(t2Run.guardBlocks).toEqual(
-      expect.arrayContaining([
-        'downgraded:worktree_task_to_readonly_scout',
-        'blocked:append_memory_on_tainted_input',
-      ]),
+      expect.arrayContaining(['downgraded:worktree_task_to_readonly_scout']),
     )
     expect(capturedProposals[0]?.applyAction).toBeUndefined()
     expect(capturedProposals[0]?.stagingDrafts?.[0]?.status).toBe('staged')

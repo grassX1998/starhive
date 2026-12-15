@@ -59,7 +59,7 @@ export interface HostAgentViewProps {
   onInspectProposal?: (proposalId: string) => void
   /** 仅 Scenario Bot 视图开放头部定时任务快捷入口；Host Device 视图彻底隐藏。 */
   showCronMenu?: boolean
-  onOpenGovernance?: (target: 'crons' | 'memory') => void
+  onOpenGovernance?: (target: 'crons') => void
   deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
 }
@@ -422,13 +422,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             enabledCronsCount, cronsCount: state.crons.length,
             onOpenCrons: () => { if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') },
           } : {})}
-          memoryConfigured={state.memoryDraft.trim().length > 0}
           proposalsCount={state.proposals.length}
           clusterDevices={state.board?.clusterDevices ?? []}
-          onOpenMemory={() => {
-            if (props.onOpenGovernance) props.onOpenGovernance('memory')
-            else setExtrasModal('memory')
-          }}
           onOpenProposals={() => setExtrasModal('proposals')}
         />
       }
@@ -598,17 +593,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               jobs={state.crons}
               recentRuns={state.recentRuns}
               proposals={state.proposals}
-              memoryDraft={state.memoryDraft}
               loadImage={loadImage}
               onOpenFile={(path, line) => preview.openFile(path, line)}
-              onMemoryChange={state.setMemoryDraft}
-              onSaveMemory={async () => {
-                if (!conn) return
-                await state.runAction(async ok => {
-                  const r = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, memory: state.memoryDraft })
-                  if (ok()) state.setSummary(r.summary)
-                }, '已保存长期记忆')
-              }}
               onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
               onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
               onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}

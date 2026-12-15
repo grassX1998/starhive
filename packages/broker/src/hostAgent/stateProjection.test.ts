@@ -5,8 +5,6 @@ import { describe, expect, it } from 'vitest'
 
 import type { HostAgentStateBoard } from '@starhive/protocol'
 
-import { collectSessionTelemetry } from '../sessionReview/collector.js'
-import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { buildDeviceHostSummary } from './managerHelpers.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
@@ -139,7 +137,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(prefix).toContain('控制面仅直接处理意图澄清、状态汇总与决策调度')
   })
 
-  it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and surfaces route hint in SessionReview', () => {
+  it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and emits status alert', () => {
     let diag = updateHostCacheDiagnostics(null, {
       inputTokens: 8_000,
       cacheReadTokens: 0,
@@ -177,47 +175,10 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(recovered.consecutiveZeroCacheTurns).toBe(0)
     expect(recovered.zeroCacheAlertCount).toBe(1)
 
-    // 端到端验证：落盘 cache-diagnostics.json 后，SessionReview 采集中携带脱敏计数并提示排查路由缓存透传
-    const root = makeRoot()
-    const store = new HostAgentStore(root)
-    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-11T00:00:00.000Z')
-    for (let i = 1; i <= 4; i += 1) {
-      const at = `2026-12-11T00:0${i}:00.000Z`
-      store.appendTranscriptEntry(meta, {
-        at,
-        kind: 'assistant',
-        text: `第 ${i} 轮答复`,
-        origin: 'user',
-        usage: { inputTokens: 8_000, outputTokens: 200, cacheReadTokens: 0 },
-      })
-      store.recordCacheUsage(DEVICE_HOST_ID, {
-        inputTokens: 8_000,
-        cacheReadTokens: 0,
-        routeProtocol: 'anthropic-messages',
-        at,
-      })
-    }
-
-    const batch = collectSessionTelemetry({
-      brokerRoot: root,
-      now: new Date('2026-12-11T01:00:00.000Z'),
-      idleThresholdMs: 5 * 60_000,
-    })
-    const hostEval = batch.highSignal.find(item => item.digest.sourceKind === 'host_transcript')
-    expect(hostEval).toBeDefined()
-    const zeroCacheSig = hostEval!.gate.signals.find(s => s.kind === 'zero_cache_hit')
-    expect(zeroCacheSig?.detail).toContain('排查 LLM 路由/代理是否正确透传 Prompt Cache')
-    expect(
-      hostEval!.digest.snippets.some(s =>
-        s.includes('cache_diag:zero_cache_alerts=2,streak_turns=4,streak_input=32000,protocol=anthropic-messages'),
-      ),
-    ).toBe(true)
-
-    // 验证 recordHostCacheUsageAndAlert 达到阈值时向 brokerDiagBuffer 与状态栏写入明确诊断事件
+    // 验证 recordHostCacheUsageAndAlert 达到阈值时持久化 cache-diagnostics.json 并写入状态栏诊断事件
     const alertRoot = makeRoot()
     const alertStore = new HostAgentStore(alertRoot)
     const alertMeta = alertStore.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T02:00:00.000Z')
-    const diagBuffer = new BrokerDiagRingBuffer()
     const emitted: Array<{ type: string }> = []
     for (let i = 1; i <= 3; i += 1) {
       const res = recordHostCacheUsageAndAlert({
@@ -229,13 +190,10 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
         routeProtocol: 'anthropic-messages',
         at: `2026-12-11T02:0${i}:00.000Z`,
         emit: (_id, _sc, ev) => emitted.push(ev),
-        diagBuffer,
       })
       expect(res.alerted).toBe(i === 3)
     }
-    const diagDrain = diagBuffer.drainSince(0)
-    expect(diagDrain.counts.zero_cache_alert).toBe(1)
-    expect(diagDrain.byCode['zero_cache_alert:host_zero_cache_anthropic']).toBe(1)
+    expect(alertStore.readCacheDiagnostics(DEVICE_HOST_ID)?.zeroCacheAlertCount).toBe(1)
     const alertEntries = alertStore
       .readAllTranscript(DEVICE_HOST_ID)
       .filter(e => e.kind === 'system_event' && e.source === 'host.zero_cache_alert')

@@ -84,16 +84,13 @@ export function useAppShellActions({
       if (selection === null) return false
       if (
         selection.type === 'agent-config' ||
-        selection.type === 'network-policy' ||
-        selection.type === 'session-review'
+        selection.type === 'network-policy'
       ) {
         wsDispatch({
           type:
             selection.type === 'agent-config'
               ? 'activate-agent-config'
-              : selection.type === 'network-policy'
-                ? 'activate-network-policy'
-                : 'activate-session-review',
+              : 'activate-network-policy',
         })
         return true
       }
@@ -140,12 +137,6 @@ export function useAppShellActions({
     },
     [confirmLeaveAgentConfig, setNetworkPolicyDeviceId, wsDispatch, wsRef],
   )
-
-  const openSessionReview = useCallback((): void => {
-    if (wsRef.current.active?.type !== 'session-review' && !confirmLeaveAgentConfig()) return
-    wsDispatch({ type: 'activate-session-review' })
-    writeActive({ type: 'session-review' })
-  }, [confirmLeaveAgentConfig, wsDispatch, wsRef])
 
   const activateDevice = useCallback(
     (deviceId: string, focusProjectPath?: string): void => {
@@ -345,7 +336,6 @@ export function useAppShellActions({
     applyActive,
     openAgentConfig,
     openNetworkPolicy,
-    openSessionReview,
     activateDevice,
     activateProject,
     activateLoose,

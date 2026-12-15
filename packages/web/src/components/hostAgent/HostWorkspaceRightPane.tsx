@@ -70,7 +70,6 @@ export interface HostWorkspaceRightPaneProps {
 }
 
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
-  const [memoryInitProject, setMemoryInitProject] = useState<string | null>(null)
   const state = props.session
   const conn = props.connection
   const isRunning = state.summary?.turnState === 'running'
@@ -97,7 +96,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const openCanvasView = (tab: HostCanvasTabId): void => {
     props.onCanvasTabChange(tab)
     if (isEditorTab) {
-      props.onSideTabChange(tab === 'memory' ? 'governance' : 'control')
+      props.onSideTabChange('control')
     }
   }
 
@@ -126,20 +125,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       })
       await state.reloadAll()
     }, '已驳回提案')
-  }
-
-  const handleSaveMemory = async (projectPath?: string): Promise<void> => {
-    if (!conn) return
-    const normProj = projectPath?.replace(/[\\/]+$/, '')
-    const content = normProj ? (state.projectMemories[normProj] ?? '') : state.memoryDraft
-    await state.runAction(async isStillCurrent => {
-      const res = await conn.hostAgent.configure(props.deviceId, {
-        scope: props.scope,
-        memory: content,
-        ...(normProj ? { memoryTarget: { kind: 'project', projectPath: normProj } } : {}),
-      })
-      if (isStillCurrent()) state.setSummary(res.summary)
-    }, normProj ? '已保存项目专属记忆' : '已保存设备全局长期记忆')
   }
 
   const handleAnswerApproval = (
@@ -286,8 +271,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           role="tab"
           aria-selected={props.sideTab === 'governance' && !props.treeCollapsed}
           className={`${styles.actBtn} ${props.sideTab === 'governance' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="长期记忆与上下文（分层 memory.md / 上下文压缩）"
-          aria-label="长期记忆与上下文"
+          title="上下文预算与归档"
+          aria-label="上下文预算与归档"
           onClick={() => clickTab('governance')}
         >
           <Icon name="worktree" />
@@ -385,18 +370,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                   />
                 ) : (
                   <HostGovernancePanel
-                    memoryDraft={state.memoryDraft}
-                    projectMemories={state.projectMemories}
-                    {...(props.focusedProjectPath !== undefined
-                      ? { focusedProjectPath: props.focusedProjectPath }
-                      : {})}
                     compression={state.summary?.compression}
                     disabled={actionDisabled}
                     isRunning={isRunning}
-                    onOpenMemoryEditor={proj => {
-                      setMemoryInitProject(proj ?? null)
-                      openCanvasView('memory')
-                    }}
                   />
                 )}
               </aside>
@@ -445,9 +421,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             decisions={decisions}
             confirmations={confirmations}
             proposals={state.proposals}
-            memoryDraft={state.memoryDraft}
-            projectMemories={state.projectMemories}
-            initialMemoryProject={memoryInitProject}
             disabled={actionDisabled}
             onSelectTab={openCanvasView}
             onOpenGovernance={() => props.onSideTabChange('governance')}
@@ -471,11 +444,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             onToast={props.onToast}
             onApproveProposal={handleApproveProposal}
             onRejectProposal={handleRejectProposal}
-            onMemoryChange={(next, proj) => {
-              if (proj) state.setProjectMemoryDraft(proj, next)
-              else state.setMemoryDraft(next)
-            }}
-            onSaveMemory={handleSaveMemory}
           />
         </>
       ) : null}

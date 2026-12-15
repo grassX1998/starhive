@@ -98,9 +98,8 @@ export function useDecisionDeckHotkeys({
       } else if (activeEntry.kind === 'proposal') {
         if (lower === 'y' || event.code === 'KeyY') {
           event.preventDefault()
-          const mode = proposalActionMode(activeEntry.item)
           const engine =
-            mode === 'append_memory' || activeEntry.item.applyAction === 'upsert_flow'
+            activeEntry.item.applyAction === 'upsert_flow'
               ? undefined
               : (activeEntry.item.suggestedEngine ?? DEFAULT_ENGINE)
           void onApproveProposal(activeEntry.item, activeEntry.id, engine)

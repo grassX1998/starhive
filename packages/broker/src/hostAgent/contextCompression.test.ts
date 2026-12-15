@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { HostLlmError } from './llmClient.js'
 import {
   buildPrunedLlmMessages,
@@ -76,13 +75,11 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
 
     // 1. LLM 语义摘要成功：兼容 thinking/reasoning 路由（不传 temperature，maxTokens>=2048，timeoutMs>=45_000）
     let capturedReq: LlmStreamRequest | undefined
-    const diagBuffer = new BrokerDiagRingBuffer()
     const llmRes = await summarizeSpanWithLlm({
       entries,
       startSeq: 1,
       endSeq: 2,
       route: BASE_ROUTE,
-      diagBuffer,
       streamImpl: async (_route, req) => {
         capturedReq = req
         return {
@@ -99,15 +96,13 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(capturedReq?.temperature).toBeUndefined()
     expect(capturedReq?.maxTokens).toBeGreaterThanOrEqual(2048)
     expect(capturedReq?.timeoutMs).toBeGreaterThanOrEqual(45_000)
-    expect(diagBuffer.snapshot().size).toBe(0)
 
-    // 2. LLM 抛错时自动降级到改进版确定性摘要，记录 fallbackReason 并上报 brokerDiagBuffer
+    // 2. LLM 抛错时自动降级到改进版确定性摘要并记录 fallbackReason
     const fallbackRes = await summarizeSpanWithLlm({
       entries,
       startSeq: 1,
       endSeq: 2,
       route: BASE_ROUTE,
-      diagBuffer,
       streamImpl: async () => {
         throw new HostLlmError('HTTP 400: thinking requires default temperature', 400)
       },
@@ -117,9 +112,6 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(fallbackRes.summary).toContain('用户诉求/决策')
     expect(fallbackRes.summary).toContain('get_task_detail(chatId=task-pay-88)')
     expect(fallbackRes.summary).toBe(buildDeterministicSpanSummary(entries, 1, 2))
-    const drained = diagBuffer.drainSince(0)
-    expect(drained.counts.dcp_summary_failed).toBe(1)
-    expect(drained.byCode['dcp_summary_failed:http_400']).toBe(1)
   })
 
   it('compressNow only compresses uncovered ranges without overwriting existing high-quality spans', async () => {

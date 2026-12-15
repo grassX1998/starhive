@@ -1,20 +1,12 @@
-import {
-  MAX_HOST_MEMORY_CHARS,
-  type HostAgentCompressionStats,
-} from '@starhive/protocol'
+import type { HostAgentCompressionStats } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
-import { MarkdownView } from '../chat/MarkdownView'
 import styles from './HostWorkspace.module.css'
 
 export interface HostGovernancePanelProps {
-  memoryDraft: string
-  projectMemories?: Readonly<Record<string, string>>
-  focusedProjectPath?: string | null
   compression: HostAgentCompressionStats | undefined
   disabled: boolean
   isRunning: boolean
-  onOpenMemoryEditor: (projectPath?: string) => void
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -23,10 +15,6 @@ function formatCompactTokens(tokens: number): string {
 }
 
 export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode {
-  const normFocus = props.focusedProjectPath?.replace(/[\\/]+$/, '') ?? null
-  const configuredProjMems = Object.entries(props.projectMemories ?? {}).filter(
-    ([, content]) => content.trim().length > 0,
-  )
   const used = props.compression?.estimatedTokens ?? 0
   const budget =
     props.compression !== undefined && props.compression.hardBudgetTokens > 0
@@ -38,36 +26,10 @@ export function HostGovernancePanel(props: HostGovernancePanelProps): ReactNode 
   return (
     <>
       <div className={styles.sideHead}>
-        <span>长期记忆与上下文</span>
+        <span>上下文预算</span>
       </div>
 
       <div className={styles.sideScroll} data-testid="host-governance-panel">
-        <div className={styles.card}>
-          <div className={styles.cardHead}>
-            <span>长期记忆（分层）</span>
-            <span className={styles.cardHint}>
-              全局 {props.memoryDraft.length}/{MAX_HOST_MEMORY_CHARS}
-              {configuredProjMems.length > 0 ? ` · ${configuredProjMems.length} 项目` : ''}
-            </span>
-          </div>
-          <div className={styles.memPreview}>
-            {props.memoryDraft.trim().length > 0 ? (
-              <MarkdownView text={props.memoryDraft} />
-            ) : (
-              '尚未配置设备全局长期记忆。可记录跨项目协作偏好与代码规范红线，并为指定项目单独配置专属记忆。'
-            )}
-          </div>
-          <div style={{ padding: '8px 10px', display: 'flex', justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
-              onClick={() => props.onOpenMemoryEditor(normFocus ?? undefined)}
-            >
-              在画布编辑记忆
-            </button>
-          </div>
-        </div>
-
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>上下文预算</span>

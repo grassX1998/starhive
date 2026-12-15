@@ -977,7 +977,6 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       name: '全设备遥测复盘',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 4 * * *' },
-      gate: { sessionReview: true },
       action: { mode: 'proposal', engine: 'agy', promptTemplate: '复盘' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     })

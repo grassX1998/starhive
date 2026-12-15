@@ -316,9 +316,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         }}
         crons={[]}
         recentRuns={[]}
-        memoryDraft=""
-        onMemoryDraftChange={vi.fn()}
-        onSaveMemory={vi.fn(async () => true)}
         onCompressNow={vi.fn(async () => undefined)}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
@@ -402,9 +399,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
         crons={[cronJob]}
         recentRuns={[]}
-        memoryDraft=""
-        onMemoryDraftChange={vi.fn()}
-        onSaveMemory={vi.fn(async () => true)}
         onCompressNow={vi.fn(async () => {})}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}

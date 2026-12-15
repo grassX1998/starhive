@@ -138,7 +138,16 @@ export class ProposalStore {
     const out: HostProposal[] = []
     for (const item of raw) {
       const parsed = hostProposalSchema.safeParse(item)
-      if (parsed.success) out.push(parsed.data)
+      if (!parsed.success) continue
+      // 安全忽略存量已失效的 session-review:* / review:* 脏 pending 提案（旧 append_memory 已由 Schema 过滤）
+      if (
+        parsed.data.status === 'pending' &&
+        (parsed.data.fingerprint.startsWith('session-review:') ||
+          parsed.data.fingerprint.startsWith('review:'))
+      ) {
+        continue
+      }
+      out.push(parsed.data)
     }
     return out
   }
@@ -368,7 +377,7 @@ export class ProposalStore {
     return updated
   }
 
-  /** 将已预占的 append_memory 提案标记为已采纳生效，记录 adoptedAt 供下周期效果闭环对比。 */
+  /** 将已预占的 upsert_flow / staging draft 提案标记为已采纳生效。 */
   markAdopted(
     filterHostId: string,
     proposalId: string,

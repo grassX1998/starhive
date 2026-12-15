@@ -92,9 +92,6 @@ export function flowToLegacyCronJob(flow: ScenarioFlow): CronJob | null {
             ...(flow.preflight.requireDirChangesSinceLastRun !== undefined
               ? { requireDirChangesSinceLastRun: flow.preflight.requireDirChangesSinceLastRun }
               : {}),
-            ...(flow.preflight.sessionReview !== undefined
-              ? { sessionReview: flow.preflight.sessionReview }
-              : {}),
             ...(flow.preflight.command !== undefined ? { command: flow.preflight.command } : {}),
             ...(flow.preflight.commandTriggerOn !== undefined
               ? { commandTriggerOn: flow.preflight.commandTriggerOn }

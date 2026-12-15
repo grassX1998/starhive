@@ -3,14 +3,7 @@ import { existsSync } from 'node:fs'
 import { computeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import { homedir } from 'node:os'
 
-import type { CronJob, HostProposal } from '@starhive/protocol'
-
-import {
-  collectSessionTelemetry,
-  evaluateAdoptedProposalEffects,
-  formatSessionReviewContext,
-} from '../sessionReview/collector.js'
-import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
+import type { CronJob } from '@starhive/protocol'
 
 export interface GateCheckResult {
   pass: boolean
@@ -18,7 +11,6 @@ export interface GateCheckResult {
   headSha?: string
   recentChanges?: string
   gateCommandOutput?: string
-  sessionReviewContext?: string
 }
 
 const SENSITIVE_ENV_RE =
@@ -224,8 +216,6 @@ export async function runCronGate(
     homeDir?: string
     brokerRoot?: string
     now?: Date
-    adoptedProposals?: readonly HostProposal[]
-    diagBuffer?: BrokerDiagRingBuffer
     signal?: AbortSignal
   } = {},
 ): Promise<GateCheckResult> {
@@ -233,46 +223,8 @@ export async function runCronGate(
   const safeEnv = buildSanitizedGateEnv()
   const { signal } = options
 
-  let sessionReviewContext: string | undefined
-  let sessionReviewHasHighSignal = false
-  let sessionReviewReason: string | undefined
-  const sessionReviewActive = gate?.sessionReview === true && options.brokerRoot !== undefined
-
-  if (sessionReviewActive) {
-    const collected = collectSessionTelemetry({
-      brokerRoot: options.brokerRoot!,
-      ...(options.now !== undefined ? { now: options.now } : {}),
-      diagBuffer: options.diagBuffer ?? brokerDiagBuffer,
-      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-      ...(job.scope.kind === 'project' ? { projectPathFilter: job.scope.projectPath } : {}),
-    })
-    const effects = evaluateAdoptedProposalEffects(
-      options.adoptedProposals ?? [],
-      collected.watermark.signalHistory,
-    )
-    sessionReviewHasHighSignal = collected.highSignal.length > 0
-    if (sessionReviewHasHighSignal) {
-      sessionReviewContext = formatSessionReviewContext(collected.highSignal, effects)
-      sessionReviewReason = `SessionReviewer 命中 ${collected.highSignal.length}/${collected.scannedDigests.length} 个高信号会话`
-    } else {
-      sessionReviewReason = `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 个会话，未命中高信号异常`
-    }
-  }
-
   if (job.scope.kind === 'device') {
     if (gate?.command === undefined) {
-      if (sessionReviewActive) {
-        if (!sessionReviewHasHighSignal && options.isManual !== true) {
-          return { pass: false, reason: `${sessionReviewReason}，跳过（0 Token）` }
-        }
-        return {
-          pass: true,
-          reason: sessionReviewHasHighSignal
-            ? sessionReviewReason!
-            : `${sessionReviewReason}（manual 放行）`,
-          ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
-        }
-      }
       return { pass: true, reason: '设备级定时任务放行' }
     }
     const timeoutMs = gate.timeoutMs ?? 60_000
@@ -291,18 +243,14 @@ export async function runCronGate(
     const triggerOn = gate.commandTriggerOn ?? 'non_zero'
     const matched = triggerOn === 'non_zero' ? res.exitCode !== 0 : res.exitCode === 0
     const output = `${res.stdout}\n${res.stderr}`.trim().slice(0, 4000)
-    const pass = options.isManual === true ? true : matched || sessionReviewHasHighSignal
-    const baseReason = pass
+    const pass = options.isManual === true ? true : matched
+    const reason = pass
       ? `设备预检通过（exitCode=${res.exitCode}${options.isManual ? ', manual' : ''}）`
       : `设备预检未命中触发条件（exitCode=${res.exitCode}），跳过（0 Token）`
     return {
       pass,
-      reason:
-        sessionReviewHasHighSignal && sessionReviewReason !== undefined
-          ? `${baseReason}；${sessionReviewReason}`
-          : baseReason,
+      reason,
       ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-      ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
     }
   }
 
@@ -335,15 +283,13 @@ export async function runCronGate(
   const gitUnchanged =
     !options.isManual && requireGitChanges && headSha !== undefined && !dirUnchanged && !hasGitChanges
 
-  if ((dirUnchanged || gitUnchanged) && !sessionReviewHasHighSignal) {
+  if (dirUnchanged || gitUnchanged) {
     const baseSkip = dirUnchanged
       ? `自上次成功运行以来目录文件无变化（${(dirFp ?? '').slice(0, 8)}）`
       : `自上次成功运行以来仓库无新提交（${baselineRef}=${headSha!.slice(0, 8)}）`
     return {
       pass: false,
-      reason: sessionReviewActive
-        ? `${baseSkip}，且${sessionReviewReason}，跳过（0 Token）`
-        : `${baseSkip}，跳过（0 Token）`,
+      reason: `${baseSkip}，跳过（0 Token）`,
       ...(headSha !== undefined ? { headSha } : {}),
     }
   }
@@ -393,7 +339,7 @@ export async function runCronGate(
     const triggerOn = gate.commandTriggerOn ?? 'non_zero'
     const matched = triggerOn === 'non_zero' ? cmdRes.exitCode !== 0 : cmdRes.exitCode === 0
     const output = `${cmdRes.stdout}\n${cmdRes.stderr}`.trim().slice(0, 4000)
-    if (!matched && !sessionReviewHasHighSignal && !options.isManual) {
+    if (!matched && !options.isManual) {
       return {
         pass: false,
         reason: `预检命令未命中异常信号（exitCode=${cmdRes.exitCode}），跳过（0 Token）`,
@@ -402,45 +348,31 @@ export async function runCronGate(
         ...(output.length > 0 ? { gateCommandOutput: output } : {}),
       }
     }
-    const baseReason = `前置门控通过（exitCode=${cmdRes.exitCode}）`
     return {
       pass: true,
-      reason:
-        sessionReviewHasHighSignal && sessionReviewReason !== undefined
-          ? `${baseReason}；${sessionReviewReason}`
-          : baseReason,
+      reason: `前置门控通过（exitCode=${cmdRes.exitCode}）`,
       ...(headSha !== undefined ? { headSha } : {}),
       ...(recentChanges !== undefined ? { recentChanges } : {}),
       ...(output.length > 0 ? { gateCommandOutput: output } : {}),
-      ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
     }
   }
 
-  let basePassReason = '前置门控通过'
-  if (gitUnchanged || dirUnchanged) {
-    basePassReason = sessionReviewReason!
-  } else if (headSha !== undefined) {
+  let passReason = '前置门控通过'
+  if (headSha !== undefined) {
     if (hasGitChanges) {
-      basePassReason = `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}）`
+      passReason = `检测到代码变更（${baselineRef}=${headSha.slice(0, 8)}）`
     } else if (options.isManual === true) {
-      basePassReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
+      passReason = `自上次成功运行以来无新提交（${baselineRef}=${headSha.slice(0, 8)}），手动触发放行`
     } else {
-      basePassReason = `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
+      passReason = `自上次成功运行以来无新提交（未启用代码变更门禁，按定时必跑策略放行，${baselineRef}=${headSha.slice(0, 8)}）`
     }
   }
-  const passReason =
-    !(gitUnchanged || dirUnchanged) &&
-    sessionReviewHasHighSignal &&
-    sessionReviewReason !== undefined
-      ? `${basePassReason}；${sessionReviewReason}`
-      : basePassReason
 
   return {
     pass: true,
     reason: passReason,
     ...(headSha !== undefined ? { headSha } : {}),
     ...(recentChanges !== undefined ? { recentChanges } : {}),
-    ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
   }
 }
 

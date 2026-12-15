@@ -527,7 +527,7 @@ export function buildScopedControlTools(
     },
     {
       name: 'approve_proposal',
-      description: '批准提案并按类型执行：项目级派发隔离 Worktree Task、设备级派发设备运维 Task、append_memory 写入长期记忆。',
+      description: '批准提案并按类型执行：项目级派发隔离 Worktree Task、设备级派发设备运维 Task、upsert_flow 创建自动化流程。',
       inputSchema: {
         type: 'object',
         required: ['proposalId'],
