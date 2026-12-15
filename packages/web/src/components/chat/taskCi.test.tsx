@@ -597,7 +597,7 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
     expect(iconContainer.querySelector('.sst.done')).not.toBeNull()
   })
 
-  it('TaskContextBar 在空闲且有待审阅改动时展示轻量交付审阅摘要卡并支持收起', async () => {
+  it('TaskContextBar 收敛交付与审阅操作为单行主 CTA，不再重复渲染 TaskReviewSummaryCard', async () => {
     const conn = {
       gitMergeCheck: vi.fn(async () => ({
         isAncestor: false,
@@ -608,6 +608,7 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
       })),
     } as unknown as UiConnection
     const onOpenTaskPanel = vi.fn()
+    const onFixCi = vi.fn()
     render(
       <TaskContextBar
         connection={conn}
@@ -616,17 +617,17 @@ describe('Phase 3 Web: TaskContextBar、Checks 面板、合并门禁与侧栏徽
         deviceId="d-1"
         chat={makeTask(undefined)}
         onOpenTaskPanel={onOpenTaskPanel}
+        onFixCi={onFixCi}
         onRequestArchive={vi.fn()}
       />,
     )
 
-    const card = await screen.findByTestId('task-review-summary-card')
-    expect(card.textContent).toContain('待审阅交付')
-    expect(card.textContent).toContain('2 个未提交改动')
-    fireEvent.click(screen.getByTestId('task-review-open-diff'))
-    expect(onOpenTaskPanel).toHaveBeenCalledTimes(1)
-
-    fireEvent.click(screen.getByRole('button', { name: '收起审阅摘要' }))
+    const openDiffBtn = await screen.findByTestId('task-review-open-diff')
     expect(screen.queryByTestId('task-review-summary-card')).toBeNull()
+    expect(screen.getAllByTestId('task-deliver-now-btn')).toHaveLength(1)
+    expect(screen.getAllByTestId('local-merge-open-btn')).toHaveLength(1)
+
+    fireEvent.click(openDiffBtn)
+    expect(onOpenTaskPanel).toHaveBeenCalledTimes(1)
   })
 })

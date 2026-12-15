@@ -389,7 +389,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           isRunning={isRunning}
           ready={ready}
           unsupported={state.unsupported}
-          actionDisabled={actionDisabled}
           menuOpen={menuOpen}
           onToggleMenu={() => setMenuOpen(open => !open)}
           onCloseMenu={() => setMenuOpen(false)}
@@ -400,15 +399,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           } : {})}
           memoryConfigured={state.memoryDraft.trim().length > 0}
           proposalsCount={state.proposals.length}
-          estimatedTokens={state.summary?.compression.estimatedTokens ?? 0}
-          hardBudgetTokens={state.summary?.compression.hardBudgetTokens ?? 24000}
           clusterDevices={state.board?.clusterDevices ?? []}
           onOpenMemory={() => {
             if (props.onOpenGovernance) props.onOpenGovernance('memory')
             else setExtrasModal('memory')
           }}
           onOpenProposals={() => setExtrasModal('proposals')}
-          onCompress={handleCompress}
         />
       }
       banners={

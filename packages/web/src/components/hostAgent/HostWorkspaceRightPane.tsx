@@ -136,17 +136,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     }, normProj ? '已保存项目专属记忆' : '已保存设备全局长期记忆')
   }
 
-  const handleCompress = async (): Promise<void> => {
-    if (!conn) return
-    await state.runAction(async isStillCurrent => {
-      const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-      if (isStillCurrent()) {
-        state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
-        props.onToast(`已压缩上下文（${res.compression.estimatedTokens} tokens）`)
-      }
-    })
-  }
-
   const handleAnswerApproval = (
     chatId: string,
     requestId: string,
@@ -340,7 +329,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                       setMemoryInitProject(proj ?? null)
                       openCanvasView('memory')
                     }}
-                    onCompressContext={handleCompress}
                   />
                 )}
               </aside>

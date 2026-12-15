@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { CHAT_UI } from '../../copy'
 import { chatReducer, createChatState, type ChatToolItem } from '../../state/chatStore'
 import { ChatView } from './ChatView'
+import { ChatInteractionDock } from './ChatInteractionDock'
 import { ContextRing } from './ContextRing'
 import { MessageList } from './MessageList'
 import { TodoBar } from './TodoBar'
@@ -78,6 +79,80 @@ describe('chat.v3 展示组件', () => {
     expect(screen.getByText('12.3k tokens')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: CHAT_UI.contextTitle }))
     expect(screen.getByText(CHAT_UI.contextLimitUnknown)).toBeInTheDocument()
+  })
+
+  it('ContextRing 展示 DCP 自动压缩段数与估算节省 Token', () => {
+    render(
+      <ContextRing
+        usage={{ context: { usedTokens: 64000, limitTokens: 200000 } }}
+        compaction={{ compressedSpans: 3, savedTokens: 48000 }}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('context-ring-trigger'))
+    expect(screen.getByTestId('context-ring-compressed-spans')).toHaveTextContent('3 段')
+    expect(screen.getByTestId('context-ring-saved-tokens')).toHaveTextContent('~48.0k')
+  })
+
+  it('ChatInteractionDock 同时存在多张待决策卡片时以单焦点卡片栈渲染并支持切换', () => {
+    render(
+      <ChatInteractionDock
+        visible
+        engine="claude"
+        v3
+        offline={false}
+        synced
+        reconnected={false}
+        features={new Set()}
+        bgTasks={[]}
+        question={{
+          status: 'pending',
+          request: {
+            type: 'question_req',
+            requestId: 'q-1',
+            ownerRef: 'main',
+            questions: [
+              {
+                key: 'plan-choice',
+                header: '方案',
+                question: '选择哪个方案？',
+                multiSelect: false,
+                allowOther: false,
+                required: true,
+                options: [{ value: 'a', label: '方案 A', description: '推荐' }],
+              },
+            ],
+          },
+        }}
+        plan={{
+          status: 'pending',
+          request: {
+            type: 'approval_req',
+            requestId: 'p-1',
+            kind: 'plan',
+            tool: 'ExitPlanMode',
+            summary: '实施计划',
+            choices: ['once', 'reject'],
+            plan: { text: '1. 第一步', editable: false },
+          },
+        }}
+        pendingApprovals={[]}
+        submittingApproval={null}
+        onFocusTool={vi.fn()}
+        onDecide={vi.fn()}
+        onOpenDiff={vi.fn()}
+      />,
+    )
+
+    // 默认聚焦提问，计划卡不叠加渲染
+    expect(screen.getByTestId('interaction-dock-stack-bar')).toHaveTextContent('待决策 1/2')
+    expect(screen.getByText('选择哪个方案？')).toBeInTheDocument()
+    expect(screen.queryByText('第一步')).toBeNull()
+
+    // 切换到计划审阅
+    fireEvent.click(screen.getByTestId('interaction-dock-tab-plan'))
+    expect(screen.getByTestId('interaction-dock-stack-bar')).toHaveTextContent('待决策 2/2')
+    expect(screen.getByText('第一步')).toBeInTheDocument()
+    expect(screen.queryByText('选择哪个方案？')).toBeNull()
   })
 
   it('子代理工具的子调用默认折叠在父卡内，展开后缩进显示', () => {
