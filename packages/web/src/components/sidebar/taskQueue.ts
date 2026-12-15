@@ -52,6 +52,8 @@ export interface TaskQueueItem {
   bucket: TaskQueueBucket
   attentionKind?: TaskAttentionKind
   merged: boolean
+  /** 纯基于 `missionProgress.phase === 'completed'` 派生的已完成待验收 Mission 标记。 */
+  completedMission?: boolean
   /** 后台已完成且包含高于本地已读游标的新输出（点开即消除）。 */
   unread: boolean
   /** 普通主目录会话因待处理提问/审批而临时浮入「待处理」分区。 */
@@ -372,6 +374,10 @@ function isMergedTask(chat: ChatSummary): boolean {
   return chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
 }
 
+function isCompletedMissionTask(chat: ChatSummary): boolean {
+  return chat.taskKind === 'orchestrator' && chat.missionProgress?.phase === 'completed'
+}
+
 function classifyChat(
   chat: ChatSummary,
   offline: boolean,
@@ -382,21 +388,23 @@ function classifyChat(
   subRank: number
   attentionKind?: TaskAttentionKind
   merged: boolean
+  completedMission: boolean
   unread: boolean
 } {
   const merged = isMergedTask(chat)
+  const completedMission = isCompletedMissionTask(chat)
   if (offline) {
-    return { bucket: 'offline', subRank: 0, merged, unread: false }
+    return { bucket: 'offline', subRank: 0, merged, completedMission, unread: false }
   }
   if (chat.pendingApprovals > 0) {
-    return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged, unread: false }
+    return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged, completedMission, unread: false }
   }
   const mp = chat.taskKind === 'orchestrator' ? chat.missionProgress : undefined
   if (mp !== undefined && (mp.phase === 'paused' || (mp.failedStages ?? 0) > 0)) {
-    return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged, unread: false }
+    return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged, completedMission, unread: false }
   }
   if (rollup !== undefined && rollup.attention > 0) {
-    return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged, unread: false }
+    return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged, completedMission, unread: false }
   }
   const activeRun =
     chat.turnState === 'running' ||
@@ -405,13 +413,14 @@ function classifyChat(
     (mp !== undefined &&
       (mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0))
   if (!activeRun && chat.remoteStatus?.ci.state === 'failed') {
-    return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged, unread: false }
+    return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged, completedMission, unread: false }
   }
   if (activeRun) {
     return {
       bucket: 'running',
       subRank: chat.turnState === 'running' ? 0 : 1,
       merged,
+      completedMission,
       unread: false,
     }
   }
@@ -420,14 +429,16 @@ function classifyChat(
       bucket: 'running',
       subRank: 2,
       merged,
+      completedMission,
       unread: false,
     }
   }
   const unread = unreadCandidate
   return {
     bucket: 'finished',
-    subRank: merged && unread ? 0 : merged ? 1 : unread ? 2 : 3,
+    subRank: completedMission ? 0 : merged && unread ? 1 : merged ? 2 : unread ? 3 : 4,
     merged,
+    completedMission,
     unread,
   }
 }
@@ -581,6 +592,7 @@ export function selectSidebarTaskQueue(options: {
               ? { attentionKind: classified.attentionKind }
               : {}),
             merged: classified.merged,
+            completedMission: classified.completedMission,
             unread: classified.unread,
             promotedSession: scope === 'tasks' && urgentSession,
             ...(rollup !== undefined && rollup.total > 0 ? { subtaskRollup: rollup } : {}),

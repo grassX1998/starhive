@@ -461,6 +461,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 if (!managedByDeviceCache) void refreshList()
                 props.onChatListChanged?.(props.deviceId)
               }}
+              {...(props.onArchiveChat !== undefined ? { onArchiveMission: () => props.onArchiveChat?.(active) } : {})}
               onNotice={props.onNotice}
             />
           ) : (

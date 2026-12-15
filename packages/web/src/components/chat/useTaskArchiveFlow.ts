@@ -94,6 +94,7 @@ export interface UseTaskArchiveFlowParams {
   connection: UiConnection | null
   deviceId: string
   chat: ChatSummary
+  initialBlocked?: BlockedArchiveInfo | null
   subtaskRollup?: ParentSubtaskRollup | null
   onSubtasksArchived?: (subtasks: readonly ArchivedSubtaskRef[]) => void
   onArchived: (
@@ -107,6 +108,7 @@ export function useTaskArchiveFlow({
   connection,
   deviceId,
   chat,
+  initialBlocked = null,
   subtaskRollup,
   onSubtasksArchived,
   onArchived,
@@ -114,8 +116,9 @@ export function useTaskArchiveFlow({
   const worktree = chat.worktree
   const workspace = chat.workspace
   const isTask = chat.kind === 'task'
+  const isOrchestratorTask = isTask && chat.taskKind === 'orchestrator'
   const isWorktreeTask = isTask && worktree !== undefined
-  const isNonWorktreeTask = isTask && worktree === undefined
+  const isNonWorktreeTask = isTask && worktree === undefined && !isOrchestratorTask
   const nonGitMode = workspace?.mode === 'copy' ? 'copy' : 'inplace'
   const worktreePath = worktree?.path
   const worktreeBranch = worktree?.branch
@@ -133,7 +136,7 @@ export function useTaskArchiveFlow({
   const [nonGitHasBackup, setNonGitHasBackup] = useState(false)
   const [rollbackChanges, setRollbackChanges] = useState(false)
   const [keepBranch, setKeepBranch] = useState(false)
-  const [blocked, setBlocked] = useState<BlockedArchiveInfo | null>(null)
+  const [blocked, setBlocked] = useState<BlockedArchiveInfo | null>(initialBlocked)
   const [confirmedForce, setConfirmedForce] = useState(false)
   const [archiveSubtasks, setArchiveSubtasks] = useState(true)
   const [confirmedSubtaskRisk, setConfirmedSubtaskRisk] = useState(false)
@@ -172,7 +175,7 @@ export function useTaskArchiveFlow({
   }, [])
 
   useEffect(() => {
-    setBlocked(null)
+    setBlocked(initialBlocked)
     setCheckError(null)
     setConfirmedForce(false)
     setRollbackChanges(false)
@@ -186,7 +189,7 @@ export function useTaskArchiveFlow({
     setSubtaskBlockedKeys(new Set())
     setSubtaskErrors({})
     setError(null)
-  }, [chat.chatId, worktreePath, worktreeBranch, worktreeBaseBranch])
+  }, [chat.chatId, initialBlocked, worktreePath, worktreeBranch, worktreeBaseBranch])
 
   useEffect(() => {
     if (!isNonWorktreeTask || cleaned || connection === null) return
@@ -309,7 +312,10 @@ export function useTaskArchiveFlow({
     worktreePath,
   ])
 
-  const submitArchive = async (force: boolean): Promise<void> => {
+  const submitArchive = async (
+    force: boolean,
+    extra?: { archiveChildren?: boolean; forceChildren?: boolean },
+  ): Promise<void> => {
     if (connection === null || submitting) return
     setSubmitting(true)
     setError(null)
@@ -458,6 +464,8 @@ export function useTaskArchiveFlow({
       const skipCascade = !archiveSubtasks && remainingSubtasks.length > 0
       const archiveOpts = {
         ...(skipCascade ? { archiveSubtasks: false } : {}),
+        ...(extra?.archiveChildren === true ? { archiveChildren: true } : {}),
+        ...(extra?.forceChildren === true ? { forceChildren: true } : {}),
         ...(keepBranch ? { keepBranch: true } : {}),
         ...(rollbackChanges ? { rollbackChanges: true } : {}),
       }
@@ -590,6 +598,7 @@ export function useTaskArchiveFlow({
   return {
     worktree,
     isTask,
+    isOrchestratorTask,
     isWorktreeTask,
     isNonWorktreeTask,
     nonGitMode,

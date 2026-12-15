@@ -68,14 +68,14 @@ export class MissionRunner {
 
   async start(): Promise<void> {
     if (this.started) return
-    this.started = true
-    this.stopped = false
+    this.started = true; this.stopped = false
     await this.recoverOnStart()
+    await this.deps.autoRecycler?.scanPendingOnStart().catch(() => undefined)
   }
 
   stop(): void {
-    this.stopped = true
-    this.started = false
+    this.stopped = true; this.started = false
+    this.deps.autoRecycler?.stop()
   }
 
   /** 启动时扫描所有未完结的多阶段 Mission，重建事件绑定、对账停机期间状态并恢复就绪阶段。 */
@@ -157,9 +157,11 @@ export class MissionRunner {
     }
   }
 
-  /** 适配器：任务归档通知（用于对账兜底）。 */
+  /** 适配器：任务归档通知（用于对账兜底与自动回收反熵补挂）。 */
   async onTaskArchived(chatId: string): Promise<void> {
-    if (this.stopped || !this.taskToStage.has(chatId)) return
+    if (this.stopped) return
+    void this.deps.autoRecycler?.onTaskArchived(chatId).catch(() => undefined)
+    if (!this.taskToStage.has(chatId)) return
     await this.onTaskSignal({ chatId, event: 'archived' })
   }
 
@@ -579,7 +581,7 @@ export class MissionRunner {
   ): Promise<MissionLedger> {
     const updated = await patchMissionLedger(this.deps.brokerRoot, missionChatId, updater)
     if (updated === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
-    this.deps.onMissionUpdated?.(missionChatId, updated)
+    this.deps.onMissionUpdated?.(missionChatId, updated); this.deps.autoRecycler?.onMissionUpdated(missionChatId, updated)
     return updated
   }
 

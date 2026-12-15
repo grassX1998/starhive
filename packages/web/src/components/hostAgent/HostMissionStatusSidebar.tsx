@@ -8,7 +8,9 @@ import type { ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { missionPhaseLabel } from '../chat/MissionBoard'
+import { collectMissionDeliverySummary } from '../chat/missionBoardHelpers'
 import previewStyles from './HostTaskPreview.module.css'
+import styles from './HostWorkspace.module.css'
 
 export interface MissionStageTarget {
   chatId: string
@@ -20,6 +22,8 @@ export interface HostMissionStatusSidebarProps {
   task: HostAgentTaskDigest
   missionData: MissionGetResponse | null
   effectiveProgress: MissionProgress | undefined
+  disabled?: boolean
+  onAcceptArchive?: () => void
 }
 
 function stateClassForPhase(phase: MissionPhase | undefined): string {
@@ -45,10 +49,13 @@ export function HostMissionStatusSidebar({
   task,
   missionData,
   effectiveProgress,
+  disabled = false,
+  onAcceptArchive,
 }: HostMissionStatusSidebarProps): ReactNode {
   const ledger = missionData?.ledger
   const stages = ledger?.stages ?? []
   const phase = ledger?.phase ?? effectiveProgress?.phase
+  const delivery = phase === 'completed' ? collectMissionDeliverySummary(stages) : null
 
   const totalStages = effectiveProgress?.totalStages ?? stages.length
   const doneStages = effectiveProgress?.doneStages ?? 0
@@ -63,6 +70,59 @@ export function HostMissionStatusSidebar({
 
   return (
     <div className={previewStyles.statusRailScroll} data-testid="host-mission-status-sidebar">
+      {phase === 'completed' && delivery !== null ? (
+        <section className={previewStyles.railSection} data-testid="host-mission-sidebar-delivery">
+          <div className="ai-card">
+            <div className="ai-card-h">
+              <span>交付成果 · 待验收</span>
+              <span className="ai-state done">已完成</span>
+            </div>
+            {delivery.prs.length > 0 ? (
+              delivery.prs.map(pr => (
+                <div key={`${pr.stageId}-${pr.prNumber}`} className="ai-kv">
+                  <span title={pr.stageTitle}>{pr.stageTitle}</span>
+                  <b>
+                    {pr.prUrl !== undefined ? (
+                      <a href={pr.prUrl} target="_blank" rel="noreferrer">
+                        #{pr.prNumber}
+                        {pr.merged ? ' 已合并' : ''} ↗
+                      </a>
+                    ) : (
+                      `#${pr.prNumber}${pr.merged ? ' 已合并' : ''}`
+                    )}
+                  </b>
+                </div>
+              ))
+            ) : (
+              <div className="ai-kv">
+                <span>交付阶段</span>
+                <b>{stages.length} 个已完成</b>
+              </div>
+            )}
+            {delivery.skippedCount > 0 ? (
+              <div className="ai-kv">
+                <span>已跳过阶段</span>
+                <b>{delivery.skippedCount} 个（需人工验收）</b>
+              </div>
+            ) : null}
+            {onAcceptArchive !== undefined ? (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
+                  style={{ width: '100%' }}
+                  data-testid="host-mission-sidebar-accept-btn"
+                  disabled={disabled}
+                  onClick={onAcceptArchive}
+                >
+                  验收并归档
+                </button>
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
       <section className={previewStyles.railSection}>
         <div className="ai-card">
           <div className="ai-card-h">

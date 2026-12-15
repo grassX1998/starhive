@@ -40,7 +40,7 @@ import { SharedStateBoardCache } from './stateBoardCache.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
-  evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
+  evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
   isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
@@ -549,10 +549,8 @@ export class HostTaskBridge {
     const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {
       if (origin === 'event' && meta.worktree === undefined) {
-        return {
-          ok: false,
-          reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
-        }
+        const gate = await evaluateEventArchiveNonWorktreeGate(this.deps.brokerRoot, meta)
+        if (!gate.allowed) return { ok: false, ...(gate.reason !== undefined ? { reason: gate.reason } : {}) }
       }
       const res = (await chat.dispatch('task.archive', {
         chatId,

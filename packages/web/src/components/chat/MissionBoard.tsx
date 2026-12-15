@@ -29,6 +29,7 @@ import {
   type DagEdgeTone,
   type SemanticTone,
 } from './missionBoardHelpers'
+import { MissionCompletionBanner } from './MissionCompletionBanner'
 import { MissionStageDrawer } from './MissionStageDrawer'
 import { MissionStageNode } from './MissionStageNode'
 
@@ -59,41 +60,26 @@ export interface MissionBoardProps {
   /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
   onDataChange?: (data: MissionGetResponse) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  /** 一键验收/归档当前 Mission 主控任务。 */
+  onArchiveMission?: () => void
   onMissionChanged?: () => void
   onNotice?: (message: string) => void
 }
 
 const OVERLAY_DRAWER_WIDTH_THRESHOLD = 920
 
-function badgeToneClass(tone: SemanticTone): string {
-  switch (tone) {
-    case 'run':
-      return `${styles.badge} ${styles.badgeRun}`
-    case 'ok':
-      return `${styles.badge} ${styles.badgeOk}`
-    case 'warn':
-      return `${styles.badge} ${styles.badgeWarn}`
-    case 'err':
-      return `${styles.badge} ${styles.badgeErr}`
-    default:
-      return styles.badge ?? ''
-  }
+const BADGE_TONE_CLASS: Partial<Record<SemanticTone, string>> = {
+  run: `${styles.badge} ${styles.badgeRun}`,
+  ok: `${styles.badge} ${styles.badgeOk}`,
+  warn: `${styles.badge} ${styles.badgeWarn}`,
+  err: `${styles.badge} ${styles.badgeErr}`,
 }
+const badgeToneClass = (tone: SemanticTone): string => BADGE_TONE_CLASS[tone] ?? styles.badge ?? ''
 
-function edgeToneClass(tone: DagEdgeTone): string {
-  switch (tone) {
-    case 'ok':
-      return styles.edgeOk ?? ''
-    case 'run':
-      return styles.edgeRun ?? ''
-    case 'warn':
-      return styles.edgeWarn ?? ''
-    case 'err':
-      return styles.edgeErr ?? ''
-    default:
-      return styles.edgeIdle ?? ''
-  }
+const EDGE_TONE_CLASS: Record<DagEdgeTone, string | undefined> = {
+  ok: styles.edgeOk, run: styles.edgeRun, warn: styles.edgeWarn, err: styles.edgeErr, idle: styles.edgeIdle,
 }
+const edgeToneClass = (tone: DagEdgeTone): string => EDGE_TONE_CLASS[tone] ?? styles.edgeIdle ?? ''
 
 export function MissionBoard({
   connection,
@@ -107,6 +93,7 @@ export function MissionBoard({
   initialData,
   onDataChange,
   onOpenStageTask,
+  onArchiveMission,
   onMissionChanged,
   onNotice,
 }: MissionBoardProps): ReactNode {
@@ -470,6 +457,17 @@ export function MissionBoard({
                   {busyAction === 'cancel' ? '取消中…' : '取消'}
                 </button>
               ) : null}
+              {ledger.phase === 'completed' && onArchiveMission !== undefined ? (
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnOk}`}
+                  data-testid="mission-header-btn-accept-archive"
+                  disabled={!ready || busyAction !== null}
+                  onClick={onArchiveMission}
+                >
+                  验收并归档
+                </button>
+              ) : null}
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnGhost}`}
@@ -482,6 +480,13 @@ export function MissionBoard({
             </div>
           </div>
 
+          {ledger.phase === 'completed' ? (
+            <MissionCompletionBanner
+              stages={stages}
+              disabled={!ready || busyAction !== null}
+              {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})}
+            />
+          ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
               <span>{ledger.pausedReason}</span>
@@ -510,8 +515,15 @@ export function MissionBoard({
             </div>
           ) : null}
         </header>
-      ) : ledger.pausedReason || error ? (
+      ) : ledger.phase === 'completed' || ledger.pausedReason || error ? (
         <div className={styles.embeddedNoticeBar}>
+          {ledger.phase === 'completed' ? (
+            <MissionCompletionBanner
+              stages={stages}
+              disabled={!ready || busyAction !== null}
+              {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})}
+            />
+          ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
               <span>{ledger.pausedReason}</span>

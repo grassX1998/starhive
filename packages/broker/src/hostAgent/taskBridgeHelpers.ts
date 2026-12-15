@@ -521,3 +521,28 @@ export async function readTaskMissionProgress(
   const active = (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
   return buildMissionProgress(ledger, active)
 }
+
+/**
+ * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
+ * - 仅精准放行 `taskKind === 'orchestrator'` 且 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
+ * - 普通 `[主目录]` / `[副本]` 任务与未完成 Mission 仍严格拦截，交由用户显式确认归档。
+ */
+export async function evaluateEventArchiveNonWorktreeGate(
+  brokerRoot: string,
+  meta: ChatMeta,
+): Promise<{ allowed: boolean; reason?: string }> {
+  if (meta.taskKind === 'orchestrator') {
+    const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
+    if (ledger !== null && ledger.phase === 'completed') {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
+    }
+  }
+  return {
+    allowed: false,
+    reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
+  }
+}

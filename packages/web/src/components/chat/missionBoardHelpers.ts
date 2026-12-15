@@ -356,3 +356,50 @@ export function collectActiveChatIds(
   }
   return ids
 }
+
+export interface MissionDeliveredPrItem {
+  stageId: string
+  stageTitle: string
+  prNumber: number
+  prState?: string
+  prUrl?: string
+  merged: boolean
+}
+
+export interface MissionDeliverySummary {
+  prs: MissionDeliveredPrItem[]
+  mergedCount: number
+  skippedCount: number
+  completedCount: number
+}
+
+/** 纯基于阶段快照派生已完成 Mission 的交付 PR 清单与跳过统计。 */
+export function collectMissionDeliverySummary(
+  stages: readonly MissionStage[],
+): MissionDeliverySummary {
+  const prs: MissionDeliveredPrItem[] = []
+  let mergedCount = 0
+  let skippedCount = 0
+  let completedCount = 0
+  for (const stage of stages) {
+    if (stage.status === 'merged') mergedCount += 1
+    else if (stage.status === 'skipped') skippedCount += 1
+    else if (stage.status === 'completed') completedCount += 1
+
+    const prNumber = stage.artifacts?.prNumber
+    if (prNumber !== undefined) {
+      const prState = stage.artifacts?.prState
+      const merged =
+        stage.status === 'merged' || (prState ?? '').toUpperCase() === 'MERGED'
+      prs.push({
+        stageId: stage.id,
+        stageTitle: stage.title,
+        prNumber,
+        ...(prState !== undefined ? { prState } : {}),
+        ...(stage.artifacts?.prUrl !== undefined ? { prUrl: stage.artifacts.prUrl } : {}),
+        merged,
+      })
+    }
+  }
+  return { prs, mergedCount, skippedCount, completedCount }
+}

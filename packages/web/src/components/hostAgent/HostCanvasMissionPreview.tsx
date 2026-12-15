@@ -329,6 +329,9 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
             <button
               type="button"
               className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
+              data-testid={
+                phase === 'completed' ? 'host-mission-btn-accept-archive' : 'host-mission-btn-archive'
+              }
               disabled={disabled}
               onClick={() =>
                 task.deviceId !== undefined
@@ -336,7 +339,7 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
                   : props.onArchiveTask?.(task.chatId, task.projectPath)
               }
             >
-              归档
+              {phase === 'completed' ? '验收并归档' : '归档'}
             </button>
           ) : null}
           <button
@@ -384,6 +387,14 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
               initialData={missionData}
               onDataChange={next => setMissionData(next)}
               onOpenStageTask={handleOpenStageTask}
+              {...(props.onArchiveTask !== undefined
+                ? {
+                    onArchiveMission: () =>
+                      task.deviceId !== undefined
+                        ? props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                        : props.onArchiveTask?.(task.chatId, task.projectPath),
+                  }
+                : {})}
               {...(props.onMissionChanged !== undefined
                 ? { onMissionChanged: props.onMissionChanged }
                 : {})}
@@ -429,6 +440,15 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
               task={task}
               missionData={missionData}
               effectiveProgress={effectiveProgress}
+              disabled={disabled}
+              {...(props.onArchiveTask !== undefined
+                ? {
+                    onAcceptArchive: () =>
+                      task.deviceId !== undefined
+                        ? props.onArchiveTask?.(task.chatId, task.projectPath, task.deviceId)
+                        : props.onArchiveTask?.(task.chatId, task.projectPath),
+                  }
+                : {})}
             />
           </aside>
         ) : null}
