@@ -1,6 +1,7 @@
 import type { ChatSummary, DeviceSummary } from '@starhive/protocol'
 import { useCallback, useRef, useState, type MutableRefObject } from 'react'
 
+import type { BlockedArchiveInfo } from '../components/chat/useTaskArchiveFlow'
 import type { ProjectWorkspaceHandle } from '../components/project/ProjectWorkspace'
 import { formatArchiveToast, hasUnarchivedSubtasksForChat } from '../components/shell/appHelpers'
 import type { TaskArchiveResult } from '../conn/types'
@@ -20,6 +21,7 @@ export interface TaskArchiveTargetState {
   key: string
   deviceId: string
   chat: ChatSummary
+  initialBlocked?: BlockedArchiveInfo
 }
 
 export interface ArchivedChatEntry {
@@ -63,6 +65,7 @@ export function useProjectChatActions({
   const [taskArchiveTarget, setTaskArchiveTarget] = useState<TaskArchiveTargetState | null>(null)
   const [taskDraftRequests, setTaskDraftRequests] = useState<Record<string, { seq: number }>>({})
   const draftSeqRef = useRef(0)
+  const directArchivingRef = useRef<Set<string>>(new Set())
 
   const handleStartTaskDraft = useCallback(
     (key: string): void => {
@@ -149,20 +152,52 @@ export function useProjectChatActions({
     [connectionRef, patchProject, projectChatsByKey, refreshDeviceChats, removeChat, showToast, wsRef],
   )
 
+  const performDirectMissionArchive = useCallback(
+    async (key: string, deviceId: string, chat: ChatSummary): Promise<void> => {
+      const conn = connectionRef.current
+      if (conn === null) return
+      const guardKey = `${deviceId}\u0000${chat.chatId}`
+      if (directArchivingRef.current.has(guardKey)) return
+      directArchivingRef.current.add(guardKey)
+      try {
+        const res = await conn.archiveTask(deviceId, chat.chatId, false)
+        if (res.archived) {
+          showToast(formatArchiveToast(chat, res.cleanup.sharedByOthers, 0))
+          syncArchivedChats([{ nodeId: deviceId, projectKey: key, chatId: chat.chatId }])
+          return
+        }
+        setTaskArchiveTarget({ key, deviceId, chat, initialBlocked: res.blocked })
+      } catch {
+        setTaskArchiveTarget({ key, deviceId, chat })
+      } finally {
+        directArchivingRef.current.delete(guardKey)
+      }
+    },
+    [connectionRef, showToast, syncArchivedChats],
+  )
+
   const handleArchiveProjectChat = useCallback(
     (key: string, chat: ChatSummary): void => {
       const ref = parseProjectKey(key)
       if (ref === undefined) return
-      const needsCascadeDialog =
-        chat.kind === 'task' ||
-        hasUnarchivedSubtasksForChat({
-          deviceId: ref.deviceId,
-          chat,
-          allProjectChats: projectChatsByKey,
-          allDeviceChats: chatsByDevice,
-          loadedDeviceIds: loadedChatDevices,
-          devices: wsRef.current.devices,
-        })
+      const hasSubtasks = hasUnarchivedSubtasksForChat({
+        deviceId: ref.deviceId,
+        chat,
+        allProjectChats: projectChatsByKey,
+        allDeviceChats: chatsByDevice,
+        loadedDeviceIds: loadedChatDevices,
+        devices: wsRef.current.devices,
+      })
+      if (
+        chat.kind === 'task' &&
+        chat.taskKind === 'orchestrator' &&
+        chat.missionProgress?.phase === 'completed' &&
+        !hasSubtasks
+      ) {
+        void performDirectMissionArchive(key, ref.deviceId, chat)
+        return
+      }
+      const needsCascadeDialog = chat.kind === 'task' || hasSubtasks
       if (needsCascadeDialog) {
         setTaskArchiveTarget({ key, deviceId: ref.deviceId, chat })
         return
@@ -180,7 +215,7 @@ export function useProjectChatActions({
       }
       void performArchiveChat(key, ref.deviceId, chat)
     },
-    [chatsByDevice, loadedChatDevices, performArchiveChat, projectChatsByKey, wsRef],
+    [chatsByDevice, loadedChatDevices, performArchiveChat, performDirectMissionArchive, projectChatsByKey, wsRef],
   )
 
   const confirmArchiveChat = useCallback(async (): Promise<void> => {

@@ -273,6 +273,8 @@ export class ChatRpcClient {
     options?: {
       archiveSubtasks?: boolean
       forceSubtasks?: boolean
+      archiveChildren?: boolean
+      forceChildren?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
     },
@@ -285,6 +287,10 @@ export class ChatRpcClient {
         ? {}
         : { archiveSubtasks: options.archiveSubtasks }),
       ...(options?.forceSubtasks === undefined ? {} : { forceSubtasks: options.forceSubtasks }),
+      ...(options?.archiveChildren === undefined
+        ? {}
+        : { archiveChildren: options.archiveChildren }),
+      ...(options?.forceChildren === undefined ? {} : { forceChildren: options.forceChildren }),
       ...(options?.keepBranch === undefined ? {} : { keepBranch: options.keepBranch }),
       ...(options?.rollbackChanges === undefined
         ? {}

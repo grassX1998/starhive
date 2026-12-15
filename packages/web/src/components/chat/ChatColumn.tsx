@@ -533,6 +533,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 else props.onPatch({ activeChatId: target.chatId })
               }}
               onMissionChanged={() => { void refreshList(); props.onChatListChanged?.(props.deviceId) }}
+              {...(props.onArchiveChat !== undefined ? { onArchiveMission: () => props.onArchiveChat?.(active) } : {})}
               onNotice={props.onNotice}
             />
           ) : (

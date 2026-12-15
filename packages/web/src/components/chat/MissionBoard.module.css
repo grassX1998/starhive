@@ -179,6 +179,77 @@
     line-height: 1.4;
   }
 
+  .completionBanner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--ok) 32%, transparent);
+    background: var(--m-ok-soft);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .completionMain {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 260px;
+  }
+
+  .completionTitleRow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .completionTitle {
+    font-weight: 600;
+    color: var(--ok);
+  }
+
+  .completionSubtitle {
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .completionPrList {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .completionPrLabel {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .completionPrChip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent);
+    background: var(--card);
+    color: var(--ok);
+    font-size: 11px;
+    font-weight: 500;
+    text-decoration: none;
+  }
+
+  a.completionPrChip:hover {
+    background: var(--hover);
+    text-decoration: underline;
+  }
+
   /* Buttons & Badges */
   .btn {
     display: inline-flex;
@@ -224,6 +295,16 @@
   }
 
   .btnRun:hover:not(:disabled) {
+    filter: brightness(0.92);
+  }
+
+  .btnOk {
+    background: var(--ok);
+    border-color: var(--ok);
+    color: var(--on-accent);
+  }
+
+  .btnOk:hover:not(:disabled) {
     filter: brightness(0.92);
   }
 

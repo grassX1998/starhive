@@ -28,6 +28,7 @@ import {
   type DagEdgeTone,
   type SemanticTone,
 } from './missionBoardHelpers'
+import { MissionCompletionBanner } from './MissionCompletionBanner'
 import { MissionStageDrawer } from './MissionStageDrawer'
 import { MissionStageNode } from './MissionStageNode'
 
@@ -58,6 +59,8 @@ export interface MissionBoardProps {
   /** 可选：当 Mission 数据拉取或控制操作更新时通知外部（如同步预览状态栏）。 */
   onDataChange?: (data: MissionGetResponse) => void
   onOpenStageTask?: (target: { chatId: string; projectPath: string; deviceId?: string }) => void
+  /** 一键验收/归档当前 Mission 主控任务。 */
+  onArchiveMission?: () => void
   onMissionChanged?: () => void
   onNotice?: (message: string) => void
 }
@@ -106,6 +109,7 @@ export function MissionBoard({
   initialData,
   onDataChange,
   onOpenStageTask,
+  onArchiveMission,
   onMissionChanged,
   onNotice,
 }: MissionBoardProps): ReactNode {
@@ -451,6 +455,17 @@ export function MissionBoard({
                   {busyAction === 'cancel' ? '取消中…' : '取消'}
                 </button>
               ) : null}
+              {ledger.phase === 'completed' && onArchiveMission !== undefined ? (
+                <button
+                  type="button"
+                  className={`${styles.btn} ${styles.btnOk}`}
+                  data-testid="mission-header-btn-accept-archive"
+                  disabled={!ready || busyAction !== null}
+                  onClick={onArchiveMission}
+                >
+                  验收并归档
+                </button>
+              ) : null}
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnGhost}`}
@@ -463,6 +478,13 @@ export function MissionBoard({
             </div>
           </div>
 
+          {ledger.phase === 'completed' ? (
+            <MissionCompletionBanner
+              stages={stages}
+              disabled={!ready || busyAction !== null}
+              {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})}
+            />
+          ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
               <span>{ledger.pausedReason}</span>
@@ -491,8 +513,15 @@ export function MissionBoard({
             </div>
           ) : null}
         </header>
-      ) : ledger.pausedReason || error ? (
+      ) : ledger.phase === 'completed' || ledger.pausedReason || error ? (
         <div className={styles.embeddedNoticeBar}>
+          {ledger.phase === 'completed' ? (
+            <MissionCompletionBanner
+              stages={stages}
+              disabled={!ready || busyAction !== null}
+              {...(onArchiveMission !== undefined ? { onAcceptArchive: onArchiveMission } : {})}
+            />
+          ) : null}
           {ledger.pausedReason ? (
             <div className={styles.pausedStrip} data-testid="mission-paused-reason">
               <span>{ledger.pausedReason}</span>
