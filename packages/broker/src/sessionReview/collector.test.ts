@@ -14,6 +14,7 @@ import { collectSessionTelemetry, readSessionReviewWatermark, watermarkPath } fr
 import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
 import { isAllowedReviewPath } from './sanitizer.js'
 import { evaluateSignalGate, type ReviewSignalKind } from './signalGate.js'
+import { summarizeHostTranscriptEntries } from './transcriptMetrics.js'
 
 const tempDirs: string[] = []
 
@@ -465,5 +466,61 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(res.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
       expect.arrayContaining(['high_correction', 'redacted_pollution', 'context_pressure']),
     )
+  })
+
+  it('HostAgent 自省工具 get_proposal 返回历史提案 JSON 不触发 redacted_pollution，非自省工具真实污染仍检出', () => {
+    const proposalPayload = JSON.stringify({
+      id: 'prop-b37f8a3b',
+      title: '检测到 [REDACTED] 输出污染 2 处',
+      summary: '检测到 [REDACTED] 输出污染 2 处，需排查脱敏误伤',
+      context: 'seq 1620..1667 检测到 [REDACTED] 输出污染 2 处',
+      proposedPlan: '针对 检测到 [REDACTED] 输出污染 2 处 增加白名单过滤',
+    })
+
+    // 1. 直接验证 summarizeHostTranscriptEntries：自省工具（含未包装的原始 [REDACTED]）均跳过计数
+    const introspectionRes = summarizeHostTranscriptEntries([
+      {
+        seq: 1638,
+        kind: 'assistant',
+        text: '已读取提案详情，确认属于 redacted_pollution 历史复盘。',
+        toolCalls: [
+          { name: 'get_proposal', inputJson: '{"proposalId":"prop-b37f8a3b"}', outputText: proposalPayload },
+          { name: 'read_history', inputJson: '{"query":"[REDACTED]"}', outputText: 'history: path=/home/u/[REDACTED]/app' },
+        ],
+      },
+    ])
+    expect(introspectionRes.metrics.redactedCount).toBe(0)
+
+    // 2. 端到端 collectSessionTelemetry：仅含 get_proposal 返回 prop-b37f8a3b 不触发 redacted_pollution
+    const root = makeTempRoot()
+    const hostDir = join(root, 'state', 'host-agents', 'device-self')
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1637, kind: 'user', text: '查看提案 prop-b37f8a3b', at: '2026-12-11T08:00:00.000Z' },
+      {
+        seq: 1638,
+        kind: 'assistant',
+        text: '已核对「[REDACTED]」相关提案内容。',
+        at: '2026-12-11T08:01:00.000Z',
+        toolCalls: [
+          { name: 'get_proposal', inputJson: '{"proposalId":"prop-b37f8a3b"}', outputText: proposalPayload },
+        ],
+      },
+    ])
+    const cleanTelemetry = collectSessionTelemetry({ brokerRoot: root, now })
+    const hostCleanHit = cleanTelemetry.highSignal.find(item => item.digest.refId === 'device-self')
+    expect(hostCleanHit?.gate.signals.some(s => s.kind === 'redacted_pollution') ?? false).toBe(false)
+
+    // 3. 正例：非自省工具返回真实脱敏污染路径时，必须正常计入并触发 redacted_pollution
+    const pollutedRes = summarizeHostTranscriptEntries([
+      {
+        seq: 1639,
+        kind: 'assistant',
+        text: '命令执行完成',
+        toolCalls: [
+          { name: 'run_shell', inputJson: '{}', outputText: 'Command output: /home/alice/[REDACTED]/worktree' },
+        ],
+      },
+    ])
+    expect(pollutedRes.metrics.redactedCount).toBe(1)
   })
 })

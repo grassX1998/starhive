@@ -19,6 +19,7 @@ import {
 import {
   MAX_DIGEST_BYTES,
   capDigestBytes,
+  countRedactedMarkers,
   isAllowedReviewPath,
   sanitizeReviewText,
 } from './sanitizer.js'
@@ -141,6 +142,21 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     }
     const capped = capDigestBytes(oversized)
     expect(Buffer.byteLength(JSON.stringify(capped), 'utf8')).toBeLessThanOrEqual(MAX_DIGEST_BYTES)
+  })
+
+  it.each([
+    { name: '自指告警文案', text: '检测到 [REDACTED] 输出污染 2 处', expected: 0 },
+    { name: '自指复盘与信号引用', text: '排查 redacted_pollution：发现 [REDACTED] 误报，非真实 [REDACTED] 输出污染', expected: 0 },
+    {
+      name: '中英文引号与反引号字面量引用',
+      text: '支持 `[REDACTED]`、\'[REDACTED]\'、"[REDACTED]"、「[REDACTED]」、『[REDACTED]』、“[REDACTED]”、‘[REDACTED]’、《[REDACTED]》',
+      expected: 0,
+    },
+    { name: '真实路径脱敏污染', text: 'cwd=/home/alice/[REDACTED]/worktrees/task-1', expected: 1 },
+    { name: '真实命令输出与非密钥字段污染', text: 'Command output: worktree="[REDACTED]" && {"worktree": "[REDACTED]"}', expected: 2 },
+    { name: '自指文案与真实污染混排仅计真实污染', text: '检测到 [REDACTED] 输出污染 2 处\nCommand output: /home/u/[REDACTED]/repo', expected: 1 },
+  ])('countRedactedMarkers 精准区分自指/字面量与真实污染：$name', ({ text, expected }) => {
+    expect(countRedactedMarkers(text)).toBe(expected)
   })
 })
 

@@ -155,16 +155,84 @@ export function sanitizeReviewPath(
   return sanitizeReviewText(rawPath.trim(), options).slice(0, 200)
 }
 
-/** 统计原文本中已存在的 `[REDACTED]` 出现次数（用于识别上游脱敏误伤污染）。 */
+const REDACTED_MARKER = '[REDACTED]'
+const SELF_REF_AFTER_RE = /^\s*(?:输出污染|脱敏污染|脱敏误伤|污染|误报)/
+const SELF_REF_SIGNAL_RE = /\b(?:redacted_pollution|countRedactedMarkers)\b/i
+
+const ALWAYS_LITERAL_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['`', '`'],
+  ['「', '」'],
+  ['『', '』'],
+  ['“', '”'],
+  ['‘', '’'],
+  ['《', '》'],
+]
+
+function isPrecededByAssignmentOp(text: string, quoteIdx: number): boolean {
+  let i = quoteIdx - 1
+  while (i >= 0 && (text[i] === ' ' || text[i] === '\t')) i -= 1
+  return i >= 0 && (text[i] === ':' || text[i] === '=')
+}
+
+/**
+ * 判断 `[REDACTED]` 是否被引号/反引号/书名号包裹作为字面量讨论引用。
+ * 注意：对英文单双引号排除 `key="[REDACTED]"` / `{"field": "[REDACTED]"}` 等赋值语境，避免漏检真实脱敏污染。
+ */
+export function isQuotedRedactedLiteralAt(text: string, start: number, end: number): boolean {
+  if (start <= 0 || end >= text.length) return false
+  const prev = text[start - 1]!
+  const next = text[end]!
+
+  for (const [open, close] of ALWAYS_LITERAL_QUOTE_PAIRS) {
+    if (prev === open && next === close) return true
+  }
+
+  if ((prev === '"' && next === '"') || (prev === "'" && next === "'")) {
+    return !isPrecededByAssignmentOp(text, start - 1)
+  }
+
+  if (
+    prev === '"' &&
+    start >= 2 &&
+    text[start - 2] === '\\' &&
+    next === '\\' &&
+    end + 1 < text.length &&
+    text[end + 1] === '"'
+  ) {
+    return !isPrecededByAssignmentOp(text, start - 2)
+  }
+
+  return false
+}
+
+function isSelfReferentialRedactedContextAt(text: string, start: number, end: number): boolean {
+  const lineStart = start > 0 ? text.lastIndexOf('\n', start - 1) + 1 : 0
+  const rawLineEnd = text.indexOf('\n', end)
+  const lineEnd = rawLineEnd === -1 ? text.length : rawLineEnd
+
+  const afterImmediate = text.slice(end, Math.min(lineEnd, end + 24))
+  if (SELF_REF_AFTER_RE.test(afterImmediate)) return true
+
+  const nearby = text.slice(Math.max(lineStart, start - 120), Math.min(lineEnd, end + 120))
+  return SELF_REF_SIGNAL_RE.test(nearby)
+}
+
+/** 统计原文本中已存在的 `[REDACTED]` 出现次数（用于识别上游脱敏误伤污染，排除字面量引用与自指复盘文案）。 */
 export function countRedactedMarkers(text: string): number {
-  if (!text.includes('[REDACTED]')) return 0
+  if (!text.includes(REDACTED_MARKER)) return 0
   let count = 0
   let idx = 0
   while (true) {
-    const found = text.indexOf('[REDACTED]', idx)
+    const found = text.indexOf(REDACTED_MARKER, idx)
     if (found === -1) break
-    count += 1
-    idx = found + '[REDACTED]'.length
+    const end = found + REDACTED_MARKER.length
+    if (
+      !isQuotedRedactedLiteralAt(text, found, end) &&
+      !isSelfReferentialRedactedContextAt(text, found, end)
+    ) {
+      count += 1
+    }
+    idx = end
   }
   return count
 }
