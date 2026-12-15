@@ -40,11 +40,34 @@ export interface AutopilotActionDeps {
   logger: Logger
 }
 
-const READ_ONLY_SUBTASK_AUTOPILOT_PAUSE_REASON =
-  '只读跨项目 Subtask 不支持自动冲突/CI 修复，已跳过'
+const READ_ONLY_OR_NON_WORKTREE_PAUSE_REASON =
+  '当前任务工作区为只读或未绑定独立 Worktree，不支持自动冲突/CI 修复，已暂停'
+const INACTIVE_SESSION_AUTOPILOT_PAUSE_REASON =
+  '当前任务会话已关闭或归档，无法唤醒执行自动冲突/CI 修复，已暂停'
 
-function isReadOnlySubtaskMeta(meta: ChatMeta): boolean {
-  return meta.parentTask !== undefined
+/**
+ * 判定任务是否具备可写的独立 Worktree：
+ * - 跨项目 Subtask（带 `meta.parentTask`）仅表示对人类 UI / 公共 `chat.send` 只读，
+ *   只要拥有独立可写 Worktree，仍允许经进程内 `sendSystemPrompt` 自动解冲突与修 CI；
+ * - 真正不可写的情形是只读工作区（`workspace.readonly === true`）、非 Worktree 模式或未绑定 Worktree。
+ */
+export function isWritableWorktreeTaskMeta(meta: ChatMeta): boolean {
+  return (
+    meta.kind === 'task' &&
+    meta.worktree !== undefined &&
+    meta.workspace?.readonly !== true &&
+    (meta.workspace === undefined || meta.workspace.mode === 'worktree')
+  )
+}
+
+function getAutopilotFixBlockReason(meta: ChatMeta): string | null {
+  if (!isWritableWorktreeTaskMeta(meta)) {
+    return READ_ONLY_OR_NON_WORKTREE_PAUSE_REASON
+  }
+  if (meta.archived === true || meta.closedAt !== undefined) {
+    return INACTIVE_SESSION_AUTOPILOT_PAUSE_REASON
+  }
+  return null
 }
 
 function isNonRecoverableAutopilotSendError(error: unknown): boolean {
@@ -171,11 +194,12 @@ export async function triggerConflictResolution(params: {
   const baseResult: TaskRemoteStatus =
     origin === 'merge_api' ? { ...incoming, pr: conflictPr } : incoming
 
-  if (isReadOnlySubtaskMeta(meta)) {
+  const blockReason = getAutopilotFixBlockReason(meta)
+  if (blockReason !== null) {
     const paused: TaskDeliveryState = {
       ...state,
       phase: 'paused',
-      pausedReason: READ_ONLY_SUBTASK_AUTOPILOT_PAUSE_REASON,
+      pausedReason: blockReason,
       updatedAt: deps.now().toISOString(),
     }
     await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)
@@ -405,11 +429,12 @@ export async function triggerCiFix(params: {
   stamp: string
 }): Promise<TaskRemoteStatus> {
   const { deps, chatId, meta, incoming, pr, state, stamp } = params
-  if (isReadOnlySubtaskMeta(meta)) {
+  const blockReason = getAutopilotFixBlockReason(meta)
+  if (blockReason !== null) {
     const paused: TaskDeliveryState = {
       ...state,
       phase: 'paused',
-      pausedReason: READ_ONLY_SUBTASK_AUTOPILOT_PAUSE_REASON,
+      pausedReason: blockReason,
       updatedAt: stamp,
     }
     await writeTaskDeliveryState(deps.brokerRoot, chatId, paused)

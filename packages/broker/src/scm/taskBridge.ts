@@ -15,6 +15,7 @@ import { ScmError } from './errors.js'
 import type { ScmManager } from './manager.js'
 import { readTaskRemoteStatus } from './remoteStatusStore.js'
 import {
+  assertWritableBridgeWriteAllowed,
   executeBridgePrCreate,
   resolveTaskEffectiveDeliveryPolicy,
 } from './taskBridgeDelivery.js'
@@ -356,18 +357,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return { ok: true, baseBranch: meta.worktree.baseBranch }
       }
       case 'push': {
-        if (meta.taskIntent === 'explore' || meta.workspace?.readonly === true) {
-          throw new ScmError(
-            'BAD_REQUEST',
-            '当前任务处于只读调研模式（explore），禁止执行 push；如需提交代码请先将任务意图切换为 execute',
-          )
-        }
-        if (meta.taskIntent === 'ops') {
-          throw new ScmError(
-            'BAD_REQUEST',
-            '当前任务处于设备运维模式（ops），无远端代码交付流程，禁止执行 push',
-          )
-        }
+        assertWritableBridgeWriteAllowed(meta, 'push')
         const forceWithLease = payload.forceWithLease === true
         const pushed = await git.push({
           root: workRoot,
@@ -379,24 +369,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return pushed
       }
       case 'pr.create': {
-        if (meta.taskIntent === 'explore' || meta.workspace?.readonly === true) {
-          throw new ScmError(
-            'BAD_REQUEST',
-            '当前任务处于只读调研模式（explore），禁止创建 PR；如需提交代码请先将任务意图切换为 execute',
-          )
-        }
-        if (meta.taskIntent === 'plan') {
-          throw new ScmError(
-            'BAD_REQUEST',
-            '当前任务处于方案设计阶段（plan），当前不启用 PR 交付，禁止直接创建 PR；请先将任务意图切换为 execute 后再交付',
-          )
-        }
-        if (meta.taskIntent === 'ops') {
-          throw new ScmError(
-            'BAD_REQUEST',
-            '当前任务处于设备运维模式（ops），无远端代码交付流程，禁止创建 PR',
-          )
-        }
+        assertWritableBridgeWriteAllowed(meta, 'pr.create')
         return executeBridgePrCreate({
           scm: deps.scm,
           getTaskMonitor: deps.getTaskMonitor,
@@ -409,6 +382,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         })
       }
       case 'pr.update': {
+        assertWritableBridgeWriteAllowed(meta, 'pr.update')
         const hasTitle = payload.title !== undefined
         const hasBody = payload.body !== undefined
         if (hasTitle && typeof payload.title !== 'string') {
