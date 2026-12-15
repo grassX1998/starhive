@@ -298,6 +298,7 @@ export function renderLayer2LiveStateBoard(input: {
         t.blockedKind !== undefined
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
+      const stalled = t.recycleStalled === true ? ' ⏳已滞留>24h(需手动处理/归档)' : ''
       const branch =
         t.branch !== undefined
           ? ` [${oneLine(t.branch, 80)}]`
@@ -311,7 +312,7 @@ export function renderLayer2LiveStateBoard(input: {
           ? `[远端:${oneLine(t.deviceHostname ?? t.deviceId, 48)}|${t.deviceId}] `
           : ''
       lines.push(
-        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${stalled}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {

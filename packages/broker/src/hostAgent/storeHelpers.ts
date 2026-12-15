@@ -73,6 +73,8 @@ export interface ArchiveDigestRecord {
   refId: string
   line: string
   projectPath?: string
+  /** 标记该归档记录由 TaskAutoRecycler 0-Token 自动安全回收产生。 */
+  autoArchived?: boolean
 }
 
 export type TranscriptEntryDraft =
@@ -359,7 +361,7 @@ export function summarizeHostCacheDiagnostics(
 
 export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {
   if (!isPlainRecord(value)) return null
-  const { at, kind, refId, line, projectPath } = value
+  const { at, kind, refId, line, projectPath, autoArchived } = value
   if (
     typeof at !== 'string' ||
     at.length === 0 ||
@@ -378,6 +380,7 @@ export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | 
     ...(typeof projectPath === 'string' && projectPath.trim().length > 0
       ? { projectPath: normalizeProjectPath(projectPath) }
       : {}),
+    ...(autoArchived === true ? { autoArchived: true } : {}),
   }
 }
 

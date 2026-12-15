@@ -499,6 +499,7 @@ async function handleForwardedOp(
     frame.op === 'chat.stopTask' ||
     frame.op === 'task.create' ||
     frame.op === 'task.setIntent' ||
+    frame.op === 'task.setRecyclePolicy' ||
     frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||

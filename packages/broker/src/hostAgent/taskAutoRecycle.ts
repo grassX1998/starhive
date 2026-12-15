@@ -2,6 +2,7 @@ import {
   isTaskOwnedByBot,
   type BotTaskOwnershipFilter,
   type BrokerEvtBody,
+  type HostAgentAutoArchivedTask,
   type HostAgentScope,
   type HostAgentStateBoard,
   type HostAgentStreamEvent,
@@ -21,6 +22,7 @@ import {
   type HostAgentMetaRecord,
   type HostAgentStore,
 } from './store.js'
+import { normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { taskProjectOf } from './taskBridgeHelpers.js'
 
 /** 默认静置宽限期（`on_idle_grace` / `ops` / `explore` / Cron 巡检）：10 分钟。 */
@@ -31,6 +33,15 @@ export const DEFAULT_STAGE_DONE_GRACE_MS = 60 * 1000
 
 /** 向后兼容别名：默认 Cron 巡检任务静置宽限期。 */
 export const DEFAULT_CRON_RECYCLE_GRACE_MS = DEFAULT_IDLE_GRACE_MS
+
+/** 操作/只读类任务因安全边界熔断滞留提醒阈值：24 小时。 */
+export const TASK_RECYCLE_STALL_THRESHOLD_MS = 24 * 60 * 60 * 1000
+
+/** 右侧子任务面板「最近自动回收」回溯窗口：24 小时。 */
+export const RECENT_AUTO_ARCHIVED_WINDOW_MS = 24 * 60 * 60 * 1000
+
+/** 右侧子任务面板「最近自动回收」最多展示条数。 */
+export const RECENT_AUTO_ARCHIVED_MAX = 5
 
 export type EffectiveAutoRecyclePolicy = 'on_idle_grace' | 'on_stage_done'
 
@@ -71,6 +82,64 @@ export function resolveTaskAutoRecyclePolicy(meta: ChatMeta): EffectiveAutoRecyc
 /** 判定任务是否属于允许 `TaskAutoRecycler` 自动安全回收的范围。 */
 export function isAutoRecyclableTaskMeta(meta: ChatMeta): boolean {
   return resolveTaskAutoRecyclePolicy(meta) !== null
+}
+
+/**
+ * 判定可自动回收任务是否已熔断滞留超过 24 小时（不强删，仅用于状态板与前端轻量提醒）：
+ * - 须处于未归档/未关闭且非运行态；
+ * - 满足可自动回收策略（排除 `manual` / `execute` / `orchestrator`）；
+ * - 距 `updatedAt` 超过 24 小时。
+ */
+export function isRecycleStalledTaskMeta(
+  meta: ChatMeta,
+  nowMs: number,
+  isRunning: boolean,
+): boolean {
+  if (meta.archived === true || meta.closedAt !== undefined) return false
+  if (isRunning) return false
+  if (resolveTaskAutoRecyclePolicy(meta) === null) return false
+  const updatedMs = Date.parse(meta.updatedAt)
+  if (!Number.isFinite(updatedMs)) return false
+  return nowMs - updatedMs >= TASK_RECYCLE_STALL_THRESHOLD_MS
+}
+
+/**
+ * 从 `archiveDigests` 投影最近 24h 内最多 5 条 0-Token 自动安全回收任务（供右侧子任务面板回溯，严禁计入活跃计数）。
+ */
+export function buildRecentAutoArchivedTasks(input: {
+  digests: readonly ArchiveDigestRecord[]
+  metas: readonly ChatMeta[]
+  nowMs: number
+  projectPathFilter?: string
+}): HostAgentAutoArchivedTask[] {
+  const { digests, metas, nowMs, projectPathFilter } = input
+  if (digests.length === 0) return []
+  const metaById = new Map<string, ChatMeta>()
+  for (const m of metas) metaById.set(m.chatId, m)
+
+  const items: HostAgentAutoArchivedTask[] = []
+  for (const d of digests) {
+    if (d.kind !== 'task') continue
+    if (d.autoArchived !== true && !d.line.includes('自动安全归档')) continue
+    const atMs = Date.parse(d.at)
+    if (!Number.isFinite(atMs) || nowMs - atMs > RECENT_AUTO_ARCHIVED_WINDOW_MS) continue
+    const meta = metaById.get(d.refId)
+    const projectPath = d.projectPath ?? (meta !== undefined ? taskProjectOf(meta) : '')
+    if (projectPath === '') continue
+    const normProj = normalizeProjectPath(projectPath)
+    if (projectPathFilter !== undefined && normProj !== projectPathFilter) continue
+    const title = safeSliceChars(meta?.title ?? d.refId, 200)
+    items.push({
+      chatId: d.refId,
+      title,
+      projectPath: normProj,
+      archivedAt: d.at,
+      summary: safeSliceChars(d.line, 400),
+      ...(meta?.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+    })
+  }
+  items.sort((a, b) => b.archivedAt.localeCompare(a.archivedAt))
+  return items.slice(0, RECENT_AUTO_ARCHIVED_MAX)
 }
 
 /**
@@ -161,6 +230,8 @@ export interface TaskAutoRecycleDeps {
   buildStateBoard: (scope: HostAgentScope) => Promise<HostAgentStateBoard>
   buildSummary: (meta: HostAgentMetaRecord, board: HostAgentStateBoard) => Promise<HostAgentSummary>
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+  /** 定时器挂起、取消或熔断跳过时触发，便于刷新状态板与 ChatSummary 中的 `autoRecycleAt`。 */
+  onScheduleChanged?: (chatId: string) => void
   now: () => Date
   logger: Logger
 }
@@ -259,6 +330,8 @@ export class TaskAutoRecycler {
   private readonly idleGraceMs: number
   private readonly stageDoneGraceMs: number
   private readonly timers = new Map<string, NodeJS.Timeout>()
+  private readonly scheduledAt = new Map<string, string>()
+  private readonly blockedReasons = new Map<string, string>()
   private readonly generations = new Map<string, number>()
   private readonly inFlight = new Set<string>()
 
@@ -286,12 +359,25 @@ export class TaskAutoRecycler {
     return this.timers.has(chatId)
   }
 
+  getAutoRecycleAt(chatId: string): string | undefined {
+    return this.scheduledAt.get(chatId)
+  }
+
+  getBlockedReason(chatId: string): string | undefined {
+    return this.blockedReasons.get(chatId)
+  }
+
   cancel(chatId: string): void {
     this.bumpGeneration(chatId)
     const timer = this.timers.get(chatId)
+    const hadScheduled = this.scheduledAt.delete(chatId)
+    this.blockedReasons.delete(chatId)
     if (timer !== undefined) {
       clearTimeout(timer)
       this.timers.delete(chatId)
+    }
+    if (timer !== undefined || hadScheduled) {
+      this.deps.onScheduleChanged?.(chatId)
     }
   }
 
@@ -301,6 +387,8 @@ export class TaskAutoRecycler {
       clearTimeout(timer)
       this.timers.delete(chatId)
     }
+    this.scheduledAt.clear()
+    this.blockedReasons.clear()
   }
 
   /** 显式为指定任务挂起自动回收定时器（供 Mission 无 PR 阶段落盘或外部策略变更后触发）。 */
@@ -388,6 +476,7 @@ export class TaskAutoRecycler {
     const timer = setTimeout(() => {
       if (this.timers.get(chatId) === timer) {
         this.timers.delete(chatId)
+        this.scheduledAt.delete(chatId)
       }
       if (this.generations.get(chatId) !== expectedGen) return
       void this.tryRecycle(chatId).catch(error => {
@@ -398,6 +487,9 @@ export class TaskAutoRecycler {
     }, delayMs)
     timer.unref?.()
     this.timers.set(chatId, timer)
+    this.blockedReasons.delete(chatId)
+    this.scheduledAt.set(chatId, new Date(this.deps.now().getTime() + delayMs).toISOString())
+    this.deps.onScheduleChanged?.(chatId)
   }
 
   /** 执行全套保护边界复核并走非强制安全归档门禁（严禁 force=true）。 */
@@ -476,12 +568,16 @@ export class TaskAutoRecycler {
       // 严格复用现有安全归档门禁（force=false，严禁 force=true）：存在脏文件或未合并提交时由底层直接拦截。
       const res = await this.deps.archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
       if (!res.ok) {
-        this.deps.logger.info(
-          `task auto-recycle skipped for ${chatId}: ${res.reason ?? 'archive_blocked'}`,
-        )
-        return { archived: false, reason: res.reason ?? 'archive_blocked' }
+        const blockReason = res.reason ?? 'archive_blocked'
+        this.scheduledAt.delete(chatId)
+        this.blockedReasons.set(chatId, blockReason)
+        this.deps.onScheduleChanged?.(chatId)
+        this.deps.logger.info(`task auto-recycle skipped for ${chatId}: ${blockReason}`)
+        return { archived: false, reason: blockReason }
       }
 
+      this.scheduledAt.delete(chatId)
+      this.blockedReasons.delete(chatId)
       const at = this.deps.now().toISOString()
       this.deps.confirmations.resolve(chatId, at)
       const projectPath = res.projectPath ?? proj
@@ -492,6 +588,7 @@ export class TaskAutoRecycler {
         refId: chatId,
         line: digestLine,
         projectPath,
+        autoArchived: true,
       })
 
       const hostMeta = this.deps.ensureMeta()

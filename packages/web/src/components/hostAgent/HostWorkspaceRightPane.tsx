@@ -368,6 +368,10 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                       ? { onBatchPauseDelivery: handleBatchPauseDelivery }
                       : {})}
                     onInspectProposal={id => openCanvasView(`proposal:${id}`)}
+                    {...(state.board?.recentAutoArchived !== undefined
+                      ? { recentAutoArchived: state.board.recentAutoArchived }
+                      : {})}
+                    onInspectArchivedTask={item => openCanvasView(`task:${item.chatId}`)}
                     footer={
                       <TaskTriggerPanelCard
                         triggers={state.triggers}
@@ -418,6 +422,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             unsupported={state.unsupported}
             {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
             {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
+            {...(state.board?.recentAutoArchived !== undefined
+              ? { recentAutoArchived: state.board.recentAutoArchived }
+              : {})}
             scope={props.scope}
             {...(props.managedProjects !== undefined
               ? { managedProjects: props.managedProjects }

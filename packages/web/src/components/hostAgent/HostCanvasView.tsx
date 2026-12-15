@@ -1,9 +1,11 @@
 import {
+  DEFAULT_ENGINE,
   MAX_HOST_MEMORY_CHARS,
   type ChatApprovalDecision,
   type ChatSummary,
   type DeviceSummary,
   type EngineName,
+  type HostAgentAutoArchivedTask,
   type HostAgentPendingDecision,
   type HostAgentProjectOverview,
   type HostAgentReplyContext,
@@ -50,6 +52,7 @@ export interface HostCanvasViewProps {
   onOpenUpdates?: () => void
   activeTab: HostCanvasTabId
   tasks: readonly HostAgentTaskDigest[]
+  recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   decisions: readonly HostAgentPendingDecision[]
   confirmations?: readonly HostAgentTaskConfirmation[]
   proposals: readonly HostProposal[]
@@ -102,6 +105,7 @@ function viewTitleOf(
   tab: HostCanvasTabId,
   tasks: readonly HostAgentTaskDigest[],
   proposals: readonly HostProposal[],
+  recentAutoArchived?: readonly HostAgentAutoArchivedTask[],
 ): string {
   if (tab === 'overview') return '态势总览'
   if (tab === 'memory') return '长期记忆 · memory.md'
@@ -112,7 +116,9 @@ function viewTitleOf(
   }
   const chatId = tab.slice('task:'.length)
   const t = tasks.find(item => item.chatId === chatId)
-  return t ? `任务进展 · ${t.title}` : '任务进展预览'
+  if (t !== undefined) return `任务进展 · ${t.title}`
+  const archived = recentAutoArchived?.find(item => item.chatId === chatId)
+  return archived ? `已归档回溯 · ${archived.title}` : '任务进展预览'
 }
 
 /**
@@ -153,8 +159,23 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
 
     if (props.activeTab.startsWith('task:')) {
       const chatId = props.activeTab.slice('task:'.length)
-      const task = props.tasks.find(t => t.chatId === chatId)
+      const archivedItem = props.recentAutoArchived?.find(a => a.chatId === chatId)
       const liveSummary = props.deviceChats?.find(c => c.chatId === chatId)
+      const task: HostAgentTaskDigest | undefined =
+        props.tasks.find(t => t.chatId === chatId) ??
+        (archivedItem !== undefined
+          ? {
+              chatId: archivedItem.chatId,
+              title: archivedItem.title,
+              engine: liveSummary?.engine ?? DEFAULT_ENGINE,
+              projectPath: archivedItem.projectPath,
+              turnState: 'idle',
+              updatedAt: archivedItem.archivedAt,
+              ...(archivedItem.taskIntent !== undefined ? { taskIntent: archivedItem.taskIntent } : {}),
+              ...(archivedItem.deviceId !== undefined ? { deviceId: archivedItem.deviceId } : {}),
+              ...(archivedItem.deviceHostname !== undefined ? { deviceHostname: archivedItem.deviceHostname } : {}),
+            }
+          : undefined)
       const taskDecisions = props.decisions.filter(d => d.chatId === chatId)
       const conf = (props.confirmations ?? []).find(
         c => c.taskRef.chatId === chatId && c.state !== 'resolved',
@@ -374,7 +395,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
               whiteSpace: 'nowrap',
             }}
           >
-            {viewTitleOf(props.activeTab, props.tasks, props.proposals)}
+            {viewTitleOf(props.activeTab, props.tasks, props.proposals, props.recentAutoArchived)}
           </span>
           <button
             type="button"

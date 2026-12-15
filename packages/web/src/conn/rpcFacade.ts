@@ -338,6 +338,12 @@ export class UiRpcFacade {
   ): Promise<UiResBody<'task.setIntent'>> {
     return this.chatClient.setTaskIntent(deviceId, body)
   }
+  setTaskRecyclePolicy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setRecyclePolicy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setRecyclePolicy'>> {
+    return this.chatClient.setTaskRecyclePolicy(deviceId, body)
+  }
   archiveTask(
     deviceId: string,
     chatId: string,

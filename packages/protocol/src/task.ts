@@ -329,12 +329,33 @@ export const taskSetIntentResponseSchema = z
 
 export type TaskSetIntentResponse = z.infer<typeof taskSetIntentResponseSchema>
 
+export const taskSetRecyclePolicyBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    recyclePolicy: taskRecyclePolicySchema,
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskSetRecyclePolicyBody = z.infer<typeof taskSetRecyclePolicyBodySchema>
+
+export const taskSetRecyclePolicyResponseSchema = z
+  .object({
+    chatId: chatIdSchema,
+    previousRecyclePolicy: taskRecyclePolicySchema.optional(),
+    recyclePolicy: taskRecyclePolicySchema,
+  })
+  .strict()
+
+export type TaskSetRecyclePolicyResponse = z.infer<typeof taskSetRecyclePolicyResponseSchema>
+
 /** 仅在协商 tasks.v1 后才可收发的 op/evt 集合。 */
 export const TASKS_V1_ONLY_OPS = [
   'task.create',
   'task.cancelSetup',
   'task.archive',
   'task.setIntent',
+  'task.setRecyclePolicy',
   'task.setupProgress',
   ...GIT_TASKS_V1_OPS,
 ] as const

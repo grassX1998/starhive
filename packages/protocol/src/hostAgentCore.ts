@@ -84,6 +84,12 @@ export const hostAgentTaskDigestSchema = z
     taskIntent: taskIntentSchema.optional(),
     recyclePolicy: taskRecyclePolicySchema.optional(),
     deliveryMode: taskDeliveryModeSchema.optional(),
+    /** 处于 0-Token 自动归档倒计时时的预计回收时间（ISO8601）。 */
+    autoRecycleAt: timestampSchema.optional(),
+    /** 操作/只读类任务因安全边界被熔断跳过回收超过 24 小时，需手动处理/归档。 */
+    recycleStalled: z.boolean().optional(),
+    /** 最近一次熔断跳过回收的原因说明（辅助前端 tooltip 展示）。 */
+    recycleBlockedReason: z.string().max(200).optional(),
     missionProgress: missionProgressSchema.optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),
@@ -259,6 +265,21 @@ export const hostAgentProjectOverviewSchema = z
 
 export type HostAgentProjectOverview = z.infer<typeof hostAgentProjectOverviewSchema>
 
+export const hostAgentAutoArchivedTaskSchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    title: z.string().max(200),
+    projectPath: filePathSchema,
+    archivedAt: timestampSchema,
+    summary: z.string().max(400),
+    taskIntent: taskIntentSchema.optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
+  })
+  .strict()
+
+export type HostAgentAutoArchivedTask = z.infer<typeof hostAgentAutoArchivedTaskSchema>
+
 export const hostAgentStateBoardSchema = z
   .object({
     generatedAt: timestampSchema,
@@ -272,6 +293,8 @@ export const hostAgentStateBoardSchema = z
     projectOverviews: z.array(hostAgentProjectOverviewSchema).max(200).optional(),
     /** hostAgent.remote.v1：集群在线/离线节点态势摘要（按需透出给设备总控）。 */
     clusterDevices: z.array(hostAgentDeviceOverviewSchema).max(128).optional(),
+    /** 最近 24h 内 0-Token 自动安全回收的任务摘要（最多 5 条，仅供右侧回溯，严禁计入活跃计数）。 */
+    recentAutoArchived: z.array(hostAgentAutoArchivedTaskSchema).max(5).optional(),
   })
   .strict()
 

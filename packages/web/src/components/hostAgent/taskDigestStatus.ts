@@ -58,6 +58,16 @@ export function isTaskMerged(t: HostAgentTaskDigest): boolean {
   return t.prState === 'merged' || t.mergedLocally === true
 }
 
+/** 是否为 PR 已关闭且未合并（需用户确认回收，严禁自动强删）。 */
+export function isTaskPrClosedUnmerged(t: HostAgentTaskDigest): boolean {
+  return t.prState === 'closed' && t.mergedLocally !== true
+}
+
+/** 是否为可自动回收类任务熔断滞留超过 24 小时。 */
+export function isTaskRecycleStalled(t: HostAgentTaskDigest): boolean {
+  return t.recycleStalled === true
+}
+
 /**
  * 判定任务是否处于「PR 自动合并中」：
  * - 存在开放且非 Draft 的 PR，尚未合并；

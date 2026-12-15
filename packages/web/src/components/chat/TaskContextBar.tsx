@@ -23,6 +23,7 @@ import {
 } from './TaskIntentControls'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
+import { TaskRecycleControls } from './TaskRecycleControls'
 
 export interface TaskContextBarProps {
   connection: UiConnection | null
@@ -99,29 +100,17 @@ export function TaskContextBar({
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
   const [remoteOverride, setRemoteOverride] = useState<TaskRemoteStatus | undefined>(undefined)
   const [checking, setChecking] = useState(false)
-  const [checksOpen, setChecksOpen] = useState(false)
-  const [deliveryOpen, setDeliveryOpen] = useState(false)
-  const [localMergeOpen, setLocalMergeOpen] = useState(false)
-  const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
-  const [updatingDelivery, setUpdatingDelivery] = useState(false)
-  const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
-  const [intentOverride, setIntentOverride] = useState<TaskIntent | undefined>(undefined)
-  const [switchingIntent, setSwitchingIntent] = useState(false)
+  const [checksOpen, setChecksOpen] = useState(false); const [deliveryOpen, setDeliveryOpen] = useState(false)
+  const [localMergeOpen, setLocalMergeOpen] = useState(false); const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
+  const [updatingDelivery, setUpdatingDelivery] = useState(false); const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
+  const [intentOverride, setIntentOverride] = useState<TaskIntent | undefined>(undefined); const [switchingIntent, setSwitchingIntent] = useState(false)
 
-  const onRemoteUpdatedRef = useRef(onRemoteUpdated)
-  onRemoteUpdatedRef.current = onRemoteUpdated
+  const onRemoteUpdatedRef = useRef(onRemoteUpdated); onRemoteUpdatedRef.current = onRemoteUpdated
   const checkSeqRef = useRef(0)
 
   useEffect(() => {
-    setRemoteOverride(undefined)
-    setChecksOpen(false)
-    setDeliveryOpen(false)
-    setLocalMergeOpen(false)
-    setNonGitChangesOpen(false)
-    setChecking(false)
-    setEmergencyConfirmOpen(false)
-    setIntentOverride(undefined)
-    setSwitchingIntent(false)
+    setRemoteOverride(undefined); setChecksOpen(false); setDeliveryOpen(false); setLocalMergeOpen(false); setNonGitChangesOpen(false)
+    setChecking(false); setEmergencyConfirmOpen(false); setIntentOverride(undefined); setSwitchingIntent(false)
   }, [chat.chatId])
 
   useEffect(() => {
@@ -282,6 +271,13 @@ export function TaskContextBar({
             </div>
           ) : null}
         </div>
+        {isNonGitTask ? (
+          <TaskRecycleControls
+            connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+            chat={chat} effectiveIntent={effectiveIntent} cleaned={wsCleaned} onRequestArchive={onRequestArchive}
+            {...(onNotice !== undefined ? { onNotice } : {})}
+          />
+        ) : null}
         {nonGitChangesOpen && isNonGitTask ? (
           <TaskNonGitChangesPopover
             connection={connection}
@@ -602,6 +598,12 @@ export function TaskContextBar({
           </button>
         </div>
       </div>
+
+      <TaskRecycleControls
+        connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+        chat={chat} effectiveIntent={effectiveIntent} cleaned={cleaned} prClosedUnmerged={pr?.state === 'closed' && !merged}
+        onRequestArchive={onRequestArchive} {...(onNotice !== undefined ? { onNotice } : {})}
+      />
 
       {deliveryOpen && showDeliveryPill ? (
         <TaskDeliveryPopover

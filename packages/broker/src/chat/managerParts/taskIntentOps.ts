@@ -4,8 +4,10 @@ import {
   deriveDefaultRecyclePolicy,
   resolveEffectiveDeliveryPolicy,
   taskSetIntentBodySchema,
+  taskSetRecyclePolicyBodySchema,
   type TaskIntent,
   type TaskSetIntentResponse,
+  type TaskSetRecyclePolicyResponse,
 } from '@starhive/protocol'
 
 import { ChatOpError } from '../errors.js'
@@ -116,6 +118,7 @@ export async function handleTaskSetIntentOp(
   })
   ctx.listSummaryCache.delete(input.chatId)
   ctx.notifyChatsChanged()
+  ctx.onTaskRecyclePolicyChanged?.(input.chatId, nextRecyclePolicy)
 
   // 实时按 Task > Project > Node > Global 重算有效交付策略（非 execute 强制 none）
   let effectiveDeliveryMode: TaskSetIntentResponse['effectiveDeliveryMode']
@@ -171,5 +174,44 @@ export async function handleTaskSetIntentOp(
     taskIntent: nextIntent,
     effectiveDeliveryMode,
     ...(notified ? { notified: true } : {}),
+  }
+}
+
+export async function handleTaskSetRecyclePolicyOp(
+  ctx: ChatManagerOpsContext,
+  body: unknown,
+): Promise<TaskSetRecyclePolicyResponse> {
+  if (!ctx.tasksAllowed()) {
+    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.setRecyclePolicy 需要协商 tasks.v1')
+  }
+  const parsed = taskSetRecyclePolicyBodySchema.safeParse(body)
+  if (!parsed.success) {
+    throw new ChatOpError('BAD_REQUEST', 'invalid task.setRecyclePolicy body')
+  }
+  const input = parsed.data
+  const meta = await readChatMeta(ctx.root, input.chatId)
+  if (meta === null) {
+    throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
+  }
+  if (meta.kind !== 'task') {
+    throw new ChatOpError('BAD_REQUEST', '仅 Task 会话支持更新自动回收策略')
+  }
+  if (meta.archived === true || meta.closedAt !== undefined) {
+    throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 不可更新自动回收策略')
+  }
+
+  const previousRecyclePolicy = meta.recyclePolicy
+  await patchChatMeta(ctx.root, input.chatId, {
+    recyclePolicy: input.recyclePolicy,
+    updatedAt: ctx.now().toISOString(),
+  })
+  ctx.listSummaryCache.delete(input.chatId)
+  ctx.notifyChatsChanged()
+  ctx.onTaskRecyclePolicyChanged?.(input.chatId, input.recyclePolicy)
+
+  return {
+    chatId: input.chatId,
+    ...(previousRecyclePolicy !== undefined ? { previousRecyclePolicy } : {}),
+    recyclePolicy: input.recyclePolicy,
   }
 }

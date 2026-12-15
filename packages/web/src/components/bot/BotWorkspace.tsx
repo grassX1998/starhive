@@ -520,6 +520,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onToggleTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(v => !v) }}
               onShowTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(false) }}
               subtasks={subtasks}
+              {...(session.board?.recentAutoArchived !== undefined
+                ? { recentAutoArchived: session.board.recentAutoArchived }
+                : {})}
               proposals={session.proposals}
               crons={session.crons}
               recentRuns={session.recentRuns}
@@ -538,6 +541,15 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}
               onInspectTask={chatId => handleInspectTask(chatId)}
+              onInspectArchivedTask={item =>
+                setInspectedTaskRef({
+                  chatId: item.chatId,
+                  projectPath: item.projectPath,
+                  ...(item.deviceId !== undefined ? { deviceId: item.deviceId } : {}),
+                  title: item.title,
+                  readOnly: true,
+                })
+              }
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}

@@ -43,10 +43,27 @@ export async function listSummarySignature(root: string, meta: ChatMeta): Promis
   return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${meta.workspace?.mode ?? ''}|${meta.workspace?.mergedLocallyAt ?? ''}|${meta.workspace?.cleanedAt ?? ''}|${ev}|${sn}|${rm}|${ms}`
 }
 
+const CHAT_RECYCLE_STALL_THRESHOLD_MS = 24 * 60 * 60 * 1000
+
+function isAutoRecyclableSummaryMeta(meta: ChatMeta): boolean {
+  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') return false
+  if (meta.archived === true || meta.closedAt !== undefined) return false
+  if (meta.recyclePolicy === 'manual') return false
+  return (
+    meta.recyclePolicy === 'on_idle_grace' ||
+    meta.recyclePolicy === 'on_stage_done' ||
+    (meta.cronScout === true && meta.cronActionMode !== 'task') ||
+    meta.taskIntent === 'ops' ||
+    meta.taskIntent === 'explore' ||
+    meta.taskIntent === 'plan'
+  )
+}
+
 export function buildSummaryFromCached(
   meta: ChatMeta,
   cached: CachedListSummary,
   hostAlive: boolean,
+  options?: { autoRecycleAt?: string; nowMs?: number },
 ): ChatSummary {
   const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
   const mode = isChatModeFor(meta.engine, cached.mode)
@@ -74,6 +91,23 @@ export function buildSummaryFromCached(
   if (meta.taskKind !== undefined) summary.taskKind = meta.taskKind
   if (meta.taskIntent !== undefined) summary.taskIntent = meta.taskIntent
   if (meta.recyclePolicy !== undefined) summary.recyclePolicy = meta.recyclePolicy
+  if (options?.autoRecycleAt !== undefined && meta.archived !== true && meta.closedAt === undefined) {
+    summary.autoRecycleAt = options.autoRecycleAt
+  }
+  const isRunningNow =
+    turnState === 'running' ||
+    (hostAlive && meta.closedAt === undefined && (cached.runningSubagents > 0 || cached.runningBgTasks > 0))
+  if (
+    options?.nowMs !== undefined &&
+    !isRunningNow &&
+    cached.remoteStatus?.pr === undefined &&
+    isAutoRecyclableSummaryMeta(meta)
+  ) {
+    const updatedMs = Date.parse(meta.updatedAt)
+    if (Number.isFinite(updatedMs) && options.nowMs - updatedMs >= CHAT_RECYCLE_STALL_THRESHOLD_MS) {
+      summary.recycleStalled = true
+    }
+  }
   if (meta.kind === 'task') {
     summary.deliveryMode = deriveTaskDeliveryMode({
       ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),

@@ -7,7 +7,8 @@ import type { ChatManager } from '../chat/manager.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { HostAgentManager } from './manager.js'
-import { DEVICE_HOST_ID } from './store.js'
+import { renderLayer2LiveStateBoard } from './stateProjection.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
 import {
   findHostedBotIdsWithPendingRecycles,
   matchesAutoRecycleOwner,
@@ -364,6 +365,111 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       expect(starhiveArchives).toEqual(['t-starhive'])
     } finally {
       starhiveRuntime.stop()
+    }
+  })
+
+  it('exposes autoRecycleAt, recycleStalled (>24h), recentAutoArchived (<=5 within 24h) without inflating active counts, and cancels countdown on manual lock', async () => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    const nowIso = '2026-12-15T12:00:00.000Z'
+
+    await seedIdleTask(root, 't-countdown', projectPath, {
+      title: '巡检倒计时任务',
+      taskIntent: 'ops',
+      updatedAt: '2026-12-15T11:59:00.000Z',
+    })
+    await seedIdleTask(root, 't-stalled', projectPath, {
+      title: '滞留超24h任务',
+      taskIntent: 'explore',
+      updatedAt: '2026-12-14T10:00:00.000Z',
+    })
+    await seedIdleTask(root, 't-stalled-manual', projectPath, {
+      title: '手动锁定任务',
+      taskIntent: 'ops',
+      recyclePolicy: 'manual',
+      updatedAt: '2026-12-13T10:00:00.000Z',
+    })
+    await writeChatMeta(root, {
+      ...makeMeta('t-arch-1', projectPath, { title: '近期自动回收1', taskIntent: 'ops' }),
+      archived: true,
+      closedAt: '2026-12-15T11:00:00.000Z',
+    })
+
+    const fakeChat = {
+      dispatch: vi.fn(async () => ({ archived: true })),
+      invalidateChatSummary: vi.fn(),
+    } as unknown as ChatManager
+
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      cronAutoRecycleGraceMs: 10 * 60_000,
+      now: () => new Date(nowIso),
+    })
+
+    try {
+      for (let i = 1; i <= 6; i += 1) {
+        manager.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at: `2026-12-15T11:0${i}:00.000Z`,
+          kind: 'task',
+          refId: `t-arch-${i}`,
+          line: `设备运维完成，自动安全归档任务「近期自动回收${i}」(t-arch-${i})`,
+          projectPath,
+          autoArchived: true,
+        })
+      }
+      manager.store.appendArchiveDigest(DEVICE_HOST_ID, {
+        at: '2026-12-13T09:00:00.000Z',
+        kind: 'task',
+        refId: 't-arch-old',
+        line: '设备运维完成，自动安全归档任务「超24h旧记录」(t-arch-old)',
+        projectPath,
+        autoArchived: true,
+      })
+      manager.store.appendArchiveDigest(DEVICE_HOST_ID, {
+        at: '2026-12-15T11:30:00.000Z',
+        kind: 'task',
+        refId: 't-manual-arch',
+        line: '用户手动归档任务「开发交付」(t-manual-arch)',
+        projectPath,
+      })
+
+      manager.scheduleTaskAutoRecycle('t-countdown', 8 * 60_000)
+      await new Promise(resolve => setTimeout(resolve, 30))
+
+      const agentRes = await manager.getAgent(DEVICE_HOST_SCOPE)
+      const countdownDigest = agentRes.board.activeTasks.find(t => t.chatId === 't-countdown')
+      const stalledDigest = agentRes.board.activeTasks.find(t => t.chatId === 't-stalled')
+      const manualDigest = agentRes.board.activeTasks.find(t => t.chatId === 't-stalled-manual')
+
+      expect(countdownDigest?.autoRecycleAt).toBe('2026-12-15T12:08:00.000Z')
+      expect(countdownDigest?.recycleStalled).toBeUndefined()
+      expect(stalledDigest?.recycleStalled).toBe(true)
+      expect(manualDigest?.recycleStalled).toBeUndefined()
+
+      expect(agentRes.board.recentAutoArchived).toHaveLength(5)
+      expect(agentRes.board.recentAutoArchived?.[0]?.chatId).toBe('t-arch-6')
+      expect(agentRes.board.recentAutoArchived?.some(r => r.chatId === 't-arch-old')).toBe(false)
+      expect(agentRes.board.recentAutoArchived?.some(r => r.chatId === 't-manual-arch')).toBe(false)
+      expect(agentRes.summary.activeTasksCount).toBe(3)
+
+      const boardText = renderLayer2LiveStateBoard({
+        board: agentRes.board,
+        pendingProposals: [],
+        crons: [],
+      })
+      expect(boardText).toContain('⏳已滞留>24h(需手动处理/归档)')
+
+      manager.onTaskRecyclePolicyChanged('t-countdown', 'manual')
+      expect(manager.getTaskAutoRecycleAt('t-countdown')).toBeUndefined()
+      const afterLock = await manager.getAgent(DEVICE_HOST_SCOPE)
+      expect(afterLock.board.activeTasks.find(t => t.chatId === 't-countdown')?.autoRecycleAt).toBeUndefined()
+    } finally {
+      manager.stop()
     }
   })
 })
