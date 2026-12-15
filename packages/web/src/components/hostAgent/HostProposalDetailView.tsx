@@ -69,7 +69,7 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
   const busy = props.disabled || busyId === prop.id
   const actionMode = proposalActionMode(prop)
   const isUpsertFlow = prop.applyAction === 'upsert_flow'
-  const showEngineSelect = actionMode !== 'append_memory' && !isUpsertFlow
+  const showEngineSelect = !isUpsertFlow
 
   return (
     <div
@@ -152,11 +152,9 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
       {prop.status === 'pending' ? (
         <div className={styles.actionDock}>
           <div style={{ fontSize: 12, fontWeight: 600 }}>
-            {actionMode === 'append_memory'
-              ? '确认采纳并写入记忆'
-              : isUpsertFlow
-                ? '确认采纳并创建自动化流程'
-                : prop.scope.kind !== 'project' && draftState.selectedIds.size > 0
+            {isUpsertFlow
+              ? '确认采纳并创建自动化流程'
+              : prop.scope.kind !== 'project' && draftState.selectedIds.size > 0
                   ? `确认并执行 ${draftState.selectedIds.size} 条公开写回草稿`
                   : actionMode === 'device_task'
                     ? '拍板派发设备运维任务'
@@ -237,14 +235,12 @@ export function HostProposalDetailView(props: HostProposalDetailViewProps): Reac
               }}
             >
               {draftState.selectedIds.size > 0
-                ? prop.scope.kind !== 'project' && actionMode !== 'append_memory'
+                ? prop.scope.kind !== 'project'
                   ? `确认写回（${draftState.selectedIds.size} 条草稿）`
                   : `确认派发并写回（${draftState.selectedIds.size}）`
-                : actionMode === 'append_memory'
-                  ? '确认写入记忆'
-                  : isUpsertFlow
-                    ? '一键创建流程'
-                    : actionMode === 'device_task'
+                : isUpsertFlow
+                  ? '一键创建流程'
+                  : actionMode === 'device_task'
                       ? '派发设备运维任务'
                       : '确认派发执行'}
             </button>

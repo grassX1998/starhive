@@ -74,7 +74,7 @@ function buildDeps(root: string, dispatchOps: Array<{ op: string; body: unknown 
   }
 }
 
-describe('非项目级提案与 append_memory 审批闭环', () => {
+describe('非项目级提案审批与存量脏提案清理闭环', () => {
   it('approveDeviceProposal 派发 scope.kind=device 提案至 device-workspace 并更新提案状态', async () => {
     const root = makeRoot()
     const dispatchOps: Array<{ op: string; body: unknown }> = []
@@ -120,51 +120,61 @@ describe('非项目级提案与 append_memory 审批闭环', () => {
     )
   })
 
-  it('approveDeviceProposal 采纳 append_memory 提案时直接写入 memory.md 且不派发任务', async () => {
+  it('ProposalStore 读取时安全忽略存量 session-review:* 与 append_memory 脏 pending 提案', async () => {
     const root = makeRoot()
     const dispatchOps: Array<{ op: string; body: unknown }> = []
     const deps = buildDeps(root, dispatchOps)
 
-    const created = deps.proposals.create(
+    const valid = deps.proposals.create(
       {
         scope: { kind: 'device' },
-        title: '沉淀端口冲突排障规则',
-        category: 'dcp_memory',
-        severity: 'low',
-        fingerprint: 'dcp:port-rule',
-        summary: '记录隔离端口约定',
-        context: '多次遇到默认端口占用',
-        proposedPlan: '本地 E2E 与排障统一使用隔离端口 19xxx。',
+        title: '保留正常设备运维提案',
+        category: 'ops',
+        severity: 'medium',
+        fingerprint: 'ops:disk-cleanup',
+        summary: '清理过期日志',
+        context: '磁盘告警',
+        proposedPlan: '执行日志轮转',
         affectedFiles: [],
-        applyAction: 'append_memory',
       },
       '2026-12-15T00:00:00.000Z',
     )
-    expect(created).not.toBeNull()
+    expect(valid).not.toBeNull()
 
-    const res = await approveDeviceProposal(deps, {
-      proposalId: created!.id,
-      userNote: '适用全部 Linux/macOS 节点',
-    })
+    // 写入包含旧 session-review:* 与旧 append_memory 的持久化 JSON，模拟历史脏数据
+    const { readFileSync, writeFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const proposalsFile = join(root, 'state', 'proposals', 'device-self', 'proposals.json')
+    const raw = JSON.parse(readFileSync(proposalsFile, 'utf8')) as unknown[]
+    raw.push(
+      {
+        ...valid!,
+        id: 'prop-legacy-session-review',
+        fingerprint: 'session-review:memory_underutilized:device-self',
+        title: '旧 session-review 脏提案',
+        status: 'pending',
+      },
+      {
+        ...valid!,
+        id: 'prop-legacy-append-memory',
+        fingerprint: 'dcp:legacy-memory-rule',
+        title: '旧 append_memory 脏提案',
+        applyAction: 'append_memory',
+        status: 'pending',
+      },
+    )
+    writeFileSync(proposalsFile, JSON.stringify(raw, null, 2), 'utf8')
 
-    expect(res.taskChatId).toBeUndefined()
-    expect(res.proposal.status).toBe('dispatched')
-    expect(res.proposal.dispatchedTaskChatId).toBeUndefined()
-    expect(res.proposal.adoptedAt).toBe('2026-12-15T01:00:00.000Z')
-    expect(dispatchOps).toHaveLength(0)
-
-    const memory = deps.store.readMemory(DEVICE_HOST_ID)
-    expect(memory).toContain('沉淀端口冲突排障规则')
-    expect(memory).toContain('本地 E2E 与排障统一使用隔离端口 19xxx。')
-    expect(memory).toContain('适用全部 Linux/macOS 节点')
+    const listed = deps.proposals.list(DEVICE_HOST_ID, 'pending')
+    expect(listed.map(p => p.id)).toEqual([valid!.id])
   })
 
-  it('approve_proposal 工具描述明确覆盖项目级 Worktree Task、设备级运维 Task 与 append_memory', () => {
+  it('approve_proposal 工具描述明确覆盖项目级 Worktree Task、设备级运维 Task 与 upsert_flow', () => {
     const tools = buildScopedControlTools(DEVICE_HOST_SCOPE, {} as HostToolsBackend)
     const approveTool = tools.find(t => t.name === 'approve_proposal')
     expect(approveTool).toBeDefined()
     expect(approveTool!.description).toContain('Worktree')
     expect(approveTool!.description).toContain('设备级')
-    expect(approveTool!.description).toContain('append_memory')
+    expect(approveTool!.description).toContain('upsert_flow')
   })
 })

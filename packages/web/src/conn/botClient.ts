@@ -27,7 +27,6 @@ import type {
   ScenarioFlow,
   ScenarioFlowRunRecord,
   ScenarioFlowUpsertInput,
-  SessionReviewSuggestion,
   StagingDraftEdit,
   TaskTriggerCategory,
   TaskTriggerStatus,
@@ -253,41 +252,5 @@ export class BotRpcClient {
       ...(input.category !== undefined ? { category: input.category } : {}),
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
     })
-  }
-
-  reviewSessionNow(botId: string): Promise<{
-    reviewedUpToSeq: number
-    suggestions: SessionReviewSuggestion[]
-    newCount?: number
-  }> {
-    return this.rpc<{
-      reviewedUpToSeq: number
-      suggestions: SessionReviewSuggestion[]
-      newCount?: number
-    }>(botId, 'session.reviewNow')
-  }
-
-  listReviewSuggestions(botId: string): Promise<{
-    suggestions: SessionReviewSuggestion[]
-  }> {
-    return this.rpc<{ suggestions: SessionReviewSuggestion[] }>(botId, 'session.reviewList')
-  }
-
-  resolveReviewSuggestion(
-    botId: string,
-    fingerprint: string,
-    decision: 'apply' | 'dismiss',
-  ): Promise<{
-    suggestion: SessionReviewSuggestion
-    suggestions: SessionReviewSuggestion[]
-    memory?: string
-    flow?: ScenarioFlow
-  }> {
-    return this.rpc<{
-      suggestion: SessionReviewSuggestion
-      suggestions: SessionReviewSuggestion[]
-      memory?: string
-      flow?: ScenarioFlow
-    }>(botId, 'session.reviewResolve', { fingerprint, decision })
   }
 }

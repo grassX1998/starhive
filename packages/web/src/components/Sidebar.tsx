@@ -117,8 +117,6 @@ export interface SidebarProps {
   /** Agent 配置或引擎异常提示（非空时在侧栏底部 Agent 图标上浮异常徽标）。 */
   agentConfigAlert?: string
   onNetworkPolicy?: () => void
-  /** 打开全局静默「复盘与进化」视图（无红点打扰）。 */
-  onSessionReview?: () => void
   onSettings: () => void
   onPalette: () => void
   onUnsupported: (message: string) => void
@@ -561,19 +559,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
             />
           ) : null}
         </IconButton>
-        {props.onSessionReview !== undefined ? (
-          <IconButton
-            label="复盘与进化"
-            title="复盘与进化（静默沉淀，无红点打扰）"
-            active={props.active?.type === 'session-review'}
-            style={{ width: 30, height: 30 }}
-            aria-current={props.active?.type === 'session-review' ? 'page' : undefined}
-            data-testid="sidebar-session-review-btn"
-            onClick={props.onSessionReview}
-          >
-            <Icon name="flask" />
-          </IconButton>
-        ) : null}
         {props.onNetworkPolicy !== undefined ? (
           <IconButton
             label="网络策略"

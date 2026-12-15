@@ -277,11 +277,7 @@ export function useProposalApproveFlow({
                 : `已派发执行任务 ${res.taskChatId}`
               : (opts.approvedDraftIds?.length ?? 0) > 0
                 ? '已确认提案并执行公开写回草稿'
-                : res.proposal?.applyAction === 'append_memory'
-                  ? title
-                    ? `已采纳提案并写入记忆：${title}`
-                    : '已采纳提案并写入记忆'
-                  : '已确认采纳提案',
+                : '已确认采纳提案',
           )
         }
       }

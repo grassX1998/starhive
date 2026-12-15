@@ -10,10 +10,15 @@ import { HostAgentManager } from './manager.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './store.js'
 import {
+  DEFAULT_PLAN_IDLE_GRACE_MS,
+  MAX_SAFE_TIMEOUT_MS,
+  TaskAutoRecycler,
   findHostedBotIdsWithPendingRecycles,
+  isRecycleStalledTaskMeta,
   matchesAutoRecycleOwner,
   resolveTaskAutoRecyclePolicy,
 } from './taskAutoRecycle.js'
+import { silentLogger } from '../log.js'
 import { evaluateEventArchiveNonWorktreeGate } from './taskBridgeHelpers.js'
 import { useTempRoots } from './testFixtures.js'
 
@@ -88,7 +93,8 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
   it.each([
     ['ops intent -> on_idle_grace', { taskIntent: 'ops' as const }, 'on_idle_grace'],
     ['explore intent -> on_idle_grace', { taskIntent: 'explore' as const }, 'on_idle_grace'],
-    ['plan intent -> on_stage_done', { taskIntent: 'plan' as const }, 'on_stage_done'],
+    ['plan intent -> on_idle_grace', { taskIntent: 'plan' as const }, 'on_idle_grace'],
+    ['plan explicit on_stage_done (Mission/Flow override)', { taskIntent: 'plan' as const, recyclePolicy: 'on_stage_done' as const }, 'on_stage_done'],
     ['explicit on_idle_grace', { taskIntent: 'execute' as const, recyclePolicy: 'on_idle_grace' as const }, 'on_idle_grace'],
     ['explicit on_stage_done', { taskIntent: 'execute' as const, recyclePolicy: 'on_stage_done' as const }, 'on_stage_done'],
     ['cronScout proposal -> on_idle_grace', { cronScout: true, cronActionMode: 'proposal' as const }, 'on_idle_grace'],
@@ -470,6 +476,130 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
       expect(afterLock.board.activeTasks.find(t => t.chatId === 't-countdown')?.autoRecycleAt).toBeUndefined()
     } finally {
       manager.stop()
+    }
+  })
+
+  it('retains standalone plan tasks for 30 days across 32-bit timer chunks, restores remaining grace on restart, and preserves 60s on_stage_done override', async () => {
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    const baseMs = Date.parse('2026-12-15T00:00:00.000Z')
+    const DAY_MS = 24 * 60 * 60 * 1000
+
+    await seedIdleTask(root, 't-plan-standalone', projectPath, {
+      title: '独立方案设计',
+      taskIntent: 'plan',
+      recyclePolicy: 'on_idle_grace',
+      updatedAt: new Date(baseMs).toISOString(),
+    })
+    await seedIdleTask(root, 't-plan-stage', projectPath, {
+      title: 'Flow 显式短宽限期方案子任务',
+      taskIntent: 'plan',
+      recyclePolicy: 'on_stage_done',
+      updatedAt: new Date(baseMs).toISOString(),
+    })
+    await seedIdleTask(root, 't-plan-restart', projectPath, {
+      title: '重启恢复的方案任务',
+      taskIntent: 'plan',
+      updatedAt: new Date(baseMs - 2 * DAY_MS).toISOString(),
+    })
+
+    // 独立 plan 任务在 25 小时时不应误报滞留，满 30 天后才进入滞留判定
+    const standaloneMeta = makeMeta('t-plan-standalone', projectPath, {
+      taskIntent: 'plan',
+      recyclePolicy: 'on_idle_grace',
+      updatedAt: new Date(baseMs).toISOString(),
+    })
+    expect(isRecycleStalledTaskMeta(standaloneMeta, baseMs + 25 * 60 * 60 * 1000, false)).toBe(false)
+    expect(isRecycleStalledTaskMeta(standaloneMeta, baseMs + DEFAULT_PLAN_IDLE_GRACE_MS, false)).toBe(true)
+
+    const archiveCalls: Array<{ chatId: string; force: boolean; at: number }> = []
+    const store = {
+      appendArchiveDigest: vi.fn(),
+      appendTranscriptEntry: vi.fn((_meta: unknown, entry: unknown) => entry),
+    } as unknown as import('./store.js').HostAgentStore
+    const confirmations = {
+      getByChatId: () => null,
+      resolve: vi.fn(),
+    } as unknown as import('./confirmationStore.js').TaskConfirmationStore
+
+    const realSetTimeout = globalThis.setTimeout
+    const waitUntil = async (predicate: () => boolean, timeoutMs = 1500) => {
+      for (let i = 0; i < timeoutMs / 10; i += 1) {
+        if (predicate()) return
+        await new Promise<void>(resolve => realSetTimeout(resolve, 10))
+      }
+    }
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    vi.setSystemTime(baseMs)
+    const recycler = new TaskAutoRecycler({
+      brokerRoot: root,
+      store,
+      confirmations,
+      ensureMeta: () => ({ id: DEVICE_HOST_ID } as unknown as import('./store.js').HostAgentMetaRecord),
+      isManagedProject: () => true,
+      isStopped: () => false,
+      isDraining: () => false,
+      isTaskActivelyRunning: async () => false,
+      archiveTask: async (chatId, _scope, force) => {
+        archiveCalls.push({ chatId, force, at: Date.now() })
+        return { ok: true, projectPath }
+      },
+      buildStateBoard: async () => ({} as unknown as import('@starhive/protocol').HostAgentStateBoard),
+      buildSummary: async () => ({} as unknown as import('@starhive/protocol').HostAgentSummary),
+      emit: vi.fn(),
+      now: () => new Date(Date.now()),
+      logger: silentLogger,
+    })
+
+    try {
+      // 模拟空闲事件触发调度，并执行重启反熵扫描恢复 t-plan-restart（已过 2 天，剩余 28 天）
+      recycler.onChatEvent({ chatId: 't-plan-standalone', seq: 3, event: { type: 'turn_state', state: 'idle' } })
+      recycler.onChatEvent({ chatId: 't-plan-stage', seq: 3, event: { type: 'turn_state', state: 'idle' } })
+      await waitUntil(() => recycler.hasPending('t-plan-standalone') && recycler.hasPending('t-plan-stage'))
+      await recycler.scanPendingOnStart()
+
+      expect(recycler.getAutoRecycleAt('t-plan-standalone')).toBe(
+        new Date(baseMs + DEFAULT_PLAN_IDLE_GRACE_MS).toISOString(),
+      )
+      expect(recycler.getAutoRecycleAt('t-plan-restart')).toBe(
+        new Date(baseMs + 28 * DAY_MS).toISOString(),
+      )
+
+      // 60 秒后：仅显式 on_stage_done 的 t-plan-stage 被回收，独立 plan 绝不误回收
+      await vi.advanceTimersByTimeAsync(60 * 1000)
+      await waitUntil(() => archiveCalls.length >= 1)
+      expect(archiveCalls.map(c => c.chatId)).toEqual(['t-plan-stage'])
+
+      // 推进至 10 分钟、直至跨越 MAX_SAFE_TIMEOUT_MS（24.85 天）第一段唤醒：均不提前触发
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000)
+      await new Promise<void>(resolve => realSetTimeout(resolve, 25))
+      expect(archiveCalls.map(c => c.chatId)).toEqual(['t-plan-stage'])
+
+      const toFirstChunkMs = MAX_SAFE_TIMEOUT_MS - (60 * 1000 + 10 * 60 * 1000) + 1000
+      await vi.advanceTimersByTimeAsync(toFirstChunkMs)
+      await new Promise<void>(resolve => realSetTimeout(resolve, 25))
+      expect(archiveCalls.map(c => c.chatId)).toEqual(['t-plan-stage'])
+      expect(recycler.hasPending('t-plan-standalone')).toBe(true)
+      expect(recycler.hasPending('t-plan-restart')).toBe(true)
+
+      // 推进至第 28 天：重启恢复的 t-plan-restart（累计满 30 天）触发回收，t-plan-standalone 仍保留
+      await vi.advanceTimersByTimeAsync(baseMs + 28 * DAY_MS - Date.now())
+      await waitUntil(() => archiveCalls.length >= 2)
+      expect(archiveCalls.map(c => c.chatId)).toEqual(['t-plan-stage', 't-plan-restart'])
+      expect(recycler.hasPending('t-plan-standalone')).toBe(true)
+
+      // 推进至满 30 天：t-plan-standalone 安全自动归档（force=false）
+      await vi.advanceTimersByTimeAsync(baseMs + DEFAULT_PLAN_IDLE_GRACE_MS - Date.now())
+      await waitUntil(() => archiveCalls.length >= 3)
+      expect(archiveCalls).toEqual([
+        { chatId: 't-plan-stage', force: false, at: baseMs + 60 * 1000 },
+        { chatId: 't-plan-restart', force: false, at: baseMs + 28 * DAY_MS },
+        { chatId: 't-plan-standalone', force: false, at: baseMs + DEFAULT_PLAN_IDLE_GRACE_MS },
+      ])
+    } finally {
+      recycler.stop()
+      vi.useRealTimers()
     }
   })
 })

@@ -96,8 +96,6 @@ export type ActiveSelection =
   | { type: 'agent-config' }
   /** 独立的「网络策略」视图；刷新后恢复。 */
   | { type: 'network-policy' }
-  /** 独立的「复盘与进化」静默视图；刷新后恢复。 */
-  | { type: 'session-review' }
   | null
 
 export interface DeviceSessionSnapshot {
@@ -167,7 +165,6 @@ export type WorkspaceV2Action =
   | { type: 'activate-loose'; deviceId: string; session: string }
   | { type: 'activate-agent-config' }
   | { type: 'activate-network-policy' }
-  | { type: 'activate-session-review' }
   | { type: 'activate-none' }
   | { type: 'workspace-patch'; key: string; patch: WorkspacePatch }
   | { type: 'workspace-dirty'; key: string; dirty: boolean }

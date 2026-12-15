@@ -1,12 +1,11 @@
 import type { HostProposal } from '@starhive/protocol'
 
-export type ProposalActionMode = 'append_memory' | 'device_task' | 'project_task'
+export type ProposalActionMode = 'device_task' | 'project_task'
 
 /** 判定提案主执行动作模式（供卡片、面板、详情视图与快捷键统一复用）。 */
 export function proposalActionMode(
   prop: Pick<HostProposal, 'applyAction' | 'scope'>,
 ): ProposalActionMode {
-  if (prop.applyAction === 'append_memory') return 'append_memory'
   return prop.scope.kind === 'device' ? 'device_task' : 'project_task'
 }
 

@@ -109,7 +109,6 @@ function isValidActive(
   if (
     active.type === 'agent-config' ||
     active.type === 'network-policy' ||
-    active.type === 'session-review' ||
     active.type === 'bot'
   ) {
     return true

@@ -481,7 +481,7 @@ export function SidebarAttentionInbox({
                   disabled={busy}
                   onClick={() => onApproveProposal?.(item)}
                 >
-                  {item.proposal.applyAction === 'append_memory' ? '写入记忆' : '批准派发'}
+                  {item.proposal.applyAction === 'upsert_flow' ? '创建流程' : '批准派发'}
                 </button>
                 <button
                   type="button"

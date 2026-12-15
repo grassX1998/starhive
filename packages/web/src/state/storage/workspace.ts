@@ -204,7 +204,6 @@ function parseActive(value: unknown): ActiveSelection {
   }
   if (value.type === 'agent-config') return { type: 'agent-config' }
   if (value.type === 'network-policy') return { type: 'network-policy' }
-  if (value.type === 'session-review') return { type: 'session-review' }
   if (
     value.type === 'loose' &&
     typeof value.deviceId === 'string' &&

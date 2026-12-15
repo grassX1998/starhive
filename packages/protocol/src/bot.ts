@@ -420,9 +420,6 @@ export const BOT_RPC_ACTIONS = [
   'flow.runs',
   'triggers.list',
   'triggers.cancel',
-  'session.reviewNow',
-  'session.reviewList',
-  'session.reviewResolve',
   'delegate',
   'delegationCallback',
 ] as const

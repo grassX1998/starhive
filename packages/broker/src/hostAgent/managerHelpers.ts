@@ -226,16 +226,12 @@ export async function approveDeviceProposal(
     })
 
   if (
-    reserved.applyAction === 'append_memory' ||
     reserved.applyAction === 'upsert_flow' ||
     isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)
   ) {
     const nowIso = deps.now().toISOString()
     try {
-      if (reserved.applyAction === 'append_memory') {
-        const heading = `### [${reserved.category}] ${reserved.title}`
-        deps.store.appendScopedMemoryBlock(reserved.scope, heading, reserved.proposedPlan.trim() || reserved.summary.trim(), input.userNote)
-      } else if (reserved.applyAction === 'upsert_flow') {
+      if (reserved.applyAction === 'upsert_flow') {
         if (reserved.draftFlow === undefined || deps.upsertFlow === undefined) {
           throw new Error(`提案 ${reserved.id} 缺少 Flow 草案或当前节点未启用 Scenario Flow 服务`)
         }
@@ -249,19 +245,16 @@ export async function approveDeviceProposal(
     }
     const updated = await deps.runWithProposalLock(async () => deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote))
     if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
-    const finalProposal = reserved.applyAction === 'append_memory' ? await runDrafts(updated, nowIso) : updated
-    if (reserved.applyAction === 'append_memory' || reserved.applyAction === 'upsert_flow') {
+    if (reserved.applyAction === 'upsert_flow') {
       deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-        at: nowIso, kind: 'proposal', refId: finalProposal.id,
-        line: reserved.applyAction === 'upsert_flow'
-          ? `已采纳提案「${finalProposal.title}」并自动创建 Scenario Flow「${reserved.draftFlow?.name ?? ''}」`
-          : `已采纳提案「${finalProposal.title}」并安全写入 memory.md`,
-        ...(finalProposal.scope.kind === 'project' ? { projectPath: finalProposal.scope.projectPath } : {}),
+        at: nowIso, kind: 'proposal', refId: updated.id,
+        line: `已采纳提案「${updated.title}」并自动创建 Scenario Flow「${reserved.draftFlow?.name ?? ''}」`,
+        ...(updated.scope.kind === 'project' ? { projectPath: updated.scope.projectPath } : {}),
       })
     }
     deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals: deps.proposals.list(DEVICE_HOST_ID) })
     await deps.broadcastDeviceState()
-    return { proposal: finalProposal }
+    return { proposal: updated }
   }
 
   let createdTask: { chatId: string; branch?: string; projectPath: string }

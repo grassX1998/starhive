@@ -21,7 +21,6 @@ import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import {
   runScoutSubtask,
-  selectTopRoiProposals,
   toCreateProposalInput,
   type RunScoutSubtaskInput,
   type ScoutExecutionResult,
@@ -51,7 +50,6 @@ export interface CronSchedulerOptions {
       isManual?: boolean
       homeDir?: string
       brokerRoot?: string
-      adoptedProposals?: readonly HostProposal[]
       signal?: AbortSignal
     },
   ) => Promise<GateCheckResult>
@@ -421,12 +419,9 @@ export class CronScheduler implements HostCronBridge {
     try {
       const targetHostAgent = this.resolveTargetHostAgent(job.botId)
       const gateFn = this.options.gateImpl ?? runCronGate
-      const adoptedProposals =
-        targetHostAgent?.proposals.list(DEVICE_HOST_ID).filter(p => p.adoptedAt !== undefined) ?? []
       const gate = await gateFn(job, {
         isManual: triggerSource === 'manual',
         brokerRoot: this.options.brokerRoot,
-        adoptedProposals,
         ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
         signal: abortCtrl.signal,
       })
@@ -505,10 +500,7 @@ export class CronScheduler implements HostCronBridge {
 
       const createdProposalIds: string[] = []
       if (job.action.mode === 'proposal' && targetHostAgent !== null) {
-        const candidates =
-          job.gate?.sessionReview === true
-            ? selectTopRoiProposals(scoutRes.proposals, 3)
-            : scoutRes.proposals.slice(0, 50)
+        const candidates = scoutRes.proposals.slice(0, 50)
         for (const item of candidates) {
           const proposalInput = toCreateProposalInput(job, scoutRes.scoutChatId, item)
           proposalInput.scope = await resolveProposalScopeForCreation(
