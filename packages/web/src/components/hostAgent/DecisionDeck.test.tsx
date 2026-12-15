@@ -470,15 +470,17 @@ describe('DecisionDeck', () => {
     expect(Array.from(engineSelect.options).map(o => o.textContent)).toContain('Claude')
     expect(Array.from(engineSelect.options).map(o => o.textContent)).not.toContain('claude')
 
-    // 按 N 展开提案驳回说明，默认勾选为临时忽略（dismissPermanently: false），填写原因后按 Enter 提交
+    // 按 N 展开提案驳回说明，默认勾选永久忽略（dismissPermanently: true），填写原因后按 Enter 提交
     fireEvent.keyDown(window, { key: 'n' })
     const reasonInput = screen.getByLabelText(/驳回说明/)
+    const permanentCheck = screen.getByRole('checkbox') as HTMLInputElement
+    expect(permanentCheck.checked).toBe(true)
     fireEvent.change(reasonInput, { target: { value: '下个迭代再做' } })
     fireEvent.keyDown(reasonInput, { key: 'Enter' })
     await waitFor(() => {
       expect(onRejectProposal).toHaveBeenCalledWith('prop-1', {
         reason: '下个迭代再做',
-        dismissPermanently: false,
+        dismissPermanently: true,
       })
       expect(screen.queryByLabelText(/驳回说明/)).toBeNull()
       expect(screen.queryByText('处理中…')).toBeNull()
@@ -496,5 +498,35 @@ describe('DecisionDeck', () => {
     // 按 Esc 收起工作台
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('host-decision-card-stack')).toBeNull()
+  })
+
+  it('append_memory 提案隐藏引擎下拉框并展示确认写入记忆按钮', async () => {
+    const onApproveProposal = vi.fn(async () => true)
+    const memoryProposal: HostProposal = {
+      ...SAMPLE_PROPOSAL,
+      id: 'prop-mem-1',
+      scope: { kind: 'device' },
+      applyAction: 'append_memory',
+      title: '沉淀全局排障经验',
+    }
+    render(
+      <DecisionDeck
+        decisions={[]}
+        proposals={[memoryProposal]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={onApproveProposal}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    expect(screen.getByTestId('proposal-card-prop-mem-1')).toBeTruthy()
+    expect(screen.queryByLabelText('选择提案执行引擎')).toBeNull()
+    const approveBtn = screen.getByRole('button', { name: '确认写入记忆' })
+    fireEvent.click(approveBtn)
+    await waitFor(() => expect(onApproveProposal).toHaveBeenCalledWith('prop-mem-1', {}))
+    expect(screen.getByText(/已采纳提案「沉淀全局排障经验」并写入记忆/)).toBeTruthy()
   })
 })

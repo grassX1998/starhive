@@ -16,6 +16,7 @@ import {
   type BotDefinition,
   type BotFlowsRecord,
   type BotTagsRecord,
+  type CronJob,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
@@ -32,7 +33,8 @@ import {
 } from './legacyCleanup.js'
 
 export interface LegacyCronMigrationOptions {
-  /** 集群内所有活跃（未归档）非 Host Bot，用于跳过已迁出至 Scenario/Starhive Bot 的旧任务。 */
+  resolveBotId?: (job: CronJob) => string
+  /** 集群内活跃（未归档）非 Host Bot，用于跳过已迁出至 Scenario/Starhive Bot 的旧任务。 */
   listActiveNonHostBots?: () => readonly BotDefinition[]
   /** 可选标签表，用于判断 Scenario Bot 领地覆盖。 */
   getTags?: () => BotTagsRecord
@@ -331,10 +333,13 @@ export class ScenarioFlowStore {
         .map(l => l.trim())
         .filter(Boolean)
       const out: ScenarioFlowRunRecord[] = []
+      const seenRunIds = new Set<string>()
       for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
         const parsed = scenarioFlowRunRecordSchema.safeParse(JSON.parse(lines[i]!))
         if (!parsed.success) continue
         if (flowId !== undefined && parsed.data.flowId !== flowId) continue
+        if (seenRunIds.has(parsed.data.runId)) continue
+        seenRunIds.add(parsed.data.runId)
         out.push(parsed.data)
       }
       return out
@@ -344,26 +349,37 @@ export class ScenarioFlowStore {
   }
 
   /**
-   * 幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 自动迁移为单步 Flow：
-   * - 若旧 CronJob 已指定非 Host 的 `botId`（如 Scenario Bot），绝不回填到 `bot:host:<selfDeviceId>`，
-   *   仅在该 Bot 活跃且宿主在本机、且尚无同 ID/同名 Flow 时迁入目标 Bot；
-   * - 若旧 CronJob 归属 Host Bot 但已被活跃 Scenario/Starhive Bot 接管（同 ID 或领地内同名），跳过不再回填；
-   * - 仅迁移尚未存在的 `cron_<job.id>`，保证零数据丢失与重复调用安全。
+   * 一次性幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 迁移至对应 Bot 的 Unified Flow：
+   * - 若 `<brokerRoot>/state/cron/migrated-to-flow.json` 标记已存在，直接跳过（避免已删除 Flow 复活或重复迁移）；
+   * - 按 `options.resolveBotId(job) ?? job.botId ?? bot:host:<selfDeviceId>` 分发至目标 Bot；
+   * - 若目标解析为 `bot:host:<selfDeviceId>` 但已被活跃 Scenario/Starhive Bot 接管（同 ID 或领地内同名），跳过不回填；
+   * - 迁移完成后落盘 `migrated-to-flow.json` 标记文件。
    */
   async migrateLegacyCronJobs(
     selfDeviceId: string,
     options?: LegacyCronMigrationOptions,
-  ): Promise<{ migratedCount: number; flowIds: string[]; skippedSupersededIds: string[] }> {
-    const legacyPath = join(this.deps.brokerRoot, 'state', 'cron', 'jobs.json')
-    if (!existsSync(legacyPath)) return { migratedCount: 0, flowIds: [], skippedSupersededIds: [] }
+  ): Promise<{
+    migratedCount: number
+    flowIds: string[]
+    skippedSupersededIds: string[]
+    alreadyMigrated?: boolean
+  }> {
+    const cronDir = join(this.deps.brokerRoot, 'state', 'cron')
+    const markerPath = join(cronDir, 'migrated-to-flow.json')
+    if (existsSync(markerPath)) {
+      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [], alreadyMigrated: true }
+    }
+    const legacyPath = join(cronDir, 'jobs.json')
+    if (!existsSync(legacyPath)) {
+      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [], alreadyMigrated: false }
+    }
     let rawJobs: unknown[] = []
     try {
       const parsed = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
       rawJobs = Array.isArray(parsed) ? parsed : Array.isArray(parsed.jobs) ? parsed.jobs : []
     } catch {
-      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [] }
+      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [], alreadyMigrated: false }
     }
-    if (rawJobs.length === 0) return { migratedCount: 0, flowIds: [], skippedSupersededIds: [] }
 
     const hostBotId = hostBotIdForDevice(selfDeviceId)
     const activeNonHostBots = (options?.listActiveNonHostBots?.() ?? []).filter(
@@ -371,92 +387,74 @@ export class ScenarioFlowStore {
     )
     const tags = options?.getTags?.()
     const activeIndex = buildActiveBotFlowIndex(activeNonHostBots, botId => this.readRawDefinitions(botId))
-    const activeById = new Map(activeNonHostBots.map(b => [b.id, b]))
 
-    const pendingByBot = new Map<string, ScenarioFlow[]>()
-    const existingByBot = new Map<string, ScenarioFlow[]>()
-    const existingIdsByBot = new Map<string, Set<string>>()
-    const existingNamesByBot = new Map<string, Set<string>>()
-    const getBotTracking = (botId: string) => {
-      let existing = existingByBot.get(botId)
-      if (existing === undefined) {
-        existing = this.readRawDefinitions(botId)
-        existingByBot.set(botId, existing)
-        existingIdsByBot.set(botId, new Set(existing.map(f => f.id)))
-        existingNamesByBot.set(
-          botId,
-          new Set(existing.map(f => normalizeFlowNameForDedupe(f.name)).filter(Boolean)),
-        )
-      }
-      return {
-        existing,
-        ids: existingIdsByBot.get(botId)!,
-        names: existingNamesByBot.get(botId)!,
-      }
+    const grouped = new Map<string, CronJob[]>()
+    for (const raw of rawJobs) {
+      const parsedJob = cronJobSchema.safeParse(raw)
+      if (!parsedJob.success) continue
+      const targetBotId = options?.resolveBotId?.(parsedJob.data) ?? parsedJob.data.botId ?? hostBotId
+      const bucket = grouped.get(targetBotId)
+      if (bucket !== undefined) bucket.push(parsedJob.data)
+      else grouped.set(targetBotId, [parsedJob.data])
     }
 
     const migratedFlowIds: string[] = []
     const skippedSupersededIds: string[] = []
-
-    for (const raw of rawJobs) {
-      const parsedJob = cronJobSchema.safeParse(raw)
-      if (!parsedJob.success) continue
-      const job = parsedJob.data
-      const explicitBotId = job.botId?.trim()
-
-      // 若旧 CronJob 已绑定非 Host Bot，绝不写入 bot:host:<selfDeviceId>
-      if (explicitBotId !== undefined && explicitBotId.length > 0 && explicitBotId !== hostBotId) {
-        const targetBot = activeById.get(explicitBotId)
-        if (targetBot === undefined || targetBot.hostDeviceId !== selfDeviceId) {
-          skippedSupersededIds.push(`cron_${job.id}`)
-          continue
+    const touchedBotIds: string[] = []
+    for (const [botId, jobs] of grouped.entries()) {
+      const existing = this.readRawDefinitions(botId)
+      const existingIds = new Set(existing.map(f => f.id))
+      const existingNames = new Set(
+        existing.map(f => normalizeFlowNameForDedupe(f.name)).filter(Boolean),
+      )
+      const additions: ScenarioFlow[] = []
+      for (const job of jobs) {
+        const mapped = cronJobToScenarioFlow(job, botId, selfDeviceId)
+        if (existingIds.has(mapped.id)) continue
+        if (botId === hostBotId) {
+          const superseded = findSupersedingActiveBotForLegacyHostFlow({
+            flow: mapped,
+            hostDeviceId: selfDeviceId,
+            index: activeIndex,
+            ...(tags !== undefined ? { tags } : {}),
+          })
+          if (superseded !== null) {
+            skippedSupersededIds.push(mapped.id)
+            continue
+          }
+        } else {
+          const normName = normalizeFlowNameForDedupe(mapped.name)
+          if (normName.length > 0 && existingNames.has(normName)) {
+            skippedSupersededIds.push(mapped.id)
+            continue
+          }
+          if (normName.length > 0) existingNames.add(normName)
         }
-        const mapped = cronJobToScenarioFlow(job, targetBot.id, selfDeviceId)
-        const track = getBotTracking(targetBot.id)
-        const normName = normalizeFlowNameForDedupe(mapped.name)
-        if (track.ids.has(mapped.id) || (normName.length > 0 && track.names.has(normName))) {
-          skippedSupersededIds.push(mapped.id)
-          continue
-        }
-        track.ids.add(mapped.id)
-        if (normName.length > 0) track.names.add(normName)
-        const list = pendingByBot.get(targetBot.id) ?? []
-        list.push(mapped)
-        pendingByBot.set(targetBot.id, list)
-        migratedFlowIds.push(mapped.id)
-        continue
+        existingIds.add(mapped.id)
+        additions.push(mapped)
       }
-
-      const mapped = cronJobToScenarioFlow(job, hostBotId, selfDeviceId)
-      const track = getBotTracking(hostBotId)
-      if (track.ids.has(mapped.id)) continue
-      const superseded = findSupersedingActiveBotForLegacyHostFlow({
-        flow: mapped,
-        hostDeviceId: selfDeviceId,
-        index: activeIndex,
-        ...(tags !== undefined ? { tags } : {}),
-      })
-      if (superseded !== null) {
-        skippedSupersededIds.push(mapped.id)
-        continue
-      }
-      track.ids.add(mapped.id)
-      const list = pendingByBot.get(hostBotId) ?? []
-      list.push(mapped)
-      pendingByBot.set(hostBotId, list)
-      migratedFlowIds.push(mapped.id)
-    }
-
-    for (const [botId, additions] of pendingByBot.entries()) {
       if (additions.length === 0) continue
-      const existing = existingByBot.get(botId) ?? this.readRawDefinitions(botId)
       await this.persistDefinitions(botId, [...existing, ...additions])
+      touchedBotIds.push(botId)
+      for (const f of additions) migratedFlowIds.push(f.id)
     }
+
+    mkdirSync(cronDir, { recursive: true, mode: 0o700 })
+    atomicWriteJsonSync(markerPath, {
+      version: 1,
+      migratedAt: new Date(this.now()).toISOString(),
+      selfDeviceId,
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      skippedSupersededIds,
+      botIds: touchedBotIds,
+    })
 
     return {
       migratedCount: migratedFlowIds.length,
       flowIds: migratedFlowIds,
       skippedSupersededIds,
+      alreadyMigrated: false,
     }
   }
 
@@ -485,7 +483,6 @@ export class ScenarioFlowStore {
 
     for (const deviceId of candidateDevices) {
       const hostBotId = hostBotIdForDevice(deviceId)
-      // 跨设备对账时仅处理 NS2 中实际存在记录的 Host Bot，避免在 Root 本地制造多余空目录
       if (deviceId !== input.selfDeviceId) {
         const rawNs2 = this.deps.workspace?.getConfig<unknown>(botFlowsNs2Key(hostBotId))
         if (rawNs2 === undefined) continue

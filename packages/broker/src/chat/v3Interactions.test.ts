@@ -231,12 +231,11 @@ describe('chat.v3 第二批：问题卡', () => {
       }),
     ).rejects.toThrow(/只允许单选/)
 
-    // 校验失败不消费：正确回答仍可生效。
+    // 校验失败不消费：正确回答（即使省略 clientProto）仍可生效。
     await manager.dispatch('chat.answer', {
       chatId,
       requestId: question.requestId,
       answers: { q1: ['a'] },
-      clientProto: 3,
     })
     const res = await waitFor(
       () =>
@@ -645,7 +644,7 @@ describe('chat.v3 第二批：模型目录与 setModel', () => {
 // ---------------------------------------------------------------------------
 
 describe('chat.v3 第二批：运行中 setMode', () => {
-  it('v2 忙时 CHAT_BUSY，v3 允许运行中切换', async () => {
+  it('允许运行中切换模式（无需显式 clientProto）', async () => {
     const root = await newRoot()
     const frames: Frame[] = []
     const manager = makeManager(root, new RealLauncher(createStubAdapter), frames)
@@ -662,11 +661,7 @@ describe('chat.v3 第二批：运行中 setMode', () => {
       'pending approval (running)',
     )
 
-    await expect(
-      manager.dispatch('chat.setMode', { chatId, mode: 'acceptEdits', clientProto: 2 }),
-    ).rejects.toThrow(/空闲/)
-
-    await manager.dispatch('chat.setMode', { chatId, mode: 'acceptEdits', clientProto: 3 })
+    await manager.dispatch('chat.setMode', { chatId, mode: 'acceptEdits' })
     const changed = await waitFor(
       () =>
         frames.find(

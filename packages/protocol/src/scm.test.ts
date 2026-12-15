@@ -5,9 +5,6 @@ import {
   isScmV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
-  projectChatSummaryToV2,
-  projectChatSummaryWithoutScm,
-  projectChatSummaryWithoutTasks,
   scmAccountSummarySchema,
   type ChatSummary,
 } from './index.js'
@@ -88,6 +85,8 @@ describe('scm.v1 protocol schemas & negotiation', () => {
     expect(isScmV1OnlyOp('scm.accountTest')).toBe(true)
     expect(isScmV1OnlyOp('scm.projectGet')).toBe(true)
     expect(isScmV1OnlyOp('scm.projectPut')).toBe(true)
+    expect(isScmV1OnlyOp('scm.nodeDeliveryGet')).toBe(true)
+    expect(isScmV1OnlyOp('scm.nodeDeliveryPut')).toBe(true)
     expect(isScmV1OnlyOp('scm.prCreate')).toBe(true)
     expect(isScmV1OnlyOp('task.refreshRemote')).toBe(true)
     expect(isScmV1OnlyOp('task.failedCheckLog')).toBe(true)
@@ -161,6 +160,8 @@ describe('scm.v1 protocol schemas & negotiation', () => {
           },
         },
       ],
+      ['scm.nodeDeliveryGet', {}],
+      ['scm.nodeDeliveryPut', { deliveryDefaults: { mode: 'prompt' } }],
       [
         'scm.prCreate',
         {
@@ -209,21 +210,5 @@ describe('scm.v1 protocol schemas & negotiation', () => {
         }),
       ).ok,
     ).toBe(true)
-  })
-
-  it('strips remoteStatus in v2, non-tasks, and non-scm ChatSummary projections', () => {
-    const summary = makeChatSummary(true)
-
-    const noScm = projectChatSummaryWithoutScm(summary)
-    expect(noScm).not.toHaveProperty('remoteStatus')
-    expect(noScm.kind).toBe('task')
-
-    const noTasks = projectChatSummaryWithoutTasks(summary)
-    expect(noTasks).not.toHaveProperty('kind')
-    expect(noTasks).not.toHaveProperty('remoteStatus')
-
-    const v2 = projectChatSummaryToV2(summary)
-    expect(v2).not.toHaveProperty('kind')
-    expect(v2).not.toHaveProperty('remoteStatus')
   })
 })

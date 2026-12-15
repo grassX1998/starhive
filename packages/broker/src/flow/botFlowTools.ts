@@ -410,12 +410,52 @@ export async function executeBotFlowTool(
   if (flowId.length === 0) {
     return { ok: false, error: 'flowId is required' }
   }
+  const requestedWait = args.wait === true
   if (isRemoteBot(ctx, target.targetBot)) {
-    const res = (await ctx.dispatchRemoteFlowRpc!(target.targetBot, 'flow.runNow', { flowId })) as {
-      run?: ScenarioFlowRunRecord
-    }
-    return { ok: true, botId: target.targetBotId, run: res?.run }
+    const res = (await ctx.dispatchRemoteFlowRpc!(target.targetBot, 'flow.runNow', {
+      flowId,
+      ...(requestedWait ? { wait: true } : {}),
+    })) as Record<string, unknown>
+    return { ok: true, botId: target.targetBotId, ...res }
   }
-  const run = await ctx.engine.runFlowNow(target.targetBotId, flowId)
-  return { ok: true, botId: target.targetBotId, run }
+  const flow = ctx.store.getFlow(target.targetBotId, flowId)
+  if (flow === undefined) {
+    return { ok: false, error: `未找到 Flow "${flowId}"` }
+  }
+  const hasLongRunningStep = flow.steps.some(
+    step => step.kind === 'dispatch_task' && step.awaitCompletion === true,
+  )
+  if (requestedWait && !hasLongRunningStep) {
+    const run = await ctx.engine.runFlowNow(target.targetBotId, flowId, { forceNotify: false })
+    return { ok: true, botId: target.targetBotId, async: false, run }
+  }
+
+  const started = ctx.engine.startFlowNow(target.targetBotId, flowId, { forceNotify: true })
+  if (!started.accepted) {
+    return {
+      ok: false,
+      accepted: false,
+      async: true,
+      botId: target.targetBotId,
+      runId: started.run.runId,
+      flowId,
+      flowName: started.flowName,
+      status: started.run.status,
+      error: started.run.preflightReason ?? '并发上限冲突，跳过本次触发',
+    }
+  }
+  return {
+    ok: true,
+    accepted: true,
+    async: true,
+    botId: target.targetBotId,
+    ...(requestedWait && hasLongRunningStep ? { waitDowngraded: true } : {}),
+    runId: started.run.runId,
+    flowId,
+    flowName: started.flowName,
+    status: started.run.status,
+    startedAt: started.run.startedAt,
+    willNotifyOnComplete: started.willNotifyOnComplete,
+    message: `Flow「${started.flowName}」已在后台启动（runId=${started.run.runId}），完成后会自动唤醒汇报，请立即回复用户并结束本轮，禁止轮询 list_flow_runs。`,
+  }
 }

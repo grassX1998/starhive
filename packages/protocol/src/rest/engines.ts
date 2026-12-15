@@ -13,8 +13,6 @@ import {
   engineLoginSessionSnapshotSchema,
   engineNameSchema,
   engineStatusMapSchema,
-  projectEngineStatusMapWithoutAuth,
-  projectEngineStatusMapWithoutSystemEngines,
 } from '../engines.js'
 
 /** GET /api/devices/:id/engines。 */
@@ -26,13 +24,6 @@ export const deviceEnginesResponseSchema = z
   .strict()
 
 export type DeviceEnginesResponse = z.infer<typeof deviceEnginesResponseSchema>
-
-/** 未协商 engines.v2 的 Web（REST 以请求头为准）：去掉系统引擎键（A4）。 */
-export function projectDeviceEnginesResponseWithoutSystemEngines(
-  response: DeviceEnginesResponse,
-): DeviceEnginesResponse {
-  return { ...response, engines: projectEngineStatusMapWithoutSystemEngines(response.engines) }
-}
 
 /** PUT /api/devices/:id/engines/policy。 */
 export const enginePolicyUpdateRequestSchema = z.object({ policy: engineInstallPolicySchema }).strict()
@@ -170,14 +161,6 @@ export type DeviceEngineLoginSubmitResponse = z.infer<typeof deviceEngineLoginSu
 export const deviceEngineLoginCancelResponseSchema = okResponseSchema
 
 export type DeviceEngineLoginCancelResponse = z.infer<typeof deviceEngineLoginCancelResponseSchema>
-
-/** 未协商 agentConfig.v3 的 Web GET：去掉每个引擎上的 auth 登录态字段。 */
-export function projectDeviceEnginesResponseWithoutAuth(
-  response: DeviceEnginesResponse,
-): DeviceEnginesResponse {
-  const engines = projectEngineStatusMapWithoutAuth(response.engines)
-  return engines === response.engines ? response : { ...response, engines }
-}
 
 /** GET /api/agent-config/engines/check-updates：检查四引擎官方最新版与当前配置目标版本。 */
 export const engineVersionCheckItemSchema = z

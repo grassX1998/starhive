@@ -448,17 +448,17 @@ describe('bot:starhive cross-bot flow governance & Zero-Hub authorization', () =
     }
   })
 
-  it('exposes Flow tools only when backend.flows is attached and exposes targetBotId only for starhive', () => {
-    expect(buildFlowControlTools({} as HostToolsBackend)).toEqual([])
-
+  it('exposes targetBotId on Flow control tools only when canManageCrossBotFlows returns true', () => {
     const scnTools = buildFlowControlTools({
-      flows: { canManageCrossBotFlows: false, execute: vi.fn() },
+      canManageCrossBotFlows: () => false,
+      executeFlowTool: vi.fn(),
     } as unknown as HostToolsBackend)
     expect(scnTools.map(t => t.name)).toContain('list_flows')
     expect(scnTools.find(t => t.name === 'list_flows')?.inputSchema.properties).not.toHaveProperty('targetBotId')
 
     const starhiveTools = buildFlowControlTools({
-      flows: { canManageCrossBotFlows: true, execute: vi.fn() },
+      canManageCrossBotFlows: () => true,
+      executeFlowTool: vi.fn(),
     } as unknown as HostToolsBackend)
     expect(starhiveTools.find(t => t.name === 'list_flows')?.inputSchema.properties).toHaveProperty('targetBotId')
     expect(starhiveTools.find(t => t.name === 'delete_flow')?.inputSchema.properties).toHaveProperty('targetBotId')

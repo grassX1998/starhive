@@ -1,6 +1,7 @@
 import {
   BUILTIN_HIGH_RISK_PATHS,
   resolveEffectiveDeliveryPolicy,
+  type NodeDeliveryDefaults,
   type ProjectDeliveryMode,
 } from '@starhive/protocol'
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
@@ -11,6 +12,7 @@ import { PROJECT_SCM_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'
 import { Modal } from '../Modal'
+import { NodeDeliveryDefaultsCard } from './NodeDeliveryDefaultsCard'
 
 export interface ProjectScmDrawerProps {
   deviceId: string
@@ -47,7 +49,9 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
   const [worktreeIncludeText, setWorktreeIncludeText] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
   const [ciMonitorEnabled, setCiMonitorEnabled] = useState(true)
-  const [deliveryMode, setDeliveryMode] = useState<ProjectDeliveryMode>('prompt')
+  const [deliveryMode, setDeliveryMode] = useState<ProjectDeliveryMode | 'inherit'>('inherit')
+  const [nodeDeliveryDefaults, setNodeDeliveryDefaults] = useState<NodeDeliveryDefaults | undefined>(undefined)
+  const [nodeDeliveryOpen, setNodeDeliveryOpen] = useState(false)
   const [autoMerge, setAutoMerge] = useState(true)
   const [autoFixCi, setAutoFixCi] = useState(true)
   const [autoFixConflict, setAutoFixConflict] = useState(true)
@@ -102,17 +106,18 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setDefaultTaskMode(projRes.config.defaultTaskMode === 'copy' ? 'copy' : 'inplace')
         setCiMonitorEnabled(projRes.config.ciMonitorEnabled)
         const dd = projRes.config.deliveryDefaults
-        const effective = resolveEffectiveDeliveryPolicy(dd)
-        setDeliveryMode(effective.mode)
-        setAutoMerge(dd?.autoMerge ?? true)
-        setAutoFixCi(dd?.autoFixCi ?? true)
-        setAutoFixConflict(dd?.autoFixConflict ?? true)
-        setHighRiskPathsText(effective.highRiskPaths.join('\n'))
-        setDefaultMergeMethod(dd?.defaultMergeMethod ?? 'squash')
-        setAllowBrokerFallbackMerge(dd?.allowBrokerFallbackMerge !== false)
-        setConflictStrategy(dd?.conflictStrategy ?? 'merge')
-        setMaxCiFixRounds(dd?.maxCiFixRounds ?? 6)
-        setMaxConflictRounds(dd?.maxConflictRounds ?? 5)
+        const nd = projRes.nodeDeliveryDefaults
+        setNodeDeliveryDefaults(nd)
+        setDeliveryMode(dd?.mode ?? 'inherit')
+        setAutoMerge(dd?.autoMerge ?? nd?.autoMerge ?? true)
+        setAutoFixCi(dd?.autoFixCi ?? nd?.autoFixCi ?? true)
+        setAutoFixConflict(dd?.autoFixConflict ?? nd?.autoFixConflict ?? true)
+        setHighRiskPathsText((dd?.highRiskPaths ?? []).join('\n'))
+        setDefaultMergeMethod(dd?.defaultMergeMethod ?? nd?.defaultMergeMethod ?? 'squash')
+        setAllowBrokerFallbackMerge((dd?.allowBrokerFallbackMerge ?? nd?.allowBrokerFallbackMerge) !== false)
+        setConflictStrategy(dd?.conflictStrategy ?? nd?.conflictStrategy ?? 'merge')
+        setMaxCiFixRounds(dd?.maxCiFixRounds ?? nd?.maxCiFixRounds ?? 6)
+        setMaxConflictRounds(dd?.maxConflictRounds ?? nd?.maxConflictRounds ?? 5)
       })
       .catch(failure => {
         if (active) setError(errorText(failure))
@@ -124,6 +129,18 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       active = false
     }
   }, [deviceId, online, projectPath, uiConnection, reloadRev])
+
+  const effectiveDelivery = resolveEffectiveDeliveryPolicy(
+    deliveryMode === 'inherit' ? undefined : { mode: deliveryMode },
+    undefined,
+    nodeDeliveryDefaults,
+  )
+  const effectiveModeLabel =
+    effectiveDelivery.mode === 'autopilot'
+      ? PROJECT_SCM_UI.deliveryModeAutopilot
+      : effectiveDelivery.mode === 'manual'
+        ? PROJECT_SCM_UI.deliveryModeManual
+        : PROJECT_SCM_UI.deliveryModePrompt
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault()
@@ -152,9 +169,8 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       ...(!isGitRepo ? { defaultTaskMode } : {}),
       ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : true,
       deliveryDefaults: {
-        mode: deliveryMode,
-        deliveryPromptEnabled: deliveryMode === 'prompt',
-        ...(deliveryMode === 'autopilot'
+        ...(deliveryMode !== 'inherit' ? { mode: deliveryMode } : {}),
+        ...(effectiveDelivery.mode === 'autopilot'
           ? {
               autoMerge,
               autoFixCi,
@@ -401,7 +417,40 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                     data-testid="project-delivery-section"
                     style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
                   >
-                    <span className="small muted">{PROJECT_SCM_UI.deliverySectionTitle}</span>
+                    <div className="scm-field-row">
+                      <span className="small muted">{PROJECT_SCM_UI.deliverySectionTitle}</span>
+                      <button
+                        type="button"
+                        className="scm-link-btn"
+                        data-testid="toggle-node-delivery-btn"
+                        onClick={() => setNodeDeliveryOpen(v => !v)}
+                      >
+                        {nodeDeliveryOpen ? '收起节点默认' : PROJECT_SCM_UI.nodeDeliveryOpenBtn}
+                      </button>
+                    </div>
+                    <div
+                      className="scm-detect-head"
+                      data-testid="delivery-inheritance-badge"
+                      style={{ flexWrap: 'wrap', gap: 6 }}
+                    >
+                      <span className="scm-badge">
+                        当前生效：{effectiveModeLabel}（来自{PROJECT_SCM_UI.deliverySourceLabel(effectiveDelivery.modeSource)}）
+                      </span>
+                      <span className="small muted" data-testid="delivery-inheritance-chain">
+                        {PROJECT_SCM_UI.deliveryInheritanceChain}
+                      </span>
+                    </div>
+                    {nodeDeliveryOpen ? (
+                      <NodeDeliveryDefaultsCard
+                        deviceId={deviceId}
+                        online={online}
+                        canWrite={canWrite}
+                        uiConnection={uiConnection}
+                        initialDefaults={nodeDeliveryDefaults}
+                        onSaved={next => setNodeDeliveryDefaults(next)}
+                        {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+                      />
+                    ) : null}
                     <div className="scm-field">
                       <span>{PROJECT_SCM_UI.deliveryModeLabel}</span>
                       <div
@@ -411,6 +460,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                       >
                         {(
                           [
+                            ['inherit', PROJECT_SCM_UI.deliveryModeInherit],
                             ['autopilot', PROJECT_SCM_UI.deliveryModeAutopilot],
                             ['prompt', PROJECT_SCM_UI.deliveryModePrompt],
                             ['manual', PROJECT_SCM_UI.deliveryModeManual],
@@ -430,15 +480,15 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                         ))}
                       </div>
                       <span className="small muted">
-                        {deliveryMode === 'autopilot'
+                        {effectiveDelivery.mode === 'autopilot'
                           ? PROJECT_SCM_UI.deliveryModeAutopilotDesc
-                          : deliveryMode === 'manual'
+                          : effectiveDelivery.mode === 'manual'
                             ? PROJECT_SCM_UI.deliveryModeManualDesc
                             : PROJECT_SCM_UI.deliveryModePromptDesc}
                       </span>
                     </div>
 
-                    {deliveryMode === 'autopilot' ? (
+                    {effectiveDelivery.mode === 'autopilot' ? (
                       <div className="scm-autopilot-box" data-testid="delivery-autopilot-options">
                         <label className="scm-check">
                           <input

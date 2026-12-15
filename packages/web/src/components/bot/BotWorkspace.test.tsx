@@ -416,25 +416,22 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       />,
     )
 
-    expect(screen.getByTestId('bot-cron-list-card')).toHaveTextContent('定时任务（1/1）')
+    expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('Unified Flows (1/1)')
 
-    // 开关与立即运行隔离冒泡
-    fireEvent.click(screen.getByRole('switch', { name: '切换定时任务 每日回归巡检' }))
+    // 开关与立即运行通过 Unified Flow 面板转发
+    fireEvent.click(screen.getByRole('switch', { name: '切换 Flow 每日回归巡检' }))
     expect(onToggleCron).toHaveBeenCalledWith('cron-bot-1', false)
-    expect(screen.queryByTestId('host-canvas-cron-detail')).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: '立即运行' }))
     expect(onRunCronNow).toHaveBeenCalledWith('cron-bot-1')
-    expect(screen.queryByTestId('host-canvas-cron-detail')).toBeNull()
 
-    // 点击卡片打开右侧详情视图
-    fireEvent.click(screen.getByTestId('bot-cron-card-cron-bot-1'))
-    expect(screen.getByTestId('host-canvas-cron-detail')).toBeTruthy()
-    expect(screen.getByTestId('cron-detail-prompt')).toHaveTextContent('检查核心回归问题')
+    // 点击详情展开内联步骤链信息
+    fireEvent.click(screen.getByTestId('flow-detail-cron_cron-bot-1'))
+    expect(screen.getByTestId('flow-detail-body-cron_cron-bot-1')).toHaveTextContent('readonly_scout')
 
-    // 点击管理按钮打开配置表单面板
-    fireEvent.click(screen.getByTestId('bot-cron-manage-btn'))
-    expect(screen.getByTestId('bot-canvas-crons')).toBeTruthy()
+    // 点击新建按钮打开 Unified Flow 表单
+    fireEvent.click(screen.getByTestId('flow-new-btn'))
+    expect(screen.getByTestId('flow-create-form')).toBeTruthy()
   })
 
   it('BotWorkspace 在底层 subscribe/summary_updated 返回 device:self 时仍能实时渲染新消息与流式回复', async () => {
@@ -1020,13 +1017,13 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     )
     await waitFor(() => expect(screen.queryByTestId('bot-proposal-modal')).toBeNull())
 
-    // 4. 点击第二条提案并点击「驳回并忽略」 -> 调用 bot.rejectProposal 并关闭弹窗
+    // 4. 点击第二条提案并点击「驳回并永久忽略」 -> 调用 bot.rejectProposal 并关闭弹窗
     fireEvent.click(screen.getByTestId('host-proposal-card-prop-log-2'))
     const modal2 = await screen.findByTestId('bot-proposal-modal')
     fireEvent.change(within(modal2).getByLabelText('补充约束或驳回原因'), {
       target: { value: '审计合规要求保留 90 天' },
     })
-    fireEvent.click(within(modal2).getByRole('button', { name: '驳回并忽略' }))
+    fireEvent.click(within(modal2).getByRole('button', { name: '驳回并永久忽略' }))
     await waitFor(() =>
       expect(rejectProposal).toHaveBeenCalledWith('bot:scn_proxy', {
         proposalId: 'prop-log-2',

@@ -55,13 +55,6 @@ export function isSubtaskSummary(
   return summary?.kind === 'task' && summary.parentTask !== undefined
 }
 
-/** 未协商 subtasks.v1 的对端剥离 ChatSummary 上的 parentTask / subtasks 扩展字段。 */
-export function projectChatSummaryWithoutSubtasks(summary: ChatSummary): ChatSummary {
-  if (summary.parentTask === undefined && summary.subtasks === undefined) return summary
-  const { parentTask: _parentTask, subtasks: _subtasks, ...rest } = summary
-  return rest
-}
-
 /** 无中心防环与限深校验：目标节点/项目不得命中祖先链，且 depth 不得超限。 */
 export function validateSubtaskAncestry(options: {
   parent: TaskRef

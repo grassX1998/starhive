@@ -140,6 +140,8 @@ export function createSupersededHostFlowChecker(input: {
   activeNonHostBots: readonly BotDefinition[]
   listFlows: (botId: string) => readonly ScenarioFlow[]
   tags?: BotTagsRecord
+  loggedKeys?: Set<string>
+  onLog?: (message: string) => void
   onSuperseded?: (bot: BotDefinition, flow: ScenarioFlow, match: LegacyHostFlowSupersedeMatch) => void
 }): (bot: BotDefinition, flow: ScenarioFlow) => boolean {
   const active = input.activeNonHostBots.filter(b => b.archived !== true && b.kind !== 'host')
@@ -154,6 +156,15 @@ export function createSupersededHostFlowChecker(input: {
       ...(input.tags !== undefined ? { tags: input.tags } : {}),
     })
     if (match === null) return false
+    if (input.onLog !== undefined) {
+      const logKey = `${bot.id}::${flow.id}::${match.botId}`
+      if (input.loggedKeys === undefined || !input.loggedKeys.has(logKey)) {
+        input.loggedKeys?.add(logKey)
+        input.onLog(
+          `skipping superseded legacy host flow ${bot.id}/${flow.id} -> ${match.botId}/${match.flowId} (${match.matchKind})`,
+        )
+      }
+    }
     input.onSuperseded?.(bot, flow, match)
     return true
   }

@@ -139,6 +139,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.getProjectTaskDefaults !== undefined
       ? { getProjectTaskDefaults: options.getProjectTaskDefaults }
       : {}),
+    ...(options.getNodeDeliveryDefaults !== undefined
+      ? { getNodeDeliveryDefaults: options.getNodeDeliveryDefaults }
+      : {}),
     ...(options.isProjectScmBound !== undefined
       ? { isProjectScmBound: options.isProjectScmBound }
       : {}),

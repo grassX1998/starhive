@@ -1,6 +1,4 @@
 import {
-  STARHIVE_CROSS_TASK_SKILL,
-  STARHIVE_CROSS_TASK_SKILL_ID,
   SYSTEM_SKILLS,
   isBuiltinSkillEnabledInEffective,
   renderSystemSkillBrief,
@@ -100,32 +98,6 @@ export function enabledSystemSkillsFor(
 
 export interface SystemSkillInstructionOptions {
   includeTaskScoped?: boolean
-  /** 会话级环境变量；存在 STARHIVE_CRON_SCOUT=1 或非空 STARHIVE_SUBTASK_PARENT 时跳过 starhive-cross-task。 */
-  env?: Readonly<Record<string, string | undefined>>
-  /** 显式跳过 starhive-cross-task（如 Cron Scout / Subtask 隐藏 starhive-tasks MCP 时）。 */
-  skipCrossTask?: boolean
-}
-
-/** 判定当前会话是否处于隐藏 starhive-tasks MCP 的 Cron Scout 或 Subtask 上下文。 */
-export function shouldSkipCrossTaskSkill(
-  env?: Readonly<Record<string, string | undefined>>,
-): boolean {
-  if (env === undefined) return false
-  if (env.STARHIVE_CRON_SCOUT === '1') return true
-  return (
-    typeof env.STARHIVE_SUBTASK_PARENT === 'string' &&
-    env.STARHIVE_SUBTASK_PARENT.trim().length > 0
-  )
-}
-
-/** 从已渲染的统一指令中移除 starhive-cross-task 引导段落（用于运行时动态隐藏 starhive-tasks MCP）。 */
-export function stripCrossTaskSkillBrief(instructions: string, engine: ChatEngine): string {
-  const brief = renderSystemSkillBrief(STARHIVE_CROSS_TASK_SKILL, engine).trim()
-  if (brief.length === 0 || !instructions.includes(brief)) return instructions
-  return instructions
-    .replace(brief, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
 }
 
 /** 统一拼接已启用内置 Skills 的插件适配指令引导（默认跳过仅限 Task 会话的内置 Skill）。 */
@@ -136,14 +108,9 @@ export function withSystemSkillInstructions(
   systemSkills: readonly SystemSkillDefinition[] = SYSTEM_SKILLS,
   options?: SystemSkillInstructionOptions,
 ): string {
-  const skipCrossTask = options?.skipCrossTask === true || shouldSkipCrossTaskSkill(options?.env)
   const activeSkills = (
     config === undefined ? systemSkills : enabledSystemSkillsFor(config, engine, systemSkills)
-  ).filter(skill => {
-    if (options?.includeTaskScoped !== true && skill.sessionScope === 'task') return false
-    if (skipCrossTask && skill.id === STARHIVE_CROSS_TASK_SKILL_ID) return false
-    return true
-  })
+  ).filter(skill => options?.includeTaskScoped === true || skill.sessionScope !== 'task')
   const briefs = activeSkills.map(skill => renderSystemSkillBrief(skill, engine))
   return joinInstructions([base, ...briefs])
 }

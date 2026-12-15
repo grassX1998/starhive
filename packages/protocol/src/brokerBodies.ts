@@ -12,7 +12,6 @@ import {
   metricsSchema,
   nonEmptyStringSchema,
   portSchema,
-  projectDeviceToolsWithoutSystemEngines,
   sessionInfoSchema,
   tailnetInfoSchema,
   termClosedReasonSchema,
@@ -28,11 +27,9 @@ import {
 } from './common.js'
 import {
   engineStatusMapSchema,
-  projectEngineStatusMapWithoutAuth,
-  projectEngineStatusMapWithoutSystemEngines,
   type EngineStatusMap,
 } from './engines.js'
-import { hasAgentConfigV3, hasEnginesV2, isBrokerFeature, type BrokerFeature } from './features.js'
+import { isBrokerFeature, type BrokerFeature } from './features.js'
 
 /** 空 ack：broker 对无返回值的 req 回 `{}`。 */
 export const ackBodySchema = emptyObjectSchema
@@ -113,19 +110,11 @@ export function buildBrokerHelloBody(
     os: data.os,
     arch: data.arch,
     ...(data.home === undefined ? {} : { home: data.home }),
-    ...(data.tools === undefined
-      ? {}
-      : {
-          tools: hasEnginesV2(negotiated)
-            ? data.tools
-            : projectDeviceToolsWithoutSystemEngines(data.tools),
-        }),
+    ...(data.tools === undefined ? {} : { tools: data.tools }),
     ...(caps.size === 0 ? {} : { caps: [...caps] }),
     ...(data.tailnet === undefined ? {} : { tailnet: data.tailnet }),
     ...(data.update === undefined ? {} : { update: data.update }),
-    ...(has('engines.v1') && data.engines !== undefined
-      ? { engines: projectEnginesForNegotiated(negotiated, data.engines) }
-      : {}),
+    ...(has('engines.v1') && data.engines !== undefined ? { engines: data.engines } : {}),
     ...(has('mesh.v1') && data.peerPort !== undefined ? { peerPort: data.peerPort } : {}),
     ...(has('mesh.v1') && data.webEnabled !== undefined ? { webEnabled: data.webEnabled } : {}),
     ...(has('mesh.v1') && data.webBind !== undefined ? { webBind: data.webBind } : {}),
@@ -141,20 +130,6 @@ export interface BrokerHeartbeatData {
   engines?: EngineStatusMap
 }
 
-/**
- * 按协商结果裁剪引擎状态：
- * - 未协商 `engines.v2` 时去掉系统引擎键（A4）；
- * - 未协商 `agentConfig.v3` 时去掉 `auth` 登录态字段（兼容旧解析器）。
- * hello / heartbeat / `engines.status` 共用。
- */
-export function projectEnginesForNegotiated(
-  negotiated: readonly string[],
-  engines: EngineStatusMap,
-): EngineStatusMap {
-  const byEngine = hasEnginesV2(negotiated) ? engines : projectEngineStatusMapWithoutSystemEngines(engines)
-  return hasAgentConfigV3(negotiated) ? byEngine : projectEngineStatusMapWithoutAuth(byEngine)
-}
-
 /** 按协商结果构造 heartbeat body；未协商 engines.v1 时保持旧形状。 */
 export function buildBrokerHeartbeatBody(
   negotiated: readonly string[],
@@ -163,9 +138,7 @@ export function buildBrokerHeartbeatBody(
   const reportEngines = negotiated.includes('engines.v1')
   const body: BrokerHeartbeatBody = {
     metrics: data.metrics,
-    ...(reportEngines && data.engines !== undefined
-      ? { engines: projectEnginesForNegotiated(negotiated, data.engines) }
-      : {}),
+    ...(reportEngines && data.engines !== undefined ? { engines: data.engines } : {}),
   }
   return heartbeatBodySchema.parse(body)
 }

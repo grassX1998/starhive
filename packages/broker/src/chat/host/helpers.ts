@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises'
+import { mkdir, stat } from 'node:fs/promises'
 
 import { MAX_CHAT_TEXT_CHARS, type ChatMessage, type ChatQuestion } from '@starhive/protocol'
 
@@ -88,6 +88,91 @@ export function summarizeQuestionAnswers(
   return parts.join('; ').slice(0, MAX_CHAT_TEXT_CHARS)
 }
 
+/** 工作目录不存在或非目录时抛出的启动错误：归类为 engine 且禁止被动重连自动重试。 */
+export class MissingCwdStartError extends Error {
+  readonly kind = 'engine' as const
+  readonly nonRetryable = true as const
+  readonly cwd: string
+
+  constructor(cwd: string, reason = '工作目录不存在或已被删除') {
+    super(`${reason}：${cwd}`)
+    this.name = 'MissingCwdStartError'
+    this.cwd = cwd
+  }
+}
+
+export function isNonRetryableStartError(error: unknown): boolean {
+  return (error as { nonRetryable?: unknown } | null)?.nonRetryable === true
+}
+
+/** 校验工作目录是否存在且为目录。 */
+export async function isDirectoryExisting(dirPath: string): Promise<boolean> {
+  try {
+    return (await stat(dirPath)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export interface AdapterStartFailureState {
+  runtimeFingerprint: string
+  errorSignature: string
+  nonRetryable: boolean
+}
+
+/** 计算与引擎启动相关的 runtime 特征指纹，用于判断被动重连推送是否重复同一配置。 */
+export function runtimeStartFingerprint(runtime: EngineRuntime): string {
+  return JSON.stringify([
+    runtime.engine,
+    runtime.version,
+    runtime.binPath,
+    runtime.configDir,
+    runtime.configRev,
+    runtime.authMode ?? '',
+    runtime.providerId ?? '',
+    runtime.providerBaseUrl ?? '',
+    runtime.providerProxyMode ?? '',
+    runtime.providerProxyUrl ?? '',
+    runtime.model ?? '',
+  ])
+}
+
+/** 判断被动 runtime 推送是否应跳过自动启动（先前已因不可自动重试错误或相同 runtime 失败）。 */
+export function shouldSkipPassiveAdapterStart(
+  failure: AdapterStartFailureState | null,
+  runtime: EngineRuntime,
+): boolean {
+  if (failure === null) return false
+  if (failure.nonRetryable) return true
+  return failure.runtimeFingerprint === runtimeStartFingerprint(runtime)
+}
+
+/** 归类适配器启动失败并判定是否与上次连续失败签名重复。 */
+export function evaluateAdapterStartFailure(
+  prev: AdapterStartFailureState | null,
+  runtime: EngineRuntime,
+  error: unknown,
+): {
+  next: AdapterStartFailureState
+  kind: 'auth' | 'network' | 'engine'
+  message: string
+  duplicate: boolean
+} {
+  const kind = startErrorKind(error)
+  const message = `引擎启动失败：${error instanceof Error ? error.message : String(error ?? '')}`
+  const errorSignature = `${kind}\0${message}`
+  return {
+    next: {
+      runtimeFingerprint: runtimeStartFingerprint(runtime),
+      errorSignature,
+      nonRetryable: isNonRetryableStartError(error),
+    },
+    kind,
+    message,
+    duplicate: prev?.errorSignature === errorSignature,
+  }
+}
+
 /** 准备 adapter.start() 所需目录（planDir / opencode familyDir）与启动参数。 */
 export async function prepareAdapterStartOptions(params: {
   root: string
@@ -99,6 +184,15 @@ export async function prepareAdapterStartOptions(params: {
   persistMetaInBarrier: () => Promise<void>
 }): Promise<EngineStartOptions> {
   const { root, meta, state, runtime, signal, host, persistMetaInBarrier } = params
+  let cwdStat: Awaited<ReturnType<typeof stat>>
+  try {
+    cwdStat = await stat(meta.cwd)
+  } catch {
+    throw new MissingCwdStartError(meta.cwd)
+  }
+  if (!cwdStat.isDirectory()) {
+    throw new MissingCwdStartError(meta.cwd, '工作目录不是有效目录')
+  }
   let familyDir: string | undefined
   if (meta.engine === 'opencode') {
     const familyRoot = meta.familyRoot ?? meta.chatId
