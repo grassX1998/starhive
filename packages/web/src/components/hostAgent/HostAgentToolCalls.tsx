@@ -5,7 +5,9 @@ import {
   type TaskTriggerAction,
   type TaskTriggerCondition,
   type TaskTriggerRecord,
+  type TaskTriggerRunRecord,
   type TaskTriggerStatus,
+  type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
@@ -17,10 +19,13 @@ import { isSendMessageToolName } from '../chat/sendMessageTool'
 import styles from './HostAgentView.module.css'
 import type { NormalizedHostTool } from './HostToolWorkBlock'
 import { TaskTriggerCard, type TaskTriggerCardSnapshot } from './TaskTriggerCard'
+import { buildLatestTriggerRunMap } from './taskTriggerFormat'
 
 export interface HostAgentTriggerContext {
   readonly triggers: readonly TaskTriggerRecord[]
+  readonly recentRuns?: readonly TaskTriggerRunRecord[]
   readonly taskTitles?: Readonly<Record<string, string>>
+  readonly taskMeta?: Readonly<Record<string, TaskTriggerTaskMeta>>
   readonly disabled?: boolean
   readonly onCancelTrigger?: (triggerId: string) => Promise<boolean>
   readonly onOpenTask?: (chatId: string, deviceId?: string) => void
@@ -211,6 +216,7 @@ export function HostAgentDelegationCards({
     triggerContext !== undefined && triggerContext.triggers.length > 0
       ? new Map(triggerContext.triggers.map(item => [item.id, item]))
       : null
+  const latestRunByTriggerId = buildLatestTriggerRunMap(triggerContext?.recentRuns)
   return (
     <div className={styles.delegationStack}>
       {tools.map(tool => {
@@ -218,12 +224,15 @@ export function HostAgentDelegationCards({
         if (isTaskTriggerToolName(item.name)) {
           const parsed = parseUpsertTriggerTool(tool)
           const liveTrigger = triggerById?.get(parsed.triggerId)
+          const latestRun = latestRunByTriggerId.get(parsed.triggerId)
           return (
             <TaskTriggerCard
               key={item.id}
               variant="inline"
               {...(liveTrigger !== undefined ? { trigger: liveTrigger } : { snapshot: parsed.snapshot })}
+              {...(latestRun !== undefined ? { recentRun: latestRun } : {})}
               {...(triggerContext?.taskTitles !== undefined ? { taskTitles: triggerContext.taskTitles } : {})}
+              {...(triggerContext?.taskMeta !== undefined ? { taskMeta: triggerContext.taskMeta } : {})}
               disabled={triggerContext?.disabled ?? false}
               {...(triggerContext?.onCancelTrigger !== undefined ? { onCancel: triggerContext.onCancelTrigger } : {})}
               {...(triggerContext?.onOpenTask !== undefined ? { onOpenTask: triggerContext.onOpenTask } : {})}

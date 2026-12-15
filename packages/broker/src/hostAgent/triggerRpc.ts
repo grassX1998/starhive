@@ -1,3 +1,5 @@
+import path from 'node:path'
+
 import type {
   HostAgentScope,
   HostAgentTriggersCancelResponse,
@@ -6,9 +8,10 @@ import type {
   TaskTriggerRecord,
   TaskTriggerRunRecord,
   TaskTriggerStatus,
+  TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 
-import { readChatMeta } from '../chat/log.js'
+import { readChatMeta, type ChatMeta } from '../chat/log.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 import { taskProjectOf } from './taskBridgeHelpers.js'
@@ -68,12 +71,23 @@ function collectLocalChatIds(record: TaskTriggerRecord, selfDeviceId?: string): 
   return [...ids]
 }
 
+async function loadChatMetaCached(
+  brokerRoot: string,
+  chatId: string,
+  metaCache: Map<string, ChatMeta | null>,
+): Promise<ChatMeta | null> {
+  if (metaCache.has(chatId)) return metaCache.get(chatId) ?? null
+  const meta = await readChatMeta(brokerRoot, chatId).catch(() => null)
+  metaCache.set(chatId, meta)
+  return meta
+}
+
 async function isTriggerInProjectScope(
   record: TaskTriggerRecord,
   projectPath: string,
   brokerRoot: string,
   selfDeviceId: string | undefined,
-  projectCache: Map<string, string | null>,
+  metaCache: Map<string, ChatMeta | null>,
 ): Promise<boolean> {
   if (record.then.kind === 'create_task') {
     return normalizeProjectPath(record.then.projectPath) === projectPath
@@ -81,12 +95,8 @@ async function isTriggerInProjectScope(
   const chatIds = collectLocalChatIds(record, selfDeviceId)
   if (chatIds.length === 0) return false
   for (const chatId of chatIds) {
-    let resolved = projectCache.get(chatId)
-    if (resolved === undefined) {
-      const meta = await readChatMeta(brokerRoot, chatId).catch(() => null)
-      resolved = meta !== null ? normalizeProjectPath(taskProjectOf(meta)) : null
-      projectCache.set(chatId, resolved)
-    }
+    const meta = await loadChatMetaCached(brokerRoot, chatId, metaCache)
+    const resolved = meta !== null ? normalizeProjectPath(taskProjectOf(meta)) : null
     if (resolved === projectPath) return true
   }
   return false
@@ -97,14 +107,42 @@ async function filterTriggersForScope(
   scope: HostAgentScope,
   brokerRoot: string,
   selfDeviceId: string | undefined,
-  projectCache: Map<string, string | null>,
+  metaCache: Map<string, ChatMeta | null>,
 ): Promise<TaskTriggerRecord[]> {
   if (scope.kind === 'device') return [...items]
   const targetProject = normalizeProjectPath(scope.projectPath)
   const out: TaskTriggerRecord[] = []
   for (const item of items) {
-    if (await isTriggerInProjectScope(item, targetProject, brokerRoot, selfDeviceId, projectCache)) {
+    if (await isTriggerInProjectScope(item, targetProject, brokerRoot, selfDeviceId, metaCache)) {
       out.push(item)
+    }
+  }
+  return out
+}
+
+async function buildTaskMetaMap(
+  triggers: readonly TaskTriggerRecord[],
+  brokerRoot: string,
+  selfDeviceId: string | undefined,
+  metaCache: Map<string, ChatMeta | null>,
+): Promise<Record<string, TaskTriggerTaskMeta>> {
+  const out: Record<string, TaskTriggerTaskMeta> = {}
+  const chatIds = new Set<string>()
+  for (const item of triggers) {
+    for (const id of collectLocalChatIds(item, selfDeviceId)) {
+      chatIds.add(id)
+    }
+  }
+  for (const chatId of chatIds) {
+    const meta = await loadChatMetaCached(brokerRoot, chatId, metaCache)
+    const title = meta?.title?.trim()
+    if (meta === null || title === undefined || title.length === 0) continue
+    const projectRaw = taskProjectOf(meta)
+    const projectName = projectRaw.length > 0 ? path.basename(projectRaw.replace(/[\\/]+$/, '')) : ''
+    out[chatId] = {
+      title: title.slice(0, 200),
+      ...(projectName.length > 0 ? { projectName: projectName.slice(0, 128) } : {}),
+      ...(meta.archived === true ? { archived: true } : {}),
     }
   }
   return out
@@ -144,13 +182,13 @@ export async function listScopedTriggers(
     ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
     ...(input.category !== undefined ? { category: input.category } : {}),
   })
-  const projectCache = new Map<string, string | null>()
+  const metaCache = new Map<string, ChatMeta | null>()
   const scoped = await filterTriggersForScope(
     candidates,
     scope,
     deps.brokerRoot,
     deps.selfDeviceId,
-    projectCache,
+    metaCache,
   )
   const triggers = scoped.slice(0, limit)
 
@@ -163,7 +201,7 @@ export async function listScopedTriggers(
               scope,
               deps.brokerRoot,
               deps.selfDeviceId,
-              projectCache,
+              metaCache,
             )
           ).map(t => t.id),
         )
@@ -176,7 +214,12 @@ export async function listScopedTriggers(
     input,
     restrictRuns,
   ).slice(0, limit)
-  return { triggers, recentRuns }
+  const taskMeta = await buildTaskMetaMap(triggers, deps.brokerRoot, deps.selfDeviceId, metaCache)
+  return {
+    triggers,
+    recentRuns,
+    ...(Object.keys(taskMeta).length > 0 ? { taskMeta } : {}),
+  }
 }
 
 export async function cancelScopedTriggers(
@@ -196,7 +239,7 @@ export async function cancelScopedTriggers(
     )
   }
 
-  const projectCache = new Map<string, string | null>()
+  const metaCache = new Map<string, ChatMeta | null>()
   if (input.triggerId !== undefined) {
     const existing = deps.triggers.store.get(input.triggerId)
     if (existing === null) return { cancelledIds: [] }
@@ -216,7 +259,7 @@ export async function cancelScopedTriggers(
         targetProject,
         deps.brokerRoot,
         deps.selfDeviceId,
-        projectCache,
+        metaCache,
       )
       if (!inScope) {
         throw new BrokerRequestError('UNAUTHORIZED', '权限拒绝：不允许跨项目作用域取消其他触发器')
@@ -250,7 +293,7 @@ export async function cancelScopedTriggers(
     scope,
     deps.brokerRoot,
     deps.selfDeviceId,
-    projectCache,
+    metaCache,
   )
   const cancelledIds: string[] = []
   for (const item of allowed) {

@@ -360,10 +360,13 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     footer={
                       <TaskTriggerPanelCard
                         triggers={state.triggers}
+                        recentRuns={state.triggerRecentRuns}
                         taskTitles={triggerTaskTitles}
+                        taskMeta={state.triggerTaskMeta}
                         disabled={actionDisabled}
                         testId="host-triggers-section"
                         onCancel={state.cancelTrigger}
+                        onCancelBatch={state.cancelTriggersBatch}
                         onOpenTask={handleOpenTriggerTask}
                       />
                     }

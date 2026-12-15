@@ -200,8 +200,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const triggerContext = useMemo<HostAgentTriggerContext>(() => {
     const activeTasks = state.board?.activeTasks ?? []
     return {
-      triggers: state.triggers, taskTitles: buildTriggerTaskTitleMap(activeTasks),
-      disabled: actionDisabled, onCancelTrigger: state.cancelTrigger,
+      triggers: state.triggers,
+      recentRuns: state.triggerRecentRuns,
+      taskTitles: buildTriggerTaskTitleMap(activeTasks),
+      taskMeta: state.triggerTaskMeta,
+      disabled: actionDisabled,
+      onCancelTrigger: state.cancelTrigger,
       onOpenTask: (chatId, targetDeviceId) => {
         const digest = activeTasks.find(t => t.chatId === chatId)
         if (digest !== undefined) {
@@ -212,7 +216,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
         props.onToast('该目标任务已归档或不在当前活跃列表中')
       },
     }
-  }, [state.board, state.triggers, state.cancelTrigger, actionDisabled, props.onInspectTask, props.onOpenTask, props.onToast])
+  }, [state.board, state.triggers, state.triggerRecentRuns, state.triggerTaskMeta, state.cancelTrigger, actionDisabled, props.onInspectTask, props.onOpenTask, props.onToast])
   const pendingProposals = useMemo(() => {
     const all = state.proposals.filter(item => item.status === 'pending')
     if (!props.focusedProjectPath) return all

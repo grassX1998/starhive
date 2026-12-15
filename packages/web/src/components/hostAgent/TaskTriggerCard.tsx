@@ -1,23 +1,30 @@
 import type {
   TaskTriggerAction,
   TaskTriggerCondition,
+  TaskTriggerEvent,
   TaskTriggerRecord,
+  TaskTriggerRunRecord,
   TaskTriggerStatus,
+  TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 import { useEffect, useState, type ReactNode } from 'react'
 
-import { Icon, type IconName } from '../../icons'
+import { Icon } from '../../icons'
 import {
   TRIGGER_CONDITION_KIND_LABELS,
+  TRIGGER_EVENT_LABELS,
   TRIGGER_STATUS_META,
   describeTriggerAction,
+  formatTriggerCategoryLabel,
+  formatTriggerClock,
   formatTriggerCountdown,
   formatTriggerEvents,
   formatTriggerTime,
   getBarrierProgress,
+  isSystemTriggerCategory,
   isTriggerActiveStatus,
   isTriggerCancellableStatus,
-  resolveTriggerTaskLabel,
+  resolveTriggerTaskInfo,
   type TriggerStatusTone,
 } from './taskTriggerFormat'
 import styles from './TaskTriggerCard.module.css'
@@ -42,10 +49,14 @@ export interface TaskTriggerCardProps {
   trigger?: TaskTriggerRecord
   /** 实时记录缺失时的静态快照回落。 */
   snapshot?: TaskTriggerCardSnapshot
-  /** 渲染形态：`panel` 右侧工作区面板卡片；`inline` 对话流内联紧凑卡片。 */
+  /** 关联最新一次执行记录（用于展示触发结果摘要）。 */
+  recentRun?: TaskTriggerRunRecord
+  /** 渲染形态：`panel` 右侧工作区扁平列表条目；`inline` 对话流/抽屉独立内联卡片。 */
   variant?: 'panel' | 'inline'
-  /** 可选任务标题映射（chatId -> title），用于替代原始短 ID。 */
+  /** 可选任务标题映射（chatId -> title），用于兜底替代原始短 ID。 */
   taskTitles?: Readonly<Record<string, string>>
+  /** 后端补齐的任务元数据字典（优先于 taskTitles，含项目短名与归档态）。 */
+  taskMeta?: Readonly<Record<string, TaskTriggerTaskMeta>>
   /** 可选外部当前时间戳（ms），主要用于单测确定性校验倒计时。 */
   nowMs?: number
   disabled?: boolean
@@ -64,25 +75,24 @@ const TONE_CLASS: Readonly<Record<TriggerStatusTone, string>> = {
   muted: styles.toneMuted!,
 }
 
-function conditionIconName(kind: TaskTriggerCondition['kind']): IconName {
-  switch (kind) {
-    case 'timer':
-      return 'clock'
-    case 'task_barrier':
-      return 'layers'
-    case 'node_version':
-      return 'server'
-    default:
-      return 'git'
-  }
+const INLINE_ACCENT_CLASS: Readonly<Record<TriggerStatusTone, string>> = {
+  waiting: styles.inlineWaiting!,
+  delayed: styles.inlineDelayed!,
+  running: styles.inlineRunning!,
+  ok: styles.inlineOk!,
+  err: styles.inlineErr!,
+  warn: styles.inlineWarn!,
+  muted: styles.inlineMuted!,
 }
 
 export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
   const {
     trigger,
     snapshot,
+    recentRun,
     variant = 'panel',
     taskTitles,
+    taskMeta,
     nowMs: controlledNowMs,
     disabled = false,
     defaultExpanded = false,
@@ -103,10 +113,14 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
   const effectiveExpiresAt = trigger?.expiresAt ?? snapshot?.expiresAt
   const effectiveDelayedUntil = trigger?.delayedUntil
   const statusMeta = TRIGGER_STATUS_META[effectiveStatus]
+  const isSystem = isSystemTriggerCategory(trigger?.category)
+
   const needsLiveTicker =
     controlledNowMs === undefined &&
     isTriggerActiveStatus(effectiveStatus) &&
-    (effectiveWhen?.kind === 'timer' || effectiveDelayedUntil !== undefined || effectiveExpiresAt !== undefined)
+    (effectiveWhen?.kind === 'timer' ||
+      effectiveDelayedUntil !== undefined ||
+      effectiveExpiresAt !== undefined)
 
   useEffect(() => {
     if (!needsLiveTicker) return
@@ -147,65 +161,113 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
   }
 
   const renderTaskRef = (chatId: string, deviceId?: string): ReactNode => {
-    const label = resolveTriggerTaskLabel(chatId, taskTitles)
+    const info = resolveTriggerTaskInfo(chatId, taskTitles, taskMeta)
+    if (info.archived) {
+      return (
+        <span
+          className={styles.taskArchived}
+          title={`已归档任务：${info.label} (${chatId})`}
+          data-testid={`trigger-task-archived-${chatId}`}
+        >
+          <span className={styles.taskArchivedName}>{info.label}</span>
+          <span className={styles.archivedPill}>已归档</span>
+        </span>
+      )
+    }
     if (onOpenTask === undefined) {
-      return <span className={styles.capsuleStrong} title={chatId}>{label}</span>
+      return (
+        <span className={styles.taskStatic} title={`${info.label} (${chatId})`}>
+          {info.label}
+        </span>
+      )
     }
     return (
       <button
         type="button"
         className={styles.taskLink}
-        title={`打开任务 ${label} (${chatId})`}
+        title={`打开任务 ${info.label} (${chatId})`}
         data-testid={`trigger-task-link-${chatId}`}
         onClick={e => {
           e.stopPropagation()
           onOpenTask(chatId, deviceId)
         }}
       >
-        {label}
+        {info.label}
       </button>
     )
   }
 
-  const renderWhenCapsule = (when: TaskTriggerCondition): ReactNode => {
-    const iconName = conditionIconName(when.kind)
+  const renderEventChips = (events: readonly TaskTriggerEvent[]): ReactNode => {
+    const labels = events.map(ev => TRIGGER_EVENT_LABELS[ev] ?? ev)
+    if (labels.length <= 2) {
+      return labels.map(label => (
+        <span key={label} className={styles.eventChip}>
+          {label}
+        </span>
+      ))
+    }
+    const head = labels.slice(0, 2)
+    const rest = labels.slice(2)
+    return (
+      <>
+        {head.map(label => (
+          <span key={label} className={styles.eventChip}>
+            {label}
+          </span>
+        ))}
+        <span className={styles.eventMore} title={`其余监听事件：${rest.join(' / ')}`}>
+          +{rest.length}
+        </span>
+      </>
+    )
+  }
+
+  const renderWhenRow = (when: TaskTriggerCondition): ReactNode => {
     if (when.kind === 'task_event') {
       return (
-        <div className={`${styles.capsule} ${styles.capsuleWhen}`} data-testid="trigger-when-capsule">
-          <span className={styles.capsuleRole}>WHEN</span>
-          <Icon name={iconName} className={styles.capsuleIcon} />
-          {renderTaskRef(when.target.chatId, when.target.deviceId)}
-          <span className={styles.eventChip}>{formatTriggerEvents(when.on)}</span>
-          {when.afterDelaySeconds !== undefined && when.afterDelaySeconds > 0 ? (
-            <span className={styles.capsuleMuted}>+{when.afterDelaySeconds}s</span>
-          ) : null}
+        <div className={styles.flowLine} data-testid="trigger-when-capsule">
+          <span className={styles.flowLead}>当</span>
+          <div className={styles.flowContent}>
+            {renderTaskRef(when.target.chatId, when.target.deviceId)}
+            {renderEventChips(when.on)}
+            {when.afterDelaySeconds !== undefined && when.afterDelaySeconds > 0 ? (
+              <span className={styles.timeMuted}>+{when.afterDelaySeconds}s</span>
+            ) : null}
+          </div>
         </div>
       )
     }
 
     if (when.kind === 'task_barrier') {
-      const progress = getBarrierProgress(when, taskTitles)
-      const pct = progress.totalCount > 0 ? Math.min(100, Math.round((progress.satisfiedCount / progress.totalCount) * 100)) : 0
-      const done = progress.mode === 'any' ? progress.satisfiedCount > 0 : progress.satisfiedCount >= progress.totalCount
+      const progress = getBarrierProgress(when, taskTitles, taskMeta)
+      const pct =
+        progress.totalCount > 0
+          ? Math.min(100, Math.round((progress.satisfiedCount / progress.totalCount) * 100))
+          : 0
+      const done =
+        progress.mode === 'any'
+          ? progress.satisfiedCount > 0
+          : progress.satisfiedCount >= progress.totalCount
       return (
-        <div className={`${styles.capsule} ${styles.capsuleWhen}`} data-testid="trigger-when-capsule">
-          <span className={styles.capsuleRole}>WHEN</span>
-          <Icon name={iconName} className={styles.capsuleIcon} />
-          <span className={styles.capsuleStrong}>
-            {progress.mode === 'any' ? '任一汇聚' : '全部汇聚'}
-          </span>
-          <span className={styles.barrierProgress} data-testid="trigger-barrier-progress">
-            <span className={styles.barrierTrack}>
-              <span
-                className={`${styles.barrierFill}${done ? ` ${styles.barrierFillDone}` : ''}`}
-                style={{ width: `${pct}%` }}
-              />
+        <div className={styles.flowLine} data-testid="trigger-when-capsule">
+          <span className={styles.flowLead}>当</span>
+          <div className={styles.flowContent}>
+            <span className={styles.verbText}>
+              {progress.mode === 'any' ? '任一达成' : '全部达成'}
             </span>
-            <span className={styles.barrierRatio}>
-              {progress.satisfiedCount}/{progress.totalCount}
+            <span className={styles.barrierProgress} data-testid="trigger-barrier-progress">
+              <span className={styles.barrierTrack}>
+                <span
+                  className={`${styles.barrierFill}${done ? ` ${styles.barrierFillDone}` : ''}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </span>
+              <span className={styles.barrierRatio}>
+                {progress.satisfiedCount}/{progress.totalCount}
+              </span>
             </span>
-          </span>
-          <span className={styles.eventChip}>{formatTriggerEvents(when.on)}</span>
+            {renderEventChips(when.on)}
+          </div>
         </div>
       )
     }
@@ -213,53 +275,94 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
     if (when.kind === 'timer') {
       const countdown = formatTriggerCountdown(when.fireAt, nowMs)
       return (
-        <div className={`${styles.capsule} ${styles.capsuleWhen}`} data-testid="trigger-when-capsule">
-          <span className={styles.capsuleRole}>WHEN</span>
-          <Icon name={iconName} className={styles.capsuleIcon} />
-          <span className={styles.capsuleStrong} data-testid="trigger-timer-countdown">
-            {countdown}
-          </span>
-          <span className={styles.capsuleMuted}>{formatTriggerTime(when.fireAt)}</span>
+        <div className={styles.flowLine} data-testid="trigger-when-capsule">
+          <span className={styles.flowLead}>当</span>
+          <div className={styles.flowContent}>
+            <span className={styles.timerNum} data-testid="trigger-timer-countdown">
+              {countdown}
+            </span>
+            <span className={styles.timeMuted}>（{formatTriggerClock(when.fireAt)} 触发）</span>
+          </div>
         </div>
       )
     }
 
     return (
-      <div className={`${styles.capsule} ${styles.capsuleWhen}`} data-testid="trigger-when-capsule">
-        <span className={styles.capsuleRole}>WHEN</span>
-        <Icon name={iconName} className={styles.capsuleIcon} />
-        <span className={styles.capsuleText}>
-          节点升级 {when.baselineVersion}
-          {when.expectedMinVersion ? ` → ≥${when.expectedMinVersion}` : ''}
-        </span>
-      </div>
-    )
-  }
-
-  const renderThenCapsule = (then: TaskTriggerAction): ReactNode => {
-    const desc = describeTriggerAction(then, taskTitles)
-    return (
-      <div className={`${styles.capsule} ${styles.capsuleThen}`} data-testid="trigger-then-capsule">
-        <span className={styles.capsuleRole}>THEN</span>
-        <span className={styles.eventChip}>{desc.kindLabel}</span>
-        {desc.targetChatId !== undefined ? (
-          renderTaskRef(desc.targetChatId, desc.targetDeviceId)
-        ) : (
-          <span className={`${styles.capsuleText} ${styles.capsuleStrong}`} title={desc.targetLabel}>
-            {desc.targetLabel}
+      <div className={styles.flowLine} data-testid="trigger-when-capsule">
+        <span className={styles.flowLead}>当</span>
+        <div className={styles.flowContent}>
+          <span className={styles.verbText}>节点升级</span>
+          <span className={styles.timeMuted}>
+            {when.baselineVersion}
+            {when.expectedMinVersion ? ` → ≥${when.expectedMinVersion}` : ''}
           </span>
-        )}
+        </div>
       </div>
     )
   }
 
-  const actionDesc = effectiveThen ? describeTriggerAction(effectiveThen, taskTitles) : null
+  const renderThenRow = (then: TaskTriggerAction): ReactNode => {
+    const desc = describeTriggerAction(then, taskTitles, taskMeta)
+    return (
+      <>
+        <div className={styles.flowLine} data-testid="trigger-then-capsule">
+          <span className={styles.flowLead}>↳</span>
+          <div className={styles.flowContent}>
+            <span className={styles.verbText}>{desc.verbLabel}</span>
+            {desc.targetChatId !== undefined ? (
+              renderTaskRef(desc.targetChatId, desc.targetDeviceId)
+            ) : then.kind === 'create_task' ? (
+              <>
+                <span className={styles.targetTitle} title={desc.targetLabel}>
+                  「{desc.targetLabel}」
+                </span>
+                {desc.projectName !== undefined ? (
+                  <span className={styles.projTag}>{desc.projectName}</span>
+                ) : null}
+              </>
+            ) : null}
+          </div>
+        </div>
+        {desc.snippet !== undefined ? (
+          <div className={styles.actionSnippet} title={desc.snippet} data-testid="trigger-action-snippet">
+            “{desc.snippet}”
+          </div>
+        ) : null}
+      </>
+    )
+  }
+
+  const actionDesc = effectiveThen ? describeTriggerAction(effectiveThen, taskTitles, taskMeta) : null
   const barrierProgress =
-    effectiveWhen?.kind === 'task_barrier' ? getBarrierProgress(effectiveWhen, taskTitles) : null
+    effectiveWhen?.kind === 'task_barrier'
+      ? getBarrierProgress(effectiveWhen, taskTitles, taskMeta)
+      : null
+
+  // 底栏精炼核心状态信息（只展示最重要 1 条，避免窄栏折行杂乱）
+  let footToneClass = ''
+  let footText = ''
+  let footTestId: string | undefined
+  if (effectiveStatus === 'delayed' && effectiveDelayedUntil !== undefined) {
+    footText = `延迟 ${formatTriggerCountdown(effectiveDelayedUntil, nowMs)}`
+    footTestId = 'trigger-delayed-countdown'
+  } else if (effectiveStatus === 'failed' && trigger?.lastError !== undefined) {
+    footToneClass = styles.footErr!
+    footText = `失败：${trigger.lastError}`
+  } else if (effectiveStatus === 'fired' && recentRun !== undefined) {
+    footToneClass = styles.footOk!
+    footText = `${formatTriggerTime(recentRun.at)} · ${recentRun.summary}`
+  } else if (effectiveStatus === 'fired' && trigger?.firedAt !== undefined) {
+    footToneClass = styles.footOk!
+    footText = `触发于 ${formatTriggerTime(trigger.firedAt)}`
+  } else if (effectiveStatus === 'cancelled' && trigger?.cancelReason !== undefined) {
+    footText = trigger.cancelReason
+  } else if (isTriggerActiveStatus(effectiveStatus) && effectiveExpiresAt !== undefined) {
+    footText = `${formatTriggerCountdown(effectiveExpiresAt, nowMs)}过期`
+  }
 
   const rootClassName = [
-    styles.card,
-    variant === 'inline' ? styles.cardInline : '',
+    variant === 'inline' ? styles.cardInline : styles.cardPanel,
+    variant === 'inline' ? INLINE_ACCENT_CLASS[statusMeta.tone] : '',
     !statusMeta.active && variant === 'panel' ? styles.cardMuted : '',
   ]
     .filter(Boolean)
@@ -278,62 +381,51 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
           <span className={styles.title} title={displayName}>
             {displayName}
           </span>
+          {isSystem ? (
+            <span className={styles.sysTag} data-testid="trigger-system-badge">
+              系统内部
+            </span>
+          ) : null}
           {isSnapshotFallback ? (
             <span className={styles.snapshotTag} data-testid="trigger-snapshot-badge">
               快照
             </span>
           ) : null}
         </div>
-        <div className={styles.headerRight}>
-          <span
-            className={`${styles.statusBadge} ${TONE_CLASS[statusMeta.tone]}`}
-            data-testid="trigger-status-badge"
-          >
-            <span className={styles.statusDot} />
-            {statusMeta.label}
-          </span>
-        </div>
+        <span
+          className={`${styles.statusText} ${TONE_CLASS[statusMeta.tone]}`}
+          title={statusMeta.label}
+          data-testid="trigger-status-badge"
+        >
+          <span className={styles.statusDot} />
+          {statusMeta.shortLabel}
+        </span>
       </div>
 
       {effectiveWhen !== undefined && effectiveThen !== undefined ? (
-        <div className={styles.flowRow}>
-          {renderWhenCapsule(effectiveWhen)}
-          <span className={styles.arrowWrap} aria-hidden="true">
-            →
-          </span>
-          {renderThenCapsule(effectiveThen)}
+        <div className={styles.flowBlock}>
+          {renderWhenRow(effectiveWhen)}
+          {renderThenRow(effectiveThen)}
         </div>
       ) : snapshot?.summary !== undefined ? (
-        <div className={styles.flowRow}>
-          <div className={styles.capsule}>
-            <span className={styles.capsuleText}>{snapshot.summary}</span>
+        <div className={styles.flowBlock}>
+          <div className={styles.flowLine}>
+            <span className={styles.flowLead}>·</span>
+            <div className={styles.flowContent}>
+              <span className={styles.timeMuted}>{snapshot.summary}</span>
+            </div>
           </div>
         </div>
       ) : null}
 
       <div className={styles.metaRow}>
-        <div className={styles.metaLeft}>
-          {effectiveStatus === 'delayed' && effectiveDelayedUntil !== undefined ? (
-            <span className={styles.metaItem} data-testid="trigger-delayed-countdown">
-              <Icon name="clock" className={styles.capsuleIcon} />
-              延迟 {formatTriggerCountdown(effectiveDelayedUntil, nowMs)}
-            </span>
-          ) : null}
-          {isTriggerActiveStatus(effectiveStatus) && effectiveExpiresAt !== undefined ? (
-            <span className={styles.metaItem} title={`过期时间：${effectiveExpiresAt}`}>
-              过期 {formatTriggerCountdown(effectiveExpiresAt, nowMs)}
-            </span>
-          ) : null}
-          {effectiveStatus === 'fired' && trigger?.firedAt !== undefined ? (
-            <span className={styles.metaItem}>触发于 {formatTriggerTime(trigger.firedAt)}</span>
-          ) : null}
-          {effectiveStatus === 'failed' && trigger?.lastError !== undefined && !expanded ? (
-            <span className={styles.metaItem} style={{ color: 'var(--err)' }}>
-              失败：{trigger.lastError.slice(0, 48)}
-              {trigger.lastError.length > 48 ? '…' : ''}
-            </span>
-          ) : null}
-        </div>
+        <span
+          className={`${styles.footInfo}${footToneClass ? ` ${footToneClass}` : ''}`}
+          title={footText || undefined}
+          {...(footTestId !== undefined ? { 'data-testid': footTestId } : {})}
+        >
+          {footText}
+        </span>
 
         <div className={styles.actions}>
           {canCancel ? (
@@ -350,7 +442,7 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
                 </button>
                 <button
                   type="button"
-                  className={styles.miniBtn}
+                  className={`${styles.miniBtn} ${styles.miniBtnGhost}`}
                   disabled={cancelling}
                   data-testid="trigger-cancel-dismiss-btn"
                   onClick={() => setConfirmingCancel(false)}
@@ -361,7 +453,7 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
             ) : (
               <button
                 type="button"
-                className={styles.miniBtn}
+                className={`${styles.miniBtn} ${styles.miniBtnGhost}`}
                 disabled={cancelling}
                 data-testid="trigger-cancel-btn"
                 onClick={() => setConfirmingCancel(true)}
@@ -372,7 +464,7 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
           ) : null}
           <button
             type="button"
-            className={styles.miniBtn}
+            className={`${styles.miniBtn} ${styles.miniBtnGhost}`}
             aria-expanded={expanded}
             data-testid="trigger-expand-btn"
             onClick={() => setExpanded(v => !v)}
@@ -384,9 +476,16 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
 
       {expanded ? (
         <div className={styles.details} data-testid="trigger-details">
+          {recentRun !== undefined && recentRun.outcome === 'fired' ? (
+            <div className={styles.runBox} data-testid="trigger-run-summary">
+              <strong>执行结果（{formatTriggerTime(recentRun.at)}）：</strong>
+              <span>{recentRun.summary}</span>
+            </div>
+          ) : null}
+
           {trigger?.lastError !== undefined ? (
             <div className={styles.errorBox} data-testid="trigger-error-box">
-              <Icon name="alert" className={styles.capsuleIcon} style={{ color: 'var(--err)' }} />
+              <Icon name="alert" className={styles.alertIcon} style={{ color: 'var(--err)' }} />
               <span>{trigger.lastError}</span>
             </div>
           ) : null}
@@ -407,7 +506,7 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
                     />
                     {renderTaskRef(item.chatId, item.deviceId)}
                   </div>
-                  <span className={styles.capsuleMuted}>
+                  <span className={styles.timeMuted}>
                     {item.hit !== undefined
                       ? `${formatTriggerEvents([item.hit.event])} · ${formatTriggerTime(item.hit.at)}`
                       : '等待中'}
@@ -417,13 +516,21 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
             </div>
           ) : null}
 
+          {actionDesc?.detail !== undefined ? (
+            <pre className={styles.detailPre}>{actionDesc.detail}</pre>
+          ) : null}
+
           <div className={styles.detailGrid}>
             <span className={styles.detailKey}>ID</span>
             <span className={`${styles.detailVal} ${styles.detailMono}`}>{effectiveId}</span>
+            <span className={styles.detailKey}>来源分类</span>
+            <span className={styles.detailVal}>{formatTriggerCategoryLabel(trigger?.category)}</span>
             {effectiveWhen !== undefined ? (
               <>
                 <span className={styles.detailKey}>触发类型</span>
-                <span className={styles.detailVal}>{TRIGGER_CONDITION_KIND_LABELS[effectiveWhen.kind]}</span>
+                <span className={styles.detailVal}>
+                  {TRIGGER_CONDITION_KIND_LABELS[effectiveWhen.kind]}
+                </span>
               </>
             ) : null}
             {actionDesc?.meta !== undefined ? (
@@ -445,10 +552,6 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
               </>
             ) : null}
           </div>
-
-          {actionDesc?.detail !== undefined ? (
-            <pre className={styles.detailPre}>{actionDesc.detail}</pre>
-          ) : null}
         </div>
       ) : null}
     </div>

@@ -18,7 +18,12 @@ import { MOCK_HOST_ROUTE, makeFakeHostChat, useTempRoots } from './testFixtures.
 
 const makeRoot = useTempRoots('starhive-trigger-rpc-')
 
-async function writeChatMetaFile(brokerRoot: string, chatId: string, cwd: string): Promise<void> {
+async function writeChatMetaFile(
+  brokerRoot: string,
+  chatId: string,
+  cwd: string,
+  archived = false,
+): Promise<void> {
   await ensureChatDir(brokerRoot, chatId)
   await writeChatMeta(brokerRoot, {
     chatId,
@@ -26,6 +31,7 @@ async function writeChatMetaFile(brokerRoot: string, chatId: string, cwd: string
     cwd,
     mode: 'default',
     title: `Task ${chatId}`,
+    ...(archived ? { archived: true } : {}),
     createdAt: '2026-12-14T08:00:00.000Z',
     updatedAt: '2026-12-14T08:00:00.000Z',
     configRev: 1,
@@ -64,7 +70,7 @@ function makeHostManager(
 describe('TaskTrigger RPC routing, scope isolation, broadcasts and state board count', () => {
   it('lists/cancels triggers via hostAgent.triggers.*, enforces scope/owner isolation, updates activeTriggersCount and broadcasts triggers_changed', async () => {
     const root = makeRoot()
-    await writeChatMetaFile(root, 'chat-a', '/workspace/app-a')
+    await writeChatMetaFile(root, 'chat-a', '/workspace/app-a', true)
     await writeChatMetaFile(root, 'chat-b', '/workspace/app-b')
     const events: BrokerEvtBody<'hostAgent.event'>[] = []
     const manager = makeHostManager(root, events)
@@ -97,11 +103,14 @@ describe('TaskTrigger RPC routing, scope isolation, broadcasts and state board c
       })) as HostAgentGetResponse
       expect(getRes.board.activeTriggersCount).toBe(2)
 
-      // 2) project scope 仅返回归属本项目的触发器
+      // 2) project scope 仅返回归属本项目的触发器，并附带 taskMeta（含标题、项目短名、归档态）
       const listA = (await manager.dispatch('hostAgent.triggers.list', {
         scope: { kind: 'project', projectPath: '/workspace/app-a' },
       })) as HostAgentTriggersListResponse
       expect(listA.triggers.map(t => t.id)).toEqual([trgA.id])
+      expect(listA.taskMeta).toEqual({
+        'chat-a': { title: 'Task chat-a', projectName: 'app-a', archived: true },
+      })
 
       // 3) 跨项目/跨 ownerChatId 取消触发器必须拒绝，空过滤条件必须返回 BAD_REQUEST
       await expect(

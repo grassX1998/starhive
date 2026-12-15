@@ -119,11 +119,11 @@ describe('TaskTriggerCard 与 TaskTriggerList', () => {
   })
 
   it.each<[TaskTriggerStatus, string, boolean]>([
-    ['pending', '待触发', true],
-    ['delayed', '延迟等待', true],
-    ['firing', '触发中', false],
+    ['pending', '等待', true],
+    ['delayed', '延迟', true],
+    ['firing', '执行中', false],
     ['fired', '已触发', false],
-    ['failed', '触发失败', false],
+    ['failed', '失败', false],
     ['cancelled', '已取消', false],
     ['expired', '已过期', false],
   ])('状态 %s 展示徽章「%s」且可取消=%s', (status, label, cancellable) => {
@@ -192,19 +192,91 @@ describe('TaskTriggerCard 与 TaskTriggerList', () => {
     expect(screen.getByTestId('trigger-error-box')).toHaveTextContent('目标设备离线')
   })
 
-  it('TaskTriggerList 支持状态筛选与空态展示', () => {
+  it('展示动作首行摘要、多事件折叠、taskMeta 已归档不可点击态与 recentRun 执行摘要', () => {
+    const onOpenTask = vi.fn()
+    render(
+      <TaskTriggerCard
+        trigger={makeTrigger({
+          id: 'trg-rich-1',
+          status: 'fired',
+          when: {
+            kind: 'task_event',
+            target: { chatId: 'chat-archived' },
+            on: ['pr_merged', 'completed', 'ci_passed'],
+          },
+          then: {
+            kind: 'wake_bot',
+            severity: 'high',
+            instruction: '汇总三端变更日志并草拟发布说明',
+            includeSourceContext: true,
+          },
+        })}
+        taskMeta={{
+          'chat-archived': { title: '补齐 TaskTrigger RPC', projectName: 'starhive', archived: true },
+        }}
+        recentRun={{
+          runId: 'run-1',
+          triggerId: 'trg-rich-1',
+          triggerName: '合入后自动提醒',
+          outcome: 'fired',
+          at: '2026-12-14T09:50:00.000Z',
+          actionKind: 'wake_bot',
+          summary: '已唤醒助手草拟发布说明',
+          chainId: 'chain-1',
+          chainDepth: 0,
+        }}
+        nowMs={NOW_MS}
+        onOpenTask={onOpenTask}
+      />,
+    )
+
+    expect(screen.getByTestId('trigger-task-archived-chat-archived')).toHaveTextContent('补齐 TaskTrigger RPC')
+    expect(screen.getByTestId('trigger-task-archived-chat-archived')).toHaveTextContent('已归档')
+    expect(screen.queryByTestId('trigger-task-link-chat-archived')).not.toBeInTheDocument()
+    expect(screen.getByTestId('trigger-when-capsule')).toHaveTextContent('+1')
+    expect(screen.getByTestId('trigger-action-snippet')).toHaveTextContent('汇总三端变更日志并草拟发布说明')
+
+    fireEvent.click(screen.getByTestId('trigger-expand-btn'))
+    expect(screen.getByTestId('trigger-run-summary')).toHaveTextContent('已唤醒助手草拟发布说明')
+  })
+
+  it('TaskTriggerList 默认聚焦生效中、收纳系统内部触发器并支持批量取消', async () => {
+    const onCancelBatch = vi.fn().mockResolvedValue(true)
     const triggers = [
-      makeTrigger({ id: 't-active', status: 'pending', updatedAt: '2026-12-14T09:10:00.000Z' }),
+      makeTrigger({ id: 't-active-1', status: 'pending', updatedAt: '2026-12-14T09:10:00.000Z' }),
+      makeTrigger({ id: 't-active-2', status: 'pending', updatedAt: '2026-12-14T09:15:00.000Z' }),
       makeTrigger({ id: 't-fired', status: 'fired', updatedAt: '2026-12-14T09:20:00.000Z' }),
       makeTrigger({ id: 't-failed', status: 'failed', updatedAt: '2026-12-14T09:30:00.000Z' }),
+      makeTrigger({
+        id: 't-sys-1',
+        name: 'Subtask终态:内部回报',
+        status: 'pending',
+        category: 'subtask_terminal',
+        updatedAt: '2026-12-14T09:40:00.000Z',
+      }),
     ]
-    const { rerender } = render(<TaskTriggerList triggers={triggers} nowMs={NOW_MS} />)
-    expect(screen.getByTestId('trigger-filter-all')).toHaveTextContent('3')
-    expect(screen.getByTestId('trigger-filter-active')).toHaveTextContent('1')
+    const { rerender } = render(
+      <TaskTriggerList triggers={triggers} nowMs={NOW_MS} onCancelBatch={onCancelBatch} />,
+    )
 
-    fireEvent.click(screen.getByTestId('trigger-filter-active'))
-    expect(screen.getByTestId('task-trigger-card-t-active')).toBeInTheDocument()
+    // 默认隐藏系统内部触发器且聚焦「生效中」
+    expect(screen.getByTestId('trigger-filter-all')).toHaveTextContent('4')
+    expect(screen.getByTestId('trigger-filter-active')).toHaveTextContent('2')
+    expect(screen.getByTestId('task-trigger-card-t-active-1')).toBeInTheDocument()
     expect(screen.queryByTestId('task-trigger-card-t-fired')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('task-trigger-card-t-sys-1')).not.toBeInTheDocument()
+
+    // 勾选「显示系统内部」后立刻展示系统触发器
+    const sysToggle = screen.getByTestId('trigger-system-toggle').querySelector('input')!
+    fireEvent.click(sysToggle)
+    expect(screen.getByTestId('task-trigger-card-t-sys-1')).toBeInTheDocument()
+    expect(screen.getByTestId('trigger-system-badge')).toHaveTextContent('系统内部')
+
+    // 再次取消勾选并测试批量取消二次确认
+    fireEvent.click(sysToggle)
+    fireEvent.click(screen.getByTestId('trigger-batch-cancel-btn'))
+    fireEvent.click(screen.getByTestId('trigger-batch-cancel-confirm-btn'))
+    await waitFor(() => expect(onCancelBatch).toHaveBeenCalledWith(['t-active-1', 't-active-2']))
 
     fireEvent.click(screen.getByTestId('trigger-filter-ended'))
     expect(screen.getByTestId('task-trigger-card-t-failed')).toBeInTheDocument()

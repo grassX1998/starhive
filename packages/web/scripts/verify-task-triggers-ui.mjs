@@ -162,6 +162,44 @@ async function main() {
       chainDepth: 0,
       createdOrigin: 'user',
     },
+    {
+      id: 'trg_e2e_sys',
+      name: 'Subtask终态:跨项目只读子任务',
+      status: 'pending',
+      when: { kind: 'task_event', target: { chatId: 'task-ui-1' }, on: ['completed', 'pr_merged', 'error', 'archived'] },
+      then: {
+        kind: 'send_to_task',
+        target: { chatId: 'task-api-2' },
+        text: '[Subtask 终态回报] 子任务已结束',
+        delivery: 'queue',
+      },
+      createdAt: ISO_NOW,
+      updatedAt: ISO_NOW,
+      onExpire: 'silent',
+      category: 'subtask_terminal',
+      chainId: 'chn_e2e_sys',
+      chainDepth: 0,
+      createdOrigin: 'user',
+    },
+  ]
+
+  const triggerTaskMeta = {
+    'task-ui-1': { title: '前端触发器挂载与验收', projectName: 'starhive', archived: false },
+    'task-api-2': { title: '后端协议与推送路由', projectName: 'starhive', archived: true },
+  }
+
+  const triggerRecentRuns = [
+    {
+      runId: 'run_e2e_3',
+      triggerId: 'trg_e2e_3',
+      triggerName: '25 分钟后定时巡检',
+      outcome: 'fired',
+      at: ISO_NOW,
+      actionKind: 'wake_bot',
+      summary: '已汇总构建与告警状态并推送至主对话',
+      chainId: 'chn_e2e_3',
+      chainDepth: 0,
+    },
   ]
 
   const activeTasks = [
@@ -382,7 +420,7 @@ async function main() {
             body = { jobs: [], recentRuns: [] }
             break
           case 'hostAgent.triggers.list':
-            body = { triggers: triggersState, recentRuns: [] }
+            body = { triggers: triggersState, recentRuns: triggerRecentRuns, taskMeta: triggerTaskMeta }
             break
           case 'hostAgent.triggers.cancel': {
             const id = reqBody.triggerId
@@ -424,7 +462,7 @@ async function main() {
             } else if (action === 'session.reviewList') {
               body = { suggestions: [] }
             } else if (action === 'triggers.list') {
-              body = { triggers: triggersState, recentRuns: [] }
+              body = { triggers: triggersState, recentRuns: triggerRecentRuns, taskMeta: triggerTaskMeta }
             } else if (action === 'triggers.cancel') {
               const id = reqBody.payload?.triggerId
               if (id) {
@@ -470,12 +508,22 @@ async function main() {
     await page.getByTestId('bot-active-triggers-expanded').waitFor({ state: 'visible' })
     await page.getByTestId('bot-active-triggers-manage').click()
 
-    // 3. 验证 Bot flow 页签完整触发器管理卡片（筛选、展开详情、二次确认取消）
+    // 3. 验证 Bot flow 页签完整触发器管理卡片（默认收纳系统内部、无横向溢出、展开详情、二次确认取消）
     const botTriggersCard = page.getByTestId('bot-triggers-card')
     await botTriggersCard.waitFor({ state: 'visible', timeout: 8000 })
+    assert(
+      (await botTriggersCard.locator('[data-testid="task-trigger-card-trg_e2e_sys"]').count()) === 0,
+      '默认应收纳系统内部触发器',
+    )
+    const noOverflow = await botTriggersCard.evaluate(el => el.scrollWidth <= el.clientWidth + 1)
+    assert(noOverflow, '窄栏内联动触发器卡片不应出现横向溢出')
     const barrierCard = botTriggersCard.getByTestId('task-trigger-card-trg_e2e_2')
     await barrierCard.getByTestId('trigger-expand-btn').click()
     await barrierCard.getByTestId('trigger-barrier-targets').waitFor({ state: 'visible' })
+    assert(
+      (await barrierCard.getByTestId('trigger-task-archived-task-api-2').textContent())?.includes('已归档'),
+      'taskMeta 已归档任务应展示已归档徽标',
+    )
 
     await maybeShot(page, '01-bot-triggers-light.png')
 
@@ -485,7 +533,7 @@ async function main() {
     await page.waitForFunction(
       () =>
         document
-          .querySelector('[data-testid="bot-triggers-card"] [data-testid="task-trigger-card-trg_e2e_1"]')
+          .querySelector('[data-testid="host-agent-messages"] [data-testid="task-trigger-card-trg_e2e_1"]')
           ?.getAttribute('data-status') === 'cancelled',
       { timeout: 5000 },
     )
@@ -494,6 +542,18 @@ async function main() {
       (await inlineLive.getAttribute('data-status')) === 'cancelled',
       '取消后对话流内联卡片应实时同步为已取消',
     )
+    // 切换至「全部」查看已取消卡片与已触发卡片 recentRun 摘要
+    await botTriggersCard.getByTestId('trigger-filter-all').click()
+    await page.waitForFunction(
+      () =>
+        document
+          .querySelector('[data-testid="bot-triggers-card"] [data-testid="task-trigger-card-trg_e2e_1"]')
+          ?.getAttribute('data-status') === 'cancelled',
+      { timeout: 5000 },
+    )
+    const sysCheckbox = botTriggersCard.locator('[data-testid="trigger-system-toggle"] input[type="checkbox"]')
+    await sysCheckbox.check()
+    await botTriggersCard.getByTestId('task-trigger-card-trg_e2e_sys').waitFor({ state: 'visible', timeout: 5000 })
 
     // 4. 切换真实深色主题并进入 Device Host 工作区，验证 HostControlPanel 底部联动触发器区块与暗色对比度
     await page.emulateMedia({ colorScheme: 'dark' })
