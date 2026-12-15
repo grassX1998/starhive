@@ -12,7 +12,10 @@ import {
   type SessionTelemetryDigest,
   type SignalGateResult,
 } from '../sessionReview/signalGate.js'
-import { summarizeHostTranscriptEntries } from '../sessionReview/transcriptMetrics.js'
+import {
+  isSystemInjectedUserMessage,
+  summarizeHostTranscriptEntries,
+} from '../sessionReview/transcriptMetrics.js'
 
 export interface SessionReviewerInput {
   botId: string
@@ -89,7 +92,8 @@ export function reviewSessionTranscript(input: SessionReviewerInput): SessionRev
 
   const suggestions: SessionReviewSuggestion[] = []
   const userEntries = recent.filter(
-    (e): e is Extract<HostAgentTranscriptEntry, { kind: 'user' }> => e.kind === 'user',
+    (e): e is Extract<HostAgentTranscriptEntry, { kind: 'user' }> =>
+      e.kind === 'user' && !isSystemInjectedUserMessage(e.text),
   )
 
   // 1. 识别值得沉淀到 memory.md 的知识片段

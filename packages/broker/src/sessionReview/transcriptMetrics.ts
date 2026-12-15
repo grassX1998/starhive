@@ -11,6 +11,29 @@ import {
 export const CORRECTION_RE =
   /(?:不对|不是这样|错了|搞错了|重新来|别这样|不要这样|撤回|回滚|误判|误派|wrong|revert|undo|stop doing|not what i asked|don't do that)/i
 
+/**
+ * 写入任务/会话 user 通道的系统自动注入提示前缀（来源：`triggerHelpers.ts`、`subtaskTriggers.ts`、
+ * `autopilotPrompts.ts`、`managerParts/subtasks.ts`、`specLoopPolicy.ts`）。
+ */
+export const SYSTEM_INJECTED_USER_MESSAGE_PREFIXES: readonly string[] = [
+  '[Starhive 自唤醒通知',
+  '[Starhive 自动托管',
+  '[Starhive Subtask 生命周期通知',
+  '[Starhive Subtask 约束]',
+  '[Spec-Loop PLAN ·',
+  '[Spec-Loop BUILD ·',
+]
+
+/**
+ * 判断写入 user 消息通道的文本是否为系统自动注入的通知/托管/自唤醒提示。
+ * 仅匹配行首前缀（忽略前导空白），不影响真实用户在正文中提及这些标识的正常判定。
+ */
+export function isSystemInjectedUserMessage(text: string): boolean {
+  const trimmed = text.trimStart()
+  if (trimmed.length === 0) return false
+  return SYSTEM_INJECTED_USER_MESSAGE_PREFIXES.some(prefix => trimmed.startsWith(prefix))
+}
+
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
@@ -130,13 +153,15 @@ export function summarizeHostTranscriptEntries(
     const kind = typeof entry.kind === 'string' ? entry.kind : ''
     if (kind === 'user') {
       lastTaskErrorEvent = null
-      metrics.userTurnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
       metrics.redactedCount += countRedactedMarkers(text)
-      if (CORRECTION_RE.test(text)) {
-        metrics.correctionCount += 1
-        if (snippets.length < 3) {
-          snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+      if (!isSystemInjectedUserMessage(text)) {
+        metrics.userTurnCount += 1
+        if (CORRECTION_RE.test(text)) {
+          metrics.correctionCount += 1
+          if (snippets.length < 3) {
+            snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+          }
         }
       }
     } else if (kind === 'assistant') {
@@ -294,7 +319,7 @@ export function summarizeChatEventsJsonl(
           : typeof ev.text === 'string'
             ? ev.text
             : ''
-      if (role === 'user') {
+      if (role === 'user' && !isSystemInjectedUserMessage(text)) {
         metrics.userTurnCount += 1
         if (CORRECTION_RE.test(text)) {
           metrics.correctionCount += 1
@@ -447,11 +472,13 @@ export function summarizeChatSnapshotJson(
       const role = typeof msg.role === 'string' ? msg.role : ''
       const text = typeof msg.text === 'string' ? msg.text : ''
       if (role === 'user') {
-        metrics.userTurnCount += 1
-        if (CORRECTION_RE.test(text)) {
-          metrics.correctionCount += 1
-          if (snippets.length < 3) {
-            snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+        if (!isSystemInjectedUserMessage(text)) {
+          metrics.userTurnCount += 1
+          if (CORRECTION_RE.test(text)) {
+            metrics.correctionCount += 1
+            if (snippets.length < 3) {
+              snippets.push(`corr:${sanitizeReviewText(text, sanitizeOpts).slice(0, 120)}`)
+            }
           }
         }
       } else if (role === 'assistant') {
