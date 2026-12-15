@@ -22,12 +22,17 @@ const SNAPSHOT_TOOL_NAMES = new Set([
   'list_pending_decisions',
   'list_proposals',
   'list_crons',
+  'list_missions',
+  'list_flows',
+  'list_bots',
 ])
 
 const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
   'get_proposal',
   'get_memory',
+  'get_mission',
+  'get_flow',
   'search_history',
   'read_history',
 ])

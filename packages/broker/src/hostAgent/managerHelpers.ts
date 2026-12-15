@@ -20,6 +20,7 @@ import {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -319,6 +320,7 @@ export async function processDeviceEventBatch(
   > & {
     ensureMeta: () => HostAgentMetaRecord
     addPendingSeq: (hostId: string, seq: number) => void
+    logger?: Logger
     runEventTurn: (input: {
       payloadText: string
       currentSeq: number
@@ -329,6 +331,13 @@ export async function processDeviceEventBatch(
   suppressedOnly = false,
 ): Promise<void> {
   const meta = deps.ensureMeta()
+  if (
+    batch.events.some(
+      ev => ev.source === 'task.error' && ev.deviceId === undefined && ev.chatId !== undefined,
+    )
+  ) {
+    deps.taskBridge.invalidateStateBoardCache()
+  }
   const fetchBoard = (): Promise<HostAgentStateBoard> =>
     deps.buildStateBoard
       ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
@@ -337,19 +346,35 @@ export async function processDeviceEventBatch(
 
   let effectiveEvents = batch.events
   if (!suppressedOnly && !batch.circuitBrokenOnly) {
-    const gate = await evaluateEventBatchAttentionGate(batch.events, board, async ev => {
-      if (ev.chatId === undefined) return { archived: false }
-      const res = await deps.taskBridge.archiveTask(ev.chatId, DEVICE_HOST_SCOPE, false, 'event')
-      if (!res.ok) return { archived: false }
-      const at = deps.now().toISOString()
-      deps.confirmations.resolve(ev.chatId, at)
-      const label = `任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
-      deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-        at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
-        ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
-      })
-      return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
-    })
+    const gate = await evaluateEventBatchAttentionGate(
+      batch.events,
+      board,
+      async ev => {
+        if (ev.chatId === undefined) return { archived: false }
+        const res = await deps.taskBridge.archiveTask(ev.chatId, DEVICE_HOST_SCOPE, false, 'event')
+        if (!res.ok) return { archived: false }
+        const at = deps.now().toISOString()
+        deps.confirmations.resolve(ev.chatId, at)
+        const label = `任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
+          ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
+        })
+        return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
+      },
+      {
+        isLocalTaskActive: async chatId =>
+          (await deps.taskBridge.resolveTaskRef(chatId, { activeOnly: true })) !== null,
+        onSuppressed: (ev, reason) => {
+          if (ev.source === 'task.error') {
+            deps.logger?.info('hostAgent.orphan_task_error_suppressed', {
+              chatId: ev.chatId,
+              reason,
+            })
+          }
+        },
+      },
+    )
     if (gate.autoArchivedSummaries.length > 0) board = await fetchBoard()
     if (gate.wakeEvents.length === 0) {
       if (gate.autoArchivedSummaries.length > 0) {

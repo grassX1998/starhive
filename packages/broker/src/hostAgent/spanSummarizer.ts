@@ -414,7 +414,7 @@ export function replaceMergedSpanGroup(
   return mergeCompressionSpan(remaining, mergedSpan)
 }
 
-/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic 摘要段（优先最近的段）。 */
+/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic（含无 source 字段存量）摘要段（优先最近的段）。 */
 export function selectDeterministicUpgradeSpans(
   existingSpans: readonly CompressionSpan[],
   entries: readonly HostAgentTranscriptEntry[],
@@ -428,7 +428,7 @@ export function selectDeterministicUpgradeSpans(
   const exclude = options?.excludeRanges ?? []
   const candidates = existingSpans
     .filter(span => {
-      if (span.source !== 'deterministic') return false
+      if (span.source !== 'deterministic' && span.source !== undefined) return false
       if (exclude.some(r => r.startSeq <= span.endSeq && r.endSeq >= span.startSeq)) return false
       return entries.some(entry => entry.seq >= span.startSeq && entry.seq <= span.endSeq)
     })

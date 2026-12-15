@@ -280,6 +280,14 @@ export async function executeHostTurn(
     persistCheckpoint('unexpected_exit')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
+    if (
+      origin === 'event' &&
+      triggerEvents?.some(
+        ev => ev.source === 'task.error' && ev.deviceId === undefined && ev.chatId !== undefined,
+      ) === true
+    ) {
+      deps.taskBridge.invalidateStateBoardCache()
+    }
     const board = await fetchBoard()
     latestBoardSnapshot = board
     deps.emit(hostId, scope, { type: 'state_board', board })
