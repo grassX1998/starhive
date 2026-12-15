@@ -166,3 +166,82 @@ export const botMemorySnapshotSchema = z.union([
   botMemoryBundleV2Schema,
 ])
 export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>
+
+export const MEMORY_DREAM_TRACKS = ['explicit', 'periodic', 'maintenance'] as const
+export type MemoryDreamTrack = (typeof MEMORY_DREAM_TRACKS)[number]
+export const memoryDreamTrackSchema = z.enum(MEMORY_DREAM_TRACKS)
+
+export const MEMORY_DREAM_MAX_OPS = 6
+export const MEMORY_DREAM_TOPIC_BODY_MAX_BYTES = 3500
+
+export const memoryDreamWatermarkSchema = z
+  .object({
+    lastTranscriptSeq: z.number().int().nonnegative().default(0),
+    lastInboxAt: z.string().max(64).optional(),
+    lastDigestAt: z.string().max(64).optional(),
+    lastDreamAt: z.string().max(64).optional(),
+    lastMaintenanceAt: z.string().max(64).optional(),
+    consecutiveFailures: z.number().int().nonnegative().default(0),
+    nextRetryAfter: z.string().max(64).optional(),
+  })
+  .strict()
+export type MemoryDreamWatermark = z.infer<typeof memoryDreamWatermarkSchema>
+
+export const memoryDreamLogEntrySchema = z
+  .object({
+    at: nonEmptyStringSchema.max(64),
+    track: memoryDreamTrackSchema,
+    noop: z.boolean(),
+    changedTopics: z.array(z.string().max(256)).max(32).default([]),
+    evictedTopics: z.array(z.string().max(256)).max(32).default([]),
+    purgedTrash: z.number().int().nonnegative().default(0),
+    purgedInbox: z.number().int().nonnegative().default(0),
+    totalBytes: z.number().int().nonnegative().default(0),
+    durationMs: z.number().int().nonnegative().default(0),
+    inputTokens: z.number().int().nonnegative().optional(),
+    outputTokens: z.number().int().nonnegative().optional(),
+    summary: z.string().max(240).default(''),
+    error: z.string().max(240).optional(),
+  })
+  .strict()
+export type MemoryDreamLogEntry = z.infer<typeof memoryDreamLogEntrySchema>
+
+export const memoryDreamPatchOpSchema = z.discriminatedUnion('op', [
+  z
+    .object({
+      op: z.literal('upsert_topic'),
+      scope: memoryScopeKindSchema,
+      projectPath: filePathSchema.optional(),
+      slug: memorySlugSchema,
+      title: nonEmptyStringSchema.max(120),
+      summary: nonEmptyStringSchema.max(300),
+      origin: memoryTopicOriginSchema,
+      confidence: z.number().min(0).max(1),
+      ttlDays: z.number().int().positive().nullable().optional(),
+      body: nonEmptyStringSchema.max(MEMORY_TOPIC_MAX_BYTES),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal('delete_topic'),
+      scope: memoryScopeKindSchema,
+      projectPath: filePathSchema.optional(),
+      slug: memorySlugSchema,
+      reason: nonEmptyStringSchema.max(200),
+    })
+    .strict(),
+])
+export type MemoryDreamPatchOp = z.infer<typeof memoryDreamPatchOpSchema>
+
+export const memoryDreamPatchSchema = z
+  .object({
+    noop: z.boolean().optional(),
+    coreRules: z
+      .array(nonEmptyStringSchema.max(MEMORY_CORE_RULE_MAX_CHARS))
+      .max(MEMORY_CORE_RULES_MAX_COUNT)
+      .optional(),
+    ops: z.array(memoryDreamPatchOpSchema).max(MEMORY_DREAM_MAX_OPS).default([]),
+    dreamSummary: z.string().max(240).default(''),
+  })
+  .strict()
+export type MemoryDreamPatch = z.infer<typeof memoryDreamPatchSchema>

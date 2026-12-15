@@ -149,6 +149,11 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           input.agentConfig !== null
             ? input.agentConfig.resolveHostLlmRoute(selection)
             : { ok: false, reason: 'Agent 配置服务尚未就绪' },
+        resolveDreamLlmRoute: selection =>
+          input.agentConfig !== null
+            ? (input.agentConfig.resolveDreamLlmRoute?.(selection) ??
+              input.agentConfig.resolveHostLlmRoute(selection))
+            : { ok: false, reason: 'Agent 配置服务尚未就绪' },
         isLlmConfigPendingSync: () => input.agentConfig?.isPendingInitialSync?.() ?? false,
         publishEvent: body => publishBotEvent(body.event),
         ...(input.remote !== undefined ? { remote: input.remote } : {}),

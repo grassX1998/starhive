@@ -37,17 +37,9 @@ import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
 import { isAgyGlobalSkillsOptInEnabled, syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
-import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
+import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
-import {
-  buildAcpMcpServers,
-  buildEngineEnv,
-  renderEngine,
-  renderSystemInstructions,
-  renderTaskScopedSkillBriefs,
-  resolveEngineProvider,
-  writeRenderedFiles,
-} from './render.js'
+import { buildAcpMcpServers, buildEngineEnv, renderEngine, renderSystemInstructions, renderTaskScopedSkillBriefs, resolveEngineProvider, writeRenderedFiles } from './render.js'
 import { scanLocalConfigs } from './scan.js'
 
 /**
@@ -106,9 +98,8 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   releaseRev(rev: number): void
   waitForIdle(): Promise<void>
   listHostLlmModels(): HostAgentModelOption[]
-  resolveHostLlmRoute(
-    selection?: HostAgentModelSelection,
-  ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveHostLlmRoute(selection?: HostAgentModelSelection): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveDreamLlmRoute?(selection?: HostAgentModelSelection): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   /** 返回当前生效配置下指定引擎的运行时环境变量（供 tmux TUI 会话内存注入，不落盘）。 */
   resolveTuiEnv(engine: ChatEngine): Promise<Record<string, string>>
 }
@@ -644,6 +635,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     waitForIdle,
     listHostLlmModels: () => listHostLlmModels(currentConfig, secrets),
     resolveHostLlmRoute: selection => resolveHostLlmRoute(currentConfig, secrets, selection),
+    resolveDreamLlmRoute: selection => resolveDreamLlmRoute(currentConfig, secrets, selection),
   }
 }
 

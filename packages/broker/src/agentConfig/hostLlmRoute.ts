@@ -336,3 +336,25 @@ export function resolveHostLlmRoute(
   }
   return resolveRouteInternal(config, secrets, selection)
 }
+
+/**
+ * 解析后台 Dreaming 巩固引擎使用的模型路由：
+ * - 优先使用全局 `hostAgent.dreamModelSelection`（可选低成本模型覆盖项，若可用）；
+ * - 若未配置或覆盖项不可用，则无缝回退复用当前 HostAgent / Bot 自身模型路由。
+ */
+export function resolveDreamLlmRoute(
+  config: EffectiveAgentConfig | null,
+  secrets: ReadonlyMap<string, string>,
+  agentSelection?: HostAgentModelSelection,
+): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string } {
+  if (config !== null) {
+    const dreamOverride = config.hostAgent?.dreamModelSelection
+    const hasOverride =
+      dreamOverride?.providerId !== undefined || (dreamOverride?.model?.trim().length ?? 0) > 0
+    if (hasOverride) {
+      const overrideRes = resolveRouteInternal(config, secrets, dreamOverride)
+      if (overrideRes.ok) return overrideRes
+    }
+  }
+  return resolveHostLlmRoute(config, secrets, agentSelection)
+}
