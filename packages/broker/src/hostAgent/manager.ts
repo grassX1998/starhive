@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import {
   ChatSummaryChangeTracker, isHostAgentRemoteOp,
-  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentProposalsListResponse, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlow, type TaskRemoteStatus,
+  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentProposalsListResponse, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlow, type TaskDeliveryOverride, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -41,7 +41,7 @@ import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
-import type { TaskTriggerEngine } from './triggerEngine.js'
+import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'
 import type { HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export type { HostAgentDrainOptions, HostCronBridge, HostIdleCompressionOptions, HostRemoteBridgeOptions }
@@ -64,7 +64,7 @@ export interface HostAgentManagerOptions {
   resolveLlmRoute: (selection?: HostAgentModelSelection) => { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   isLlmConfigPendingSync?: () => boolean
   publishEvent: (body: BrokerEvtBody<'hostAgent.event'>) => boolean
-  getCronBridge?: () => HostCronBridge | null
+  getCronBridge?: () => HostCronBridge | null; getFlowToolsContext?: () => import('../flow/botFlowTools.js').BotFlowToolContext | null
   isIgnoredChat?: (chatId: string) => boolean
   onCronEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   eventCoalesceWindowMs?: number
@@ -127,13 +127,13 @@ export class HostAgentManager {
       botId: options.hostBotId, botKind: 'host' as const, botName: options.hostname ?? options.hostBotId, selfDeviceId: options.remote?.selfDeviceId ?? 'local-self',
       ...(options.hostname ? { hostname: options.hostname } : {}), ...(options.listActiveScenarioBotIds ? { listActiveScenarioBotIds: options.listActiveScenarioBotIds } : {}),
     } : undefined
-    let remoteRef: HostRemoteCoordinator | null = null
+    let remoteRef: HostRemoteCoordinator | null = null; let triggersRef: TaskTriggerEngine | null = null
     this.taskBridge = new HostTaskBridge({
       brokerRoot: options.brokerRoot, getChat: options.getChat,
       ...(options.getGit ? { getGit: options.getGit } : {}), ...(options.getScm ? { getScm: options.getScm } : {}), ...(options.getDeliveryAutopilot ? { getDeliveryAutopilot: options.getDeliveryAutopilot } : {}),
       ...(options.onTriggerTaskMonitorRepo ? { onTriggerTaskMonitorRepo: options.onTriggerTaskMonitorRepo } : {}), ...(options.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: options.onTriggerTaskMonitorChat } : {}), logger: this.logger,
       listManagedProjects: options.listManagedProjects, proposals: this.proposals, confirmations: this.confirmations,
-      countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0,
+      countEnabledCrons: scope => options.getCronBridge?.()?.countEnabled(scope) ?? 0, countActiveTriggers: () => countActiveTriggers(triggersRef),
       ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}),
       getExtraActiveChatIds: () => remoteRef?.trackedRemoteChatIds() ?? new Set<string>(),
       checkArchiveOwnership: (meta, origin) => remoteRef?.ownerGuard.checkArchiveOwnership(meta, origin) ?? { allowed: true },
@@ -199,7 +199,7 @@ export class HostAgentManager {
     this.checkpoints = this.lifecycle.checkpoints
     this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), onIdleReview: async () => { try { collectSessionTelemetry({ brokerRoot: options.brokerRoot, now: this.now(), diagBuffer: brokerDiagBuffer, ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}) }) } catch (error) { this.logger.warn(`hostAgent idle sessionReview failed: ${String(error)}`) }; await options.onIdleReview?.() }, logger: this.logger }, options.idleCompression)
     this.cronRecycler = new CronScoutAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), logger: this.logger }, options.cronAutoRecycleGraceMs)
-    this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), now: this.now, logger: this.logger })
+    this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) }, now: this.now, logger: this.logger }); triggersRef = this.triggers
   }
 
   private get stopped(): boolean { return this.lifecycle.stopped }
@@ -389,8 +389,8 @@ export class HostAgentManager {
       now: this.now, emit: (id, scope, ev) => this.emit(id, scope, ev),
       buildSummary: (m, b, f) => this.buildSummary(m, b, f), broadcastDeviceState: () => this.broadcastDeviceState(),
       runWithProposalLock: fn => this.proposalLocks.run(DEVICE_HOST_ID, fn),
-      listToolSchemas: () => buildHostControlTools(DEVICE_HOST_SCOPE, this.store, this.buildToolsBackend(), { includeCronTools: this.options.botContext !== undefined && this.options.botContext.kind !== 'host' }).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-      ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}),
+      listToolSchemas: () => buildHostControlTools(DEVICE_HOST_SCOPE, this.store, this.buildToolsBackend(), { includeFlowTools: this.options.botContext !== undefined && this.options.botContext.kind !== 'host' }).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+      ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}), ...(this.options.getScm !== undefined ? { getScm: this.options.getScm } : {}),
       ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
       ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
     }
@@ -441,7 +441,7 @@ export class HostAgentManager {
   }
 
   /** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean }): Promise<HostAgentProposalApproveResponse> {
+  async approveProposal(input: { scope: HostAgentScope; proposalId: string; userNote?: string; engine?: HostProposal['suggestedEngine']; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride; approvedDraftIds?: string[]; humanConfirmed?: boolean }): Promise<HostAgentProposalApproveResponse> {
     this.assertManagedScope(input.scope); this.taskBridge.invalidateStateBoardCache()
     return approveDeviceProposal(this.helperDeps(), input)
   }
@@ -525,7 +525,7 @@ export class HostAgentManager {
         ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
         onProjectRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() }, getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
-        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}),
+        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
     }
@@ -642,8 +642,8 @@ export class HostAgentManager {
       abortTurn: s => this.abortTurnAndWait(s), retryLastFailedTurn: s => this.retryLastFailedTurn(s),
       compressNow: s => this.compressNow(s), dismissConfirmation: (c, d) => this.dismissConfirmation(c, d),
       listProposals: (s, st, p) => this.listProposals(s, st, p), approveProposal: i => this.approveProposal(i),
-      rejectProposal: i => this.rejectProposal(i), getCronBridge: () => this.options.getCronBridge?.() ?? null,
-      emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
+      rejectProposal: i => this.rejectProposal(i), getCronBridge: () => this.options.getCronBridge?.() ?? null, emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
+      listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
     }, op, body)
   }
   stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); this.cronRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }

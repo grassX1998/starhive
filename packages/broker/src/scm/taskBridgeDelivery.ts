@@ -70,13 +70,15 @@ export async function executeBridgePrCreate(args: {
   const wantAutoFixCi = payloadAutoFixCi ?? effective.autoFixCi
   const wantAutoResolveConflict = payloadAutoResolveConflict ?? effective.autoFixConflict
 
-  // 确定性高危路径检查：检查当前分支相对基准分支的全部变更文件（含重命名原路径）。
+  // 确定性高危路径检查：仅外部触发来源（triggerOrigin === 'external'）执行高危路径审批/Draft 降级；
+  // 本地触发任务（本地用户、本地 Host/Scenario Bot、本地 Mission、本地定时任务等）跳过高危路径降级。
+  const enforceHighRiskGuard = meta.triggerOrigin === 'external'
   const diffBaseRef = baseBranch ?? meta.worktree.baseBranch
   let downgradedToDraft = false
   let downgradeReason: string | undefined
   let highRiskMatchedPaths: string[] = []
 
-  if (typeof git.diffBranch === 'function') {
+  if (enforceHighRiskGuard && typeof git.diffBranch === 'function') {
     try {
       const diff = await git.diffBranch({ root: meta.worktree.path, baseRef: diffBaseRef })
       const changedPaths: string[] = []

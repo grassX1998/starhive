@@ -23,7 +23,11 @@ import type {
   HostAgentScope,
   HostAgentSendResponse,
   HostAgentSubscribeResponse,
+  HostAgentTriggersCancelResponse,
+  HostAgentTriggersListResponse,
   ProposalStatus,
+  TaskTriggerCategory,
+  TaskTriggerStatus,
 } from '@starhive/protocol'
 
 import type { ConnChannelHost } from './types'
@@ -220,5 +224,49 @@ export class HostAgentRpcClient {
 
   runCronNow(deviceId: string, jobId: string): Promise<HostAgentCronRunNowResponse> {
     return this.host.request('hostAgent.cron.runNow', { deviceId, jobId })
+  }
+
+  listTriggers(
+    deviceId: string,
+    options?: {
+      scope?: HostAgentScope
+      status?: TaskTriggerStatus | 'active' | 'all'
+      chatId?: string
+      ownerChatId?: string
+      category?: TaskTriggerCategory
+      limit?: number
+    },
+  ): Promise<HostAgentTriggersListResponse> {
+    return this.host.request('hostAgent.triggers.list', {
+      deviceId,
+      ...(options?.scope !== undefined ? { scope: options.scope } : {}),
+      ...(options?.status !== undefined ? { status: options.status } : {}),
+      ...(options?.chatId !== undefined ? { chatId: options.chatId } : {}),
+      ...(options?.ownerChatId !== undefined ? { ownerChatId: options.ownerChatId } : {}),
+      ...(options?.category !== undefined ? { category: options.category } : {}),
+      ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    })
+  }
+
+  cancelTrigger(
+    deviceId: string,
+    input: {
+      scope?: HostAgentScope
+      triggerId?: string
+      chatId?: string
+      ownerChatId?: string
+      category?: TaskTriggerCategory
+      reason?: string
+    },
+  ): Promise<HostAgentTriggersCancelResponse> {
+    return this.host.request('hostAgent.triggers.cancel', {
+      deviceId,
+      ...(input.scope !== undefined ? { scope: input.scope } : {}),
+      ...(input.triggerId !== undefined ? { triggerId: input.triggerId } : {}),
+      ...(input.chatId !== undefined ? { chatId: input.chatId } : {}),
+      ...(input.ownerChatId !== undefined ? { ownerChatId: input.ownerChatId } : {}),
+      ...(input.category !== undefined ? { category: input.category } : {}),
+      ...(input.reason !== undefined ? { reason: input.reason } : {}),
+    })
   }
 }

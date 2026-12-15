@@ -30,9 +30,10 @@ const SNAPSHOT_TOOL_NAMES = new Set([
 const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
   'get_proposal',
+  'get_flow',
+  'list_flow_runs',
   'get_memory',
   'get_mission',
-  'get_flow',
   'search_history',
   'read_history',
 ])

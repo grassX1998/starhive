@@ -56,6 +56,10 @@ import {
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
   hostAgentSubscribeResponseSchema,
+  hostAgentTriggersCancelBodySchema,
+  hostAgentTriggersCancelResponseSchema,
+  hostAgentTriggersListBodySchema,
+  hostAgentTriggersListResponseSchema,
   hostAgentUnsubscribeBodySchema,
   type HostAgentCompressResponse,
   type HostAgentConfigureResponse,
@@ -82,6 +86,8 @@ import {
   type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
+  type HostAgentTriggersCancelResponse,
+  type HostAgentTriggersListResponse,
 } from '../../hostAgent.js'
 
 type AckBody = z.infer<typeof ackBodySchema>
@@ -154,6 +160,14 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.cron.runNow': ReqDef<
     z.infer<typeof hostAgentCronRunNowBodySchema>,
     HostAgentCronRunNowResponse
+  >
+  readonly 'hostAgent.triggers.list': ReqDef<
+    z.infer<typeof hostAgentTriggersListBodySchema>,
+    HostAgentTriggersListResponse
+  >
+  readonly 'hostAgent.triggers.cancel': ReqDef<
+    z.infer<typeof hostAgentTriggersCancelBodySchema>,
+    HostAgentTriggersCancelResponse
   >
   readonly 'hostAgent.queueEdit': ReqDef<
     z.infer<typeof hostAgentQueueEditBodySchema>,
@@ -317,6 +331,18 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentCronRunNowBodySchema,
     response: hostAgentCronRunNowResponseSchema,
+  },
+  'hostAgent.triggers.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentTriggersListBodySchema,
+    response: hostAgentTriggersListResponseSchema,
+  },
+  'hostAgent.triggers.cancel': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentTriggersCancelBodySchema,
+    response: hostAgentTriggersCancelResponseSchema,
   },
   'hostAgent.queueEdit': {
     kind: 'req',

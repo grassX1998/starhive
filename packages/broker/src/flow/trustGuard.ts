@@ -22,11 +22,21 @@ const TRUST_TIER_RISK_RANK: Record<FlowTrustTier, number> = {
   T2: 2,
 }
 
+export interface FlowTriggerPayload {
+  kind: 'github_issue'
+  ownerRepo: string
+  issueNumber: number
+  issueUrl?: string
+  eventKind?: string
+  fencedText: string
+}
+
 export interface FlowTrustContext {
   trustTier?: FlowTrustTier
   taintSources?: string[]
   guardBlocks?: string[]
   downgradedReason?: string
+  triggerPayload?: FlowTriggerPayload
 }
 
 export interface ExternalCommentActor {
@@ -232,11 +242,20 @@ export function evaluateExternalInputTrust(
   }
 }
 
+/** 判断触发来源是否属于外部触发（如 GitHub Issue 或带外部不可信 Taint 的上下文）。 */
+export function isExternalTriggerSource(
+  triggerSource: ScenarioFlowRunRecord['triggerSource'],
+  context?: FlowTrustContext,
+): boolean {
+  return triggerSource === 'github_issue' || isTriggerContextTainted(context)
+}
+
 /**
  * L5 自动批准与高危路径硬降级门禁：
  * - 仅在无 Taint 且（对外部 Issue）确认为 `T0` 维护者时允许命中 `auto_if_trusted`；
- * - 即便命中 `auto_if_trusted`，若提案涉及 `BUILTIN_HIGH_RISK_PATHS` 或自定义高危路径，
- *   仍强制将交付覆盖策略降级为 `draft: true, autoMerge: false`。
+ * - 仅对外部触发来源（如 `github_issue`）执行高危路径硬降级：即便命中 `auto_if_trusted`，
+ *   若提案涉及 `BUILTIN_HIGH_RISK_PATHS` 或自定义高危路径，仍强制降级为 `draft: true, autoMerge: false`；
+ * - 本地触发来源（`schedule` / `event` / `metric` / `manual` 且无外部 Taint）不触发高危路径降级。
  */
 export function evaluateAutoApproveGate(input: AutoApproveGateInput): AutoApproveGateDecision {
   const policy = input.policy
@@ -266,20 +285,22 @@ export function evaluateAutoApproveGate(input: AutoApproveGateInput): AutoApprov
     }
   }
 
-  const highRisk = evaluateHighRiskPaths(
-    input.affectedFiles ?? [],
-    input.customHighRiskPaths,
-  )
-  if (highRisk.highRisk) {
-    return {
-      allowed: true,
-      highRiskDowngraded: true,
-      ...(highRisk.reason !== undefined ? { reason: highRisk.reason } : {}),
-      effectiveDeliveryOverride: {
-        ...(policy.deliveryOverride ?? {}),
-        draft: true,
-        autoMerge: false,
-      },
+  if (isExternalTriggerSource(input.triggerSource, input.triggerContext)) {
+    const highRisk = evaluateHighRiskPaths(
+      input.affectedFiles ?? [],
+      input.customHighRiskPaths,
+    )
+    if (highRisk.highRisk) {
+      return {
+        allowed: true,
+        highRiskDowngraded: true,
+        ...(highRisk.reason !== undefined ? { reason: highRisk.reason } : {}),
+        effectiveDeliveryOverride: {
+          ...(policy.deliveryOverride ?? {}),
+          draft: true,
+          autoMerge: false,
+        },
+      }
     }
   }
 
