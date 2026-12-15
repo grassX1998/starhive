@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BOT_LATERAL_ALLOWED_OPS,
+  ChatSummaryChangeTracker,
   TASKS_V1_ONLY_OPS,
   applyTaskIntentToDeliveryPolicy,
+  chatStreamEventSchema,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
   evaluateHighRiskPaths,
@@ -12,6 +15,8 @@ import {
   taskCreateBodySchema,
   taskDeliveryOverrideSchema,
   taskDeliveryStateSchema,
+  taskPromoteWorkspaceBodySchema,
+  taskPromoteWorkspaceResponseSchema,
   taskSetIntentBodySchema,
   type NodeDeliveryDefaults,
   type ProjectDeliveryDefaults,
@@ -273,5 +278,58 @@ describe('taskIntent schemas & delivery policy overlay', () => {
     [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'non-git' }, 'none'],
   ] as const)('derives deliveryMode for %o -> %s', (input, expected) => {
     expect(deriveTaskDeliveryMode(input)).toBe(expected)
+  })
+
+  it('validates task.promoteWorkspace RPC schemas and workspace_promoted event', () => {
+    expect(TASKS_V1_ONLY_OPS).toContain('task.promoteWorkspace')
+    expect(BOT_LATERAL_ALLOWED_OPS.has('task.promoteWorkspace')).toBe(true)
+
+    expect(
+      taskPromoteWorkspaceBodySchema.safeParse({
+        chatId: 'promote00001',
+        targetMode: 'worktree',
+        baseRef: 'main',
+        branch: 'task/demo',
+        fetchRemote: true,
+        carryUncommitted: 'patch',
+        deliveryOverride: { mode: 'autopilot' },
+        message: '开始实施',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskPromoteWorkspaceBodySchema.safeParse({
+        chatId: 'promote00001',
+        targetMode: 'inplace',
+      }).success,
+    ).toBe(false)
+
+    expect(
+      taskPromoteWorkspaceResponseSchema.safeParse({
+        promoted: false,
+        chatId: 'promote00001',
+        blocked: {
+          reason: 'dirty_workspace',
+          dirtyFiles: 2,
+          samplePaths: ['src/a.ts'],
+        },
+      }).success,
+    ).toBe(true)
+
+    const ev = chatStreamEventSchema.parse({
+      type: 'workspace_promoted',
+      fromMode: 'inplace',
+      toMode: 'worktree',
+      previousIntent: 'plan',
+      taskIntent: 'execute',
+      cwd: '/tmp/wt',
+      branch: 'task/demo',
+      baseBranch: 'main',
+      deliveryMode: 'pr',
+      effectiveDeliveryMode: 'autopilot',
+      carriedUncommitted: true,
+      promotedAt: '2026-12-15T02:00:00.000Z',
+    })
+    const tracker = new ChatSummaryChangeTracker()
+    expect(tracker.observe('dev:promote00001', ev)).toBe(true)
   })
 })

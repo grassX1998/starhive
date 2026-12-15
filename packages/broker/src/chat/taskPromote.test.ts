@@ -1,0 +1,505 @@
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type { ChatStreamEvent } from '@starhive/protocol'
+
+import { createGitManager } from '../git/runner.js'
+import {
+  appendChatEvent,
+  chatPaths,
+  createInitialMissionLedger,
+  ensureChatDir,
+  readChatLog,
+  readChatMeta,
+  writeChatMeta,
+  writeMissionLedger,
+  type ChatMeta,
+} from './log.js'
+import { acquireInplaceLease, checkInplaceWriteConflict } from './storage/workspaceLease.js'
+import { handleTaskPromoteWorkspaceOp } from './managerParts/taskPromoteOps.js'
+import type { ChatManagerOpsContext, ChatRuntime } from './managerParts/types.js'
+
+const tempDirs: string[] = []
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    await rm(tempDirs.pop()!, { recursive: true, force: true }).catch(() => undefined)
+  }
+})
+
+function gitSync(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trim()
+}
+
+async function createTempGitRepo(options: { withRemote?: boolean } = {}): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'starhive-promote-repo-'))
+  tempDirs.push(dir)
+  gitSync(dir, ['init', '-b', 'main'])
+  await writeFile(join(dir, 'README.md'), 'hello\n', 'utf8')
+  await writeFile(join(dir, 'app.ts'), 'export const v = 1\n', 'utf8')
+  gitSync(dir, ['add', '.'])
+  gitSync(dir, ['commit', '-m', 'init'])
+  if (options.withRemote === true) {
+    const bare = await mkdtemp(join(tmpdir(), 'starhive-promote-remote-'))
+    tempDirs.push(bare)
+    gitSync(bare, ['init', '--bare'])
+    gitSync(dir, ['remote', 'add', 'origin', bare])
+    gitSync(dir, ['push', '-u', 'origin', 'main'])
+  }
+  return dir
+}
+
+async function makePromoteFixture(opts: {
+  projectPath: string
+  metaPatch?: Partial<ChatMeta>
+  connected?: boolean
+  hostState?: { turnState: 'idle' | 'running'; pendingApprovals: number; runningTools?: number }
+  projectDeliveryMode?: 'autopilot' | 'prompt' | 'manual'
+  nodeDeliveryMode?: 'autopilot' | 'prompt' | 'manual'
+  planMarkdown?: string
+  acquireLease?: boolean
+}) {
+  const root = await mkdtemp(join(tmpdir(), 'starhive-promote-root-'))
+  tempDirs.push(root)
+  const chatId = 'promote00001'
+  const worktreesDir = join(root, 'worktrees')
+  await mkdir(worktreesDir, { recursive: true })
+
+  const meta: ChatMeta = {
+    chatId,
+    engine: 'agy',
+    cwd: opts.projectPath,
+    mode: 'bypassPermissions',
+    kind: 'task',
+    projectPath: opts.projectPath,
+    workspace: {
+      mode: 'inplace',
+      rootPath: opts.projectPath,
+      vcsKind: 'git-remote',
+      readonly: true,
+    },
+    taskIntent: 'plan',
+    recyclePolicy: 'on_idle_grace',
+    resumeId: 'old-session-id',
+    createdAt: '2026-12-15T00:00:00.000Z',
+    updatedAt: '2026-12-15T00:00:00.000Z',
+    configRev: 0,
+    baseSeq: 0,
+    hostInstances: [{ instance: 'inst0001', startedAt: '2026-12-15T00:00:00.000Z' }],
+    pendingNativeConfirms: [],
+    ...opts.metaPatch,
+  }
+  await ensureChatDir(root, chatId)
+  await writeChatMeta(root, meta)
+
+  if (opts.planMarkdown !== undefined) {
+    const planDir = chatPaths(root, chatId).planDir
+    await mkdir(planDir, { recursive: true })
+    await writeFile(join(planDir, 'plan.md'), opts.planMarkdown, 'utf8')
+  }
+
+  if (opts.acquireLease === true) {
+    await acquireInplaceLease(root, opts.projectPath, chatId, {
+      ...(meta.workspace?.readonly === true ? { readonly: true } : {}),
+    })
+  }
+
+  const git = createGitManager({ worktreesDir })
+  const emitted: Array<{ chatId: string; seq: number; event: ChatStreamEvent }> = []
+  const hostCalls: Array<{ op: string; body: unknown }> = []
+  const runtime = {
+    chatId,
+    connected: opts.connected ?? true,
+    stopping: false,
+    socket: { destroy: vi.fn() },
+    runtime: { env: {} },
+    hostVersion: '1.0.0',
+  } as unknown as ChatRuntime
+
+  const launcher = {
+    isAlive: vi.fn(async () => runtime.connected),
+    stop: vi.fn(async () => {
+      runtime.connected = false
+    }),
+    ensure: vi.fn(async () => undefined),
+  }
+
+  const ensureHost = vi.fn(async () => {
+    runtime.connected = true
+    return (await readChatMeta(root, chatId))!
+  })
+  const notifyChatsChanged = vi.fn()
+  const onTaskRecyclePolicyChanged = vi.fn()
+  const onTaskWorkspacePromoted = vi.fn()
+
+  const ctx = {
+    root,
+    worktreesDir,
+    env: process.env,
+    setupScriptTimeoutMs: 10_000,
+    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+    now: () => new Date('2026-12-15T02:00:00.000Z'),
+    tasksAllowed: () => true,
+    git,
+    launcher,
+    listSummaryCache: new Map(),
+    notifyChatsChanged,
+    onTaskRecyclePolicyChanged,
+    onTaskWorkspacePromoted,
+    ensureHost,
+    runtimeFor: () => runtime,
+    emit: (id: string, seq: number, event: ChatStreamEvent) => {
+      emitted.push({ chatId: id, seq, event })
+    },
+    requestHost: vi.fn(async (_rt: ChatRuntime, op: string, body: unknown) => {
+      hostCalls.push({ op, body })
+      if (op === 'state') {
+        const st = opts.hostState ?? { turnState: 'idle', pendingApprovals: 0, runningTools: 0 }
+        return {
+          summary: { turnState: st.turnState, pendingApprovals: st.pendingApprovals },
+          runningTools: st.runningTools ?? 0,
+        }
+      }
+      return {}
+    }),
+    ...(opts.projectDeliveryMode !== undefined
+      ? {
+          getProjectTaskDefaults: vi.fn(async () => ({
+            deliveryDefaults: { mode: opts.projectDeliveryMode },
+          })),
+        }
+      : {}),
+    ...(opts.nodeDeliveryMode !== undefined
+      ? { getNodeDeliveryDefaults: vi.fn(async () => ({ mode: opts.nodeDeliveryMode })) }
+      : {}),
+  } as unknown as ChatManagerOpsContext
+
+  return {
+    root,
+    chatId,
+    ctx,
+    git,
+    runtime,
+    launcher,
+    ensureHost,
+    emitted,
+    hostCalls,
+    notifyChatsChanged,
+    onTaskRecyclePolicyChanged,
+    onTaskWorkspacePromoted,
+  }
+}
+
+describe('task.promoteWorkspace', () => {
+  it.each([
+    ['non-task session', { kind: 'session' as const }, 'worktree' as const, 'BAD_REQUEST'],
+    ['archived task', { archived: true }, 'worktree' as const, 'BAD_REQUEST'],
+    ['closed task', { closedAt: '2026-12-15T01:00:00.000Z' }, 'worktree' as const, 'BAD_REQUEST'],
+    ['orchestrator mission', { taskKind: 'orchestrator' as const }, 'worktree' as const, 'BAD_REQUEST'],
+    [
+      'subtask',
+      {
+        parentTask: {
+          linkId: 'lnk1',
+          parent: { nodeId: 'n1', chatId: 'parent000001', projectPath: '/tmp' },
+          ancestors: [],
+          depth: 1,
+          relation: 'subtask' as const,
+          goal: 'read',
+          idempotencyKey: 'k1',
+          createdAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+      'worktree' as const,
+      'BAD_REQUEST',
+    ],
+    [
+      'mission stage task',
+      {
+        orchestrator: {
+          deviceId: 'dev1',
+          hostId: 'host1',
+          parentTaskId: 'mission00001',
+          boundAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+      'worktree' as const,
+      'BAD_REQUEST',
+    ],
+    ['cron scout task', { cronScout: true }, 'worktree' as const, 'BAD_REQUEST'],
+    [
+      'worktree downgrade to copy',
+      {
+        worktree: { path: '/tmp/wt', branch: 'task/x', baseBranch: 'main', managed: true },
+        workspace: { mode: 'worktree' as const, rootPath: '/tmp/wt', vcsKind: 'git-remote' as const },
+      },
+      'copy' as const,
+      'BAD_REQUEST',
+    ],
+  ])('rejects disallowed promotion: %s', async (_label, metaPatch, targetMode, expectedCode) => {
+    const repo = await createTempGitRepo()
+    const fx = await makePromoteFixture({ projectPath: repo, metaPatch })
+    await expect(
+      handleTaskPromoteWorkspaceOp(fx.ctx, { chatId: fx.chatId, targetMode }),
+    ).rejects.toMatchObject({ code: expectedCode })
+  })
+
+  it('blocks Plan Task with active managedMissionId, and allows once Mission is completed', async () => {
+    const repo = await createTempGitRepo()
+    const missionId = 'mission00001'
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: { managedMissionId: missionId },
+    })
+    await ensureChatDir(fx.root, missionId)
+    const ledger = createInitialMissionLedger({ goal: 'multi-stage', nowIso: '2026-12-15T00:00:00.000Z' })
+    await writeMissionLedger(fx.root, missionId, ledger)
+
+    await expect(
+      handleTaskPromoteWorkspaceOp(fx.ctx, { chatId: fx.chatId, targetMode: 'worktree' }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+
+    await writeMissionLedger(fx.root, missionId, { ...ledger, phase: 'completed' })
+    const res = await handleTaskPromoteWorkspaceOp(fx.ctx, {
+      chatId: fx.chatId,
+      targetMode: 'worktree',
+    })
+    expect(res.promoted).toBe(true)
+  })
+
+  it('rejects busy agent-host with CHAT_BUSY', async () => {
+    const repo = await createTempGitRepo()
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      hostState: { turnState: 'running', pendingApprovals: 0, runningTools: 1 },
+    })
+    await expect(
+      handleTaskPromoteWorkspaceOp(fx.ctx, { chatId: fx.chatId, targetMode: 'worktree' }),
+    ).rejects.toMatchObject({ code: 'CHAT_BUSY' })
+  })
+
+  it('promotes inplace (readonly) Plan Task -> worktree (writable) with Handoff, event, 4-layer delivery, and lease release', async () => {
+    const repo = await createTempGitRepo({ withRemote: true })
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      acquireLease: true,
+      nodeDeliveryMode: 'manual',
+      projectDeliveryMode: 'prompt',
+      planMarkdown: '# 实施方案\n1. 新增协议\n2. 实现晋升',
+    })
+    await appendChatEvent(fx.root, fx.chatId, 1, {
+      type: 'message',
+      message: { id: 'm1', role: 'assistant', text: '旧方案总结', at: '2026-12-15T00:10:00.000Z' },
+    })
+
+    const res = await handleTaskPromoteWorkspaceOp(fx.ctx, {
+      chatId: fx.chatId,
+      targetMode: 'worktree',
+      baseRef: 'main',
+      branch: 'task/promoted-01',
+      deliveryOverride: { mode: 'autopilot' },
+      message: '立即开工',
+    })
+
+    expect(res.promoted).toBe(true)
+    if (!res.promoted) throw new Error('expected promoted')
+    expect(res.taskIntent).toBe('execute')
+    expect(res.deliveryMode).toBe('pr')
+    expect(res.effectiveDeliveryMode).toBe('autopilot')
+    expect(res.worktree?.branch).toBe('task/promoted-01')
+    expect(res.workspace).toMatchObject({ mode: 'worktree', vcsKind: 'git-remote' })
+    expect(res.workspace.readonly).toBeUndefined()
+
+    const updated = await readChatMeta(fx.root, fx.chatId)
+    expect(updated?.cwd).toBe(res.worktree?.path)
+    expect(updated?.resumeId).toBeUndefined()
+    expect(updated?.taskIntent).toBe('execute')
+    expect(updated?.recyclePolicy).toBe('on_merged')
+    expect(updated?.hostInstances[0]?.exitReason).toBe('workspace_promote')
+
+    // inplace 租约已释放
+    expect(await checkInplaceWriteConflict(fx.root, repo)).toHaveLength(0)
+
+    // workspace_promoted 里程碑事件已落盘并广播
+    expect(fx.emitted).toHaveLength(1)
+    expect(fx.emitted[0]).toMatchObject({
+      chatId: fx.chatId,
+      seq: 2,
+      event: {
+        type: 'workspace_promoted',
+        fromMode: 'inplace',
+        toMode: 'worktree',
+        previousIntent: 'plan',
+        taskIntent: 'execute',
+        branch: 'task/promoted-01',
+        deliveryMode: 'pr',
+        effectiveDeliveryMode: 'autopilot',
+      },
+    })
+    const log = await readChatLog(fx.root, fx.chatId)
+    expect(log.lastSeq).toBe(2)
+
+    // 重启 host + 联动回调 + Handoff 注入包含 plan.md 正文与用户补充指令
+    expect(fx.launcher.stop).toHaveBeenCalledWith(fx.chatId)
+    expect(fx.ensureHost).toHaveBeenCalledWith(fx.chatId)
+    expect(fx.onTaskRecyclePolicyChanged).toHaveBeenCalledWith(fx.chatId, 'on_merged')
+    expect(fx.onTaskWorkspacePromoted).toHaveBeenCalledWith(fx.chatId)
+    const sendCall = fx.hostCalls.find(c => c.op === 'send')
+    const sentText = (sendCall?.body as { input: { text: string } }).input.text
+    expect(sentText).toContain('新增协议')
+    expect(sentText).toContain('task/promoted-01')
+    expect(sentText).toContain('立即开工')
+  })
+
+  it('blocks dirty inplace (writable) by default, and supports carryUncommitted=none vs patch (with clean main restore)', async () => {
+    const repo = await createTempGitRepo()
+    await writeFile(join(repo, 'app.ts'), 'export const v = 2\n', 'utf8')
+    await writeFile(join(repo, 'extra.txt'), 'untracked content\n', 'utf8')
+
+    // 1. 默认阻断返回结构化 dirty_workspace，不创建任何 worktree 且不改主目录
+    const fxBlock = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'git-local' },
+      },
+    })
+    const blockedRes = await handleTaskPromoteWorkspaceOp(fxBlock.ctx, {
+      chatId: fxBlock.chatId,
+      targetMode: 'worktree',
+    })
+    expect(blockedRes).toMatchObject({
+      promoted: false,
+      chatId: fxBlock.chatId,
+      blocked: { reason: 'dirty_workspace', dirtyFiles: 2 },
+    })
+    expect((await fxBlock.git.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+
+    // 2. carryUncommitted: 'none' 基于干净 HEAD 新建，保留主目录未提交改动
+    const fxNone = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'git-local' },
+      },
+    })
+    const noneRes = await handleTaskPromoteWorkspaceOp(fxNone.ctx, {
+      chatId: fxNone.chatId,
+      targetMode: 'worktree',
+      branch: 'task/clean-head',
+      carryUncommitted: 'none',
+    })
+    expect(noneRes.promoted).toBe(true)
+    if (!noneRes.promoted) throw new Error('expected promoted')
+    expect(noneRes.deliveryMode).toBe('local-merge')
+    expect(noneRes.effectiveDeliveryMode).toBe('none')
+    expect(await readFile(join(noneRes.worktree!.path, 'app.ts'), 'utf8')).toBe('export const v = 1\n')
+    expect(await readFile(join(repo, 'app.ts'), 'utf8')).toBe('export const v = 2\n')
+
+    // 3. carryUncommitted: 'patch' 迁移已跟踪与未跟踪改动至新 worktree，并恢复主目录干净 HEAD（无 git stash）
+    const fxPatch = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'git-local' },
+      },
+    })
+    const patchRes = await handleTaskPromoteWorkspaceOp(fxPatch.ctx, {
+      chatId: fxPatch.chatId,
+      targetMode: 'worktree',
+      branch: 'task/carry-patch',
+      carryUncommitted: 'patch',
+    })
+    expect(patchRes.promoted).toBe(true)
+    if (!patchRes.promoted) throw new Error('expected promoted')
+    expect(patchRes.carriedUncommitted).toBe(true)
+    expect(await readFile(join(patchRes.worktree!.path, 'app.ts'), 'utf8')).toBe('export const v = 2\n')
+    expect(await readFile(join(patchRes.worktree!.path, 'extra.txt'), 'utf8')).toBe('untracked content\n')
+    expect(await readFile(join(repo, 'app.ts'), 'utf8')).toBe('export const v = 1\n')
+    await expect(stat(join(repo, 'extra.txt'))).rejects.toThrow()
+    expect(gitSync(repo, ['stash', 'list'])).toBe('')
+  })
+
+  it('rolls back newly created worktree when patch apply fails, leaving main repo intact', async () => {
+    const repo = await createTempGitRepo()
+    // 创建另一分支修改同一行，制造 patch 冲突
+    gitSync(repo, ['checkout', '-b', 'diverged'])
+    await writeFile(join(repo, 'app.ts'), 'export const v = 999\n', 'utf8')
+    gitSync(repo, ['add', 'app.ts'])
+    gitSync(repo, ['commit', '-m', 'diverge'])
+    gitSync(repo, ['checkout', 'main'])
+    await writeFile(join(repo, 'app.ts'), 'export const v = 2\n', 'utf8')
+
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'git-local' },
+      },
+    })
+
+    await expect(
+      handleTaskPromoteWorkspaceOp(fx.ctx, {
+        chatId: fx.chatId,
+        targetMode: 'worktree',
+        baseRef: 'diverged',
+        branch: 'task/conflict-rollback',
+        carryUncommitted: 'patch',
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' })
+
+    // 新 worktree 与分支均已回滚，主目录未提交改动完好无损
+    expect((await fx.git.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+    expect(await readFile(join(repo, 'app.ts'), 'utf8')).toBe('export const v = 2\n')
+    const metaAfter = await readChatMeta(fx.root, fx.chatId)
+    expect(metaAfter?.workspace?.mode).toBe('inplace')
+  })
+
+  it('promotes non-git inplace (readonly) -> copy (writable) and rejects inplace (writable) -> copy', async () => {
+    const nonGitDir = await mkdtemp(join(tmpdir(), 'starhive-promote-nongit-'))
+    tempDirs.push(nonGitDir)
+    await writeFile(join(nonGitDir, 'notes.txt'), 'hello non-git\n', 'utf8')
+
+    const fxWritable = await makePromoteFixture({
+      projectPath: nonGitDir,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: nonGitDir, vcsKind: 'non-git' },
+      },
+    })
+    await expect(
+      handleTaskPromoteWorkspaceOp(fxWritable.ctx, { chatId: fxWritable.chatId, targetMode: 'copy' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    const fxReadonly = await makePromoteFixture({
+      projectPath: nonGitDir,
+      acquireLease: true,
+      metaPatch: {
+        workspace: { mode: 'inplace', rootPath: nonGitDir, vcsKind: 'non-git', readonly: true },
+      },
+    })
+    const res = await handleTaskPromoteWorkspaceOp(fxReadonly.ctx, {
+      chatId: fxReadonly.chatId,
+      targetMode: 'copy',
+    })
+    expect(res.promoted).toBe(true)
+    if (!res.promoted) throw new Error('expected promoted')
+    expect(res.workspace.mode).toBe('copy')
+    expect(res.workspace.readonly).toBeUndefined()
+    expect(res.deliveryMode).toBe('none')
+    expect(await readFile(join(res.workspace.rootPath, 'notes.txt'), 'utf8')).toBe('hello non-git\n')
+    expect(fxReadonly.emitted[0]?.event).toMatchObject({
+      type: 'workspace_promoted',
+      fromMode: 'inplace',
+      toMode: 'copy',
+    })
+  })
+})

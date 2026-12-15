@@ -151,6 +151,7 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     ...(options.onChatArchived !== undefined ? { onChatArchived: options.onChatArchived } : {}),
     ...(options.onTaskRecyclePolicyChanged !== undefined ? { onTaskRecyclePolicyChanged: options.onTaskRecyclePolicyChanged } : {}),
+    ...(options.onTaskWorkspacePromoted !== undefined ? { onTaskWorkspacePromoted: options.onTaskWorkspacePromoted } : {}),
     ...(options.getTaskAutoRecycleAt !== undefined ? { getTaskAutoRecycleAt: options.getTaskAutoRecycleAt } : {}),
     notifyChatsChanged,
     runtimes,

@@ -54,13 +54,8 @@ import {
   type LocatedGit,
   type WindowsRegistryPathReader,
 } from './locate.js'
-import {
-  createGitLocalOps,
-  type GitDirectoryInspection,
-  type GitInitProjectInput,
-  type GitInitProjectResult,
-  type GitMergeLocalInput,
-} from './localOps.js'
+import { createGitLocalOps, type GitDirectoryInspection, type GitInitProjectInput, type GitInitProjectResult, type GitMergeLocalInput } from './localOps.js'
+import { createGitPatchMigrateOps, type GitDirtyInspection, type GitMigrateUncommittedInput, type GitMigrateUncommittedResult } from './patchMigrate.js'
 import { isValidGitRefName } from './worktree.js'
 import {
   createGitWorktreeOps,
@@ -69,12 +64,8 @@ import {
 } from './worktreeOps.js'
 
 export { GitError, SAFE_GIT_CONFIG_ARGS, buildGitEnv, buildSafeGitArgs, normalizeGitPath }
-export type {
-  GitDirectoryInspection,
-  GitInitProjectInput,
-  GitInitProjectResult,
-  GitMergeLocalInput,
-} from './localOps.js'
+export type { GitDirectoryInspection, GitInitProjectInput, GitInitProjectResult, GitMergeLocalInput } from './localOps.js'
+export type { GitDirtyInspection, GitMigrateUncommittedInput, GitMigrateUncommittedResult } from './patchMigrate.js'
 export type { WorktreeCreateHooks } from './worktreeOps.js'
 
 export interface GitManagerOptions {
@@ -146,6 +137,8 @@ export interface GitManager {
   inspectDirectory?(projectPath: string): Promise<GitDirectoryInspection>
   initProject?(input: GitInitProjectInput): Promise<GitInitProjectResult>
   mergeLocal?(input: GitMergeLocalInput): Promise<BrokerResBody<'task.mergeLocal'>>
+  inspectDirtyWorkingTree?(rootPath: string): Promise<GitDirtyInspection>
+  migrateUncommittedToWorktree?(input: GitMigrateUncommittedInput): Promise<GitMigrateUncommittedResult>
 }
 
 const DEFAULT_READ_TIMEOUT_MS = 15_000
@@ -609,6 +602,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     },
   })
 
+  const patchMigrateOps = createGitPatchMigrateOps({ resolveRoot, resolveRepoTopLevel, resolveRepoLockKey, serialize, execGit, execGitWithStatus, readStatus })
   return {
     status,
     diffBase,
@@ -626,12 +620,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     diffBranch,
     diffPatch: async input => {
       const repoRoot = await resolveRepoTopLevel(await resolveRoot(input.root))
-      return runDiffPatch({
-        execGitWithStatus,
-        root: repoRoot,
-        ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
-        ...(input.maxChars !== undefined ? { maxChars: input.maxChars } : {}),
-      })
+      return runDiffPatch({ execGitWithStatus, root: repoRoot, ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}), ...(input.maxChars !== undefined ? { maxChars: input.maxChars } : {}) })
     },
     mergeCheck,
     resolveRefSha,
@@ -644,5 +633,7 @@ export function createGitManager(options: GitManagerOptions = {}): GitManager {
     inspectDirectory: localOps.inspectDirectory,
     initProject: localOps.initProject,
     mergeLocal: localOps.mergeLocal,
+    inspectDirtyWorkingTree: patchMigrateOps.inspectDirtyWorkingTree,
+    migrateUncommittedToWorktree: patchMigrateOps.migrateUncommittedToWorktree,
   }
 }

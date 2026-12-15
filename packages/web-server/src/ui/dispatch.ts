@@ -506,7 +506,8 @@ async function handleForwardedOp(
     frame.op === 'mission.control' ||
     (frame.op === 'task.mergeLocal' && (result as { merged?: boolean }).merged === true) ||
     (frame.op === 'task.applyCopy' && (result as { applied?: boolean }).applied === true) ||
-    (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
+    (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true) ||
+    (frame.op === 'task.promoteWorkspace' && (result as { promoted?: boolean }).promoted === true)
   ) {
     ctx.chatsChanged(deviceId)
   }
