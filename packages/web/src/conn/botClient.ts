@@ -209,8 +209,8 @@ export class BotRpcClient {
     return this.rpc<{ deleted: boolean }>(botId, 'flow.delete', { flowId })
   }
 
-  runFlowNow(botId: string, flowId: string): Promise<{ run: ScenarioFlowRunRecord }> {
-    return this.rpc<{ run: ScenarioFlowRunRecord }>(botId, 'flow.runNow', { flowId })
+  runFlowNow(botId: string, flowId: string): Promise<{ run: ScenarioFlowRunRecord; accepted?: boolean }> {
+    return this.rpc<{ run: ScenarioFlowRunRecord; accepted?: boolean }>(botId, 'flow.runNow', { flowId })
   }
 
   listTriggers(

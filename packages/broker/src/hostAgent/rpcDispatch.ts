@@ -34,6 +34,7 @@ export interface HostCronBridge {
     callerScope?: HostAgentScope,
   ): HostAgentScope | null | Promise<HostAgentScope | null>
   runNow(jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal): Promise<CronRunRecord>
+  startNow?(jobId: string, callerScope?: HostAgentScope): CronRunRecord
   countEnabled(scope?: HostAgentScope): number
 }
 
@@ -265,7 +266,7 @@ export async function dispatchHostAgentRpc(
     }
     case 'hostAgent.cron.runNow': {
       const cron = requireCron()
-      const run = await cron.runNow(body.jobId as string)
+      const run = cron.startNow !== undefined ? cron.startNow(body.jobId as string) : await cron.runNow(body.jobId as string)
       const res: HostAgentCronRunNowResponse = { run }
       return res
     }

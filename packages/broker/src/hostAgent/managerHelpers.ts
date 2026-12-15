@@ -630,22 +630,13 @@ export async function buildDrainedSteerResult(drained: {
     if (entry.text.length > 0) parts.push(entry.text)
     if (entry.attachments !== undefined && entry.attachments.length > 0) {
       const { blocks, missingNotes } = await loadHostImageBlocks(entry.attachments)
-      if (blocks.length > 0) {
-        imagesByIndex ??= new Map()
-        imagesByIndex.set(i, blocks)
-      }
+      if (blocks.length > 0) { (imagesByIndex ??= new Map()).set(i, blocks) }
       if (missingNotes.length > 0) parts.push(...missingNotes)
-      if (entry.text.trim().length === 0 && blocks.length > 0) {
-        parts.push('（请结合附带图片分析并答复）')
-      }
+      if (entry.text.trim().length === 0 && blocks.length > 0) parts.push('（请结合附带图片分析并答复）')
     }
     texts.push(`${HOST_STEER_PREFIX}${parts.join('\n')}`)
   }
-  return {
-    texts,
-    ...(imagesByIndex !== undefined ? { imagesByIndex } : {}),
-    segmented: drained.segmented,
-  }
+  return { texts, ...(imagesByIndex !== undefined ? { imagesByIndex } : {}), segmented: drained.segmented }
 }
 
 export { buildDeviceToolsBackend } from './deviceToolsBackend.js'

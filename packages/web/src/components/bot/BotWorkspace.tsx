@@ -349,7 +349,13 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       return session.runAction(async () => {
         const res = await adaptedConn.hostAgent.runCronNow(bot.hostDeviceId, jobId)
         await session.reloadAll({ fetchMeta: true })
-        onToast(`定时任务执行完成：${res.run.status}`)
+        onToast(
+          res.run.status === 'running'
+            ? '已在后台启动定时任务，完成后将自动汇报'
+            : res.run.status === 'skipped'
+              ? res.run.gateReason ?? '定时任务已在运行中，已跳过本次触发'
+              : `定时任务执行完成：${res.run.status}`,
+        )
       })
     },
     [adaptedConn, bot.hostDeviceId, onToast, ready, session],
@@ -378,9 +384,19 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [bot.id, connection, runFlowAction],
   )
   const handleRunFlowNow = useCallback(
-    (flowId: string) =>
-      connection?.bot?.runFlowNow ? runFlowAction(() => connection.bot.runFlowNow(bot.id, flowId), '已触发 Flow 立即执行') : Promise.resolve(false),
-    [bot.id, connection, runFlowAction],
+    (flowId: string): Promise<boolean> => {
+      if (connection?.bot?.runFlowNow === undefined || !ready) return Promise.resolve(false)
+      return session.runAction(async () => {
+        const res = await connection.bot!.runFlowNow(bot.id, flowId)
+        await reloadFlows()
+        onToast(
+          res.accepted === false || res.run.status === 'skipped'
+            ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
+            : '已在后台启动 Flow，完成后将自动汇报',
+        )
+      })
+    },
+    [bot.id, connection, onToast, ready, reloadFlows, session],
   )
 
   const handleReviewSessionNow = useCallback(async (): Promise<SessionReviewSuggestion[]> => {
