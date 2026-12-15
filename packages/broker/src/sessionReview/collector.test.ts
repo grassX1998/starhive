@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,8 +10,13 @@ import type { CronJob, HostAgentTranscriptEntry } from '@starhive/protocol'
 import { runCronGate } from '../cron/gateRunner.js'
 import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
+import { ProposalStore } from '../hostAgent/proposalStore.js'
 import { collectSessionTelemetry, readSessionReviewWatermark, watermarkPath } from './collector.js'
 import { BrokerDiagRingBuffer, sanitizeDiagCode } from './diagBuffer.js'
+import {
+  syncHighSignalDigestsToProposalStore,
+  syncReviewSuggestionsToProposalStore,
+} from './proposalSync.js'
 import { isAllowedReviewPath } from './sanitizer.js'
 import { evaluateSignalGate, type ReviewSignalKind } from './signalGate.js'
 
@@ -519,5 +524,143 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(res.scannedDigests).toHaveLength(1)
     expect(res.scannedDigests[0]!.metrics.redactedCount).toBe(0)
     expect(res.highSignal).toHaveLength(0)
+  })
+
+  it('剔除 exit 75 热更新窗口（±5s）与 exitReason=hot_update 的计划内重启，仅保留真实异常重启', () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-11T10:00:00.000Z')
+    mkdirSync(join(root, 'state'), { recursive: true })
+    writeFileSync(
+      join(root, 'state', 'update-log.jsonl'),
+      `${JSON.stringify({ ts: '2026-12-11T09:00:00.000Z', event: 'exit75', pid: 100, gen: 1 })}\n`,
+      'utf8',
+    )
+
+    // 1. 仅命中 exit75 窗口（±5s）或显式 exitReason=hot_update -> hostRestartCount=0
+    const plannedChat = join(root, 'state', 'chats', 'planned00001')
+    writeJson(join(plannedChat, 'meta.json'), {
+      chatId: 'planned00001',
+      engine: 'claude',
+      updatedAt: '2026-12-11T09:10:00.000Z',
+      closedAt: '2026-12-11T09:10:00.000Z',
+      hostInstances: [
+        { instance: 'i1', startedAt: '2026-12-11T08:50:00.000Z', endedAt: '2026-12-11T08:59:58.000Z' },
+        { instance: 'i2', startedAt: '2026-12-11T09:00:03.000Z', endedAt: '2026-12-11T09:05:00.000Z', exitReason: 'hot_update' },
+        { instance: 'i3', startedAt: '2026-12-11T09:05:02.000Z' },
+      ],
+    })
+    writeFileSync(join(plannedChat, 'events.jsonl'), '', 'utf8')
+
+    // 2. 窗口外（超过 ±5s）且无热更新标记 -> 计入 1 次异常重启
+    const crashChat = join(root, 'state', 'chats', 'crash0000001')
+    writeJson(join(crashChat, 'meta.json'), {
+      chatId: 'crash0000001',
+      engine: 'claude',
+      updatedAt: '2026-12-11T09:20:00.000Z',
+      closedAt: '2026-12-11T09:20:00.000Z',
+      hostInstances: [
+        { instance: 'c1', startedAt: '2026-12-11T09:05:00.000Z', endedAt: '2026-12-11T09:15:00.000Z' },
+        { instance: 'c2', startedAt: '2026-12-11T09:15:01.000Z' },
+      ],
+    })
+    writeFileSync(join(crashChat, 'events.jsonl'), '', 'utf8')
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const plannedDigest = res.scannedDigests.find(d => d.refId === 'planned00001')
+    const crashDigest = res.scannedDigests.find(d => d.refId === 'crash0000001')
+    expect(plannedDigest?.metrics.hostRestartCount).toBe(0)
+    expect(crashDigest?.metrics.hostRestartCount).toBe(1)
+    expect(res.highSignal.map(h => h.digest.refId)).toEqual(['crash0000001'])
+  })
+
+  it('chats/ 按 meta.json mtime 倒序优先扫描最新会话，避免字典序饿死新会话', () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-11T10:00:00.000Z')
+    const oldDir = join(root, 'state', 'chats', 'aaa-old-chat')
+    const newDir = join(root, 'state', 'chats', 'zzz-new-chat')
+    writeJson(join(oldDir, 'meta.json'), {
+      chatId: 'aaa-old-chat',
+      engine: 'claude',
+      updatedAt: '2026-12-10T08:00:00.000Z',
+      closedAt: '2026-12-10T08:00:00.000Z',
+    })
+    writeJson(join(newDir, 'meta.json'), {
+      chatId: 'zzz-new-chat',
+      engine: 'claude',
+      updatedAt: '2026-12-11T09:30:00.000Z',
+      closedAt: '2026-12-11T09:30:00.000Z',
+    })
+    utimesSync(join(oldDir, 'meta.json'), new Date('2026-12-10T08:00:00.000Z'), new Date('2026-12-10T08:00:00.000Z'))
+    utimesSync(join(newDir, 'meta.json'), new Date('2026-12-11T09:30:00.000Z'), new Date('2026-12-11T09:30:00.000Z'))
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now, maxDigests: 1 })
+    expect(res.scannedDigests.map(d => d.refId)).toEqual(['zzz-new-chat'])
+  })
+
+  it('增量采集 state/bots/*/flow-runs.jsonl 并将 sessionReview / sessionReviewer 统一同步至 ProposalStore', () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-11T10:00:00.000Z')
+    const botDir = join(root, 'state', 'bots', 'bot_ops-1234abcd')
+    mkdirSync(botDir, { recursive: true })
+    writeFileSync(
+      join(botDir, 'flow-runs.jsonl'),
+      [
+        JSON.stringify({
+          runId: 'run-1',
+          flowId: 'flow_cert',
+          botId: 'bot:ops',
+          triggerSource: 'schedule',
+          status: 'failed',
+          startedAt: '2026-12-11T08:00:00.000Z',
+          error: 'cert check failed: expired',
+        }),
+        JSON.stringify({
+          runId: 'run-2',
+          flowId: 'flow_cert',
+          botId: 'bot:ops',
+          triggerSource: 'schedule',
+          status: 'timed_out',
+          startedAt: '2026-12-11T09:00:00.000Z',
+          summary: 'waiting approval timeout',
+        }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    const res1 = collectSessionTelemetry({ brokerRoot: root, now })
+    const flowDigest = res1.highSignal.find(h => h.digest.sourceKind === 'flow_runs')
+    expect(flowDigest).toBeDefined()
+    expect(flowDigest?.digest.evidenceRef).toBe('flow:bot_ops-1234abcd:flow_cert')
+    expect(flowDigest?.digest.metrics.cronFailedCount).toBe(1)
+    expect(flowDigest?.digest.metrics.cronTimedOutCount).toBe(1)
+    expect(flowDigest?.digest.metrics.maxConsecutiveFailures).toBe(2)
+
+    // 二次采集不重复扫描已过 watermark 的 flow-runs
+    const res2 = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res2.scannedDigests.filter(d => d.sourceKind === 'flow_runs')).toHaveLength(0)
+
+    // 统一写入 ProposalStore：稳定指纹去重 + 支持 append_memory 与 upsert_flow
+    const proposals = new ProposalStore(root)
+    const syncedDigests = syncHighSignalDigestsToProposalStore(proposals, res1.highSignal, now.toISOString())
+    expect(syncedDigests).toHaveLength(1)
+    const syncedAgain = syncHighSignalDigestsToProposalStore(proposals, res1.highSignal, now.toISOString())
+    expect(syncedAgain[0]?.occurrenceCount).toBe(2)
+
+    const reviewRes = reviewSessionTranscript({
+      botId: 'bot:ops',
+      hostDeviceId: 'dev-1',
+      currentMemory: '',
+      entries: [
+        { seq: 1, at: '2026-12-11T08:00:00.000Z', kind: 'user', text: '记住：以后检查 TLS 证书必须先确认链完整' },
+        { seq: 2, at: '2026-12-11T08:10:00.000Z', kind: 'user', text: '帮我再检查一下线上 TLS 证书到期时间' },
+      ],
+    })
+    const syncedSuggestions = syncReviewSuggestionsToProposalStore(proposals, {
+      botId: 'bot:ops',
+      suggestions: reviewRes.suggestions,
+      nowIso: now.toISOString(),
+    })
+    expect(syncedSuggestions.some(p => p.applyAction === 'append_memory')).toBe(true)
+    expect(syncedSuggestions.some(p => p.applyAction === 'upsert_flow' && p.draftFlow !== undefined)).toBe(true)
   })
 })

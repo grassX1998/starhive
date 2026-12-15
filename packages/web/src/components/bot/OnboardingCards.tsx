@@ -13,7 +13,8 @@ import { KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import { keyForProject } from '../../state/workspaceState'
 import { Button } from '../../ui'
-import { computeOnboardingReadiness, importLocalAgentConfig } from '../onboarding/readiness'
+import { computeOnboardingReadiness } from '../onboarding/readiness'
+import { useLocalAgentImport } from '../onboarding/useLocalAgentImport'
 import { SshOnboardingPanel } from './SshOnboardingPanel'
 
 export const ONBOARDING_DISMISSED_KEY = 'starhive.v2.onboardingDismissed'
@@ -75,7 +76,6 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
     () => props.initialPanelMode ?? 'collapsed',
   )
   const [busy, setBusy] = useState(false)
-  const [importing, setImporting] = useState(false)
   const [discoverResult, setDiscoverResult] = useState<DiscoverNodeProjectsResult | null>(null)
   const [incubatedCount, setIncubatedCount] = useState<number | null>(null)
 
@@ -98,21 +98,15 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
   const targetDeviceId = targetDevice?.deviceId ?? rootDeviceId
   const firstProject = projects[0]
 
-  const handleImportLocalConfig = async (): Promise<void> => {
-    if (importing) return
-    setImporting(true)
-    try {
-      await importLocalAgentConfig({
-        api: props.api,
-        deviceId: targetDeviceId,
-        successMessage: '已一键导入本机配置',
-        onToast,
-        ...(props.onOpenSettings !== undefined ? { onOpenAgentConfig: props.onOpenSettings } : {}),
-      })
-    } finally {
-      setImporting(false)
-    }
-  }
+  const { importing, handleImportLocalConfig, secretWizardNode } = useLocalAgentImport({
+    api: props.api,
+    devices,
+    deviceId: targetDeviceId,
+    canWrite,
+    successMessage: '已一键导入本机配置',
+    onToast,
+    ...(props.onOpenSettings !== undefined ? { onOpenAgentConfig: props.onOpenSettings } : {}),
+  })
 
   const handleDiscover = async (
     deviceId: string,
@@ -421,6 +415,7 @@ export function StarhiveOnboardingCards(props: OnboardingCardsProps): ReactNode 
           </div>
         </li>
       </ol>
+      {secretWizardNode}
     </div>
   )
 }

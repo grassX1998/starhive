@@ -4,6 +4,7 @@ import type {
   TaskRemoteStatus,
   TaskTriggerAction,
   TaskTriggerEvent,
+  TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import type { SubtaskTriggerBackend } from '../chat/subtaskTriggers.js'
@@ -267,6 +268,7 @@ export function createTriggerEngineForManager(input: {
   getBackend: () => HostToolsBackend
   getNodeVersion?: (nodeId?: string) => string | null
   publishWakeControlEvent: (event: HostControlEvent) => void
+  onChanged?: (triggers: TaskTriggerRecord[]) => void
   now: () => Date
   logger: Logger
 }): TaskTriggerEngine {
@@ -282,6 +284,7 @@ export function createTriggerEngineForManager(input: {
     executeDirectAction: (action, renderedText) =>
       executeDirectTriggerAction(input.getBackend(), action, renderedText),
     ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
+    ...(input.onChanged !== undefined ? { onChanged: input.onChanged } : {}),
     publishWakeEvent: wake => {
       input.publishWakeControlEvent({
         scope: DEVICE_HOST_SCOPE,

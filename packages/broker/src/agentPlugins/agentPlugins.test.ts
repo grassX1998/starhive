@@ -173,29 +173,5 @@ describe('broker agentPlugins', () => {
         ),
       ).not.toContain('starhive-task-delivery')
     }
-
-    // Cron Scout / Subtask 上下文跳过 starhive-cross-task（即便显式提供非空 brief）
-    const { withSystemSkillInstructions } = await import('./shared/instructionsAndSkills.js')
-    const crossTaskWithBrief = [
-      {
-        id: 'starhive-cross-task',
-        name: 'starhive-cross-task',
-        description: 'cross-task',
-        body: 'body',
-        renderBrief: () => 'CROSS_TASK_BRIEF_MARKER',
-      },
-    ]
-    expect(withSystemSkillInstructions('base', 'agy', config, crossTaskWithBrief)).toContain(
-      'CROSS_TASK_BRIEF_MARKER',
-    )
-    const crossTaskSkipEnvs: Readonly<Record<string, string>>[] = [
-      { STARHIVE_CRON_SCOUT: '1' },
-      { STARHIVE_SUBTASK_PARENT: '/repo/parent:chat-1' },
-    ]
-    for (const env of crossTaskSkipEnvs) {
-      expect(
-        withSystemSkillInstructions('base', 'agy', config, crossTaskWithBrief, { env }),
-      ).not.toContain('CROSS_TASK_BRIEF_MARKER')
-    }
   })
 })

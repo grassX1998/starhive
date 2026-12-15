@@ -36,7 +36,11 @@ import {
   subscribeHostSeenSeq,
   writeHostSeenSeq,
 } from './sidebar/hostAgentQueue'
-import { SidebarAttentionInbox } from './sidebar/SidebarAttentionInbox'
+import {
+  SidebarAttentionInbox,
+  type InboxChatApprovalPreview,
+  type SidebarAttentionInboxProps,
+} from './sidebar/SidebarAttentionInbox'
 import { SidebarBotQueue } from './sidebar/SidebarBotQueue'
 import { latestUpdateFor } from './sidebar/SidebarDeviceMarker'
 import { SidebarHostQueue } from './sidebar/SidebarHostQueue'
@@ -68,7 +72,7 @@ export interface SidebarProps {
   ackedUpdates: string[]
   availableVersionFor: (device: DeviceSummary) => string | undefined
   connection: ConnectionPhase
-  now: number
+  now?: number
   canWrite: boolean
   active: ActiveSelection
   projectMarks?: Record<string, ProjectMark[]>
@@ -113,16 +117,20 @@ export interface SidebarProps {
   /** Agent 配置或引擎异常提示（非空时在侧栏底部 Agent 图标上浮异常徽标）。 */
   agentConfigAlert?: string
   onNetworkPolicy?: () => void
+  /** 打开全局静默「复盘与进化」视图（无红点打扰）。 */
+  onSessionReview?: () => void
   onSettings: () => void
   onPalette: () => void
   onUnsupported: (message: string) => void
   unifiedAttention?: readonly UnifiedAttentionItem[]
   canManageWorkspace?: boolean
   inboxBusyIds?: ReadonlySet<string>
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   onCreateTask?: () => void
   onOpenWorkspaceSettings?: () => void
   onApproveProposal?: (item: InboxProposalItem) => void
   onRejectProposal?: (item: InboxProposalItem) => void
+  onQuickApproveChat?: SidebarAttentionInboxProps['onQuickApproveChat']
   onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
 }
@@ -446,7 +454,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
               <SidebarBotQueue
                 queue={botQueue}
                 active={props.active}
-                now={props.now}
+                {...(props.now !== undefined ? { now: props.now } : {})}
                 canWrite={props.canWrite}
                 onActivateBot={botId => props.onActivateBot?.(botId)}
                 {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
@@ -465,7 +473,7 @@ export function Sidebar(props: SidebarProps): ReactNode {
                 active={props.active}
                 {...(props.workspaces === undefined ? {} : { workspaces: props.workspaces })}
                 connection={props.connection}
-                now={props.now}
+                {...(props.now !== undefined ? { now: props.now } : {})}
                 canWrite={props.canWrite}
                 newDeviceIds={props.newDeviceIds}
                 updates={props.updates}
@@ -496,6 +504,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
             ? { canManageWorkspace: props.canManageWorkspace }
             : {})}
           {...(props.inboxBusyIds !== undefined ? { busyIds: props.inboxBusyIds } : {})}
+          {...(props.chatApprovalPreviews !== undefined
+            ? { chatApprovalPreviews: props.chatApprovalPreviews }
+            : {})}
           {...(props.onActivateProjectChat !== undefined
             ? { onActivateProjectChat: props.onActivateProjectChat }
             : {})}
@@ -512,6 +523,9 @@ export function Sidebar(props: SidebarProps): ReactNode {
             : {})}
           {...(props.onRejectProposal !== undefined
             ? { onRejectProposal: props.onRejectProposal }
+            : {})}
+          {...(props.onQuickApproveChat !== undefined
+            ? { onQuickApproveChat: props.onQuickApproveChat }
             : {})}
           {...(props.onApproveJoinRequest !== undefined
             ? { onApproveJoinRequest: props.onApproveJoinRequest }
@@ -547,6 +561,19 @@ export function Sidebar(props: SidebarProps): ReactNode {
             />
           ) : null}
         </IconButton>
+        {props.onSessionReview !== undefined ? (
+          <IconButton
+            label="复盘与进化"
+            title="复盘与进化（静默沉淀，无红点打扰）"
+            active={props.active?.type === 'session-review'}
+            style={{ width: 30, height: 30 }}
+            aria-current={props.active?.type === 'session-review' ? 'page' : undefined}
+            data-testid="sidebar-session-review-btn"
+            onClick={props.onSessionReview}
+          >
+            <Icon name="flask" />
+          </IconButton>
+        ) : null}
         {props.onNetworkPolicy !== undefined ? (
           <IconButton
             label="网络策略"

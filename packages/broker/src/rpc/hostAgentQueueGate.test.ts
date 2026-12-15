@@ -67,14 +67,8 @@ describe('broker hostAgent.queue.v1 negotiation gates', () => {
     expect(dispatch).toHaveBeenCalledWith('hostAgent.send', expect.objectContaining({ text: 'hi' }))
   })
 
-  it('subscribe 响应：未协商剥离 queue 字段，已协商保留', async () => {
+  it('subscribe 响应：透传 queue 字段', async () => {
     const body = { scope: { kind: 'device' } }
-    const legacy = await dispatchBrokerRequest(
-      { t: 'req', id: 'r4', op: 'hostAgent.subscribe', body } as never,
-      makeCtx(HOST_V1).ctx,
-    )
-    expect(legacy).not.toHaveProperty('queue')
-
     const modern = await dispatchBrokerRequest(
       { t: 'req', id: 'r5', op: 'hostAgent.subscribe', body } as never,
       makeCtx([...HOST_V1, 'hostAgent.queue.v1']).ctx,
