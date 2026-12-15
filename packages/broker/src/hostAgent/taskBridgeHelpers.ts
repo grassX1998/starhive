@@ -570,12 +570,14 @@ export async function readTaskMissionProgress(
 
 /**
  * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
- * - 仅精准放行 `taskKind === 'orchestrator'` 且 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
- * - 普通 `[主目录]` / `[副本]` 任务与未完成 Mission 仍严格拦截，交由用户显式确认归档。
+ * - `taskKind === 'orchestrator'`：仅放行 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
+ * - 非强制（`force=false`）且 `taskIntent ∈ {'ops', 'explore', 'plan'}` 或 `workspace.readonly === true`：放行自动安全归档；
+ * - 普通 `[主目录]` / `[副本]` 写任务（如 `execute`）与未完成 Mission 仍严格拦截，交由用户显式确认归档。
  */
 export async function evaluateEventArchiveNonWorktreeGate(
   brokerRoot: string,
   meta: ChatMeta,
+  force = false,
 ): Promise<{ allowed: boolean; reason?: string }> {
   if (meta.taskKind === 'orchestrator') {
     const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
@@ -586,6 +588,15 @@ export async function evaluateEventArchiveNonWorktreeGate(
       allowed: false,
       reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
     }
+  }
+  if (
+    !force &&
+    (meta.taskIntent === 'ops' ||
+      meta.taskIntent === 'explore' ||
+      meta.taskIntent === 'plan' ||
+      meta.workspace?.readonly === true)
+  ) {
+    return { allowed: true }
   }
   return {
     allowed: false,

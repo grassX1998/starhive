@@ -162,11 +162,12 @@ export function enforceFlowStepGuard(
     return { step, blocked: false, guardBlocks: [] }
   }
 
-  if (step.kind === 'dispatch_task' && step.mode === 'worktree_task') {
+  if (step.kind === 'dispatch_task' && (step.mode === 'worktree_task' || step.taskIntent === 'execute')) {
     return {
       step: {
         ...step,
         mode: 'readonly_scout',
+        taskIntent: 'explore',
         autoRecycleWorktree: true,
       },
       blocked: false,

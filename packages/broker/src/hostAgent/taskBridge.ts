@@ -551,7 +551,7 @@ export class HostTaskBridge {
     const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {
       if (origin === 'event' && meta.worktree === undefined) {
-        const gate = await evaluateEventArchiveNonWorktreeGate(this.deps.brokerRoot, meta)
+        const gate = await evaluateEventArchiveNonWorktreeGate(this.deps.brokerRoot, meta, force)
         if (!gate.allowed) return { ok: false, ...(gate.reason !== undefined ? { reason: gate.reason } : {}) }
       }
       const res = (await chat.dispatch('task.archive', {

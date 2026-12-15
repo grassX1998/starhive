@@ -1081,4 +1081,81 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
     expect(reportRun.anomalyDetected).toBe(false)
     expect(reportRun.attentionOutcome).toBe('notify')
   })
+
+  it('forwards taskIntent and auto-tags recyclePolicy on dispatch_task steps', async () => {
+    const dir = makeTempRoot()
+    const store = new ScenarioFlowStore({
+      brokerRoot: dir,
+      getBotStateDir: botId => join(dir, 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+    })
+    const dispatched: Array<{ taskIntent?: string; recyclePolicy?: string; autoRecycleWorktree?: boolean }> = []
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-1',
+      store,
+      listHostedBots: () => [TEST_BOT],
+      getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
+      getTags: () => TEST_TAGS,
+      listKnownDeviceIds: () => ['dev-1'],
+      listDeviceProjects: () => ['/srv/starhive'],
+      dispatchTask: async input => {
+        dispatched.push({
+          ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+          ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
+          ...(input.autoRecycleWorktree !== undefined ? { autoRecycleWorktree: input.autoRecycleWorktree } : {}),
+        })
+        return { chatId: `c-${dispatched.length}` }
+      },
+      waitForTaskCompletion: async () => ({
+        finalAssistantText: 'ok\n```json-proposals\n[]\n```',
+        timedOut: false,
+        aborted: false,
+      }),
+      now: () => 1_700_000_000_000,
+    })
+
+    const flow = await store.upsertFlow(TEST_BOT.id, {
+      name: 'taskIntent 透传验证',
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 * * * *' },
+      steps: [
+        {
+          id: 'scout-await',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
+          mode: 'readonly_scout',
+          engine: 'claude',
+          promptTemplate: '巡检并提取产物',
+          awaitCompletion: true,
+        },
+        {
+          id: 'ops-fire',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
+          mode: 'readonly_scout',
+          taskIntent: 'ops',
+          engine: 'claude',
+          promptTemplate: '后台设备巡检',
+          awaitCompletion: false,
+        },
+        {
+          id: 'manual-optout',
+          kind: 'dispatch_task',
+          target: { deviceId: 'dev-1', projectPath: '/srv/starhive' },
+          mode: 'readonly_scout',
+          taskIntent: 'plan',
+          engine: 'claude',
+          promptTemplate: '人工保留方案',
+          autoRecycleWorktree: false,
+        },
+      ],
+      approvalPolicy: { mode: 'report_only' },
+    })
+
+    await engine.executeFlow(TEST_BOT.id, flow.id, 'manual')
+    expect(dispatched).toEqual([
+      { taskIntent: 'explore', recyclePolicy: 'on_stage_done', autoRecycleWorktree: true },
+      { taskIntent: 'ops', recyclePolicy: 'on_idle_grace', autoRecycleWorktree: true },
+      { taskIntent: 'plan', recyclePolicy: 'manual' },
+    ])
+  })
 })

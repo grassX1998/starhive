@@ -2,30 +2,18 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
 import {
-  isTargetAllowedForBot,
-  isTargetInBotScope,
-  type BotDefinition,
-  type BotTagsRecord,
-  type EngineName,
-  type FlowRemoteCheckResponse,
-  type FlowSeverity,
-  type FlowStep,
-  type FlowStepResult,
-  type ScenarioFlow,
-  type TaskTriggerOrigin,
+  isTargetAllowedForBot, isTargetInBotScope,
+  type BotDefinition, type BotTagsRecord, type EngineName, type FlowRemoteCheckResponse,
+  type FlowSeverity, type FlowStep, type FlowStepResult, type ScenarioFlow,
+  type TaskIntent, type TaskRecyclePolicy, type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import {
-  buildSanitizedGateEnv,
-  resolveGitBaseline as defaultResolveGitBaseline,
-  runSanitizedShellCheck,
+  buildSanitizedGateEnv, resolveGitBaseline as defaultResolveGitBaseline, runSanitizedShellCheck,
 } from '../cron/gateRunner.js'
 import {
-  buildProposalOutputProtocol,
-  extractProposalsWithStatus,
-  hasProposalOutputProtocol,
-  type ParsedScoutProposal,
+  buildProposalOutputProtocol, extractProposalsWithStatus, hasProposalOutputProtocol, type ParsedScoutProposal,
 } from '../cron/proposalProtocol.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { enforceFlowStepGuard } from './actionGuard.js'
@@ -45,6 +33,8 @@ export interface FlowDispatchTaskInput {
   triggerOrigin?: TaskTriggerOrigin
   autoRecycleWorktree?: boolean
   cronActionMode?: 'proposal' | 'report_only' | 'task'
+  taskIntent?: TaskIntent
+  recyclePolicy?: TaskRecyclePolicy
 }
 
 export interface FlowSynthesizeResult {
@@ -492,6 +482,18 @@ export async function runFlowStep(
         : flow.approvalPolicy?.mode === 'report_only'
           ? 'report_only'
           : 'proposal'
+    const effectiveTaskIntent: TaskIntent =
+      step.taskIntent ?? (step.mode === 'readonly_scout' ? 'explore' : 'execute')
+    const recyclePolicy: TaskRecyclePolicy | undefined =
+      step.autoRecycleWorktree === false
+        ? 'manual'
+        : shouldAutoRecycle
+          ? shouldAwait
+            ? 'on_stage_done'
+            : 'on_idle_grace'
+          : effectiveTaskIntent !== 'execute' && shouldAwait
+            ? 'on_stage_done'
+            : undefined
 
     const collectedProposals: FlowStepProposal[] = []
     const proposalParseFailures: FlowProposalParseFailure[] = []
@@ -509,6 +511,8 @@ export async function runFlowStep(
           flowRunId: runId,
           ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
           ...(shouldAutoRecycle ? { autoRecycleWorktree: true, cronActionMode } : {}),
+          taskIntent: effectiveTaskIntent,
+          ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
         })
         if (shouldAwait && deps.waitForTaskCompletion !== undefined) {
           const waited = await deps.waitForTaskCompletion({
