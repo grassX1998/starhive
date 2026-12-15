@@ -12,6 +12,7 @@ import {
 import type { ChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
+import { isWritableWorktreeTaskMeta } from './autopilotActions.js'
 import type { DeliveryAutopilot } from './deliveryAutopilot.js'
 import { ScmError } from './errors.js'
 import type { ScmManager } from './manager.js'
@@ -28,6 +29,38 @@ export interface BridgePrCreateResult {
 
 function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
   return value === 'squash' || value === 'merge' || value === 'rebase'
+}
+
+export function assertWritableBridgeWriteAllowed(
+  meta: ChatMeta,
+  action: 'push' | 'pr.create' | 'pr.update',
+): void {
+  const actionLabel =
+    action === 'push' ? '执行 push' : action === 'pr.create' ? '创建 PR' : '更新 PR 或交付托管'
+  if (meta.taskIntent === 'explore') {
+    throw new ScmError(
+      'BAD_REQUEST',
+      `当前任务处于只读调研模式（explore），禁止${actionLabel}；如需提交代码请先将任务意图切换为 execute`,
+    )
+  }
+  if (action === 'pr.create' && meta.taskIntent === 'plan') {
+    throw new ScmError(
+      'BAD_REQUEST',
+      '当前任务处于方案设计阶段（plan），当前不启用 PR 交付，禁止直接创建 PR；请先将任务意图切换为 execute 后再交付',
+    )
+  }
+  if (meta.taskIntent === 'ops') {
+    throw new ScmError(
+      'BAD_REQUEST',
+      `当前任务处于设备运维模式（ops），无远端代码交付流程，禁止${actionLabel}`,
+    )
+  }
+  if (!isWritableWorktreeTaskMeta(meta)) {
+    throw new ScmError(
+      'BAD_REQUEST',
+      `当前任务工作区为只读或未绑定独立 Worktree，禁止${actionLabel}`,
+    )
+  }
 }
 
 export async function resolveTaskEffectiveDeliveryPolicy(

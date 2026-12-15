@@ -553,4 +553,28 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
       delivery: { phase: 'watching', policy: { autoMerge: true } },
     })
   })
+
+  it('rejects push, pr.create, and pr.update on readonly workspace even in execute intent while keeping status readable', async () => {
+    const fx = await setupFixture({
+      changedFiles: [{ relPath: 'src/ro.ts', content: 'export const ro = true\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+    await patchChatMeta(fx.brokerRoot, fx.chatId, {
+      workspace: { mode: 'worktree', rootPath: fx.repoDir, vcsKind: 'git-remote', readonly: true },
+    })
+
+    const statusRes = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'status', {})
+    expect(statusRes.body.ok).toBe(true)
+
+    for (const [action, payload] of [
+      ['push', {}],
+      ['pr.create', { title: 'blocked readonly pr' }],
+      ['pr.update', { title: 'blocked readonly update', autoMerge: true }],
+    ] as const) {
+      const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, action, payload)
+      expect(res.status).toBe(400)
+      expect(res.body.ok).toBe(false)
+      expect(res.body.error).toContain('只读')
+    }
+  })
 })
