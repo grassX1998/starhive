@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectDeliveryDefaults, TaskDeliveryOverride } from '@starhive/protocol'
 
-import { ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
+import { ensureChatDir, patchChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { createGitManager } from '../git/runner.js'
 import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { createDeliveryAutopilot } from './deliveryAutopilot.js'
@@ -66,6 +66,8 @@ function callBridgeRpc(
 async function setupFixture(opts: {
   deliveryDefaults?: ProjectDeliveryDefaults
   deliveryOverride?: TaskDeliveryOverride
+  triggerOrigin?: 'local' | 'external'
+  taskIntent?: 'execute' | 'plan' | 'explore'
   changedFiles: Array<{ relPath: string; content: string }>
 }) {
   const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-bridge-delivery-'))
@@ -155,8 +157,15 @@ async function setupFixture(opts: {
     kind: 'task',
     projectPath: repoDir,
     worktree: { path: repoDir, branch: 'task/demo', baseBranch: 'main', managed: true },
-    workspace: { mode: 'worktree', rootPath: repoDir, vcsKind: 'git-remote' },
+    workspace: {
+      mode: 'worktree',
+      rootPath: repoDir,
+      vcsKind: 'git-remote',
+      ...(opts.taskIntent === 'explore' ? { readonly: true } : {}),
+    },
     ...(opts.deliveryOverride !== undefined ? { deliveryOverride: opts.deliveryOverride } : {}),
+    ...(opts.triggerOrigin !== undefined ? { triggerOrigin: opts.triggerOrigin } : {}),
+    ...(opts.taskIntent !== undefined ? { taskIntent: opts.taskIntent } : {}),
     createdAt: '2026-12-14T00:00:00.000Z',
     updatedAt: '2026-12-14T00:00:00.000Z',
     configRev: 0,
@@ -246,12 +255,46 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     expect(statusRes.body.ok).toBe(true)
     expect(statusRes.body.data?.deliveryPolicy).toEqual({
       mode: 'autopilot',
+      modeSource: 'project',
       autoMerge: true,
       autoFixCi: true,
       autoFixConflict: false,
       draft: false,
       highRiskPaths: ['deploy/prod/**'],
     })
+  })
+
+  it('resolves four-layer delivery precedence (Task > Project > Node > Global autopilot)', async () => {
+    const fx = await setupFixture({
+      changedFiles: [{ relPath: 'src/feature.ts', content: 'export const ok = true\n' }],
+    })
+    track(fx.bridge, fx.brokerRoot)
+    const resolvePatch = createTaskRuntimePatchResolver({ scm: fx.scm, taskBridge: fx.bridge })
+
+    // Global default: autopilot
+    const globalPatch = await resolvePatch(fx.meta)
+    expect(globalPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('autopilot')
+    expect(globalPatch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('0')
+
+    // Node default overrides global
+    await fx.scm.nodeDeliveryPut({ mode: 'prompt' })
+    const nodePatch = await resolvePatch(fx.meta)
+    expect(nodePatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('prompt')
+    expect(nodePatch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('1')
+
+    // Project default overrides node
+    await fx.scm.projectPut(fx.repoDir, {
+      remoteName: 'origin',
+      ciMonitorEnabled: true,
+      deliveryDefaults: { mode: 'manual' },
+    })
+    const projectPatch = await resolvePatch(fx.meta)
+    expect(projectPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('manual')
+    expect(projectPatch?.env.STARHIVE_TASK_DELIVERY_PROMPT).toBe('0')
+
+    // Task deliveryOverride overrides project
+    const taskPatch = await resolvePatch({ ...fx.meta, deliveryOverride: { mode: 'autopilot' } })
+    expect(taskPatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBe('autopilot')
   })
 
   it('auto-inherits autopilot policy on pr.create for safe files without extra flags', async () => {
@@ -285,7 +328,7 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
   })
 
   it.each([
-    ['prompt', undefined],
+    ['prompt', { mode: 'prompt' as const }],
     ['manual', { mode: 'manual' as const }],
   ])('does not auto-enable autopilot in %s mode when flags are omitted', async (expectedMode, defaults) => {
     const fx = await setupFixture({
@@ -305,9 +348,43 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     })
   })
 
-  it('deterministically downgrades to Draft PR and disables auto-merge on builtin high-risk paths', async () => {
+  it.each([
+    ['default local (omitted)', undefined],
+    ['explicit local', 'local' as const],
+  ])('skips high-risk path downgrade for %s tasks even when touching builtin and custom high-risk paths', async (_label, triggerOrigin) => {
+    const fx = await setupFixture({
+      deliveryDefaults: { mode: 'autopilot', highRiskPaths: ['deploy/prod/**'] },
+      ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+      changedFiles: [
+        { relPath: '.github/workflows/ci.yml', content: 'name: CI\n' },
+        { relPath: 'deploy/prod/app.yaml', content: 'replicas: 3\n' },
+      ],
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: 'ci: local workflow update',
+    })
+    expect(res.body.ok).toBe(true)
+    expect(fx.createPrSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'ci: local workflow update', draft: false }),
+    )
+    expect(fx.enableAutoMergeSpy).toHaveBeenCalledTimes(1)
+    expect(res.body.data?.downgradedToDraft).toBeUndefined()
+    expect(res.body.data?.highRiskMatchedPaths).toBeUndefined()
+    expect(res.body.data).toMatchObject({
+      effectiveDeliveryMode: 'autopilot',
+      delivery: {
+        phase: 'watching',
+        policy: { autoMerge: true },
+      },
+    })
+  })
+
+  it('deterministically downgrades external tasks to Draft PR and disables auto-merge on builtin high-risk paths', async () => {
     const fx = await setupFixture({
       deliveryDefaults: { mode: 'autopilot' },
+      triggerOrigin: 'external',
       changedFiles: [
         { relPath: '.github/workflows/ci.yml', content: 'name: CI\n' },
         { relPath: 'src/feature.ts', content: 'export const ok = true\n' },
@@ -338,11 +415,30 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
     expect(persisted?.phase).toBe('paused')
     expect(persisted?.policy.autoMerge).toBe(false)
     expect(persisted?.downgradeReason).toContain('Draft PR')
+
+    // 若用户在远端手动合并该 PR，delivery 切为 merged 并一并清理残留 downgradeReason / highRiskMatchedPaths
+    await fx.autopilot.onRemoteStatus(fx.chatId, {
+      provider: 'github',
+      host: 'github.com',
+      ownerRepo: 'org/repo',
+      branch: 'task/delivery-test',
+      baseBranch: 'master',
+      pr: { number: 88, title: 'ci', url: 'https://github.com/org/repo/pull/88', state: 'merged', draft: false },
+      ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+      mergedIntoBase: true,
+      syncedAt: '2026-12-14T12:00:00.000Z',
+    })
+    const afterMerge = await fx.autopilot.getState(fx.chatId)
+    expect(afterMerge?.phase).toBe('merged')
+    expect(afterMerge?.pausedReason).toBeUndefined()
+    expect(afterMerge?.downgradeReason).toBeUndefined()
+    expect(afterMerge?.highRiskMatchedPaths).toBeUndefined()
   })
 
-  it('deterministically downgrades to Draft PR on project custom highRiskPaths', async () => {
+  it('deterministically downgrades external tasks to Draft PR on project custom highRiskPaths', async () => {
     const fx = await setupFixture({
       deliveryDefaults: { mode: 'autopilot', highRiskPaths: ['deploy/prod/**'] },
+      triggerOrigin: 'external',
       changedFiles: [{ relPath: 'deploy/prod/app.yaml', content: 'replicas: 3\n' }],
     })
     track(fx.bridge, fx.brokerRoot)
@@ -363,6 +459,73 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
         phase: 'paused',
         policy: { autoMerge: false },
       },
+    })
+  })
+
+  it('enforces explore readonly/no-delivery gate and plan manual suspension with live hot-switch to execute', async () => {
+    const exploreFx = await setupFixture({
+      taskIntent: 'explore',
+      changedFiles: [{ relPath: 'src/read.ts', content: 'export const v = 1\n' }],
+    })
+    track(exploreFx.bridge, exploreFx.brokerRoot)
+    const resolveExplorePatch = createTaskRuntimePatchResolver({
+      scm: exploreFx.scm,
+      taskBridge: exploreFx.bridge,
+    })
+    const explorePatch = await resolveExplorePatch(exploreFx.meta)
+    expect(explorePatch?.env).toMatchObject({
+      STARHIVE_TASK_INTENT: 'explore',
+      STARHIVE_TASK_DELIVERY_MODE: 'none',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+    expect(explorePatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBeUndefined()
+
+    const explorePush = await callBridgeRpc(exploreFx.ctx.socketPath, exploreFx.ctx.token, 'push', {})
+    expect(explorePush.body.ok).toBe(false)
+    expect(explorePush.body.error).toContain('explore')
+    const explorePr = await callBridgeRpc(exploreFx.ctx.socketPath, exploreFx.ctx.token, 'pr.create', {
+      title: 'should be blocked',
+    })
+    expect(explorePr.body.ok).toBe(false)
+    expect(explorePr.body.error).toContain('explore')
+
+    const planFx = await setupFixture({
+      taskIntent: 'plan',
+      changedFiles: [{ relPath: 'src/impl.ts', content: 'export const ok = true\n' }],
+    })
+    track(planFx.bridge, planFx.brokerRoot)
+    const resolvePlanPatch = createTaskRuntimePatchResolver({
+      scm: planFx.scm,
+      taskBridge: planFx.bridge,
+    })
+    const planPatch = await resolvePlanPatch(planFx.meta)
+    expect(planPatch?.env).toMatchObject({
+      STARHIVE_TASK_INTENT: 'plan',
+      STARHIVE_TASK_DELIVERY_MODE: 'pr',
+      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'manual',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+
+    const planStatus = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'status', {})
+    expect(planStatus.body.ok).toBe(true)
+    expect(planStatus.body.data).toMatchObject({
+      taskIntent: 'plan',
+      deliveryPolicy: { mode: 'manual', autoMerge: false },
+    })
+    const blockedPlanPr = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'pr.create', {
+      title: 'blocked in plan',
+    })
+    expect(blockedPlanPr.body.ok).toBe(false)
+    expect(blockedPlanPr.body.error).toContain('plan')
+
+    await patchChatMeta(planFx.brokerRoot, planFx.chatId, { taskIntent: 'execute' })
+    const afterHotSwitchPr = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'pr.create', {
+      title: 'feat: unlocked after hot-switch',
+    })
+    expect(afterHotSwitchPr.body.ok).toBe(true)
+    expect(afterHotSwitchPr.body.data).toMatchObject({
+      effectiveDeliveryMode: 'autopilot',
+      delivery: { phase: 'watching', policy: { autoMerge: true } },
     })
   })
 })

@@ -497,4 +497,34 @@ describe('DecisionDeck', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('host-decision-card-stack')).toBeNull()
   })
+
+  it('append_memory 提案隐藏引擎下拉框并展示确认写入记忆按钮', async () => {
+    const onApproveProposal = vi.fn(async () => true)
+    const memoryProposal: HostProposal = {
+      ...SAMPLE_PROPOSAL,
+      id: 'prop-mem-1',
+      scope: { kind: 'device' },
+      applyAction: 'append_memory',
+      title: '沉淀全局排障经验',
+    }
+    render(
+      <DecisionDeck
+        decisions={[]}
+        proposals={[memoryProposal]}
+        disabled={false}
+        onAnswerApproval={vi.fn(async () => true)}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelQuestion={vi.fn(async () => true)}
+        onApproveProposal={onApproveProposal}
+        onRejectProposal={vi.fn(async () => undefined)}
+      />,
+    )
+
+    expect(screen.getByTestId('proposal-card-prop-mem-1')).toBeTruthy()
+    expect(screen.queryByLabelText('选择提案执行引擎')).toBeNull()
+    const approveBtn = screen.getByRole('button', { name: '确认写入记忆' })
+    fireEvent.click(approveBtn)
+    await waitFor(() => expect(onApproveProposal).toHaveBeenCalledWith('prop-mem-1', {}))
+    expect(screen.getByText(/已采纳提案「沉淀全局排障经验」并写入记忆/)).toBeTruthy()
+  })
 })

@@ -7,7 +7,7 @@ import {
   timestampSchema,
 } from './common.js'
 import { markStrictResponseSchema } from './opChannel.js'
-import { chatIdSchema, type ChatSummary } from './chatSchemas/primitives.js'
+import { chatIdSchema } from './chatSchemas/primitives.js'
 import { projectVcsKindSchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 import {
   GIT_REMOTE_TRANSPORTS,
@@ -21,6 +21,7 @@ import {
   TASK_MERGE_METHODS,
   TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
+  TASK_TRIGGER_ORIGINS,
   gitRemoteTransportSchema,
   projectDeliveryModeSchema,
   scmProviderSchema,
@@ -39,6 +40,7 @@ import {
   taskPrMergeStateSchema,
   taskPrStateSchema,
   taskRemoteStatusSchema,
+  taskTriggerOriginSchema,
   type GitRemoteTransport,
   type ProjectDeliveryMode,
   type ScmProvider,
@@ -57,6 +59,7 @@ import {
   type TaskPrMergeState,
   type TaskPrState,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 } from './scmStatus.js'
 
 export {
@@ -71,6 +74,7 @@ export {
   TASK_MERGE_METHODS,
   TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
+  TASK_TRIGGER_ORIGINS,
   gitRemoteTransportSchema,
   projectDeliveryModeSchema,
   scmProviderSchema,
@@ -89,6 +93,7 @@ export {
   taskPrMergeStateSchema,
   taskPrStateSchema,
   taskRemoteStatusSchema,
+  taskTriggerOriginSchema,
   type GitRemoteTransport,
   type ProjectDeliveryMode,
   type ScmProvider,
@@ -107,6 +112,7 @@ export {
   type TaskPrMergeState,
   type TaskPrState,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 }
 
 // ---------------------------------------------------------------------------
@@ -263,7 +269,6 @@ export const projectDeliveryDefaultsSchema = z
     autoFixCi: z.boolean().optional(),
     autoFixConflict: z.boolean().optional(),
     highRiskPaths: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
-    deliveryPromptEnabled: z.boolean().optional(),
     defaultMergeMethod: taskMergeMethodSchema.optional(),
     allowBrokerFallbackMerge: z.boolean().optional(),
     conflictStrategy: taskConflictStrategySchema.optional(),
@@ -273,6 +278,36 @@ export const projectDeliveryDefaultsSchema = z
   .strict()
 
 export type ProjectDeliveryDefaults = z.infer<typeof projectDeliveryDefaultsSchema>
+
+export const nodeDeliveryDefaultsSchema = projectDeliveryDefaultsSchema
+
+export type NodeDeliveryDefaults = z.infer<typeof nodeDeliveryDefaultsSchema>
+
+export const scmNodeDeliveryGetBodySchema = emptyObjectSchema
+
+export const scmNodeDeliveryGetResponseSchema = z
+  .object({
+    deliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
+  })
+  .strict()
+
+export type ScmNodeDeliveryGetResponse = z.infer<typeof scmNodeDeliveryGetResponseSchema>
+
+export const scmNodeDeliveryPutBodySchema = z
+  .object({
+    deliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
+  })
+  .strict()
+
+export type ScmNodeDeliveryPutBody = z.infer<typeof scmNodeDeliveryPutBodySchema>
+
+export const scmNodeDeliveryPutResponseSchema = z
+  .object({
+    deliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
+  })
+  .strict()
+
+export type ScmNodeDeliveryPutResponse = z.infer<typeof scmNodeDeliveryPutResponseSchema>
 
 export const projectScmConfigSchema = z
   .object({
@@ -300,6 +335,7 @@ export const scmProjectGetResponseSchema = z
   .object({
     detected: gitRemoteInfoResponseSchema,
     config: projectScmConfigSchema,
+    nodeDeliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
     vcsKind: projectVcsKindSchema.optional(),
     isGitRepo: z.boolean().optional(),
   })
@@ -433,6 +469,8 @@ export const SCM_V1_ONLY_OPS = [
   'scm.accountTest',
   'scm.projectGet',
   'scm.projectPut',
+  'scm.nodeDeliveryGet',
+  'scm.nodeDeliveryPut',
   'scm.prCreate',
   'task.refreshRemote',
   'task.failedCheckLog',
@@ -444,11 +482,4 @@ const SCM_V1_ONLY_OP_SET: ReadonlySet<string> = new Set(SCM_V1_ONLY_OPS)
 
 export function isScmV1OnlyOp(op: string): boolean {
   return SCM_V1_ONLY_OP_SET.has(op)
-}
-
-/** 未协商 scm.v1 的对端剥离 ChatSummary.remoteStatus。 */
-export function projectChatSummaryWithoutScm(summary: ChatSummary): ChatSummary {
-  if (summary.remoteStatus === undefined) return summary
-  const { remoteStatus: _remoteStatus, ...rest } = summary
-  return rest
 }

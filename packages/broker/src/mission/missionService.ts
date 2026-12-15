@@ -27,6 +27,8 @@ import {
   writeMissionLedger,
 } from '../chat/storage/missionStore.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { areStageArtifactsEqual, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { computeMissionProgress } from './ledgerTransitions.js'
 import type { MissionRunner } from './missionRunner.js'
 
@@ -153,8 +155,9 @@ export class MissionService {
   }
 
   async getMission(chatId: string): Promise<MissionGetResponse | null> {
-    const ledger = await readMissionLedger(this.deps.brokerRoot, chatId)
-    if (ledger === null) return null
+    const rawLedger = await readMissionLedger(this.deps.brokerRoot, chatId)
+    if (rawLedger === null) return null
+    const ledger = await this.projectLiveStageArtifacts(rawLedger)
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     const relatedChatIds = new Set<string>([chatId])
     for (const s of ledger.stages ?? []) {
@@ -229,6 +232,7 @@ export class MissionService {
       case 'resume':
         ledger = await this.deps.runner.resumeMission(input.chatId, {
           retryFailedStages: input.retryFailedStages ?? true,
+          ...(input.stageId !== undefined ? { stageId: input.stageId } : {}),
         })
         break
       case 'cancel':
@@ -246,6 +250,36 @@ export class MissionService {
       ledger,
       progress: computeMissionProgress(ledger),
     }
+  }
+
+  isStageTask(chatId: string): boolean {
+    return this.deps.runner.isStageTask(chatId)
+  }
+
+  /** 读时轻量对账：叠加各阶段最新本地 `remoteStatus.json`，避免已合并/状态变化的 PR 卡片长期展示陈旧快照。 */
+  private async projectLiveStageArtifacts(ledger: MissionLedger): Promise<MissionLedger> {
+    const stages = ledger.stages
+    if (stages === undefined || stages.length === 0) return ledger
+    let changed = false
+    const nextStages = await Promise.all(
+      stages.map(async stage => {
+        if (stage.chatId === undefined) return stage
+        const remoteStatus = await readTaskRemoteStatus(this.deps.brokerRoot, stage.chatId).catch(
+          () => null,
+        )
+        if (remoteStatus === null) return stage
+        const extracted = extractStageArtifactsFromDetail({ remoteStatus }, stage.artifacts)
+        if (
+          extracted.artifacts === undefined ||
+          areStageArtifactsEqual(stage.artifacts, extracted.artifacts)
+        ) {
+          return stage
+        }
+        changed = true
+        return { ...stage, artifacts: extracted.artifacts }
+      }),
+    )
+    return changed ? { ...ledger, stages: nextStages } : ledger
   }
 }
 

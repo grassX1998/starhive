@@ -119,9 +119,6 @@ export class HostQuestionStore {
     const meta = this.ctx.getMeta()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.answer body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatAnswerBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.answer body')
     const entry = this.pendingQuestions.get(parsed.data.requestId)

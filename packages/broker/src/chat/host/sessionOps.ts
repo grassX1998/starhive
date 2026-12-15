@@ -125,9 +125,6 @@ export class HostSessionOps {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatRewindFilesBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rewindFiles body')
 
@@ -162,9 +159,6 @@ export class HostSessionOps {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatRevertBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.revert body')
 
@@ -239,9 +233,6 @@ export class HostSessionOps {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.compact body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatCompactBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.compact body')
 
@@ -275,9 +266,6 @@ export class HostSessionOps {
     const meta = this.ctx.getMeta()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.mcp body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatMcpBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.mcp body')
 
@@ -321,9 +309,6 @@ export class HostSessionOps {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.export body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatExportBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.export body')
 
@@ -362,9 +347,6 @@ export class HostSessionOps {
       throw new ChatOpError('INTERNAL', 'chat state missing')
     }
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.diff body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatDiffBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.diff body')
 
@@ -426,9 +408,6 @@ export class HostSessionOps {
     const meta = this.ctx.getMeta()
     if (meta === null) throw new ChatOpError('INTERNAL', 'chat meta missing')
     if (!isRecord(body)) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '当前窗口未协商 chat.v3')
-    }
     const parsed = chatChildHistoryBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
 

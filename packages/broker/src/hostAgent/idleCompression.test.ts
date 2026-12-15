@@ -530,7 +530,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       { startSeq: 1, endSeq: 4, summary: 'm1', createdAt: '2026-12-09T01:00:00.000Z' },
       { startSeq: 5, endSeq: 7, summary: 'm2', createdAt: '2026-12-09T01:01:00.000Z' },
       { startSeq: 8, endSeq: 10, summary: 'm3', createdAt: '2026-12-09T01:02:00.000Z' },
-      { startSeq: 11, endSeq: 16, summary: 'normal-span', createdAt: '2026-12-09T01:03:00.000Z' },
+      { startSeq: 11, endSeq: 16, summary: 'normal-span', createdAt: '2026-12-09T01:03:00.000Z', source: 'llm' as const },
     ]
     const groups = selectAdjacentMicroSpanGroups(mixedSpans, entries)
     expect(groups).toHaveLength(1)
@@ -679,6 +679,18 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       excludeRanges: groups,
     })
     expect(upgrades.map(s => [s.startSeq, s.endSeq])).toEqual([[25, 30]])
+
+    // 存量无 source 字段的历史截断摘要也可被选中升级，而已有 source: 'llm' 的段被排除
+    const legacySpans = [
+      { startSeq: 1, endSeq: 10, summary: 'legacy-no-source-old', createdAt: '2026-12-10T01:00:00.000Z' },
+      { startSeq: 11, endSeq: 20, summary: 'already-llm', createdAt: '2026-12-10T02:00:00.000Z', source: 'llm' as const },
+      { startSeq: 21, endSeq: 30, summary: 'legacy-no-source-new', createdAt: '2026-12-10T03:00:00.000Z' },
+    ]
+    const legacyUpgrades = selectDeterministicUpgradeSpans(legacySpans, entries, { maxCount: 2 })
+    expect(legacyUpgrades.map(s => [s.startSeq, s.endSeq])).toEqual([
+      [1, 10],
+      [21, 30],
+    ])
 
     // 端到端验证：空闲窗口同时吸收孤立 2-seq 碎片并限量将 1 段 deterministic 摘要升级为 llm
     const root = makeRoot()

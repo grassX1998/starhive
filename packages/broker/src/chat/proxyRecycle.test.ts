@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -16,7 +16,9 @@ import type {
   SendPayload,
 } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
+import { readChatMeta } from './log.js'
 import { createChatManager, type ChatManager } from './manager.js'
+import { waitForHostLockCleared } from './managerParts/hostRuntimeDelivery.js'
 
 const roots: string[] = []
 const managers: ChatManager[] = []
@@ -172,11 +174,11 @@ describe('ChatManager provider proxy hot-recycle', () => {
     managers.push(manager)
     await manager.start()
 
-    await manager.dispatch('chat.create', {
+    const created = (await manager.dispatch('chat.create', {
       engine: 'codex',
       cwd: root,
       mode: 'full-access',
-    })
+    })) as { chatId: string }
 
     await vi.waitFor(() => expect(launcher.startedRuntimes).toHaveLength(1), { timeout: 3000 })
     expect(launcher.startedRuntimes[0]).toEqual({ proxyMode: 'auto' })
@@ -196,6 +198,10 @@ describe('ChatManager provider proxy hot-recycle', () => {
       proxyMode: 'proxy',
       proxyUrl: 'http://100.64.0.2:10808',
     })
+    const meta = await readChatMeta(root, created.chatId)
+    expect(meta?.hostInstances).toHaveLength(2)
+    expect(meta?.hostInstances[0]?.endedAt).toBeDefined()
+    expect(meta?.hostInstances[0]?.exitReason).toBe('proxy_recycle')
   })
 
   it('对话正在生成中修改代理策略不打断当前轮，待进入 idle 后自动热重启 host', async () => {
@@ -341,4 +347,40 @@ describe('ChatManager provider proxy hot-recycle', () => {
       expect(launcher.startedRuntimes).toHaveLength(1)
     },
   )
+
+  it('waitForHostLockCleared 超时后向锁内确认 PID 补发信号，未释放时返回 false 避免新 host 撞锁', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-lock-clear-'))
+    roots.push(root)
+    const chatId = 'lockcheck001'
+    const chatDir = join(root, 'state', 'chats', chatId)
+    const lockPath = join(chatDir, 'host.lock')
+    await mkdir(chatDir, { recursive: true })
+    // 使用父进程 PID（存活且 !== process.pid）模拟尚未退出的旧 host
+    const otherAlivePid = process.ppid
+    await writeFile(
+      lockPath,
+      JSON.stringify({ pid: otherAlivePid, instance: 'old1', startedAt: new Date().toISOString() }),
+    )
+
+    const signaled: number[] = []
+    const stillLocked = await waitForHostLockCleared(root, chatId, {
+      timeoutMs: 40,
+      sigtermGraceMs: 40,
+      signalPid: pid => {
+        signaled.push(pid)
+      },
+    })
+    expect(stillLocked).toBe(false)
+    expect(signaled).toEqual([otherAlivePid])
+
+    // 收到信号后释放锁时应返回 true
+    const clearedAfterSignal = await waitForHostLockCleared(root, chatId, {
+      timeoutMs: 40,
+      sigtermGraceMs: 120,
+      signalPid: () => {
+        void unlink(lockPath)
+      },
+    })
+    expect(clearedAfterSignal).toBe(true)
+  })
 })

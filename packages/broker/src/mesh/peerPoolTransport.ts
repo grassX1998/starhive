@@ -9,23 +9,20 @@ import { extractDeviceIdFromCert, type DeviceTlsMaterial } from '../shared/tlsMa
 /**
  * 预检对端 TLS 证书的自定义 HttpsAgent：
  * 在 TLS `secureConnect` 阶段、任何 HTTP 请求或 WS 升级发出前即核验远端证书
- * （支持 Zero-Hub NS1 Ed25519 公钥直验与传统私有 CA SPIFFE 证书双模认证）。
+ * （Zero-Hub NS1 Ed25519 公钥直验）。
  */
 export class VerifyingPeerHttpsAgent extends HttpsAgent {
   private readonly expectedDeviceId: string
   private readonly verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean
-  private readonly allowLegacyCa: boolean
 
   constructor(
     options: AgentOptions,
     expectedDeviceId: string,
     verifyServerCert: (expectedDeviceId: string, cert: X509Certificate) => boolean,
-    allowLegacyCa: boolean,
   ) {
     super(options)
     this.expectedDeviceId = expectedDeviceId
     this.verifyServerCert = verifyServerCert
-    this.allowLegacyCa = allowLegacyCa
   }
 
   override createConnection(
@@ -42,13 +39,7 @@ export class VerifyingPeerHttpsAgent extends HttpsAgent {
         socket.destroy(new Error(`missing peer certificate for ${this.expectedDeviceId}`))
         return
       }
-      const workspaceOk = this.verifyServerCert(this.expectedDeviceId, peerCert)
-      // 仅在显式配置独立私有 CA 时允许双模兜底；纯 Zero-Hub 严禁信任系统默认根 CA。
-      const legacyCaOk =
-        this.allowLegacyCa &&
-        socket.authorized &&
-        extractDeviceIdFromCert(peerCert) === this.expectedDeviceId
-      if (!workspaceOk && !legacyCaOk) {
+      if (!this.verifyServerCert(this.expectedDeviceId, peerCert)) {
         socket.destroy(new Error(`peer certificate rejected for ${this.expectedDeviceId}`))
       }
     })
@@ -63,10 +54,8 @@ export function createPeerHttpsAgent(
   verifyServerCert?: (expectedDeviceId: string, cert: X509Certificate) => boolean,
 ): HttpsAgent {
   if (verifyServerCert !== undefined) {
-    const hasPrivateCa = tls.caPem !== tls.certPem
     return new VerifyingPeerHttpsAgent(
       {
-        ...(hasPrivateCa ? { ca: tls.caPem } : {}),
         cert: tls.certPem,
         key: tls.keyPem,
         rejectUnauthorized: false,
@@ -74,7 +63,6 @@ export function createPeerHttpsAgent(
       },
       deviceId,
       verifyServerCert,
-      hasPrivateCa,
     )
   }
   return new HttpsAgent({

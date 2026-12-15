@@ -1,6 +1,6 @@
 import type { HostProposal, ProposalSeverity } from '@starhive/protocol'
 
-export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'broker_diag'
+export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'flow_runs' | 'broker_diag'
 
 export type ReviewSignalKind =
   | 'error_or_crash'
