@@ -282,6 +282,9 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
           ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+          ...(input.deliveryOverride !== undefined
+            ? { deliveryOverride: input.deliveryOverride }
+            : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined

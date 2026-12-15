@@ -269,7 +269,6 @@ export const projectDeliveryDefaultsSchema = z
     autoFixCi: z.boolean().optional(),
     autoFixConflict: z.boolean().optional(),
     highRiskPaths: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
-    deliveryPromptEnabled: z.boolean().optional(),
     defaultMergeMethod: taskMergeMethodSchema.optional(),
     allowBrokerFallbackMerge: z.boolean().optional(),
     conflictStrategy: taskConflictStrategySchema.optional(),
@@ -279,6 +278,36 @@ export const projectDeliveryDefaultsSchema = z
   .strict()
 
 export type ProjectDeliveryDefaults = z.infer<typeof projectDeliveryDefaultsSchema>
+
+export const nodeDeliveryDefaultsSchema = projectDeliveryDefaultsSchema
+
+export type NodeDeliveryDefaults = z.infer<typeof nodeDeliveryDefaultsSchema>
+
+export const scmNodeDeliveryGetBodySchema = emptyObjectSchema
+
+export const scmNodeDeliveryGetResponseSchema = z
+  .object({
+    deliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
+  })
+  .strict()
+
+export type ScmNodeDeliveryGetResponse = z.infer<typeof scmNodeDeliveryGetResponseSchema>
+
+export const scmNodeDeliveryPutBodySchema = z
+  .object({
+    deliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
+  })
+  .strict()
+
+export type ScmNodeDeliveryPutBody = z.infer<typeof scmNodeDeliveryPutBodySchema>
+
+export const scmNodeDeliveryPutResponseSchema = z
+  .object({
+    deliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
+  })
+  .strict()
+
+export type ScmNodeDeliveryPutResponse = z.infer<typeof scmNodeDeliveryPutResponseSchema>
 
 export const projectScmConfigSchema = z
   .object({
@@ -306,6 +335,7 @@ export const scmProjectGetResponseSchema = z
   .object({
     detected: gitRemoteInfoResponseSchema,
     config: projectScmConfigSchema,
+    nodeDeliveryDefaults: nodeDeliveryDefaultsSchema.optional(),
     vcsKind: projectVcsKindSchema.optional(),
     isGitRepo: z.boolean().optional(),
   })
@@ -439,6 +469,8 @@ export const SCM_V1_ONLY_OPS = [
   'scm.accountTest',
   'scm.projectGet',
   'scm.projectPut',
+  'scm.nodeDeliveryGet',
+  'scm.nodeDeliveryPut',
   'scm.prCreate',
   'task.refreshRemote',
   'task.failedCheckLog',

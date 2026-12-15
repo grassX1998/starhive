@@ -1,9 +1,12 @@
 import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
+  PROJECT_DELIVERY_MODES,
   TASK_CONFIRMATION_CATEGORIES,
+  taskDeliveryOverrideSchema,
   type HostAgentScope,
   type TaskConfirmationCategory,
+  type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import {
@@ -14,6 +17,30 @@ import {
   type HostToolsBackend,
 } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
+
+const DELIVERY_OVERRIDE_SCHEMA = {
+  type: 'object',
+  description: '单任务 PR 交付策略覆写（优先级高于项目/节点/全局默认）',
+  properties: {
+    mode: { type: 'string', enum: [...PROJECT_DELIVERY_MODES] },
+    autoMerge: { type: 'boolean' },
+    autoFixCi: { type: 'boolean' },
+    autoFixConflict: { type: 'boolean' },
+    draft: { type: 'boolean' },
+  },
+  additionalProperties: false,
+} as const
+
+function parseDeliveryOverride(
+  raw: unknown,
+): { ok: true; value: TaskDeliveryOverride | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined }
+  const parsed = taskDeliveryOverrideSchema.safeParse(raw)
+  if (!parsed.success) {
+    return { ok: false, error: `deliveryOverride 参数不合法：${parsed.error.message}` }
+  }
+  return { ok: true, value: parsed.data }
+}
 
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
 
@@ -58,6 +85,7 @@ export function buildScopedControlTools(
           allowSharedInplace: { type: 'boolean', description: '非 Git 原地跳过独占锁' },
           autoMergeLocal: { type: 'boolean', description: '仅纯本地 Git：允许完成后自动本地合并' },
           autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'], description: '默认 ff-only' },
+          deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
           notifyOn: {
             type: 'string',
             enum: ['terminal', 'every_turn', 'silent'],
@@ -98,6 +126,8 @@ export function buildScopedControlTools(
             ? input.autoMergeLocalStrategy
             : undefined
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
+        const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
+        if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
         const res = await backend.createTask({
           ...(deviceId !== undefined ? { deviceId } : {}),
           projectPath,
@@ -113,6 +143,7 @@ export function buildScopedControlTools(
           ...(input.autoMergeLocal === true && autoMergeLocalStrategy !== undefined
             ? { autoMergeLocalStrategy }
             : {}),
+          ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(asString(input.idempotencyKey) !== undefined
             ? { idempotencyKey: asString(input.idempotencyKey) }
@@ -464,6 +495,7 @@ export function buildScopedControlTools(
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
           model: { type: 'string' },
           allowSharedInplace: { type: 'boolean', description: '非 Git 原地跳过独占锁' },
+          deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
         },
         additionalProperties: false,
       },
@@ -472,6 +504,8 @@ export function buildScopedControlTools(
       execute: async input => {
         const proposalId = asString(input.proposalId)
         if (!proposalId) return { text: '缺少必填参数 proposalId', isError: true }
+        const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
+        if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
         const res = await backend.approveProposal({
           scope,
           proposalId,
@@ -479,6 +513,7 @@ export function buildScopedControlTools(
           ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+          ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
         })
         return {
           text: JSON.stringify({

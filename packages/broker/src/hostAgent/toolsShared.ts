@@ -12,6 +12,7 @@ import type {
   ProposalStatus,
   TaskConfirmationCategory,
   TaskCreateWorkspaceMode,
+  TaskDeliveryOverride,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
@@ -147,6 +148,7 @@ export interface HostToolsBackend {
     allowSharedInplace?: boolean
     autoMergeLocal?: boolean
     autoMergeLocalStrategy?: TaskLocalMergeStrategy
+    deliveryOverride?: TaskDeliveryOverride
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
   }): Promise<{
@@ -227,6 +229,7 @@ export interface HostToolsBackend {
     engine?: EngineName
     model?: string
     allowSharedInplace?: boolean
+    deliveryOverride?: TaskDeliveryOverride
   }): Promise<{ proposal: HostProposal; taskChatId?: string }>
   rejectProposal(input: {
     scope: HostAgentScope

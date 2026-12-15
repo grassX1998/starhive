@@ -62,6 +62,7 @@ export interface BotDispatchTaskInput {
   allowSharedInplace?: boolean
   idempotencyKey?: string
   flowRunId?: string
+  deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
   /** 巡检类 Flow 任务完成后交由 CronScoutAutoRecycler 自动安全回收 Worktree。 */
   autoRecycleWorktree?: boolean
@@ -589,6 +590,7 @@ export class BotManager {
       ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
     }
     if (input.targetDeviceId === this.deps.selfDeviceId) {

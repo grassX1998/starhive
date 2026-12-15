@@ -8,6 +8,7 @@ import type {
   HostAgentScope,
   HostAgentStreamEvent,
   HostProposal,
+  TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -58,6 +59,7 @@ export function buildDeviceToolsBackend(
       engine?: HostProposal['suggestedEngine']
       model?: string
       allowSharedInplace?: boolean
+      deliveryOverride?: TaskDeliveryOverride
     }) => Promise<HostAgentProposalApproveResponse>
     rejectProposal: (input: {
       scope: HostAgentScope

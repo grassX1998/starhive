@@ -3,6 +3,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import type {
+  NodeDeliveryDefaults,
   ProjectScmConfig,
   ScmAccountPutBody,
   ScmAccountSummary,
@@ -39,15 +40,30 @@ interface StoredProjectScmConfig extends ProjectScmConfig {
   ciMonitorExplicit?: boolean
 }
 
+function sanitizeDeliveryDefaults(
+  raw: (NodeDeliveryDefaults & { deliveryPromptEnabled?: unknown }) | undefined,
+): NodeDeliveryDefaults | undefined {
+  if (raw === undefined || raw === null || typeof raw !== 'object') return undefined
+  const { deliveryPromptEnabled: _legacy, ...rest } = raw
+  return Object.keys(rest).length > 0 ? rest : undefined
+}
+
 function stripStoredProjectConfig(
   raw: StoredProjectScmConfig,
   hasRemotes?: boolean,
 ): ProjectScmConfig {
-  const { ciMonitorExplicit, ...rest } = raw
-  if (hasRemotes === true && rest.ciMonitorEnabled === false && ciMonitorExplicit !== true) {
-    return { ...rest, ciMonitorEnabled: true }
+  const { ciMonitorExplicit, deliveryDefaults, ...rest } = raw
+  const cleanDelivery = sanitizeDeliveryDefaults(
+    deliveryDefaults as (NodeDeliveryDefaults & { deliveryPromptEnabled?: unknown }) | undefined,
+  )
+  const base: ProjectScmConfig = {
+    ...rest,
+    ...(cleanDelivery !== undefined ? { deliveryDefaults: cleanDelivery } : {}),
   }
-  return rest
+  if (hasRemotes === true && base.ciMonitorEnabled === false && ciMonitorExplicit !== true) {
+    return { ...base, ciMonitorEnabled: true }
+  }
+  return base
 }
 
 export interface ScmStore {
@@ -66,6 +82,10 @@ export interface ScmStore {
     config: ProjectScmConfig,
     opts?: { hasRemotes?: boolean },
   ): Promise<ProjectScmConfig>
+  getNodeDeliveryDefaults(): Promise<NodeDeliveryDefaults | null>
+  putNodeDeliveryDefaults(
+    defaults: NodeDeliveryDefaults | undefined,
+  ): Promise<NodeDeliveryDefaults | null>
 }
 
 export function formatTokenHint(token: string | undefined): string | undefined {
@@ -120,6 +140,7 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
   const accountsFile = join(stateDir, 'scm-accounts.json')
   const secretsFile = join(stateDir, 'scm-secrets.json')
   const projectsFile = join(stateDir, 'scm-projects.json')
+  const nodeDeliveryFile = join(stateDir, 'scm-node-delivery.json')
 
   let tail: Promise<void> = Promise.resolve()
 
@@ -350,6 +371,29 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
     })
   }
 
+  async function getNodeDeliveryDefaults(): Promise<NodeDeliveryDefaults | null> {
+    return serialized(async () => {
+      const doc = await readJsonFile<{ deliveryDefaults?: NodeDeliveryDefaults }>(
+        nodeDeliveryFile,
+        {},
+      )
+      return sanitizeDeliveryDefaults(doc.deliveryDefaults) ?? null
+    })
+  }
+
+  async function putNodeDeliveryDefaults(
+    defaults: NodeDeliveryDefaults | undefined,
+  ): Promise<NodeDeliveryDefaults | null> {
+    return serialized(async () => {
+      const cleaned = sanitizeDeliveryDefaults(defaults)
+      await writeAtomicPrivateJson(
+        nodeDeliveryFile,
+        cleaned !== undefined ? { deliveryDefaults: cleaned } : {},
+      )
+      return cleaned ?? null
+    })
+  }
+
   return {
     listAccounts,
     putAccount,
@@ -359,5 +403,7 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
     findAccountByHost,
     getProjectConfig,
     putProjectConfig,
+    getNodeDeliveryDefaults,
+    putNodeDeliveryDefaults,
   }
 }

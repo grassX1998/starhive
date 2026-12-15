@@ -85,6 +85,8 @@ describe('scm.v1 protocol schemas & negotiation', () => {
     expect(isScmV1OnlyOp('scm.accountTest')).toBe(true)
     expect(isScmV1OnlyOp('scm.projectGet')).toBe(true)
     expect(isScmV1OnlyOp('scm.projectPut')).toBe(true)
+    expect(isScmV1OnlyOp('scm.nodeDeliveryGet')).toBe(true)
+    expect(isScmV1OnlyOp('scm.nodeDeliveryPut')).toBe(true)
     expect(isScmV1OnlyOp('scm.prCreate')).toBe(true)
     expect(isScmV1OnlyOp('task.refreshRemote')).toBe(true)
     expect(isScmV1OnlyOp('task.failedCheckLog')).toBe(true)
@@ -158,6 +160,8 @@ describe('scm.v1 protocol schemas & negotiation', () => {
           },
         },
       ],
+      ['scm.nodeDeliveryGet', {}],
+      ['scm.nodeDeliveryPut', { deliveryDefaults: { mode: 'prompt' } }],
       [
         'scm.prCreate',
         {
