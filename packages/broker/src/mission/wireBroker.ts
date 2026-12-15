@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
@@ -67,6 +67,8 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
               },
             },
       )) as { chatId: string; worktree?: { branch?: string } }
+      // Mission 阶段任务由 MissionRunner 统一推进与终态汇报，PR 自动归档后免唤醒 Bot
+      await patchChatMeta(input.brokerRoot, res.chatId, { notifyOn: 'silent' }).catch(() => undefined)
       if (hasModel) {
         await chat.dispatch('chat.setConfig', {
           chatId: res.chatId,

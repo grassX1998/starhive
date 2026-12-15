@@ -247,6 +247,10 @@ export class MissionService {
       progress: computeMissionProgress(ledger),
     }
   }
+
+  isStageTask(chatId: string): boolean {
+    return this.deps.runner.isStageTask(chatId)
+  }
 }
 
 export async function dispatchMissionRpc(

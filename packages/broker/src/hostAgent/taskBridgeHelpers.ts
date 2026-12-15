@@ -8,7 +8,7 @@ import {
   type TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
-import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
@@ -68,6 +68,17 @@ export interface HostCreateTaskInput {
   allowSharedInplace?: boolean
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
+  notifyOn?: TaskNotifyPolicy
+}
+
+/** 持久化任务汇报策略 `notifyOn` 到 `meta.json`。 */
+export async function persistTaskNotifyPolicy(
+  brokerRoot: string,
+  chatId: string,
+  notifyOn: TaskNotifyPolicy | undefined,
+): Promise<void> {
+  if (notifyOn === undefined) return
+  await patchChatMeta(brokerRoot, chatId, { notifyOn }).catch(() => undefined)
 }
 
 export interface HostMergeTaskLocalInput {

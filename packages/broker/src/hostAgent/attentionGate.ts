@@ -109,6 +109,13 @@ export function shouldSuppressEventByAttentionGate(
     return !isDecisionStillPending(ev, board)
   }
   const task = findBoardTask(ev, board)
+  if (ev.source === 'task.completed') {
+    if (ev.notifyOn === 'silent') return true
+    if (task !== undefined && task.turnState === 'running') return true
+    if (ev.notifyOn === 'every_turn') return false
+    if (ev.autoHandledByDeliveryOrCi === true) return true
+    return task !== undefined && isBoardTaskAutoHandled(task)
+  }
   if (task === undefined) {
     // 建任务失败已回滚/已删除的本地孤儿 task.error 在最新状态板中无对应活跃任务，静默拦截免唤醒 LLM；
     // 远端任务的状态板来自周期拉取快照，存在最终一致延迟，不以本地快照误杀远端 task.error。
@@ -116,9 +123,6 @@ export function shouldSuppressEventByAttentionGate(
       return true
     }
     return false
-  }
-  if (ev.source === 'task.completed') {
-    return task.turnState === 'running' || isBoardTaskAutoHandled(task)
   }
   if (ev.source === 'task.ci_failed') {
     if (task.prState === 'merged') return true
@@ -151,15 +155,17 @@ export interface AttentionGateBatchResult {
 
 /**
  * 0-Token AttentionGate 批处理过滤：
- * 1. 已解决的 decision_needed、CI/AutoMerge/Autopilot 处理中的事件仅刷新状态板不唤醒 LLM；
- * 2. 本地已合并的隔离 Task（task.pr_merged）由确定性逻辑直接安全归档（force=false），成功后免唤醒 LLM。
+ * 1. 已解决的 decision_needed、CI/AutoMerge/Autopilot 处理中的事件仅刷新状态板不唤醒 LLM（`every_turn` 例外）；
+ * 2. 本地已合并的隔离 Task（task.pr_merged）先由确定性逻辑安全归档（force=false）：
+ *    - Mission 阶段任务、Cron 巡检任务及 `notifyOn: 'silent'` 任务保持 0 次唤醒；
+ *    - 普通单任务（缺省 / `'terminal'` / `'every_turn'`）归档成功后保留 1 次终态唤醒用于汇报结果（标注 `autoArchived: true`）。
  */
 export async function evaluateEventBatchAttentionGate(
   events: readonly HostControlEvent[],
   board: HostAgentStateBoard,
   archiveMergedTask?: (
     ev: HostControlEvent,
-  ) => Promise<{ archived: boolean; summary?: string }>,
+  ) => Promise<{ archived: boolean; summary?: string; silent?: boolean }>,
 ): Promise<AttentionGateBatchResult> {
   const wakeEvents: HostControlEvent[] = []
   const autoArchivedSummaries: string[] = []
@@ -178,10 +184,20 @@ export async function evaluateEventBatchAttentionGate(
     ) {
       const res = await archiveMergedTask(ev).catch(() => ({ archived: false as const }))
       if (res.archived) {
-        autoArchivedSummaries.push(
-          res.summary ?? `已自动安全归档合并任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`,
-        )
-        suppressedCount += 1
+        const archiveSummary =
+          res.summary ?? `已自动安全归档合并任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
+        autoArchivedSummaries.push(archiveSummary)
+        const isSilent =
+          ev.notifyOn === 'silent' || ev.silentAutoArchive === true || res.silent === true
+        if (isSilent) {
+          suppressedCount += 1
+          continue
+        }
+        wakeEvents.push({
+          ...ev,
+          autoArchived: true,
+          summary: archiveSummary,
+        })
         continue
       }
     }

@@ -3,8 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
+import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
+import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import { buildTriggerControlTools } from './toolsTriggers.js'
 import {
   TaskTriggerEngine,
@@ -12,7 +16,7 @@ import {
   type TaskTriggerWakeEvent,
 } from './triggerEngine.js'
 import { TaskTriggerStore } from './triggerStore.js'
-import { createTriggerToolsBridge } from './triggerWiring.js'
+import { createTriggerToolsBridge, notifyTriggersFromControlEvent } from './triggerWiring.js'
 import type { HostToolsBackend } from './toolsShared.js'
 
 const tempDirs: string[] = []
@@ -575,5 +579,51 @@ describe('TaskTriggerEngine', () => {
     expect(store.get(expTrg.id)?.status).toBe('firing')
     expect(wakeEvents).toHaveLength(0)
     expect(store.countRuns({ outcomes: ['expired'] })).toBe(0)
+  })
+
+  it('自动合并/CI 运行中子任务进入 idle 不被 translateChatEvent 截断，显式 task_event(completed) Trigger 稳定触发 wake_bot', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-trigger-automerge-'))
+    tempDirs.push(root)
+    const chatId = 't-auto-trg'
+    await ensureChatDir(root, chatId)
+    await writeChatMeta(root, {
+      chatId, engine: 'agy', cwd: '/repo/app', projectPath: '/repo/app', mode: 'bypassPermissions', kind: 'task', title: '自动合并子任务',
+      worktree: { path: '/repo/app/.wt/t-auto-trg', branch: 'task/t-auto-trg', baseBranch: 'master', managed: true },
+      createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T01:00:00.000Z', configRev: 0, baseSeq: 0, hostInstances: [], pendingNativeConfirms: [],
+    })
+    await writeTaskRemoteStatus(root, chatId, {
+      provider: 'github', host: 'github.com', ownerRepo: 'org/app', branch: 'task/t-auto-trg', baseBranch: 'master',
+      pr: { number: 77, title: 'auto', url: 'https://example/pr/77', state: 'open', draft: false, autoMergeEnabled: true },
+      ci: { state: 'running', total: 1, passed: 0, failed: 0, pending: 1, checks: [] }, mergedIntoBase: false, syncedAt: '2026-12-10T01:01:00.000Z',
+    })
+    await writeTaskDeliveryState(root, chatId, {
+      phase: 'watching',
+      policy: { autoMerge: true, mergeMethod: 'squash', autoFixCi: true, autoResolveConflict: true, conflictStrategy: 'merge', maxCiFixRounds: 3, maxConflictRounds: 2 },
+      ciFixRounds: 0, conflictRounds: 0, updatedAt: '2026-12-10T01:01:00.000Z',
+    })
+
+    const store = makeStore()
+    const wakeEvents: TaskTriggerWakeEvent[] = []
+    const engine = new TaskTriggerEngine({
+      store, getTaskDetail: async () => ({ title: '自动合并子任务', turnState: 'running', lastSeq: 1 }),
+      executeDirectAction: async () => ({ summary: 'ok' }), publishWakeEvent: ev => wakeEvents.push(ev),
+    })
+    const { trigger } = await engine.upsertTrigger(
+      {
+        name: '读取 Dry-Run 清单',
+        when: { kind: 'task_event', target: { chatId }, on: ['completed'] },
+        then: { kind: 'wake_bot', instruction: '汇报 Dry-Run 清单', includeSourceContext: false, severity: 'medium' },
+      },
+      { origin: 'user' },
+    )
+
+    const translator = new TaskBridgeEventTranslator({ brokerRoot: root, now: () => new Date('2026-12-10T01:02:00.000Z') })
+    const ctrlEv = await translator.translateChatEvent({ chatId, seq: 2, event: { type: 'turn_state', state: 'idle' } })
+    expect(ctrlEv).toMatchObject({ source: 'task.completed', autoHandledByDeliveryOrCi: true })
+
+    notifyTriggersFromControlEvent(engine, ctrlEv!)
+    await vi.waitFor(() => expect(wakeEvents).toHaveLength(1), { timeout: 1_500, interval: 15 })
+    expect(store.get(trigger.id)?.status).toBe('fired')
+    expect(wakeEvents[0]?.instruction).toContain('汇报 Dry-Run 清单')
   })
 })

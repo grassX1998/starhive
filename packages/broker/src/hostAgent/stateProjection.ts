@@ -20,9 +20,9 @@ const CORE_RULES_PROMPT = `核心准则：
 2. 真相源与 VCS 决策：以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI；派发任务须提供白名单 projectPath，有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal。
 3. 提案先行：proposal 模式或诊断建议先沉淀 Proposal，经用户显式确认后再 approve_proposal。
 4. 后台事件唤醒（event Turn）：结合状态板处理——
-   a) 隔离 Task PR 已合并且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
+   a) 隔离 Task PR 合并后若系统已自动安全归档回收，直接向用户汇报合并结果与最终产出（无需再调 archive_task）；未自动归档且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
    b) 纯本地 Git 开启「自动本地合并」且已提交验证时，可 merge_task_local(autoArchive=true) 并标 resolved；冲突/未提交/未开启则登记待确认；
-   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记。
+   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记；派发需中间轮次汇报的任务可传 notifyOn="every_turn"，免汇报后台任务可传 notifyOn="silent"。
 5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
 7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。

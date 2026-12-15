@@ -72,6 +72,7 @@ export interface ManagerHelperDeps {
   runWithProposalLock: <T>(fn: () => Promise<T>) => Promise<T>
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
+  isMissionStageTask?: (chatId: string) => boolean
   getProxyEnv?: () => Promise<Record<string, string>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
@@ -315,7 +316,7 @@ export async function rejectDeviceProposal(
 export async function processDeviceEventBatch(
   deps: Pick<
     ManagerHelperDeps,
-    'store' | 'confirmations' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary'
+    'store' | 'confirmations' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'now' | 'emit' | 'buildSummary' | 'isMissionStageTask'
   > & {
     ensureMeta: () => HostAgentMetaRecord
     addPendingSeq: (hostId: string, seq: number) => void
@@ -348,7 +349,17 @@ export async function processDeviceEventBatch(
         at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
         ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
       })
-      return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
+      const silent =
+        ev.notifyOn === 'silent' ||
+        ev.silentAutoArchive === true ||
+        deps.isMissionStageTask?.(ev.chatId) === true
+      return {
+        archived: true,
+        silent,
+        summary: silent
+          ? `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree`
+          : `${label} PR 已合并，已由系统自动安全归档回收 Worktree（无需再次调用 archive_task）`,
+      }
     })
     if (gate.autoArchivedSummaries.length > 0) board = await fetchBoard()
     if (gate.wakeEvents.length === 0) {
@@ -390,8 +401,12 @@ export async function processDeviceEventBatch(
     return
   }
   deps.addPendingSeq(DEVICE_HOST_ID, entry.seq)
+  const hasAutoArchived = effectiveEvents.some(ev => ev.autoArchived === true)
+  const guidance = hasAutoArchived
+    ? '请按系统准则结合实时状态板处理：上述已标注「自动安全归档回收」的任务已完成 Worktree 回收，无需再次调用 archive_task，请直接向用户汇报合并结果与子任务最终产出（如需细节可调用 get_task_detail 查看）。'
+    : '请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。'
   await deps.runEventTurn({
-    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。`,
+    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n${guidance}`,
     currentSeq: entry.seq,
     triggerEvents: effectiveEvents,
   })

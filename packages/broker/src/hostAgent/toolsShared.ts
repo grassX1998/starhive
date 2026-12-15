@@ -44,6 +44,7 @@ import type {
   TaskTriggerRunRecord,
   TaskTriggerStatus,
 } from '@starhive/protocol'
+import type { TaskNotifyPolicy } from '../chat/storage/paths.js'
 import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
 
 export interface HostMissionToolsBridge {
@@ -142,6 +143,7 @@ export interface HostToolsBackend {
     allowSharedInplace?: boolean
     autoMergeLocal?: boolean
     autoMergeLocalStrategy?: TaskLocalMergeStrategy
+    notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
   }): Promise<{
     deviceId?: string
@@ -164,6 +166,7 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     text: string
     delivery?: 'queue' | 'steer' | 'interrupt'
+    notifyOn?: TaskNotifyPolicy
   }): Promise<{ ok: boolean }>
   stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>
   archiveTask(
@@ -265,6 +268,10 @@ export function asEngine(value: unknown): EngineName | undefined {
   return value === 'claude' || value === 'codex' || value === 'agy' || value === 'opencode'
     ? value
     : undefined
+}
+
+export function asTaskNotifyPolicy(value: unknown): TaskNotifyPolicy | undefined {
+  return value === 'terminal' || value === 'every_turn' || value === 'silent' ? value : undefined
 }
 
 export function asNonEmptyStringRecord(

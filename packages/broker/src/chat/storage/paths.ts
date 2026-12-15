@@ -36,6 +36,9 @@ export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approva
 export type ChatApprovalResponseEvent = Extract<ChatStreamEvent, { type: 'approval_res' }>
 export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'question_req' }>
 
+/** 子任务完成/合入时的控制面 Bot 唤醒策略。 */
+export type TaskNotifyPolicy = 'terminal' | 'every_turn' | 'silent'
+
 export interface ChatHostInstanceRecord {
   instance: string
   startedAt: string
@@ -103,6 +106,8 @@ export interface ChatMeta {
   cronActionMode?: 'proposal' | 'report_only' | 'task'
   /** 单任务级 PR 交付策略覆写（优先于项目级 ProjectDeliveryDefaults）。 */
   deliveryOverride?: TaskDeliveryOverride
+  /** 控制面 Bot 唤醒汇报策略：terminal（默认）| every_turn（每轮完成唤醒）| silent（静默）。 */
+  notifyOn?: TaskNotifyPolicy
 }
 
 export interface LoggedChatEvent {
