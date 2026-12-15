@@ -176,12 +176,21 @@ describe('v2 现场：按项目分键', () => {
 })
 
 describe('本窗口 active', () => {
-  it('项目与游离会话两种选中都可读写，坏数据回落到 null', () => {
+  it('项目、Bot 与游离会话选中都可读写，隐藏工作区与坏数据回落到 null', () => {
+    writeActive({ type: 'bot', botId: 'bot:starhive' })
+    expect(readActive()).toEqual({ type: 'bot', botId: 'bot:starhive' })
+
     writeActive({ type: 'project', key: KEY_A })
     expect(readActive()).toEqual({ type: 'project', key: KEY_A })
 
     writeActive({ type: 'loose', deviceId: 'd-1', session: 'loose-1' })
     expect(readActive()).toEqual({ type: 'loose', deviceId: 'd-1', session: 'loose-1' })
+
+    writeActive({
+      type: 'project',
+      key: projectKey('d-1', '/home/user/.local/share/starhive-broker2/state/device-workspace'),
+    })
+    expect(readActive()).toBeNull()
 
     window.sessionStorage.setItem(ACTIVE_KEY, JSON.stringify({ type: 'project', key: '' }))
     expect(readActive()).toBeNull()
