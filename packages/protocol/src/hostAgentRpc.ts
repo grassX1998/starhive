@@ -20,11 +20,7 @@ import {
   hostAgentSummarySchema,
   hostAgentTranscriptEntrySchema,
   hostProposalSchema,
-  projectHostAgentStateBoardWithoutProjectVcsV1,
-  projectHostAgentStateBoardWithoutRemoteV1,
-  projectHostAgentStateBoardWithoutV2,
   proposalStatusSchema,
-  type HostAgentStateBoard,
 } from './hostAgentCore.js'
 import {
   MAX_HOST_MEMORY_CHARS,
@@ -393,91 +389,4 @@ export function isHostAgentV1OnlyOp(op: string): boolean {
     op === 'hostAgent.event' ||
     op === 'hostAgent.queueEdit'
   )
-}
-
-/** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的 v2 字段）。 */
-export function projectHostAgentEventWithoutV2(body: HostAgentEventBody): HostAgentEventBody {
-  if (body.event.type !== 'state_board') return body
-  const projectedBoard = projectHostAgentStateBoardWithoutV2(body.event.board)
-  if (projectedBoard === body.event.board) return body
-  return {
-    ...body,
-    event: {
-      ...body.event,
-      board: projectedBoard,
-    },
-  }
-}
-
-/** 对未协商 `hostAgent.projectVcs.v1` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的项目 VCS/远端字段）。 */
-export function projectHostAgentEventWithoutProjectVcsV1(
-  body: HostAgentEventBody,
-): HostAgentEventBody {
-  if (body.event.type !== 'state_board') return body
-  const projectedBoard = projectHostAgentStateBoardWithoutProjectVcsV1(body.event.board)
-  if (projectedBoard === body.event.board) return body
-  return {
-    ...body,
-    event: {
-      ...body.event,
-      board: projectedBoard,
-    },
-  }
-}
-
-/** 对未协商 `hostAgent.remote.v1` 的旧端投影 `hostAgent.event` 载荷（剥离 state_board 中的跨设备字段）。 */
-export function projectHostAgentEventWithoutRemoteV1(body: HostAgentEventBody): HostAgentEventBody {
-  if (body.event.type !== 'state_board') return body
-  const projectedBoard = projectHostAgentStateBoardWithoutRemoteV1(body.event.board)
-  if (projectedBoard === body.event.board) return body
-  return {
-    ...body,
-    event: {
-      ...body.event,
-      board: projectedBoard,
-    },
-  }
-}
-
-function isHostAgentBoardResultOp(op: string): boolean {
-  return op === 'hostAgent.get' || op === 'hostAgent.subscribe' || op === 'hostAgent.remote.board'
-}
-
-/** 对未协商 `hostAgent.v2` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` / `hostAgent.remote.board` 响应载荷。 */
-export function projectHostAgentRpcResultWithoutV2(op: string, result: unknown): unknown {
-  if (!isHostAgentBoardResultOp(op) || typeof result !== 'object' || result === null) {
-    return result
-  }
-  const record = result as { board?: HostAgentStateBoard }
-  if (record.board === undefined) return result
-  const projectedBoard = projectHostAgentStateBoardWithoutV2(record.board)
-  if (projectedBoard === record.board) return result
-  return { ...record, board: projectedBoard }
-}
-
-/** 对未协商 `hostAgent.projectVcs.v1` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` / `hostAgent.remote.board` 响应载荷。 */
-export function projectHostAgentRpcResultWithoutProjectVcsV1(
-  op: string,
-  result: unknown,
-): unknown {
-  if (!isHostAgentBoardResultOp(op) || typeof result !== 'object' || result === null) {
-    return result
-  }
-  const record = result as { board?: HostAgentStateBoard }
-  if (record.board === undefined) return result
-  const projectedBoard = projectHostAgentStateBoardWithoutProjectVcsV1(record.board)
-  if (projectedBoard === record.board) return result
-  return { ...record, board: projectedBoard }
-}
-
-/** 对未协商 `hostAgent.remote.v1` 的旧端投影 `hostAgent.get` / `hostAgent.subscribe` / `hostAgent.remote.board` 响应载荷。 */
-export function projectHostAgentRpcResultWithoutRemoteV1(op: string, result: unknown): unknown {
-  if (!isHostAgentBoardResultOp(op) || typeof result !== 'object' || result === null) {
-    return result
-  }
-  const record = result as { board?: HostAgentStateBoard }
-  if (record.board === undefined) return result
-  const projectedBoard = projectHostAgentStateBoardWithoutRemoteV1(record.board)
-  if (projectedBoard === record.board) return result
-  return { ...record, board: projectedBoard }
 }

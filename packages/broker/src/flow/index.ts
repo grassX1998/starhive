@@ -57,7 +57,6 @@ export {
 } from './cronCompatBridge.js'
 export {
   ScenarioFlowEngine,
-  UnifiedFlowEngine,
   type FlowDispatchTaskInput,
   type FlowRunTriggerContext,
   type FlowStepProposal,

@@ -132,32 +132,6 @@ export function countRunningHostAgentTasks(
   return count
 }
 
-/** 对未协商 `hostAgent.v2` 的旧端剥离新增任务摘要字段，兼容严格 `.strict()` 校验。 */
-export function projectHostAgentTaskDigestWithoutV2(
-  digest: HostAgentTaskDigest,
-): HostAgentTaskDigest {
-  if (
-    digest.runningSubagents === undefined &&
-    digest.runningBgTasks === undefined &&
-    digest.prDraft === undefined &&
-    digest.autoMerge === undefined &&
-    digest.autoMergeLocal === undefined &&
-    digest.autoMergeLocalStrategy === undefined
-  ) {
-    return digest
-  }
-  const {
-    runningSubagents: _runningSubagents,
-    runningBgTasks: _runningBgTasks,
-    prDraft: _prDraft,
-    autoMerge: _autoMerge,
-    autoMergeLocal: _autoMergeLocal,
-    autoMergeLocalStrategy: _autoMergeLocalStrategy,
-    ...rest
-  } = digest
-  return rest
-}
-
 export const hostAgentQuestionOptionSchema = z
   .object({
     label: z.string().max(500),
@@ -291,104 +265,6 @@ export const hostAgentStateBoardSchema = z
   .strict()
 
 export type HostAgentStateBoard = z.infer<typeof hostAgentStateBoardSchema>
-
-/** 对未协商 `hostAgent.projectVcs.v1` 的旧端剥离状态板 projectOverviews 中的 VCS/远端探测字段。 */
-export function projectHostAgentStateBoardWithoutProjectVcsV1(
-  board: HostAgentStateBoard,
-): HostAgentStateBoard {
-  if (!Array.isArray(board.projectOverviews)) return board
-  let changed = false
-  const projectOverviews = board.projectOverviews.map(proj => {
-    if (
-      proj.vcsKind === undefined &&
-      proj.remoteProvider === undefined &&
-      proj.remoteRepo === undefined &&
-      proj.scmBound === undefined
-    ) {
-      return proj
-    }
-    changed = true
-    const {
-      vcsKind: _vcsKind,
-      remoteProvider: _remoteProvider,
-      remoteRepo: _remoteRepo,
-      scmBound: _scmBound,
-      ...rest
-    } = proj
-    return rest
-  })
-  return changed ? { ...board, projectOverviews } : board
-}
-
-/** 对未协商 `hostAgent.v2` 的旧端剥离状态板中的 v2 任务摘要与项目远端字段。 */
-export function projectHostAgentStateBoardWithoutV2(
-  board: HostAgentStateBoard,
-): HostAgentStateBoard {
-  let changed = false
-  const activeTasks = board.activeTasks.map(task => {
-    const projected = projectHostAgentTaskDigestWithoutV2(task)
-    if (projected !== task) changed = true
-    return projected
-  })
-  const baseBoard = changed ? { ...board, activeTasks } : board
-  return projectHostAgentStateBoardWithoutProjectVcsV1(baseBoard)
-}
-
-/** 对未协商 `hostAgent.remote.v1` 的旧端剥离状态板中的跨设备字段，兼容严格 `.strict()` 校验。 */
-export function projectHostAgentStateBoardWithoutRemoteV1(
-  board: HostAgentStateBoard,
-): HostAgentStateBoard {
-  let changed = board.clusterDevices !== undefined
-  const activeTasks = Array.isArray(board.activeTasks)
-    ? board.activeTasks.map(task => {
-        if (
-          task.deviceId === undefined &&
-          task.deviceHostname === undefined &&
-          task.isRemote === undefined &&
-          task.orchestrator === undefined
-        ) {
-          return task
-        }
-        changed = true
-        const {
-          deviceId: _deviceId,
-          deviceHostname: _deviceHostname,
-          isRemote: _isRemote,
-          orchestrator: _orchestrator,
-          ...rest
-        } = task
-        return rest
-      })
-    : board.activeTasks
-  const pendingDecisions = Array.isArray(board.pendingDecisions)
-    ? board.pendingDecisions.map(dec => {
-        if (dec.deviceId === undefined && dec.deviceHostname === undefined && dec.isRemote === undefined) {
-          return dec
-        }
-        changed = true
-        const { deviceId: _deviceId, deviceHostname: _deviceHostname, isRemote: _isRemote, ...rest } = dec
-        return rest
-      })
-    : board.pendingDecisions
-  const pendingTaskConfirmations = Array.isArray(board.pendingTaskConfirmations)
-    ? board.pendingTaskConfirmations.map(conf => {
-        if (conf.taskRef.deviceId === undefined && conf.taskRef.deviceHostname === undefined) {
-          return conf
-        }
-        changed = true
-        const { deviceId: _deviceId, deviceHostname: _deviceHostname, ...restRef } = conf.taskRef
-        return { ...conf, taskRef: restRef }
-      })
-    : board.pendingTaskConfirmations
-  if (!changed) return board
-  const { clusterDevices: _clusterDevices, ...restBoard } = board
-  return {
-    ...restBoard,
-    activeTasks,
-    pendingDecisions,
-    ...(pendingTaskConfirmations !== undefined ? { pendingTaskConfirmations } : {}),
-  }
-}
 
 export const hostAgentCompressionStatsSchema = z
   .object({

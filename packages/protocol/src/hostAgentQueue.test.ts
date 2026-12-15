@@ -13,7 +13,6 @@ import {
   isHostAgentV1OnlyOp,
   parseBrokerFrame,
   parseUiFrame,
-  stripHostAgentSubscribeQueue,
   uiOps,
   type HostAgentQueueItem,
 } from './index.js'
@@ -122,19 +121,6 @@ describe('hostAgent.queue.v1 protocol', () => {
         event: { type: 'queue', items: [queueItem] },
       }).success,
     ).toBe(true)
-
-    const subscribe = {
-      hostId: 'device',
-      summary: undefined,
-      board: undefined,
-      entries: [],
-      queue: [queueItem],
-    }
-    const stripped = stripHostAgentSubscribeQueue(subscribe)
-    expect('queue' in stripped).toBe(false)
-    expect(stripped.entries).toEqual([])
-    const noQueue: { hostId: string; queue?: HostAgentQueueItem[] } = { hostId: 'device' }
-    expect(stripHostAgentSubscribeQueue(noQueue)).toBe(noQueue)
     expect(hostAgentSubscribeResponseSchema.shape.queue.safeParse(undefined).success).toBe(true)
   })
 })
