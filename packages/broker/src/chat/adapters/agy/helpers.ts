@@ -16,7 +16,12 @@ import {
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
 import { isRecord, stringField } from '../shared/parse.js'
-import { formatPrompt, readImageBlocks, resolveTaskDeliveryBrief } from '../shared/prompt.js'
+import {
+  formatPrompt,
+  readImageBlocks,
+  resolveTaskDeliveryBrief,
+  resolveTaskProjectMemoryBrief,
+} from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
 
 export const AGY_ARGS = ['acp']
@@ -256,6 +261,7 @@ export function composeAgyInstructions(
   planDir: string | undefined,
   taskEnv?: Readonly<Record<string, string>>,
   taskDeliveryBrief?: string,
+  taskProjectMemoryIndex?: string,
 ): string {
   const parts: string[] = []
   if (base !== undefined && base.length > 0) {
@@ -315,6 +321,11 @@ export function composeAgyInstructions(
       })
       if (deliveryBrief !== undefined) parts.push(deliveryBrief)
     }
+    const projectMemoryBrief = resolveTaskProjectMemoryBrief({
+      env: taskEnv,
+      ...(taskProjectMemoryIndex !== undefined ? { taskProjectMemoryIndex } : {}),
+    })
+    if (projectMemoryBrief !== undefined) parts.push(projectMemoryBrief)
   }
   return parts.join('\n\n')
 }

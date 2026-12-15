@@ -11,7 +11,7 @@ import type { GitManager } from '../git/runner.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
-import { HierarchicalMemoryStore, migrateLegacyMemoryOnce } from '../memory/index.js'
+import { HierarchicalMemoryStore, clearMemoryScopeForOps, deleteMemoryTopicForOps, inspectMemoryScopes, migrateLegacyMemoryOnce, readMemoryTopicForOps } from '../memory/index.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import { InFlightDecisionEventGuard } from './attentionGate.js'
@@ -640,6 +640,8 @@ export class HostAgentManager {
       listProposals: (s, st, p) => this.listProposals(s, st, p), approveProposal: i => this.approveProposal(i),
       rejectProposal: i => this.rejectProposal(i), getCronBridge: () => this.options.getCronBridge?.() ?? null, emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
       listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
+      memoryInspect: s => inspectMemoryScopes({ store: this.memoryStore, managedProjects: this.options.listManagedProjects(), activeBotIds: this.options.listActiveScenarioBotIds ? [...this.options.listActiveScenarioBotIds()] : [], ...(s !== undefined ? { scope: s } : {}) }),
+      memoryReadTopic: (t, slug) => readMemoryTopicForOps(this.memoryStore, t, slug), memoryDeleteTopic: (t, slug) => deleteMemoryTopicForOps(this.memoryStore, t, slug), memoryClearScope: t => clearMemoryScopeForOps(this.memoryStore, t),
     }, op, body)
   }
   stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); this.taskRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }

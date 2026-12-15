@@ -13,6 +13,10 @@ import type {
   HostAgentGetResponse,
   HostAgentHistoryResponse,
   HostAgentListResponse,
+  HostAgentMemoryClearScopeResponse,
+  HostAgentMemoryDeleteTopicResponse,
+  HostAgentMemoryInspectResponse,
+  HostAgentMemoryReadTopicResponse,
   HostAgentModelSelection,
   HostAgentProposalApproveResponse,
   HostAgentProposalRejectResponse,
@@ -25,6 +29,7 @@ import type {
   HostAgentSubscribeResponse,
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
+  MemoryScopeTarget,
   ProposalStatus,
   StagingDraftEdit,
   TaskTriggerCategory,
@@ -271,5 +276,38 @@ export class HostAgentRpcClient {
       ...(input.category !== undefined ? { category: input.category } : {}),
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
     })
+  }
+
+  inspectMemory(
+    deviceId: string,
+    scope?: MemoryScopeTarget,
+  ): Promise<HostAgentMemoryInspectResponse> {
+    return this.host.request('hostAgent.memory.inspect', {
+      deviceId,
+      ...(scope !== undefined ? { scope } : {}),
+    })
+  }
+
+  readMemoryTopic(
+    deviceId: string,
+    target: MemoryScopeTarget,
+    slug: string,
+  ): Promise<HostAgentMemoryReadTopicResponse> {
+    return this.host.request('hostAgent.memory.readTopic', { deviceId, target, slug })
+  }
+
+  deleteMemoryTopic(
+    deviceId: string,
+    target: MemoryScopeTarget,
+    slug: string,
+  ): Promise<HostAgentMemoryDeleteTopicResponse> {
+    return this.host.request('hostAgent.memory.deleteTopic', { deviceId, target, slug })
+  }
+
+  clearMemoryScope(
+    deviceId: string,
+    target: MemoryScopeTarget,
+  ): Promise<HostAgentMemoryClearScopeResponse> {
+    return this.host.request('hostAgent.memory.clearScope', { deviceId, target })
   }
 }

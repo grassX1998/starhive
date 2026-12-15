@@ -7,6 +7,10 @@ import type {
   HostAgentCronRunNowResponse,
   HostAgentCronToggleResponse,
   HostAgentCronUpsertResponse,
+  HostAgentMemoryClearScopeResponse,
+  HostAgentMemoryDeleteTopicResponse,
+  HostAgentMemoryInspectResponse,
+  HostAgentMemoryReadTopicResponse,
   HostAgentModelSelection,
   HostAgentReplyContext,
   HostAgentScope,
@@ -14,6 +18,7 @@ import type {
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
   HostProposal,
+  MemoryScopeTarget,
   TaskTriggerCategory,
   TaskTriggerStatus,
 } from '@starhive/protocol'
@@ -108,6 +113,10 @@ export interface HostAgentDispatchTarget {
     category?: TaskTriggerCategory
     reason?: string
   }) => Promise<HostAgentTriggersCancelResponse>
+  memoryInspect?: (scope?: MemoryScopeTarget) => HostAgentMemoryInspectResponse
+  memoryReadTopic?: (target: MemoryScopeTarget, slug: string) => HostAgentMemoryReadTopicResponse
+  memoryDeleteTopic?: (target: MemoryScopeTarget, slug: string) => HostAgentMemoryDeleteTopicResponse
+  memoryClearScope?: (target: MemoryScopeTarget) => HostAgentMemoryClearScopeResponse
   emitEvent(scope: HostAgentScope, event: HostAgentStreamEvent): void
 }
 
@@ -297,6 +306,30 @@ export async function dispatchHostAgentRpc(
         ...(body.category !== undefined ? { category: body.category as TaskTriggerCategory } : {}),
         ...(body.reason !== undefined ? { reason: body.reason as string } : {}),
       })
+    }
+    case 'hostAgent.memory.inspect': {
+      if (target.memoryInspect === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', '分层记忆运维接口未启用')
+      }
+      return target.memoryInspect(body.scope as MemoryScopeTarget | undefined)
+    }
+    case 'hostAgent.memory.readTopic': {
+      if (target.memoryReadTopic === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', '分层记忆运维接口未启用')
+      }
+      return target.memoryReadTopic(body.target as MemoryScopeTarget, body.slug as string)
+    }
+    case 'hostAgent.memory.deleteTopic': {
+      if (target.memoryDeleteTopic === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', '分层记忆运维接口未启用')
+      }
+      return target.memoryDeleteTopic(body.target as MemoryScopeTarget, body.slug as string)
+    }
+    case 'hostAgent.memory.clearScope': {
+      if (target.memoryClearScope === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', '分层记忆运维接口未启用')
+      }
+      return target.memoryClearScope(body.target as MemoryScopeTarget)
     }
     default:
       throw new Error(`unsupported hostAgent op: ${op}`)

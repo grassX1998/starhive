@@ -16,6 +16,7 @@ import type { PrefsPane } from '../state/appState'
 import { Button, IconButton } from '../ui'
 import { Modal } from './Modal'
 import { SettingsAccountPane } from './settings/SettingsAccountPane'
+import { SettingsAdvancedPane } from './settings/SettingsAdvancedPane'
 import { SettingsScmPane } from './settings/SettingsScmPane'
 import { SettingsUpdatesPane, type UploadFiles } from './settings/SettingsUpdatesPane'
 import { SettingsWorkspacePane } from './settings/SettingsWorkspacePane'
@@ -56,6 +57,7 @@ const NAV: Array<{ pane: PrefsPane; label: string; icon: IconName }> = [
   { pane: 'general', label: '通用', icon: 'gear' },
   { pane: 'updates', label: '版本与更新', icon: 'up' },
   { pane: 'scm', label: '远端仓库', icon: 'shield' },
+  { pane: 'advanced', label: '高级', icon: 'brain' },
   { pane: 'keys', label: '快捷键', icon: 'kbd' },
   { pane: 'account', label: '账户', icon: 'key' },
 ]
@@ -260,6 +262,7 @@ export function SettingsWindow(props: SettingsWindowProps): ReactNode {
         { pane: 'workspace', label: '工作区与角色', icon: 'shield' },
         { pane: 'updates', label: '版本与更新', icon: 'up' },
         { pane: 'scm', label: '远端仓库', icon: 'shield' },
+        { pane: 'advanced', label: '高级', icon: 'brain' },
         { pane: 'keys', label: '快捷键', icon: 'kbd' },
         { pane: 'account', label: '账户', icon: 'key' },
       ]
@@ -283,6 +286,16 @@ export function SettingsWindow(props: SettingsWindowProps): ReactNode {
       <SettingsScmPane
         devices={props.devices}
         canWrite={props.canWrite}
+        {...(props.uiConnection !== undefined ? { uiConnection: props.uiConnection } : {})}
+        {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+      />
+    )
+  } else if (props.pane === 'advanced') {
+    body = (
+      <SettingsAdvancedPane
+        devices={props.devices}
+        canWrite={workspaceCanWrite}
+        {...(props.api !== undefined ? { api: props.api } : {})}
         {...(props.uiConnection !== undefined ? { uiConnection: props.uiConnection } : {})}
         {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
       />

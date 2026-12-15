@@ -137,6 +137,12 @@ export function createBotConnectionAdapter(
             ...(input.reason !== undefined ? { reason: input.reason } : {}),
           })
         : Promise.resolve({ cancelledIds: [] }),
+    inspectMemory: (deviceId, scope) => connection.hostAgent.inspectMemory(deviceId, scope),
+    readMemoryTopic: (deviceId, target, slug) =>
+      connection.hostAgent.readMemoryTopic(deviceId, target, slug),
+    deleteMemoryTopic: (deviceId, target, slug) =>
+      connection.hostAgent.deleteMemoryTopic(deviceId, target, slug),
+    clearMemoryScope: (deviceId, target) => connection.hostAgent.clearMemoryScope(deviceId, target),
   }
 
   return new Proxy(connection, {

@@ -2,6 +2,20 @@ import type { z } from 'zod'
 
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
+  hostAgentMemoryClearScopeBodySchema,
+  hostAgentMemoryClearScopeResponseSchema,
+  hostAgentMemoryDeleteTopicBodySchema,
+  hostAgentMemoryDeleteTopicResponseSchema,
+  hostAgentMemoryInspectBodySchema,
+  hostAgentMemoryInspectResponseSchema,
+  hostAgentMemoryReadTopicBodySchema,
+  hostAgentMemoryReadTopicResponseSchema,
+  type HostAgentMemoryClearScopeResponse,
+  type HostAgentMemoryDeleteTopicResponse,
+  type HostAgentMemoryInspectResponse,
+  type HostAgentMemoryReadTopicResponse,
+} from '../../memory.js'
+import {
   hostAgentAbortBodySchema,
   hostAgentRetryBodySchema,
   hostAgentRetryResponseSchema,
@@ -94,6 +108,14 @@ export const uiHostAgentCronDeleteBodySchema = withDeviceId(hostAgentCronDeleteB
 export const uiHostAgentCronRunNowBodySchema = withDeviceId(hostAgentCronRunNowBodySchema)
 export const uiHostAgentTriggersListBodySchema = withDeviceId(hostAgentTriggersListBodySchema)
 export const uiHostAgentTriggersCancelBodySchema = withDeviceId(hostAgentTriggersCancelBodySchema)
+export const uiHostAgentMemoryInspectBodySchema = withDeviceId(hostAgentMemoryInspectBodySchema)
+export const uiHostAgentMemoryReadTopicBodySchema = withDeviceId(hostAgentMemoryReadTopicBodySchema)
+export const uiHostAgentMemoryDeleteTopicBodySchema = withDeviceId(
+  hostAgentMemoryDeleteTopicBodySchema,
+)
+export const uiHostAgentMemoryClearScopeBodySchema = withDeviceId(
+  hostAgentMemoryClearScopeBodySchema,
+)
 export const uiHostAgentEventBodySchema = hostAgentEventBodySchema.extend({
   deviceId: nonEmptyStringSchema,
 })
@@ -179,6 +201,22 @@ export interface UiHostAgentOps {
   readonly 'hostAgent.triggers.cancel': UiReqDef<
     z.infer<typeof uiHostAgentTriggersCancelBodySchema>,
     HostAgentTriggersCancelResponse
+  >
+  readonly 'hostAgent.memory.inspect': UiReqDef<
+    z.infer<typeof uiHostAgentMemoryInspectBodySchema>,
+    HostAgentMemoryInspectResponse
+  >
+  readonly 'hostAgent.memory.readTopic': UiReqDef<
+    z.infer<typeof uiHostAgentMemoryReadTopicBodySchema>,
+    HostAgentMemoryReadTopicResponse
+  >
+  readonly 'hostAgent.memory.deleteTopic': UiReqDef<
+    z.infer<typeof uiHostAgentMemoryDeleteTopicBodySchema>,
+    HostAgentMemoryDeleteTopicResponse
+  >
+  readonly 'hostAgent.memory.clearScope': UiReqDef<
+    z.infer<typeof uiHostAgentMemoryClearScopeBodySchema>,
+    HostAgentMemoryClearScopeResponse
   >
   readonly 'hostAgent.queueEdit': UiReqDef<
     z.infer<typeof uiHostAgentQueueEditBodySchema>,
@@ -314,6 +352,30 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentTriggersCancelBodySchema,
     response: hostAgentTriggersCancelResponseSchema,
+  },
+  'hostAgent.memory.inspect': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentMemoryInspectBodySchema,
+    response: hostAgentMemoryInspectResponseSchema,
+  },
+  'hostAgent.memory.readTopic': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentMemoryReadTopicBodySchema,
+    response: hostAgentMemoryReadTopicResponseSchema,
+  },
+  'hostAgent.memory.deleteTopic': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentMemoryDeleteTopicBodySchema,
+    response: hostAgentMemoryDeleteTopicResponseSchema,
+  },
+  'hostAgent.memory.clearScope': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentMemoryClearScopeBodySchema,
+    response: hostAgentMemoryClearScopeResponseSchema,
   },
   'hostAgent.queueEdit': {
     kind: 'req',
