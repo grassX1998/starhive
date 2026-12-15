@@ -433,4 +433,81 @@ describe('ProposalStore 聚重、Top 3 限流、append_memory 与 Phase C 效果
       status: 'improved',
     })
   })
+
+  it.each([
+    {
+      name: '计划内版本回收与代理热更不计入 hostRestartCount',
+      hostInstances: [
+        {
+          instance: 'i1',
+          startedAt: '2026-12-10T08:00:00.000Z',
+          endedAt: '2026-12-10T08:20:00.000Z',
+          endReason: 'version_recycle',
+        },
+        {
+          instance: 'i2',
+          startedAt: '2026-12-10T08:20:01.000Z',
+          endedAt: '2026-12-10T08:40:00.000Z',
+          endReason: 'proxy_recycle',
+        },
+        {
+          instance: 'i3',
+          startedAt: '2026-12-10T08:40:01.000Z',
+          endedAt: '2026-12-10T08:50:00.000Z',
+          endReason: 'graceful_close',
+        },
+        { instance: 'i4', startedAt: '2026-12-10T08:55:00.000Z' },
+      ],
+      expectedRestartCount: 0,
+      expectSignal: false,
+    },
+    {
+      name: '无计划结束标记的异常重启正常计入 hostRestartCount 并触发 host_restart',
+      hostInstances: [
+        { instance: 'i1', startedAt: '2026-12-10T08:00:00.000Z' },
+        { instance: 'i2', startedAt: '2026-12-10T08:15:00.000Z' },
+      ],
+      expectedRestartCount: 1,
+      expectSignal: true,
+    },
+    {
+      name: '混合场景仅统计非计划异常重启次数',
+      hostInstances: [
+        {
+          instance: 'i1',
+          startedAt: '2026-12-10T08:00:00.000Z',
+          endedAt: '2026-12-10T08:10:00.000Z',
+          endReason: 'version_recycle',
+        },
+        { instance: 'i2', startedAt: '2026-12-10T08:10:01.000Z' },
+        { instance: 'i3', startedAt: '2026-12-10T08:20:00.000Z' },
+      ],
+      expectedRestartCount: 1,
+      expectSignal: true,
+    },
+  ])('$name', ({ hostInstances, expectedRestartCount, expectSignal }) => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-10T10:00:00.000Z')
+    writeJson(join(root, 'state', 'chats', 'restart01', 'meta.json'), {
+      chatId: 'restart01',
+      engine: 'claude',
+      cwd: '/home/alice/repo',
+      mode: 'agent',
+      updatedAt: '2026-12-10T09:00:00.000Z',
+      closedAt: '2026-12-10T09:00:00.000Z',
+      hostInstances,
+    })
+    writeJsonl(join(root, 'state', 'chats', 'restart01', 'events.jsonl'), [
+      { seq: 1, event: { type: 'user_message', text: '检查状态' } },
+      { seq: 2, event: { type: 'turn_end', usage: { inputTokens: 2000, cacheReadTokens: 1500 } } },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now, homeDir: '/home/alice' })
+    expect(res.scannedDigests).toHaveLength(1)
+    expect(res.scannedDigests[0]!.metrics.hostRestartCount).toBe(expectedRestartCount)
+    const hasHostRestart = res.highSignal.some(item =>
+      item.gate.signals.some(sig => sig.kind === 'host_restart'),
+    )
+    expect(hasHostRestart).toBe(expectSignal)
+  })
 })

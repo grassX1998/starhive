@@ -36,10 +36,14 @@ export type ChatApprovalRequestEvent = Extract<ChatStreamEvent, { type: 'approva
 export type ChatApprovalResponseEvent = Extract<ChatStreamEvent, { type: 'approval_res' }>
 export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'question_req' }>
 
+export type ChatHostEndReason = 'version_recycle' | 'proxy_recycle' | 'graceful_close'
+
 export interface ChatHostInstanceRecord {
   instance: string
   startedAt: string
   endedAt?: string
+  /** 计划内回收或正常结束原因；缺省表示未记录（异常崩溃/强杀）。 */
+  endReason?: ChatHostEndReason
 }
 
 /**

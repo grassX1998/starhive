@@ -26,6 +26,7 @@ import {
   type SignalHistoryPoint,
 } from './signalGate.js'
 import {
+  countUnexpectedHostRestarts,
   emptyMetrics,
   summarizeChatEventsJsonl,
   summarizeChatSnapshotJson,
@@ -202,8 +203,8 @@ function collectChatDigest(
         : { metrics: emptyMetrics(), snippets: [] as string[] }
   }
   const { metrics, snippets } = parsed
-  const hostInstances = Array.isArray(meta.hostInstances) ? meta.hostInstances : []
-  if (hostInstances.length > 1) metrics.hostRestartCount = hostInstances.length - 1
+  const unexpectedRestarts = countUnexpectedHostRestarts(meta.hostInstances)
+  if (unexpectedRestarts > 0) metrics.hostRestartCount = unexpectedRestarts
 
   watermark.chats[chatId] = {
     updatedAt,
