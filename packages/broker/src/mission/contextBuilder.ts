@@ -6,6 +6,8 @@ import type {
   TaskDeliveryOverride,
 } from '@starhive/protocol'
 
+import type { CreateMissionStageTaskInput } from './types.js'
+
 const MAX_UPSTREAM_CONTEXT_CHARS = 4_500
 
 function asStr(v: unknown): string | undefined {
@@ -48,11 +50,18 @@ export function extractStageArtifactsFromDetail(
   const pr = asRec(remote?.pr)
   const worktree = asRec(detail.worktree)
 
+  const mergedIntoBase = remote?.mergedIntoBase === true
   const branch = asStr(detail.branch) ?? asStr(worktree?.branch) ?? existing?.branch
   const prNumber = asNum(pr?.number) ?? existing?.prNumber
   const prUrl = asStr(pr?.url) ?? existing?.prUrl
-  const prState = asStr(pr?.state) ?? existing?.prState
-  const prDraft = typeof pr?.draft === 'boolean' ? pr.draft : existing?.prDraft
+  const rawPrState = asStr(pr?.state)
+  const prState = mergedIntoBase ? 'merged' : (rawPrState ?? existing?.prState)
+  const prDraft =
+    prState === 'merged'
+      ? false
+      : typeof pr?.draft === 'boolean'
+        ? pr.draft
+        : existing?.prDraft
   const rawChanged = Array.isArray(detail.changedFiles)
     ? detail.changedFiles
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
@@ -76,6 +85,32 @@ export function extractStageArtifactsFromDetail(
     ...(hasArtifacts ? { artifacts } : {}),
     ...(summary !== undefined ? { summary } : {}),
   }
+}
+
+/** 判断两份阶段 artifacts 快照是否实质等价，用于避免重复落盘。 */
+export function areStageArtifactsEqual(
+  a?: MissionStageArtifacts,
+  b?: MissionStageArtifacts,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  if (
+    a.branch !== b.branch ||
+    a.prNumber !== b.prNumber ||
+    a.prUrl !== b.prUrl ||
+    a.prState !== b.prState ||
+    a.prDraft !== b.prDraft ||
+    a.summary !== b.summary
+  ) {
+    return false
+  }
+  const filesA = a.changedFiles ?? []
+  const filesB = b.changedFiles ?? []
+  if (filesA.length !== filesB.length) return false
+  for (let i = 0; i < filesA.length; i += 1) {
+    if (filesA[i] !== filesB[i]) return false
+  }
+  return true
 }
 
 export interface StageDeliveryAlert {
@@ -157,6 +192,32 @@ export function buildStagePromptWithUpstreamContext(
     header = `${header.slice(0, MAX_UPSTREAM_CONTEXT_CHARS - 20)}\n…(已截断)`
   }
   return `${header}\n\n${stage.prompt}`
+}
+
+/** 构造派发子阶段任务所需的标准化入参。 */
+export function buildCreateStageTaskInput(
+  missionChatId: string,
+  ledger: MissionLedger,
+  stage: MissionStage,
+): CreateMissionStageTaskInput {
+  const promptWithCtx = buildStagePromptWithUpstreamContext(ledger, stage)
+  const deliveryOverride = mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
+  return {
+    missionChatId,
+    stageId: stage.id,
+    projectPath: stage.projectPath,
+    title: stage.title,
+    prompt: promptWithCtx,
+    fetchRemote: true,
+    ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+    ...(stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
+    ...(stage.branch !== undefined ? { branch: stage.branch } : {}),
+    ...(stage.engine !== undefined ? { engine: stage.engine } : {}),
+    ...(stage.model !== undefined ? { model: stage.model } : {}),
+    ...(stage.workspaceMode !== undefined ? { workspaceMode: stage.workspaceMode } : {}),
+    ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
+    ...(ledger.ownerBotId !== undefined ? { ownerBotId: ledger.ownerBotId } : {}),
+  }
 }
 
 /** 汇总所有阶段结果生成 MissionFinalSummary。 */

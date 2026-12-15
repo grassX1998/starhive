@@ -16,6 +16,7 @@ import type {
   TaskDeliveryOverride,
   TaskKind,
   TaskOrchestratorRef,
+  TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
@@ -43,6 +44,8 @@ export interface ChatHostInstanceRecord {
   instance: string
   startedAt: string
   endedAt?: string
+  /** 退出原因（如 hot_update / broker_updating / crash / shutdown），用于区分计划内热更新与异常重启。 */
+  exitReason?: string
 }
 
 /**
@@ -108,6 +111,8 @@ export interface ChatMeta {
   deliveryOverride?: TaskDeliveryOverride
   /** 控制面 Bot 唤醒汇报策略：terminal（默认）| every_turn（每轮完成唤醒）| silent（静默）。 */
   notifyOn?: TaskNotifyPolicy
+  /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
+  triggerOrigin?: TaskTriggerOrigin
 }
 
 export interface LoggedChatEvent {

@@ -1,4 +1,5 @@
 import type {
+  ChatUsageState,
   HostAgentCompressionStats,
   HostAgentDelivery,
   HostAgentModelOption,
@@ -10,7 +11,6 @@ import type {
   HostAgentUsage,
 } from '@starhive/protocol'
 import {
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -24,11 +24,11 @@ import {
 import { basename, CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { FloatingMenu, type FloatingRectAnchor } from '../../layout'
-import { Button } from '../../ui'
 import { imagesFromClipboard, type PendingChatImage } from '../chat/chatImages'
 import { ComposerAttachments } from '../chat/ComposerAttachments'
 import { ComposerQueueBar } from '../chat/ComposerQueueBar'
 import { MOD, newClientMessageId } from '../chat/composerUtils'
+import { ContextRing } from '../chat/ContextRing'
 import { formatTokenCount } from '../chat/formatTokens'
 import { useAutoResizeTextarea } from '../chat/useAutoResizeTextarea'
 import styles from './HostAgentView.module.css'
@@ -75,12 +75,6 @@ export interface HostAgentComposerProps {
   onCompress: () => void
 }
 
-function modelTone(percent: number): 'warn' | 'err' | '' {
-  if (percent > 80) return 'err'
-  if (percent >= 50) return 'warn'
-  return ''
-}
-
 function modelLabelOf(
   models: readonly HostAgentModelOption[],
   selection: HostAgentModelSelection | undefined,
@@ -100,15 +94,12 @@ function modelLabelOf(
   return resolvedModel ? `自动 · ${resolvedModel}` : '自动路由'
 }
 
-/** Host Agent 升级版输入区：支持图片粘贴/选图/拖拽、自适应高度、Provider 分组模型胶囊菜单、上下文容量环与一键压缩。 */
+/** Host Agent 升级版输入区：支持图片粘贴/选图/拖拽、自适应高度、Provider 分组模型胶囊菜单与统一 ContextRing。 */
 export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const [modelAnchor, setModelAnchor] = useState<FloatingRectAnchor | null>(null)
-  const [ctxAnchor, setCtxAnchor] = useState<FloatingRectAnchor | null>(null)
   const [replyTaskAnchor, setReplyTaskAnchor] = useState<FloatingRectAnchor | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [ctxWarnDismissed, setCtxWarnDismissed] = useState(false)
   const modelTriggerRef = useRef<HTMLButtonElement>(null)
-  const ctxTriggerRef = useRef<HTMLButtonElement>(null)
   const replyTaskTriggerRef = useRef<HTMLButtonElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   /** 失败重试复用同一 clientMessageId，防止 broker 重复入队/执行；内容变化或成功后重置。 */
@@ -170,15 +161,28 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const activeModelLabel = modelLabelOf(props.models, props.modelSelection, props.resolvedModel)
   const isAutoRoute = !props.modelSelection?.providerId || !props.modelSelection?.model
 
-  const usedTokens = props.compression?.estimatedTokens ?? 0
-  const hardBudget = props.compression?.hardBudgetTokens ?? 24_000
-  const ctxPercent = hardBudget > 0 ? Math.min(100, Math.round((usedTokens / hardBudget) * 100)) : 0
-  const ctxTone = modelTone(ctxPercent)
-  const showCtxWarning = props.compression !== undefined && ctxPercent >= 80 && !ctxWarnDismissed
-
-  useEffect(() => {
-    if (ctxPercent < 80 && ctxWarnDismissed) setCtxWarnDismissed(false)
-  }, [ctxPercent, ctxWarnDismissed])
+  const contextUsage = useMemo<ChatUsageState | undefined>(() => {
+    if (props.compression === undefined) return undefined
+    const limitTokens =
+      props.compression.hardBudgetTokens > 0 ? props.compression.hardBudgetTokens : undefined
+    return {
+      context: {
+        usedTokens: props.compression.estimatedTokens,
+        ...(limitTokens !== undefined ? { limitTokens } : {}),
+      },
+      ...(props.lastUsage !== undefined
+        ? {
+            turn: {
+              inputTokens: props.lastUsage.inputTokens,
+              outputTokens: props.lastUsage.outputTokens,
+              ...(props.lastUsage.cacheReadTokens !== undefined
+                ? { cacheReadTokens: props.lastUsage.cacheReadTokens }
+                : {}),
+            },
+          }
+        : {}),
+    }
+  }, [props.compression, props.lastUsage])
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     if (offline) return
@@ -264,23 +268,6 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
           }}
         >
           松开即可附带图片发送给 Host Agent
-        </div>
-      ) : null}
-
-      {showCtxWarning ? (
-        <div className={styles.replyBanner} role="status" data-testid="host-context-warning-banner" style={{ borderColor: 'var(--warnbd)', background: 'var(--warnbg)' }}>
-          <div className={styles.replyBannerMain}>
-            <span className={styles.replyBannerLead} style={{ color: 'var(--warn)' }}>上下文已使用 {ctxPercent}%</span>
-            <span className={styles.replyBannerExcerpt}>建议压缩历史上下文以保持响应质量</span>
-          </div>
-          <div className={styles.replyBannerActions}>
-            <Button size="sm" disabled={props.actionDisabled || props.isRunning} data-testid="host-context-warning-compress" onClick={props.onCompress}>
-              立即压缩
-            </Button>
-            <button type="button" className={styles.replyCancelBtn} aria-label="关闭上下文提醒" title="暂时关闭提醒" data-testid="host-context-warning-dismiss" onClick={() => setCtxWarnDismissed(true)}>
-              ×
-            </button>
-          </div>
         </div>
       ) : null}
 
@@ -511,62 +498,20 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
         </div>
 
         <div className="cbar-acts">
-          {props.compression !== undefined ? (
-            <div className="cpop-wrap">
-              <button
-                ref={ctxTriggerRef}
-                type="button"
-                className={`cpill cctx${ctxTone ? ` ${ctxTone}` : ''}`}
-                title={`上下文占用 ${ctxPercent}%（${formatTokenCount(usedTokens)} / ${formatTokenCount(hardBudget)}）`}
-                aria-label="上下文占用与压缩"
-                aria-expanded={ctxAnchor !== null}
-                onClick={event => toggleRectAnchor(event.currentTarget, ctxAnchor, setCtxAnchor)}
-              >
-                <span className="cring" aria-hidden="true">
-                  <i style={{ background: `conic-gradient(currentColor ${ctxPercent}%, var(--line) 0)` }} />
-                </span>
-                {ctxPercent >= 35 ? <span className="cring-t">{ctxPercent}%</span> : null}
-              </button>
-
-              <FloatingMenu
-                open={ctxAnchor !== null}
-                anchor={ctxAnchor}
-                anchorEl={ctxTriggerRef.current}
-                placement="top-end"
-                width={272}
-                estimatedHeight={260}
-                role="dialog"
-                label="Host Agent 上下文占用"
-                className="cctx-pop"
-                onClose={() => setCtxAnchor(null)}
-              >
-                <div className="mg">上下文容量</div>
-                <div className="ctx-summary">
-                  <b>已用 {ctxPercent}%</b>
-                  <small>{formatTokenCount(usedTokens)} / {formatTokenCount(hardBudget)} tokens</small>
-                </div>
-                <div className="cbigbar" aria-hidden="true"><i style={{ width: `${ctxPercent}%` }} /></div>
-                <dl className="cstat">
-                  <dt>折叠阶段</dt><dd>{props.compression.compressedSpans} 段</dd>
-                  <dt>归档里程碑</dt><dd>{props.compression.archiveDigestCount} 条</dd>
-                  <dt>长期记忆</dt><dd>{props.compression.memoryBytes} B</dd>
-                  {props.lastUsage !== undefined ? (
-                    <>
-                      <dt>上轮输入 / 输出</dt>
-                      <dd>{formatTokenCount(props.lastUsage.inputTokens)} / {formatTokenCount(props.lastUsage.outputTokens)}</dd>
-                      {props.lastUsage.cacheReadTokens !== undefined ? (
-                        <><dt>缓存命中</dt><dd>{formatTokenCount(props.lastUsage.cacheReadTokens)}</dd></>
-                      ) : null}
-                    </>
-                  ) : null}
-                </dl>
-                <div className="ccard-acts" style={{ padding: '4px 6px 2px' }}>
-                  <Button size="sm" disabled={props.actionDisabled || props.isRunning} onClick={() => { setCtxAnchor(null); props.onCompress() }}>
-                    立即压缩上下文
-                  </Button>
-                </div>
-              </FloatingMenu>
-            </div>
+          {props.compression !== undefined && contextUsage !== undefined ? (
+            <ContextRing
+              usage={contextUsage}
+              compaction={{
+                compressedSpans: props.compression.compressedSpans,
+                prunedToolResults: props.compression.prunedToolResults,
+                archiveDigestCount: props.compression.archiveDigestCount,
+                memoryBytes: props.compression.memoryBytes,
+              }}
+              showWhenZero
+              canCompact
+              compactDisabled={props.actionDisabled || props.isRunning}
+              onCompact={props.onCompress}
+            />
           ) : null}
 
           {props.isRunning ? (

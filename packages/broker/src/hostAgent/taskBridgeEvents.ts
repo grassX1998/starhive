@@ -86,7 +86,7 @@ export class TaskBridgeEventTranslator {
       return null
     }
     const meta = await readChatMeta(this.deps.brokerRoot, body.chatId).catch(() => null)
-    if (meta === null || meta.archived === true) return null
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) return null
     const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
     const title = meta.title ?? meta.chatId
     const branch = meta.worktree?.branch
@@ -183,7 +183,7 @@ export class TaskBridgeEventTranslator {
   ): Promise<{ event: HostControlEvent | null; boardChanged: boolean; projectPath?: string }> {
     if (this.deps.isIgnoredChat?.(chatId) === true) return { event: null, boardChanged: false }
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    if (meta === null || meta.archived === true) {
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) {
       this.lastRemoteEventSignature.delete(chatId)
       this.lastRemoteBoardSignature.delete(chatId)
       return { event: null, boardChanged: false }
