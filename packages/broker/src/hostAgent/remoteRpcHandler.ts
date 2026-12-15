@@ -343,6 +343,11 @@ export class HostRemoteRpcHandler {
         ...(body.triggerOrigin === 'external' || body.triggerOrigin === 'local'
           ? { triggerOrigin: body.triggerOrigin }
           : {}),
+        ...(body.taskIntent === 'execute' ||
+        body.taskIntent === 'plan' ||
+        body.taskIntent === 'explore'
+          ? { taskIntent: body.taskIntent }
+          : {}),
       })
 
       await patchChatMeta(this.deps.brokerRoot, created.chatId, {
@@ -385,11 +390,18 @@ export class HostRemoteRpcHandler {
       body.delivery === 'steer' || body.delivery === 'interrupt' || body.delivery === 'queue'
         ? body.delivery
         : undefined
+    const taskIntent =
+      body.taskIntent === 'execute' ||
+      body.taskIntent === 'plan' ||
+      body.taskIntent === 'explore'
+        ? body.taskIntent
+        : undefined
     const res = await this.deps.taskBridge.sendToTask({
       chatId,
       scope: { kind: 'device' },
       text: String(body.text ?? ''),
       ...(delivery !== undefined ? { delivery } : {}),
+      ...(taskIntent !== undefined ? { taskIntent } : {}),
     })
     this.deps.onBoardMutated?.(projectPath)
     return res

@@ -285,6 +285,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.deliveryOverride !== undefined
             ? { deliveryOverride: input.deliveryOverride }
             : {}),
+          ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined
@@ -325,6 +326,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             chatId: input.chatId,
             text: input.text,
             ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+            ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           })
         : await deps.taskBridge.sendToTask(input)
       if (res.ok) {

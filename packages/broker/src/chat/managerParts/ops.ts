@@ -48,6 +48,7 @@ import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
+import { handleTaskSetIntentOp } from './taskIntentOps.js'
 import { createTaskWorkspaceOpHandlers } from './taskWorkspaceOps.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
 
@@ -581,6 +582,7 @@ export function createChatOpDispatcher(
     'task.create': body => taskHandlers.handleTaskCreate(body),
     'task.cancelSetup': body => taskHandlers.handleTaskCancelSetup(body),
     'task.archive': body => taskHandlers.handleTaskArchive(body),
+    'task.setIntent': body => handleTaskSetIntentOp(ctx, body),
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
     'task.mergeLocal': body => taskWorkspaceHandlers.handleTaskMergeLocal(body),

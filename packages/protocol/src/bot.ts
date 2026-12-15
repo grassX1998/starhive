@@ -190,6 +190,7 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'projects.list',
   'task.create',
   'task.archive',
+  'task.setIntent',
   'task.cancelSetup',
   'task.mergeLocal',
   'task.applyCopy',

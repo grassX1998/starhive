@@ -61,6 +61,8 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodySchema,
   taskCreateResponseSchema,
+  taskSetIntentBodySchema,
+  taskSetIntentResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
 import {
@@ -151,6 +153,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskArchiveBodySchema,
     response: taskArchiveResponseSchema,
+  },
+  'task.setIntent': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskSetIntentBodySchema,
+    response: taskSetIntentResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

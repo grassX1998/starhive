@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ProjectDeliveryDefaults, TaskDeliveryOverride } from '@starhive/protocol'
 
-import { ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
+import { ensureChatDir, patchChatMeta, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { createGitManager } from '../git/runner.js'
 import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { createDeliveryAutopilot } from './deliveryAutopilot.js'
@@ -67,6 +67,7 @@ async function setupFixture(opts: {
   deliveryDefaults?: ProjectDeliveryDefaults
   deliveryOverride?: TaskDeliveryOverride
   triggerOrigin?: 'local' | 'external'
+  taskIntent?: 'execute' | 'plan' | 'explore'
   changedFiles: Array<{ relPath: string; content: string }>
 }) {
   const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-bridge-delivery-'))
@@ -156,9 +157,15 @@ async function setupFixture(opts: {
     kind: 'task',
     projectPath: repoDir,
     worktree: { path: repoDir, branch: 'task/demo', baseBranch: 'main', managed: true },
-    workspace: { mode: 'worktree', rootPath: repoDir, vcsKind: 'git-remote' },
+    workspace: {
+      mode: 'worktree',
+      rootPath: repoDir,
+      vcsKind: 'git-remote',
+      ...(opts.taskIntent === 'explore' ? { readonly: true } : {}),
+    },
     ...(opts.deliveryOverride !== undefined ? { deliveryOverride: opts.deliveryOverride } : {}),
     ...(opts.triggerOrigin !== undefined ? { triggerOrigin: opts.triggerOrigin } : {}),
+    ...(opts.taskIntent !== undefined ? { taskIntent: opts.taskIntent } : {}),
     createdAt: '2026-12-14T00:00:00.000Z',
     updatedAt: '2026-12-14T00:00:00.000Z',
     configRev: 0,
@@ -452,6 +459,73 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
         phase: 'paused',
         policy: { autoMerge: false },
       },
+    })
+  })
+
+  it('enforces explore readonly/no-delivery gate and plan manual suspension with live hot-switch to execute', async () => {
+    const exploreFx = await setupFixture({
+      taskIntent: 'explore',
+      changedFiles: [{ relPath: 'src/read.ts', content: 'export const v = 1\n' }],
+    })
+    track(exploreFx.bridge, exploreFx.brokerRoot)
+    const resolveExplorePatch = createTaskRuntimePatchResolver({
+      scm: exploreFx.scm,
+      taskBridge: exploreFx.bridge,
+    })
+    const explorePatch = await resolveExplorePatch(exploreFx.meta)
+    expect(explorePatch?.env).toMatchObject({
+      STARHIVE_TASK_INTENT: 'explore',
+      STARHIVE_TASK_DELIVERY_MODE: 'none',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+    expect(explorePatch?.env.STARHIVE_TASK_DELIVERY_POLICY_MODE).toBeUndefined()
+
+    const explorePush = await callBridgeRpc(exploreFx.ctx.socketPath, exploreFx.ctx.token, 'push', {})
+    expect(explorePush.body.ok).toBe(false)
+    expect(explorePush.body.error).toContain('explore')
+    const explorePr = await callBridgeRpc(exploreFx.ctx.socketPath, exploreFx.ctx.token, 'pr.create', {
+      title: 'should be blocked',
+    })
+    expect(explorePr.body.ok).toBe(false)
+    expect(explorePr.body.error).toContain('explore')
+
+    const planFx = await setupFixture({
+      taskIntent: 'plan',
+      changedFiles: [{ relPath: 'src/impl.ts', content: 'export const ok = true\n' }],
+    })
+    track(planFx.bridge, planFx.brokerRoot)
+    const resolvePlanPatch = createTaskRuntimePatchResolver({
+      scm: planFx.scm,
+      taskBridge: planFx.bridge,
+    })
+    const planPatch = await resolvePlanPatch(planFx.meta)
+    expect(planPatch?.env).toMatchObject({
+      STARHIVE_TASK_INTENT: 'plan',
+      STARHIVE_TASK_DELIVERY_MODE: 'pr',
+      STARHIVE_TASK_DELIVERY_POLICY_MODE: 'manual',
+      STARHIVE_TASK_DELIVERY_PROMPT: '0',
+    })
+
+    const planStatus = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'status', {})
+    expect(planStatus.body.ok).toBe(true)
+    expect(planStatus.body.data).toMatchObject({
+      taskIntent: 'plan',
+      deliveryPolicy: { mode: 'manual', autoMerge: false },
+    })
+    const blockedPlanPr = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'pr.create', {
+      title: 'blocked in plan',
+    })
+    expect(blockedPlanPr.body.ok).toBe(false)
+    expect(blockedPlanPr.body.error).toContain('plan')
+
+    await patchChatMeta(planFx.brokerRoot, planFx.chatId, { taskIntent: 'execute' })
+    const afterHotSwitchPr = await callBridgeRpc(planFx.ctx.socketPath, planFx.ctx.token, 'pr.create', {
+      title: 'feat: unlocked after hot-switch',
+    })
+    expect(afterHotSwitchPr.body.ok).toBe(true)
+    expect(afterHotSwitchPr.body.data).toMatchObject({
+      effectiveDeliveryMode: 'autopilot',
+      delivery: { phase: 'watching', policy: { autoMerge: true } },
     })
   })
 })

@@ -266,6 +266,13 @@ export class ChatRpcClient {
     return this.host.request('task.cancelSetup', { deviceId, opId })
   }
 
+  async setTaskIntent(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setIntent'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setIntent'>> {
+    return this.host.request('task.setIntent', { deviceId, ...body })
+  }
+
   async archiveTask(
     deviceId: string,
     chatId: string,

@@ -72,6 +72,7 @@ export interface HostCreateTaskInput {
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
   deliveryOverride?: TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
+  taskIntent?: import('@starhive/protocol').TaskIntent
   notifyOn?: TaskNotifyPolicy
 }
 

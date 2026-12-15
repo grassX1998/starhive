@@ -16,11 +16,16 @@ import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
+  TASK_INTENTS,
   chatTaskWorkspaceSchema,
   taskCreateWorkspaceModeSchema,
   taskEmptyRepoStrategySchema,
+  taskIntentSchema,
   taskLocalMergeStrategySchema,
+  type TaskIntent,
 } from './taskWorkspacePrimitives.js'
+
+export { TASK_INTENTS, taskIntentSchema, type TaskIntent }
 
 export const TASK_SETUP_STAGE_IDS = ['fetch', 'checkout', 'files', 'setup-script', 'agent'] as const
 
@@ -126,6 +131,8 @@ export const taskCreateBodyObjectSchema = z
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
     triggerOrigin: taskTriggerOriginSchema.optional(),
+    /** 任务意图阶段（execute | plan | explore，缺省 execute；与交付策略正交解耦）。 */
+    taskIntent: taskIntentSchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
@@ -274,11 +281,38 @@ export const taskArchiveResponseSchema = z.union([
 
 export type TaskArchiveResponse = z.infer<typeof taskArchiveResponseSchema>
 
+export const taskSetIntentBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    taskIntent: taskIntentSchema,
+    /** 可选附带指令；热切时随生效策略提示一并下发给运行中的任务（免重启）。 */
+    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    /** 热切消息投递方式（缺省 queue）。 */
+    delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskSetIntentBody = z.infer<typeof taskSetIntentBodySchema>
+
+export const taskSetIntentResponseSchema = z
+  .object({
+    chatId: chatIdSchema,
+    previousIntent: taskIntentSchema,
+    taskIntent: taskIntentSchema,
+    effectiveDeliveryMode: z.enum(['autopilot', 'prompt', 'manual', 'none']),
+    notified: z.boolean().optional(),
+  })
+  .strict()
+
+export type TaskSetIntentResponse = z.infer<typeof taskSetIntentResponseSchema>
+
 /** 仅在协商 tasks.v1 后才可收发的 op/evt 集合。 */
 export const TASKS_V1_ONLY_OPS = [
   'task.create',
   'task.cancelSetup',
   'task.archive',
+  'task.setIntent',
   'task.setupProgress',
   ...GIT_TASKS_V1_OPS,
 ] as const

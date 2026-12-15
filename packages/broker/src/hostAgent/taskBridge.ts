@@ -14,7 +14,7 @@ import {
   type HostAgentTaskDigest,
   type HostAgentTaskRef,
   type HostProposal,
-  type TaskArchiveResponse, type TaskDeliveryOverride, type TaskRemoteStatus,
+  type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
@@ -244,6 +244,7 @@ export class HostTaskBridge {
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
         ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
         ...(meta.taskKind !== undefined ? { taskKind: meta.taskKind } : {}),
+        ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
         ...(missionProgress !== undefined ? { missionProgress } : {}),
         updatedAt: meta.updatedAt,
       })
@@ -399,6 +400,7 @@ export class HostTaskBridge {
       ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
+      ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
       clientProto: 3 as const,
     }
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -499,7 +501,7 @@ export class HostTaskBridge {
     })
   }
 
-  async sendToTask(input: { chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'; notifyOn?: TaskNotifyPolicy }): Promise<{ ok: boolean }> {
+  async sendToTask(input: { chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'; taskIntent?: TaskIntent; notifyOn?: TaskNotifyPolicy }): Promise<{ ok: boolean }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
@@ -507,6 +509,17 @@ export class HostTaskBridge {
       throw new Error(`任务不存在或越界：${input.chatId}`)
     }
     if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, input.chatId, input.notifyOn)
+    if (input.taskIntent !== undefined && meta.kind === 'task') {
+      await chat.dispatch('task.setIntent', {
+        chatId: input.chatId,
+        taskIntent: input.taskIntent,
+        message: input.text,
+        ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+        clientProto: 3,
+      })
+      this.invalidateStateBoardCache()
+      return { ok: true }
+    }
     if (input.delivery === 'interrupt') {
       await chat.dispatch('chat.interrupt', { chatId: input.chatId }).catch(() => undefined)
     }

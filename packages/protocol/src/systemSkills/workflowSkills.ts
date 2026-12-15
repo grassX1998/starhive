@@ -116,7 +116,9 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 - **\`prompt\`（节点/项目/任务显式开启，\`STARHIVE_TASK_DELIVERY_PROMPT=1\`）**：在准备结束本轮前调用原生问题卡向用户确认交付方式（若用户本会话内已明确拒绝提交/建 PR 则跳过）。
 - **\`manual\`**：完成本地开发、提交与验证后仅向用户汇报结果，**不主动**执行 \`starhive-task push\` 或创建 PR（除非用户明确要求）。
 
-**以下场景禁止弹窗或直交建 PR**：纯讨论/调研无代码改动、多阶段任务的中间阶段、PR 已存在后的 CI 修复或冲突处理轮次。
+**意图阶段（\`STARHIVE_TASK_INTENT\`）**：\`explore\` 只读且禁 \`push\`/\`pr create\`；\`plan\` 暂挂 \`manual\` 禁直交 PR，收到 \`[Starhive 任务意图热切换\` 切 \`execute\` 后按生效策略交付。
+
+**以下场景禁止弹窗或直交建 PR**：纯调研无改动、多阶段中间态、已有 PR 的 CI/冲突修复轮次。
 
 \`prompt\` 模式发起原生问题卡时，精简为 **2 个问题**：
 1. **是否提交当前改动并创建 PR/MR？**

@@ -332,6 +332,12 @@ export class UiRpcFacade {
   cancelTaskSetup(deviceId: string, opId: string): Promise<{ cancelled: boolean }> {
     return this.chatClient.cancelTaskSetup(deviceId, opId)
   }
+  setTaskIntent(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setIntent'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setIntent'>> {
+    return this.chatClient.setTaskIntent(deviceId, body)
+  }
   archiveTask(
     deviceId: string,
     chatId: string,

@@ -7,6 +7,7 @@ import {
   type ProjectDeliveryMode,
   type ProjectInspectResponse,
   type TaskEmptyRepoStrategy,
+  type TaskIntent,
   type TaskWorkspaceMode,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react'
@@ -27,6 +28,7 @@ import {
   type TaskDeliveryModeChoice,
 } from './taskDraftHelpers'
 import { TaskDraftWorkspaceSection } from './TaskDraftWorkspaceSection'
+import { TaskIntentPicker } from './TaskIntentControls'
 import { WorktreeSetupCard } from './WorktreeSetupCard'
 
 export interface TaskDraftViewProps {
@@ -74,6 +76,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
   const [projectDeliveryMode, setProjectDeliveryMode] = useState<ProjectDeliveryMode>('prompt')
   const [deliveryModeOverride, setDeliveryModeOverride] = useState<TaskDeliveryModeChoice>('inherit')
   const [forceDraftPr, setForceDraftPr] = useState(false)
+  const [taskIntent, setTaskIntent] = useState<TaskIntent>('execute')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [prompt, setPrompt] = useState('')
   const [draftImageScope] = useState(() => `draft-${makeUniqueId()}`)
@@ -298,7 +301,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
           : 'worktree'
       const needsGitRef = effectiveWsMode === 'worktree'
       const deliveryOverride =
-        vcsKind === 'git-remote'
+        vcsKind === 'git-remote' && taskIntent !== 'explore'
           ? buildTaskDeliveryOverride(deliveryModeOverride, forceDraftPr)
           : undefined
       const created = await connection.createTask(deviceId, {
@@ -313,6 +316,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         ...(needsGitRef ? { fetchRemote: vcsKind === 'git-remote' ? fetchRemote : false } : {}),
         ...(customSetup !== '' ? { setupCommand: customSetup } : {}),
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+        ...(taskIntent !== 'execute' ? { taskIntent } : {}),
         initialInput: {
           clientMessageId,
           text: trimmedPrompt,
@@ -459,21 +463,11 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
                 className={`chip${mode === 'task' ? ' on' : ''}`}
                 disabled={!taskSupported || formLocked}
                 data-testid="draft-mode-task"
-                title={
-                  inspect?.vcsKind === 'non-git'
-                    ? '带任务生命周期、写锁防护与变更回滚'
-                    : inspect?.vcsKind === 'git-local'
-                      ? '独立本地分支与 Worktree，支持本地合并'
-                      : TASK_UI.modeTaskDesc
-                }
+                title={inspect?.vcsKind === 'non-git' ? '带任务生命周期、写锁防护与变更回滚' : inspect?.vcsKind === 'git-local' ? '独立本地分支与 Worktree，支持本地合并' : TASK_UI.modeTaskDesc}
                 onClick={() => setMode('task')}
               >
                 <Icon name="worktree" />
-                {inspect?.vcsKind === 'non-git'
-                  ? nonGitMode === 'copy'
-                    ? 'Task · 副本隔离'
-                    : 'Task · 主目录任务'
-                  : TASK_UI.modeTask}
+                {inspect?.vcsKind === 'non-git' ? (nonGitMode === 'copy' ? 'Task · 副本隔离' : 'Task · 主目录任务') : TASK_UI.modeTask}
               </button>
               <button
                 type="button"
@@ -489,6 +483,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
                 {TASK_UI.modeSession}
               </button>
             </div>
+            {mode === 'task' ? <TaskIntentPicker value={taskIntent} disabled={formLocked} onChange={setTaskIntent} /> : null}
 
             <div className="task-draft-actions">
               <button type="button" className="btn sm" disabled={runningSetup} onClick={onDismiss}>

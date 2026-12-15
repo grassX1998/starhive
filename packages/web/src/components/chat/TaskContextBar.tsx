@@ -2,6 +2,7 @@ import {
   isSubtaskSummary,
   type ChatSummary,
   type TaskDeliveryState,
+  type TaskIntent,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -14,6 +15,11 @@ import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 import { TaskDeliveryPopover, type TaskDeliveryUpdatePayload } from './TaskDeliveryPopover'
+import {
+  formatIntentSwitchToast,
+  TaskIntentBadge,
+  TaskPromoteToExecuteButton,
+} from './TaskIntentControls'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
 
@@ -80,18 +86,8 @@ function deliveryPillText(delivery: TaskDeliveryState): string {
 }
 
 export function TaskContextBar({
-  connection,
-  connectionOpen,
-  deviceOnline,
-  deviceId,
-  chat,
-  subtaskRollup,
-  onOpenTaskPanel,
-  onOpenParentTask,
-  onRequestArchive,
-  onFixCi,
-  onRemoteUpdated,
-  onNotice,
+  connection, connectionOpen, deviceOnline, deviceId, chat, subtaskRollup,
+  onOpenTaskPanel, onOpenParentTask, onRequestArchive, onFixCi, onRemoteUpdated, onNotice,
 }: TaskContextBarProps): ReactNode {
   const worktree = chat.worktree
   const worktreePath = worktree?.path
@@ -108,6 +104,8 @@ export function TaskContextBar({
   const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
   const [updatingDelivery, setUpdatingDelivery] = useState(false)
   const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
+  const [intentOverride, setIntentOverride] = useState<TaskIntent | undefined>(undefined)
+  const [switchingIntent, setSwitchingIntent] = useState(false)
 
   const onRemoteUpdatedRef = useRef(onRemoteUpdated)
   onRemoteUpdatedRef.current = onRemoteUpdated
@@ -121,7 +119,28 @@ export function TaskContextBar({
     setNonGitChangesOpen(false)
     setChecking(false)
     setEmergencyConfirmOpen(false)
+    setIntentOverride(undefined)
+    setSwitchingIntent(false)
   }, [chat.chatId])
+
+  useEffect(() => {
+    setIntentOverride(undefined)
+  }, [chat.taskIntent])
+
+  const effectiveIntent: TaskIntent = intentOverride ?? chat.taskIntent ?? 'execute'
+  const promoteToExecute = async (): Promise<void> => {
+    if (connection === null || !connectionOpen || !deviceOnline || switchingIntent) return
+    setSwitchingIntent(true)
+    try {
+      const res = await connection.setTaskIntent(deviceId, { chatId: chat.chatId, taskIntent: 'execute' })
+      setIntentOverride(res.taskIntent)
+      onNotice?.(formatIntentSwitchToast(res.effectiveDeliveryMode))
+    } catch (error) {
+      onNotice?.(error instanceof Error ? error.message : '切换任务意图失败')
+    } finally {
+      setSwitchingIntent(false)
+    }
+  }
 
   useEffect(() => {
     checkSeqRef.current += 1
@@ -182,17 +201,7 @@ export function TaskContextBar({
         if (withRemoteRefresh && checkSeqRef.current === seq) setChecking(false)
       }
     },
-    [
-      chat.chatId,
-      connection,
-      connectionOpen,
-      deviceId,
-      deviceOnline,
-      worktreeBaseBranch,
-      worktreeBranch,
-      worktreeCleanedAt,
-      worktreePath,
-    ],
+    [chat.chatId, connection, connectionOpen, deviceId, deviceOnline, worktreeBaseBranch, worktreeBranch, worktreeCleanedAt, worktreePath],
   )
 
   useEffect(() => {
@@ -215,12 +224,9 @@ export function TaskContextBar({
         >
           <div className="task-ctx-meta">
             <span className="task-ctx-badge">
-              {isNonGitTask
-                ? wsMode === 'copy'
-                  ? '副本隔离 Task'
-                  : '主目录 Task'
-                : '主目录'}
+              {isNonGitTask ? (wsMode === 'copy' ? '副本隔离 Task' : '主目录 Task') : '主目录'}
             </span>
+            {isNonGitTask ? <TaskIntentBadge intent={effectiveIntent} /> : null}
             {ws?.sharedInplace === true && !wsCleaned ? (
               <span className="task-ctx-badge warn" title="已跳过独占写锁，与主目录其他任务并行">
                 共享并行
@@ -249,6 +255,9 @@ export function TaskContextBar({
           </div>
           {isNonGitTask ? (
             <div className="task-ctx-acts">
+              {!wsCleaned && effectiveIntent === 'plan' ? (
+                <TaskPromoteToExecuteButton disabled={!connectionOpen || !deviceOnline} busy={switchingIntent} onClick={() => void promoteToExecute()} />
+              ) : null}
               {!wsCleaned ? (
                 <button
                   type="button"
@@ -321,14 +330,14 @@ export function TaskContextBar({
     pr === undefined &&
     mergeCheck !== null &&
     (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)
-  const canLocalMerge = !cleaned && !merged && (isLocalGitOnly || pr === undefined)
+  const canLocalMerge = !cleaned && !merged && effectiveIntent === 'execute' && (isLocalGitOnly || pr === undefined)
   const hasReviewableChanges =
     !cleaned &&
     !merged &&
     (pr !== undefined ||
       (mergeCheck !== null &&
         (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)))
-  const deliverNowIsPrimary = hasPendingChanges && onFixCi !== undefined
+  const deliverNowIsPrimary = hasPendingChanges && effectiveIntent === 'execute' && onFixCi !== undefined
 
   const updateDelivery = async (
     body: TaskDeliveryUpdatePayload,
@@ -362,6 +371,7 @@ export function TaskContextBar({
             <code>{worktree.branch}</code>
             <span className="task-ctx-arrow">→ {worktree.baseBranch}</span>
           </span>
+          <TaskIntentBadge intent={effectiveIntent} />
           {isLocalGitOnly ? (
             <span className="task-ctx-badge" data-testid="task-local-git-badge">
               纯本地 Git
@@ -461,6 +471,9 @@ export function TaskContextBar({
         </div>
 
         <div className="task-ctx-acts">
+          {!cleaned && effectiveIntent === 'plan' ? (
+            <TaskPromoteToExecuteButton disabled={!connectionOpen || !deviceOnline} busy={switchingIntent} onClick={() => void promoteToExecute()} />
+          ) : null}
           {isDeliveryAutopilotActive ? (
             emergencyConfirmOpen ? (
               <span className="task-emergency-confirm" data-testid="task-emergency-stop-confirm-group">
