@@ -124,7 +124,13 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         projectInfoPromise,
       ])
       if (cancelled) return
-      setProjectDeliveryMode(resolveEffectiveDeliveryPolicy(projectInfo?.config.deliveryDefaults).mode)
+      setProjectDeliveryMode(
+        resolveEffectiveDeliveryPolicy(
+          projectInfo?.config.deliveryDefaults,
+          undefined,
+          projectInfo?.nodeDeliveryDefaults,
+        ).mode,
+      )
 
       if (inspected !== null) {
         setInspect(inspected)

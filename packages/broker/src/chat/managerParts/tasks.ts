@@ -406,6 +406,7 @@ export function createTaskOpHandlers(
           ...(input.cronScout === true ? { cronScout: true } : {}),
           ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+          ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
           ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)
@@ -479,7 +480,7 @@ export function createTaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
-          createdChatId = null
+          listSummaryCache.delete(createdChatId); notifyChatsChanged(); createdChatId = null
         }
         if (createdWorktree !== null && git !== undefined) {
           await git
@@ -538,9 +539,6 @@ export function createTaskOpHandlers(
   async function handleTaskArchive(body: unknown): Promise<TaskArchiveResponse> {
     if (!ctx.tasksAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
-    }
-    if (!isRecord(body) || body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 chat.v3')
     }
     const parsed = taskArchiveBodySchema.safeParse(body)
     if (!parsed.success) {

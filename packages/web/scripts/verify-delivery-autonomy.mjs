@@ -144,13 +144,12 @@ async function main() {
   })
 
   // Stateful mock backend
+  let nodeDeliveryDefaults = undefined
   let projectScmConfig = {
     remoteName: 'origin',
     defaultBranch: 'master',
     ciMonitorEnabled: true,
     deliveryDefaults: {
-      mode: 'prompt',
-      deliveryPromptEnabled: true,
       defaultMergeMethod: 'squash',
       allowBrokerFallbackMerge: true,
       conflictStrategy: 'merge',
@@ -383,6 +382,7 @@ async function main() {
                 defaultBranch: 'master',
               },
               config: projectScmConfig,
+              ...(nodeDeliveryDefaults !== undefined ? { nodeDeliveryDefaults } : {}),
               vcsKind: 'git-remote',
               isGitRepo: true,
             }
@@ -390,6 +390,13 @@ async function main() {
           case 'scm.projectPut':
             projectScmConfig = reqBody.config
             body = { config: projectScmConfig }
+            break
+          case 'scm.nodeDeliveryGet':
+            body = nodeDeliveryDefaults !== undefined ? { deliveryDefaults: nodeDeliveryDefaults } : {}
+            break
+          case 'scm.nodeDeliveryPut':
+            nodeDeliveryDefaults = reqBody.deliveryDefaults
+            body = nodeDeliveryDefaults !== undefined ? { deliveryDefaults: nodeDeliveryDefaults } : {}
             break
           case 'task.create':
             recordedCreateTasks.push(reqBody)
@@ -480,18 +487,44 @@ async function main() {
     await page.getByTestId('task-draft-prompt-first').waitFor({ timeout: 10000 })
 
     // -----------------------------------------------------------------------
-    // 1. ProjectScmDrawer 三档自治策略切换并持久化
+    // 1. ProjectScmDrawer 四层默认继承展示、节点默认设置与项目覆写持久化
     // -----------------------------------------------------------------------
     await page.locator('button.ed-actbtn').nth(1).click()
     await page.getByRole('button', { name: '项目远端与 Task 设置' }).click()
 
-    await page.getByTestId('delivery-mode-prompt').waitFor({ timeout: 10000 })
+    await page.getByTestId('delivery-mode-inherit').waitFor({ timeout: 10000 })
     assert(
-      (await page.getByTestId('delivery-mode-prompt').getAttribute('aria-checked')) === 'true',
-      '默认应为提交前确认（prompt）',
+      (await page.getByTestId('delivery-mode-inherit').getAttribute('aria-checked')) === 'true',
+      '默认未显式覆写项目时应选中继承默认（inherit）',
     )
+    assert(
+      (await page.getByTestId('delivery-inheritance-badge').textContent())?.includes(
+        '当前生效：全自动直交（来自全局默认）',
+      ),
+      '初始应展示全局默认 autopilot 继承来源',
+    )
+
+    // 展开节点级默认配置并设为 prompt，确认生效来源切换为节点默认
+    await page.getByTestId('toggle-node-delivery-btn').click()
+    await page.getByTestId('node-delivery-mode-prompt').click()
+    await page.getByTestId('node-delivery-save-btn').click()
+    await page.getByTestId('delivery-autopilot-options').waitFor({ state: 'hidden', timeout: 5000 })
+    assert(
+      (await page.getByTestId('delivery-inheritance-badge').textContent())?.includes(
+        '当前生效：提交前确认（来自节点默认）',
+      ),
+      '保存节点默认 prompt 后应展示来自节点默认',
+    )
+
+    // 项目级显式覆写为 autopilot
     await page.getByTestId('delivery-mode-autopilot').click()
     await page.getByTestId('delivery-autopilot-options').waitFor()
+    assert(
+      (await page.getByTestId('delivery-inheritance-badge').textContent())?.includes(
+        '当前生效：全自动直交（来自项目设置）',
+      ),
+      '项目显式选择 autopilot 后应展示来自项目设置',
+    )
     await page.getByTestId('delivery-auto-fix-conflict').uncheck()
     await page.getByTestId('delivery-high-risk-paths').fill('packages/billing/**\ninfra/prod/**')
     await maybeShot(page, 'e2e-project-scm-drawer.png')
@@ -541,7 +574,7 @@ async function main() {
     // -----------------------------------------------------------------------
     // 3. HostControlPanel 批量暂停托管
     // -----------------------------------------------------------------------
-    await page.getByTestId('chat-column-open-device-host').first().click()
+    await page.getByRole('button', { name: /本机 Host/ }).first().click()
     await page.getByTestId('host-batch-pause-bar').waitFor({ timeout: 10000 })
     assert(
       (await page.getByTestId('host-batch-pause-bar').textContent())?.includes('自动托管中（2）'),

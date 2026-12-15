@@ -303,6 +303,73 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     expect(modalText).not.toContain('Layer 0')
   })
 
+  it('StarhiveOnboardingCards 缺 API Key 时唤起密钥补填向导，不直接导入失败', async () => {
+    const applyAgentConfigImport = vi.fn().mockResolvedValue({ ok: true })
+    const api = {
+      getAgentConfig: vi.fn().mockResolvedValue({
+        config: {
+          rev: 4,
+          model: { baseUrl: '', keySecret: { secretId: 'model.apiKey' } },
+          providers: [],
+          engineAuth: {},
+          instructions: { text: '' },
+          skills: [],
+          skillSources: [],
+          mcp: [],
+          agents: [],
+          deviceOverrides: {},
+        },
+      }),
+      scanAgentConfigImport: vi.fn().mockResolvedValue({
+        scanId: 'scan-secret-1',
+        model: {
+          name: 'OpenAI',
+          baseUrl: 'https://api.openai.com/v1',
+          needsSecret: true,
+        },
+        skills: [],
+        mcp: [],
+        agents: [],
+        plugins: [],
+        hooks: [],
+      }),
+      applyAgentConfigImport,
+    } as unknown as ApiClient
+    const onToast = vi.fn()
+    const devices: DeviceSummary[] = [
+      makeDevice({
+        deviceId: 'root-node',
+        hostname: 'MyMac',
+        status: 'online',
+        engines: {
+          claude: { status: 'missing' },
+          codex: { status: 'missing' },
+          opencode: { status: 'missing' },
+        },
+      }),
+    ]
+
+    render(
+      <StarhiveOnboardingCards
+        api={api}
+        botsApi={{} as BotsApi}
+        rootDeviceId="root-node"
+        devices={devices}
+        projects={[]}
+        dismissed={false}
+        canWrite={true}
+        onToast={onToast}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('onboarding-import-local-config'))
+    await waitFor(() => {
+      expect(onToast).toHaveBeenCalledWith('检测到本机配置缺少 API Key，请补填后完成导入')
+    })
+    expect(applyAgentConfigImport).not.toHaveBeenCalled()
+    expect(await screen.findByPlaceholderText('粘贴密钥')).toBeTruthy()
+  })
+
   it('BotRightCanvasOverview hosts unified readiness flow, auto-collapses when ready and recalls from header', async () => {
     window.localStorage.clear()
     const applyAgentConfigImport = vi.fn().mockResolvedValue({ ok: true })

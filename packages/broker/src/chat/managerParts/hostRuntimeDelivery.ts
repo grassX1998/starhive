@@ -14,7 +14,7 @@ import {
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
-import type { ChatHostEndReason } from '../storage/paths.js'
+import type { ChatHostPlannedExitReason } from '../storage/paths.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
 import { enrichRuntimeWithSubtaskIpc } from './subtasks.js'
 import { applyTaskRuntimePatch } from './tasks.js'
@@ -198,7 +198,7 @@ async function markHostInstancesEnded(
   root: string,
   meta: ChatMeta,
   now: () => Date,
-  options: { pendingNativeConfirms?: string[]; endReason?: ChatHostEndReason } = {},
+  options: { pendingNativeConfirms?: string[]; exitReason?: ChatHostPlannedExitReason } = {},
 ): Promise<void> {
   await withChatMetaLock(root, meta.chatId, async () => {
     const latest = (await readChatMeta(root, meta.chatId)) ?? meta
@@ -210,8 +210,8 @@ async function markHostInstancesEnded(
         return {
           ...item,
           endedAt: stamp,
-          ...(options.endReason !== undefined && item.endReason === undefined
-            ? { endReason: options.endReason }
+          ...(options.exitReason !== undefined && item.exitReason === undefined
+            ? { exitReason: options.exitReason }
             : {}),
         }
       }
@@ -376,7 +376,7 @@ async function restartIdleHost(
   deps: StaleHostRecycleDeps,
   runtime: ChatRuntime,
   reasonLabel: string,
-  endReason: 'version_recycle' | 'proxy_recycle',
+  exitReason: 'version_recycle' | 'proxy_recycle',
   markVersionRecycleAttempted: boolean,
 ): Promise<boolean> {
   const { options, logger } = deps
@@ -417,7 +417,7 @@ async function restartIdleHost(
   if (deps.isStopping()) return false
   const latestMeta = await readChatMeta(options.root, runtime.chatId)
   if (latestMeta === null || latestMeta.closedAt !== undefined) return false
-  await markHostInstancesEnded(options.root, latestMeta, () => new Date(), { endReason })
+  await markHostInstancesEnded(options.root, latestMeta, () => new Date(), { exitReason })
   runtime.stopping = false
   await deps.ensureHost(runtime.chatId)
   deps.notifyChatsChanged()

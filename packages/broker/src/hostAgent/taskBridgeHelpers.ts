@@ -5,10 +5,12 @@ import {
   type HostAgentScope,
   type MissionProgress,
   type ProjectVcsKind,
+  type TaskDeliveryOverride,
   type TaskLocalMergeStrategy,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
-import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
@@ -68,6 +70,19 @@ export interface HostCreateTaskInput {
   allowSharedInplace?: boolean
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
+  deliveryOverride?: TaskDeliveryOverride
+  triggerOrigin?: TaskTriggerOrigin
+  notifyOn?: TaskNotifyPolicy
+}
+
+/** 持久化任务汇报策略 `notifyOn` 到 `meta.json`。 */
+export async function persistTaskNotifyPolicy(
+  brokerRoot: string,
+  chatId: string,
+  notifyOn: TaskNotifyPolicy | undefined,
+): Promise<void> {
+  if (notifyOn === undefined) return
+  await patchChatMeta(brokerRoot, chatId, { notifyOn }).catch(() => undefined)
 }
 
 export interface HostMergeTaskLocalInput {
@@ -505,4 +520,29 @@ export async function readTaskMissionProgress(
   if (ledger === null) return undefined
   const active = (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
   return buildMissionProgress(ledger, active)
+}
+
+/**
+ * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
+ * - 仅精准放行 `taskKind === 'orchestrator'` 且 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
+ * - 普通 `[主目录]` / `[副本]` 任务与未完成 Mission 仍严格拦截，交由用户显式确认归档。
+ */
+export async function evaluateEventArchiveNonWorktreeGate(
+  brokerRoot: string,
+  meta: ChatMeta,
+): Promise<{ allowed: boolean; reason?: string }> {
+  if (meta.taskKind === 'orchestrator') {
+    const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
+    if (ledger !== null && ledger.phase === 'completed') {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
+    }
+  }
+  return {
+    allowed: false,
+    reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
+  }
 }

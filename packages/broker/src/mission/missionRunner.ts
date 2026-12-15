@@ -16,10 +16,10 @@ import {
 import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionStore.js'
 import { silentLogger, type Logger } from '../log.js'
 import {
-  buildStagePromptWithUpstreamContext,
+  areStageArtifactsEqual,
+  buildCreateStageTaskInput,
   extractDeliveryAlertFromDetail,
   extractStageArtifactsFromDetail,
-  mergeDeliveryOverrides,
 } from './contextBuilder.js'
 import {
   applyMissionCancelled,
@@ -27,9 +27,19 @@ import {
   applyMissionPaused,
   applyMissionResumed,
   applyMissionStart,
+  applyStageDispatched,
+  applyStageDone,
+  applyStageSnapshot,
   computeMissionProgress,
+  countActiveMissionStages,
   mapMissionStage,
 } from './ledgerTransitions.js'
+import {
+  buildStalledMissionPauseReason,
+  decideStageAfterReconcile,
+  extractReconcileSignal,
+  extractSignalsFromRemoteStatus,
+} from './reconcile.js'
 import type { MissionRunnerDeps, MissionRunnerNotification, MissionTaskSignal } from './types.js'
 
 interface StageBinding {
@@ -58,14 +68,14 @@ export class MissionRunner {
 
   async start(): Promise<void> {
     if (this.started) return
-    this.started = true
-    this.stopped = false
+    this.started = true; this.stopped = false
     await this.recoverOnStart()
+    await this.deps.autoRecycler?.scanPendingOnStart().catch(() => undefined)
   }
 
   stop(): void {
-    this.stopped = true
-    this.started = false
+    this.stopped = true; this.started = false
+    this.deps.autoRecycler?.stop()
   }
 
   /** 启动时扫描所有未完结的多阶段 Mission，重建事件绑定、对账停机期间状态并恢复就绪阶段。 */
@@ -115,7 +125,7 @@ export class MissionRunner {
     })
   }
 
-  /** 接收结构化任务事件并确定性推进对应 Mission 阶段。 */
+  isStageTask(chatId: string): boolean { return this.taskToStage.has(chatId) }
   async onTaskSignal(signal: MissionTaskSignal): Promise<boolean> {
     if (this.stopped) return false
     const binding = this.taskToStage.get(signal.chatId)
@@ -139,51 +149,19 @@ export class MissionRunner {
     }
   }
 
-  /** 适配器：从 Broker `task.remoteStatus` 提取 PR 合并/打开/高危 Draft 降级/托管暂停/CI 失败信号。 */
+  /** 适配器：从 Broker `task.remoteStatus` 提取 PR 合并/打开/关闭/高危 Draft 降级/托管暂停/CI 失败信号。 */
   async onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<void> {
     if (this.stopped || !this.taskToStage.has(chatId)) return
-    if (status.pr?.state === 'merged') {
-      await this.onTaskSignal({ chatId, event: 'pr_merged', remoteStatus: status })
-      return
-    }
-    const downgradeReason = status.delivery?.downgradeReason
-    const highRiskPaths = status.delivery?.highRiskMatchedPaths
-    if (downgradeReason !== undefined || (highRiskPaths !== undefined && highRiskPaths.length > 0)) {
-      await this.onTaskSignal({
-        chatId,
-        event: 'draft_downgraded',
-        reason:
-          downgradeReason ??
-          `命中高危路径（${highRiskPaths!.slice(0, 5).join('、')}），已降级为 Draft PR`,
-        remoteStatus: status,
-      })
-      return
-    }
-    if (status.delivery?.phase === 'paused') {
-      await this.onTaskSignal({
-        chatId,
-        event: 'delivery_paused',
-        reason: status.delivery.pausedReason ?? 'PR 交付托管已暂停',
-        remoteStatus: status,
-      })
-      return
-    }
-    if (status.pr?.state === 'open') {
-      await this.onTaskSignal({ chatId, event: 'pr_open', remoteStatus: status })
-      if (status.ci.state === 'failed') {
-        await this.onTaskSignal({
-          chatId,
-          event: 'ci_failed',
-          reason: 'PR CI 检查失败',
-          remoteStatus: status,
-        })
-      }
+    for (const signal of extractSignalsFromRemoteStatus(chatId, status)) {
+      await this.onTaskSignal(signal)
     }
   }
 
-  /** 适配器：任务归档通知（用于对账兜底）。 */
+  /** 适配器：任务归档通知（用于对账兜底与自动回收反熵补挂）。 */
   async onTaskArchived(chatId: string): Promise<void> {
-    if (this.stopped || !this.taskToStage.has(chatId)) return
+    if (this.stopped) return
+    void this.deps.autoRecycler?.onTaskArchived(chatId).catch(() => undefined)
+    if (!this.taskToStage.has(chatId)) return
     await this.onTaskSignal({ chatId, event: 'archived' })
   }
 
@@ -194,10 +172,10 @@ export class MissionRunner {
     )
   }
 
-  /** 断点续跑：恢复暂停的 Mission，重置暂停/（可选）失败阶段并自动派发就绪阶段。 */
+  /** 断点续跑：先对账已有子任务远端状态再决策恢复或重试，严防重复建 PR 与空转。 */
   async resumeMission(
     missionChatId: string,
-    options?: { retryFailedStages?: boolean },
+    options?: { retryFailedStages?: boolean; stageId?: string },
   ): Promise<MissionLedger> {
     return this.withMissionLock(missionChatId, async () => {
       const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
@@ -206,11 +184,54 @@ export class MissionRunner {
         throw new Error(`Mission ${missionChatId} 已处于终态 (${current.phase})，无法续跑`)
       }
       const retryFailed = options?.retryFailedStages ?? true
+      const targetStageId = options?.stageId?.trim() || undefined
+      const nowIso = this.now().toISOString()
+
+      const nextStages: MissionStage[] = []
+      const blockingReasons: string[] = []
+      const unbindChatIds: string[] = []
+      for (const stage of current.stages ?? []) {
+        if (isMissionStageSatisfied(stage)) {
+          nextStages.push(stage)
+          continue
+        }
+        const detail =
+          stage.chatId !== undefined
+            ? await this.safeRefreshAndGetDetail(stage.chatId, stage.deviceId)
+            : null
+        const outcome = decideStageAfterReconcile({
+          stage,
+          detail,
+          retryFailed,
+          ...(targetStageId !== undefined ? { targetStageId } : {}),
+          nowIso,
+        })
+        nextStages.push(outcome.stage)
+        if (outcome.blockingPauseReason !== undefined) {
+          blockingReasons.push(outcome.blockingPauseReason)
+        }
+        if (outcome.unbindChatId !== undefined) unbindChatIds.push(outcome.unbindChatId)
+      }
+
+      const allDone = nextStages.length > 0 && nextStages.every(isMissionStageSatisfied)
+      const hasActiveOrReady =
+        nextStages.some(s => s.status === 'running' || s.status === 'pr_open') ||
+        (current.budget.autoAdvanceEnabled && findReadyMissionStages(nextStages).length > 0)
+
+      if (!allDone && blockingReasons.length > 0 && !hasActiveOrReady) {
+        const paused = await this.updateLedger(missionChatId, prev =>
+          applyMissionPaused({ ...prev, stages: nextStages }, blockingReasons[0]!, nowIso),
+        )
+        for (const id of unbindChatIds) this.taskToStage.delete(id)
+        this.reindexMissionStages(missionChatId, paused)
+        return paused
+      }
+
       const updated = await this.updateLedger(missionChatId, prev =>
-        applyMissionResumed(prev, retryFailed, this.now().toISOString()),
+        applyMissionResumed({ ...prev, stages: nextStages }, nowIso),
       )
+      for (const id of unbindChatIds) this.taskToStage.delete(id)
       this.reindexMissionStages(missionChatId, updated)
-      await this.reconcileRunningStagesLocked(missionChatId)
       return await this.dispatchReadyStagesLocked(missionChatId)
     })
   }
@@ -261,6 +282,9 @@ export class MissionRunner {
       if (target === undefined) throw new Error(`未找到阶段：${stageId}`)
       if (isMissionStageSatisfied(target)) return current
       const nowIso = this.now().toISOString()
+      const latestDetail =
+        target.chatId !== undefined ? await this.safeGetTaskDetail(target.chatId, target.deviceId) : null
+      const latestExtracted = extractStageArtifactsFromDetail(latestDetail, target.artifacts)
       const updated = await this.updateLedger(missionChatId, prev =>
         mapMissionStage(
           prev,
@@ -268,6 +292,7 @@ export class MissionRunner {
           s => ({
             ...s,
             status: 'skipped' as const,
+            ...(latestExtracted.artifacts !== undefined ? { artifacts: latestExtracted.artifacts } : {}),
             summary: reason.slice(0, 2000),
             errorReason: reason.slice(0, 1000),
             completedAt: nowIso,
@@ -293,7 +318,7 @@ export class MissionRunner {
   ): Promise<boolean> {
     const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
     if (current === null || current.stages === undefined) return false
-    if (current.phase === 'completed' || current.phase === 'cancelled' || current.phase === 'paused') {
+    if (current.phase === 'completed' || current.phase === 'cancelled') {
       return false
     }
     const stage = current.stages.find(s => s.id === stageId)
@@ -311,61 +336,68 @@ export class MissionRunner {
           : null
     const extracted = extractStageArtifactsFromDetail(mergedDetail, stage.artifacts)
     const deliveryAlert = extractDeliveryAlertFromDetail(mergedDetail)
+    const isMerged = signal.event === 'pr_merged' || extracted.artifacts?.prState === 'merged'
 
-    if (signal.event === 'draft_downgraded' || deliveryAlert.downgradedToDraft) {
-      const reason =
-        signal.reason ?? deliveryAlert.downgradeReason ?? '命中高危路径降级为 Draft PR，Mission 已熔断暂停'
-      await this.pauseMissionLocked(missionChatId, reason, {
-        stageId,
-        status: 'paused',
-        ...extracted,
-      }, nowIso)
-      return true
+    // Paused 期间持续观测并同步子任务 PR 合并与 artifacts，但不自动派发下游阶段
+    if (current.phase === 'paused') {
+      if (isMerged) {
+        await this.updateLedger(missionChatId, prev =>
+          applyStageDone(prev, stageId, 'merged', extracted, nowIso),
+        )
+        this.taskToStage.delete(signal.chatId)
+        return true
+      }
+      if (!areStageArtifactsEqual(stage.artifacts, extracted.artifacts)) {
+        await this.updateLedger(missionChatId, prev =>
+          applyStageSnapshot(prev, stageId, { artifacts: extracted.artifacts }, nowIso),
+        )
+        return true
+      }
+      return false
     }
 
-    if (signal.event === 'delivery_paused') {
-      const reason = signal.reason ?? deliveryAlert.pausedReason ?? 'PR 交付托管已暂停'
-      await this.pauseMissionLocked(missionChatId, reason, {
-        stageId,
-        status: 'paused',
-        ...extracted,
-      }, nowIso)
-      return true
-    }
-
-    if (signal.event === 'pr_merged') {
+    // pr_merged 优先级严格高于 draft_downgraded / delivery_paused，避免已合并 PR 被残留降级标记截胡
+    if (isMerged) {
       await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'merged', extracted, nowIso)
       return true
     }
 
+    if (signal.event === 'draft_downgraded' || deliveryAlert.downgradedToDraft) {
+      const reason =
+        signal.reason ?? deliveryAlert.downgradeReason ?? '命中高危路径降级为 Draft PR，Mission 已熔断暂停'
+      await this.pauseMissionLocked(missionChatId, reason, { stageId, status: 'paused', ...extracted }, nowIso)
+      return true
+    }
+
+    if (signal.event === 'delivery_paused' || signal.event === 'pr_closed') {
+      const reason =
+        signal.reason ??
+        (signal.event === 'pr_closed'
+          ? `阶段「${stage.title}」关联 PR 已关闭且未合并`
+          : deliveryAlert.pausedReason ?? 'PR 交付托管已暂停')
+      await this.pauseMissionLocked(missionChatId, reason, { stageId, status: 'paused', ...extracted }, nowIso)
+      return true
+    }
+
     if (signal.event === 'pr_open') {
-      if (stage.status === 'running') {
+      const artifactsChanged = !areStageArtifactsEqual(stage.artifacts, extracted.artifacts)
+      if (stage.status === 'running' || (stage.status === 'pr_open' && artifactsChanged)) {
         await this.updateLedger(missionChatId, prev =>
-          mapMissionStage(
-            prev,
-            stageId,
-            s => ({
-              ...s,
-              status: 'pr_open' as const,
-              ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
-              ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
-              updatedAt: nowIso,
-            }),
-            nowIso,
-          ),
+          applyStageSnapshot(prev, stageId, { status: 'pr_open', ...extracted }, nowIso),
         )
       }
       return true
     }
 
     if (signal.event === 'completed' || signal.event === 'archived') {
-      if (extracted.artifacts?.prState === 'merged') {
-        await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'merged', extracted, nowIso)
-        return true
-      }
       if (signal.event === 'completed' && stage.advanceOn === 'completed') {
         await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', extracted, nowIso)
         return true
+      }
+      if (!areStageArtifactsEqual(stage.artifacts, extracted.artifacts)) {
+        await this.updateLedger(missionChatId, prev =>
+          applyStageSnapshot(prev, stageId, { artifacts: extracted.artifacts }, nowIso),
+        )
       }
       return false
     }
@@ -413,23 +445,7 @@ export class MissionRunner {
     nowIso: string,
   ): Promise<void> {
     const updated = await this.updateLedger(missionChatId, prev =>
-      mapMissionStage(
-        prev,
-        stageId,
-        s => {
-          const next: MissionStage = {
-            ...s,
-            status: finalStatus,
-            ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
-            ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
-            completedAt: nowIso,
-            updatedAt: nowIso,
-          }
-          delete next.errorReason
-          return next
-        },
-        nowIso,
-      ),
+      applyStageDone(prev, stageId, finalStatus, extracted, nowIso),
     )
     const doneStage = (updated.stages ?? []).find(s => s.id === stageId)
     if (doneStage?.chatId !== undefined) this.taskToStage.delete(doneStage.chatId)
@@ -471,28 +487,11 @@ export class MissionRunner {
       s => (s.status === 'running' || s.status === 'pr_open') && s.chatId !== undefined,
     )
     for (const stage of active) {
-      const detail = await this.safeGetTaskDetail(stage.chatId!, stage.deviceId)
+      const detail = await this.safeRefreshAndGetDetail(stage.chatId!, stage.deviceId)
       if (detail === null) continue
-      const alert = extractDeliveryAlertFromDetail(detail)
-      const extracted = extractStageArtifactsFromDetail(detail, stage.artifacts)
-      if (extracted.artifacts?.prState === 'merged') {
-        await this.handleStageSignalLocked(missionChatId, stage.id, { chatId: stage.chatId!, event: 'pr_merged' })
-      } else if (alert.downgradedToDraft) {
-        await this.handleStageSignalLocked(missionChatId, stage.id, {
-          chatId: stage.chatId!,
-          event: 'draft_downgraded',
-          ...(alert.downgradeReason !== undefined ? { reason: alert.downgradeReason } : {}),
-        })
-      } else if (alert.paused) {
-        await this.handleStageSignalLocked(missionChatId, stage.id, {
-          chatId: stage.chatId!,
-          event: 'delivery_paused',
-          ...(alert.pausedReason !== undefined ? { reason: alert.pausedReason } : {}),
-        })
-      } else if (stage.advanceOn === 'completed' && detail.turnState === 'idle') {
-        await this.handleStageSignalLocked(missionChatId, stage.id, { chatId: stage.chatId!, event: 'completed' })
-      } else if (extracted.artifacts?.prState === 'open' && stage.status === 'running') {
-        await this.handleStageSignalLocked(missionChatId, stage.id, { chatId: stage.chatId!, event: 'pr_open' })
+      const signal = extractReconcileSignal(stage, detail)
+      if (signal !== null) {
+        await this.handleStageSignalLocked(missionChatId, stage.id, signal)
       }
     }
   }
@@ -518,7 +517,12 @@ export class MissionRunner {
       return completed
     }
 
-    if (!ledger.budget.autoAdvanceEnabled) return ledger
+    if (!ledger.budget.autoAdvanceEnabled) {
+      if (countActiveMissionStages(ledger) === 0) {
+        return await this.pauseMissionLocked(missionChatId, buildStalledMissionPauseReason(ledger))
+      }
+      return ledger
+    }
     for (const stage of findReadyMissionStages(stages)) {
       ledger = (await readMissionLedger(this.deps.brokerRoot, missionChatId)) ?? ledger
       if (ledger.phase !== 'running') break
@@ -528,45 +532,14 @@ export class MissionRunner {
           `已达子任务数量上限 (${ledger.budget.maxChildTasks})，Mission 已自动暂停`,
         )
       }
-      const promptWithCtx = buildStagePromptWithUpstreamContext(ledger, stage)
-      const deliveryOverride = mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
       const nowIso = this.now().toISOString()
       try {
-        const created = await this.deps.createStageTask({
-          missionChatId,
-          stageId: stage.id,
-          projectPath: stage.projectPath,
-          title: stage.title,
-          prompt: promptWithCtx,
-          fetchRemote: true,
-          ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
-          ...(stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
-          ...(stage.branch !== undefined ? { branch: stage.branch } : {}),
-          ...(stage.engine !== undefined ? { engine: stage.engine } : {}),
-          ...(stage.model !== undefined ? { model: stage.model } : {}),
-          ...(stage.workspaceMode !== undefined ? { workspaceMode: stage.workspaceMode } : {}),
-          ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
-          ...(ledger.ownerBotId !== undefined ? { ownerBotId: ledger.ownerBotId } : {}),
-        })
-        ledger = await this.updateLedger(missionChatId, prev => ({
-          ...mapMissionStage(
-            prev,
-            stage.id,
-            s => ({
-              ...s,
-              status: 'running' as const,
-              chatId: created.chatId,
-              ...(created.deviceId !== undefined ? { deviceId: created.deviceId } : {}),
-              ...(created.branch !== undefined
-                ? { artifacts: { ...s.artifacts, branch: created.branch } }
-                : {}),
-              startedAt: nowIso,
-              updatedAt: nowIso,
-            }),
-            nowIso,
-          ),
-          budget: { ...prev.budget, childTasksCreated: prev.budget.childTasksCreated + 1 },
-        }))
+        const created = await this.deps.createStageTask(
+          buildCreateStageTaskInput(missionChatId, ledger, stage),
+        )
+        ledger = await this.updateLedger(missionChatId, prev =>
+          applyStageDispatched(prev, stage.id, created, nowIso),
+        )
         this.taskToStage.set(created.chatId, { missionChatId, stageId: stage.id })
         this.emitNotification({
           kind: 'stage_dispatched',
@@ -589,7 +562,17 @@ export class MissionRunner {
         break
       }
     }
-    return (await readMissionLedger(this.deps.brokerRoot, missionChatId)) ?? ledger
+    const finalLedger = (await readMissionLedger(this.deps.brokerRoot, missionChatId)) ?? ledger
+    const finalStages = finalLedger.stages ?? []
+    if (
+      finalLedger.phase === 'running' &&
+      finalStages.length > 0 &&
+      !finalStages.every(isMissionStageSatisfied) &&
+      countActiveMissionStages(finalLedger) === 0
+    ) {
+      return await this.pauseMissionLocked(missionChatId, buildStalledMissionPauseReason(finalLedger))
+    }
+    return finalLedger
   }
 
   private async updateLedger(
@@ -598,7 +581,7 @@ export class MissionRunner {
   ): Promise<MissionLedger> {
     const updated = await patchMissionLedger(this.deps.brokerRoot, missionChatId, updater)
     if (updated === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
-    this.deps.onMissionUpdated?.(missionChatId, updated)
+    this.deps.onMissionUpdated?.(missionChatId, updated); this.deps.autoRecycler?.onMissionUpdated(missionChatId, updated)
     return updated
   }
 
@@ -634,6 +617,23 @@ export class MissionRunner {
     } catch {
       return null
     }
+  }
+
+  private async safeRefreshAndGetDetail(
+    chatId: string,
+    deviceId?: string,
+  ): Promise<Record<string, unknown> | null> {
+    let refreshed: TaskRemoteStatus | null = null
+    if (this.deps.refreshTaskRemoteStatus !== undefined) {
+      try {
+        refreshed = await this.deps.refreshTaskRemoteStatus(chatId, deviceId)
+      } catch {
+        refreshed = null
+      }
+    }
+    const detail = await this.safeGetTaskDetail(chatId, deviceId)
+    if (refreshed === null) return detail
+    return detail !== null ? { ...detail, remoteStatus: refreshed } : { remoteStatus: refreshed }
   }
 
   private async withMissionLock<T>(missionChatId: string, fn: () => Promise<T>): Promise<T> {

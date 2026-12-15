@@ -513,21 +513,3 @@ export function summarizeChatSnapshotJson(
 
   return { metrics, snippets }
 }
-
-const PLANNED_HOST_END_REASONS = new Set(['version_recycle', 'proxy_recycle', 'graceful_close'])
-
-/** 统计非计划 host 重启次数：排除版本升级空闲回收、代理配置热更与正常关闭。 */
-export function countUnexpectedHostRestarts(hostInstances: unknown): number {
-  if (!Array.isArray(hostInstances) || hostInstances.length <= 1) return 0
-  let unexpected = 0
-  for (let i = 0; i < hostInstances.length - 1; i += 1) {
-    const entry = hostInstances[i]
-    const endReason =
-      entry !== null && typeof entry === 'object'
-        ? (entry as Record<string, unknown>).endReason
-        : undefined
-    if (typeof endReason === 'string' && PLANNED_HOST_END_REASONS.has(endReason)) continue
-    unexpected += 1
-  }
-  return unexpected
-}

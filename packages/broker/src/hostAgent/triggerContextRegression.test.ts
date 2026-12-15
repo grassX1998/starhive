@@ -4,11 +4,20 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  hostAgentRemoteTaskDetailBodySchema,
+  type BrokerFeature,
+  type DeviceSummary,
+} from '@starhive/protocol'
+
 import { appendChatEvents, ensureChatDir, writeChatMeta } from '../chat/log.js'
 import type { GitManager } from '../git/runner.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
+import { HostOwnerGuard } from './ownerGuard.js'
 import { ProposalStore } from './proposalStore.js'
+import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
+import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import { TaskTriggerEngine, type TaskTriggerWakeEvent } from './triggerEngine.js'
@@ -177,5 +186,153 @@ describe('TaskTrigger context, archived signal and delayed projection regression
     })
     expect(boardText).toContain('延迟 60 秒推进')
     expect(boardText).toContain(`delayed@${delayed!.delayedUntil}`)
+  })
+
+  it('preserves real head & tail on trigger.fired for 5,000+ char replies and supports empty/draft fallback + remote taskDetail slicing', async () => {
+    const brokerRoot = makeTempDir('starhive-detail-slice-')
+    const projectPath = '/repo/starhive'
+    const nowIso = '2026-12-15T10:00:00.000Z'
+
+    const seedTask = async (chatId: string, events: Parameters<typeof appendChatEvents>[2]) => {
+      await ensureChatDir(brokerRoot, chatId)
+      await writeChatMeta(brokerRoot, {
+        chatId,
+        engine: 'claude',
+        cwd: projectPath,
+        mode: 'default',
+        kind: 'task',
+        title: `Task ${chatId}`,
+        projectPath,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        configRev: 0,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+      })
+      await appendChatEvents(brokerRoot, chatId, events)
+    }
+
+    const longReply = `REAL_OPENING_SECTION_${'中'.repeat(5_500)}_REAL_CLOSING_VERDICT`
+    await seedTask('task-long-5k', [
+      { seq: 1, event: { type: 'turn_state', state: 'running' } },
+      { seq: 2, event: { type: 'message', message: { id: 'm1', role: 'assistant', text: longReply, at: nowIso } } },
+      { seq: 3, event: { type: 'message', message: { id: 'm2', role: 'assistant', text: '   ', at: nowIso } } },
+      { seq: 4, event: { type: 'turn_state', state: 'idle' } },
+    ])
+    await seedTask('task-running-draft', [
+      { seq: 1, event: { type: 'turn_state', state: 'running' } },
+      { seq: 2, event: { type: 'text_delta', text: 'DRAFT_STREAM_PROGRESS' } },
+    ])
+
+    const bridge = new HostTaskBridge({
+      brokerRoot,
+      getChat: () => null,
+      listManagedProjects: () => [projectPath],
+      proposals: new ProposalStore(join(brokerRoot, 'proposals')),
+      confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
+      countEnabledCrons: () => 0,
+    })
+
+    // 1) 空白尾消息回退 + 5,500 字 <= 6,000 完整返回；运行态读取 draftText
+    const fullDetail = await bridge.getTaskDetail('task-long-5k', DEVICE_HOST_SCOPE)
+    expect(fullDetail.lastAssistantText).toBe(longReply)
+    expect((fullDetail.lastAssistantTextMeta as { truncated: boolean }).truncated).toBe(false)
+
+    const runningDetail = await bridge.getTaskDetail('task-running-draft', DEVICE_HOST_SCOPE)
+    expect(runningDetail.lastAssistantText).toBe('DRAFT_STREAM_PROGRESS')
+
+    // 2) trigger.fired 5,000+ 字回归：唤醒上下文同时包含真实开头与收尾，无中间悬空切片
+    const wakeEvents: TaskTriggerWakeEvent[] = []
+    const triggerEngine = new TaskTriggerEngine({
+      store: new TaskTriggerStore(join(brokerRoot, 'triggers')),
+      getTaskDetail: chatId => bridge.getTaskDetail(chatId, DEVICE_HOST_SCOPE),
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: ev => wakeEvents.push(ev),
+    })
+    await triggerEngine.upsertTrigger(
+      {
+        name: '长回复完成触发',
+        when: { kind: 'task_event', target: { chatId: 'task-long-5k' }, on: ['completed'] },
+        then: { kind: 'wake_bot', instruction: '请复核结果', includeSourceContext: true, severity: 'medium' },
+      },
+      { origin: 'user' },
+    )
+    await triggerEngine.onTaskSignal({ chatId: 'task-long-5k', event: 'completed' })
+    await vi.waitFor(() => expect(wakeEvents).toHaveLength(1))
+    expect(wakeEvents[0]!.instruction).toContain('REAL_OPENING_SECTION_')
+    expect(wakeEvents[0]!.instruction).toContain('_REAL_CLOSING_VERDICT')
+
+    // 3) 跨节点 hostAgent.remote.taskDetail 协议契约与缺省兼容 + 切片透传
+    expect(hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k' }).success).toBe(true)
+    expect(
+      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textOffset: 100, textMaxChars: 9_000 })
+        .success,
+    ).toBe(true)
+    expect(
+      hostAgentRemoteTaskDetailBodySchema.safeParse({ chatId: 'task-long-5k', textMaxChars: 9_001 }).success,
+    ).toBe(false)
+
+    const rpcHandler = new HostRemoteRpcHandler({
+      brokerRoot,
+      selfDeviceId: 'dev-remote',
+      hostname: 'remote-box',
+      taskBridge: bridge,
+      confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations-rem')),
+      ownerGuard: new HostOwnerGuard({ selfDeviceId: 'dev-remote' }),
+      listManagedProjects: () => [projectPath],
+      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
+    })
+
+    const sentBodies: unknown[] = []
+    const remoteSummary: DeviceSummary = {
+      deviceId: 'dev-remote',
+      hostname: 'remote-box',
+      os: 'linux',
+      arch: 'x64',
+      version: '1.0.0',
+      status: 'online',
+      lastSeenAt: nowIso,
+    }
+    const pool: HostRemotePeerPool = {
+      listSummaries: () => [remoteSummary],
+      getSummary: id => (id === 'dev-remote' ? remoteSummary : undefined),
+      isOnline: id => id === 'dev-remote',
+      hasFeature: (_id: string, f: BrokerFeature) => f === 'hostAgent.remote.v1',
+      ensureConnected: async () => true,
+      request: async (_deviceId, op, body) => {
+        sentBodies.push(body)
+        return rpcHandler.dispatch(op, body as Record<string, unknown>, {
+          peer: { deviceId: 'dev-local', role: 'root' },
+        }) as never
+      },
+    }
+    const cluster = new HostRemoteCluster({
+      selfDeviceId: 'dev-local',
+      getSelfHostname: () => 'local-box',
+      listLocalManagedProjects: () => [projectPath],
+      getLocalDeviceBoard: async () => bridge.buildStateBoard(DEVICE_HOST_SCOPE),
+      getPeerPool: () => pool,
+    })
+
+    // 缺省调用不附带 textOffset / textMaxChars，保持旧节点兼容
+    const defaultRemote = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k')
+    expect(sentBodies[0]).toEqual({ chatId: 'task-long-5k' })
+    expect(defaultRemote.lastAssistantText).toBe(longReply)
+
+    // 显式切片调用自动 clamp 并透传至远端 HostTaskBridge
+    const slicedRemote = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k', {
+      textOffset: 0,
+      textMaxChars: 20_000,
+    })
+    expect(sentBodies[1]).toEqual({ chatId: 'task-long-5k', textOffset: 0, textMaxChars: 9_000 })
+    expect(slicedRemote.lastAssistantText).toBe(longReply)
+
+    const partialRemote = await cluster.getRemoteTaskDetail('dev-remote', 'task-long-5k', {
+      textOffset: 0,
+      textMaxChars: 21,
+    })
+    expect(partialRemote.lastAssistantText).toBe('REAL_OPENING_SECTION_')
+    expect((partialRemote.lastAssistantTextMeta as { truncated: boolean; nextOffset?: number }).nextOffset).toBe(21)
   })
 })

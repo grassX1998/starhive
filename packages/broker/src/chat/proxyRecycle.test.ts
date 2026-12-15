@@ -201,7 +201,7 @@ describe('ChatManager provider proxy hot-recycle', () => {
     const meta = await readChatMeta(root, created.chatId)
     expect(meta?.hostInstances).toHaveLength(2)
     expect(meta?.hostInstances[0]?.endedAt).toBeDefined()
-    expect(meta?.hostInstances[0]?.endReason).toBe('proxy_recycle')
+    expect(meta?.hostInstances[0]?.exitReason).toBe('proxy_recycle')
   })
 
   it('对话正在生成中修改代理策略不打断当前轮，待进入 idle 后自动热重启 host', async () => {
