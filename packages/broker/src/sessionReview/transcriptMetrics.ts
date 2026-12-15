@@ -14,9 +14,6 @@ export const CORRECTION_RE =
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
-const DETERMINISTIC_SPAN_SUMMARY_RE =
-  /^(?:用户诉求\/决策：|执行与结论：|关键事件：|seq \d+-\d+ 已归档)/m
-
 const DECISION_NAG_SOURCE_RE = /(?:decision|confirm|approval|question)/i
 const DECISION_NAG_TEXT_RE =
   /(?:待决策|待确认|等待确认|等待审批|仍等待|尚未确认|再次提醒|请尽快确认|decision_needed|awaiting_confirmation|pending.*decision|still waiting.*confirm)/i
@@ -70,8 +67,18 @@ export function normalizeErrorSignature(
   return `${kind ?? 'error'}:${cleaned || 'empty'}`
 }
 
-/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与 LLM 降级确定性摘要次数。 */
-export function summarizeCompressionSpans(rawJson: string): {
+export interface SummarizeCompressionSpansOptions {
+  /** 仅将覆盖区间晚于该 seq 水位的确定性降级计入本次增量；默认 0。 */
+  afterSeq?: number
+  /** 上次审阅时间（ISO 字符串）；用于识别对历史区间延迟压缩时新产生的降级。 */
+  afterCreatedAt?: string
+}
+
+/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与增量窗口内新增的 LLM 降级次数。 */
+export function summarizeCompressionSpans(
+  rawJson: string,
+  options?: SummarizeCompressionSpansOptions,
+): {
   total: number
   micro: number
   deterministicFallback: number
@@ -79,6 +86,11 @@ export function summarizeCompressionSpans(rawJson: string): {
   try {
     const parsed = JSON.parse(rawJson) as unknown
     if (!Array.isArray(parsed)) return { total: 0, micro: 0, deterministicFallback: 0 }
+    const afterSeq = options?.afterSeq ?? 0
+    const afterCreatedMs =
+      typeof options?.afterCreatedAt === 'string' && options.afterCreatedAt.length > 0
+        ? Date.parse(options.afterCreatedAt)
+        : NaN
     let total = 0
     let micro = 0
     let deterministicFallback = 0
@@ -92,9 +104,14 @@ export function summarizeCompressionSpans(rawJson: string): {
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
       }
-      const summary = typeof rec.summary === 'string' ? rec.summary : ''
-      if (rec.source === 'deterministic' || DETERMINISTIC_SPAN_SUMMARY_RE.test(summary)) {
-        deterministicFallback += 1
+      if (rec.source === 'deterministic') {
+        const createdMs = typeof rec.createdAt === 'string' ? Date.parse(rec.createdAt) : NaN
+        const isAfterSeq = endSeq > afterSeq
+        const isAfterTime =
+          Number.isFinite(afterCreatedMs) && Number.isFinite(createdMs) && createdMs > afterCreatedMs
+        if (isAfterSeq || isAfterTime) {
+          deterministicFallback += 1
+        }
       }
     }
     return { total, micro, deterministicFallback }

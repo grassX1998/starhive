@@ -328,19 +328,10 @@ export class HostIdleCompressor {
     this.idleAfterMs = Math.max(0, options?.idleAfterMs ?? DEFAULT_IDLE_COMPRESS_AFTER_MS)
     this.minEntries = Math.max(1, options?.minEntries ?? DEFAULT_IDLE_COMPRESS_MIN_ENTRIES)
     this.minTokens = Math.max(0, options?.minTokens ?? DEFAULT_IDLE_COMPRESS_MIN_TOKENS)
-    this.keepTailEntries = Math.max(
-      1,
-      options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES,
-    )
-    this.keepTailUserTurns = Math.max(
-      0,
-      options?.keepTailUserTurns ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS,
-    )
+    this.keepTailEntries = Math.max(1, options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES)
+    this.keepTailUserTurns = Math.max(0, options?.keepTailUserTurns ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS)
     this.microSpanMaxSeq = Math.max(1, options?.microSpanMaxSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ)
-    this.microSpanMinMergeCount = Math.max(
-      2,
-      options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT,
-    )
+    this.microSpanMinMergeCount = Math.max(2, options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT)
     this.microSpanMaxMergedSeq = Math.max(
       this.microSpanMaxSeq * this.microSpanMinMergeCount,
       options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
@@ -375,20 +366,24 @@ export class HostIdleCompressor {
     }
   }
 
-  /** 在 Host Agent 回到空闲态时调用，按需启动一次性延迟定时器。 */
-  schedule(): void {
-    if (!this.enabled || this.isInterrupted()) return
-    const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
-    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return
+  private armTimer(allowEvaluatedContinuation = false): void {
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
     }
     this.timer = setTimeout(() => {
       this.timer = null
-      void this.runIfIdle()
+      void this.runIfIdle(allowEvaluatedContinuation)
     }, this.idleAfterMs)
     if (typeof this.timer.unref === 'function') this.timer.unref()
+  }
+
+  /** 在 Host Agent 回到空闲态时调用，按需启动一次性延迟定时器。 */
+  schedule(): void {
+    if (!this.enabled || this.isInterrupted()) return
+    const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
+    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return
+    this.armTimer(false)
   }
 
   /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要请求。 */
@@ -408,9 +403,9 @@ export class HostIdleCompressor {
     this.cancel()
   }
 
-  private async runIfIdle(): Promise<boolean> {
+  private async runIfIdle(allowEvaluatedContinuation = false): Promise<boolean> {
     if (!this.enabled || this.activeRun !== null || this.isInterrupted()) return false
-    const runPromise = this.executeOnce()
+    const runPromise = this.executeOnce(allowEvaluatedContinuation)
     this.activeRun = runPromise
     try {
       return await runPromise
@@ -422,9 +417,11 @@ export class HostIdleCompressor {
     }
   }
 
-  private async executeOnce(): Promise<boolean> {
+  private async executeOnce(allowEvaluatedContinuation = false): Promise<boolean> {
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
-    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return false
+    if (meta === null || (!allowEvaluatedContinuation && meta.lastSeq <= this.lastEvaluatedMaxSeq)) {
+      return false
+    }
     const snapshotMaxSeq = meta.lastSeq
 
     const entries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
@@ -597,6 +594,7 @@ export class HostIdleCompressor {
         hardBudgetTokens,
         this.deps.store.readCacheDiagnostics(DEVICE_HOST_ID),
       )
+      const latestCompressions = this.deps.store.readCompressions(DEVICE_HOST_ID)
       const pruned = buildPrunedLlmMessages({
         systemPrefix: buildLayer0SystemPrefix({
           scope: DEVICE_HOST_SCOPE,
@@ -605,7 +603,7 @@ export class HostIdleCompressor {
           ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
-        compressions: this.deps.store.readCompressions(DEVICE_HOST_ID),
+        compressions: latestCompressions,
         liveTailMessage: renderLayer2LiveStateBoard({
           board,
           pendingProposals: this.deps.proposals.list(DEVICE_HOST_ID, 'pending'),
@@ -632,6 +630,15 @@ export class HostIdleCompressor {
         summary: await this.deps.buildSummary(updated, board),
       })
       await this.deps.onIdleReview?.()
+      if (
+        upgradedSpans.length > 0 &&
+        !this.isInterrupted(abortCtrl.signal) &&
+        selectDeterministicUpgradeSpans(latestCompressions, latestEntries, {
+          maxCount: this.maxDeterministicUpgradesPerIdle,
+        }).length > 0
+      ) {
+        this.armTimer(true)
+      }
       return true
     } finally {
       if (this.activeAbort === abortCtrl) this.activeAbort = null

@@ -689,7 +689,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
           }
         },
       },
-      { idleAfterMs: 20, maxDeterministicUpgradesPerIdle: 1 },
+      { idleAfterMs: 80, maxDeterministicUpgradesPerIdle: 1 },
     )
 
     try {
@@ -704,6 +704,149 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       ])
     } finally {
       compressor.stop()
+    }
+  })
+
+  it('auto-continues idle rounds to drain remaining deterministic spans without new messages, stops spinning on LLM failure, and cancels cleanly', async () => {
+    const makeTestCompressor = (
+      store: HostAgentStore,
+      meta: ReturnType<HostAgentStore['ensureMeta']>,
+      streamImpl: NonNullable<ConstructorParameters<typeof HostIdleCompressor>[0]['streamImpl']>,
+      idleAfterMs = 20,
+    ): HostIdleCompressor =>
+      new HostIdleCompressor(
+        {
+          store,
+          proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
+          taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
+          buildStateBoard: async () => ({
+            scope: { kind: 'device' },
+            generatedAt: '2026-12-15T02:00:00.000Z',
+            activeTasks: [],
+            pendingDecisions: [],
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+          }),
+          listManagedProjects: () => [],
+          listCrons: () => [],
+          resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+          now: () => new Date('2026-12-15T02:00:00.000Z'),
+          ensureMeta: () => meta,
+          emit: () => undefined,
+          buildSummary: async m => ({
+            hostId: m.hostId,
+            scope: { kind: 'device' },
+            title: m.title,
+            turnState: 'idle',
+            modelSelection: m.modelSelection,
+            activeTasksCount: 0,
+            pendingDecisionsCount: 0,
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+            compression: m.compression,
+            lastSeq: m.lastSeq,
+            updatedAt: m.updatedAt,
+          }),
+          isStopped: () => false,
+          isDraining: () => false,
+          isBusy: () => false,
+          streamImpl,
+        },
+        { idleAfterMs, maxDeterministicUpgradesPerIdle: 2 },
+      )
+
+    const entries = makeTurnEntries(25, 40) // seq 1..50
+    const fiveDeterministicSpans = Array.from({ length: 5 }, (_, i) => ({
+      startSeq: i * 10 + 1,
+      endSeq: (i + 1) * 10,
+      summary: `det-${i + 1}`,
+      createdAt: '2026-12-14T01:00:00.000Z',
+      source: 'deterministic' as const,
+    }))
+
+    // 1. 5 条待升级 span（单轮上限 2 条）：无新消息时自动跨 3 轮排空并停止续约
+    const root1 = makeRoot()
+    const store1 = new HostAgentStore(root1)
+    const meta1 = store1.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store1.appendTranscriptEntry(meta1, entry)
+    store1.writeCompressions(DEVICE_HOST_ID, fiveDeterministicSpans)
+
+    let drainCalls = 0
+    const drainCompressor = makeTestCompressor(store1, meta1, async () => {
+      drainCalls += 1
+      return {
+        text: `LLM 排空升级 #${drainCalls}：已完整归档阶段结论。`,
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 20 },
+      }
+    })
+    try {
+      drainCompressor.schedule()
+      await waitForCondition(
+        () => store1.readCompressions(DEVICE_HOST_ID).every(s => s.source === 'llm'),
+      )
+      expect(drainCalls).toBe(5)
+      expect(drainCompressor.hasPendingTimer()).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(drainCalls).toBe(5)
+    } finally {
+      drainCompressor.stop()
+    }
+
+    // 2. LLM 持续失败导致本轮无正向升级进展（upgradedSpans.length === 0）：不得无限自续约空转
+    const root2 = makeRoot()
+    const store2 = new HostAgentStore(root2)
+    const meta2 = store2.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store2.appendTranscriptEntry(meta2, entry)
+    store2.writeCompressions(DEVICE_HOST_ID, fiveDeterministicSpans)
+
+    let failCalls = 0
+    const failCompressor = makeTestCompressor(store2, meta2, async () => {
+      failCalls += 1
+      throw new Error('upstream timeout')
+    })
+    try {
+      failCompressor.schedule()
+      await waitForCondition(() => failCalls === 2)
+      await new Promise(resolve => setTimeout(resolve, 70))
+      expect(failCalls).toBe(2)
+      expect(failCompressor.hasPendingTimer()).toBe(false)
+    } finally {
+      failCompressor.stop()
+    }
+
+    // 3. 续约定时器挂起后调用 cancel() 能干净取消，不再执行下一轮
+    const root3 = makeRoot()
+    const store3 = new HostAgentStore(root3)
+    const meta3 = store3.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store3.appendTranscriptEntry(meta3, entry)
+    store3.writeCompressions(DEVICE_HOST_ID, fiveDeterministicSpans)
+
+    let cancelCalls = 0
+    const cancelCompressor = makeTestCompressor(
+      store3,
+      meta3,
+      async () => {
+        cancelCalls += 1
+        return {
+          text: `LLM 排空升级 #${cancelCalls}：已完整归档关键任务与阶段结论。`,
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 20 },
+        }
+      },
+      60,
+    )
+    try {
+      cancelCompressor.schedule()
+      await waitForCondition(() => cancelCompressor.hasPendingTimer() && cancelCalls === 2)
+      cancelCompressor.cancel()
+      expect(cancelCompressor.hasPendingTimer()).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 120))
+      expect(cancelCalls).toBe(2)
+    } finally {
+      cancelCompressor.stop()
     }
   })
 })

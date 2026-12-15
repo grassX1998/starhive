@@ -323,7 +323,10 @@ function collectHostTranscriptDigests(
     const cRaw = readAllowedFileLimited(brokerRoot, cPath)
     const compStats =
       cRaw !== null
-        ? summarizeCompressionSpans(cRaw)
+        ? summarizeCompressionSpans(cRaw, {
+            afterSeq: lastSeq,
+            ...(watermark.lastScanAt.length > 0 ? { afterCreatedAt: watermark.lastScanAt } : {}),
+          })
         : { total: 0, micro: 0, deterministicFallback: 0 }
 
     const memRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'memory.md'))
@@ -342,7 +345,11 @@ function collectHostTranscriptDigests(
       }
     }
 
-    if (entries.length === 0 && (lastSeq > 0 || (compStats.total === 0 && metaLastSeq === 0))) {
+    if (
+      entries.length === 0 &&
+      compStats.deterministicFallback === 0 &&
+      (lastSeq > 0 || (compStats.total === 0 && metaLastSeq === 0))
+    ) {
       continue
     }
 

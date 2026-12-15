@@ -289,7 +289,7 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     ])
     writeJson(join(botAgentDir, 'compressions.json'), [
       { startSeq: 1, endSeq: 20, summary: '用户诉求/决策：[#1] 测试降级摘要', source: 'deterministic' },
-      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要' },
+      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要', source: 'deterministic' },
     ])
 
     const res = collectSessionTelemetry({ brokerRoot: root, now })
@@ -465,5 +465,70 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(res.highSignal[0]!.gate.signals.map(s => s.kind)).toEqual(
       expect.arrayContaining(['high_correction', 'redacted_pollution', 'context_pressure']),
     )
+  })
+
+  it('dcp_llm_fallback 忽略历史无 source 旧摘要与已审阅旧水位降级，仅对增量新增降级触发告警', () => {
+    const root = makeTempRoot()
+    const hostDir = join(root, 'state', 'host-agents', 'device-self')
+    const t1 = new Date('2026-12-14T10:00:00.000Z')
+    const t2 = new Date('2026-12-14T11:00:00.000Z')
+    const t3 = new Date('2026-12-14T12:00:00.000Z')
+
+    // 1. 历史遗留无 source 的确定性摘要（即使匹配旧模板文本）绝不触发 dcp_llm_fallback
+    writeJson(join(hostDir, 'meta.json'), { lastSeq: 40 })
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '查看状态', at: '2026-12-14T08:00:00.000Z' },
+      { seq: 40, kind: 'assistant', text: '正常', at: '2026-12-14T08:05:00.000Z' },
+    ])
+    writeJson(join(hostDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 15, summary: '用户诉求/决策：[#1] 历史无 source 摘要 1', createdAt: '2026-12-09T01:00:00.000Z' },
+      { startSeq: 16, endSeq: 30, summary: '执行与结论：[#16] 历史无 source 摘要 2', createdAt: '2026-12-10T01:00:00.000Z' },
+      // 本轮首次审阅中真实发生的 2 条 deterministic 降级 -> 首次应触发一次
+      { startSeq: 31, endSeq: 35, summary: '降级 1', source: 'deterministic', createdAt: '2026-12-14T09:00:00.000Z' },
+      { startSeq: 36, endSeq: 40, summary: '降级 2', source: 'deterministic', createdAt: '2026-12-14T09:10:00.000Z' },
+    ])
+
+    const res1 = collectSessionTelemetry({ brokerRoot: root, now: t1 })
+    const hit1 = res1.highSignal.find(item => item.digest.sourceKind === 'host_transcript')
+    expect(hit1).toBeDefined()
+    expect(hit1!.digest.metrics.dcpLlmFallbackCount).toBe(2)
+    expect(hit1!.gate.signals.some(s => s.kind === 'dcp_llm_fallback')).toBe(true)
+
+    // 2. 后续无关增量（seq 41..43）：旧水位之前的 deterministic span 与无 source 历史摘要均不得重复计入
+    writeJson(join(hostDir, 'meta.json'), { lastSeq: 43 })
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '查看状态', at: '2026-12-14T08:00:00.000Z' },
+      { seq: 40, kind: 'assistant', text: '正常', at: '2026-12-14T08:05:00.000Z' },
+      { seq: 41, kind: 'system_event', source: 'task.pr_merged', summary: 'PR #1 merged', at: '2026-12-14T10:10:00.000Z' },
+      { seq: 42, kind: 'system_event', source: 'task.pr_merged', summary: 'PR #2 merged', at: '2026-12-14T10:11:00.000Z' },
+      { seq: 43, kind: 'system_event', source: 'task.pr_merged', summary: 'PR #3 merged', at: '2026-12-14T10:12:00.000Z' },
+    ])
+
+    const res2 = collectSessionTelemetry({ brokerRoot: root, now: t2 })
+    const hostDigest2 = res2.scannedDigests.find(d => d.sourceKind === 'host_transcript')
+    expect(hostDigest2).toBeDefined()
+    expect(hostDigest2!.metrics.dcpLlmFallbackCount).toBe(0)
+    expect(res2.highSignal.some(item => item.gate.signals.some(s => s.kind === 'dcp_llm_fallback'))).toBe(false)
+
+    // 3. 增量窗口内真实新增 2 条 deterministic 降级（1 条覆盖新 seq 44..50，1 条延迟压缩历史 seq 20..25 且 createdAt > t2）
+    writeJson(join(hostDir, 'meta.json'), { lastSeq: 50 })
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '查看状态', at: '2026-12-14T08:00:00.000Z' },
+      { seq: 50, kind: 'assistant', text: '完成', at: '2026-12-14T11:20:00.000Z' },
+    ])
+    writeJson(join(hostDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 15, summary: '用户诉求/决策：[#1] 历史无 source 摘要 1', createdAt: '2026-12-09T01:00:00.000Z' },
+      { startSeq: 16, endSeq: 19, summary: '执行与结论：[#16] 历史无 source 摘要 2', createdAt: '2026-12-10T01:00:00.000Z' },
+      { startSeq: 20, endSeq: 25, summary: '延迟压缩历史区间降级', source: 'deterministic', createdAt: '2026-12-14T11:30:00.000Z' },
+      { startSeq: 31, endSeq: 35, summary: '已审阅旧降级 1', source: 'deterministic', createdAt: '2026-12-14T09:00:00.000Z' },
+      { startSeq: 36, endSeq: 40, summary: '已审阅旧降级 2', source: 'deterministic', createdAt: '2026-12-14T09:10:00.000Z' },
+      { startSeq: 44, endSeq: 50, summary: '新区间降级', source: 'deterministic', createdAt: '2026-12-14T11:35:00.000Z' },
+    ])
+
+    const res3 = collectSessionTelemetry({ brokerRoot: root, now: t3 })
+    const hit3 = res3.highSignal.find(item => item.digest.sourceKind === 'host_transcript')
+    expect(hit3).toBeDefined()
+    expect(hit3!.digest.metrics.dcpLlmFallbackCount).toBe(2)
+    expect(hit3!.gate.signals.some(s => s.kind === 'dcp_llm_fallback')).toBe(true)
   })
 })
