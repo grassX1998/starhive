@@ -12,6 +12,7 @@ import { formatMissionBadge } from '../chat/MissionBoard'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import styles from './HostWorkspace.module.css'
+import { ProposalTrustMeta } from './ProposalStagingDrafts'
 import {
   compareTaskUrgency,
   countHostTasks,
@@ -622,6 +623,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       <span className={styles.pill}>
                         {prop.scope.kind === 'project' ? basename(prop.scope.projectPath) : '设备'}
                       </span>
+                      <ProposalTrustMeta proposal={prop} compact />
+                      {(prop.stagingDrafts?.some(d => d.status === 'staged') ?? false) ? (
+                        <span className={`${styles.pill} ${styles.pillWarn}`}>
+                          {prop.stagingDrafts!.filter(d => d.status === 'staged').length} 条草稿
+                        </span>
+                      ) : null}
                       <span>{prop.category}</span>
                       {prop.affectedFiles.length > 0 ? (
                         <span>· {prop.affectedFiles.length} 个文件</span>

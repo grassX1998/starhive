@@ -198,6 +198,7 @@ export async function approveDeviceProposal(
     allowSharedInplace?: boolean
     deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
     approvedDraftIds?: string[]
+    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
     humanConfirmed?: boolean
   },
 ): Promise<HostAgentProposalApproveResponse> {
@@ -215,6 +216,7 @@ export async function approveDeviceProposal(
     executeApprovedProposalStagingDrafts({
       proposal,
       ...(input.approvedDraftIds ? { approvedDraftIds: input.approvedDraftIds } : {}),
+      ...(input.editedDrafts ? { editedDrafts: input.editedDrafts } : {}),
       humanConfirmed: input.humanConfirmed !== false,
       proposals: deps.proposals,
       store: deps.store,

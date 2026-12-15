@@ -26,6 +26,7 @@ import type {
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
   ProposalStatus,
+  StagingDraftEdit,
   TaskTriggerCategory,
   TaskTriggerStatus,
 } from '@starhive/protocol'
@@ -176,6 +177,8 @@ export class HostAgentRpcClient {
       engine?: EngineName
       model?: string
       allowSharedInplace?: boolean
+      approvedDraftIds?: string[]
+      editedDrafts?: StagingDraftEdit[]
     },
   ): Promise<HostAgentProposalApproveResponse> {
     return this.host.request('hostAgent.proposals.approve', { deviceId, ...input })
