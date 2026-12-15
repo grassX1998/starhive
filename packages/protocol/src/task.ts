@@ -15,7 +15,7 @@ import {
 } from './chatSchemas/primitives.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
-import { taskDeliveryOverrideSchema } from './scmStatus.js'
+import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
   chatTaskWorkspaceSchema,
   taskCreateWorkspaceModeSchema,
@@ -125,6 +125,8 @@ export const taskCreateBodyObjectSchema = z
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
     /** 单任务级 PR 交付策略覆写（优先于项目级 ProjectDeliveryDefaults）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
+    triggerOrigin: taskTriggerOriginSchema.optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })

@@ -5,7 +5,9 @@ import {
   type HostAgentScope,
   type MissionProgress,
   type ProjectVcsKind,
+  type TaskDeliveryOverride,
   type TaskLocalMergeStrategy,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta } from '../chat/log.js'
@@ -68,6 +70,8 @@ export interface HostCreateTaskInput {
   allowSharedInplace?: boolean
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
+  deliveryOverride?: TaskDeliveryOverride
+  triggerOrigin?: TaskTriggerOrigin
 }
 
 export interface HostMergeTaskLocalInput {

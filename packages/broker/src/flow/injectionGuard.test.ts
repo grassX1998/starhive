@@ -170,6 +170,21 @@ describe('L1 trustGuard: author trust tiers, taint propagation & high-risk downg
       affectedFiles: ['src/index.ts'],
     })
     expect(missingTrustDecision.allowed).toBe(false)
+
+    // 本地触发源（schedule / manual 等且无外部 Taint）命中高危路径不触发 Draft 降级
+    for (const localSource of ['schedule', 'event', 'metric', 'manual'] as const) {
+      const localHighRiskDecision = evaluateAutoApproveGate({
+        policy: { mode: 'auto_if_trusted', deliveryOverride: { mode: 'autopilot', autoMerge: true } },
+        triggerSource: localSource,
+        affectedFiles: ['.github/workflows/release.yml'],
+      })
+      expect(localHighRiskDecision.allowed).toBe(true)
+      expect(localHighRiskDecision.highRiskDowngraded).toBe(false)
+      expect(localHighRiskDecision.effectiveDeliveryOverride).toEqual({
+        mode: 'autopilot',
+        autoMerge: true,
+      })
+    }
   })
 })
 

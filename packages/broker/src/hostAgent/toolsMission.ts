@@ -12,7 +12,7 @@ import { asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
 const STAGE_SCHEMA_DESC =
-  '阶段数组（支持串行与并行扇出/扇入 DAG）：[{id, title, prompt, projectPath, dependsOn?: string[], advanceOn?: "pr_merged"|"completed", deliveryOverride?: {autoMerge?, requireCiPass?, maxCiFixRounds?, maxConflictRounds?, mergeMethod?, highRiskPaths?}, baseRef?, branch?, engine?, model?, workspaceMode?, deviceId?}]'
+  '阶段数组（支持串行与并行扇出/扇入 DAG）：[{id, title, description?: string（建议填写简洁的一句话阶段目标）, prompt, projectPath, dependsOn?: string[], advanceOn?: "pr_merged"|"completed", deliveryOverride?: {autoMerge?, requireCiPass?, maxCiFixRounds?, maxConflictRounds?, mergeMethod?, highRiskPaths?}, baseRef?, branch?, engine?, model?, workspaceMode?, deviceId?}]'
 
 export function buildMissionControlTools(backend: HostToolsBackend): HostToolDefinition[] {
   const bridge = backend.missions
@@ -39,6 +39,10 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
               properties: {
                 id: { type: 'string' },
                 title: { type: 'string' },
+                description: {
+                  type: 'string',
+                  description: '简洁的一句话阶段目标说明（≤300字，建议填写，用于推进图节点直接展示）',
+                },
                 prompt: { type: 'string' },
                 projectPath: { type: 'string' },
                 dependsOn: { type: 'array', items: { type: 'string' } },

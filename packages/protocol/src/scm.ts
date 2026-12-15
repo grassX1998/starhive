@@ -21,6 +21,7 @@ import {
   TASK_MERGE_METHODS,
   TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
+  TASK_TRIGGER_ORIGINS,
   gitRemoteTransportSchema,
   projectDeliveryModeSchema,
   scmProviderSchema,
@@ -39,6 +40,7 @@ import {
   taskPrMergeStateSchema,
   taskPrStateSchema,
   taskRemoteStatusSchema,
+  taskTriggerOriginSchema,
   type GitRemoteTransport,
   type ProjectDeliveryMode,
   type ScmProvider,
@@ -57,6 +59,7 @@ import {
   type TaskPrMergeState,
   type TaskPrState,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 } from './scmStatus.js'
 
 export {
@@ -71,6 +74,7 @@ export {
   TASK_MERGE_METHODS,
   TASK_PR_MERGE_STATES,
   TASK_PR_STATES,
+  TASK_TRIGGER_ORIGINS,
   gitRemoteTransportSchema,
   projectDeliveryModeSchema,
   scmProviderSchema,
@@ -89,6 +93,7 @@ export {
   taskPrMergeStateSchema,
   taskPrStateSchema,
   taskRemoteStatusSchema,
+  taskTriggerOriginSchema,
   type GitRemoteTransport,
   type ProjectDeliveryMode,
   type ScmProvider,
@@ -107,6 +112,7 @@ export {
   type TaskPrMergeState,
   type TaskPrState,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 }
 
 // ---------------------------------------------------------------------------

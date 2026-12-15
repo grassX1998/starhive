@@ -50,7 +50,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
 
-    const tools = buildHostControlTools(scope, store, backend, { includeCronTools: true })
+    const tools = buildHostControlTools(scope, store, backend, { includeFlowTools: true })
     const answerTool = tools.find(t => t.name === 'answer_task_decision')!
     const ctx = {
       hostId: 'project:demo',
@@ -260,41 +260,26 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
   })
 
-  it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & preserves gate.command on upsert_cron', async () => {
+  it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & Flow Origin Gate', async () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
     const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-a' }
 
-    // 1. compress_history rejects invalid ranges; upsert_cron preserves existing gate.command
-    const existingJob: CronJob = {
-      id: 'cron-existing',
-      scope,
-      name: 'old',
-      enabled: true,
-      trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      gate: {
-        requireGitChangesSinceLastRun: true,
-        command: 'pnpm test',
-        commandTriggerOn: 'non_zero',
-        timeoutMs: 30_000,
-      },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'old prompt' },
-      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 600_000 },
-      createdAt: '2026-12-02T00:00:00.000Z',
-      updatedAt: '2026-12-02T00:00:00.000Z',
-      consecutiveFailures: 0,
-    }
-    let upsertedInput: unknown
+    // 1. compress_history rejects invalid ranges; Flow write tools forward isEventTurn for Origin Gate
+    const flowCalls: Array<{ toolName: string; isEventTurn?: boolean }> = []
     const backend = {
-      listCrons: () => ({ jobs: [existingJob], recentRuns: [] }),
-      upsertCron: (input: unknown) => {
-        upsertedInput = input
-        return existingJob
+      listCrons: () => ({ jobs: [], recentRuns: [] }),
+      executeFlowTool: async (toolName: string, _args: Record<string, unknown>, opts?: { isEventTurn?: boolean }) => {
+        flowCalls.push({ toolName, ...(opts?.isEventTurn !== undefined ? { isEventTurn: opts.isEventTurn } : {}) })
+        if (opts?.isEventTurn === true && toolName === 'upsert_flow') {
+          return { ok: false, blockedByOriginGate: true, error: 'blocked' }
+        }
+        return { ok: true }
       },
       compressHistory: vi.fn(() => ({ spans: 1 })),
     } as unknown as HostToolsBackend
 
-    const tools = buildHostControlTools(scope, store, backend, { includeCronTools: true })
+    const tools = buildHostControlTools(scope, store, backend, { includeFlowTools: true })
     const ctx = {
       hostId: 'project:app',
       scope,
@@ -309,31 +294,27 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       true,
     )
 
-    const upsertTool = tools.find(t => t.name === 'upsert_cron')!
+    const upsertTool = tools.find(t => t.name === 'upsert_flow')!
+    expect(upsertTool.allowInEventTurn).toBe(false)
+    expect(upsertTool.resultKind).toBe('mutation')
     const upsertRes = await upsertTool.execute(
       {
-        id: 'cron-existing',
-        name: 'new name',
+        name: 'nightly',
         trigger: { kind: 'schedule', expr: '0 4 * * *' },
-        engine: 'claude',
-        promptTemplate: 'new prompt',
+        steps: [],
       },
       ctx,
     )
     expect(upsertRes.isError).toBeUndefined()
-    expect((upsertedInput as { gate?: { command?: string } }).gate?.command).toBe('pnpm test')
-
-    // 新建 Cron 省略 engine 时默认使用 agy
-    const defaultCronRes = await upsertTool.execute(
-      {
-        name: 'default engine cron',
-        trigger: { kind: 'schedule', expr: '0 5 * * *' },
-        promptTemplate: 'inspect default',
-      },
-      ctx,
+    const blockedEventRes = await upsertTool.execute(
+      { name: 'nightly', trigger: { kind: 'schedule', expr: '0 4 * * *' }, steps: [] },
+      { ...ctx, origin: 'event' as const },
     )
-    expect(defaultCronRes.isError).toBeUndefined()
-    expect((upsertedInput as { action?: { engine?: string } }).action?.engine).toBe('agy')
+    expect(blockedEventRes.isError).toBe(true)
+    expect(flowCalls).toEqual([
+      { toolName: 'upsert_flow', isEventTurn: false },
+      { toolName: 'upsert_flow', isEventTurn: true },
+    ])
 
     // 2. turnRunner recalculates memoryBytes & compressedSpans after update_memory & compress_history
     let step = 0
