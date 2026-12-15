@@ -323,8 +323,8 @@ function collectHostTranscriptDigests(
     const cRaw = readAllowedFileLimited(brokerRoot, cPath)
     const compStats =
       cRaw !== null
-        ? summarizeCompressionSpans(cRaw)
-        : { total: 0, micro: 0, deterministicFallback: 0 }
+        ? summarizeCompressionSpans(cRaw, sanitizeOpts)
+        : { total: 0, micro: 0, deterministicFallback: 0, fallbackReasons: [] }
 
     const memRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'memory.md'))
     const memoryBytes = memRaw !== null ? Buffer.byteLength(memRaw.trim(), 'utf8') : 0
@@ -355,6 +355,9 @@ function collectHostTranscriptDigests(
     metrics.dcpLlmFallbackCount = compStats.deterministicFallback
     metrics.memoryBytes = memoryBytes
     metrics.totalTranscriptSeq = metaLastSeq
+    if (compStats.deterministicFallback > 0 && compStats.fallbackReasons.length > 0) {
+      snippets.push(`dcp_fallback:${compStats.fallbackReasons.join('; ')}`)
+    }
 
     const diagRaw = readAllowedFileLimited(brokerRoot, join(target.dirPath, 'cache-diagnostics.json'))
     if (diagRaw !== null) {

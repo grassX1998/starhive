@@ -288,8 +288,20 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
       { seq: 3, kind: 'system_event', source: 'decision_needed', chatId: 'task-9', summary: '任务待确认', at: '2026-12-11T08:02:00.000Z' },
     ])
     writeJson(join(botAgentDir, 'compressions.json'), [
-      { startSeq: 1, endSeq: 20, summary: '用户诉求/决策：[#1] 测试降级摘要', source: 'deterministic' },
-      { startSeq: 21, endSeq: 40, summary: '执行与结论：[#25] 第二次降级摘要' },
+      {
+        startSeq: 1,
+        endSeq: 20,
+        summary: '用户诉求/决策：[#1] 测试降级摘要',
+        source: 'deterministic',
+        fallbackReason: 'timeout',
+      },
+      {
+        startSeq: 21,
+        endSeq: 40,
+        summary: '执行与结论：[#25] 第二次降级摘要',
+        source: 'deterministic',
+        fallbackReason: 'HTTP 502 Bearer sk-ant-api03-mocksecretvalue1234567890',
+      },
     ])
 
     const res = collectSessionTelemetry({ brokerRoot: root, now })
@@ -307,6 +319,34 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(botHit!.digest.metrics.staleDecisionNagCount).toBe(3)
     expect(botHit!.digest.metrics.memoryBytes).toBe(0)
     expect(botHit!.digest.metrics.totalTranscriptSeq).toBe(120)
+    const fallbackSnippet = botHit!.digest.snippets.find(s => s.startsWith('dcp_fallback:'))
+    expect(fallbackSnippet).toBeDefined()
+    expect(fallbackSnippet).toContain('timeout')
+    expect(fallbackSnippet).not.toContain('mocksecretvalue1234567890')
+  })
+
+  it('无 source 的旧版遗留确定性摘要不再触发 dcp_llm_fallback 误报，仅真实 source=deterministic 计入', () => {
+    const root = makeTempRoot()
+    const hostDir = join(root, 'state', 'host-agents', 'device-self')
+    writeJsonl(join(hostDir, 'transcript.jsonl'), [
+      { seq: 1, kind: 'user', text: '查看状态', at: '2026-12-11T08:00:00.000Z' },
+      { seq: 2, kind: 'assistant', text: '一切正常', at: '2026-12-11T08:01:00.000Z' },
+    ])
+    writeJson(join(hostDir, 'compressions.json'), [
+      { startSeq: 1, endSeq: 30, summary: '用户诉求/决策：[#1] 旧版遗留摘要 1' },
+      { startSeq: 31, endSeq: 60, summary: '执行与结论：[#35] 旧版遗留摘要 2' },
+      { startSeq: 61, endSeq: 90, summary: 'seq 61-90 已归档' },
+      { startSeq: 91, endSeq: 120, summary: 'LLM 正常摘要', source: 'llm' },
+      { startSeq: 121, endSeq: 150, summary: '单次真实降级', source: 'deterministic', fallbackReason: 'timeout' },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res.scannedDigests).toHaveLength(1)
+    const digest = res.scannedDigests[0]!
+    expect(digest.metrics.dcpLlmFallbackCount).toBe(1)
+    expect(digest.snippets.some(s => s === 'dcp_fallback:timeout')).toBe(true)
+    // 仅有 1 次真实降级（低于阈值 2），旧版无 source 的 3 条不计入，因此不触发 dcp_llm_fallback
+    expect(res.highSignal.some(h => h.gate.signals.some(s => s.kind === 'dcp_llm_fallback'))).toBe(false)
   })
 
   it('检出 orphan_task_error_wakeup 信号并在空闲窗口自动落盘 watermark.json', async () => {

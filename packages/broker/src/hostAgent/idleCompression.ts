@@ -559,10 +559,8 @@ export class HostIdleCompressor {
         }
       }
 
-      if (
-        (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0) ||
-        this.isInterrupted(abortCtrl.signal)
-      ) {
+      if (this.isInterrupted(abortCtrl.signal)) return false
+      if (generated.length === 0 && mergedMicroSpans.length === 0 && upgradedSpans.length === 0) {
         this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
         return false
       }
@@ -578,7 +576,13 @@ export class HostIdleCompressor {
         merged = mergeCompressionSpan(merged, span)
       }
       this.deps.store.writeCompressions(DEVICE_HOST_ID, merged)
-      this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
+      const hasRemainingUpgrades =
+        upgradedSpans.length > 0 &&
+        this.maxDeterministicUpgradesPerIdle > 0 &&
+        selectDeterministicUpgradeSpans(merged, entries, { maxCount: 1 }).length > 0
+      if (!hasRemainingUpgrades) {
+        this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
+      }
 
       const board = await (this.deps.buildStateBoard
         ? this.deps.buildStateBoard(DEVICE_HOST_SCOPE)
@@ -632,6 +636,7 @@ export class HostIdleCompressor {
         summary: await this.deps.buildSummary(updated, board),
       })
       await this.deps.onIdleReview?.()
+      if (hasRemainingUpgrades) this.schedule()
       return true
     } finally {
       if (this.activeAbort === abortCtrl) this.activeAbort = null

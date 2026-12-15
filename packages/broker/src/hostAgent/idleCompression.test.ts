@@ -689,21 +689,139 @@ describe('HostAgentManager idle post-TTL context compression', () => {
           }
         },
       },
-      { idleAfterMs: 20, maxDeterministicUpgradesPerIdle: 1 },
+      { idleAfterMs: 40, maxDeterministicUpgradesPerIdle: 1 },
     )
 
     try {
       compressor.schedule()
-      await waitForCondition(() => llmCalls === 2)
-      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 3)
+      await waitForCondition(() => llmCalls >= 2 && store.readCompressions(DEVICE_HOST_ID).length === 3)
+      // 剩余 [1..16] 会在下一个空闲周期自动继续升级，最终全部升级为 llm 并停止调度
+      await waitForCondition(() =>
+        store.readCompressions(DEVICE_HOST_ID).every(s => s.source === 'llm'),
+      )
       const after = store.readCompressions(DEVICE_HOST_ID)
       expect(after.map(s => [s.startSeq, s.endSeq, s.source])).toEqual([
-        [1, 16, 'deterministic'],
+        [1, 16, 'llm'],
         [17, 24, 'llm'],
         [25, 30, 'llm'],
       ])
+      expect(llmCalls).toBe(3)
+      expect(compressor.hasPendingTimer()).toBe(false)
     } finally {
       compressor.stop()
+    }
+  })
+
+  it('continues draining remaining deterministic spans across idle windows and stops when upgrades fail', async () => {
+    const entries = makeTurnEntries(25, 40) // seq 1..50
+    const makeInitialSpans = () =>
+      Array.from({ length: 5 }, (_, i) => ({
+        startSeq: i * 10 + 1,
+        endSeq: (i + 1) * 10,
+        summary: `det-${i + 1}`,
+        createdAt: `2026-12-14T01:0${i}:00.000Z`,
+        source: 'deterministic' as const,
+      }))
+
+    const createCompressor = (
+      store: HostAgentStore,
+      meta: ReturnType<HostAgentStore['ensureMeta']>,
+      streamImpl: NonNullable<ConstructorParameters<typeof HostIdleCompressor>[0]['streamImpl']>,
+    ) =>
+      new HostIdleCompressor(
+        {
+          store,
+          proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
+          taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
+          buildStateBoard: async () => ({
+            scope: { kind: 'device' },
+            generatedAt: '2026-12-14T02:00:00.000Z',
+            activeTasks: [],
+            pendingDecisions: [],
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+          }),
+          listManagedProjects: () => [],
+          listCrons: () => [],
+          resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+          now: () => new Date('2026-12-14T02:00:00.000Z'),
+          ensureMeta: () => meta,
+          emit: () => undefined,
+          buildSummary: async m => ({
+            hostId: m.hostId,
+            scope: { kind: 'device' },
+            title: m.title,
+            turnState: 'idle',
+            modelSelection: m.modelSelection,
+            activeTasksCount: 0,
+            pendingDecisionsCount: 0,
+            pendingProposalsCount: 0,
+            enabledCronsCount: 0,
+            compression: m.compression,
+            lastSeq: m.lastSeq,
+            updatedAt: m.updatedAt,
+          }),
+          isStopped: () => false,
+          isDraining: () => false,
+          isBusy: () => false,
+          streamImpl,
+        },
+        { idleAfterMs: 15, maxDeterministicUpgradesPerIdle: 2 },
+      )
+
+    // 场景 1：5 个 deterministic span，每轮最多升 2 个 -> 无新消息也能自动分 3 轮全部消化，完成后不再空转
+    const root1 = makeRoot()
+    const store1 = new HostAgentStore(root1)
+    const meta1 = store1.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store1.appendTranscriptEntry(meta1, entry)
+    store1.writeCompressions(DEVICE_HOST_ID, makeInitialSpans())
+
+    let okCalls = 0
+    const c1 = createCompressor(store1, meta1, async () => {
+      okCalls += 1
+      return {
+        text: `LLM 升级摘要 #${okCalls}：完整保留关键上下文与结论。`,
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 25 },
+      }
+    })
+    try {
+      c1.schedule()
+      await waitForCondition(() =>
+        store1.readCompressions(DEVICE_HOST_ID).every(s => s.source === 'llm'),
+      )
+      expect(okCalls).toBe(5)
+      expect(c1.hasPendingTimer()).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(okCalls).toBe(5)
+    } finally {
+      c1.stop()
+    }
+
+    // 场景 2：LLM 持续失败导致本轮 upgradedSpans.length === 0 -> 必须推进水位并停止续跑，严禁死循环
+    const root2 = makeRoot()
+    const store2 = new HostAgentStore(root2)
+    const meta2 = store2.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store2.appendTranscriptEntry(meta2, entry)
+    store2.writeCompressions(DEVICE_HOST_ID, makeInitialSpans())
+
+    let failCalls = 0
+    const c2 = createCompressor(store2, meta2, async () => {
+      failCalls += 1
+      throw new Error('upstream LLM unavailable')
+    })
+    try {
+      c2.schedule()
+      await waitForCondition(() => failCalls === 2)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(failCalls).toBe(2)
+      expect(c2.hasPendingTimer()).toBe(false)
+      // 再次 schedule 也会因已推进 lastEvaluatedMaxSeq 而短路
+      c2.schedule()
+      expect(c2.hasPendingTimer()).toBe(false)
+    } finally {
+      c2.stop()
     }
   })
 })

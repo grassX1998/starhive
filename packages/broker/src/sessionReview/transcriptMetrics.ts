@@ -14,9 +14,6 @@ export const CORRECTION_RE =
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
-const DETERMINISTIC_SPAN_SUMMARY_RE =
-  /^(?:用户诉求\/决策：|执行与结论：|关键事件：|seq \d+-\d+ 已归档)/m
-
 const DECISION_NAG_SOURCE_RE = /(?:decision|confirm|approval|question)/i
 const DECISION_NAG_TEXT_RE =
   /(?:待决策|待确认|等待确认|等待审批|仍等待|尚未确认|再次提醒|请尽快确认|decision_needed|awaiting_confirmation|pending.*decision|still waiting.*confirm)/i
@@ -70,18 +67,25 @@ export function normalizeErrorSignature(
   return `${kind ?? 'error'}:${cleaned || 'empty'}`
 }
 
-/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与 LLM 降级确定性摘要次数。 */
-export function summarizeCompressionSpans(rawJson: string): {
+/** 解析 compressions.json，统计总 span 数、<=4 seq 微碎片数与明确标注 source==='deterministic' 的 LLM 降级次数及脱敏原因。 */
+export function summarizeCompressionSpans(
+  rawJson: string,
+  sanitizeOpts: SanitizeReviewOptions = {},
+): {
   total: number
   micro: number
   deterministicFallback: number
+  fallbackReasons: string[]
 } {
   try {
     const parsed = JSON.parse(rawJson) as unknown
-    if (!Array.isArray(parsed)) return { total: 0, micro: 0, deterministicFallback: 0 }
+    if (!Array.isArray(parsed)) {
+      return { total: 0, micro: 0, deterministicFallback: 0, fallbackReasons: [] }
+    }
     let total = 0
     let micro = 0
     let deterministicFallback = 0
+    const reasonCounts = new Map<string, number>()
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue
       const rec = item as Record<string, unknown>
@@ -92,14 +96,26 @@ export function summarizeCompressionSpans(rawJson: string): {
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
       }
-      const summary = typeof rec.summary === 'string' ? rec.summary : ''
-      if (rec.source === 'deterministic' || DETERMINISTIC_SPAN_SUMMARY_RE.test(summary)) {
+      if (rec.source === 'deterministic') {
         deterministicFallback += 1
+        if (typeof rec.fallbackReason === 'string' && rec.fallbackReason.trim().length > 0) {
+          const cleaned = sanitizeReviewText(rec.fallbackReason, sanitizeOpts)
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 80)
+          if (cleaned.length > 0) {
+            reasonCounts.set(cleaned, (reasonCounts.get(cleaned) ?? 0) + 1)
+          }
+        }
       }
     }
-    return { total, micro, deterministicFallback }
+    const fallbackReasons = [...reasonCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 4)
+      .map(([reason, count]) => (count > 1 ? `${reason}(x${count})` : reason))
+    return { total, micro, deterministicFallback, fallbackReasons }
   } catch {
-    return { total: 0, micro: 0, deterministicFallback: 0 }
+    return { total: 0, micro: 0, deterministicFallback: 0, fallbackReasons: [] }
   }
 }
 
