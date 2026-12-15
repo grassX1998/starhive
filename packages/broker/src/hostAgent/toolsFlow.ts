@@ -7,8 +7,12 @@ import type { HostToolDefinition } from './types.js'
  * - 只读 / 零副作用工具（事件轮次可用）：`list_flows`、`get_flow`、`list_flow_runs`、`draft_flow`；
  * - 写工具（受 Origin Gate 硬拦截，事件轮次禁止执行）：`upsert_flow`、`toggle_flow`、`delete_flow`、`run_flow_now`。
  */
-export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefinition[] {
+export function buildFlowControlTools(
+  backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
+): HostToolDefinition[] {
   const allowCrossBot = backend.canManageCrossBotFlows?.() === true
+  const allowCrossBotWrite = allowCrossBot && options.isRemoteDelegatedTurn !== true
   const crossBotProp = allowCrossBot
     ? {
         targetBotId: {
@@ -18,6 +22,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
         },
       }
     : {}
+  const crossBotWriteProp = allowCrossBotWrite ? crossBotProp : {}
   const crossBotListProp = allowCrossBot
     ? {
         targetBotId: {
@@ -36,7 +41,10 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
       return { text: 'Unified Flow 引擎尚未就绪', isError: true }
     }
     try {
-      const result = await backend.executeFlowTool(toolName, input, { isEventTurn })
+      const result = await backend.executeFlowTool(toolName, input, {
+        isEventTurn,
+        ...(options.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+      })
       const isErr =
         result !== null &&
         typeof result === 'object' &&
@@ -140,7 +148,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
           approvalPolicy: { type: 'object' },
           attentionGate: { type: 'object' },
           guardrails: { type: 'object' },
-          ...crossBotProp,
+          ...crossBotWriteProp,
         },
         additionalProperties: false,
       },
@@ -157,7 +165,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
         properties: {
           flowId: { type: 'string' },
           enabled: { type: 'boolean' },
-          ...crossBotProp,
+          ...crossBotWriteProp,
         },
         additionalProperties: false,
       },
@@ -167,13 +175,13 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
     },
     {
       name: 'delete_flow',
-      description: allowCrossBot
+      description: allowCrossBotWrite
         ? '删除指定 Unified Flow（支持 bot:starhive 传 targetBotId 跨 Bot 清理遗留 Host Bot 旧 Flow；后台事件轮次禁止调用）。'
         : '删除指定 Unified Flow（后台事件轮次禁止调用）。',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
-        properties: { flowId: { type: 'string' }, ...crossBotProp },
+        properties: { flowId: { type: 'string' }, ...crossBotWriteProp },
         additionalProperties: false,
       },
       resultKind: 'mutation',
@@ -194,7 +202,7 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
             description:
               '默认 false（后台异步启动）。仅纯短耗时检查可设为 true；含 awaitCompletion=true 子任务的 Flow 会强制降级为异步。',
           },
-          ...crossBotProp,
+          ...crossBotWriteProp,
         },
         additionalProperties: false,
       },

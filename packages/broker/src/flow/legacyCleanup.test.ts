@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -8,12 +8,16 @@ import {
   createBuiltinHostBot,
   createGenesisStarhiveBot,
   hostBotIdForDevice,
+  scenarioFlowSchema,
   type BotDefinition,
   type CronJob,
   type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { HostAgentStore } from '../hostAgent/store.js'
+import { buildHostControlTools } from '../hostAgent/tools.js'
+import { createHostToolsBackend } from '../hostAgent/toolsBackend.js'
 import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
 import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
@@ -495,5 +499,109 @@ describe('bot:starhive cross-bot flow governance & Zero-Hub authorization', () =
         workspace: ws,
       }),
     ).not.toThrow()
+  })
+
+  it('blocks cross-bot Flow writes during isRemoteDelegatedTurn and hides targetBotId on write tool schemas', async () => {
+    const root = makeTempRoot()
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: id => join(root, 'state', 'bots', id.replace(/[^a-zA-Z0-9_-]/g, '_')),
+    })
+    const engine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-root',
+      store,
+      listHostedBots: () => [],
+      getBot: () => undefined,
+      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
+      listKnownDeviceIds: () => ['dev-root'],
+      dispatchTask: async () => ({ chatId: 'c1' }),
+    })
+
+    const delegatedTools = buildFlowControlTools(
+      { canManageCrossBotFlows: () => true, executeFlowTool: vi.fn() } as unknown as HostToolsBackend,
+      { isRemoteDelegatedTurn: true },
+    )
+    expect(delegatedTools.find(t => t.name === 'list_flows')?.inputSchema.properties).toHaveProperty('targetBotId')
+    for (const writeName of ['upsert_flow', 'toggle_flow', 'delete_flow', 'run_flow_now']) {
+      expect(delegatedTools.find(t => t.name === writeName)?.inputSchema.properties).not.toHaveProperty('targetBotId')
+    }
+
+    for (const writeTool of ['toggle_flow', 'delete_flow'] as const) {
+      const blocked = (await executeBotFlowTool(
+        {
+          botId: STARHIVE_BOT_ID,
+          botKind: 'starhive',
+          isTrustedNode: true,
+          isRemoteDelegatedTurn: true,
+          store,
+          engine,
+        },
+        writeTool,
+        { targetBotId: 'bot:host:dev-edge', flowId: 'cron_cron-c16a06d0', enabled: false },
+      )) as { ok: boolean; error?: string }
+      expect(blocked.ok).toBe(false)
+      expect(blocked.error).toMatch(/委托轮次/)
+    }
+  })
+
+  it('resolves untrusted node NS2 shadow via updatedAt arbitration and disables legacy jobs.json entries on migration', async () => {
+    const root = makeTempRoot()
+    const hostBotId = hostBotIdForDevice('dev-edge')
+    const { ws, store: ns2 } = makeMockWorkspace({ isTrusted: false })
+    let clock = 10_000
+    const store = new ScenarioFlowStore({
+      brokerRoot: root,
+      getBotStateDir: id => join(root, 'state', 'bots', id.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      workspace: ws,
+      now: () => clock,
+    })
+
+    const legacyFlow = scenarioFlowSchema.parse({ ...makeScheduleFlowInput('cron_cron-c16a06d0', '残留巡检', 'cron_migration'), botId: hostBotId, version: 1, updatedAt: 20_000 })
+    ns2.set(botFlowsNs2Key(hostBotId), { version: 1, botId: hostBotId, flows: [legacyFlow], updatedAt: 20_000 })
+    expect(store.listFlows(hostBotId).map(f => f.id)).toEqual(['cron_cron-c16a06d0'])
+
+    // bot:host:* 通过 getFlowToolsContext 暴露 8 个自管理 Flow 工具（无 targetBotId），且本地删除不被旧 NS2 阴影覆盖
+    const hostEngine = new ScenarioFlowEngine({
+      selfDeviceId: 'dev-edge', store, listHostedBots: () => [], getBot: () => undefined,
+      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }), listKnownDeviceIds: () => ['dev-edge'],
+      dispatchTask: async () => ({ chatId: 'c1' }),
+    })
+    const hostBackend = createHostToolsBackend({
+      brokerRoot: root, store: new HostAgentStore(root), proposals: { list: () => [], get: () => null } as never,
+      confirmations: { list: () => [] } as never, taskBridge: {} as never, now: () => new Date(clock),
+      listManagedProjects: () => [], getCronBridge: () => null, emit: vi.fn(), approveProposal: vi.fn(),
+      rejectProposal: vi.fn(), configureMemory: vi.fn(),
+      getFlowToolsContext: () => ({ botId: hostBotId, botKind: 'host', isTrustedNode: false, store, engine: hostEngine }),
+    })
+    expect(hostBackend.canManageCrossBotFlows?.()).toBe(false)
+    const hostTools = buildHostControlTools({ kind: 'device' }, new HostAgentStore(root), hostBackend, { includeFlowTools: hostBackend.executeFlowTool !== undefined })
+    const delTool = hostTools.find(t => t.name === 'delete_flow')!
+    expect(delTool.inputSchema.properties).not.toHaveProperty('targetBotId')
+    const delOut = await delTool.execute({ flowId: 'cron_cron-c16a06d0' }, { hostId: 'device:self', scope: { kind: 'device' }, origin: 'user', signal: new AbortController().signal })
+    expect(delOut.isError).toBeUndefined()
+    expect(store.listFlows(hostBotId)).toHaveLength(0)
+
+    // 随后 Root/Trusted 推送更高 updatedAt 的 NS2 快照时正常收敛覆盖
+    const freshFlow = scenarioFlowSchema.parse({ ...makeScheduleFlowInput('flow_new', '新巡检', 'user'), botId: hostBotId, version: 1, updatedAt: 30_000 })
+    ns2.set(botFlowsNs2Key(hostBotId), { version: 1, botId: hostBotId, flows: [freshFlow], updatedAt: 30_000 })
+    expect(store.listFlows(hostBotId).map(f => f.id)).toEqual(['flow_new'])
+
+    // migrateLegacyCronJobs 迁移完成后将源 jobs.json 中 enabled:true 条目停用并记录 pausedReason
+    const cronDir = join(root, 'state', 'cron')
+    mkdirSync(cronDir, { recursive: true })
+    const jobsPath = join(cronDir, 'jobs.json')
+    const legacyCron: CronJob = {
+      id: 'cron-old-1', scope: { kind: 'project', projectPath: '/srv/app' }, name: '旧单机巡检', enabled: true,
+      trigger: { kind: 'schedule', expr: '0 9 * * *' }, action: { mode: 'report_only', engine: 'claude', promptTemplate: '巡检' },
+      guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
+      createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z', consecutiveFailures: 0,
+    }
+    atomicWriteJsonSync(jobsPath, [legacyCron])
+    clock = 40_000
+    const migrated = await store.migrateLegacyCronJobs('dev-edge')
+    expect(migrated.disabledLegacyJobIds).toEqual(['cron-old-1'])
+    const persisted = JSON.parse(readFileSync(jobsPath, 'utf8')) as CronJob[]
+    expect(persisted[0]?.enabled).toBe(false)
+    expect(persisted[0]?.pausedReason).toBe('migrated_to_unified_flow')
   })
 })

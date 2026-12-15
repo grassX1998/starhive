@@ -165,7 +165,7 @@ export function buildHostControlTools(
         return { text: JSON.stringify(prop, null, 2) }
       },
     },
-    ...(options.includeFlowTools === true ? buildFlowControlTools(backend) : []),
+    ...(options.includeFlowTools === true ? buildFlowControlTools(backend, options) : []),
     {
       name: 'get_memory',
       description: '读取全局或指定项目长期记忆。',

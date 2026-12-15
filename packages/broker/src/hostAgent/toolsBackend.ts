@@ -543,7 +543,11 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
               return { ok: false, error: 'Unified Flow 引擎尚未就绪' }
             }
             return executeBotFlowTool(
-              { ...ctx, ...(opts?.isEventTurn === true ? { isEventTurn: true } : {}) },
+              {
+                ...ctx,
+                ...(opts?.isEventTurn === true ? { isEventTurn: true } : {}),
+                ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+              },
               toolName,
               args,
             )

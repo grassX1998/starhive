@@ -245,7 +245,7 @@ export interface HostToolsBackend {
   executeFlowTool?(
     toolName: BotFlowToolName,
     args: Record<string, unknown>,
-    opts?: { isEventTurn?: boolean },
+    opts?: { isEventTurn?: boolean; isRemoteDelegatedTurn?: boolean },
   ): Promise<unknown>
   getMemory(projectPath?: string): string
   updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>

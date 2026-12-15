@@ -12,6 +12,7 @@ import type { AgentConfigManager } from '../agentConfig/index.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import type { ChatManager } from '../chat/manager.js'
 import { CronScheduler } from '../cron/scheduler.js'
+import type { BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
@@ -53,6 +54,8 @@ export interface CreateBrokerHostAgentInput {
   getMissionService?: () => MissionService | null
   /** 3 天兼容窗口：优先将 `hostAgent.cron.*` 薄转发至 Unified Flow。 */
   getFlowCronBridge?: () => HostCronBridge | null
+  /** 为单机内置 Host Bot（`bot:host:<deviceId>`）注入自管理 Unified Flow 工具上下文（严格限定自身 Flow）。 */
+  getFlowToolsContext?: () => BotFlowToolContext | null
   /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
   onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   onIdleReview?: () => void | Promise<void>
@@ -127,6 +130,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.hostBotId !== undefined ? { hostBotId: input.hostBotId } : {}),
     ...(input.listActiveScenarioBotIds !== undefined ? { listActiveScenarioBotIds: input.listActiveScenarioBotIds } : {}),
     getCronBridge: () => input.getFlowCronBridge?.() ?? cronRef,
+    ...(input.getFlowToolsContext !== undefined
+      ? { getFlowToolsContext: input.getFlowToolsContext }
+      : {}),
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {
       if (input.onFlowEventTrigger !== undefined) {

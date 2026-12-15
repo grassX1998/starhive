@@ -45,6 +45,8 @@ export interface BotFlowToolContext {
   isEventTurn?: boolean
   /** 当前是否携带外部不可信 Taint 上下文（硬禁止持久化 Flow 写操作）。 */
   isTaintedContext?: boolean
+  /** 当前是否处于远程/跨 Bot 委托轮次（禁止执行跨 Bot Flow 写操作，防借刀越权）。 */
+  isRemoteDelegatedTurn?: boolean
 }
 
 export interface FlowDraftCardPayload {
@@ -332,6 +334,17 @@ export async function executeBotFlowTool(
 
   const target = resolveTargetBot(ctx, args, false)
   if (!target.ok) return { ok: false, error: target.error }
+
+  if (
+    FLOW_WRITE_TOOLS.has(toolName) &&
+    target.targetBotId !== ctx.botId &&
+    ctx.isRemoteDelegatedTurn === true
+  ) {
+    return {
+      ok: false,
+      error: `权限拒绝：远程/跨 Bot 委托轮次禁止执行跨 Bot Flow 写操作（${toolName}），请由用户在 bot:starhive 对话中直接发起`,
+    }
+  }
 
   if (toolName === 'upsert_flow') {
     const { targetBotId: _ignored, ...flowArgs } = args

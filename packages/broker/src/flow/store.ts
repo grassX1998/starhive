@@ -125,39 +125,62 @@ export class ScenarioFlowStore {
     atomicWriteJsonSync(this.localStatsPath(botId), map)
   }
 
-  private readRawDefinitions(botId: string): ScenarioFlow[] {
+  private readNs2Record(botId: string): BotFlowsRecord | null {
     const ws = this.deps.workspace
-    if (ws !== undefined && ws !== null) {
-      const raw = ws.getConfig<unknown>(botFlowsNs2Key(botId))
-      if (raw !== undefined) {
-        const parsed = botFlowsRecordSchema.safeParse(raw)
-        if (parsed.success) return parsed.data.flows
-      }
-    }
+    if (ws === undefined || ws === null) return null
+    const raw = ws.getConfig<unknown>(botFlowsNs2Key(botId))
+    if (raw === undefined) return null
+    const parsed = botFlowsRecordSchema.safeParse(raw)
+    return parsed.success ? parsed.data : null
+  }
+
+  private readLocalRecord(botId: string): BotFlowsRecord | null {
     const localPath = this.localFlowsPath(botId)
-    if (!existsSync(localPath)) return []
+    if (!existsSync(localPath)) return null
     try {
       const raw = JSON.parse(readFileSync(localPath, 'utf8')) as unknown
       const parsed = botFlowsRecordSchema.safeParse(raw)
-      if (parsed.success) return parsed.data.flows
+      if (parsed.success) return parsed.data
       if (Array.isArray(raw)) {
-        return raw
+        const flows = raw
           .map(item => scenarioFlowSchema.safeParse(item))
           .filter(r => r.success)
           .map(r => r.data)
+        return { version: 1, botId, flows, updatedAt: 0 }
       }
     } catch {
       // ignore corrupted file
     }
+    return null
+  }
+
+  private readRawDefinitions(botId: string): ScenarioFlow[] {
+    const ns2Rec = this.readNs2Record(botId)
+    const localRec = this.readLocalRecord(botId)
+    if (ns2Rec !== null && localRec !== null) {
+      // untrusted 节点本地自管理或对账清理的 updatedAt 严格高于旧 NS2 快照时优先本地，避免被旧 NS2 阴影覆盖
+      const isUntrusted =
+        this.deps.workspace !== undefined &&
+        this.deps.workspace !== null &&
+        !this.deps.workspace.isTrusted
+      if (isUntrusted && localRec.updatedAt > ns2Rec.updatedAt) {
+        return localRec.flows
+      }
+      return ns2Rec.flows
+    }
+    if (ns2Rec !== null) return ns2Rec.flows
+    if (localRec !== null) return localRec.flows
     return []
   }
 
   private async persistDefinitions(botId: string, flows: ScenarioFlow[]): Promise<void> {
+    const ns2UpdatedAt = this.readNs2Record(botId)?.updatedAt ?? 0
+    const localUpdatedAt = this.readLocalRecord(botId)?.updatedAt ?? 0
     const record: BotFlowsRecord = {
       version: 1,
       botId,
       flows,
-      updatedAt: this.now(),
+      updatedAt: Math.max(this.now(), ns2UpdatedAt + 1, localUpdatedAt + 1),
     }
     const dir = this.deps.getBotStateDir(botId)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -362,23 +385,49 @@ export class ScenarioFlowStore {
     migratedCount: number
     flowIds: string[]
     skippedSupersededIds: string[]
+    disabledLegacyJobIds?: string[]
     alreadyMigrated?: boolean
   }> {
     const cronDir = join(this.deps.brokerRoot, 'state', 'cron')
     const markerPath = join(cronDir, 'migrated-to-flow.json')
     if (existsSync(markerPath)) {
-      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [], alreadyMigrated: true }
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        skippedSupersededIds: [],
+        disabledLegacyJobIds: [],
+        alreadyMigrated: true,
+      }
     }
     const legacyPath = join(cronDir, 'jobs.json')
     if (!existsSync(legacyPath)) {
-      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [], alreadyMigrated: false }
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        skippedSupersededIds: [],
+        disabledLegacyJobIds: [],
+        alreadyMigrated: false,
+      }
     }
+    let parsedContainer: { jobs?: unknown[] } | unknown[]
     let rawJobs: unknown[] = []
+    let isArrayFormat = false
     try {
-      const parsed = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
-      rawJobs = Array.isArray(parsed) ? parsed : Array.isArray(parsed.jobs) ? parsed.jobs : []
+      parsedContainer = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
+      if (Array.isArray(parsedContainer)) {
+        isArrayFormat = true
+        rawJobs = parsedContainer
+      } else if (Array.isArray(parsedContainer.jobs)) {
+        rawJobs = parsedContainer.jobs
+      }
     } catch {
-      return { migratedCount: 0, flowIds: [], skippedSupersededIds: [], alreadyMigrated: false }
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        skippedSupersededIds: [],
+        disabledLegacyJobIds: [],
+        alreadyMigrated: false,
+      }
     }
 
     const hostBotId = hostBotIdForDevice(selfDeviceId)
@@ -389,14 +438,28 @@ export class ScenarioFlowStore {
     const activeIndex = buildActiveBotFlowIndex(activeNonHostBots, botId => this.readRawDefinitions(botId))
 
     const grouped = new Map<string, CronJob[]>()
-    for (const raw of rawJobs) {
+    const disabledLegacyJobIds: string[] = []
+    let jobsFileChanged = false
+    const updatedRawJobs = rawJobs.map(raw => {
       const parsedJob = cronJobSchema.safeParse(raw)
-      if (!parsedJob.success) continue
-      const targetBotId = options?.resolveBotId?.(parsedJob.data) ?? parsedJob.data.botId ?? hostBotId
+      if (!parsedJob.success) return raw
+      const job = parsedJob.data
+      const targetBotId = options?.resolveBotId?.(job) ?? job.botId ?? hostBotId
       const bucket = grouped.get(targetBotId)
-      if (bucket !== undefined) bucket.push(parsedJob.data)
-      else grouped.set(targetBotId, [parsedJob.data])
-    }
+      if (bucket !== undefined) bucket.push(job)
+      else grouped.set(targetBotId, [job])
+      if (job.enabled) {
+        jobsFileChanged = true
+        disabledLegacyJobIds.push(job.id)
+        return {
+          ...job,
+          enabled: false,
+          pausedReason: 'migrated_to_unified_flow',
+          updatedAt: new Date(this.now()).toISOString(),
+        }
+      }
+      return raw
+    })
 
     const migratedFlowIds: string[] = []
     const skippedSupersededIds: string[] = []
@@ -447,13 +510,21 @@ export class ScenarioFlowStore {
       migratedCount: migratedFlowIds.length,
       flowIds: migratedFlowIds,
       skippedSupersededIds,
+      disabledLegacyJobIds,
       botIds: touchedBotIds,
     })
+    if (jobsFileChanged) {
+      const nextPayload = isArrayFormat
+        ? updatedRawJobs
+        : { ...(parsedContainer as Record<string, unknown>), jobs: updatedRawJobs }
+      atomicWriteJsonSync(legacyPath, nextPayload)
+    }
 
     return {
       migratedCount: migratedFlowIds.length,
       flowIds: migratedFlowIds,
       skippedSupersededIds,
+      disabledLegacyJobIds,
       alreadyMigrated: false,
     }
   }
