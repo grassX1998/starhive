@@ -102,7 +102,7 @@ let privateKeyPem: string
 let v1Ref: string
 let drainMsForV1: number | undefined
 
-async function setup(options: { drainMs?: number } = {}): Promise<FakeConnection> {
+async function setup(options: { drainMs?: number; confirmMs?: number } = {}): Promise<FakeConnection> {
   const handle = makeRoot()
   root = handle.root
   tmuxSocket = handle.tmuxSocket
@@ -121,7 +121,7 @@ async function setup(options: { drainMs?: number } = {}): Promise<FakeConnection
     normalReleaseMain({ version: 'v1', tmuxSocket, ...(drainMsForV1 !== undefined ? { drainMs: drainMsForV1 } : {}) }),
   )
   setCurrent(root, v1Ref)
-  launcher = startLauncher(root, { confirmMs: 1_500 })
+  launcher = startLauncher(root, { confirmMs: options.confirmMs ?? 8_000 })
 
   const connection = await gateway.waitForConnection(0, 15_000)
   const hello = await connection.waitForHello(15_000)
@@ -488,7 +488,7 @@ describe('broker updater (real launcher + real broker processes)', () => {
   it(
     '回滚：v2 收到 PROTOCOL_UNSUPPORTED 不 ready，launcher 回滚，v1 hello 对账 rolled_back',
     async () => {
-      const connection = await setup()
+      const connection = await setup({ confirmMs: 1_500 })
       gateway.helloHandler = (hello, attempt) =>
         hello.version === 'v2'
           ? { ok: false, error: { code: 'PROTOCOL_UNSUPPORTED', message: 'protocol out of range' } }

@@ -20,6 +20,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import type { PeerPoolEventListener } from '../mesh/peerPoolEvents.js'
+import { normalizeTaskDetailTextOptions, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import { normalizeProjectPath } from './store.js'
 import type { PeerEffectiveRole } from './types.js'
 
@@ -491,20 +492,15 @@ export class HostRemoteCluster {
     )
   }
 
-  async getRemoteTaskDetail(deviceId: string, chatId: string): Promise<Record<string, unknown>> {
+  async getRemoteTaskDetail(
+    deviceId: string,
+    chatId: string,
+    options?: TaskDetailTextOptions,
+  ): Promise<Record<string, unknown>> {
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
-    const res = await pool.request(
-      deviceId,
-      'hostAgent.remote.taskDetail',
-      { chatId },
-      READ_RPC_TIMEOUT_MS,
-    )
-    return {
-      ...res.detail,
-      deviceId,
-      deviceHostname: this.resolveHostname(deviceId),
-      isRemote: true,
-    }
+    const sliceOpts = normalizeTaskDetailTextOptions(options)
+    const res = await pool.request(deviceId, 'hostAgent.remote.taskDetail', { chatId, ...sliceOpts }, READ_RPC_TIMEOUT_MS)
+    return { ...res.detail, deviceId, deviceHostname: this.resolveHostname(deviceId), isRemote: true }
   }
 
   async createRemoteTask(
@@ -555,10 +551,7 @@ export class HostRemoteCluster {
   }
 
   async archiveRemoteTask(
-    deviceId: string,
-    chatId: string,
-    force: boolean,
-    origin: 'user' | 'event',
+    deviceId: string, chatId: string, force: boolean, origin: 'user' | 'event', callerBotId?: string,
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
@@ -566,7 +559,7 @@ export class HostRemoteCluster {
     return pool.request(
       deviceId,
       'hostAgent.remote.taskArchive',
-      { chatId, force, origin },
+      { chatId, force, origin, ...(callerBotId !== undefined ? { callerBotId } : {}) },
       ARCHIVE_RPC_TIMEOUT_MS,
     )
   }

@@ -4,6 +4,7 @@ import { filePathSchema, nonEmptyStringSchema } from './common.js'
 import { engineNameSchema } from './engines.js'
 import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
 import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgentCore.js'
+import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 
 /**
  * Host Agent 跨设备 Broker-to-Broker 控制面 RPC 协议定义（hostAgent.remote.v1）。
@@ -37,6 +38,8 @@ export const hostAgentRemoteTaskDetailBodySchema = z
     chatId: nonEmptyStringSchema.max(64),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
+    textOffset: z.number().int().min(0).max(10_000_000).optional(),
+    textMaxChars: z.number().int().min(1).max(9_000).optional(),
   })
   .strict()
 
@@ -66,6 +69,8 @@ export const hostAgentRemoteTaskCreateBodySchema = z
     callerBotId: nonEmptyStringSchema.max(128).optional(),
     callerBotName: nonEmptyStringSchema.max(200).optional(),
     flowRunId: nonEmptyStringSchema.max(128).optional(),
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    triggerOrigin: taskTriggerOriginSchema.optional(),
   })
   .strict()
 

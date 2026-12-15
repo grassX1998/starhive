@@ -25,6 +25,7 @@ import { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems } from
 import { loadChatImagePreview, useChatImages } from './chatImages'
 import { ChatView } from './ChatView'
 import type { DelegationTaskTarget } from './DelegationToolCard'
+import type { PlanDecision } from './PlanCard'
 import type { BlobLoader } from './ToolBlobOutput'
 import { useChatSessionActions } from './useChatSessionActions'
 import { useChatSubscription } from './useChatSubscription'
@@ -33,6 +34,7 @@ export interface ChatSessionHandle {
   openChildSession: (childRef: string, title: string) => void
   focusTool: (toolId: string) => void
   stopTask: (toolId: string, childRef?: string) => void
+  decidePlan: (requestId: string, decision: PlanDecision) => void
 }
 
 export interface ChatSessionProps {
@@ -367,8 +369,11 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
         setExternalFocusTool(prev => ({ toolId, seq: (prev?.seq ?? 0) + 1 }))
       },
       stopTask: (toolId, childRef) => handleStopTask(toolId, childRef),
+      decidePlan: (requestId, decision) => {
+        void actions.decidePlan(requestId, decision)
+      },
     }),
-    [handleOpenChildSession, handleStopTask],
+    [actions, handleOpenChildSession, handleStopTask],
   )
 
   const runtimeSnapshot = useMemo<AgentRuntimeSnapshot>(

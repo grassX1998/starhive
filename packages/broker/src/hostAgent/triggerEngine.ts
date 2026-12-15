@@ -1,50 +1,24 @@
 import { randomUUID } from 'node:crypto'
 
 import {
-  DEFAULT_TASK_TRIGGER_EXPIRES_HOURS,
-  MAX_PENDING_TASK_TRIGGERS,
-  MAX_TASK_TRIGGER_CHAIN_DEPTH,
-  taskTriggerActionSchema,
-  taskTriggerConditionSchema,
-  taskTriggerTargetKey,
-  type TaskTriggerBaseline,
-  type TaskTriggerCategory,
-  type TaskTriggerCondition,
-  type TaskTriggerEvent,
-  type TaskTriggerRecord,
-  type TaskTriggerSourceSnapshot,
-  type TaskTriggerTargetRef,
+  DEFAULT_TASK_TRIGGER_EXPIRES_HOURS, MAX_PENDING_TASK_TRIGGERS, MAX_TASK_TRIGGER_CHAIN_DEPTH,
+  taskTriggerActionSchema, taskTriggerConditionSchema, taskTriggerTargetKey,
+  type TaskTriggerBaseline, type TaskTriggerCategory, type TaskTriggerCondition,
+  type TaskTriggerEvent, type TaskTriggerRecord, type TaskTriggerSourceSnapshot, type TaskTriggerTargetRef,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import {
-  buildExpiredSendText,
-  buildSnapshotFromDetail,
-  detectReconciledEvent,
-  extractBaselineFromDetail,
-  formatNodeVersionWakePrefix,
-  hasNodeVersionAdvanced,
-  matchesTriggerTarget,
-  normalizeTimerCondition,
-  renderDirectActionText,
-  renderTriggerText,
-  type TaskTriggerDirectActionResult,
-  type TaskTriggerEngineDeps,
-  type TaskTriggerSignal,
-  type TaskTriggerWakeEvent,
-  type UpsertTaskTriggerContext,
-  type UpsertTaskTriggerInput,
+  buildExpiredSendText, buildSnapshotFromDetail, detectReconciledEvent, extractBaselineFromDetail,
+  formatNodeVersionWakePrefix, hasNodeVersionAdvanced, matchesTriggerTarget, normalizeTimerCondition,
+  renderDirectActionText, renderTriggerText, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
+  type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
 import { TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
 
 export {
-  renderTriggerText,
-  type TaskTriggerDirectActionResult,
-  type TaskTriggerEngineDeps,
-  type TaskTriggerSignal,
-  type TaskTriggerWakeEvent,
-  type UpsertTaskTriggerContext,
-  type UpsertTaskTriggerInput,
+  renderTriggerText, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
+  type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
 }
 
 const DEFAULT_TICK_INTERVAL_MS = 15_000
@@ -175,6 +149,7 @@ export class TaskTriggerEngine {
       chainDepth: nextDepth,
       createdOrigin: ctx.origin,
     })
+    this.notifyChanged()
 
     const warning =
       when.kind === 'task_event' &&
@@ -220,6 +195,7 @@ export class TaskTriggerEngine {
       cancelledIds.push(updated.id)
       this.recordRun(updated, 'cancelled', input.reason ?? '已取消触发器', nowIso)
     }
+    if (cancelledIds.length > 0) this.notifyChanged()
     return cancelledIds
   }
 
@@ -264,6 +240,8 @@ export class TaskTriggerEngine {
             .map(t => barrier.satisfied[taskTriggerTargetKey(t)]?.snapshot)
             .filter((s): s is TaskTriggerSourceSnapshot => s !== undefined)
           await this.handleEventMatch(updated, snapshots)
+        } else {
+          this.notifyChanged()
         }
       }
     }
@@ -272,6 +250,7 @@ export class TaskTriggerEngine {
 
   async reconcileOnStart(): Promise<void> {
     const nowIso = this.now().toISOString()
+    let changed = false
     for (const item of this.deps.store.listAll()) {
       if (item.status !== 'firing') continue
       const failed = this.deps.store.update(item.id, prev => ({
@@ -281,6 +260,7 @@ export class TaskTriggerEngine {
         lastError: 'Broker 重启时正在执行，按防重放原则标记为失败',
       }))
       if (failed === null) continue
+      changed = true
       this.recordRun(failed, 'failed', 'Broker 重启中断执行，未自动重放', nowIso, undefined, 'interrupted_during_fire')
       this.deps.publishWakeEvent({
         triggerId: failed.id,
@@ -292,6 +272,7 @@ export class TaskTriggerEngine {
         chainDepth: failed.chainDepth,
       })
     }
+    if (changed) this.notifyChanged()
     await this.tick(true)
   }
 
@@ -469,17 +450,19 @@ export class TaskTriggerEngine {
       return
     }
     const nowDate = this.now()
-    this.deps.store.update(trigger.id, prev =>
-      prev.status === 'pending'
-        ? {
-            ...prev,
-            status: 'delayed',
-            updatedAt: nowDate.toISOString(),
-            delayedUntil: new Date(nowDate.getTime() + delayMs).toISOString(),
-            delayedSnapshots: snapshots,
-          }
-        : prev,
-    )
+    let transitioned = false
+    this.deps.store.update(trigger.id, prev => {
+      if (prev.status !== 'pending') return prev
+      transitioned = true
+      return {
+        ...prev,
+        status: 'delayed',
+        updatedAt: nowDate.toISOString(),
+        delayedUntil: new Date(nowDate.getTime() + delayMs).toISOString(),
+        delayedSnapshots: snapshots,
+      }
+    })
+    if (transitioned) this.notifyChanged()
   }
 
   private async fireTrigger(
@@ -497,6 +480,7 @@ export class TaskTriggerEngine {
           : prev,
       )
       if (locked === null || locked.status !== 'firing') return
+      this.notifyChanged()
 
       const action = locked.then
       let affectedChatId: string | undefined
@@ -531,6 +515,7 @@ export class TaskTriggerEngine {
         updatedAt: doneIso,
       }))
       this.recordRun(locked, 'fired', summary, doneIso, affectedChatId)
+      this.notifyChanged()
       if (
         locked.category === 'subtask_terminal' &&
         locked.ownerChatId !== undefined &&
@@ -553,6 +538,7 @@ export class TaskTriggerEngine {
         lastError: errMsg.slice(0, 1000),
       }))
       this.recordRun(trigger, 'failed', `执行失败：${errMsg.slice(0, 300)}`, failIso, undefined, errMsg.slice(0, 1000))
+      this.notifyChanged()
     } finally {
       this.firingIds.delete(trigger.id)
     }
@@ -567,6 +553,7 @@ export class TaskTriggerEngine {
     })
     if (!transitioned || updated === null) return
     this.recordRun(updated, 'expired', reason, nowIso)
+    this.notifyChanged()
     if (updated.onExpire === 'wake_bot') {
       this.deps.publishWakeEvent({
         triggerId: updated.id,
@@ -586,6 +573,15 @@ export class TaskTriggerEngine {
       void this.deps.executeDirectAction(updated.then, text).catch(err => {
         this.logger.warn(`expired trigger send_to_task failed for ${updated.id}: ${String(err)}`)
       })
+    }
+  }
+
+  private notifyChanged(): void {
+    if (this.deps.onChanged === undefined) return
+    try {
+      this.deps.onChanged(this.deps.store.list({ limit: 200 }))
+    } catch (err) {
+      this.logger.warn(`taskTrigger onChanged callback failed: ${String(err)}`)
     }
   }
 

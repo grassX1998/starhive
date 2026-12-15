@@ -1,23 +1,21 @@
 import {
-  DEFAULT_ENGINE,
   buildMissionProgress,
   type ChatApprovalDecision,
-  type EngineName,
   type HostAgentPendingDecision,
   type HostAgentScope,
-  type HostProposal,
   type MissionProgress,
   type ProjectVcsKind,
+  type TaskDeliveryOverride,
   type TaskLocalMergeStrategy,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
-import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
-import { ensureDeviceWorkspace } from './deviceWorkspace.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 
 export function taskProjectOf(meta: ChatMeta): string {
@@ -72,6 +70,19 @@ export interface HostCreateTaskInput {
   allowSharedInplace?: boolean
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
+  deliveryOverride?: TaskDeliveryOverride
+  triggerOrigin?: TaskTriggerOrigin
+  notifyOn?: TaskNotifyPolicy
+}
+
+/** 持久化任务汇报策略 `notifyOn` 到 `meta.json`。 */
+export async function persistTaskNotifyPolicy(
+  brokerRoot: string,
+  chatId: string,
+  notifyOn: TaskNotifyPolicy | undefined,
+): Promise<void> {
+  if (notifyOn === undefined) return
+  await patchChatMeta(brokerRoot, chatId, { notifyOn }).catch(() => undefined)
 }
 
 export interface HostMergeTaskLocalInput {
@@ -511,101 +522,27 @@ export async function readTaskMissionProgress(
   return buildMissionProgress(ledger, active)
 }
 
-const CHAT_EVIDENCE_REF_RE = /^chat:([^:\s]+)/
-
 /**
- * 从提案的 `evidenceRefs`（如 `chat:<chatId>`）中推导唯一关联的已托管项目路径。
- * - 若所有可解析的 `chat:...` 证据均归属于同一已托管项目（排除 `deviceWorkspacePath`），返回该项目路径；
- * - 若无匹配会话、会话归属非托管目录，或跨越多个不同托管项目，返回 `undefined`。
+ * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
+ * - 仅精准放行 `taskKind === 'orchestrator'` 且 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
+ * - 普通 `[主目录]` / `[副本]` 任务与未完成 Mission 仍严格拦截，交由用户显式确认归档。
  */
-export async function resolveProposalEvidenceProjectPath(
+export async function evaluateEventArchiveNonWorktreeGate(
   brokerRoot: string,
-  evidenceRefs: readonly string[] | undefined,
-  isManagedProject: (projectPath: string) => boolean,
-  deviceWorkspacePath: string,
-): Promise<string | undefined> {
-  if (evidenceRefs === undefined || evidenceRefs.length === 0) return undefined
-  const seenChatIds = new Set<string>()
-  const matchedProjects = new Set<string>()
-  const normalizedDeviceWs = normalizeProjectPath(deviceWorkspacePath)
-  for (const ref of evidenceRefs) {
-    const match = CHAT_EVIDENCE_REF_RE.exec(ref.trim())
-    const chatId = match?.[1]
-    if (!chatId || seenChatIds.has(chatId)) continue
-    seenChatIds.add(chatId)
-    const meta = await readChatMeta(brokerRoot, chatId).catch(() => null)
-    if (meta === null) continue
-    const projectPath = normalizeProjectPath(taskProjectOf(meta))
-    if (projectPath.length === 0 || projectPath === normalizedDeviceWs || !isManagedProject(projectPath)) {
-      return undefined
+  meta: ChatMeta,
+): Promise<{ allowed: boolean; reason?: string }> {
+  if (meta.taskKind === 'orchestrator') {
+    const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
+    if (ledger !== null && ledger.phase === 'completed') {
+      return { allowed: true }
     }
-    matchedProjects.add(projectPath)
-    if (matchedProjects.size > 1) return undefined
-  }
-  return matchedProjects.size === 1 ? [...matchedProjects][0] : undefined
-}
-
-/**
- * 为待派发提案解析最终执行目标目录并构造 `HostCreateTaskInput`：
- * - 项目级提案：直接使用 `proposal.scope.projectPath`；
- * - 设备级提案（含历史存量）：优先从 `evidenceRefs` 推导唯一关联的已托管项目，
- *   未命中唯一项目时自动初始化并派发至设备级独立工作区 `deviceWorkspacePath`。
- */
-export async function buildApprovedProposalTaskInput(
-  deps: {
-    brokerRoot: string
-    deviceWorkspacePath: string
-    listManagedProjects: () => string[]
-    getGit?: () => GitManager | undefined
-    logger?: Logger
-  },
-  proposal: HostProposal,
-  options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean } = {},
-): Promise<HostCreateTaskInput> {
-  let targetProjectPath: string
-  let isDeviceWorkspace = false
-  if (proposal.scope.kind === 'project') {
-    targetProjectPath = proposal.scope.projectPath
-  } else {
-    const managedSet = new Set(deps.listManagedProjects().map(normalizeProjectPath))
-    const inferredProject = await resolveProposalEvidenceProjectPath(
-      deps.brokerRoot,
-      proposal.evidenceRefs,
-      p => managedSet.has(normalizeProjectPath(p)),
-      deps.deviceWorkspacePath,
-    )
-    if (inferredProject !== undefined) {
-      targetProjectPath = inferredProject
-    } else {
-      targetProjectPath = await ensureDeviceWorkspace(
-        deps.brokerRoot,
-        deps.getGit?.(),
-      )
-      isDeviceWorkspace = true
+    return {
+      allowed: false,
+      reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
     }
   }
-  const deliveryRequirement = isDeviceWorkspace
-    ? '## 交付要求\n请严格按上述已确认方案在当前设备级独立 Worktree 工作区中实现并完成本地测试验证。'
-    : '## 交付要求\n请严格按上述已确认方案在当前独立 Worktree 中实现并完成本地测试验证。'
-  const promptParts = [
-    `## 背景与诊断上下文\n${proposal.context}`,
-    `## 已确认修改方案\n${proposal.proposedPlan}`,
-    proposal.affectedFiles.length > 0
-      ? `## 预计涉及文件\n${proposal.affectedFiles.map(f => `- ${f}`).join('\n')}`
-      : '',
-    proposal.verificationPlan ? `## 验证计划\n${proposal.verificationPlan}` : '',
-    options.userNote && options.userNote.trim().length > 0
-      ? `## 用户确认附言与补充约束\n${options.userNote.trim()}`
-      : '',
-    deliveryRequirement,
-  ].filter(Boolean)
-
   return {
-    projectPath: targetProjectPath,
-    title: proposal.title,
-    prompt: promptParts.join('\n\n'),
-    engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
-    ...(options.model !== undefined ? { model: options.model } : {}),
-    ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+    allowed: false,
+    reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
   }
 }

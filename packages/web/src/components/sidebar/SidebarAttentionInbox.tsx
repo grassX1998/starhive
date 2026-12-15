@@ -43,11 +43,29 @@ function proposalSeverityLabel(severity: ProposalSeverity): string {
   }
 }
 
+export interface InboxChatApprovalPreview {
+  requestId: string
+  kind: 'approval' | 'question'
+  summary: string
+  tool?: string
+  command?: string
+  target?: string
+}
+
+export function formatChatApprovalSummary(preview: InboxChatApprovalPreview): string {
+  const detail = preview.command?.trim() || preview.target?.trim() || preview.summary.trim()
+  if (preview.tool && !detail.startsWith(preview.tool)) {
+    return `${preview.tool}: ${detail}`
+  }
+  return detail
+}
+
 export interface SidebarAttentionInboxProps {
   items: readonly UnifiedAttentionItem[]
   canWrite: boolean
   canManageWorkspace?: boolean
   busyIds?: ReadonlySet<string>
+  chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   splitContainerRef?: RefObject<HTMLDivElement | null>
   onActivateProjectChat?: (projectKey: string, chatId: string) => void
   onActivateProject: (projectKey: string) => void
@@ -72,6 +90,7 @@ export function SidebarAttentionInbox({
   canWrite,
   canManageWorkspace = false,
   busyIds,
+  chatApprovalPreviews,
   splitContainerRef,
   onActivateProjectChat,
   onActivateProject,
@@ -192,6 +211,12 @@ export function SidebarAttentionInbox({
           onActivateProject(item.projectKey)
         }
       }
+      const approvalPreview =
+        item.attentionKind === 'waiting'
+          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${item.chat.chatId}`]
+          : undefined
+      const approvalSummary =
+        approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
       return (
         <div
           key={entry.id}
@@ -218,6 +243,15 @@ export function SidebarAttentionInbox({
               {pillText}
             </span>
           </div>
+          {approvalSummary !== '' ? (
+            <div
+              className="ainbox-snip"
+              title={approvalSummary}
+              data-testid={`attention-chat-summary-${item.chat.chatId}`}
+            >
+              {approvalSummary}
+            </div>
+          ) : null}
           <div className="ainbox-meta">
             <span>{projectLabel}</span>
             {item.chat.worktree !== undefined ? <code>{item.chat.worktree.branch}</code> : null}
@@ -225,6 +259,7 @@ export function SidebarAttentionInbox({
           {canWrite &&
           missionBadge === null &&
           item.attentionKind === 'waiting' &&
+          approvalPreview?.kind !== 'question' &&
           onQuickApproveChat !== undefined ? (
             <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
               <button

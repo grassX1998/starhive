@@ -8,6 +8,7 @@ import {
   taskCreateBodySchema,
   taskDeliveryOverrideSchema,
   taskDeliveryStateSchema,
+  type NodeDeliveryDefaults,
   type ProjectDeliveryDefaults,
   type TaskDeliveryOverride,
 } from './index.js'
@@ -17,49 +18,56 @@ describe('deliveryPolicy resolution & schemas', () => {
     name: string
     defaults?: ProjectDeliveryDefaults
     override?: TaskDeliveryOverride
+    nodeDefaults?: NodeDeliveryDefaults
     expected: ReturnType<typeof resolveEffectiveDeliveryPolicy>
   }>([
     {
-      name: 'defaults to prompt when nothing is configured',
-      expected: {
-        mode: 'prompt',
-        autoMerge: false,
-        autoFixCi: false,
-        autoFixConflict: false,
-        draft: false,
-        highRiskPaths: [],
-      },
-    },
-    {
-      name: 'maps legacy deliveryPromptEnabled=false to manual for backward compatibility',
-      defaults: { deliveryPromptEnabled: false },
-      expected: {
-        mode: 'manual',
-        autoMerge: false,
-        autoFixCi: false,
-        autoFixConflict: false,
-        draft: false,
-        highRiskPaths: [],
-      },
-    },
-    {
-      name: 'enables autoMerge/autoFixCi/autoFixConflict by default in autopilot mode',
-      defaults: { mode: 'autopilot', highRiskPaths: ['infra/prod/**', ' infra/prod/** '] },
+      name: 'defaults to global autopilot when nothing is configured',
       expected: {
         mode: 'autopilot',
+        modeSource: 'global',
         autoMerge: true,
         autoFixCi: true,
         autoFixConflict: true,
         draft: false,
-        highRiskPaths: ['infra/prod/**'],
+        highRiskPaths: [],
       },
     },
     {
-      name: 'lets deliveryOverride override project autopilot defaults',
+      name: 'inherits nodeDefaults when project and task do not override',
+      nodeDefaults: { mode: 'prompt', highRiskPaths: ['ops/node/**'] },
+      expected: {
+        mode: 'prompt',
+        modeSource: 'node',
+        autoMerge: false,
+        autoFixCi: false,
+        autoFixConflict: false,
+        draft: false,
+        highRiskPaths: ['ops/node/**'],
+      },
+    },
+    {
+      name: 'lets projectDefaults override nodeDefaults and merges highRiskPaths',
+      nodeDefaults: { mode: 'prompt', highRiskPaths: ['ops/node/**', 'infra/prod/**'] },
+      defaults: { mode: 'autopilot', highRiskPaths: ['infra/prod/**', ' infra/prod/** ', 'billing/**'] },
+      expected: {
+        mode: 'autopilot',
+        modeSource: 'project',
+        autoMerge: true,
+        autoFixCi: true,
+        autoFixConflict: true,
+        draft: false,
+        highRiskPaths: ['ops/node/**', 'infra/prod/**', 'billing/**'],
+      },
+    },
+    {
+      name: 'lets deliveryOverride override project and node autopilot defaults',
+      nodeDefaults: { mode: 'manual' },
       defaults: { mode: 'autopilot', autoMerge: true, autoFixCi: true, autoFixConflict: true },
       override: { mode: 'prompt', autoMerge: false, draft: true },
       expected: {
         mode: 'prompt',
+        modeSource: 'task',
         autoMerge: false,
         autoFixCi: true,
         autoFixConflict: true,
@@ -73,6 +81,7 @@ describe('deliveryPolicy resolution & schemas', () => {
       override: { mode: 'autopilot', autoFixConflict: false },
       expected: {
         mode: 'autopilot',
+        modeSource: 'task',
         autoMerge: true,
         autoFixCi: true,
         autoFixConflict: false,
@@ -80,8 +89,17 @@ describe('deliveryPolicy resolution & schemas', () => {
         highRiskPaths: [],
       },
     },
-  ])('$name', ({ defaults, override, expected }) => {
-    expect(resolveEffectiveDeliveryPolicy(defaults, override)).toEqual(expected)
+  ])('$name', ({ defaults, override, nodeDefaults, expected }) => {
+    expect(resolveEffectiveDeliveryPolicy(defaults, override, nodeDefaults)).toEqual(expected)
+  })
+
+  it('rejects removed legacy deliveryPromptEnabled field in strict ProjectDeliveryDefaults', () => {
+    expect(
+      projectDeliveryDefaultsSchema.safeParse({
+        mode: 'prompt',
+        deliveryPromptEnabled: true,
+      }).success,
+    ).toBe(false)
   })
 
   it('validates extended ProjectDeliveryDefaults, TaskDeliveryOverride, task.create, and TaskDeliveryState', () => {

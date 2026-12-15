@@ -3,12 +3,12 @@ import type { ReactNode } from 'react'
 
 import {
   isUpdateStaleForDevice,
-  relativeTime,
   updateHeadline,
   type ConnectionPhase,
 } from '../../copy'
 import { Icon } from '../../icons'
 import { IconButton, Spinner } from '../../ui'
+import { RelativeTime } from '../RelativeTime'
 
 export function latestUpdateFor(
   updates: UpdateRecord[],
@@ -24,7 +24,7 @@ export interface SidebarDeviceMarkerProps {
   acked: boolean
   newTag: boolean
   availableVersion: string | undefined
-  now: number
+  now?: number
   onUpdate: (version: string) => void
 }
 
@@ -79,7 +79,11 @@ export function SidebarDeviceMarker({
     }
   }
   if (device.status === 'offline') {
-    return <span className="meta hide">离线 · {relativeTime(device.lastSeenAt, now)}</span>
+    return (
+      <span className="meta hide">
+        离线 · <RelativeTime timestamp={device.lastSeenAt} {...(now !== undefined ? { now } : {})} />
+      </span>
+    )
   }
   if (availableVersion !== undefined) {
     return (

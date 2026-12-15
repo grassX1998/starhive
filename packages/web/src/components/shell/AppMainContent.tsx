@@ -34,6 +34,9 @@ const AgentConfigView = lazyWithRecovery(() =>
 const NetworkPolicyView = lazyWithRecovery(() =>
   import('../network/NetworkPolicyView').then(module => ({ default: module.NetworkPolicyView })),
 )
+const SessionReviewView = lazyWithRecovery(() =>
+  import('../review/SessionReviewView').then(module => ({ default: module.SessionReviewView })),
+)
 const ExecPanel = lazyWithRecovery(() =>
   import('../ExecPanel').then(module => ({ default: module.ExecPanel })),
 )
@@ -43,6 +46,7 @@ const LooseSessionView = lazyWithRecovery(() =>
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import type { AppState, ExecRun, ToastTone } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
@@ -63,6 +67,7 @@ export interface AppMainContentProps {
   canWrite: boolean
   showAgentConfig: boolean
   showNetworkPolicy?: boolean
+  showSessionReview?: boolean
   networkPolicyDeviceId?: string
   looseSession: SessionInfo | undefined
   looseDevice: DeviceSummary | undefined
@@ -99,6 +104,7 @@ export interface AppMainContentProps {
   draftRequests?: Record<string, { seq: number } | undefined>
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
   onOpenDeviceHost?: (deviceId: string, focusProjectPath?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
@@ -344,6 +350,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               {...(props.onArchiveChat !== undefined
                 ? { onArchiveProjectChat: props.onArchiveChat }
                 : {})}
+              {...(props.onTasksArchived !== undefined
+                ? { onTasksArchived: props.onTasksArchived }
+                : {})}
               {...(props.onOpenBotProjectChat !== undefined
                 ? { onOpenProjectChat: props.onOpenBotProjectChat }
                 : {})}
@@ -378,6 +387,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                   : {})}
                 {...(props.onArchiveChat !== undefined
                   ? { onArchiveProjectChat: props.onArchiveChat }
+                  : {})}
+                {...(props.onTasksArchived !== undefined
+                  ? { onTasksArchived: props.onTasksArchived }
                   : {})}
                 {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
                 onOpenProject={(projectPath, nodeId) => {
@@ -465,11 +477,26 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
+        {props.showSessionReview === true ? (
+          <ErrorBoundary variant="panel" resetKey="session-review">
+            <Suspense fallback={null}>
+              <SessionReviewView
+                devices={ws.devices}
+                connection={props.connection}
+                canWrite={props.canWrite && (state.gatewayInfo?.workspace?.canWrite ?? true)}
+                sidebarVisible={state.sidebar}
+                onShowSidebar={props.onShowSidebar}
+                onToast={props.onToast}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         {ws.active?.type === 'project' ||
         (ws.active?.type === 'bot' && activeBotTarget !== undefined) ||
         (ws.active?.type === 'device' && activeDeviceTarget !== undefined) ||
         props.showAgentConfig ||
         props.showNetworkPolicy === true ||
+        props.showSessionReview === true ||
         (ws.active?.type === 'loose' && props.looseSession !== undefined) ? null : (
           <EmptyState
             devices={ws.devices}

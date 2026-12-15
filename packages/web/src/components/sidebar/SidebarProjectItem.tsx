@@ -163,7 +163,11 @@ export function SidebarProjectItem({
       {expandedProject ? (
         <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
           {(() => {
-            const taskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+            const isCompletedMissionChat = (c: ChatSummary): boolean =>
+              c.taskKind === 'orchestrator' && c.missionProgress?.phase === 'completed'
+            const taskChats = chats
+              .filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+              .sort((a, b) => Number(isCompletedMissionChat(b)) - Number(isCompletedMissionChat(a)))
             const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))
             const sessionChats = chats.filter(chat => chat.kind !== 'task')
             const renderChatRow = (chat: ChatSummary): ReactNode => {
@@ -179,12 +183,14 @@ export function SidebarProjectItem({
                 parentLink !== undefined
                   ? projectKey(parentLink.parent.nodeId, parentLink.parent.projectPath)
                   : undefined
+              const isCompletedMission = isCompletedMissionChat(chat)
               const isRecyclableTask =
-                isTask &&
-                chat.worktree !== undefined &&
-                chat.worktree.cleanedAt === undefined &&
-                (chat.remoteStatus?.mergedIntoBase === true ||
-                  chat.remoteStatus?.pr?.state === 'merged')
+                isCompletedMission ||
+                (isTask &&
+                  chat.worktree !== undefined &&
+                  chat.worktree.cleanedAt === undefined &&
+                  (chat.remoteStatus?.mergedIntoBase === true ||
+                    chat.remoteStatus?.pr?.state === 'merged'))
               const seenSeq = readChatSeenSeqRecord(chat.chatId)
               const chatUnread =
                 !offline &&
@@ -238,17 +244,21 @@ export function SidebarProjectItem({
                         {chat.taskKind === 'orchestrator' ? (
                           <span
                             className={`prj-task-pill${
-                              chat.missionProgress !== undefined
-                                ? { err: ' failed', warn: '', ok: ' merged', run: ' running', neutral: '' }[
-                                    formatMissionBadge(chat.missionProgress).tone
-                                  ]
-                                : ''
+                              isCompletedMission
+                                ? ' merged'
+                                : chat.missionProgress !== undefined
+                                  ? { err: ' failed', warn: '', ok: ' merged', run: ' running', neutral: '' }[
+                                      formatMissionBadge(chat.missionProgress).tone
+                                    ]
+                                  : ''
                             }`}
                             data-testid={`project-mission-badge-${chat.chatId}`}
                           >
-                            {chat.missionProgress !== undefined
-                              ? formatMissionBadge(chat.missionProgress).label
-                              : 'Mission'}
+                            {isCompletedMission
+                              ? '已完成 · 待验收'
+                              : chat.missionProgress !== undefined
+                                ? formatMissionBadge(chat.missionProgress).label
+                                : 'Mission'}
                           </span>
                         ) : chat.worktree !== undefined ? (
                           <>
@@ -302,11 +312,22 @@ export function SidebarProjectItem({
                     <button
                       type="button"
                       className={`ib ses-arch${isRecyclableTask ? ' recyclable' : ''}`}
-                      title={isRecyclableTask ? TASK_CI_UI.sidebarRecycleTitle : CHAT_UI.historyArchive}
+                      title={
+                        isCompletedMission
+                          ? '验收并归档'
+                          : isRecyclableTask
+                            ? TASK_CI_UI.sidebarRecycleTitle
+                            : CHAT_UI.historyArchive
+                      }
                       aria-label={
-                        isRecyclableTask
-                          ? `${TASK_CI_UI.sidebarRecycleTitle} ${chatLabel}`
-                          : `${CHAT_UI.historyArchive} ${chatLabel}`
+                        isCompletedMission
+                          ? `验收并归档 ${chatLabel}`
+                          : isRecyclableTask
+                            ? `${TASK_CI_UI.sidebarRecycleTitle} ${chatLabel}`
+                            : `${CHAT_UI.historyArchive} ${chatLabel}`
+                      }
+                      data-testid={
+                        isCompletedMission ? `project-mission-accept-${chat.chatId}` : undefined
                       }
                       onClick={event => {
                         event.stopPropagation()

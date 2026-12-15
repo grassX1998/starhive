@@ -2,6 +2,7 @@ import type { HostAgentScope, HostProposal } from '@starhive/protocol'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { keyForProject } from '../../state/workspaceState'
 import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
 import type { HostCanvasTabId } from './HostCanvasView'
 import type { HostAgentSessionState } from './useHostAgentSession'
@@ -102,6 +103,10 @@ function makeSession(): HostAgentSessionState {
     proposals: [PROPOSAL],
     crons: [],
     recentRuns: [],
+    triggers: [],
+    triggerRecentRuns: [],
+    activeTriggersCount: 0,
+    cancelTrigger: vi.fn(async () => true),
     memoryDraft: '优先保证单测通过',
     setMemoryDraft: vi.fn(),
     projectMemories: { '/workspace/starhive': '保持单文件 <= 650 行' },
@@ -634,5 +639,145 @@ describe('HostWorkspaceRightPane', () => {
     expect(countRendered()).toBe(5)
     fireEvent.click(screen.getByRole('button', { name: /^25\s*全部$/ }))
     expect(countRendered()).toBe(25)
+  })
+
+  it('一键归档已合并免二次确认串行归档、展示进度并同步状态，单任务归档仍走 onArchiveTask', async () => {
+    const session = makeSession()
+    const proj = '/workspace/starhive'
+    session.board = {
+      generatedAt: '2026-12-15T02:00:00.000Z',
+      scope: SCOPE,
+      activeTasks: [
+        {
+          chatId: 't-m1',
+          title: '已合并任务 A',
+          engine: 'claude',
+          projectPath: proj,
+          turnState: 'idle',
+          prNumber: 201,
+          prState: 'merged',
+          updatedAt: '2026-12-15T01:59:00.000Z',
+        },
+        {
+          chatId: 't-m2',
+          title: '已合并但脏工作区 B',
+          engine: 'codex',
+          projectPath: proj,
+          turnState: 'idle',
+          prNumber: 202,
+          prState: 'merged',
+          updatedAt: '2026-12-15T01:58:00.000Z',
+        },
+        {
+          chatId: 't-run',
+          title: '运行中任务 C',
+          engine: 'claude',
+          projectPath: proj,
+          turnState: 'running',
+          updatedAt: '2026-12-15T01:57:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    let resolveFirst!: (val: unknown) => void
+    const archiveTask = vi.fn((_deviceId: string, chatId: string, _force?: boolean) => {
+      if (chatId === 't-m1') {
+        return new Promise(resolve => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve({
+        archived: false,
+        blocked: {
+          reason: 'not_merged',
+          branch: 'task/dirty-b',
+          baseBranch: 'master',
+          dirtyFiles: 2,
+          unpushedCommits: 0,
+        },
+      })
+    })
+    const fakeConn = { archiveTask } as unknown as Parameters<typeof HostWorkspaceRightPane>[0]['connection']
+    const onArchiveTask = vi.fn()
+    const onTasksArchived = vi.fn()
+    const onToast = vi.fn()
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={fakeConn}
+        ready
+        session={session}
+        sideTab="control"
+        canvasTab="overview"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onArchiveTask={onArchiveTask}
+        onTasksArchived={onTasksArchived}
+        onToast={onToast}
+      />,
+    )
+
+    const batchBtn = screen.getByTestId('host-archive-all-merged') as HTMLButtonElement
+    expect(batchBtn.textContent).toBe('一键归档已合并 (2)')
+    expect(batchBtn.disabled).toBe(false)
+
+    // 点击一键归档：不触发 onArchiveTask，按钮立即禁用并展示进度
+    fireEvent.click(batchBtn)
+    expect(onArchiveTask).not.toHaveBeenCalled()
+    expect(batchBtn.disabled).toBe(true)
+    expect(batchBtn.textContent).toBe('归档中 (0/2)…')
+    expect(archiveTask).toHaveBeenCalledTimes(1)
+    expect(archiveTask).toHaveBeenCalledWith('dev-1', 't-m1', false)
+
+    // 第一个任务完成，进入第二个任务
+    resolveFirst({
+      archived: true,
+      reason: 'merged',
+      cleanup: {
+        worktreeRemoved: true,
+        branchDeleted: true,
+        terminalsKilled: 0,
+        sharedByOthers: false,
+      },
+    })
+
+    await waitFor(() => {
+      expect(archiveTask).toHaveBeenCalledTimes(2)
+      expect(archiveTask).toHaveBeenNthCalledWith(2, 'dev-1', 't-m2', false)
+      expect(onTasksArchived).toHaveBeenCalledWith([
+        { nodeId: 'dev-1', projectKey: keyForProject({ deviceId: 'dev-1', path: proj }), chatId: 't-m1' },
+      ])
+      expect(session.reloadAll).toHaveBeenCalledTimes(1)
+      expect(onToast).toHaveBeenCalledWith(
+        '已归档 1/2 个任务，1 个被门禁拦截保留（保留项可单独点击归档查看原因）',
+      )
+    })
+    expect(onArchiveTask).not.toHaveBeenCalled()
+    await waitFor(() => {
+      expect(batchBtn.disabled).toBe(false)
+    })
+
+    // 单任务归档按钮仍正常走 onArchiveTask（用于弹出单任务详情/阻断弹窗）
+    const singleArchiveBtn = screen
+      .getByTestId('host-control-task-acts-t-m2')
+      .querySelector('button') as HTMLButtonElement
+    expect(singleArchiveBtn.textContent).toBe('归档')
+    fireEvent.click(singleArchiveBtn)
+    expect(onArchiveTask).toHaveBeenCalledTimes(1)
+    expect(onArchiveTask).toHaveBeenCalledWith('t-m2', proj)
   })
 })

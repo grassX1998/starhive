@@ -14,6 +14,7 @@ import {
   scenarioFlowSchema,
   scenarioFlowUpsertInputSchema,
   type BotFlowsRecord,
+  type CronJob,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
@@ -298,10 +299,13 @@ export class ScenarioFlowStore {
         .map(l => l.trim())
         .filter(Boolean)
       const out: ScenarioFlowRunRecord[] = []
+      const seenRunIds = new Set<string>()
       for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
         const parsed = scenarioFlowRunRecordSchema.safeParse(JSON.parse(lines[i]!))
         if (!parsed.success) continue
         if (flowId !== undefined && parsed.data.flowId !== flowId) continue
+        if (seenRunIds.has(parsed.data.runId)) continue
+        seenRunIds.add(parsed.data.runId)
         out.push(parsed.data)
       }
       return out
@@ -311,40 +315,75 @@ export class ScenarioFlowStore {
   }
 
   /**
-   * 幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 自动迁移为本机 `bot:host:<selfDeviceId>` 的单步 Flow。
-   * 仅迁移尚未存在的 `cron_<job.id>`，保证零数据丢失与重复调用安全。
+   * 一次性幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 迁移至对应 Bot 的 Unified Flow：
+   * - 若 `<brokerRoot>/state/cron/migrated-to-flow.json` 标记已存在，直接跳过（避免已删除 Flow 复活或重复迁移）；
+   * - 按 `options.resolveBotId(job) ?? job.botId ?? bot:host:<selfDeviceId>` 分发至目标 Bot；
+   * - 迁移完成后落盘 `migrated-to-flow.json` 标记文件。
    */
-  async migrateLegacyCronJobs(selfDeviceId: string): Promise<{ migratedCount: number; flowIds: string[] }> {
-    const legacyPath = join(this.deps.brokerRoot, 'state', 'cron', 'jobs.json')
-    if (!existsSync(legacyPath)) return { migratedCount: 0, flowIds: [] }
+  async migrateLegacyCronJobs(
+    selfDeviceId: string,
+    options?: { resolveBotId?: (job: CronJob) => string },
+  ): Promise<{ migratedCount: number; flowIds: string[]; alreadyMigrated?: boolean }> {
+    const cronDir = join(this.deps.brokerRoot, 'state', 'cron')
+    const markerPath = join(cronDir, 'migrated-to-flow.json')
+    if (existsSync(markerPath)) {
+      return { migratedCount: 0, flowIds: [], alreadyMigrated: true }
+    }
+    const legacyPath = join(cronDir, 'jobs.json')
+    if (!existsSync(legacyPath)) {
+      return { migratedCount: 0, flowIds: [], alreadyMigrated: false }
+    }
     let rawJobs: unknown[] = []
     try {
       const parsed = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
       rawJobs = Array.isArray(parsed) ? parsed : Array.isArray(parsed.jobs) ? parsed.jobs : []
     } catch {
-      return { migratedCount: 0, flowIds: [] }
+      return { migratedCount: 0, flowIds: [], alreadyMigrated: false }
     }
-    if (rawJobs.length === 0) return { migratedCount: 0, flowIds: [] }
 
     const hostBotId = hostBotIdForDevice(selfDeviceId)
-    const existing = this.readRawDefinitions(hostBotId)
-    const existingIds = new Set(existing.map(f => f.id))
-    const additions: ScenarioFlow[] = []
-
+    const grouped = new Map<string, CronJob[]>()
     for (const raw of rawJobs) {
       const parsedJob = cronJobSchema.safeParse(raw)
       if (!parsedJob.success) continue
-      const mapped = cronJobToScenarioFlow(parsedJob.data, hostBotId, selfDeviceId)
-      if (existingIds.has(mapped.id)) continue
-      existingIds.add(mapped.id)
-      additions.push(mapped)
+      const targetBotId = options?.resolveBotId?.(parsedJob.data) ?? parsedJob.data.botId ?? hostBotId
+      const bucket = grouped.get(targetBotId)
+      if (bucket !== undefined) bucket.push(parsedJob.data)
+      else grouped.set(targetBotId, [parsedJob.data])
     }
 
-    if (additions.length === 0) return { migratedCount: 0, flowIds: [] }
-    await this.persistDefinitions(hostBotId, [...existing, ...additions])
+    const migratedFlowIds: string[] = []
+    const touchedBotIds: string[] = []
+    for (const [botId, jobs] of grouped.entries()) {
+      const existing = this.readRawDefinitions(botId)
+      const existingIds = new Set(existing.map(f => f.id))
+      const additions: ScenarioFlow[] = []
+      for (const job of jobs) {
+        const mapped = cronJobToScenarioFlow(job, botId, selfDeviceId)
+        if (existingIds.has(mapped.id)) continue
+        existingIds.add(mapped.id)
+        additions.push(mapped)
+      }
+      if (additions.length === 0) continue
+      await this.persistDefinitions(botId, [...existing, ...additions])
+      touchedBotIds.push(botId)
+      for (const f of additions) migratedFlowIds.push(f.id)
+    }
+
+    mkdirSync(cronDir, { recursive: true, mode: 0o700 })
+    atomicWriteJsonSync(markerPath, {
+      version: 1,
+      migratedAt: new Date(this.now()).toISOString(),
+      selfDeviceId,
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      botIds: touchedBotIds,
+    })
+
     return {
-      migratedCount: additions.length,
-      flowIds: additions.map(f => f.id),
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      alreadyMigrated: false,
     }
   }
 }

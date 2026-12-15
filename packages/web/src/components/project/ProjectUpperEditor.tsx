@@ -154,6 +154,9 @@ export function ProjectUpperEditor(props: ProjectUpperEditorProps): ReactNode {
             onStopTask={(toolId, childRef) => {
               props.chatRef.current?.stopTask(toolId, childRef)
             }}
+            onDecidePlan={(requestId, decision) => {
+              props.chatRef.current?.decidePlan(requestId, decision)
+            }}
             initialScene={scopeSceneToEditorScene(scopeScene)}
             onSceneChange={scene =>
               props.onPatch(

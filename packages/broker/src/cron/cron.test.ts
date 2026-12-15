@@ -577,6 +577,48 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     await scheduler.stop()
   })
 
+  it('startNow returns running immediately without blocking and rejects concurrent re-entry', async () => {
+    const root = makeRoot()
+    let releaseScout!: () => void
+    const scheduler = new CronScheduler({
+      brokerRoot: root,
+      getChat: () => null,
+      getHostAgent: () => null,
+      isManagedProject: () => true,
+      gateImpl: async () => ({ pass: true, reason: 'manual' }),
+      scoutImpl: async () => {
+        await new Promise<void>(resolve => {
+          releaseScout = resolve
+        })
+        return {
+          scoutChatId: 'scout-async-cron',
+          finalAssistantText: 'ok',
+          summary: 'ok',
+          proposals: [],
+          timedOut: false,
+          aborted: false,
+        }
+      },
+    })
+    const job = scheduler.upsert({
+      name: 'Async Manual Cron',
+      scope: { kind: 'device' },
+      enabled: true,
+      trigger: { kind: 'schedule', expr: '0 3 * * *' },
+      gate: {},
+      action: { mode: 'report_only', engine: 'claude', promptTemplate: 'check' },
+    })
+
+    const started = scheduler.startNow(job.id, { kind: 'device' })
+    expect(started.status).toBe('running')
+    const conflict = scheduler.startNow(job.id, { kind: 'device' })
+    expect(conflict.status).toBe('skipped')
+
+    await vi.waitFor(() => expect(releaseScout).toBeTypeOf('function'), { timeout: 1000 })
+    releaseScout()
+    await scheduler.stop()
+  })
+
   it('runs end-to-end Cron -> Gate skip -> Scout -> Proposal -> HostAgent -> circuit breaker on failures', async () => {
     const root = makeRoot()
     const projectScope = { kind: 'project' as const, projectPath: '/repo/alpha' }
