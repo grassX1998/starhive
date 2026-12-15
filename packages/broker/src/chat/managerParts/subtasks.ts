@@ -26,6 +26,7 @@ import {
 } from '@starhive/protocol'
 
 import { readTaskRemoteStatus } from '../../scm/remoteStatusStore.js'
+import { extractLatestAssistantText, formatHeadTailText } from '../../shared/textSlice.js'
 import { ChatOpError } from '../errors.js'
 import {
   buildChatSummary,
@@ -301,6 +302,8 @@ export function createSubtaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
+          listSummaryCache.delete(createdChatId)
+          notifyChatsChanged()
         }
         if (createdWorktree !== null) {
           await ctx.git!
@@ -514,18 +517,11 @@ export function createSubtaskOpHandlers(
     const summary = buildChatSummary(meta, state, { hostAlive })
     if (remoteStatus !== null) summary.remoteStatus = remoteStatus
 
-    let lastAssistantText: string | undefined
-    if (state.turnState === 'running' && state.draftText.trim().length > 0) {
-      lastAssistantText = state.draftText.slice(-MAX_LAST_ASSISTANT_CHARS)
-    } else {
-      for (let i = state.messages.length - 1; i >= 0; i -= 1) {
-        const msg = state.messages[i]
-        if (msg?.role === 'assistant' && msg.text.trim().length > 0) {
-          lastAssistantText = msg.text.slice(-MAX_LAST_ASSISTANT_CHARS)
-          break
-        }
-      }
-    }
+    const rawAssistantText = extractLatestAssistantText(state)
+    const lastAssistantText =
+      rawAssistantText !== undefined
+        ? formatHeadTailText(rawAssistantText, MAX_LAST_ASSISTANT_CHARS).text
+        : undefined
 
     const planTasks = (state.plan?.tasks ?? state.todo?.items)?.slice(0, 50)
     let changedFiles: string[] | undefined

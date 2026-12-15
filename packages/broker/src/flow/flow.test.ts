@@ -245,20 +245,22 @@ describe('ScenarioFlowStore legacy Cron migration', () => {
       otherActiveBotIds: ['bot:scn_trade'],
     })
     const hostBotId = hostBotIdForDevice('dev-root')
-    // 跳过显式归属 bot:scn_trade 的 CronJob；同源重复副本自动停用并标注 pausedReason
-    expect(res.flowIds).toEqual(['cron_cron-dup'])
+    // bot-owned CronJob 按归属迁入 bot:scn_trade（不混入 bot:host）；同源重复副本在 bot:host 侧自动停用
+    expect(res.flowIds).toEqual(['cron_cron-dup', 'cron_cron-bot-owned'])
     expect(res.supersededFlowIds).toEqual(['cron_cron-dup'])
-    expect(res.disabledLegacyJobIds).toEqual(['cron-dup'])
+    expect(res.disabledLegacyJobIds).toEqual(['cron-dup', 'cron-bot-owned'])
+    expect(store.listFlows('bot:scn_trade').map(f => f.id)).toContain('cron_cron-bot-owned')
 
     const hostFlows = store.listFlows(hostBotId)
     expect(hostFlows).toHaveLength(1)
+    expect(hostFlows[0]!.id).toBe('cron_cron-dup')
     expect(hostFlows[0]!.enabled).toBe(false)
     expect(hostFlows[0]!.pausedReason).toBe('superseded_by_scenario_bot:bot:scn_trade')
 
-    // 源 jobs.json 保持数组格式：仅已迁移单机项置为 disabled，场景 Bot 自有项未被误关
+    // 源 jobs.json 保持数组格式：已迁移旧记录均置为 disabled 防双跑
     const persistedJobs = JSON.parse(readFileSync(join(cronDir, 'jobs.json'), 'utf8')) as CronJob[]
     expect(persistedJobs.find(j => j.id === 'cron-dup')?.enabled).toBe(false)
-    expect(persistedJobs.find(j => j.id === 'cron-bot-owned')?.enabled).toBe(true)
+    expect(persistedJobs.find(j => j.id === 'cron-bot-owned')?.enabled).toBe(false)
   })
 })
 

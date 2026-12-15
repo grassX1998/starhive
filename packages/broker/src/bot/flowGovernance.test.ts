@@ -160,7 +160,7 @@ describe('Unified Flow 工具挂载、Origin Gate 与跨 Bot 治理', () => {
       { kind: 'device' },
       new HostAgentStore(c.rootDir),
       makeStubBackend(bridge),
-      { includeCronTools: kind !== 'host' },
+      { includeFlowTools: kind !== 'host' },
     )
     const byName = new Map(tools.map(t => [t.name, t]))
     for (const name of BOT_FLOW_TOOL_NAMES) {

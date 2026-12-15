@@ -318,6 +318,7 @@ export class HostIdleCompressor {
   private activeAbort: AbortController | null = null
   private activeRun: Promise<boolean> | null = null
   private lastEvaluatedMaxSeq = 0
+  private hasPendingDeterministicUpgrade = false
   private stopped = false
 
   constructor(
@@ -328,27 +329,15 @@ export class HostIdleCompressor {
     this.idleAfterMs = Math.max(0, options?.idleAfterMs ?? DEFAULT_IDLE_COMPRESS_AFTER_MS)
     this.minEntries = Math.max(1, options?.minEntries ?? DEFAULT_IDLE_COMPRESS_MIN_ENTRIES)
     this.minTokens = Math.max(0, options?.minTokens ?? DEFAULT_IDLE_COMPRESS_MIN_TOKENS)
-    this.keepTailEntries = Math.max(
-      1,
-      options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES,
-    )
-    this.keepTailUserTurns = Math.max(
-      0,
-      options?.keepTailUserTurns ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS,
-    )
+    this.keepTailEntries = Math.max(1, options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES)
+    this.keepTailUserTurns = Math.max(0, options?.keepTailUserTurns ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS)
     this.microSpanMaxSeq = Math.max(1, options?.microSpanMaxSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ)
-    this.microSpanMinMergeCount = Math.max(
-      2,
-      options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT,
-    )
+    this.microSpanMinMergeCount = Math.max(2, options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT)
     this.microSpanMaxMergedSeq = Math.max(
       this.microSpanMaxSeq * this.microSpanMinMergeCount,
       options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
     )
-    this.maxDeterministicUpgradesPerIdle = Math.max(
-      0,
-      options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
-    )
+    this.maxDeterministicUpgradesPerIdle = Math.max(0, options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
     this.logger = deps.logger ?? silentLogger
   }
 
@@ -379,7 +368,7 @@ export class HostIdleCompressor {
   schedule(): void {
     if (!this.enabled || this.isInterrupted()) return
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
-    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return
+    if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !this.hasPendingDeterministicUpgrade)) return
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
@@ -393,6 +382,7 @@ export class HostIdleCompressor {
 
   /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要请求。 */
   cancel(): void {
+    this.hasPendingDeterministicUpgrade = false
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
@@ -419,12 +409,19 @@ export class HostIdleCompressor {
       return false
     } finally {
       if (this.activeRun === runPromise) this.activeRun = null
+      if (this.hasPendingDeterministicUpgrade && !this.isInterrupted()) {
+        this.schedule()
+      }
     }
   }
 
   private async executeOnce(): Promise<boolean> {
+    const allowUpgradeContinuation = this.hasPendingDeterministicUpgrade
+    this.hasPendingDeterministicUpgrade = false
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
-    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return false
+    if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !allowUpgradeContinuation)) {
+      return false
+    }
     const snapshotMaxSeq = meta.lastSeq
 
     const entries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
@@ -586,6 +583,7 @@ export class HostIdleCompressor {
       if (this.isInterrupted(abortCtrl.signal)) return true
 
       const latestEntries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
+      const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID)
       const memory = this.deps.store.readMemory(DEVICE_HOST_ID)
       const projectMemories = this.deps.store.listProjectMemories(this.deps.listManagedProjects())
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
@@ -605,7 +603,7 @@ export class HostIdleCompressor {
           ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
-        compressions: this.deps.store.readCompressions(DEVICE_HOST_ID),
+        compressions: latestSpans,
         liveTailMessage: renderLayer2LiveStateBoard({
           board,
           pendingProposals: this.deps.proposals.list(DEVICE_HOST_ID, 'pending'),
@@ -622,16 +620,20 @@ export class HostIdleCompressor {
       const updated = this.deps.store.updateMeta(
         DEVICE_HOST_SCOPE,
         this.deps.now().toISOString(),
-        cur => ({
-          ...cur,
-          compression: pruned.stats,
-        }),
+        cur => ({ ...cur, compression: pruned.stats }),
       )
       this.deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
         type: 'summary_updated',
         summary: await this.deps.buildSummary(updated, board),
       })
       await this.deps.onIdleReview?.()
+      if (
+        !this.isInterrupted(abortCtrl.signal) &&
+        upgradedSpans.length > 0 &&
+        selectDeterministicUpgradeSpans(latestSpans, latestEntries, { maxCount: 1 }).length > 0
+      ) {
+        this.hasPendingDeterministicUpgrade = true
+      }
       return true
     } finally {
       if (this.activeAbort === abortCtrl) this.activeAbort = null

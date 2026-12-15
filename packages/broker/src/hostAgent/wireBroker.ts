@@ -1,15 +1,11 @@
 import {
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
-  projectHostAgentEventWithoutProjectVcsV1,
-  projectHostAgentEventWithoutRemoteV1,
-  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
+  type HostAgentScope,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
@@ -24,6 +20,7 @@ import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
+import type { HostCronBridge } from './rpcDispatch.js'
 import type { SharedStateBoardCache } from './stateBoardCache.js'
 import { normalizeProjectPath } from './store.js'
 import type { HostBotCollaborationBridge, HostFlowToolsBridge } from './toolsShared.js'
@@ -55,7 +52,12 @@ export interface CreateBrokerHostAgentInput {
   hostBotId?: string
   listActiveScenarioBotIds?: () => ReadonlySet<string>
   getMissionService?: () => MissionService | null
+  /** 3 天兼容窗口：优先将 `hostAgent.cron.*` 薄转发至 Unified Flow。 */
+  getFlowCronBridge?: () => HostCronBridge | null
+  /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
+  onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   onIdleReview?: () => void | Promise<void>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   logger: Logger
 }
 
@@ -112,16 +114,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       const eventGated =
         (body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)) ||
         (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(negotiated))
-      let projected = hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body)
-      if (!hasHostAgentProjectVcsV1(negotiated)) {
-        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
-      }
-      if (!hasHostAgentRemoteV1(negotiated)) {
-        projected = projectHostAgentEventWithoutRemoteV1(projected)
-      }
       const hubSent =
         hasHostAgentV1(negotiated) && !eventGated
-          ? input.sendEvent('hostAgent.event', projected)
+          ? input.sendEvent('hostAgent.event', body)
           : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
       return hubSent || peerSent
@@ -133,12 +128,17 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.getFlowBridge !== undefined ? { getFlowBridge: input.getFlowBridge } : {}),
     ...(input.hostBotId !== undefined ? { hostBotId: input.hostBotId } : {}),
     ...(input.listActiveScenarioBotIds !== undefined ? { listActiveScenarioBotIds: input.listActiveScenarioBotIds } : {}),
-    getCronBridge: () => cronRef,
+    getCronBridge: () => input.getFlowCronBridge?.() ?? cronRef,
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {
+      if (input.onFlowEventTrigger !== undefined) {
+        input.onFlowEventTrigger(event, scope)
+        return
+      }
       void cronRef?.triggerByEvent(event, scope)
     },
     ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),
+    ...(input.upsertFlow !== undefined ? { upsertFlow: input.upsertFlow } : {}),
     logger: input.logger,
   })
 

@@ -356,19 +356,12 @@ describe('MeshUiHub protocol feature gates & events', () => {
       remoteRepo: 'org/demo',
       scmBound: true,
     })
-    expect('vcsKind' in sentV2.body.event.board.projectOverviews[0]!).toBe(false)
-    expect('scmBound' in sentV2.body.event.board.projectOverviews[0]!).toBe(false)
-    expect('vcsKind' in sentV1.body.event.board.projectOverviews[0]!).toBe(false)
     expect(sentV2.body.event.board.activeTasks[0]).toMatchObject({
       runningSubagents: 2,
       runningBgTasks: 1,
       prDraft: false,
       autoMerge: true,
     })
-    expect('runningSubagents' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
-    expect('runningBgTasks' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
-    expect('prDraft' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
-    expect('autoMerge' in sentV1.body.event.board.activeTasks[0]!).toBe(false)
     expect(sentV1.body.event.board.activeTasks[0]).toMatchObject({
       chatId: 't-1',
       prNumber: 12,
@@ -586,12 +579,9 @@ describe('MeshUiHub protocol feature gates & events', () => {
     }
     expect(evtRemote.body.event.board.clusterDevices).toHaveLength(1)
     expect(evtRemote.body.event.board.activeTasks[0]).toMatchObject({ deviceId: 'dev-remote' })
-    expect('clusterDevices' in evtLegacy.body.event.board).toBe(false)
-    expect('deviceId' in evtLegacy.body.event.board.activeTasks[0]!).toBe(false)
-    expect('orchestrator' in evtLegacy.body.event.board.activeTasks[0]!).toBe(false)
-    expect('deviceId' in evtLegacy.body.event.board.pendingDecisions[0]!).toBe(false)
+    expect(evtLegacy.body.event.board.clusterDevices).toHaveLength(1)
 
-    // 2) hostAgent.get 与 hostAgent.subscribe RPC 响应降级
+    // 2) hostAgent.get 与 hostAgent.subscribe RPC 响应直通
     for (const [id, op] of [
       ['req-get', 'hostAgent.get'],
       ['req-sub', 'hostAgent.subscribe'],
@@ -603,7 +593,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
         body: { deviceId: 'dev-1', scope: { kind: 'device' } },
       })
       wsRemote.emit('message', payload, false)
-      wsLegacy.emit('message', payload, false)
     }
     await new Promise(resolve => setTimeout(resolve, 10))
 
@@ -612,15 +601,8 @@ describe('MeshUiHub protocol feature gates & events', () => {
         ok: boolean
         body: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[] } }
       }
-      const resLegacy = wsLegacy.sent.find(m => (m as { id?: string }).id === id) as {
-        ok: boolean
-        body: { board: { clusterDevices?: unknown[]; activeTasks: Record<string, unknown>[] } }
-      }
       expect(resRemote?.ok).toBe(true)
       expect(resRemote.body.board.clusterDevices).toHaveLength(1)
-      expect(resLegacy?.ok).toBe(true)
-      expect('clusterDevices' in resLegacy.body.board).toBe(false)
-      expect('deviceId' in resLegacy.body.board.activeTasks[0]!).toBe(false)
     }
     hub.close()
   })

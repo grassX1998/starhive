@@ -157,6 +157,43 @@ export async function executeBotFlowTool(
   if (flowId.length === 0) {
     return { ok: false, error: 'flowId is required' }
   }
-  const run = await ctx.engine.runFlowNow(ctx.botId, flowId)
-  return { ok: true, run }
+  const flow = ctx.store.getFlow(ctx.botId, flowId)
+  if (flow === undefined) {
+    return { ok: false, error: `未找到 Flow "${flowId}"` }
+  }
+  const requestedWait = args.wait === true
+  const hasLongRunningStep = flow.steps.some(
+    step => step.kind === 'dispatch_task' && step.awaitCompletion === true,
+  )
+  if (requestedWait && !hasLongRunningStep) {
+    const run = await ctx.engine.runFlowNow(ctx.botId, flowId, { forceNotify: false })
+    return { ok: true, async: false, run }
+  }
+
+  const started = ctx.engine.startFlowNow(ctx.botId, flowId, { forceNotify: true })
+  if (!started.accepted) {
+    return {
+      ok: false,
+      accepted: false,
+      async: true,
+      runId: started.run.runId,
+      flowId,
+      flowName: started.flowName,
+      status: started.run.status,
+      error: started.run.preflightReason ?? '并发上限冲突，跳过本次触发',
+    }
+  }
+  return {
+    ok: true,
+    accepted: true,
+    async: true,
+    ...(requestedWait && hasLongRunningStep ? { waitDowngraded: true } : {}),
+    runId: started.run.runId,
+    flowId,
+    flowName: started.flowName,
+    status: started.run.status,
+    startedAt: started.run.startedAt,
+    willNotifyOnComplete: started.willNotifyOnComplete,
+    message: `Flow「${started.flowName}」已在后台启动（runId=${started.run.runId}），完成后会自动唤醒汇报，请立即回复用户并结束本轮，禁止轮询 list_flow_runs。`,
+  }
 }

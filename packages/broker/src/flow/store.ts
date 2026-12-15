@@ -79,13 +79,16 @@ interface LegacyCronMigrationLedger {
 }
 
 export interface MigrateLegacyCronJobsOptions {
-  /** 同集群其他活跃 Scenario Bot ID 列表，用于检测同源 Flow 去重并防止双跑。 */
+  /** 可选自定义归属 Bot 解析器（默认优先 `job.botId`，否则回落 `bot:host:<selfDeviceId>`）。 */
+  resolveBotId?: (job: CronJob) => string
+  /** 同集群其他活跃 Scenario Bot ID 列表，用于检测 `bot:host` 侧同源 Flow 去重并防止双跑。 */
   otherActiveBotIds?: readonly string[]
 }
 
 export interface MigrateLegacyCronJobsResult {
   migratedCount: number
   flowIds: string[]
+  alreadyMigrated: boolean
   supersededFlowIds: string[]
   disabledLegacyJobIds: string[]
 }
@@ -433,10 +436,13 @@ export class ScenarioFlowStore {
         .map(l => l.trim())
         .filter(Boolean)
       const out: ScenarioFlowRunRecord[] = []
+      const seenRunIds = new Set<string>()
       for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
         const parsed = scenarioFlowRunRecordSchema.safeParse(JSON.parse(lines[i]!))
         if (!parsed.success) continue
         if (flowId !== undefined && parsed.data.flowId !== flowId) continue
+        if (seenRunIds.has(parsed.data.runId)) continue
+        seenRunIds.add(parsed.data.runId)
         out.push(parsed.data)
       }
       return out
@@ -482,19 +488,36 @@ export class ScenarioFlowStore {
   }
 
   /**
-   * 幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 中单机无归属的 CronJob 自动迁移为本机 `bot:host:<selfDeviceId>` 的 Flow：
-   * - 跳过显式归属其他 Bot（`job.botId !== undefined && job.botId !== hostBotId`）的任务，防止跨 Bot 克隆双跑；
-   * - 维护持久化迁移墓碑（`state/cron/migrated-to-flow.json`），已被迁移或删除的旧任务重启永不复活；
-   * - 迁移后自动停用源 `jobs.json` 中的旧记录（`enabled: false`），消除 `CronScheduler` 与 `ScenarioFlowEngine` 双跑；
-   * - 若其他活跃 Scenario Bot 已存在同源启用 Flow，自动将 `bot:host` 侧副本置为停用并标注 `pausedReason`。
+   * 一次性幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 迁移至对应 Bot 的 Unified Flow：
+   * - 若 `<brokerRoot>/state/cron/migrated-to-flow.json` 标记已存在，直接跳过（避免已删除 Flow 复活或重复迁移）；
+   * - 按 `options.resolveBotId(job) ?? job.botId ?? bot:host:<selfDeviceId>` 分发至目标 Bot；
+   * - 归属 `bot:host:<selfDeviceId>` 且与活跃 Scenario Bot 同源的副本自动停用并标注 `pausedReason`，同时停用源 `jobs.json` 记录防止双跑；
+   * - 迁移完成后落盘 `migrated-to-flow.json` 标记文件（同时记录 `migratedJobIds` 墓碑）。
    */
   async migrateLegacyCronJobs(
     selfDeviceId: string,
     options?: MigrateLegacyCronJobsOptions,
   ): Promise<MigrateLegacyCronJobsResult> {
-    const legacyPath = join(this.deps.brokerRoot, 'state', 'cron', 'jobs.json')
+    const cronDir = join(this.deps.brokerRoot, 'state', 'cron')
+    const markerPath = this.legacyMigrationLedgerPath()
+    if (existsSync(markerPath)) {
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        alreadyMigrated: true,
+        supersededFlowIds: [],
+        disabledLegacyJobIds: [],
+      }
+    }
+    const legacyPath = join(cronDir, 'jobs.json')
     if (!existsSync(legacyPath)) {
-      return { migratedCount: 0, flowIds: [], supersededFlowIds: [], disabledLegacyJobIds: [] }
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        alreadyMigrated: false,
+        supersededFlowIds: [],
+        disabledLegacyJobIds: [],
+      }
     }
     let parsedContainer: { jobs?: unknown[] } | unknown[]
     let rawJobs: unknown[] = []
@@ -508,42 +531,58 @@ export class ScenarioFlowStore {
         rawJobs = parsedContainer.jobs
       }
     } catch {
-      return { migratedCount: 0, flowIds: [], supersededFlowIds: [], disabledLegacyJobIds: [] }
-    }
-    if (rawJobs.length === 0) {
-      return { migratedCount: 0, flowIds: [], supersededFlowIds: [], disabledLegacyJobIds: [] }
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        alreadyMigrated: false,
+        supersededFlowIds: [],
+        disabledLegacyJobIds: [],
+      }
     }
 
     const hostBotId = hostBotIdForDevice(selfDeviceId)
-    const existing = this.readRawDefinitions(hostBotId)
-    const existingIds = new Set(existing.map(f => f.id))
-    const migratedJobIds = this.readMigratedCronJobIds()
     const otherActiveBotIds = options?.otherActiveBotIds ?? []
-
-    const additions: ScenarioFlow[] = []
-    const supersededFlowIds: string[] = []
+    const grouped = new Map<string, CronJob[]>()
+    const migratedJobIds = new Set<string>()
     const disabledLegacyJobIds: string[] = []
-    let ledgerChanged = false
     let jobsFileChanged = false
 
     const updatedRawJobs = rawJobs.map(raw => {
       const parsedJob = cronJobSchema.safeParse(raw)
       if (!parsedJob.success) return raw
       const job = parsedJob.data
-
-      // 显式归属其他 Bot 的 CronJob 绝不迁入 bot:host:<selfDeviceId>
-      if (job.botId !== undefined && job.botId !== hostBotId) {
-        return raw
+      const targetBotId = options?.resolveBotId?.(job) ?? job.botId ?? hostBotId
+      const bucket = grouped.get(targetBotId)
+      if (bucket !== undefined) bucket.push(job)
+      else grouped.set(targetBotId, [job])
+      migratedJobIds.add(job.id)
+      if (job.enabled) {
+        jobsFileChanged = true
+        disabledLegacyJobIds.push(job.id)
+        return {
+          ...job,
+          enabled: false,
+          pausedReason: 'migrated_to_unified_flow',
+          updatedAt: new Date(this.now()).toISOString(),
+        }
       }
+      return raw
+    })
 
-      const mapped = cronJobToScenarioFlow(job, hostBotId, selfDeviceId)
-      const alreadyInLedger = migratedJobIds.has(job.id)
-      const alreadyExists = existingIds.has(mapped.id)
-
-      if (!alreadyInLedger && !alreadyExists) {
-        const supersededBy = mapped.enabled
-          ? this.findSupersedingScenarioBot(mapped, job, otherActiveBotIds)
-          : undefined
+    const migratedFlowIds: string[] = []
+    const supersededFlowIds: string[] = []
+    const touchedBotIds: string[] = []
+    for (const [botId, jobs] of grouped.entries()) {
+      const existing = this.readRawDefinitions(botId)
+      const existingIds = new Set(existing.map(f => f.id))
+      const additions: ScenarioFlow[] = []
+      for (const job of jobs) {
+        const mapped = cronJobToScenarioFlow(job, botId, selfDeviceId)
+        if (existingIds.has(mapped.id)) continue
+        const supersededBy =
+          botId === hostBotId && mapped.enabled
+            ? this.findSupersedingScenarioBot(mapped, job, otherActiveBotIds)
+            : undefined
         const finalFlow: ScenarioFlow =
           supersededBy !== undefined
             ? {
@@ -556,32 +595,23 @@ export class ScenarioFlowStore {
         existingIds.add(finalFlow.id)
         additions.push(finalFlow)
       }
+      if (additions.length === 0) continue
+      await this.persistDefinitions(botId, [...existing, ...additions])
+      touchedBotIds.push(botId)
+      for (const f of additions) migratedFlowIds.push(f.id)
+    }
 
-      if (!alreadyInLedger) {
-        migratedJobIds.add(job.id)
-        ledgerChanged = true
-      }
-
-      if (job.enabled) {
-        jobsFileChanged = true
-        disabledLegacyJobIds.push(job.id)
-        const nowIso = new Date(this.now()).toISOString()
-        return {
-          ...job,
-          enabled: false,
-          pausedReason: 'migrated_to_unified_flow',
-          updatedAt: nowIso,
-        }
-      }
-      return raw
+    mkdirSync(cronDir, { recursive: true, mode: 0o700 })
+    atomicWriteJsonSync(markerPath, {
+      version: 1,
+      migratedAt: new Date(this.now()).toISOString(),
+      selfDeviceId,
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      botIds: touchedBotIds,
+      migratedJobIds: [...migratedJobIds].sort(),
+      updatedAt: this.now(),
     })
-
-    if (additions.length > 0) {
-      await this.persistDefinitions(hostBotId, [...existing, ...additions])
-    }
-    if (ledgerChanged) {
-      this.writeMigratedCronJobIds(migratedJobIds)
-    }
     if (jobsFileChanged) {
       const nextPayload = isArrayFormat
         ? updatedRawJobs
@@ -590,8 +620,9 @@ export class ScenarioFlowStore {
     }
 
     return {
-      migratedCount: additions.length,
-      flowIds: additions.map(f => f.id),
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      alreadyMigrated: false,
       supersededFlowIds,
       disabledLegacyJobIds,
     }

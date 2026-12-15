@@ -15,19 +15,21 @@ import {
   type HostAgentStreamEvent,
   type HostAgentSummary,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
 import { SessionReviewStore, resolveBotReviewSuggestion } from '../flow/reviewStore.js'
 import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
+import { syncReviewSuggestionsToProposalStore } from '../sessionReview/proposalSync.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
 import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import type { HostBotCollaborationBridge, HostFlowToolsBridge } from '../hostAgent/toolsShared.js'
-import { notifyTriggerArchived, notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
+import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import {
@@ -61,6 +63,11 @@ export interface BotDispatchTaskInput {
   allowSharedInplace?: boolean
   idempotencyKey?: string
   flowRunId?: string
+  deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
+  triggerOrigin?: TaskTriggerOrigin
+  /** 巡检类 Flow 任务完成后交由 CronScoutAutoRecycler 自动安全回收 Worktree。 */
+  autoRecycleWorktree?: boolean
+  cronActionMode?: 'proposal' | 'report_only' | 'task'
 }
 
 export interface BotManagerDeps {
@@ -197,20 +204,14 @@ export class BotManager {
 
   private delegationDeps(): BotDelegationDeps {
     return {
-      brokerRoot: this.deps.brokerRoot,
-      selfDeviceId: this.deps.selfDeviceId,
-      registry: this.deps.registry,
-      getPeerPool: this.deps.getPeerPool,
-      getOrCreateRuntime: id => this.getOrCreateRuntime(id),
-      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs),
-      now: this.now,
+      brokerRoot: this.deps.brokerRoot, selfDeviceId: this.deps.selfDeviceId, registry: this.deps.registry,
+      getPeerPool: this.deps.getPeerPool, getOrCreateRuntime: id => this.getOrCreateRuntime(id),
+      touchInteraction: (id, nowMs) => this.store.touchInteraction(id, nowMs), now: this.now,
     }
   }
 
   /** 构建供 Host Agent 与 Scenario Bot 共用的集群 Bot 查询与跨 Bot 需求转发桥接。 */
-  getCollaborationBridge(): HostBotCollaborationBridge {
-    return createBotCollaborationBridge(this.delegationDeps())
-  }
+  getCollaborationBridge(): HostBotCollaborationBridge { return createBotCollaborationBridge(this.delegationDeps()) }
 
   /** 构建指定 Bot（含内置 `bot:host:*` / `bot:scn_*` / `bot:starhive`）的 Unified Flow 工具桥接。 */
   getFlowBridgeForBot(botId: string): HostFlowToolsBridge | null {
@@ -218,13 +219,8 @@ export class BotManager {
     const bot = this.deps.registry.getBot(botId)
     if (bot === undefined || bot.archived === true) return null
     return createBotFlowToolsBridge({
-      selfBotId: bot.id,
-      selfBotKind: bot.kind,
-      selfDeviceId: this.deps.selfDeviceId,
-      registry: this.deps.registry,
-      flowStore: this.flowStore,
-      flowEngine: this.flowEngine,
-      getPeerPool: this.deps.getPeerPool,
+      selfBotId: bot.id, selfBotKind: bot.kind, selfDeviceId: this.deps.selfDeviceId,
+      registry: this.deps.registry, flowStore: this.flowStore, flowEngine: this.flowEngine, getPeerPool: this.deps.getPeerPool,
     })
   }
 
@@ -366,7 +362,7 @@ export class BotManager {
       }
     }
   }
-  async onTaskArchived(chatId: string): Promise<void> { const t = await this.resolveLocalEventTarget(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) notifyTriggerArchived(d.triggers, chatId) }
+  async onTaskArchived(chatId: string): Promise<void> { const t = await this.resolveLocalEventTarget(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskArchived(chatId) }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
   async dispatchBotRpc(
@@ -444,7 +440,10 @@ export class BotManager {
     if (action === 'flow.upsert') return { flow: await this.flowStore.upsertFlow(bot.id, scenarioFlowUpsertInputSchema.parse(payload.flow ?? payload)) }
     if (action === 'flow.toggle') return { flow: await this.flowStore.toggleFlow(bot.id, String(payload.flowId ?? ''), Boolean(payload.enabled)) }
     if (action === 'flow.delete') return { deleted: await this.flowStore.deleteFlow(bot.id, String(payload.flowId ?? '')) }
-    if (action === 'flow.runNow') return { run: await this.flowEngine.runFlowNow(bot.id, String(payload.flowId ?? '')) }
+    if (action === 'flow.runNow') {
+      const started = this.flowEngine.startFlowNow(bot.id, String(payload.flowId ?? ''), { forceNotify: true })
+      return { run: started.run, accepted: started.accepted }
+    }
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
@@ -462,7 +461,25 @@ export class BotManager {
       botId: bot.id, hostDeviceId: bot.hostDeviceId, entries, currentMemory,
       sinceSeq: prevSeq, existingFlowNames,
     })
-    return this.reviewStore.recordRun(bot.id, res.reviewedUpToSeq, res.suggestions, this.now().toISOString(), opts?.source ?? 'manual')
+    const nowIso = this.now().toISOString()
+    const recorded = this.reviewStore.recordRun(bot.id, res.reviewedUpToSeq, res.suggestions, nowIso, opts?.source ?? 'manual')
+    const deviceHost = this.deps.getDeviceHostAgent?.()
+    if (deviceHost !== undefined && deviceHost !== null && res.suggestions.length > 0) {
+      syncReviewSuggestionsToProposalStore(deviceHost.proposals, {
+        botId: bot.id,
+        botName: bot.name,
+        suggestions: res.suggestions,
+        nowIso,
+      })
+    }
+    return recorded
+  }
+
+  /** 供统一 ProposalStore 一键采纳 upsert_flow 提案时创建/启用 Scenario Flow。 */
+  async upsertFlowForProposal(botId: string | undefined, flow: Parameters<ScenarioFlowStore['upsertFlow']>[1]): Promise<unknown> {
+    if (this.flowStore === undefined) throw new BrokerRequestError('SERVICE_UNAVAILABLE', 'Scenario Flow 服务未就绪')
+    const targetBotId = botId ?? hostBotIdForDevice(this.deps.selfDeviceId)
+    return this.flowStore.upsertFlow(targetBotId, flow)
   }
 
   /** 供本机内置 Host Bot 空闲复盘回调调用（复用统一 SessionReviewStore）。 */
@@ -579,6 +596,8 @@ export class BotManager {
       ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
     }
     if (input.targetDeviceId === this.deps.selfDeviceId) {
       const bridge = this.deps.getLocalTaskBridge()
@@ -587,6 +606,7 @@ export class BotManager {
         const created = await bridge.createTask(common)
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
+          ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'proposal' } : {}),
         })
         return { chatId: created.chatId, ...(created.branch !== undefined ? { branch: created.branch } : {}), projectPath: input.projectPath, ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}) }
       } catch (error) {
@@ -618,16 +638,9 @@ export class BotManager {
 
   private async enrichLocalInplaceConflictError(error: unknown): Promise<unknown> {
     const msg = error instanceof Error ? error.message : String(error)
-    const match = INPLACE_CONFLICT_RE.exec(msg)
-    if (match === null) return error
-    const holderChatId = match[1]?.trim()
-    if (holderChatId === undefined || holderChatId.length === 0) return error
-    const holderMeta = await readChatMeta(this.deps.brokerRoot, holderChatId).catch(() => null)
-    const holderBotName = holderMeta?.orchestrator?.botName
-    if (holderBotName === undefined) return error
-    return new BrokerRequestError(
-      'CONFLICT',
-      `${msg}（当前由 Bot「${holderBotName}」占用写锁）`,
-    )
+    const holderChatId = INPLACE_CONFLICT_RE.exec(msg)?.[1]?.trim()
+    if (!holderChatId) return error
+    const holderBotName = (await readChatMeta(this.deps.brokerRoot, holderChatId).catch(() => null))?.orchestrator?.botName
+    return holderBotName !== undefined ? new BrokerRequestError('CONFLICT', `${msg}（当前由 Bot「${holderBotName}」占用写锁）`) : error
   }
 }

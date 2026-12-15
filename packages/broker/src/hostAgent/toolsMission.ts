@@ -11,9 +11,6 @@ import {
 import { asNumber, asString, type HostToolsBackend } from './toolsShared.js'
 import type { HostToolDefinition } from './types.js'
 
-const STAGE_SCHEMA_DESC =
-  '阶段数组（支持串行与并行扇出/扇入 DAG）：[{id, title, prompt, projectPath, dependsOn?: string[], advanceOn?: "pr_merged"|"completed", deliveryOverride?: {autoMerge?, requireCiPass?, maxCiFixRounds?, maxConflictRounds?, mergeMethod?, highRiskPaths?}, baseRef?, branch?, engine?, model?, workspaceMode?, deviceId?}]'
-
 export function buildMissionControlTools(backend: HostToolsBackend): HostToolDefinition[] {
   const bridge = backend.missions
   if (bridge === undefined) return []
@@ -22,23 +19,27 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
     {
       name: 'create_mission',
       description:
-        '创建多阶段确定性 Mission（由 Broker MissionRunner 0-Token 自动推进 DAG 阶段至结束，支持 PR 合并/任务完成推进、自动注入上游产出与失败熔断暂停）。',
+        '创建多阶段确定性 Mission（由 Broker MissionRunner 0-Token 自动推进 DAG、注入上游产出并支持失败熔断暂停）。',
       inputSchema: {
         type: 'object',
         required: ['goal', 'stages'],
         properties: {
           goal: { type: 'string', description: '长程编排总体目标' },
-          title: { type: 'string', description: '可选短标题（默认取 goal 前 80 字）' },
-          projectPath: { type: 'string', description: '主项目路径（默认取首个阶段 projectPath）' },
+          title: { type: 'string', description: '短标题（默认取 goal 前 80 字）' },
+          projectPath: { type: 'string', description: '主项目路径（默认取首阶段 projectPath）' },
           stages: {
             type: 'array',
-            description: STAGE_SCHEMA_DESC,
+            description: 'DAG 阶段数组（支持串行与并行扇出/扇入）',
             items: {
               type: 'object',
               required: ['id', 'title', 'prompt', 'projectPath'],
               properties: {
                 id: { type: 'string' },
                 title: { type: 'string' },
+                description: {
+                  type: 'string',
+                  description: '简洁的一句话阶段目标说明（≤300字，建议填写，用于推进图节点直接展示）',
+                },
                 prompt: { type: 'string' },
                 projectPath: { type: 'string' },
                 dependsOn: { type: 'array', items: { type: 'string' } },
@@ -55,7 +56,8 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
           },
           deliveryOverride: {
             type: 'object',
-            description: 'Mission 级默认 PR 交付策略覆盖（单阶段可覆盖）',
+            description:
+              '默认 PR 交付策略覆盖 {autoMerge?, requireCiPass?, maxCiFixRounds?, maxConflictRounds?, mergeMethod?, highRiskPaths?}（单阶段可覆盖）',
           },
           maxStageFailures: {
             type: 'number',
@@ -63,11 +65,11 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
           },
           budget: {
             type: 'object',
-            description: '可选预算护栏 {maxChildTasks?, autoAdvanceEnabled?, expiresAt?}',
+            description: '预算护栏 {maxChildTasks?, autoAdvanceEnabled?, expiresAt?}',
           },
           autoStart: {
             type: 'boolean',
-            description: '创建后是否立即启动并派发入口阶段（默认 true）',
+            description: '创建后是否立即启动（默认 true）',
           },
         },
         additionalProperties: false,
@@ -183,8 +185,7 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
     },
     {
       name: 'control_mission',
-      description:
-        '控制多阶段 Mission：start（启动）、pause（暂停）、resume（恢复/从失败阶段续跑）、cancel（取消）、skip_stage（跳过指定阶段）。',
+      description: '控制 Mission 生命周期（resume 可从失败阶段续跑，skip_stage 需传 stageId）。',
       inputSchema: {
         type: 'object',
         required: ['chatId', 'action'],
@@ -193,13 +194,13 @@ export function buildMissionControlTools(backend: HostToolsBackend): HostToolDef
           action: {
             type: 'string',
             enum: [...MISSION_CONTROL_ACTIONS],
-            description: '控制动作：start | pause | resume | cancel | skip_stage',
+            description: '控制动作',
           },
-          reason: { type: 'string', description: '暂停/取消/跳过原因说明' },
-          stageId: { type: 'string', description: 'action=skip_stage 时必填：目标阶段 ID' },
+          reason: { type: 'string', description: '暂停/取消/跳过原因' },
+          stageId: { type: 'string', description: 'skip_stage 目标阶段 ID' },
           retryFailedStages: {
             type: 'boolean',
-            description: 'action=resume 时是否同时重置失败阶段并从失败阶段续跑（默认 true）',
+            description: 'resume 时重置并续跑失败阶段（默认 true）',
           },
         },
         additionalProperties: false,

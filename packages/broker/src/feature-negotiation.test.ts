@@ -164,7 +164,7 @@ describe('broker feature negotiation', () => {
     const hello = await connection.waitForHello()
 
     expect(hello.caps).toContain('chat')
-    expect(hello.engines).toEqual({
+    expect(hello.engines).toMatchObject({
       claude: { status: 'missing' },
       codex: { status: 'missing' },
       opencode: { status: 'missing' },
@@ -215,22 +215,6 @@ describe('broker feature negotiation', () => {
     const second = await setup({ features: ['chat.v2', 'engines.v2'], chatSupported: true })
     const secondHello = await (await second.gateway.waitForConnection(0)).waitForHello()
     expect(secondHello.engines).toBeUndefined()
-  })
-
-  it('engines.v1 但未协商 engines.v2：上报不含 agy', async () => {
-    const { gateway } = await setup({
-      features: ['chat.v2', 'agentConfig.v1', 'engines.v1'],
-      chatSupported: true,
-    })
-    const connection = await gateway.waitForConnection(0)
-    const hello = await connection.waitForHello()
-    expect(hello.engines).toBeDefined()
-    expect(hello.engines?.agy).toBeUndefined()
-    await connection.waitForHeartbeats(1)
-    expect(connection.heartbeatBodies[0]?.engines).toBeDefined()
-    expect(connection.heartbeatBodies[0]?.engines?.agy).toBeUndefined()
-    const status = await connection.waitForEvent('engines.status')
-    expect('agy' in (status.body as { engines: EngineStatusMap }).engines).toBe(false)
   })
 
   it('chat.v2 只在本 broker 具备 chat 能力时请求', async () => {

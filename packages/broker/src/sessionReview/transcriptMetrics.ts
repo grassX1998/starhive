@@ -14,9 +14,6 @@ export const CORRECTION_RE =
 export const USELESS_EVENT_REPLY_RE =
   /(?:无需操作|暂无需要处理|已收到|无需进一步|no action needed|nothing to do|all good|acknowledged)/i
 
-const DETERMINISTIC_SPAN_SUMMARY_RE =
-  /^(?:用户诉求\/决策：|执行与结论：|关键事件：|seq \d+-\d+ 已归档)/m
-
 const DECISION_NAG_SOURCE_RE = /(?:decision|confirm|approval|question)/i
 const DECISION_NAG_TEXT_RE =
   /(?:待决策|待确认|等待确认|等待审批|仍等待|尚未确认|再次提醒|请尽快确认|decision_needed|awaiting_confirmation|pending.*decision|still waiting.*confirm)/i
@@ -92,8 +89,7 @@ export function summarizeCompressionSpans(rawJson: string): {
       if (endSeq - startSeq + 1 <= DCP_MICRO_SPAN_MAX_SEQ) {
         micro += 1
       }
-      const summary = typeof rec.summary === 'string' ? rec.summary : ''
-      if (rec.source === 'deterministic' || DETERMINISTIC_SPAN_SUMMARY_RE.test(summary)) {
+      if (rec.source === 'deterministic') {
         deterministicFallback += 1
       }
     }
@@ -132,7 +128,6 @@ export function summarizeHostTranscriptEntries(
       lastTaskErrorEvent = null
       metrics.userTurnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       if (CORRECTION_RE.test(text)) {
         metrics.correctionCount += 1
         if (snippets.length < 3) {
@@ -142,7 +137,6 @@ export function summarizeHostTranscriptEntries(
     } else if (kind === 'assistant') {
       metrics.turnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       const toolCalls = Array.isArray(entry.toolCalls)
         ? (entry.toolCalls as Array<Record<string, unknown>>)
         : []
@@ -303,7 +297,6 @@ export function summarizeChatEventsJsonl(
           }
         }
       }
-      metrics.redactedCount += countRedactedMarkers(text)
     } else if (type === 'turn_state') {
       if (ev.state === 'idle') {
         metrics.turnCount += 1
@@ -457,6 +450,19 @@ export function summarizeChatSnapshotJson(
       } else if (role === 'assistant') {
         metrics.turnCount += 1
       }
+    }
+  }
+
+  if (Array.isArray(snap.runningTools)) {
+    for (const item of snap.runningTools) {
+      if (item === null || typeof item !== 'object') continue
+      const tool = item as Record<string, unknown>
+      const text =
+        typeof tool.output === 'string'
+          ? tool.output
+          : typeof tool.input === 'string'
+            ? tool.input
+            : ''
       const redactions = countRedactedMarkers(text)
       if (redactions > 0) {
         metrics.redactedCount += redactions

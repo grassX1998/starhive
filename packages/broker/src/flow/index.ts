@@ -32,8 +32,15 @@ export {
   type ExternalCommentActor,
   type ExternalInputTrustRequest,
   type ExternalTrustEvaluation,
+  type FlowTriggerPayload,
   type FlowTrustContext,
 } from './trustGuard.js'
+export {
+  GitHubIssuePoller,
+  type GitHubIssuePollFlowResult,
+  type GitHubIssuePollerDeps,
+  type IssueFlowCursor,
+} from './githubIssuePoller.js'
 export {
   BOT_FLOW_TOOL_NAMES,
   executeBotFlowTool,
@@ -42,14 +49,22 @@ export {
   type FlowDraftCardPayload,
 } from './botFlowTools.js'
 export {
+  CRON_COMPAT_WINDOW_NOTE,
+  createFlowCronCompatBridge,
+  flowRunToLegacyCronRun,
+  flowToLegacyCronJob,
+  type CreateFlowCronCompatBridgeInput,
+} from './cronCompatBridge.js'
+export {
   ScenarioFlowEngine,
-  UnifiedFlowEngine,
   type FlowDispatchTaskInput,
+  type FlowExecutionOptions,
   type FlowRunTriggerContext,
   type FlowStepProposal,
   type FlowSynthesizeResult,
   type FlowTaskCompletionResult,
   type ScenarioFlowEngineDeps,
+  type StartFlowRunResult,
 } from './engine.js'
 export {
   reviewSessionTranscript,

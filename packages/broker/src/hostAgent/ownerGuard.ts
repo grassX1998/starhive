@@ -20,11 +20,12 @@ export interface OwnerGuardDeps {
 }
 
 /**
- * Owner Binding 防双端重复唤醒与防双端归档守卫：
+ * Owner Binding 防双端重复唤醒与高危后台变更守卫：
  * - 远端发起并主控的任务（meta.orchestrator.deviceId !== selfDeviceId）在 Owner 在线或离线宽限期内，
  *   目标节点本地 Host 仅静默更新状态板、不自动触发 LLM event Turn，消除双端双倍 Token 与冲突指令；
  * - Owner 离线超过宽限期或被吊销时，仅对高优先级阻塞事件自动降级接管提醒；
- * - 后台 event Turn 严禁非 Owner 节点自动归档外部主控任务。
+ * - 后台 event Turn 严禁非 Owner 节点对外部主控任务执行高危自动变更（如本地自动合并、强制归档）；
+ *   对满足 force=false 合并门禁的幂等安全归档不作阻断。
  */
 export class HostOwnerGuard {
   private readonly ownerLastSeenAt = new Map<string, number>()
@@ -74,7 +75,7 @@ export class HostOwnerGuard {
   }
 
   /**
-   * 校验归档是否允许执行：后台 event Turn 禁止非 Owner 节点自动回收外部总控任务。
+   * 校验高危后台自动变更是否允许执行：后台 event Turn 禁止非 Owner 节点对外部总控任务执行自动本地合并或强制归档。
    */
   checkArchiveOwnership(
     meta: Pick<ChatMeta, 'orchestrator'>,

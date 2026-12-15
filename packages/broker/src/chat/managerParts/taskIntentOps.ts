@@ -1,0 +1,165 @@
+import { randomUUID } from 'node:crypto'
+
+import {
+  resolveEffectiveDeliveryPolicy,
+  taskSetIntentBodySchema,
+  type TaskIntent,
+  type TaskSetIntentResponse,
+} from '@starhive/protocol'
+
+import { ChatOpError } from '../errors.js'
+import { patchChatMeta, readChatMeta } from '../log.js'
+import type { ChatManagerOpsContext } from './types.js'
+
+function describeEffectiveDeliveryMode(mode: TaskSetIntentResponse['effectiveDeliveryMode']): string {
+  switch (mode) {
+    case 'autopilot':
+      return 'autopilot（完成开发与本地验证后，可直接 commit 并执行 starhive-task push 与 starhive-task pr create 自动托管交付）'
+    case 'prompt':
+      return 'prompt（完成开发与本地验证后，请先使用原生问题卡向用户确认交付方式，再执行 push 与 pr create）'
+    case 'manual':
+      return 'manual（完成本地开发、提交与验证后仅汇报结果，不主动 push 或创建 PR）'
+    case 'none':
+      return 'none（当前工作区无远端 PR 交付流程，完成本地任务与验证后直接汇报即可）'
+  }
+}
+
+function buildIntentTransitionText(args: {
+  previousIntent: TaskIntent
+  nextIntent: TaskIntent
+  effectiveDeliveryMode: TaskSetIntentResponse['effectiveDeliveryMode']
+  userMessage?: string
+}): string {
+  const { previousIntent, nextIntent, effectiveDeliveryMode, userMessage } = args
+  const trimmedMsg = userMessage?.trim() ?? ''
+  if (previousIntent === nextIntent) {
+    return trimmedMsg
+  }
+
+  let notice: string
+  if (nextIntent === 'execute') {
+    notice =
+      `[Starhive 任务意图热切换：${previousIntent} → execute] 任务已切换为执行阶段（无需重启会话）。` +
+      `当前实时生效的交付策略：${describeEffectiveDeliveryMode(effectiveDeliveryMode)}。`
+  } else if (nextIntent === 'plan') {
+    notice =
+      `[Starhive 任务意图热切换：${previousIntent} → plan] 任务已切换为方案设计阶段，` +
+      `有效交付策略已暂挂为 manual（允许编写计划文档，禁止直接创建 PR）。`
+  } else {
+    notice =
+      `[Starhive 任务意图热切换：${previousIntent} → explore] 任务已切换为只读调研阶段，` +
+      `工作区已标记只读并禁止执行 push 或创建 PR。`
+  }
+
+  if (trimmedMsg.length > 0) {
+    return `${notice}\n\n${trimmedMsg}`
+  }
+  if (nextIntent === 'execute') {
+    return `${notice}\n\n请基于已确认方案开始实施并完成本地验证。`
+  }
+  return notice
+}
+
+export async function handleTaskSetIntentOp(
+  ctx: ChatManagerOpsContext,
+  body: unknown,
+): Promise<TaskSetIntentResponse> {
+  if (!ctx.tasksAllowed()) {
+    throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.setIntent 需要协商 tasks.v1')
+  }
+  const parsed = taskSetIntentBodySchema.safeParse(body)
+  if (!parsed.success) {
+    throw new ChatOpError('BAD_REQUEST', 'invalid task.setIntent body')
+  }
+  const input = parsed.data
+  const meta = await readChatMeta(ctx.root, input.chatId)
+  if (meta === null) {
+    throw new ChatOpError('NOT_FOUND', `对话不存在：${input.chatId}`)
+  }
+  if (meta.kind !== 'task') {
+    throw new ChatOpError('BAD_REQUEST', '仅 Task 会话支持切换任务意图阶段')
+  }
+  if (meta.archived === true || meta.closedAt !== undefined) {
+    throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 不可切换意图阶段')
+  }
+
+  const previousIntent: TaskIntent = meta.taskIntent ?? 'execute'
+  const nextIntent: TaskIntent = input.taskIntent
+
+  // 同步更新 meta.taskIntent 与 workspace.readonly（explore 自动只读，切出 explore 自动解除只读）
+  const nextWorkspace =
+    meta.workspace !== undefined
+      ? nextIntent === 'explore'
+        ? { ...meta.workspace, readonly: true }
+        : (() => {
+            const { readonly: _removed, ...rest } = meta.workspace
+            return rest
+          })()
+      : undefined
+
+  await patchChatMeta(ctx.root, input.chatId, {
+    taskIntent: nextIntent,
+    ...(nextWorkspace !== undefined ? { workspace: nextWorkspace } : {}),
+    updatedAt: ctx.now().toISOString(),
+  })
+  ctx.listSummaryCache.delete(input.chatId)
+  ctx.notifyChatsChanged()
+
+  // 实时按 Task > Project > Node > Global 重算有效交付策略
+  let effectiveDeliveryMode: TaskSetIntentResponse['effectiveDeliveryMode']
+  if (
+    nextIntent === 'explore' ||
+    meta.worktree === undefined ||
+    meta.workspace?.vcsKind === 'git-local'
+  ) {
+    effectiveDeliveryMode = 'none'
+  } else if (nextIntent === 'plan') {
+    effectiveDeliveryMode = 'manual'
+  } else {
+    const projectPath = meta.projectPath ?? meta.cwd
+    const [projectDefaults, nodeDefaults] = await Promise.all([
+      ctx.getProjectTaskDefaults?.(projectPath).then(d => d?.deliveryDefaults).catch(() => undefined) ??
+        Promise.resolve(undefined),
+      ctx.getNodeDeliveryDefaults?.().catch(() => undefined) ?? Promise.resolve(undefined),
+    ])
+    effectiveDeliveryMode = resolveEffectiveDeliveryPolicy(
+      projectDefaults,
+      meta.deliveryOverride,
+      nodeDefaults,
+    ).mode
+  }
+
+  const transitionText = buildIntentTransitionText({
+    previousIntent,
+    nextIntent,
+    effectiveDeliveryMode,
+    ...(input.message !== undefined ? { userMessage: input.message } : {}),
+  })
+
+  let notified = false
+  if (transitionText.length > 0) {
+    await ctx.ensureHost(input.chatId)
+    const runtime = ctx.runtimeFor(input.chatId)
+    if (input.delivery === 'interrupt') {
+      await ctx.requestHost(runtime, 'interrupt', { chatId: input.chatId }).catch(() => undefined)
+    }
+    await ctx.requestHost(runtime, 'send', {
+      chatId: input.chatId,
+      clientMessageId: `intent-${randomUUID().slice(0, 12)}`,
+      input: { kind: 'prompt', text: transitionText },
+      ...(input.delivery === 'steer' || input.delivery === 'queue'
+        ? { delivery: input.delivery }
+        : {}),
+      clientProto: 3,
+    })
+    notified = true
+  }
+
+  return {
+    chatId: input.chatId,
+    previousIntent,
+    taskIntent: nextIntent,
+    effectiveDeliveryMode,
+    ...(notified ? { notified: true } : {}),
+  }
+}
