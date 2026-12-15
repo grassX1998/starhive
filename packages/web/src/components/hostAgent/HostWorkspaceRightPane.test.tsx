@@ -782,4 +782,66 @@ describe('HostWorkspaceRightPane', () => {
     expect(onArchiveTask).toHaveBeenCalledTimes(1)
     expect(onArchiveTask).toHaveBeenCalledWith('t-m2', proj)
   })
+
+  it('在最近自动回收列表与已归档任务预览页点击「恢复继续对话」调用 task.reopen 并刷新状态板', async () => {
+    const reopenTask = vi.fn(async () => ({
+      reopened: true as const,
+      chatId: 't-arch-plan',
+      recyclePolicy: 'manual' as const,
+    }))
+    const conn = { reopenTask } as unknown as Parameters<typeof HostWorkspaceRightPane>[0]['connection']
+    const onToast = vi.fn()
+    const session = makeSession()
+    session.board = {
+      generatedAt: '2026-12-15T00:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      recentAutoArchived: [
+        {
+          chatId: 't-arch-plan',
+          title: '已归档方案设计',
+          projectPath: '/repo/demo',
+          archivedAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+          summary: '方案设计完成',
+          taskIntent: 'plan',
+        },
+      ],
+    }
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="demo"
+        deviceId="dev-1"
+        scope={{ kind: 'device' }}
+        connection={conn}
+        ready
+        session={session}
+        sideTab="control"
+        canvasTab="task:t-arch-plan"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={vi.fn()}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={onToast}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('host-canvas-task-reopen-btn'))
+    await waitFor(() => {
+      expect(reopenTask).toHaveBeenCalledWith('dev-1', {
+        chatId: 't-arch-plan',
+        recyclePolicy: 'manual',
+      })
+      expect(session.reloadAll).toHaveBeenCalledTimes(1)
+      expect(onToast).toHaveBeenCalledWith('已恢复任务「已归档方案设计」，可继续对话')
+    })
+  })
 })

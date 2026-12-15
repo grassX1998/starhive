@@ -324,6 +324,13 @@ export function SidebarTaskQueue({
                 <span className="tq-pill wait">子任务待处理</span>
               ) : item.bucket === 'attention' && item.attentionKind === 'ci_failed' ? (
                 <span className="prj-task-pill failed">CI✕</span>
+              ) : item.bucket === 'review' ? (
+                <span
+                  className="tq-pill review"
+                  data-testid={`sidebar-review-badge-${chat.chatId}`}
+                >
+                  {chat.taskIntent === 'plan' ? '方案待拍板' : '调研待确认'}
+                </span>
               ) : item.merged ? (
                 <span className="prj-task-pill merged">{TASK_CI_UI.sidebarRecyclable}</span>
               ) : (
@@ -354,7 +361,9 @@ export function SidebarTaskQueue({
                 item.completedMission ? `验收并归档 ${chatLabel}` : `归档任务 ${chatLabel}`
               }
               data-testid={
-                item.completedMission ? `sidebar-mission-accept-${chat.chatId}` : undefined
+                item.completedMission
+                  ? `sidebar-mission-accept-${chat.chatId}`
+                  : `sidebar-archive-${chat.chatId}`
               }
               onClick={event => {
                 event.stopPropagation()
@@ -452,7 +461,11 @@ export function SidebarTaskQueue({
           </div>
         ) : (
           queue.sections.map(section => (
-            <div key={section.bucket} className={`tq-sec ${section.bucket}`}>
+            <div
+              key={section.bucket}
+              className={`tq-sec ${section.bucket}`}
+              data-testid={`sidebar-tq-section-${section.bucket}`}
+            >
               <div className="tq-grp">
                 <span className={`tq-gdot ${section.bucket}`} aria-hidden="true" />
                 <span>{section.label}</span>

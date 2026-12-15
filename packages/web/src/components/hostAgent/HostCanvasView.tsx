@@ -81,6 +81,8 @@ export interface HostCanvasViewProps {
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
+  reopeningArchivedChatId?: string | null
   onToast?: (message: string) => void
   onApproveProposal: (
     proposalId: string,
@@ -162,6 +164,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       const conf = (props.confirmations ?? []).find(
         c => c.taskRef.chatId === chatId && c.state !== 'resolved',
       )
+      const isArchivedTask = archivedItem !== undefined && props.tasks.every(t => t.chatId !== chatId)
       return (
         <HostCanvasTaskPreview
           deviceId={props.deviceId}
@@ -171,6 +174,11 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           deviceOnline={props.deviceOnline}
           task={task}
           {...(liveSummary !== undefined ? { liveSummary } : {})}
+          archived={isArchivedTask || liveSummary?.archived === true}
+          reopening={props.reopeningArchivedChatId === chatId}
+          {...(archivedItem !== undefined && props.onReopenArchivedTask !== undefined
+            ? { onReopenTask: () => props.onReopenArchivedTask?.(archivedItem) }
+            : {})}
           decisions={taskDecisions}
           confirmation={conf}
           disabled={props.disabled}

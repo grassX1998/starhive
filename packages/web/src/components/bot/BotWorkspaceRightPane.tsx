@@ -82,6 +82,8 @@ export interface BotWorkspaceRightPaneProps {
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onInspectTask?: (chatId: string) => void
   onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
+  onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
+  reopeningArchivedChatId?: string | null
   onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
@@ -260,6 +262,8 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                 {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
                 {...(props.onInspectArchivedTask !== undefined ? { onInspectArchivedTask: props.onInspectArchivedTask } : {})}
+                {...(props.onReopenArchivedTask !== undefined ? { onReopenArchivedTask: props.onReopenArchivedTask } : {})}
+                {...(props.reopeningArchivedChatId !== undefined ? { reopeningArchivedChatId: props.reopeningArchivedChatId } : {})}
                 {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
                 {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
                 {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
