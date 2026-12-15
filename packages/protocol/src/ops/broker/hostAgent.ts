@@ -2,6 +2,20 @@ import type { z } from 'zod'
 
 import { ackBodySchema } from '../../brokerBodies.js'
 import {
+  hostAgentMemoryClearScopeBodySchema,
+  hostAgentMemoryClearScopeResponseSchema,
+  hostAgentMemoryDeleteTopicBodySchema,
+  hostAgentMemoryDeleteTopicResponseSchema,
+  hostAgentMemoryInspectBodySchema,
+  hostAgentMemoryInspectResponseSchema,
+  hostAgentMemoryReadTopicBodySchema,
+  hostAgentMemoryReadTopicResponseSchema,
+  type HostAgentMemoryClearScopeResponse,
+  type HostAgentMemoryDeleteTopicResponse,
+  type HostAgentMemoryInspectResponse,
+  type HostAgentMemoryReadTopicResponse,
+} from '../../memory.js'
+import {
   hostAgentAbortBodySchema,
   hostAgentRetryBodySchema,
   hostAgentRetryResponseSchema,
@@ -56,6 +70,10 @@ import {
   hostAgentSendResponseSchema,
   hostAgentSubscribeBodySchema,
   hostAgentSubscribeResponseSchema,
+  hostAgentTriggersCancelBodySchema,
+  hostAgentTriggersCancelResponseSchema,
+  hostAgentTriggersListBodySchema,
+  hostAgentTriggersListResponseSchema,
   hostAgentUnsubscribeBodySchema,
   type HostAgentCompressResponse,
   type HostAgentConfigureResponse,
@@ -82,6 +100,8 @@ import {
   type HostAgentRetryResponse,
   type HostAgentSendResponse,
   type HostAgentSubscribeResponse,
+  type HostAgentTriggersCancelResponse,
+  type HostAgentTriggersListResponse,
 } from '../../hostAgent.js'
 
 type AckBody = z.infer<typeof ackBodySchema>
@@ -154,6 +174,30 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.cron.runNow': ReqDef<
     z.infer<typeof hostAgentCronRunNowBodySchema>,
     HostAgentCronRunNowResponse
+  >
+  readonly 'hostAgent.triggers.list': ReqDef<
+    z.infer<typeof hostAgentTriggersListBodySchema>,
+    HostAgentTriggersListResponse
+  >
+  readonly 'hostAgent.triggers.cancel': ReqDef<
+    z.infer<typeof hostAgentTriggersCancelBodySchema>,
+    HostAgentTriggersCancelResponse
+  >
+  readonly 'hostAgent.memory.inspect': ReqDef<
+    z.infer<typeof hostAgentMemoryInspectBodySchema>,
+    HostAgentMemoryInspectResponse
+  >
+  readonly 'hostAgent.memory.readTopic': ReqDef<
+    z.infer<typeof hostAgentMemoryReadTopicBodySchema>,
+    HostAgentMemoryReadTopicResponse
+  >
+  readonly 'hostAgent.memory.deleteTopic': ReqDef<
+    z.infer<typeof hostAgentMemoryDeleteTopicBodySchema>,
+    HostAgentMemoryDeleteTopicResponse
+  >
+  readonly 'hostAgent.memory.clearScope': ReqDef<
+    z.infer<typeof hostAgentMemoryClearScopeBodySchema>,
+    HostAgentMemoryClearScopeResponse
   >
   readonly 'hostAgent.queueEdit': ReqDef<
     z.infer<typeof hostAgentQueueEditBodySchema>,
@@ -317,6 +361,42 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentCronRunNowBodySchema,
     response: hostAgentCronRunNowResponseSchema,
+  },
+  'hostAgent.triggers.list': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentTriggersListBodySchema,
+    response: hostAgentTriggersListResponseSchema,
+  },
+  'hostAgent.triggers.cancel': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentTriggersCancelBodySchema,
+    response: hostAgentTriggersCancelResponseSchema,
+  },
+  'hostAgent.memory.inspect': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentMemoryInspectBodySchema,
+    response: hostAgentMemoryInspectResponseSchema,
+  },
+  'hostAgent.memory.readTopic': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentMemoryReadTopicBodySchema,
+    response: hostAgentMemoryReadTopicResponseSchema,
+  },
+  'hostAgent.memory.deleteTopic': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentMemoryDeleteTopicBodySchema,
+    response: hostAgentMemoryDeleteTopicResponseSchema,
+  },
+  'hostAgent.memory.clearScope': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: hostAgentMemoryClearScopeBodySchema,
+    response: hostAgentMemoryClearScopeResponseSchema,
   },
   'hostAgent.queueEdit': {
     kind: 'req',

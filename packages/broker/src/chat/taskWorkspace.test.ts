@@ -31,7 +31,8 @@ import {
   saveCopyBaseManifest,
 } from './storage/copyWorkspace.js'
 import { computeDirFingerprint } from './storage/nonGitSnapshot.js'
-import { readChatMeta } from './storage/meta-store.js'
+import { readChatMeta, patchChatMeta } from './storage/meta-store.js'
+import { checkInplaceWriteConflict } from './storage/workspaceLease.js'
 import { StubEngineAdapter } from './stub-adapter.js'
 
 const execFileAsync = promisify(execFile)
@@ -474,4 +475,96 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
     },
     20_000,
   )
+
+  it('plan 与 explore 在非 Git 与显式 inplace 下统一持有共享读锁且默认 manual 回收，不阻塞并行任务', async () => {
+    const brokerRoot = await makeDir('sh-broker-readonly-')
+    const wtRoot = await makeDir('sh-wt-readonly-')
+    const dir = await makeDir('sh-nongit-readonly-')
+    await writeFile(join(dir, 'README.md'), 'hello\n')
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      const planAuto = (await h.chat.dispatch('task.create', {
+        opId: 'op-plan-auto',
+        projectPath: dir,
+        engine: 'claude',
+        taskIntent: 'plan',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(planAuto.workspace?.mode).toBe('inplace')
+      expect(planAuto.workspace?.readonly).toBe(true)
+      expect((await readChatMeta(brokerRoot, planAuto.chatId))?.recyclePolicy).toBe('manual')
+
+      const planExplicit = (await h.chat.dispatch('task.create', {
+        opId: 'op-plan-explicit',
+        projectPath: dir,
+        engine: 'claude',
+        taskIntent: 'plan',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(planExplicit.workspace?.mode).toBe('inplace')
+      expect(planExplicit.workspace?.readonly).toBe(true)
+
+      const exploreTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-explore-inplace',
+        projectPath: dir,
+        engine: 'claude',
+        taskIntent: 'explore',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(exploreTask.workspace?.mode).toBe('inplace')
+      expect(exploreTask.workspace?.readonly).toBe(true)
+      expect((await readChatMeta(brokerRoot, exploreTask.chatId))?.recyclePolicy).toBe('manual')
+
+      // 三个只读共享锁均不产生写锁冲突，且不阻塞后续写任务
+      expect(await checkInplaceWriteConflict(brokerRoot, dir)).toEqual([])
+      const writeTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-write-inplace',
+        projectPath: dir,
+        engine: 'claude',
+        taskIntent: 'execute',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(writeTask.workspace?.mode).toBe('inplace')
+      expect(writeTask.workspace?.readonly).toBeUndefined()
+      expect((await checkInplaceWriteConflict(brokerRoot, dir)).map(c => c.chatId)).toEqual([
+        writeTask.chatId,
+      ])
+
+      // 模拟本地未归档 copy 子任务存在未回写改动，非强制归档父 inplace 任务必须阻断（CONFLICT）
+      const subCopy = (await h.chat.dispatch('task.create', {
+        opId: 'op-sub-copy-block',
+        projectPath: dir,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      await writeFile(join(subCopy.workspace!.rootPath, 'dirty.txt'), 'unapplied\n')
+      await patchChatMeta(brokerRoot, planAuto.chatId, {
+        subtasks: [
+          {
+            linkId: 'lnk-ng-2',
+            target: { nodeId: 'local', chatId: subCopy.chatId, projectPath: dir },
+            relation: 'subtask',
+            goal: '未回写子任务',
+            idempotencyKey: 'idem-ng-2',
+            createdAt: new Date().toISOString(),
+            snapshot: { archived: false, updatedAt: new Date().toISOString() },
+          },
+        ],
+      })
+      await expect(
+        h.chat.dispatch('task.archive', {
+          chatId: planAuto.chatId,
+          force: false,
+          clientProto: 3,
+        }),
+      ).rejects.toThrow(/关联子任务归档失败或存在未合并改动/)
+      expect((await readChatMeta(brokerRoot, planAuto.chatId))?.archived).not.toBe(true)
+    } finally {
+      await h.cleanup()
+    }
+  })
 })

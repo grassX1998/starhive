@@ -266,6 +266,20 @@ export class ChatRpcClient {
     return this.host.request('task.cancelSetup', { deviceId, opId })
   }
 
+  async setTaskIntent(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setIntent'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setIntent'>> {
+    return this.host.request('task.setIntent', { deviceId, ...body })
+  }
+
+  async setTaskRecyclePolicy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setRecyclePolicy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setRecyclePolicy'>> {
+    return this.host.request('task.setRecyclePolicy', { deviceId, ...body })
+  }
+
   async archiveTask(
     deviceId: string,
     chatId: string,
@@ -273,6 +287,8 @@ export class ChatRpcClient {
     options?: {
       archiveSubtasks?: boolean
       forceSubtasks?: boolean
+      archiveChildren?: boolean
+      forceChildren?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
     },
@@ -285,6 +301,10 @@ export class ChatRpcClient {
         ? {}
         : { archiveSubtasks: options.archiveSubtasks }),
       ...(options?.forceSubtasks === undefined ? {} : { forceSubtasks: options.forceSubtasks }),
+      ...(options?.archiveChildren === undefined
+        ? {}
+        : { archiveChildren: options.archiveChildren }),
+      ...(options?.forceChildren === undefined ? {} : { forceChildren: options.forceChildren }),
       ...(options?.keepBranch === undefined ? {} : { keepBranch: options.keepBranch }),
       ...(options?.rollbackChanges === undefined
         ? {}

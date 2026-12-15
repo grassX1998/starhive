@@ -419,6 +419,9 @@ function applyEventBody(state: ChatState, event: ChatStreamEvent, receivedAt?: s
     }
     case 'mode_changed':
       return { ...state, mode: event.mode }
+    case 'workspace_promoted':
+    case 'workspace_promotion_req':
+      return state
     case 'gap':
       if (event.reason === 'unsupported_event') {
         // 未来版本的事件：只提示一次，不进入「正在重新整理」告警态（seq 仍然连续）。

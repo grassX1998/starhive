@@ -22,6 +22,59 @@
     background: var(--side);
   }
 
+  .missionPreviewHeader {
+    position: relative;
+    align-items: center;
+    background: var(--panel);
+  }
+
+  .missionStageStat {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .missionGoalLine {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 72ch;
+  }
+
+  .missionProgressHairline {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -1px;
+    height: 2px;
+    background: transparent;
+    overflow: hidden;
+  }
+
+  .missionProgressFill {
+    height: 100%;
+    background: var(--run);
+    transition: width 240ms ease, background 200ms ease;
+  }
+
+  .missionProgressFillOk {
+    background: var(--ok);
+  }
+
+  .missionProgressFillWarn {
+    background: var(--warn);
+  }
+
+  .missionProgressFillErr {
+    background: var(--err);
+  }
+
   .headerMain {
     min-width: 0;
     flex: 1 1 180px;

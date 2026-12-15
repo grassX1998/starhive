@@ -8,7 +8,6 @@ import {
   type BotDefinition,
   type BotTagsRecord,
   type CronJob,
-  type HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -18,7 +17,6 @@ import {
   ScenarioFlowEngine,
   ScenarioFlowStore,
   executeBotFlowTool,
-  reviewSessionTranscript,
 } from './index.js'
 
 const tempDirs: string[] = []
@@ -316,47 +314,7 @@ describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => 
   })
 })
 
-describe('SessionReviewer', () => {
-  it('extracts memory_update and repeated flow_proposal suggestions from transcript', () => {
-    const bot = createBuiltinHostBot('dev-1', 'dev-1')
-    const entries: HostAgentTranscriptEntry[] = [
-      {
-        seq: 1,
-        kind: 'user',
-        text: '记住以后修改 caddy 配置前必须先执行 caddy validate，不要直接 reload',
-        at: '2026-01-01T00:00:00Z',
-      },
-      {
-        seq: 2,
-        kind: 'user',
-        text: '帮我检查一下香港节点的 TLS 证书到期时间',
-        at: '2026-01-01T01:00:00Z',
-      },
-      {
-        seq: 3,
-        kind: 'user',
-        text: '再查一下东京节点的 ssl 证书是不是快到期了',
-        at: '2026-01-01T02:00:00Z',
-      },
-    ]
-
-    const res = reviewSessionTranscript({
-      botId: bot.id,
-      hostDeviceId: 'dev-1',
-      entries,
-      currentMemory: '',
-    })
-
-    expect(res.reviewedUpToSeq).toBe(3)
-    expect(res.suggestions.some(s => s.kind === 'memory_update')).toBe(true)
-    const flowProp = res.suggestions.find(s => s.kind === 'flow_proposal')
-    expect(flowProp).toBeDefined()
-    if (flowProp?.kind === 'flow_proposal') {
-      expect(flowProp.draftFlow.createdBy).toBe('session_review')
-      expect(flowProp.draftFlow.attentionGate?.notifyWhen).toBe('on_anomaly_or_proposal')
-    }
-  })
-
+describe('ScenarioFlowEngine schedule cache', () => {
   it('invalidates nextRunCache immediately when flow schedule changes and prunes deleted flows', async () => {
     const root = makeTempRoot()
     const store = new ScenarioFlowStore({

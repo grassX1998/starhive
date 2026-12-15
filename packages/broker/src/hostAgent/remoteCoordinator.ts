@@ -1,8 +1,9 @@
-import type {
-  DeviceSummary,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostAgentTaskRef,
+import {
+  areProjectPathsEqual,
+  type DeviceSummary,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostAgentTaskRef,
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
@@ -196,7 +197,7 @@ export class HostRemoteCoordinator {
       ownershipFilter !== undefined ? new Set(ownedRemoteTasks.map(t => t.chatId)) : undefined
     const remoteTasks =
       normFilter !== undefined
-        ? ownedRemoteTasks.filter(t => normalizeProjectPath(t.projectPath) === normFilter)
+        ? ownedRemoteTasks.filter(t => areProjectPathsEqual(t.projectPath, normFilter))
         : ownedRemoteTasks
     const ownedRemoteDecisions =
       ownedRemoteTaskIds !== undefined
@@ -204,7 +205,7 @@ export class HostRemoteCoordinator {
         : overlay.pendingDecisions
     const remoteDecisions =
       normFilter !== undefined
-        ? ownedRemoteDecisions.filter(d => normalizeProjectPath(d.projectPath) === normFilter)
+        ? ownedRemoteDecisions.filter(d => areProjectPathsEqual(d.projectPath, normFilter))
         : ownedRemoteDecisions
     const activeTasks = [...localBoard.activeTasks, ...remoteTasks]
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -220,7 +221,7 @@ export class HostRemoteCoordinator {
     const filteredConfirmations =
       normFilter !== undefined
         ? reconciledConfirmations.filter(
-            c => normalizeProjectPath(c.taskRef.projectPath) === normFilter,
+            c => areProjectPathsEqual(c.taskRef.projectPath, normFilter),
           )
         : reconciledConfirmations
     return {

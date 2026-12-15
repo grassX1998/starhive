@@ -584,6 +584,8 @@ export type HostAgentDefaultModel = z.infer<typeof hostAgentDefaultModelSchema>
 export const hostAgentConfigSchema = z
   .object({
     defaultModel: hostAgentDefaultModelSchema.optional(),
+    /** 可选：后台 Dreaming 记忆巩固专用低成本模型覆盖；留空则默认复用当前 Agent 自身模型路由。 */
+    dreamModelSelection: hostAgentDefaultModelSchema.optional(),
   })
   .strict()
 

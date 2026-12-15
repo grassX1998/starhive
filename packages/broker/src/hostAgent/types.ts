@@ -110,6 +110,8 @@ export interface HostToolExecutionContext {
   /** taskTrigger.v1：后台触发器唤醒轮次的链标识与深度。 */
   triggerChainId?: string
   triggerDepth?: number
+  /** 当前轮次若携带外部不可信来源（Webhook / 外部评论等），禁止写入长期记忆。 */
+  taintSources?: readonly string[]
 }
 
 interface HostToolBase extends LlmToolDefinition {

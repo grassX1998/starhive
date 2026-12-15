@@ -11,7 +11,7 @@ import type { ChatMessage, ChatStreamEvent } from '@starhive/protocol'
 import type { EngineRuntime, EngineStartOptions } from '../../contracts.js'
 import type { ChildHistoryEntry } from '../shared/childHistory.js'
 import { isRecord } from '../shared/parse.js'
-import { resolveTaskDeliveryBrief } from '../shared/prompt.js'
+import { resolveTaskAppendPrompt } from '../shared/prompt.js'
 import {
   TOOL_DETAIL_TEXT_LIMIT,
   computeFileDiff,
@@ -105,9 +105,9 @@ export function buildArgs(options: EngineStartOptions, runtime: EngineRuntime): 
     '--await-initialize',
   ]
   if (runtime.model !== undefined) args.push('--model', runtime.model)
-  const taskDeliveryBrief = resolveTaskDeliveryBrief(runtime)
-  if (taskDeliveryBrief !== undefined) {
-    args.push('--append-system-prompt', taskDeliveryBrief)
+  const taskAppendPrompt = resolveTaskAppendPrompt(runtime)
+  if (taskAppendPrompt !== undefined) {
+    args.push('--append-system-prompt', taskAppendPrompt)
   }
   if (options.forkFrom !== undefined) {
     args.push('--resume', options.forkFrom.resumeId, '--fork-session')

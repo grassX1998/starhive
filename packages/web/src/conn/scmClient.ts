@@ -70,6 +70,20 @@ export class ScmRpcClient {
     return this.host.request('scm.projectPut', { deviceId, projectPath, config })
   }
 
+  nodeDeliveryGet(deviceId: string): Promise<UiResBody<'scm.nodeDeliveryGet'>> {
+    return this.host.request('scm.nodeDeliveryGet', { deviceId })
+  }
+
+  nodeDeliveryPut(
+    deviceId: string,
+    deliveryDefaults?: UiReqBody<'scm.nodeDeliveryPut'>['deliveryDefaults'],
+  ): Promise<UiResBody<'scm.nodeDeliveryPut'>> {
+    return this.host.request('scm.nodeDeliveryPut', {
+      deviceId,
+      ...(deliveryDefaults !== undefined ? { deliveryDefaults } : {}),
+    })
+  }
+
   prCreate(
     deviceId: string,
     body: Omit<UiReqBody<'scm.prCreate'>, 'deviceId'>,

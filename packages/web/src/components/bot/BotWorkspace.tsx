@@ -1,15 +1,18 @@
 import {
+  isHiddenDeviceWorkspacePath,
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
-  type Project, type ScenarioFlow, type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
-  type SessionReviewSuggestion,
+  type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
+import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
@@ -51,6 +54,7 @@ export interface BotWorkspaceProps {
   onCreateBot?: () => void
   onEditBot?: (bot: BotDefinition) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenProjectChat?: (projectKey: string, chatId: string, fromBot: { botId: string; botName: string }) => void
   onOpenProject?: (projectPath: string, deviceId: string, fromBot: { botId: string; botName: string }) => void
   onToast: (message: string) => void
@@ -80,11 +84,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
-  const [reviewSuggestions, setReviewSuggestions] = useState<SessionReviewSuggestion[]>([])
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
   const [inspectedProposalId, setInspectedProposalId] = useState<string | null>(null)
-  useEffect(() => { setInspectedProposalId(null); setReviewSuggestions([]) }, [bot.id])
+  useEffect(() => { setInspectedProposalId(null) }, [bot.id])
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -109,17 +112,20 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         setFlows(res.flows); setFlowRuns(res.recentRuns)
       } catch { /* ignore */ }
     }
-    if (connection.bot?.listReviewSuggestions !== undefined) {
-      try {
-        const rev = await connection.bot.listReviewSuggestions(bot.id)
-        setReviewSuggestions(rev.suggestions)
-      } catch { /* ignore */ }
-    }
   }, [bot.id, connection, ready])
 
   useEffect(() => {
     void reloadFlows()
   }, [reloadFlows])
+
+  useEffect(() => {
+    if (connection === null || !ready) return
+    return connection.subscribe(ev => {
+      if (ev.type === 'bot-event' && ev.botId === bot.id && ev.event.type === 'flows_changed') {
+        setFlows(ev.event.flows)
+      }
+    })
+  }, [bot.id, connection, ready])
 
   const adaptedConn = useMemo(
     () => createBotConnectionAdapter(connection, bot.id, bot.hostDeviceId),
@@ -165,6 +171,17 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [projects, bot.hostDeviceId],
   )
 
+  const handleInspectTask = useCallback(
+    (chatId: string, projectPath?: string, targetDeviceId?: string): void => {
+      setInspectedTaskRef({
+        chatId,
+        ...(projectPath !== undefined && projectPath.trim() !== '' ? { projectPath } : {}),
+        ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
+      })
+    },
+    [],
+  )
+
   const handleEnterTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string) => {
       const digest =
@@ -172,6 +189,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.board?.activeTasks.find(t => t.chatId === chatId)
       const resolvedDeviceId = targetDeviceId ?? digest?.deviceId ?? bot.hostDeviceId
       const resolvedPath = projectPath.trim() !== '' ? projectPath : (digest?.projectPath ?? '')
+      if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
+        handleInspectTask(chatId, resolvedPath, resolvedDeviceId)
+        return
+      }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
       const fromBot = { botId: bot.id, botName: bot.name }
       if (key !== undefined && props.onOpenProjectChat !== undefined) {
@@ -182,18 +203,17 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
       }
     },
-    [bot.hostDeviceId, bot.id, bot.name, findProjectKey, onToast, props, session.board?.activeTasks, subtasks.tasks],
-  )
-
-  const handleInspectTask = useCallback(
-    (chatId: string, projectPath?: string, targetDeviceId?: string): void => {
-      setInspectedTaskRef({
-        chatId,
-        ...(projectPath !== undefined && projectPath.trim() !== '' ? { projectPath } : {}),
-        ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
-      })
-    },
-    [],
+    [
+      bot.hostDeviceId,
+      bot.id,
+      bot.name,
+      findProjectKey,
+      handleInspectTask,
+      onToast,
+      props,
+      session.board?.activeTasks,
+      subtasks.tasks,
+    ],
   )
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {
@@ -207,6 +227,31 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       }
     },
     [bot.hostDeviceId, findProjectKey, onToast, props],
+  )
+
+  const handleArchiveMergedTasks = useCallback(
+    async (
+      targets: readonly HostAgentTaskDigest[],
+      onProgress?: (progress: BatchArchiveProgress) => void,
+    ): Promise<void> => {
+      if (connection === null || targets.length === 0) return
+      await session.runAction(async () => {
+        const result = await batchArchiveMerged({
+          connection,
+          defaultDeviceId: bot.hostDeviceId,
+          tasks: targets,
+          ...(onProgress !== undefined ? { onProgress } : {}),
+        })
+        if (result.archived.length > 0) {
+          props.onTasksArchived?.(result.archived)
+        }
+        await session.reloadAll()
+        if (result.toastMessage !== '') {
+          onToast(result.toastMessage)
+        }
+      })
+    },
+    [bot.hostDeviceId, connection, onToast, props, session],
   )
 
   const handleBatchPauseDelivery = useCallback(
@@ -257,23 +302,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [narrow],
   )
 
-  const handleSaveMemory = useCallback(
-    async (content: string): Promise<boolean> => {
-      if (adaptedConn === null || !ready) return false
-      return session.runAction(async isStillCurrent => {
-        const res = await adaptedConn.hostAgent.configure(bot.hostDeviceId, {
-          scope: BOT_DEVICE_SCOPE,
-          memory: content,
-        })
-        if (isStillCurrent()) {
-          session.setSummary(res.summary)
-          session.setMemoryDraft(content)
-        }
-      }, '已保存场景记忆')
-    },
-    [adaptedConn, bot.hostDeviceId, ready, session],
-  )
-
   const handleCompressNow = useCallback(async () => {
     if (adaptedConn === null || !ready) return
     await session.runAction(async isStillCurrent => {
@@ -312,7 +340,13 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       return session.runAction(async () => {
         const res = await adaptedConn.hostAgent.runCronNow(bot.hostDeviceId, jobId)
         await session.reloadAll({ fetchMeta: true })
-        onToast(`定时任务执行完成：${res.run.status}`)
+        onToast(
+          res.run.status === 'running'
+            ? '已在后台启动定时任务，完成后将自动汇报'
+            : res.run.status === 'skipped'
+              ? res.run.gateReason ?? '定时任务已在运行中，已跳过本次触发'
+              : `定时任务执行完成：${res.run.status}`,
+        )
       })
     },
     [adaptedConn, bot.hostDeviceId, onToast, ready, session],
@@ -341,30 +375,19 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [bot.id, connection, runFlowAction],
   )
   const handleRunFlowNow = useCallback(
-    (flowId: string) =>
-      connection?.bot?.runFlowNow ? runFlowAction(() => connection.bot.runFlowNow(bot.id, flowId), '已触发 Flow 立即执行') : Promise.resolve(false),
-    [bot.id, connection, runFlowAction],
-  )
-
-  const handleReviewSessionNow = useCallback(async (): Promise<SessionReviewSuggestion[]> => {
-    if (connection === null || !ready || connection.bot?.reviewSessionNow === undefined) return []
-    const res = await connection.bot.reviewSessionNow(bot.id)
-    setReviewSuggestions(res.suggestions)
-    if ((res.newCount ?? res.suggestions.length) === 0) onToast('近期对话暂无新的可沉淀建议')
-    return res.suggestions
-  }, [bot.id, connection, onToast, ready])
-
-  const handleResolveReviewSuggestion = useCallback(
-    async (fingerprint: string, decision: 'apply' | 'dismiss'): Promise<boolean> => {
-      if (connection === null || !ready || connection.bot?.resolveReviewSuggestion === undefined) return false
+    (flowId: string): Promise<boolean> => {
+      if (connection?.bot?.runFlowNow === undefined || !ready) return Promise.resolve(false)
       return session.runAction(async () => {
-        const res = await connection.bot.resolveReviewSuggestion(bot.id, fingerprint, decision)
-        setReviewSuggestions(res.suggestions)
-        if (res.memory !== undefined) session.setMemoryDraft(res.memory)
-        if (res.flow !== undefined) await reloadFlows()
-      }, decision === 'apply' ? '已采纳复盘建议' : '已忽略该建议')
+        const res = await connection.bot!.runFlowNow(bot.id, flowId)
+        await reloadFlows()
+        onToast(
+          res.accepted === false || res.run.status === 'skipped'
+            ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
+            : '已在后台启动 Flow，完成后将自动汇报',
+        )
+      })
     },
-    [bot.id, connection, ready, reloadFlows, session],
+    [bot.id, connection, onToast, ready, reloadFlows, session],
   )
 
   const handleOnboardingDismissChange = useCallback((next: boolean) => {
@@ -437,7 +460,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               showCronMenu
               onOpenGovernance={target => {
                 setSideTab(target === 'crons' ? 'flow' : 'scope')
-                if (target === 'crons') setCanvasTab('crons')
                 treeUserToggledRef.current = true
                 setTreeCollapsed(false)
                 if (narrow) setMobilePane('panel')
@@ -468,25 +490,40 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onToggleTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(v => !v) }}
               onShowTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(false) }}
               subtasks={subtasks}
+              {...(session.board?.recentAutoArchived !== undefined
+                ? { recentAutoArchived: session.board.recentAutoArchived }
+                : {})}
               proposals={session.proposals}
               crons={session.crons}
               recentRuns={session.recentRuns}
+              triggers={session.triggers}
+              triggerRecentRuns={session.triggerRecentRuns}
+              triggerTaskMeta={session.triggerTaskMeta}
+              onCancelTrigger={session.cancelTrigger}
+              onCancelTriggersBatch={session.cancelTriggersBatch}
               canvasTab={canvasTab}
               onCanvasTabChange={setCanvasTab}
               onToast={onToast}
               flows={flows}
               flowRuns={flowRuns}
-              memoryDraft={session.memoryDraft}
-              onMemoryDraftChange={session.setMemoryDraft}
-              onSaveMemory={handleSaveMemory}
               onCompressNow={handleCompressNow}
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}
               onInspectTask={chatId => handleInspectTask(chatId)}
+              onInspectArchivedTask={item =>
+                setInspectedTaskRef({
+                  chatId: item.chatId,
+                  projectPath: item.projectPath,
+                  ...(item.deviceId !== undefined ? { deviceId: item.deviceId } : {}),
+                  title: item.title,
+                  readOnly: true,
+                })
+              }
               onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
+              {...(connection !== null ? { onArchiveMergedTasks: handleArchiveMergedTasks } : {})}
               {...(connection?.scm !== undefined ? { onBatchPauseDelivery: handleBatchPauseDelivery } : {})}
               {...(props.onEditBot !== undefined ? { onEditBot: () => props.onEditBot?.(bot) } : {})}
               {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
@@ -512,9 +549,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onToggleFlow={handleToggleFlow}
               onDeleteFlow={handleDeleteFlow}
               onRunFlowNow={handleRunFlowNow}
-              onReviewSessionNow={handleReviewSessionNow}
-              reviewSuggestions={reviewSuggestions}
-              onResolveReviewSuggestion={handleResolveReviewSuggestion}
               onboardingDismissed={onboardingDismissed}
               onReopenOnboarding={() => handleOnboardingDismissChange(false)}
               busyAction={session.busyAction}

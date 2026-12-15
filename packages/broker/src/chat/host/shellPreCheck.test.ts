@@ -180,7 +180,7 @@ describe('HostInteractionController shell pre-check integration', () => {
     } as unknown as EngineAdapter
 
     const meta = {
-      chatId: 'chat-guard-test',
+      chatId: 'chatguard001',
       engine: 'claude',
       cwd: '/workspace/starhive',
       mode: 'default',

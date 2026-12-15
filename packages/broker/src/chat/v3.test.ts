@@ -223,7 +223,7 @@ describe('chat.v3 blob 存储与授权', () => {
     ).rejects.toThrow(/总量超过上限/)
   })
 
-  it('chat.blobGet 返回 base64；clientProto:2 与未知 blobId 被拒', async () => {
+  it('chat.blobGet 缺省 clientProto 正常返回 base64；未知 blobId 被拒', async () => {
     const root = await newRoot()
     await writeChatMeta(root, baseMeta())
     const ref = await putChatBlob(root, CHAT_ID, Buffer.from('abcdef'), 'text/plain')
@@ -236,7 +236,6 @@ describe('chat.v3 blob 存储与授权', () => {
       blobId: ref.blobId,
       offset: 1,
       length: 3,
-      clientProto: 3,
     })) as { data: string; eof: boolean }
     expect(Buffer.from(response.data, 'base64').toString('utf8')).toBe('bcd')
     expect(response.eof).toBe(false)
@@ -244,19 +243,9 @@ describe('chat.v3 blob 存储与授权', () => {
     await expect(
       manager.dispatch('chat.blobGet', {
         chatId: CHAT_ID,
-        blobId: ref.blobId,
-        offset: 0,
-        length: 3,
-        clientProto: 2,
-      }),
-    ).rejects.toThrow(/chat\.v3/)
-    await expect(
-      manager.dispatch('chat.blobGet', {
-        chatId: CHAT_ID,
         blobId: 'blunknown',
         offset: 0,
         length: 3,
-        clientProto: 3,
       }),
     ).rejects.toThrow(/blob 不存在/)
   })
@@ -483,7 +472,7 @@ describe('chat.v3 上行约束与消息幂等', () => {
     ).rejects.toThrow(/不支持 queue/)
   })
 
-  it('clientProto:2 不能处理 v3 专属的 edit 审批（不消费）', async () => {
+  it('edit 审批缺 proposalId 被拒且不消费，携带正确 proposalId（无需 clientProto）可正常通过', async () => {
     const root = await newRoot()
     const frames: Frame[] = []
     const manager = makeManager(root, new RealLauncher(engine => new EditApprovalAdapter(engine)), frames)
@@ -524,17 +513,15 @@ describe('chat.v3 上行约束与消息幂等', () => {
         chatId,
         requestId: edit.requestId,
         decision: 'once',
-        clientProto: 2,
       }),
-    ).rejects.toThrow(/chat\.v3/)
+    ).rejects.toThrow(/提案已变化/)
 
-    // 请求未被消费：v3 窗口还能处理（提案未变化，正常接受）。
+    // 请求未被消费：携带匹配 proposalId（即使省略 clientProto）正常接受。
     await manager.dispatch('chat.approve', {
       chatId,
       requestId: edit.requestId,
       proposalId: edit.proposalId,
       decision: 'once',
-      clientProto: 3,
     })
     await waitFor(
       () =>

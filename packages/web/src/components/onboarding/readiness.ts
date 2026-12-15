@@ -90,14 +90,19 @@ export async function importLocalAgentConfig(params: {
       params.onOpenAgentConfig?.()
       return false
     }
-    if (scanNeedsSecret(scan) && params.onNeedsSecret !== undefined) {
-      params.onToast?.('检测到本机配置缺少 API Key，请补填后完成导入')
-      params.onNeedsSecret({
-        scan,
-        config: current.config,
-        expectedRev: current.config.rev,
-        deviceId: params.deviceId,
-      })
+    if (scanNeedsSecret(scan)) {
+      if (params.onNeedsSecret !== undefined) {
+        params.onToast?.('检测到本机配置缺少 API Key，请补填后完成导入')
+        params.onNeedsSecret({
+          scan,
+          config: current.config,
+          expectedRev: current.config.rev,
+          deviceId: params.deviceId,
+        })
+      } else {
+        params.onToast?.('检测到本机配置缺少 API Key，请在设置页补填后完成导入')
+        params.onOpenAgentConfig?.()
+      }
       return false
     }
     await params.api.applyAgentConfigImport({

@@ -17,6 +17,7 @@ import {
   extractArchivedTaskIds,
   HostAgentDelegationCards,
   partitionHostTools,
+  type HostAgentTriggerContext,
 } from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
 import {
@@ -177,6 +178,7 @@ export interface HostAgentMessageListProps {
   activeTaskIds?: ReadonlySet<string>
   /** 当前状态板中的活跃任务列表（传入后为「派发任务」独立卡片同步子任务真实运行态）。 */
   activeTasks?: readonly HostAgentTaskDigest[]
+  triggerContext?: HostAgentTriggerContext
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
@@ -479,6 +481,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               <HostAgentDelegationCards
                 tools={delegationTools} hasLiveBoard={hasLiveBoard}
                 {...(activeTasksById !== undefined ? { activeTasksById } : {})}
+                {...(props.triggerContext !== undefined ? { triggerContext: props.triggerContext } : {})}
                 {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
                 {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
                 {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
@@ -583,6 +586,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             <HostAgentDelegationCards
               tools={liveDelegationTools} hasLiveBoard={hasLiveBoard}
               {...(activeTasksById !== undefined ? { activeTasksById } : {})}
+              {...(props.triggerContext !== undefined ? { triggerContext: props.triggerContext } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
               {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
