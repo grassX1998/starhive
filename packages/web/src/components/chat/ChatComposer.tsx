@@ -27,6 +27,7 @@ import type { CatalogSheetKind } from './CatalogSheet'
 import { imagesFromClipboard, type PendingChatImage } from './chatImages'
 import { ComposerAttachments } from './ComposerAttachments'
 import { ComposerBar } from './ComposerBar'
+import type { ContextRingCompactionStats } from './ContextRing'
 import { ComposerPopMenu } from './ComposerPopMenu'
 import { ComposerQueueBar } from './ComposerQueueBar'
 import {
@@ -92,6 +93,7 @@ export interface ChatComposerProps {
   modelLabel?: string
   usage?: ChatUsageState
   contextLimit?: number
+  compaction?: ContextRingCompactionStats
   /** chat.v3：输入 `/mcp` 或 `/skills` 时打开只读抽屉。 */
   onOpenSheet?: (kind: CatalogSheetKind) => void
   /** catalog.features 允许的抽屉；未列出的命令不拦截。 */
@@ -567,6 +569,7 @@ export function ChatComposer(props: ChatComposerProps): ReactNode {
         effortIsVariant={effortIsVariant}
         {...(props.usage === undefined ? {} : { usage: props.usage })}
         {...(props.contextLimit === undefined ? {} : { contextLimit: props.contextLimit })}
+        {...(props.compaction === undefined ? {} : { compaction: props.compaction })}
         canCompact={features.has('compact')}
         {...(props.compacting === undefined ? {} : { compacting: props.compacting })}
         {...(props.onCompact === undefined ? {} : { onCompact: props.onCompact })}

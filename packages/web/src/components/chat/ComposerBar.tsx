@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ComposerPop } from './composerUtils'
-import { ContextRing } from './ContextRing'
+import { ContextRing, type ContextRingCompactionStats } from './ContextRing'
 
 export interface ComposerBarProps {
   engine: ChatEngine
@@ -29,6 +29,7 @@ export interface ComposerBarProps {
   effortIsVariant: boolean
   usage?: ChatUsageState
   contextLimit?: number
+  compaction?: ContextRingCompactionStats
   canCompact: boolean
   compacting?: boolean
   onCompact?: () => void
@@ -62,6 +63,7 @@ export function ComposerBar({
   effortIsVariant,
   usage,
   contextLimit,
+  compaction,
   canCompact,
   compacting,
   onCompact,
@@ -136,6 +138,7 @@ export function ComposerBar({
         <ContextRing
           usage={usage}
           contextLimit={contextLimit}
+          {...(compaction === undefined ? {} : { compaction })}
           canCompact={canCompact}
           {...(compacting === undefined ? {} : { compacting })}
           {...(onCompact === undefined ? {} : { onCompact })}
