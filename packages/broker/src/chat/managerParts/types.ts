@@ -114,10 +114,14 @@ export interface ChatManagerOptions {
       env: Array<{ name: string; value: string }>
     }
   } | null
-  /** 为 Task 会话注入专属交付环境变量与受限桥接 CLI PATH（不污染普通 Session）。 */
+  /** 为 Task 会话注入专属交付环境变量、受限桥接 CLI PATH 与项目只读记忆索引（不污染普通 Session）。 */
   resolveTaskRuntimePatch?: (
     meta: ChatMeta,
-  ) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null>
+  ) => Promise<{
+    env: Record<string, string>
+    extraPathDirs?: string[]
+    taskProjectMemoryIndex?: string
+  } | null>
   /** 用户手动中断对话回调（用于 DeliveryAutopilot 人工接管立即暂停）。 */
   onChatInterrupt?: (chatId: string) => void | Promise<void>
   /** 用户手动向对话发送新消息回调（用于清理挂起的自唤醒触发器，不含内部系统/Host 投递）。 */

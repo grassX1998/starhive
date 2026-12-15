@@ -245,3 +245,94 @@ export const memoryDreamPatchSchema = z
   })
   .strict()
 export type MemoryDreamPatch = z.infer<typeof memoryDreamPatchSchema>
+
+/** 分层记忆运维目标作用域（供设置高级只读浏览/删除/重置 RPC 使用）。 */
+export const memoryScopeTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('global') }).strict(),
+  z.object({ kind: z.literal('project'), projectPath: filePathSchema }).strict(),
+  z.object({ kind: z.literal('bot'), botId: nonEmptyStringSchema.max(128) }).strict(),
+])
+export type MemoryScopeTarget = z.infer<typeof memoryScopeTargetSchema>
+
+export const memoryInspectScopeSchema = z
+  .object({
+    target: memoryScopeTargetSchema,
+    label: nonEmptyStringSchema.max(160),
+    indexMd: z.string().max(MEMORY_INDEX_MAX_BYTES.global + 64),
+    coreRules: z
+      .array(nonEmptyStringSchema.max(MEMORY_CORE_RULE_MAX_CHARS))
+      .max(MEMORY_CORE_RULES_MAX_COUNT)
+      .default([]),
+    topics: z.array(memoryTopicMetaSchema).max(64).default([]),
+    topicCount: z.number().int().nonnegative(),
+    maxTopics: z.number().int().positive(),
+    totalBytes: z.number().int().nonnegative(),
+    maxBytes: z.number().int().positive(),
+    inboxCount: z.number().int().nonnegative(),
+    lastDreamAt: z.string().max(64).optional(),
+    recentDreams: z.array(memoryDreamLogEntrySchema).max(10).default([]),
+  })
+  .strict()
+export type MemoryInspectScope = z.infer<typeof memoryInspectScopeSchema>
+
+export const hostAgentMemoryInspectBodySchema = z
+  .object({
+    scope: memoryScopeTargetSchema.optional(),
+  })
+  .strict()
+export const hostAgentMemoryInspectResponseSchema = z
+  .object({
+    scopes: z.array(memoryInspectScopeSchema).max(128),
+    totalTopics: z.number().int().nonnegative(),
+    totalBytes: z.number().int().nonnegative(),
+    lastDreamAt: z.string().max(64).optional(),
+  })
+  .strict()
+export type HostAgentMemoryInspectResponse = z.infer<typeof hostAgentMemoryInspectResponseSchema>
+
+export const hostAgentMemoryReadTopicBodySchema = z
+  .object({
+    target: memoryScopeTargetSchema,
+    slug: memorySlugSchema,
+  })
+  .strict()
+export const hostAgentMemoryReadTopicResponseSchema = z
+  .object({
+    topic: memoryTopicRecordSchema.nullable(),
+    hits: z.number().int().nonnegative().default(0),
+    lastReadAt: z.string().max(64).optional(),
+  })
+  .strict()
+export type HostAgentMemoryReadTopicResponse = z.infer<
+  typeof hostAgentMemoryReadTopicResponseSchema
+>
+
+export const hostAgentMemoryDeleteTopicBodySchema = z
+  .object({
+    target: memoryScopeTargetSchema,
+    slug: memorySlugSchema,
+  })
+  .strict()
+export const hostAgentMemoryDeleteTopicResponseSchema = z
+  .object({
+    deleted: z.boolean(),
+  })
+  .strict()
+export type HostAgentMemoryDeleteTopicResponse = z.infer<
+  typeof hostAgentMemoryDeleteTopicResponseSchema
+>
+
+export const hostAgentMemoryClearScopeBodySchema = z
+  .object({
+    target: memoryScopeTargetSchema,
+  })
+  .strict()
+export const hostAgentMemoryClearScopeResponseSchema = z
+  .object({
+    clearedTopics: z.number().int().nonnegative(),
+    clearedInboxFiles: z.number().int().nonnegative(),
+  })
+  .strict()
+export type HostAgentMemoryClearScopeResponse = z.infer<
+  typeof hostAgentMemoryClearScopeResponseSchema
+>

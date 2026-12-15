@@ -96,3 +96,9 @@ export {
   type DreamRunInput,
   type DreamRunResult,
 } from './dreamEngine.js'
+export {
+  clearMemoryScopeForOps,
+  deleteMemoryTopicForOps,
+  inspectMemoryScopes,
+  readMemoryTopicForOps,
+} from './ops.js'

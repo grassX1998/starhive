@@ -635,5 +635,8 @@ export async function applyTaskRuntimePatch(
     ...resolved,
     env: { ...resolved.env, ...patch.env },
     ...(mergedDirs.length > 0 ? { extraPathDirs: mergedDirs } : {}),
+    ...(patch.taskProjectMemoryIndex !== undefined && patch.taskProjectMemoryIndex.length > 0
+      ? { taskProjectMemoryIndex: patch.taskProjectMemoryIndex }
+      : {}),
   }
 }

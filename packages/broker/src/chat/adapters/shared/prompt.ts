@@ -106,3 +106,25 @@ export function resolveTaskDeliveryBrief(
   const brief = runtime.taskDeliveryBrief
   return brief !== undefined && brief.length > 0 ? brief : undefined
 }
+
+/** 仅在托管项目 Task / Subtask 模式下按需返回只读项目 Layer 0 记忆索引块（≤ 1KB，字节稳定）。 */
+export function resolveTaskProjectMemoryBrief(
+  runtime: Pick<EngineRuntime, 'env' | 'taskProjectMemoryIndex'>,
+): string | undefined {
+  if (runtime.env.STARHIVE_TASK_MODE !== '1') return undefined
+  const idx = runtime.taskProjectMemoryIndex?.trim()
+  if (idx === undefined || idx.length === 0) return undefined
+  return `## 项目长期记忆索引（只读参考）\n${idx}`
+}
+
+/** 合并 Task 会话条件注入块（交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
+export function resolveTaskAppendPrompt(
+  runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief' | 'taskProjectMemoryIndex'>,
+): string | undefined {
+  const parts: string[] = []
+  const delivery = resolveTaskDeliveryBrief(runtime)
+  if (delivery !== undefined) parts.push(delivery)
+  const memory = resolveTaskProjectMemoryBrief(runtime)
+  if (memory !== undefined) parts.push(memory)
+  return parts.length > 0 ? parts.join('\n\n') : undefined
+}

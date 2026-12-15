@@ -1,4 +1,5 @@
 import {
+  MEMORY_INDEX_MAX_BYTES,
   applyTaskIntentToDeliveryPolicy,
   deriveTaskDeliveryMode,
   resolveEffectiveDeliveryPolicy,
@@ -18,11 +19,31 @@ import type { SudoBridgeServer } from '../sudo/bridge.js'
  * - `git-local`（无远端）：`STARHIVE_TASK_DELIVERY_MODE=local-merge`，关闭 PR 弹窗并仍提供 `starhive-task status`；
  * - `non-git` / `inplace` / `copy`：`STARHIVE_TASK_DELIVERY_MODE=none`，不注入 PR 交付提示词与 Git 桥接脚本。
  */
+function clampUtf8Bytes(raw: string, maxBytes: number): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ''
+  if (Buffer.byteLength(trimmed, 'utf8') <= maxBytes) return trimmed
+  let out = ''
+  let bytes = 0
+  for (const ch of trimmed) {
+    const chBytes = Buffer.byteLength(ch, 'utf8')
+    if (bytes + chBytes > maxBytes) break
+    out += ch
+    bytes += chBytes
+  }
+  return out.trimEnd()
+}
+
 export function createTaskRuntimePatchResolver(deps: {
   scm: ScmManager | null
   taskBridge: TaskBridgeServer | null
   sudoBridge?: SudoBridgeServer | null
-}): (meta: ChatMeta) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null> {
+  readProjectMemoryIndex?: (projectPath: string) => string | undefined
+}): (meta: ChatMeta) => Promise<{
+  env: Record<string, string>
+  extraPathDirs?: string[]
+  taskProjectMemoryIndex?: string
+} | null> {
   return async meta => {
     const taskIntent = meta.taskIntent ?? 'execute'
     const isExplore = taskIntent === 'explore'
@@ -45,6 +66,23 @@ export function createTaskRuntimePatchResolver(deps: {
       if (sudoCtx === null) return null
       return { env: baseEnv, extraPathDirs: basePathDirs }
     }
+    const projectRoot = meta.projectPath ?? meta.cwd
+    const rawProjectMemory =
+      deps.readProjectMemoryIndex !== undefined
+        ? (() => {
+            try {
+              return deps.readProjectMemoryIndex(projectRoot)
+            } catch {
+              return undefined
+            }
+          })()
+        : undefined
+    const taskProjectMemoryIndex =
+      rawProjectMemory !== undefined
+        ? clampUtf8Bytes(rawProjectMemory, MEMORY_INDEX_MAX_BYTES.project)
+        : ''
+    const projectMemoryField =
+      taskProjectMemoryIndex.length > 0 ? { taskProjectMemoryIndex } : {}
     const wsMode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
     const vcsKind =
       meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git')
@@ -61,10 +99,9 @@ export function createTaskRuntimePatchResolver(deps: {
           STARHIVE_TASK_DELIVERY_PROMPT: '0',
         },
         ...(basePathDirs.length > 0 ? { extraPathDirs: basePathDirs } : {}),
+        ...projectMemoryField,
       }
     }
-
-    const projectRoot = meta.projectPath ?? meta.cwd
     const remoteCtx =
       deps.scm !== null ? await deps.scm.resolveTaskRemote(meta).catch(() => null) : null
     const projectInfo =
@@ -131,6 +168,7 @@ export function createTaskRuntimePatchResolver(deps: {
           : {}),
       },
       ...(extraPathDirs.length > 0 ? { extraPathDirs } : {}),
+      ...projectMemoryField,
     }
   }
 }
