@@ -23,15 +23,13 @@ export interface HostAgentHeaderProps {
   menuRef: Ref<HTMLDivElement>
   enabledCronsCount?: number
   cronsCount?: number
-  memoryConfigured: boolean
   proposalsCount: number
   clusterDevices?: readonly HostAgentDeviceOverview[]
   onOpenCrons?: () => void
-  onOpenMemory: () => void
   onOpenProposals: () => void
 }
 
-/** Host Agent 顶部标题栏与治理快捷菜单（定时任务 / 长期记忆 / 全部提案）。 */
+/** Host Agent 顶部标题栏与治理快捷菜单（定时任务 / 全部提案）。 */
 export function HostAgentHeader({
   variant,
   title,
@@ -48,11 +46,9 @@ export function HostAgentHeader({
   menuRef,
   enabledCronsCount,
   cronsCount,
-  memoryConfigured,
   proposalsCount,
   clusterDevices,
   onOpenCrons,
-  onOpenMemory,
   onOpenProposals,
 }: HostAgentHeaderProps): ReactNode {
   const online = device?.status === 'online'
@@ -169,18 +165,6 @@ export function HostAgentHeader({
                 <span className={styles.popoverMeta}>{cronsCount ?? 0}</span>
               </button>
             ) : null}
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.popoverItem}
-              onClick={() => {
-                onCloseMenu()
-                onOpenMemory()
-              }}
-            >
-              <span>长期记忆 (memory.md)</span>
-              <span className={styles.popoverMeta}>{memoryConfigured ? '已配置' : '空'}</span>
-            </button>
             {proposalsCount > 0 ? (
               <button
                 type="button"

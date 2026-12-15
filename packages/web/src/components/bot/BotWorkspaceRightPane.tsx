@@ -5,7 +5,7 @@ import {
   type CronJobUpsertInput, type CronRunRecord, type DeviceSummary,
   type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentStateBoard,
   type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
-  type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
+  type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
 import { useMemo, type ReactNode } from 'react'
@@ -70,9 +70,6 @@ export interface BotWorkspaceRightPaneProps {
   onToast?: (message: string) => void
   flows?: readonly ScenarioFlow[]
   flowRuns?: readonly ScenarioFlowRunRecord[]
-  memoryDraft: string
-  onMemoryDraftChange: (next: string) => void
-  onSaveMemory: (content: string) => Promise<boolean>
   onCompressNow: () => Promise<void>
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
@@ -97,9 +94,6 @@ export interface BotWorkspaceRightPaneProps {
   onToggleFlow?: (flowId: string, enabled: boolean) => Promise<boolean>
   onDeleteFlow?: (flowId: string) => Promise<boolean>
   onRunFlowNow?: (flowId: string) => Promise<boolean>
-  onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
-  reviewSuggestions?: readonly SessionReviewSuggestion[]
-  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
   onboardingDismissed?: boolean
   onReopenOnboarding?: () => void
   busyAction: boolean
@@ -225,8 +219,8 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
           role="tab"
           aria-selected={sideTab === 'scope' && !treeCollapsed}
           className={`${styles.actBtn} ${sideTab === 'scope' && !treeCollapsed ? styles.actBtnOn : ''}`}
-          title="领地与记忆"
-          aria-label="领地与记忆"
+          title="领地与宿主"
+          aria-label="领地与宿主"
           data-testid="bot-side-tab-scope"
           onClick={() => clickTab('scope')}
         >
@@ -305,15 +299,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       props.onRunFlowNow ??
                       (flowId => props.onRunCronNow(flowId.replace(/^cron_/, '')))
                     }
-                    {...(props.onReviewSessionNow !== undefined ? { onReviewSessionNow: props.onReviewSessionNow } : {})}
-                    {...(props.reviewSuggestions !== undefined ? { reviewSuggestions: props.reviewSuggestions } : {})}
-                    currentMemory={props.memoryDraft}
-                    {...(props.onResolveReviewSuggestion !== undefined ? { onResolveSuggestion: props.onResolveReviewSuggestion } : {})}
-                    onApplyMemoryAddition={addition =>
-                      props.onSaveMemory(
-                        props.memoryDraft.trim().length > 0 ? `${props.memoryDraft.trimEnd()}\n${addition}\n` : `${addition}\n`,
-                      )
-                    }
                   />
                   <TaskTriggerPanelCard
                     triggers={triggers}
@@ -330,7 +315,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             {sideTab === 'scope' ? (
               <>
                 <div className={styles.sideHead}>
-                  <span>领地与记忆</span>
+                  <span>领地与宿主</span>
                 </div>
                 <div className={styles.sideScroll} data-testid="bot-scope-panel">
                   <div className={styles.card}>
@@ -374,7 +359,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
 
                   <div className={styles.card}>
                     <div className={styles.cardHead}>
-                      <span>场景长期记忆 (memory.md)</span>
+                      <span>上下文管理</span>
                       <button
                         type="button"
                         className={`${styles.btn} ${styles.btnXs}`}
@@ -383,35 +368,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       >
                         压缩上下文
                       </button>
-                    </div>
-                    <div className={styles.emptyCard} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <textarea
-                        value={props.memoryDraft}
-                        onChange={e => props.onMemoryDraftChange(e.target.value)}
-                        disabled={hostOffline}
-                        rows={10}
-                        placeholder="记录本场景的运维规范、架构约束与排障经验…"
-                        style={{
-                          width: '100%',
-                          resize: 'vertical',
-                          fontFamily: 'var(--mono, monospace)',
-                          fontSize: 12,
-                          padding: 8,
-                          borderRadius: 6,
-                          border: '1px solid var(--line)',
-                          background: 'var(--panel)',
-                          color: 'var(--text)',
-                        }}
-                      />
-                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                        <Button
-                          disabled={hostOffline || props.busyAction}
-                          onClick={() => void props.onSaveMemory(props.memoryDraft)}
-                          data-testid="bot-save-memory-btn"
-                        >
-                          保存记忆
-                        </Button>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -450,9 +406,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
             {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
             {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
-            {...(props.reviewSuggestions !== undefined ? { reviewSuggestions: props.reviewSuggestions } : {})}
-            memoryDraft={props.memoryDraft}
-            {...(props.onResolveReviewSuggestion !== undefined ? { onResolveSuggestion: props.onResolveReviewSuggestion } : {})}
             {...(props.onboardingDismissed !== undefined ? { onboardingDismissed: props.onboardingDismissed } : {})}
             {...(props.onReopenOnboarding !== undefined ? { onReopenOnboarding: props.onReopenOnboarding } : {})}
           />

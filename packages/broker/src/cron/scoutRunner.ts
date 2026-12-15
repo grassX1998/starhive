@@ -74,28 +74,6 @@ export interface RunScoutSubtaskInput {
 
 /** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
 export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
-const SEVERITY_RANK: Record<ProposalSeverity, number> = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
-}
-
-/** 按严重度与触发频次排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
-export function selectTopRoiProposals(
-  proposals: readonly ParsedScoutProposal[],
-  maxCount = 3,
-): ParsedScoutProposal[] {
-  const limit = Math.max(0, Math.floor(maxCount))
-  if (proposals.length <= limit) return [...proposals]
-  return [...proposals]
-    .sort((a, b) => {
-      const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]
-      if (sevDiff !== 0) return sevDiff
-      return (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1)
-    })
-    .slice(0, limit)
-}
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
   const entry = CHAT_ENGINE_MODES[engine]
@@ -147,21 +125,6 @@ export function buildScoutPrompt(input: {
       truncateFrom: 'start',
     })
     sections.push(`## 预检命令输出\n${fencedGateOut}`)
-  }
-  if (gate.sessionReviewContext !== undefined && gate.sessionReviewContext.length > 0) {
-    const fencedTelemetry = fenceUntrustedContent(gate.sessionReviewContext, {
-      source: 'flow_output',
-      label: 'session_review_telemetry',
-      maxChars: 12_000,
-    })
-    sections.push(
-      `## SessionReviewer 增量高信号遥测与效果闭环\n${fencedTelemetry}`,
-      `## SessionReviewer 归因与输出约束\n` +
-        `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
-        `2. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\`）与 \`applyAction\`（代码改造选 \`dispatch_task\`，规则/偏好沉淀选 \`append_memory\`）。\n` +
-        `3. 每条提案的 \`fingerprint\` 必须采用稳定三段式格式 \`<category>:<signalKind>:<targetKey>\`（例如 \`dcp_memory:dcp_llm_fallback:device-self\`），严禁包含动态 \`seq\`、时间戳或具体次数，确保 \`ProposalStore\` 去重与永久忽略稳定生效。\n` +
-        `4. 每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
-    )
   }
   if (dismissed.length > 0) {
     const lines = dismissed

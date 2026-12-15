@@ -2,7 +2,6 @@ import type {
   ScenarioFlow,
   ScenarioFlowRunRecord,
   ScenarioFlowUpsertInput,
-  SessionReviewSuggestion,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -10,7 +9,6 @@ import { basename } from '../../copy'
 import { Button } from '../../ui'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
 import { FlowEditorForm } from './FlowEditorForm'
-import { SessionReviewCards } from './SessionReviewCards'
 
 export interface FlowPanelProps {
   hostDeviceId: string
@@ -23,11 +21,6 @@ export interface FlowPanelProps {
   onToggleFlow: (flowId: string, enabled: boolean) => Promise<boolean>
   onDeleteFlow: (flowId: string) => Promise<boolean>
   onRunFlowNow: (flowId: string) => Promise<boolean>
-  onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
-  reviewSuggestions?: readonly SessionReviewSuggestion[]
-  currentMemory?: string
-  onResolveSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
-  onApplyMemoryAddition?: (addition: string) => Promise<boolean>
 }
 
 type FlowFilterKind = 'all' | 'schedule' | 'github_issue' | 'event'
@@ -82,9 +75,6 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | { editId: string }>('closed')
   const [filterKind, setFilterKind] = useState<FlowFilterKind>('all')
   const [expandedFlowId, setExpandedFlowId] = useState<string | null>(null)
-  const [reviewing, setReviewing] = useState(false)
-  const [localSuggestions, setLocalSuggestions] = useState<SessionReviewSuggestion[]>([])
-  const suggestions = props.reviewSuggestions ?? localSuggestions
 
   const enabledCount = useMemo(() => flows.filter(f => f.enabled).length, [flows])
   const filteredFlows = useMemo(() => {
@@ -97,19 +87,6 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
 
   const editingFlow =
     typeof editorMode === 'object' ? flows.find(f => f.id === editorMode.editId) : undefined
-
-  const handleReview = async (): Promise<void> => {
-    if (props.onReviewSessionNow === undefined) return
-    setReviewing(true)
-    try {
-      const next = await props.onReviewSessionNow()
-      if (props.reviewSuggestions === undefined) {
-        setLocalSuggestions(next)
-      }
-    } finally {
-      setReviewing(false)
-    }
-  }
 
   return (
     <div
@@ -129,15 +106,6 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
           Unified Flows ({enabledCount}/{flows.length})
         </span>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          {props.onReviewSessionNow !== undefined ? (
-            <Button
-              disabled={disabled || reviewing}
-              onClick={() => void handleReview()}
-              data-testid="flow-session-review-btn"
-            >
-              {reviewing ? '复盘中…' : '复盘并沉淀'}
-            </Button>
-          ) : null}
           <Button
             disabled={disabled}
             onClick={() => setEditorMode(cur => (cur === 'create' ? 'closed' : 'create'))}
@@ -185,22 +153,6 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
           {...(disabled !== undefined ? { disabled } : {})}
           onSave={props.onUpsertFlow}
           onCancel={() => setEditorMode('closed')}
-        />
-      ) : null}
-
-      {suggestions.length > 0 ? (
-        <SessionReviewCards
-          suggestions={suggestions}
-          {...(props.currentMemory !== undefined ? { currentMemory: props.currentMemory } : {})}
-          {...(disabled !== undefined ? { disabled } : {})}
-          variant="panel"
-          {...(props.onResolveSuggestion !== undefined
-            ? { onResolveSuggestion: props.onResolveSuggestion }
-            : {})}
-          {...(props.onApplyMemoryAddition !== undefined
-            ? { onApplyMemoryAddition: props.onApplyMemoryAddition }
-            : {})}
-          onUpsertFlow={props.onUpsertFlow}
         />
       ) : null}
 

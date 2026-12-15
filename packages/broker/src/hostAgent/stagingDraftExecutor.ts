@@ -254,7 +254,6 @@ export function isStagingDraftOnlyProposal(
 ): boolean {
   return (
     proposal.scope.kind !== 'project' &&
-    proposal.applyAction !== 'append_memory' &&
     (approvedDraftIds?.length ?? 0) > 0 &&
     (proposal.stagingDrafts?.length ?? 0) > 0
   )

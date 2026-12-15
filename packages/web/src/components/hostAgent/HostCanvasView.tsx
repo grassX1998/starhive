@@ -1,6 +1,5 @@
 import {
   DEFAULT_ENGINE,
-  MAX_HOST_MEMORY_CHARS,
   type ChatApprovalDecision,
   type ChatSummary,
   type DeviceSummary,
@@ -14,11 +13,9 @@ import {
   type HostAgentTaskDigest,
   type HostProposal,
 } from '@starhive/protocol'
-import { useEffect, useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
-import { basename } from '../../copy'
-import { MarkdownView } from '../chat/MarkdownView'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
 import {
@@ -56,9 +53,6 @@ export interface HostCanvasViewProps {
   decisions: readonly HostAgentPendingDecision[]
   confirmations?: readonly HostAgentTaskConfirmation[]
   proposals: readonly HostProposal[]
-  memoryDraft: string
-  projectMemories?: Readonly<Record<string, string>>
-  initialMemoryProject?: string | null
   disabled: boolean
   onSelectTab: (tab: HostCanvasTabId) => void
   onOpenGovernance: () => void
@@ -97,8 +91,6 @@ export interface HostCanvasViewProps {
     opts: { reason?: string; dismissPermanently: boolean },
   ) => Promise<void>
   onAskHostAdvice?: (prefillText: string) => void
-  onMemoryChange: (next: string, projectPath?: string) => void
-  onSaveMemory: (projectPath?: string) => Promise<void>
 }
 
 function viewTitleOf(
@@ -108,7 +100,6 @@ function viewTitleOf(
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[],
 ): string {
   if (tab === 'overview') return '态势总览'
-  if (tab === 'memory') return '长期记忆 · memory.md'
   if (tab.startsWith('proposal:')) {
     const id = tab.slice('proposal:'.length)
     const p = proposals.find(item => item.id === id)
@@ -127,15 +118,6 @@ function viewTitleOf(
  * - 点击任意任务直接替换当前预览内容，顶部提供一键返回「态势总览」。
  */
 export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
-  const [memoryMode, setMemoryMode] = useState<'edit' | 'preview' | 'split'>('split')
-  const [memoryScopeProj, setMemoryScopeProj] = useState<string>(props.initialMemoryProject ?? '')
-
-  useEffect(() => {
-    if (props.initialMemoryProject !== undefined) {
-      setMemoryScopeProj(props.initialMemoryProject ?? '')
-    }
-  }, [props.initialMemoryProject])
-
   const pendingProposals = props.proposals.filter(p => p.status === 'pending')
   const pendingConfirmations = (props.confirmations ?? []).filter(c => c.state === 'pending')
 
@@ -221,126 +203,6 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
           {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
         />
-      )
-    }
-
-    if (props.activeTab === 'memory') {
-      const isProjectMem = memoryScopeProj.trim().length > 0
-      const normProjKey = memoryScopeProj.replace(/[\\/]+$/, '')
-      const activeMemoryText = isProjectMem
-        ? (props.projectMemories?.[normProjKey] ?? '')
-        : props.memoryDraft
-      const memBaseDir = isProjectMem ? normProjKey : undefined
-      const mdProps = {
-        ...(memBaseDir !== undefined ? { baseDir: memBaseDir } : {}),
-        ...(props.onOpenFile !== undefined
-          ? { onOpenFile: (path: string, line?: number) => props.onOpenFile?.(path, line, memBaseDir) }
-          : {}),
-        ...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {}),
-      }
-      const managedList = props.managedProjects ?? []
-      return (
-        <div
-          className={`${styles.docShell} ${memoryMode === 'split' ? styles.docShellWide : ''}`}
-          data-testid="host-canvas-memory"
-        >
-          <div className={styles.docHead}>
-            <div>
-              <h2 className={styles.docTitle}>
-                长期记忆 · {isProjectMem ? `${basename(normProjKey)} 专属记忆` : '设备全局 memory.md'}
-              </h2>
-              <div className={styles.docSub}>
-                <span>
-                  {isProjectMem
-                    ? '该项目专属记忆将在讨论本项目或执行项目定时任务时与设备全局记忆叠加加载。'
-                    : '设备全局记忆每轮对话作为高命中缓存前缀加载，支持 Markdown 记录跨项目规范与偏好。'}
-                </span>
-              </div>
-            </div>
-            <div className={styles.memHeadActions}>
-              {managedList.length > 0 ? (
-                <select
-                  aria-label="选择记忆层级"
-                  data-testid="host-memory-scope-select"
-                  className={styles.selectSm}
-                  value={memoryScopeProj}
-                  onChange={e => setMemoryScopeProj(e.target.value)}
-                >
-                  <option value="">设备全局 memory.md</option>
-                  {managedList.map(p => {
-                    const norm = p.replace(/[\\/]+$/, '')
-                    const configured = (props.projectMemories?.[norm] ?? '').trim().length > 0
-                    return (
-                      <option key={norm} value={norm}>
-                        项目：{basename(norm)}{configured ? '（已配置）' : ''}
-                      </option>
-                    )
-                  })}
-                </select>
-              ) : null}
-              <div className={styles.seg} role="tablist" aria-label="memory.md 视图模式">
-                {(
-                  [
-                    ['edit', '编辑'],
-                    ['preview', '预览'],
-                    ['split', '分屏'],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    role="tab"
-                    aria-selected={memoryMode === mode}
-                    className={`${styles.segBtn} ${memoryMode === mode ? styles.segBtnOn : ''}`}
-                    onClick={() => setMemoryMode(mode)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPri}`}
-                disabled={props.disabled}
-                onClick={() => void props.onSaveMemory(isProjectMem ? normProjKey : undefined)}
-              >
-                保存记忆
-              </button>
-            </div>
-          </div>
-
-          <div className={memoryMode === 'split' ? styles.memSplit : undefined}>
-            {memoryMode !== 'preview' ? (
-              <textarea
-                aria-label="编辑长期记忆"
-                className={styles.memEditor}
-                maxLength={MAX_HOST_MEMORY_CHARS}
-                value={activeMemoryText}
-                disabled={props.disabled}
-                onChange={e =>
-                  props.onMemoryChange(e.target.value, isProjectMem ? normProjKey : undefined)
-                }
-                placeholder="使用 Markdown 记录你的协作偏好、代码规范红线或项目架构约定，Host Agent 每轮对话都会参考。"
-              />
-            ) : null}
-            {memoryMode !== 'edit' ? (
-              <div className={styles.memMdPane} data-testid="host-memory-md-preview">
-                {activeMemoryText.trim().length > 0 ? (
-                  <MarkdownView text={activeMemoryText} {...mdProps} />
-                ) : (
-                  <span className={styles.cardHint}>暂无内容，切换到编辑或分屏模式输入 Markdown 即可实时预览。</span>
-                )}
-              </div>
-            ) : null}
-          </div>
-
-          <div style={{ display: 'flex', justifyContent: 'space-between' }} className={styles.cardHint}>
-            <span>
-              字符上限：{activeMemoryText.length} / {MAX_HOST_MEMORY_CHARS}
-            </span>
-            <span>保存后立即生效，不中断任何运行中的子任务</span>
-          </div>
-        </div>
       )
     }
 

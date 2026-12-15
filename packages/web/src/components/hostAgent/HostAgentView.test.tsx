@@ -415,19 +415,10 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId('device-host-agent-view')).toBeTruthy()
 
-    // Host Device 默认不展示定时任务菜单项
+    // Host Device 默认不展示定时任务、长期记忆与压缩上下文菜单项（压缩统一收敛到底部 ContextRing）
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     expect(screen.queryByRole('menuitem', { name: /定时任务/ })).toBeNull()
-
-    // 打开轻量菜单 -> 长期记忆弹层
-    fireEvent.click(screen.getByRole('menuitem', { name: /长期记忆/ }))
-    expect(screen.getByTestId('host-agent-modal-memory')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '保存记忆' }))
-    await waitFor(() => expect(mock.hostAgent.configure).toHaveBeenCalled())
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-
-    // 顶部菜单不再重复展示「压缩上下文」，统一收敛到底部 ContextRing
-    fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
+    expect(screen.queryByRole('menuitem', { name: /长期记忆/ })).toBeNull()
     expect(screen.queryByRole('menuitem', { name: /压缩上下文/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     fireEvent.click(screen.getByTestId('context-ring-trigger'))

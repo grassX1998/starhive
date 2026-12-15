@@ -358,8 +358,6 @@ export function workspaceV2Reducer(
     case 'activate-network-policy':
       return { ...state, active: { type: 'network-policy' } }
 
-    case 'activate-session-review':
-      return { ...state, active: { type: 'session-review' } }
     case 'activate-none':
       return { ...state, active: null }
     case 'workspace-patch': {

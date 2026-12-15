@@ -408,13 +408,10 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
   const isBusy = disabled || busy
   const actionMode = proposalActionMode(prop)
   const isUpsertFlow = prop.applyAction === 'upsert_flow'
-  const showEngineSelect = actionMode !== 'append_memory' && !isUpsertFlow
-  const primaryLabel =
-    actionMode === 'append_memory'
-      ? '确认写入记忆'
-      : isUpsertFlow
-        ? '一键创建流程'
-        : actionMode === 'device_task'
+  const showEngineSelect = !isUpsertFlow
+  const primaryLabel = isUpsertFlow
+    ? '一键创建流程'
+    : actionMode === 'device_task'
           ? '派发设备运维任务'
           : '确认派发执行'
 

@@ -277,33 +277,28 @@ export function DecisionDeck(props: DecisionDeckProps): ReactNode {
       setBusyId(cardId)
       try {
         const mode = proposalActionMode(prop)
-        const isMemoryAction = mode === 'append_memory'
         const isUpsertFlow = prop.applyAction === 'upsert_flow'
         const resolvedEngine = engine ?? prop.suggestedEngine ?? DEFAULT_ENGINE
         const ok = await props.onApproveProposal(
           prop.id,
-          isMemoryAction || isUpsertFlow ? {} : { engine: resolvedEngine },
+          isUpsertFlow ? {} : { engine: resolvedEngine },
         )
         if (ok === false) return
         appendResolved({
           id: cardId, kind: 'proposal', title: prop.title, summary: prop.summary, source: 'host',
-          resolutionText: isMemoryAction
-            ? '已采纳并写入长期记忆'
-            : isUpsertFlow
-              ? '已采纳并创建流程'
-              : mode === 'device_task'
-                ? `已确认并派发设备运维任务（引擎：${KIND_LABEL[resolvedEngine]}）`
-                : `已确认并派发执行（引擎：${KIND_LABEL[resolvedEngine]}）`,
+          resolutionText: isUpsertFlow
+            ? '已采纳并创建流程'
+            : mode === 'device_task'
+              ? `已确认并派发设备运维任务（引擎：${KIND_LABEL[resolvedEngine]}）`
+              : `已确认并派发执行（引擎：${KIND_LABEL[resolvedEngine]}）`,
           resolvedAt: new Date().toISOString(),
         })
         showFeedback(
-          isMemoryAction
-            ? `已采纳提案「${prop.title}」并写入记忆`
-            : isUpsertFlow
-              ? `已采纳提案「${prop.title}」并创建流程`
-              : mode === 'device_task'
-                ? `已派发设备运维任务「${prop.title}」`
-                : `已派发执行任务「${prop.title}」`,
+          isUpsertFlow
+            ? `已采纳提案「${prop.title}」并创建流程`
+            : mode === 'device_task'
+              ? `已派发设备运维任务「${prop.title}」`
+              : `已派发执行任务「${prop.title}」`,
         )
       } finally {
         setBusyId(null)

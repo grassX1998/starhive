@@ -33,15 +33,6 @@ function makeProposal(overrides: Partial<HostProposal> = {}): HostProposal {
   }
 }
 
-const MEMORY_PROPOSAL = makeProposal({
-  id: 'prop-mem',
-  scope: { kind: 'device' },
-  applyAction: 'append_memory',
-  category: 'dcp_memory',
-  title: '沉淀端口冲突排障规则',
-  affectedFiles: [],
-})
-
 const DEVICE_PROPOSAL = makeProposal({
   id: 'prop-dev',
   scope: { kind: 'device' },
@@ -61,14 +52,8 @@ afterEach(() => cleanup())
 
 describe('proposalActionMode', () => {
   it.each<[string, HostProposal, ProposalActionMode]>([
-    ['append_memory 优先于 device scope', MEMORY_PROPOSAL, 'append_memory'],
-    [
-      'append_memory 优先于 project scope',
-      makeProposal({ applyAction: 'append_memory' }),
-      'append_memory',
-    ],
-    ['device scope 非 append_memory 归为 device_task', DEVICE_PROPOSAL, 'device_task'],
-    ['project scope 非 append_memory 归为 project_task', PROJECT_PROPOSAL, 'project_task'],
+    ['device scope 归为 device_task', DEVICE_PROPOSAL, 'device_task'],
+    ['project scope 归为 project_task', PROJECT_PROPOSAL, 'project_task'],
   ])('%s', (_label, prop, expected) => {
     expect(proposalActionMode(prop)).toBe(expected)
   })
@@ -82,17 +67,8 @@ describe('proposalActionMode', () => {
   })
 })
 
-describe('ProposalCardItem / DecisionDeck 三种模式分流与默认永久忽略', () => {
+describe('ProposalCardItem / DecisionDeck 模式分流与默认永久忽略', () => {
   it.each([
-    {
-      label: 'append_memory',
-      proposal: MEMORY_PROPOSAL,
-      expectedBtn: '确认写入记忆',
-      expectEngineSelect: false,
-      expectDeviceBadge: false,
-      expectHostAdvice: false,
-      expectedApproveArg: undefined,
-    },
     {
       label: 'device_task',
       proposal: DEVICE_PROPOSAL,
@@ -178,15 +154,12 @@ describe('ProposalCardItem / DecisionDeck 三种模式分流与默认永久忽�
     )
   })
 
-  it('DecisionDeck 快捷键 Y 对 append_memory 不传 engine，对 device_task 传建议引擎并提示设备运维任务', async () => {
+  it('DecisionDeck 快捷键 Y 对 device_task 传建议引擎并提示设备运维任务', async () => {
     const onApproveProposal = vi.fn(async () => true)
     render(
       <DecisionDeck
         decisions={[]}
-        proposals={[
-          { ...MEMORY_PROPOSAL, severity: 'high' },
-          { ...DEVICE_PROPOSAL, severity: 'high' },
-        ]}
+        proposals={[{ ...DEVICE_PROPOSAL, severity: 'high' }]}
         disabled={false}
         onAnswerApproval={vi.fn(async () => true)}
         onAnswerQuestion={vi.fn(async () => true)}
@@ -197,10 +170,6 @@ describe('ProposalCardItem / DecisionDeck 三种模式分流与默认永久忽�
     )
 
     fireEvent.keyDown(window, { key: 'y' })
-    await waitFor(() => expect(onApproveProposal).toHaveBeenCalledWith('prop-mem', {}))
-
-    fireEvent.keyDown(window, { key: 'j' })
-    fireEvent.keyDown(window, { key: 'y' })
     await waitFor(() =>
       expect(onApproveProposal).toHaveBeenCalledWith('prop-dev', { engine: 'claude' }),
     )
@@ -208,15 +177,15 @@ describe('ProposalCardItem / DecisionDeck 三种模式分流与默认永久忽�
   })
 })
 
-describe('ProposalPanel 与 HostProposalDetailView 三种模式分流', () => {
-  it('ProposalPanel 渲染三种模式文案、设备级徽标、转交 Host 诊断与默认永久忽略驳回', async () => {
+describe('ProposalPanel 与 HostProposalDetailView 模式分流', () => {
+  it('ProposalPanel 渲染设备级/项目级模式文案、设备级徽标、转交 Host 诊断与默认永久忽略驳回', async () => {
     const onApprove = vi.fn(async () => true)
     const onReject = vi.fn(async () => undefined)
     const onAskHostAdvice = vi.fn()
 
     render(
       <ProposalPanel
-        proposals={[MEMORY_PROPOSAL, DEVICE_PROPOSAL, PROJECT_PROPOSAL]}
+        proposals={[DEVICE_PROPOSAL, PROJECT_PROPOSAL]}
         disabled={false}
         onApprove={onApprove}
         onReject={onReject}
@@ -225,14 +194,9 @@ describe('ProposalPanel 与 HostProposalDetailView 三种模式分流', () => {
     )
 
     expect(screen.getByTestId('proposal-scope-badge-prop-dev')).toHaveTextContent('设备级')
-    expect(screen.queryByTestId('proposal-scope-badge-prop-mem')).toBeNull()
     expect(screen.queryByTestId('proposal-scope-badge-prop-proj')).toBeNull()
 
-    // 仅 device_task 和 project_task 展示引擎下拉（共 2 个）
     expect(screen.getAllByLabelText('选择执行引擎')).toHaveLength(2)
-
-    fireEvent.click(screen.getByRole('button', { name: '确认写入记忆' }))
-    await waitFor(() => expect(onApprove).toHaveBeenCalledWith('prop-mem', {}))
 
     fireEvent.click(screen.getByRole('button', { name: '派发设备运维任务' }))
     await waitFor(() =>
@@ -248,22 +212,13 @@ describe('ProposalPanel 与 HostProposalDetailView 三种模式分流', () => {
     )
 
     const rejectButtons = screen.getAllByRole('button', { name: '驳回并永久忽略' })
-    fireEvent.click(rejectButtons[1]!)
+    fireEvent.click(rejectButtons[0]!)
     await waitFor(() =>
       expect(onReject).toHaveBeenCalledWith('prop-dev', { dismissPermanently: true }),
     )
   })
 
   it.each([
-    {
-      label: 'append_memory',
-      proposal: MEMORY_PROPOSAL,
-      expectedHeading: '确认采纳并写入记忆',
-      expectedBtn: '确认写入记忆',
-      expectEngineSelect: false,
-      expectHostAdvice: false,
-      expectedPayload: {},
-    },
     {
       label: 'device_task',
       proposal: DEVICE_PROPOSAL,

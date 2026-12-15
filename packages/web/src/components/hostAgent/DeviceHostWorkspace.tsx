@@ -313,7 +313,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               }}
               onOpenGovernance={() => {
                 setSideTab('governance')
-                setCanvasTab('memory')
                 if (narrow) setMobilePane('panel')
               }}
               {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}

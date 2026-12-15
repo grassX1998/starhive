@@ -11,9 +11,6 @@ import {
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ScenarioFlowEngine } from '../flow/engine.js'
-import { SessionReviewStore, resolveBotReviewSuggestion } from '../flow/reviewStore.js'
-import { reviewSessionTranscript } from '../flow/sessionReviewer.js'
-import { syncReviewSuggestionsToProposalStore } from '../sessionReview/proposalSync.js'
 import type { ScenarioFlowStore } from '../flow/store.js'
 import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -174,14 +171,12 @@ export class BotManager {
   readonly store: BotInstanceStore
   private readonly now: () => Date
   private readonly runtimes = new Map<string, HostAgentManager>()
-  readonly reviewStore: SessionReviewStore
   private flowStore: ScenarioFlowStore | undefined
   private flowEngine: ScenarioFlowEngine | undefined
   private drainingReason: 'broker_updating' | 'broker_restarting' | null = null
 
   constructor(private readonly deps: BotManagerDeps) {
     this.store = new BotInstanceStore(deps.brokerRoot)
-    this.reviewStore = new SessionReviewStore(botId => this.store.dirFor(botId))
     this.now = deps.now ?? (() => new Date())
     this.flowStore = deps.flowStore
     this.flowEngine = deps.flowEngine
@@ -362,9 +357,6 @@ export class BotManager {
     if (action.startsWith('flow.')) {
       return this.dispatchFlowRpc(bot, action, payload)
     }
-    if (action === 'session.reviewNow') return this.runSessionReview(bot, { source: 'manual' })
-    if (action === 'session.reviewList') return { suggestions: this.reviewStore.listSuggestions(bot.id) }
-    if (action === 'session.reviewResolve') return this.resolveSessionReview(bot, payload)
     if (action === 'delegate') {
       return handleIncomingBotDelegation(this.delegationDeps(), bot, payload, undefined, callerPeer)
     }
@@ -434,61 +426,11 @@ export class BotManager {
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
-  /** 执行一次 Session Review（复盘近期对话并持久化沉淀 memory/Flow 提案）。 */
-  async runSessionReview(
-    bot: BotDefinition,
-    opts?: { source?: 'idle' | 'manual' },
-  ): Promise<{ reviewedUpToSeq: number; suggestions: ReturnType<typeof reviewSessionTranscript>['suggestions']; newCount: number }> {
-    const runtime = this.getOrCreateRuntime(bot.id)
-    const entries = runtime.store.readAllTranscript('device:self')
-    const currentMemory = runtime.store.readMemory('device:self')
-    const existingFlowNames = this.flowStore?.listFlows(bot.id).map(f => f.name) ?? []
-    const prevSeq = this.reviewStore.readState(bot.id).lastReviewedSeq
-    const res = reviewSessionTranscript({
-      botId: bot.id, hostDeviceId: bot.hostDeviceId, entries, currentMemory,
-      sinceSeq: prevSeq, existingFlowNames,
-    })
-    const nowIso = this.now().toISOString()
-    const recorded = this.reviewStore.recordRun(bot.id, res.reviewedUpToSeq, res.suggestions, nowIso, opts?.source ?? 'manual')
-    const deviceHost = this.deps.getDeviceHostAgent?.()
-    if (deviceHost !== undefined && deviceHost !== null && res.suggestions.length > 0) {
-      syncReviewSuggestionsToProposalStore(deviceHost.proposals, {
-        botId: bot.id,
-        botName: bot.name,
-        suggestions: res.suggestions,
-        nowIso,
-      })
-    }
-    return recorded
-  }
-
   /** 供统一 ProposalStore 一键采纳 upsert_flow 提案时创建/启用 Scenario Flow。 */
   async upsertFlowForProposal(botId: string | undefined, flow: Parameters<ScenarioFlowStore['upsertFlow']>[1]): Promise<unknown> {
     if (this.flowStore === undefined) throw new BrokerRequestError('SERVICE_UNAVAILABLE', 'Scenario Flow 服务未就绪')
     const targetBotId = botId ?? hostBotIdForDevice(this.deps.selfDeviceId)
     return this.flowStore.upsertFlow(targetBotId, flow)
-  }
-
-  /** 供本机内置 Host Bot 空闲复盘回调调用（复用统一 SessionReviewStore）。 */
-  async runDeviceHostSessionReview(): Promise<void> {
-    const hostBot = this.listHostedBots().find(b => b.id === hostBotIdForDevice(this.deps.selfDeviceId))
-    if (hostBot !== undefined) await this.runSessionReview(hostBot, { source: 'idle' })
-  }
-
-  private async resolveSessionReview(bot: BotDefinition, payload: Record<string, unknown>) {
-    const fingerprint = typeof payload.fingerprint === 'string' ? payload.fingerprint.trim() : ''
-    const decision = payload.decision === 'apply' || payload.decision === 'dismiss' ? payload.decision : null
-    if (!fingerprint || decision === null) throw new BrokerRequestError('BAD_REQUEST', 'invalid session.reviewResolve payload')
-    const runtime = this.getOrCreateRuntime(bot.id)
-    return resolveBotReviewSuggestion({
-      reviewStore: this.reviewStore, botId: bot.id, fingerprint, decision, nowIso: this.now().toISOString(),
-      readMemory: () => runtime.store.readMemory('device:self'),
-      saveMemory: async nextMemory => {
-        await runtime.configureAgent({ scope: DEVICE_HOST_SCOPE, memory: nextMemory })
-        if (this.deps.registry.canWrite()) await this.deps.registry.writeMemorySnapshot(bot.id, nextMemory).catch(() => undefined)
-      },
-      ...(this.flowStore !== undefined ? { upsertFlow: flow => this.flowStore!.upsertFlow(bot.id, flow) } : {}),
-    })
   }
 
   /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */

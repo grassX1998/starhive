@@ -2,7 +2,7 @@ import {
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
-  type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -83,11 +83,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
-  const [reviewSuggestions, setReviewSuggestions] = useState<SessionReviewSuggestion[]>([])
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
   const [inspectedProposalId, setInspectedProposalId] = useState<string | null>(null)
-  useEffect(() => { setInspectedProposalId(null); setReviewSuggestions([]) }, [bot.id])
+  useEffect(() => { setInspectedProposalId(null) }, [bot.id])
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -110,12 +109,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       try {
         const res = await connection.bot.listFlows(bot.id)
         setFlows(res.flows); setFlowRuns(res.recentRuns)
-      } catch { /* ignore */ }
-    }
-    if (connection.bot?.listReviewSuggestions !== undefined) {
-      try {
-        const rev = await connection.bot.listReviewSuggestions(bot.id)
-        setReviewSuggestions(rev.suggestions)
       } catch { /* ignore */ }
     }
   }, [bot.id, connection, ready])
@@ -294,23 +287,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [narrow],
   )
 
-  const handleSaveMemory = useCallback(
-    async (content: string): Promise<boolean> => {
-      if (adaptedConn === null || !ready) return false
-      return session.runAction(async isStillCurrent => {
-        const res = await adaptedConn.hostAgent.configure(bot.hostDeviceId, {
-          scope: BOT_DEVICE_SCOPE,
-          memory: content,
-        })
-        if (isStillCurrent()) {
-          session.setSummary(res.summary)
-          session.setMemoryDraft(content)
-        }
-      }, '已保存场景记忆')
-    },
-    [adaptedConn, bot.hostDeviceId, ready, session],
-  )
-
   const handleCompressNow = useCallback(async () => {
     if (adaptedConn === null || !ready) return
     await session.runAction(async isStillCurrent => {
@@ -397,27 +373,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       })
     },
     [bot.id, connection, onToast, ready, reloadFlows, session],
-  )
-
-  const handleReviewSessionNow = useCallback(async (): Promise<SessionReviewSuggestion[]> => {
-    if (connection === null || !ready || connection.bot?.reviewSessionNow === undefined) return []
-    const res = await connection.bot.reviewSessionNow(bot.id)
-    setReviewSuggestions(res.suggestions)
-    if ((res.newCount ?? res.suggestions.length) === 0) onToast('近期对话暂无新的可沉淀建议')
-    return res.suggestions
-  }, [bot.id, connection, onToast, ready])
-
-  const handleResolveReviewSuggestion = useCallback(
-    async (fingerprint: string, decision: 'apply' | 'dismiss'): Promise<boolean> => {
-      if (connection === null || !ready || connection.bot?.resolveReviewSuggestion === undefined) return false
-      return session.runAction(async () => {
-        const res = await connection.bot.resolveReviewSuggestion(bot.id, fingerprint, decision)
-        setReviewSuggestions(res.suggestions)
-        if (res.memory !== undefined) session.setMemoryDraft(res.memory)
-        if (res.flow !== undefined) await reloadFlows()
-      }, decision === 'apply' ? '已采纳复盘建议' : '已忽略该建议')
-    },
-    [bot.id, connection, ready, reloadFlows, session],
   )
 
   const handleOnboardingDismissChange = useCallback((next: boolean) => {
@@ -533,9 +488,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onToast={onToast}
               flows={flows}
               flowRuns={flowRuns}
-              memoryDraft={session.memoryDraft}
-              onMemoryDraftChange={session.setMemoryDraft}
-              onSaveMemory={handleSaveMemory}
               onCompressNow={handleCompressNow}
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
@@ -579,9 +531,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onToggleFlow={handleToggleFlow}
               onDeleteFlow={handleDeleteFlow}
               onRunFlowNow={handleRunFlowNow}
-              onReviewSessionNow={handleReviewSessionNow}
-              reviewSuggestions={reviewSuggestions}
-              onResolveReviewSuggestion={handleResolveReviewSuggestion}
               onboardingDismissed={onboardingDismissed}
               onReopenOnboarding={() => handleOnboardingDismissChange(false)}
               busyAction={session.busyAction}

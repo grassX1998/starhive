@@ -1,7 +1,6 @@
 import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { extractKeyToolArgs } from './historyRecall.js'
 import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import type { CompressionSpan } from './store.js'
@@ -292,7 +291,6 @@ export interface SummarizeSpanOptions {
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
-  diagBuffer?: BrokerDiagRingBuffer
 }
 
 export interface SummarizeSpanResult {
@@ -330,17 +328,11 @@ function classifySummarizeError(
 export async function summarizeSpanWithLlm(
   options: SummarizeSpanOptions,
 ): Promise<SummarizeSpanResult> {
-  const diagBuffer = options.diagBuffer ?? brokerDiagBuffer
-  const fallback = (fallbackReason: string, diagCode?: string): SummarizeSpanResult => {
-    if (diagCode !== undefined) {
-      diagBuffer.record('dcp_summary_failed', diagCode)
-    }
-    return {
-      summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
-      source: 'deterministic',
-      fallbackReason,
-    }
-  }
+  const fallback = (fallbackReason: string, _diagCode?: string): SummarizeSpanResult => ({
+    summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
+    source: 'deterministic',
+    fallbackReason,
+  })
 
   if (options.signal?.aborted) {
     return fallback('aborted')
