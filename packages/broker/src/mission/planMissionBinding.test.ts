@@ -195,8 +195,8 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
     expect(doneLedger?.phase).toBe('completed')
 
     const releasedPlan = await readChatMeta(root, planChatId)
-    expect(releasedPlan?.recyclePolicy).toBe('on_idle_grace')
-    expect(recyclePolicyEvents).toContainEqual({ chatId: planChatId, policy: 'on_idle_grace' })
+    expect(releasedPlan?.recyclePolicy).toBe('manual')
+    expect(recyclePolicyEvents).toContainEqual({ chatId: planChatId, policy: 'manual' })
   })
 
   it('releases recyclePolicy on mission cancel and allows proposing a new mission afterwards', async () => {
@@ -212,7 +212,7 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
     expect((await readChatMeta(root, planChatId))?.recyclePolicy).toBe('manual')
 
     await runner.cancelMission(first.chatId, '用户调整方案')
-    expect((await readChatMeta(root, planChatId))?.recyclePolicy).toBe('on_idle_grace')
+    expect((await readChatMeta(root, planChatId))?.recyclePolicy).toBe('manual')
 
     // 取消后允许提议新的 Mission
     const second = await service.createMission({

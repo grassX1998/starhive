@@ -258,8 +258,8 @@ describe('taskIntent schemas & delivery policy overlay', () => {
   it.each([
     ['execute', 'on_merged'],
     ['ops', 'on_idle_grace'],
-    ['explore', 'on_idle_grace'],
-    ['plan', 'on_idle_grace'],
+    ['explore', 'manual'],
+    ['plan', 'manual'],
     [undefined, 'on_merged'],
   ] as const)('derives default recyclePolicy for taskIntent=%s', (intent, expected) => {
     expect(deriveDefaultRecyclePolicy(intent)).toBe(expected)
