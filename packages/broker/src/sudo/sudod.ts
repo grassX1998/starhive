@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { chmodSync, chownSync, existsSync, mkdirSync, unlinkSync } from 'node:fs'
 import { connect, createServer, type Server, type Socket } from 'node:net'
@@ -8,8 +8,38 @@ import { silentLogger, type Logger } from '../log.js'
 
 export const DEFAULT_SUDOD_SOCKET_PATH = '/run/starhive-sudod/sudod.sock'
 export const MAX_SUDO_OUTPUT_BYTES = 2 * 1024 * 1024
+export const MAX_SUDOD_LINE_BYTES = 1024 * 1024
 const KILL_GRACE_MS = 5_000
 const PING_TIMEOUT_MS = 2_000
+const PEERCRED_TIMEOUT_MS = 2_000
+
+const LINUX_PEERCRED_SCRIPT =
+  'import socket,struct;s=socket.fromfd(3,socket.AF_UNIX,socket.SOCK_STREAM);_,u,_=struct.unpack("iII",s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,struct.calcsize("iII")));print(u)'
+const DARWIN_PEERCRED_SCRIPT =
+  'import socket,struct;s=socket.fromfd(3,socket.AF_UNIX,socket.SOCK_STREAM);v,u=struct.unpack("=II",s.getsockopt(0,0x001,76)[:8]);print(u if v==0 else "")'
+
+/**
+ * 在 Linux（SO_PEERCRED）与 macOS（LOCAL_PEERCRED）上读取 UDS 对端进程 UID。
+ * 无法获取时返回 null，由调用方按 fail-closed 策略拒绝连接。
+ */
+export function resolveSocketPeerUidPosix(socket: Socket): number | null {
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return null
+  const handle = (socket as unknown as { _handle?: { fd?: number } })._handle
+  const fd = handle?.fd
+  if (typeof fd !== 'number' || !Number.isInteger(fd) || fd < 0) return null
+  const script = process.platform === 'linux' ? LINUX_PEERCRED_SCRIPT : DARWIN_PEERCRED_SCRIPT
+  const res = spawnSync('python3', ['-c', script], {
+    stdio: ['ignore', 'pipe', 'ignore', fd],
+    encoding: 'utf8',
+    timeout: PEERCRED_TIMEOUT_MS,
+    env: { PATH: '/usr/local/bin:/usr/bin:/bin' },
+  })
+  if (res.status !== 0) return null
+  const trimmed = (res.stdout ?? '').trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const uid = Number.parseInt(trimmed, 10)
+  return Number.isSafeInteger(uid) && uid >= 0 ? uid : null
+}
 
 export function resolveSudodSocketPath(override?: string): string {
   const fromArg = override?.trim()
@@ -52,7 +82,9 @@ export interface SudodServerOptions {
   socketPath?: string
   allowedUid?: number
   allowedGid?: number
-  /** 可选：连接受理处对端 UID 探测函数（平台支持时校验对端 UID 与 allowedUid 匹配）。 */
+  /** 可选：单行请求缓冲上限（字节，默认 1 MiB）。 */
+  maxLineBytes?: number
+  /** 可选：连接受理处对端 UID 探测函数（Linux/macOS 默认启用 SO_PEERCRED/LOCAL_PEERCRED 校验）。 */
   resolvePeerUid?: (socket: Socket) => number | null
   logger?: Logger
 }
@@ -202,17 +234,30 @@ function verifySocketPeerUid(
   resolvePeerUid: ((socket: Socket) => number | null) | undefined,
   logger: Logger,
 ): boolean {
-  if (allowedUid === undefined || resolvePeerUid === undefined) return true
+  if (allowedUid === undefined) return true
+  if (resolvePeerUid === undefined) {
+    logger.warn(
+      `sudod audit: rejected connection because peer UID resolver is unavailable (allowed=${allowedUid})`,
+    )
+    return false
+  }
   let peerUid: number | null = null
   try {
     peerUid = resolvePeerUid(socket)
   } catch (err) {
-    logger.warn(`sudod peer UID check failed: ${(err as Error).message}`)
+    logger.warn(`sudod audit: peer UID check failed: ${(err as Error).message}`)
     return false
   }
-  if (peerUid === null) return true
+  if (peerUid === null) {
+    logger.warn(
+      `sudod audit: rejected connection with unresolved peer UID (fail-closed, allowed=${allowedUid})`,
+    )
+    return false
+  }
   if (peerUid !== allowedUid && peerUid !== 0) {
-    logger.warn(`sudod rejected connection from unauthorized uid=${peerUid} (allowed=${allowedUid})`)
+    logger.warn(
+      `sudod audit: rejected connection from unauthorized uid=${peerUid} (allowed=${allowedUid})`,
+    )
     return false
   }
   return true
@@ -250,15 +295,23 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
     }
   }
 
+  const maxLineBytes = Math.max(1, options.maxLineBytes ?? MAX_SUDOD_LINE_BYTES)
+  const peerUidResolver =
+    options.resolvePeerUid ??
+    (process.platform === 'linux' || process.platform === 'darwin'
+      ? resolveSocketPeerUidPosix
+      : undefined)
+
   const sockets = new Set<Socket>()
   const server: Server = createServer(socket => {
-    if (!verifySocketPeerUid(socket, options.allowedUid, options.resolvePeerUid, logger)) {
+    if (!verifySocketPeerUid(socket, options.allowedUid, peerUidResolver, logger)) {
       socket.destroy()
       return
     }
     sockets.add(socket)
     const abort = new AbortController()
     let buf = ''
+    let bufBytes = 0
 
     socket.setEncoding('utf8')
     socket.on('close', () => {
@@ -269,11 +322,25 @@ export async function startSudodServer(options: SudodServerOptions = {}): Promis
       abort.abort()
     })
     socket.on('data', (chunk: string) => {
+      if (socket.destroyed) return
+      const chunkBytes = Buffer.byteLength(chunk, 'utf8')
+      if (bufBytes + chunkBytes > maxLineBytes) {
+        logger.warn(
+          `sudod audit: closing UDS connection due to line buffer overflow (${bufBytes + chunkBytes} > ${maxLineBytes} bytes)`,
+        )
+        buf = ''
+        bufBytes = 0
+        abort.abort()
+        socket.destroy()
+        return
+      }
       buf += chunk
+      bufBytes += chunkBytes
       let nl = buf.indexOf('\n')
       while (nl !== -1) {
         const line = buf.slice(0, nl).trim()
         buf = buf.slice(nl + 1)
+        bufBytes = Buffer.byteLength(buf, 'utf8')
         nl = buf.indexOf('\n')
         if (line.length === 0) continue
         void handleSudodLine(line, socket, abort.signal, logger)
