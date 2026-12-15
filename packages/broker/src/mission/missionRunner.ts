@@ -2,43 +2,22 @@ import { readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
-  DEFAULT_MISSION_MAX_STAGE_FAILURES,
-  findReadyMissionStages,
-  isMissionStageSatisfied,
-  validateMissionStagesDag,
-  type BrokerEvtBody,
-  type MissionLedger,
-  type MissionProgress,
-  type MissionStage,
-  type TaskRemoteStatus,
+  DEFAULT_MISSION_MAX_STAGE_FAILURES, findReadyMissionStages, isMissionStageSatisfied, validateMissionStagesDag,
+  type BrokerEvtBody, type MissionLedger, type MissionProgress, type MissionStage, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
+import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionStore.js'
 import { silentLogger, type Logger } from '../log.js'
 import {
-  areStageArtifactsEqual,
-  buildCreateStageTaskInput,
-  extractDeliveryAlertFromDetail,
-  extractStageArtifactsFromDetail,
+  areStageArtifactsEqual, buildCreateStageTaskInput, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail,
 } from './contextBuilder.js'
 import {
-  applyMissionCancelled,
-  applyMissionCompleted,
-  applyMissionPaused,
-  applyMissionResumed,
-  applyMissionStart,
-  applyStageDispatched,
-  applyStageDone,
-  applyStageSnapshot,
-  computeMissionProgress,
-  countActiveMissionStages,
-  mapMissionStage,
+  applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart,
+  applyStageDispatched, applyStageDone, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage,
 } from './ledgerTransitions.js'
 import {
-  buildStalledMissionPauseReason,
-  decideStageAfterReconcile,
-  extractReconcileSignal,
-  extractSignalsFromRemoteStatus,
+  buildStalledMissionPauseReason, decideStageAfterReconcile, extractReconcileSignal, extractSignalsFromRemoteStatus,
 } from './reconcile.js'
 import type { MissionRunnerDeps, MissionRunnerNotification, MissionTaskSignal } from './types.js'
 
@@ -448,8 +427,27 @@ export class MissionRunner {
       applyStageDone(prev, stageId, finalStatus, extracted, nowIso),
     )
     const doneStage = (updated.stages ?? []).find(s => s.id === stageId)
-    if (doneStage?.chatId !== undefined) this.taskToStage.delete(doneStage.chatId)
+    if (doneStage?.chatId !== undefined) {
+      this.taskToStage.delete(doneStage.chatId)
+      if (finalStatus === 'completed' && doneStage.advanceOn === 'completed' && doneStage.artifacts?.prNumber === undefined) {
+        await this.markNonPrStageForRecycleLocked(doneStage.chatId, doneStage.deviceId, updated.ownerBotId, nowIso)
+      }
+    }
     await this.dispatchReadyStagesLocked(missionChatId)
+  }
+
+  private async markNonPrStageForRecycleLocked(chatId: string, deviceId: string | undefined, ownerBotId: string | undefined, nowIso: string): Promise<void> {
+    if (deviceId === undefined) {
+      const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
+      if (meta !== null && meta.archived !== true && meta.closedAt === undefined && meta.recyclePolicy !== 'manual') {
+        await patchChatMeta(this.deps.brokerRoot, chatId, { recyclePolicy: 'on_stage_done', updatedAt: nowIso }).catch(() => undefined)
+      }
+    }
+    await Promise.resolve(this.deps.scheduleStageTaskRecycle?.({
+      chatId,
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      ...(ownerBotId !== undefined ? { ownerBotId } : {}),
+    })).catch(() => undefined)
   }
 
   private async pauseMissionLocked(

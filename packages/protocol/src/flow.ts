@@ -5,6 +5,7 @@ import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.
 import type { CronJob } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
+import { taskIntentSchema } from './taskWorkspacePrimitives.js'
 
 /**
  * Vibe Flow（Scenario Flow）跨机声明式自动化编排协议。
@@ -192,6 +193,7 @@ export const flowStepDispatchTaskSchema = z
     kind: z.literal('dispatch_task'),
     target: flowTargetDeviceOrTagSchema,
     mode: z.enum(['readonly_scout', 'worktree_task']).default('readonly_scout'),
+    taskIntent: taskIntentSchema.optional(),
     engine: engineNameSchema,
     model: nonEmptyStringSchema.max(200).optional(),
     promptTemplate: nonEmptyStringSchema.max(16_000),

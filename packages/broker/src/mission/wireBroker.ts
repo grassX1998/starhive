@@ -190,6 +190,21 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     onMissionUpdated: missionChatId => {
       input.getChat()?.invalidateChatSummary?.(missionChatId)
     },
+    scheduleStageTaskRecycle: ({ chatId, deviceId, ownerBotId }) => {
+      if (deviceId !== undefined) return
+      const botMgr = input.getBotManager()
+      const host =
+        ownerBotId !== undefined && botMgr !== null
+          ? (() => {
+              try {
+                return botMgr.getOrCreateRuntime(ownerBotId)
+              } catch {
+                return input.getHostAgent()
+              }
+            })()
+          : input.getHostAgent()
+      host?.scheduleTaskAutoRecycle(chatId)
+    },
     logger: input.logger,
   })
 }

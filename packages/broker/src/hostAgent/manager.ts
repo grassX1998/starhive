@@ -18,7 +18,7 @@ import { validateHostAttachments } from './attachments.js'
 import { InFlightDecisionEventGuard } from './attentionGate.js'
 import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
-import { CronScoutAutoRecycler } from './cronAutoRecycle.js'
+import { matchesAutoRecycleOwner, TaskAutoRecycler } from './taskAutoRecycle.js'
 import { cancelDeviceWorkspaceWarmup, deviceWorkspacePathFor, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
@@ -79,8 +79,8 @@ export interface HostAgentManagerOptions {
   remote?: HostRemoteBridgeOptions
   /** 空闲上下文静默压缩策略（默认空闲 6 分钟后触发，避开 5 分钟 Prompt Cache TTL）与空闲复盘回调。 */
   idleCompression?: HostIdleCompressionOptions; onIdleReview?: () => void | Promise<void>
-  /** 定时巡检任务（proposal / report_only）自动安全回收静置宽限期（默认 10 分钟）。 */
-  cronAutoRecycleGraceMs?: number
+  /** 无交付任务自动安全回收静置宽限期（`on_idle_grace` 默认 10 分钟 / `on_stage_done` 默认 60 秒）。 */
+  cronAutoRecycleGraceMs?: number; taskAutoRecycleStageDoneGraceMs?: number
   stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
 }
 
@@ -96,7 +96,7 @@ export class HostAgentManager {
   private readonly taskBridge: HostTaskBridge
   private readonly queues: HostAgentQueueOrchestrator
   private readonly idleCompressor: HostIdleCompressor
-  private readonly cronRecycler: CronScoutAutoRecycler
+  private readonly taskRecycler: TaskAutoRecycler
   private readonly turnLocks = new KeyedLock()
   /** 独立于 turnLocks，防止 runTurn 内调用 approve_proposal/reject_proposal 自死锁。 */
   private readonly proposalLocks = new KeyedLock()
@@ -198,7 +198,7 @@ export class HostAgentManager {
     })
     this.checkpoints = this.lifecycle.checkpoints
     this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), onIdleReview: async () => { try { runSilentTelemetryReview({ brokerRoot: options.brokerRoot, proposals: this.proposals, now: this.now(), diagBuffer: brokerDiagBuffer, ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}), onProposalsChanged: proposals => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals }) }) } catch (error) { this.logger.warn(`hostAgent idle sessionReview failed: ${String(error)}`) }; await options.onIdleReview?.() }, logger: this.logger }, options.idleCompression)
-    this.cronRecycler = new CronScoutAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), logger: this.logger }, options.cronAutoRecycleGraceMs)
+    this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
     this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) }, now: this.now, logger: this.logger }); triggersRef = this.triggers
   }
 
@@ -207,12 +207,12 @@ export class HostAgentManager {
   isBusy(): boolean { return this.isHostBusy() }
   activeTurnCount(): number { return this.activeRunPromises.size + this.inflightSends.size }
   isDraining(): boolean { return this.lifecycle.draining }
-  start(): void { this.lifecycle.start(); this.triggers.start(); void this.cronRecycler.scanPendingOnStart().catch(() => undefined) }
+  start(): void { this.lifecycle.start(); this.triggers.start(); void this.taskRecycler.scanPendingOnStart().catch(() => undefined) }
   attachRemotePool(): void { this.remote.tracker.ensureAttached() }
   onAgentConfigApplied(): void { this.lifecycle.onAgentConfigApplied() }
   recoverPending(): Promise<number> { return this.lifecycle.recoverPending() }
-  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.idleCompressor.cancel(); this.cronRecycler.stop(); this.lifecycle.beginDrain(reason) }
-  drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.stateBroadcaster.stop(); this.idleCompressor.stop(); this.cronRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); return Promise.all([this.lifecycle.drainAndStop(opts), waitForDeviceWorkspaceWarmup(this.options.brokerRoot)]).then(() => undefined) }
+  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.idleCompressor.cancel(); this.taskRecycler.stop(); this.lifecycle.beginDrain(reason) }
+  drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.stateBroadcaster.stop(); this.idleCompressor.stop(); this.taskRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); return Promise.all([this.lifecycle.drainAndStop(opts), waitForDeviceWorkspaceWarmup(this.options.brokerRoot)]).then(() => undefined) }
   invalidateStateBoardCache(): void { this.taskBridge.invalidateStateBoardCache() }
   invalidateProjectVcsCache(projectPath?: string): void { this.taskBridge.invalidateProjectVcsCache(projectPath) }
 
@@ -463,7 +463,7 @@ export class HostAgentManager {
   onChatEvent(body: BrokerEvtBody<'chat.event'>): void {
     if (this.stopped) return
     this.taskBridge.invalidateStateBoardCache()
-    this.cronRecycler.onChatEvent(body)
+    this.taskRecycler.onChatEvent(body)
     forwardChatEventToDeviceHost({
       ...this.helperDeps(), brokerRoot: this.options.brokerRoot, summaryTracker: this.chatSummaryTracker,
       ...(this.options.isIgnoredChat !== undefined ? { isIgnoredChat: this.options.isIgnoredChat } : {}),
@@ -482,11 +482,11 @@ export class HostAgentManager {
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)
   }
-  onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId); if (this.options.botContext === undefined) void Promise.resolve().then(() => { if (this.stopped) return; runSilentTelemetryReview({ brokerRoot: this.options.brokerRoot, proposals: this.proposals, now: this.now(), ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}), chatIdFilter: chatId, maxDigests: 1, maxProposals: 2, onProposalsChanged: proposals => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals }) }) }).catch(err => this.logger.warn(`task archive review failed (${chatId}): ${String(err)}`)) }
+  onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskRecycler.cancel(chatId); this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId); if (this.options.botContext === undefined) void Promise.resolve().then(() => { if (this.stopped) return; runSilentTelemetryReview({ brokerRoot: this.options.brokerRoot, proposals: this.proposals, now: this.now(), ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}), chatIdFilter: chatId, maxDigests: 1, maxProposals: 2, onProposalsChanged: proposals => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals }) }) }).catch(err => this.logger.warn(`task archive review failed (${chatId}): ${String(err)}`)) }
 
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }
-  getTaskBridge(): HostTaskBridge { return this.taskBridge }
+  getTaskBridge(): HostTaskBridge { return this.taskBridge }; scheduleTaskAutoRecycle(chatId: string, delayOverrideMs?: number): void { this.taskRecycler.schedule(chatId, delayOverrideMs) }
 
   publishControlEvent(event: HostControlEvent): void {
     if (this.stopped) return
@@ -646,5 +646,5 @@ export class HostAgentManager {
       listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
     }, op, body)
   }
-  stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); this.cronRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }
+  stop(): void { this.stateBroadcaster.stop(); this.triggers.stop(); this.idleCompressor.stop(); this.taskRecycler.stop(); cancelDeviceWorkspaceWarmup(this.options.brokerRoot); this.remote.stop(); this.lifecycle.stopSync() }
 }

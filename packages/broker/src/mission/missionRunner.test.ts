@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ensureChatDir, readChatMeta, writeChatMeta } from '../chat/log.js'
 import {
   createInitialMissionLedger,
   readMissionLedger,
@@ -567,5 +568,91 @@ describe('MissionRunner deterministic DAG engine', () => {
     const fetched = await svc.getMission(missionId)
     expect(fetched?.ledger.stages?.[0]?.artifacts?.prNumber).toBe(266)
     expect(fetched?.ledger.stages?.[0]?.artifacts?.prState).toBe('merged')
+  })
+
+  it('marks non-PR advanceOn=completed stage tasks as on_stage_done and schedules recycle without touching manual or PR-merged stages', async () => {
+    const root = makeTempRoot()
+    const missionId = 'mission-stage-recycle'
+    const nowIso = '2026-12-15T02:00:00.000Z'
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '调研并交付 PR',
+        ownerBotId: 'bot:starhive',
+        stages: [
+          { id: 'research', title: '只读调研', prompt: '调研架构', projectPath: '/repo/a', advanceOn: 'completed' },
+          { id: 'manual-stage', title: '手工保留调研', prompt: '保留现场', projectPath: '/repo/a', advanceOn: 'completed' },
+          { id: 'impl', title: '实现 PR', prompt: '提交 PR', projectPath: '/repo/a', dependsOn: ['research', 'manual-stage'], advanceOn: 'pr_merged' },
+        ],
+        nowIso,
+      }),
+    )
+
+    const scheduled: Array<{ chatId: string; ownerBotId?: string }> = []
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        const chatId = `stage-${input.stageId}`
+        await ensureChatDir(root, chatId)
+        await writeChatMeta(root, {
+          chatId,
+          engine: 'agy',
+          cwd: input.projectPath,
+          mode: 'bypassPermissions',
+          kind: 'task',
+          projectPath: input.projectPath,
+          title: input.title,
+          recyclePolicy: input.stageId === 'manual-stage' ? 'manual' : 'on_merged',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          configRev: 0,
+          baseSeq: 0,
+          hostInstances: [],
+          pendingNativeConfirms: [],
+        })
+        return { chatId }
+      },
+      getTaskDetail: async chatId => ({
+        chatId,
+        lastAssistantText: `${chatId} 产出已整理完毕`,
+      }),
+      scheduleStageTaskRecycle: info => {
+        scheduled.push({ chatId: info.chatId, ...(info.ownerBotId !== undefined ? { ownerBotId: info.ownerBotId } : {}) })
+      },
+    })
+
+    await runner.startMission(missionId)
+    await runner.onTaskSignal({ chatId: 'stage-research', event: 'completed' })
+    await runner.onTaskSignal({ chatId: 'stage-manual-stage', event: 'completed' })
+
+    const researchMeta = await readChatMeta(root, 'stage-research')
+    const manualMeta = await readChatMeta(root, 'stage-manual-stage')
+    expect(researchMeta?.recyclePolicy).toBe('on_stage_done')
+    expect(manualMeta?.recyclePolicy).toBe('manual')
+    expect(scheduled).toEqual([
+      { chatId: 'stage-research', ownerBotId: 'bot:starhive' },
+      { chatId: 'stage-manual-stage', ownerBotId: 'bot:starhive' },
+    ])
+
+    // PR-merged stage does NOT trigger on_stage_done recycle scheduling
+    await runner.onTaskSignal({
+      chatId: 'stage-impl',
+      event: 'pr_merged',
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/a',
+        branch: 'task/impl',
+        baseBranch: 'master',
+        pr: { number: 305, title: 'impl', url: 'https://github.com/org/a/pull/305', state: 'merged', draft: false },
+        ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: true,
+        syncedAt: nowIso,
+      },
+    })
+    expect(scheduled).toHaveLength(2)
+    const implMeta = await readChatMeta(root, 'stage-impl')
+    expect(implMeta?.recyclePolicy).toBe('on_merged')
   })
 })

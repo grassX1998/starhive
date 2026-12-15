@@ -3,19 +3,10 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  MAX_HOST_MEMORY_CHARS,
-  hostBotIdForDevice,
-  isTargetAllowedForBot,
-  scenarioFlowUpsertInputSchema,
-  type BotDefinition,
-  type BotRpcAction,
-  type BrokerEvtBody,
-  type EngineName,
-  type HostAgentRemoteTaskCreateResponse,
-  type HostAgentStreamEvent,
-  type HostAgentSummary,
-  type TaskRemoteStatus,
-  type TaskTriggerOrigin,
+  MAX_HOST_MEMORY_CHARS, hostBotIdForDevice, isTargetAllowedForBot, scenarioFlowUpsertInputSchema,
+  type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
+  type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
+  type TaskIntent, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -28,6 +19,7 @@ import type { HostAgentDrainOptions, HostAgentManager } from '../hostAgent/manag
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostDirNameForId } from '../hostAgent/storeHelpers.js'
 import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
+import { findHostedBotIdsWithPendingRecycles } from '../hostAgent/taskAutoRecycle.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -64,9 +56,8 @@ export interface BotDispatchTaskInput {
   flowRunId?: string
   deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
-  /** 巡检类 Flow 任务完成后交由 CronScoutAutoRecycler 自动安全回收 Worktree。 */
-  autoRecycleWorktree?: boolean
-  cronActionMode?: 'proposal' | 'report_only' | 'task'
+  /** 巡检类 Flow 任务完成后交由 TaskAutoRecycler 自动安全回收。 */
+  autoRecycleWorktree?: boolean; cronActionMode?: 'proposal' | 'report_only' | 'task'; taskIntent?: TaskIntent; recyclePolicy?: TaskRecyclePolicy
 }
 
 export interface BotManagerDeps {
@@ -520,14 +511,21 @@ export class BotManager {
     return summaries
   }
 
-  /** 扫描并自动恢复存在断点/待执行队列的托管 Bot；供 Broker 启动就绪后调用。 */
+  /** 扫描并自动恢复存在断点/待执行队列或待自动回收任务的托管 Bot；供 Broker 启动就绪后调用。 */
   start(): void {
     if (this.deps.createBotHostAgent === undefined) return
     const selfHostBotId = hostBotIdForDevice(this.deps.selfDeviceId)
+    const hostedNonHostIds = new Set<string>()
     for (const bot of this.listHostedBots()) {
       if (bot.id === selfHostBotId) continue
+      hostedNonHostIds.add(bot.id)
       if (!existsSync(join(this.store.dirFor(bot.id), 'agent', hostDirNameForId(DEVICE_HOST_ID), 'recovery.json'))) continue
       try { this.getOrCreateRuntime(bot.id) } catch { /* 单个 Bot 恢复失败不阻塞其余 Bot */ }
+    }
+    if (hostedNonHostIds.size > 0) {
+      void findHostedBotIdsWithPendingRecycles(this.deps.brokerRoot, hostedNonHostIds).then(botIds => {
+        for (const botId of botIds) { try { this.getOrCreateRuntime(botId) } catch { /* ignore */ } }
+      }).catch(() => undefined)
     }
   }
   onAgentConfigApplied(): void { for (const rt of this.runtimes.values()) rt.onAgentConfigApplied?.() }
@@ -592,6 +590,7 @@ export class BotManager {
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
+      ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}), ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
     }
     if (input.targetDeviceId === this.deps.selfDeviceId) {
       const bridge = this.deps.getLocalTaskBridge()

@@ -79,6 +79,12 @@ export interface MissionRunnerDeps {
     onTaskArchived: (chatId: string) => Promise<void>
     stop: () => void
   }
+  /** 可选：无 PR 阶段产出提取落盘后，将阶段子任务调度为 `on_stage_done` 自动安全回收（严禁 force=true）。 */
+  scheduleStageTaskRecycle?: (input: {
+    chatId: string
+    deviceId?: string
+    ownerBotId?: string
+  }) => void | Promise<void>
   now?: () => Date
   logger?: Logger
 }
