@@ -178,7 +178,16 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
           onPreviewStageTask={target => {
             if (props.tasks.some(t => t.chatId === target.chatId)) {
               props.onSelectTab(`task:${target.chatId}`)
-            } else if (target.deviceId !== undefined) {
+              return
+            }
+            const isActiveDeviceChat =
+              props.deviceChats === undefined ||
+              props.deviceChats.some(c => c.chatId === target.chatId && c.archived !== true)
+            if (!isActiveDeviceChat) {
+              props.onToast?.('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
+              return
+            }
+            if (target.deviceId !== undefined) {
               props.onEnterTask(target.chatId, target.projectPath, target.deviceId)
             } else {
               props.onEnterTask(target.chatId, target.projectPath)

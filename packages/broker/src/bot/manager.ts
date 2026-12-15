@@ -15,6 +15,7 @@ import {
   type HostAgentStreamEvent,
   type HostAgentSummary,
   type TaskRemoteStatus,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -61,6 +62,10 @@ export interface BotDispatchTaskInput {
   allowSharedInplace?: boolean
   idempotencyKey?: string
   flowRunId?: string
+  triggerOrigin?: TaskTriggerOrigin
+  /** 巡检类 Flow 任务完成后交由 CronScoutAutoRecycler 自动安全回收 Worktree。 */
+  autoRecycleWorktree?: boolean
+  cronActionMode?: 'proposal' | 'report_only' | 'task'
 }
 
 export interface BotManagerDeps {
@@ -581,6 +586,7 @@ export class BotManager {
       ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
       ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
     }
     if (input.targetDeviceId === this.deps.selfDeviceId) {
       const bridge = this.deps.getLocalTaskBridge()
@@ -589,6 +595,7 @@ export class BotManager {
         const created = await bridge.createTask(common)
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
+          ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'proposal' } : {}),
         })
         return { chatId: created.chatId, ...(created.branch !== undefined ? { branch: created.branch } : {}), projectPath: input.projectPath, ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}) }
       } catch (error) {

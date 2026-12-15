@@ -301,6 +301,8 @@ export function createSubtaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
+          listSummaryCache.delete(createdChatId)
+          notifyChatsChanged()
         }
         if (createdWorktree !== null) {
           await ctx.git!

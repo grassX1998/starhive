@@ -58,8 +58,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout',
-  'cronActionMode',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -553,12 +552,14 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     if (planFiles.length > 0) meta.planFiles = planFiles
   }
   if (record.cronScout === true) meta.cronScout = true
-  if (
-    record.cronActionMode === 'proposal' ||
-    record.cronActionMode === 'report_only' ||
-    record.cronActionMode === 'task'
-  ) {
+  if (record.cronActionMode === 'proposal' || record.cronActionMode === 'report_only' || record.cronActionMode === 'task') {
     meta.cronActionMode = record.cronActionMode
+  }
+  if (record.deliveryOverride !== null && typeof record.deliveryOverride === 'object') {
+    meta.deliveryOverride = record.deliveryOverride as ChatMeta['deliveryOverride']
+  }
+  if (record.triggerOrigin === 'local' || record.triggerOrigin === 'external') {
+    meta.triggerOrigin = record.triggerOrigin
   }
   return meta
 }

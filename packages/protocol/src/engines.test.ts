@@ -14,7 +14,6 @@ import {
   isSystemEngine,
   MANAGED_ENGINES,
   managedEngineNameSchema,
-  projectEngineStatusMapWithoutSystemEngines,
   SYSTEM_ENGINES,
   engineInstallPolicySchema,
   engineLockEntrySchema,
@@ -158,7 +157,7 @@ describe('引擎安装状态与策略', () => {
     expect(engineStatusMapSchema.safeParse({ claude: all.claude }).success).toBe(false)
   })
 
-  it('engineStatusMap.agy 可选；缺失按 missing；投影去掉 agy', () => {
+  it('engineStatusMap.agy 可选；缺失按 missing', () => {
     const managed = {
       claude: { status: 'ready', activeVersion: '2.1.330' },
       codex: { status: 'missing' },
@@ -169,10 +168,6 @@ describe('引擎安装状态与策略', () => {
     expect(engineStatusOf(managed, 'agy')).toEqual({ status: 'missing' })
     expect(engineStatusOf(withAgy, 'agy')).toEqual({ status: 'ready', activeVersion: '1.5.14' })
     expect(engineStatusOf(undefined, 'agy')).toBeUndefined()
-    const projected = projectEngineStatusMapWithoutSystemEngines(withAgy)
-    expect(projected).toEqual(managed)
-    expect(withAgy.agy).toBeDefined()
-    expect(projectEngineStatusMapWithoutSystemEngines(managed)).toBe(managed)
   })
 
   it('engines.ensure 支持全部四个托管引擎，并拒绝未知字段或未知引擎', () => {

@@ -4,8 +4,6 @@ import {
   BROKER_FEATURES,
   chatStreamEventSchema,
   hasChatLazyV1,
-  projectChatFrameToV2,
-  projectChatFrameWithoutLazy,
   type ChatBlobRef,
   type ChatStreamEvent,
 } from './index.js'
@@ -55,80 +53,5 @@ describe('chat.lazy.v1 protocol & projections', () => {
         textRef: { ...SAMPLE_REF, extra: true },
       }).success,
     ).toBe(false)
-  })
-
-  it('projects chat.lazy.v1 events safely for non-lazy v3 and legacy v2 peers', () => {
-    const start: ChatStreamEvent = { type: 'reasoning_start', blockId: 'r1' }
-    const end: ChatStreamEvent = {
-      type: 'reasoning_end',
-      blockId: 'r1',
-      durationMs: 250,
-      textRef: SAMPLE_REF,
-    }
-    const diff: ChatStreamEvent = {
-      type: 'file_diff',
-      path: '/repo/a.ts',
-      added: 2,
-      removed: 1,
-      patchRef: SAMPLE_REF,
-    }
-    const tool: ChatStreamEvent = {
-      type: 'tool_call',
-      id: 't1',
-      name: 'Edit',
-      status: 'succeeded',
-      summary: '编辑 a.ts',
-      kind: 'edit',
-      detail: { path: '/repo/a.ts', added: 2, removed: 1 },
-      inputRef: SAMPLE_REF,
-      outputRef: SAMPLE_REF,
-    }
-
-    const startWithoutLazy = projectChatFrameWithoutLazy({
-      seq: 1,
-      event: start,
-      subscriptionId: 'sub-1',
-    })
-    expect(startWithoutLazy).toEqual({
-      seq: 1,
-      subscriptionId: 'sub-1',
-      event: { type: 'gap', fromSeq: 1, toSeq: 1, reason: 'unsupported_event' },
-    })
-
-    const endWithoutLazy = projectChatFrameWithoutLazy({ seq: 2, event: end })
-    expect(endWithoutLazy.event).toEqual({ type: 'reasoning_end', blockId: 'r1', durationMs: 250 })
-    expect(endWithoutLazy.event).not.toHaveProperty('textRef')
-
-    const diffWithoutLazy = projectChatFrameWithoutLazy({ seq: 3, event: diff })
-    expect(diffWithoutLazy.event).toEqual({
-      type: 'file_diff',
-      path: '/repo/a.ts',
-      added: 2,
-      removed: 1,
-    })
-    expect(diffWithoutLazy.event).not.toHaveProperty('patchRef')
-
-    const toolWithoutLazy = projectChatFrameWithoutLazy({ seq: 4, event: tool })
-    expect(toolWithoutLazy.event).toEqual({
-      type: 'tool_call',
-      id: 't1',
-      name: 'Edit',
-      status: 'succeeded',
-      summary: '编辑 a.ts',
-      kind: 'edit',
-      detail: { path: '/repo/a.ts', added: 2, removed: 1 },
-      outputRef: SAMPLE_REF,
-    })
-    expect(toolWithoutLazy.event).not.toHaveProperty('inputRef')
-
-    for (const [idx, ev] of [start, end, diff, tool].entries()) {
-      const v2 = projectChatFrameToV2({ seq: idx + 1, event: ev })
-      expect(v2.seq).toBe(idx + 1)
-    }
-
-    // 输入保持不可变。
-    expect(end.textRef).toEqual(SAMPLE_REF)
-    expect(diff.patchRef).toEqual(SAMPLE_REF)
-    expect(tool.inputRef).toEqual(SAMPLE_REF)
   })
 })

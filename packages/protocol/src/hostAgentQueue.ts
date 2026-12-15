@@ -63,15 +63,6 @@ export function buildHostAgentQueueEditBodySchema<S extends z.ZodTypeAny>(scopeS
     .strict()
 }
 
-/** 未协商 hostAgent.queue.v1 的对端：剥离 subscribe 响应中的 queue 字段。 */
-export function stripHostAgentSubscribeQueue<T extends { queue?: unknown }>(
-  response: T,
-): Omit<T, 'queue'> {
-  if (!('queue' in response)) return response
-  const { queue: _queue, ...rest } = response
-  return rest
-}
-
 /** 是否为需要额外协商 hostAgent.queue.v1 的请求（queueEdit，或带 delivery 的 send）。 */
 export function isHostAgentQueueV1Request(op: string, body: unknown): boolean {
   if (op === 'hostAgent.queueEdit') return true
