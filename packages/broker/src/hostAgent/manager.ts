@@ -390,7 +390,7 @@ export class HostAgentManager {
       buildSummary: (m, b, f) => this.buildSummary(m, b, f), broadcastDeviceState: () => this.broadcastDeviceState(),
       runWithProposalLock: fn => this.proposalLocks.run(DEVICE_HOST_ID, fn),
       listToolSchemas: () => buildHostControlTools(DEVICE_HOST_SCOPE, this.store, this.buildToolsBackend(), { includeFlowTools: this.options.botContext !== undefined && this.options.botContext.kind !== 'host' }).map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
-      ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}), ...(this.options.getScm !== undefined ? { getScm: this.options.getScm } : {}), ...(this.options.upsertFlow !== undefined ? { upsertFlow: this.options.upsertFlow } : {}),
+      ...(this.options.botContext !== undefined ? { botContext: this.options.botContext } : {}), isMissionStageTask: cid => this.options.getMissionService?.()?.isStageTask(cid) === true, ...(this.options.getProxyEnv !== undefined ? { getProxyEnv: this.options.getProxyEnv } : {}), ...(this.options.getScm !== undefined ? { getScm: this.options.getScm } : {}), ...(this.options.upsertFlow !== undefined ? { upsertFlow: this.options.upsertFlow } : {}),
       ...(this.options.fetchImpl !== undefined ? { fetchImpl: this.options.fetchImpl } : {}),
       ...(this.options.streamImpl !== undefined ? { streamImpl: this.options.streamImpl } : {}),
     }
