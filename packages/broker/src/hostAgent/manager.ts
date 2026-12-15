@@ -503,7 +503,7 @@ export class HostAgentManager {
     if (!suppressedOnly && batch.circuitBrokenOnly !== true) this.idleCompressor.cancel()
     const effectiveBatch = suppressedOnly ? batch : { ...batch, events: wakeEvents }
     await processDeviceEventBatch({
-      ...this.helperDeps(),
+      ...this.helperDeps(), logger: this.logger,
       addPendingSeq: (id, seq) => this.pendingSeqs.add(id, seq),
       runEventTurn: async turnInput => { await this.runTurn({ origin: 'event', ...turnInput }) },
     }, effectiveBatch, suppressedOnly)
