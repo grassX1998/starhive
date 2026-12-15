@@ -433,7 +433,10 @@ export class BotManager {
     if (action === 'flow.upsert') return { flow: await this.flowStore.upsertFlow(bot.id, scenarioFlowUpsertInputSchema.parse(payload.flow ?? payload)) }
     if (action === 'flow.toggle') return { flow: await this.flowStore.toggleFlow(bot.id, String(payload.flowId ?? ''), Boolean(payload.enabled)) }
     if (action === 'flow.delete') return { deleted: await this.flowStore.deleteFlow(bot.id, String(payload.flowId ?? '')) }
-    if (action === 'flow.runNow') return { run: await this.flowEngine.runFlowNow(bot.id, String(payload.flowId ?? '')) }
+    if (action === 'flow.runNow') {
+      const started = this.flowEngine.startFlowNow(bot.id, String(payload.flowId ?? ''), { forceNotify: true })
+      return { run: started.run, accepted: started.accepted }
+    }
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 

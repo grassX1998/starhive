@@ -413,7 +413,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
               }}
             >
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                <strong>{run.status}</strong>
+                <strong>{run.status === 'running' ? '执行中 (running)' : run.status}</strong>
                 <span>· {run.triggerSource}</span>
                 {run.trustTier ? <span className={hostStyles.pill}>{run.trustTier}</span> : null}
                 {run.attentionOutcome ? <span>· {run.attentionOutcome}</span> : null}

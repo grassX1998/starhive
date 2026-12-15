@@ -277,10 +277,20 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     onNotify: ({ bot, flow, run }) => {
       try {
         const runtime = manager.getOrCreateRuntime(bot.id)
+        const prefix = run.triggerSource === 'manual' ? '[手动触发] ' : ''
+        const durationNote =
+          typeof run.durationMs === 'number' && run.durationMs > 0
+            ? `（耗时 ${Math.max(1, Math.round(run.durationMs / 1000))}s）`
+            : ''
+        const proposalNote =
+          run.proposalIds !== undefined && run.proposalIds.length > 0
+            ? `；产出 ${run.proposalIds.length} 条提案`
+            : ''
+        const baseSummary = run.summary ?? `Flow「${flow.name}」执行结束（${run.status}）`
         runtime.publishControlEvent({
           scope: DEVICE_HOST_SCOPE,
           source: run.status === 'failed' || run.status === 'timed_out' ? 'cron.failed' : 'cron.reported',
-          summary: run.summary ?? `Flow「${flow.name}」执行结束（${run.status}）`,
+          summary: `${prefix}${baseSummary}${durationNote}${proposalNote}`,
           dedupeKey: `flow:${flow.id}:${run.runId}`,
           at: run.finishedAt ?? new Date().toISOString(),
         })

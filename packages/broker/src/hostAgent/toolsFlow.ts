@@ -155,11 +155,19 @@ export function buildFlowControlTools(backend: HostToolsBackend): HostToolDefini
     },
     {
       name: 'run_flow_now',
-      description: '立即手动触发一次指定 Unified Flow 执行（后台事件轮次禁止调用）。',
+      description:
+        '异步触发指定 Unified Flow 在后台立即执行并立刻返回 runId；完成后系统会自动唤醒汇报。调用后请立即回复用户并结束本轮，禁止轮询 list_flow_runs（后台事件轮次禁止调用）。',
       inputSchema: {
         type: 'object',
         required: ['flowId'],
-        properties: { flowId: { type: 'string' } },
+        properties: {
+          flowId: { type: 'string', description: '待触发的 Flow ID' },
+          wait: {
+            type: 'boolean',
+            description:
+              '默认 false（后台异步启动）。仅纯短耗时检查可设为 true；含 awaitCompletion=true 子任务的 Flow 会强制降级为异步。',
+          },
+        },
         additionalProperties: false,
       },
       resultKind: 'mutation',
