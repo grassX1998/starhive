@@ -19,6 +19,7 @@ import {
 import {
   MAX_DIGEST_BYTES,
   capDigestBytes,
+  countRedactedMarkers,
   isAllowedReviewPath,
   sanitizeReviewText,
 } from './sanitizer.js'
@@ -110,6 +111,45 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
     expect(sanitized).toContain('~/.local/share/starhive-broker2/worktrees/starhive/task-123')
     expect(sanitized).toContain('~/workspace/app')
     expect(sanitized).not.toContain('[REDACTED]')
+  })
+
+  it.each([
+    {
+      name: '环境变量中的显式密钥脱敏（含桥接令牌与代理凭据）不计入污染',
+      text: [
+        'Command exited with code 0.',
+        'STARHIVE_TASK_SCM_BOUND=1',
+        'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]',
+        'OPENAI_API_KEY="[REDACTED]"',
+        'HTTPS_PROXY=[REDACTED]',
+        'DATABASE_URL=[REDACTED]',
+      ].join('\r\n'),
+      expected: 0,
+    },
+    {
+      name: 'JSON/Query/HTTP 鉴权头与 URL 内嵌凭据的合法脱敏不计入污染',
+      text: [
+        '{"accessToken": "[REDACTED]", "x-api-key": "[REDACTED]"}',
+        'Authorization: Bearer [REDACTED]',
+        'https://alice:[REDACTED]@proxy.corp:8080/api?token=[REDACTED]&ok=1',
+        'tmux new-session -e STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: '路径或非敏感字段被误伤脱敏准确计入污染',
+      text: [
+        'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        'path=/[REDACTED]/worktrees/task-1',
+        'output=[REDACTED]',
+        'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]',
+        'token_path=[REDACTED]',
+      ].join('\n'),
+      expected: 4,
+    },
+  ])('countRedactedMarkers：$name', ({ text, expected }) => {
+    expect(countRedactedMarkers(text)).toBe(expected)
   })
 
   it('capDigestBytes 严格限制序列化摘要 <= 1.5KB', () => {

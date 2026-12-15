@@ -2,6 +2,8 @@ import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, relative, resolve, sep } from 'node:path'
 
+import { isSecretEnvName } from '../chat/adapters/shared/redactor.js'
+
 export const MAX_DIGEST_BYTES = 1536
 
 const ALLOWED_CHAT_FILES = new Set(['meta.json', 'events.jsonl', 'snapshot.json'])
@@ -163,16 +165,54 @@ export function sanitizeReviewPath(
   return sanitizeReviewText(rawPath.trim(), options).slice(0, 200)
 }
 
-/** 统计原文本中已存在的 `[REDACTED]` 出现次数（用于识别上游脱敏误伤污染）。 */
+const REDACTED_MARKER = '[REDACTED]'
+const LEGIT_REDACTION_SUFFIX_RE = /^(?:$|[\s"',;}\])&#])/
+const LEGIT_KV_PREFIX_RE =
+  /(?:^|[\s,;{([?&"'`])(?:-{1,2})?([A-Za-z_][A-Za-z0-9_.-]{0,80})["']?\s*[:=]\s*["']?$/
+const LEGIT_AUTH_PREFIX_RE = /(?:^|[\s"'`(])(?:Bearer|Basic|Token)\s+$/i
+const LEGIT_URL_CRED_PREFIX_RE = /[a-z][a-z0-9+.-]*:\/\/(?:[^/\s:@]+:)?$/i
+const LEGIT_TMUX_ENV_PREFIX_RE = /(?:^|\s)-e\s+[A-Za-z_][A-Za-z0-9_]*=$/
+const CREDENTIAL_URL_KEY_RE =
+  /^(?:HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|(?:[A-Z0-9_]+_)?(?:DATABASE|DB|REDIS|MONGO|POSTGRES|MYSQL|AMQP|PROXY|CONNECTION)_(?:URL|URI|DSN))$/i
+
+function isLegitimateSecretKey(rawKey: string): boolean {
+  const normalized = rawKey.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-.]+/g, '_')
+  return isSecretEnvName(normalized) || CREDENTIAL_URL_KEY_RE.test(normalized)
+}
+
+/**
+ * 判断位于 `start` 的 `[REDACTED]` 是否属于显式密钥/凭据的合法脱敏占位，
+ * 避免将 `STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]`、`Bearer [REDACTED]` 等正常安全脱敏误报为污染。
+ */
+function isLegitimateRedactionAt(text: string, start: number): boolean {
+  const prefix = text.slice(Math.max(0, start - 160), start)
+  const suffix = text.slice(start + REDACTED_MARKER.length, start + REDACTED_MARKER.length + 16)
+
+  if (LEGIT_URL_CRED_PREFIX_RE.test(prefix) && suffix.startsWith('@')) {
+    return true
+  }
+  if (!LEGIT_REDACTION_SUFFIX_RE.test(suffix)) {
+    return false
+  }
+  if (LEGIT_AUTH_PREFIX_RE.test(prefix) || LEGIT_TMUX_ENV_PREFIX_RE.test(prefix)) {
+    return true
+  }
+  const kvMatch = LEGIT_KV_PREFIX_RE.exec(prefix)
+  return kvMatch?.[1] !== undefined && isLegitimateSecretKey(kvMatch[1])
+}
+
+/** 统计原文本中疑似上游脱敏误伤污染的 `[REDACTED]` 出现次数（排除显式密钥/凭据的合法脱敏）。 */
 export function countRedactedMarkers(text: string): number {
-  if (!text.includes('[REDACTED]')) return 0
+  if (!text.includes(REDACTED_MARKER)) return 0
   let count = 0
   let idx = 0
   while (true) {
-    const found = text.indexOf('[REDACTED]', idx)
+    const found = text.indexOf(REDACTED_MARKER, idx)
     if (found === -1) break
-    count += 1
-    idx = found + '[REDACTED]'.length
+    if (!isLegitimateRedactionAt(text, found)) {
+      count += 1
+    }
+    idx = found + REDACTED_MARKER.length
   }
   return count
 }
