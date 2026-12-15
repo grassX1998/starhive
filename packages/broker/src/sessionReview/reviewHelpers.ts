@@ -15,7 +15,15 @@ import { emptyMetrics } from './transcriptMetrics.js'
 export const HOT_UPDATE_WINDOW_MS = 5_000
 
 const MAX_READ_BYTES = 2 * 1024 * 1024
-const PLANNED_UPDATE_REASONS = new Set(['hot_update', 'broker_updating', 'planned_update', 'exit75'])
+const PLANNED_UPDATE_REASONS = new Set([
+  'hot_update',
+  'broker_updating',
+  'planned_update',
+  'exit75',
+  'version_recycle',
+  'proxy_recycle',
+  'graceful_close',
+])
 export const APPROVAL_BLOCKED_RE =
   /(?:approval_req|approval_blocked|待审批|等待审批|pending.*approval|waiting.*approval)/i
 

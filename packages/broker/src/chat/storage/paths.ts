@@ -40,11 +40,13 @@ export type ChatQuestionRequestEvent = Extract<ChatStreamEvent, { type: 'questio
 /** 子任务完成/合入时的控制面 Bot 唤醒策略。 */
 export type TaskNotifyPolicy = 'terminal' | 'every_turn' | 'silent'
 
+export type ChatHostPlannedExitReason = 'version_recycle' | 'proxy_recycle' | 'graceful_close'
+
 export interface ChatHostInstanceRecord {
   instance: string
   startedAt: string
   endedAt?: string
-  /** 退出原因（如 hot_update / broker_updating / crash / shutdown），用于区分计划内热更新与异常重启。 */
+  /** 退出原因（如 version_recycle / proxy_recycle / graceful_close / hot_update / broker_updating），用于区分计划内重启与异常重启。 */
   exitReason?: string
 }
 
