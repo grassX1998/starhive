@@ -15,12 +15,12 @@ import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.j
 import type { BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
@@ -32,6 +32,8 @@ export function buildDeviceToolsBackend(
     homeDir?: string
     extraAllowedProjectRoots?: readonly string[]
     store: HostAgentStore
+    memoryStore: HierarchicalMemoryStore
+    onBotMemoryMutated?: (botId: string) => void | Promise<void>
     proposals: ProposalStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
@@ -67,11 +69,6 @@ export function buildDeviceToolsBackend(
       reason?: string
       dismissPermanently?: boolean
     }) => Promise<HostAgentProposalRejectResponse>
-    configureAgent: (input: {
-      scope: HostAgentScope
-      memory?: string
-      memoryTarget?: HostAgentScope
-    }) => Promise<unknown>
     botContext?: {
       id: string
       kind?: BotKind
@@ -97,6 +94,10 @@ export function buildDeviceToolsBackend(
       ? { extraAllowedProjectRoots: deps.extraAllowedProjectRoots }
       : {}),
     store: deps.store,
+    memoryStore: deps.memoryStore,
+    ...(deps.onBotMemoryMutated !== undefined
+      ? { onBotMemoryMutated: deps.onBotMemoryMutated }
+      : {}),
     proposals: deps.proposals,
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
@@ -118,12 +119,6 @@ export function buildDeviceToolsBackend(
     emit: deps.emit,
     approveProposal: deps.approveProposal,
     rejectProposal: deps.rejectProposal,
-    configureMemory: async (scope, content, memoryTarget) => {
-      await deps.configureAgent({ scope, memory: content, ...(memoryTarget ? { memoryTarget } : {}) })
-      return memoryTarget?.kind === 'project'
-        ? deps.store.readProjectMemory(memoryTarget.projectPath)
-        : deps.store.readMemory(DEVICE_HOST_ID)
-    },
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),

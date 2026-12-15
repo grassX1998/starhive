@@ -23,6 +23,7 @@ import type {
   RegisterProjectInput,
   RegisterProjectResult,
 } from './projectAdmin.js'
+import type { HostMemoryToolsBridge } from './memoryBridge.js'
 import type { DeviceWorkspaceStateView } from './stateProjection.js'
 import type { ClusterProjectItem } from './remoteCluster.js'
 import type {
@@ -249,8 +250,7 @@ export interface HostToolsBackend {
     args: Record<string, unknown>,
     opts?: { isEventTurn?: boolean; isRemoteDelegatedTurn?: boolean },
   ): Promise<unknown>
-  getMemory(projectPath?: string): string
-  updateMemory(scope: HostAgentScope, content: string, projectPath?: string): Promise<string>
+  memory?: HostMemoryToolsBridge
   compressHistory(hostId: string, startSeq: number, endSeq: number, summary: string): { spans: number }
   listProjects?(): Promise<ManagedProjectDetail[]>
   registerProject?(input: RegisterProjectInput): Promise<RegisterProjectResult>

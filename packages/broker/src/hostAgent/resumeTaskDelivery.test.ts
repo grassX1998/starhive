@@ -10,6 +10,7 @@ import {
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { silentLogger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { HostAgentManager } from './manager.js'
 import { HostOwnerGuard } from './ownerGuard.js'
@@ -101,6 +102,7 @@ function createHarness(options: {
   const backend = createHostToolsBackend({
     brokerRoot: options.root,
     store,
+    memoryStore: new HierarchicalMemoryStore(options.root),
     proposals,
     confirmations,
     taskBridge,
@@ -111,7 +113,6 @@ function createHarness(options: {
     emit: () => {},
     approveProposal: vi.fn(),
     rejectProposal: vi.fn(),
-    configureMemory: vi.fn(async () => ''),
     ...(options.botContext !== undefined ? { botContext: options.botContext } : {}),
   })
   const scope: HostAgentScope = { kind: 'device' }
@@ -394,6 +395,7 @@ describe('resume_task_delivery MCP tool', () => {
     const backend = createHostToolsBackend({
       brokerRoot: root,
       store,
+      memoryStore: new HierarchicalMemoryStore(root),
       proposals,
       confirmations,
       taskBridge,
@@ -403,7 +405,6 @@ describe('resume_task_delivery MCP tool', () => {
       emit: () => {},
       approveProposal: approveProposalSpy,
       rejectProposal: vi.fn(),
-      configureMemory: vi.fn(async () => ''),
     })
     const scope: HostAgentScope = { kind: 'device' }
     const tools = buildHostControlTools(scope, store, backend)

@@ -11,6 +11,7 @@ import type { GitManager } from '../git/runner.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import { HierarchicalMemoryStore, migrateLegacyMemoryOnce } from '../memory/index.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { validateHostAttachments } from './attachments.js'
 import { InFlightDecisionEventGuard } from './attentionGate.js'
@@ -79,11 +80,11 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions
   /** 无交付任务自动安全回收静置宽限期（`on_idle_grace` 默认 10 分钟 / `on_stage_done` 默认 60 秒）。 */
   cronAutoRecycleGraceMs?: number; taskAutoRecycleStageDoneGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
 }
 
 export class HostAgentManager {
-  readonly store: HostAgentStore
+  readonly store: HostAgentStore; readonly memoryStore: HierarchicalMemoryStore
   readonly proposals: ProposalStore
   readonly confirmations: TaskConfirmationStore
   readonly eventBus: HostEventBus
@@ -115,6 +116,8 @@ export class HostAgentManager {
     this.logger = options.logger ?? silentLogger
     const sd = options.stateDir
     this.store = new HostAgentStore(options.brokerRoot, sd ? join(sd, 'agent') : undefined)
+    this.memoryStore = new HierarchicalMemoryStore(options.brokerRoot, { now: this.now })
+    if (options.botContext === undefined) { migrateLegacyMemoryOnce({ brokerRoot: options.brokerRoot, managedProjects: options.listManagedProjects(), now: this.now }) }
     this.proposals = new ProposalStore(options.brokerRoot, sd ? join(sd, 'proposals') : undefined)
     this.failedTurns = new FailedHostTurnStore(hostId => this.store.dirFor(hostId))
     this.confirmations = new TaskConfirmationStore(options.brokerRoot, sd ? join(sd, 'confirmations') : undefined)
@@ -229,23 +232,17 @@ export class HostAgentManager {
 
   /** 单机单 Host Agent：仅返回本设备唯一 device:self 实例。 */
   async listAgents(): Promise<HostAgentListResponse> {
-    const meta = this.ensureDeviceMeta()
-    const summary = await this.buildSummary(meta)
-    return { agents: [summary], models: this.options.listLlmModels() }
+    return { agents: [await this.buildSummary(this.ensureDeviceMeta())], models: this.options.listLlmModels() }
   }
 
   async getAgent(scopeInput: HostAgentScope): Promise<HostAgentGetResponse> {
     const filter = this.projectFilterFor(this.assertManagedScope(scopeInput))
-    const meta = this.ensureDeviceMeta()
-    const board = await this.remote.buildEnrichedBoard(DEVICE_HOST_SCOPE, filter)
-    const memory = filter !== undefined ? this.store.readProjectMemory(filter) : this.store.readMemory(DEVICE_HOST_ID)
-    return {
-      summary: await this.buildSummary(meta, board, filter),
-      board,
-      memory,
-      projectMemories: this.store.listProjectMemories(this.options.listManagedProjects()),
-      models: this.options.listLlmModels(),
-    }
+    const meta = this.ensureDeviceMeta(); const board = await this.remote.buildEnrichedBoard(DEVICE_HOST_SCOPE, filter)
+    const memory = filter !== undefined ? this.memoryStore.readIndex({ kind: 'project', projectPath: filter })
+      : this.options.botContext !== undefined && this.options.botContext.kind !== 'host' ? this.memoryStore.readIndex({ kind: 'bot', botId: this.options.botContext.id })
+        : this.memoryStore.readIndex({ kind: 'global' })
+    const projectMemories = Object.fromEntries(this.options.listManagedProjects().map(p => [normalizeProjectPath(p), this.memoryStore.readIndex({ kind: 'project', projectPath: normalizeProjectPath(p) })] as const).filter(([, idx]) => idx.length > 0))
+    return { summary: await this.buildSummary(meta, board, filter), board, memory, projectMemories, models: this.options.listLlmModels() }
   }
 
   async configureAgent(input: {
@@ -378,7 +375,7 @@ export class HostAgentManager {
 
   private helperDeps(): ManagerHelperDeps {
     return {
-      store: this.store, proposals: this.proposals, confirmations: this.confirmations,
+      store: this.store, memoryStore: this.memoryStore, proposals: this.proposals, confirmations: this.confirmations,
       taskBridge: this.taskBridge, remote: this.remote,
       buildStateBoard: (s, filter) => this.remote.buildEnrichedBoard(s, filter),
       ensureMeta: () => this.ensureDeviceMeta(), listManagedProjects: this.options.listManagedProjects,
@@ -523,7 +520,7 @@ export class HostAgentManager {
         ...(o.onAgentConfigChanged !== undefined ? { onAgentConfigChanged: o.onAgentConfigChanged } : {}),
         onProjectRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() }, getCronBridge: () => o.getCronBridge?.() ?? null,
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
-        configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
+        ...(o.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: o.onBotMemoryMutated } : {}), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
     }

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { ChatManager } from '../chat/manager.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import { approveDeviceProposal, type ManagerHelperDeps } from './managerHelpers.js'
@@ -58,6 +59,7 @@ function buildDeps(root: string, dispatchOps: Array<{ op: string; body: unknown 
 
   return {
     store,
+    memoryStore: new HierarchicalMemoryStore(root),
     proposals,
     confirmations,
     taskBridge,

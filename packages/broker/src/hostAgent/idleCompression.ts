@@ -20,6 +20,7 @@ export {
   replaceMergedSpanGroup,
   selectDeterministicUpgradeSpans,
 }
+import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
 import {
@@ -580,8 +581,11 @@ export class HostIdleCompressor {
 
       const latestEntries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
       const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID)
-      const memory = this.deps.store.readMemory(DEVICE_HOST_ID)
-      const projectMemories = this.deps.store.listProjectMemories(this.deps.listManagedProjects())
+      const actor = buildMemoryActor({
+        ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
+        listManagedProjects: this.deps.listManagedProjects,
+      })
+      const memoryProjection = buildActorLayer0MemoryProjection(this.deps.memoryStore, actor)
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
       const toolSchemas = this.deps.listToolSchemas?.()
       const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
@@ -594,8 +598,7 @@ export class HostIdleCompressor {
       const pruned = buildPrunedLlmMessages({
         systemPrefix: buildLayer0SystemPrefix({
           scope: DEVICE_HOST_SCOPE,
-          memory,
-          projectMemories,
+          memoryProjection,
           ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
@@ -610,7 +613,7 @@ export class HostIdleCompressor {
         softBudgetTokens,
         hardBudgetTokens,
         archiveDigestCount: digests.length,
-        memoryBytes: Buffer.byteLength(memory, 'utf8'),
+        memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
         lastCompressedAt: nowIso,
       })
       const updated = this.deps.store.updateMeta(

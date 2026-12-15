@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotDefinition, FlowStagingDraft, ScenarioFlow } from '@starhive/protocol'
 
 import { approveDeviceProposal, type ManagerHelperDeps } from '../hostAgent/managerHelpers.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 import { ProposalStore } from '../hostAgent/proposalStore.js'
 import {
   createGitHubStagingDraftExecutor,
@@ -694,6 +695,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
 
     const helperDeps: ManagerHelperDeps = {
       store,
+      memoryStore: new HierarchicalMemoryStore(tmpDir),
       proposals,
       confirmations: {} as ManagerHelperDeps['confirmations'],
       taskBridge: {

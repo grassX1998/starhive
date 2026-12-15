@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  MAX_HOST_MEMORY_CHARS, hostBotIdForDevice, isTargetAllowedForBot, scenarioFlowUpsertInputSchema,
+  hostBotIdForDevice, isTargetAllowedForBot, scenarioFlowUpsertInputSchema,
   type BotDefinition, type BotRpcAction, type BrokerEvtBody, type EngineName,
   type HostAgentRemoteTaskCreateResponse, type HostAgentStreamEvent, type HostAgentSummary,
   type TaskIntent, type TaskRecyclePolicy, type TaskRemoteStatus, type TaskTriggerOrigin,
@@ -19,7 +19,8 @@ import type { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { findHostedBotIdsWithPendingRecycles } from '../hostAgent/taskAutoRecycle.js'
 import type { HostBotCollaborationBridge } from '../hostAgent/toolsShared.js'
 import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
-import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import {
   createBotCollaborationBridge,
@@ -139,24 +140,6 @@ export class BotInstanceStore {
     atomicWriteJsonSync(join(this.dirFor(botId), 'meta.json'), next)
     return next
   }
-
-  readMemory(botId: string): string {
-    const p = join(this.dirFor(botId), 'memory.md')
-    if (!existsSync(p)) return ''
-    try {
-      return readFileSync(p, 'utf8')
-    } catch {
-      return ''
-    }
-  }
-
-  writeMemory(botId: string, content: string): string {
-    const dir = this.dirFor(botId)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const bounded = content.slice(0, MAX_HOST_MEMORY_CHARS)
-    atomicWriteFileSync(join(dir, 'memory.md'), bounded)
-    return bounded
-  }
 }
 
 const INPLACE_CONFLICT_RE = /INPLACE_LOCKED:([^:]+):(.+)$/
@@ -169,6 +152,7 @@ const INPLACE_CONFLICT_RE = /INPLACE_LOCKED:([^:]+):(.+)$/
  */
 export class BotManager {
   readonly store: BotInstanceStore
+  readonly memoryStore: HierarchicalMemoryStore
   private readonly now: () => Date
   private readonly runtimes = new Map<string, HostAgentManager>()
   private flowStore: ScenarioFlowStore | undefined
@@ -178,6 +162,7 @@ export class BotManager {
   constructor(private readonly deps: BotManagerDeps) {
     this.store = new BotInstanceStore(deps.brokerRoot)
     this.now = deps.now ?? (() => new Date())
+    this.memoryStore = new HierarchicalMemoryStore(deps.brokerRoot, { now: this.now })
     this.flowStore = deps.flowStore
     this.flowEngine = deps.flowEngine
   }
@@ -227,12 +212,10 @@ export class BotManager {
           : event
       return this.deps.publishBotEvent?.(bot.id, normalized) ?? false
     })
-    // 若本地尚无 memory.md 但 NS2 有迁移记忆快照，自动预热到本地存储
-    if (runtime.store.readMemory('device:self').length === 0) {
-      const snap = this.deps.registry.readMemorySnapshot(bot.id)
-      if (snap !== undefined && snap.memory.length > 0) {
-        runtime.store.writeMemory('device:self', snap.memory)
-      }
+    // 若本地分层记忆尚为空但 NS2 有迁移记忆快照（v1/v2），自动预热到 state/memory/bots/<botId>/
+    const snap = this.deps.registry.readMemorySnapshot(bot.id)
+    if (snap !== undefined) {
+      this.memoryStore.importBotMemorySnapshot(bot.id, snap)
     }
     this.runtimes.set(bot.id, runtime)
     if (this.drainingReason !== null) runtime.beginDrain?.(this.drainingReason)
@@ -370,7 +353,8 @@ export class BotManager {
       this.store.touchInteraction(bot.id, this.now().getTime())
     }
     if (action === 'configure' && typeof payload.memory === 'string' && this.deps.registry.canWrite()) {
-      await this.deps.registry.writeMemorySnapshot(bot.id, payload.memory).catch(() => undefined)
+      const bundle = this.memoryStore.exportBotMemoryBundleV2(bot.id)
+      await this.deps.registry.writeMemorySnapshot(bot.id, bundle).catch(() => undefined)
     }
     return this.normalizeBotRpcResult(bot, rawResult)
   }
@@ -502,18 +486,38 @@ export class BotManager {
 
   readBotMemory(botId: string): string {
     this.requireHostedBot(botId)
-    const local = this.store.readMemory(botId)
-    if (local.length > 0) return local
-    return this.deps.registry.readMemorySnapshot(botId)?.memory ?? ''
+    const localIdx = this.memoryStore.readIndex({ kind: 'bot', botId })
+    if (localIdx.length > 0) return localIdx
+    const snap = this.deps.registry.readMemorySnapshot(botId)
+    if (snap !== undefined && this.memoryStore.importBotMemorySnapshot(botId, snap)) {
+      return this.memoryStore.readIndex({ kind: 'bot', botId })
+    }
+    return ''
   }
 
   async writeBotMemory(botId: string, content: string): Promise<string> {
     this.requireHostedBot(botId)
-    const saved = this.store.writeMemory(botId, content)
-    if (this.deps.registry.canWrite()) {
-      await this.deps.registry.writeMemorySnapshot(botId, saved)
+    const trimmed = content.trim()
+    if (trimmed.length === 0) {
+      this.memoryStore.forgetByMatch({ kind: 'bot', botId }, { slug: 'legacy-notes' })
+    } else {
+      this.memoryStore.upsertTopic(
+        { kind: 'bot', botId },
+        {
+          slug: 'legacy-notes',
+          title: 'Bot 长期记忆',
+          summary: 'Bot 专属长期规则与偏好',
+          origin: 'explicit',
+          confidence: 0.95,
+          body: trimmed,
+        },
+      )
     }
-    return saved
+    if (this.deps.registry.canWrite()) {
+      const bundle = this.memoryStore.exportBotMemoryBundleV2(botId)
+      await this.deps.registry.writeMemorySnapshot(botId, bundle)
+    }
+    return this.memoryStore.readIndex({ kind: 'bot', botId })
   }
 
   /**

@@ -18,6 +18,7 @@ import { DEVICE_HOST_ID } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildBotCollaborationTools } from './toolsBots.js'
 import { buildFlowControlTools } from './toolsFlow.js'
+import { buildMemoryExploreTools } from './toolsMemory.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { buildTriggerControlTools } from './toolsTriggers.js'
@@ -166,53 +167,7 @@ export function buildHostControlTools(
       },
     },
     ...(options.includeFlowTools === true ? buildFlowControlTools(backend, options) : []),
-    {
-      name: 'get_memory',
-      description: '读取全局或指定项目长期记忆。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          projectPath: { type: 'string', description: '项目路径（省略读全局）' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'detail',
-      allowInEventTurn: true,
-      execute: async input => {
-        const projectPath = asString(input.projectPath)
-        const content = backend.getMemory(projectPath)
-        return {
-          text:
-            content.length > 0
-              ? content
-              : projectPath !== undefined
-                ? `项目 ${projectPath} 尚未配置专属长期记忆`
-                : '设备全局 memory.md 当前为空',
-        }
-      },
-    },
-    {
-      name: 'update_memory',
-      description: '更新全局或项目长期记忆（≤2KB）。',
-      inputSchema: {
-        type: 'object',
-        required: ['content'],
-        properties: {
-          projectPath: { type: 'string', description: '项目路径（省略写全局）' },
-          content: { type: 'string' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'safe_mutation',
-      allowInEventTurn: true,
-      execute: async input => {
-        const content = typeof input.content === 'string' ? input.content : ''
-        const projectPath = asString(input.projectPath)
-        const saved = await backend.updateMemory(scope, content, projectPath)
-        const label = projectPath !== undefined ? `项目记忆 (${projectPath})` : '设备全局 memory.md'
-        return { text: `已更新${label}（${saved.length} 字符）` }
-      },
-    },
+    ...buildMemoryExploreTools(backend),
     {
       name: 'compress_history',
       description: '折叠已完成区间 [startSeq..endSeq] 为摘要（1<=startSeq<=endSeq<当前seq，≥20字）。',

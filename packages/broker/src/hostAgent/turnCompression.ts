@@ -24,6 +24,8 @@ import {
   mergeCompressionSpan,
   summarizeSpanWithLlm,
 } from './spanSummarizer.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
+import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import {
   buildLayer0SystemPrefix,
   renderLayer2LiveStateBoard,
@@ -44,6 +46,7 @@ export interface FinalizeTurnCompressionInput {
   hostId: string
   scope: HostAgentScope
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   now: () => Date
   listManagedProjects: () => string[]
@@ -78,6 +81,7 @@ export async function finalizeTurnCompression(
     hostId,
     scope,
     store,
+    memoryStore,
     proposals,
     now,
     listManagedProjects,
@@ -144,18 +148,20 @@ export async function finalizeTurnCompression(
     }
   }
 
-  const latestMemory = store.readMemory(hostId)
+  const actor = buildMemoryActor({
+    ...(botContext !== undefined ? { botContext } : {}),
+    listManagedProjects,
+  })
+  const latestMemoryProjection = buildActorLayer0MemoryProjection(memoryStore, actor)
   const latestCompressions = store.readCompressions(hostId)
   const latestDigests = store.readArchiveDigests(hostId)
-  const memoryChanged = latestMemory !== priorMemory
+  const memoryChanged = latestMemoryProjection !== priorMemory
 
   if (didCompress || memoryChanged) {
     const latestTranscript = store.readAllTranscript(hostId)
-    const projectMemories = store.listProjectMemories(listManagedProjects())
     const latestSystemPrefix = buildLayer0SystemPrefix({
       scope,
-      memory: latestMemory,
-      projectMemories,
+      memoryProjection: latestMemoryProjection,
       ...(botContext !== undefined ? { botContext } : {}),
     })
     const latestBoardText = renderLayer2LiveStateBoard({
@@ -173,7 +179,7 @@ export async function finalizeTurnCompression(
       softBudgetTokens,
       hardBudgetTokens,
       archiveDigestCount: latestDigests.length,
-      memoryBytes: Buffer.byteLength(latestMemory, 'utf8'),
+      memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
       ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
     })
     return recomputed.stats
@@ -181,7 +187,7 @@ export async function finalizeTurnCompression(
 
   return {
     ...pruned.stats,
-    memoryBytes: Buffer.byteLength(latestMemory, 'utf8'),
+    memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
     compressedSpans: latestCompressions.length,
     archiveDigestCount: latestDigests.length,
     ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
@@ -190,6 +196,7 @@ export async function finalizeTurnCompression(
 
 export interface CompressDeviceHostDeps {
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   taskBridge: HostTaskBridge
   buildStateBoard?: (scope: HostAgentScope, projectFilter?: string) => Promise<HostAgentStateBoard>
@@ -277,8 +284,11 @@ export async function compressDeviceHostContextImpl(
   const board = await (deps.buildStateBoard
     ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
     : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
-  const memory = deps.store.readMemory(DEVICE_HOST_ID)
-  const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
+  const actor = buildMemoryActor({
+    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
+    listManagedProjects: deps.listManagedProjects,
+  })
+  const memoryProjection = buildActorLayer0MemoryProjection(deps.memoryStore, actor)
   const digests = deps.store.readArchiveDigests(DEVICE_HOST_ID)
   const toolSchemas = deps.listToolSchemas?.()
   const baseBudgets = computeContextBudgets(route?.contextWindow)
@@ -291,8 +301,7 @@ export async function compressDeviceHostContextImpl(
   const pruned = buildPrunedLlmMessages({
     systemPrefix: buildLayer0SystemPrefix({
       scope: DEVICE_HOST_SCOPE,
-      memory,
-      projectMemories,
+      memoryProjection,
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     }),
     transcript: entries,
@@ -307,7 +316,7 @@ export async function compressDeviceHostContextImpl(
     softBudgetTokens,
     hardBudgetTokens,
     archiveDigestCount: digests.length,
-    memoryBytes: Buffer.byteLength(memory, 'utf8'),
+    memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
     ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
   })
   const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, deps.now().toISOString(), cur => ({

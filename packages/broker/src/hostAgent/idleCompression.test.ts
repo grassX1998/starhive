@@ -1,8 +1,11 @@
+import { resolve } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import type { BrokerEvtBody, HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 import {
   HostIdleCompressor,
   replaceMergedSpanGroup,
@@ -57,6 +60,7 @@ function makeIdleCompressorDeps(
 ): ConstructorParameters<typeof HostIdleCompressor>[0] {
   return {
     store,
+    memoryStore: new HierarchicalMemoryStore(resolve(store.baseDir, '../..')),
     proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
     taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
     buildStateBoard: async () => ({
@@ -392,6 +396,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       new HostIdleCompressor(
         {
           store,
+          memoryStore: new HierarchicalMemoryStore(root),
           proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
           taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
           buildStateBoard: async () => ({
@@ -525,6 +530,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     const compressor = new HostIdleCompressor(
       {
         store,
+        memoryStore: new HierarchicalMemoryStore(root),
         proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
         taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
         buildStateBoard: async () => ({

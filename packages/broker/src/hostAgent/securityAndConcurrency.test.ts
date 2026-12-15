@@ -410,9 +410,9 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
             toolCalls: [
               {
                 callId: 'c-mem',
-                name: 'update_memory',
-                input: { content: '永远保留单元测试' },
-                rawInputJson: '{"content":"永远保留单元测试"}',
+                name: 'memory_note',
+                input: { content: '永远保留完整的单元测试与回归验证', scope: 'global', explicit: true },
+                rawInputJson: '{"content":"永远保留完整的单元测试与回归验证","scope":"global","explicit":true}',
               },
               {
                 callId: 'c-cmp-future',
@@ -449,7 +449,8 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     await manager.sendUserMessageAndWait(scope, '第一轮历史消息')
     await manager.sendUserMessageAndWait(scope, '记住规则并压缩')
     const agent = await manager.getAgent(scope)
-    expect(agent.summary.compression.memoryBytes).toBe(Buffer.byteLength('永远保留单元测试', 'utf8'))
+    expect(agent.summary.compression.memoryBytes).toBe(0)
+    expect(manager.memoryStore.readInboxEntries({ kind: 'global' })).toHaveLength(1)
     expect(agent.summary.compression.compressedSpans).toBe(1)
     expect(toolErrors.filter(e => e.includes('严格小于当前轮序号')).length).toBe(2)
     manager.stop()
