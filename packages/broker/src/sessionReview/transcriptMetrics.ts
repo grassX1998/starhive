@@ -21,6 +21,16 @@ const DECISION_NAG_TEXT_RE =
 const ORPHAN_TASK_EVIDENCE_RE =
   /(?:未找到.*任务|任务不存在|已归档|不在.*状态板|无此任务|不属于.*领地|孤儿任务|task not found|not_found|does not exist|already archived|unknown task|orphan)/i
 
+/** HostAgent 自身提案管理与历史自省类控制面工具：直接读写内部元数据，不经子进程 redactor 管道。 */
+const HOST_INTROSPECTION_TOOLS = new Set([
+  'get_proposal',
+  'list_proposals',
+  'approve_proposal',
+  'reject_proposal',
+  'read_history',
+  'search_history',
+])
+
 export function emptyMetrics(): SessionTelemetryMetrics {
   return {
     turnCount: 0,
@@ -152,15 +162,18 @@ export function summarizeHostTranscriptEntries(
         : []
       const toolOutputs: string[] = []
       for (const tc of toolCalls) {
+        const toolName = typeof tc.name === 'string' ? tc.name : ''
         const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
         if (outText.length > 0) toolOutputs.push(outText)
-        const redactions = countRedactedMarkers(outText)
-        if (redactions > 0) {
-          metrics.redactedCount += redactions
-          if (snippets.length < 4) {
-            snippets.push(
-              `redacted:${sanitizeReviewText(outText, sanitizeOpts).slice(0, 120)}`,
-            )
+        if (!HOST_INTROSPECTION_TOOLS.has(toolName)) {
+          const redactions = countRedactedMarkers(outText)
+          if (redactions > 0) {
+            metrics.redactedCount += redactions
+            if (snippets.length < 4) {
+              snippets.push(
+                `redacted:${sanitizeReviewText(outText, sanitizeOpts).slice(0, 120)}`,
+              )
+            }
           }
         }
         if (tc.isError === true) {

@@ -175,6 +175,18 @@ const LEGIT_URL_CRED_PREFIX_RE = /[a-z][a-z0-9+.-]*:\/\/(?:[^/\s:@]+:)?$/i
 const LEGIT_TMUX_ENV_PREFIX_RE = /(?:^|\s)-e\s+[A-Za-z_][A-Za-z0-9_]*=$/
 const CREDENTIAL_URL_KEY_RE =
   /^(?:HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|(?:[A-Z0-9_]+_)?(?:DATABASE|DB|REDIS|MONGO|POSTGRES|MYSQL|AMQP|PROXY|CONNECTION)_(?:URL|URI|DSN))$/i
+const SELF_REF_AFTER_RE = /^\s*(?:输出污染|脱敏污染|脱敏误伤|污染|误报)/
+const SELF_REF_SIGNAL_RE = /\b(?:redacted_pollution|countRedactedMarkers)\b/i
+const LITERAL_QUOTE_PAIRS: ReadonlyArray<readonly [string, string]> = [
+  ['`', '`'],
+  ["'", "'"],
+  ['"', '"'],
+  ['「', '」'],
+  ['『', '』'],
+  ['“', '”'],
+  ['‘', '’'],
+  ['《', '》'],
+]
 
 function isLegitimateSecretKey(rawKey: string): boolean {
   const normalized = rawKey.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/[-.]+/g, '_')
@@ -203,21 +215,34 @@ function isLegitimateRedactionAt(text: string, start: number): boolean {
 }
 
 /**
- * 判断位于 `start` 的 `[REDACTED]` 是否被成对反引号或引号包裹的字面量引用
- * （如 Markdown 行内代码 `` `[REDACTED]` ``、源码/测试字符串 `'[REDACTED]'` / `"[REDACTED]"`）。
+ * 判断位于 `start` 的 `[REDACTED]` 是否被成对反引号、中英文引号或书名号包裹的字面量引用
+ * （如 `` `[REDACTED]` ``、`'[REDACTED]'`、`"[REDACTED]"`、`「[REDACTED]」`、`“[REDACTED]”`）。
  */
 function isQuotedRedactedLiteralAt(text: string, start: number): boolean {
   const end = start + REDACTED_MARKER.length
   const prev = start > 0 ? text[start - 1] : ''
   const next = end < text.length ? text[end] : ''
-  return (
-    (prev === '`' && next === '`') ||
-    (prev === "'" && next === "'") ||
-    (prev === '"' && next === '"')
-  )
+  return LITERAL_QUOTE_PAIRS.some(([open, close]) => prev === open && next === close)
 }
 
-/** 统计原文本中疑似上游脱敏误伤污染的 `[REDACTED]` 出现次数（排除显式密钥合法脱敏与字面量引用）。 */
+/**
+ * 判断位于 `start` 的 `[REDACTED]` 是否出现在 Session Review 自指告警/提案/复盘文案中
+ * （如 `检测到 [REDACTED] 输出污染 2 处`、`[REDACTED] 误报` 或同行邻近引用 `redacted_pollution`）。
+ */
+function isSelfReferentialRedactedContextAt(text: string, start: number): boolean {
+  const end = start + REDACTED_MARKER.length
+  const lineStart = start > 0 ? text.lastIndexOf('\n', start - 1) + 1 : 0
+  const rawLineEnd = text.indexOf('\n', end)
+  const lineEnd = rawLineEnd === -1 ? text.length : rawLineEnd
+
+  const afterImmediate = text.slice(end, Math.min(lineEnd, end + 24))
+  if (SELF_REF_AFTER_RE.test(afterImmediate)) return true
+
+  const nearby = text.slice(Math.max(lineStart, start - 120), Math.min(lineEnd, end + 120))
+  return SELF_REF_SIGNAL_RE.test(nearby)
+}
+
+/** 统计原文本中疑似上游脱敏误伤污染的 `[REDACTED]` 出现次数（排除显式密钥合法脱敏、字面量引用与自指复盘文案）。 */
 export function countRedactedMarkers(text: string): number {
   if (!text.includes(REDACTED_MARKER)) return 0
   let count = 0
@@ -225,7 +250,11 @@ export function countRedactedMarkers(text: string): number {
   while (true) {
     const found = text.indexOf(REDACTED_MARKER, idx)
     if (found === -1) break
-    if (!isQuotedRedactedLiteralAt(text, found) && !isLegitimateRedactionAt(text, found)) {
+    if (
+      !isQuotedRedactedLiteralAt(text, found) &&
+      !isLegitimateRedactionAt(text, found) &&
+      !isSelfReferentialRedactedContextAt(text, found)
+    ) {
       count += 1
     }
     idx = found + REDACTED_MARKER.length

@@ -159,15 +159,26 @@ describe('SessionReviewer 隐私与白名单脱敏 (sanitizer)', () => {
       expected: 0,
     },
     {
-      name: '路径或非敏感字段被误伤脱敏准确计入污染（含混合字面量场景）',
+      name: '自指告警文案、复盘描述与中文引号字面量引用不计入污染',
+      text: [
+        '检测到 [REDACTED] 输出污染 2 处',
+        '排查 redacted_pollution：发现 [REDACTED] 误报，非真实 [REDACTED] 输出污染',
+        '核对 「[REDACTED]」、『[REDACTED]』、“[REDACTED]”、‘[REDACTED]’、《[REDACTED]》',
+      ].join('\n'),
+      expected: 0,
+    },
+    {
+      name: '路径或非敏感字段被误伤脱敏准确计入污染（含混合字面量与自指文案场景）',
       text: [
         'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]',
+        '检测到 [REDACTED] 输出污染 2 处',
         '混合 `[REDACTED]` 与真实污染 path=/[REDACTED]/worktrees/task-1',
         'output=[REDACTED]',
         'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]',
         'token_path=[REDACTED]',
+        'Command output: worktree=[REDACTED]',
       ].join('\n'),
-      expected: 4,
+      expected: 5,
     },
   ])('countRedactedMarkers：$name', ({ text, expected }) => {
     expect(countRedactedMarkers(text)).toBe(expected)
