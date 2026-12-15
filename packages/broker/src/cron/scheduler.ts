@@ -450,10 +450,11 @@ export class CronScheduler implements HostCronBridge {
       }
 
       const scopeKey = hostIdForScope(job.scope)
+      const projectPathForMemory = job.scope.kind === 'project' ? job.scope.projectPath : undefined
       const memory =
-        targetHostAgent?.store.readCombinedMemory(
-          job.scope.kind === 'project' ? job.scope.projectPath : undefined,
-        ) ?? ''
+        targetHostAgent?.memoryStore !== undefined
+          ? targetHostAgent.memoryStore.readCombinedIndexForScout(projectPathForMemory)
+          : (targetHostAgent?.store.readCombinedMemory(projectPathForMemory) ?? '')
       const dismissed = targetHostAgent?.proposals.listDismissed(scopeKey) ?? []
       const botInfo = job.botId !== undefined ? (this.botResolver?.resolveBot(job.botId) ?? null) : null
       const orchestrator =

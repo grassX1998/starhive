@@ -282,7 +282,7 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     expect(prefix).toContain('提交前运行 pnpm verify')
 
     // 每项目摘要严格 <= 300 字符
-    const longLine = prefix.split('\n').find(line => line.startsWith('- /workspace/long-proj '))
+    const longLine = prefix.split('\n').find(line => line.startsWith('- project:/workspace/long-proj '))
     expect(longLine).toBeDefined()
     const summaryPart = longLine!.slice(longLine!.indexOf('): ') + 3)
     expect(summaryPart.length).toBeLessThanOrEqual(MAX_PROJECT_MEMORY_SUMMARY_CHARS)

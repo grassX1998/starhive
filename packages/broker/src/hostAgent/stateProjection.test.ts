@@ -102,9 +102,9 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     })
     expect(scenarioPrefix).toContain('你是 Starhive Scenario Bot「运维助手」(bot-ops)')
-    expect(scenarioPrefix).toContain('## Bot 长期记忆 (memory.md)')
+    expect(scenarioPrefix).toContain('## Bot 专属记忆索引 (bot)')
     expect(scenarioPrefix).not.toContain('单机 Host Agent')
-    expect(scenarioPrefix).not.toContain('设备全局长期记忆')
+    expect(scenarioPrefix).not.toContain('全局长期记忆索引')
 
     const metaPrefix = buildLayer0SystemPrefix({
       scope,
@@ -118,7 +118,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     })
     expect(metaPrefix).toContain('你是 Starhive 创世总控 Meta-Bot「Starhive」(bot-starhive)')
-    expect(metaPrefix).toContain('## Meta-Bot 全局长期记忆 (memory.md)')
+    expect(metaPrefix).toContain('## Meta-Bot 专属记忆索引 (bot)')
     expect(metaPrefix).not.toContain('单机 Host Agent')
   })
 

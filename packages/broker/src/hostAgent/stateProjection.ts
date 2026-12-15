@@ -24,7 +24,7 @@ const CORE_RULES_PROMPT = `核心准则：
 4. 事件唤醒（event Turn）：PR 已合并且系统已自动安全归档时直接汇报结果（勿再调 archive_task）；未自动归档且过门禁时可 archive_task(force=false) 并标 resolved；纯本地 Git 开启自动本地合并且已提交验证时可 merge_task_local(autoArchive=true) 并标 resolved，否则登记待确认；非 PR 任务（ops / explore / plan）在 task.completed 汇报完毕且无需用户继续拍板/追问时，可直接调用 archive_task(force=false) 提前收口（与 Broker 10 分钟宽限期形成双保险）；待确认采用显式登记制（task.completed 不自动挂待验收），仅确需验收/拍板/异常处理时调用 set_task_confirmation_state(state="awaiting_confirmation")；需中间汇报传 notifyOn="every_turn"，免汇报后台任务传 notifyOn="silent"。
 5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
-7. 记忆与压缩：全局 memory.md 常驻，项目记忆按需 get_memory/update_memory；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
+7. 分层记忆：Layer 0 仅含核心偏好与主题索引；涉及具体项目约定、环境或排障经验时主动调用 memory_read(uri) 按需探索；用户明确交代新约定或要求遗忘时调用 memory_note / memory_forget，切勿复述或要求用户手工编辑 memory 文件；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
 9. 跨 Bot 协作：跨领域需求可直调工具，或用 list_bots + delegate_to_bot 携带上下文转发协同。
 10. 多阶段编排：多 PR 串/并行依赖优先用 create_mission 声明 DAG 由 Broker 0-Token 自动推进，勿手工拼接多跳 upsert_task_trigger；异常暂停时用 get_mission/list_missions 诊断并 control_mission 续跑或收口。
@@ -98,21 +98,23 @@ function formatBotScopeHint(scope: BotScope): string {
   return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
-function formatMemorySectionTitle(botContext?: HostAgentBotContext): string {
-  if (botContext === undefined || botContext.kind === 'host') return '## 设备全局长期记忆 (memory.md)'
+function formatFallbackMemorySectionTitle(botContext?: HostAgentBotContext): string {
+  if (botContext === undefined || botContext.kind === 'host') return '## 全局长期记忆索引 (global)'
   return botContext.kind === 'starhive'
-    ? '## Meta-Bot 全局长期记忆 (memory.md)'
-    : '## Bot 长期记忆 (memory.md)'
+    ? '## Meta-Bot 专属记忆索引 (bot)'
+    : '## Bot 专属记忆索引 (bot)'
 }
 
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
- * 包含 System Prompt + 长期记忆 memory.md + 稳定项目记忆目录索引。
- * 不包含当前时间、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
+ * 包含 System Prompt + 紧凑稳定的分层记忆 L0 索引投影（INDEX.md + 托管项目 1 行目录表）。
+ * 不包含当前时间、hits 计数、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
  */
 export function buildLayer0SystemPrefix(input: {
   scope: HostAgentScope
-  memory: string
+  memory?: string
+  /** 优先使用：由 HierarchicalMemoryStore 生成的紧凑稳定 L0 记忆索引投影（≤ 3072B）。 */
+  memoryProjection?: string
   projectMemories?: Readonly<Record<string, string>>
   botContext?: HostAgentBotContext
 }): string {
@@ -137,22 +139,27 @@ export function buildLayer0SystemPrefix(input: {
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
   }
-  const mem = input.memory.trim()
-  if (mem.length > 0) {
-    parts.push(`${formatMemorySectionTitle(input.botContext)}\n${mem}`)
-  }
 
-  const projMemEntries = Object.entries(input.projectMemories ?? {})
-    .filter(([, content]) => content.trim().length > 0)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-  if (projMemEntries.length > 0) {
-    const indexLines = projMemEntries.map(([projPath, content]) => {
-      const summary = summarizeProjectMemory(content, MAX_PROJECT_MEMORY_SUMMARY_CHARS)
-      return `- ${projPath} (${Buffer.byteLength(content, 'utf8')}B): ${summary}`
-    })
-    parts.push(
-      `## 项目专属记忆摘要（每项目 ≤300 字；按需调用 get_memory(projectPath) 读取全文）\n${indexLines.join('\n')}`,
-    )
+  const projection = (input.memoryProjection ?? '').trim()
+  if (projection.length > 0) {
+    parts.push(projection)
+  } else {
+    const mem = (input.memory ?? '').trim()
+    if (mem.length > 0) {
+      parts.push(`${formatFallbackMemorySectionTitle(input.botContext)}\n${mem}`)
+    }
+    const projMemEntries = Object.entries(input.projectMemories ?? {})
+      .filter(([, content]) => content.trim().length > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+    if (projMemEntries.length > 0) {
+      const indexLines = projMemEntries.map(([projPath, content]) => {
+        const summary = summarizeProjectMemory(content, MAX_PROJECT_MEMORY_SUMMARY_CHARS)
+        return `- project:${projPath} (${Buffer.byteLength(content, 'utf8')}B): ${summary}`
+      })
+      parts.push(
+        `## 托管项目记忆索引（按需调用 memory_read("project:<path>/<slug>") 探索）\n${indexLines.join('\n')}`,
+      )
+    }
   }
 
   return parts.join('\n\n')

@@ -13,7 +13,9 @@ import type {
   HostTurnCheckpoint,
   HostTurnInterruptReason,
 } from './checkpointStore.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
+import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
@@ -55,6 +57,7 @@ import type {
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
@@ -154,9 +157,9 @@ async function buildReplyInjectionPrefix(
           : '无阻塞'
       lines.push(`- 目标 Task 实时态：${liveTask.turnState} | ${prPart} ${ciPart} | ${blockPart}`.trim())
     }
-    const projMem = deps.store.readProjectMemory(ref.projectPath)
+    const projMem = deps.memoryStore.readIndex({ kind: 'project', projectPath: ref.projectPath })
     if (projMem.length > 0) {
-      lines.push(`- 目标项目专属规范（已自动加载）：\n${safeSliceChars(projMem, 1000)}`)
+      lines.push(`- 目标项目记忆索引（按需 memory_read 探索）：\n${safeSliceChars(projMem, 1000)}`)
     }
   }
   lines.push('- 约束：请严格围绕上述引用消息与目标 Task 理解意图并执行操作，切勿混淆其他并行任务。')
@@ -296,15 +299,14 @@ export async function executeHostTurn(
       return await finishStaleEventTurn(board)
     }
 
-    const memory = deps.store.readMemory(hostId)
-    const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
+    const actor = buildMemoryActor({ ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}), listManagedProjects: deps.listManagedProjects })
+    const memoryProjection = buildActorLayer0MemoryProjection(deps.memoryStore, actor)
     const digests = deps.store.readArchiveDigests(hostId)
     const transcript = deps.store.readAllTranscript(hostId)
     const compressions = deps.store.readCompressions(hostId)
     const systemPrefix = buildLayer0SystemPrefix({
       scope,
-      memory,
-      projectMemories,
+      memoryProjection,
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     })
     const toolsBackend = deps.buildToolsBackend({
@@ -371,7 +373,7 @@ export async function executeHostTurn(
       softBudgetTokens,
       hardBudgetTokens,
       archiveDigestCount: digests.length,
-      memoryBytes: Buffer.byteLength(memory, 'utf8'),
+      memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined
         ? { lastCompressedAt: meta.compression.lastCompressedAt }
         : {}),
@@ -537,6 +539,7 @@ export async function executeHostTurn(
       hostId,
       scope,
       store: deps.store,
+      memoryStore: deps.memoryStore,
       proposals: deps.proposals,
       now: deps.now,
       listManagedProjects: deps.listManagedProjects,
@@ -547,7 +550,7 @@ export async function executeHostTurn(
       exposedToolSchemas,
       softBudgetTokens,
       hardBudgetTokens,
-      priorMemory: memory,
+      priorMemory: memoryProjection,
       ...(meta.compression.lastCompressedAt !== undefined
         ? { priorLastCompressedAt: meta.compression.lastCompressedAt }
         : {}),

@@ -1,6 +1,14 @@
 import { z } from 'zod'
 
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
+import {
+  botMemoryBundleV2Schema,
+  botMemorySnapshotSchema,
+  botMemorySnapshotV1Schema,
+  type BotMemoryBundleV2,
+  type BotMemorySnapshot,
+  type BotMemorySnapshotV1,
+} from './memory.js'
 
 /**
  * 统一 Bot 领域模型（starhive / scenario / host）与 NS2 注册表契约。
@@ -162,15 +170,14 @@ export const botTagsRecordSchema = z
   .strict()
 export type BotTagsRecord = z.infer<typeof botTagsRecordSchema>
 
-export const botMemorySnapshotSchema = z
-  .object({
-    version: z.literal(1),
-    botId: botIdSchema,
-    memory: z.string().max(4096),
-    updatedAt: z.number().int().nonnegative(),
-  })
-  .strict()
-export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>
+export {
+  botMemoryBundleV2Schema,
+  botMemorySnapshotSchema,
+  botMemorySnapshotV1Schema,
+  type BotMemoryBundleV2,
+  type BotMemorySnapshot,
+  type BotMemorySnapshotV1,
+}
 
 /**
  * 宿主在 `untrusted` 设备上的 Scenario Bot 允许发起的受控横向工作面 RPC 白名单。

@@ -106,6 +106,11 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           scope: bot.scope,
           getBotTags: () => registry.readTagsRecord(),
         },
+        onBotMemoryMutated: async mutatedBotId => {
+          if (!registry.canWrite()) return
+          const bundle = manager.memoryStore.exportBotMemoryBundleV2(mutatedBotId)
+          await registry.writeMemorySnapshot(mutatedBotId, bundle).catch(() => undefined)
+        },
         getBotCollaboration: () => manager.getCollaborationBridge(),
         listActiveScenarioBotIds: () =>
           new Set(

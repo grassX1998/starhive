@@ -4,6 +4,7 @@ import {
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { ScmManager } from '../scm/manager.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
@@ -35,6 +36,7 @@ import type {
 
 export interface ManagerHelperDeps {
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
@@ -112,7 +114,7 @@ export async function buildDeviceHostSummary(
 }
 
 export async function configureDeviceHost(
-  deps: Pick<ManagerHelperDeps, 'store' | 'now' | 'emit' | 'buildSummary'>,
+  deps: Pick<ManagerHelperDeps, 'store' | 'memoryStore' | 'now' | 'emit' | 'buildSummary' | 'botContext'>,
   input: {
     effectiveMemTarget: HostAgentScope
     modelSelection?: HostAgentModelSelection
@@ -122,12 +124,15 @@ export async function configureDeviceHost(
   const nowIso = deps.now().toISOString()
   let memoryBytes: number | undefined
   if (input.memory !== undefined) {
-    if (input.effectiveMemTarget.kind === 'project') {
-      deps.store.writeProjectMemory(input.effectiveMemTarget.projectPath, input.memory)
-    } else {
-      const saved = deps.store.writeMemory(DEVICE_HOST_ID, input.memory)
-      memoryBytes = Buffer.byteLength(saved, 'utf8')
+    const trimmed = input.memory.trim()
+    const targetRef = input.effectiveMemTarget.kind === 'project' ? ({ kind: 'project', projectPath: input.effectiveMemTarget.projectPath } as const)
+      : deps.botContext !== undefined && deps.botContext.kind !== 'host' ? ({ kind: 'bot', botId: deps.botContext.id } as const) : ({ kind: 'global' } as const)
+    if (trimmed.length === 0) deps.memoryStore.forgetByMatch(targetRef, { slug: 'legacy-notes' })
+    else {
+      const summary = trimmed.split(/\r?\n/).map(l => l.replace(/^#+\s*|^[-*+]\s+/, '').trim()).find(Boolean)?.slice(0, 120) ?? '显式配置的长期规则与偏好'
+      deps.memoryStore.upsertTopic(targetRef, { slug: 'legacy-notes', title: targetRef.kind === 'project' ? '项目长期记忆' : targetRef.kind === 'bot' ? 'Bot 长期记忆' : '全局长期记忆', summary, origin: 'explicit', confidence: 0.95, body: trimmed })
     }
+    if (targetRef.kind !== 'project') memoryBytes = Buffer.byteLength(deps.memoryStore.readIndex(targetRef), 'utf8')
   }
   const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, nowIso, current => ({
     ...current,

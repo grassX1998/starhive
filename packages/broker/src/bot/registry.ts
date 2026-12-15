@@ -5,6 +5,7 @@ import {
   STARHIVE_BOT_ID,
   WORKSPACE_BOTS_REGISTRY_KEY,
   WORKSPACE_BOTS_TAGS_KEY,
+  botMemoryBundleV2Schema,
   botMemoryNs2Key,
   botMemorySnapshotSchema,
   botProjectTagKey,
@@ -15,6 +16,7 @@ import {
   createGenesisStarhiveBot,
   parseHostBotDeviceId,
   type BotDefinition,
+  type BotMemoryBundleV2,
   type BotMemorySnapshot,
   type BotRegistryRecord,
   type BotTagsRecord,
@@ -298,12 +300,24 @@ export class WorkspaceBotRegistryService {
     return parsed.success ? parsed.data : undefined
   }
 
-  async writeMemorySnapshot(botId: string, memory: string): Promise<BotMemorySnapshot> {
+  async writeMemorySnapshot(
+    botId: string,
+    input: BotMemoryBundleV2 | string,
+  ): Promise<BotMemorySnapshot> {
     this.assertCanWrite()
+    if (typeof input !== 'string') {
+      const bundle = botMemoryBundleV2Schema.parse({
+        ...input,
+        botId,
+        updatedAt: this.now(),
+      })
+      await this.workspace.putConfig(botMemoryNs2Key(botId), bundle)
+      return bundle
+    }
     const snapshot: BotMemorySnapshot = {
       version: 1,
       botId,
-      memory: memory.slice(0, 4096),
+      memory: input.slice(0, 4096),
       updatedAt: this.now(),
     }
     await this.workspace.putConfig(botMemoryNs2Key(botId), snapshot)

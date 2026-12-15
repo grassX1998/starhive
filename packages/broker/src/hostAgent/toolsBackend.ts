@@ -18,8 +18,10 @@ import {
 } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
+import { buildMemoryActor, createHostMemoryToolsBridge } from './memoryBridge.js'
 import { mergeCompressionSpan } from './contextPruner.js'
 import { ensureDeviceWorkspace } from './deviceWorkspace.js'
 import {
@@ -47,6 +49,8 @@ export interface CreateToolsBackendDeps {
   homeDir?: string
   extraAllowedProjectRoots?: readonly string[]
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
+  onBotMemoryMutated?: (botId: string) => void | Promise<void>
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
@@ -67,11 +71,6 @@ export interface CreateToolsBackendDeps {
     reason?: string
     dismissPermanently?: boolean
   }) => Promise<{ proposal: HostProposal }>
-  configureMemory: (
-    scope: HostAgentScope,
-    memory: string,
-    memoryTarget?: HostAgentScope,
-  ) => Promise<string>
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
@@ -555,24 +554,14 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           },
         }
       : {}),
-    getMemory: projectPath => {
-      if (projectPath === undefined) return deps.store.readMemory(DEVICE_HOST_ID)
-      const norm = normalizeProjectPath(projectPath)
-      const managed = deps.listManagedProjects().map(normalizeProjectPath)
-      if (!managed.includes(norm)) {
-        throw new Error(`项目路径 "${projectPath}" 不在当前设备已托管项目白名单中`)
-      }
-      return deps.store.readProjectMemory(norm)
-    },
-    updateMemory: (scope, content, projectPath) => {
-      if (projectPath !== undefined) {
-        return deps.configureMemory(scope, content, {
-          kind: 'project',
-          projectPath: normalizeProjectPath(projectPath),
-        })
-      }
-      return deps.configureMemory(scope, content, DEVICE_HOST_SCOPE)
-    },
+    memory: createHostMemoryToolsBridge({
+      memoryStore: deps.memoryStore,
+      actor: buildMemoryActor({
+        ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, kind: deps.botContext.kind ?? 'scenario', name: deps.botContext.name, description: '', personaPrompt: '', ...(deps.botContext.hostDeviceId !== undefined ? { hostDeviceId: deps.botContext.hostDeviceId } : {}), ...(deps.botContext.scope !== undefined ? { scope: deps.botContext.scope } : {}), ...(deps.botContext.getBotTags !== undefined ? { getBotTags: deps.botContext.getBotTags } : {}) } } : {}),
+        listManagedProjects: deps.listManagedProjects,
+      }),
+      ...(deps.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: deps.onBotMemoryMutated } : {}),
+    }),
     compressHistory: (hostId, startSeq, endSeq, summary) => {
       const merged = mergeCompressionSpan(deps.store.readCompressions(hostId), {
         startSeq,
