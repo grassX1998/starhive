@@ -19,7 +19,11 @@ import {
 } from './proposalSync.js'
 import { isAllowedReviewPath } from './sanitizer.js'
 import { evaluateSignalGate, type ReviewSignalKind } from './signalGate.js'
-import { summarizeCompressionSpans, summarizeHostTranscriptEntries } from './transcriptMetrics.js'
+import {
+  isSystemInjectedUserMessage,
+  summarizeCompressionSpans,
+  summarizeHostTranscriptEntries,
+} from './transcriptMetrics.js'
 
 const tempDirs: string[] = []
 
@@ -934,5 +938,144 @@ describe('sessionReview/collector 真实事件 Schema 解析与新信号触发',
     expect(unhealedHit!.gate.signals.map(s => s.kind)).toEqual(
       expect.arrayContaining(['consecutive_failures', 'error_or_crash']),
     )
+  })
+
+  it.each([
+    ['[Starhive 自唤醒通知 · 节点版本已更新]\n- 目标节点：本机节点\n\n请核查是否误判或需要回滚', true],
+    ['  \n[Starhive 自唤醒通知 · 节点版本等待超时]\n请重新来', true],
+    ['[Starhive 自唤醒通知 · 触发器已超时]\nwrong state', true],
+    ['[Starhive 自唤醒通知 · 定时到期（第 1/5 次预算）]\n回滚检查', true],
+    ['[Starhive 自动托管 · CI 失败修复 第 1/3 轮]\nerror: wrong assertion', true],
+    ['[Starhive 自动托管 · 代码冲突解决 第 1/2 轮]\nrevert conflict', true],
+    ['[Starhive Subtask 生命周期通知 · 终态]\n请核查', true],
+    ['[Starhive Subtask 生命周期通知 · 需介入/关注]\n若可自主纠偏', true],
+    ['[Starhive Subtask 约束] 当前为跨项目只读 Subtask\n\n修复误判问题', true],
+    ['[Starhive 任务意图热切换：plan → execute]\n请重新来验证', true],
+    ['[Spec-Loop PLAN · Fresh Context · Iteration 1]\nwrong item', true],
+    ['[Spec-Loop BUILD · Fresh Context · Iteration 2 · Item a]\nundo change', true],
+    ['不对，改错目录了，重新来', false],
+    ['wrong file, please revert this commit', false],
+    ['不对，刚才那个 [Starhive 自唤醒通知 · 节点版本已更新] 触发错了，请撤回', false],
+    ['   ', false],
+  ])('isSystemInjectedUserMessage 精准区分系统注入与真实用户消息: %s', (text, expected) => {
+    expect(isSystemInjectedUserMessage(text)).toBe(expected)
+  })
+
+  it('过滤 chat events.jsonl / snapshot.json 中的系统自动注入通知，不误触发 high_correction 且保留真实用户纠偏', () => {
+    const root = makeTempRoot()
+    // 1. 仅含正常用户轮次 + 含纠偏词的系统自唤醒/托管通知 -> 0 纠偏、不触发 high_correction
+    writeJson(join(root, 'state', 'chats', 'wakeonly0001', 'meta.json'), {
+      chatId: 'wakeonly0001',
+      engine: 'claude',
+      updatedAt: '2026-12-11T09:00:00.000Z',
+      closedAt: '2026-12-11T09:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'wakeonly0001', 'events.jsonl'), [
+      { seq: 1, event: { type: 'message', message: { role: 'user', text: '请帮我排查 HostAgent DCP fallback' } } },
+      {
+        seq: 2,
+        event: {
+          type: 'message',
+          message: {
+            role: 'user',
+            text: '[Starhive 自唤醒通知 · 节点版本已更新]\n- 目标节点：本机节点\n\n检查 PR 发版后是否存在误判或需要回滚',
+          },
+        },
+      },
+      {
+        seq: 3,
+        event: {
+          type: 'message',
+          message: {
+            role: 'user',
+            text: '[Starhive 自唤醒通知 · 节点版本已更新]\n- 目标节点：本机节点\n\n验证 wrong fallback 是否已修复',
+          },
+        },
+      },
+      {
+        seq: 4,
+        event: {
+          type: 'message',
+          message: {
+            role: 'user',
+            text: '[Starhive 自动托管 · CI 失败修复 第 1/3 轮]\nAssertionError: wrong value, please revert',
+          },
+        },
+      },
+      {
+        seq: 5,
+        event: {
+          type: 'message',
+          message: {
+            role: 'user',
+            text: '[Starhive Subtask 生命周期通知 · 需介入/关注]\n子任务发生误判，请核查',
+          },
+        },
+      },
+      { seq: 6, event: { type: 'message', message: { role: 'user', text: '好的，确认通过' } } },
+    ])
+
+    // 2. snapshot.json 混合系统通知与真实中英文纠偏 -> 仅真实用户计入 userTurnCount / correctionCount
+    const snapDir = join(root, 'state', 'chats', 'wakemix00001')
+    writeJson(join(snapDir, 'meta.json'), {
+      chatId: 'wakemix00001',
+      engine: 'claude',
+      updatedAt: '2026-12-11T09:00:00.000Z',
+      closedAt: '2026-12-11T09:00:00.000Z',
+    })
+    writeFileSync(join(snapDir, 'events.jsonl'), '', 'utf8')
+    writeJson(join(snapDir, 'snapshot.json'), {
+      type: 'snapshot',
+      turnState: 'idle',
+      pending: [],
+      messages: [
+        { role: 'user', text: '[Starhive 自唤醒通知 · 节点版本已更新]\n检查是否误判或撤回' },
+        { role: 'user', text: '不对，你改错文件了' },
+        { role: 'assistant', text: '抱歉，我马上调整' },
+        { role: 'user', text: 'wrong branch, please revert and retry' },
+      ],
+    })
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    const wakeOnly = res.scannedDigests.find(d => d.refId === 'wakeonly0001')
+    expect(wakeOnly?.metrics.userTurnCount).toBe(2)
+    expect(wakeOnly?.metrics.correctionCount).toBe(0)
+    expect(wakeOnly?.snippets).toEqual([])
+    expect(res.highSignal.some(h => h.digest.refId === 'wakeonly0001')).toBe(false)
+
+    const wakeMix = res.highSignal.find(h => h.digest.refId === 'wakemix00001')
+    expect(wakeMix).toBeDefined()
+    expect(wakeMix!.digest.metrics.userTurnCount).toBe(2)
+    expect(wakeMix!.digest.metrics.correctionCount).toBe(2)
+    expect(wakeMix!.digest.snippets.every(s => !s.includes('[Starhive 自唤醒通知'))).toBe(true)
+    expect(wakeMix!.gate.signals.some(s => s.kind === 'high_correction')).toBe(true)
+  })
+
+  it('host_transcript / flow/sessionReviewer 过滤系统自动注入消息，不误计纠偏也不误产 memory_update', () => {
+    const entries: HostAgentTranscriptEntry[] = [
+      {
+        seq: 1,
+        kind: 'user',
+        text: '[Starhive 自唤醒通知 · 节点版本已更新]\n记住以后注意避免误判，不要再回滚',
+        at: '2026-12-11T08:00:00.000Z',
+      },
+      {
+        seq: 2,
+        kind: 'user',
+        text: '[Starhive Subtask 生命周期通知 · 终态]\n记住检查是否误派并撤回',
+        at: '2026-12-11T08:01:00.000Z',
+      },
+      { seq: 3, kind: 'user', text: '帮我看一下当前状态', at: '2026-12-11T08:02:00.000Z' },
+    ]
+    const res = reviewSessionTranscript({
+      botId: 'bot:ops',
+      hostDeviceId: 'dev-1',
+      entries,
+      currentMemory: '',
+    })
+    expect(res.digest?.metrics.userTurnCount).toBe(1)
+    expect(res.digest?.metrics.correctionCount).toBe(0)
+    expect(res.signalGate?.passed).toBe(false)
+    expect(res.suggestions).toEqual([])
   })
 })
