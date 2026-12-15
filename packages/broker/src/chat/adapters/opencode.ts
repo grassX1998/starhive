@@ -86,6 +86,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private familyDir: string | null = null
   private child: ChildProcess | null = null
   private childExited = false
+  private spawnError: Error | null = null
   private exitedEmitted = false
   private closing = false
   private closePromise: Promise<void> | null = null
@@ -201,11 +202,13 @@ class OpencodeEngineAdapter implements EngineAdapter {
       },
       getChild: () => this.child,
       onChildSpawnError: error => {
+        this.spawnError = error
         this.childExited = true
         this.failNetwork(`OpenCode 启动失败：${describe(error)}`)
         this.emitExited(null)
         this.queue.close()
       },
+      getSpawnError: () => this.spawnError,
       onChildExit: code => {
         this.childExited = true
         this.activeTurn = null
@@ -241,6 +244,7 @@ class OpencodeEngineAdapter implements EngineAdapter {
     if (this.runtime !== null) throw new Error('opencode adapter already started')
     if (this.closing || options.signal.aborted) throw new Error('opencode adapter start aborted')
     this.runtime = options.runtime
+    this.spawnError = null
     this.cwd = options.cwd
     this.mode = options.mode
     this.familyDir = options.familyDir ?? null

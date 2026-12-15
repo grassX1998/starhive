@@ -5,6 +5,7 @@ import { isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhiv
 
 import type { Logger } from '../../log.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { isDirectoryExisting } from '../host/helpers.js'
 import { isHostLockAlive } from '../host/snapshotAndLog.js'
 import {
   appendChatEvents,
@@ -419,6 +420,13 @@ async function restartIdleHost(
   if (latestMeta === null || latestMeta.closedAt !== undefined) return false
   await markHostInstancesEnded(options.root, latestMeta, () => new Date(), { exitReason })
   runtime.stopping = false
+  if (!(await isDirectoryExisting(latestMeta.cwd))) {
+    logger.warn(
+      `skip restarting recycled agent-host for ${runtime.chatId}: cwd missing (${latestMeta.cwd})`,
+    )
+    deps.notifyChatsChanged()
+    return true
+  }
   await deps.ensureHost(runtime.chatId)
   deps.notifyChatsChanged()
   return true
