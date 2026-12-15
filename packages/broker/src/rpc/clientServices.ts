@@ -546,6 +546,11 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(scm !== null
             ? {
                 getProjectTaskDefaults: projectPath => scm.getProjectTaskDefaults(projectPath),
+                getNodeDeliveryDefaults: () =>
+                  scm
+                    .nodeDeliveryGet()
+                    .then(d => d.deliveryDefaults)
+                    .catch(() => undefined),
                 isProjectScmBound: projectPath => scm.isProjectScmBound(projectPath),
               }
             : {}),

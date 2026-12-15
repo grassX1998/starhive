@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  TASKS_V1_ONLY_OPS,
+  applyTaskIntentToDeliveryPolicy,
   evaluateHighRiskPaths,
   matchHighRiskGlob,
   projectDeliveryDefaultsSchema,
@@ -8,6 +10,7 @@ import {
   taskCreateBodySchema,
   taskDeliveryOverrideSchema,
   taskDeliveryStateSchema,
+  taskSetIntentBodySchema,
   type NodeDeliveryDefaults,
   type ProjectDeliveryDefaults,
   type TaskDeliveryOverride,
@@ -194,5 +197,45 @@ describe('high-risk path matching', () => {
     expect(customHit.matches).toEqual([
       { path: 'deploy/prod/values.yaml', pattern: 'deploy/prod/**', source: 'project' },
     ])
+  })
+})
+
+describe('taskIntent schemas & delivery policy overlay', () => {
+  it('suspends delivery policy to manual in plan intent and preserves in execute', () => {
+    const base = resolveEffectiveDeliveryPolicy({ mode: 'autopilot', autoMerge: true })
+    expect(applyTaskIntentToDeliveryPolicy(base, 'plan')).toEqual({
+      ...base,
+      mode: 'manual',
+      autoMerge: false,
+      autoFixCi: false,
+      autoFixConflict: false,
+    })
+    expect(applyTaskIntentToDeliveryPolicy(base, 'execute')).toEqual(base)
+  })
+
+  it('validates taskIntent on task.create and task.setIntent ops', () => {
+    expect(TASKS_V1_ONLY_OPS).toContain('task.setIntent')
+    expect(
+      taskCreateBodySchema.safeParse({
+        opId: 'op-intent-1',
+        projectPath: '/repo',
+        engine: 'agy',
+        taskIntent: 'explore',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskSetIntentBodySchema.safeParse({
+        chatId: 'taskintent01',
+        taskIntent: 'execute',
+        message: '开始执行',
+        delivery: 'queue',
+      }).success,
+    ).toBe(true)
+    expect(
+      taskSetIntentBodySchema.safeParse({
+        chatId: 'taskintent01',
+        taskIntent: 'invalid',
+      }).success,
+    ).toBe(false)
   })
 })

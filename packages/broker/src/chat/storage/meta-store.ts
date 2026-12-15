@@ -58,7 +58,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -470,6 +470,7 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (typeof record.archived === 'boolean') meta.archived = record.archived
   if (record.kind === 'session' || record.kind === 'task') meta.kind = record.kind
   if (record.taskKind === 'execution' || record.taskKind === 'orchestrator') meta.taskKind = record.taskKind
+  if (record.taskIntent === 'execute' || record.taskIntent === 'plan' || record.taskIntent === 'explore') meta.taskIntent = record.taskIntent
   if (typeof record.projectPath === 'string' && record.projectPath.length > 0) {
     meta.projectPath = record.projectPath
   }

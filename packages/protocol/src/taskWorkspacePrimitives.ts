@@ -37,6 +37,13 @@ export const taskLocalMergeStrategySchema = z.enum(TASK_LOCAL_MERGE_STRATEGIES)
 
 export type TaskLocalMergeStrategy = z.infer<typeof taskLocalMergeStrategySchema>
 
+/** 任务意图阶段（与交付策略正交解耦）：execute（默认执行）| plan（方案设计）| explore（只读调研）。 */
+export const TASK_INTENTS = ['execute', 'plan', 'explore'] as const
+
+export const taskIntentSchema = z.enum(TASK_INTENTS)
+
+export type TaskIntent = z.infer<typeof taskIntentSchema>
+
 /**
  * tasks.v2：Task 统一工作区元数据（与 `worktree` 字段并存以保持 tasks.v1 向后兼容）。
  * - `mode === 'worktree'` 时，同时写入传统 `worktree` 字段；

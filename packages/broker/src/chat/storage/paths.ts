@@ -14,6 +14,7 @@ import type {
   LinkedSubtaskRef,
   ParentTaskLink,
   TaskDeliveryOverride,
+  TaskIntent,
   TaskKind,
   TaskOrchestratorRef,
   TaskTriggerOrigin,
@@ -115,6 +116,8 @@ export interface ChatMeta {
   notifyOn?: TaskNotifyPolicy
   /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
   triggerOrigin?: TaskTriggerOrigin
+  /** 任务意图阶段（execute | plan | explore，缺省 execute；与交付策略正交解耦）。 */
+  taskIntent?: TaskIntent
 }
 
 export interface LoggedChatEvent {

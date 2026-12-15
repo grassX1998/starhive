@@ -12,7 +12,7 @@ import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from '../mission.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
-import { chatTaskWorkspaceSchema } from '../taskWorkspacePrimitives.js'
+import { chatTaskWorkspaceSchema, taskIntentSchema } from '../taskWorkspacePrimitives.js'
 
 export * from './state.js'
 
@@ -525,6 +525,8 @@ const chatSummaryObjectSchema = z
     kind: chatKindSchema.optional(),
     /** 长程编排任务类型（execution | orchestrator）；缺省视为 execution。 */
     taskKind: taskKindSchema.optional(),
+    /** 任务意图阶段（execute | plan | explore）；缺省视为 execute。 */
+    taskIntent: taskIntentSchema.optional(),
     /** 长程编排任务轻量进度摘要（仅 taskKind === 'orchestrator' 时存在）。 */
     missionProgress: missionProgressSchema.optional(),
     /** tasks.v1：主项目根目录绝对路径（用于按项目归类）。 */

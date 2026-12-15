@@ -515,6 +515,8 @@ export class HostRemoteCluster {
       baseRef?: string
       workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
       allowSharedInplace?: boolean
+      deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
+      taskIntent?: import('@starhive/protocol').TaskIntent
       idempotencyKey?: string
       callerHostId?: string
       callerBotId?: string
@@ -537,7 +539,12 @@ export class HostRemoteCluster {
 
   async sendToRemoteTask(
     deviceId: string,
-    input: { chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt' },
+    input: {
+      chatId: string
+      text: string
+      delivery?: 'queue' | 'steer' | 'interrupt'
+      taskIntent?: import('@starhive/protocol').TaskIntent
+    },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })

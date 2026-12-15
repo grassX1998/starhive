@@ -1,4 +1,5 @@
 import {
+  applyTaskIntentToDeliveryPolicy,
   evaluateHighRiskPaths,
   resolveEffectiveDeliveryPolicy,
   type EffectiveDeliveryPolicy,
@@ -31,7 +32,7 @@ function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
 
 export async function resolveTaskEffectiveDeliveryPolicy(
   scm: ScmManager,
-  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride'>,
+  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride' | 'taskIntent'>,
 ): Promise<EffectiveDeliveryPolicy> {
   const [projectDefaults, nodeDefaults] = await Promise.all([
     meta.projectPath !== undefined
@@ -47,7 +48,10 @@ export async function resolveTaskEffectiveDeliveryPolicy(
           .catch(() => undefined)
       : Promise.resolve(undefined),
   ])
-  return resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride, nodeDefaults)
+  return applyTaskIntentToDeliveryPolicy(
+    resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride, nodeDefaults),
+    meta.taskIntent,
+  )
 }
 
 export async function executeBridgePrCreate(args: {

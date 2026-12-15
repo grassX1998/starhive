@@ -13,6 +13,7 @@ import type {
   TaskConfirmationCategory,
   TaskCreateWorkspaceMode,
   TaskDeliveryOverride,
+  TaskIntent,
   TaskLocalMergeStrategy,
 } from '@starhive/protocol'
 
@@ -149,6 +150,7 @@ export interface HostToolsBackend {
     autoMergeLocal?: boolean
     autoMergeLocalStrategy?: TaskLocalMergeStrategy
     deliveryOverride?: TaskDeliveryOverride
+    taskIntent?: TaskIntent
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
   }): Promise<{
@@ -172,6 +174,7 @@ export interface HostToolsBackend {
     scope: HostAgentScope
     text: string
     delivery?: 'queue' | 'steer' | 'interrupt'
+    taskIntent?: TaskIntent
     notifyOn?: TaskNotifyPolicy
   }): Promise<{ ok: boolean }>
   stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>

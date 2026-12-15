@@ -3,10 +3,12 @@ import {
   ENGINE_NAMES,
   PROJECT_DELIVERY_MODES,
   TASK_CONFIRMATION_CATEGORIES,
+  TASK_INTENTS,
   taskDeliveryOverrideSchema,
   type HostAgentScope,
   type TaskConfirmationCategory,
   type TaskDeliveryOverride,
+  type TaskIntent,
 } from '@starhive/protocol'
 
 import {
@@ -40,6 +42,10 @@ function parseDeliveryOverride(
     return { ok: false, error: `deliveryOverride 参数不合法：${parsed.error.message}` }
   }
   return { ok: true, value: parsed.data }
+}
+
+function asTaskIntent(raw: unknown): TaskIntent | undefined {
+  return raw === 'execute' || raw === 'plan' || raw === 'explore' ? raw : undefined
 }
 
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
@@ -86,6 +92,12 @@ export function buildScopedControlTools(
           autoMergeLocal: { type: 'boolean', description: '仅纯本地 Git：允许完成后自动本地合并' },
           autoMergeLocalStrategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'], description: '默认 ff-only' },
           deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
+          taskIntent: {
+            type: 'string',
+            enum: [...TASK_INTENTS],
+            description:
+              '任务意图阶段：execute（默认，按四层策略交付）| plan（方案设计，暂挂交付为 manual 禁直交 PR）| explore（只读调研，自动 readonly 且禁 push/PR）',
+          },
           notifyOn: {
             type: 'string',
             enum: ['terminal', 'every_turn', 'silent'],
@@ -126,6 +138,7 @@ export function buildScopedControlTools(
             ? input.autoMergeLocalStrategy
             : undefined
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
+        const taskIntent = asTaskIntent(input.taskIntent)
         const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
         if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
         const res = await backend.createTask({
@@ -144,6 +157,7 @@ export function buildScopedControlTools(
             ? { autoMergeLocalStrategy }
             : {}),
           ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
+          ...(taskIntent !== undefined ? { taskIntent } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(asString(input.idempotencyKey) !== undefined
             ? { idempotencyKey: asString(input.idempotencyKey) }
@@ -199,6 +213,12 @@ export function buildScopedControlTools(
           chatId: { type: 'string' },
           text: { type: 'string' },
           delivery: { type: 'string', enum: ['queue', 'steer', 'interrupt'] },
+          taskIntent: {
+            type: 'string',
+            enum: [...TASK_INTENTS],
+            description:
+              '可选：免重启热切换任务意图阶段（如 plan → execute，Broker 自动重算生效交付策略并注入切换提示）',
+          },
           notifyOn: {
             type: 'string',
             enum: ['terminal', 'every_turn', 'silent'],
@@ -221,12 +241,14 @@ export function buildScopedControlTools(
             ? input.delivery
             : 'queue'
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
+        const taskIntent = asTaskIntent(input.taskIntent)
         const res = await backend.sendToTask({
           ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           text,
           delivery,
+          ...(taskIntent !== undefined ? { taskIntent } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
         })
         return { text: JSON.stringify(res) }
