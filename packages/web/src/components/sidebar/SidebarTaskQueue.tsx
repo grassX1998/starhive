@@ -277,7 +277,14 @@ export function SidebarTaskQueue({
               {item.promotedSession ? (
                 <span className="tq-pill session">会话</span>
               ) : chat.taskKind === 'orchestrator' ? (
-                chat.missionProgress !== undefined ? (
+                item.completedMission ? (
+                  <span
+                    className="prj-task-pill merged"
+                    data-testid={`sidebar-mission-badge-${chat.chatId}`}
+                  >
+                    已完成 · 待验收
+                  </span>
+                ) : chat.missionProgress !== undefined ? (
                   (() => {
                     const badge = formatMissionBadge(chat.missionProgress)
                     const cls =
@@ -335,15 +342,26 @@ export function SidebarTaskQueue({
           {!item.offline && onArchiveProjectChat !== undefined ? (
             <button
               type="button"
-              className="ib ses-arch"
-              title={CHAT_UI.historyArchive}
-              aria-label={`归档任务 ${chatLabel}`}
+              className={`ib ses-arch${item.completedMission || item.merged ? ' recyclable' : ''}`}
+              title={
+                item.completedMission
+                  ? '验收并归档'
+                  : item.merged
+                    ? TASK_CI_UI.sidebarRecycleTitle
+                    : CHAT_UI.historyArchive
+              }
+              aria-label={
+                item.completedMission ? `验收并归档 ${chatLabel}` : `归档任务 ${chatLabel}`
+              }
+              data-testid={
+                item.completedMission ? `sidebar-mission-accept-${chat.chatId}` : undefined
+              }
               onClick={event => {
                 event.stopPropagation()
                 onArchiveProjectChat(item.projectKey, chat)
               }}
             >
-              <Icon name="archive" />
+              <Icon name={item.completedMission || item.merged ? 'recycle' : 'archive'} />
             </button>
           ) : null}
           <SessionStatusIcon chat={chat} unread={item.unread} />

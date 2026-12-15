@@ -8,6 +8,7 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
@@ -38,6 +39,7 @@ export interface DeviceHostWorkspaceProps {
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
   onArchiveProjectChat?: (projectKey: string, chat: ChatSummary) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   deviceOps?: HostDeviceOperations
   onToast: (message: string) => void
 }
@@ -86,6 +88,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(
     null,
   )
+  const [externalPrefill, setExternalPrefill] = useState<{ text: string; seq: number } | null>(null)
   const seqRef = useRef(0)
 
   useEffect(() => {
@@ -215,6 +218,15 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     [narrow],
   )
 
+  const triggerAskHostAdvice = useCallback(
+    (text: string) => {
+      seqRef.current += 1
+      setExternalPrefill({ text, seq: seqRef.current })
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+
   return (
     <section
       className={`proj-ws${narrow ? ' narrow' : ''}`}
@@ -280,6 +292,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               focusedProjectPath={focusedProjectPath}
               externalReply={externalReply}
               externalJumpSeq={externalJumpSeq}
+              externalPrefill={externalPrefill}
               sidebarVisible={props.sidebarVisible}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
@@ -300,7 +313,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               }}
               onOpenGovernance={() => {
                 setSideTab('governance')
-                setCanvasTab('memory')
                 if (narrow) setMobilePane('panel')
               }}
               {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
@@ -360,8 +372,12 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}
+              onAskHostAdvice={triggerAskHostAdvice}
               onEnterTask={handleEnterTask}
               onArchiveTask={handleArchiveTask}
+              {...(props.onTasksArchived !== undefined
+                ? { onTasksArchived: props.onTasksArchived }
+                : {})}
               onOpenFile={handleOpenFile}
               onToast={onToast}
             />

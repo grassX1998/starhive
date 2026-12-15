@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto'
 
-import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
+import {
+  DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  type EngineName,
+  type TaskArchiveResponse,
+} from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -12,6 +17,8 @@ import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
 import type { Logger } from '../log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import type { TaskMonitor } from '../scm/taskMonitor.js'
+import { MissionAutoRecycler } from './missionAutoRecycle.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
 
@@ -23,6 +30,8 @@ export interface CreateBrokerMissionRunnerInput {
   getGit: () => GitManager | null
   getHostAgent: () => HostAgentManager | null
   getBotManager: () => BotManager | null
+  getTaskMonitor?: () => TaskMonitor | null
+  autoRecycleGraceMs?: number
   logger: Logger
 }
 
@@ -33,10 +42,42 @@ function resolveEngine(raw?: string): EngineName {
   return DEFAULT_ENGINE
 }
 
-/** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务）。 */
+/** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务与自动安全回收）。 */
 export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput): MissionRunner {
+  const autoRecycler = new MissionAutoRecycler(
+    {
+      brokerRoot: input.brokerRoot,
+      archiveMissionTask: async chatId => {
+        const host = input.getHostAgent()
+        if (host !== null) {
+          return host.getTaskBridge().archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
+        }
+        const chat = input.getChat()
+        if (chat === null) return { ok: false, reason: 'ChatManager 未初始化' }
+        const res = (await chat.dispatch('task.archive', {
+          chatId,
+          force: false,
+          clientProto: 3,
+        })) as TaskArchiveResponse | undefined
+        if (res !== undefined && res.archived === false) {
+          return { ok: false, reason: res.blocked?.reason ?? 'archive_blocked' }
+        }
+        return { ok: true }
+      },
+      onAutoArchived: info => {
+        input.getChat()?.invalidateChatSummary?.(info.chatId)
+        input.logger.info(
+          `mission auto-recycled (${info.chatId}, stages=${info.stageCount}): ${info.title}`,
+        )
+      },
+      logger: input.logger,
+    },
+    input.autoRecycleGraceMs,
+  )
+
   return new MissionRunner({
     brokerRoot: input.brokerRoot,
+    autoRecycler,
     createStageTask: async stageInput => {
       const chat = input.getChat()
       if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
@@ -55,6 +96,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(stageInput.deliveryOverride !== undefined
           ? { deliveryOverride: stageInput.deliveryOverride }
           : {}),
+        triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }
       const res = (await chat.dispatch(
@@ -81,7 +123,9 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
           : undefined)
       const parentTaskTitle = parentMeta?.title?.trim() || undefined
       const boundAt = new Date().toISOString()
+      // Mission 阶段任务由 MissionRunner 统一推进与终态汇报，写入完整 orchestrator 并设为静默免唤醒 Bot
       await patchChatMeta(input.brokerRoot, res.chatId, {
+        notifyOn: 'silent',
         orchestrator: {
           deviceId: selfDeviceId,
           hostId: ownerBotId ?? `mission:${stageInput.missionChatId}`,
@@ -143,6 +187,12 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         archived: meta.archived === true,
       }
     },
+    refreshTaskRemoteStatus: async chatId => {
+      const monitor = input.getTaskMonitor?.() ?? null
+      if (monitor === null) return null
+      const refreshed = await monitor.refreshTask(chatId, { force: true }).catch(() => null)
+      return refreshed?.remoteStatus ?? null
+    },
     stopTask: async chatId => {
       const chat = input.getChat()
       if (chat === null) return
@@ -172,6 +222,21 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
     },
     onMissionUpdated: missionChatId => {
       input.getChat()?.invalidateChatSummary?.(missionChatId)
+    },
+    scheduleStageTaskRecycle: ({ chatId, deviceId, ownerBotId }) => {
+      if (deviceId !== undefined) return
+      const botMgr = input.getBotManager()
+      const host =
+        ownerBotId !== undefined && botMgr !== null
+          ? (() => {
+              try {
+                return botMgr.getOrCreateRuntime(ownerBotId)
+              } catch {
+                return input.getHostAgent()
+              }
+            })()
+          : input.getHostAgent()
+      host?.scheduleTaskAutoRecycle(chatId)
     },
     logger: input.logger,
   })

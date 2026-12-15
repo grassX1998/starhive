@@ -3,7 +3,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   DEFAULT_ENGINE_INSTALL_POLICY,
   ENGINE_NAMES,
-  FEATURE_HEADER,
   agentConfigSystemEngineUpdateRequestSchema,
   agentConfigSystemEngineUpdateResponseSchema,
   deviceEngineLoginCancelResponseSchema,
@@ -27,15 +26,8 @@ import {
   engineVersionsPutRequestSchema,
   engineVersionsPutResponseSchema,
   getEngineLockEntry,
-  hasAgentConfigV3,
-  hasEnginesV2,
   isSystemEngine,
   normalizePlatform,
-  parseFeatureHeader,
-  projectDeviceEnginesResponseWithoutAuth,
-  projectDeviceEnginesResponseWithoutSystemEngines,
-  projectEngineStatusMapWithoutAuth,
-  projectEngineStatusMapWithoutSystemEngines,
   type AuthPrincipal,
   type EngineEnsureResponse,
   type EngineName,
@@ -243,14 +235,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
           engines: summary.engines ?? missingEngines(),
         }
       }
-      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-      let payload = hasEnginesV2(restFeatures)
-        ? full
-        : projectDeviceEnginesResponseWithoutSystemEngines(full)
-      if (!hasAgentConfigV3(restFeatures)) {
-        payload = projectDeviceEnginesResponseWithoutAuth(payload)
-      }
-      sendJson(req, res, 200, deviceEnginesResponseSchema.parse(payload))
+      sendJson(req, res, 200, deviceEnginesResponseSchema.parse(full))
       return true
     }
 
@@ -311,14 +296,7 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
       assertCanWriteEngine(principal, workspaceInfo, requireWorkspaceWrite, '探测引擎认证状态')
       const deviceId = decodeURIComponent(engineProbeAuthMatch[1] as string)
       const probed = await router.request(deviceId, 'engines.probeAuth', {})
-      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-      let engines = hasEnginesV2(restFeatures)
-        ? probed.engines
-        : projectEngineStatusMapWithoutSystemEngines(probed.engines)
-      if (!hasAgentConfigV3(restFeatures)) {
-        engines = projectEngineStatusMapWithoutAuth(engines)
-      }
-      sendJson(req, res, 200, deviceEnginesProbeAuthResponseSchema.parse({ engines }))
+      sendJson(req, res, 200, deviceEnginesProbeAuthResponseSchema.parse({ engines: probed.engines }))
       return true
     }
 
@@ -379,23 +357,13 @@ export async function handleDeviceEngineRoutes(ctx: DeviceEngineRouteContext): P
       const deviceId = decodeURIComponent(engineLoginPollMatch[1] as string)
       const sessionId = decodeURIComponent(engineLoginPollMatch[2] as string)
       const polled = await router.request(deviceId, 'engines.loginPoll', { sessionId })
-      const restFeatures = parseFeatureHeader(headerValue(req, FEATURE_HEADER))
-      let engines = polled.engines
-      if (engines !== undefined) {
-        if (!hasEnginesV2(restFeatures)) {
-          engines = projectEngineStatusMapWithoutSystemEngines(engines)
-        }
-        if (!hasAgentConfigV3(restFeatures)) {
-          engines = projectEngineStatusMapWithoutAuth(engines)
-        }
-      }
       sendJson(
         req,
         res,
         200,
         deviceEngineLoginPollResponseSchema.parse({
           session: polled.session,
-          ...(engines !== undefined ? { engines } : {}),
+          ...(polled.engines !== undefined ? { engines: polled.engines } : {}),
         }),
       )
       return true

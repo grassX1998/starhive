@@ -325,6 +325,36 @@ export function resolveMissionStageChildren(options: {
   return { total: items.length, attention, running, finished, merged, offline, items }
 }
 
+/** 预索引跨项目 Subtask 入边父坐标与活跃 Mission ID，供侧栏任务队列高效去重收拢。 */
+export function indexSidebarTaskRelations(
+  projectChats: Readonly<Record<string, readonly ChatSummary[]>>,
+  deviceChats?: Readonly<Record<string, readonly ChatSummary[]>>,
+): { incomingParentCoords: Set<string>; activeMissionIds: Set<string> } {
+  const incomingParentCoords = new Set<string>()
+  const activeMissionIds = new Set<string>()
+  for (const [pKey, list] of Object.entries(projectChats)) {
+    if (parseProjectKey(pKey) === undefined) continue
+    for (const candidate of list) {
+      if (candidate.archived !== true && (candidate.taskKind === 'orchestrator' || candidate.missionProgress !== undefined)) {
+        activeMissionIds.add(candidate.chatId)
+      }
+      if (isSubtaskSummary(candidate) && candidate.parentTask !== undefined) {
+        incomingParentCoords.add(`${candidate.parentTask.parent.nodeId}\u0000${candidate.parentTask.parent.chatId}`)
+      }
+    }
+  }
+  if (deviceChats !== undefined) {
+    for (const list of Object.values(deviceChats)) {
+      for (const candidate of list) {
+        if (isSubtaskSummary(candidate) && candidate.parentTask !== undefined) {
+          incomingParentCoords.add(`${candidate.parentTask.parent.nodeId}\u0000${candidate.parentTask.parent.chatId}`)
+        }
+      }
+    }
+  }
+  return { incomingParentCoords, activeMissionIds }
+}
+
 export function resolveParentForSubtask(options: {
   subtask: ChatSummary
   allProjectChats?: Record<string, ChatSummary[]>

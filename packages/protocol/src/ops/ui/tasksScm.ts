@@ -22,6 +22,10 @@ import {
   scmAccountPutResponseSchema,
   scmAccountTestBodySchema,
   scmAccountTestResponseSchema,
+  scmNodeDeliveryGetBodySchema,
+  scmNodeDeliveryGetResponseSchema,
+  scmNodeDeliveryPutBodySchema,
+  scmNodeDeliveryPutResponseSchema,
   scmPrCreateBodySchema,
   scmPrCreateResponseSchema,
   scmProjectGetBodySchema,
@@ -43,6 +47,10 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodyObjectSchema,
   taskCreateResponseSchema,
+  taskSetIntentBodySchema,
+  taskSetIntentResponseSchema,
+  taskSetRecyclePolicyBodySchema,
+  taskSetRecyclePolicyResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
 import {
@@ -67,6 +75,8 @@ export const uiScmAccountDeleteBodySchema = withDeviceId(scmAccountDeleteBodySch
 export const uiScmAccountTestBodySchema = withDeviceId(scmAccountTestBodySchema)
 export const uiScmProjectGetBodySchema = withDeviceId(scmProjectGetBodySchema)
 export const uiScmProjectPutBodySchema = withDeviceId(scmProjectPutBodySchema)
+export const uiScmNodeDeliveryGetBodySchema = withDeviceId(scmNodeDeliveryGetBodySchema)
+export const uiScmNodeDeliveryPutBodySchema = withDeviceId(scmNodeDeliveryPutBodySchema)
 export const uiScmPrCreateBodySchema = withDeviceIdChat(scmPrCreateBodySchema)
 
 export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
@@ -76,6 +86,8 @@ export const uiTaskCreateBodySchema = taskCreateBodyObjectSchema
 
 export const uiTaskCancelSetupBodySchema = withDeviceId(taskCancelSetupBodySchema)
 export const uiTaskArchiveBodySchema = withDeviceIdChat(taskArchiveBodySchema)
+export const uiTaskSetIntentBodySchema = withDeviceIdChat(taskSetIntentBodySchema)
+export const uiTaskSetRecyclePolicyBodySchema = withDeviceIdChat(taskSetRecyclePolicyBodySchema)
 export const uiTaskSetupProgressBodySchema = withDeviceId(taskSetupProgressBodySchema)
 export const uiTaskRefreshRemoteBodySchema = withDeviceId(taskRefreshRemoteBodySchema)
 export const uiTaskFailedCheckLogBodySchema = withDeviceId(taskFailedCheckLogBodySchema)
@@ -131,6 +143,18 @@ export const uiTasksScmOps = {
     body: uiScmProjectPutBodySchema,
     response: scmProjectPutResponseSchema,
   },
+  'scm.nodeDeliveryGet': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmNodeDeliveryGetBodySchema,
+    response: scmNodeDeliveryGetResponseSchema,
+  },
+  'scm.nodeDeliveryPut': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiScmNodeDeliveryPutBodySchema,
+    response: scmNodeDeliveryPutResponseSchema,
+  },
   'scm.prCreate': {
     kind: 'req',
     direction: 'browser->gateway',
@@ -154,6 +178,18 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskArchiveBodySchema,
     response: taskArchiveResponseSchema,
+  },
+  'task.setIntent': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskSetIntentBodySchema,
+    response: taskSetIntentResponseSchema,
+  },
+  'task.setRecyclePolicy': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskSetRecyclePolicyBodySchema,
+    response: taskSetRecyclePolicyResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

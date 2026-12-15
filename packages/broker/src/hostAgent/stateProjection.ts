@@ -1,14 +1,16 @@
 import { basename } from 'node:path'
 
-import type {
-  BotKind,
-  BotScope,
-  BotTagsRecord,
-  CronJob,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostProposal,
-  TaskTriggerRecord,
+import {
+  deriveTaskDeliveryMode,
+  type BotKind,
+  type BotScope,
+  type BotTagsRecord,
+  type CronJob,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostProposal,
+  type TaskIntent,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
@@ -19,16 +21,13 @@ const CORE_RULES_PROMPT = `核心准则：
 1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。凡涉及具体仓库代码、UI 布局、架构或模块改造的方案设计与技术选型，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
 2. 真相源与 VCS 决策：以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI；派发任务须提供白名单 projectPath，有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal。
 3. 提案先行：proposal 模式或诊断建议先沉淀 Proposal，经用户显式确认后再 approve_proposal。
-4. 后台事件唤醒（event Turn）：结合状态板处理——
-   a) 隔离 Task PR 已合并且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
-   b) 纯本地 Git 开启「自动本地合并」且已提交验证时，可 merge_task_local(autoArchive=true) 并标 resolved；冲突/未提交/未开启则登记待确认；
-   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记。
+4. 事件唤醒（event Turn）：PR 已合并且系统已自动安全归档时直接汇报结果（勿再调 archive_task）；未自动归档且过门禁时可 archive_task(force=false) 并标 resolved；纯本地 Git 开启自动本地合并且已提交验证时可 merge_task_local(autoArchive=true) 并标 resolved，否则登记待确认；非 PR 任务（ops / explore / plan）在 task.completed 汇报完毕且无需用户继续拍板/追问时，可直接调用 archive_task(force=false) 提前收口（与 Broker 10 分钟宽限期形成双保险）；待确认采用显式登记制（task.completed 不自动挂待验收），仅确需验收/拍板/异常处理时调用 set_task_confirmation_state(state="awaiting_confirmation")；需中间汇报传 notifyOn="every_turn"，免汇报后台任务传 notifyOn="silent"。
 5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
-7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
+7. 记忆与压缩：全局 memory.md 常驻，项目记忆按需 get_memory/update_memory；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
-9. 跨 Bot 协作：遇跨领域需求，可直调控制面工具，或用 list_bots + delegate_to_bot 携带上下文转发对应领域 Bot 协同（无需让用户手动切换会话复制粘贴）。
-10. 多阶段长任务编排：涉及多 PR 串行/并行依赖或分阶段交付的长任务，优先使用 create_mission 声明完整阶段 DAG，交由 Broker MissionRunner 确定性 0-Token 自动推进至结束（自动同步远端基线并注入上游产出），切勿手工拼接多跳 upsert_task_trigger；异常暂停或需人工介入时，用 get_mission / list_missions 诊断并以 control_mission（pause/resume/skip_stage/cancel）续跑或收口。
+9. 跨 Bot 协作：跨领域需求可直调工具，或用 list_bots + delegate_to_bot 携带上下文转发协同。
+10. 多阶段编排：多 PR 串/并行依赖优先用 create_mission 声明 DAG 由 Broker 0-Token 自动推进，勿手工拼接多跳 upsert_task_trigger；异常暂停时用 get_mission/list_missions 诊断并 control_mission 续跑或收口。
 11. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
@@ -179,25 +178,16 @@ export function renderLayer2LiveStateBoard(input: {
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
+    const roots = deviceWorkspace.allowedRoots.map(r => oneLine(r, 200)).join(', ')
+    const wsStatus = deviceWorkspace.deviceWorkspaceReady ? '已就绪' : '未启用'
     lines.push('### 设备工作区环境')
-    lines.push(
-      `- 允许创建/注册项目的根目录白名单: ${deviceWorkspace.allowedRoots.map(r => oneLine(r, 200)).join(', ')}`,
-    )
-    const primaryRoot = deviceWorkspace.allowedRoots[0]
-    if (primaryRoot !== undefined) {
-      lines.push(`- 推荐新建项目默认路径前缀: ${oneLine(primaryRoot, 200)}/<project-name>`)
-    }
-    lines.push(
-      `- 设备级隐藏系统工作区: ${deviceWorkspace.deviceWorkspaceReady ? '已就绪（可通过 create_device_task 派发纯设备级运维/诊断任务）' : '未启用'}`,
-    )
+    lines.push(`- 根目录白名单: ${roots} | 设备级隐藏系统工作区: ${wsStatus}`)
   }
 
   if (board.projectOverviews !== undefined) {
     lines.push(`### 本设备托管项目 (${board.projectOverviews.length})`)
     if (board.projectOverviews.length === 0) {
-      lines.push(
-        '- (当前尚无托管项目；可调用 register_project(createDir=true, initGit=true, scaffold=true) 在白名单根目录内新建并注册项目，或调用 create_device_task 执行设备级运维任务)',
-      )
+      lines.push('- (无托管项目；可 register_project 新建注册或 create_device_task 执行设备任务)')
     } else {
       const hot = board.projectOverviews.filter(
         p =>
@@ -214,11 +204,10 @@ export function renderLayer2LiveStateBoard(input: {
         )
       }
       if (cold.length > 0) {
-        if (board.projectOverviews.length <= 10) {
+        if (board.projectOverviews.length <= 6) {
           for (const p of cold) {
-            lines.push(
-              `- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)} | 空闲 | 定时任务:${p.enabledCrons}`,
-            )
+            const cronHint = p.enabledCrons > 0 ? ` | 定时:${p.enabledCrons}` : ''
+            lines.push(`- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)}${cronHint}`)
           }
         } else {
           const names = cold.slice(0, 15).map(p => p.projectPath).join(', ')
@@ -258,8 +247,16 @@ export function renderLayer2LiveStateBoard(input: {
   } else {
     for (const t of board.activeTasks.slice(0, 30)) {
       const wsMode = t.workspaceMode ?? (t.branch !== undefined ? 'worktree' : 'inplace')
-      const isNonGit = wsMode !== 'worktree' || t.vcsKind === 'non-git'
-      const isLocalGit = !isNonGit && t.vcsKind === 'git-local'
+      const intent: TaskIntent = t.taskIntent ?? 'execute'
+      const effectiveVcsKind = t.vcsKind ?? (wsMode === 'worktree' ? 'git-remote' : 'non-git')
+      const deliveryMode =
+        t.deliveryMode ??
+        deriveTaskDeliveryMode({
+          taskIntent: intent,
+          workspaceMode: wsMode,
+          vcsKind: effectiveVcsKind,
+        })
+      const isNonGit = wsMode !== 'worktree' || effectiveVcsKind === 'non-git'
       const bgTotal = (t.runningSubagents ?? 0) + (t.runningBgTasks ?? 0)
       const turnLabel =
         t.turnState !== 'running' && bgTotal > 0
@@ -268,28 +265,40 @@ export function renderLayer2LiveStateBoard(input: {
             ? `${t.turnState}(含子任务:${bgTotal})`
             : t.turnState
       const prLabel =
-        t.prNumber !== undefined
-          ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
-          : '无PR'
-      const statusTag = isNonGit
-        ? wsMode === 'copy'
-          ? '非Git·副本隔离'
-          : '非Git·主目录任务'
-        : isLocalGit
-          ? t.mergedLocally === true
-            ? '本地Git(已合入，可归档)'
-            : t.autoMergeLocal === true
-              ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
-              : '本地Git(待本地合并)'
-          : prLabel
+        t.prState === 'closed' && t.mergedLocally !== true
+          ? t.prNumber !== undefined
+            ? `PR#${t.prNumber} PR已关闭(待确认回收)`
+            : 'PR已关闭(待确认回收)'
+          : t.prNumber !== undefined
+            ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
+            : '无PR'
+      const statusTag =
+        intent === 'ops'
+          ? '设备运维'
+          : intent === 'explore'
+            ? '只读调研'
+            : intent === 'plan'
+              ? '方案设计'
+              : deliveryMode === 'local-merge'
+                ? t.mergedLocally === true
+                  ? '本地Git(已合入，可归档)'
+                  : t.autoMergeLocal === true
+                    ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
+                    : '本地Git(待本地合并)'
+                : deliveryMode === 'none'
+                  ? wsMode === 'copy'
+                    ? '非Git·副本隔离'
+                    : '非Git·主目录任务'
+                  : prLabel
       const ci =
-        !isNonGit && !isLocalGit && t.prNumber !== undefined && t.ciState !== undefined
+        deliveryMode === 'pr' && t.prNumber !== undefined && t.prState !== 'closed' && t.ciState !== undefined
           ? `CI:${t.ciState}`
           : ''
       const blocked =
         t.blockedKind !== undefined
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
+      const stalled = t.recycleStalled === true ? ' ⏳已滞留>24h(需手动处理/归档)' : ''
       const branch =
         t.branch !== undefined
           ? ` [${oneLine(t.branch, 80)}]`
@@ -303,7 +312,7 @@ export function renderLayer2LiveStateBoard(input: {
           ? `[远端:${oneLine(t.deviceHostname ?? t.deviceId, 48)}|${t.deviceId}] `
           : ''
       lines.push(
-        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${stalled}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {

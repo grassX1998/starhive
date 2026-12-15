@@ -10,6 +10,7 @@ import type { Logger } from '../log.js'
 export type MissionTaskEventKind =
   | 'pr_open'
   | 'pr_merged'
+  | 'pr_closed'
   | 'completed'
   | 'delivery_paused'
   | 'draft_downgraded'
@@ -66,9 +67,24 @@ export interface MissionRunnerDeps {
   brokerRoot: string
   createStageTask: (input: CreateMissionStageTaskInput) => Promise<CreateMissionStageTaskResult>
   getTaskDetail: (chatId: string, deviceId?: string) => Promise<Record<string, unknown> | null>
+  /** 主动刷新远端 PR/CI 状态（用于 resume / 重启对账，即使子任务已归档也可探测远端最新合并态）。 */
+  refreshTaskRemoteStatus?: (chatId: string, deviceId?: string) => Promise<TaskRemoteStatus | null>
   stopTask?: (chatId: string, deviceId?: string) => Promise<void>
   notifyMissionEvent?: (event: MissionRunnerNotification) => void
   onMissionUpdated?: (missionChatId: string, ledger: MissionLedger) => void
+  /** 可选：已完成 Mission 0-Token 自动安全回收器（随 Runner 启动反熵扫描、更新挂起与停机清理）。 */
+  autoRecycler?: {
+    scanPendingOnStart: () => Promise<number>
+    onMissionUpdated: (chatId: string, ledger: MissionLedger) => void
+    onTaskArchived: (chatId: string) => Promise<void>
+    stop: () => void
+  }
+  /** 可选：无 PR 阶段产出提取落盘后，将阶段子任务调度为 `on_stage_done` 自动安全回收（严禁 force=true）。 */
+  scheduleStageTaskRecycle?: (input: {
+    chatId: string
+    deviceId?: string
+    ownerBotId?: string
+  }) => void | Promise<void>
   now?: () => Date
   logger?: Logger
 }

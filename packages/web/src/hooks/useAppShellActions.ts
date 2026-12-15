@@ -82,10 +82,15 @@ export function useAppShellActions({
   const applyActive = useCallback(
     (selection: ActiveSelection): boolean => {
       if (selection === null) return false
-      if (selection.type === 'agent-config' || selection.type === 'network-policy') {
+      if (
+        selection.type === 'agent-config' ||
+        selection.type === 'network-policy'
+      ) {
         wsDispatch({
           type:
-            selection.type === 'agent-config' ? 'activate-agent-config' : 'activate-network-policy',
+            selection.type === 'agent-config'
+              ? 'activate-agent-config'
+              : 'activate-network-policy',
         })
         return true
       }

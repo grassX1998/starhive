@@ -1,5 +1,7 @@
 import type {
+  ChatSummary,
   DeviceSummary,
+  HostAgentPendingDecision,
   HostAgentScope,
   HostAgentSummary,
   HostProposal,
@@ -9,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { ApiClient } from '../api/client'
 import { useProposalApproveFlow } from '../components/hostAgent/InplaceLockConflictDialog'
+import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
 import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { humanError } from '../lib/errors'
@@ -17,6 +20,7 @@ import { projectKey } from '../state/projects'
 import type {
   InboxJoinRequestItem,
   InboxProposalItem,
+  TaskQueueItem,
 } from '../components/sidebar/taskQueue'
 
 function normalizePath(p: string): string {
@@ -27,6 +31,38 @@ function scopeBucketKey(deviceId: string, hostId: string): string {
   return `${deviceId}\u0000${hostId}`
 }
 
+function chatApprovalKey(deviceId: string, chatId: string): string {
+  return `${deviceId}\u0000${chatId}`
+}
+
+function toApprovalPreview(decision: HostAgentPendingDecision): InboxChatApprovalPreview {
+  return {
+    requestId: decision.requestId,
+    kind: decision.kind,
+    summary: decision.summary,
+    ...(decision.tool !== undefined ? { tool: decision.tool } : {}),
+    ...(decision.command !== undefined ? { command: decision.command } : {}),
+    ...(decision.target !== undefined ? { target: decision.target } : {}),
+  }
+}
+
+function indexDecisionsForDevice(
+  deviceId: string,
+  decisions: readonly HostAgentPendingDecision[],
+): Record<string, InboxChatApprovalPreview> {
+  const next: Record<string, InboxChatApprovalPreview> = {}
+  for (const decision of decisions) {
+    const targetDeviceId = decision.deviceId ?? deviceId
+    if (targetDeviceId !== deviceId) continue
+    const key = chatApprovalKey(deviceId, decision.chatId)
+    const existing = next[key]
+    if (existing === undefined || (existing.kind !== 'approval' && decision.kind === 'approval')) {
+      next[key] = toApprovalPreview(decision)
+    }
+  }
+  return next
+}
+
 export interface UseHostAgentInboxOptions {
   api: ApiClient
   auth: AuthState
@@ -34,6 +70,8 @@ export interface UseHostAgentInboxOptions {
   connectionOpen: boolean
   devices: readonly DeviceSummary[]
   hostAgentsByDevice: Record<string, HostAgentSummary[]>
+  chatsByDevice?: Record<string, ChatSummary[]>
+  onRefreshDeviceChats?: (deviceId: string) => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
   onToast: (message: string) => void
 }
@@ -41,11 +79,13 @@ export interface UseHostAgentInboxOptions {
 export interface UseHostAgentInboxResult {
   pendingProposals: InboxProposalItem[]
   pendingJoinRequests: InboxJoinRequestItem[]
+  approvalPreviewsByChat: Record<string, InboxChatApprovalPreview>
   canManageWorkspace: boolean
   isWorkspaceRoot: boolean
   busyIds: ReadonlySet<string>
   approveProposal: (item: InboxProposalItem) => Promise<void>
   rejectProposal: (item: InboxProposalItem) => Promise<void>
+  quickApproveChat: (item: TaskQueueItem, decision: 'once' | 'reject') => Promise<void>
   approveJoinRequest: (
     requestId: string,
     role: 'trusted' | 'untrusted',
@@ -70,15 +110,23 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     connectionOpen,
     devices,
     hostAgentsByDevice,
+    chatsByDevice,
+    onRefreshDeviceChats,
     onOpenProjectChat,
     onToast,
   } = options
 
   const [proposalsByKey, setProposalsByKey] = useState<Record<string, HostProposal[]>>({})
+  const [approvalPreviewsByChat, setApprovalPreviewsByChat] = useState<
+    Record<string, InboxChatApprovalPreview>
+  >({})
   const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusResponse | null>(null)
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
 
   const fetchedCountRef = useRef<Map<string, number>>(new Map())
+  const fetchedDecisionSigRef = useRef<Map<string, string>>(new Map())
+  const approvalPreviewsRef = useRef(approvalPreviewsByChat)
+  approvalPreviewsRef.current = approvalPreviewsByChat
   const devicesRef = useRef(devices)
   devicesRef.current = devices
   const hostAgentsRef = useRef(hostAgentsByDevice)
@@ -163,6 +211,101 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     })
   }, [connection, connectionOpen, devices, fetchProposalsForScope, hostAgentsByDevice])
 
+  const applyBoardDecisions = useCallback(
+    (deviceId: string, decisions: readonly HostAgentPendingDecision[]): void => {
+      const prefix = `${deviceId}\u0000`
+      const incoming = indexDecisionsForDevice(deviceId, decisions)
+      setApprovalPreviewsByChat(prev => {
+        const next: Record<string, InboxChatApprovalPreview> = {}
+        let prevCount = 0
+        for (const [k, v] of Object.entries(prev)) {
+          prevCount += 1
+          if (!k.startsWith(prefix)) next[k] = v
+        }
+        Object.assign(next, incoming)
+        const nextEntries = Object.entries(next)
+        if (nextEntries.length === prevCount) {
+          let same = true
+          for (const [k, v] of nextEntries) {
+            const old = prev[k]
+            if (
+              old === undefined ||
+              old.requestId !== v.requestId ||
+              old.kind !== v.kind ||
+              old.summary !== v.summary ||
+              old.tool !== v.tool ||
+              old.command !== v.command ||
+              old.target !== v.target
+            ) {
+              same = false
+              break
+            }
+          }
+          if (same) return prev
+        }
+        return next
+      })
+    },
+    [],
+  )
+
+  const fetchBoardDecisionsForDevice = useCallback(
+    async (deviceId: string): Promise<Record<string, InboxChatApprovalPreview>> => {
+      if (connection === null || !connectionOpen || !connection.hostAgent) return {}
+      try {
+        const res = await connection.hostAgent.get(deviceId, { kind: 'device' })
+        const indexed = indexDecisionsForDevice(deviceId, res.board.pendingDecisions)
+        applyBoardDecisions(deviceId, res.board.pendingDecisions)
+        return indexed
+      } catch {
+        return {}
+      }
+    },
+    [applyBoardDecisions, connection, connectionOpen],
+  )
+
+  useEffect(() => {
+    if (connection === null || !connectionOpen || !connection.hostAgent) return
+    const onlineSet = new Set(devices.filter(d => d.status === 'online').map(d => d.deviceId))
+    const activeDevices = new Set<string>()
+    for (const deviceId of onlineSet) {
+      const waitingChats = (chatsByDevice?.[deviceId] ?? []).filter(
+        c => c.archived !== true && c.pendingApprovals > 0,
+      )
+      const hostDecisions = (hostAgentsByDevice[deviceId] ?? []).reduce(
+        (sum, s) => sum + s.pendingDecisionsCount,
+        0,
+      )
+      if (waitingChats.length === 0 && hostDecisions === 0) {
+        if (fetchedDecisionSigRef.current.has(deviceId)) {
+          fetchedDecisionSigRef.current.delete(deviceId)
+          applyBoardDecisions(deviceId, [])
+        }
+        continue
+      }
+      activeDevices.add(deviceId)
+      const sig = `${waitingChats.map(c => `${c.chatId}:${c.pendingApprovals}:${c.lastSeq}`).sort().join(',')}|${hostDecisions}`
+      if (fetchedDecisionSigRef.current.get(deviceId) !== sig) {
+        fetchedDecisionSigRef.current.set(deviceId, sig)
+        void fetchBoardDecisionsForDevice(deviceId)
+      }
+    }
+    for (const deviceId of fetchedDecisionSigRef.current.keys()) {
+      if (!activeDevices.has(deviceId)) {
+        fetchedDecisionSigRef.current.delete(deviceId)
+        applyBoardDecisions(deviceId, [])
+      }
+    }
+  }, [
+    applyBoardDecisions,
+    chatsByDevice,
+    connection,
+    connectionOpen,
+    devices,
+    fetchBoardDecisionsForDevice,
+    hostAgentsByDevice,
+  ])
+
   const fetchWorkspaceStatus = useCallback(async (): Promise<void> => {
     if (auth !== 'authed') return
     try {
@@ -193,11 +336,16 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     return connection.subscribe((ev: ConnectionEvent) => {
       if (ev.type === 'state' && ev.state === 'open') {
         fetchedCountRef.current.clear()
+        fetchedDecisionSigRef.current.clear()
         void fetchWorkspaceStatus()
         return
       }
       if (ev.type === 'device') {
         void fetchWorkspaceStatus()
+        return
+      }
+      if (ev.type === 'host-agent-event' && ev.event.type === 'state_board') {
+        applyBoardDecisions(ev.deviceId, ev.event.board.pendingDecisions)
         return
       }
       if (ev.type === 'host-agent-event' && ev.event.type === 'proposals_changed') {
@@ -215,7 +363,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
         })
       }
     })
-  }, [connection, fetchWorkspaceStatus])
+  }, [applyBoardDecisions, connection, fetchWorkspaceStatus])
 
   const pendingProposals = useMemo<InboxProposalItem[]>(() => {
     const deviceById = new Map(devices.map(d => [d.deviceId, d]))
@@ -398,6 +546,44 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     [api, fetchWorkspaceStatus, markBusy, onToast],
   )
 
+  const quickApproveChat = useCallback(
+    async (item: TaskQueueItem, decision: 'once' | 'reject'): Promise<void> => {
+      if (connection === null) return
+      const deviceId = item.device.deviceId
+      const chatId = item.chat.chatId
+      const key = chatApprovalKey(deviceId, chatId)
+      const busyKey = `chat:${chatId}`
+      markBusy(busyKey, true)
+      try {
+        let preview = approvalPreviewsRef.current[key]
+        if (preview === undefined && connection.hostAgent !== undefined) {
+          const fresh = await fetchBoardDecisionsForDevice(deviceId)
+          preview = fresh[key]
+        }
+        if (preview === undefined || preview.kind !== 'approval') {
+          onOpenProjectChat?.(item.projectKey, chatId)
+          onToast('请在该会话中查看并回复待处理请求')
+          return
+        }
+        await connection.approveChat(deviceId, chatId, preview.requestId, decision)
+        setApprovalPreviewsByChat(prev => {
+          if (!(key in prev)) return prev
+          const next = { ...prev }
+          delete next[key]
+          return next
+        })
+        fetchedDecisionSigRef.current.delete(deviceId)
+        onRefreshDeviceChats?.(deviceId)
+        onToast(decision === 'once' ? '已允许本次操作' : '已拒绝该操作')
+      } catch (err) {
+        onToast(`审批操作失败：${humanError(err)}`)
+      } finally {
+        markBusy(busyKey, false)
+      }
+    },
+    [connection, fetchBoardDecisionsForDevice, markBusy, onOpenProjectChat, onRefreshDeviceChats, onToast],
+  )
+
   const refreshInbox = useCallback((): void => {
     fetchedCountRef.current.clear()
     for (const [deviceId, agents] of Object.entries(hostAgentsRef.current)) {
@@ -415,11 +601,13 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
   return {
     pendingProposals,
     pendingJoinRequests,
+    approvalPreviewsByChat,
     canManageWorkspace: workspaceStatus?.canWrite === true,
     isWorkspaceRoot: workspaceStatus?.isRoot === true,
     busyIds,
     approveProposal,
     rejectProposal,
+    quickApproveChat,
     approveJoinRequest,
     rejectJoinRequest,
     refreshInbox,

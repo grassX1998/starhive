@@ -5,8 +5,6 @@ import { describe, expect, it } from 'vitest'
 
 import type { HostAgentStateBoard } from '@starhive/protocol'
 
-import { collectSessionTelemetry } from '../sessionReview/collector.js'
-import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { buildDeviceHostSummary } from './managerHelpers.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
@@ -139,7 +137,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(prefix).toContain('控制面仅直接处理意图澄清、状态汇总与决策调度')
   })
 
-  it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and surfaces route hint in SessionReview', () => {
+  it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and emits status alert', () => {
     let diag = updateHostCacheDiagnostics(null, {
       inputTokens: 8_000,
       cacheReadTokens: 0,
@@ -177,47 +175,10 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(recovered.consecutiveZeroCacheTurns).toBe(0)
     expect(recovered.zeroCacheAlertCount).toBe(1)
 
-    // 端到端验证：落盘 cache-diagnostics.json 后，SessionReview 采集中携带脱敏计数并提示排查路由缓存透传
-    const root = makeRoot()
-    const store = new HostAgentStore(root)
-    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-11T00:00:00.000Z')
-    for (let i = 1; i <= 3; i += 1) {
-      const at = `2026-12-11T00:0${i}:00.000Z`
-      store.appendTranscriptEntry(meta, {
-        at,
-        kind: 'assistant',
-        text: `第 ${i} 轮答复`,
-        origin: 'user',
-        usage: { inputTokens: 8_000, outputTokens: 200, cacheReadTokens: 0 },
-      })
-      store.recordCacheUsage(DEVICE_HOST_ID, {
-        inputTokens: 8_000,
-        cacheReadTokens: 0,
-        routeProtocol: 'anthropic-messages',
-        at,
-      })
-    }
-
-    const batch = collectSessionTelemetry({
-      brokerRoot: root,
-      now: new Date('2026-12-11T01:00:00.000Z'),
-      idleThresholdMs: 5 * 60_000,
-    })
-    const hostEval = batch.highSignal.find(item => item.digest.sourceKind === 'host_transcript')
-    expect(hostEval).toBeDefined()
-    const zeroCacheSig = hostEval!.gate.signals.find(s => s.kind === 'zero_cache_hit')
-    expect(zeroCacheSig?.detail).toContain('排查 LLM 路由/代理是否正确透传 Prompt Cache')
-    expect(
-      hostEval!.digest.snippets.some(s =>
-        s.includes('cache_diag:zero_cache_alerts=1,streak_turns=3,streak_input=24000,protocol=anthropic-messages'),
-      ),
-    ).toBe(true)
-
-    // 验证 recordHostCacheUsageAndAlert 达到阈值时向 brokerDiagBuffer 与状态栏写入明确诊断事件
+    // 验证 recordHostCacheUsageAndAlert 达到阈值时持久化 cache-diagnostics.json 并写入状态栏诊断事件
     const alertRoot = makeRoot()
     const alertStore = new HostAgentStore(alertRoot)
     const alertMeta = alertStore.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T02:00:00.000Z')
-    const diagBuffer = new BrokerDiagRingBuffer()
     const emitted: Array<{ type: string }> = []
     for (let i = 1; i <= 3; i += 1) {
       const res = recordHostCacheUsageAndAlert({
@@ -229,13 +190,10 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
         routeProtocol: 'anthropic-messages',
         at: `2026-12-11T02:0${i}:00.000Z`,
         emit: (_id, _sc, ev) => emitted.push(ev),
-        diagBuffer,
       })
       expect(res.alerted).toBe(i === 3)
     }
-    const diagDrain = diagBuffer.drainSince(0)
-    expect(diagDrain.counts.zero_cache_alert).toBe(1)
-    expect(diagDrain.byCode['zero_cache_alert:host_zero_cache_anthropic']).toBe(1)
+    expect(alertStore.readCacheDiagnostics(DEVICE_HOST_ID)?.zeroCacheAlertCount).toBe(1)
     const alertEntries = alertStore
       .readAllTranscript(DEVICE_HOST_ID)
       .filter(e => e.kind === 'system_event' && e.source === 'host.zero_cache_alert')
@@ -329,5 +287,89 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       entries: all.slice(0, 5),
       hasMore: false,
     })
+  })
+
+  it('renders taskIntent/deliveryMode labels and closed PR recycle label without local-merge misguidance', () => {
+    const board = makeBoard()
+    board.activeTasks = [
+      {
+        chatId: 't-ops',
+        title: '检查节点磁盘',
+        engine: 'claude',
+        projectPath: '/state/device-workspace',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-local',
+        taskIntent: 'ops',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        chatId: 't-explore',
+        title: '调研调度架构',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-local',
+        taskIntent: 'explore',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:01:00.000Z',
+      },
+      {
+        chatId: 't-plan',
+        title: '设计回收方案',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/plan',
+        vcsKind: 'git-local',
+        taskIntent: 'plan',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:02:00.000Z',
+      },
+      {
+        chatId: 't-local',
+        title: '本地功能实现',
+        engine: 'claude',
+        projectPath: '/workspace/local-app',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/local',
+        vcsKind: 'git-local',
+        taskIntent: 'execute',
+        deliveryMode: 'local-merge',
+        updatedAt: '2026-12-15T00:03:00.000Z',
+      },
+      {
+        chatId: 't-closed-pr',
+        title: '已关闭PR任务',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/closed',
+        vcsKind: 'git-remote',
+        taskIntent: 'execute',
+        deliveryMode: 'pr',
+        prNumber: 42,
+        prState: 'closed',
+        updatedAt: '2026-12-15T00:04:00.000Z',
+      },
+    ]
+
+    const text = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const lines = text.split('\n')
+    const lineOf = (id: string) => lines.find(l => l.includes(id)) ?? ''
+
+    expect(lineOf('t-ops')).toContain('| 设备运维')
+    expect(lineOf('t-ops')).not.toContain('待本地合并')
+    expect(lineOf('t-explore')).toContain('| 只读调研')
+    expect(lineOf('t-explore')).not.toContain('待本地合并')
+    expect(lineOf('t-plan')).toContain('| 方案设计')
+    expect(lineOf('t-plan')).not.toContain('待本地合并')
+    expect(lineOf('t-local')).toContain('| 本地Git(待本地合并)')
+    expect(lineOf('t-closed-pr')).toContain('PR已关闭(待确认回收)')
   })
 })

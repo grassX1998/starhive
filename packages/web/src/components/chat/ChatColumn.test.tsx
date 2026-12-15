@@ -708,4 +708,37 @@ describe('ChatColumn：对话列', () => {
     // 遇到 CHAT_BUSY 后主动重新订阅同步真实 turnState。
     expect(connection.subscribeChat).toHaveBeenCalledTimes(2)
   })
+
+  it('复用 useDeviceChats 缓存（loadedChatDevices 已提供）时，挂载与 chats-changed 不再重复发起 listChats 拉取风暴', async () => {
+    const mine = makeSummary({ chatId: 'cached-chat-1', title: '缓存复用会话' })
+    let handler: ((event: ConnectionEvent) => void) | null = null
+    const connection = {
+      ...makeConnection([mine]),
+      subscribe: vi.fn((cb: (event: ConnectionEvent) => void) => {
+        handler = cb
+        return () => {
+          handler = null
+        }
+      }),
+    }
+    render(
+      <ChatColumn
+        {...makeProps({
+          connection: connection as unknown as ChatColumnProps['connection'],
+          activeChatId: mine.chatId,
+          knownChats: [mine],
+          allDeviceChats: { 'd-1': [mine] },
+          loadedChatDevices: new Set(['d-1']),
+        })}
+      />,
+    )
+
+    await waitFor(() => expect(connection.subscribeChat).toHaveBeenCalledTimes(1))
+    act(() => {
+      handler?.({ type: 'chats-changed', deviceId: 'd-1' })
+      handler?.({ type: 'chats-changed', deviceId: 'd-1' })
+      handler?.({ type: 'chats-changed', deviceId: 'd-1' })
+    })
+    expect(connection.listChats).not.toHaveBeenCalled()
+  })
 })

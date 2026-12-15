@@ -2,21 +2,10 @@ import { rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
-  CHAT_ENGINES,
-  defaultChatModeFor,
-  isChatModeFor,
-  isSystemEngine,
-  taskArchiveBodySchema,
-  taskCancelSetupBodySchema,
-  taskCreateBodySchema,
-  type BrokerEvtBody,
-  type ChatEngine,
-  type ChatMode,
-  type ChatTaskWorkspace,
-  type ProjectVcsKind,
-  type TaskArchiveResponse,
-  type TaskCreateResponse,
-  type TaskWorkspaceMode,
+  CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor, isSystemEngine,
+  taskArchiveBodySchema, taskCancelSetupBodySchema, taskCreateBodySchema,
+  type BrokerEvtBody, type ChatEngine, type ChatMode, type ChatTaskWorkspace, type ProjectVcsKind,
+  type TaskArchiveResponse, type TaskCreateResponse, type TaskIntent, type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
@@ -153,10 +142,19 @@ export function createTaskOpHandlers(
         vcsKind = 'non-git'
       }
 
+      const effectiveIntent: TaskIntent = input.taskIntent ?? 'execute'
       const requestedMode = input.workspaceMode ?? 'auto'
+      const isGitRepo = vcsKind === 'git-remote' || vcsKind === 'git-local'
+      const autoInplaceForIntent =
+        requestedMode === 'auto' &&
+        (effectiveIntent === 'explore' || effectiveIntent === 'plan' || effectiveIntent === 'ops')
+      const effectiveReadonly =
+        input.readonly === true ||
+        effectiveIntent === 'explore' ||
+        (effectiveIntent === 'plan' && requestedMode === 'auto' && isGitRepo)
       let resolvedMode: TaskWorkspaceMode = 'worktree'
-      if (vcsKind === 'git-remote' || vcsKind === 'git-local') {
-        resolvedMode = requestedMode === 'inplace' ? 'inplace' : 'worktree'
+      if (isGitRepo) {
+        resolvedMode = requestedMode === 'inplace' || autoInplaceForIntent ? 'inplace' : 'worktree'
       } else if (vcsKind === 'git-empty') {
         if (input.emptyRepoStrategy === 'fail') {
           throw new ChatOpError(
@@ -252,6 +250,7 @@ export function createTaskOpHandlers(
             mode: 'worktree',
             rootPath: wt.path,
             vcsKind,
+            ...(effectiveReadonly ? { readonly: true } : {}),
             ...(vcsKind === 'git-local' && input.autoMergeLocal === true
               ? {
                   autoMergeLocal: true,
@@ -279,6 +278,7 @@ export function createTaskOpHandlers(
             mode: 'copy',
             rootPath: created.copyPath,
             vcsKind,
+            ...(effectiveReadonly ? { readonly: true } : {}),
           }
         } else {
           // inplace 原地主目录执行（带目录写租约冲突防护）
@@ -286,7 +286,7 @@ export function createTaskOpHandlers(
           stages = updateStageList(stages, 'checkout', 'skipped', { detail: '原地目录模式' })
           stages = updateStageList(stages, 'files', 'running', { detail: '检查目录写租约' })
           pushProgress('running')
-          if (input.readonly !== true && input.allowSharedInplace !== true) {
+          if (!effectiveReadonly && input.allowSharedInplace !== true) {
             const conflicts = await checkInplaceWriteConflict(root, projectPath)
             if (conflicts.length > 0) {
               const holder = conflicts[0]!
@@ -303,7 +303,7 @@ export function createTaskOpHandlers(
             mode: 'inplace',
             rootPath: projectPath,
             vcsKind,
-            ...(input.readonly === true ? { readonly: true } : {}),
+            ...(effectiveReadonly ? { readonly: true } : {}),
             ...(input.allowSharedInplace === true ? { sharedInplace: true } : {}),
           }
         }
@@ -363,7 +363,7 @@ export function createTaskOpHandlers(
 
         if (resolvedMode === 'inplace') {
           const leaseRes = await acquireInplaceLease(root, projectPath, chatId, {
-            ...(input.readonly !== undefined ? { readonly: input.readonly } : {}),
+            ...(effectiveReadonly ? { readonly: true } : {}),
             ...(input.allowSharedInplace !== undefined
               ? { allowShared: input.allowSharedInplace }
               : {}),
@@ -406,11 +406,14 @@ export function createTaskOpHandlers(
           ...(input.cronScout === true ? { cronScout: true } : {}),
           ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+          ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
+          ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+          recyclePolicy: input.recyclePolicy ?? deriveDefaultRecyclePolicy(effectiveIntent),
           ...(input.engine === 'opencode' ? { familyRoot: chatId } : {}),
         }
         await ensureChatDir(root, chatId)
         if (input.engine === 'opencode') await ensureOpencodeFamilyDir(root, chatId)
-        if (resolvedMode === 'inplace' && input.readonly !== true) {
+        if (resolvedMode === 'inplace' && !effectiveReadonly) {
           await captureNonGitBaseline(root, chatId, projectPath).catch(err => {
             logger.warn(`failed to capture non-git baseline for ${chatId}: ${(err as Error).message}`)
           })
@@ -479,7 +482,7 @@ export function createTaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
-          createdChatId = null
+          listSummaryCache.delete(createdChatId); notifyChatsChanged(); createdChatId = null
         }
         if (createdWorktree !== null && git !== undefined) {
           await git
@@ -520,13 +523,9 @@ export function createTaskOpHandlers(
   }
 
   async function handleTaskCancelSetup(body: unknown): Promise<{ cancelled: boolean }> {
-    if (!ctx.tasksAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.cancelSetup 需要协商 tasks.v1')
-    }
+    if (!ctx.tasksAllowed()) throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.cancelSetup 需要协商 tasks.v1')
     const parsed = taskCancelSetupBodySchema.safeParse(body)
-    if (!parsed.success) {
-      throw new ChatOpError('BAD_REQUEST', 'invalid task.cancelSetup body')
-    }
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid task.cancelSetup body')
     const entry = inFlightCreates.get(parsed.data.opId)
     if (entry === undefined) return { cancelled: false }
     entry.cancelRequested = true
@@ -536,22 +535,13 @@ export function createTaskOpHandlers(
   }
 
   async function handleTaskArchive(body: unknown): Promise<TaskArchiveResponse> {
-    if (!ctx.tasksAllowed()) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
-    }
-    if (!isRecord(body) || body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 chat.v3')
-    }
+    if (!ctx.tasksAllowed()) throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'task.archive 需要协商 tasks.v1')
     const parsed = taskArchiveBodySchema.safeParse(body)
-    if (!parsed.success) {
-      throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')
-    }
+    if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid task.archive body')
     return archiveTask({
       chatId: parsed.data.chatId,
       ...(parsed.data.force !== undefined ? { force: parsed.data.force } : {}),
-      ...(parsed.data.archiveSubtasks !== undefined
-        ? { archiveSubtasks: parsed.data.archiveSubtasks }
-        : {}),
+      ...(parsed.data.archiveSubtasks !== undefined ? { archiveSubtasks: parsed.data.archiveSubtasks } : {}),
       ...(parsed.data.forceSubtasks !== undefined ? { forceSubtasks: parsed.data.forceSubtasks } : {}),
       ...(parsed.data.archiveChildren !== undefined ? { archiveChildren: parsed.data.archiveChildren } : {}),
       ...(parsed.data.forceChildren !== undefined ? { forceChildren: parsed.data.forceChildren } : {}),

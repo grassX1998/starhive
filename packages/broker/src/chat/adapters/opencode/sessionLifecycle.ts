@@ -44,6 +44,7 @@ export interface OpencodeLifecycleHost {
   setChild(child: ChildProcess): void
   getChild(): ChildProcess | null
   onChildSpawnError(error: Error): void
+  getSpawnError(): Error | null
   onChildExit(code: number | null): void
   getStderrTail(): string
   appendStderr(chunk: string): void
@@ -119,7 +120,10 @@ export async function waitOpencodeReady(host: OpencodeLifecycleHost): Promise<vo
       throw new Error('OpenCode 启动已取消')
     }
     if (host.isChildExited()) {
-      throw new Error(`OpenCode 启动失败：${host.getStderrTail().trim() || '进程已退出'}`)
+      const spawnError = host.getSpawnError()
+      const detail =
+        spawnError !== null ? describe(spawnError) : host.getStderrTail().trim() || '进程已退出'
+      throw new Error(`OpenCode 启动失败：${detail}`)
     }
     try {
       const response = await host.http.request('GET', '/api/session')

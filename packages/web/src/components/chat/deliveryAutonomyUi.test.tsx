@@ -66,7 +66,7 @@ function makeRemoteStatus(phase: NonNullable<TaskRemoteStatus['delivery']>['phas
   }
 }
 
-function makeTaskChat(remoteStatus: TaskRemoteStatus): ChatSummary {
+function makeTaskChat(remoteStatus?: TaskRemoteStatus): ChatSummary {
   return {
     chatId: 'task-auto-1',
     engine: 'agy',
@@ -86,7 +86,7 @@ function makeTaskChat(remoteStatus: TaskRemoteStatus): ChatSummary {
       baseBranch: 'master',
       managed: true,
     },
-    remoteStatus,
+    ...(remoteStatus !== undefined ? { remoteStatus } : {}),
   }
 }
 
@@ -305,5 +305,333 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
     await waitFor(() => expect(onBatchPauseDelivery).toHaveBeenCalledTimes(1))
     const pausedTargets = onBatchPauseDelivery.mock.calls[0]?.[0] ?? []
     expect(pausedTargets.map(t => t.chatId)).toEqual(['t-watch-a', 't-fix-a'])
+  })
+
+  it('TaskDraftView 支持选择 explore/plan/execute 任务意图并透传 task.create', async () => {
+    const createTask = vi.fn(async () => ({ chatId: 'new-plan-1' }))
+    const connection = {
+      projectInspect: vi.fn(async () => ({
+        projectPath: '/repo',
+        exists: true,
+        vcsKind: 'git-remote',
+        gitInstalled: true,
+        isGitRepo: true,
+        hasCommits: true,
+        hasRemotes: true,
+        remotes: [],
+        defaultBranch: 'main',
+        scmBound: true,
+        supportedTaskModes: ['worktree'],
+        defaultTaskMode: 'worktree',
+        activeInplaceTasks: [],
+      })),
+      gitBranches: vi.fn(async () => ({
+        current: 'main',
+        branches: [{ name: 'main', upstream: 'origin/main' }],
+      })),
+      scm: {
+        projectGet: vi.fn(async () => ({
+          projectPath: '/repo',
+          config: { remoteName: 'origin', ciMonitorEnabled: true },
+          detected: { remotes: [] },
+        })),
+      },
+      subscribe: vi.fn(() => () => undefined),
+      createTask,
+    } as unknown as UiConnection
+
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="dev-1"
+        projectPath="/repo"
+        device={makeDevice()}
+        onDismiss={vi.fn()}
+        onCreated={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('draft-intent-plan'))
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: '先出方案再执行' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    await waitFor(() =>
+      expect(createTask).toHaveBeenCalledWith(
+        'dev-1',
+        expect.objectContaining({ taskIntent: 'plan' }),
+      ),
+    )
+  })
+
+  it('TaskContextBar 展示 explore/plan 意图标识并支持 plan 一键热切换为 execute', async () => {
+    const setTaskIntent = vi.fn(async () => ({
+      chatId: 'task-auto-1',
+      previousIntent: 'plan' as const,
+      taskIntent: 'execute' as const,
+      effectiveDeliveryMode: 'autopilot' as const,
+      notified: true,
+    }))
+    const onNotice = vi.fn()
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: true,
+        dirtyFiles: 1,
+        unpushedCommits: 1,
+        headSha: 'abc',
+      })),
+      setTaskIntent,
+    } as unknown as UiConnection
+
+    const exploreChat: ChatSummary = { ...makeTaskChat(undefined), taskIntent: 'explore' }
+    const { rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={exploreChat}
+        onRequestArchive={vi.fn()}
+        onFixCi={vi.fn()}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'explore')
+    expect(screen.queryByTestId('task-intent-to-execute-btn')).toBeNull()
+    expect(screen.queryByTestId('task-deliver-now-btn')).toBeNull()
+
+    const planChat: ChatSummary = { ...makeTaskChat(undefined), taskIntent: 'plan' }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={planChat}
+        onRequestArchive={vi.fn()}
+        onFixCi={vi.fn()}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'plan')
+    fireEvent.click(screen.getByTestId('task-intent-to-execute-btn'))
+
+    await waitFor(() =>
+      expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
+        chatId: 'task-auto-1',
+        taskIntent: 'execute',
+      }),
+    )
+    expect(screen.getByTestId('task-intent-badge')).toHaveAttribute('data-intent', 'execute')
+    expect(screen.queryByTestId('task-intent-to-execute-btn')).toBeNull()
+    expect(onNotice).toHaveBeenCalledWith('已热切换为执行阶段（生效交付策略：自动托管 (autopilot)）')
+  })
+
+  it.each([
+    { label: 'ops intent', patch: { taskIntent: 'ops' as const } },
+    { label: 'explore intent', patch: { taskIntent: 'explore' as const } },
+    { label: 'plan intent', patch: { taskIntent: 'plan' as const } },
+    { label: 'deliveryMode none', patch: { taskIntent: 'execute' as const, deliveryMode: 'none' as const } },
+  ])('hides local merge button in TaskContextBar when $label', ({ patch }) => {
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: true,
+        dirtyFiles: 0,
+        unpushedCommits: 1,
+        headSha: 'abc1234',
+      })),
+    } as unknown as UiConnection
+    const baseChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      workspace: { mode: 'worktree', rootPath: '/wt/task', vcsKind: 'git-local' },
+      ...patch,
+    }
+    render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={baseChat}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('local-merge-open-btn')).toBeNull()
+  })
+
+  it('TaskContextBar 展示自动归档倒计时与「保持活跃」锁定防回收，以及 PR关闭/滞留>24h 提醒', async () => {
+    const setTaskRecyclePolicy = vi.fn(async () => ({
+      chatId: 'task-auto-1',
+      previousRecyclePolicy: 'on_idle_grace' as const,
+      recyclePolicy: 'manual' as const,
+    }))
+    const onRequestArchive = vi.fn()
+    const onNotice = vi.fn()
+    const connection = {
+      gitMergeCheck: vi.fn(async () => ({
+        isAncestor: false,
+        hasCommits: false,
+        dirtyFiles: 0,
+        unpushedCommits: 0,
+        headSha: 'abc',
+      })),
+      setTaskRecyclePolicy,
+    } as unknown as UiConnection
+
+    const opsChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      taskIntent: 'ops',
+      recyclePolicy: 'on_idle_grace',
+      autoRecycleAt: new Date(Date.now() + 7 * 60_000).toISOString(),
+    }
+    const { rerender } = render(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={opsChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+
+    expect(screen.getByTestId('task-auto-recycle-countdown').textContent).toContain('已完成 · 将在 7 分钟后自动归档')
+    fireEvent.click(screen.getByTestId('task-recycle-now-btn'))
+    expect(onRequestArchive).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId('task-keep-active-btn'))
+    await waitFor(() =>
+      expect(setTaskRecyclePolicy).toHaveBeenCalledWith('dev-1', {
+        chatId: 'task-auto-1',
+        recyclePolicy: 'manual',
+      }),
+    )
+    expect(screen.queryByTestId('task-auto-recycle-countdown')).toBeNull()
+    expect(screen.getByTestId('task-recycle-locked-badge').textContent).toContain('已锁定防回收')
+
+    // PR 已关闭未合并提示
+    const closedPrChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/repo',
+        branch: 'task/a1',
+        baseBranch: 'main',
+        pr: {
+          number: 99,
+          title: 'Closed PR',
+          url: 'https://example.com/pr/99',
+          state: 'closed',
+          draft: false,
+          hasConflicts: false,
+          autoMergeEnabled: false,
+        },
+        ci: { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+        mergedIntoBase: false,
+        syncedAt: '2026-12-15T00:00:00.000Z',
+      },
+    }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={closedPrChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-pr-closed-badge').textContent).toContain('PR已关闭 · 待确认回收')
+
+    // 滞留 >24h 提示
+    const stalledChat: ChatSummary = {
+      ...makeTaskChat(undefined),
+      taskIntent: 'explore',
+      recyclePolicy: 'on_idle_grace',
+      recycleStalled: true,
+    }
+    rerender(
+      <TaskContextBar
+        connection={connection}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={stalledChat}
+        onRequestArchive={onRequestArchive}
+        onNotice={onNotice}
+      />,
+    )
+    expect(screen.getByTestId('task-recycle-stalled-badge').textContent).toContain('已滞留 >24h · 需手动处理/归档')
+  })
+
+  it('HostControlPanel 展示滞留>24h、PR已关闭提醒与默认折叠的「最近自动回收」回溯入口', () => {
+    const onInspectArchivedTask = vi.fn()
+    const onArchiveTask = vi.fn()
+    render(
+      <HostControlPanel
+        tasks={[
+          {
+            chatId: 't-stalled',
+            title: '滞留只读调研',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            taskIntent: 'explore',
+            recycleStalled: true,
+            recycleBlockedReason: 'dirty_files',
+            updatedAt: '2026-12-14T00:00:00.000Z',
+          },
+          {
+            chatId: 't-closed-pr',
+            title: '已关闭PR任务',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            prNumber: 42,
+            prState: 'closed',
+            updatedAt: '2026-12-15T00:00:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        proposals={[]}
+        recentAutoArchived={[
+          {
+            chatId: 't-auto-1',
+            title: '磁盘巡检任务',
+            projectPath: '/repo/demo',
+            archivedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+            summary: '设备运维完成，自动安全归档',
+            taskIntent: 'ops',
+          },
+        ]}
+        activeCanvasId=""
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onArchiveTask={onArchiveTask}
+        onInspectArchivedTask={onInspectArchivedTask}
+      />,
+    )
+
+    expect(screen.getByTestId('host-control-task-stalled-t-stalled').textContent).toContain('已滞留 >24h · 需手动处理/归档')
+    expect(screen.getByTestId('host-control-task-pr-closed-t-closed-pr').textContent).toContain('PR已关闭 · 待确认回收')
+
+    // 最近自动回收默认折叠，不计入活跃任务数（活跃任务仅 2 个）
+    expect(screen.getByText('活跃任务（2）')).toBeTruthy()
+    expect(screen.queryByTestId('recent-auto-archived-list')).toBeNull()
+    fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
+    expect(screen.getByTestId('recent-auto-archived-list')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('recent-auto-archived-item-t-auto-1'))
+    expect(onInspectArchivedTask).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 't-auto-1', title: '磁盘巡检任务' }),
+    )
   })
 })

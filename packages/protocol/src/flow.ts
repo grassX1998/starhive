@@ -5,6 +5,7 @@ import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.
 import type { CronJob } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
+import { taskIntentSchema } from './taskWorkspacePrimitives.js'
 
 /**
  * Vibe Flow（Scenario Flow）跨机声明式自动化编排协议。
@@ -96,17 +97,14 @@ export const flowPreflightTargetSchema = z.union([
 ])
 export type FlowPreflightTarget = z.infer<typeof flowPreflightTargetSchema>
 
-export const flowPreflightGateSchema = z
-  .object({
-    target: flowPreflightTargetSchema.default('any_scoped_device'),
-    requireGitChangesSinceLastRun: z.boolean().optional(),
-    requireDirChangesSinceLastRun: z.boolean().optional(),
-    sessionReview: z.boolean().optional(),
-    command: nonEmptyStringSchema.max(1024).optional(),
-    commandTriggerOn: z.enum(['non_zero', 'zero']).optional(),
-    timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
-  })
-  .strict()
+export const flowPreflightGateSchema = z.object({
+  target: flowPreflightTargetSchema.default('any_scoped_device'),
+  requireGitChangesSinceLastRun: z.boolean().optional(),
+  requireDirChangesSinceLastRun: z.boolean().optional(),
+  command: nonEmptyStringSchema.max(1024).optional(),
+  commandTriggerOn: z.enum(['non_zero', 'zero']).optional(),
+  timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
+})
 export type FlowPreflightGate = z.infer<typeof flowPreflightGateSchema>
 
 export const FLOW_MIN_AUTHOR_TIERS = [
@@ -192,6 +190,7 @@ export const flowStepDispatchTaskSchema = z
     kind: z.literal('dispatch_task'),
     target: flowTargetDeviceOrTagSchema,
     mode: z.enum(['readonly_scout', 'worktree_task']).default('readonly_scout'),
+    taskIntent: taskIntentSchema.optional(),
     engine: engineNameSchema,
     model: nonEmptyStringSchema.max(200).optional(),
     promptTemplate: nonEmptyStringSchema.max(16_000),
@@ -418,41 +417,6 @@ export const flowRemoteCheckResponseSchema = z
   .strict()
 export type FlowRemoteCheckResponse = z.infer<typeof flowRemoteCheckResponseSchema>
 
-export const sessionReviewSuggestionStatusSchema = z.enum(['pending', 'applied', 'dismissed'])
-export type SessionReviewSuggestionStatus = z.infer<typeof sessionReviewSuggestionStatusSchema>
-
-const sessionReviewPersistenceFields = {
-  status: sessionReviewSuggestionStatusSchema.optional(),
-  createdAt: z.string().optional(),
-  updatedAt: z.string().optional(),
-  resolvedAt: z.string().optional(),
-  source: z.enum(['idle', 'manual']).optional(),
-}
-
-export const sessionReviewSuggestionSchema = z.discriminatedUnion('kind', [
-  z
-    .object({
-      kind: z.literal('memory_update'),
-      title: nonEmptyStringSchema.max(120),
-      rationale: nonEmptyStringSchema.max(1000),
-      memoryAddition: nonEmptyStringSchema.max(2000),
-      fingerprint: nonEmptyStringSchema.max(128),
-      ...sessionReviewPersistenceFields,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal('flow_proposal'),
-      title: nonEmptyStringSchema.max(120),
-      rationale: nonEmptyStringSchema.max(1000),
-      draftFlow: scenarioFlowUpsertInputSchema,
-      fingerprint: nonEmptyStringSchema.max(128),
-      ...sessionReviewPersistenceFields,
-    })
-    .strict(),
-])
-export type SessionReviewSuggestion = z.infer<typeof sessionReviewSuggestionSchema>
-
 /** 严重度排序权重，便于 AttentionGate 比较。 */
 export function flowSeverityRank(severity: FlowSeverity | BotNotifySeverity): number {
   switch (severity) {
@@ -506,9 +470,6 @@ export function cronJobToScenarioFlow(
             : {}),
           ...(job.gate.requireDirChangesSinceLastRun !== undefined
             ? { requireDirChangesSinceLastRun: job.gate.requireDirChangesSinceLastRun }
-            : {}),
-          ...(job.gate.sessionReview !== undefined
-            ? { sessionReview: job.gate.sessionReview }
             : {}),
           ...(job.gate.command !== undefined ? { command: job.gate.command } : {}),
           ...(job.gate.commandTriggerOn !== undefined

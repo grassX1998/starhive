@@ -12,7 +12,6 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
@@ -323,9 +322,8 @@ export async function compressDeviceHostContextImpl(
 }
 
 /**
- * 记录本轮 Prompt Cache 命中统计；当连续 0 命中达到告警阈值时：
- * 1. 向 brokerDiagBuffer 写入脱敏 `zero_cache_alert` 诊断事件供 SessionReview 采集；
- * 2. 在首次触发及每满阈值倍数的轮次写入 0-Token `system_event`（`host.zero_cache_alert`），供状态栏展示。
+ * 记录本轮 Prompt Cache 命中统计；当连续 0 命中达到告警阈值时，
+ * 在首次触发及每满阈值倍数的轮次写入 0-Token `system_event`（`host.zero_cache_alert`），供状态栏展示。
  */
 export function recordHostCacheUsageAndAlert(input: {
   hostId: string
@@ -336,7 +334,6 @@ export function recordHostCacheUsageAndAlert(input: {
   routeProtocol: 'anthropic-messages' | 'openai-chat'
   at: string
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
-  diagBuffer?: BrokerDiagRingBuffer
 }): { diagnostics: HostCacheDiagnostics; alerted: boolean } {
   const prevAlerts = input.store.readCacheDiagnostics(input.hostId)?.zeroCacheAlertCount ?? 0
   const diagnostics = input.store.recordCacheUsage(input.hostId, {
@@ -346,8 +343,6 @@ export function recordHostCacheUsageAndAlert(input: {
   })
   const alerted = diagnostics.zeroCacheAlertCount > prevAlerts
   if (alerted) {
-    const protoTag = input.routeProtocol === 'anthropic-messages' ? 'anthropic' : 'openai'
-    ;(input.diagBuffer ?? brokerDiagBuffer).record('zero_cache_alert', `host_zero_cache_${protoTag}`)
     if (
       diagnostics.zeroCacheAlertCount === 1 ||
       diagnostics.consecutiveZeroCacheTurns % HOST_ZERO_CACHE_ALERT_MIN_TURNS === 0

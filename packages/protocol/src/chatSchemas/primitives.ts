@@ -12,7 +12,12 @@ import { ENGINE_NAMES, engineNameSchema, type EngineName } from '../engines.js'
 import { taskOrchestratorRefSchema } from '../hostAgentShared.js'
 import { missionProgressSchema, taskKindSchema } from '../mission.js'
 import { taskRemoteStatusSchema } from '../scmStatus.js'
-import { chatTaskWorkspaceSchema } from '../taskWorkspacePrimitives.js'
+import {
+  chatTaskWorkspaceSchema,
+  taskDeliveryModeSchema,
+  taskIntentSchema,
+  taskRecyclePolicySchema,
+} from '../taskWorkspacePrimitives.js'
 
 export * from './state.js'
 
@@ -280,14 +285,6 @@ export function hasImageAttachment(attachments: readonly ChatAttachment[] | unde
   return attachments?.some(attachment => attachment.kind === 'image') ?? false
 }
 
-/** 把图片附件降级成旧端认识的 `{kind:'file', path}`；无图片时原样返回同一数组。 */
-export function downgradeImageAttachments(attachments: ChatAttachment[]): ChatAttachment[] {
-  if (!hasImageAttachment(attachments)) return attachments
-  return attachments.map(attachment =>
-    attachment.kind === 'image' ? { kind: 'file', path: attachment.path } : attachment,
-  )
-}
-
 /**
  * chat.v3 内容 blob 引用（V3）。blobId 只能通过本对话的 blobs/index.jsonl 解析；
  * 知道 sha256 不等于有读取权限。单 blob ≤ MAX_CHAT_BLOB_BYTES，单对话 ≤
@@ -533,6 +530,16 @@ const chatSummaryObjectSchema = z
     kind: chatKindSchema.optional(),
     /** 长程编排任务类型（execution | orchestrator）；缺省视为 execution。 */
     taskKind: taskKindSchema.optional(),
+    /** 任务意图阶段（execute | plan | explore | ops）；缺省视为 execute。 */
+    taskIntent: taskIntentSchema.optional(),
+    /** 任务回收策略（on_merged | on_idle_grace | on_stage_done | manual）。 */
+    recyclePolicy: taskRecyclePolicySchema.optional(),
+    /** 处于自动归档倒计时时的预计回收时间（ISO8601）。 */
+    autoRecycleAt: timestampSchema.optional(),
+    /** 操作/只读类任务因安全边界被熔断跳过回收超过 24 小时。 */
+    recycleStalled: z.boolean().optional(),
+    /** 任务有效交付模式（pr | local-merge | none；非 execute 一律为 none）。 */
+    deliveryMode: taskDeliveryModeSchema.optional(),
     /** 长程编排任务轻量进度摘要（仅 taskKind === 'orchestrator' 时存在）。 */
     missionProgress: missionProgressSchema.optional(),
     /** tasks.v1：主项目根目录绝对路径（用于按项目归类）。 */

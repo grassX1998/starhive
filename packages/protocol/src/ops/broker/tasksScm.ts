@@ -21,6 +21,10 @@ import {
   scmAccountPutResponseSchema,
   scmAccountTestBodySchema,
   scmAccountTestResponseSchema,
+  scmNodeDeliveryGetBodySchema,
+  scmNodeDeliveryGetResponseSchema,
+  scmNodeDeliveryPutBodySchema,
+  scmNodeDeliveryPutResponseSchema,
   scmPrCreateBodySchema,
   scmPrCreateResponseSchema,
   scmProjectGetBodySchema,
@@ -57,6 +61,10 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodySchema,
   taskCreateResponseSchema,
+  taskSetIntentBodySchema,
+  taskSetIntentResponseSchema,
+  taskSetRecyclePolicyBodySchema,
+  taskSetRecyclePolicyResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
 import {
@@ -112,6 +120,18 @@ export const brokerTasksScmOps = {
     body: scmProjectPutBodySchema,
     response: scmProjectPutResponseSchema,
   },
+  'scm.nodeDeliveryGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: scmNodeDeliveryGetBodySchema,
+    response: scmNodeDeliveryGetResponseSchema,
+  },
+  'scm.nodeDeliveryPut': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: scmNodeDeliveryPutBodySchema,
+    response: scmNodeDeliveryPutResponseSchema,
+  },
   'scm.prCreate': {
     kind: 'req',
     direction: 'gateway->broker',
@@ -135,6 +155,18 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskArchiveBodySchema,
     response: taskArchiveResponseSchema,
+  },
+  'task.setIntent': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskSetIntentBodySchema,
+    response: taskSetIntentResponseSchema,
+  },
+  'task.setRecyclePolicy': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskSetRecyclePolicyBodySchema,
+    response: taskSetRecyclePolicyResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

@@ -121,7 +121,13 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
       {
         goal: '端到端多阶段发布',
         stages: [
-          { id: 's1', title: '阶段1 底座', prompt: '实现底座', projectPath: '/repo/app' },
+          {
+            id: 's1',
+            title: '阶段1 底座',
+            description: '完成协议与存储层底座实现',
+            prompt: '实现底座',
+            projectPath: '/repo/app',
+          },
           {
             id: 's2',
             title: '阶段2 UI',
@@ -134,8 +140,16 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
       ctx,
     )
     expect(createdRes.isError).toBeUndefined()
-    const created = JSON.parse(createdRes.text) as { ok: boolean; chatId: string }
+    const created = JSON.parse(createdRes.text) as {
+      ok: boolean
+      chatId: string
+      ledger: { stages: Array<{ id: string; description?: string }> }
+    }
     expect(created.ok).toBe(true)
+    expect(created.ledger.stages.find(s => s.id === 's1')?.description).toBe(
+      '完成协议与存储层底座实现',
+    )
+    expect(created.ledger.stages.find(s => s.id === 's2')?.description).toBeUndefined()
     expect(createdStageTasks).toHaveLength(1)
     expect(createdStageTasks[0]?.stageId).toBe('s1')
 

@@ -2,33 +2,23 @@ import { z } from 'zod'
 
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
 import { chatQuestionSchema } from './chatSchemas/events.js'
-import {
-  chatApprovalChoicesSchema,
-  chatAttachmentSchema,
-  chatInteractionRequestKindSchema,
-} from './chatSchemas/primitives.js'
-import {
-  filePathSchema,
-  nonEmptyStringSchema,
-  timestampSchema,
-} from './common.js'
+import { chatApprovalChoicesSchema, chatAttachmentSchema, chatInteractionRequestKindSchema } from './chatSchemas/primitives.js'
+import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
-import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema } from './flow.js'
-import {
-  hostAgentReplyContextSchema,
-  hostAgentTaskConfirmationSchema,
-  hostAgentTaskRefSchema,
-} from './hostAgentConfirmations.js'
+import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema, scenarioFlowUpsertInputSchema } from './flow.js'
+import { taskTriggerOriginSchema } from './scmStatus.js'
+import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
 import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
-import {
-  hostAgentDeviceOverviewSchema,
-  taskOrchestratorRefSchema,
-} from './hostAgentShared.js'
+import { hostAgentDeviceOverviewSchema, taskOrchestratorRefSchema } from './hostAgentShared.js'
 import { isMissionProgressRunning, missionProgressSchema, taskKindSchema } from './mission.js'
+import { taskTriggerRecordSchema } from './taskTrigger.js'
 import {
+  taskDeliveryModeSchema,
+  taskIntentSchema,
   taskLocalMergeStrategySchema,
+  taskRecyclePolicySchema,
   taskWorkspaceModeSchema,
 } from './taskWorkspacePrimitives.js'
 
@@ -91,6 +81,15 @@ export const hostAgentTaskDigestSchema = z
     branch: z.string().max(200).optional(),
     workspaceMode: taskWorkspaceModeSchema.optional(),
     taskKind: taskKindSchema.optional(),
+    taskIntent: taskIntentSchema.optional(),
+    recyclePolicy: taskRecyclePolicySchema.optional(),
+    deliveryMode: taskDeliveryModeSchema.optional(),
+    /** 处于 0-Token 自动归档倒计时时的预计回收时间（ISO8601）。 */
+    autoRecycleAt: timestampSchema.optional(),
+    /** 操作/只读类任务因安全边界被熔断跳过回收超过 24 小时，需手动处理/归档。 */
+    recycleStalled: z.boolean().optional(),
+    /** 最近一次熔断跳过回收的原因说明（辅助前端 tooltip 展示）。 */
+    recycleBlockedReason: z.string().max(200).optional(),
     missionProgress: missionProgressSchema.optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),
@@ -144,32 +143,6 @@ export function countRunningHostAgentTasks(
   return count
 }
 
-/** 对未协商 `hostAgent.v2` 的旧端剥离新增任务摘要字段，兼容严格 `.strict()` 校验。 */
-export function projectHostAgentTaskDigestWithoutV2(
-  digest: HostAgentTaskDigest,
-): HostAgentTaskDigest {
-  if (
-    digest.runningSubagents === undefined &&
-    digest.runningBgTasks === undefined &&
-    digest.prDraft === undefined &&
-    digest.autoMerge === undefined &&
-    digest.autoMergeLocal === undefined &&
-    digest.autoMergeLocalStrategy === undefined
-  ) {
-    return digest
-  }
-  const {
-    runningSubagents: _runningSubagents,
-    runningBgTasks: _runningBgTasks,
-    prDraft: _prDraft,
-    autoMerge: _autoMerge,
-    autoMergeLocal: _autoMergeLocal,
-    autoMergeLocalStrategy: _autoMergeLocalStrategy,
-    ...rest
-  } = digest
-  return rest
-}
-
 export const hostAgentQuestionOptionSchema = z
   .object({
     label: z.string().max(500),
@@ -220,7 +193,7 @@ export const PROPOSAL_SEVERITIES = ['low', 'medium', 'high', 'critical'] as cons
 export const proposalSeveritySchema = z.enum(PROPOSAL_SEVERITIES)
 export type ProposalSeverity = z.infer<typeof proposalSeveritySchema>
 
-export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'append_memory'] as const
+export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'upsert_flow'] as const
 export const proposalApplyActionSchema = z.enum(PROPOSAL_APPLY_ACTIONS)
 export type ProposalApplyAction = z.infer<typeof proposalApplyActionSchema>
 
@@ -249,12 +222,15 @@ export const hostProposalSchema = z
     occurrenceCount: z.number().int().positive().max(10_000).optional(),
     /** 脱敏证据引用（如 chat:<id>、host:seq-<n>、cron:<runId>）。 */
     evidenceRefs: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
-    /** 采纳动作：默认派发任务（dispatch_task），或安全追加写入 memory.md（append_memory）。 */
+    /** 采纳动作：默认派发任务（dispatch_task）或创建流程（upsert_flow）。 */
     applyAction: proposalApplyActionSchema.optional(),
+    draftFlow: scenarioFlowUpsertInputSchema.optional(),
+    targetBotId: nonEmptyStringSchema.max(128).optional(),
     /** 提案采纳时间戳（ISO8601），用于下周期自动对比同类异常信号频次变化。 */
     adoptedAt: timestampSchema.optional(),
     trustTier: flowTrustTierSchema.optional(),
     taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
+    triggerOrigin: taskTriggerOriginSchema.optional(),
     stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
@@ -285,6 +261,21 @@ export const hostAgentProjectOverviewSchema = z
 
 export type HostAgentProjectOverview = z.infer<typeof hostAgentProjectOverviewSchema>
 
+export const hostAgentAutoArchivedTaskSchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    title: z.string().max(200),
+    projectPath: filePathSchema,
+    archivedAt: timestampSchema,
+    summary: z.string().max(400),
+    taskIntent: taskIntentSchema.optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
+  })
+  .strict()
+
+export type HostAgentAutoArchivedTask = z.infer<typeof hostAgentAutoArchivedTaskSchema>
+
 export const hostAgentStateBoardSchema = z
   .object({
     generatedAt: timestampSchema,
@@ -294,111 +285,16 @@ export const hostAgentStateBoardSchema = z
     pendingTaskConfirmations: z.array(hostAgentTaskConfirmationSchema).max(200).optional(),
     pendingProposalsCount: z.number().int().nonnegative(),
     enabledCronsCount: z.number().int().nonnegative(),
+    activeTriggersCount: z.number().int().nonnegative().optional(),
     projectOverviews: z.array(hostAgentProjectOverviewSchema).max(200).optional(),
     /** hostAgent.remote.v1：集群在线/离线节点态势摘要（按需透出给设备总控）。 */
     clusterDevices: z.array(hostAgentDeviceOverviewSchema).max(128).optional(),
+    /** 最近 24h 内 0-Token 自动安全回收的任务摘要（最多 5 条，仅供右侧回溯，严禁计入活跃计数）。 */
+    recentAutoArchived: z.array(hostAgentAutoArchivedTaskSchema).max(5).optional(),
   })
   .strict()
 
 export type HostAgentStateBoard = z.infer<typeof hostAgentStateBoardSchema>
-
-/** 对未协商 `hostAgent.projectVcs.v1` 的旧端剥离状态板 projectOverviews 中的 VCS/远端探测字段。 */
-export function projectHostAgentStateBoardWithoutProjectVcsV1(
-  board: HostAgentStateBoard,
-): HostAgentStateBoard {
-  if (!Array.isArray(board.projectOverviews)) return board
-  let changed = false
-  const projectOverviews = board.projectOverviews.map(proj => {
-    if (
-      proj.vcsKind === undefined &&
-      proj.remoteProvider === undefined &&
-      proj.remoteRepo === undefined &&
-      proj.scmBound === undefined
-    ) {
-      return proj
-    }
-    changed = true
-    const {
-      vcsKind: _vcsKind,
-      remoteProvider: _remoteProvider,
-      remoteRepo: _remoteRepo,
-      scmBound: _scmBound,
-      ...rest
-    } = proj
-    return rest
-  })
-  return changed ? { ...board, projectOverviews } : board
-}
-
-/** 对未协商 `hostAgent.v2` 的旧端剥离状态板中的 v2 任务摘要与项目远端字段。 */
-export function projectHostAgentStateBoardWithoutV2(
-  board: HostAgentStateBoard,
-): HostAgentStateBoard {
-  let changed = false
-  const activeTasks = board.activeTasks.map(task => {
-    const projected = projectHostAgentTaskDigestWithoutV2(task)
-    if (projected !== task) changed = true
-    return projected
-  })
-  const baseBoard = changed ? { ...board, activeTasks } : board
-  return projectHostAgentStateBoardWithoutProjectVcsV1(baseBoard)
-}
-
-/** 对未协商 `hostAgent.remote.v1` 的旧端剥离状态板中的跨设备字段，兼容严格 `.strict()` 校验。 */
-export function projectHostAgentStateBoardWithoutRemoteV1(
-  board: HostAgentStateBoard,
-): HostAgentStateBoard {
-  let changed = board.clusterDevices !== undefined
-  const activeTasks = Array.isArray(board.activeTasks)
-    ? board.activeTasks.map(task => {
-        if (
-          task.deviceId === undefined &&
-          task.deviceHostname === undefined &&
-          task.isRemote === undefined &&
-          task.orchestrator === undefined
-        ) {
-          return task
-        }
-        changed = true
-        const {
-          deviceId: _deviceId,
-          deviceHostname: _deviceHostname,
-          isRemote: _isRemote,
-          orchestrator: _orchestrator,
-          ...rest
-        } = task
-        return rest
-      })
-    : board.activeTasks
-  const pendingDecisions = Array.isArray(board.pendingDecisions)
-    ? board.pendingDecisions.map(dec => {
-        if (dec.deviceId === undefined && dec.deviceHostname === undefined && dec.isRemote === undefined) {
-          return dec
-        }
-        changed = true
-        const { deviceId: _deviceId, deviceHostname: _deviceHostname, isRemote: _isRemote, ...rest } = dec
-        return rest
-      })
-    : board.pendingDecisions
-  const pendingTaskConfirmations = Array.isArray(board.pendingTaskConfirmations)
-    ? board.pendingTaskConfirmations.map(conf => {
-        if (conf.taskRef.deviceId === undefined && conf.taskRef.deviceHostname === undefined) {
-          return conf
-        }
-        changed = true
-        const { deviceId: _deviceId, deviceHostname: _deviceHostname, ...restRef } = conf.taskRef
-        return { ...conf, taskRef: restRef }
-      })
-    : board.pendingTaskConfirmations
-  if (!changed) return board
-  const { clusterDevices: _clusterDevices, ...restBoard } = board
-  return {
-    ...restBoard,
-    activeTasks,
-    pendingDecisions,
-    ...(pendingTaskConfirmations !== undefined ? { pendingTaskConfirmations } : {}),
-  }
-}
 
 export const hostAgentCompressionStatsSchema = z
   .object({
@@ -600,6 +496,12 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('flows_changed'),
       flows: z.array(scenarioFlowSchema).max(200),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('triggers_changed'),
+      triggers: z.array(taskTriggerRecordSchema).max(200),
     })
     .strict(),
   z

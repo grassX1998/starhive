@@ -84,6 +84,8 @@ export const missionStageSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
     title: nonEmptyStringSchema.max(200),
+    /** 简洁的一句话阶段目标说明（用于纵向推进图节点直接展示）。 */
+    description: z.string().max(300).optional(),
     prompt: z.string().min(1).max(8000),
     projectPath: filePathSchema,
     /** 依赖的上游阶段 ID 列表（空数组表示入口阶段；支持串行与并行扇出/扇入 DAG）。 */
@@ -121,6 +123,7 @@ export const missionStageInputSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
     title: nonEmptyStringSchema.max(200),
+    description: z.string().max(300).optional(),
     prompt: z.string().min(1).max(8000),
     projectPath: filePathSchema,
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),

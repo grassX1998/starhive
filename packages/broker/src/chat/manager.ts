@@ -139,6 +139,9 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.getProjectTaskDefaults !== undefined
       ? { getProjectTaskDefaults: options.getProjectTaskDefaults }
       : {}),
+    ...(options.getNodeDeliveryDefaults !== undefined
+      ? { getNodeDeliveryDefaults: options.getNodeDeliveryDefaults }
+      : {}),
     ...(options.isProjectScmBound !== undefined
       ? { isProjectScmBound: options.isProjectScmBound }
       : {}),
@@ -147,6 +150,8 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     ...(options.onUserChatSend !== undefined ? { onUserChatSend: options.onUserChatSend } : {}),
     ...(options.onChatClosed !== undefined ? { onChatClosed: options.onChatClosed } : {}),
     ...(options.onChatArchived !== undefined ? { onChatArchived: options.onChatArchived } : {}),
+    ...(options.onTaskRecyclePolicyChanged !== undefined ? { onTaskRecyclePolicyChanged: options.onTaskRecyclePolicyChanged } : {}),
+    ...(options.getTaskAutoRecycleAt !== undefined ? { getTaskAutoRecycleAt: options.getTaskAutoRecycleAt } : {}),
     notifyChatsChanged,
     runtimes,
     listSummaryCache,

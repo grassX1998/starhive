@@ -1,23 +1,25 @@
 import {
+  cronJobToScenarioFlow,
   filterBotOwnedSubtasks, inferBotKindFromId, isTargetInBotScope, listActiveScenarioBotIdsFromBots,
   summarizeBotBoardCounts,
   type BotDefinition, type BotScopedSubtasks, type BotTagsRecord, type CronJob,
   type CronJobUpsertInput, type CronRunRecord, type DeviceSummary,
-  type HostAgentReplyContext, type HostAgentStateBoard,
+  type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentStateBoard,
   type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
-  type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput, type SessionReviewSuggestion,
+  type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 
-import { basename } from '../../copy'
 import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import { Button } from '../../ui'
-import { CronPanel } from '../hostAgent/CronPanel'
+import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { HostControlPanel } from '../hostAgent/HostControlPanel'
-import { HostCronDetailView, resolveCronActiveTasks } from '../hostAgent/HostCronDetailView'
 import styles from '../hostAgent/HostWorkspace.module.css'
+import { buildTriggerTaskTitleMap, countActiveTriggers } from '../hostAgent/taskTriggerFormat'
+import { TaskTriggerCompactBanner, TaskTriggerPanelCard } from '../hostAgent/TaskTriggerSection'
 import { BotRightCanvasOverview, type BotOnboardingBridge } from './BotRightCanvasOverview'
 import { FlowPanel } from './FlowPanel'
 
@@ -58,25 +60,27 @@ export interface BotWorkspaceRightPaneProps {
   onToggleTree: () => void
   onShowTree: () => void
   subtasks: BotScopedSubtasks
+  recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   proposals?: readonly HostProposal[]
   crons: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
+  triggers?: readonly TaskTriggerRecord[]
+  onCancelTrigger?: (triggerId: string) => Promise<boolean>
   canvasTab?: BotRightCanvasTab
   onCanvasTabChange?: (tab: BotRightCanvasTab) => void
   onToast?: (message: string) => void
   flows?: readonly ScenarioFlow[]
   flowRuns?: readonly ScenarioFlowRunRecord[]
-  memoryDraft: string
-  onMemoryDraftChange: (next: string) => void
-  onSaveMemory: (content: string) => Promise<boolean>
   onCompressNow: () => Promise<void>
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
   onInspectTask?: (chatId: string) => void
+  onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
   onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onArchiveMergedTasks?: (tasks: readonly HostAgentTaskDigest[], onProgress?: (progress: BatchArchiveProgress) => void) => void | Promise<void>
   onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
   onEditBot?: () => void
   onCreateBot?: () => void
@@ -91,9 +95,6 @@ export interface BotWorkspaceRightPaneProps {
   onToggleFlow?: (flowId: string, enabled: boolean) => Promise<boolean>
   onDeleteFlow?: (flowId: string) => Promise<boolean>
   onRunFlowNow?: (flowId: string) => Promise<boolean>
-  onReviewSessionNow?: () => Promise<SessionReviewSuggestion[]>
-  reviewSuggestions?: readonly SessionReviewSuggestion[]
-  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
   onboardingDismissed?: boolean
   onReopenOnboarding?: () => void
   busyAction: boolean
@@ -104,14 +105,6 @@ export interface BotWorkspaceRightPaneProps {
  */
 export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactNode {
   const { bot, allBots, tags, devices, projects, hostOffline, sideTab, treeCollapsed, treeWidth, subtasks } = props
-
-  const [internalCanvasTab, setInternalCanvasTab] = useState<BotRightCanvasTab>(null)
-  const activeCanvas: BotRightCanvasTab =
-    props.canvasTab !== undefined ? props.canvasTab : internalCanvasTab
-  const setActiveCanvas = (next: BotRightCanvasTab): void => {
-    if (props.onCanvasTabChange !== undefined) props.onCanvasTabChange(next)
-    else setInternalCanvasTab(next)
-  }
 
   const deviceNameById = useMemo(
     () => new Map(devices.map(d => [d.deviceId, d.hostname])),
@@ -144,32 +137,35 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     return out
   }, [allBots, bot, scopedProjects, tags])
 
+  const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
+    if (props.flows !== undefined) return props.flows
+    return props.crons.map(job => cronJobToScenarioFlow(job, bot.id, bot.hostDeviceId))
+  }, [bot.hostDeviceId, bot.id, props.crons, props.flows])
+
   const attentionCount =
     subtasks.decisions.length +
     subtasks.confirmations.filter(c => c.state === 'pending').length
   const taskCount = useMemo(() => summarizeBotBoardCounts(subtasks).activeTasksCount, [subtasks])
-  const enabledCronsCount = props.crons.filter(j => j.enabled).length
-  const flowCount = (props.flows?.length ?? 0) + props.crons.length
+  const enabledFlowsCount = unifiedFlows.filter(f => f.enabled).length
+  const triggers = props.triggers ?? []
+  const activeTriggerCount = useMemo(() => countActiveTriggers(triggers), [triggers])
+  const triggerTaskTitles = useMemo(() => buildTriggerTaskTitleMap(subtasks.tasks), [subtasks.tasks])
+  const flowCount = unifiedFlows.length
+  const flowBadgeCount = flowCount + activeTriggerCount
   const proposals = props.proposals ?? []
   const hostName = deviceNameById.get(bot.hostDeviceId) ?? bot.hostDeviceId
 
   const clickTab = (target: BotSideTab): void => {
-    if (sideTab === target && !treeCollapsed) {
-      props.onToggleTree()
-      return
-    }
+    if (sideTab === target && !treeCollapsed) { props.onToggleTree(); return }
     props.onSideTabChange(target)
     if (treeCollapsed) props.onShowTree()
   }
 
-  const handleOpenTaskById = (chatId: string): void => {
-    if (props.onInspectTask !== undefined) {
-      props.onInspectTask(chatId)
-      return
-    }
+  const handleOpenTaskById = (chatId: string, targetDeviceId?: string): void => {
+    if (props.onInspectTask !== undefined) { props.onInspectTask(chatId); return }
     const task = subtasks.tasks.find(t => t.chatId === chatId)
-    if (task === undefined) return
-    props.onEnterTask(task.chatId, task.projectPath, task.deviceId ?? bot.hostDeviceId)
+    if (task === undefined) { props.onToast?.('该目标任务已归档或不在当前活跃列表中'); return }
+    props.onEnterTask(task.chatId, task.projectPath, targetDeviceId ?? task.deviceId ?? bot.hostDeviceId)
   }
 
   const overlapHintNode =
@@ -210,13 +206,13 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
           role="tab"
           aria-selected={sideTab === 'flow' && !treeCollapsed}
           className={`${styles.actBtn} ${sideTab === 'flow' && !treeCollapsed ? styles.actBtnOn : ''}`}
-          title={`Flow 与定时任务（${flowCount}）`}
-          aria-label="Flow 与定时任务"
+          title={`Flow（${flowBadgeCount}）`}
+          aria-label="Flow"
           data-testid="bot-side-tab-flow"
           onClick={() => clickTab('flow')}
         >
           <Icon name="clock" />
-          {flowCount > 0 ? <span className={styles.actBadge}>{flowCount}</span> : null}
+          {flowBadgeCount > 0 ? <span className={styles.actBadge}>{flowBadgeCount}</span> : null}
         </button>
 
         <button
@@ -224,8 +220,8 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
           role="tab"
           aria-selected={sideTab === 'scope' && !treeCollapsed}
           className={`${styles.actBtn} ${sideTab === 'scope' && !treeCollapsed ? styles.actBtnOn : ''}`}
-          title="领地与记忆"
-          aria-label="领地与记忆"
+          title="领地与宿主"
+          aria-label="领地与宿主"
           data-testid="bot-side-tab-scope"
           onClick={() => clickTab('scope')}
         >
@@ -252,176 +248,67 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 disabled={hostOffline || props.busyAction}
                 emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按领地派发并追踪子任务。"
                 onFocusDecision={props.onFocusDecision}
-                {...(props.onLocateReport !== undefined
-                  ? { onLocateReport: props.onLocateReport }
-                  : {})}
-                {...(props.onQuickReplyTask !== undefined
-                  ? { onQuickReplyTask: props.onQuickReplyTask }
-                  : {})}
+                {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
+                {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
                 onPreviewTask={handleOpenTaskById}
                 onEnterTask={props.onEnterTask}
-                {...(props.onInspectProposal !== undefined
-                  ? { onInspectProposal: props.onInspectProposal }
-                  : {})}
-                {...(props.onArchiveTask !== undefined
-                  ? { onArchiveTask: props.onArchiveTask }
-                  : {})}
-                {...(props.onBatchPauseDelivery !== undefined
-                  ? { onBatchPauseDelivery: props.onBatchPauseDelivery }
-                  : {})}
-                footer={overlapHintNode}
+                {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
+                {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
+                {...(props.onInspectArchivedTask !== undefined ? { onInspectArchivedTask: props.onInspectArchivedTask } : {})}
+                {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+                {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
+                {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
+                footer={
+                  <>
+                    <TaskTriggerCompactBanner
+                      triggers={triggers}
+                      taskTitles={triggerTaskTitles}
+                      disabled={hostOffline || props.busyAction}
+                      {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
+                      onOpenTask={handleOpenTaskById}
+                      onManage={() => clickTab('flow')}
+                    />
+                    {overlapHintNode}
+                  </>
+                }
               />
             ) : null}
 
             {sideTab === 'flow' ? (
               <>
                 <div className={styles.sideHead}>
-                  <span>Flow 与定时任务</span>
+                  <span>Unified Flow</span>
                 </div>
-                <div className={styles.sideScroll} data-testid="bot-flow-panel">
-                  <div className={styles.card} data-testid="bot-cron-list-card">
-                    <div className={styles.cardHead}>
-                      <span>
-                        定时任务（{enabledCronsCount}/{props.crons.length}）
-                      </span>
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnXs}`}
-                        data-testid="bot-cron-manage-btn"
-                        disabled={hostOffline || props.busyAction}
-                        onClick={() => setActiveCanvas('crons')}
-                      >
-                        管理
-                      </button>
-                    </div>
-                    {props.crons.length === 0 ? (
-                      <div className={styles.emptyCard}>
-                        尚未为当前 Bot 配置定时任务。点击右上角「管理」创建，或在左侧对话中直接让 Bot 配置。
-                      </div>
-                    ) : (
-                      <div>
-                        {props.crons.map(job => {
-                          const triggerText =
-                            job.trigger.kind === 'schedule'
-                              ? job.trigger.expr
-                              : `事件: ${job.trigger.on}`
-                          const activeCount = resolveCronActiveTasks(
-                            job.id,
-                            proposals,
-                            subtasks.tasks,
-                            props.recentRuns,
-                          ).length
-                          const selected = activeCanvas === `cron:${job.id}`
-                          return (
-                            <div
-                              key={job.id}
-                              data-testid={`bot-cron-card-${job.id}`}
-                              role="button"
-                              tabIndex={0}
-                              className={`${styles.taskRow} ${styles.taskRowInteractive} ${
-                                selected ? styles.taskRowSel : ''
-                              }`}
-                              onClick={() => setActiveCanvas(`cron:${job.id}`)}
-                              onKeyDown={e => {
-                                if (e.key === 'Enter' || e.key === ' ') {
-                                  e.preventDefault()
-                                  setActiveCanvas(`cron:${job.id}`)
-                                }
-                              }}
-                            >
-                              <div className={styles.rowTop}>
-                                <span className={styles.rowTitle} title={job.name}>
-                                  {job.name}
-                                </span>
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={job.enabled}
-                                  aria-label={`切换定时任务 ${job.name}`}
-                                  className={`${styles.tog} ${job.enabled ? styles.togOn : ''}`}
-                                  disabled={hostOffline || props.busyAction}
-                                  onClick={e => {
-                                    e.stopPropagation()
-                                    void props.onToggleCron(job.id, !job.enabled)
-                                  }}
-                                />
-                              </div>
-                              <div className={styles.rowMeta}>
-                                <span className={styles.pill}>
-                                  {job.scope.kind === 'project'
-                                    ? basename(job.scope.projectPath)
-                                    : '设备'}
-                                </span>
-                                <span className={styles.branchTag}>{triggerText}</span>
-                                <span className={styles.pill}>
-                                  {job.action.mode === 'task'
-                                    ? '直接执行'
-                                    : job.action.mode === 'proposal'
-                                      ? '提案先行'
-                                      : '仅汇报'}
-                                </span>
-                                {activeCount > 0 ? (
-                                  <span className={`${styles.pill} ${styles.pillRun}`}>
-                                    {activeCount} 个未归档任务
-                                  </span>
-                                ) : null}
-                              </div>
-                              <div
-                                className={styles.rowActs}
-                                style={{ justifyContent: 'space-between' }}
-                              >
-                                <span className={styles.cardHint}>
-                                  {job.lastStatus !== undefined
-                                    ? `上次：${job.lastStatus}`
-                                    : '尚未运行'}
-                                </span>
-                                <button
-                                  type="button"
-                                  className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-                                  disabled={hostOffline || props.busyAction}
-                                  onClick={e => {
-                                    e.stopPropagation()
-                                    void props.onRunCronNow(job.id)
-                                  }}
-                                >
-                                  立即运行
-                                </button>
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )}
-                  </div>
-                  {props.onUpsertFlow !== undefined ? (
-                    <FlowPanel
-                      hostDeviceId={bot.hostDeviceId}
-                      flows={props.flows ?? []}
-                      recentRuns={props.flowRuns ?? []}
-                      disabled={hostOffline || props.busyAction}
-                      onUpsertFlow={props.onUpsertFlow}
-                      onToggleFlow={props.onToggleFlow ?? (async () => false)}
-                      onDeleteFlow={props.onDeleteFlow ?? (async () => false)}
-                      onRunFlowNow={props.onRunFlowNow ?? (async () => false)}
-                      {...(props.onReviewSessionNow !== undefined
-                        ? { onReviewSessionNow: props.onReviewSessionNow }
-                        : {})}
-                      {...(props.reviewSuggestions !== undefined
-                        ? { reviewSuggestions: props.reviewSuggestions }
-                        : {})}
-                      currentMemory={props.memoryDraft}
-                      {...(props.onResolveReviewSuggestion !== undefined
-                        ? { onResolveSuggestion: props.onResolveReviewSuggestion }
-                        : {})}
-                      onApplyMemoryAddition={addition =>
-                        props.onSaveMemory(
-                          props.memoryDraft.trim().length > 0
-                            ? `${props.memoryDraft.trimEnd()}\n${addition}\n`
-                            : `${addition}\n`,
-                        )
-                      }
-                    />
-                  ) : null}
+                <div className={styles.sideScroll} data-testid="bot-flow-tab-scroll">
+                  <FlowPanel
+                    hostDeviceId={bot.hostDeviceId}
+                    managedProjects={hostManagedProjects}
+                    flows={unifiedFlows}
+                    recentRuns={props.flowRuns ?? []}
+                    disabled={hostOffline || props.busyAction}
+                    onUpsertFlow={props.onUpsertFlow ?? (async () => false)}
+                    onToggleFlow={
+                      props.onToggleFlow ??
+                      ((flowId, enabled) =>
+                        props.onToggleCron(flowId.replace(/^cron_/, ''), enabled))
+                    }
+                    onDeleteFlow={
+                      props.onDeleteFlow ??
+                      (flowId => props.onDeleteCron(flowId.replace(/^cron_/, '')))
+                    }
+                    onRunFlowNow={
+                      props.onRunFlowNow ??
+                      (flowId => props.onRunCronNow(flowId.replace(/^cron_/, '')))
+                    }
+                  />
+                  <TaskTriggerPanelCard
+                    triggers={triggers}
+                    taskTitles={triggerTaskTitles}
+                    disabled={hostOffline || props.busyAction}
+                    testId="bot-triggers-card"
+                    {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
+                    onOpenTask={handleOpenTaskById}
+                  />
                 </div>
               </>
             ) : null}
@@ -429,7 +316,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             {sideTab === 'scope' ? (
               <>
                 <div className={styles.sideHead}>
-                  <span>领地与记忆</span>
+                  <span>领地与宿主</span>
                 </div>
                 <div className={styles.sideScroll} data-testid="bot-scope-panel">
                   <div className={styles.card}>
@@ -473,7 +360,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
 
                   <div className={styles.card}>
                     <div className={styles.cardHead}>
-                      <span>场景长期记忆 (memory.md)</span>
+                      <span>上下文管理</span>
                       <button
                         type="button"
                         className={`${styles.btn} ${styles.btnXs}`}
@@ -482,35 +369,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                       >
                         压缩上下文
                       </button>
-                    </div>
-                    <div className={styles.emptyCard} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                      <textarea
-                        value={props.memoryDraft}
-                        onChange={e => props.onMemoryDraftChange(e.target.value)}
-                        disabled={hostOffline}
-                        rows={10}
-                        placeholder="记录本场景的运维规范、架构约束与排障经验…"
-                        style={{
-                          width: '100%',
-                          resize: 'vertical',
-                          fontFamily: 'var(--mono, monospace)',
-                          fontSize: 12,
-                          padding: 8,
-                          borderRadius: 6,
-                          border: '1px solid var(--line)',
-                          background: 'var(--panel)',
-                          color: 'var(--text)',
-                        }}
-                      />
-                      <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                        <Button
-                          disabled={hostOffline || props.busyAction}
-                          onClick={() => void props.onSaveMemory(props.memoryDraft)}
-                          data-testid="bot-save-memory-btn"
-                        >
-                          保存记忆
-                        </Button>
-                      </div>
                     </div>
                   </div>
                 </div>
@@ -534,112 +392,24 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         data-testid="bot-right-canvas"
         aria-label="Scenario 扩展展示区"
       >
-        {activeCanvas !== null ? (
-          <div className={styles.tabsBar} data-testid="bot-canvas-nav-bar">
-            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text)' }}>
-              {activeCanvas === 'crons'
-                ? `定时任务配置 · ${bot.name}`
-                : (() => {
-                    const id = activeCanvas.slice('cron:'.length)
-                    const found = props.crons.find(j => j.id === id)
-                    return found ? `定时任务 · ${found.name}` : '定时任务详情'
-                  })()}
-            </span>
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnXs} ${styles.btnGhost}`}
-              style={{ marginLeft: 'auto' }}
-              aria-label="关闭当前视图"
-              onClick={() => setActiveCanvas(null)}
-            >
-              ×
-            </button>
-          </div>
-        ) : (
-          <div className={styles.tabsBar} aria-hidden="true" />
-        )}
+        <div className={styles.tabsBar} aria-hidden="true" />
         <div className={styles.canvasBody}>
-          {activeCanvas === 'crons' ? (
-            <div className={styles.docShell} data-testid="bot-canvas-crons">
-              <div className={styles.docHead}>
-                <div>
-                  <h2 className={styles.docTitle}>定时任务配置 · {bot.name}</h2>
-                  <div className={styles.docSub}>
-                    <span>
-                      管理归属本 Bot 的定时/事件触发任务；触发产生的任务、提案与汇报均自动归属本 Bot 会话
-                    </span>
-                  </div>
-                </div>
-              </div>
-              <CronPanel
-                scope={{ kind: 'device' }}
-                managedProjects={hostManagedProjects}
-                jobs={props.crons}
-                recentRuns={props.recentRuns}
-                disabled={hostOffline || props.busyAction}
-                onUpsert={props.onUpsertCron}
-                onToggle={props.onToggleCron}
-                onDelete={props.onDeleteCron}
-                onRunNow={props.onRunCronNow}
-                onInspect={jobId => setActiveCanvas(`cron:${jobId}`)}
-              />
-            </div>
-          ) : activeCanvas !== null && activeCanvas.startsWith('cron:') ? (
-            (() => {
-              const jobId = activeCanvas.slice('cron:'.length)
-              const job = props.crons.find(j => j.id === jobId)
-              if (job === undefined) {
-                return (
-                  <div className={styles.docShell}>
-                    <div className={styles.emptyCard}>该定时任务已不存在或已被删除。</div>
-                  </div>
-                )
-              }
-              return (
-                <HostCronDetailView
-                  job={job}
-                  tasks={subtasks.tasks}
-                  confirmations={subtasks.confirmations}
-                  proposals={proposals}
-                  recentRuns={props.recentRuns}
-                  disabled={hostOffline || props.busyAction}
-                  onToggle={props.onToggleCron}
-                  onRunNow={props.onRunCronNow}
-                  onManageCrons={() => setActiveCanvas('crons')}
-                  onPreviewTask={handleOpenTaskById}
-                  onEnterTask={props.onEnterTask}
-                  onInspectProposal={id => {
-                    if (props.onInspectProposal !== undefined) {
-                      props.onInspectProposal(id)
-                    } else {
-                      props.onSideTabChange('tasks')
-                    }
-                  }}
-                  {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
-                />
-              )
-            })()
-          ) : (
-            <BotRightCanvasOverview
-              bot={bot} allBots={allBots} devices={devices} scopedProjects={scopedProjects}
-              allProjects={projects}
-              taskCount={taskCount} attentionCount={attentionCount}
-              enabledCronsCount={enabledCronsCount} flowCount={flowCount}
-              canWrite={props.canWrite ?? true}
-              {...(props.onboarding !== undefined ? { onboarding: props.onboarding } : {})}
-              {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
-              onOpenCrons={() => setActiveCanvas('crons')}
-              onOpenScope={() => { props.onSideTabChange('scope'); if (treeCollapsed) props.onShowTree() }}
-              {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
-              {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
-              {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
-              {...(props.reviewSuggestions !== undefined ? { reviewSuggestions: props.reviewSuggestions } : {})}
-              memoryDraft={props.memoryDraft}
-              {...(props.onResolveReviewSuggestion !== undefined ? { onResolveReviewSuggestion: props.onResolveReviewSuggestion } : {})}
-              {...(props.onboardingDismissed !== undefined ? { onboardingDismissed: props.onboardingDismissed } : {})}
-              {...(props.onReopenOnboarding !== undefined ? { onReopenOnboarding: props.onReopenOnboarding } : {})}
-            />
-          )}
+          <BotRightCanvasOverview
+            bot={bot} allBots={allBots} devices={devices} scopedProjects={scopedProjects}
+            allProjects={projects}
+            taskCount={taskCount} attentionCount={attentionCount}
+            enabledCronsCount={enabledFlowsCount} flowCount={flowCount}
+            canWrite={props.canWrite ?? true}
+            {...(props.onboarding !== undefined ? { onboarding: props.onboarding } : {})}
+            {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
+            onOpenCrons={() => { props.onSideTabChange('flow'); if (treeCollapsed) props.onShowTree() }}
+            onOpenScope={() => { props.onSideTabChange('scope'); if (treeCollapsed) props.onShowTree() }}
+            {...(props.onCreateBot !== undefined ? { onCreateBot: props.onCreateBot } : {})}
+            {...(props.onOpenSettings !== undefined ? { onOpenSettings: props.onOpenSettings } : {})}
+            {...(props.onEditBot !== undefined ? { onEditBot: props.onEditBot } : {})}
+            {...(props.onboardingDismissed !== undefined ? { onboardingDismissed: props.onboardingDismissed } : {})}
+            {...(props.onReopenOnboarding !== undefined ? { onReopenOnboarding: props.onReopenOnboarding } : {})}
+          />
         </div>
       </main>
     </div>
