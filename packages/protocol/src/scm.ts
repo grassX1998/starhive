@@ -7,7 +7,7 @@ import {
   timestampSchema,
 } from './common.js'
 import { markStrictResponseSchema } from './opChannel.js'
-import { chatIdSchema, type ChatSummary } from './chatSchemas/primitives.js'
+import { chatIdSchema } from './chatSchemas/primitives.js'
 import { projectVcsKindSchema, taskWorkspaceModeSchema } from './taskWorkspacePrimitives.js'
 import {
   GIT_REMOTE_TRANSPORTS,
@@ -450,11 +450,4 @@ const SCM_V1_ONLY_OP_SET: ReadonlySet<string> = new Set(SCM_V1_ONLY_OPS)
 
 export function isScmV1OnlyOp(op: string): boolean {
   return SCM_V1_ONLY_OP_SET.has(op)
-}
-
-/** 未协商 scm.v1 的对端剥离 ChatSummary.remoteStatus。 */
-export function projectChatSummaryWithoutScm(summary: ChatSummary): ChatSummary {
-  if (summary.remoteStatus === undefined) return summary
-  const { remoteStatus: _remoteStatus, ...rest } = summary
-  return rest
 }

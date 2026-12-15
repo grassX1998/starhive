@@ -285,7 +285,7 @@ describe('L3/L4/L5 actionGuard: step downgrade, exfil blocking, memory poisoning
   })
 })
 
-describe('End-to-end UnifiedFlowEngine anti-injection defense & botFlowTools taint gate', () => {
+describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools taint gate', () => {
   it('downgrades tainted worktree_task to readonly_scout, blocks append_memory, stages drafts, and enforces high-risk Draft PR for T0', async () => {
     const root = makeTempRoot()
     const store = new ScenarioFlowStore({

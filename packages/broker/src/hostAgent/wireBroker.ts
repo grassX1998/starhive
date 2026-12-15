@@ -1,16 +1,11 @@
 import {
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
-  projectHostAgentEventWithoutProjectVcsV1,
-  projectHostAgentEventWithoutRemoteV1,
-  projectHostAgentEventWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
   type HostAgentScope,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 
 import type { AgentConfigManager } from '../agentConfig/index.js'
@@ -61,6 +56,7 @@ export interface CreateBrokerHostAgentInput {
   /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
   onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
   onIdleReview?: () => void | Promise<void>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   logger: Logger
 }
 
@@ -117,16 +113,9 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       const eventGated =
         (body.event.type === 'queue' && !hasHostAgentQueueV1(negotiated)) ||
         (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(negotiated))
-      let projected = hasHostAgentV2(negotiated) ? body : projectHostAgentEventWithoutV2(body)
-      if (!hasHostAgentProjectVcsV1(negotiated)) {
-        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
-      }
-      if (!hasHostAgentRemoteV1(negotiated)) {
-        projected = projectHostAgentEventWithoutRemoteV1(projected)
-      }
       const hubSent =
         hasHostAgentV1(negotiated) && !eventGated
-          ? input.sendEvent('hostAgent.event', projected)
+          ? input.sendEvent('hostAgent.event', body)
           : false
       const peerSent = input.onFanoutHostAgentEvent?.(body) ?? false
       return hubSent || peerSent
@@ -147,6 +136,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
       void cronRef?.triggerByEvent(event, scope)
     },
     ...(input.onIdleReview !== undefined ? { onIdleReview: input.onIdleReview } : {}),
+    ...(input.upsertFlow !== undefined ? { upsertFlow: input.upsertFlow } : {}),
     logger: input.logger,
   })
 

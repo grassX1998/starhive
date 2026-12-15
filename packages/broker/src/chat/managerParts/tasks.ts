@@ -480,7 +480,7 @@ export function createTaskOpHandlers(
             ctx.runtimes.delete(createdChatId)
           }
           await removeChatFiles(root, createdChatId).catch(() => undefined)
-          createdChatId = null
+          listSummaryCache.delete(createdChatId); notifyChatsChanged(); createdChatId = null
         }
         if (createdWorktree !== null && git !== undefined) {
           await git

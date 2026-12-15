@@ -1,25 +1,9 @@
 import {
-  summarizeBotBoardCounts,
-  type BrokerEvtBody,
-  type ChatAttachment,
-  type ChatSummaryChangeTracker,
-  type CronJob,
-  type HostAgentCompressResponse,
-  type HostAgentConfigureResponse,
-  type HostAgentModelSelection,
-  type HostAgentProposalApproveResponse,
-  type HostAgentProposalRejectResponse,
-  type HostAgentReplyContext,
-  type HostAgentScope,
-  type HostAgentStateBoard,
-  type HostAgentStreamEvent,
-  type HostAgentSummary,
-  type HostAgentTurnState,
-  type HostProposal,
-  type TaskRemoteStatus,
+  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlowUpsertInput, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import type { ScmManager } from '../scm/manager.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
@@ -75,6 +59,7 @@ export interface ManagerHelperDeps {
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
   getProxyEnv?: () => Promise<Record<string, string>>
+  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   getScm?: () => ScmManager | null | undefined
   executeStagingDraft?: StagingDraftExecutorFn
   fetchImpl?: HostLlmFetch
@@ -239,12 +224,21 @@ export async function approveDeviceProposal(
       nowIso,
     })
 
-  if (reserved.applyAction === 'append_memory' || isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)) {
+  if (
+    reserved.applyAction === 'append_memory' ||
+    reserved.applyAction === 'upsert_flow' ||
+    isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)
+  ) {
     const nowIso = deps.now().toISOString()
     try {
       if (reserved.applyAction === 'append_memory') {
         const heading = `### [${reserved.category}] ${reserved.title}`
         deps.store.appendScopedMemoryBlock(reserved.scope, heading, reserved.proposedPlan.trim() || reserved.summary.trim(), input.userNote)
+      } else if (reserved.applyAction === 'upsert_flow') {
+        if (reserved.draftFlow === undefined || deps.upsertFlow === undefined) {
+          throw new Error(`提案 ${reserved.id} 缺少 Flow 草案或当前节点未启用 Scenario Flow 服务`)
+        }
+        await deps.upsertFlow(reserved.targetBotId, reserved.draftFlow)
       } else {
         await runDrafts(reserved, nowIso)
       }
@@ -255,10 +249,12 @@ export async function approveDeviceProposal(
     const updated = await deps.runWithProposalLock(async () => deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote))
     if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
     const finalProposal = reserved.applyAction === 'append_memory' ? await runDrafts(updated, nowIso) : updated
-    if (reserved.applyAction === 'append_memory') {
+    if (reserved.applyAction === 'append_memory' || reserved.applyAction === 'upsert_flow') {
       deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
         at: nowIso, kind: 'proposal', refId: finalProposal.id,
-        line: `已采纳提案「${finalProposal.title}」并安全写入 memory.md`,
+        line: reserved.applyAction === 'upsert_flow'
+          ? `已采纳提案「${finalProposal.title}」并自动创建 Scenario Flow「${reserved.draftFlow?.name ?? ''}」`
+          : `已采纳提案「${finalProposal.title}」并安全写入 memory.md`,
         ...(finalProposal.scope.kind === 'project' ? { projectPath: finalProposal.scope.projectPath } : {}),
       })
     }
@@ -340,6 +336,7 @@ export async function processDeviceEventBatch(
   > & {
     ensureMeta: () => HostAgentMetaRecord
     addPendingSeq: (hostId: string, seq: number) => void
+    logger?: Logger
     runEventTurn: (input: {
       payloadText: string
       currentSeq: number
@@ -350,6 +347,13 @@ export async function processDeviceEventBatch(
   suppressedOnly = false,
 ): Promise<void> {
   const meta = deps.ensureMeta()
+  if (
+    batch.events.some(
+      ev => ev.source === 'task.error' && ev.deviceId === undefined && ev.chatId !== undefined,
+    )
+  ) {
+    deps.taskBridge.invalidateStateBoardCache()
+  }
   const fetchBoard = (): Promise<HostAgentStateBoard> =>
     deps.buildStateBoard
       ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
@@ -358,19 +362,35 @@ export async function processDeviceEventBatch(
 
   let effectiveEvents = batch.events
   if (!suppressedOnly && !batch.circuitBrokenOnly) {
-    const gate = await evaluateEventBatchAttentionGate(batch.events, board, async ev => {
-      if (ev.chatId === undefined) return { archived: false }
-      const res = await deps.taskBridge.archiveTask(ev.chatId, DEVICE_HOST_SCOPE, false, 'event')
-      if (!res.ok) return { archived: false }
-      const at = deps.now().toISOString()
-      deps.confirmations.resolve(ev.chatId, at)
-      const label = `任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
-      deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-        at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
-        ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
-      })
-      return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
-    })
+    const gate = await evaluateEventBatchAttentionGate(
+      batch.events,
+      board,
+      async ev => {
+        if (ev.chatId === undefined) return { archived: false }
+        const res = await deps.taskBridge.archiveTask(ev.chatId, DEVICE_HOST_SCOPE, false, 'event')
+        if (!res.ok) return { archived: false }
+        const at = deps.now().toISOString()
+        deps.confirmations.resolve(ev.chatId, at)
+        const label = `任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+          at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
+          ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
+        })
+        return { archived: true, summary: `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree` }
+      },
+      {
+        isLocalTaskActive: async chatId =>
+          (await deps.taskBridge.resolveTaskRef(chatId, { activeOnly: true })) !== null,
+        onSuppressed: (ev, reason) => {
+          if (ev.source === 'task.error') {
+            deps.logger?.info('hostAgent.orphan_task_error_suppressed', {
+              chatId: ev.chatId,
+              reason,
+            })
+          }
+        },
+      },
+    )
     if (gate.autoArchivedSummaries.length > 0) board = await fetchBoard()
     if (gate.wakeEvents.length === 0) {
       if (gate.autoArchivedSummaries.length > 0) {

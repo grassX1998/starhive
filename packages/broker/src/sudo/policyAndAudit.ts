@@ -4,11 +4,12 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 
 import {
   sudoAuditEntrySchema,
@@ -101,6 +102,94 @@ export function redactSudoText(input: string): string {
 export interface PolicyEvaluation {
   allowed: boolean
   reason?: string
+}
+
+const TRUSTED_SYSTEM_BIN_DIRS = [
+  '/usr/local/sbin',
+  '/usr/local/bin',
+  '/usr/sbin',
+  '/usr/bin',
+  '/sbin',
+  '/bin',
+] as const
+
+/** 系统二进制符号链接允许解析到的受信任系统目录（如 Ubuntu uutils `/usr/lib/cargo/bin/coreutils/*`、`/usr/libexec/*`）。 */
+const TRUSTED_SYSTEM_REALPATH_DIRS = [
+  ...TRUSTED_SYSTEM_BIN_DIRS,
+  '/usr/lib',
+  '/usr/libexec',
+  '/lib',
+] as const
+
+function hasPathSeparator(value: string): boolean {
+  return value.includes('/') || value.includes('\\')
+}
+
+function matchTrustedDir(filePath: string, dirs: readonly string[]): string | null {
+  const norm = resolve(filePath)
+  for (const dir of dirs) {
+    if (norm.startsWith(`${dir}/`)) return dir
+  }
+  return null
+}
+
+function isNonUserWritablePath(targetPath: string, requireRegularFile: boolean): boolean {
+  try {
+    const st = statSync(targetPath)
+    if (requireRegularFile && !st.isFile()) return false
+    if (!requireRegularFile && !st.isDirectory()) return false
+    // 必须归属 root（uid=0），且禁止 group/other 写权限，防止非特权用户篡改可执行文件或其父目录。
+    if (st.uid !== 0) return false
+    if ((st.mode & 0o022) !== 0) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+function areAncestorsNonUserWritable(filePath: string, rootDir: string): boolean {
+  let cur = dirname(resolve(filePath))
+  while (true) {
+    if (!isNonUserWritablePath(cur, false)) return false
+    if (cur === rootDir) return true
+    const parent = dirname(cur)
+    if (parent === cur) return false
+    cur = parent
+  }
+}
+
+function isTrustedAbsoluteExecutable(bin: string, allowedItem: string): boolean {
+  if (!isAbsolute(bin) || !isAbsolute(allowedItem)) return false
+  if (matchTrustedDir(bin, TRUSTED_SYSTEM_BIN_DIRS) === null) return false
+  let realBin: string
+  let realItem: string
+  try {
+    realBin = realpathSync(bin)
+    realItem = realpathSync(allowedItem)
+  } catch {
+    return false
+  }
+  if (realBin !== realItem) return false
+  const realRoot = matchTrustedDir(realBin, TRUSTED_SYSTEM_REALPATH_DIRS)
+  if (realRoot === null) return false
+  if (!isNonUserWritablePath(realBin, true)) return false
+  if (!areAncestorsNonUserWritable(realBin, realRoot)) return false
+  if (!isNonUserWritablePath(dirname(resolve(bin)), false)) return false
+  return true
+}
+
+function matchesAllowedCommand(bin: string, allowed: readonly string[]): boolean {
+  if (bin.length === 0) return false
+  for (const item of allowed) {
+    if (!hasPathSeparator(item)) {
+      // 白名单项为裸命令名时，强制要求 bin 不含路径分隔符且严格相等，阻断 /tmp/evil/<cmd> 等 basename 绕过。
+      if (!hasPathSeparator(bin) && bin === item) return true
+      continue
+    }
+    // 白名单项为绝对路径时，对 bin 执行 realpath 校验并限制位于受信任系统目录且非用户可写。
+    if (isTrustedAbsoluteExecutable(bin, item)) return true
+  }
+  return false
 }
 
 function matchesPattern(text: string, pattern: string): boolean {
@@ -289,8 +378,7 @@ export function evaluateSudoPolicy(
       }
     }
     const bin = req.argv[0] ?? ''
-    const base = basename(bin)
-    const permitted = allowed.some(item => item === bin || item === base)
+    const permitted = matchesAllowedCommand(bin, allowed)
     if (!permitted) {
       return {
         allowed: false,

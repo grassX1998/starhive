@@ -17,7 +17,6 @@ export interface HostAgentHeaderProps {
   isRunning: boolean
   ready: boolean
   unsupported: boolean
-  actionDisabled: boolean
   menuOpen: boolean
   onToggleMenu: () => void
   onCloseMenu: () => void
@@ -26,21 +25,13 @@ export interface HostAgentHeaderProps {
   cronsCount?: number
   memoryConfigured: boolean
   proposalsCount: number
-  estimatedTokens: number
-  hardBudgetTokens: number
   clusterDevices?: readonly HostAgentDeviceOverview[]
   onOpenCrons?: () => void
   onOpenMemory: () => void
   onOpenProposals: () => void
-  onCompress: () => void
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`
-  return String(tokens)
-}
-
-/** Host Agent 顶部标题栏与治理快捷菜单（定时任务 / 长期记忆 / 全部提案 / 上下文压缩）。 */
+/** Host Agent 顶部标题栏与治理快捷菜单（定时任务 / 长期记忆 / 全部提案）。 */
 export function HostAgentHeader({
   variant,
   title,
@@ -51,7 +42,6 @@ export function HostAgentHeader({
   isRunning,
   ready,
   unsupported,
-  actionDisabled,
   menuOpen,
   onToggleMenu,
   onCloseMenu,
@@ -60,13 +50,10 @@ export function HostAgentHeader({
   cronsCount,
   memoryConfigured,
   proposalsCount,
-  estimatedTokens,
-  hardBudgetTokens,
   clusterDevices,
   onOpenCrons,
   onOpenMemory,
   onOpenProposals,
-  onCompress,
 }: HostAgentHeaderProps): ReactNode {
   const online = device?.status === 'online'
   const folderReason =
@@ -208,22 +195,6 @@ export function HostAgentHeader({
                 <span className={styles.popoverMeta}>{proposalsCount}</span>
               </button>
             ) : null}
-            <div className={styles.popoverDivider} />
-            <button
-              type="button"
-              role="menuitem"
-              className={styles.popoverItem}
-              disabled={actionDisabled || isRunning}
-              onClick={() => {
-                onCloseMenu()
-                onCompress()
-              }}
-            >
-              <span>压缩上下文</span>
-              <span className={styles.popoverMeta}>
-                {formatCompactTokens(estimatedTokens)} / {formatCompactTokens(hardBudgetTokens)}
-              </span>
-            </button>
             {deviceOps !== undefined &&
             (deviceOps.onNewSession !== undefined || deviceOps.onRunCommand !== undefined) ? (
               <>

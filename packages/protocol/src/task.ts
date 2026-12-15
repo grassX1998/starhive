@@ -11,7 +11,6 @@ import {
   chatIdSchema,
   chatModeSchema,
   validateChatEngineMode,
-  type ChatSummary,
 } from './chatSchemas/primitives.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
@@ -295,44 +294,4 @@ export function isTasksV1DiffBaseBody(body: unknown): boolean {
   if (typeof body !== 'object' || body === null) return false
   const record = body as Record<string, unknown>
   return record.ref === 'MERGE_BASE' || 'baseRef' in record
-}
-
-/** 未协商 tasks.v1 的对端（但已协商 chat.v3）剥离 ChatSummary 的 Task/SCM 扩展字段。 */
-export function projectChatSummaryWithoutTasks(summary: ChatSummary): ChatSummary {
-  if (
-    summary.kind === undefined &&
-    summary.projectPath === undefined &&
-    summary.worktree === undefined &&
-    summary.workspace === undefined &&
-    summary.archiveReason === undefined &&
-    summary.remoteStatus === undefined &&
-    summary.parentTask === undefined &&
-    summary.subtasks === undefined
-  ) {
-    return summary
-  }
-  const {
-    kind: _kind,
-    projectPath: _projectPath,
-    worktree: _worktree,
-    workspace: _workspace,
-    archiveReason: _archiveReason,
-    remoteStatus: _remoteStatus,
-    parentTask: _parentTask,
-    subtasks: _subtasks,
-    ...rest
-  } = summary
-  return rest
-}
-
-/** 已协商 tasks.v1 但未协商 tasks.v2 的对端：剥离 workspace 并将 completed 归档原因投影为 merged。 */
-export function projectChatSummaryWithoutTasksV2(summary: ChatSummary): ChatSummary {
-  if (summary.workspace === undefined && summary.archiveReason !== 'completed') {
-    return summary
-  }
-  const { workspace: _workspace, ...rest } = summary
-  if (rest.archiveReason === 'completed') {
-    return { ...rest, archiveReason: 'merged' }
-  }
-  return rest
 }

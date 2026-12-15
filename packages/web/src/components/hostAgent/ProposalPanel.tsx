@@ -157,7 +157,11 @@ function ProposalCardItem(props: {
           >
             {draftState.selectedIds.size > 0
               ? `确认派发并写回（${draftState.selectedIds.size}）`
-              : '确认派发执行'}
+              : prop.applyAction === 'append_memory'
+                ? '一键采纳到记忆'
+                : prop.applyAction === 'upsert_flow'
+                  ? '一键创建流程'
+                  : '确认派发执行'}
           </button>
           <button
             type="button"
