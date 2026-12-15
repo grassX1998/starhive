@@ -6,7 +6,7 @@ import { isSecretEnvName } from '../chat/adapters/shared/redactor.js'
 
 export const MAX_DIGEST_BYTES = 1536
 
-const ALLOWED_CHAT_FILES = new Set(['meta.json', 'events.jsonl', 'snapshot.json'])
+const ALLOWED_CHAT_FILES = new Set(['meta.json', 'events.jsonl', 'snapshot.json', 'remote-status.json'])
 const ALLOWED_HOST_AGENT_FILES = new Set([
   'meta.json',
   'transcript.jsonl',

@@ -159,7 +159,8 @@ export function buildScoutPrompt(input: {
       `## SessionReviewer 归因与输出约束\n` +
         `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
         `2. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\`）与 \`applyAction\`（代码改造选 \`dispatch_task\`，规则/偏好沉淀选 \`append_memory\`）。\n` +
-        `3. 每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
+        `3. 每条提案的 \`fingerprint\` 必须采用稳定三段式格式 \`<category>:<signalKind>:<targetKey>\`（例如 \`dcp_memory:dcp_llm_fallback:device-self\`），严禁包含动态 \`seq\`、时间戳或具体次数，确保 \`ProposalStore\` 去重与永久忽略稳定生效。\n` +
+        `4. 每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
     )
   }
   if (dismissed.length > 0) {
@@ -460,17 +461,81 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   }
 }
 
+const DYNAMIC_FP_NOISE_RE =
+  /(?<=^|[:/_\-\s])(?:seq[-_]?\d+(?:[-_]\d+)?|\d{4}-\d{2}-\d{2}(?:[tT]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?[zZ]?)?|\d{10,13}|\d+(?:x|times|次)|count[-_]?\d+)(?=$|[:/_\-\s])/gi
+
+function stripDynamicFingerprintNoise(raw: string): string {
+  return raw.replace(DYNAMIC_FP_NOISE_RE, ' ')
+}
+
+function slugifyFingerprintSegment(raw: string, allowPathChars = false): string {
+  const cleaned = raw.trim().toLowerCase()
+  const pattern = allowPathChars ? /[^a-z0-9\u4e00-\u9fa5._/-]+/g : /[^a-z0-9\u4e00-\u9fa5_-]+/g
+  return cleaned
+    .replace(pattern, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_./]+|[-_./]+$/g, '')
+    .slice(0, 64)
+}
+
+/**
+ * 规范化提案稳定指纹为 `<category>:<signalKind>:<targetKey>`：
+ * 剥离动态 `seq`、时间戳与具体次数噪声，保证 `ProposalStore` 去重与永久忽略稳定生效。
+ */
+export function normalizeStableFingerprint(input: {
+  fingerprint?: string
+  category: string
+  title: string
+  affectedFiles?: readonly string[]
+}): string {
+  const catSlug = slugifyFingerprintSegment(stripDynamicFingerprintNoise(input.category)) || 'general'
+  const rawParts = stripDynamicFingerprintNoise(input.fingerprint ?? '')
+    .split(':')
+    .map((seg, idx) => slugifyFingerprintSegment(seg, idx >= 2))
+    .filter(seg => seg.length > 0)
+
+  if (rawParts.length >= 3) {
+    const categoryPart = rawParts[0]!
+    const signalPart = rawParts[1]!
+    const targetPart = rawParts.slice(2).join('-').slice(0, 64) || 'global'
+    return `${categoryPart}:${signalPart}:${targetPart}`
+  }
+
+  const fallbackTarget =
+    (input.affectedFiles?.[0] !== undefined
+      ? slugifyFingerprintSegment(stripDynamicFingerprintNoise(input.affectedFiles[0]), true)
+      : '') || 'global'
+
+  if (rawParts.length === 2) {
+    const first = rawParts[0]!
+    const second = rawParts[1]!
+    return first === catSlug
+      ? `${catSlug}:${second}:${fallbackTarget}`
+      : `${catSlug}:${first}:${second}`
+  }
+
+  const signalSlug =
+    rawParts[0] || slugifyFingerprintSegment(stripDynamicFingerprintNoise(input.title)) || 'signal'
+  return `${catSlug}:${signalSlug}:${fallbackTarget}`
+}
+
 export function toCreateProposalInput(
   job: CronJob,
   scoutChatId: string,
   parsed: ParsedScoutProposal,
 ): CreateProposalInput {
+  const fingerprint = normalizeStableFingerprint({
+    fingerprint: parsed.fingerprint,
+    category: parsed.category,
+    title: parsed.title,
+    affectedFiles: parsed.affectedFiles,
+  })
   return {
     scope: job.scope,
     title: parsed.title,
     category: parsed.category,
     severity: parsed.severity,
-    fingerprint: parsed.fingerprint,
+    fingerprint,
     summary: parsed.summary,
     context: parsed.context,
     proposedPlan: parsed.proposedPlan,
