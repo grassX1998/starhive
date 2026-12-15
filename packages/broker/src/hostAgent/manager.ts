@@ -37,7 +37,7 @@ import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type { HostBotCollaborationBridge } from './toolsShared.js'
+import type { HostBotCollaborationBridge, HostFlowToolsBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
@@ -81,7 +81,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions; onIdleReview?: () => void | Promise<void>
   /** 定时巡检任务（proposal / report_only）自动安全回收静置宽限期（默认 10 分钟）。 */
   cronAutoRecycleGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; getBotCollaboration?: () => HostBotCollaborationBridge | null; getFlowBridge?: () => HostFlowToolsBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
 }
 
 export class HostAgentManager {
@@ -527,7 +527,7 @@ export class HostAgentManager {
         approveProposal: input => this.approveProposal(input), rejectProposal: input => this.rejectProposal(input),
         configureAgent: input => this.configureAgent(input), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}),
       }, hooks),
-      triggers: createTriggerToolsBridge(this.triggers),
+      triggers: createTriggerToolsBridge(this.triggers), ...(o.getFlowBridge ? (() => { const fb = o.getFlowBridge!(); return fb !== null ? { flows: fb } : {} })() : {}),
     }
   }
 

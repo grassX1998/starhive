@@ -21,6 +21,7 @@ import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildBotCollaborationTools } from './toolsBots.js'
+import { buildFlowControlTools } from './toolsFlows.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { buildTriggerControlTools } from './toolsTriggers.js'
@@ -601,6 +602,7 @@ export function buildHostControlTools(
   }
 
   tools.push(...buildBotCollaborationTools(backend, options))
+  tools.push(...buildFlowControlTools(backend, options))
   tools.push(...buildTriggerControlTools(backend))
   tools.push(...buildMissionControlTools(backend))
   return tools

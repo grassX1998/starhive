@@ -26,7 +26,7 @@ import { scheduleDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from './manager.js'
 import type { SharedStateBoardCache } from './stateBoardCache.js'
 import { normalizeProjectPath } from './store.js'
-import type { HostBotCollaborationBridge } from './toolsShared.js'
+import type { HostBotCollaborationBridge, HostFlowToolsBridge } from './toolsShared.js'
 
 export interface CreateBrokerHostAgentInput {
   root: string
@@ -51,6 +51,7 @@ export interface CreateBrokerHostAgentInput {
   sharedBoardCache?: SharedStateBoardCache
   getProxyEnv?: () => Promise<Record<string, string>>
   getBotCollaboration?: () => HostBotCollaborationBridge | null
+  getFlowBridge?: () => HostFlowToolsBridge | null
   hostBotId?: string
   listActiveScenarioBotIds?: () => ReadonlySet<string>
   getMissionService?: () => MissionService | null
@@ -129,6 +130,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.sharedBoardCache !== undefined ? { sharedBoardCache: input.sharedBoardCache } : {}),
     ...(input.getProxyEnv !== undefined ? { getProxyEnv: input.getProxyEnv } : {}),
     ...(input.getBotCollaboration !== undefined ? { getBotCollaboration: input.getBotCollaboration } : {}),
+    ...(input.getFlowBridge !== undefined ? { getFlowBridge: input.getFlowBridge } : {}),
     ...(input.hostBotId !== undefined ? { hostBotId: input.hostBotId } : {}),
     ...(input.listActiveScenarioBotIds !== undefined ? { listActiveScenarioBotIds: input.listActiveScenarioBotIds } : {}),
     getCronBridge: () => cronRef,

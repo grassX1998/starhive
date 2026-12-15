@@ -625,7 +625,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
     ...(params.hostname !== undefined ? { hostname: params.hostname } : {}),
     ...(params.hostAgentRemote !== undefined ? { remote: { ...params.hostAgentRemote, isAuthorizedBotCaller: input => { const ws = params.getWorkspace?.() ?? null; return ws !== null && verifyAuthorizedBotLateralCaller({ workspace: ws, selfDeviceId: params.hostAgentRemote!.selfDeviceId, ...input }).allowed } } } : {}),
     ...(params.onFanoutHostAgentEvent !== undefined ? { onFanoutHostAgentEvent: params.onFanoutHostAgentEvent } : {}),
-    getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
+    getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null, getFlowBridge: () => botManagerRef?.getFlowBridgeForBot(hostBotIdForDevice(credentials.deviceId)) ?? null,
     hostBotId: hostBotIdForDevice(credentials.deviceId), listActiveScenarioBotIds: () => botManagerRef?.listActiveScenarioBotIds() ?? new Set<string>(),
     onIdleReview: () => botManagerRef?.runDeviceHostSessionReview().catch(err => logger.warn(`host idle sessionReview failed: ${String(err)}`)),
   })

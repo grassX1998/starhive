@@ -92,6 +92,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           getBotTags: () => registry.readTagsRecord(),
         },
         getBotCollaboration: () => manager.getCollaborationBridge(),
+        getFlowBridge: () => manager.getFlowBridgeForBot(bot.id),
         listActiveScenarioBotIds: () =>
           new Set(
             registry
@@ -307,9 +308,15 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     logger: input.logger,
   })
   manager.attachFlowRuntime(flowStore, flowEngine)
-  void flowStore.migrateLegacyCronJobs(input.selfDeviceId).catch(err => {
-    input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
-  })
+  const activeScenarioBotIds = registry
+    .listBots({ includeBuiltinHosts: false, includeArchived: false })
+    .filter(b => b.kind === 'scenario')
+    .map(b => b.id)
+  void flowStore
+    .migrateLegacyCronJobs(input.selfDeviceId, { otherActiveBotIds: activeScenarioBotIds })
+    .catch(err => {
+      input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
+    })
   flowEngine.start()
 
   const onboarding = new StarhiveOnboardingService({
