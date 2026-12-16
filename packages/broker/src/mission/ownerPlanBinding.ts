@@ -10,10 +10,19 @@ import {
   type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
-import { patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import {
+  patchChatMeta,
+  readChatMeta,
+  withChatMetaLock,
+  type ChatMeta,
+  type PendingMissionStartAuth,
+} from '../chat/log.js'
 import { markFindingAdopted } from '../chat/managerParts/taskGovernance.js'
 import { readMissionLedger } from '../chat/storage/missionStore.js'
 import { BrokerRequestError } from '../shared/errors.js'
+
+/** 一次性 Mission 启动授权令牌 TTL（10 分钟）。 */
+export const MISSION_START_AUTH_TTL_MS = 10 * 60_000
 
 /** 校验 ChatMeta 是否具备作为 Mission Owner Plan Task 的硬防线资格。 */
 export function assertEligibleOwnerPlanMeta(
@@ -26,8 +35,14 @@ export function assertEligibleOwnerPlanMeta(
   if (meta.archived === true || meta.closedAt !== undefined) {
     throw new BrokerRequestError('BAD_REQUEST', '已关闭或已归档的 Plan Task 禁止提议 Mission')
   }
-  if (meta.kind !== 'task' || meta.taskIntent !== 'plan' || meta.taskKind === 'orchestrator') {
+  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') {
     throw new BrokerRequestError('BAD_REQUEST', '仅 taskIntent === "plan" 的普通 Task 允许提议并绑定 Mission')
+  }
+  if (meta.taskIntent !== 'plan') {
+    throw new BrokerRequestError(
+      'BAD_REQUEST',
+      `当前任务意图为 ${meta.taskIntent ?? 'execute'}，仅 plan 意图（taskIntent === "plan"）的顶层 Task 可调用此工具`,
+    )
   }
   if (meta.parentTask !== undefined) {
     throw new BrokerRequestError('BAD_REQUEST', '跨项目 Subtask 禁止提议 Mission')
@@ -38,6 +53,63 @@ export function assertEligibleOwnerPlanMeta(
   if (meta.cronScout === true) {
     throw new BrokerRequestError('BAD_REQUEST', 'Cron Scout 巡检任务禁止提议 Mission')
   }
+}
+
+/** 为顶层 Plan Task 签发一次性 10 分钟 TTL 的 Mission 启动授权令牌（写入 ChatMeta）。 */
+export async function issueMissionStartAuthToken(options: {
+  brokerRoot: string
+  planChatId: string
+  now?: () => Date
+  issuedByBotId?: string
+}): Promise<PendingMissionStartAuth> {
+  const nowDate = (options.now ?? (() => new Date()))()
+  const nowIso = nowDate.toISOString()
+  const expiresAt = new Date(nowDate.getTime() + MISSION_START_AUTH_TTL_MS).toISOString()
+  const token: PendingMissionStartAuth = {
+    issuedAt: nowIso,
+    expiresAt,
+    ...(options.issuedByBotId !== undefined && options.issuedByBotId.trim().length > 0
+      ? { issuedByBotId: options.issuedByBotId.trim() }
+      : {}),
+  }
+  await withChatMetaLock(options.brokerRoot, options.planChatId, async () => {
+    const meta = await readChatMeta(options.brokerRoot, options.planChatId)
+    assertEligibleOwnerPlanMeta(meta, options.planChatId)
+    await patchChatMeta(options.brokerRoot, options.planChatId, {
+      pendingMissionStartAuth: token,
+      updatedAt: nowIso,
+    })
+  })
+  return token
+}
+
+/**
+ * 原子检查并消费 Plan Task 的一次性 Mission 启动授权令牌：
+ * - 若存在且未过期（`Date.parse(expiresAt) > now()`）：清除令牌并返回 `true`；
+ * - 若已过期：顺手清除过期标记并返回 `false`；
+ * - 若不存在：返回 `false`。
+ */
+export async function consumeMissionStartAuthToken(options: {
+  brokerRoot: string
+  planChatId: string
+  now?: () => Date
+}): Promise<boolean> {
+  const nowMs = (options.now ?? (() => new Date()))().getTime()
+  const nowIso = new Date(nowMs).toISOString()
+  return withChatMetaLock(options.brokerRoot, options.planChatId, async () => {
+    const meta = await readChatMeta(options.brokerRoot, options.planChatId)
+    const auth = meta?.pendingMissionStartAuth
+    if (auth === undefined) return false
+    const expiresAtMs = Date.parse(auth.expiresAt)
+    const valid = Number.isFinite(expiresAtMs) && expiresAtMs > nowMs
+    await patchChatMeta(
+      options.brokerRoot,
+      options.planChatId,
+      { updatedAt: nowIso },
+      { unset: ['pendingMissionStartAuth'] },
+    )
+    return valid
+  })
 }
 
 /** 校验单个 Plan Task 最多绑定 MAX_ACTIVE_MISSIONS_PER_PLAN (=1) 个活跃 Mission。 */

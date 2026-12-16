@@ -14,6 +14,7 @@ import {
   assertEligibleOwnerPlanMeta,
   assertNoActiveManagedMission,
   assertPlanMissionBudgetGuard,
+  consumeMissionStartAuthToken,
 } from '../mission/ownerPlanBinding.js'
 import type { MissionService } from '../mission/missionService.js'
 import { ChatOpError } from './errors.js'
@@ -37,17 +38,21 @@ function asOptionalNumber(value: unknown): number | undefined {
 }
 
 /**
- * Plan Task 提议多阶段 Mission 草案（强制 Draft-First，`phase: 'planning'`，绝不直接启动 Stage）：
+ * Plan Task 提议多阶段 Mission：
  * - 服务端硬防线：`meta.kind === 'task' && meta.taskIntent === 'plan' && !meta.parentTask && !meta.missionId && !meta.cronScout`；
- * - 严格继承项目白名单、Bot 领地校验与预算上限（`maxStages <= 32` / `maxChildTasks <= 12`）。
+ * - 严格继承项目白名单、Bot 领地校验与预算上限（`maxStages <= 32` / `maxChildTasks <= 12`）；
+ * - 若存在有效未过期的一次性授权令牌 `pendingMissionStartAuth`：原子消费令牌并创建后直接启动（`phase: 'running'`）；
+ * - 否则清理过期令牌并严格保持 Draft-First（`phase: 'planning'`）。
  */
 export async function handleProposeMission(
+  root: string,
   missionService: MissionService,
   parentChatId: string,
   parentMeta: ChatMeta,
   args: Record<string, unknown>,
 ): Promise<unknown> {
   assertEligibleOwnerPlanMeta(parentMeta, parentChatId)
+  await assertNoActiveManagedMission(root, parentMeta)
 
   const goal = asNonEmptyString(args.goal, 'goal')
   if (!Array.isArray(args.stages) || args.stages.length === 0) {
@@ -90,12 +95,19 @@ export async function handleProposeMission(
     ...(maxStageFailures !== undefined ? { maxStageFailures } : {}),
   })
 
+  const authorizedByUserToken = await consumeMissionStartAuthToken({
+    brokerRoot: root,
+    planChatId: parentChatId,
+    now: () => missionService.currentTime(),
+  })
+
   const created = await missionService.createMission({
     goal,
     stages,
     ownerPlanChatId: parentChatId,
-    autoStart: false,
-    humanConfirmed: false,
+    autoStart: authorizedByUserToken,
+    authorizedByUserToken,
+    humanConfirmed: authorizedByUserToken,
     ...(title !== undefined ? { title } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
@@ -109,15 +121,18 @@ export async function handleProposeMission(
       : {}),
   })
 
+  const autoStarted = created.ledger.phase === 'running'
   return {
     ok: true,
     missionChatId: created.chatId,
     phase: created.ledger.phase,
     stageCount: created.ledger.stages?.length ?? 0,
     progress: created.progress,
-    pendingUserApproval: true,
-    message:
-      'Mission 草案已创建（phase=planning），尚未启动任何阶段。请等待用户在界面审阅并批准启动。',
+    autoStarted,
+    pendingUserApproval: !autoStarted,
+    message: autoStarted
+      ? '已消费用户授权令牌，Mission 已创建并自动启动（phase=running）。'
+      : 'Mission 草案已创建（phase=planning），尚未启动任何阶段。请等待用户在界面审阅并批准启动。',
   }
 }
 
@@ -345,6 +360,7 @@ export function isPlanMissionIpcTool(tool: string): tool is PlanMissionIpcTool {
 }
 
 export async function handlePlanMissionTool(
+  root: string,
   tool: PlanMissionIpcTool,
   missionService: MissionService,
   parentChatId: string,
@@ -353,7 +369,7 @@ export async function handlePlanMissionTool(
 ): Promise<unknown> {
   switch (tool) {
     case 'propose_mission':
-      return handleProposeMission(missionService, parentChatId, parentMeta, args)
+      return handleProposeMission(root, missionService, parentChatId, parentMeta, args)
     case 'get_managed_mission':
       return handleGetManagedMission(missionService, parentChatId, parentMeta)
     case 'update_mission_stages':

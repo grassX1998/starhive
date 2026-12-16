@@ -4,8 +4,10 @@ import {
   listChatMetas,
   patchChatMeta,
   patchMissionLedger,
+  readMissionLedger,
   withChatMetaLock,
 } from '../log.js'
+import { releasePlanTaskMissionLock } from '../../mission/ownerPlanBinding.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaskArchiveOrchestratorInput {
@@ -109,7 +111,7 @@ export async function archiveOrchestratorTask(
     const stamp = now().toISOString()
     const archiveReason: ChatArchiveReason = input.force === true ? 'abandoned' : 'completed'
 
-    await patchMissionLedger(root, latest.chatId, current => {
+    const patchedLedger = await patchMissionLedger(root, latest.chatId, current => {
       if (current.phase === 'completed' || current.phase === 'cancelled') {
         return current
       }
@@ -119,6 +121,19 @@ export async function archiveOrchestratorTask(
         updatedAt: stamp,
       }
     })
+    const ledgerForRelease = patchedLedger ?? (await readMissionLedger(root, latest.chatId).catch(() => null))
+    if (ledgerForRelease?.ownerPlanChatId !== undefined) {
+      await releasePlanTaskMissionLock({
+        brokerRoot: root,
+        planChatId: ledgerForRelease.ownerPlanChatId,
+        missionChatId: latest.chatId,
+        nowIso: stamp,
+        ...(ctx.onTaskRecyclePolicyChanged !== undefined
+          ? { onRecyclePolicyChanged: ctx.onTaskRecyclePolicyChanged }
+          : {}),
+        invalidateChatSummary: id => listSummaryCache.delete(id),
+      }).catch(() => undefined)
+    }
 
     // 3. 落盘归档元数据
     await withChatMetaLock(root, latest.chatId, async () => {

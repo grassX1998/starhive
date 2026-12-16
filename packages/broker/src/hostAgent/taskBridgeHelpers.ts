@@ -568,16 +568,19 @@ export async function collectTaskChangedFiles(
   }
 }
 
-/** 读取 L2 Orchestrator Task 的轻量 Mission 进度摘要。 */
+/** 读取 L2 Orchestrator Task 的轻量 Mission 进度摘要与来源 Plan Task 绑定 ID。 */
 export async function readTaskMissionProgress(
   brokerRoot: string,
   meta: ChatMeta,
-): Promise<MissionProgress | undefined> {
+): Promise<{ progress: MissionProgress; ownerPlanChatId?: string } | undefined> {
   if (meta.taskKind !== 'orchestrator') return undefined
   const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
   if (ledger === null) return undefined
   const active = (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
-  return buildMissionProgress(ledger, active)
+  return {
+    progress: buildMissionProgress(ledger, active),
+    ...(ledger.ownerPlanChatId !== undefined ? { ownerPlanChatId: ledger.ownerPlanChatId } : {}),
+  }
 }
 
 function isPipelineTaskMeta(meta: ChatMeta): boolean {

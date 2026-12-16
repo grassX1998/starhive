@@ -127,27 +127,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     ...(deps.getMissionService !== undefined
       ? {
           missions: {
-            createMission: async input => {
-              const svc = deps.getMissionService!()
-              if (svc === null) throw new Error('Mission 编排服务尚未就绪')
-              const managed = deps.listManagedProjects().map(normalizeProjectPath)
-              for (const stage of input.stages) {
-                const targetDev = stage.deviceId ?? selfDeviceId
-                assertBotTargetAllowed(targetDev, stage.projectPath)
-                if (
-                  targetDev === selfDeviceId &&
-                  managed.length > 0 &&
-                  !managed.includes(normalizeProjectPath(stage.projectPath))
-                ) {
-                  throw new Error(`项目不在托管白名单内：${stage.projectPath}`)
-                }
-              }
-              return svc.createMission({
-                ...input,
-                ...(input.ownerBotId === undefined ? { ownerBotId: selfBotId } : {}),
-                ...(input.ownerBotName === undefined ? { ownerBotName: selfBotName } : {}),
-              })
-            },
             getMission: async chatId => {
               const svc = deps.getMissionService!()
               if (svc === null) throw new Error('Mission 编排服务尚未就绪')
@@ -328,6 +307,9 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       return res
     },
     sendToTask: async input => {
+      if (input.authorizeMissionStart === true && isRemoteDevice(input.deviceId)) {
+        throw new Error('暂不支持跨设备签发 authorizeMissionStart 授权令牌')
+      }
       const res = isRemoteDevice(input.deviceId)
         ? await deps.remote!.cluster.sendToRemoteTask(input.deviceId, {
             chatId: input.chatId,
@@ -335,7 +317,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
             ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           })
-        : await deps.taskBridge.sendToTask(input)
+        : await deps.taskBridge.sendToTask({
+            ...input,
+            ...(input.authorizeMissionStart === true ? { issuedByBotId: selfBotId } : {}),
+          })
       if (res.ok) {
         deps.confirmations.resolveIfCategory(
           input.chatId,
