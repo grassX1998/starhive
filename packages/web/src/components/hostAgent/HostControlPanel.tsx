@@ -1,9 +1,10 @@
-import type {
-  HostAgentAutoArchivedTask,
-  HostAgentPendingDecision,
-  HostAgentReplyContext,
-  HostAgentTaskConfirmation,
-  HostAgentTaskDigest,
+import {
+  isDelegatedTaskForBot,
+  type HostAgentAutoArchivedTask,
+  type HostAgentPendingDecision,
+  type HostAgentReplyContext,
+  type HostAgentTaskConfirmation,
+  type HostAgentTaskDigest,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
@@ -43,6 +44,7 @@ import {
 
 export interface HostControlPanelProps {
   title?: string
+  viewerBotId?: string
   managedProjects?: readonly string[]
   focusedProjectPath?: string | null
   onFocusedProjectChange?: (projectPath: string | null) => void
@@ -410,6 +412,15 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                             aria-hidden="true"
                           />
                           <span>[{task.deviceHostname ?? task.deviceId}]</span>
+                        </span>
+                      ) : null}
+                      {props.viewerBotId !== undefined && isDelegatedTaskForBot(task.orchestrator, props.viewerBotId) ? (
+                        <span
+                          data-testid={`host-control-task-delegated-${task.chatId}`}
+                          className={`${styles.pill} ${styles.pillRun}`}
+                          title={`由当前 Bot 委托给「${task.orchestrator?.botName ?? task.orchestrator?.botId ?? '对方 Bot'}」执行`}
+                        >
+                          委托 · {task.orchestrator?.botName ?? task.orchestrator?.botId ?? '对方 Bot'}{task.deviceHostname ? ` / ${task.deviceHostname}` : ''}
                         </span>
                       ) : null}
                       <span className={styles.pill}>{projName}</span>

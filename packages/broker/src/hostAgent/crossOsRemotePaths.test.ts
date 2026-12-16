@@ -1,8 +1,11 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
+
+import { writeChatMeta } from '../chat/log.js'
+import { matchSafeDeviceWorkspacePath } from './deviceWorkspace.js'
 
 import type {
   BrokerFeature,
@@ -18,7 +21,7 @@ import { formatEventBatchSummary, HostEventBus, type HostEventBatch } from './ev
 import { HostOwnerGuard } from './ownerGuard.js'
 import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
 import { HostRemoteCoordinator } from './remoteCoordinator.js'
-import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
+import { HostRemoteRpcHandler, canAccessRemoteDeviceWorkspace } from './remoteRpcHandler.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
 import { normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -364,5 +367,86 @@ describe('cross-OS remote projectPath handling', () => {
 
     coord.stop()
     bus.stop()
+  })
+
+  it('allows controlled device-workspace (including Windows paths) only for root/trusted peers and blocks untrusted, traversal, and symlink escape', async () => {
+    const root = makeRoot('starhive-dw-rpc-')
+    const dwDir = join(root, 'state', 'device-workspace')
+    mkdirSync(dwDir, { recursive: true })
+    await writeChatMeta(root, {
+      chatId: 'dwtask0001',
+      title: '设备巡检',
+      kind: 'task',
+      engine: 'claude',
+      mode: 'bypassPermissions',
+      cwd: dwDir,
+      projectPath: dwDir,
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+      createdAt: '2026-12-16T00:00:00.000Z',
+      updatedAt: '2026-12-16T00:00:00.000Z',
+    })
+
+    const calledOps: string[] = []
+    const fakeBridge = {
+      buildStateBoard: async () => makeEmptyBoard(),
+      getTaskDetail: async (chatId: string) => { calledOps.push(`detail:${chatId}`); return { chatId, title: '设备巡检', projectPath: dwDir } },
+      createTask: async (input: { projectPath: string }) => { calledOps.push(`create:${input.projectPath}`); return { chatId: 'dw-new', projectPath: input.projectPath } },
+      sendToTask: async (input: { chatId: string }) => { calledOps.push(`send:${input.chatId}`); return { ok: true } },
+      stopTask: async (chatId: string) => { calledOps.push(`stop:${chatId}`); return { ok: true } },
+      archiveTask: async (chatId: string) => { calledOps.push(`archive:${chatId}`); return { ok: true } },
+      answerDecision: async (input: { chatId: string }) => { calledOps.push(`answer:${input.chatId}`); return { ok: true } },
+      resumeTaskDelivery: async (input: { chatId: string }) => { calledOps.push(`resume:${input.chatId}`); return { ok: true, resumed: true, chatId: input.chatId } },
+    } as unknown as HostTaskBridge
+
+    const rpcHandler = new HostRemoteRpcHandler({
+      brokerRoot: root,
+      selfDeviceId: 'win-self',
+      hostname: 'ivo-win',
+      taskBridge: fakeBridge,
+      confirmations: new TaskConfirmationStore(root),
+      ownerGuard: new HostOwnerGuard({ selfDeviceId: 'win-self', hasActivePeer: () => true }),
+      listManagedProjects: () => ['C:\\Users\\alice\\repo'],
+      delegateLocalHost: async () => ({ ok: true, text: 'ok' }),
+      isAuthorizedBotCaller: () => true,
+    })
+
+    const trustedCaller = {
+      peer: { deviceId: 'dev-root', role: 'trusted' as const },
+    }
+    const untrustedCaller = {
+      peer: { deviceId: 'dev-edge', role: 'untrusted' as const },
+    }
+
+    // root/trusted 放行 device-workspace 全套跨节点操作
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toMatchObject({ detail: { chatId: 'dwtask0001' } })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskSend', { chatId: 'dwtask0001', text: 'ping' }, trustedCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskStop', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskArchive', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskAnswer', { chatId: 'dwtask0001', kind: 'approval', requestId: 'r1', decision: 'once' }, trustedCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskResumeDelivery', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toMatchObject({ ok: true, resumed: true })
+    expect(calledOps).toEqual(expect.arrayContaining(['detail:dwtask0001', 'send:dwtask0001', 'stop:dwtask0001', 'archive:dwtask0001', 'answer:dwtask0001', 'resume:dwtask0001']))
+
+    // untrusted 即使带 callerBotId 也严格拒绝访问 device-workspace 任务
+    await expect(
+      rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001', callerBotId: 'bot:scn_edge' }, untrustedCaller),
+    ).rejects.toThrow('不在目标节点已托管项目白名单中')
+
+    // 统一鉴权函数契约：当前仅 root/trusted 放行，完整接收 peerDeviceId / callerBotId / taskOrchestrator 便于后续扩展委托授权
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-root', peerRole: 'root', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-trusted', peerRole: 'trusted', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-edge', peerRole: 'untrusted', callerBotId: 'bot:scn_edge', op: 'hostAgent.remote.taskDetail' })).toBe(false)
+
+    // Windows 路径变体放行 & 路径穿越/软链逃逸拦截
+    const winRoot = 'C:\\Users\\alice\\.local\\share\\starhive-broker2'
+    expect(matchSafeDeviceWorkspacePath(winRoot, 'c:/Users/alice/.local/share/starhive-broker2/state/device-workspace/')).not.toBeNull()
+    expect(matchSafeDeviceWorkspacePath(winRoot, 'C:\\Users\\alice\\.local\\share\\starhive-broker2\\state\\device-workspace\\..\\secrets')).toBeNull()
+
+    const escapeRoot = makeRoot('starhive-dw-symlink-')
+    mkdirSync(join(escapeRoot, 'state'), { recursive: true })
+    symlinkSync(join(escapeRoot, 'state'), join(escapeRoot, 'state', 'device-workspace'))
+    expect(matchSafeDeviceWorkspacePath(escapeRoot, join(escapeRoot, 'state', 'device-workspace'))).toBeNull()
   })
 })

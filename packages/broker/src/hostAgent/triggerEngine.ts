@@ -10,7 +10,8 @@ import {
 import { silentLogger, type Logger } from '../log.js'
 import {
   buildExpiredSendText, buildSnapshotFromDetail, detectReconciledEvent, extractBaselineFromDetail,
-  formatNodeVersionWakePrefix, hasNodeVersionAdvanced, matchesTriggerTarget, normalizeTimerCondition,
+  formatNodeVersionWakePrefix, formatTaskDetailPollError, hasNodeVersionAdvanced, isNotFoundTaskDetailError,
+  matchesTriggerTarget, normalizeTimerCondition,
   renderDirectActionText, renderTriggerText, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
   type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
@@ -33,6 +34,7 @@ export class TaskTriggerEngine {
   private readonly logger: Logger
   private readonly firingIds = new Set<string>()
   private readonly fireTimestamps: number[] = []
+  private readonly detailWarnAt = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
   private lastReconcileMs = 0
   private tickInFlight = false
@@ -116,7 +118,7 @@ export class TaskTriggerEngine {
       throw new Error(`挂起触发器数量已达上限 (${MAX_PENDING_TASK_TRIGGERS})，请先取消过期规则`)
     }
 
-    const when = await this.normalizeCondition(input.when, nowDate)
+    const { when, baselineWarning } = await this.normalizeCondition(input.when, nowDate)
     const then = taskTriggerActionSchema.parse(input.then)
     const expiresMs =
       input.expiresInSeconds !== undefined
@@ -151,12 +153,13 @@ export class TaskTriggerEngine {
     })
     this.notifyChanged()
 
-    const warning =
+    const selfLinkWarning =
       when.kind === 'task_event' &&
       then.kind === 'send_to_task' &&
       when.target.chatId === then.target.chatId
         ? '已检测到同一任务自联动（one-shot 仅触发一次，不会形成循环）。'
         : undefined
+    const warning = [selfLinkWarning, baselineWarning].filter(Boolean).join(' ') || undefined
     return { trigger: saved, ...(warning !== undefined ? { warning } : {}) }
   }
 
@@ -350,83 +353,76 @@ export class TaskTriggerEngine {
     let matched = 0
     for (const trigger of this.deps.store.listPending().filter(t => t.status === 'pending')) {
       if (trigger.when.kind === 'task_event') {
-        const detail = await this.safeGetTaskDetail(trigger.when.target)
-        const ev =
-          detail !== null ? detectReconciledEvent(trigger.when.on, detail, trigger.when.baseline) : null
-        if (ev !== null) {
-          matched += await this.onTaskSignal({
-            ...(trigger.when.target.deviceId !== undefined ? { deviceId: trigger.when.target.deviceId } : {}),
-            chatId: trigger.when.target.chatId,
-            event: ev,
-          })
-        }
+        const res = await this.fetchTaskDetail(trigger.when.target)
+        matched += await this.handleReconcileTarget(trigger, trigger.when.target, trigger.when.on, trigger.when.baseline, res)
       } else if (trigger.when.kind === 'task_barrier') {
         for (const target of trigger.when.targets) {
           const key = taskTriggerTargetKey(target)
           if (trigger.when.satisfied[key] !== undefined) continue
-          const detail = await this.safeGetTaskDetail(target)
-          const ev =
-            detail !== null
-              ? detectReconciledEvent(trigger.when.on, detail, trigger.when.baselines?.[key])
-              : null
-          if (ev !== null) {
-            matched += await this.onTaskSignal({
-              ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
-              chatId: target.chatId,
-              event: ev,
-            })
-          }
+          const res = await this.fetchTaskDetail(target)
+          matched += await this.handleReconcileTarget(trigger, target, trigger.when.on, trigger.when.baselines?.[key], res)
         }
       }
     }
     return matched
   }
 
-  private async normalizeCondition(
-    when: UpsertTaskTriggerInput['when'],
-    nowDate: Date,
-  ): Promise<TaskTriggerCondition> {
-    if (when.kind === 'timer') return normalizeTimerCondition(when, nowDate)
+  private async handleReconcileTarget(
+    trigger: TaskTriggerRecord, target: TaskTriggerTargetRef, onEvents: readonly TaskTriggerEvent[],
+    baseline: TaskTriggerBaseline | undefined, res: { detail: Record<string, unknown> | null; error?: string; notFound?: boolean },
+  ): Promise<number> {
+    if (res.detail !== null) {
+      if (trigger.lastError !== undefined) {
+        this.deps.store.update(trigger.id, prev => { const { lastError: _, ...rest } = prev; return { ...rest, updatedAt: this.now().toISOString() } })
+      }
+      const ev = detectReconciledEvent(onEvents, res.detail, baseline)
+      return ev !== null ? this.onTaskSignal({ ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, event: ev }) : 0
+    }
+    if (res.notFound === true && onEvents.includes('archived')) {
+      return this.onTaskSignal({ ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, event: 'archived' })
+    }
+    if (res.error !== undefined && trigger.lastError !== res.error) {
+      this.deps.store.update(trigger.id, prev => ({ ...prev, lastError: res.error!, updatedAt: this.now().toISOString() }))
+      this.notifyChanged()
+    }
+    return 0
+  }
+
+  private trackRemoteTargetIfNeeded(target: TaskTriggerTargetRef, detail: Record<string, unknown> | null): void {
+    if (target.deviceId === undefined || this.deps.onRemoteTargetReferenced === undefined) return
+    const projectPath = typeof detail?.projectPath === 'string' && detail.projectPath.length > 0 ? detail.projectPath : undefined
+    const title = typeof detail?.title === 'string' && detail.title.length > 0 ? detail.title : undefined
+    this.deps.onRemoteTargetReferenced({ deviceId: target.deviceId, chatId: target.chatId, ...(projectPath !== undefined ? { projectPath } : {}), ...(title !== undefined ? { title } : {}) })
+  }
+
+  private async normalizeCondition(when: UpsertTaskTriggerInput['when'], nowDate: Date): Promise<{ when: TaskTriggerCondition; baselineWarning?: string }> {
+    if (when.kind === 'timer') return { when: normalizeTimerCondition(when, nowDate) }
     if (when.kind === 'node_version') {
       const baseline = when.baselineVersion ?? this.deps.getNodeVersion?.(when.nodeId) ?? 'unknown'
-      return taskTriggerConditionSchema.parse({
-        kind: 'node_version',
-        ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}),
-        baselineVersion: baseline,
-        ...(when.expectedMinVersion !== undefined
-          ? { expectedMinVersion: when.expectedMinVersion }
-          : {}),
-      })
+      return { when: taskTriggerConditionSchema.parse({ kind: 'node_version', ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}), baselineVersion: baseline, ...(when.expectedMinVersion !== undefined ? { expectedMinVersion: when.expectedMinVersion } : {}) }) }
     }
     const nowIso = nowDate.toISOString()
     if (when.kind === 'task_event') {
-      const detail = await this.safeGetTaskDetail(when.target)
-      const baseline = detail !== null ? extractBaselineFromDetail(detail, nowIso) : undefined
-      return taskTriggerConditionSchema.parse({
-        kind: 'task_event',
-        target: when.target,
-        on: when.on,
-        ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
-        ...(baseline !== undefined ? { baseline } : {}),
-      })
-    }
-
-    const baselines: Record<string, TaskTriggerBaseline> = {}
-    for (const target of when.targets) {
-      const detail = await this.safeGetTaskDetail(target)
-      if (detail !== null) {
-        baselines[taskTriggerTargetKey(target)] = extractBaselineFromDetail(detail, nowIso)
+      const res = await this.fetchTaskDetail(when.target)
+      this.trackRemoteTargetIfNeeded(when.target, res.detail)
+      const baseline = res.detail !== null ? extractBaselineFromDetail(res.detail, nowIso) : undefined
+      return {
+        when: taskTriggerConditionSchema.parse({ kind: 'task_event', target: when.target, on: when.on, ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}), ...(baseline !== undefined ? { baseline } : {}) }),
+        ...(res.error !== undefined ? { baselineWarning: `暂未能拉取目标任务基线（${res.error}），已登记追踪并将继续后台轮询。` } : {}),
       }
     }
-    return taskTriggerConditionSchema.parse({
-      kind: 'task_barrier',
-      targets: when.targets,
-      on: when.on,
-      mode: when.mode ?? 'all',
-      ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
-      ...(Object.keys(baselines).length > 0 ? { baselines } : {}),
-      satisfied: {},
-    })
+    const baselines: Record<string, TaskTriggerBaseline> = {}
+    const errors: string[] = []
+    for (const target of when.targets) {
+      const res = await this.fetchTaskDetail(target)
+      this.trackRemoteTargetIfNeeded(target, res.detail)
+      if (res.detail !== null) baselines[taskTriggerTargetKey(target)] = extractBaselineFromDetail(res.detail, nowIso)
+      else if (res.error !== undefined) errors.push(`${target.chatId}: ${res.error}`)
+    }
+    return {
+      when: taskTriggerConditionSchema.parse({ kind: 'task_barrier', targets: when.targets, on: when.on, mode: when.mode ?? 'all', ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}), ...(Object.keys(baselines).length > 0 ? { baselines } : {}), satisfied: {} }),
+      ...(errors.length > 0 ? { baselineWarning: `部分目标任务基线暂未就绪（${errors.join('；')}），将继续后台轮询。` } : {}),
+    }
   }
 
   private async handleEventMatch(
@@ -620,11 +616,23 @@ export class TaskTriggerEngine {
     return true
   }
 
-  private async safeGetTaskDetail(target: TaskTriggerTargetRef): Promise<Record<string, unknown> | null> {
+  private async fetchTaskDetail(
+    target: TaskTriggerTargetRef,
+  ): Promise<{ detail: Record<string, unknown> | null; error?: string; notFound?: boolean }> {
     try {
-      return await this.deps.getTaskDetail(target.chatId, target.deviceId)
-    } catch {
-      return null
+      const detail = await this.deps.getTaskDetail(target.chatId, target.deviceId)
+      this.detailWarnAt.delete(taskTriggerTargetKey(target))
+      return { detail }
+    } catch (error) {
+      const key = taskTriggerTargetKey(target)
+      const nowMs = this.now().getTime()
+      const lastWarn = this.detailWarnAt.get(key) ?? 0
+      const msg = formatTaskDetailPollError(error)
+      if (nowMs - lastWarn >= 300_000) {
+        this.detailWarnAt.set(key, nowMs)
+        this.logger.warn(`taskTrigger getTaskDetail failed (${key}): ${msg}`)
+      }
+      return { detail: null, error: msg, notFound: isNotFoundTaskDetailError(error) }
     }
   }
 
@@ -632,13 +640,8 @@ export class TaskTriggerEngine {
     target: TaskTriggerTargetRef,
     event: TaskTriggerEvent,
   ): Promise<TaskTriggerSourceSnapshot> {
-    const detail = await this.safeGetTaskDetail(target)
+    const { detail } = await this.fetchTaskDetail(target)
     if (detail !== null) return buildSnapshotFromDetail(target, event, detail)
-    return {
-      ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
-      chatId: target.chatId,
-      title: target.chatId,
-      event,
-    }
+    return { ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, title: target.chatId, event }
   }
 }

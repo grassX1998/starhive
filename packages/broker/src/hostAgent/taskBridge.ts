@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 
 import {
-  DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
+  areProjectPathsEqual, DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
   type BrokerEvtBody, type ChatApprovalDecision, type EngineName, type HostAgentPendingDecision,
   type HostAgentProjectOverview, type HostAgentScope, type HostAgentStateBoard,
   type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef,
@@ -128,9 +128,11 @@ export class HostTaskBridge {
   private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
     const nowIso = this.now().toISOString()
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
-    const managedSet = new Set(managedProjects)
+    const isManagedOrDeviceWs = (p: string): boolean =>
+      managedProjects.some(m => areProjectPathsEqual(m, p)) ||
+      areProjectPathsEqual(p, this.deviceWorkspacePath)
     const projectVcsMap = await this.sharedCache.vcs.inspectMany(
-      managedProjects.filter(p => p !== this.deviceWorkspacePath), this.deps.getGit?.(), this.deps.getScm?.(),
+      managedProjects.filter(p => !areProjectPathsEqual(p, this.deviceWorkspacePath)), this.deps.getGit?.(), this.deps.getScm?.(),
     )
     const metas = await this.sharedCache.getChatMetas(this.deps.brokerRoot, () => listChatMetas(this.deps.brokerRoot))
     const allActiveChatIds = new Set<string>()
@@ -155,7 +157,7 @@ export class HostTaskBridge {
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
       if (opts?.includeAllBots !== true && this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
       const proj = taskProjectOf(meta)
-      if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
+      if (managedProjects.length > 0 && !isManagedOrDeviceWs(proj)) continue
       allActiveChatIds.add(meta.chatId)
 
       const bucket = perProject.get(proj) ?? { activeTasks: 0, blockedDecisions: 0, unconfirmedTasks: 0 }
@@ -172,7 +174,7 @@ export class HostTaskBridge {
       bucket.blockedDecisions += taskDecisions.length
 
       allPendingDecisions.push(...taskDecisions)
-      if (effectiveFilter !== undefined && proj !== effectiveFilter) continue
+      if (effectiveFilter !== undefined && !areProjectPathsEqual(proj, effectiveFilter)) continue
 
       pendingDecisions.push(...taskDecisions)
       const chatMgr = this.deps.getChat()
@@ -357,7 +359,10 @@ export class HostTaskBridge {
     if (chat === null) throw new Error('ChatManager 未初始化')
     const normalizedProj = normalizeProjectPath(input.projectPath)
     const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
-    if (!managed.includes(normalizedProj) && normalizedProj !== this.deviceWorkspacePath) {
+    if (
+      !managed.some(m => areProjectPathsEqual(m, normalizedProj)) &&
+      !areProjectPathsEqual(normalizedProj, this.deviceWorkspacePath)
+    ) {
       throw new Error(
         `项目路径 "${input.projectPath}" 不在当前设备已托管项目白名单中（可用项目：${managed.join(', ') || '无'}）`,
       )
@@ -412,7 +417,12 @@ export class HostTaskBridge {
     })) as { chatId: string; worktree?: { branch?: string }; workspace?: { mode?: string } }
     if (this.deps.botOwnership !== undefined) {
       const bo = this.deps.botOwnership
-      await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
+      await bindTaskBotOrchestrator({
+        brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId,
+        ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}),
+        botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString(),
+        ...(input.delegation !== undefined ? { delegation: input.delegation } : {}),
+      })
       chat.invalidateChatSummary?.(res.chatId)
     }
     if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, res.chatId, input.notifyOn)

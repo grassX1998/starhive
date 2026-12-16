@@ -42,6 +42,7 @@ import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
+import type { DelegatedCreatedTask, DelegatedTurnContext } from './types.js'
 
 export interface CreateToolsBackendDeps {
   brokerRoot: string
@@ -65,6 +66,9 @@ export interface CreateToolsBackendDeps {
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
+  delegationContext?: DelegatedTurnContext
+  onTaskCreated?: (task: DelegatedCreatedTask) => void
+  onRemoteTracked?: () => void
   botContext?: {
     id: string
     kind?: BotKind
@@ -191,22 +195,20 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
                 error: 'Bot 协作服务尚未就绪',
               }
             }
-            const res = await bridge.delegateToBot(
-              {
-                ...input,
-                callerBotId: selfBotId,
-                callerBotName: selfBotName,
-              },
-              signal,
-            )
+            const res = await bridge.delegateToBot({ ...input, callerBotId: selfBotId, callerBotName: selfBotName }, signal)
             if (res.ok) {
               const brief = input.instruction.replace(/\s+/g, ' ').trim().slice(0, 120)
               deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-                at: deps.now().toISOString(),
-                kind: 'bot_delegation',
-                refId: res.delegationId,
+                at: deps.now().toISOString(), kind: 'bot_delegation', refId: res.delegationId,
                 line: `已向 Bot「${res.targetBotName}」(${res.targetBotId}) 转发需求（${res.mode}）：${brief}`,
               })
+              if (deps.remote !== undefined && res.createdTasks && res.createdTasks.length > 0) {
+                for (const t of res.createdTasks) {
+                  const devId = t.deviceId ?? res.targetHostDeviceId
+                  if (devId && devId !== selfDeviceId) deps.remote.tracker.track({ deviceId: devId, ...(t.deviceHostname ? { deviceHostname: t.deviceHostname } : {}), chatId: t.chatId, projectPath: t.projectPath || '/', title: t.title || t.chatId, ...(t.engine ? { engine: t.engine } : {}), relation: 'watched' })
+                }
+                deps.onRemoteTracked?.()
+              }
             }
             return res
           },
@@ -214,35 +216,19 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       : {}),
     getStateBoard: async (scope, projectPath, deviceId) => {
       if (isRemoteDevice(deviceId)) {
-        const res = await deps.remote!.cluster.getRemoteBoard(deviceId, {
-          ...(projectPath !== undefined ? { projectPath } : {}),
-        })
+        const res = await deps.remote!.cluster.getRemoteBoard(deviceId, { ...(projectPath !== undefined ? { projectPath } : {}) })
         return {
           ...res.board,
-          activeTasks: res.board.activeTasks.map(t => ({
-            ...t,
-            deviceId,
-            deviceHostname: res.hostname,
-            isRemote: true,
-          })),
-          pendingDecisions: res.board.pendingDecisions.map(d => ({
-            ...d,
-            deviceId,
-            deviceHostname: res.hostname,
-            isRemote: true,
-          })),
+          activeTasks: res.board.activeTasks.map(t => ({ ...t, deviceId, deviceHostname: res.hostname, isRemote: true })),
+          pendingDecisions: res.board.pendingDecisions.map(d => ({ ...d, deviceId, deviceHostname: res.hostname, isRemote: true })),
         }
       }
-      if (deps.remote !== undefined && scope.kind === 'device') {
-        return deps.remote.buildEnrichedBoard(scope, projectPath)
-      }
+      if (deps.remote !== undefined && scope.kind === 'device') return deps.remote.buildEnrichedBoard(scope, projectPath)
       return deps.taskBridge.buildStateBoard(scope, projectPath)
     },
     getTaskDetail: async (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? dedupeTaskDetailDelivery(
-            await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options),
-          )
+        ? dedupeTaskDetailDelivery(await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options))
         : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
       assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)
@@ -278,9 +264,13 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.engine !== undefined ? { engine: input.engine } : {}),
           relation: 'owner',
         })
-        return { ...res, deviceId: input.deviceId, deviceHostname }
+        const out = { ...res, deviceId: input.deviceId, deviceHostname }
+        deps.onTaskCreated?.({ chatId: res.chatId, projectPath: res.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: input.deviceId, deviceHostname })
+        return out
       }
-      return deps.taskBridge.createTask(input)
+      const localRes = await deps.taskBridge.createTask({ ...input, ...(deps.delegationContext ? { delegation: deps.delegationContext } : {}) })
+      deps.onTaskCreated?.({ chatId: localRes.chatId, projectPath: localRes.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })
+      return localRes
     },
     mergeTaskLocal: async input => {
       const res = await deps.taskBridge.mergeTaskLocal(input)
@@ -616,16 +606,15 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     createDeviceTask: async input => {
       assertBotTargetAllowed(selfDeviceId)
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
-      return deps.taskBridge.createTask({
+      const created = await deps.taskBridge.createTask({
         projectPath: workspacePath, title: input.title, prompt: input.prompt,
-        taskIntent: input.taskIntent ?? 'ops',
-        workspaceMode: input.workspaceMode ?? 'inplace',
-        allowSharedInplace: input.allowSharedInplace ?? true,
-        ...(input.engine !== undefined ? { engine: input.engine } : {}),
-        ...(input.model !== undefined ? { model: input.model } : {}),
-        ...(input.branch !== undefined ? { branch: input.branch } : {}),
-        ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+        taskIntent: input.taskIntent ?? 'ops', workspaceMode: input.workspaceMode ?? 'inplace', allowSharedInplace: input.allowSharedInplace ?? true,
+        ...(input.engine !== undefined ? { engine: input.engine } : {}), ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.branch !== undefined ? { branch: input.branch } : {}), ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
       })
+      deps.onTaskCreated?.({ chatId: created.chatId, projectPath: created.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })
+      return created
     },
     getDeviceWorkspaceView: () => ({
       allowedRoots: resolveAllowedProjectRoots({

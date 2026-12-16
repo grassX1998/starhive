@@ -162,22 +162,24 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
 
   const renderTaskRef = (chatId: string, deviceId?: string): ReactNode => {
     const info = resolveTriggerTaskInfo(chatId, taskTitles, taskMeta)
+    const remoteNodeLabel = info.deviceHostname ?? (deviceId !== undefined && deviceId.length > 0 ? deviceId : undefined)
+    const displayLabel = remoteNodeLabel !== undefined ? `[${remoteNodeLabel}] ${info.label}` : info.label
     if (info.archived) {
       return (
         <span
           className={styles.taskArchived}
-          title={`已归档任务：${info.label} (${chatId})`}
+          title={`已归档任务：${displayLabel} (${chatId})`}
           data-testid={`trigger-task-archived-${chatId}`}
         >
-          <span className={styles.taskArchivedName}>{info.label}</span>
+          <span className={styles.taskArchivedName}>{displayLabel}</span>
           <span className={styles.archivedPill}>已归档</span>
         </span>
       )
     }
     if (onOpenTask === undefined) {
       return (
-        <span className={styles.taskStatic} title={`${info.label} (${chatId})`}>
-          {info.label}
+        <span className={styles.taskStatic} title={`${displayLabel} (${chatId})`}>
+          {displayLabel}
         </span>
       )
     }
@@ -185,14 +187,14 @@ export function TaskTriggerCard(props: TaskTriggerCardProps): ReactNode {
       <button
         type="button"
         className={styles.taskLink}
-        title={`打开任务 ${info.label} (${chatId})`}
+        title={`打开任务 ${displayLabel} (${chatId})`}
         data-testid={`trigger-task-link-${chatId}`}
         onClick={e => {
           e.stopPropagation()
           onOpenTask(chatId, deviceId)
         }}
       >
-        {info.label}
+        {displayLabel}
       </button>
     )
   }

@@ -55,6 +55,13 @@ export interface TaskTriggerEngineDeps {
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   /** 可选：读取本机或指定远端节点当前运行的 Broker 版本号（供 node_version 触发器 0-Token 检测）。 */
   getNodeVersion?: (nodeId?: string) => string | null
+  /** 可选：当触发器引用远端任务目标时自动登记 RemoteTaskTracker 实时追踪。 */
+  onRemoteTargetReferenced?: (target: {
+    deviceId: string
+    chatId: string
+    projectPath?: string
+    title?: string
+  }) => void
   now?: () => Date
   tickIntervalMs?: number
   reconcileIntervalMs?: number
@@ -118,7 +125,22 @@ function asNum(v: unknown): number | undefined {
 }
 
 function asRec(v: unknown): Record<string, unknown> | undefined {
-  return v !== null && typeof v === 'object' ? (v as Record<string, unknown>) : undefined
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined
+}
+
+export function isNotFoundTaskDetailError(error: unknown): boolean {
+  if (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'NOT_FOUND') {
+    return true
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  return /NOT_FOUND|未找到任务|不存在/.test(msg)
+}
+
+export function formatTaskDetailPollError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 240)
 }
 
 export function extractBaselineFromDetail(

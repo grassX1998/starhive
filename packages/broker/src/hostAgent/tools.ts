@@ -42,7 +42,7 @@ export function buildHostControlTools(
     {
       name: 'get_state_snapshot',
       description:
-        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策）。',
+        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策；tasks 支持 includeRecentArchived=true 同时返回最近自动回收任务）。',
       inputSchema: {
         type: 'object',
         required: ['section'],
@@ -50,6 +50,10 @@ export function buildHostControlTools(
           section: { type: 'string', enum: snapshotSections },
           deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           projectPath: { type: 'string', description: '项目路径过滤' },
+          includeRecentArchived: {
+            type: 'boolean',
+            description: '仅 section="tasks" 生效：true 时同时返回最近 24h 自动回收任务',
+          },
         },
         additionalProperties: false,
       },
@@ -59,8 +63,21 @@ export function buildHostControlTools(
         const section = asString(input.section)
         const deviceId = asString(input.deviceId)
         const projectPath = asString(input.projectPath)
+        const includeRecentArchived = input.includeRecentArchived === true
         if (section === 'tasks') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
+          if (includeRecentArchived) {
+            return {
+              text: JSON.stringify(
+                {
+                  activeTasks: board.activeTasks,
+                  recentAutoArchived: board.recentAutoArchived ?? [],
+                },
+                null,
+                2,
+              ),
+            }
+          }
           return { text: JSON.stringify(board.activeTasks, null, 2) }
         }
         if (section === 'pending_decisions') {

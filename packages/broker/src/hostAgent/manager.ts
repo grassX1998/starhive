@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import {
-  ChatSummaryChangeTracker, isHostAgentRemoteOp,
+  areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp,
   type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -40,7 +40,7 @@ import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requi
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
 import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
 import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'; import { isActiveTriggerStatus, triggerInvolvesChatId } from './triggerStore.js'
-import type { HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type { DelegatedCreatedTask, DelegatedTurnContext, HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export type { HostAgentDrainOptions, HostCronBridge, HostIdleCompressionOptions, HostRemoteBridgeOptions }
 
@@ -196,7 +196,19 @@ export class HostAgentManager {
     this.checkpoints = this.lifecycle.checkpoints
     this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), brokerRoot: options.brokerRoot, ...(options.resolveDreamLlmRoute !== undefined ? { resolveDreamLlmRoute: options.resolveDreamLlmRoute } : {}), ...(options.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: options.onBotMemoryMutated } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), logger: this.logger }, options.idleCompression)
     this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), hasActiveTriggers: cid => triggersRef?.store.listAll().some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, cid)) ?? false, isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), onScheduleChanged: cid => { this.taskBridge.invalidateStateBoardCache(); this.options.getChat()?.invalidateChatSummary?.(cid); this.broadcastDeviceState() }, logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
-    this.triggers = createTriggerEngineForManager({ brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}), getBackend: () => this.buildToolsBackend(), getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null), publishWakeControlEvent: ev => this.publishControlEvent(ev), onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) }, now: this.now, logger: this.logger }); triggersRef = this.triggers
+    this.triggers = createTriggerEngineForManager({
+      brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}),
+      getBackend: () => this.buildToolsBackend(),
+      getNodeVersion: nodeId => resolveNodeVersionFromRemote(options.remote, nodeId) ?? (nodeId === undefined || nodeId === this.remote.selfDeviceId ? (options.brokerVersion ?? null) : null),
+      onRemoteTargetReferenced: target => {
+        if (target.deviceId !== this.remote.selfDeviceId) {
+          this.remote.tracker.track({ deviceId: target.deviceId, chatId: target.chatId, projectPath: target.projectPath || '/', title: target.title || target.chatId, relation: 'watched' })
+        }
+      },
+      publishWakeControlEvent: ev => this.publishControlEvent(ev),
+      onChanged: triggers => { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'triggers_changed', triggers: triggers.slice(0, 200) }) },
+      now: this.now, logger: this.logger,
+    }); triggersRef = this.triggers
   }
 
   private get stopped(): boolean { return this.lifecycle.stopped }
@@ -214,8 +226,8 @@ export class HostAgentManager {
   invalidateProjectVcsCache(projectPath?: string): void { this.taskBridge.invalidateProjectVcsCache(projectPath) }
 
   private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void { this.options.publishEvent({ hostId, scope, event }) }
-  private isManagedProject(projectPath: string): boolean { return this.options.listManagedProjects().map(normalizeProjectPath).includes(normalizeProjectPath(projectPath)) }
-  private isManagedTaskProject(projectPath: string): boolean { return this.isManagedProject(projectPath) || normalizeProjectPath(projectPath) === deviceWorkspacePathFor(this.options.brokerRoot) }
+  private isManagedProject(projectPath: string): boolean { const norm = normalizeProjectPath(projectPath); return this.options.listManagedProjects().some(p => areProjectPathsEqual(normalizeProjectPath(p), norm)) }
+  private isManagedTaskProject(projectPath: string): boolean { return this.isManagedProject(projectPath) || areProjectPathsEqual(normalizeProjectPath(projectPath), deviceWorkspacePathFor(this.options.brokerRoot)) }
   private assertManagedScope(scope: HostAgentScope): HostAgentScope {
     if (scope.kind === 'device') return DEVICE_HOST_SCOPE
     const norm = normalizeProjectPath(scope.projectPath)
@@ -300,7 +312,7 @@ export class HostAgentManager {
     return { seq, ...(validated !== undefined ? { validated } : {}) }
   }
 
-  sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; onCompleted?: (res: { ok: boolean; text: string }) => void }): Promise<HostAgentSendResponse> {
+  sendUserMessage(scopeInput: HostAgentScope, text: string, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext; onCompleted?: (res: { ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }) => void }): Promise<HostAgentSendResponse> {
     return this.trackInflightSend(async () => {
       if (this.stopped) throw new Error('HostAgentManager 已停止')
       this.idleCompressor.cancel()
@@ -316,7 +328,7 @@ export class HostAgentManager {
   }
 
   /** 同步执行一轮用户对话并返回结构化结果（供集成测试与内部调用使用）。 */
-  async sendUserMessageAndWait(scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean }): Promise<{ ok: boolean; text: string }> {
+  async sendUserMessageAndWait(scopeInput: HostAgentScope, text: string, parentSignal?: AbortSignal, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     if (this.stopped) return { ok: false, text: 'HostAgentManager 已停止' }
     if (parentSignal?.aborted) return { ok: false, text: '（已中止）' }
     this.idleCompressor.cancel()
@@ -327,14 +339,14 @@ export class HostAgentManager {
       this.pendingSeqs.remove(DEVICE_HOST_ID, seq); this.lifecycle.deferPending({ hostId: DEVICE_HOST_ID, scope: DEVICE_HOST_SCOPE, origin: 'user', currentSeq: seq, payloadText: text, enqueuedAt: this.now().toISOString() })
       return { ok: false, text: 'Broker 正在重启/更新，消息已持久化并将在重启后自动执行' }
     }
-    return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}) })
+    return this.runTurn({ origin: 'user', payloadText: text, currentSeq: seq, ...(parentSignal !== undefined ? { parentSignal } : {}), ...(validated !== undefined ? { attachments: validated } : {}), ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}), ...(opts?.delegationContext !== undefined ? { delegationContext: opts.delegationContext } : {}) })
   }
 
-  private fireUserTurn(text: string, seq: number, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; onCompleted?: (res: { ok: boolean; text: string }) => void }): void {
+  private fireUserTurn(text: string, seq: number, attachments?: readonly ChatAttachment[], replyTo?: HostAgentReplyContext, opts?: { isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext; onCompleted?: (res: { ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }) => void }): void {
     void this.runTurn({
       origin: 'user', payloadText: text, currentSeq: seq,
       ...(attachments !== undefined && attachments.length > 0 ? { attachments } : {}),
-      ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+      ...(replyTo !== undefined ? { replyTo } : {}), ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}), ...(opts?.delegationContext !== undefined ? { delegationContext: opts.delegationContext } : {}),
     }).then(res => opts?.onCompleted?.(res)).catch(error => { this.logger.warn(`hostAgent user turn failed (${DEVICE_HOST_ID}): ${String(error)}`); opts?.onCompleted?.({ ok: false, text: error instanceof Error ? error.message : String(error) }) })
   }
 
@@ -480,6 +492,8 @@ export class HostAgentManager {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
     onTaskSent?: (chatId: string) => void
+    delegationContext?: DelegatedTurnContext
+    onTaskCreated?: (task: DelegatedCreatedTask) => void
   }): HostToolsBackend {
     const o = this.options
     return {
@@ -497,12 +511,12 @@ export class HostAgentManager {
     }
   }
 
-  private runTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean }): Promise<{ ok: boolean; text: string }> {
+  private runTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     let selfRef: Promise<unknown> | null = null
     const p = this.executeRunTurn(input, () => { if (selfRef !== null) this.activeRunPromises.delete(selfRef) })
     selfRef = p; this.activeRunPromises.add(p); p.then(() => { this.activeRunPromises.delete(p) }, () => { this.activeRunPromises.delete(p) }); return p
   }
-  private async executeRunTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean }, onSettled: () => void): Promise<{ ok: boolean; text: string }> {
+  private async executeRunTurn(input: { origin: HostTurnOrigin; payloadText: string; currentSeq: number; parentSignal?: AbortSignal; attachments?: readonly ChatAttachment[]; replyTo?: HostAgentReplyContext; triggerEvents?: readonly HostControlEvent[]; resumeFrom?: HostTurnCheckpoint; isRemoteDelegatedTurn?: boolean; delegationContext?: DelegatedTurnContext }, onSettled: () => void): Promise<{ ok: boolean; text: string; createdTasks?: DelegatedCreatedTask[] }> {
     const turnGen = this.abortGeneration
     let aborted = false
     let ok = false
@@ -566,6 +580,7 @@ export class HostAgentManager {
             ...(input.parentSignal ? { parentSignal: input.parentSignal } : {}),
             ...(input.resumeFrom ? { resumeFrom: input.resumeFrom } : {}),
             ...(input.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+            ...(input.delegationContext !== undefined ? { delegationContext: input.delegationContext } : {}),
           },
         )
         this.activeTurnPromise = turnPromise
@@ -579,7 +594,7 @@ export class HostAgentManager {
         }
       }, input.parentSignal !== undefined ? { signal: input.parentSignal } : undefined)
       ok = res.ok
-      return { ok: res.ok, text: res.text }
+      return { ok: res.ok, text: res.text, ...(res.createdTasks !== undefined ? { createdTasks: res.createdTasks } : {}) }
     } catch (error) {
       if (input.parentSignal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
         aborted = true; return { ok: false, text: '（已中止）' }
@@ -608,7 +623,7 @@ export class HostAgentManager {
       abortTurn: s => this.abortTurnAndWait(s), retryLastFailedTurn: s => this.retryLastFailedTurn(s),
       compressNow: s => this.compressNow(s), dismissConfirmation: (c, d) => this.dismissConfirmation(c, d),
       getCronBridge: () => this.options.getCronBridge?.() ?? null, emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
-      listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
+      listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s), resolveRemoteTaskMeta: (chatId, deviceId) => { const ref = this.remote.resolveTrackedTaskRef(chatId, deviceId); const hostname = ref?.deviceHostname ?? this.remote.cluster.resolveHostname(deviceId); const projectName = ref?.projectPath && ref.projectPath !== '/' ? ref.projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : undefined; return { title: (ref?.title ?? chatId).slice(0, 200), ...(projectName ? { projectName: projectName.slice(0, 128) } : {}), deviceId, ...(hostname ? { deviceHostname: hostname.slice(0, 200) } : {}) } } }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
       memoryInspect: s => inspectMemoryScopes({ store: this.memoryStore, managedProjects: this.options.listManagedProjects(), activeBotIds: this.options.listActiveScenarioBotIds ? [...this.options.listActiveScenarioBotIds()] : [], ...(s !== undefined ? { scope: s } : {}) }),
       memoryReadTopic: (t, slug) => readMemoryTopicForOps(this.memoryStore, t, slug), memoryDeleteTopic: (t, slug) => deleteMemoryTopicForOps(this.memoryStore, t, slug), memoryClearScope: t => clearMemoryScopeForOps(this.memoryStore, t),
     }, op, body)

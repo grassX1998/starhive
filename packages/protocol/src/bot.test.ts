@@ -11,6 +11,7 @@ import {
   hostAgentRemoteTaskCreateBodySchema,
   hostBotIdForDevice,
   isBotScopeEnforced,
+  isDelegatedTaskForBot,
   isTargetAllowedForBot,
   isTargetInBotScope,
   isTaskOwnedByBot,
@@ -281,5 +282,48 @@ describe('bot domain schemas and scope matching', () => {
       pendingDecisionsCount: 1,
       unconfirmedTasksCount: 0,
     })
+  })
+
+  it('recognizes delegatedFromBotId in isTaskOwnedByBot & isDelegatedTaskForBot and preserves retainAfterArchive confirmations', () => {
+    const delegatedOrch = {
+      deviceId: 'ivo-win',
+      hostId: 'bot:host:ivo-win',
+      botId: 'bot:host:ivo-win',
+      botName: 'ivo-win Host',
+      delegatedFromBotId: 'bot:scn_infra',
+      delegatedFromBotName: '基础设施与多节点',
+      delegatedFromDeviceId: 'dev-root',
+      delegationId: 'dlg_abc123',
+      boundAt: '2026-12-16T00:00:00.000Z',
+    }
+    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(true)
+    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:host:ivo-win', botKind: 'host' })).toBe(true)
+    expect(isTaskOwnedByBot(delegatedOrch, { botId: 'bot:scn_other', botKind: 'scenario' })).toBe(false)
+    expect(isDelegatedTaskForBot(delegatedOrch, 'bot:scn_infra')).toBe(true)
+    expect(isDelegatedTaskForBot(delegatedOrch, 'bot:host:ivo-win')).toBe(false)
+
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-16T01:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingTaskConfirmations: [
+        {
+          id: 'conf:rem-err-1',
+          taskRef: { chatId: 'rem-err-1', title: 'Windows 巡检', projectPath: 'C:\\state\\device-workspace', deviceId: 'ivo-win', deviceHostname: 'ivo-win' },
+          category: 'ci_or_error',
+          severity: 'high',
+          state: 'pending',
+          retainAfterArchive: true,
+          summary: '远端任务 [ivo-win]「Windows 巡检」异常终止并已归档',
+          createdAt: '2026-12-16T01:00:00.000Z',
+          updatedAt: '2026-12-16T01:00:00.000Z',
+        },
+      ],
+      enabledCronsCount: 0,
+    }
+    const slice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_infra', botKind: 'scenario' })
+    expect(slice.confirmations).toHaveLength(1)
+    expect(slice.confirmations[0]?.taskRef.chatId).toBe('rem-err-1')
   })
 })

@@ -32,7 +32,7 @@ import type { HostTaskBridge } from './taskBridge.js'
 import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
 import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type { HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
+import type { DelegatedCreatedTask, DelegatedTurnContext, HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
@@ -58,6 +58,8 @@ export interface ExecuteHostTurnDeps {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
     onTaskSent?: (chatId: string) => void
+    delegationContext?: DelegatedTurnContext
+    onTaskCreated?: (task: DelegatedCreatedTask) => void
   }) => HostToolsBackend
   buildSummary: (
     meta: HostAgentMetaRecord,
@@ -159,11 +161,12 @@ export async function executeHostTurn(
     parentSignal?: AbortSignal
     resumeFrom?: HostTurnCheckpoint
     isRemoteDelegatedTurn?: boolean
+    delegationContext?: DelegatedTurnContext
   },
-): Promise<{ ok: boolean; text: string; aborted?: boolean }> {
+): Promise<{ ok: boolean; text: string; aborted?: boolean; createdTasks?: DelegatedCreatedTask[] }> {
   const {
     hostId, scope, origin, payloadText, attachments, replyTo,
-    triggerEvents, currentSeq, parentSignal, resumeFrom, isRemoteDelegatedTurn,
+    triggerEvents, currentSeq, parentSignal, resumeFrom, isRemoteDelegatedTurn, delegationContext,
   } = input
   const drainSteer = deps.drainSteerMessages
   if (deps.isStopped()) return { ok: false, text: 'HostAgentManager 已停止' }
@@ -241,6 +244,7 @@ export async function executeHostTurn(
   const touchedConfirmations = new Map<string, 'awaiting_confirmation' | 'resolved'>()
   const archivedChats = new Set<string>()
   const wokenChats = new Set<string>()
+  const createdTasks: DelegatedCreatedTask[] = []
   let latestBoardSnapshot: HostAgentStateBoard | undefined
 
   const fetchBoard = (): Promise<HostAgentStateBoard> =>
@@ -293,6 +297,8 @@ export async function executeHostTurn(
       onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
       onTaskArchived: chatId => archivedChats.add(chatId),
       onTaskSent: chatId => wokenChats.add(chatId),
+      ...(delegationContext !== undefined ? { delegationContext } : {}),
+      onTaskCreated: task => { createdTasks.push(task) },
     })
     const deviceWorkspace = toolsBackend.getDeviceWorkspaceView?.()
     const pendingTriggers = toolsBackend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
@@ -553,7 +559,12 @@ export async function executeHostTurn(
     deps.emit(hostId, scope, { type: 'turn_end', usage: loopRes.usage, ...(aborted ? { aborted: true } : {}) })
     deps.emit(hostId, scope, { type: 'state_board', board: latestBoard })
     deps.emit(hostId, scope, { type: 'summary_updated', summary: await deps.buildSummary(updatedMeta, latestBoard) })
-    return { ok: !aborted, text: loopRes.text, ...(aborted ? { aborted: true } : {}) }
+    return {
+      ok: !aborted,
+      text: loopRes.text,
+      ...(aborted ? { aborted: true } : {}),
+      ...(createdTasks.length > 0 ? { createdTasks } : {}),
+    }
   } catch (error) {
     const shutdownReason = deps.getShutdownInterruptReason?.() ?? null
     if (shutdownReason !== null) {
@@ -616,7 +627,12 @@ export async function executeHostTurn(
       type: 'summary_updated',
       summary: await deps.buildSummary(latestMeta),
     })
-    return { ok: false, text: message, ...(abortController.signal.aborted ? { aborted: true } : {}) }
+    return {
+      ok: false,
+      text: message,
+      ...(abortController.signal.aborted ? { aborted: true } : {}),
+      ...(createdTasks.length > 0 ? { createdTasks } : {}),
+    }
   } finally {
     parentSignal?.removeEventListener('abort', onParentAbort)
     deps.clearAbort(hostId, abortController)

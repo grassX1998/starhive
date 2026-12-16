@@ -31,7 +31,13 @@ export interface TrackedRemoteTask {
   createdAt: string
   updatedAt: string
   lastTurnState?: string
+  lastError?: string
   lastRemoteSignature?: string
+}
+
+export interface RemoteArchivedInfo {
+  abnormal: boolean
+  reason?: string
 }
 
 export interface RemoteTaskTrackerDeps {
@@ -41,7 +47,7 @@ export interface RemoteTaskTrackerDeps {
   getPeerPool: () => HostRemotePeerPool | null
   onControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated?: () => void
-  onRemoteArchived?: (entry: TrackedRemoteTask) => void
+  onRemoteArchived?: (entry: TrackedRemoteTask, info?: RemoteArchivedInfo) => void
   overlayRpcTimeoutMs?: number
   overlayFailureCooldownMs?: number
   now?: () => Date
@@ -117,9 +123,8 @@ export class RemoteTaskTracker {
             updatedAt:
               typeof rec.updatedAt === 'string' ? rec.updatedAt : this.now().toISOString(),
             ...(typeof rec.lastTurnState === 'string' ? { lastTurnState: rec.lastTurnState } : {}),
-            ...(typeof rec.lastRemoteSignature === 'string'
-              ? { lastRemoteSignature: rec.lastRemoteSignature }
-              : {}),
+            ...(typeof rec.lastError === 'string' ? { lastError: rec.lastError } : {}),
+            ...(typeof rec.lastRemoteSignature === 'string' ? { lastRemoteSignature: rec.lastRemoteSignature } : {}),
           }
           this.tracked.set(trackKey(entry.deviceId, entry.chatId), entry)
         }
@@ -284,40 +289,32 @@ export class RemoteTaskTracker {
     if (ev.type === 'question_req') {
       const qText = ev.questions[0]?.question ?? '子任务提出了一个问题'
       this.deps.onControlEvent({
-        scope,
-        ...metaFields,
-        source: 'task.decision_needed',
-        requestId: ev.requestId,
+        scope, ...metaFields, source: 'task.decision_needed', requestId: ev.requestId,
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 需要你决策（question:${ev.requestId}）：${qText.slice(0, 220)}`,
-        dedupeKey: `rem-q:${deviceId}:${entry.chatId}:${ev.requestId}`,
-        at,
+        dedupeKey: `rem-q:${deviceId}:${entry.chatId}:${ev.requestId}`, at,
       })
       return
     }
     if (ev.type === 'approval_req') {
       this.deps.onControlEvent({
-        scope,
-        ...metaFields,
-        source: 'task.decision_needed',
-        requestId: ev.requestId,
+        scope, ...metaFields, source: 'task.decision_needed', requestId: ev.requestId,
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 等待审批（approval:${ev.requestId}）：${ev.tool} ${ev.summary ?? ''}`.slice(0, 300),
-        dedupeKey: `rem-ap:${deviceId}:${entry.chatId}:${ev.requestId}`,
-        at,
+        dedupeKey: `rem-ap:${deviceId}:${entry.chatId}:${ev.requestId}`, at,
       })
       return
     }
     if (ev.type === 'error') {
+      entry.lastError = ev.message.slice(0, 220)
+      this.saveToDisk()
       this.deps.onControlEvent({
-        scope,
-        ...metaFields,
-        source: 'task.error',
+        scope, ...metaFields, source: 'task.error',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 发生错误：${ev.message.slice(0, 220)}`,
-        dedupeKey: `rem-err:${deviceId}:${entry.chatId}:${body.seq}`,
-        at,
+        dedupeKey: `rem-err:${deviceId}:${entry.chatId}:${body.seq}`, at,
       })
       return
     }
     entry.lastTurnState = ev.state
+    if (ev.state === 'idle') delete entry.lastError
     this.saveToDisk()
     this.deps.onControlEvent({
       scope,
@@ -358,31 +355,22 @@ export class RemoteTaskTracker {
     }
     if (prState === 'merged') {
       this.deps.onControlEvent({
-        scope,
-        ...metaFields,
-        source: 'task.pr_merged',
+        scope, ...metaFields, source: 'task.pr_merged',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
-        dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`,
-        at,
+        dedupeKey: `rem-merged:${deviceId}:${entry.chatId}`, at,
       })
     } else if (deliveryPhase === 'paused') {
       const reason = status.delivery?.pausedReason ?? '需要人工介入'
       this.deps.onControlEvent({
-        scope,
-        ...metaFields,
-        source: 'task.delivery_paused',
+        scope, ...metaFields, source: 'task.delivery_paused',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) 自动交付已暂停：${reason}`,
-        dedupeKey: `rem-paused:${deviceId}:${entry.chatId}:${reason}`,
-        at,
+        dedupeKey: `rem-paused:${deviceId}:${entry.chatId}:${reason}`, at,
       })
     } else if (ciState === 'failed') {
       this.deps.onControlEvent({
-        scope,
-        ...metaFields,
-        source: 'task.ci_failed',
+        scope, ...metaFields, source: 'task.ci_failed',
         summary: `[${hostLabel}|${deviceId}] 任务「${entry.title}」(${entry.chatId}) PR#${status.pr?.number ?? '?'} CI 检查失败`,
-        dedupeKey: `rem-ci:${deviceId}:${entry.chatId}:${status.headSha ?? status.syncedAt}`,
-        at,
+        dedupeKey: `rem-ci:${deviceId}:${entry.chatId}:${status.headSha ?? status.syncedAt}`, at,
       })
     }
   }
@@ -407,10 +395,11 @@ export class RemoteTaskTracker {
           this.tracked.delete(trackKey(deviceId, entry.chatId))
           dirty = true
           this.emitMissedArchivedCompletionIfNeeded(entry, hostLabel, nowIso)
-          this.deps.onRemoteArchived?.(entry)
+          this.notifyRemoteArchived(entry)
           continue
         }
         entry.title = remoteDigest.title
+        if (remoteDigest.projectPath) entry.projectPath = remoteDigest.projectPath
         entry.deviceHostname = hostLabel
         entry.updatedAt = remoteDigest.updatedAt
         const sig = `${remoteDigest.prState ?? 'none'}|${remoteDigest.ciState ?? 'none'}|${remoteDigest.deliveryPhase ?? 'none'}`
@@ -481,6 +470,12 @@ export class RemoteTaskTracker {
     } catch (error) {
       this.logger.debug(`reconcile remote tasks for ${deviceId} failed: ${String(error)}`)
     }
+  }
+
+  private notifyRemoteArchived(entry: TrackedRemoteTask): void {
+    const abnormal = entry.lastTurnState === 'interrupted' || entry.lastError !== undefined
+    const reason = entry.lastError ?? (entry.lastTurnState === 'interrupted' ? '任务被中断' : undefined)
+    this.deps.onRemoteArchived?.(entry, { abnormal, ...(reason !== undefined ? { reason } : {}) })
   }
 
   private emitMissedArchivedCompletionIfNeeded(
@@ -574,6 +569,7 @@ export class RemoteTaskTracker {
             const entry = this.tracked.get(trackKey(deviceId, task.chatId))
             if (entry !== undefined) {
               entry.title = task.title
+              if (task.projectPath) entry.projectPath = task.projectPath
               entry.deviceHostname = hostname
               entry.engine = task.engine
               entry.updatedAt = task.updatedAt
@@ -622,7 +618,7 @@ export class RemoteTaskTracker {
               this.tracked.delete(trackKey(deviceId, item.chatId))
               removedAny = true
               this.emitMissedArchivedCompletionIfNeeded(item, hostname, this.now().toISOString())
-              this.deps.onRemoteArchived?.(item)
+              this.notifyRemoteArchived(item)
             }
           }
         } catch {

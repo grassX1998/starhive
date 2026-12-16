@@ -78,11 +78,24 @@ export function isStandaloneMissionOrchestrator(
  * - `host`（`bot:host:<deviceId>`）：匹配自身、无 `botId` 的本机遗留/手动任务以及已归档 Scenario Bot 残留任务；
  *   严格排除所有活跃 Scenario Bot 与 `bot:starhive` 派发的任务，避免重复计数。
  */
+/** 判定任务是否由指定 Bot 跨 Bot 委托出去（委托方展示「委托 · 对方 Bot / 节点」徽标，但不负责自动回收）。 */
+export function isDelegatedTaskForBot(
+  orchestrator: TaskOrchestratorRef | undefined,
+  botId: string,
+): boolean {
+  const delegatedFrom = orchestrator?.delegatedFromBotId?.trim() || undefined
+  if (delegatedFrom === undefined || delegatedFrom !== botId) return false
+  const ownerBotId = orchestrator?.botId?.trim() || undefined
+  return ownerBotId !== botId
+}
+
 export function isTaskOwnedByBot(
   orchestrator: TaskOrchestratorRef | undefined,
   filter: BotTaskOwnershipFilter,
 ): boolean {
   if (isStandaloneMissionOrchestrator(orchestrator)) return false
+  const delegatedFromBotId = orchestrator?.delegatedFromBotId?.trim() || undefined
+  if (delegatedFromBotId === filter.botId) return true
   const ownerBotId = orchestrator?.botId?.trim() || undefined
   if (filter.botKind === 'starhive' || filter.botId === STARHIVE_BOT_ID) {
     if (ownerBotId === undefined || ownerBotId === STARHIVE_BOT_ID) return true
@@ -114,11 +127,10 @@ export function filterBotOwnedSubtasks(
 ): BotScopedSubtasks {
   if (board === null) return { tasks: [], decisions: [], confirmations: [] }
   const tasks = board.activeTasks.filter(task => isTaskOwnedByBot(task.orchestrator, filter))
-  if (tasks.length === 0) return { tasks: [], decisions: [], confirmations: [] }
   const chatIds = new Set(tasks.map(task => task.chatId))
-  const decisions = board.pendingDecisions.filter(d => chatIds.has(d.chatId))
-  const confirmations = (board.pendingTaskConfirmations ?? []).filter(c =>
-    chatIds.has(c.taskRef.chatId),
+  const decisions = tasks.length > 0 ? board.pendingDecisions.filter(d => chatIds.has(d.chatId)) : []
+  const confirmations = (board.pendingTaskConfirmations ?? []).filter(
+    c => chatIds.has(c.taskRef.chatId) || c.retainAfterArchive === true,
   )
   return { tasks, decisions, confirmations }
 }

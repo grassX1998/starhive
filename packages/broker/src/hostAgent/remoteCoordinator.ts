@@ -13,7 +13,7 @@ import type { HostControlEvent, HostEventBatch } from './eventBus.js'
 import { HostOwnerGuard } from './ownerGuard.js'
 import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
 import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
-import { RemoteTaskTracker, type TrackedRemoteTask } from './remoteTracker.js'
+import { RemoteTaskTracker, type RemoteArchivedInfo, type TrackedRemoteTask } from './remoteTracker.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -53,7 +53,7 @@ export interface HostRemoteCoordinatorDeps {
   listManagedProjects: () => string[]
   publishControlEvent: (event: HostControlEvent) => void
   onBoardInvalidated: (scope: HostAgentScope) => void
-  onRemoteArchived: (entry: TrackedRemoteTask) => void
+  onRemoteArchived: (entry: TrackedRemoteTask, info?: RemoteArchivedInfo) => void
   delegateLocalHost: (
     scope: HostAgentScope,
     instruction: string,
@@ -118,7 +118,7 @@ export class HostRemoteCoordinator {
       getPeerPool,
       onControlEvent: ev => deps.publishControlEvent(ev),
       onBoardInvalidated: () => deps.onBoardInvalidated({ kind: 'device' }),
-      onRemoteArchived: entry => deps.onRemoteArchived(entry),
+      onRemoteArchived: (entry, info) => deps.onRemoteArchived(entry, info),
       ...(r?.overlayRpcTimeoutMs !== undefined ? { overlayRpcTimeoutMs: r.overlayRpcTimeoutMs } : {}),
       ...(r?.overlayFailureCooldownMs !== undefined
         ? { overlayFailureCooldownMs: r.overlayFailureCooldownMs }
@@ -301,13 +301,42 @@ export function createRemoteCoordinatorForManager(input: {
     onBoardInvalidated: () => {
       void input.broadcastDeviceState().catch(() => undefined)
     },
-    onRemoteArchived: entry => {
-      input.confirmations.resolve(entry.chatId, input.now().toISOString())
+    onRemoteArchived: (entry, info) => {
+      const nowIso = input.now().toISOString()
+      const hostLabel = entry.deviceHostname ?? entry.deviceId
+      const abnormal = info?.abnormal === true
+      if (abnormal) {
+        input.confirmations.upsertPending(
+          {
+            taskRef: {
+              chatId: entry.chatId,
+              title: entry.title,
+              projectPath: entry.projectPath,
+              deviceId: entry.deviceId,
+              deviceHostname: hostLabel,
+            },
+            category: 'ci_or_error',
+            severity: 'high',
+            retainAfterArchive: true,
+            summary: `远端任务 [${hostLabel}]「${entry.title}」异常终止并已归档${info.reason ? `：${info.reason}` : ''}`,
+          },
+          nowIso,
+        )
+      } else {
+        input.confirmations.resolve(entry.chatId, nowIso)
+      }
       input.store.appendArchiveDigest(DEVICE_HOST_ID, {
-        at: input.now().toISOString(),
+        at: nowIso,
         kind: 'task',
-        refId: `${entry.deviceId}:${entry.chatId}`,
-        line: `远端任务 [${entry.deviceHostname ?? entry.deviceId}]「${entry.title}」(${entry.chatId}) 已在目标节点归档`,
+        refId: entry.chatId,
+        projectPath: entry.projectPath,
+        autoArchived: true,
+        deviceId: entry.deviceId,
+        deviceHostname: hostLabel,
+        taskTitle: entry.title,
+        line: abnormal
+          ? `远端任务 [${hostLabel}]「${entry.title}」(${entry.chatId}) 异常终止并归档${info.reason ? `：${info.reason}` : ''}`
+          : `远端任务 [${hostLabel}]「${entry.title}」(${entry.chatId}) 已在目标节点自动安全归档`,
       })
     },
     delegateLocalHost: async (scope, instruction, opts) => {

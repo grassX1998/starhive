@@ -279,6 +279,8 @@ export const taskTriggerTaskMetaSchema = z
     title: nonEmptyStringSchema.max(200),
     projectName: nonEmptyStringSchema.max(128).optional(),
     archived: z.boolean().optional(),
+    deviceId: nonEmptyStringSchema.max(128).optional(),
+    deviceHostname: nonEmptyStringSchema.max(200).optional(),
   })
   .strict()
 export type TaskTriggerTaskMeta = z.infer<typeof taskTriggerTaskMetaSchema>
