@@ -19,6 +19,7 @@ import { AppMainContent } from './components/shell/AppMainContent'
 import { AppModals } from './components/shell/AppModals'
 import { Sidebar } from './components/Sidebar'
 import {
+  countBadgeAttentionItems,
   readSidebarTab,
   readSidebarTaskScope,
   type SidebarTab,
@@ -335,7 +336,7 @@ export function App(props: AppProps): ReactNode {
     unifiedAttention, activeAttentionId, mountedKeys,
   } = useWorkspaceViewModel({
     state, ws, groupsCache, projectChatsByKey, chatsByDevice, loadedChatDevices,
-    sidebarTab, taskQueueScope, pendingHostAttention, pendingProposals: inbox.pendingProposals,
+    sidebarTab, taskQueueScope, pendingHostAttention,
     pendingJoinRequests: inbox.pendingJoinRequests, terminalRuntime,
   })
   const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
@@ -437,8 +438,6 @@ export function App(props: AppProps): ReactNode {
           inboxBusyIds={inbox.busyIds}
           chatApprovalPreviews={inbox.approvalPreviewsByChat}
           onOpenWorkspaceSettings={openWorkspaceSettings}
-          onApproveProposal={item => void inbox.approveProposal(item)}
-          onRejectProposal={item => void inbox.rejectProposal(item)}
           onQuickApproveChat={(item, decision) => void inbox.quickApproveChat(item, decision)}
           onApproveJoinRequest={(id, role, host) => void inbox.approveJoinRequest(id, role, host)}
           onRejectJoinRequest={(id, host) => void inbox.rejectJoinRequest(id, host)}
@@ -532,7 +531,7 @@ export function App(props: AppProps): ReactNode {
           gatewayVersion={state.gatewayInfo?.version} gatewayUpdateAvailable={gatewayLatest}
           deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
-          attentionCount={unifiedAttention.filter(item => !(item.kind === 'proposal' && item.proposal.proposal.severity === 'low')).length}
+          attentionCount={countBadgeAttentionItems(unifiedAttention)}
           onNextAttention={jumpToNextAttention}
           {...(desktopClientUpdate.isDesktop ? {
             ...(desktopClientUpdate.appVersion !== undefined ? { desktopVersion: desktopClientUpdate.appVersion } : {}),
@@ -556,7 +555,7 @@ export function App(props: AppProps): ReactNode {
               devices={ws.devices} sessions={sessionsMap} projects={ws.projects} projectChats={projectChatsByKey}
               bots={botShell.bots} offlineBotIds={botShell.offlineBotIds}
               pendingHostAttention={pendingHostAttention}
-              pendingProposals={inbox.pendingProposals} pendingJoinRequests={inbox.pendingJoinRequests}
+              pendingJoinRequests={inbox.pendingJoinRequests}
               connection={connectionPhase} activeDeviceId={activeDeviceId}
               {...(ws.active?.type === 'project' ? { activeProjectKey: ws.active.key } : {})}
               onClose={() => dispatch({ type: 'palette', open: false })}
@@ -631,7 +630,6 @@ export function App(props: AppProps): ReactNode {
       {botShell.editor.open ? (
         <BotEditorModal {...(botShell.editor.editing !== undefined ? { editing: botShell.editor.editing } : {})} allBots={botShell.bots} tags={botShell.tags} devices={ws.devices} projects={ws.projects} onSubmit={botShell.handleSubmitBot} onArchive={botShell.handleArchiveBot} onClose={botShell.closeModal} />
       ) : null}
-      {inbox.conflictDialog}
       <ToastList toasts={state.toasts} onDismiss={id => dispatch({ type: 'dismiss-toast', id })} />
     </>
   )

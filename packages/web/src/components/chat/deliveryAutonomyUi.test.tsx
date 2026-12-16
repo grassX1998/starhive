@@ -285,7 +285,6 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
         onFocusedProjectChange={vi.fn()}
         tasks={tasks}
         decisions={[]}
-        proposals={[]}
         activeCanvasId="overview"
         disabled={false}
         onFocusDecision={vi.fn()}
@@ -600,7 +599,6 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           },
         ]}
         decisions={[]}
-        proposals={[]}
         recentAutoArchived={[
           {
             chatId: 't-auto-1',
@@ -744,7 +742,6 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           },
         ]}
         decisions={[]}
-        proposals={[]}
         recentAutoArchived={[
           {
             chatId: 't-arch-explore',

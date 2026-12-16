@@ -26,7 +26,6 @@ import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
 import type { HostAgentTriggerContext } from './HostAgentToolCalls'
 import type { HostDeviceOperations } from './HostOverviewPanel'
-import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostAgentView.module.css'
 import { PendingConfirmationsStrip } from './PendingConfirmationsStrip'
 import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
@@ -56,7 +55,6 @@ export interface HostAgentViewProps {
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   onInspectTask?: (chatId: string) => void
-  onInspectProposal?: (proposalId: string) => void
   /** 仅 Scenario Bot 视图开放头部定时任务快捷入口；Host Device 视图彻底隐藏。 */
   showCronMenu?: boolean
   onOpenGovernance?: (target: 'crons') => void
@@ -217,14 +215,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       },
     }
   }, [state.board, state.triggers, state.triggerRecentRuns, state.triggerTaskMeta, state.cancelTrigger, actionDisabled, props.onInspectTask, props.onOpenTask, props.onToast])
-  const pendingProposals = useMemo(() => {
-    const all = state.proposals.filter(item => item.status === 'pending')
-    if (!props.focusedProjectPath) return all
-    const norm = props.focusedProjectPath.replace(/[\\/]+$/, '')
-    return all.filter(
-      p => p.scope.kind === 'project' && p.scope.projectPath.replace(/[\\/]+$/, '') === norm,
-    )
-  }, [state.proposals, props.focusedProjectPath])
   const enabledCronsCount = state.crons.filter(item => item.enabled).length
 
   const lastUsage = useMemo<HostAgentUsage | undefined>(() => {
@@ -351,21 +341,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     })
   }
 
-  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
-    connection: conn, deviceId: props.deviceId, scope: props.scope, proposals: state.proposals,
-    activeTasks: state.board?.activeTasks ?? [], runAction: state.runAction,
-    reloadAll: state.reloadAll, onToast: props.onToast, suppressSuccessToast: true,
-    ...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {}),
-  })
-
-  const handleRejectProposal = async (proposalId: string, opts: { reason?: string; dismissPermanently: boolean }): Promise<void> => {
-    if (!conn) return
-    await state.runAction(async isStillCurrent => {
-      await conn.hostAgent.rejectProposal(props.deviceId, { scope: props.scope, proposalId, ...opts })
-      if (isStillCurrent()) await state.reloadAll()
-    })
-  }
-
   const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string): Promise<boolean> =>
     state.runAction(async isStillCurrent => {
       if (!conn) return
@@ -426,9 +401,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             enabledCronsCount, cronsCount: state.crons.length,
             onOpenCrons: () => { if (props.onOpenGovernance) props.onOpenGovernance('crons'); else setExtrasModal('crons') },
           } : {})}
-          proposalsCount={state.proposals.length}
           clusterDevices={state.board?.clusterDevices ?? []}
-          onOpenProposals={() => setExtrasModal('proposals')}
         />
       }
       banners={
@@ -497,7 +470,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onOpenFile={(path, line) => preview.openFile(path, line)}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
-              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
               {...(state.board !== null ? { activeTasks: state.board.activeTasks } : {})}
               triggerContext={triggerContext}
@@ -527,7 +499,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             <DecisionDeck
               key={viewKey}
               decisions={pendingDecisions}
-              proposals={pendingProposals}
               disabled={decisionDisabled}
               wide={props.variant === 'page'}
               collapsed={deckCollapsed}
@@ -536,11 +507,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onAnswerApproval={handleAnswerApproval}
               onAnswerQuestion={handleAnswerQuestion}
               onCancelQuestion={handleCancelQuestion}
-              onApproveProposal={handleApproveProposal}
-              onRejectProposal={handleRejectProposal}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               {...(props.onInspectTask !== undefined ? { onInspectTask: props.onInspectTask } : {})}
-              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               onAskHostAdvice={prefill => {
                 setDraftText(prefill)
                 window.setTimeout(() => composerRef.current?.focus(), 10)
@@ -593,20 +561,13 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               kind={extrasModal}
               title={props.title}
               scope={props.scope}
-              {...(baseDir !== undefined ? { baseDir } : {})}
               disabled={actionDisabled}
               jobs={state.crons}
               recentRuns={state.recentRuns}
-              proposals={state.proposals}
-              loadImage={loadImage}
-              onOpenFile={(path, line) => preview.openFile(path, line)}
               onUpsertCron={job => state.runAction(async () => { if (!conn) return; await conn.hostAgent.upsertCron(props.deviceId, job); await state.reloadAll() }, '已保存定时任务')}
               onToggleCron={(jobId, enabled) => state.runAction(async () => { if (!conn) return; await conn.hostAgent.toggleCron(props.deviceId, jobId, enabled); await state.reloadAll() })}
               onDeleteCron={jobId => state.runAction(async () => { if (!conn) return; await conn.hostAgent.deleteCron(props.deviceId, jobId); await state.reloadAll() }, '已删除定时任务')}
               onRunCronNow={jobId => state.runAction(async () => { if (!conn) return; const r = await conn.hostAgent.runCronNow(props.deviceId, jobId); await state.reloadAll(); props.onToast(`定时任务执行完成：${r.run.status}`) })}
-              onApproveProposal={handleApproveProposal}
-              onRejectProposal={handleRejectProposal}
-              onAskHostAdvice={prefill => { setExtrasModal(null); setDraftText(prefill); window.setTimeout(() => composerRef.current?.focus(), 10) }}
               onClose={() => setExtrasModal(null)}
             />
           ) : null}
@@ -624,7 +585,6 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onToast={props.onToast}
             />
           ) : null}
-          {conflictDialog}
         </>
       }
     />

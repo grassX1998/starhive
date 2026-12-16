@@ -173,7 +173,6 @@ export interface HostAgentMessageListProps {
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
-  onInspectProposal?: (proposalId: string) => void
   /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
   activeTaskIds?: ReadonlySet<string>
   /** 当前状态板中的活跃任务列表（传入后为「派发任务」独立卡片同步子任务真实运行态）。 */
@@ -450,7 +449,6 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                 tools={regularTools} delegatedCount={delegationTools.length}
                 {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                 {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-                {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
               />
             </div>
           ) : hasReasoning ? (
@@ -460,7 +458,6 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               tools={regularTools} delegatedCount={delegationTools.length}
               {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
               {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-              {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
             />
           ) : null
 
@@ -566,7 +563,6 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                     tools={liveRegularTools} delegatedCount={liveDelegationTools.length} defaultOpen
                     {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                     {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-                    {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                   />
                 </div>
               ) : props.streamingReasoning.length > 0 ? (
@@ -576,7 +572,6 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                   tools={liveRegularTools} delegatedCount={liveDelegationTools.length} defaultOpen
                   {...(props.activeTaskIds !== undefined ? { activeTaskIds: props.activeTaskIds } : {})}
                   {...(openTaskById !== undefined ? { onOpenTask: openTaskById } : {})}
-                  {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                 />
               )}
             </div>

@@ -5,7 +5,6 @@ import type {
   HostAgentTaskConfirmation,
   HostAgentTaskDigest,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
@@ -15,7 +14,6 @@ import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import { HostMissionChildrenList } from './HostMissionChildrenList'
 import styles from './HostWorkspace.module.css'
-import { PendingProposalsCard } from './ProposalStagingDrafts'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
   compareTaskUrgency,
@@ -51,7 +49,6 @@ export interface HostControlPanelProps {
   tasks: readonly HostAgentTaskDigest[]
   decisions: readonly HostAgentPendingDecision[]
   confirmations?: readonly HostAgentTaskConfirmation[]
-  proposals: readonly HostProposal[]
   activeCanvasId: string
   disabled: boolean
   onOpenOverview?: () => void
@@ -63,12 +60,11 @@ export interface HostControlPanelProps {
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveMergedTasks?: (tasks: readonly HostAgentTaskDigest[], onProgress?: (progress: BatchArchiveProgress) => void) => void | Promise<void>
   onBatchPauseDelivery?: (tasks: readonly HostAgentTaskDigest[]) => void | Promise<void>
-  onInspectProposal?: (proposalId: string) => void
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
   onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
   reopeningArchivedChatId?: string | null
-  showProposals?: boolean; emptyTasksText?: string; footer?: ReactNode
+  emptyTasksText?: string; footer?: ReactNode
 }
 
 function callTaskTarget(
@@ -137,14 +133,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
   }, [props.tasks, normFocus])
 
   const activeDeliveryTasks = useMemo(() => filteredTasks.filter(isTaskDeliveryActive), [filteredTasks])
-
-  const pendingProposals = useMemo(() => {
-    const list = props.proposals.filter(p => p.status === 'pending')
-    if (normFocus === null) return list
-    return list.filter(
-      p => p.scope.kind === 'project' && normalizePath(p.scope.projectPath) === normFocus,
-    )
-  }, [props.proposals, normFocus])
 
   const confirmationByChat = useMemo(() => {
     const map = new Map<string, HostAgentTaskConfirmation>()
@@ -615,14 +603,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
             </div>
           )}
         </div>
-
-        {props.showProposals !== false ? (
-          <PendingProposalsCard
-            proposals={pendingProposals}
-            activeCanvasId={props.activeCanvasId}
-            {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
-          />
-        ) : null}
 
         {filteredAutoArchived.length > 0 ? (
           <RecentAutoArchivedSection

@@ -23,10 +23,8 @@ export interface HostAgentHeaderProps {
   menuRef: Ref<HTMLDivElement>
   enabledCronsCount?: number
   cronsCount?: number
-  proposalsCount: number
   clusterDevices?: readonly HostAgentDeviceOverview[]
   onOpenCrons?: () => void
-  onOpenProposals: () => void
 }
 
 /** Host Agent 顶部标题栏与治理快捷菜单（定时任务 / 全部提案）。 */
@@ -46,10 +44,8 @@ export function HostAgentHeader({
   menuRef,
   enabledCronsCount,
   cronsCount,
-  proposalsCount,
   clusterDevices,
   onOpenCrons,
-  onOpenProposals,
 }: HostAgentHeaderProps): ReactNode {
   const online = device?.status === 'online'
   const folderReason =
@@ -163,20 +159,6 @@ export function HostAgentHeader({
               >
                 <span>定时任务</span>
                 <span className={styles.popoverMeta}>{cronsCount ?? 0}</span>
-              </button>
-            ) : null}
-            {proposalsCount > 0 ? (
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.popoverItem}
-                onClick={() => {
-                  onCloseMenu()
-                  onOpenProposals()
-                }}
-              >
-                <span>全部提案</span>
-                <span className={styles.popoverMeta}>{proposalsCount}</span>
               </button>
             ) : null}
             {deviceOps !== undefined &&

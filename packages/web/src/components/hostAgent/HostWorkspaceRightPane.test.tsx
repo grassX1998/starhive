@@ -1,5 +1,4 @@
 import type { HostAgentScope } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -9,24 +8,6 @@ import type { HostCanvasTabId } from './HostCanvasView'
 import type { HostAgentSessionState } from './useHostAgentSession'
 
 const SCOPE: HostAgentScope = { kind: 'project', projectPath: '/workspace/starhive' }
-
-const PROPOSAL: HostProposal = {
-  id: 'prop-1',
-  hostId: 'project:abc',
-  scope: SCOPE,
-  status: 'pending',
-  title: '消除重连重复订阅',
-  category: 'reliability',
-  severity: 'medium',
-  fingerprint: 'fp-1',
-  summary: '重连前清理旧监听句柄',
-  context: '诊断详情',
-  proposedPlan: '增加代际校验',
-  affectedFiles: ['packages/web/src/components/hostAgent/useHostAgentSession.ts'],
-  suggestedEngine: 'claude',
-  createdAt: '2026-12-03T07:00:00.000Z',
-  updatedAt: '2026-12-03T07:00:00.000Z',
-}
 
 function makeSession(): HostAgentSessionState {
   return {
@@ -99,7 +80,6 @@ function makeSession(): HostAgentSessionState {
     loadingOlder: false,
     loadOlderHistory: vi.fn(async () => undefined),
     loadHistoryAround: vi.fn(async () => true),
-    proposals: [PROPOSAL],
     crons: [],
     recentRuns: [],
     triggers: [],
@@ -183,10 +163,6 @@ describe('HostWorkspaceRightPane', () => {
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledWith('task-blocked:q-1')
 
-    // 点击待审提案打开右侧完整方案页
-    fireEvent.click(screen.getByText('消除重连重复订阅'))
-    expect(canvasTab).toBe('proposal:prop-1')
-
     rerender(
       <HostWorkspaceRightPane
         projectName="starhive"
@@ -196,7 +172,7 @@ describe('HostWorkspaceRightPane', () => {
         ready
         session={makeSession()}
         sideTab="governance"
-        canvasTab="proposal:prop-1"
+        canvasTab="overview"
         treeCollapsed={false}
         treeWidth={280}
         onSideTabChange={vi.fn()}
@@ -213,7 +189,6 @@ describe('HostWorkspaceRightPane', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
-      expect(screen.getByTestId('host-canvas-proposal-prop-1')).toBeTruthy()
     })
   })
 
@@ -629,7 +604,6 @@ describe('HostWorkspaceRightPane', () => {
     expect(panel.textContent).toContain('活跃任务（25）')
     expect(countRendered()).toBe(25)
     expect(screen.getByTestId('host-control-task-t-bulk-25')).toBeTruthy()
-    expect(screen.getByTestId('host-proposal-card-prop-1')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: /^15\s*运行$/ }))
     expect(countRendered()).toBe(15)

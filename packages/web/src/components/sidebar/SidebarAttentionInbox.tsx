@@ -1,4 +1,4 @@
-import type { ProposalSeverity } from '../../conn/legacyProposalTypes'
+import type { TaskFindingSeverity } from '@starhive/protocol'
 import {
   useEffect,
   useRef,
@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from 'react'
 
-import { KIND_LABEL, basename } from '../../copy'
+import { KIND_LABEL } from '../../copy'
 import { isMac } from '../../hooks/useHotkeys'
 import { Icon } from '../../icons'
 import { writeChatSeenSeq } from '../chat/chatCache'
@@ -24,13 +24,12 @@ import {
   readAttentionInboxRatio,
   writeAttentionInboxCollapsed,
   writeAttentionInboxRatio,
-  type InboxProposalItem,
   type UnifiedAttentionItem,
 } from './taskQueue'
 
 const ALT = isMac() ? '⌥' : 'Alt+'
 
-function proposalSeverityLabel(severity: ProposalSeverity): string {
+function findingSeverityLabel(severity: TaskFindingSeverity): string {
   switch (severity) {
     case 'critical':
       return '紧急'
@@ -72,8 +71,6 @@ export interface SidebarAttentionInboxProps {
   onActivateDevice?: (deviceId: string) => void
   onActivateBot?: (botId: string) => void
   onOpenWorkspaceSettings?: () => void
-  onApproveProposal?: (item: InboxProposalItem) => void
-  onRejectProposal?: (item: InboxProposalItem) => void
   onQuickApproveChat?: (item: Extract<UnifiedAttentionItem, { kind: 'chat' }>['item'], decision: 'once' | 'reject') => void
   onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
@@ -81,9 +78,9 @@ export interface SidebarAttentionInboxProps {
 
 /**
  * 侧栏底部常驻停靠「全局待处理收件箱」面板：
- * - 统一聚合 Chat 审批/CI 失败、Host/Bot 待确认、Host 提案与工作区入域 SAS 审批；
+ * - 统一聚合 Chat 审批/CI 失败、Host/Bot 待确认、巡检 Plan Task（plan_approval）与工作区入域 SAS 审批；
  * - 空态自动折叠为 36px 精简底条；有待处理项时自动展开（支持拖拽调高与手动折叠）；
- * - 入域审批与高危提案须先展开完整上下文再决策，杜绝截断摘要盲批。
+ * - 巡检 Plan Task 严禁原地盲批，点击卡片统一进入 Plan Task 详情审阅后再决策。
  */
 export function SidebarAttentionInbox({
   items,
@@ -97,8 +94,6 @@ export function SidebarAttentionInbox({
   onActivateDevice,
   onActivateBot,
   onOpenWorkspaceSettings,
-  onApproveProposal,
-  onRejectProposal,
   onQuickApproveChat,
   onApproveJoinRequest,
   onRejectJoinRequest,
@@ -415,17 +410,21 @@ export function SidebarAttentionInbox({
       )
     }
 
-    const { proposal: item } = entry
-    const busy = busyIds?.has(`proposal:${item.id}`) === true
-    const highRisk = item.proposal.severity === 'critical' || item.proposal.severity === 'high'
-    const expanded = expandedIds.has(entry.id)
-    const scopeLabel =
-      item.projectPath !== undefined
-        ? `${basename(item.projectPath)}@${item.hostname}`
-        : item.hostname
-    const openTarget = (): void => {
-      if (item.projectKey !== undefined) onActivateProject(item.projectKey)
-      else onActivateDevice?.(item.deviceId)
+    const { item, severity } = entry
+    const highRisk = severity === 'critical' || severity === 'high'
+    const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
+    const projectLabel = item.duplicateProject
+      ? `${item.projectName}@${item.device.hostname}`
+      : item.projectName
+    const findingMeta = item.chat.findingMeta
+    const stagedCount = (item.chat.stagingDrafts ?? []).filter(d => d.status === 'staged').length
+    const openPlanTask = (): void => {
+      if (item.chat.lastSeq > 0) writeChatSeenSeq(item.chat.chatId, item.chat.lastSeq)
+      if (onActivateProjectChat !== undefined) {
+        onActivateProjectChat(item.projectKey, item.chat.chatId)
+      } else {
+        onActivateProject(item.projectKey)
+      }
     }
 
     return (
@@ -433,81 +432,36 @@ export function SidebarAttentionInbox({
         key={entry.id}
         role="listitem"
         tabIndex={0}
-        className={`ainbox-card proposal${highRisk ? ' high' : ''}`}
-        data-testid={`attention-item-proposal-${item.id}`}
-        onClick={highRisk ? () => toggleExpandEntry(entry.id) : openTarget}
+        className={`ainbox-card plan-approval${highRisk ? ' high' : ''}`}
+        data-testid={`attention-item-plan-${item.chat.chatId}`}
+        onClick={openPlanTask}
         onKeyDown={event => {
           if (event.target !== event.currentTarget) return
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            if (highRisk) toggleExpandEntry(entry.id)
-            else openTarget()
+            openPlanTask()
           }
         }}
       >
         <div className="ainbox-row">
           <Icon name="agent" className="ainbox-ico" />
-          <span className="ainbox-title">{item.proposal.title}</span>
+          <span className="ainbox-title">{title}</span>
           <span className={`ainbox-pill ${highRisk ? 'err' : 'warn'}`}>
-            提案·{proposalSeverityLabel(item.proposal.severity)}
+            方案待审·{findingSeverityLabel(severity)}
           </span>
         </div>
-        <div className={expanded ? 'ainbox-detail-text' : 'ainbox-snip'} title={item.proposal.summary}>
-          {item.proposal.summary}
-        </div>
         <div className="ainbox-meta">
-          <span>{scopeLabel}</span>
-          <span>{item.proposal.category}</span>
+          <span>{projectLabel}</span>
+          {findingMeta !== undefined ? <span>{findingMeta.category}</span> : null}
+          {findingMeta !== undefined && findingMeta.occurrenceCount > 1 ? (
+            <span>×{findingMeta.occurrenceCount}</span>
+          ) : null}
+          {item.chat.trustTier === 'T2' || (item.chat.taintSources?.length ?? 0) > 0 ? (
+            <span className="ainbox-pill warn">T2 外部</span>
+          ) : null}
+          {stagedCount > 0 ? <span>{stagedCount} 条草稿</span> : null}
         </div>
-        {highRisk && !expanded ? (
-          <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
-            <button
-              type="button"
-              className="btn xs"
-              data-testid={`attention-expand-${entry.id}`}
-              onClick={() => toggleExpandEntry(entry.id)}
-            >
-              展开详情后决策
-            </button>
-          </div>
-        ) : (
-          <>
-            {highRisk && expanded && item.proposal.proposedPlan ? (
-              <div className="ainbox-detail-text" data-testid={`attention-detail-${entry.id}`}>
-                {item.proposal.proposedPlan}
-              </div>
-            ) : null}
-            {canWrite ? (
-              <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
-                <button
-                  type="button"
-                  className="btn xs pri"
-                  disabled={busy}
-                  onClick={() => onApproveProposal?.(item)}
-                >
-                  {item.proposal.applyAction === 'upsert_flow' ? '创建流程' : '批准派发'}
-                </button>
-                <button
-                  type="button"
-                  className="btn xs"
-                  disabled={busy}
-                  onClick={() => onRejectProposal?.(item)}
-                >
-                  忽略
-                </button>
-                {highRisk ? (
-                  <button
-                    type="button"
-                    className="btn xs"
-                    onClick={openTarget}
-                  >
-                    查看完整上下文
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
-          </>
-        )}
+        <div className="ainbox-snip">点击进入 Plan Task 详情审阅后再升维执行或归档</div>
       </div>
     )
   }
@@ -580,7 +534,7 @@ export function SidebarAttentionInbox({
         >
           {items.length === 0 ? (
             <div className="ainbox-empty">
-              <span>暂无待处理审批或提案</span>
+              <span>暂无待处理审批或待审方案</span>
               <span className="ainbox-empty-hint">
                 <kbd>{ALT}A</kbd> 快速跳转下一待处理
               </span>

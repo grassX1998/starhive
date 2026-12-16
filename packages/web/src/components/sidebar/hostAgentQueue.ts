@@ -28,7 +28,6 @@ export interface HostQueueItem {
   unread: boolean
   needsDecision: boolean
   needsConfirmation: boolean
-  needsProposal: boolean
   hasError: boolean
   isRunning: boolean
 }
@@ -243,12 +242,11 @@ export function selectSidebarHostQueue(options: {
 
       const needsDecision = !offline && summary.pendingDecisionsCount > 0
       const needsConfirmation = !offline && (summary.unconfirmedTasksCount ?? 0) > 0
-      const needsProposal = false
       const hasError = !offline && summary.turnState === 'error'
       const isRunning = !offline && summary.turnState === 'running'
 
       let bucket: HostQueueBucket = 'idle'
-      if (needsDecision || needsConfirmation || needsProposal) {
+      if (needsDecision || needsConfirmation) {
         bucket = 'action'
       } else if (hasError || unread) {
         bucket = 'respond'
@@ -278,7 +276,6 @@ export function selectSidebarHostQueue(options: {
         unread,
         needsDecision,
         needsConfirmation,
-        needsProposal,
         hasError,
         isRunning,
       }

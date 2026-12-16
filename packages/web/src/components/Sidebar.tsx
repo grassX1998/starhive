@@ -49,7 +49,6 @@ import {
   selectSidebarTaskQueue,
   writeSidebarTab,
   type InboxHostAttentionItem,
-  type InboxProposalItem,
   type SidebarTab,
   type TaskQueueScope,
   type UnifiedAttentionItem,
@@ -126,8 +125,6 @@ export interface SidebarProps {
   chatApprovalPreviews?: Readonly<Record<string, InboxChatApprovalPreview>>
   onCreateTask?: () => void
   onOpenWorkspaceSettings?: () => void
-  onApproveProposal?: (item: InboxProposalItem) => void
-  onRejectProposal?: (item: InboxProposalItem) => void
   onQuickApproveChat?: SidebarAttentionInboxProps['onQuickApproveChat']
   onApproveJoinRequest?: (requestId: string, role: 'trusted' | 'untrusted', hostname: string) => void
   onRejectJoinRequest?: (requestId: string, hostname: string) => void
@@ -515,12 +512,6 @@ export function Sidebar(props: SidebarProps): ReactNode {
           {...(props.onActivateBot !== undefined ? { onActivateBot: props.onActivateBot } : {})}
           {...(props.onOpenWorkspaceSettings !== undefined
             ? { onOpenWorkspaceSettings: props.onOpenWorkspaceSettings }
-            : {})}
-          {...(props.onApproveProposal !== undefined
-            ? { onApproveProposal: props.onApproveProposal }
-            : {})}
-          {...(props.onRejectProposal !== undefined
-            ? { onRejectProposal: props.onRejectProposal }
             : {})}
           {...(props.onQuickApproveChat !== undefined
             ? { onQuickApproveChat: props.onQuickApproveChat }

@@ -314,11 +314,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
                 setCanvasTab(`task:${chatId}`)
                 if (narrow) setMobilePane('panel')
               }}
-              onInspectProposal={id => {
-                setSideTab('control')
-                setCanvasTab(`proposal:${id}`)
-                if (narrow) setMobilePane('panel')
-              }}
               onOpenGovernance={() => {
                 setSideTab('governance')
                 if (narrow) setMobilePane('panel')

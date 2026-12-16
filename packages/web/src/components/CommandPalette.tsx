@@ -28,7 +28,6 @@ import { keyForProject } from '../state/workspaceState'
 import type {
   InboxHostAttentionItem,
   InboxJoinRequestItem,
-  InboxProposalItem,
 } from './sidebar/taskQueue'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
@@ -52,7 +51,6 @@ export interface CommandPaletteProps {
   bots?: readonly BotDefinition[]
   offlineBotIds?: ReadonlySet<string>
   pendingHostAttention?: readonly InboxHostAttentionItem[]
-  pendingProposals?: readonly InboxProposalItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
   connection: ConnectionPhase
   /** 快速创建会落到哪个设备（与 ⌥T 的逻辑一致），用于判断工具可用性。 */
@@ -171,23 +169,6 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         title: `入域审批 · ${req.hostname}`,
         meta: `SAS ${req.sasCode} · ${req.os}/${req.arch}`,
         run: () => props.onSettings('workspace'),
-      })
-    }
-    for (const prop of props.pendingProposals ?? []) {
-      if (prop.proposal.status !== 'pending') continue
-      const scopeLabel =
-        prop.projectPath !== undefined
-          ? `${basename(prop.projectPath)}@${prop.hostname}`
-          : prop.hostname
-      attentionItems.push({
-        group: '待处理决策',
-        icon: 'agent',
-        title: `提案 · ${prop.proposal.title}`,
-        meta: `${scopeLabel} · ${prop.proposal.severity}`,
-        run: () => {
-          if (prop.projectKey !== undefined) props.onActivateProject?.(prop.projectKey)
-          else props.onOpenDeviceHost?.(prop.deviceId)
-        },
       })
     }
 

@@ -12,7 +12,6 @@ import {
   type TaskTriggerRunRecord,
   type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
@@ -51,7 +50,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [entries, setEntries] = useState<HostAgentTranscriptEntry[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
-  const [proposals, setProposals] = useState<HostProposal[]>([])
   const [crons, setCrons] = useState<CronJob[]>([])
   const [recentRuns, setRecentRuns] = useState<CronRunRecord[]>([])
   const [triggers, setTriggers] = useState<TaskTriggerRecord[]>([])
@@ -111,7 +109,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setHasMore(cached?.hasMore ?? false)
     setLoadingOlder(false)
     setLoading(false)
-    setProposals(cached?.proposals ?? []); setCrons(cached?.crons ?? []); setRecentRuns(cached?.recentRuns ?? [])
+    setCrons(cached?.crons ?? []); setRecentRuns(cached?.recentRuns ?? [])
     setTriggers(cached?.triggers ?? []); setTriggerRecentRuns(cached?.triggerRecentRuns ?? []); setTriggerTaskMeta(cached?.triggerTaskMeta ?? {}); setTriggersLoaded(cached?.triggers !== undefined)
     setMemoryDraft(cached?.memoryDraft ?? ''); setProjectMemories(cached?.projectMemories ?? {})
     setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
@@ -126,10 +124,10 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     if (stateOwnerKeyRef.current !== scopeKey) return
     if (summary === null && entries.length === 0) return
     writeCachedHostAgent(connection, scopeKey, {
-      summary, board, models, entries, hasMore, proposals, crons, recentRuns,
+      summary, board, models, entries, hasMore, crons, recentRuns,
       triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported,
     })
-  }, [connection, scopeKey, summary, board, models, entries, hasMore, proposals, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
+  }, [connection, scopeKey, summary, board, models, entries, hasMore, crons, recentRuns, triggers, triggerRecentRuns, triggerTaskMeta, memoryDraft, projectMemories, queue, queueSupported])
 
   // 作用域切换、离线禁用或组件卸载时主动退订远端 Host Agent 订阅，防止订阅泄漏
   useEffect(() => {
@@ -158,10 +156,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       if (isInitial) setLoading(true)
       setErrorMsg(null)
       try {
-        const [subRes, getRes, propRes, cronRes, triggerRes] = await Promise.all([
+        const [subRes, getRes, cronRes, triggerRes] = await Promise.all([
           connection.hostAgent.subscribe(deviceId, reqScope, lastSeq),
           needMeta ? connection.hostAgent.get(deviceId, reqScope) : Promise.resolve(null),
-          connection.hostAgent.listProposals(deviceId, reqScope).catch(() => ({ proposals: [] })),
           connection.hostAgent.listCrons(deviceId, reqScope).catch(() => ({ jobs: [], recentRuns: [] })),
           connection.hostAgent.listTriggers?.(deviceId, { scope: reqScope, status: 'all' }).catch(() => null) ??
             Promise.resolve(null),
@@ -201,7 +198,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setHasMore(subRes.hasMore === true)
         }
         setEntries(prev => mergeEntriesBySeq(prev, subRes.entries))
-        setProposals(propRes.proposals)
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
         if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
@@ -604,7 +600,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
 
   return {
     scopeKey, summary, setSummary, board, models, entries, hasMore, loadingOlder,
-    loadOlderHistory, loadHistoryAround, proposals, crons, recentRuns,
+    loadOlderHistory, loadHistoryAround, crons, recentRuns,
     triggers, triggerRecentRuns, triggerTaskMeta, activeTriggersCount,
     cancelTrigger, cancelTriggersBatch, memoryDraft, setMemoryDraft,
     projectMemories, setProjectMemoryDraft, dismissConfirmation,

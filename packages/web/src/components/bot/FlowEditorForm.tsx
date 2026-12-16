@@ -27,8 +27,8 @@ const INPUT_STYLE: CSSProperties = {
   border: '1px solid var(--line, rgba(255,255,255,0.14))', background: 'var(--bg, transparent)', color: 'var(--text, inherit)',
 }
 const LABEL_STYLE: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, minWidth: 0 }
-const DEFAULT_SCOUT_PROMPT = '只读巡检目标项目近期变更、测试状态与潜在缺陷，仅在发现明确问题时输出 json-proposals。'
-const DEFAULT_ISSUE_PROMPT = '只读分诊 GitHub Issue：核验复现线索、定位受影响代码并输出结构化 json-proposals；如需回复评论或贴标，仅生成 Staging Draft 供人工确认。'
+const DEFAULT_SCOUT_PROMPT = '只读巡检目标项目近期变更、测试状态与潜在缺陷，仅在发现明确问题时输出 json-findings。'
+const DEFAULT_ISSUE_PROMPT = '只读分诊 GitHub Issue：核验复现线索、定位受影响代码并输出结构化 json-findings；如需回复评论或贴标，仅生成 Staging Draft 供人工确认。'
 
 function extractInitialStep(flow?: ScenarioFlow) {
   const first = flow?.steps[0]
@@ -360,7 +360,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
             <label style={{ ...LABEL_STYLE, flex: 1, minWidth: 120 }}>
               <span>审批策略</span>
               <select style={INPUT_STYLE} value={approvalMode} onChange={e => setApprovalMode(e.target.value as FlowApprovalMode)} data-testid="flow-approval-mode-select">
-                <option value="manual">人工审批 (Proposal)</option>
+                <option value="manual">人工审批 (Plan Task)</option>
                 <option value="report_only">仅汇报</option>
                 <option value="auto_if_trusted">T0 信任自动派发</option>
               </select>
