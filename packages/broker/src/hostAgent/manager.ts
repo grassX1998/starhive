@@ -35,7 +35,7 @@ import { CoalescedBroadcaster, type SharedStateBoardCache } from './stateBoardCa
 import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
-import { buildHostControlTools, type HostToolsBackend } from './tools.js'
+import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge, isBotUiWorkspaceDir } from './toolsBotUi.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
@@ -81,7 +81,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions
   /** 无交付任务自动安全回收静置宽限期（`on_idle_grace` 默认 10 分钟 / `on_stage_done` 默认 60 秒）。 */
   cronAutoRecycleGraceMs?: number; taskAutoRecycleStageDoneGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
 }
 
 export class HostAgentManager {
@@ -230,7 +230,7 @@ export class HostAgentManager {
 
   private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void { this.options.publishEvent({ hostId, scope, event }) }
   private isManagedProject(projectPath: string): boolean { const norm = normalizeProjectPath(projectPath); return this.options.listManagedProjects().some(p => areProjectPathsEqual(normalizeProjectPath(p), norm)) }
-  private isManagedTaskProject(projectPath: string): boolean { return this.isManagedProject(projectPath) || areProjectPathsEqual(normalizeProjectPath(projectPath), deviceWorkspacePathFor(this.options.brokerRoot)) }
+  private isManagedTaskProject(projectPath: string): boolean { return this.isManagedProject(projectPath) || areProjectPathsEqual(normalizeProjectPath(projectPath), deviceWorkspacePathFor(this.options.brokerRoot)) || isBotUiWorkspaceDir(this.options.brokerRoot, projectPath) }
   private assertManagedScope(scope: HostAgentScope): HostAgentScope {
     if (scope.kind === 'device') return DEVICE_HOST_SCOPE
     const norm = normalizeProjectPath(scope.projectPath)
@@ -499,6 +499,7 @@ export class HostAgentManager {
     onTaskCreated?: (task: DelegatedCreatedTask) => void
   }): HostToolsBackend {
     const o = this.options
+    const selfBotId = o.botContext?.id ?? o.hostBotId ?? hostBotIdForDevice(this.remote.selfDeviceId)
     return {
       ...buildDeviceToolsBackend({
         ...this.helperDeps(), brokerRoot: o.brokerRoot, localProjects: o.localProjects ?? null,
@@ -511,11 +512,12 @@ export class HostAgentManager {
         ...(o.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: o.onBotMemoryMutated } : {}), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
+      botUi: createHostBotUiBridge({ brokerRoot: o.brokerRoot, ...(o.homeDir !== undefined ? { homeDir: o.homeDir } : {}), botId: selfBotId, selfDeviceId: this.remote.selfDeviceId, taskBridge: this.taskBridge, publishBotEvent: ev => { if (o.publishBotEvent !== undefined) o.publishBotEvent(selfBotId, ev); else this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, ev) }, ...(hooks?.delegationContext !== undefined ? { delegationContext: hooks.delegationContext } : {}), ...(hooks?.onTaskCreated !== undefined ? { onTaskCreated: hooks.onTaskCreated } : {}), now: this.now }),
       eventAutonomy: createHostEventAutonomyBridge({
         brokerRoot: o.brokerRoot,
         deviceWorkspacePath: deviceWorkspacePathFor(o.brokerRoot),
         listManagedProjects: o.listManagedProjects,
-        selfBotId: o.botContext?.id ?? o.hostBotId ?? hostBotIdForDevice(this.remote.selfDeviceId),
+        selfBotId,
         getBotAutonomy: () => o.botContext?.getEventAutonomy?.() ?? o.botContext?.eventAutonomy ?? 'l0',
         ...(o.getScm !== undefined ? { getScm: o.getScm } : {}),
         remote: this.remote,

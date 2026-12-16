@@ -25,6 +25,7 @@ import type {
   RegisterProjectInput,
   RegisterProjectResult,
 } from './projectAdmin.js'
+import type { HostBotUiBridge } from './toolsBotUi.js'
 import type { HostMemoryToolsBridge } from './memoryBridge.js'
 import type { DeviceWorkspaceStateView } from './stateProjection.js'
 import type { ClusterProjectItem } from './remoteCluster.js'
@@ -154,6 +155,7 @@ export interface HostToolsBackend {
   eventAutonomy?: HostEventAutonomyBridge
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
+  botUi?: HostBotUiBridge
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(
