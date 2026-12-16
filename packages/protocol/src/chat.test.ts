@@ -11,7 +11,6 @@ import {
   chatApprovalRequestEventSchema,
   chatAttachmentSchema,
   chatSendBodySchema,
-  downgradeChatEventImages,
   uiChatSendBodySchema,
   chatApprovalResponseEventSchema,
   chatCreateBodySchema,
@@ -638,36 +637,5 @@ describe('图片附件（chat.images.v1）', () => {
     expect(
       chatAttachmentSchema.safeParse({ kind: 'file', path: 'a.png', mimeType: 'image/png' }).success,
     ).toBe(false)
-  })
-
-  it('downgradeChatEventImages 把 message/snapshot 里的图片降级为 file，其余原样返回', () => {
-    const message = { role: 'user', text: '', at, attachments: [image, { kind: 'file', path: 'a.ts' }] } as const
-    const event = chatEventSchema.parse({ type: 'message', message })
-    const downgraded = downgradeChatEventImages(event)
-    expect(downgraded).toEqual({
-      type: 'message',
-      message: { ...message, attachments: [{ kind: 'file', path: image.path }, { kind: 'file', path: 'a.ts' }] },
-    })
-    // 降级结果不含任何新字段/新枚举，旧 schema（只认 file/selection）可解析。
-    expect(JSON.stringify(downgraded)).not.toContain('"kind":"image"')
-    expect(JSON.stringify(downgraded)).not.toContain('mimeType')
-
-    const snapshot = chatEventSchema.parse({
-      type: 'snapshot',
-      baseSeq: 3,
-      messages: [message],
-      pending: [],
-      turnState: 'idle',
-      mode: 'bypassPermissions',
-      truncated: false,
-    })
-    const downgradedSnapshot = downgradeChatEventImages(snapshot)
-    expect(downgradedSnapshot.type === 'snapshot' && downgradedSnapshot.messages[0]?.attachments).toEqual([
-      { kind: 'file', path: image.path },
-      { kind: 'file', path: 'a.ts' },
-    ])
-
-    const plain = chatEventSchema.parse({ type: 'message', message: { role: 'user', text: 'hi', at } })
-    expect(downgradeChatEventImages(plain)).toBe(plain)
   })
 })

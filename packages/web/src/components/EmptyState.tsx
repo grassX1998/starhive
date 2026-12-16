@@ -1,13 +1,11 @@
 import type {
-  AgentConfig,
   ChatEngine,
   DeviceSummary,
-  ImportScan,
   Project,
   SessionInfo,
   SessionKind,
 } from '@starhive/protocol'
-import { Suspense, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
 import {
@@ -18,13 +16,9 @@ import {
 } from '../copy'
 import { Icon } from '../icons'
 import { isMac } from '../hooks/useHotkeys'
-import { lazyWithRecovery } from '../lazy'
 import { keyForProject } from '../state/workspaceState'
-import { computeOnboardingReadiness, importLocalAgentConfig } from './onboarding/readiness'
-
-const ImportWizard = lazyWithRecovery(() =>
-  import('./agent/ImportWizard').then(module => ({ default: module.ImportWizard })),
-)
+import { computeOnboardingReadiness } from './onboarding/readiness'
+import { useLocalAgentImport } from './onboarding/useLocalAgentImport'
 
 const MOD = isMac() ? '⌘' : 'Ctrl+'
 const ALT = isMac() ? '⌥' : 'Alt+'
@@ -58,14 +52,7 @@ export interface EmptyStateProps {
 export function EmptyState(props: EmptyStateProps): ReactNode {
   const online = props.devices.filter(device => device.status === 'online')
   const [selected, setSelected] = useState<string | undefined>(online[0]?.deviceId)
-  const [importing, setImporting] = useState(false)
   const [stage2Open, setStage2Open] = useState(false)
-  const [secretWizard, setSecretWizard] = useState<{
-    scan: ImportScan
-    config: AgentConfig
-    expectedRev: number
-    sourceId: string
-  } | null>(null)
 
   useEffect(() => {
     if (selected !== undefined && online.some(device => device.deviceId === selected)) return
@@ -83,30 +70,16 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
   })
   const { readyEngines, step1Done, step2Done, step3Done, allReady } = readiness
 
-  const handleImportLocalConfig = async (): Promise<void> => {
-    if (importing) return
-    setImporting(true)
-    try {
-      await importLocalAgentConfig({
-        api: props.api,
-        deviceId: selected,
-        ...(props.onToast !== undefined ? { onToast: props.onToast } : {}),
-        ...(props.onOpenAgentConfig !== undefined
-          ? { onOpenAgentConfig: props.onOpenAgentConfig }
-          : {}),
-        onNeedsSecret: ctx => {
-          setSecretWizard({
-            scan: ctx.scan,
-            config: ctx.config,
-            expectedRev: ctx.expectedRev,
-            sourceId: ctx.deviceId,
-          })
-        },
-      })
-    } finally {
-      setImporting(false)
-    }
-  }
+  const { importing, handleImportLocalConfig, secretWizardNode } = useLocalAgentImport({
+    api: props.api,
+    devices: props.devices,
+    deviceId: selected,
+    canWrite: props.canWrite,
+    ...(props.onToast !== undefined ? { onToast: props.onToast } : {}),
+    ...(props.onOpenAgentConfig !== undefined
+      ? { onOpenAgentConfig: props.onOpenAgentConfig }
+      : {}),
+  })
 
   const recent: Array<{ device: DeviceSummary; session: SessionInfo; label: string }> = []
   for (const item of props.devices) {
@@ -427,26 +400,7 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
           ) : null}
         </div>
       </div>
-      {secretWizard !== null && props.api !== undefined ? (
-        <Suspense fallback={null}>
-          <ImportWizard
-            api={props.api}
-            devices={props.devices}
-            config={secretWizard.config}
-            expectedRev={secretWizard.expectedRev}
-            canWrite={props.canWrite}
-            initialStep={3}
-            initialScan={secretWizard.scan}
-            initialSourceId={secretWizard.sourceId}
-            onClose={() => setSecretWizard(null)}
-            onImported={() => {
-              setSecretWizard(null)
-              props.onOpenAgentConfig?.()
-            }}
-            onToast={message => props.onToast?.(message)}
-          />
-        </Suspense>
-      ) : null}
+      {secretWizardNode}
     </div>
   )
 }

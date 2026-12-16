@@ -5,6 +5,7 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import { retryWithBackoff, type RetryAttemptInfo } from '../shared/retry.js'
 import {
   computeContextBudgets,
@@ -13,6 +14,12 @@ import {
   estimateToolsTokens,
 } from './contextPruner.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import {
+  detectMissingControlToolsDegradation,
+  HostLlmError,
+  logSuspiciousZeroToolEventTurn,
+  logToolContractAnomaly,
+} from './toolContractGuard.js'
 import type {
   HostAgentLoopHooks,
   HostAgentLoopResult,
@@ -76,6 +83,7 @@ export interface RunHostAgentLoopOptions {
   /** 可选注入，供单测直接 mock 流式响应。 */
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
   retry?: HostLoopRetryOptions
+  logger?: Logger
 }
 
 function truncateToolOutput(text: string): string {
@@ -227,8 +235,10 @@ export async function runHostAgentLoop(
     toolMap.set(tool.name, tool)
   }
 
+  // 保持 user/event 轮次暴露给 LLM 的工具列表字节一致，避免跨轮切换击穿 Prompt Cache；
+  // 后台事件轮次的写操作仍由下方执行层 isToolAllowed 门禁强制物理拦截。
   const toolSchemas = options.tools
-    .filter(tool => isToolAllowed(tool, options.origin, disallowMutation))
+    .filter(tool => !disallowMutation || tool.resultKind !== 'mutation')
     .map(tool => ({
       name: tool.name,
       description: tool.description,
@@ -339,14 +349,17 @@ export async function runHostAgentLoop(
     let stepText = ''
     let stepReasoning = ''
     let response: LlmStreamResponse
-    const callOnce = (): Promise<LlmStreamResponse> => {
+    const toolSchemaNames = toolSchemas.map(t => t.name)
+    const callOnce = async (): Promise<LlmStreamResponse> => {
       stepText = ''
       stepReasoning = ''
-      return callStream(options.route, {
+      const res = await callStream(options.route, {
         systemPrefix: options.systemPrefix,
         messages: workingMessages,
         tools: toolSchemas,
         signal: options.signal,
+        origin: options.origin,
+        ...(options.logger !== undefined ? { logger: options.logger } : {}),
         ...(options.maxTokens !== undefined ? { maxTokens: options.maxTokens } : {}),
         ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
         onTextDelta: delta => {
@@ -358,6 +371,35 @@ export async function runHostAgentLoop(
           options.hooks?.onReasoningDelta?.(delta)
         },
       })
+      const degradation = detectMissingControlToolsDegradation({
+        sentToolsCount: toolSchemas.length,
+        step: steps,
+        returnedToolCallsCount: res.toolCalls.length,
+        text: res.text,
+        ...(res.reasoning !== undefined ? { reasoning: res.reasoning } : {}),
+        origin: options.origin,
+        sentToolNames: toolSchemaNames,
+      })
+      if (degradation !== null) {
+        logToolContractAnomaly(options.logger, {
+          providerId: options.route.providerId,
+          model: options.route.model,
+          protocol: options.route.protocol,
+          origin: options.origin,
+          sentToolsCount: toolSchemas.length,
+          returnedToolCallsCount: res.toolCalls.length,
+          cacheReadTokens: res.usage.cacheReadTokens ?? 0,
+          stopReason: res.stopReason,
+          step: steps,
+          reason: 'upstream_missing_tools',
+          matchedPattern: degradation.pattern,
+        })
+        throw new HostLlmError(
+          `上游网关疑似静默丢弃控制面工具声明（upstream_missing_tools，pattern=${degradation.pattern}，provider=${options.route.providerId}，model=${options.route.model}）`,
+          { retryable: true, code: 'upstream_missing_tools' },
+        )
+      }
+      return res
     }
     try {
       response =
@@ -392,6 +434,17 @@ export async function runHostAgentLoop(
     }
 
     accumulateUsage(totalUsage, response.usage)
+    logSuspiciousZeroToolEventTurn(options.logger, {
+      providerId: options.route.providerId,
+      model: options.route.model,
+      protocol: options.route.protocol,
+      origin: options.origin,
+      sentToolsCount: toolSchemas.length,
+      returnedToolCallsCount: response.toolCalls.length,
+      cacheReadTokens: response.usage.cacheReadTokens ?? 0,
+      stopReason: response.stopReason,
+      step: steps,
+    })
     if (response.text.trim().length > 0) {
       finalTextParts.push(response.text.trim())
     }

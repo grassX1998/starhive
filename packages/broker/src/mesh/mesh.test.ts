@@ -64,6 +64,31 @@ describe('Phase 1 broker local stores & control socket', () => {
     expect(changes).toEqual([1])
   })
 
+  it('rejects hidden device-workspace registration and prunes legacy dirty entries on load', () => {
+    const root = makeDir()
+    const hiddenPath = join(root, 'state', 'device-workspace')
+    mkdirSync(join(root, 'state'), { recursive: true })
+    writeFileSync(
+      join(root, 'state', 'projects.json'),
+      JSON.stringify({
+        version: 1,
+        projects: [
+          { path: hiddenPath, addedAt: '2026-11-20T00:00:00.000Z' },
+          { path: '/home/user/real-repo', addedAt: '2026-11-21T00:00:00.000Z' },
+        ],
+      }),
+    )
+
+    const store = new LocalProjectsStore(root)
+    expect(store.list().map(p => p.path)).toEqual(['/home/user/real-repo'])
+    expect(() => store.add(hiddenPath)).toThrow(/隐藏系统工作区/)
+    expect(() => store.add(join(hiddenPath, 'sub'))).toThrow(/隐藏系统工作区/)
+    expect(
+      store.mergeFromRemote([{ path: hiddenPath, addedAt: '2026-11-19T00:00:00.000Z' }]),
+    ).toBe(false)
+    expect(store.list().map(p => p.path)).toEqual(['/home/user/real-repo'])
+  })
+
   it('persists and queries local usage ledger by sinceMs', async () => {
     const root = makeDir()
     const usage = new LocalUsageStore(root)

@@ -188,8 +188,8 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
         },
       })
       expect(openPrompt).toContain('默认拥有完整的控制面操作权限')
-      expect(openPrompt).toContain('delegate_to_bot')
-      expect(openPrompt).toContain('无需让用户手动切换会话复制粘贴')
+      expect(openPrompt).toContain('list_bots + delegate_to_bot')
+      expect(openPrompt).toContain('携带上下文转发协同')
 
       const strictPrompt = buildLayer0SystemPrefix({
         scope: DEVICE_HOST_SCOPE,

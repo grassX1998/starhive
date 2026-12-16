@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,6 +13,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { readChatMeta, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
+import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -438,6 +440,266 @@ describe('Scenario Bot task callback routing', () => {
       }
       for (const l of listeners) l.onChatEvent?.('dev-nas', remoteEv2)
       await waitUntil(() => botLlmCalls > prevCalls)
+      expect(deviceLlmCalls).toBe(0)
+    } finally {
+      manager.dispose()
+      deviceHost.stop()
+    }
+  })
+
+  it('preserves Scenario Bot remote tasks in hostAgent.remote.board when remote host filters by hostBotId, reconciles missed completions, and isolates per-bot keepAlive', async () => {
+    const rootA = mkdtempSync(join(tmpdir(), 'starhive-bot-src-'))
+    const rootB = mkdtempSync(join(tmpdir(), 'starhive-bot-dst-'))
+    tempDirs.push(rootA, rootB)
+    const projB = join(rootB, 'magpie-docker')
+    mkdirSync(projB, { recursive: true })
+
+    // 远端节点 B 开启 hostBotId + listActiveScenarioBotIds（还原线上生产配置）
+    const activeScenarioIds = new Set(['bot:scn_infra_ops'])
+    const chatB = makeFakeChat(rootB, projB)
+    const remoteHostB = new HostAgentManager({
+      brokerRoot: rootB,
+      hostname: 'tencent-sh1',
+      hostBotId: 'bot:host:dev-b',
+      listActiveScenarioBotIds: () => activeScenarioIds,
+      getChat: () => chatB,
+      listManagedProjects: () => [projB],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'unused' }),
+      publishEvent: () => true,
+      remote: { selfDeviceId: 'dev-b', getSelfHostname: () => 'tencent-sh1' },
+    })
+
+    // 模拟在远端节点 B 创建归属 bot:scn_infra_ops 的任务
+    const created = (await remoteHostB.dispatch(
+      'hostAgent.remote.taskCreate',
+      {
+        projectPath: projB,
+        title: '排查 Magpie 容器状态',
+        prompt: 'check docker',
+        callerHostId: 'bot:scn_infra_ops',
+        callerBotId: 'bot:scn_infra_ops',
+        callerBotName: 'Infra Ops',
+        callerHostname: 'root-node',
+      },
+      { peer: { deviceId: 'dev-a', role: 'root' } },
+    )) as { chatId: string; projectPath: string }
+
+    // 1. 远端 hostAgent.remote.board 必须包含 bot:scn_infra_ops 的任务（不能被远端 hostBotId 过滤掉）
+    const remoteBoardRes = (await remoteHostB.dispatch(
+      'hostAgent.remote.board',
+      { chatIds: [created.chatId] },
+      { peer: { deviceId: 'dev-a', role: 'root' } },
+    )) as { board: { activeTasks: Array<{ chatId: string; orchestrator?: { botId?: string } }> } }
+    expect(remoteBoardRes.board.activeTasks.map(t => t.chatId)).toEqual([created.chatId])
+    expect(remoteBoardRes.board.activeTasks[0]?.orchestrator?.botId).toBe('bot:scn_infra_ops')
+
+    // 2. 源节点 Bot 追踪该任务，拉取状态板后仍在活跃列表且不被误删；重连对账发现已转 idle 时补发 task.completed
+    const listeners = new Set<PeerPoolEventListener>()
+    const keepAlives = new Set<string>()
+    let remoteTurnState: 'running' | 'idle' = 'running'
+    const remoteSummary: DeviceSummary = {
+      deviceId: 'dev-b',
+      hostname: 'tencent-sh1',
+      status: 'online',
+      version: '0.90.1',
+      os: 'linux',
+      arch: 'x64',
+      lastSeenAt: new Date().toISOString(),
+      tools: { claude: true, codex: false, agy: false },
+    }
+    const peerPool: HostRemotePeerPool = {
+      listSummaries: () => [remoteSummary],
+      getSummary: id => (id === 'dev-b' ? remoteSummary : undefined),
+      isOnline: id => id === 'dev-b',
+      hasFeature: () => true,
+      ensureConnected: async () => true,
+      request: (async (_deviceId: string, op: string, body: Record<string, unknown>) => {
+        if (op === 'hostAgent.remote.board') {
+          const res = (await remoteHostB.dispatch('hostAgent.remote.board', body, {
+            peer: { deviceId: 'dev-a', role: 'root' },
+          })) as {
+            deviceId: string
+            hostname: string
+            board: { activeTasks: Array<Record<string, unknown>>; pendingDecisions: unknown[] }
+            managedProjects: string[]
+          }
+          return {
+            ...res,
+            board: {
+              ...res.board,
+              activeTasks: res.board.activeTasks.map(t => ({ ...t, turnState: remoteTurnState })),
+            },
+          }
+        }
+        return {}
+      }) as HostRemotePeerPool['request'],
+      addEventListener: l => {
+        listeners.add(l)
+        return () => listeners.delete(l)
+      },
+      acquireKeepAlive: r => { keepAlives.add(r) },
+      releaseKeepAlive: r => { keepAlives.delete(r) },
+    }
+
+    let botWakes = 0
+    const botA = makeHostManager({
+      rootDir: rootA,
+      projectPath: projB,
+      chat: makeFakeChat(rootA, projB),
+      stateDir: join(rootA, 'state', 'bots', 'bot-scn-infra'),
+      peerPool,
+      botContext: {
+        id: 'bot:scn_infra_ops',
+        kind: 'scenario',
+        name: 'Infra Ops',
+        description: 'ops',
+        personaPrompt: 'ops',
+        hostDeviceId: 'dev-a',
+      },
+      onLlmCall: () => { botWakes += 1 },
+    })
+    const botB = makeHostManager({
+      rootDir: rootA,
+      projectPath: projB,
+      chat: makeFakeChat(rootA, projB),
+      stateDir: join(rootA, 'state', 'bots', 'bot-scn-other'),
+      peerPool,
+      botContext: {
+        id: 'bot:scn_other',
+        kind: 'scenario',
+        name: 'Other',
+        description: 'other',
+        personaPrompt: 'other',
+        hostDeviceId: 'dev-a',
+      },
+    })
+
+    try {
+      botA.remote.tracker.track({
+        deviceId: 'dev-b',
+        deviceHostname: 'tencent-sh1',
+        chatId: created.chatId,
+        projectPath: projB,
+        title: '排查 Magpie 容器状态',
+        relation: 'owner',
+      })
+      botB.remote.tracker.track({
+        deviceId: 'dev-b',
+        deviceHostname: 'tencent-sh1',
+        chatId: 'other-chat',
+        projectPath: projB,
+        title: 'Other task',
+        relation: 'owner',
+      })
+      // 3. 多 Bot 保活键隔离：botB untrack 不影响 botA 的 keepAlive
+      expect(keepAlives.size).toBe(2)
+      botB.remote.tracker.untrack('dev-b', 'other-chat')
+      expect(keepAlives.size).toBe(1)
+
+      // 4. 拉取 botA 状态板：跨设备任务可见且保留在追踪表
+      const agentSnap = await botA.getAgent({ kind: 'device' })
+      expect(agentSnap.board.activeTasks.some(t => t.chatId === created.chatId && t.isRemote)).toBe(true)
+      expect(botA.remote.tracker.list().some(t => t.chatId === created.chatId)).toBe(true)
+
+      // 5. 模拟断线期间远端任务完成（错过实时 chat.event），Peer 重连对账必须补发 task.completed 唤醒 botA
+      remoteTurnState = 'idle'
+      for (const l of listeners) l.onPeerConnected?.('dev-b')
+      await waitUntil(() => botWakes >= 1)
+      expect(botWakes).toBe(1)
+    } finally {
+      botA.stop()
+      botB.stop()
+      remoteHostB.stop()
+    }
+  })
+
+  it('triggers Bot-registered task_event(completed -> wake_bot) even when the task is under AutoMerge/CI', async () => {
+    const rootDir = makeTempDir('starhive-bot-trigger-automerge-')
+    const projectPath = join(rootDir, 'repo-app')
+    const ws = setupRootWorkspace(rootDir, 'dev-root')
+    const registry = new WorkspaceBotRegistryService(ws)
+    await registry.upsertBot({
+      id: 'bot:scn_release',
+      kind: 'scenario',
+      name: 'Release Bot',
+      hostDeviceId: 'dev-root',
+      scope: { mode: 'cluster' },
+    })
+
+    const chat = makeFakeChat(rootDir, projectPath)
+    let botLlmCalls = 0
+    let deviceLlmCalls = 0
+    const deviceHost = makeHostManager({
+      rootDir,
+      projectPath,
+      chat,
+      onLlmCall: () => { deviceLlmCalls += 1 },
+    })
+    const manager = new BotManager({
+      brokerRoot: rootDir,
+      selfDeviceId: 'dev-root',
+      hostname: 'Root-Mac',
+      registry,
+      getLocalTaskBridge: () => null,
+      getPeerPool: () => null,
+      getDeviceHostAgent: () => deviceHost,
+      createBotHostAgent: (bot, stateDir, publishBotEvent) =>
+        makeHostManager({
+          rootDir,
+          projectPath,
+          chat,
+          stateDir,
+          botContext: {
+            id: bot.id,
+            kind: bot.kind === 'starhive' ? 'starhive' : 'scenario',
+            name: bot.name,
+            description: bot.description,
+            personaPrompt: bot.personaPrompt,
+            hostDeviceId: bot.hostDeviceId,
+          },
+          onEvent: publishBotEvent,
+          onLlmCall: () => { botLlmCalls += 1 },
+        }),
+    })
+
+    try {
+      const botRuntime = manager.getOrCreateRuntime('bot:scn_release')
+      const backend = (botRuntime as unknown as { buildToolsBackend(): HostToolsBackend }).buildToolsBackend()
+      const created = await backend.createTask({ projectPath, title: 'AutoMerge PR Task', prompt: 'run dry-run' })
+
+      // 标记该任务处于 AutoMerge + CI 运行中
+      await writeTaskRemoteStatus(rootDir, created.chatId, {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/app',
+        branch: `task/${created.chatId}`,
+        baseBranch: 'main',
+        pr: { number: 88, title: 'Auto PR', url: 'https://example/88', state: 'open', draft: false, autoMergeEnabled: true },
+        ci: { state: 'running', total: 1, passed: 0, failed: 0, pending: 1, checks: [] },
+        mergedIntoBase: false,
+        syncedAt: new Date().toISOString(),
+      })
+      await writeTaskDeliveryState(rootDir, created.chatId, {
+        phase: 'watching',
+        policy: { autoMerge: true, mergeMethod: 'squash', autoFixCi: true, autoResolveConflict: true, conflictStrategy: 'merge', maxCiFixRounds: 3, maxConflictRounds: 2 },
+        ciFixRounds: 0,
+        conflictRounds: 0,
+        updatedAt: new Date().toISOString(),
+      })
+
+      // Bot 显式注册 task_event(on: ['completed'], then: wake_bot)
+      const { trigger } = await botRuntime.triggers.upsertTrigger(
+        {
+          name: '子任务完成后唤醒汇报',
+          when: { kind: 'task_event', target: { chatId: created.chatId }, on: ['completed'] },
+          then: { kind: 'wake_bot', instruction: '请读取子任务产出并向用户汇报', includeSourceContext: false, severity: 'medium' },
+        },
+        { origin: 'user' },
+      )
+
+      await manager.onChatEvent({ chatId: created.chatId, seq: 20, event: { type: 'turn_state', state: 'idle' } })
+      await waitUntil(() => botLlmCalls >= 1 && botRuntime.triggers.store.get(trigger.id)?.status === 'fired')
       expect(deviceLlmCalls).toBe(0)
     } finally {
       manager.dispose()

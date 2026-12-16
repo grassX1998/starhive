@@ -13,6 +13,7 @@ import {
 import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
+import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -20,7 +21,6 @@ import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import {
   runScoutSubtask,
-  selectTopRoiProposals,
   toCreateProposalInput,
   type RunScoutSubtaskInput,
   type ScoutExecutionResult,
@@ -50,7 +50,6 @@ export interface CronSchedulerOptions {
       isManual?: boolean
       homeDir?: string
       brokerRoot?: string
-      adoptedProposals?: readonly HostProposal[]
       signal?: AbortSignal
     },
   ) => Promise<GateCheckResult>
@@ -97,14 +96,20 @@ export class CronScheduler implements HostCronBridge {
   }
 
   /** 返回绑定到指定 Scenario/Starhive Bot 的隔离 `HostCronBridge` 视图。 */
-  forBot(botId: string): HostCronBridge {
+  forBot(botId: string) {
     return {
-      list: scope => this.list(scope, botId),
-      upsert: (input, callerScope) => this.upsert({ ...input, botId }, callerScope, botId),
-      toggle: (jobId, enabled, callerScope) => this.toggle(jobId, enabled, callerScope, botId),
-      delete: (jobId, callerScope) => this.delete(jobId, callerScope, botId),
-      runNow: (jobId, callerScope, signal) => this.runNow(jobId, callerScope, signal, botId),
-      countEnabled: scope => this.countEnabled(scope, botId),
+      list: (scope?: HostAgentScope) => this.list(scope, botId),
+      upsert: (input: CronJobUpsertInput, callerScope?: HostAgentScope) =>
+        this.upsert({ ...input, botId }, callerScope, botId),
+      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) =>
+        this.toggle(jobId, enabled, callerScope, botId),
+      delete: (jobId: string, callerScope?: HostAgentScope) =>
+        this.delete(jobId, callerScope, botId),
+      runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) =>
+        this.runNow(jobId, callerScope, signal, botId),
+      startNow: (jobId: string, callerScope?: HostAgentScope) =>
+        this.startNow(jobId, callerScope, botId),
+      countEnabled: (scope?: HostAgentScope) => this.countEnabled(scope, botId),
     }
   }
 
@@ -239,6 +244,60 @@ export class CronScheduler implements HostCronBridge {
     return this.executeJob(job, 'manual', signal)
   }
 
+  /** 异步触发定时任务立即在后台执行（防阻塞会话 Turn），同步完成权限与并发锁校验。 */
+  startNow(
+    jobId: string,
+    callerScope?: HostAgentScope,
+    callerBotId?: string,
+  ): CronRunRecord {
+    const job = this.store.getJob(jobId)
+    if (job === null) throw new Error(`未找到定时任务：${jobId}`)
+    assertCronOwnedByScope(job.scope, callerScope)
+    if (callerBotId !== undefined && job.botId !== callerBotId) {
+      throw new Error('权限拒绝：不允许跨 Bot 手动触发其他 Scenario Bot 的定时任务')
+    }
+    const startedAt = this.now().toISOString()
+    const runId = `run-${randomUUID().slice(0, 10)}`
+    if (this.runningJobs.has(job.id)) {
+      const skipped: CronRunRecord = {
+        runId,
+        jobId: job.id,
+        ...(job.botId !== undefined ? { botId: job.botId } : {}),
+        scope: job.scope,
+        triggerSource: 'manual',
+        status: 'skipped',
+        startedAt,
+        finishedAt: startedAt,
+        durationMs: 0,
+        gateReason: '上一次执行仍在进行中（maxConcurrent=1），本次跳过',
+      }
+      this.store.appendRun(skipped)
+      return skipped
+    }
+    this.runningJobs.add(job.id)
+    const runningRec: CronRunRecord = {
+      runId,
+      jobId: job.id,
+      ...(job.botId !== undefined ? { botId: job.botId } : {}),
+      scope: job.scope,
+      triggerSource: 'manual',
+      status: 'running',
+      startedAt,
+    }
+    const p = this.executeJobInner(job, 'manual', undefined, {
+      preAcquiredLock: true,
+      runId,
+      startedAt,
+    })
+    this.inFlightPromises.add(p)
+    void p
+      .catch(err => {
+        this.logger.warn(`async manual cron job ${job.id} failed: ${String(err)}`)
+      })
+      .finally(() => this.inFlightPromises.delete(p))
+    return runningRec
+  }
+
   async triggerByEvent(
     event: CronEventTrigger,
     scope: HostAgentScope,
@@ -306,10 +365,10 @@ export class CronScheduler implements HostCronBridge {
     job: CronJob,
     triggerSource: 'schedule' | 'event' | 'manual',
     parentSignal?: AbortSignal,
+    prepared?: { preAcquiredLock: boolean; runId: string; startedAt: string },
   ): Promise<CronRunRecord> {
-    const startedDate = this.now()
-    const startedAt = startedDate.toISOString()
-    const runId = `run-${randomUUID().slice(0, 10)}`
+    const startedAt = prepared?.startedAt ?? this.now().toISOString()
+    const runId = prepared?.runId ?? `run-${randomUUID().slice(0, 10)}`
     const runBase = {
       runId,
       jobId: job.id,
@@ -331,23 +390,25 @@ export class CronScheduler implements HostCronBridge {
       ...(scoutChatId !== undefined ? { scoutChatId } : {}),
     })
 
-    if (this.runningJobs.has(job.id)) {
-      const skipped = makeSkipped('上一次执行仍在进行中（maxConcurrent=1），本次跳过')
-      this.store.appendRun(skipped)
-      return skipped
-    }
+    if (prepared?.preAcquiredLock !== true) {
+      if (this.runningJobs.has(job.id)) {
+        const skipped = makeSkipped('上一次执行仍在进行中（maxConcurrent=1），本次跳过')
+        this.store.appendRun(skipped)
+        return skipped
+      }
 
-    if (triggerSource !== 'manual' && this.runningJobs.size >= this.maxGlobalConcurrent) {
-      const skipped = makeSkipped(`达到全局并发定时任务上限（${this.maxGlobalConcurrent}），本次跳过`)
-      this.store.appendRun(skipped)
-      return skipped
-    }
+      if (triggerSource !== 'manual' && this.runningJobs.size >= this.maxGlobalConcurrent) {
+        const skipped = makeSkipped(`达到全局并发定时任务上限（${this.maxGlobalConcurrent}），本次跳过`)
+        this.store.appendRun(skipped)
+        return skipped
+      }
 
-    if (parentSignal?.aborted) {
-      return makeSkipped('调用方已中止本次手动触发')
-    }
+      if (parentSignal?.aborted) {
+        return makeSkipped('调用方已中止本次手动触发')
+      }
 
-    this.runningJobs.add(job.id)
+      this.runningJobs.add(job.id)
+    }
     const abortCtrl = new AbortController()
     this.activeAborts.set(job.id, abortCtrl)
     const onParentAbort = (): void => {
@@ -358,12 +419,9 @@ export class CronScheduler implements HostCronBridge {
     try {
       const targetHostAgent = this.resolveTargetHostAgent(job.botId)
       const gateFn = this.options.gateImpl ?? runCronGate
-      const adoptedProposals =
-        targetHostAgent?.proposals.list(DEVICE_HOST_ID).filter(p => p.adoptedAt !== undefined) ?? []
       const gate = await gateFn(job, {
         isManual: triggerSource === 'manual',
         brokerRoot: this.options.brokerRoot,
-        adoptedProposals,
         ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
         signal: abortCtrl.signal,
       })
@@ -392,10 +450,11 @@ export class CronScheduler implements HostCronBridge {
       }
 
       const scopeKey = hostIdForScope(job.scope)
+      const projectPathForMemory = job.scope.kind === 'project' ? job.scope.projectPath : undefined
       const memory =
-        targetHostAgent?.store.readCombinedMemory(
-          job.scope.kind === 'project' ? job.scope.projectPath : undefined,
-        ) ?? ''
+        targetHostAgent?.memoryStore !== undefined
+          ? targetHostAgent.memoryStore.readCombinedIndexForScout(projectPathForMemory)
+          : (targetHostAgent?.store.readCombinedMemory(projectPathForMemory) ?? '')
       const dismissed = targetHostAgent?.proposals.listDismissed(scopeKey) ?? []
       const botInfo = job.botId !== undefined ? (this.botResolver?.resolveBot(job.botId) ?? null) : null
       const orchestrator =
@@ -442,14 +501,13 @@ export class CronScheduler implements HostCronBridge {
 
       const createdProposalIds: string[] = []
       if (job.action.mode === 'proposal' && targetHostAgent !== null) {
-        const candidates =
-          job.gate?.sessionReview === true
-            ? selectTopRoiProposals(scoutRes.proposals, 3)
-            : scoutRes.proposals.slice(0, 50)
+        const candidates = scoutRes.proposals.slice(0, 50)
         for (const item of candidates) {
-          const created = targetHostAgent.createProposal(
-            toCreateProposalInput(job, scoutRes.scoutChatId, item),
+          const proposalInput = toCreateProposalInput(job, scoutRes.scoutChatId, item)
+          proposalInput.scope = await resolveProposalScopeForCreation(
+            this.options.brokerRoot, proposalInput.scope, item.evidenceRefs, this.options.isManagedProject,
           )
+          const created = targetHostAgent.createProposal(proposalInput)
           if (created !== null) createdProposalIds.push(created.id)
         }
       }

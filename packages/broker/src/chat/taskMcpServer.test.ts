@@ -2,6 +2,7 @@ import { PassThrough } from 'node:stream'
 
 import { describe, expect, it } from 'vitest'
 
+import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { enrichRuntimeWithSubtaskIpc } from './managerParts/subtaskHelpers.js'
 import {
   isCronScoutContext,
@@ -156,5 +157,76 @@ describe('taskMcpServer Subtask 工具过滤', () => {
     )
     expect(enriched.env.STARHIVE_CRON_SCOUT).toBe('1')
     expect(enriched.mcpServers?.map(s => s.name)).toEqual(['user-mcp'])
+
+    const subtaskEnriched = enrichRuntimeWithSubtaskIpc(
+      baseRuntime,
+      {
+        chatId: 'subtask-1',
+        engine: 'agy',
+        cwd: '/repo',
+        mode: 'bypassPermissions',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        configRev: 1,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+        parentTask: {
+          linkId: 'link-1',
+          parent: { nodeId: 'node-1', projectPath: '/repo/parent', chatId: 'parent-1' },
+          ancestors: [{ nodeId: 'node-1', projectPath: '/repo/parent', chatId: 'parent-1' }],
+          depth: 1,
+          relation: 'subtask',
+          goal: 'fix bug',
+          idempotencyKey: 'idem-1',
+          createdAt: '2026-12-10T00:00:00.000Z',
+        },
+      },
+      () => ({
+        env: { STARHIVE_TASK_IPC: '/tmp/ipc.sock', STARHIVE_TASK_TOKEN: 'tok' },
+        acpMcpServer: { name: 'starhive-tasks', command: 'node', args: [], env: [] },
+      }),
+    )
+    expect(subtaskEnriched.env.STARHIVE_SUBTASK_PARENT).toBe('/repo/parent:parent-1')
+    expect(subtaskEnriched.mcpServers?.map(s => s.name)).toEqual(['user-mcp'])
   })
+
+  it.each([
+    { label: 'proposal Scout', cronActionMode: 'proposal' as const, expectSkipped: true },
+    { label: 'report_only Scout', cronActionMode: 'report_only' as const, expectSkipped: true },
+    { label: 'legacy Cron Scout', cronActionMode: undefined, expectSkipped: true },
+    { label: 'executable Cron task', cronActionMode: 'task' as const, expectSkipped: false },
+  ])(
+    'taskRuntimePatch 对 $label 按模式决定是否跳过 STARHIVE_TASK_MODE 注入',
+    async ({ cronActionMode, expectSkipped }) => {
+      const resolvePatch = createTaskRuntimePatchResolver({ scm: null, taskBridge: null })
+      const patch = await resolvePatch({
+        chatId: 'cron-task-1',
+        kind: 'task',
+        engine: 'agy',
+        cwd: '/repo',
+        projectPath: '/repo',
+        mode: 'bypassPermissions',
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+        configRev: 1,
+        baseSeq: 0,
+        hostInstances: [],
+        pendingNativeConfirms: [],
+        cronScout: true,
+        ...(cronActionMode !== undefined ? { cronActionMode } : {}),
+        worktree: {
+          path: '/repo/.wt/cron-1',
+          managed: true,
+          branch: 'cron/1',
+          baseBranch: 'main',
+        },
+      })
+      if (expectSkipped) {
+        expect(patch).toBeNull()
+      } else {
+        expect(patch?.env.STARHIVE_TASK_MODE).toBe('1')
+      }
+    },
+  )
 })

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  areProjectPathsEqual,
   hostAgentTaskConfirmationSchema,
   type HostAgentPendingDecision,
   type HostAgentTaskConfirmation,
@@ -69,7 +70,7 @@ export class TaskConfirmationStore {
     return this.readAllRaw()
       .filter(item => {
         if (!options.includeResolved && item.state === 'resolved') return false
-        if (normProj !== undefined && normalizeProjectPath(item.taskRef.projectPath) !== normProj) {
+        if (normProj !== undefined && !areProjectPathsEqual(item.taskRef.projectPath, normProj)) {
           return false
         }
         return true

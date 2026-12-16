@@ -42,7 +42,7 @@ export const ENGINE_COMPAT_REASONS = {
   opencodeMcpSse: 'opencode.mcp.sse-unsupported',
   /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
   agyMcpSse: 'agy.mcp.sse-unsupported',
-  /** agy 本期不下发 Skills / Subagents（仅展示）。 */
+  /** 历史保留兼容码（agy 现已通过 agentConfig.v4 原生支持 Skills / Subagents）。 */
   agyUnsupported: 'agy.unsupported',
 } as const
 

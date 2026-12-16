@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 
 import {
   countBadgeAttentionItems,
+  isAutoFixingCi,
   type UnifiedAttentionItem,
 } from '../components/sidebar/taskQueue'
 import { KIND_LABEL } from '../copy'
@@ -25,7 +26,9 @@ export function notificationCategoryOf(
 ): AttentionNotificationCategory | null {
   if (entry.kind === 'chat') {
     if (entry.item.attentionKind === 'waiting') return 'decision'
-    if (entry.item.attentionKind === 'ci_failed') return 'chat:ci_failed'
+    if (entry.item.attentionKind === 'ci_failed' && !isAutoFixingCi(entry.item.chat)) {
+      return 'chat:ci_failed'
+    }
     return null
   }
   if (entry.kind === 'host_attention') {
@@ -66,12 +69,13 @@ export function formatAttentionDocumentTitle(count: number): string {
   return count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE
 }
 
-/** 仅针对 waiting / ci_failed / 高危 proposal / 入域审批生成桌面原生通知负载。 */
+/** 仅针对 waiting / 非自动修复中的 ci_failed / 高危 proposal / 入域审批生成桌面原生通知负载。 */
 export function buildAttentionNotification(
   entry: UnifiedAttentionItem,
 ): DesktopAttentionNotificationPayload | null {
   if (entry.kind === 'chat') {
     const { item } = entry
+    if (item.attentionKind === 'ci_failed' && isAutoFixingCi(item.chat)) return null
     if (item.attentionKind !== 'waiting' && item.attentionKind !== 'ci_failed') return null
     const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
     return {

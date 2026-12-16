@@ -5,56 +5,38 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import type { Logger } from '../log.js'
 import { errorMessageOf } from '../shared/retry.js'
 import { loadHostImageBlocks } from './attachments.js'
 import { areTriggerEventsStale } from './attentionGate.js'
-import type {
-  HostPendingTurnRecord,
-  HostTurnCheckpoint,
-  HostTurnInterruptReason,
-} from './checkpointStore.js'
+import type { HostPendingTurnRecord, HostTurnCheckpoint, HostTurnInterruptReason } from './checkpointStore.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
+import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
 import type { ProposalStore } from './proposalStore.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
-import {
-  buildRecoveryTailPayload,
-  emitShutdownInterruptState,
-  mergeRecoveryPartialText,
-  mergeRecoveryToolCalls,
-} from './recovery.js'
-import {
-  attachLiveBoardToPayload,
-  buildLayer0SystemPrefix,
-  renderLayer2LiveStateBoard,
-  type HostAgentBotContext,
-} from './stateProjection.js'
+import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
+import { attachLiveBoardToPayload, buildLayer0SystemPrefix, renderLayer2LiveStateBoard, type HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, resolveAdaptiveSoftBudgetTokens, safeSliceChars } from './storeHelpers.js'
+import {
+  DEVICE_HOST_ID,
+  computeContiguousCompressedEndSeq,
+  resolveAdaptiveSoftBudgetTokens,
+  safeSliceChars,
+} from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
-import {
-  HOST_TURN_RETRY_DELAYS_MS,
-  isRetryableHostTurnError,
-  type FailedHostTurnRecord,
-} from './turnRetry.js'
-import {
-  collectTurnRelatedTasks,
-  reconcileTurnConfirmations,
-} from './turnConfirmations.js'
+import { HOST_TURN_RETRY_DELAYS_MS, isRetryableHostTurnError, type FailedHostTurnRecord } from './turnRetry.js'
+import { collectTurnRelatedTasks, reconcileTurnConfirmations } from './turnConfirmations.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
-import type {
-  HostSteerDrainResult,
-  HostSteerSegment,
-  HostTurnOrigin,
-  LlmStreamRequest,
-  LlmStreamResponse,
-} from './types.js'
+import type { HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
@@ -109,6 +91,7 @@ export interface ExecuteHostTurnDeps {
   /** 彻底失败时持久化失败轮次（供手动重试按原 origin/载荷重放）；任一轮正常结束时清除。 */
   recordFailedTurn?: (hostId: string, record: FailedHostTurnRecord) => void
   clearFailedTurn?: (hostId: string) => void
+  logger?: Logger
 }
 
 function extractEntryText(entry: HostAgentTranscriptEntry): string {
@@ -154,9 +137,9 @@ async function buildReplyInjectionPrefix(
           : '无阻塞'
       lines.push(`- 目标 Task 实时态：${liveTask.turnState} | ${prPart} ${ciPart} | ${blockPart}`.trim())
     }
-    const projMem = deps.store.readProjectMemory(ref.projectPath)
+    const projMem = deps.memoryStore.readIndex({ kind: 'project', projectPath: ref.projectPath })
     if (projMem.length > 0) {
-      lines.push(`- 目标项目专属规范（已自动加载）：\n${safeSliceChars(projMem, 1000)}`)
+      lines.push(`- 目标项目记忆索引（按需 memory_read 探索）：\n${safeSliceChars(projMem, 1000)}`)
     }
   }
   lines.push('- 约束：请严格围绕上述引用消息与目标 Task 理解意图并执行操作，切勿混淆其他并行任务。')
@@ -280,6 +263,14 @@ export async function executeHostTurn(
     persistCheckpoint('unexpected_exit')
     deps.emit(hostId, scope, { type: 'turn_start', origin })
 
+    if (
+      origin === 'event' &&
+      triggerEvents?.some(
+        ev => ev.source === 'task.error' && ev.deviceId === undefined && ev.chatId !== undefined,
+      ) === true
+    ) {
+      deps.taskBridge.invalidateStateBoardCache()
+    }
     const board = await fetchBoard()
     latestBoardSnapshot = board
     deps.emit(hostId, scope, { type: 'state_board', board })
@@ -288,15 +279,15 @@ export async function executeHostTurn(
       return await finishStaleEventTurn(board)
     }
 
-    const memory = deps.store.readMemory(hostId)
-    const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
+    const actor = buildMemoryActor({ ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}), listManagedProjects: deps.listManagedProjects })
+    const memoryProjection = buildActorLayer0MemoryProjection(deps.memoryStore, actor)
     const digests = deps.store.readArchiveDigests(hostId)
-    const transcript = deps.store.readAllTranscript(hostId)
     const compressions = deps.store.readCompressions(hostId)
+    const skipCompressedSeq = computeContiguousCompressedEndSeq(compressions)
+    const transcript = deps.store.readTranscriptSinceSeq(hostId, skipCompressedSeq)
     const systemPrefix = buildLayer0SystemPrefix({
       scope,
-      memory,
-      projectMemories,
+      memoryProjection,
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     })
     const toolsBackend = deps.buildToolsBackend({
@@ -332,17 +323,14 @@ export async function executeHostTurn(
     const excludeSeqs = new Set<number>(deps.getPendingSeqs?.(hostId) ?? [])
     excludeSeqs.add(currentSeq)
 
-    const includeCronTools = deps.botContext !== undefined && deps.botContext.kind !== 'host'
+    const includeFlowTools = deps.botContext !== undefined || toolsBackend.executeFlowTool !== undefined
     const tools = buildHostControlTools(scope, deps.store, toolsBackend, {
       ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
-      includeCronTools,
+      includeFlowTools,
     })
+    // 保持 user/event 工具 Schema 列表一致以稳住 Prompt Cache 前缀，仅重启恢复只读收尾时过滤 mutation
     const exposedToolSchemas = tools
-      .filter(
-        tool =>
-          (!priorMutation || tool.resultKind !== 'mutation') &&
-          (origin === 'user' || (tool.resultKind !== 'mutation' && tool.allowInEventTurn)),
-      )
+      .filter(tool => !priorMutation || tool.resultKind !== 'mutation')
       .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
     const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
     const hardBudgetTokens = baseBudgets.hardBudgetTokens
@@ -363,7 +351,7 @@ export async function executeHostTurn(
       softBudgetTokens,
       hardBudgetTokens,
       archiveDigestCount: digests.length,
-      memoryBytes: Buffer.byteLength(memory, 'utf8'),
+      memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
       ...(meta.compression.lastCompressedAt !== undefined
         ? { lastCompressedAt: meta.compression.lastCompressedAt }
         : {}),
@@ -407,6 +395,7 @@ export async function executeHostTurn(
       ...(priorMutation ? { disallowMutationTools: true } : {}),
       ...(deps.fetchImpl !== undefined ? { fetchImpl: deps.fetchImpl } : {}),
       ...(deps.streamImpl !== undefined ? { streamImpl: deps.streamImpl } : {}),
+      ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
       ...(origin === 'user' && !priorMutation && drainSteer !== undefined
         ? { drainSteerMessages: (segment: HostSteerSegment) => drainSteer(hostId, segment) }
         : {}),
@@ -529,6 +518,7 @@ export async function executeHostTurn(
       hostId,
       scope,
       store: deps.store,
+      memoryStore: deps.memoryStore,
       proposals: deps.proposals,
       now: deps.now,
       listManagedProjects: deps.listManagedProjects,
@@ -539,7 +529,7 @@ export async function executeHostTurn(
       exposedToolSchemas,
       softBudgetTokens,
       hardBudgetTokens,
-      priorMemory: memory,
+      priorMemory: memoryProjection,
       ...(meta.compression.lastCompressedAt !== undefined
         ? { priorLastCompressedAt: meta.compression.lastCompressedAt }
         : {}),

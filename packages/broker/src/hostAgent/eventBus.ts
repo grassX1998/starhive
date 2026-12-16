@@ -1,7 +1,11 @@
-import { basename } from 'node:path'
+import {
+  normalizeCrossPlatformPath,
+  projectDisplayName,
+  type HostAgentScope,
+  type TaskOrchestratorRef,
+} from '@starhive/protocol'
 
-import type { HostAgentScope, TaskOrchestratorRef } from '@starhive/protocol'
-
+import type { TaskNotifyPolicy } from '../chat/storage/paths.js'
 import { silentLogger, type Logger } from '../log.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 
@@ -46,6 +50,14 @@ export interface HostControlEvent {
   /** taskTrigger.v1：由触发器唤醒时透传的链标识与链深度（用于事件轮次防环门禁）。 */
   triggerChainId?: string
   triggerDepth?: number
+  /** 任务汇报策略（透传自 ChatMeta.notifyOn）。 */
+  notifyOn?: TaskNotifyPolicy
+  /** 标记该任务属于 Cron 巡检 / Mission 阶段等后台静默任务，PR 自动归档后免唤醒 Bot。 */
+  silentAutoArchive?: boolean
+  /** 翻译时已处于 PR 自动合并 / CI 运行中 / DeliveryAutopilot 自动处理中（仅由 AttentionGate 决定是否静默，不截断 Trigger）。 */
+  autoHandledByDeliveryOrCi?: boolean
+  /** 标记该 task.pr_merged 事件已由 0-Token 规则自动安全归档回收，唤醒 Bot 仅用于汇报结果。 */
+  autoArchived?: boolean
   at: string
 }
 
@@ -210,11 +222,15 @@ export class HostEventBus {
 
   publish(rawEvent: HostControlEvent): void {
     if (this.stopped) return
+    const normalizeEventProjectPath = (rawPath: string): string =>
+      rawEvent.deviceId !== undefined
+        ? normalizeCrossPlatformPath(rawPath)
+        : normalizeProjectPath(rawPath)
     const projectPath =
       rawEvent.projectPath !== undefined
-        ? normalizeProjectPath(rawEvent.projectPath)
+        ? normalizeEventProjectPath(rawEvent.projectPath)
         : rawEvent.scope.kind === 'project'
-          ? normalizeProjectPath(rawEvent.scope.projectPath)
+          ? normalizeEventProjectPath(rawEvent.scope.projectPath)
           : undefined
     const event: HostControlEvent = {
       ...rawEvent,
@@ -392,12 +408,12 @@ export class HostEventBus {
 export function formatEventBatchSummary(events: readonly HostControlEvent[]): string {
   if (events.length === 1) {
     const e = events[0]!
-    const projTag = e.projectPath !== undefined ? `[${basename(e.projectPath)}] ` : ''
+    const projTag = e.projectPath !== undefined ? `[${projectDisplayName(e.projectPath)}] ` : ''
     return `[${e.source}] ${projTag}${e.summary}`
   }
   const byProject = new Map<string, HostControlEvent[]>()
   for (const e of events) {
-    const key = e.projectPath !== undefined ? basename(e.projectPath) : '设备全局'
+    const key = e.projectPath !== undefined ? projectDisplayName(e.projectPath) : '设备全局'
     const list = byProject.get(key) ?? []
     list.push(e)
     byProject.set(key, list)

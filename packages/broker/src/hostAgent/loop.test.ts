@@ -136,7 +136,8 @@ describe('runHostAgentLoop', () => {
       },
     })
 
-    expect(exposedToolNames).toEqual(['list_tasks'])
+    // 为稳住 Prompt Cache 前缀，event Turn 保持与 user Turn 一致的工具列表，权限由执行层强制拦截
+    expect(exposedToolNames).toEqual(['list_tasks', 'approve_proposal'])
     expect(createExecuted).toBe(false)
     expect(result.toolCalls[0]?.isError).toBe(true)
     expect(result.toolCalls[0]?.outputText).toContain('权限拒绝')

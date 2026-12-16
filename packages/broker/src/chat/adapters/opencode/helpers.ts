@@ -14,7 +14,7 @@ import {
   stringField,
   truncateText,
 } from '../shared/parse.js'
-import { formatPrompt, resolveTaskDeliveryBrief } from '../shared/prompt.js'
+import { formatPrompt, resolveTaskAppendPrompt } from '../shared/prompt.js'
 import { prependPathDirs } from '../shared/redactor.js'
 import { dataArrayOf, type OpencodeModelRef } from './protocol.js'
 import type { QueueDelivery } from './types.js'
@@ -288,12 +288,12 @@ const PROXY_ENV_KEYS = [
   'no_proxy',
 ] as const
 
-/** 在 Task Worktree PR 交付模式下，为当前 OpenCode 会话生成含 taskDeliveryBrief 的临时 opencode.json。 */
+/** 在 Task 会话中按需生成含交付引导与/或项目只读记忆索引的临时 opencode.json。 */
 export async function prepareOpencodeTaskConfig(
   runtime: EngineRuntime,
   tempDir: string,
 ): Promise<string | undefined> {
-  const brief = resolveTaskDeliveryBrief(runtime)
+  const brief = resolveTaskAppendPrompt(runtime)
   if (brief === undefined) return undefined
   const briefPath = join(tempDir, 'task-delivery.md')
   await writeFile(briefPath, `${brief}\n`, { encoding: 'utf8', mode: 0o600 })

@@ -23,6 +23,7 @@ import {
   resolveDecisionQuestions,
   useAlignedScrollBody,
 } from './DecisionQuestionForm'
+import { buildProposalHostAdvicePrompt, proposalActionMode } from './proposalActionMode'
 
 export type ResolvedDecisionSource = 'host' | 'subtask'
 
@@ -171,6 +172,15 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
       <span className={styles.projectPill} title={item.projectPath}>
         {basename(item.projectPath)}
       </span>
+      {item.parentTaskTitle !== undefined || item.parentTaskId !== undefined ? (
+        <span
+          className={styles.projectPill}
+          data-testid={`decision-mission-badge-${item.chatId}`}
+          title={`所属 Mission：${item.parentTaskTitle ?? item.parentTaskId}`}
+        >
+          Mission · {item.parentTaskTitle ?? item.parentTaskId}
+        </span>
+      ) : null}
       <div className={styles.identity}>
         <span className={styles.taskName} title={item.taskTitle}>
           {item.taskTitle}
@@ -387,7 +397,8 @@ export interface ProposalCardItemProps {
   inDeck?: boolean
   triggerRejectSeq?: number
   onInspectProposal?: (proposalId: string) => void
-  onApprove: (engine: EngineName) => Promise<void>
+  onAskHostAdvice?: (prefillText: string) => void
+  onApprove: (engine?: EngineName) => Promise<void>
   onReject: (opts: { reason?: string; dismissPermanently: boolean }) => Promise<void>
 }
 
@@ -397,13 +408,21 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
   const [engine, setEngine] = useState<EngineName>(prop.suggestedEngine ?? DEFAULT_ENGINE)
   const [rejectOpen, setRejectOpen] = useState(false)
   const [rejectReason, setRejectReason] = useState('')
-  const [dismissPermanently, setDismissPermanently] = useState(false)
+  const [dismissPermanently, setDismissPermanently] = useState(true)
   const rejectInputRef = useRef<HTMLInputElement>(null)
   const lastRejectSeqRef = useRef(0)
   const alignedProposalBody = useAlignedScrollBody(
     `${prop.id}:${prop.affectedFiles.length}:${rejectOpen ? '1' : '0'}`,
   )
   const isBusy = disabled || busy
+  const actionMode = proposalActionMode(prop)
+  const isUpsertFlow = prop.applyAction === 'upsert_flow'
+  const showEngineSelect = !isUpsertFlow
+  const primaryLabel = isUpsertFlow
+    ? '一键创建流程'
+    : actionMode === 'device_task'
+          ? '派发设备运维任务'
+          : '确认派发执行'
 
   useEffect(() => {
     const seq = props.triggerRejectSeq ?? 0
@@ -432,6 +451,14 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
         <span className={`${styles.kindBadge} ${styles.kindProposal}`}>
           提案 · {prop.category}
         </span>
+        {actionMode === 'device_task' ? (
+          <span
+            className={styles.projectPill}
+            data-testid={`proposal-scope-badge-${prop.id}`}
+          >
+            设备级
+          </span>
+        ) : null}
         {busy || props.inDeck !== true ? (
           <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
             {busy ? '处理中…' : '待审阅'}
@@ -497,7 +524,7 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
                 disabled={isBusy}
                 onChange={e => setDismissPermanently(e.target.checked)}
               />
-              <span>永久忽略同类提案（未勾选则仅临时忽略）</span>
+              <span>永久忽略同类提案（默认勾选，取消则仅临时忽略）</span>
             </label>
           </div>
         ) : null}
@@ -528,27 +555,44 @@ export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
             取消
           </button>
         ) : null}
-        <select
-          aria-label="选择提案执行引擎"
-          className={styles.selectCompact}
-          value={engine}
-          disabled={isBusy}
-          onChange={e => setEngine(e.target.value as EngineName)}
-        >
-          {ENGINES.map(eng => (
-            <option key={eng} value={eng}>
-              {KIND_LABEL[eng]}
-            </option>
-          ))}
-        </select>
+        {showEngineSelect ? (
+          <select
+            aria-label="选择提案执行引擎"
+            className={styles.selectCompact}
+            value={engine}
+            disabled={isBusy}
+            onChange={e => setEngine(e.target.value as EngineName)}
+          >
+            {ENGINES.map(eng => (
+              <option key={eng} value={eng}>
+                {KIND_LABEL[eng]}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        {actionMode === 'device_task' && props.onAskHostAdvice !== undefined ? (
+          <button
+            type="button"
+            className={styles.btn}
+            style={{ marginLeft: 'auto' }}
+            disabled={isBusy}
+            onClick={() => props.onAskHostAdvice?.(buildProposalHostAdvicePrompt(prop))}
+          >
+            转交 Host 诊断
+          </button>
+        ) : null}
         <button
           type="button"
           className={`${styles.btn} ${styles.btnPri}`}
-          style={{ marginLeft: 'auto' }}
+          style={
+            actionMode === 'device_task' && props.onAskHostAdvice !== undefined
+              ? undefined
+              : { marginLeft: 'auto' }
+          }
           disabled={isBusy}
-          onClick={() => void props.onApprove(engine)}
+          onClick={() => void props.onApprove(showEngineSelect ? engine : undefined)}
         >
-          确认派发执行
+          {primaryLabel}
         </button>
       </div>
     </div>

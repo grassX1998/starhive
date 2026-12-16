@@ -24,6 +24,8 @@ const TRANSIENT_HTTP_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 529])
  */
 export function isRetryableHostTurnError(error: unknown): boolean {
   if (error instanceof Error && error.name === 'AbortError') return false
+  const explicitRetryable = (error as { retryable?: unknown } | null)?.retryable
+  if (typeof explicitRetryable === 'boolean') return explicitRetryable
   const message = errorMessageOf(error)
   const status = (error as { status?: unknown } | null)?.status
   if (typeof status === 'number') {

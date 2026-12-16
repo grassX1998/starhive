@@ -63,6 +63,7 @@ export function SidebarProjectItem({
   const expandedProject = canExpand && expanded
   const projectRowSelected = selected && activeChatId === null
   const [subtasksOpen, setSubtasksOpen] = useState(false)
+  const [expandedMissions, setExpandedMissions] = useState<Record<string, boolean>>({})
 
   const toggleProjectExpand = (): void => {
     if (!canExpand) return
@@ -163,7 +164,27 @@ export function SidebarProjectItem({
       {expandedProject ? (
         <div className="prj-sessions" role="group" aria-label={`${name} 会话`}>
           {(() => {
-            const taskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+            const isCompletedMissionChat = (c: ChatSummary): boolean =>
+              c.taskKind === 'orchestrator' && c.missionProgress?.phase === 'completed'
+            const rawTaskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+            const missionIdsInProject = new Set(
+              rawTaskChats
+                .filter(c => c.taskKind === 'orchestrator' || c.missionProgress !== undefined)
+                .map(c => c.chatId),
+            )
+            const missionChildrenById = new Map<string, ChatSummary[]>()
+            const taskChats: ChatSummary[] = []
+            for (const c of rawTaskChats) {
+              const pId = c.orchestrator?.parentTaskId
+              if (pId !== undefined && pId !== c.chatId && missionIdsInProject.has(pId)) {
+                const list = missionChildrenById.get(pId)
+                if (list !== undefined) list.push(c)
+                else missionChildrenById.set(pId, [c])
+              } else {
+                taskChats.push(c)
+              }
+            }
+            taskChats.sort((a, b) => Number(isCompletedMissionChat(b)) - Number(isCompletedMissionChat(a)))
             const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))
             const sessionChats = chats.filter(chat => chat.kind !== 'task')
             const renderChatRow = (chat: ChatSummary): ReactNode => {
@@ -179,12 +200,14 @@ export function SidebarProjectItem({
                 parentLink !== undefined
                   ? projectKey(parentLink.parent.nodeId, parentLink.parent.projectPath)
                   : undefined
+              const isCompletedMission = isCompletedMissionChat(chat)
               const isRecyclableTask =
-                isTask &&
-                chat.worktree !== undefined &&
-                chat.worktree.cleanedAt === undefined &&
-                (chat.remoteStatus?.mergedIntoBase === true ||
-                  chat.remoteStatus?.pr?.state === 'merged')
+                isCompletedMission ||
+                (isTask &&
+                  chat.worktree !== undefined &&
+                  chat.worktree.cleanedAt === undefined &&
+                  (chat.remoteStatus?.mergedIntoBase === true ||
+                    chat.remoteStatus?.pr?.state === 'merged'))
               const seenSeq = readChatSeenSeqRecord(chat.chatId)
               const chatUnread =
                 !offline &&
@@ -234,21 +257,33 @@ export function SidebarProjectItem({
                           >
                             ↑ {parentProjectName}
                           </span>
+                        ) : chat.orchestrator?.parentTaskTitle !== undefined &&
+                          !missionIdsInProject.has(chat.orchestrator.parentTaskId ?? '') ? (
+                          <span
+                            className="prj-parent-pill"
+                            title={`所属 Mission：${chat.orchestrator.parentTaskTitle}`}
+                          >
+                            ↑ {chat.orchestrator.parentTaskTitle}
+                          </span>
                         ) : null}
                         {chat.taskKind === 'orchestrator' ? (
                           <span
                             className={`prj-task-pill${
-                              chat.missionProgress !== undefined
-                                ? { err: ' failed', warn: '', ok: ' merged', run: ' running', neutral: '' }[
-                                    formatMissionBadge(chat.missionProgress).tone
-                                  ]
-                                : ''
+                              isCompletedMission
+                                ? ' merged'
+                                : chat.missionProgress !== undefined
+                                  ? { err: ' failed', warn: '', ok: ' merged', run: ' running', neutral: '' }[
+                                      formatMissionBadge(chat.missionProgress).tone
+                                    ]
+                                  : ''
                             }`}
                             data-testid={`project-mission-badge-${chat.chatId}`}
                           >
-                            {chat.missionProgress !== undefined
-                              ? formatMissionBadge(chat.missionProgress).label
-                              : 'Mission'}
+                            {isCompletedMission
+                              ? '已完成 · 待验收'
+                              : chat.missionProgress !== undefined
+                                ? formatMissionBadge(chat.missionProgress).label
+                                : 'Mission'}
                           </span>
                         ) : chat.worktree !== undefined ? (
                           <>
@@ -302,11 +337,22 @@ export function SidebarProjectItem({
                     <button
                       type="button"
                       className={`ib ses-arch${isRecyclableTask ? ' recyclable' : ''}`}
-                      title={isRecyclableTask ? TASK_CI_UI.sidebarRecycleTitle : CHAT_UI.historyArchive}
+                      title={
+                        isCompletedMission
+                          ? '验收并归档'
+                          : isRecyclableTask
+                            ? TASK_CI_UI.sidebarRecycleTitle
+                            : CHAT_UI.historyArchive
+                      }
                       aria-label={
-                        isRecyclableTask
-                          ? `${TASK_CI_UI.sidebarRecycleTitle} ${chatLabel}`
-                          : `${CHAT_UI.historyArchive} ${chatLabel}`
+                        isCompletedMission
+                          ? `验收并归档 ${chatLabel}`
+                          : isRecyclableTask
+                            ? `${TASK_CI_UI.sidebarRecycleTitle} ${chatLabel}`
+                            : `${CHAT_UI.historyArchive} ${chatLabel}`
+                      }
+                      data-testid={
+                        isCompletedMission ? `project-mission-accept-${chat.chatId}` : undefined
                       }
                       onClick={event => {
                         event.stopPropagation()
@@ -354,7 +400,37 @@ export function SidebarProjectItem({
                       <Icon name="worktree" />
                       <span>{TASK_UI.tasksSection}</span>
                     </div>
-                    {taskChats.map(renderChatRow)}
+                    {taskChats.map(chat => {
+                      const stageChildren = missionChildrenById.get(chat.chatId) ?? []
+                      const stageOpen = stageChildren.length > 0 && expandedMissions[chat.chatId] === true
+                      return (
+                        <div key={chat.chatId}>
+                          {renderChatRow(chat)}
+                          {stageChildren.length > 0 ? (
+                            <div style={{ paddingLeft: 14 }}>
+                              <button
+                                type="button"
+                                className="prj-subhead prj-subtoggle"
+                                aria-expanded={stageOpen}
+                                data-testid={`project-mission-toggle-${chat.chatId}`}
+                                onClick={() =>
+                                  setExpandedMissions(prev => ({
+                                    ...prev,
+                                    [chat.chatId]: !stageOpen,
+                                  }))
+                                }
+                              >
+                                <Icon name="chev" className={`chev${stageOpen ? ' open' : ''}`} />
+                                <span className="prj-sublabel">
+                                  {stageChildren.length} 阶段子任务
+                                </span>
+                              </button>
+                              {stageOpen ? stageChildren.map(renderChatRow) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })}
                   </>
                 ) : null}
                 {sessionChats.length > 0 ? (

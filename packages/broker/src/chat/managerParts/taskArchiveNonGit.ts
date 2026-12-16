@@ -4,6 +4,7 @@ import type { ChatArchiveReason, TaskArchiveResponse } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
 import { TmuxSessionNotFoundError } from '../../tmux.js'
+import { ChatOpError } from '../errors.js'
 import {
   listChatMetas,
   loadChatState,
@@ -125,9 +126,53 @@ export async function archiveNonWorktreeTask(
           )
         : { archivedReasons: new Map<string, ChatArchiveReason>(), failedSubtasks: [] }
     if (subtaskArchiveResult.failedSubtasks.length > 0) {
+      const summary = subtaskArchiveResult.failedSubtasks
+        .map(f => `${f.nodeId}:${f.chatId}(${f.error})`)
+        .join(', ')
       logger.warn(
-        `task.archive ${latest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive`,
+        `task.archive ${latest.chatId}: ${subtaskArchiveResult.failedSubtasks.length} linked subtask(s) failed to archive: ${summary}`,
       )
+      const hasBlockedFailure = subtaskArchiveResult.failedSubtasks.some(f =>
+        f.error.startsWith('blocked:'),
+      )
+      if (input.force !== true || hasBlockedFailure) {
+        if (subtaskArchiveResult.archivedReasons.size > 0) {
+          const partialStamp = now().toISOString()
+          await withChatMetaLock(root, latest.chatId, async () => {
+            const current = await readChatMeta(root, latest.chatId)
+            if (current?.subtasks === undefined || current.subtasks.length === 0) return
+            let changed = false
+            const nextSubtasks = current.subtasks.map(edge => {
+              const subReason = subtaskArchiveResult.archivedReasons.get(
+                `${edge.target.nodeId}\u0000${edge.target.chatId}`,
+              )
+              if (subReason === undefined) return edge
+              changed = true
+              return {
+                ...edge,
+                snapshot: {
+                  ...edge.snapshot,
+                  archived: true,
+                  ...(subReason === 'merged' || subReason === 'completed' ? { merged: true } : {}),
+                  updatedAt: partialStamp,
+                },
+              }
+            })
+            if (changed) {
+              await patchChatMeta(root, latest.chatId, {
+                subtasks: nextSubtasks,
+                updatedAt: partialStamp,
+              })
+              listSummaryCache.delete(latest.chatId)
+            }
+          }).catch(() => undefined)
+          notifyChatsChanged()
+        }
+        throw new ChatOpError(
+          'CONFLICT',
+          `关联子任务归档失败或存在未合并改动，父任务暂未归档：${summary}`,
+        )
+      }
     }
 
     // 3. 关闭会话

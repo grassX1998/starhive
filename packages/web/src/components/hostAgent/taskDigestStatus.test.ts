@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   compareTaskUrgency,
   countHostTasks,
+  groupMissionTasks,
   hasActivePrCiFailure,
   isTaskAutoMerging,
   matchesTaskFilter,
@@ -275,5 +276,67 @@ describe('taskDigestStatus', () => {
       compareTaskUrgency(a, a.chatId === 't-conf-run', b, b.chatId === 't-conf-run'),
     )
     expect(sorted.map(t => t.chatId)).toEqual(['t-conf-run', 't-plain-run'])
+  })
+
+  it('Mission 状态识别（推进中/已暂停/已完成）与阶段子任务聚合收拢及阻塞上浮', () => {
+    const runningMission = makeTask({
+      chatId: 'm-1',
+      title: '多阶段重构',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 3,
+        runningStages: 1,
+      },
+    })
+    const pausedMission = makeTask({
+      chatId: 'm-2',
+      title: '暂停的 Mission',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'paused',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        failedStages: 1,
+      },
+    })
+    const blockedChild = makeTask({
+      chatId: 's-1',
+      title: '阶段 2 实现',
+      blockedKind: 'approval',
+      blockedSummary: '等待审批 shell',
+      orchestrator: {
+        deviceId: 'd1',
+        hostId: 'bot:scn_dev',
+        botId: 'bot:scn_dev',
+        parentTaskId: 'm-1',
+        parentTaskTitle: '多阶段重构',
+        milestoneId: 's2',
+        boundAt: '2026-12-04T00:00:00.000Z',
+      },
+    })
+    const standalone = makeTask({ chatId: 't-solo', turnState: 'idle' })
+
+    expect(taskPrimaryStatus(runningMission, false)).toBe('running')
+    expect(primaryBadgeLabel(runningMission, 'running')).toBe('推进中')
+    expect(taskPrimaryStatus(pausedMission, false)).toBe('unconfirmed')
+    expect(primaryBadgeLabel(pausedMission, 'unconfirmed')).toBe('阶段失败')
+
+    const grouped = groupMissionTasks([runningMission, blockedChild, pausedMission, standalone], () => false)
+    expect(grouped.topLevelTasks.map(t => t.chatId)).toEqual(['m-1', 'm-2', 't-solo'])
+    expect(grouped.childrenByMissionId.get('m-1')?.children.map(c => c.chatId)).toEqual(['s-1'])
+    const enrichedM1 = grouped.topLevelTasks[0]!
+    expect(enrichedM1.blockedKind).toBe('approval')
+    expect(enrichedM1.blockedSummary).toContain('阶段 2 实现')
+    expect(primaryBadgeLabel(enrichedM1, taskPrimaryStatus(enrichedM1, false))).toBe('阶段待审批')
   })
 })
