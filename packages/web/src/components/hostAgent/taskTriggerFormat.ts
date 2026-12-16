@@ -292,6 +292,31 @@ export function describeTriggerAction(
         targetChatId: action.target.chatId,
         ...(action.target.deviceId !== undefined ? { targetDeviceId: action.target.deviceId } : {}),
       }
+    case 'promote_task': {
+      const snippet = extractActionSnippet(action.message) ?? extractActionSnippet(action.handoffNotes)
+      const detailParts: string[] = []
+      if (action.message !== undefined && action.message.trim().length > 0) {
+        detailParts.push(action.handoffNotes !== undefined ? `开工指令：\n${action.message}` : action.message)
+      }
+      if (action.handoffNotes !== undefined && action.handoffNotes.trim().length > 0) {
+        detailParts.push(action.message !== undefined ? `交接说明：\n${action.handoffNotes}` : action.handoffNotes)
+      }
+      const metaParts: string[] = []
+      if (action.baseRef !== undefined) metaParts.push(`baseRef=${action.baseRef}`)
+      if (action.branch !== undefined) metaParts.push(`branch=${action.branch}`)
+      if (action.targetMode !== undefined) metaParts.push(`mode=${action.targetMode}`)
+      if (action.fetchRemote === false) metaParts.push('fetchRemote=false')
+      return {
+        kindLabel: '晋升工作区',
+        verbLabel: '晋升工作区',
+        targetLabel: resolveTriggerTaskLabel(action.target.chatId, taskTitles, taskMeta),
+        targetChatId: action.target.chatId,
+        ...(action.target.deviceId !== undefined ? { targetDeviceId: action.target.deviceId } : {}),
+        ...(snippet !== undefined ? { snippet } : {}),
+        ...(detailParts.length > 0 ? { detail: detailParts.join('\n\n') } : {}),
+        ...(metaParts.length > 0 ? { meta: metaParts.join(' · ') } : {}),
+      }
+    }
     case 'wake_bot': {
       const snippet = extractActionSnippet(action.instruction)
       return {

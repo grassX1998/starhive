@@ -2,28 +2,33 @@ import { randomUUID } from 'node:crypto'
 
 import {
   DEFAULT_TASK_TRIGGER_EXPIRES_HOURS, MAX_PENDING_TASK_TRIGGERS, MAX_TASK_TRIGGER_CHAIN_DEPTH,
-  taskTriggerActionSchema, taskTriggerConditionSchema, taskTriggerTargetKey,
-  type TaskTriggerBaseline, type TaskTriggerCategory, type TaskTriggerCondition,
-  type TaskTriggerEvent, type TaskTriggerRecord, type TaskTriggerSourceSnapshot, type TaskTriggerTargetRef,
+  taskTriggerActionSchema, taskTriggerTargetKey,
+  type TaskTriggerCategory, type TaskTriggerEvent, type TaskTriggerRecord,
+  type TaskTriggerSourceSnapshot, type TaskTriggerTargetRef,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import {
-  buildExpiredSendText, buildSnapshotFromDetail, detectReconciledEvent, extractBaselineFromDetail,
-  formatNodeVersionWakePrefix, hasNodeVersionAdvanced, matchesTriggerTarget, normalizeTimerCondition,
-  renderDirectActionText, renderTriggerText, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
-  type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
+  buildDirectActionFailureWakeEvent, buildExpiredSendText, buildSnapshotFromDetail,
+  buildUpstreamPrClosedWakeEvent, detectReconciledEvent, detectUpstreamPrClosedUnmerged,
+  formatNodeVersionWakePrefix, hasNodeVersionAdvanced, matchesTriggerTarget,
+  normalizeTriggerCondition, renderDirectActionText, renderTriggerText,
+  type TaskTriggerDirectActionMeta, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
+  type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext,
+  type UpsertTaskTriggerInput,
 } from './triggerHelpers.js'
 import { TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
 
 export {
-  renderTriggerText, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
-  type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
+  renderTriggerText, type TaskTriggerDirectActionMeta, type TaskTriggerDirectActionResult,
+  type TaskTriggerEngineDeps, type TaskTriggerSignal, type TaskTriggerWakeEvent,
+  type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
 }
 
 const DEFAULT_TICK_INTERVAL_MS = 15_000
 const DEFAULT_RECONCILE_INTERVAL_MS = 60_000
 const DEFAULT_MAX_FIRES_PER_MINUTE = 10
+const MAX_BUSY_RETRY_ATTEMPTS = 3
 
 export class TaskTriggerEngine {
   private readonly now: () => Date
@@ -41,10 +46,7 @@ export class TaskTriggerEngine {
   constructor(private readonly deps: TaskTriggerEngineDeps) {
     this.now = deps.now ?? (() => new Date())
     this.tickIntervalMs = Math.max(1_000, deps.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS)
-    this.reconcileIntervalMs = Math.max(
-      5_000,
-      deps.reconcileIntervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS,
-    )
+    this.reconcileIntervalMs = Math.max(5_000, deps.reconcileIntervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS)
     this.maxFiresPerMinute = Math.max(1, deps.maxFiresPerMinute ?? DEFAULT_MAX_FIRES_PER_MINUTE)
     this.logger = deps.logger ?? silentLogger
   }
@@ -82,14 +84,10 @@ export class TaskTriggerEngine {
     const currentDepth = ctx.triggerDepth ?? 0
     if (ctx.origin === 'event') {
       if (input.then.kind !== 'wake_bot') {
-        throw new Error(
-          '权限拒绝：后台事件轮次仅允许创建 wake_bot 类型的触发器，禁止直接创建写动作触发器',
-        )
+        throw new Error('权限拒绝：后台事件轮次仅允许创建 wake_bot 类型的触发器，禁止直接创建写动作触发器')
       }
       if (currentDepth >= MAX_TASK_TRIGGER_CHAIN_DEPTH) {
-        throw new Error(
-          `链式深度超限：当前触发链深度已达上限 (${MAX_TASK_TRIGGER_CHAIN_DEPTH})，禁止继续嵌套创建触发器`,
-        )
+        throw new Error(`链式深度超限：当前触发链深度已达上限 (${MAX_TASK_TRIGGER_CHAIN_DEPTH})，禁止继续嵌套创建触发器`)
       }
     }
 
@@ -100,23 +98,19 @@ export class TaskTriggerEngine {
 
     const nowDate = this.now()
     const nowIso = nowDate.toISOString()
-    const existingById =
-      input.triggerId !== undefined ? this.deps.store.get(input.triggerId) : null
-    if (input.triggerId !== undefined && existingById === null) {
-      throw new Error(`未找到触发器 ${input.triggerId}`)
-    }
-    if (
-      existingById !== null &&
-      existingById.status !== 'pending' &&
-      existingById.status !== 'delayed'
-    ) {
+    const existingById = input.triggerId !== undefined ? this.deps.store.get(input.triggerId) : null
+    if (input.triggerId !== undefined && existingById === null) throw new Error(`未找到触发器 ${input.triggerId}`)
+    if (existingById !== null && existingById.status !== 'pending' && existingById.status !== 'delayed') {
       throw new Error(`触发器 ${existingById.id} 当前状态为 ${existingById.status}，无法修改`)
     }
     if (existingById === null && this.deps.store.listPending().length >= MAX_PENDING_TASK_TRIGGERS) {
       throw new Error(`挂起触发器数量已达上限 (${MAX_PENDING_TASK_TRIGGERS})，请先取消过期规则`)
     }
 
-    const when = await this.normalizeCondition(input.when, nowDate)
+    const when = await normalizeTriggerCondition(input.when, nowDate, {
+      safeGetTaskDetail: target => this.safeGetTaskDetail(target),
+      ...(this.deps.getNodeVersion !== undefined ? { getNodeVersion: this.deps.getNodeVersion } : {}),
+    })
     const then = taskTriggerActionSchema.parse(input.then)
     const expiresMs =
       input.expiresInSeconds !== undefined
@@ -169,12 +163,12 @@ export class TaskTriggerEngine {
     reason?: string
   }): string[] {
     const nowIso = this.now().toISOString()
-    const hasFilter =
-      input.triggerId !== undefined ||
-      input.chatId !== undefined ||
-      input.ownerChatId !== undefined ||
-      input.subtaskLinkId !== undefined
-    if (!hasFilter) return []
+    if (
+      input.triggerId === undefined &&
+      input.chatId === undefined &&
+      input.ownerChatId === undefined &&
+      input.subtaskLinkId === undefined
+    ) return []
     const targets = this.deps.store.listPending().filter(t => {
       if (input.triggerId !== undefined && t.id !== input.triggerId) return false
       if (input.chatId !== undefined && !triggerInvolvesChatId(t, input.chatId)) return false
@@ -186,10 +180,7 @@ export class TaskTriggerEngine {
     const cancelledIds: string[] = []
     for (const item of targets) {
       const updated = this.deps.store.update(item.id, prev => ({
-        ...prev,
-        status: 'cancelled',
-        updatedAt: nowIso,
-        cancelReason: input.reason ?? '用户取消',
+        ...prev, status: 'cancelled', updatedAt: nowIso, cancelReason: input.reason ?? '用户取消',
       }))
       if (updated === null) continue
       cancelledIds.push(updated.id)
@@ -359,6 +350,15 @@ export class TaskTriggerEngine {
             chatId: trigger.when.target.chatId,
             event: ev,
           })
+        } else if (detail !== null) {
+          const closedReason = detectUpstreamPrClosedUnmerged(
+            trigger.when.on,
+            detail,
+            trigger.when.baseline,
+          )
+          if (closedReason !== null) {
+            this.terminateForUpstreamPrClosed(trigger, closedReason, trigger.when.target)
+          }
         }
       } else if (trigger.when.kind === 'task_barrier') {
         for (const target of trigger.when.targets) {
@@ -375,6 +375,16 @@ export class TaskTriggerEngine {
               chatId: target.chatId,
               event: ev,
             })
+          } else if (detail !== null && trigger.when.mode === 'all') {
+            const closedReason = detectUpstreamPrClosedUnmerged(
+              trigger.when.on,
+              detail,
+              trigger.when.baselines?.[key],
+            )
+            if (closedReason !== null) {
+              this.terminateForUpstreamPrClosed(trigger, closedReason, target)
+              break
+            }
           }
         }
       }
@@ -382,51 +392,22 @@ export class TaskTriggerEngine {
     return matched
   }
 
-  private async normalizeCondition(
-    when: UpsertTaskTriggerInput['when'],
-    nowDate: Date,
-  ): Promise<TaskTriggerCondition> {
-    if (when.kind === 'timer') return normalizeTimerCondition(when, nowDate)
-    if (when.kind === 'node_version') {
-      const baseline = when.baselineVersion ?? this.deps.getNodeVersion?.(when.nodeId) ?? 'unknown'
-      return taskTriggerConditionSchema.parse({
-        kind: 'node_version',
-        ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}),
-        baselineVersion: baseline,
-        ...(when.expectedMinVersion !== undefined
-          ? { expectedMinVersion: when.expectedMinVersion }
-          : {}),
-      })
-    }
-    const nowIso = nowDate.toISOString()
-    if (when.kind === 'task_event') {
-      const detail = await this.safeGetTaskDetail(when.target)
-      const baseline = detail !== null ? extractBaselineFromDetail(detail, nowIso) : undefined
-      return taskTriggerConditionSchema.parse({
-        kind: 'task_event',
-        target: when.target,
-        on: when.on,
-        ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
-        ...(baseline !== undefined ? { baseline } : {}),
-      })
-    }
-
-    const baselines: Record<string, TaskTriggerBaseline> = {}
-    for (const target of when.targets) {
-      const detail = await this.safeGetTaskDetail(target)
-      if (detail !== null) {
-        baselines[taskTriggerTargetKey(target)] = extractBaselineFromDetail(detail, nowIso)
-      }
-    }
-    return taskTriggerConditionSchema.parse({
-      kind: 'task_barrier',
-      targets: when.targets,
-      on: when.on,
-      mode: when.mode ?? 'all',
-      ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
-      ...(Object.keys(baselines).length > 0 ? { baselines } : {}),
-      satisfied: {},
+  private terminateForUpstreamPrClosed(
+    trigger: TaskTriggerRecord,
+    reason: string,
+    target: TaskTriggerTargetRef,
+  ): void {
+    const nowIso = this.now().toISOString()
+    let transitioned = false
+    const updated = this.deps.store.update(trigger.id, prev => {
+      if (prev.status !== 'pending' && prev.status !== 'delayed') return prev
+      transitioned = true
+      return { ...prev, status: 'cancelled', updatedAt: nowIso, cancelReason: reason }
     })
+    if (!transitioned || updated === null) return
+    this.recordRun(updated, 'cancelled', reason, nowIso, target.chatId)
+    this.notifyChanged()
+    this.deps.publishWakeEvent(buildUpstreamPrClosedWakeEvent(updated, reason, target))
   }
 
   private async handleEventMatch(
@@ -475,9 +456,7 @@ export class TaskTriggerEngine {
     const nowIso = this.now().toISOString()
     try {
       const locked = this.deps.store.update(trigger.id, prev =>
-        prev.status === 'pending' || prev.status === 'delayed'
-          ? { ...prev, status: 'firing', updatedAt: nowIso }
-          : prev,
+        prev.status === 'pending' || prev.status === 'delayed' ? { ...prev, status: 'firing', updatedAt: nowIso } : prev,
       )
       if (locked === null || locked.status !== 'firing') return
       this.notifyChanged()
@@ -485,60 +464,73 @@ export class TaskTriggerEngine {
       const action = locked.then
       let affectedChatId: string | undefined
       let summary: string
+      let notifyBot: TaskTriggerDirectActionResult['notifyBot']
       if (action.kind === 'wake_bot' || action.kind === 'wake_orchestrator') {
         const rendered = renderTriggerText(action.instruction, snapshots, action.includeSourceContext)
         const first = snapshots[0]
         this.deps.publishWakeEvent({
-          triggerId: locked.id,
-          triggerName: locked.name,
-          summary: `触发器「${locked.name}」已命中，唤醒处理`,
-          instruction: rendered,
-          severity: action.severity,
-          chainId: locked.chainId,
-          chainDepth: locked.chainDepth,
+          triggerId: locked.id, triggerName: locked.name, summary: `触发器「${locked.name}」已命中，唤醒处理`,
+          instruction: rendered, severity: action.severity, chainId: locked.chainId, chainDepth: locked.chainDepth,
           ...(first?.chatId !== undefined ? { chatId: first.chatId } : {}),
           ...(first?.deviceId !== undefined ? { deviceId: first.deviceId } : {}),
         })
         summary = `已唤醒 Bot（chainDepth=${locked.chainDepth}）`
       } else {
+        if (action.kind === 'promote_task' && locked.createdOrigin !== 'user') {
+          throw new Error('权限拒绝：promote_task 触发器仅允许在 user Turn 创建后执行')
+        }
         const rendered = renderDirectActionText(action, snapshots, nodeVersionPrefix)
-        const result = await this.deps.executeDirectAction(action, rendered)
+        const result = await this.deps.executeDirectAction(action, rendered, {
+          triggerId: locked.id, triggerName: locked.name, createdOrigin: locked.createdOrigin, snapshots,
+          ...(nodeVersionPrefix !== undefined ? { nodeVersionPrefix } : {}),
+        })
+        if (result.retryAfterSeconds !== undefined) {
+          const nextRetry = (locked.retryCount ?? 0) + 1
+          if (nextRetry <= MAX_BUSY_RETRY_ATTEMPTS) {
+            const retryNow = this.now()
+            this.deps.store.update(locked.id, prev => ({
+              ...prev, status: 'delayed', updatedAt: retryNow.toISOString(),
+              delayedUntil: new Date(retryNow.getTime() + result.retryAfterSeconds! * 1000).toISOString(),
+              delayedSnapshots: [...snapshots], retryCount: nextRetry, lastError: result.summary.slice(0, 1000),
+            }))
+            this.notifyChanged()
+            return
+          }
+          throw new Error(`目标任务持续繁忙（已重试 ${MAX_BUSY_RETRY_ATTEMPTS} 次）：${result.summary}`)
+        }
         affectedChatId = result.affectedChatId
         summary = result.summary
+        notifyBot = result.notifyBot
       }
 
       const doneIso = this.now().toISOString()
-      this.deps.store.update(locked.id, prev => ({
-        ...prev,
-        status: 'fired',
-        firedAt: doneIso,
-        updatedAt: doneIso,
-      }))
+      this.deps.store.update(locked.id, prev => ({ ...prev, status: 'fired', firedAt: doneIso, updatedAt: doneIso }))
       this.recordRun(locked, 'fired', summary, doneIso, affectedChatId)
       this.notifyChanged()
-      if (
-        locked.category === 'subtask_terminal' &&
-        locked.ownerChatId !== undefined &&
-        locked.subtaskLinkId !== undefined
-      ) {
+      if (notifyBot !== undefined) {
+        this.deps.publishWakeEvent({
+          triggerId: locked.id, triggerName: locked.name, summary: notifyBot.summary, instruction: notifyBot.instruction,
+          severity: notifyBot.severity ?? 'low', chainId: locked.chainId, chainDepth: locked.chainDepth,
+          ...(affectedChatId !== undefined ? { chatId: affectedChatId } : {}),
+        })
+      }
+      if (locked.category === 'subtask_terminal' && locked.ownerChatId !== undefined && locked.subtaskLinkId !== undefined) {
         this.cancelTriggers({
-          ownerChatId: locked.ownerChatId,
-          subtaskLinkId: locked.subtaskLinkId,
-          category: 'subtask_alert',
-          reason: 'Subtask 已到达终态，自动清理异常监听器',
+          ownerChatId: locked.ownerChatId, subtaskLinkId: locked.subtaskLinkId,
+          category: 'subtask_alert', reason: 'Subtask 已到达终态，自动清理异常监听器',
         })
       }
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : String(error)
       const failIso = this.now().toISOString()
       this.deps.store.update(trigger.id, prev => ({
-        ...prev,
-        status: 'failed',
-        updatedAt: failIso,
-        lastError: errMsg.slice(0, 1000),
+        ...prev, status: 'failed', updatedAt: failIso, lastError: errMsg.slice(0, 1000),
       }))
       this.recordRun(trigger, 'failed', `执行失败：${errMsg.slice(0, 300)}`, failIso, undefined, errMsg.slice(0, 1000))
       this.notifyChanged()
+      if (trigger.then.kind !== 'wake_bot' && trigger.then.kind !== 'wake_orchestrator') {
+        this.deps.publishWakeEvent(buildDirectActionFailureWakeEvent(trigger, errMsg, snapshots))
+      }
     } finally {
       this.firingIds.delete(trigger.id)
     }

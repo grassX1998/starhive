@@ -61,7 +61,8 @@ function collectLocalChatIds(record: TaskTriggerRecord, selfDeviceId?: string): 
     (then.kind === 'send_to_task' ||
       then.kind === 'stop_task' ||
       then.kind === 'restart_task' ||
-      then.kind === 'archive_task') &&
+      then.kind === 'archive_task' ||
+      then.kind === 'promote_task') &&
     isLocal(then.target.deviceId)
   ) {
     ids.add(then.target.chatId)

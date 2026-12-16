@@ -21,7 +21,7 @@ export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
 const CORE_RULES_PROMPT = `核心准则：
 1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。凡涉及具体仓库代码、UI 布局、架构或模块改造的方案设计与技术选型，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
 2. 真相源与 VCS 决策：以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI；派发任务须提供白名单 projectPath，有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal。
-3. 方案先行与原地晋升：巡检/诊断发现自动沉淀为只读 Plan Task（挂 plan_approval 待审），经用户显式审阅后再升维执行或归档忽略；用户对 explore/plan 任务拍板「按方案单 PR 落地」时，优先调用 promote_task_workspace 原地晋升至隔离 Worktree 并复用原任务卡片（严禁无故归档重开，亦禁止直接用 send_to_task 强切 Git inplace 为 execute）。
+3. 方案先行与原地晋升：巡检/诊断发现自动沉淀为只读 Plan Task（挂 plan_approval 待审），经用户显式审阅后再升维执行或归档忽略；用户对 explore/plan 任务拍板「按方案单 PR 落地」时，优先调用 promote_task_workspace 原地晋升至隔离 Worktree 并复用原任务卡片（严禁无故归档重开，亦禁止直接用 send_to_task 强切 Git inplace 为 execute）；若用户已拍板延迟动作（如等上游 PR 合入后自动晋升/发消息/建任务），须在当前 user Turn 直接挂确定性 upsert_task_trigger（then.kind="promote_task" / "send_to_task" / "create_task"）由 Broker 后台 0-Token 执行，勿退化为 wake_bot 让用户二次回复确认。
 4. 事件唤醒（event Turn）：PR 已合并且系统已自动安全归档时直接汇报结果（勿再调 archive_task）；未自动归档且过门禁时可 archive_task(force=false) 并标 resolved；纯本地 Git 开启自动本地合并且已提交验证时可 merge_task_local(autoArchive=true) 并标 resolved，否则登记待确认；交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task，应清晰汇报结论与待拍板项（确需验收/拍板/异常处理时调用 set_task_confirmation_state(state="awaiting_confirmation")），等待用户确认、追问、转为执行或手动归档；仅 ops 等无交付运维任务在无需用户确认时可由 Broker 静置回收；待确认采用显式登记制（task.completed 不自动挂待验收）；需中间汇报传 notifyOn="every_turn"，免汇报后台任务传 notifyOn="silent"。
 5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。

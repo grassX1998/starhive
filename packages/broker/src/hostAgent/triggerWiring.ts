@@ -14,8 +14,10 @@ import { DEVICE_HOST_SCOPE } from './storeHelpers.js'
 import type { HostToolsBackend, HostTriggerToolsBridge } from './toolsShared.js'
 import {
   TaskTriggerEngine,
+  type TaskTriggerDirectActionMeta,
   type TaskTriggerDirectActionResult,
 } from './triggerEngine.js'
+import { renderPromoteTaskTexts } from './triggerHelpers.js'
 import { TaskTriggerStore } from './triggerStore.js'
 
 export type { HostTriggerToolsBridge }
@@ -148,11 +150,140 @@ async function waitForTaskIdle(
   }
 }
 
+const PROMOTE_BUSY_RETRY_DELAY_SECONDS = 30
+
+function isChatBusyError(error: unknown): boolean {
+  if (error !== null && typeof error === 'object') {
+    const code = (error as { code?: unknown }).code
+    if (code === 'CHAT_BUSY') return true
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  return msg.includes('CHAT_BUSY') || msg.includes('任务正在执行')
+}
+
+function isDetailWorktreeMode(detail: Record<string, unknown>): boolean {
+  if (detail.workspaceMode === 'worktree') return true
+  const ws = detail.workspace
+  if (ws !== null && typeof ws === 'object' && (ws as { mode?: unknown }).mode === 'worktree') {
+    return true
+  }
+  return false
+}
+
+async function executePromoteTaskAction(
+  backend: HostToolsBackend,
+  action: Extract<TaskTriggerAction, { kind: 'promote_task' }>,
+  meta?: TaskTriggerDirectActionMeta,
+): Promise<TaskTriggerDirectActionResult> {
+  if (meta?.createdOrigin !== 'user') {
+    throw new Error('权限拒绝：promote_task 触发器仅允许在 user Turn 创建后执行')
+  }
+  if (backend.promoteTaskWorkspace === undefined) {
+    throw new Error('当前 Host 后端未启用 promoteTaskWorkspace 能力')
+  }
+  const { chatId, deviceId } = action.target
+  let detail: Record<string, unknown>
+  try {
+    detail = await backend.getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    throw new Error(`目标任务 ${chatId} 不存在或无法读取，取消自动晋升：${msg}`)
+  }
+  if (detail.archived === true || detail.closedAt !== undefined) {
+    throw new Error(`目标任务 ${chatId} 已归档或已关闭，无法自动晋升`)
+  }
+
+  const { handoffNotes, message } = renderPromoteTaskTexts(
+    action,
+    meta.snapshots,
+    meta.nodeVersionPrefix,
+  )
+
+  if (isDetailWorktreeMode(detail)) {
+    if (message !== undefined && message.trim().length > 0) {
+      await backend.sendToTask({
+        ...(deviceId !== undefined ? { deviceId } : {}),
+        chatId,
+        scope: DEVICE_HOST_SCOPE,
+        text: message,
+        delivery: 'queue',
+        origin: 'user',
+      })
+    }
+    const summary =
+      message !== undefined && message.trim().length > 0
+        ? `目标任务 ${chatId} 已在隔离 Worktree 中，跳过重复晋升并已补发开工指令`
+        : `目标任务 ${chatId} 已在隔离 Worktree 中，跳过重复晋升`
+    return {
+      affectedChatId: chatId,
+      summary,
+      notifyBot: {
+        summary: `上游已合入，${summary}`,
+        instruction: `${summary}。请简短告知用户任务已在隔离 Worktree 中开工，无需二次确认。`,
+        severity: 'low',
+      },
+    }
+  }
+
+  let res: Awaited<ReturnType<NonNullable<HostToolsBackend['promoteTaskWorkspace']>>>
+  try {
+    res = await backend.promoteTaskWorkspace({
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      chatId,
+      scope: DEVICE_HOST_SCOPE,
+      ...(action.targetMode !== undefined ? { targetMode: action.targetMode } : {}),
+      ...(action.baseRef !== undefined ? { baseRef: action.baseRef } : {}),
+      ...(action.branch !== undefined ? { branch: action.branch } : {}),
+      fetchRemote: action.fetchRemote,
+      ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
+      ...(action.carryUncommitted !== undefined ? { carryUncommitted: action.carryUncommitted } : {}),
+      ...(handoffNotes !== undefined ? { handoffNotes } : {}),
+      ...(message !== undefined ? { message } : {}),
+      origin: 'user',
+    })
+  } catch (err) {
+    if (isChatBusyError(err)) {
+      return {
+        affectedChatId: chatId,
+        retryAfterSeconds: PROMOTE_BUSY_RETRY_DELAY_SECONDS,
+        summary: `目标任务 ${chatId} 正忙（CHAT_BUSY），${PROMOTE_BUSY_RETRY_DELAY_SECONDS}s 后退避重试晋升`,
+      }
+    }
+    throw err
+  }
+
+  if (!res.promoted) {
+    const blocked = res.blocked
+    const detailText =
+      blocked.message ??
+      (blocked.reason === 'dirty_workspace'
+        ? `工作区存在 ${blocked.dirtyFiles} 个未提交改动（dirty_workspace）`
+        : `阻断原因：${blocked.reason}`)
+    throw new Error(`工作区晋升被阻断（${blocked.reason}）：${detailText}`)
+  }
+
+  const branchTag = res.worktree?.branch ? `（分支 ${res.worktree.branch}）` : ''
+  const summary = `已自动晋升任务 ${chatId} 至隔离工作区${branchTag}${message ? '并已下发开工指令' : ''}`
+  return {
+    affectedChatId: chatId,
+    summary,
+    notifyBot: {
+      summary: `上游已合入，任务 ${chatId} 已自动晋升并开工${branchTag}`,
+      instruction: `上游已合入，任务 ${chatId} 已自动晋升至隔离工作区${branchTag}并开工。请用 1~2 句简洁告知用户当前进展，仅告知无需请求二次确认。`,
+      severity: 'low',
+    },
+  }
+}
+
 export async function executeDirectTriggerAction(
   backend: HostToolsBackend,
   action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
   renderedText: string,
+  meta?: TaskTriggerDirectActionMeta,
 ): Promise<TaskTriggerDirectActionResult> {
+  if (action.kind === 'promote_task') {
+    return executePromoteTaskAction(backend, action, meta)
+  }
   if (action.kind === 'send_to_task') {
     await backend.sendToTask({
       ...(action.target.deviceId !== undefined ? { deviceId: action.target.deviceId } : {}),
@@ -281,8 +412,8 @@ export function createTriggerEngineForManager(input: {
     store,
     getTaskDetail: (chatId, deviceId) =>
       input.getBackend().getTaskDetail(chatId, DEVICE_HOST_SCOPE, deviceId),
-    executeDirectAction: (action, renderedText) =>
-      executeDirectTriggerAction(input.getBackend(), action, renderedText),
+    executeDirectAction: (action, renderedText, meta) =>
+      executeDirectTriggerAction(input.getBackend(), action, renderedText, meta),
     ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
     ...(input.onChanged !== undefined ? { onChanged: input.onChanged } : {}),
     publishWakeEvent: wake => {

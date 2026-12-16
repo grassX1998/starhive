@@ -17,8 +17,9 @@ const WHEN_SCHEMA_DESC =
   `task_barrier:{targets:[{chatId,deviceId?}],on:[...],mode?:"all"|"any",afterDelaySeconds?}`
 
 const THEN_SCHEMA_DESC =
-  'send_to_task:{target,text,delivery?:"queue"|"steer"} | ' +
-  'create_task:{projectPath,title,prompt,deviceId?,baseRef?,branch?,engine?,model?,workspaceMode?} | ' +
+  'send_to_task:{target,text,delivery?:"queue"|"steer",includeSourceContext?} | ' +
+  'create_task:{projectPath,title,prompt,deviceId?,baseRef?,branch?,engine?,model?,workspaceMode?,includeSourceContext?} | ' +
+  'promote_task:{target:{chatId,deviceId?},targetMode?,baseRef?,branch?,fetchRemote?(默认true),deliveryOverride?,carryUncommitted?,handoffNotes?,message?,includeSourceContext?(默认true,支持{{source.*}})} | ' +
   'stop_task|restart_task|archive_task:{target} | ' +
   'wake_bot:{instruction,severity?:"low"|"medium"|"high",includeSourceContext?}'
 
@@ -103,7 +104,7 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
   return [
     {
       name: 'upsert_task_trigger',
-      description: '创建或更新 Task 联动/延迟触发器（timer/task_event/task_barrier；event Turn 仅限 wake_bot 且深度 ≤2）。',
+      description: '创建或更新 Task 联动/延迟触发器（timer/task_event/task_barrier；user Turn 可挂 promote_task/send_to_task/create_task 等 0-Token 确定性动作，event Turn 仅限 wake_bot 且深度 ≤2）。',
       inputSchema: {
         type: 'object',
         required: ['name', 'when', 'then'],
@@ -125,7 +126,15 @@ export function buildTriggerControlTools(backend: HostToolsBackend): HostToolDef
             properties: {
               kind: {
                 type: 'string',
-                enum: ['send_to_task', 'create_task', 'stop_task', 'restart_task', 'archive_task', 'wake_bot'],
+                enum: [
+                  'send_to_task',
+                  'create_task',
+                  'promote_task',
+                  'stop_task',
+                  'restart_task',
+                  'archive_task',
+                  'wake_bot',
+                ],
               },
             },
           },
