@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isSubagentToolCall, projectChatFrameToV2, projectChatSummaryToV2 } from '@starhive/protocol'
+import { isSubagentToolCall } from '@starhive/protocol'
 
 import type { ChatMeta } from './paths.js'
 import { buildChatSnapshot, buildChatSummary } from './snapshot-store.js'
@@ -21,7 +21,7 @@ const BASE_META: ChatMeta = {
 }
 
 describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () => {
-  it('主 turn 空闲但存在运行中的子 Agent 与后台命令时准确区分计数，且 v2 投影剥离新字段', () => {
+  it('主 turn 空闲但存在运行中的子 Agent 与后台命令时准确区分计数', () => {
     const state = reconstructChat(BASE_META, [])
     applyChatStateEvent(state, {
       type: 'turn_state',
@@ -63,10 +63,6 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
     expect(summary.runningSubagents).toBe(1)
     expect(summary.runningBgTasks).toBe(1)
 
-    const v2 = projectChatSummaryToV2(summary)
-    expect('runningSubagents' in v2).toBe(false)
-    expect('runningBgTasks' in v2).toBe(false)
-
     // 宿主不存活时不再误报运行中的任务。
     const deadSummary = buildChatSummary(BASE_META, state, { hostAlive: false })
     expect(deadSummary.runningSubagents).toBeUndefined()
@@ -98,7 +94,7 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
     expect(finished.runningBgTasks).toBeUndefined()
   })
 
-  it('runningTools 合并保留静态字段、支持快照持久化与 excludeToolIds 过滤，v2 投影剥离并排除控制类工具', () => {
+  it('runningTools 合并保留静态字段、支持快照持久化与 excludeToolIds 过滤并排除控制类工具', () => {
     const snapMeta: ChatMeta = { ...BASE_META, chatId: 'a1b2c3d4e5f6' }
     const state = reconstructChat(snapMeta, [])
     applyChatStateEvent(state, {
@@ -146,10 +142,6 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
       excludeToolIds: new Set(['sub-1']),
     })
     expect(excludedSnap.runningTools).toBeUndefined()
-
-    const v2Frame = projectChatFrameToV2({ seq: 20, event: fullSnap })
-    expect(v2Frame.event.type).toBe('snapshot')
-    expect('runningTools' in v2Frame.event).toBe(false)
 
     // oh-my-opencode-slim 控制工具不误判为子 Agent。
     expect(

@@ -3,23 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectKey } from './projects'
 import {
   ACTIVE_KEY,
-  MIGRATION_MARKER_KEY,
   PROJECT_HINTS_KEY,
   PersistenceError,
-  V1_DOCK_KEY,
-  V1_TABS_KEY,
   WORKSPACE_KEY_PREFIX,
   patchWorkspace,
   readActive,
-  readMigrationMarker,
   readProjectHints,
-  readV1Dock,
-  readV1Tabs,
   readWorkspace,
   readWorkspaces,
   workspaceStorageKey,
   writeActive,
-  writeMigrationMarker,
   writeProjectHints,
   writeWorkspace,
 } from './persistence'
@@ -200,23 +193,5 @@ describe('项目提示与迁移标记', () => {
 
     writeProjectHints(['d-1\u0000/a', 'd-1\u0000/a', 'd-1\u0000/b'])
     expect(readProjectHints()).toEqual(['d-1\u0000/a', 'd-1\u0000/b'])
-  })
-
-  it('迁移完成标记写本窗口 sessionStorage', () => {
-    expect(readMigrationMarker()).toBe(false)
-    writeMigrationMarker()
-    expect(readMigrationMarker()).toBe(true)
-    expect(window.sessionStorage.getItem(MIGRATION_MARKER_KEY)).toBe('1')
-  })
-
-  it('v1 旧键只读保留，v2 写入不会删除它们', () => {
-    window.sessionStorage.setItem(V1_TABS_KEY, JSON.stringify([]))
-    window.localStorage.setItem(V1_DOCK_KEY, JSON.stringify({ tab: { open: true, width: 360 } }))
-    writeWorkspace(KEY_A, workspace())
-
-    expect(readV1Tabs()).toEqual([])
-    expect(readV1Dock()).toEqual({ tab: { open: true, width: 360 } })
-    expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
-    expect(window.localStorage.getItem(V1_DOCK_KEY)).not.toBeNull()
   })
 })

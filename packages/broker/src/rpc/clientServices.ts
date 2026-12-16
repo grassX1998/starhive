@@ -48,7 +48,6 @@ import { createUsageReporter, type UsageReporter } from '../usage/reporter.js'
 import { WindowsConPtySessionManager } from '../win/conptySessionManager.js'
 import { unavailableRuntimeProvider, type BrokerClientOptions, type ClientTimeouts } from './clientTypes.js'
 import { createEngineAuthProbeController, type EngineAuthProbeController } from './helloAndHeartbeat.js'
-import { projectChatEventForFeatures } from './projectChatEvent.js'
 
 export type { EngineAuthProbeController }
 
@@ -527,12 +526,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             sendEvent: body => {
               if (botManagerRef !== null) void botManagerRef.onChatEvent(body).catch(() => undefined); else hostAgentRef?.onChatEvent(body)
               void missionRunnerRef?.onChatEvent(body).catch(() => undefined)
-              const finalBody = projectChatEventForFeatures(
-                body,
-                params.getNegotiated(),
-                params.hasFeature,
-              )
-              const hubSent = params.sendEvent('chat.event', finalBody)
+              const hubSent = params.sendEvent('chat.event', body)
               const peerSent = params.onFanoutChatEvent?.(body) ?? false
               return hubSent || peerSent
             },

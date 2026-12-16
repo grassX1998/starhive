@@ -422,59 +422,7 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     expect(dText.data.toString('utf8')).toBe(bigPatch)
   })
 
-  it('projects lazy events safely for N-1 gateway without chat.lazy.v1 and supports HTTP br/gzip decompression', async () => {
-    // 1) 非 lazy gateway 连接只应收到剥离 textRef/patchRef/inputRef 与同 seq gap 的帧
-    const gw = new FakeGateway({ features: ['chat.v2', 'chat.v3', 'engines.v1'] })
-    gateways.push(gw)
-    const gwUrl = await gw.start()
-    const root = await tempRoot('starhive-n1-root-')
-    const home = await tempRoot('starhive-n1-home-')
-    const tmux = uniqueTmuxSocket('sh2lazy')
-    tmuxSockets.push(tmux)
-    await enrollDevice({ gatewayUrl: gwUrl, token: gw.token, root })
-    const launcher = new LazyStubLauncher(() => new RichLazyAdapter())
-    launchers.push(launcher)
-    const broker = createBroker({
-      root,
-      home,
-      tmuxSocket: tmux,
-      logger: silentLogger,
-      toolsDetector: async () => ({ codex: false, claude: false, opencode: false }),
-      tailnetDetector: async () => null,
-      chatSupported: true,
-      chat: { runtimeProvider, launcher },
-    })
-    brokers.push(broker)
-    await broker.start()
-    const conn = await waitFor(() => gw.connections[0], 3000, 'fake gateway connection')
-    await waitFor(() => (conn.helloBodies.length > 0 ? true : undefined), 3000, 'broker hello')
-    const created = (await conn.request('chat.create', {
-      engine: 'claude',
-      cwd: home,
-    })) as { chatId: string }
-    await conn.request('chat.send', { chatId: created.chatId, text: 'hello' })
-    await waitFor(
-      () =>
-        conn.events.some(
-          ev =>
-            ev.op === 'chat.event' &&
-            (ev.body as any)?.event?.type === 'turn_state' &&
-            (ev.body as any)?.event?.state === 'idle',
-        ) || undefined,
-      3000,
-      'n1 gateway turn idle',
-    )
-    const chatEvents = conn.events
-      .filter(ev => ev.op === 'chat.event')
-      .map(ev => (ev.body as { event: Record<string, unknown> }).event)
-    expect(chatEvents.some(e => e.type === 'reasoning_start')).toBe(false)
-    for (const e of chatEvents) {
-      expect(e).not.toHaveProperty('textRef')
-      expect(e).not.toHaveProperty('patchRef')
-      expect(e).not.toHaveProperty('inputRef')
-    }
-
-    // 2) gatewayRequest 解压 br / gzip 并限制 maxBytes 防解压炸弹
+  it('supports HTTP br/gzip decompression and enforces maxBytes limit', async () => {
     const payload = JSON.stringify({ hello: 'compressed-world-'.repeat(100) })
     const server = createHttpServer((req, res) => {
       if (req.url === '/br') {

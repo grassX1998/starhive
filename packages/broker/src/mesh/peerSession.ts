@@ -42,7 +42,6 @@ import {
   isMeshRpcOp,
   type WebConfigController,
 } from '../rpc/meshHandlers.js'
-import { projectChatEventForFeatures } from '../rpc/projectChatEvent.js'
 import { BrokerRequestError, dispatchBrokerRequest } from '../rpc/router.js'
 import type { CodeReviewService } from '../scm/codeReview.js'
 import type { MissionService } from '../mission/missionService.js'
@@ -460,10 +459,7 @@ export class DeviceRuntime {
       } else if (!summaryChanged && !session.ownsChat(body.chatId)) {
         continue
       }
-      const finalBody = projectChatEventForFeatures(body, session.negotiated, f =>
-        session.hasFeature(f),
-      )
-      if (session.sendEvent('chat.event', finalBody)) delivered = true
+      if (session.sendEvent('chat.event', body)) delivered = true
     }
     return delivered
   }

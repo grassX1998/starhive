@@ -28,7 +28,6 @@ const MAX_LOGIN_PASSWORD_BYTES = 512
 interface SessionEntry {
   expiresAtMs: number
   principal: AuthPrincipal
-  authorityCookie?: string
 }
 
 interface TicketEntry {
@@ -119,8 +118,6 @@ export interface LocalWebAuthOptions {
   getDesktopRole?: () => WorkspaceRole
   /** 可选：NS1 已入域设备 Ed25519 挑战-响应校验器（供 Android 纯客户端及跨节点免密登录）。 */
   deviceChallenge?: DeviceChallengeVerifier
-  /** 可选：兼容旧 Authority 模式时交换会话 Cookie。 */
-  exchangeAuthoritySession?: (adminToken: string) => Promise<string | undefined>
   sessionTtlMs?: number
   ticketTtlMs?: number
   deviceChallengeTtlMs?: number
@@ -142,7 +139,6 @@ export class LocalWebAuth implements WebAuthProvider {
   private readonly desktopSecretDigest: Buffer | undefined
   private readonly getDesktopRole: (() => WorkspaceRole) | undefined
   private readonly deviceChallenge: DeviceChallengeVerifier | undefined
-  private readonly exchangeAuthoritySession?: (adminToken: string) => Promise<string | undefined>
   private readonly clock: () => number
   private readonly sessions = new Map<string, SessionEntry>()
   private readonly tickets = new Map<string, TicketEntry>()
@@ -160,7 +156,6 @@ export class LocalWebAuth implements WebAuthProvider {
     }
     this.getDesktopRole = options.getDesktopRole
     this.deviceChallenge = options.deviceChallenge
-    this.exchangeAuthoritySession = options.exchangeAuthoritySession
     this.sessionTtlMs = options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS
     this.ticketTtlMs = options.ticketTtlMs ?? DEFAULT_TICKET_TTL_MS
     this.deviceChallengeTtlMs = options.deviceChallengeTtlMs ?? DEFAULT_DEVICE_CHALLENGE_TTL_MS
@@ -171,23 +166,12 @@ export class LocalWebAuth implements WebAuthProvider {
     const verifier = this.getVerifier()
     if (verifier === undefined) return undefined
     if (!(await verifyScryptAdminPasswordAsync(token, verifier))) return undefined
-    let authorityCookie: string | undefined
-    if (this.exchangeAuthoritySession !== undefined) {
-      try {
-        authorityCookie = await this.exchangeAuthoritySession(token)
-      } catch {
-        // 忽略外部会话交换失败，不阻断本地登录
-      }
-    }
-    return this.createSession(
-      {
-        kind: 'local-admin',
-        id: 'local-admin',
-        role: 'admin',
-        authMethod: 'token',
-      },
-      authorityCookie,
-    )
+    return this.createSession({
+      kind: 'local-admin',
+      id: 'local-admin',
+      role: 'admin',
+      authMethod: 'token',
+    })
   }
 
   /** 为本机 CLI `starhive web open` 签发 60s 一次性登录票据（仅存内存 sha256）。 */
@@ -320,17 +304,11 @@ export class LocalWebAuth implements WebAuthProvider {
     return this.verifySessionPrincipal(cookieValue) !== undefined
   }
 
-  getAuthorityCookie(cookieValue: string): string | undefined {
-    const entry = this.sessions.get(sha256Hex(cookieValue))
-    if (entry === undefined || this.clock() >= entry.expiresAtMs) return undefined
-    return entry.authorityCookie
-  }
-
   logout(cookieValue: string): void {
     this.sessions.delete(sha256Hex(cookieValue))
   }
 
-  private createSession(principal: AuthPrincipal, authorityCookie?: string): WebSessionResult {
+  private createSession(principal: AuthPrincipal): WebSessionResult {
     this.sweepExpired()
     while (this.sessions.size >= MAX_ACTIVE_SESSIONS) {
       const oldest = this.sessions.keys().next().value
@@ -342,7 +320,6 @@ export class LocalWebAuth implements WebAuthProvider {
     this.sessions.set(sha256Hex(cookieValue), {
       expiresAtMs,
       principal,
-      ...(authorityCookie !== undefined ? { authorityCookie } : {}),
     })
     return { cookieValue, expiresAt: new Date(expiresAtMs).toISOString() }
   }

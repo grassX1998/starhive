@@ -13,7 +13,7 @@ import {
 } from '@starhive/protocol'
 
 import type { PeerRouter } from '../types.js'
-import { chatEventFor, chatKey, watchKey, type UiConnection, type WatchEntry } from './types.js'
+import { chatKey, watchKey, type UiConnection, type WatchEntry } from './types.js'
 
 export interface SubscriptionManagerDeps {
   router: PeerRouter
@@ -65,11 +65,7 @@ export class UiSubscriptionManager {
         deviceId,
         chatId: body.chatId,
         seq: body.seq,
-        event: chatEventFor(owner, {
-          seq: body.seq,
-          event: body.event,
-          subscriptionId: body.subscriptionId,
-        }),
+        event: body.event,
         subscriptionId: body.subscriptionId,
       })
       return
@@ -81,7 +77,7 @@ export class UiSubscriptionManager {
         deviceId,
         chatId: body.chatId,
         seq: body.seq,
-        event: chatEventFor(conn, { seq: body.seq, event: body.event }),
+        event: body.event,
       })
     }
   }

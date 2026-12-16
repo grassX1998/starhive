@@ -1,7 +1,6 @@
 import {
   hasBotV1,
   hasChatChildEventsV1,
-  hasChatLazyV1,
   hasEnginesV2,
   hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
@@ -46,8 +45,6 @@ import type { UiTerminalManager } from './terminals.js'
 import {
   asProtocolError,
   capabilityForOp,
-  chatEventFor,
-  projectChatSummaryForConn,
   watchKey,
   type UiConnection,
 } from './types.js'
@@ -152,10 +149,7 @@ export async function dispatchUiRequest(
         body.chatId,
         body.fromSeq,
       )
-      return {
-        ...subscribed,
-        summary: projectChatSummaryForConn(conn, subscribed.summary),
-      } as UiResBody<'chat.subscribe'>
+      return subscribed as UiResBody<'chat.subscribe'>
     }
     case 'chat.unsubscribe': {
       assertUiWriteAllowed(conn, frame.op)
@@ -296,7 +290,7 @@ async function handleResume(
         deviceId: chat.deviceId,
         chatId: chat.chatId,
         subscriptionId: response.subscriptionId,
-        summary: projectChatSummaryForConn(conn, response.summary),
+        summary: response.summary,
         replayTo: response.replayTo,
       })
     } catch (error) {
@@ -528,39 +522,13 @@ async function handleForwardedOp(
     if (!hasEnginesV2(conn.features)) {
       listResult = projectChatListResponseWithoutSystemEngines(listResult)
     }
-    listResult = {
-      ...listResult,
-      chats: listResult.chats.map(summary => projectChatSummaryForConn(conn, summary)),
-    }
     return listResult as UiResBody<typeof frame.op>
-  }
-  if (frame.op === 'chat.history') {
-    const historyResult = result as BrokerResBody<'chat.history'>
-    if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
-      return {
-        ...historyResult,
-        events: historyResult.events.map(entry => ({
-          seq: entry.seq,
-          event: chatEventFor(conn, entry),
-        })),
-      } as UiResBody<typeof frame.op>
-    }
-    return historyResult as UiResBody<typeof frame.op>
   }
   if (frame.op === 'chat.childHistory') {
     const childResult = result as BrokerResBody<'chat.childHistory'>
-    if (childResult.events === undefined) return childResult as UiResBody<typeof frame.op>
-    if (!hasChatChildEventsV1(conn.features)) {
+    if (childResult.events !== undefined && !hasChatChildEventsV1(conn.features)) {
       const { events: _events, ...rest } = childResult
       return rest as UiResBody<typeof frame.op>
-    }
-    if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
-      return {
-        ...childResult,
-        events: childResult.events.map((event, index) =>
-          chatEventFor(conn, { seq: index + 1, event }),
-        ),
-      } as UiResBody<typeof frame.op>
     }
     return childResult as UiResBody<typeof frame.op>
   }

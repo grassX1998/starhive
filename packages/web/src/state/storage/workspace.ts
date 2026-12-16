@@ -16,7 +16,6 @@ import { isRecord, PersistenceError, readRaw, removeRaw, requireStorage, writeRa
 export const WORKSPACE_KEY_PREFIX = 'starhive.workspace.v2:'
 export const ACTIVE_KEY = 'starhive.active.v2'
 export const PROJECT_HINTS_KEY = 'starhive.projectHints'
-export const MIGRATION_MARKER_KEY = 'starhive.migrate.v1.done'
 
 export function workspaceStorageKey(key: string): string {
   return `${WORKSPACE_KEY_PREFIX}${key}`
@@ -256,15 +255,6 @@ export function readProjectHints(): string[] {
 
 export function writeProjectHints(hints: readonly string[]): void {
   writeRaw('local', PROJECT_HINTS_KEY, JSON.stringify([...new Set(hints)]))
-}
-
-/** 迁移完成标记只写本窗口（sessionStorage）；生效后不再读取旧键。 */
-export function readMigrationMarker(): boolean {
-  return readRaw('session', MIGRATION_MARKER_KEY) === '1'
-}
-
-export function writeMigrationMarker(): void {
-  writeRaw('session', MIGRATION_MARKER_KEY, '1')
 }
 
 export const PROJECT_OPEN_KEY = 'starhive.v2.projectOpen'

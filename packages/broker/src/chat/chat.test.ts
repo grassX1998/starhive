@@ -4,7 +4,6 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { chatEventSchemaV2 } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatEngine,
@@ -765,39 +764,7 @@ class V3StatusAdapter implements EngineAdapter {
   }
 }
 
-describe('chat.v3 连接层投影', () => {
-  it('未协商 chat.v3：所有出站 chat.event 都是 v2 合法帧', async () => {
-    const context = await setup(engine => new V3StatusAdapter(engine))
-    const connection = await connect(context)
-    const chatId = await createChat(connection, context.home)
-    await connection.request('chat.send', { chatId, text: 'hi' })
-    await waitForIdle(connection, chatId)
-
-    const frames = chatFrames(connection, chatId)
-    expect(frames.length).toBeGreaterThan(0)
-    // 用 v2 事件解析器（chatEventSchemaV2 与冻结的 v2ce78432 fixture 同形）逐帧校验。
-    for (const frame of frames) {
-      expect(chatEventSchemaV2.safeParse(frame.event).success).toBe(true)
-    }
-    const types = frames.map(frame => frame.event.type)
-    expect(types).not.toContain('todo')
-    expect(types).not.toContain('usage')
-    expect(types).not.toContain('reasoning_end')
-    expect(types).not.toContain('tool_output')
-    expect(types).not.toContain('model_changed')
-    expect(types).toContain('gap')
-    for (const frame of frames) {
-      if (frame.event.type === 'message') {
-        expect(frame.event.message).not.toHaveProperty('id')
-        expect(frame.event.message).not.toHaveProperty('clientMessageId')
-      }
-      if (frame.event.type === 'tool_call') {
-        expect(frame.event).not.toHaveProperty('kind')
-        expect(frame.event).not.toHaveProperty('detail')
-      }
-    }
-  })
-
+describe('chat.v3 事件流', () => {
   it('协商 chat.v3：原样下发状态事件与消息 id', async () => {
     const context = await setup(engine => new V3StatusAdapter(engine), [
       'chat.v2',

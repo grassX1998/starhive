@@ -40,7 +40,7 @@ import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useHostAgentInbox } from './hooks/useHostAgentInbox'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
-import { useWorkspaceBootstrap } from './hooks/useV1Migration'
+import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap'
 import { useViewportMode } from './hooks/useViewportMode'
 import {
   collectPendingHostAttention,
@@ -206,16 +206,12 @@ export function App(props: AppProps): ReactNode {
   const enabledEnginesByDevice = useEnabledEngines(api, state.auth, connection, ws.devices)
 
   useWorkspaceBootstrap({
-    api,
     auth: state.auth,
     devices: ws.devices,
     ws,
     wsRef,
-    connectionRef,
-    connGenRef,
     wsDispatch,
     applyActive,
-    loadProjects,
   })
 
   const requireConnection = (): UiConnection => {
