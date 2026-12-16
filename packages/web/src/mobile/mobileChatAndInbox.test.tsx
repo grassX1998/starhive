@@ -269,32 +269,43 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         },
       },
       {
-        kind: 'proposal',
-        id: 'proposal:p-1',
+        kind: 'plan_approval',
+        id: 'plan_approval:dev-1:/repo\u0000plan-high-1',
         priority: 2,
         updatedAtMs: 1000,
-        proposal: {
-          id: 'p-1',
-          deviceId: 'dev-1',
-          hostname: 'box-1',
-          hostId: 'host-1',
-          scope: { kind: 'device' },
-          proposal: {
-            id: 'prop-1',
-            hostId: 'host-1',
-            scope: { kind: 'device' },
-            fingerprint: 'fp-1',
-            proposedAction: { kind: 'chat', prompt: '清理缓存' },
-            dedupeCount: 1,
-            title: '清理过期缓存',
-            summary: '释放磁盘空间',
-            context: '磁盘使用率超过阈值',
-            category: 'maintenance',
-            severity: 'high',
-            status: 'pending',
+        severity: 'high',
+        item: {
+          hotkeyId: 'chat:dev-1:/repo\u0000plan-high-1',
+          projectKey: 'dev-1:/repo',
+          projectName: 'repo',
+          projectPath: '/repo',
+          duplicateProject: false,
+          device: DEV,
+          offline: false,
+          chat: {
+            chatId: 'plan-high-1',
+            engine: 'claude',
+            cwd: '/repo',
+            mode: 'default',
+            kind: 'task',
+            taskIntent: 'plan',
+            title: '清理过期缓存方案',
+            turnState: 'idle',
+            pendingApprovals: 0,
             createdAt: '2026-12-10T00:00:00Z',
             updatedAt: '2026-12-10T00:00:00Z',
-          } as unknown as Extract<UnifiedAttentionItem, { kind: 'proposal' }>['proposal']['proposal'],
+            lastSeq: 1,
+            findingMeta: {
+              fingerprint: 'ops:disk:cache',
+              category: 'maintenance',
+              severity: 'high',
+              occurrenceCount: 2,
+            },
+          },
+          bucket: 'review',
+          merged: false,
+          unread: false,
+          promotedSession: false,
         },
       },
     ]
@@ -311,7 +322,6 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
         onOpenChat={onOpenChat}
         onCreateChat={vi.fn(async () => undefined)}
         onApproveJoinRequest={onApproveJoinRequest}
-        onApproveProposal={onApproveProposal}
         onQuickApproveChat={onQuickApproveChat}
       />,
     )
@@ -319,13 +329,13 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
     fireEvent.click(screen.getByTestId('mobile-inline-approve-join-req-m1'))
     await waitFor(() => expect(onApproveJoinRequest).toHaveBeenCalledWith('req-m1', 'Phone-X'))
 
-    fireEvent.click(screen.getByTestId('mobile-inline-approve-proposal-p-1'))
-    await waitFor(() =>
-      expect(onApproveProposal).toHaveBeenCalledWith('dev-1', { kind: 'device' }, 'prop-1'),
-    )
+    // 4A 防盲批：plan_approval 卡片严禁原地批准/升维按钮，点击直接进入 Plan Task 详情审阅
+    const planCard = screen.getByTestId('mobile-attention-plan-plan-high-1')
+    expect(planCard.querySelectorAll('button')).toHaveLength(0)
+    fireEvent.click(planCard)
+    expect(onOpenChat).toHaveBeenCalledWith('dev-1', expect.objectContaining({ chatId: 'plan-high-1' }))
 
     fireEvent.click(screen.getByTestId('mobile-inline-approve-chat-c-urgent'))
     await waitFor(() => expect(onQuickApproveChat).toHaveBeenCalledWith('dev-1', urgentChat, 'once'))
-    expect(onOpenChat).not.toHaveBeenCalled()
   })
 })

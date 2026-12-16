@@ -64,7 +64,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
         focusedProjectPath={null}
         decisions={[]}
         pendingConfirmations={[]}
-        pendingProposals={[]}
         deviceOps={deviceOps}
         onSelectProjectFilter={onSelectProjectFilter}
         onEnterProject={onEnterProject}
@@ -133,7 +132,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
         managedProjects={[]}
         decisions={[]}
         pendingConfirmations={[]}
-        pendingProposals={[]}
         deviceOps={{
           connectionPhase: 'open',
           canWrite: true,
@@ -181,7 +179,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
         managedProjects={['/home/user/backup']}
         decisions={[]}
         pendingConfirmations={[]}
-        pendingProposals={[]}
         deviceOps={{
           connectionPhase: 'open',
           canWrite: true,

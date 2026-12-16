@@ -136,6 +136,9 @@ export function useTaskArchiveFlow({
   const [nonGitHasBackup, setNonGitHasBackup] = useState(false)
   const [rollbackChanges, setRollbackChanges] = useState(false)
   const [keepBranch, setKeepBranch] = useState(false)
+  const hasFindingFingerprint = chat.findingMeta?.fingerprint !== undefined
+  const [dismissFindingPermanently, setDismissFindingPermanently] = useState(hasFindingFingerprint)
+  const [dismissFindingReason, setDismissFindingReason] = useState('')
   const [blocked, setBlocked] = useState<BlockedArchiveInfo | null>(initialBlocked)
   const [confirmedForce, setConfirmedForce] = useState(false)
   const [archiveSubtasks, setArchiveSubtasks] = useState(true)
@@ -180,6 +183,8 @@ export function useTaskArchiveFlow({
     setConfirmedForce(false)
     setRollbackChanges(false)
     setKeepBranch(false)
+    setDismissFindingPermanently(chat.findingMeta?.fingerprint !== undefined)
+    setDismissFindingReason('')
     setNonGitChangedCount(null)
     setNonGitHasBackup(false)
     setArchiveSubtasks(true)
@@ -189,7 +194,7 @@ export function useTaskArchiveFlow({
     setSubtaskBlockedKeys(new Set())
     setSubtaskErrors({})
     setError(null)
-  }, [chat.chatId, initialBlocked, worktreePath, worktreeBranch, worktreeBaseBranch])
+  }, [chat.chatId, chat.findingMeta?.fingerprint, initialBlocked, worktreePath, worktreeBranch, worktreeBaseBranch])
 
   useEffect(() => {
     if (!isNonWorktreeTask || cleaned || connection === null) return
@@ -462,12 +467,19 @@ export function useTaskArchiveFlow({
       }
 
       const skipCascade = !archiveSubtasks && remainingSubtasks.length > 0
+      const trimmedDismissReason = dismissFindingReason.trim()
       const archiveOpts = {
         ...(skipCascade ? { archiveSubtasks: false } : {}),
         ...(extra?.archiveChildren === true ? { archiveChildren: true } : {}),
         ...(extra?.forceChildren === true ? { forceChildren: true } : {}),
         ...(keepBranch ? { keepBranch: true } : {}),
         ...(rollbackChanges ? { rollbackChanges: true } : {}),
+        ...(hasFindingFingerprint && dismissFindingPermanently
+          ? {
+              dismissFindingPermanently: true,
+              ...(trimmedDismissReason.length > 0 ? { dismissFindingReason: trimmedDismissReason } : {}),
+            }
+          : {}),
       }
       const effectiveForce = force || rollbackChanges
       const result = await withTimeout(
@@ -606,39 +618,16 @@ export function useTaskArchiveFlow({
     nonGitHasBackup,
     rollbackChanges,
     setRollbackChanges,
-    keepBranch,
-    setKeepBranch,
-    cleaned,
-    remoteMerged,
-    checking,
-    checkError,
+    keepBranch, setKeepBranch, hasFindingFingerprint,
+    dismissFindingPermanently, setDismissFindingPermanently,
+    dismissFindingReason, setDismissFindingReason,
+    cleaned, remoteMerged, checking, checkError,
     retryCheck: () => setCheckNonce(n => n + 1),
-    mergeCheck,
-    blocked,
-    confirmedForce,
-    setConfirmedForce,
+    mergeCheck, blocked, confirmedForce, setConfirmedForce,
     archiveSubtasks,
-    toggleArchiveSubtasks: (checked: boolean) => {
-      setArchiveSubtasks(checked)
-      setConfirmedSubtaskRisk(false)
-      setError(null)
-    },
-    confirmedSubtaskRisk,
-    setConfirmedSubtaskRisk,
-    archivedSubtaskKeys,
-    subtaskBlockedKeys,
-    subtaskErrors,
-    submitting,
-    error,
-    activeSubtasks,
-    remainingSubtasks,
-    onlineSubtasks,
-    offlineSubtasks,
-    riskyOnlineSubtasks,
-    riskySubtasks,
-    willArchiveSubtasks,
-    submitArchive,
-    mergeLocalAndArchive,
-    applyCopyAndArchive,
+    toggleArchiveSubtasks: (checked: boolean) => { setArchiveSubtasks(checked); setConfirmedSubtaskRisk(false); setError(null) },
+    confirmedSubtaskRisk, setConfirmedSubtaskRisk, archivedSubtaskKeys, subtaskBlockedKeys, subtaskErrors,
+    submitting, error, activeSubtasks, remainingSubtasks, onlineSubtasks, offlineSubtasks,
+    riskyOnlineSubtasks, riskySubtasks, willArchiveSubtasks, submitArchive, mergeLocalAndArchive, applyCopyAndArchive,
   }
 }

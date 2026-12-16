@@ -1,7 +1,6 @@
 import type {
   ChatAttachment,
   CronJobUpsertInput,
-  EngineName,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
   HostAgentConfirmationDismissResponse,
@@ -27,17 +26,9 @@ import type {
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
   MemoryScopeTarget,
-  StagingDraftEdit,
   TaskTriggerCategory,
   TaskTriggerStatus,
 } from '@starhive/protocol'
-
-import type {
-  HostAgentProposalApproveResponse,
-  HostAgentProposalRejectResponse,
-  HostAgentProposalsListResponse,
-  ProposalStatus,
-} from './legacyProposalTypes'
 
 import type { ConnChannelHost } from './types'
 
@@ -160,43 +151,6 @@ export class HostAgentRpcClient {
       chatId,
       ...(targetDeviceId !== undefined ? { targetDeviceId } : {}),
     })
-  }
-
-  listProposals(
-    _deviceId: string,
-    _scope: HostAgentScope,
-    _status?: ProposalStatus,
-    _projectPath?: string,
-  ): Promise<HostAgentProposalsListResponse> {
-    return Promise.resolve({ proposals: [] })
-  }
-
-  approveProposal(
-    _deviceId: string,
-    _input: {
-      scope: HostAgentScope
-      proposalId: string
-      userNote?: string
-      engine?: EngineName
-      model?: string
-      allowSharedInplace?: boolean
-      approvedDraftIds?: string[]
-      editedDrafts?: StagingDraftEdit[]
-    },
-  ): Promise<HostAgentProposalApproveResponse> {
-    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
-  }
-
-  rejectProposal(
-    _deviceId: string,
-    _input: {
-      scope: HostAgentScope
-      proposalId: string
-      reason?: string
-      dismissPermanently?: boolean
-    },
-  ): Promise<HostAgentProposalRejectResponse> {
-    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
   }
 
   listCrons(deviceId: string, scope?: HostAgentScope): Promise<HostAgentCronListResponse> {

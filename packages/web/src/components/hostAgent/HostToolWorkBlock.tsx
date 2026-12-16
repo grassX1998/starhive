@@ -19,7 +19,6 @@ interface ToolPresentation {
   category: string
   summary: string
   taskChatId?: string
-  proposalId?: string
 }
 
 function tryParseJson(raw: string | undefined): Record<string, unknown> | null {
@@ -64,7 +63,6 @@ export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
   const input = tryParseJson(tool.inputJson)
   const output = tryParseJson(tool.outputText)
   const chatId = pickStr(input, 'chatId') ?? pickStr(output, 'taskChatId') ?? pickStr(output, 'chatId')
-  const proposalId = pickStr(input, 'proposalId') ?? pickStr(output, 'proposalId')
 
   switch (tool.name) {
     case 'list_tasks':
@@ -77,29 +75,6 @@ export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
       }
     case 'list_pending_decisions':
       return { category: '查询', summary: '查询待拍板决策与审批' }
-    case 'list_proposals': {
-      const st = pickStr(input, 'status')
-      return { category: '提案', summary: st ? `查询自动化提案（${st}）` : '查询自动化提案列表' }
-    }
-    case 'get_proposal':
-      return {
-        category: '提案',
-        summary: proposalId ? `读取提案 ${proposalId} 完整方案` : '读取提案详情',
-        ...(proposalId ? { proposalId } : {}),
-      }
-    case 'approve_proposal':
-      return {
-        category: '审批',
-        summary: proposalId ? `确认提案 ${proposalId} 并派发执行` : '确认提案并派发执行',
-        ...(chatId ? { taskChatId: chatId } : {}),
-        ...(proposalId ? { proposalId } : {}),
-      }
-    case 'reject_proposal':
-      return {
-        category: '审批',
-        summary: proposalId ? `驳回提案 ${proposalId}` : '驳回提案',
-        ...(proposalId ? { proposalId } : {}),
-      }
     case 'create_task': {
       const title = pickStr(input, 'title')
       return {
@@ -303,7 +278,6 @@ export interface HostToolWorkBlockProps {
   /** 同条回复中独立渲染为委派/派发卡片的工具数量，用于消除与顶部工具计数的割裂感。 */
   delegatedCount?: number
   onOpenTask?: (chatId: string) => void
-  onInspectProposal?: (proposalId: string) => void
 }
 
 /** 控制面工具调用工作块：复用常规 Chat `.ctool` 视觉语言，支持中文化摘要、参数/输出美化展开与快捷跳转。 */
@@ -313,7 +287,6 @@ export function HostToolWorkBlock({
   activeTaskIds,
   delegatedCount = 0,
   onOpenTask,
-  onInspectProposal,
 }: HostToolWorkBlockProps): ReactNode {
   const [groupOpen, setGroupOpen] = useState(defaultOpen)
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
@@ -438,27 +411,6 @@ export function HostToolWorkBlock({
               会话 ↗
             </span>
           ) : null}
-          {info.proposalId && onInspectProposal ? (
-            <span
-              role="button"
-              tabIndex={0}
-              className="btn sm ghost"
-              style={{ height: 20, padding: '0 6px', fontSize: 11 }}
-              onClick={e => {
-                e.stopPropagation()
-                onInspectProposal(info.proposalId!)
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  onInspectProposal(info.proposalId!)
-                }
-              }}
-            >
-              提案 ↗
-            </span>
-          ) : null}
           <span className={`ctool-status${only.status === 'failed' ? ' err' : ''}`}>
             {statusLabel}
           </span>
@@ -548,27 +500,6 @@ export function HostToolWorkBlock({
                         }}
                       >
                         会话 ↗
-                      </span>
-                    ) : null}
-                    {info.proposalId && onInspectProposal ? (
-                      <span
-                        role="button"
-                        tabIndex={0}
-                        className="btn sm ghost"
-                        style={{ height: 19, padding: '0 5px', fontSize: 10.5 }}
-                        onClick={e => {
-                          e.stopPropagation()
-                          onInspectProposal(info.proposalId!)
-                        }}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault()
-                            e.stopPropagation()
-                            onInspectProposal(info.proposalId!)
-                          }
-                        }}
-                      >
-                        提案 ↗
                       </span>
                     ) : null}
                     {hasDetail ? <Icon name="chev" className={itemOpen ? 'chev open' : 'chev'} /> : null}

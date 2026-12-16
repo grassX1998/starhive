@@ -1,15 +1,11 @@
-import {
-  DEFAULT_ENGINE,
-  ENGINE_NAMES,
-  type ChatApprovalDecision,
-  type ChatQuestion,
-  type EngineName,
-  type HostAgentPendingDecision,
+import type {
+  ChatApprovalDecision,
+  ChatQuestion,
+  HostAgentPendingDecision,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
-import { KIND_LABEL, basename } from '../../copy'
+import { basename } from '../../copy'
 import {
   classifyApprovalRisk,
   DECISION_HOTKEY,
@@ -23,13 +19,12 @@ import {
   resolveDecisionQuestions,
   useAlignedScrollBody,
 } from './DecisionQuestionForm'
-import { buildProposalHostAdvicePrompt, proposalActionMode } from './proposalActionMode'
 
 export type ResolvedDecisionSource = 'host' | 'subtask'
 
 export interface ResolvedConfirmationItem {
   id: string
-  kind: 'approval' | 'question' | 'proposal'
+  kind: 'approval' | 'question'
   title: string
   summary: string
   chatId?: string
@@ -54,8 +49,6 @@ const APPROVAL_CHOICE_LABEL: Record<ChatApprovalDecision, string> = {
   session: '本会话信任',
   reject: '拒绝',
 }
-
-const ENGINES: readonly EngineName[] = ENGINE_NAMES
 
 export function decisionKeyOf(item: Pick<HostAgentPendingDecision, 'chatId' | 'requestId'>): string {
   return `${item.chatId}:${item.requestId}`
@@ -390,215 +383,6 @@ export function DecisionCardItem(props: DecisionCardProps): ReactNode {
   )
 }
 
-export interface ProposalCardItemProps {
-  proposal: HostProposal
-  busy: boolean
-  disabled: boolean
-  inDeck?: boolean
-  triggerRejectSeq?: number
-  onInspectProposal?: (proposalId: string) => void
-  onAskHostAdvice?: (prefillText: string) => void
-  onApprove: (engine?: EngineName) => Promise<void>
-  onReject: (opts: { reason?: string; dismissPermanently: boolean }) => Promise<void>
-}
-
-/** 单条待审自动化提案的独立交互卡片。 */
-export function ProposalCardItem(props: ProposalCardItemProps): ReactNode {
-  const { proposal: prop, busy, disabled } = props
-  const [engine, setEngine] = useState<EngineName>(prop.suggestedEngine ?? DEFAULT_ENGINE)
-  const [rejectOpen, setRejectOpen] = useState(false)
-  const [rejectReason, setRejectReason] = useState('')
-  const [dismissPermanently, setDismissPermanently] = useState(true)
-  const rejectInputRef = useRef<HTMLInputElement>(null)
-  const lastRejectSeqRef = useRef(0)
-  const alignedProposalBody = useAlignedScrollBody(
-    `${prop.id}:${prop.affectedFiles.length}:${rejectOpen ? '1' : '0'}`,
-  )
-  const isBusy = disabled || busy
-  const actionMode = proposalActionMode(prop)
-  const isUpsertFlow = prop.applyAction === 'upsert_flow'
-  const showEngineSelect = !isUpsertFlow
-  const primaryLabel = isUpsertFlow
-    ? '一键创建流程'
-    : actionMode === 'device_task'
-          ? '派发设备运维任务'
-          : '确认派发执行'
-
-  useEffect(() => {
-    const seq = props.triggerRejectSeq ?? 0
-    if (seq <= 0 || seq === lastRejectSeqRef.current) return
-    lastRejectSeqRef.current = seq
-    setRejectOpen(true)
-    window.setTimeout(() => rejectInputRef.current?.focus(), 10)
-  }, [props.triggerRejectSeq])
-
-  const submitReject = (): void => {
-    const reason = rejectReason.trim()
-    void props
-      .onReject({
-        ...(reason.length > 0 ? { reason } : {}),
-        dismissPermanently,
-      })
-      .then(() => {
-        setRejectOpen(false)
-        setRejectReason('')
-      })
-  }
-
-  return (
-    <div className={styles.cardItem} data-testid={`proposal-card-${prop.id}`}>
-      <div className={styles.meta}>
-        <span className={`${styles.kindBadge} ${styles.kindProposal}`}>
-          提案 · {prop.category}
-        </span>
-        {actionMode === 'device_task' ? (
-          <span
-            className={styles.projectPill}
-            data-testid={`proposal-scope-badge-${prop.id}`}
-          >
-            设备级
-          </span>
-        ) : null}
-        {busy || props.inDeck !== true ? (
-          <span className={`${styles.statePill} ${busy ? styles.stateSubmitting : styles.statePending}`}>
-            {busy ? '处理中…' : '待审阅'}
-          </span>
-        ) : null}
-        <div className={styles.identity}>
-          <span className={styles.taskName} title={prop.title}>
-            {prop.title}
-          </span>
-        </div>
-        {props.onInspectProposal !== undefined ? (
-          <div className={styles.metaActions}>
-            <button
-              type="button"
-              className={styles.linkBtn}
-              onClick={() => props.onInspectProposal?.(prop.id)}
-            >
-              完整方案
-            </button>
-          </div>
-        ) : null}
-      </div>
-      <div
-        ref={alignedProposalBody.ref}
-        className={styles.body}
-        style={
-          alignedProposalBody.paddingRight !== undefined
-            ? { paddingRight: alignedProposalBody.paddingRight }
-            : undefined
-        }
-      >
-        <div className={styles.mdSummary}>
-          <MarkdownView text={prop.summary} />
-        </div>
-        {prop.affectedFiles.length > 0 ? (
-          <pre className={styles.codePreview}>涉及文件：{prop.affectedFiles.join(', ')}</pre>
-        ) : null}
-        {rejectOpen ? (
-          <div className={styles.rejectBox}>
-            <input
-              ref={rejectInputRef}
-              aria-label={`驳回说明 ${prop.title}`}
-              className={styles.textInput}
-              placeholder="可选：填写驳回原因或改进建议…"
-              value={rejectReason}
-              disabled={isBusy}
-              onChange={e => setRejectReason(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  submitReject()
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setRejectOpen(false)
-                }
-              }}
-            />
-            <label className={styles.rejectCheck}>
-              <input
-                type="checkbox"
-                checked={dismissPermanently}
-                disabled={isBusy}
-                onChange={e => setDismissPermanently(e.target.checked)}
-              />
-              <span>永久忽略同类提案（默认勾选，取消则仅临时忽略）</span>
-            </label>
-          </div>
-        ) : null}
-      </div>
-      <div className={styles.foot}>
-        <button
-          type="button"
-          className={`${styles.btn} ${styles.btnDanger}`}
-          disabled={isBusy}
-          onClick={() => {
-            if (!rejectOpen) {
-              setRejectOpen(true)
-              window.setTimeout(() => rejectInputRef.current?.focus(), 10)
-              return
-            }
-            submitReject()
-          }}
-        >
-          {rejectOpen ? '确认驳回' : '驳回'}
-        </button>
-        {rejectOpen ? (
-          <button
-            type="button"
-            className={styles.btn}
-            disabled={isBusy}
-            onClick={() => setRejectOpen(false)}
-          >
-            取消
-          </button>
-        ) : null}
-        {showEngineSelect ? (
-          <select
-            aria-label="选择提案执行引擎"
-            className={styles.selectCompact}
-            value={engine}
-            disabled={isBusy}
-            onChange={e => setEngine(e.target.value as EngineName)}
-          >
-            {ENGINES.map(eng => (
-              <option key={eng} value={eng}>
-                {KIND_LABEL[eng]}
-              </option>
-            ))}
-          </select>
-        ) : null}
-        {actionMode === 'device_task' && props.onAskHostAdvice !== undefined ? (
-          <button
-            type="button"
-            className={styles.btn}
-            style={{ marginLeft: 'auto' }}
-            disabled={isBusy}
-            onClick={() => props.onAskHostAdvice?.(buildProposalHostAdvicePrompt(prop))}
-          >
-            转交 Host 诊断
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className={`${styles.btn} ${styles.btnPri}`}
-          style={
-            actionMode === 'device_task' && props.onAskHostAdvice !== undefined
-              ? undefined
-              : { marginLeft: 'auto' }
-          }
-          disabled={isBusy}
-          onClick={() => void props.onApprove(showEngineSelect ? engine : undefined)}
-        >
-          {primaryLabel}
-        </button>
-      </div>
-    </div>
-  )
-}
-
 /** 已处理交互卡片（区分在 Host 批复与在子任务会话中已同步处理）。 */
 export function ResolvedCardItem({
   item,
@@ -607,7 +391,7 @@ export function ResolvedCardItem({
   item: ResolvedConfirmationItem
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
 }): ReactNode {
-  const kindLabel = item.kind === 'approval' ? '审批' : item.kind === 'question' ? '提问' : '提案'
+  const kindLabel = item.kind === 'approval' ? '审批' : '提问'
   return (
     <div className={`${styles.cardItem} ${styles.cardResolved}`} data-testid={`resolved-card-${item.id}`}>
       <div className={styles.resolvedRow}>

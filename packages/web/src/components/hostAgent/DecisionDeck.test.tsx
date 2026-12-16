@@ -1,11 +1,9 @@
 import type { HostAgentPendingDecision } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { DecisionCardItem } from './DecisionCardItem'
 import { DecisionDeck } from './DecisionDeck'
-import { ProposalPanel } from './ProposalPanel'
 
 const MULTI_QUESTION_DECISION: HostAgentPendingDecision = {
   chatId: 'nipoxl8gc5ok',
@@ -64,24 +62,6 @@ const APPROVAL_DECISION: HostAgentPendingDecision = {
   createdAt: '2026-12-03T07:31:00.000Z',
 }
 
-const SAMPLE_PROPOSAL: HostProposal = {
-  id: 'prop-1',
-  hostId: 'project:abc',
-  scope: { kind: 'project', projectPath: '/workspace/starhive' },
-  status: 'pending',
-  title: '消除断线重连重复订阅',
-  category: 'reliability',
-  severity: 'high',
-  fingerprint: 'fp-1',
-  summary: '重连前清理旧监听句柄',
-  context: '诊断上下文',
-  proposedPlan: '增加代际校验',
-  affectedFiles: ['packages/web/src/components/hostAgent/useHostAgentSession.ts'],
-  suggestedEngine: 'claude',
-  createdAt: '2026-12-03T07:00:00.000Z',
-  updatedAt: '2026-12-03T07:00:00.000Z',
-}
-
 afterEach(() => cleanup())
 
 describe('DecisionDeck', () => {
@@ -93,13 +73,10 @@ describe('DecisionDeck', () => {
     render(
       <DecisionDeck
         decisions={[MULTI_QUESTION_DECISION]}
-        proposals={[]}
         disabled={false}
         onAnswerApproval={vi.fn(async () => true)}
         onAnswerQuestion={onAnswerQuestion}
         onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
         onOpenTask={onOpenTask}
         onAskHostAdvice={onAskHostAdvice}
       />,
@@ -149,13 +126,10 @@ describe('DecisionDeck', () => {
     const { rerender } = render(
       <DecisionDeck
         decisions={[MULTI_QUESTION_DECISION, APPROVAL_DECISION]}
-        proposals={[SAMPLE_PROPOSAL]}
         disabled={false}
         onAnswerApproval={onAnswerApproval}
         onAnswerQuestion={vi.fn(async () => true)}
         onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
       />,
     )
 
@@ -163,10 +137,9 @@ describe('DecisionDeck', () => {
     expect(screen.getByTestId('decision-card-nipoxl8gc5ok:q-multi-1')).toBeTruthy()
     expect(screen.queryByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeNull()
 
-    // 切换为全部卡片平铺展示 2 条决策 + 1 条提案
+    // 切换为全部卡片平铺展示 2 条决策
     fireEvent.click(screen.getByRole('button', { name: '全部卡片' }))
     expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
-    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
     expect(screen.getByText('node scripts/install-net.mjs verify --dry-run')).toBeTruthy()
 
     // 切回逐条模式并支持翻页
@@ -191,13 +164,10 @@ describe('DecisionDeck', () => {
     rerender(
       <DecisionDeck
         decisions={[]}
-        proposals={[]}
         disabled={false}
         onAnswerApproval={onAnswerApproval}
         onAnswerQuestion={vi.fn(async () => true)}
         onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
       />,
     )
 
@@ -239,13 +209,10 @@ describe('DecisionDeck', () => {
     render(
       <DecisionDeck
         decisions={[singleQuestionDecision]}
-        proposals={[]}
         disabled={false}
         onAnswerApproval={vi.fn(async () => true)}
         onAnswerQuestion={onAnswerQuestion}
         onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
       />,
     )
 
@@ -271,13 +238,10 @@ describe('DecisionDeck', () => {
     const { unmount } = render(
       <DecisionDeck
         decisions={[MULTI_QUESTION_DECISION]}
-        proposals={[]}
         disabled={false}
         onAnswerApproval={vi.fn(async () => true)}
         onAnswerQuestion={vi.fn(async () => true)}
         onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
       />,
     )
 
@@ -321,13 +285,10 @@ describe('DecisionDeck', () => {
       render(
         <DecisionDeck
           decisions={[MULTI_QUESTION_DECISION]}
-          proposals={[]}
           disabled={false}
           onAnswerApproval={vi.fn(async () => true)}
           onAnswerQuestion={vi.fn(async () => true)}
           onCancelQuestion={vi.fn(async () => true)}
-          onApproveProposal={vi.fn(async () => undefined)}
-          onRejectProposal={vi.fn(async () => undefined)}
         />,
       )
       const body = screen.getByTestId('decision-question-body')
@@ -340,20 +301,16 @@ describe('DecisionDeck', () => {
 
   it('支持键盘 [/] 翻卡与 Y/S 快捷审批，且在输入框聚焦时自动让位', async () => {
     const onAnswerApproval = vi.fn(async () => true)
-    const onApproveProposal = vi.fn(async () => true)
 
     render(
       <div>
         <input aria-label="外部输入框" />
         <DecisionDeck
           decisions={[MULTI_QUESTION_DECISION, APPROVAL_DECISION]}
-          proposals={[SAMPLE_PROPOSAL]}
           disabled={false}
           onAnswerApproval={onAnswerApproval}
           onAnswerQuestion={vi.fn(async () => true)}
           onCancelQuestion={vi.fn(async () => true)}
-          onApproveProposal={onApproveProposal}
-          onRejectProposal={vi.fn(async () => undefined)}
         />
       </div>,
     )
@@ -376,13 +333,9 @@ describe('DecisionDeck', () => {
       expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'session', undefined),
     )
 
-    // 按 ] 翻到第 3 张提案卡并按 y 批准提案
-    fireEvent.keyDown(window, { key: ']' })
-    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
-    fireEvent.keyDown(window, { key: 'y' })
-    await waitFor(() =>
-      expect(onApproveProposal).toHaveBeenCalledWith('prop-1', { engine: 'claude' }),
-    )
+    // 按 Esc 收起工作台
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByTestId('host-decision-card-stack')).toBeNull()
   })
 
   it('审批卡片展示风险分级徽标，中低风险支持 Y/A/N 与 ←/→ 快捷键，高风险锁定 Y/A 防盲批', async () => {
@@ -415,13 +368,10 @@ describe('DecisionDeck', () => {
     render(
       <DecisionDeck
         decisions={[mediumApproval, highApproval]}
-        proposals={[]}
         disabled={false}
         onAnswerApproval={onAnswerApproval}
         onAnswerQuestion={vi.fn(async () => true)}
         onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
       />,
     )
 
@@ -444,141 +394,5 @@ describe('DecisionDeck', () => {
     await waitFor(() => {
       expect(onAnswerApproval).toHaveBeenCalledWith('chat-med', 'req-med', 'once', undefined)
     })
-  })
-
-  it('支持 J/K/Y/N/Esc 键盘速审、KIND_LABEL 引擎展示与提案驳回原因/临时忽略', async () => {
-    const onAnswerApproval = vi.fn(async () => true)
-    const onRejectProposal = vi.fn(async () => undefined)
-    render(
-      <DecisionDeck
-        decisions={[APPROVAL_DECISION]}
-        proposals={[SAMPLE_PROPOSAL]}
-        disabled={false}
-        onAnswerApproval={onAnswerApproval}
-        onAnswerQuestion={vi.fn(async () => true)}
-        onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={onRejectProposal}
-      />,
-    )
-
-    // 第 1 条为审批，按 J 切到第 2 条提案
-    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
-    fireEvent.keyDown(window, { key: 'j' })
-    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
-
-    // 提案引擎下拉展示 KIND_LABEL（Antigravity / Claude）而非原始 ID（agy / claude）
-    const engineSelect = screen.getByLabelText('选择提案执行引擎') as HTMLSelectElement
-    expect(Array.from(engineSelect.options).map(o => o.textContent)).toContain('Claude')
-    expect(Array.from(engineSelect.options).map(o => o.textContent)).not.toContain('claude')
-
-    // 按 N 展开提案驳回说明，默认勾选永久忽略（dismissPermanently: true），填写原因后按 Enter 提交
-    fireEvent.keyDown(window, { key: 'n' })
-    const reasonInput = screen.getByLabelText(/驳回说明/)
-    const permanentCheck = screen.getByRole('checkbox') as HTMLInputElement
-    expect(permanentCheck.checked).toBe(true)
-    fireEvent.change(reasonInput, { target: { value: '下个迭代再做' } })
-    fireEvent.keyDown(reasonInput, { key: 'Enter' })
-    await waitFor(() => {
-      expect(onRejectProposal).toHaveBeenCalledWith('prop-1', {
-        reason: '下个迭代再做',
-        dismissPermanently: true,
-      })
-      expect(screen.queryByLabelText(/驳回说明/)).toBeNull()
-      expect(screen.queryByText('处理中…')).toBeNull()
-    })
-
-    // 按 K 切回第 1 条审批并按 Y 快捷允许本次
-    fireEvent.keyDown(window, { key: 'k' })
-    expect(screen.getByTestId('decision-card-k9m2p4v8x1q0:ap-1')).toBeTruthy()
-    fireEvent.keyDown(window, { key: 'y' })
-    await waitFor(() => {
-      expect(onAnswerApproval).toHaveBeenCalledWith('k9m2p4v8x1q0', 'ap-1', 'once', undefined)
-      expect(screen.queryByText('提交中…')).toBeNull()
-    })
-
-    // 按 Esc 收起工作台
-    fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByTestId('host-decision-card-stack')).toBeNull()
-  })
-
-  it('分级注意力路由：仅 high / critical 提案进入顶部待我确认，low / medium 提案留在提案面板异步审阅', () => {
-    const lowProposal: HostProposal = {
-      ...SAMPLE_PROPOSAL,
-      id: 'prop-low',
-      severity: 'low',
-      title: '低优：清理冗余日志',
-    }
-    const mediumProposal: HostProposal = {
-      ...SAMPLE_PROPOSAL,
-      id: 'prop-med',
-      severity: 'medium',
-      title: '中优：优化 Prompt Cache 命中',
-    }
-    const highProposal: HostProposal = {
-      ...SAMPLE_PROPOSAL,
-      id: 'prop-high',
-      severity: 'high',
-      title: '高危：修复重复重试风暴',
-    }
-    const criticalProposal: HostProposal = {
-      ...SAMPLE_PROPOSAL,
-      id: 'prop-crit',
-      severity: 'critical',
-      title: '严重：阻断数据损坏风险',
-    }
-    const allProposals = [lowProposal, mediumProposal, highProposal, criticalProposal]
-
-    const { rerender } = render(
-      <div>
-        <DecisionDeck
-          decisions={[]}
-          proposals={allProposals}
-          disabled={false}
-          onAnswerApproval={vi.fn(async () => true)}
-          onAnswerQuestion={vi.fn(async () => true)}
-          onCancelQuestion={vi.fn(async () => true)}
-          onApproveProposal={vi.fn(async () => undefined)}
-          onRejectProposal={vi.fn(async () => undefined)}
-        />
-        <ProposalPanel
-          proposals={allProposals}
-          disabled={false}
-          onApprove={vi.fn(async () => undefined)}
-          onReject={vi.fn(async () => undefined)}
-        />
-      </div>,
-    )
-
-    // 顶部「待我确认」仅包含 high + critical（2 项）
-    const deck = screen.getByTestId('host-agent-decision-bar')
-    expect(deck.textContent).toContain('待我确认')
-    expect(deck.textContent).toContain('2')
-    fireEvent.click(within(deck).getByRole('button', { name: '全部卡片' }))
-    expect(within(deck).getByTestId('proposal-card-prop-high')).toBeTruthy()
-    expect(within(deck).getByTestId('proposal-card-prop-crit')).toBeTruthy()
-    expect(within(deck).queryByTestId('proposal-card-prop-low')).toBeNull()
-    expect(within(deck).queryByTestId('proposal-card-prop-med')).toBeNull()
-
-    // 提案面板完整保留 low / medium / high / critical 供异步审阅
-    expect(screen.getByTestId('proposal-card-prop-low')).toBeTruthy()
-    expect(screen.getByTestId('proposal-card-prop-med')).toBeTruthy()
-    expect(screen.getByText('低优：清理冗余日志')).toBeTruthy()
-    expect(screen.getByText('中优：优化 Prompt Cache 命中')).toBeTruthy()
-
-    // 仅存在 low / medium 且无待拍板决策时，DecisionDeck 静默不渲染
-    rerender(
-      <DecisionDeck
-        decisions={[]}
-        proposals={[lowProposal, mediumProposal]}
-        disabled={false}
-        onAnswerApproval={vi.fn(async () => true)}
-        onAnswerQuestion={vi.fn(async () => true)}
-        onCancelQuestion={vi.fn(async () => true)}
-        onApproveProposal={vi.fn(async () => undefined)}
-        onRejectProposal={vi.fn(async () => undefined)}
-      />,
-    )
-    expect(screen.queryByTestId('host-agent-decision-bar')).toBeNull()
   })
 })

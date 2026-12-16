@@ -5,7 +5,6 @@ import type {
   HostAgentScope,
   HostAgentTaskDigest,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -57,28 +56,6 @@ function makeTask(overrides: Partial<HostAgentTaskDigest> = {}): HostAgentTaskDi
   }
 }
 
-function makeProposal(overrides: Partial<HostProposal> = {}): HostProposal {
-  return {
-    id: 'prop-1',
-    hostId: 'host-dev',
-    scope: PROJECT_SCOPE,
-    status: 'dispatched',
-    title: '消除重连竞态',
-    category: 'bug',
-    severity: 'high',
-    fingerprint: 'bug:race',
-    summary: '重连期间可能触发重复订阅',
-    context: 'src/conn.ts',
-    proposedPlan: '增加幂等锁',
-    affectedFiles: ['src/conn.ts'],
-    sourceCronJobId: 'cron-1',
-    dispatchedTaskChatId: 'task-exec-1',
-    createdAt: '2026-04-14T03:02:00.000Z',
-    updatedAt: '2026-04-14T03:10:00.000Z',
-    ...overrides,
-  }
-}
-
 function makeRun(overrides: Partial<CronRunRecord> = {}): CronRunRecord {
   return {
     runId: 'run-1',
@@ -99,22 +76,20 @@ function makeRun(overrides: Partial<CronRunRecord> = {}): CronRunRecord {
 afterEach(() => cleanup())
 
 describe('resolveCronActiveTasks', () => {
-  it('按 sourceCronJobId 关联未归档任务并过滤已归档任务，同时按 updatedAt 倒序排列', () => {
-    const proposals: HostProposal[] = [
-      makeProposal({ id: 'p1', sourceCronJobId: 'cron-1', dispatchedTaskChatId: 'task-1' }),
-      makeProposal({ id: 'p2', sourceCronJobId: 'cron-1', dispatchedTaskChatId: 'task-archived' }),
-      makeProposal({ id: 'p3', sourceCronJobId: 'cron-2', dispatchedTaskChatId: 'task-other' }),
-    ]
+  it('按 scoutChatId 关联未归档任务并过滤其他定时任务，按 updatedAt 倒序排列', () => {
     const tasks: HostAgentTaskDigest[] = [
       makeTask({ chatId: 'task-1', title: '较早任务', updatedAt: '2026-04-14T04:00:00.000Z' }),
       makeTask({ chatId: 'task-scout', title: '运行中调研', updatedAt: '2026-04-14T05:00:00.000Z' }),
       makeTask({ chatId: 'task-other', title: '其他定时任务触发', updatedAt: '2026-04-14T06:00:00.000Z' }),
     ]
-    const runs: CronRunRecord[] = [makeRun({ jobId: 'cron-1', scoutChatId: 'task-scout' })]
+    const runs: CronRunRecord[] = [
+      makeRun({ jobId: 'cron-1', scoutChatId: 'task-scout' }),
+      makeRun({ runId: 'run-2', jobId: 'cron-1', scoutChatId: 'task-1' }),
+      makeRun({ runId: 'run-3', jobId: 'cron-2', scoutChatId: 'task-other' }),
+    ]
 
-    const res = resolveCronActiveTasks('cron-1', proposals, tasks, runs)
+    const res = resolveCronActiveTasks('cron-1', tasks, runs)
     expect(res.map(r => r.task.chatId)).toEqual(['task-scout', 'task-1'])
-    expect(res[1]?.proposalTitle).toBe('消除重连竞态')
   })
 })
 
@@ -140,30 +115,19 @@ describe('HostCronDetailView', () => {
   it('完整展示 promptTemplate、关键配置、未归档任务列表并支持快速跳转', () => {
     const onPreviewTask = vi.fn()
     const onEnterTask = vi.fn()
-    const onInspectProposal = vi.fn()
 
     render(
       <HostCronDetailView
         job={makeJob()}
         tasks={[makeTask()]}
         confirmations={[]}
-        proposals={[
-          makeProposal(),
-          makeProposal({
-            id: 'prop-pending',
-            status: 'pending',
-            title: '补充异常重试单测',
-            dispatchedTaskChatId: undefined,
-          }),
-        ]}
-        recentRuns={[makeRun()]}
+        recentRuns={[makeRun({ scoutChatId: 'task-exec-1' })]}
         disabled={false}
         onToggle={vi.fn(async () => true)}
         onRunNow={vi.fn(async () => true)}
         onManageCrons={vi.fn()}
         onPreviewTask={onPreviewTask}
         onEnterTask={onEnterTask}
-        onInspectProposal={onInspectProposal}
         onToast={vi.fn()}
       />,
     )
@@ -183,9 +147,5 @@ describe('HostCronDetailView', () => {
     // 点击任务卡片触发右侧画布预览
     fireEvent.click(screen.getByTestId('cron-active-task-task-exec-1'))
     expect(onPreviewTask).toHaveBeenCalledWith('task-exec-1')
-
-    // 点击待审提案可跳转到提案审阅
-    fireEvent.click(screen.getByText('补充异常重试单测'))
-    expect(onInspectProposal).toHaveBeenCalledWith('prop-pending')
   })
 })

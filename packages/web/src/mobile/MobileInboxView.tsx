@@ -1,8 +1,8 @@
-import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type HostAgentScope, type Project } from '@starhive/protocol'
+import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type Project } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
-import { basename, relativeTime } from '../copy'
+import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -19,7 +19,7 @@ export interface MobileInboxViewProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
-  /** 统一待处理收件箱（Host 待确认、入域审批、自动化提案等非 Chat 项）。 */
+  /** 统一待处理收件箱（Host 待确认、入域审批、巡检 Plan Task 等）。 */
   attentionItems?: readonly UnifiedAttentionItem[]
   canWrite?: boolean
   now: number
@@ -28,8 +28,6 @@ export interface MobileInboxViewProps {
   onCreateChat: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
   onApproveJoinRequest?: (requestId: string, hostname: string) => Promise<void>
   onRejectJoinRequest?: (requestId: string, hostname: string) => Promise<void>
-  onApproveProposal?: (deviceId: string, scope: HostAgentScope, proposalId: string) => Promise<void>
-  onDismissProposal?: (deviceId: string, scope: HostAgentScope, proposalId: string) => Promise<void>
   onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
 }
 
@@ -270,69 +268,42 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                   </div>
                 )
               }
-              if (entry.kind === 'proposal') {
-                const prop = entry.proposal
-                const scopeLabel =
-                  prop.projectPath !== undefined
-                    ? `${basename(prop.projectPath)}@${prop.hostname}`
-                    : prop.hostname
+              if (entry.kind === 'plan_approval') {
+                const { item, severity } = entry
+                const highRisk = severity === 'critical' || severity === 'high'
                 return (
                   <div
                     key={entry.id}
-                    className="m-card urgent"
-                    data-testid={`mobile-attention-proposal-${prop.id}`}
+                    role="button"
+                    tabIndex={0}
+                    className={`m-card${highRisk ? ' urgent' : ''}`}
+                    data-testid={`mobile-attention-plan-${item.chat.chatId}`}
+                    onClick={() => props.onOpenChat(item.device.deviceId, item.chat)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        props.onOpenChat(item.device.deviceId, item.chat)
+                      }
+                    }}
                   >
                     <div className="m-card-row">
-                      <StatusDot tone="warn" />
-                      <span className="m-card-title">{prop.proposal.title}</span>
+                      <StatusDot tone={highRisk ? 'warn' : 'off'} />
+                      <span className="m-card-title">{chatDisplayTitle(item.chat)}</span>
                       <span className="muted" style={{ fontSize: 11 }}>
-                        提案·{prop.proposal.severity}
+                        方案待审·{severity}
                       </span>
                     </div>
                     <div className="m-card-meta">
-                      <span>{scopeLabel}</span>
+                      <span>{item.projectName}</span>
+                      {item.chat.findingMeta !== undefined ? (
+                        <>
+                          <span>·</span>
+                          <span>{item.chat.findingMeta.category}</span>
+                        </>
+                      ) : null}
                       <span>·</span>
-                      <span>{prop.proposal.category}</span>
+                      <span>点击进详情审阅</span>
                     </div>
-                    {canWrite && (props.onApproveProposal !== undefined || props.onDismissProposal !== undefined) ? (
-                      <div className="m-inline-actions">
-                        {props.onApproveProposal !== undefined ? (
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            data-testid={`mobile-inline-approve-proposal-${prop.id}`}
-                            loading={busyActionId === `prop:ok:${prop.id}`}
-                            disabled={busyActionId !== null}
-                            onClick={() =>
-                              void runInlineAction(
-                                `prop:ok:${prop.id}`,
-                                () => props.onApproveProposal!(prop.deviceId, prop.scope, prop.proposal.id),
-                                entry.id,
-                              )
-                            }
-                          >
-                            批准执行
-                          </Button>
-                        ) : null}
-                        {props.onDismissProposal !== undefined ? (
-                          <Button
-                            size="sm"
-                            data-testid={`mobile-inline-dismiss-proposal-${prop.id}`}
-                            loading={busyActionId === `prop:no:${prop.id}`}
-                            disabled={busyActionId !== null}
-                            onClick={() =>
-                              void runInlineAction(
-                                `prop:no:${prop.id}`,
-                                () => props.onDismissProposal!(prop.deviceId, prop.scope, prop.proposal.id),
-                                entry.id,
-                              )
-                            }
-                          >
-                            忽略
-                          </Button>
-                        ) : null}
-                      </div>
-                    ) : null}
                   </div>
                 )
               }

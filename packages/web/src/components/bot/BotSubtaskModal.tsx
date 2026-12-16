@@ -5,12 +5,10 @@ import {
   type DeviceSummary,
   type HostAgentPendingDecision,
   type HostAgentReplyContext,
-  type HostAgentScope,
   type HostAgentStateBoard,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -25,13 +23,8 @@ import {
   HostAgentFilePreviewModal,
   type HostAgentPreviewTarget,
 } from '../hostAgent/HostAgentFilePreviewModal'
-import { HostProposalDetailView } from '../hostAgent/HostProposalDetailView'
-import { useProposalApproveFlow } from '../hostAgent/InplaceLockConflictDialog'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
-import type { HostAgentSessionState } from '../hostAgent/useHostAgentSession'
 import styles from './BotSubtaskModal.module.css'
-
-const BOT_PROPOSAL_SCOPE: HostAgentScope = { kind: 'device' }
 
 export interface BotInspectedTaskRef {
   chatId: string
@@ -404,7 +397,6 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
 
 export interface BotWorkspaceModalsProps {
   connection: UiConnection | null
-  adaptedConnection: UiConnection | null
   connectionOpen: boolean
   canWrite: boolean
   hostDeviceId: string
@@ -413,12 +405,8 @@ export interface BotWorkspaceModalsProps {
   devices: readonly DeviceSummary[]
   subtaskList: readonly HostAgentTaskDigest[]
   board: HostAgentStateBoard | null
-  proposals: readonly HostProposal[]
-  busyAction: boolean
-  runAction: HostAgentSessionState['runAction']
   chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
   inspectedTaskRef: BotInspectedTaskRef | null
-  inspectedProposalId: string | null
   filePreview: {
     active: HostAgentPreviewTarget | undefined
     canGoBack: boolean
@@ -436,19 +424,16 @@ export interface BotWorkspaceModalsProps {
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onReopenedTask?: (chatId: string) => void
   onCloseTask: () => void
-  onCloseProposal: () => void
   onToast: (message: string) => void
 }
 
-/** Scenario Bot 工作区统一弹窗层：底层子 Task / 提案审阅弹窗与可自然叠开的顶层文档预览弹窗。 */
+/** Scenario Bot 工作区统一弹窗层：底层子 Task 审阅弹窗与可自然叠开的顶层文档预览弹窗。 */
 export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
   const {
     connection,
-    adaptedConnection,
     connectionOpen,
     hostDeviceId,
     inspectedTaskRef,
-    inspectedProposalId,
     filePreview,
   } = props
 
@@ -470,55 +455,6 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
           devices: props.devices,
         })
       : null
-
-  const inspectedProposal =
-    inspectedProposalId !== null
-      ? props.proposals.find(p => p.id === inspectedProposalId)
-      : undefined
-
-  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
-    connection: adaptedConnection,
-    deviceId: hostDeviceId,
-    scope: BOT_PROPOSAL_SCOPE,
-    proposals: props.proposals,
-    activeTasks: props.board?.activeTasks ?? [],
-    runAction: props.runAction,
-    reloadAll: props.onReloadBoard,
-    onToast: props.onToast,
-    onOpenTask: props.onEnterTask,
-  })
-
-  const handleApproveAndClose = useCallback(
-    async (
-      proposalId: string,
-      opts: Parameters<typeof handleApproveProposal>[1],
-    ): Promise<boolean> => {
-      const ok = await handleApproveProposal(proposalId, opts)
-      if (ok) props.onCloseProposal()
-      return ok
-    },
-    [handleApproveProposal, props],
-  )
-
-  const handleRejectProposal = useCallback(
-    async (
-      proposalId: string,
-      opts: { reason?: string; dismissPermanently: boolean },
-    ): Promise<boolean> => {
-      if (adaptedConnection === null) return false
-      const ok = await props.runAction(async () => {
-        await adaptedConnection.hostAgent.rejectProposal(hostDeviceId, {
-          scope: BOT_PROPOSAL_SCOPE,
-          proposalId,
-          ...opts,
-        })
-        await props.onReloadBoard()
-      }, '已驳回提案')
-      if (ok) props.onCloseProposal()
-      return ok
-    },
-    [adaptedConnection, hostDeviceId, props],
-  )
 
   const previewDeviceId = resolved?.task.deviceId ?? hostDeviceId
   const loadImage = useCallback(
@@ -578,53 +514,6 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
         />
       ) : null}
 
-      {inspectedProposalId !== null ? (
-        <CenteredModal
-          label={inspectedProposal ? `提案审阅 · ${inspectedProposal.title}` : '提案审阅'}
-          size="doc"
-          layer="base"
-          testId="bot-proposal-modal"
-          onClose={props.onCloseProposal}
-        >
-          <div className={hostStyles.tabsBar} data-testid="bot-proposal-modal-header">
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--text)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {inspectedProposal ? `提案审阅 · ${inspectedProposal.title}` : '提案审阅'}
-            </span>
-            <button
-              type="button"
-              className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnGhost}`}
-              style={{ marginLeft: 'auto', flexShrink: 0 }}
-              aria-label="关闭提案审阅弹窗"
-              data-testid="bot-proposal-modal-close"
-              onClick={props.onCloseProposal}
-            >
-              ×
-            </button>
-          </div>
-          <div className={hostStyles.canvasBody}>
-            <HostProposalDetailView
-              deviceId={hostDeviceId}
-              proposal={inspectedProposal}
-              disabled={props.hostOffline || !props.canWrite || props.busyAction}
-              testId={`bot-proposal-detail-${inspectedProposalId}`}
-              onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
-              loadImage={loadImage}
-              onApproveProposal={handleApproveAndClose}
-              onRejectProposal={handleRejectProposal}
-            />
-          </div>
-        </CenteredModal>
-      ) : null}
-
       {filePreview.active !== undefined ? (
         <HostAgentFilePreviewModal
           connection={connection}
@@ -639,8 +528,6 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
           onToast={props.onToast}
         />
       ) : null}
-
-      {conflictDialog}
     </>
   )
 }

@@ -709,7 +709,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     const resizer = screen.getByTestId('attention-inbox-resizer')
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('36%')
-    expect(within(inbox).getByText('暂无待处理审批或提案')).toBeInTheDocument()
+    expect(within(inbox).getByText('暂无待处理审批或待审方案')).toBeInTheDocument()
 
     fireEvent.keyDown(resizer, { key: 'ArrowUp' })
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('40%')
@@ -734,119 +734,110 @@ describe('Sidebar：Scenario | Host 导航', () => {
     fireEvent.doubleClick(resizer)
     expect(inbox.style.getPropertyValue('--ainbox-ratio')).toBe('36%')
 
-    // 传入高危提案 + 低危提案：低危不计入角标，高危必须先展开详情后才能决策
+    // 传入高危 plan_approval + 低危 plan_approval：低危不计入角标，点击直接进入 Plan Task 详情审阅（无原地盲批按钮）
+    const onActivateProjectChat = vi.fn()
+    const makePlanItem = (chatId: string, title: string, severity: 'high' | 'low'): UnifiedAttentionItem => ({
+      kind: 'plan_approval',
+      id: `plan_approval:d-1:/repo\u0000${chatId}`,
+      priority: severity === 'high' ? 2 : 5,
+      updatedAtMs: severity === 'high' ? 2000 : 1000,
+      severity,
+      item: {
+        hotkeyId: `chat:d-1:/repo\u0000${chatId}`,
+        projectKey: 'd-1:/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device,
+        offline: false,
+        chat: {
+          chatId,
+          engine: 'claude',
+          cwd: '/repo',
+          mode: 'default',
+          kind: 'task',
+          taskIntent: 'plan',
+          title,
+          turnState: 'idle',
+          pendingApprovals: 0,
+          createdAt: '2026-12-10T09:00:00.000Z',
+          updatedAt: '2026-12-10T09:00:00.000Z',
+          lastSeq: 1,
+          findingMeta: {
+            fingerprint: `fp-${chatId}`,
+            category: severity === 'high' ? 'security' : 'maintenance',
+            severity,
+            occurrenceCount: 1,
+          },
+        },
+        bucket: 'review',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    })
     rerender(
       <Sidebar
         {...makeProps(device, {
           sidebarTab: 'scenarios',
-          onApproveProposal,
+          onActivateProjectChat,
           unifiedAttention: [
-            {
-              kind: 'proposal',
-              id: 'proposal:p-high',
-              priority: 2,
-              updatedAtMs: 2000,
-              proposal: {
-                id: 'p-high',
-                deviceId: 'd-1',
-                hostname: 'alpha',
-                hostId: 'device',
-                scope: { kind: 'device' },
-                proposal: {
-                  id: 'p-high',
-                  hostId: 'device',
-                  scope: { kind: 'device' },
-                  status: 'pending',
-                  title: '高危证书替换',
-                  category: 'security',
-                  severity: 'high',
-                  fingerprint: 'fp-high',
-                  summary: '将替换生产 TLS 证书并重启网关',
-                  context: 'ctx',
-                  proposedPlan: '1. 备份旧证书 2. 写入新证书 3. reload',
-                  affectedFiles: [],
-                  suggestedEngine: 'claude',
-                  createdAt: '2026-12-10T09:00:00.000Z',
-                  updatedAt: '2026-12-10T09:00:00.000Z',
-                },
-              },
-            },
-            {
-              kind: 'proposal',
-              id: 'proposal:p-low',
-              priority: 5,
-              updatedAtMs: 1000,
-              proposal: {
-                id: 'p-low',
-                deviceId: 'd-1',
-                hostname: 'alpha',
-                hostId: 'device',
-                scope: { kind: 'device' },
-                proposal: {
-                  id: 'p-low',
-                  hostId: 'device',
-                  scope: { kind: 'device' },
-                  status: 'pending',
-                  title: '低危依赖巡检',
-                  category: 'maintenance',
-                  severity: 'low',
-                  fingerprint: 'fp-low',
-                  summary: '建议升级 minor 依赖',
-                  context: 'ctx',
-                  proposedPlan: 'pnpm up',
-                  affectedFiles: [],
-                  suggestedEngine: 'claude',
-                  createdAt: '2026-12-10T08:00:00.000Z',
-                  updatedAt: '2026-12-10T08:00:00.000Z',
-                },
-              },
-            },
+            makePlanItem('plan-high', '高危证书替换方案', 'high'),
+            makePlanItem('plan-low', '低危依赖巡检方案', 'low'),
           ],
         })}
       />,
     )
 
-    // 低危提案不计入红点角标（仅计 1 条高危）
+    // 低危 plan_approval 不计入红点角标（仅计 1 条高危）
     expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
-    const highCard = screen.getByTestId('attention-item-proposal-p-high')
-    expect(within(highCard).queryByRole('button', { name: '批准派发' })).toBeNull()
-    fireEvent.click(within(highCard).getByTestId('attention-expand-proposal:p-high'))
-    expect(within(highCard).getByTestId('attention-detail-proposal:p-high')).toHaveTextContent('备份旧证书')
-    fireEvent.click(within(highCard).getByRole('button', { name: '批准派发' }))
-    expect(onApproveProposal).toHaveBeenCalledTimes(1)
+    const highCard = screen.getByTestId('attention-item-plan-plan-high')
+    expect(within(highCard).queryByRole('button')).toBeNull()
+    fireEvent.click(highCard)
+    expect(onActivateProjectChat).toHaveBeenCalledWith('d-1:/repo', 'plan-high')
   })
 
-  it('仅含低危提案（badgeCount === 0）时收件箱保持静默折叠，出现高危/审批项后自动展开', () => {
+  it('仅含低危 plan_approval（badgeCount === 0）时收件箱保持静默折叠，出现高危/审批项后自动展开', () => {
     localStorage.clear()
     const dev = makeDevice({ deviceId: 'd-1', hostname: 'alpha', status: 'online' })
-    const lowProposalItem: UnifiedAttentionItem = {
-      kind: 'proposal',
-      id: 'proposal:p-low-only',
+    const lowPlanItem: UnifiedAttentionItem = {
+      kind: 'plan_approval',
+      id: 'plan_approval:d-1:/repo\u0000plan-low-only',
       priority: 5,
       updatedAtMs: 1000,
-      proposal: {
-        id: 'p-low-only',
-        deviceId: 'd-1',
-        hostname: 'alpha',
-        hostId: 'device',
-        scope: { kind: 'device' },
-        proposal: {
-          id: 'p-low-only',
-          hostId: 'device',
-          scope: { kind: 'device' },
-          status: 'pending',
-          title: '低危依赖巡检',
-          category: 'maintenance',
-          severity: 'low',
-          fingerprint: 'fp-low-only',
-          summary: '建议升级 minor 依赖',
-          context: 'ctx',
-          proposedPlan: 'pnpm up',
-          affectedFiles: [],
-          suggestedEngine: 'claude',
+      severity: 'low',
+      item: {
+        hotkeyId: 'chat:d-1:/repo\u0000plan-low-only',
+        projectKey: 'd-1:/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId: 'plan-low-only',
+          engine: 'claude',
+          cwd: '/repo',
+          mode: 'default',
+          kind: 'task',
+          taskIntent: 'plan',
+          title: '低危依赖巡检方案',
+          turnState: 'idle',
+          pendingApprovals: 0,
           createdAt: '2026-12-10T08:00:00.000Z',
           updatedAt: '2026-12-10T08:00:00.000Z',
+          lastSeq: 1,
+          findingMeta: {
+            fingerprint: 'fp-low-only',
+            category: 'maintenance',
+            severity: 'low',
+            occurrenceCount: 1,
+          },
         },
+        bucket: 'review',
+        merged: false,
+        unread: false,
+        promotedSession: false,
       },
     }
     const botAttentionItem: UnifiedAttentionItem = {
@@ -868,7 +859,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     const { rerender } = render(
       <Sidebar
         {...makeProps(dev, {
-          unifiedAttention: [lowProposalItem],
+          unifiedAttention: [lowPlanItem],
         })}
       />,
     )
@@ -881,7 +872,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     rerender(
       <Sidebar
         {...makeProps(dev, {
-          unifiedAttention: [botAttentionItem, lowProposalItem],
+          unifiedAttention: [botAttentionItem, lowPlanItem],
         })}
       />,
     )
@@ -892,7 +883,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     rerender(
       <Sidebar
         {...makeProps(dev, {
-          unifiedAttention: [lowProposalItem],
+          unifiedAttention: [lowPlanItem],
         })}
       />,
     )

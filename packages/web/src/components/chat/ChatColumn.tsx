@@ -34,6 +34,7 @@ import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import type { PlanDecision } from './PlanCard'
 import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
+import { TaskPlanReviewPanel } from './TaskStagingDrafts'
 import { TaskDraftView } from './TaskDraftView'
 import { useChatColumnList } from './useChatColumnList'
 import {
@@ -439,6 +440,20 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 setPrefill({ seq: prefillSeq.current, text: prompt })
               }}
               onRemoteUpdated={status => updateRemoteStatus(active.chatId, status)}
+              onNotice={props.onNotice}
+            />
+          ) : null}
+          {active.kind === 'task' ? (
+            <TaskPlanReviewPanel
+              connection={props.connection}
+              connectionOpen={props.connectionOpen}
+              deviceOnline={online}
+              deviceId={props.deviceId}
+              chat={active}
+              onDraftsUpdated={() => {
+                if (!managedByDeviceCache) void refreshList()
+                props.onChatListChanged?.(props.deviceId)
+              }}
               onNotice={props.onNotice}
             />
           ) : null}

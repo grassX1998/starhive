@@ -1,4 +1,4 @@
-import type { ChatEngine, ChatSummary, DeviceSummary, HostAgentScope, Project, SessionInfo } from '@starhive/protocol'
+import type { ChatEngine, ChatSummary, DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
@@ -157,38 +157,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
       props.onToast(`已拒绝 ${hostname} 的入域申请`)
     } catch (error) {
       props.onToast(error instanceof Error ? error.message : '拒绝入域失败')
-      throw error
-    }
-  }
-
-  const handleApproveProposal = async (
-    deviceId: string,
-    scope: HostAgentScope,
-    proposalId: string,
-  ): Promise<void> => {
-    if (props.connection === null) return
-    try {
-      await props.connection.hostAgent.approveProposal(deviceId, { scope, proposalId })
-      bridge.haptic('success')
-      props.onToast('已批准自动化提案')
-    } catch (error) {
-      props.onToast(error instanceof Error ? error.message : '批准提案失败')
-      throw error
-    }
-  }
-
-  const handleDismissProposal = async (
-    deviceId: string,
-    scope: HostAgentScope,
-    proposalId: string,
-  ): Promise<void> => {
-    if (props.connection === null) return
-    try {
-      await props.connection.hostAgent.rejectProposal(deviceId, { scope, proposalId })
-      bridge.haptic('light')
-      props.onToast('已忽略该提案')
-    } catch (error) {
-      props.onToast(error instanceof Error ? error.message : '忽略提案失败')
       throw error
     }
   }
@@ -368,8 +336,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 onCreateChat={handleCreateChat}
                 onApproveJoinRequest={handleApproveJoinRequest}
                 onRejectJoinRequest={handleRejectJoinRequest}
-                onApproveProposal={handleApproveProposal}
-                onDismissProposal={handleDismissProposal}
                 onQuickApproveChat={handleQuickApproveChat}
               />
             ) : tab === 'projects' ? (

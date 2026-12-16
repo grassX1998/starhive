@@ -23,18 +23,10 @@ import type {
   ScenarioFlow,
   ScenarioFlowRunRecord,
   ScenarioFlowUpsertInput,
-  StagingDraftEdit,
   TaskTriggerCategory,
   TaskTriggerStatus,
   UiResBody,
 } from '@starhive/protocol'
-
-import type {
-  HostAgentProposalApproveResponse,
-  HostAgentProposalRejectResponse,
-  HostAgentProposalsListResponse,
-  HostProposal,
-} from './legacyProposalTypes'
 
 import type { ConnChannelHost } from './types'
 
@@ -133,36 +125,6 @@ export class BotRpcClient {
       chatId,
       ...(targetDeviceId !== undefined ? { targetDeviceId } : {}),
     })
-  }
-
-  listProposals(
-    _botId: string,
-    _status?: HostProposal['status'],
-    _projectPath?: string,
-  ): Promise<HostAgentProposalsListResponse> {
-    return Promise.resolve({ proposals: [] })
-  }
-
-  approveProposal(
-    _botId: string,
-    _input: {
-      proposalId: string
-      userNote?: string
-      engine?: HostProposal['suggestedEngine']
-      model?: string
-      allowSharedInplace?: boolean
-      approvedDraftIds?: string[]
-      editedDrafts?: StagingDraftEdit[]
-    },
-  ): Promise<HostAgentProposalApproveResponse> {
-    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
-  }
-
-  rejectProposal(
-    _botId: string,
-    _input: { proposalId: string; reason?: string; dismissPermanently?: boolean },
-  ): Promise<HostAgentProposalRejectResponse> {
-    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
   }
 
   listCrons(botId: string, projectPath?: string): Promise<HostAgentCronListResponse> {

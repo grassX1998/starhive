@@ -70,6 +70,11 @@ export function TaskArchiveDialog({
     setRollbackChanges,
     keepBranch,
     setKeepBranch,
+    hasFindingFingerprint,
+    dismissFindingPermanently,
+    setDismissFindingPermanently,
+    dismissFindingReason,
+    setDismissFindingReason,
     cleaned,
     remoteMerged,
     checking,
@@ -512,6 +517,35 @@ export function TaskArchiveDialog({
                     : '已知晓存在运行中或未合并的子任务，仍继续归档父 Task'}
                 </span>
               </label>
+            ) : null}
+          </div>
+        ) : null}
+
+        {hasFindingFingerprint && chat.findingMeta !== undefined ? (
+          <div data-testid="archive-dismiss-finding-section" style={{ marginTop: 10 }}>
+            <label className="task-arch-confirm">
+              <input
+                type="checkbox"
+                checked={dismissFindingPermanently}
+                disabled={submitting}
+                data-testid="archive-dismiss-finding-checkbox"
+                onChange={event => setDismissFindingPermanently(event.target.checked)}
+              />
+              <span>
+                不再提醒同类巡检/遥测问题（永久忽略指纹 <code>{chat.findingMeta.fingerprint}</code>）
+              </span>
+            </label>
+            {dismissFindingPermanently ? (
+              <input
+                type="text"
+                className="input"
+                style={{ width: '100%', boxSizing: 'border-box', marginTop: 6 }}
+                value={dismissFindingReason}
+                disabled={submitting}
+                placeholder="可选：说明忽略或驳回原因…"
+                data-testid="archive-dismiss-finding-reason"
+                onChange={event => setDismissFindingReason(event.target.value)}
+              />
             ) : null}
           </div>
         ) : null}

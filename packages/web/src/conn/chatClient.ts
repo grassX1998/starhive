@@ -305,6 +305,8 @@ export class ChatRpcClient {
       forceChildren?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
+      dismissFindingPermanently?: boolean
+      dismissFindingReason?: string
     },
   ): Promise<TaskArchiveResult> {
     return this.host.request('task.archive', {
@@ -323,7 +325,20 @@ export class ChatRpcClient {
       ...(options?.rollbackChanges === undefined
         ? {}
         : { rollbackChanges: options.rollbackChanges }),
+      ...(options?.dismissFindingPermanently === undefined
+        ? {}
+        : { dismissFindingPermanently: options.dismissFindingPermanently }),
+      ...(options?.dismissFindingReason === undefined
+        ? {}
+        : { dismissFindingReason: options.dismissFindingReason }),
     })
+  }
+
+  async executeTaskStagingDrafts(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.executeStagingDrafts'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.executeStagingDrafts'>> {
+    return this.host.request('task.executeStagingDrafts', { deviceId, ...body })
   }
 
   async projectInspect(
