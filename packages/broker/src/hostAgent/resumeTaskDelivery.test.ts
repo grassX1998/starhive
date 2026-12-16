@@ -235,20 +235,30 @@ describe('resume_task_delivery MCP tool', () => {
       logger: silentLogger,
     })
     manager.start()
-    manager.publishControlEvent({
-      scope: { kind: 'device' },
-      projectPath: '/workspace/demo',
-      source: 'task.completed',
-      summary: '任务完成',
-      at: new Date().toISOString(),
-    })
-    await vi.waitFor(() => expect(eventTurnTools.length).toBeGreaterThanOrEqual(2), { timeout: 3000 })
-    expect(eventTurnTools[0]).toContain('resume_task_delivery')
-    const hist = manager.store.readAllTranscript('device:self')
-    const assistantEntry = hist.find(e => e.kind === 'assistant')
-    expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.isError).toBe(true)
-    expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.outputText).toContain('权限拒绝')
-    await manager.drainAndStop({ timeoutMs: 2000, reason: 'broker_restarting' })
+    try {
+      manager.publishControlEvent({
+        scope: { kind: 'device' },
+        projectPath: '/workspace/demo',
+        source: 'task.completed',
+        summary: '任务完成',
+        at: new Date().toISOString(),
+      })
+      await vi.waitFor(
+        () => {
+          expect(eventTurnTools.length).toBeGreaterThanOrEqual(2)
+          const hist = manager.store.readAllTranscript('device:self')
+          expect(hist.some(e => e.kind === 'assistant')).toBe(true)
+        },
+        { timeout: 3000 },
+      )
+      expect(eventTurnTools[0]).toContain('resume_task_delivery')
+      const hist = manager.store.readAllTranscript('device:self')
+      const assistantEntry = hist.find(e => e.kind === 'assistant')
+      expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.isError).toBe(true)
+      expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.outputText).toContain('权限拒绝')
+    } finally {
+      await manager.drainAndStop({ timeoutMs: 2000, reason: 'broker_restarting' })
+    }
   })
 
   it('enforces Bot Scope (enforceScope=true) for local and remote targets', async () => {
