@@ -24,6 +24,7 @@ import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtra
 import { HostAgentFilePreviewModal, useHostAgentFilePreview } from './HostAgentFilePreviewModal'
 import { HostAgentHeader } from './HostAgentHeader'
 import { HostAgentMessageList } from './HostAgentMessageList'
+import { continuePromptForStopKind } from './HostAgentStopBanner'
 import type { HostAgentTriggerContext } from './HostAgentToolCalls'
 import type { HostDeviceOperations } from './HostOverviewPanel'
 import styles from './HostAgentView.module.css'
@@ -476,6 +477,12 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}
+              {...(!isRunning && ready
+                ? {
+                    onContinueTurn: stopKind =>
+                      void sendPayload(continuePromptForStopKind(stopKind), [], false),
+                  }
+                : {})}
             />
           </div>
 

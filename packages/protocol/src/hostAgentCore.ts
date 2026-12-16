@@ -313,12 +313,26 @@ export const hostAgentToolCallInfoSchema = z
 
 export type HostAgentToolCallInfo = z.infer<typeof hostAgentToolCallInfoSchema>
 
+export const HOST_AGENT_STOP_KINDS = [
+  'normal',
+  'max_steps',
+  'loop_broken',
+  'max_tokens',
+  'empty_fallback',
+] as const
+export const hostAgentStopKindSchema = z.enum(HOST_AGENT_STOP_KINDS)
+export type HostAgentStopKind = z.infer<typeof hostAgentStopKindSchema>
+
 export const hostAgentUsageSchema = z
   .object({
     inputTokens: z.number().int().nonnegative(),
     outputTokens: z.number().int().nonnegative(),
     cacheReadTokens: z.number().int().nonnegative().optional(),
     cacheWriteTokens: z.number().int().nonnegative().optional(),
+    /** 本轮累计执行的 LLM 请求步数（多步时用于区分累计消耗与单步上下文）。 */
+    steps: z.number().int().positive().optional(),
+    /** 本轮末步 LLM 请求的上下文输入 Token 数（含缓存读取）。 */
+    lastInputTokens: z.number().int().nonnegative().optional(),
   })
   .strict()
 
@@ -359,6 +373,8 @@ export const hostAgentTranscriptEntrySchema = z.discriminatedUnion('kind', [
       usage: hostAgentUsageSchema.optional(),
       origin: z.enum(['user', 'event']),
       relatedTasks: z.array(hostAgentTaskRefSchema).max(16).optional(),
+      /** 本轮收尾状态（缺省或 normal 表示正常结束；非 normal 供前端温和提示并支持一键继续）。 */
+      stopKind: hostAgentStopKindSchema.optional(),
     })
     .strict(),
   z

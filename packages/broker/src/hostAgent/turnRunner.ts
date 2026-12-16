@@ -17,6 +17,7 @@ import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.j
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
+import { resolveTurnFallbackText } from './loopGuards.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
 import { attachLiveBoardToPayload, buildLayer0SystemPrefix, renderLayer2LiveStateBoard, type HostAgentBotContext } from './stateProjection.js'
@@ -458,7 +459,10 @@ export async function executeHostTurn(
       }
     }
     const finalText =
-      loopRes.tailText.length > 0 ? loopRes.tailText : aborted ? '（已中止）' : '（已完成）'
+      loopRes.tailText.length > 0
+        ? loopRes.tailText
+        : resolveTurnFallbackText(loopRes.stopKind, aborted)
+    const entryStopKind = !aborted && loopRes.stopKind !== 'normal' ? loopRes.stopKind : undefined
     const finalToolCalls =
       loopRes.tailToolCalls.length === loopRes.toolCalls.length
         ? mergeRecoveryToolCalls(priorToolCalls, loopRes.tailToolCalls)
@@ -488,6 +492,7 @@ export async function executeHostTurn(
       usage: loopRes.usage,
       origin,
       ...(relatedTasks.length > 0 ? { relatedTasks } : {}),
+      ...(entryStopKind !== undefined ? { stopKind: entryStopKind } : {}),
     })
     recordHostCacheUsageAndAlert({ hostId, scope, meta, store: deps.store, usage: loopRes.usage, routeProtocol: routeRes.route.protocol, at: nowIso, emit: deps.emit })
     deps.clearCheckpoint?.(hostId, currentSeq)

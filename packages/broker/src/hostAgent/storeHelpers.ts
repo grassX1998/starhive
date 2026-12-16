@@ -114,6 +114,7 @@ export type TranscriptEntryDraft =
       usage?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['usage']
       origin: 'user' | 'event'
       relatedTasks?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['relatedTasks']
+      stopKind?: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>['stopKind']
     }
   | { at: string; kind: 'error'; message: string; sideEffects?: boolean }
 

@@ -75,6 +75,8 @@ describe('runHostAgentLoop', () => {
       inputTokens: 900,
       outputTokens: 50,
       cacheReadTokens: 550,
+      steps: 2,
+      lastInputTokens: 850,
     })
   })
 
@@ -380,17 +382,30 @@ describe('runHostAgentLoop steer drain', () => {
     expect(drain).not.toHaveBeenCalled()
   })
 
-  it('maxSteps 用尽时不调用 drain，避免吞掉插话', async () => {
+  it('maxSteps 用尽时不调用 drain，并执行无工具收尾步', async () => {
     const drain = vi.fn(() => drained(['不应被消费']))
+    let step = 0
     const toolResult = await runHostAgentLoop(
-      baseOptions({ maxSteps: 1, drainSteerMessages: drain, streamImpl: async () => toolCall() }),
+      baseOptions({
+        maxSteps: 1,
+        drainSteerMessages: drain,
+        streamImpl: async (_route, req) => {
+          step += 1
+          if (step === 1) return toolCall()
+          expect(req.tools).toEqual([])
+          return endText('阶段性总结')
+        },
+      }),
     )
-    expect(toolResult.steps).toBe(1)
+    expect(toolResult.steps).toBe(2)
+    expect(toolResult.stopKind).toBe('max_steps')
+    expect(toolResult.text).toBe('阶段性总结')
 
     const textResult = await runHostAgentLoop(
       baseOptions({ maxSteps: 1, drainSteerMessages: drain, streamImpl: async () => endText('done') }),
     )
     expect(textResult.steps).toBe(1)
+    expect(textResult.stopKind).toBe('normal')
     expect(drain).not.toHaveBeenCalled()
   })
 })
