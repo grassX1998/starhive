@@ -332,10 +332,33 @@ async function waitForHostLockCleared(root: string, chatId: string, timeoutMs = 
   }
 }
 
+async function markHostInstancesEndReason(
+  root: string,
+  chatId: string,
+  endReason: 'version_recycle' | 'proxy_recycle',
+): Promise<void> {
+  await withChatMetaLock(root, chatId, async () => {
+    const latest = await readChatMeta(root, chatId)
+    if (latest === null) return
+    let changed = false
+    const nextInstances = latest.hostInstances.map(item => {
+      if (item.endedAt === undefined && item.endReason === undefined) {
+        changed = true
+        return { ...item, endReason }
+      }
+      return item
+    })
+    if (changed) {
+      await patchChatMeta(root, chatId, { hostInstances: nextInstances })
+    }
+  }).catch(() => undefined)
+}
+
 async function restartIdleHost(
   deps: StaleHostRecycleDeps,
   runtime: ChatRuntime,
   reasonLabel: string,
+  endReason: 'version_recycle' | 'proxy_recycle',
   markVersionRecycleAttempted: boolean,
 ): Promise<boolean> {
   const { options, logger } = deps
@@ -358,6 +381,7 @@ async function restartIdleHost(
   runtime.configRecyclePending = false
   logger.info(reasonLabel)
   runtime.stopping = true
+  await markHostInstancesEndReason(options.root, runtime.chatId, endReason)
   await options.launcher.stop(runtime.chatId).catch(() => undefined)
   runtime.socket?.destroy()
   runtime.socket = null
@@ -401,6 +425,7 @@ export async function recycleStaleHost(
         deps,
         runtime,
         `recycling stale idle agent-host for ${runtime.chatId} (${runtime.hostVersion ?? 'legacy'} -> ${brokerVersion})`,
+        'version_recycle',
         true,
       )
     } catch (error) {
@@ -454,6 +479,7 @@ export async function recycleHostOnProxyConfigChange(
         recycleDeps,
         runtime,
         `recycling idle agent-host for ${runtime.chatId} after provider proxy config change`,
+        'proxy_recycle',
         false,
       )
       if (!restarted) {

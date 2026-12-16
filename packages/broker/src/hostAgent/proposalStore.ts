@@ -15,6 +15,7 @@ import {
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { normalizeThreePartFingerprint } from '../sessionReview/digestStore.js'
 import {
   DEVICE_HOST_ID,
   hostDirNameForId,
@@ -51,6 +52,8 @@ export interface CreateProposalInput {
   sourceScoutChatId?: string
   occurrenceCount?: number
   evidenceRefs?: string[]
+  /** 可选证据关联的项目路径列表，供 device 作用域自动收敛为 project 作用域。 */
+  evidenceProjectPaths?: string[]
   applyAction?: ProposalApplyAction
   trustTier?: FlowTrustTier
   taintSources?: string[]
@@ -73,6 +76,24 @@ function mergeEvidenceRefs(
     }
   }
   return merged.length > 0 ? merged : undefined
+}
+
+function mergeAffectedFiles(
+  existing: readonly string[] | undefined,
+  incoming: readonly string[] | undefined,
+): string[] {
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const list of [existing ?? [], incoming ?? []]) {
+    for (const raw of list) {
+      const cleaned = safeSliceChars(raw.trim(), 512)
+      if (cleaned.length === 0 || seen.has(cleaned)) continue
+      seen.add(cleaned)
+      merged.push(cleaned)
+      if (merged.length >= 100) return merged
+    }
+  }
+  return merged
 }
 
 function normalizeScope(scope: HostAgentScope): HostAgentScope {
@@ -99,9 +120,55 @@ function matchesHostFilter(proposal: HostProposal, filterHostId?: string): boole
  */
 export class ProposalStore {
   readonly baseDir: string
+  private readonly brokerRoot: string
 
   constructor(brokerRoot: string, baseDirOverride?: string) {
+    this.brokerRoot = brokerRoot
     this.baseDir = baseDirOverride ?? join(brokerRoot, 'state', 'proposals')
+  }
+
+  private resolveChatProjectPath(chatId: string): string | null {
+    if (!/^[A-Za-z0-9._-]+$/.test(chatId)) return null
+    const metaFile = join(this.brokerRoot, 'state', 'chats', chatId, 'meta.json')
+    if (!existsSync(metaFile)) return null
+    try {
+      const parsed = JSON.parse(readFileSync(metaFile, 'utf8')) as { projectPath?: unknown }
+      if (typeof parsed.projectPath === 'string' && parsed.projectPath.trim().length > 0) {
+        return normalizeProjectPath(parsed.projectPath)
+      }
+    } catch {
+      // ignore unreadable chat meta
+    }
+    return null
+  }
+
+  /** 若输入为 device 作用域但全部证据均归属同一项目，自动收敛为 project 作用域。 */
+  private resolveConvergedScope(
+    scope: HostAgentScope,
+    evidenceRefs?: readonly string[],
+    evidenceProjectPaths?: readonly string[],
+  ): HostAgentScope {
+    if (scope.kind === 'project') return normalizeScope(scope)
+    const projects = new Set<string>()
+    for (const raw of evidenceProjectPaths ?? []) {
+      if (raw.trim().length > 0) projects.add(normalizeProjectPath(raw))
+    }
+    let hasNonProjectRef = false
+    for (const ref of evidenceRefs ?? []) {
+      const trimmed = ref.trim()
+      if (trimmed.startsWith('chat:')) {
+        const chatId = trimmed.slice('chat:'.length).trim()
+        const resolved = this.resolveChatProjectPath(chatId)
+        if (resolved !== null) projects.add(resolved)
+        else hasNonProjectRef = true
+      } else if (trimmed.startsWith('host:') || trimmed.startsWith('diag:')) {
+        hasNonProjectRef = true
+      }
+    }
+    if (!hasNonProjectRef && projects.size === 1) {
+      return { kind: 'project', projectPath: [...projects][0]! }
+    }
+    return { kind: 'device' }
   }
 
   private unifiedDir(): string {
@@ -209,17 +276,31 @@ export class ProposalStore {
     input: CreateProposalInput,
     nowIso: string,
   ): { proposal: HostProposal; created: boolean } | null {
-    const normScope = normalizeScope(input.scope)
+    const normScope = this.resolveConvergedScope(
+      input.scope,
+      input.evidenceRefs,
+      input.evidenceProjectPaths,
+    )
     const scopeKey = hostIdForScope(normScope)
-    const normFp = input.fingerprint.trim().toLowerCase()
+    const canonicalFp = normalizeThreePartFingerprint(
+      input.fingerprint,
+      input.category,
+      input.affectedFiles[0] ?? 'general',
+    )
+    const normFp = canonicalFp.trim().toLowerCase()
     if (this.isDismissed(scopeKey, normFp)) return null
 
     const all = this.readAllRaw()
     const dupIdx = all.findIndex(
       item =>
-        hostIdForScope(item.scope) === scopeKey &&
+        (hostIdForScope(item.scope) === scopeKey ||
+          (normScope.kind === 'project' && item.scope.kind === 'device')) &&
         (item.status === 'pending' || item.status === 'approved') &&
-        item.fingerprint.trim().toLowerCase() === normFp,
+        normalizeThreePartFingerprint(
+          item.fingerprint,
+          item.category,
+          item.affectedFiles[0] ?? 'general',
+        ) === normFp,
     )
     if (dupIdx !== -1) {
       const existing = all[dupIdx]!
@@ -227,9 +308,17 @@ export class ProposalStore {
       const inc = Math.max(1, Math.floor(input.occurrenceCount ?? 1))
       const nextCount = Math.min(10_000, (existing.occurrenceCount ?? 1) + inc)
       const mergedRefs = mergeEvidenceRefs(existing.evidenceRefs, input.evidenceRefs)
+      const mergedFiles = mergeAffectedFiles(existing.affectedFiles, input.affectedFiles)
+      const convergedScope =
+        existing.scope.kind === 'project'
+          ? existing.scope
+          : this.resolveConvergedScope(normScope, mergedRefs, input.evidenceProjectPaths)
       const updated = hostProposalSchema.parse({
         ...existing,
+        scope: convergedScope,
+        fingerprint: canonicalFp,
         occurrenceCount: nextCount,
+        affectedFiles: mergedFiles,
         ...(mergedRefs !== undefined ? { evidenceRefs: mergedRefs } : {}),
         updatedAt: nowIso,
       })
@@ -248,7 +337,7 @@ export class ProposalStore {
       title: safeSliceChars(input.title.trim(), 200),
       category: safeSliceChars(input.category.trim(), 64) || 'general',
       severity: input.severity,
-      fingerprint: safeSliceChars(input.fingerprint.trim(), 256),
+      fingerprint: safeSliceChars(canonicalFp, 256),
       summary: safeSliceChars(input.summary.trim(), 2000),
       context: safeSliceChars(input.context.trim(), 16_000),
       proposedPlan: safeSliceChars(input.proposedPlan.trim(), 16_000),

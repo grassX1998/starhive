@@ -19,8 +19,8 @@ import { silentLogger, type Logger } from '../log.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import {
+  filterActionableSessionReviewProposals,
   runScoutSubtask,
-  selectTopRoiProposals,
   toCreateProposalInput,
   type RunScoutSubtaskInput,
   type ScoutExecutionResult,
@@ -444,7 +444,7 @@ export class CronScheduler implements HostCronBridge {
       if (job.action.mode === 'proposal' && targetHostAgent !== null) {
         const candidates =
           job.gate?.sessionReview === true
-            ? selectTopRoiProposals(scoutRes.proposals, 3)
+            ? filterActionableSessionReviewProposals(scoutRes.proposals, 3)
             : scoutRes.proposals.slice(0, 50)
         for (const item of candidates) {
           const created = targetHostAgent.createProposal(

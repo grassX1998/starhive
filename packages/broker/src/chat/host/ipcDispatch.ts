@@ -485,7 +485,7 @@ export async function executeHostGracefulFinish(ctx: HostGracefulFinishContext):
   if (meta !== null) {
     meta.hostInstances = meta.hostInstances.map(item =>
       item.instance === ctx.instance && item.endedAt === undefined
-        ? { ...item, endedAt: ctx.nowIso() }
+        ? { ...item, endedAt: ctx.nowIso(), endReason: item.endReason ?? 'graceful_close' }
         : item,
     )
     meta.pendingNativeConfirms = []

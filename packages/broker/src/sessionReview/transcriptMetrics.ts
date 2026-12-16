@@ -24,6 +24,25 @@ const DECISION_NAG_TEXT_RE =
 const ORPHAN_TASK_EVIDENCE_RE =
   /(?:未找到.*任务|任务不存在|已归档|不在.*状态板|无此任务|不属于.*领地|孤儿任务|task not found|not_found|does not exist|already archived|unknown task|orphan)/i
 
+/**
+ * Host Agent 自省/治理工具集合：其输入输出常包含历史提案、历史对话或记忆原文，
+ * 其中可能引用 `[REDACTED]` 字面量，必须跳过 `[REDACTED]` 污染计数以防自指递归。
+ */
+export const HOST_INTROSPECTION_TOOLS = new Set([
+  'get_proposal',
+  'list_proposals',
+  'approve_proposal',
+  'reject_proposal',
+  'read_history',
+  'search_history',
+  'get_memory',
+  'update_memory',
+  'list_flows',
+  'get_flow',
+  'run_session_review',
+  'review_sessions',
+])
+
 export function emptyMetrics(): SessionTelemetryMetrics {
   return {
     turnCount: 0,
@@ -142,22 +161,27 @@ export function summarizeHostTranscriptEntries(
     } else if (kind === 'assistant') {
       metrics.turnCount += 1
       const text = typeof entry.text === 'string' ? entry.text : ''
-      metrics.redactedCount += countRedactedMarkers(text)
       const toolCalls = Array.isArray(entry.toolCalls)
         ? (entry.toolCalls as Array<Record<string, unknown>>)
         : []
       const toolOutputs: string[] = []
+      let usedIntrospectionTool = false
       for (const tc of toolCalls) {
+        const toolName = typeof tc.name === 'string' ? tc.name.trim() : ''
+        const isIntrospection = HOST_INTROSPECTION_TOOLS.has(toolName)
+        if (isIntrospection) usedIntrospectionTool = true
         const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
         const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
         if (outText.length > 0) toolOutputs.push(outText)
-        const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
-        if (redactions > 0) {
-          metrics.redactedCount += redactions
-          if (snippets.length < 4) {
-            snippets.push(
-              `redacted:${sanitizeReviewText(outText || inText, sanitizeOpts).slice(0, 120)}`,
-            )
+        if (!isIntrospection) {
+          const redactions = countRedactedMarkers(outText) + countRedactedMarkers(inText)
+          if (redactions > 0) {
+            metrics.redactedCount += redactions
+            if (snippets.length < 4) {
+              snippets.push(
+                `redacted:${sanitizeReviewText(outText || inText, sanitizeOpts).slice(0, 120)}`,
+              )
+            }
           }
         }
         if (tc.isError === true) {
@@ -168,6 +192,9 @@ export function summarizeHostTranscriptEntries(
         } else {
           consecutiveFail = 0
         }
+      }
+      if (!usedIntrospectionTool) {
+        metrics.redactedCount += countRedactedMarkers(text)
       }
       const usage = entry.usage as Record<string, unknown> | undefined
       if (usage && typeof usage === 'object') {

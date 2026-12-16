@@ -22,6 +22,7 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
+import { normalizeThreePartFingerprint } from '../sessionReview/digestStore.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { GateCheckResult } from './gateRunner.js'
 
@@ -82,27 +83,38 @@ const VALID_APPLY_ACTIONS = new Set<ProposalApplyAction>(PROPOSAL_APPLY_ACTIONS)
 const VALID_STAGING_DRAFT_KINDS = new Set<StagingDraftKind>(STAGING_DRAFT_KINDS)
 /** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
 export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
-const SEVERITY_RANK: Record<ProposalSeverity, number> = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
+const SEVERITY_RANK: Record<ProposalSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
+
+/** 按严重度与触发频次聚重排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
+export function selectTopRoiProposals(proposals: readonly ParsedScoutProposal[], maxCount = 3): ParsedScoutProposal[] {
+  const byFp = new Map<string, ParsedScoutProposal>()
+  for (const p of proposals) {
+    const fp = normalizeThreePartFingerprint(p.fingerprint, p.category, p.affectedFiles[0] ?? 'general')
+    const cur = byFp.get(fp)
+    if (cur === undefined) {
+      byFp.set(fp, { ...p, fingerprint: fp })
+    } else {
+      const refs = [...new Set([...(cur.evidenceRefs ?? []), ...(p.evidenceRefs ?? [])])].slice(0, 50)
+      byFp.set(fp, {
+        ...cur,
+        severity: SEVERITY_RANK[p.severity] > SEVERITY_RANK[cur.severity] ? p.severity : cur.severity,
+        occurrenceCount: (cur.occurrenceCount ?? 1) + (p.occurrenceCount ?? 1),
+        affectedFiles: [...new Set([...cur.affectedFiles, ...p.affectedFiles])].slice(0, 100),
+        ...(refs.length > 0 ? { evidenceRefs: refs } : {}),
+      })
+    }
+  }
+  return [...byFp.values()]
+    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1))
+    .slice(0, Math.max(0, Math.floor(maxCount)))
 }
 
-/** 按严重度与触发频次排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
-export function selectTopRoiProposals(
-  proposals: readonly ParsedScoutProposal[],
-  maxCount = 3,
-): ParsedScoutProposal[] {
-  const limit = Math.max(0, Math.floor(maxCount))
-  if (proposals.length <= limit) return [...proposals]
-  return [...proposals]
-    .sort((a, b) => {
-      const sevDiff = SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]
-      if (sevDiff !== 0) return sevDiff
-      return (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1)
-    })
-    .slice(0, limit)
+/** SessionReviewer 准入门禁：拦截机械单会话模板与空 affectedFiles 缺陷提案，聚重并限流 Top 3。 */
+export function filterActionableSessionReviewProposals(proposals: readonly ParsedScoutProposal[], maxCount = 3): ParsedScoutProposal[] {
+  return selectTopRoiProposals(
+    proposals.filter(p => !/^review:chat:/i.test(p.fingerprint.trim()) && (p.applyAction === 'append_memory' || p.affectedFiles.length > 0)),
+    maxCount,
+  )
 }
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
@@ -166,8 +178,9 @@ export function buildScoutPrompt(input: {
       `## SessionReviewer 增量高信号遥测与效果闭环\n${fencedTelemetry}`,
       `## SessionReviewer 归因与输出约束\n` +
         `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
-        `2. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\`）与 \`applyAction\`（代码改造选 \`dispatch_task\`，规则/偏好沉淀选 \`append_memory\`）。\n` +
-        `3. 每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
+        `2. 强制三段式去重指纹 \`<category>:<signalKind>:<targetKey>\`（严禁包含 chatId / seq / \`review:chat:*\`）。\n` +
+        `3. 分层出口：规则/协作偏好沉淀选 \`applyAction: "append_memory"\`；代码/Prompt 缺陷选 \`applyAction: "dispatch_task"\` 且必须定位精确 \`affectedFiles\` 与行号，严禁产出空 \`affectedFiles\` 的机械模板。\n` +
+        `4. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\` / \`flow:...\`），每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
     )
   }
   if (dismissed.length > 0) {

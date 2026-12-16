@@ -1,21 +1,34 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import type { CronJob, HostProposal } from '@starhive/protocol'
+import type { BotDefinition, CronJob, HostProposal, ScenarioFlow } from '@starhive/protocol'
 
 import { runCronGate } from '../cron/gateRunner.js'
-import { extractProposalsFromText, selectTopRoiProposals } from '../cron/scoutRunner.js'
+import {
+  extractProposalsFromText,
+  filterActionableSessionReviewProposals,
+  selectTopRoiProposals,
+} from '../cron/scoutRunner.js'
+import { runFlowPreflight } from '../flow/stepRunner.js'
 import { approveDeviceProposal } from '../hostAgent/managerHelpers.js'
 import { ProposalStore } from '../hostAgent/proposalStore.js'
+import { MAX_LIVE_BOARD_PENDING_PROPOSALS, renderLayer2LiveStateBoard } from '../hostAgent/stateProjection.js'
 import { DEVICE_HOST_ID, HostAgentStore } from '../hostAgent/store.js'
 import {
+  clusterHighSignalDigests,
   collectSessionTelemetry,
   evaluateAdoptedProposalEffects,
   readSessionReviewWatermark,
 } from './collector.js'
+import {
+  captureChatSessionDigest,
+  captureFlowRunDigest,
+  digestsPath,
+  normalizeThreePartFingerprint,
+} from './digestStore.js'
 import {
   MAX_DIGEST_BYTES,
   capDigestBytes,
@@ -432,5 +445,341 @@ describe('ProposalStore 聚重、Top 3 限流、append_memory 与 Phase C 效果
       delta: -6,
       status: 'improved',
     })
+  })
+})
+
+describe('SessionReviewer v2 闭环：4 类历史噪音源硬过滤、轻遥测落盘、聚类收敛与 Top-3 预算', () => {
+  it.each([
+    { label: 'version_recycle', endReason: 'version_recycle', expectRestart: false },
+    { label: 'proxy_recycle', endReason: 'proxy_recycle', expectRestart: false },
+    { label: 'graceful_close', endReason: 'graceful_close', expectRestart: false },
+    { label: 'crash 仍需告警', endReason: 'crash', expectRestart: true },
+  ])('噪音 1 过滤：$label -> expectRestart=$expectRestart', ({ endReason, expectRestart }) => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-16T10:00:00.000Z')
+    writeJson(join(root, 'state', 'chats', 'rec01', 'meta.json'), {
+      chatId: 'rec01',
+      engine: 'claude',
+      cwd: '/workspace/starhive',
+      projectPath: '/workspace/starhive',
+      mode: 'agent',
+      updatedAt: '2026-12-16T09:00:00.000Z',
+      closedAt: '2026-12-16T09:00:00.000Z',
+      hostInstances: [
+        { instance: 'i1', startedAt: '2026-12-16T08:00:00.000Z', endedAt: '2026-12-16T08:30:00.000Z', endReason },
+        { instance: 'i2', startedAt: '2026-12-16T08:31:00.000Z', endedAt: '2026-12-16T09:00:00.000Z', endReason: 'graceful_close' },
+      ],
+    })
+    writeJsonl(join(root, 'state', 'chats', 'rec01', 'events.jsonl'), [
+      { seq: 1, event: { type: 'user_message', text: '继续' } },
+      { seq: 2, event: { type: 'turn_end', usage: { inputTokens: 2000, cacheReadTokens: 1500 } } },
+    ])
+
+    const digest = captureChatSessionDigest(root, 'rec01', { now })
+    expect(digest).not.toBeNull()
+    expect(existsSync(digestsPath(root))).toBe(true)
+    expect(Buffer.byteLength(JSON.stringify(digest), 'utf8')).toBeLessThanOrEqual(MAX_DIGEST_BYTES)
+    const gate = evaluateSignalGate(digest!)
+    expect(gate.signals.some(s => s.kind === 'host_restart')).toBe(expectRestart)
+    expect(gate.passed).toBe(expectRestart)
+  })
+
+  it('噪音 2 过滤：Host 自省工具 get_proposal / read_history 读旧 [REDACTED] 不触发自指递归，非自省工具仍命中', () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-16T10:00:00.000Z')
+    writeJsonl(join(root, 'state', 'host-agents', 'device-self', 'transcript.jsonl'), [
+      {
+        seq: 1,
+        at: '2026-12-16T09:00:00.000Z',
+        kind: 'assistant',
+        text: '查到历史提案中包含 [REDACTED] 污染记录',
+        toolCalls: [
+          { name: 'get_proposal', inputJson: '{"id":"prop-1"}', outputText: 'context: path=/[REDACTED]/worktrees' },
+          { name: 'read_history', inputJson: '{"startSeq":1}', outputText: 'err: [REDACTED] leaked' },
+        ],
+      },
+    ])
+    const res1 = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res1.highSignal).toHaveLength(0)
+
+    writeJsonl(join(root, 'state', 'host-agents', 'device-self', 'transcript.jsonl'), [
+      {
+        seq: 1,
+        at: '2026-12-16T09:00:00.000Z',
+        kind: 'assistant',
+        text: '查到历史提案中包含 [REDACTED] 污染记录',
+        toolCalls: [{ name: 'get_proposal', outputText: '[REDACTED]' }],
+      },
+      {
+        seq: 2,
+        at: '2026-12-16T09:10:00.000Z',
+        kind: 'assistant',
+        text: '派发任务完成',
+        toolCalls: [{ name: 'dispatch_task', outputText: 'cwd=/[REDACTED]/repo' }],
+      },
+    ])
+    const res2 = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res2.highSignal.some(h => h.gate.signals.some(s => s.kind === 'redacted_pollution'))).toBe(true)
+  })
+
+  it.each([
+    { label: 'archiveReason=merged', metaPatch: { archiveReason: 'merged' } },
+    { label: 'archiveReason=completed', metaPatch: { archiveReason: 'completed' } },
+    { label: 'mergedLocallyAt', metaPatch: { workspace: { mode: 'worktree', mergedLocallyAt: '2026-12-16T09:20:00.000Z' } } },
+    { label: 'remote-status PR merged', metaPatch: {}, prMerged: true },
+  ])('噪音 3 过滤：过程失败但终态自愈 ($label) 0 误报', ({ metaPatch, prMerged }) => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-16T10:00:00.000Z')
+    writeJson(join(root, 'state', 'chats', 'heal01', 'meta.json'), {
+      chatId: 'heal01',
+      engine: 'claude',
+      cwd: '/workspace/starhive',
+      projectPath: '/workspace/starhive',
+      mode: 'agent',
+      updatedAt: '2026-12-16T09:00:00.000Z',
+      closedAt: '2026-12-16T09:00:00.000Z',
+      hostInstances: [
+        { instance: 'i1', startedAt: '2026-12-16T08:00:00.000Z' },
+        { instance: 'i2', startedAt: '2026-12-16T08:10:00.000Z' },
+      ],
+      ...metaPatch,
+    })
+    if (prMerged) {
+      writeJson(join(root, 'state', 'chats', 'heal01', 'remote-status.json'), {
+        pr: { number: 260, state: 'merged' },
+      })
+    }
+    writeJsonl(join(root, 'state', 'chats', 'heal01', 'events.jsonl'), [
+      { seq: 1, event: { type: 'error', message: 'transient CI error' } },
+      { seq: 2, event: { type: 'tool_call', status: 'failed' } },
+      { seq: 3, event: { type: 'tool_call', status: 'failed' } },
+      { seq: 4, event: { type: 'tool_call', status: 'succeeded' } },
+    ])
+
+    const res = collectSessionTelemetry({ brokerRoot: root, now })
+    expect(res.scannedDigests[0]?.selfHealed).toBe(true)
+    expect(res.highSignal).toHaveLength(0)
+  })
+
+  it('噪音 4 与阶段 2 闭环：digests.jsonl 聚类、三段式指纹、作用域自动收敛、机械提案拦截、Flow 0-Token 跳过与 Top-3 预算', async () => {
+    const root = makeTempRoot()
+    const now = new Date('2026-12-16T10:00:00.000Z')
+    for (const id of ['c-dup-1', 'c-dup-2']) {
+      writeJson(join(root, 'state', 'chats', id, 'meta.json'), {
+        chatId: id,
+        engine: 'codex',
+        cwd: '/workspace/starhive',
+        projectPath: '/workspace/starhive',
+        mode: 'agent',
+        updatedAt: '2026-12-16T09:00:00.000Z',
+        closedAt: '2026-12-16T09:00:00.000Z',
+        hostInstances: [{ instance: 'i1', startedAt: '2026-12-16T08:50:00.000Z' }],
+      })
+      writeJsonl(join(root, 'state', 'chats', id, 'events.jsonl'), [
+        { seq: 1, event: { type: 'turn_end', usage: { inputTokens: 6000, cacheReadTokens: 0 } } },
+        { seq: 2, event: { type: 'turn_end', usage: { inputTokens: 7000, cacheReadTokens: 0 } } },
+      ])
+      captureChatSessionDigest(root, id, { now })
+    }
+    // 阶段 1 flow.run_completed 轻采集仅写 digests.jsonl，不直出提案
+    captureFlowRunDigest(root, {
+      runId: 'run_abc123',
+      flowId: 'flow-review',
+      botId: 'bot:host:dev1',
+      triggerSource: 'schedule',
+      status: 'silent',
+      startedAt: '2026-12-16T09:05:00.000Z',
+      finishedAt: '2026-12-16T09:05:01.000Z',
+      durationMs: 1000,
+      stepResults: [],
+    })
+    const digestLines = readFileSync(digestsPath(root), 'utf8').trim().split('\n')
+    expect(digestLines.length).toBeGreaterThanOrEqual(3)
+
+    // 阶段 2 Flow Preflight 聚类并按三段式指纹汇聚 + 自动收敛 project 作用域
+    const bot = { id: 'bot:host:dev1', kind: 'host', name: 'Host', hostDeviceId: 'dev1' } as BotDefinition
+    const flow = {
+      id: 'flow-session-review',
+      name: 'Daily Session Review',
+      enabled: true,
+      preflight: { target: 'any_scoped_device', sessionReview: true },
+      steps: [],
+    } as unknown as ScenarioFlow
+    const pre1 = await runFlowPreflight(
+      {
+        selfDeviceId: 'dev1',
+        getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
+        listKnownDeviceIds: () => ['dev1'],
+        dispatchTask: vi.fn(),
+        brokerRoot: root,
+        now: () => now.getTime(),
+      },
+      bot,
+      flow,
+      new AbortController().signal,
+    )
+    expect(pre1.pass).toBe(true)
+    expect(pre1.sessionReviewContext).toContain('dcp_memory:zero_cache_hit:starhive')
+    expect(pre1.sessionReviewContext).toContain('occ=2')
+    expect(pre1.sessionReviewContext).toContain('scope=project:/workspace/starhive')
+
+    // 无新增高信号时 Flow Preflight 0-Token 跳过
+    const pre2 = await runFlowPreflight(
+      {
+        selfDeviceId: 'dev1',
+        getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
+        listKnownDeviceIds: () => ['dev1'],
+        dispatchTask: vi.fn(),
+        brokerRoot: root,
+        now: () => now.getTime(),
+      },
+      bot,
+      flow,
+      new AbortController().signal,
+    )
+    expect(pre2.pass).toBe(false)
+    expect(pre2.reason).toContain('零 Token 跳过')
+
+    // 机械 review:chat:* 与空 affectedFiles 代码提案被准入门禁拦截，append_memory 放行且三段式聚重
+    const gated = filterActionableSessionReviewProposals([
+      {
+        title: '机械单会话模板',
+        category: 'engine_adapter',
+        severity: 'high',
+        fingerprint: 'review:chat:c-dup-1',
+        summary: '机械模板',
+        context: 'ctx',
+        proposedPlan: 'plan',
+        affectedFiles: [],
+      },
+      {
+        title: '空文件代码提案',
+        category: 'engine_adapter',
+        severity: 'high',
+        fingerprint: 'engine_adapter:error_or_crash:codex',
+        summary: '无文件定位',
+        context: 'ctx',
+        proposedPlan: 'plan',
+        affectedFiles: [],
+        applyAction: 'dispatch_task',
+      },
+      {
+        title: '规则沉淀进记忆',
+        category: 'prompt_skill',
+        severity: 'medium',
+        fingerprint: 'prompt_skill:high_correction:starhive:seq-1-20',
+        summary: '沉淀用户偏好',
+        context: 'ctx',
+        proposedPlan: '- 先跑单测再提交',
+        affectedFiles: [],
+        applyAction: 'append_memory',
+        evidenceRefs: ['chat:c-dup-1'],
+      },
+      {
+        title: '修复 Prompt Cache 失效 #1',
+        category: 'dcp_memory',
+        severity: 'high',
+        fingerprint: 'dcp_memory:zero_cache_hit:starhive:chat:c-dup-1',
+        summary: 's1',
+        context: 'c1',
+        proposedPlan: 'p1',
+        affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
+        applyAction: 'dispatch_task',
+        evidenceRefs: ['chat:c-dup-1'],
+      },
+      {
+        title: '修复 Prompt Cache 失效 #2',
+        category: 'dcp_memory',
+        severity: 'high',
+        fingerprint: 'dcp_memory:zero_cache_hit:starhive:chat:c-dup-2',
+        summary: 's2',
+        context: 'c2',
+        proposedPlan: 'p2',
+        affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
+        applyAction: 'dispatch_task',
+        evidenceRefs: ['chat:c-dup-2'],
+      },
+    ])
+    expect(gated).toHaveLength(2)
+    expect(gated[0]?.fingerprint).toBe('dcp_memory:zero_cache_hit:starhive')
+    expect(gated[0]?.occurrenceCount).toBe(2)
+    expect(gated[0]?.evidenceRefs).toEqual(['chat:c-dup-1', 'chat:c-dup-2'])
+    expect(gated[1]?.applyAction).toBe('append_memory')
+    expect(normalizeThreePartFingerprint('dcp_memory:zero_cache_hit:starhive:seq-1-50', 'dcp_memory')).toBe(
+      'dcp_memory:zero_cache_hit:starhive',
+    )
+
+    // ProposalStore 自动收敛 device -> project 作用域并验证 stateProjection Top-3 注意力预算
+    const store = new ProposalStore(root)
+    const pA = store.createOrAccumulate(
+      {
+        scope: { kind: 'device' },
+        title: 'P1',
+        category: 'dcp_memory',
+        severity: 'high',
+        fingerprint: 'dcp_memory:zero_cache_hit:starhive:chat:c-dup-1',
+        summary: 's',
+        context: 'c',
+        proposedPlan: 'p',
+        affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
+        evidenceRefs: ['chat:c-dup-1'],
+      },
+      '2026-12-16T10:00:00.000Z',
+    )
+    expect(pA?.proposal.scope).toEqual({ kind: 'project', projectPath: '/workspace/starhive' })
+    const pB = store.createOrAccumulate(
+      {
+        scope: { kind: 'device' },
+        title: 'P1 dup',
+        category: 'dcp_memory',
+        severity: 'high',
+        fingerprint: 'dcp_memory:zero_cache_hit:starhive:chat:c-dup-2',
+        summary: 's',
+        context: 'c',
+        proposedPlan: 'p',
+        affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
+        evidenceRefs: ['chat:c-dup-2'],
+      },
+      '2026-12-16T10:05:00.000Z',
+    )
+    expect(pB?.created).toBe(false)
+    expect(pB?.proposal.occurrenceCount).toBe(2)
+
+    const extraProposals = (['low', 'medium', 'critical', 'high'] as const).map((severity, idx) =>
+      store.create(
+        {
+          scope: { kind: 'device' },
+          title: `Extra-${severity}`,
+          category: 'ux_attention',
+          severity,
+          fingerprint: `ux_attention:sig-${idx}:target`,
+          summary: `summary-${severity}`,
+          context: 'c',
+          proposedPlan: 'p',
+          affectedFiles: ['a.ts'],
+        },
+        `2026-12-16T10:1${idx}:00.000Z`,
+      )!,
+    )
+    expect(extraProposals).toHaveLength(4)
+    const boardText = renderLayer2LiveStateBoard({
+      board: {
+        generatedAt: '2026-12-16T10:20:00.000Z',
+        scope: { kind: 'device' },
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingProposalsCount: 5,
+        enabledCronsCount: 0,
+      },
+      pendingProposals: store.list(DEVICE_HOST_ID),
+      crons: [],
+    })
+    expect(MAX_LIVE_BOARD_PENDING_PROPOSALS).toBe(3)
+    expect(boardText).toContain('Extra-critical')
+    expect(boardText).toContain('P1')
+    expect(boardText).toContain('x2')
+    expect(boardText).toContain('其余 2 条低优先级待确认提案省略')
+    expect(boardText).not.toContain('Extra-low')
+    expect(clusterHighSignalDigests([])).toEqual([])
   })
 })

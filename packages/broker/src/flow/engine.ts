@@ -90,6 +90,13 @@ export interface ScenarioFlowEngineDeps {
     flow: ScenarioFlow
     run: ScenarioFlowRunRecord
   }) => void
+  onRunCompleted?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+  }) => void
+  brokerRoot?: string
+  getAdoptedProposals?: (botId: string) => readonly import('@starhive/protocol').HostProposal[]
   attentionGate?: AttentionGateEvaluator
   now?: () => number
   logger?: Logger
@@ -138,6 +145,10 @@ export class ScenarioFlowEngine {
         : {}),
       ...(this.deps.runRemoteCheck !== undefined ? { runRemoteCheck: this.deps.runRemoteCheck } : {}),
       ...(this.deps.synthesize !== undefined ? { synthesize: this.deps.synthesize } : {}),
+      ...(this.deps.brokerRoot !== undefined ? { brokerRoot: this.deps.brokerRoot } : {}),
+      ...(this.deps.getAdoptedProposals !== undefined
+        ? { getAdoptedProposals: this.deps.getAdoptedProposals }
+        : {}),
       now: this.now,
     }
   }
@@ -315,9 +326,11 @@ export class ScenarioFlowEngine {
 
     try {
       let preflightHeadSha: string | undefined
+      let preflightSessionReviewContext: string | undefined
       if (flow.preflight !== undefined && triggerSource !== 'manual') {
         const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal)
         preflightHeadSha = preflightRes.headSha
+        preflightSessionReviewContext = preflightRes.sessionReviewContext
         if (!preflightRes.pass) {
           const finishedMs = this.now()
           const skipped: ScenarioFlowRunRecord = {
@@ -352,6 +365,15 @@ export class ScenarioFlowEngine {
 
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
+      if (preflightSessionReviewContext !== undefined) {
+        prevById.set('session_review', {
+          stepId: 'session_review',
+          kind: 'remote_check',
+          status: 'ok',
+          summary: preflightSessionReviewContext,
+          durationMs: 0,
+        })
+      }
       const stepProposals: FlowStepProposal[] = []
       const collectedGuardBlocks = new Set<string>(triggerContext?.guardBlocks ?? [])
       let downgradedReason = triggerContext?.downgradedReason
@@ -551,6 +573,7 @@ export class ScenarioFlowEngine {
         ...(pausedReason !== undefined ? { pausedReason } : {}),
       })
       this.deps.store.appendRun(botId, record)
+      this.deps.onRunCompleted?.({ bot, flow, run: record })
       return record
     } catch (error) {
       const finishedMs = this.now()
@@ -606,6 +629,7 @@ export class ScenarioFlowEngine {
         ...(pausedReason !== undefined ? { pausedReason } : {}),
       })
       this.deps.store.appendRun(botId, record)
+      this.deps.onRunCompleted?.({ bot, flow, run: record })
       return record
     } finally {
       clearTimeout(timeoutTimer)

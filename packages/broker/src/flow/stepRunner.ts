@@ -11,6 +11,7 @@ import {
   type FlowSeverity,
   type FlowStep,
   type FlowStepResult,
+  type HostProposal,
   type ScenarioFlow,
 } from '@starhive/protocol'
 
@@ -21,6 +22,12 @@ import {
   runSanitizedShellCheck,
 } from '../cron/gateRunner.js'
 import { extractProposalsFromText, type ParsedScoutProposal } from '../cron/scoutRunner.js'
+import {
+  clusterHighSignalDigests,
+  collectSessionTelemetry,
+  evaluateAdoptedProposalEffects,
+  formatClusteredSessionReviewContext,
+} from '../sessionReview/collector.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { enforceFlowStepGuard } from './actionGuard.js'
 import { computeFlowFingerprint } from './attentionGate.js'
@@ -92,6 +99,8 @@ export interface FlowStepRunnerDeps {
     outputSchema: 'report' | 'proposals' | 'decision_request'
     stepResults: readonly FlowStepResult[]
   }) => Promise<FlowSynthesizeResult>
+  brokerRoot?: string
+  getAdoptedProposals?: (botId: string) => readonly HostProposal[]
   now: () => number
 }
 
@@ -213,9 +222,31 @@ export async function runFlowPreflight(
   bot: BotDefinition,
   flow: ScenarioFlow,
   signal: AbortSignal,
-): Promise<{ pass: boolean; reason: string; headSha?: string }> {
+): Promise<{ pass: boolean; reason: string; headSha?: string; sessionReviewContext?: string }> {
   const preflight = flow.preflight
   if (preflight === undefined) return { pass: true, reason: '无预检配置' }
+
+  let sessionReviewContext: string | undefined
+  let sessionReviewReason: string | undefined
+  if (preflight.sessionReview === true && deps.brokerRoot !== undefined) {
+    const collected = collectSessionTelemetry({
+      brokerRoot: deps.brokerRoot,
+      now: new Date(deps.now()),
+    })
+    if (collected.highSignal.length === 0) {
+      return {
+        pass: false,
+        reason: `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 条摘要，未命中高信号异常，零 Token 跳过`,
+      }
+    }
+    const clusters = clusterHighSignalDigests(collected.highSignal)
+    const effects = evaluateAdoptedProposalEffects(
+      deps.getAdoptedProposals?.(bot.id) ?? [],
+      collected.watermark.signalHistory,
+    )
+    sessionReviewContext = formatClusteredSessionReviewContext(clusters, effects)
+    sessionReviewReason = `SessionReviewer 聚类命中 ${clusters.length} 簇高信号（${collected.highSignal.length}/${collected.scannedDigests.length}）`
+  }
 
   let headSha: string | undefined
   if (
@@ -258,8 +289,11 @@ export async function runFlowPreflight(
   if (preflight.command === undefined) {
     return {
       pass: true,
-      reason: headSha !== undefined ? `检测到代码/目录变更（${headSha.slice(0, 12)}）` : '预检通过',
+      reason:
+        sessionReviewReason ??
+        (headSha !== undefined ? `检测到代码/目录变更（${headSha.slice(0, 12)}）` : '预检通过'),
       ...(headSha !== undefined ? { headSha } : {}),
+      ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
     }
   }
   const triggerOn = preflight.commandTriggerOn ?? 'non_zero'
@@ -297,9 +331,12 @@ export async function runFlowPreflight(
   return {
     pass,
     reason: pass
-      ? `预检命中（${details.join(', ')}）`
+      ? sessionReviewReason !== undefined
+        ? `${sessionReviewReason}；预检命中（${details.join(', ')}）`
+        : `预检命中（${details.join(', ')}）`
       : `预检未命中信号，零 Token 跳过（${details.join(', ')}）`,
     ...(headSha !== undefined ? { headSha } : {}),
+    ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
   }
 }
 

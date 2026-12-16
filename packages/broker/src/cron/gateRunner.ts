@@ -6,9 +6,10 @@ import { homedir } from 'node:os'
 import type { CronJob, HostProposal } from '@starhive/protocol'
 
 import {
+  clusterHighSignalDigests,
   collectSessionTelemetry,
   evaluateAdoptedProposalEffects,
-  formatSessionReviewContext,
+  formatClusteredSessionReviewContext,
 } from '../sessionReview/collector.js'
 import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 
@@ -252,8 +253,9 @@ export async function runCronGate(
     )
     sessionReviewHasHighSignal = collected.highSignal.length > 0
     if (sessionReviewHasHighSignal) {
-      sessionReviewContext = formatSessionReviewContext(collected.highSignal, effects)
-      sessionReviewReason = `SessionReviewer 命中 ${collected.highSignal.length}/${collected.scannedDigests.length} 个高信号会话`
+      const clusters = clusterHighSignalDigests(collected.highSignal)
+      sessionReviewContext = formatClusteredSessionReviewContext(clusters, effects)
+      sessionReviewReason = `SessionReviewer 聚类命中 ${clusters.length} 簇高信号（${collected.highSignal.length}/${collected.scannedDigests.length}）`
     } else {
       sessionReviewReason = `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 个会话，未命中高信号异常`
     }

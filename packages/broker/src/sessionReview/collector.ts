@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { parseHostCacheDiagnostics } from '../hostAgent/storeHelpers.js'
@@ -7,9 +7,18 @@ import {
   type BrokerDiagRingBuffer,
 } from './diagBuffer.js'
 import {
+  clusterHighSignalDigests,
+  countAbnormalHostRestarts,
+  detectChatTerminalOutcome,
+  formatClusteredSessionReviewContext,
+  mergeAndPersistDigests,
+  readAllowedFileLimited,
+  resolveMetaEngine,
+  type SessionSignalCluster,
+} from './digestStore.js'
+import {
   capDigestBytes,
   countRedactedMarkers,
-  isAllowedReviewPath,
   sanitizeReviewPath,
   sanitizeReviewText,
   type SanitizeReviewOptions,
@@ -34,14 +43,16 @@ import {
 } from './transcriptMetrics.js'
 
 export {
+  clusterHighSignalDigests,
   evaluateAdoptedProposalEffects,
+  formatClusteredSessionReviewContext,
   formatSessionReviewContext,
   type ProposalEffectReport,
+  type SessionSignalCluster,
   type SignalHistoryPoint,
 }
 
 export const DEFAULT_IDLE_THRESHOLD_MS = 15 * 60 * 1000
-const MAX_READ_BYTES = 2 * 1024 * 1024
 const MAX_SIGNAL_HISTORY = 60
 const MAX_WATERMARK_CHATS = 2000
 
@@ -54,6 +65,7 @@ export interface SessionReviewWatermark {
   chats: Record<string, { updatedAt: string; closed: boolean; reviewedAt: string }>
   hostTranscriptSeq: Record<string, number>
   lastCronRunAt?: string
+  lastDigestUpdatedAt?: string
   brokerDiagSeq?: number
   signalHistory: SignalHistoryPoint[]
 }
@@ -79,16 +91,6 @@ export interface CollectSessionTelemetryResult {
   watermark: SessionReviewWatermark
 }
 
-function resolveMetaEngine(meta: Record<string, unknown>): string | undefined {
-  if (typeof meta.engine === 'string' && meta.engine.length > 0) return meta.engine
-  if (typeof meta.engineExt === 'string' && meta.engineExt.length > 0) return meta.engineExt
-  if (meta.engineExt && typeof meta.engineExt === 'object' && !Array.isArray(meta.engineExt)) {
-    const firstKey = Object.keys(meta.engineExt as Record<string, unknown>)[0]
-    if (typeof firstKey === 'string' && firstKey.length > 0) return firstKey
-  }
-  return undefined
-}
-
 export function watermarkPath(brokerRoot: string): string {
   return join(brokerRoot, 'state', 'session-review', 'watermark.json')
 }
@@ -109,6 +111,9 @@ export function readSessionReviewWatermark(brokerRoot: string): SessionReviewWat
           ? { ...raw.hostTranscriptSeq }
           : {},
       ...(typeof raw.lastCronRunAt === 'string' ? { lastCronRunAt: raw.lastCronRunAt } : {}),
+      ...(typeof raw.lastDigestUpdatedAt === 'string'
+        ? { lastDigestUpdatedAt: raw.lastDigestUpdatedAt }
+        : {}),
       ...(typeof raw.brokerDiagSeq === 'number' && Number.isFinite(raw.brokerDiagSeq)
         ? { brokerDiagSeq: raw.brokerDiagSeq }
         : {}),
@@ -135,19 +140,6 @@ export function writeSessionReviewWatermark(
     chats: trimmedChats,
     signalHistory: watermark.signalHistory.slice(-MAX_SIGNAL_HISTORY),
   })
-}
-
-function readAllowedFileLimited(brokerRoot: string, filePath: string): string | null {
-  if (!isAllowedReviewPath(brokerRoot, filePath)) return null
-  if (!existsSync(filePath)) return null
-  try {
-    const st = statSync(filePath)
-    if (!st.isFile() || st.size === 0) return null
-    const raw = readFileSync(filePath, 'utf8')
-    return raw.length > MAX_READ_BYTES ? raw.slice(-MAX_READ_BYTES) : raw
-  } catch {
-    return null
-  }
 }
 
 function collectChatDigest(
@@ -203,7 +195,8 @@ function collectChatDigest(
   }
   const { metrics, snippets } = parsed
   const hostInstances = Array.isArray(meta.hostInstances) ? meta.hostInstances : []
-  if (hostInstances.length > 1) metrics.hostRestartCount = hostInstances.length - 1
+  metrics.hostRestartCount = countAbnormalHostRestarts(hostInstances)
+  const { terminalOutcome, selfHealed } = detectChatTerminalOutcome(brokerRoot, chatId, meta)
 
   watermark.chats[chatId] = {
     updatedAt,
@@ -227,6 +220,8 @@ function collectChatDigest(
     ...(title !== undefined ? { title } : {}),
     updatedAt: updatedAt || new Date(nowMs).toISOString(),
     closed,
+    terminalOutcome,
+    selfHealed,
     metrics,
     snippets,
   })
@@ -609,6 +604,21 @@ export function collectSessionTelemetry(
     const diagDigest = collectBrokerDiagDigest(options.diagBuffer, nowMs, watermark)
     if (diagDigest !== null) scannedDigests.push(diagDigest)
   }
+
+  const nextDigestCursor = mergeAndPersistDigests({
+    brokerRoot: options.brokerRoot,
+    scannedDigests,
+    ...(watermark.lastDigestUpdatedAt !== undefined
+      ? { lastDigestUpdatedAt: watermark.lastDigestUpdatedAt }
+      : {}),
+    ...(options.projectPathFilter !== undefined
+      ? { projectPathFilter: options.projectPathFilter }
+      : {}),
+    sanitizeOpts,
+    maxDigests,
+    ...(options.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+  })
+  if (nextDigestCursor !== undefined) watermark.lastDigestUpdatedAt = nextDigestCursor
 
   const highSignal = filterHighSignalDigests(scannedDigests)
   const signalCounts = aggregateSignalCounts(highSignal)

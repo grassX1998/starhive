@@ -1,6 +1,6 @@
 import type { HostProposal, ProposalSeverity } from '@starhive/protocol'
 
-export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'broker_diag'
+export type ReviewSourceKind = 'chat' | 'host_transcript' | 'cron_runs' | 'flow_run' | 'broker_diag'
 
 export type ReviewSignalKind =
   | 'error_or_crash'
@@ -64,6 +64,10 @@ export interface SessionTelemetryDigest {
   title?: string
   updatedAt: string
   closed: boolean
+  /** 终态结果（merged / completed 视为终态自愈，硬过滤过程失败噪音）。 */
+  terminalOutcome?: 'merged' | 'completed' | 'abandoned' | 'open'
+  /** 是否终态自愈或 PR 已合并（命中时硬过滤中途报错/重试/重启噪音）。 */
+  selfHealed?: boolean
   metrics: SessionTelemetryMetrics
   /** 脱敏后的关键异常片段（严格受 1.5KB 预算约束）。 */
   snippets: string[]
@@ -109,6 +113,13 @@ export const STALE_DECISION_NAG_MIN_COUNT = 3
 export const MEMORY_UNDERUTILIZED_MIN_SEQ = 50
 export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
 
+const SELF_HEALED_SUPPRESSED_SIGNALS = new Set<ReviewSignalKind>([
+  'error_or_crash',
+  'consecutive_failures',
+  'host_restart',
+  'retry_storm',
+])
+
 /**
  * 纯确定性 SignalGate：仅基于结构化指标判定会话是否具备高优化信号。
  * 无任何信号命中时返回 `passed: false`，调用方 0-Token 静默跳过。
@@ -116,6 +127,10 @@ export const CONTEXT_PRESSURE_RATIO_THRESHOLD = 0.85
 export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateResult {
   const m = digest.metrics
   const signals: SignalMatch[] = []
+  const isSelfHealed =
+    digest.selfHealed === true ||
+    digest.terminalOutcome === 'merged' ||
+    digest.terminalOutcome === 'completed'
 
   if (m.errorCount >= 1 || m.cronFailedCount >= 1 || m.cronTimedOutCount >= 1) {
     const totalErrs = m.errorCount + m.cronFailedCount + m.cronTimedOutCount
@@ -317,7 +332,11 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     })
   }
 
-  if (signals.length === 0) {
+  const effectiveSignals = isSelfHealed
+    ? signals.filter(s => !SELF_HEALED_SUPPRESSED_SIGNALS.has(s.kind))
+    : signals
+
+  if (effectiveSignals.length === 0) {
     return {
       passed: false,
       score: 0,
@@ -326,13 +345,13 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): SignalGateRe
     }
   }
 
-  signals.sort((a, b) => b.score - a.score)
-  const totalScore = signals.reduce((sum, s) => sum + s.score, 0)
+  effectiveSignals.sort((a, b) => b.score - a.score)
+  const totalScore = effectiveSignals.reduce((sum, s) => sum + s.score, 0)
   return {
     passed: true,
     score: totalScore,
-    signals,
-    suggestedCategory: signals[0]!.category,
+    signals: effectiveSignals,
+    suggestedCategory: effectiveSignals[0]!.category,
   }
 }
 
