@@ -25,14 +25,16 @@ import {
   type TaskTriggerRunRecord,
   type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
+import type { UiConnection } from '../../conn/UiConnection'
 import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import styles from '../hostAgent/HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from '../hostAgent/taskTriggerFormat'
 import type { BotOnboardingBridge } from './BotRightCanvasOverview'
 import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
+import { useBotDisplayPages } from './display/useBotDisplayPages'
 
 export type { BotScopedSubtasks }
 
@@ -60,6 +62,10 @@ export interface BotWorkspaceRightPaneProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   hostOffline: boolean
+  connection?: UiConnection | null
+  connectionOpen?: boolean
+  onPrefillChat?: (text: string) => void
+  memorySummary?: string
   chatCollapsed?: boolean
   onToggleChatCollapsed?: () => void
   sidebarVisible?: boolean
@@ -171,20 +177,103 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   const triggerTaskTitles = useMemo(() => buildTriggerTaskTitleMap(subtasks.tasks), [subtasks.tasks])
   const hostName = deviceNameById.get(bot.hostDeviceId) ?? bot.hostDeviceId
 
-  const handleOpenTaskById = (chatId: string, targetDeviceId?: string): void => {
-    if (props.onInspectTask !== undefined) {
-      props.onInspectTask(chatId)
-      return
-    }
-    const task = subtasks.tasks.find(t => t.chatId === chatId)
-    if (task === undefined) {
-      props.onToast?.('该目标任务已归档或不在当前活跃列表中')
-      return
-    }
-    props.onEnterTask(task.chatId, task.projectPath, targetDeviceId ?? task.deviceId ?? bot.hostDeviceId)
-  }
+  const handleOpenTaskById = useCallback(
+    (chatId: string, targetDeviceId?: string): void => {
+      if (props.onInspectTask !== undefined) {
+        props.onInspectTask(chatId)
+        return
+      }
+      const task = subtasks.tasks.find(t => t.chatId === chatId)
+      if (task === undefined) {
+        props.onToast?.('该目标任务已归档或不在当前活跃列表中')
+        return
+      }
+      props.onEnterTask(task.chatId, task.projectPath, targetDeviceId ?? task.deviceId ?? bot.hostDeviceId)
+    },
+    [bot.hostDeviceId, props, subtasks.tasks],
+  )
 
   const canWrite = props.canWrite ?? true
+  const online = !hostOffline && (props.connectionOpen ?? true)
+
+  const hostMeta = useMemo(
+    () => ({
+      tasks: subtasks.tasks,
+      decisions: subtasks.decisions,
+      confirmations: subtasks.confirmations,
+      flows: unifiedFlows,
+      triggers,
+      scope: bot.scope,
+      devices: devices.map(d => ({
+        deviceId: d.deviceId,
+        hostname: d.hostname,
+        status: d.status,
+        os: d.os,
+        arch: d.arch,
+      })),
+      scopedProjects: scopedProjects.map(p => ({ deviceId: p.deviceId, path: p.path })),
+      memorySummary: props.memorySummary ?? '',
+    }),
+    [
+      bot.scope,
+      devices,
+      props.memorySummary,
+      scopedProjects,
+      subtasks.confirmations,
+      subtasks.decisions,
+      subtasks.tasks,
+      triggers,
+      unifiedFlows,
+    ],
+  )
+
+  const resolveFlowName = useCallback(
+    (flowId: string): string | undefined => {
+      const flow = unifiedFlows.find(f => f.id === flowId)
+      if (flow !== undefined) return flow.name
+      const cron = props.crons.find(c => c.id === flowId || `cron_${c.id}` === flowId)
+      return cron?.name
+    },
+    [props.crons, unifiedFlows],
+  )
+
+  const handleSandboxRunFlow = useCallback(
+    (flowId: string): Promise<unknown> => {
+      if (props.onRunFlowNow !== undefined) return props.onRunFlowNow(flowId)
+      return props.onRunCronNow(flowId.replace(/^cron_/, ''))
+    },
+    [props],
+  )
+
+  const displayPages = useBotDisplayPages({
+    connection: props.connection,
+    botId: bot.id,
+    botKind: bot.kind,
+    botName: bot.name,
+    hostDeviceId: bot.hostDeviceId,
+    online,
+    canWrite,
+    activeTabId,
+    onSelectTab: handleSelectTab,
+    hostMeta,
+    onPrefillChat: props.onPrefillChat ?? (() => undefined),
+    onOpenTask: chatId => handleOpenTaskById(chatId),
+    onRunFlow: handleSandboxRunFlow,
+    resolveFlowName,
+    ...(props.onToast !== undefined ? { onToast: props.onToast } : {}),
+  })
+
+  const effectivePages = props.pages ?? displayPages.pages
+  const effectiveBadges = props.pageBadges ?? displayPages.pageBadges
+  const effectiveMountedIds = props.pages !== undefined ? undefined : displayPages.mountedPageIds
+  const effectiveRenderCustomPage = props.renderCustomPage ?? displayPages.renderCustomPage
+  const effectiveHeaderActions =
+    props.headerActions !== undefined || displayPages.menuNode !== null ? (
+      <>
+        {props.headerActions}
+        {displayPages.menuNode}
+      </>
+    ) : undefined
 
   return (
     <div className={styles.hostPane} data-testid="bot-workspace-right-pane">
@@ -192,9 +281,11 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         activeTabId={activeTabId}
         onSelectTab={handleSelectTab}
         overviewAttentionCount={attentionCount}
-        {...(props.pages !== undefined ? { pages: props.pages } : {})}
-        {...(props.pageBadges !== undefined ? { pageBadges: props.pageBadges } : {})}
-        {...(props.renderCustomPage !== undefined ? { renderCustomPage: props.renderCustomPage } : {})}
+        pages={effectivePages}
+        pageBadges={effectiveBadges}
+        {...(effectiveMountedIds !== undefined ? { mountedPageIds: effectiveMountedIds } : {})}
+        renderCustomPage={effectiveRenderCustomPage}
+        offlineReadOnly={displayPages.offlineReadOnly}
         chatCollapsed={props.chatCollapsed ?? false}
         onToggleChatCollapsed={props.onToggleChatCollapsed ?? (() => undefined)}
         {...(props.sidebarVisible !== undefined ? { sidebarVisible: props.sidebarVisible } : {})}
@@ -202,7 +293,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         {...(props.narrow !== undefined ? { narrow: props.narrow } : {})}
         {...(props.onRequestNewPage !== undefined ? { onRequestNewPage: props.onRequestNewPage } : {})}
         canRequestNewPage={!hostOffline && canWrite}
-        {...(props.headerActions !== undefined ? { headerActions: props.headerActions } : {})}
+        {...(effectiveHeaderActions !== undefined ? { headerActions: effectiveHeaderActions } : {})}
         testId="bot-right-canvas"
         ariaLabel="Bot 展示区页签"
         overviewContent={
@@ -273,6 +364,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
           />
         }
       />
+      {displayPages.modalsNode}
     </div>
   )
 }

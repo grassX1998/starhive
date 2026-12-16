@@ -1,12 +1,13 @@
-import type {
-  BotUiPageDefinition,
-  ChatApprovalDecision,
-  ChatSummary,
-  DeviceSummary,
-  HostAgentAutoArchivedTask,
-  HostAgentReplyContext,
-  HostAgentScope,
-  HostAgentTaskDigest,
+import {
+  hostBotIdForDevice,
+  type BotUiPageDefinition,
+  type ChatApprovalDecision,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentAutoArchivedTask,
+  type HostAgentReplyContext,
+  type HostAgentScope,
+  type HostAgentTaskDigest,
 } from '@starhive/protocol'
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
@@ -15,6 +16,7 @@ import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { BotDisplayShell, type BotDisplayTabId } from '../bot/display/BotDisplayShell'
 import { DeviceHostOverviewPage } from '../bot/display/DeviceHostOverviewPage'
+import { useBotDisplayPages } from '../bot/display/useBotDisplayPages'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
@@ -76,26 +78,36 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
 
   const activeTabId = props.activeTabId ?? localTabId
-  const handleSelectDisplayTab = (tabId: BotDisplayTabId): void => {
-    if (props.onSelectTab !== undefined) props.onSelectTab(tabId)
-    else setLocalTabId(tabId)
-    if (tabId === 'overview' && props.canvasTab !== 'overview') {
-      props.onCanvasTabChange('overview')
-    }
-  }
+  const { onSelectTab: propsOnSelectTab, canvasTab: propsCanvasTab, onCanvasTabChange: propsOnCanvasTabChange } = props
+  const handleSelectDisplayTab = useCallback(
+    (tabId: BotDisplayTabId): void => {
+      if (propsOnSelectTab !== undefined) propsOnSelectTab(tabId)
+      else setLocalTabId(tabId)
+      if (tabId === 'overview' && propsCanvasTab !== 'overview') {
+        propsOnCanvasTabChange('overview')
+      }
+    },
+    [propsCanvasTab, propsOnCanvasTabChange, propsOnSelectTab],
+  )
 
   const actionDisabled = !props.ready || state.loading || state.busyAction || state.unsupported
-  const tasks = state.board?.activeTasks ?? []
-  const decisions = state.board?.pendingDecisions ?? []
-  const confirmations = state.board?.pendingTaskConfirmations ?? []
+  const tasks = useMemo(() => state.board?.activeTasks ?? [], [state.board?.activeTasks])
+  const decisions = useMemo(() => state.board?.pendingDecisions ?? [], [state.board?.pendingDecisions])
+  const confirmations = useMemo(
+    () => state.board?.pendingTaskConfirmations ?? [],
+    [state.board?.pendingTaskConfirmations],
+  )
   const attentionCount =
     decisions.length + confirmations.filter(c => c.state === 'pending').length
 
-  const openCanvasView = (tab: HostCanvasTabId): void => {
-    if (props.onSelectTab !== undefined) props.onSelectTab('overview')
-    else setLocalTabId('overview')
-    props.onCanvasTabChange(tab)
-  }
+  const openCanvasView = useCallback(
+    (tab: HostCanvasTabId): void => {
+      if (propsOnSelectTab !== undefined) propsOnSelectTab('overview')
+      else setLocalTabId('overview')
+      propsOnCanvasTabChange(tab)
+    },
+    [propsOnCanvasTabChange, propsOnSelectTab],
+  )
 
   const handleAnswerApproval = (
     chatId: string,
@@ -238,7 +250,118 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   }
 
   const isTaskDrilldown = props.canvasTab !== 'overview'
-  const canRequestNewPage = (props.deviceOnline ?? props.ready) && (props.deviceOps?.canWrite ?? true)
+  const canWrite = props.deviceOps?.canWrite ?? true
+  const online = (props.deviceOnline ?? props.ready) && (props.connectionOpen ?? props.ready)
+  const canRequestNewPage = online && canWrite
+  const hostBotId = useMemo(() => hostBotIdForDevice(props.deviceId), [props.deviceId])
+
+  const hostMeta = useMemo(
+    () => ({
+      tasks,
+      decisions,
+      confirmations,
+      crons: state.crons,
+      triggers: state.triggers,
+      managedProjects: props.managedProjects ?? [],
+      device:
+        props.device !== undefined
+          ? {
+              deviceId: props.device.deviceId,
+              hostname: props.device.hostname,
+              status: props.device.status,
+              os: props.device.os,
+              arch: props.device.arch,
+              version: props.device.version,
+              ...(props.device.home !== undefined ? { home: props.device.home } : {}),
+            }
+          : { deviceId: props.deviceId, hostname: props.projectName, status: online ? 'online' : 'offline' },
+      memorySummary: state.memoryDraft,
+    }),
+    [
+      confirmations,
+      decisions,
+      online,
+      props.device,
+      props.deviceId,
+      props.managedProjects,
+      props.projectName,
+      state.crons,
+      state.memoryDraft,
+      state.triggers,
+      tasks,
+    ],
+  )
+
+  const resolveHostFlowName = useCallback(
+    (flowId: string): string | undefined => {
+      const cron = state.crons.find(c => c.id === flowId || `cron_${c.id}` === flowId)
+      return cron?.name
+    },
+    [state.crons],
+  )
+
+  const handleSandboxRunHostFlow = useCallback(
+    async (flowId: string): Promise<unknown> => {
+      if (conn === null || !online) return false
+      const matchedCron = state.crons.find(c => c.id === flowId || `cron_${c.id}` === flowId)
+      if (matchedCron !== undefined && conn.hostAgent?.runCronNow !== undefined) {
+        return state.runAction(async () => {
+          const res = await conn.hostAgent.runCronNow(props.deviceId, matchedCron.id)
+          await state.reloadAll({ fetchMeta: true })
+          props.onToast(
+            res.run.status === 'running'
+              ? '已在后台启动定时任务，完成后将自动汇报'
+              : res.run.status === 'skipped'
+                ? res.run.gateReason ?? '定时任务已在运行中，已跳过本次触发'
+                : `定时任务执行完成：${res.run.status}`,
+          )
+        })
+      }
+      if (conn.bot?.runFlowNow !== undefined) {
+        return state.runAction(async () => {
+          const res = await conn.bot.runFlowNow(hostBotId, flowId)
+          await state.reloadAll({ fetchMeta: true })
+          props.onToast(
+            res.accepted === false || res.run.status === 'skipped'
+              ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
+              : '已在后台启动 Flow，完成后将自动汇报',
+          )
+        })
+      }
+      return false
+    },
+    [conn, hostBotId, online, props, state],
+  )
+
+  const displayPages = useBotDisplayPages({
+    connection: conn,
+    botId: hostBotId,
+    botKind: 'host',
+    botName: props.projectName,
+    hostDeviceId: props.deviceId,
+    online,
+    canWrite,
+    activeTabId,
+    onSelectTab: handleSelectDisplayTab,
+    hostMeta,
+    onPrefillChat: props.onAskHostAdvice ?? (() => undefined),
+    onOpenTask: chatId => openCanvasView(`task:${chatId}`),
+    onRunFlow: handleSandboxRunHostFlow,
+    resolveFlowName: resolveHostFlowName,
+    onToast: props.onToast,
+  })
+
+  const effectivePages = props.pages ?? displayPages.pages
+  const effectiveBadges = props.pageBadges ?? displayPages.pageBadges
+  const effectiveMountedIds = props.pages !== undefined ? undefined : displayPages.mountedPageIds
+  const effectiveRenderCustomPage = props.renderCustomPage ?? displayPages.renderCustomPage
+  const effectiveHeaderActions =
+    props.headerActions !== undefined || displayPages.menuNode !== null ? (
+      <>
+        {props.headerActions}
+        {displayPages.menuNode}
+      </>
+    ) : undefined
 
   const overviewContent = isTaskDrilldown ? (
     <HostCanvasView
@@ -349,9 +472,11 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
         activeTabId={activeTabId}
         onSelectTab={handleSelectDisplayTab}
         overviewAttentionCount={attentionCount}
-        {...(props.pages !== undefined ? { pages: props.pages } : {})}
-        {...(props.pageBadges !== undefined ? { pageBadges: props.pageBadges } : {})}
-        {...(props.renderCustomPage !== undefined ? { renderCustomPage: props.renderCustomPage } : {})}
+        pages={effectivePages}
+        pageBadges={effectiveBadges}
+        {...(effectiveMountedIds !== undefined ? { mountedPageIds: effectiveMountedIds } : {})}
+        renderCustomPage={effectiveRenderCustomPage}
+        offlineReadOnly={displayPages.offlineReadOnly}
         chatCollapsed={props.chatCollapsed ?? false}
         onToggleChatCollapsed={props.onToggleChatCollapsed ?? (() => undefined)}
         {...(props.sidebarVisible !== undefined ? { sidebarVisible: props.sidebarVisible } : {})}
@@ -359,12 +484,13 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
         {...(props.narrow !== undefined ? { narrow: props.narrow } : {})}
         {...(props.onRequestNewPage !== undefined ? { onRequestNewPage: props.onRequestNewPage } : {})}
         canRequestNewPage={canRequestNewPage}
-        {...(props.headerActions !== undefined ? { headerActions: props.headerActions } : {})}
+        {...(effectiveHeaderActions !== undefined ? { headerActions: effectiveHeaderActions } : {})}
         overviewFlush={isTaskDrilldown}
         overviewContent={overviewContent}
         testId={isTaskDrilldown ? 'host-display-shell' : 'host-canvas-view'}
         ariaLabel="设备展示区页签"
       />
+      {displayPages.modalsNode}
     </div>
   )
 }

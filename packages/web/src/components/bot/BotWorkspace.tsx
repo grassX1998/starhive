@@ -25,6 +25,7 @@ import {
   filterBotDispatchedSubtasks,
 } from './BotWorkspaceRightPane'
 import type { BotDisplayTabId } from './display/BotDisplayShell'
+import { buildNewCustomPagePrompt } from './display/useBotDisplayPages'
 import {
   readOnboardingDismissed,
   writeOnboardingDismissed,
@@ -311,8 +312,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [narrow],
   )
   const handleRequestNewPage = useCallback(() => {
-    triggerPrefill('帮我为当前工作区自举一个新的自定义展示页面，用于展示：')
-  }, [triggerPrefill])
+    triggerPrefill(buildNewCustomPagePrompt(bot.name))
+  }, [bot.name, triggerPrefill])
   const handleRequestMemoryInspect = useCallback(() => {
     triggerPrefill('请帮我查看当前分层记忆与最近 Dreaming 巩固状态。')
   }, [triggerPrefill])
@@ -521,6 +522,10 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               devices={devices}
               projects={projects}
               hostOffline={hostOffline}
+              connection={connection}
+              connectionOpen={connectionOpen}
+              onPrefillChat={triggerPrefill}
+              memorySummary={session.memoryDraft}
               chatCollapsed={chatCollapsed}
               onToggleChatCollapsed={() => setChatCollapsed(v => !v)}
               sidebarVisible={props.sidebarVisible}
