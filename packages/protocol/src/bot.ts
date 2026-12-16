@@ -1,6 +1,14 @@
 import { z } from 'zod'
 
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
+import {
+  botMemoryBundleV2Schema,
+  botMemorySnapshotSchema,
+  botMemorySnapshotV1Schema,
+  type BotMemoryBundleV2,
+  type BotMemorySnapshot,
+  type BotMemorySnapshotV1,
+} from './memory.js'
 
 /**
  * 统一 Bot 领域模型（starhive / scenario / host）与 NS2 注册表契约。
@@ -162,15 +170,14 @@ export const botTagsRecordSchema = z
   .strict()
 export type BotTagsRecord = z.infer<typeof botTagsRecordSchema>
 
-export const botMemorySnapshotSchema = z
-  .object({
-    version: z.literal(1),
-    botId: botIdSchema,
-    memory: z.string().max(4096),
-    updatedAt: z.number().int().nonnegative(),
-  })
-  .strict()
-export type BotMemorySnapshot = z.infer<typeof botMemorySnapshotSchema>
+export {
+  botMemoryBundleV2Schema,
+  botMemorySnapshotSchema,
+  botMemorySnapshotV1Schema,
+  type BotMemoryBundleV2,
+  type BotMemorySnapshot,
+  type BotMemorySnapshotV1,
+}
 
 /**
  * 宿主在 `untrusted` 设备上的 Scenario Bot 允许发起的受控横向工作面 RPC 白名单。
@@ -190,6 +197,10 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'projects.list',
   'task.create',
   'task.archive',
+  'task.reopen',
+  'task.setIntent',
+  'task.setRecyclePolicy',
+  'task.promoteWorkspace',
   'task.cancelSetup',
   'task.mergeLocal',
   'task.applyCopy',
@@ -212,10 +223,26 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'subtask.archive',
 ])
 
-/** 规范化路径用于跨平台领地匹配（等价于 path.posix.normalize，消解 `.`/`..` 与冗余斜杠，移除末尾斜杠）。 */
+/** 规范化路径用于跨平台领地匹配（消解 `.`/`..` 与冗余斜杠，移除末尾斜杠，保留 UNC `//server/share` 前缀）。 */
 export function normalizeBotProjectPath(projectPath: string): string {
   const replaced = projectPath.trim().replaceAll('\\', '/')
   if (replaced.length === 0) return ''
+  const uncMatch = /^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/.exec(replaced)
+  if (uncMatch !== null) {
+    const server = uncMatch[1]!
+    const share = uncMatch[2]!
+    const rest = uncMatch[3] ?? ''
+    const stack: string[] = []
+    for (const segment of rest.split('/')) {
+      if (segment === '' || segment === '.') continue
+      if (segment === '..') {
+        if (stack.length > 0) stack.pop()
+      } else {
+        stack.push(segment)
+      }
+    }
+    return stack.length > 0 ? `//${server}/${share}/${stack.join('/')}` : `//${server}/${share}`
+  }
   const driveMatch = /^([a-zA-Z]:)(.*)$/.exec(replaced)
   const drive = driveMatch?.[1] ?? ''
   const rest = driveMatch !== null ? (driveMatch[2] ?? '') : replaced
@@ -415,9 +442,8 @@ export const BOT_RPC_ACTIONS = [
   'flow.delete',
   'flow.runNow',
   'flow.runs',
-  'session.reviewNow',
-  'session.reviewList',
-  'session.reviewResolve',
+  'triggers.list',
+  'triggers.cancel',
   'delegate',
   'delegationCallback',
 ] as const

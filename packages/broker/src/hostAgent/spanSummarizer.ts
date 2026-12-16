@@ -1,10 +1,9 @@
 import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { extractKeyToolArgs } from './historyRecall.js'
 import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
-import type { CompressionSpan } from './store.js'
+import { safeSliceChars, type CompressionSpan } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export const MIN_COMPRESSION_SUMMARY_CHARS = 20
@@ -80,6 +79,24 @@ export function findOverlappingSpans(
   endSeq: number,
 ): CompressionSpan[] {
   return existingSpans.filter(span => span.startSeq <= endSeq && span.endSeq >= startSeq)
+}
+
+/** 保留开头完整前缀，优先在换行或句末标点边界收口并附加尾部省略号，避免从头部截断产出残句。 */
+function truncateSummaryTailCleanly(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= 1) return safeSliceChars(text, maxChars)
+  const cut = safeSliceChars(text, maxChars - 1)
+  const minBoundary = Math.floor(cut.length * 0.5)
+  let boundary = -1
+  for (let i = cut.length - 1; i >= minBoundary; i -= 1) {
+    const ch = cut[i]!
+    if (ch === '\n' || ch === '。' || ch === '；' || ch === '.' || ch === ';') {
+      boundary = i + 1
+      break
+    }
+  }
+  const prefix = (boundary > 0 ? cut.slice(0, boundary) : cut).trimEnd()
+  return `${prefix}…`
 }
 
 /**
@@ -159,12 +176,12 @@ export function mergeCompressionSpan(
         keptReversed.push(part)
         remaining -= part.length + sep
       } else if (keptReversed.length === 0) {
-        keptReversed.push(part.slice(0, remaining))
+        keptReversed.push(truncateSummaryTailCleanly(part, remaining))
         remaining = 0
       } else {
         const allow = remaining - sep
         if (allow > 40) {
-          keptReversed.push(`…${part.slice(part.length - (allow - 1))}`)
+          keptReversed.push(truncateSummaryTailCleanly(part, allow))
         }
         remaining = 0
       }
@@ -292,7 +309,6 @@ export interface SummarizeSpanOptions {
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
-  diagBuffer?: BrokerDiagRingBuffer
 }
 
 export interface SummarizeSpanResult {
@@ -330,17 +346,11 @@ function classifySummarizeError(
 export async function summarizeSpanWithLlm(
   options: SummarizeSpanOptions,
 ): Promise<SummarizeSpanResult> {
-  const diagBuffer = options.diagBuffer ?? brokerDiagBuffer
-  const fallback = (fallbackReason: string, diagCode?: string): SummarizeSpanResult => {
-    if (diagCode !== undefined) {
-      diagBuffer.record('dcp_summary_failed', diagCode)
-    }
-    return {
-      summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
-      source: 'deterministic',
-      fallbackReason,
-    }
-  }
+  const fallback = (fallbackReason: string, _diagCode?: string): SummarizeSpanResult => ({
+    summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
+    source: 'deterministic',
+    fallbackReason,
+  })
 
   if (options.signal?.aborted) {
     return fallback('aborted')
@@ -414,7 +424,7 @@ export function replaceMergedSpanGroup(
   return mergeCompressionSpan(remaining, mergedSpan)
 }
 
-/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic 摘要段（优先最近的段）。 */
+/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic（含无 source 字段存量）摘要段（优先最近的段）。 */
 export function selectDeterministicUpgradeSpans(
   existingSpans: readonly CompressionSpan[],
   entries: readonly HostAgentTranscriptEntry[],
@@ -428,7 +438,7 @@ export function selectDeterministicUpgradeSpans(
   const exclude = options?.excludeRanges ?? []
   const candidates = existingSpans
     .filter(span => {
-      if (span.source !== 'deterministic') return false
+      if (span.source !== 'deterministic' && span.source !== undefined) return false
       if (exclude.some(r => r.startSeq <= span.endSeq && r.endSeq >= span.startSeq)) return false
       return entries.some(entry => entry.seq >= span.startSeq && entry.seq <= span.endSeq)
     })

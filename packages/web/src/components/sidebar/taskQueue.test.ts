@@ -417,7 +417,7 @@ describe('selectSidebarTaskQueue', () => {
       pendingJoinRequests: [joinReq],
     })
 
-    expect(result.attentionCount).toBe(5)
+    expect(result.attentionCount).toBe(4)
     expect(result.unifiedAttention.map(entry => entry.id)).toEqual([
       `chat:${k1}\u0000t-wait`,
       'join:req-1',
@@ -425,6 +425,149 @@ describe('selectSidebarTaskQueue', () => {
       `chat:${k1}\u0000t-ci`,
       'proposal:p-med',
     ])
+  })
+
+  it('分级降噪：medium 提案与 fixing_ci 降级静默，自动修复耗尽（paused）与高危提案计入红点与通知', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const k1 = projectKey('dev-1', '/work/starhive')
+    const groups: DeviceGroups[] = [
+      {
+        device: dev,
+        groups: [{ key: k1, path: '/work/starhive', project: makeProject('dev-1', '/work/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const fixingCiChat = makeChat({
+      chatId: 't-fixing-ci',
+      title: '自动修复中 CI',
+      updatedAt: '2026-11-27T01:00:00Z',
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/repo',
+        branch: 'task/fix',
+        baseBranch: 'master',
+        mergedIntoBase: false,
+        ci: { state: 'failed', total: 2, passed: 1, failed: 1, pending: 0, checks: [] },
+        delivery: {
+          phase: 'fixing_ci',
+          policy: {
+            autoMerge: true,
+            mergeMethod: 'squash',
+            autoFixCi: true,
+            autoResolveConflict: true,
+            conflictStrategy: 'rebase',
+            maxCiFixRounds: 3,
+            maxConflictRounds: 2,
+          },
+          ciFixRounds: 1,
+          conflictRounds: 0,
+          updatedAt: '2026-11-27T01:00:00Z',
+        },
+        syncedAt: '2026-11-27T01:00:00Z',
+      },
+    })
+    const exhaustedCiChat = makeChat({
+      chatId: 't-exhausted-ci',
+      title: '自动修复耗尽 CI',
+      updatedAt: '2026-11-27T02:00:00Z',
+      remoteStatus: {
+        provider: 'github',
+        host: 'github.com',
+        ownerRepo: 'org/repo',
+        branch: 'task/exhausted',
+        baseBranch: 'master',
+        mergedIntoBase: false,
+        ci: { state: 'failed', total: 2, passed: 1, failed: 1, pending: 0, checks: [] },
+        delivery: {
+          phase: 'paused',
+          policy: {
+            autoMerge: true,
+            mergeMethod: 'squash',
+            autoFixCi: true,
+            autoResolveConflict: true,
+            conflictStrategy: 'rebase',
+            maxCiFixRounds: 3,
+            maxConflictRounds: 2,
+          },
+          ciFixRounds: 3,
+          conflictRounds: 0,
+          pausedReason: '已达最大自动修复轮次',
+          updatedAt: '2026-11-27T02:00:00Z',
+        },
+        syncedAt: '2026-11-27T02:00:00Z',
+      },
+    })
+
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: { [k1]: [fixingCiChat, exhaustedCiChat] },
+      pendingProposals: [
+        {
+          id: 'p-med-quiet',
+          deviceId: 'dev-1',
+          hostname: 'alpha',
+          hostId: 'device',
+          scope: { kind: 'device' },
+          proposal: {
+            id: 'p-med-quiet',
+            hostId: 'device',
+            scope: { kind: 'device' },
+            status: 'pending',
+            title: '中风险巡检',
+            category: 'maintenance',
+            severity: 'medium',
+            fingerprint: 'fp-med-quiet',
+            summary: '建议优化',
+            context: '',
+            proposedPlan: '',
+            affectedFiles: [],
+            suggestedEngine: 'claude',
+            createdAt: '2026-11-27T01:00:00Z',
+            updatedAt: '2026-11-27T01:00:00Z',
+          },
+        },
+        {
+          id: 'p-crit',
+          deviceId: 'dev-1',
+          hostname: 'alpha',
+          hostId: 'device',
+          scope: { kind: 'device' },
+          proposal: {
+            id: 'p-crit',
+            hostId: 'device',
+            scope: { kind: 'device' },
+            status: 'pending',
+            title: '紧急告警',
+            category: 'incident',
+            severity: 'critical',
+            fingerprint: 'fp-crit',
+            summary: '服务崩溃',
+            context: '',
+            proposedPlan: '',
+            affectedFiles: [],
+            suggestedEngine: 'claude',
+            createdAt: '2026-11-27T02:00:00Z',
+            updatedAt: '2026-11-27T02:00:00Z',
+          },
+        },
+      ],
+    })
+
+    // 统一收件箱保留 4 条，但仅 critical 提案与自动修复耗尽的 CI 失败计入红点（共 2 条）
+    expect(res.unifiedAttention).toHaveLength(4)
+    expect(res.attentionCount).toBe(2)
+    expect(countBadgeAttentionItems(res.unifiedAttention)).toBe(2)
+
+    const byId = new Map(res.unifiedAttention.map(entry => [entry.id, entry]))
+    expect(notificationCategoryOf(byId.get(`chat:${k1}\u0000t-fixing-ci`)!)).toBeNull()
+    expect(buildAttentionNotification(byId.get(`chat:${k1}\u0000t-fixing-ci`)!)).toBeNull()
+    expect(notificationCategoryOf(byId.get(`chat:${k1}\u0000t-exhausted-ci`)!)).toBe('chat:ci_failed')
+    expect(buildAttentionNotification(byId.get(`chat:${k1}\u0000t-exhausted-ci`)!)).not.toBeNull()
+    expect(notificationCategoryOf(byId.get('proposal:p-med-quiet')!)).toBeNull()
+    expect(notificationCategoryOf(byId.get('proposal:p-crit')!)).toBe('proposal')
   })
 
   it('聚合 Host/Bot 待确认，低危提案不计入角标计数，并合并同类通知负载', () => {
@@ -745,5 +888,88 @@ describe('selectSidebarTaskQueue', () => {
     expect(pickNextAttentionItem([a!, b!, c!], a!.id, null)?.id).toBe(b!.id)
     expect(pickNextAttentionItem([a!, b!, c!], b!.id, null)?.id).toBe(c!.id)
     expect(pickNextAttentionItem([a!, b!, c!], c!.id, null)?.id).toBe(a!.id)
+  })
+
+  it('侧栏任务队列自动收拢归属活跃 Mission 的阶段子任务并聚合待处理态到父 Mission', () => {
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const k1 = projectKey('dev-1', '/work/starhive')
+    const groups: DeviceGroups[] = [
+      {
+        device: dev,
+        groups: [{ key: k1, path: '/work/starhive', project: makeProject('dev-1', '/work/starhive'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const missionChat = makeChat({
+      chatId: 'm-1',
+      title: '多阶段发布',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 0,
+        totalStages: 2,
+        runningStages: 1,
+      },
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    })
+    const stageChild = makeChat({
+      chatId: 's-1',
+      title: '阶段 1',
+      pendingApprovals: 1,
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'mission:m-1',
+        parentTaskId: 'm-1',
+        parentTaskTitle: '多阶段发布',
+        milestoneId: 's1',
+        boundAt: '2026-12-15T10:01:00.000Z',
+      },
+      updatedAt: '2026-12-15T10:01:00.000Z',
+    })
+
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: { [k1]: [missionChat, stageChild] },
+    })
+    expect(res.items.map(i => i.chat.chatId)).toEqual(['m-1'])
+    expect(res.items[0]?.bucket).toBe('attention')
+    expect(res.items[0]?.attentionKind).toBe('subtask_attention')
+    expect(res.items[0]?.subtaskRollup?.items.map(s => s.targetChatId)).toEqual(['s-1'])
+  })
+
+  it('空闲的 explore / plan 任务归入「待确认 / 方案待拍板」分区，与运行中和已完成未归档清晰隔离', () => {
+    const d1 = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
+    const k1 = projectKey('dev-1', '/repo/app')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/repo/app', project: makeProject('dev-1', '/repo/app'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [k1]: [
+          makeChat({ chatId: 't-run', turnState: 'running', taskIntent: 'execute', updatedAt: '2026-12-15T10:03:00Z' }),
+          makeChat({ chatId: 't-plan', turnState: 'idle', taskIntent: 'plan', recyclePolicy: 'manual', updatedAt: '2026-12-15T10:02:00Z' }),
+          makeChat({ chatId: 't-explore', turnState: 'idle', taskIntent: 'explore', recyclePolicy: 'manual', updatedAt: '2026-12-15T10:01:00Z' }),
+          makeChat({ chatId: 't-exec-done', turnState: 'idle', taskIntent: 'execute', updatedAt: '2026-12-15T10:00:00Z' }),
+        ],
+      },
+    })
+    expect(res.sections.map(s => [s.bucket, s.label, s.items.map(i => i.chat.chatId)])).toEqual([
+      ['review', '待确认 / 方案待拍板', ['t-plan', 't-explore']],
+      ['finished', '已完成未归档', ['t-exec-done']],
+      ['running', '运行中', ['t-run']],
+    ])
   })
 })

@@ -4,17 +4,11 @@ import { homedir } from 'node:os'
 import {
   CHAT_ENGINE_MODES,
   DEFAULT_ENGINE,
-  ENGINE_NAMES,
-  PROPOSAL_APPLY_ACTIONS,
-  STAGING_DRAFT_KINDS,
   getAgentPlugin,
   type ChatMode,
   type CronJob,
   type EngineName,
-  type FlowStagingDraft,
-  type ProposalApplyAction,
   type ProposalSeverity,
-  type StagingDraftKind,
 } from '@starhive/protocol'
 
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -22,26 +16,27 @@ import type { ChatManager } from '../chat/manager.js'
 import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
-import { normalizeThreePartFingerprint } from '../sessionReview/digestStore.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { GateCheckResult } from './gateRunner.js'
+import {
+  buildProposalOutputProtocol,
+  extractProposalsFromText,
+  extractProposalsWithStatus,
+  hasProposalOutputProtocol,
+  type ParsedScoutProposal,
+  type ProposalExtractionResult,
+  type ProposalExtractionStatus,
+} from './proposalProtocol.js'
 
-export interface ParsedScoutProposal {
-  title: string
-  category: string
-  severity: ProposalSeverity
-  fingerprint: string
-  summary: string
-  context: string
-  proposedPlan: string
-  affectedFiles: string[]
-  verificationPlan?: string
-  suggestedEngine?: EngineName
-  occurrenceCount?: number
-  evidenceRefs?: string[]
-  applyAction?: ProposalApplyAction
-  stagingDrafts?: FlowStagingDraft[]
-}
+export {
+  buildProposalOutputProtocol,
+  extractProposalsFromText,
+  extractProposalsWithStatus,
+  hasProposalOutputProtocol,
+  type ParsedScoutProposal,
+  type ProposalExtractionResult,
+  type ProposalExtractionStatus,
+} from './proposalProtocol.js'
 
 export interface ScoutExecutionResult {
   scoutChatId: string
@@ -77,45 +72,8 @@ export interface RunScoutSubtaskInput {
   onScoutCleaned?: (chatId: string, cleaned?: boolean) => void
 }
 
-const VALID_SEVERITIES = new Set<ProposalSeverity>(['low', 'medium', 'high', 'critical'])
-const VALID_ENGINES = new Set<EngineName>(ENGINE_NAMES)
-const VALID_APPLY_ACTIONS = new Set<ProposalApplyAction>(PROPOSAL_APPLY_ACTIONS)
-const VALID_STAGING_DRAFT_KINDS = new Set<StagingDraftKind>(STAGING_DRAFT_KINDS)
 /** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
 export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
-const SEVERITY_RANK: Record<ProposalSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
-
-/** 按严重度与触发频次聚重排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
-export function selectTopRoiProposals(proposals: readonly ParsedScoutProposal[], maxCount = 3): ParsedScoutProposal[] {
-  const byFp = new Map<string, ParsedScoutProposal>()
-  for (const p of proposals) {
-    const fp = normalizeThreePartFingerprint(p.fingerprint, p.category, p.affectedFiles[0] ?? 'general')
-    const cur = byFp.get(fp)
-    if (cur === undefined) {
-      byFp.set(fp, { ...p, fingerprint: fp })
-    } else {
-      const refs = [...new Set([...(cur.evidenceRefs ?? []), ...(p.evidenceRefs ?? [])])].slice(0, 50)
-      byFp.set(fp, {
-        ...cur,
-        severity: SEVERITY_RANK[p.severity] > SEVERITY_RANK[cur.severity] ? p.severity : cur.severity,
-        occurrenceCount: (cur.occurrenceCount ?? 1) + (p.occurrenceCount ?? 1),
-        affectedFiles: [...new Set([...cur.affectedFiles, ...p.affectedFiles])].slice(0, 100),
-        ...(refs.length > 0 ? { evidenceRefs: refs } : {}),
-      })
-    }
-  }
-  return [...byFp.values()]
-    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1))
-    .slice(0, Math.max(0, Math.floor(maxCount)))
-}
-
-/** SessionReviewer 准入门禁：拦截机械单会话模板与空 affectedFiles 缺陷提案，聚重并限流 Top 3。 */
-export function filterActionableSessionReviewProposals(proposals: readonly ParsedScoutProposal[], maxCount = 3): ParsedScoutProposal[] {
-  return selectTopRoiProposals(
-    proposals.filter(p => !/^review:chat:/i.test(p.fingerprint.trim()) && (p.applyAction === 'append_memory' || p.affectedFiles.length > 0)),
-    maxCount,
-  )
-}
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
   const entry = CHAT_ENGINE_MODES[engine]
@@ -168,21 +126,6 @@ export function buildScoutPrompt(input: {
     })
     sections.push(`## 预检命令输出\n${fencedGateOut}`)
   }
-  if (gate.sessionReviewContext !== undefined && gate.sessionReviewContext.length > 0) {
-    const fencedTelemetry = fenceUntrustedContent(gate.sessionReviewContext, {
-      source: 'flow_output',
-      label: 'session_review_telemetry',
-      maxChars: 12_000,
-    })
-    sections.push(
-      `## SessionReviewer 增量高信号遥测与效果闭环\n${fencedTelemetry}`,
-      `## SessionReviewer 归因与输出约束\n` +
-        `1. 仅按以下四类归因：\`prompt_skill\` | \`dcp_memory\` | \`engine_adapter\` | \`ux_attention\`。\n` +
-        `2. 强制三段式去重指纹 \`<category>:<signalKind>:<targetKey>\`（严禁包含 chatId / seq / \`review:chat:*\`）。\n` +
-        `3. 分层出口：规则/协作偏好沉淀选 \`applyAction: "append_memory"\`；代码/Prompt 缺陷选 \`applyAction: "dispatch_task"\` 且必须定位精确 \`affectedFiles\` 与行号，严禁产出空 \`affectedFiles\` 的机械模板。\n` +
-        `4. 每条提案必须填写 \`evidenceRefs\`（引用上方 \`chat:...\` / \`host:...\` / \`cron:...\` / \`flow:...\`），每周期最多输出 Top 3 高 ROI 提案，宁缺毋滥。`,
-    )
-  }
   if (dismissed.length > 0) {
     const lines = dismissed
       .slice(-MAX_PROMPT_DISMISSED_FINGERPRINTS)
@@ -191,148 +134,13 @@ export function buildScoutPrompt(input: {
   }
 
   if (job.action.mode === 'proposal') {
-    sections.push(
-      `## 结构化输出格式（必须在回复末尾包含以下 fenced JSON 块）`,
-      '```json-proposals',
-      '[',
-      '  {',
-      '    "title": "简短清晰的问题与方案标题",',
-      '    "category": "bug | architecture | security | performance | test",',
-      '    "severity": "low | medium | high | critical",',
-      '    "fingerprint": "稳定去重指纹，例如 bug:auth-race:src/auth.ts",',
-      '    "summary": "1-2 句话核心摘要",',
-      '    "context": "完整的问题定位、代码路径、行号与根因分析（供后续执行 Agent 直接上手）",',
-      '    "proposedPlan": "分步骤的具体修改方案",',
-      '    "affectedFiles": ["relative/path/a.ts"],',
-      '    "verificationPlan": "如何通过单测/集成测试验证修复",',
-      `    "suggestedEngine": "${DEFAULT_ENGINE}"`,
-      '  }',
-      ']',
-      '```',
-    )
+    sections.push(buildProposalOutputProtocol(DEFAULT_ENGINE))
   } else if (job.action.mode === 'task') {
     sections.push(`## 输出要求\n请直接完成任务目标并给出精简清晰的执行摘要与验证结果。`)
   } else {
     sections.push(`## 输出要求\n请给出精简清晰的执行结论摘要，无需输出提案 JSON。`)
   }
   return sections.join('\n\n')
-}
-
-function normalizeProposalItem(raw: unknown): ParsedScoutProposal | null {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const obj = raw as Record<string, unknown>
-  const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '')
-  const title = str(obj.title)
-  const summary = str(obj.summary)
-  const context = str(obj.context) || summary
-  const proposedPlan = str(obj.proposedPlan) || summary
-  if (title.length === 0 || summary.length === 0) return null
-
-  const rawSeverity = str(obj.severity).toLowerCase() as ProposalSeverity
-  const severity: ProposalSeverity = VALID_SEVERITIES.has(rawSeverity) ? rawSeverity : 'medium'
-  const category = str(obj.category) || 'general'
-  const affectedFiles = Array.isArray(obj.affectedFiles)
-    ? obj.affectedFiles.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
-    : []
-  const fingerprint =
-    str(obj.fingerprint) ||
-    `${category}:${title.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').slice(0, 64)}:${affectedFiles[0] ?? 'repo'}`
-  const verificationPlan = str(obj.verificationPlan)
-  const rawEngine = str(obj.suggestedEngine) as EngineName
-  const rawAction = str(obj.applyAction) as ProposalApplyAction
-  const evidenceRefs = Array.isArray(obj.evidenceRefs)
-    ? obj.evidenceRefs
-        .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
-        .map(r => r.trim())
-        .slice(0, 50)
-    : []
-  const rawOcc =
-    typeof obj.occurrenceCount === 'number' && Number.isFinite(obj.occurrenceCount)
-      ? Math.max(1, Math.min(10_000, Math.floor(obj.occurrenceCount)))
-      : undefined
-  const stagingDrafts: FlowStagingDraft[] = []
-  if (Array.isArray(obj.stagingDrafts)) {
-    for (const [idx, rawDraft] of obj.stagingDrafts.slice(0, 20).entries()) {
-      if (rawDraft === null || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) continue
-      const d = rawDraft as Record<string, unknown>
-      const kind = str(d.kind) as StagingDraftKind
-      const targetRef = str(d.targetRef)
-      if (!VALID_STAGING_DRAFT_KINDS.has(kind) || targetRef.length === 0) continue
-      const body = str(d.body)
-      const labels = Array.isArray(d.labels)
-        ? d.labels.filter((l): l is string => typeof l === 'string' && l.trim().length > 0).map(l => l.trim()).slice(0, 20)
-        : []
-      const platform = str(d.platform) === 'gitlab' ? 'gitlab' : 'github'
-      stagingDrafts.push({
-        id: str(d.id) || `draft_${String(idx + 1)}`,
-        kind,
-        platform,
-        targetRef: targetRef.slice(0, 256),
-        ...(body.length > 0 ? { body: body.slice(0, 8_000) } : {}),
-        ...(labels.length > 0 ? { labels } : {}),
-        status: 'staged',
-      })
-    }
-  }
-
-  return {
-    title,
-    category,
-    severity,
-    fingerprint,
-    summary,
-    context,
-    proposedPlan,
-    affectedFiles,
-    ...(verificationPlan.length > 0 ? { verificationPlan } : {}),
-    ...(VALID_ENGINES.has(rawEngine) ? { suggestedEngine: rawEngine } : {}),
-    ...(rawOcc !== undefined ? { occurrenceCount: rawOcc } : {}),
-    ...(evidenceRefs.length > 0 ? { evidenceRefs } : {}),
-    ...(VALID_APPLY_ACTIONS.has(rawAction) ? { applyAction: rawAction } : {}),
-    ...(stagingDrafts.length > 0 ? { stagingDrafts } : {}),
-  }
-}
-
-/** 从调研 Subtask 的最后助手文本中解析结构化提案数组。 */
-export function extractProposalsFromText(text: string): ParsedScoutProposal[] {
-  const candidates: string[] = []
-  const taggedRegex = /```json-proposals\s*([\s\S]*?)```/gi
-  let match: RegExpExecArray | null = taggedRegex.exec(text)
-  while (match !== null) {
-    if (match[1]) candidates.push(match[1].trim())
-    match = taggedRegex.exec(text)
-  }
-  if (candidates.length === 0) {
-    const genericRegex = /```json\s*([\s\S]*?)```/gi
-    let m2: RegExpExecArray | null = genericRegex.exec(text)
-    while (m2 !== null) {
-      if (m2[1]) candidates.push(m2[1].trim())
-      m2 = genericRegex.exec(text)
-    }
-  }
-
-  for (let i = candidates.length - 1; i >= 0; i -= 1) {
-    try {
-      const parsed: unknown = JSON.parse(candidates[i]!)
-      const arr = Array.isArray(parsed)
-        ? parsed
-        : parsed !== null &&
-            typeof parsed === 'object' &&
-            Array.isArray((parsed as { proposals?: unknown }).proposals)
-          ? (parsed as { proposals: unknown[] }).proposals
-          : null
-      if (arr === null) continue
-      const out: ParsedScoutProposal[] = []
-      for (const item of arr) {
-        const norm = normalizeProposalItem(item)
-        if (norm !== null) out.push(norm)
-      }
-      return out.slice(0, 50)
-    } catch {
-      continue
-    }
-  }
-  return []
 }
 
 export async function detectBaseRef(
@@ -394,7 +202,7 @@ export interface WaitForTaskCompletionResult {
 
 /**
  * 轮询等待本地 Task/Chat 会话收敛（非 running 且无挂起审批/提问），并返回最终助手回复文本。
- * 供 `cron/scoutRunner` 与 `UnifiedFlowEngine` 的 `dispatch_task (awaitCompletion: true)` 共享复用。
+ * 供 `cron/scoutRunner` 与 `ScenarioFlowEngine` 的 `dispatch_task (awaitCompletion: true)` 共享复用。
  */
 export async function waitForTaskCompletion(input: {
   brokerRoot: string
@@ -616,17 +424,81 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
   }
 }
 
+const DYNAMIC_FP_NOISE_RE =
+  /(?<=^|[:/_\-\s])(?:seq[-_]?\d+(?:[-_]\d+)?|\d{4}-\d{2}-\d{2}(?:[tT]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?[zZ]?)?|\d{10,13}|\d+(?:x|times|次)|count[-_]?\d+)(?=$|[:/_\-\s])/gi
+
+function stripDynamicFingerprintNoise(raw: string): string {
+  return raw.replace(DYNAMIC_FP_NOISE_RE, ' ')
+}
+
+function slugifyFingerprintSegment(raw: string, allowPathChars = false): string {
+  const cleaned = raw.trim().toLowerCase()
+  const pattern = allowPathChars ? /[^a-z0-9\u4e00-\u9fa5._/-]+/g : /[^a-z0-9\u4e00-\u9fa5_-]+/g
+  return cleaned
+    .replace(pattern, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^[-_./]+|[-_./]+$/g, '')
+    .slice(0, 64)
+}
+
+/**
+ * 规范化提案稳定指纹为 `<category>:<signalKind>:<targetKey>`：
+ * 剥离动态 `seq`、时间戳与具体次数噪声，保证 `ProposalStore` 去重与永久忽略稳定生效。
+ */
+export function normalizeStableFingerprint(input: {
+  fingerprint?: string
+  category: string
+  title: string
+  affectedFiles?: readonly string[]
+}): string {
+  const catSlug = slugifyFingerprintSegment(stripDynamicFingerprintNoise(input.category)) || 'general'
+  const rawParts = stripDynamicFingerprintNoise(input.fingerprint ?? '')
+    .split(':')
+    .map((seg, idx) => slugifyFingerprintSegment(seg, idx >= 2))
+    .filter(seg => seg.length > 0)
+
+  if (rawParts.length >= 3) {
+    const categoryPart = rawParts[0]!
+    const signalPart = rawParts[1]!
+    const targetPart = rawParts.slice(2).join('-').slice(0, 64) || 'global'
+    return `${categoryPart}:${signalPart}:${targetPart}`
+  }
+
+  const fallbackTarget =
+    (input.affectedFiles?.[0] !== undefined
+      ? slugifyFingerprintSegment(stripDynamicFingerprintNoise(input.affectedFiles[0]), true)
+      : '') || 'global'
+
+  if (rawParts.length === 2) {
+    const first = rawParts[0]!
+    const second = rawParts[1]!
+    return first === catSlug
+      ? `${catSlug}:${second}:${fallbackTarget}`
+      : `${catSlug}:${first}:${second}`
+  }
+
+  const signalSlug =
+    rawParts[0] || slugifyFingerprintSegment(stripDynamicFingerprintNoise(input.title)) || 'signal'
+  return `${catSlug}:${signalSlug}:${fallbackTarget}`
+}
+
 export function toCreateProposalInput(
   job: CronJob,
   scoutChatId: string,
   parsed: ParsedScoutProposal,
 ): CreateProposalInput {
+  const fingerprint = normalizeStableFingerprint({
+    fingerprint: parsed.fingerprint,
+    category: parsed.category,
+    title: parsed.title,
+    affectedFiles: parsed.affectedFiles,
+  })
   return {
     scope: job.scope,
     title: parsed.title,
     category: parsed.category,
     severity: parsed.severity,
-    fingerprint: parsed.fingerprint,
+    fingerprint,
     summary: parsed.summary,
     context: parsed.context,
     proposedPlan: parsed.proposedPlan,

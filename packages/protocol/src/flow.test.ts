@@ -166,7 +166,6 @@ describe('Unified Flow protocol schemas', () => {
       gate: {
         requireGitChangesSinceLastRun: true,
         requireDirChangesSinceLastRun: true,
-        sessionReview: true,
       },
       action: { mode, engine: 'claude', promptTemplate: 'inspect' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 600_000 },
@@ -180,7 +179,6 @@ describe('Unified Flow protocol schemas', () => {
     expect(mapped.approvalPolicy?.mode).toBe(expectedApproval)
     expect(mapped.lastHeadSha).toBe('abc1234')
     expect(mapped.preflight?.requireDirChangesSinceLastRun).toBe(true)
-    expect(mapped.preflight?.sessionReview).toBe(true)
     const step = mapped.steps[0]!
     expect(step.kind).toBe('dispatch_task')
     if (step.kind === 'dispatch_task') {

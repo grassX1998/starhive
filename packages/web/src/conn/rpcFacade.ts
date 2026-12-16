@@ -332,6 +332,30 @@ export class UiRpcFacade {
   cancelTaskSetup(deviceId: string, opId: string): Promise<{ cancelled: boolean }> {
     return this.chatClient.cancelTaskSetup(deviceId, opId)
   }
+  setTaskIntent(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setIntent'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setIntent'>> {
+    return this.chatClient.setTaskIntent(deviceId, body)
+  }
+  setTaskRecyclePolicy(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.setRecyclePolicy'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.setRecyclePolicy'>> {
+    return this.chatClient.setTaskRecyclePolicy(deviceId, body)
+  }
+  promoteTaskWorkspace(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.promoteWorkspace'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.promoteWorkspace'>> {
+    return this.chatClient.promoteTaskWorkspace(deviceId, body)
+  }
+  reopenTask(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.reopen'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.reopen'>> {
+    return this.chatClient.reopenTask(deviceId, body)
+  }
   archiveTask(
     deviceId: string,
     chatId: string,
@@ -339,6 +363,8 @@ export class UiRpcFacade {
     options?: {
       archiveSubtasks?: boolean
       forceSubtasks?: boolean
+      archiveChildren?: boolean
+      forceChildren?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
     },

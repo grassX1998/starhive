@@ -53,8 +53,22 @@ export function inferBotKindFromId(botId: string): BotKind {
   return 'scenario'
 }
 
+/** 判定是否为无 Bot 归属的独立 Mission（或其阶段子任务）；此类任务不落入 `bot:starhive` / `bot:host:*` 兜底列表。 */
+export function isStandaloneMissionOrchestrator(
+  orchestrator: TaskOrchestratorRef | undefined,
+): boolean {
+  if (orchestrator === undefined) return false
+  const ownerBotId = orchestrator.botId?.trim() || undefined
+  if (ownerBotId !== undefined) return false
+  return (
+    (orchestrator.parentTaskId !== undefined && orchestrator.parentTaskId.trim().length > 0) ||
+    orchestrator.hostId.startsWith('mission:')
+  )
+}
+
 /**
  * 统一判定任务是否归属于指定 Bot（供后端 stateBoard/summary 聚合与前端左侧卡片、右侧「子任务」面板共用）：
+ * - 无 Bot 归属的独立 Mission 及其阶段子任务（`isStandaloneMissionOrchestrator`）：不归属任何 Bot，仅在任务队列与项目树展示；
  * - `scenario` Bot：严格仅匹配 `orchestrator.botId === filter.botId`；
  * - `starhive`（`bot:starhive`）：匹配自身、无 `botId` 的遗留/手动任务、`bot:host:*` 单机 Host 派发任务，
  *   以及原归属已归档（非活跃）Scenario Bot 的残留兜底任务；严格排除所有活跃 Scenario Bot 的任务；
@@ -65,6 +79,7 @@ export function isTaskOwnedByBot(
   orchestrator: TaskOrchestratorRef | undefined,
   filter: BotTaskOwnershipFilter,
 ): boolean {
+  if (isStandaloneMissionOrchestrator(orchestrator)) return false
   const ownerBotId = orchestrator?.botId?.trim() || undefined
   if (filter.botKind === 'starhive' || filter.botId === STARHIVE_BOT_ID) {
     if (ownerBotId === undefined || ownerBotId === STARHIVE_BOT_ID) return true
@@ -105,7 +120,7 @@ export function filterBotOwnedSubtasks(
   return { tasks, decisions, confirmations }
 }
 
-/** 按同一份已过滤的子任务切片统计左侧卡片徽标与状态摘要所需的 4 项任务计数。 */
+/** 按同一份已过滤的子任务切片统计左侧卡片徽标与状态摘要所需的 4 项任务计数（归属同切片 Mission 的阶段子任务不重复计入顶层任务数）。 */
 export function summarizeBotBoardCounts(slice: BotScopedSubtasks): BotBoardTaskCounts {
   const decisionChatIds = new Set(slice.decisions.map(d => d.chatId))
   const unconfirmedTasksCount = slice.confirmations.filter(
@@ -113,9 +128,18 @@ export function summarizeBotBoardCounts(slice: BotScopedSubtasks): BotBoardTaskC
       c.state === 'pending' &&
       !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
   ).length
+  const missionChatIds = new Set(
+    slice.tasks
+      .filter(t => t.taskKind === 'orchestrator' || t.missionProgress !== undefined)
+      .map(t => t.chatId),
+  )
+  const topLevelTasks = slice.tasks.filter(t => {
+    const parentId = t.orchestrator?.parentTaskId
+    return parentId === undefined || !missionChatIds.has(parentId)
+  })
   return {
-    activeTasksCount: slice.tasks.length,
-    runningTasksCount: countRunningHostAgentTasks(slice.tasks),
+    activeTasksCount: topLevelTasks.length,
+    runningTasksCount: countRunningHostAgentTasks(topLevelTasks),
     pendingDecisionsCount: slice.decisions.length,
     unconfirmedTasksCount,
   }

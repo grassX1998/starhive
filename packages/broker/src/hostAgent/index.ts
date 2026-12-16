@@ -38,7 +38,18 @@ export type {
 export { HostEventBus, formatEventBatchSummary } from './eventBus.js'
 export type { HostControlEvent, HostEventBatch, HostEventBusOptions } from './eventBus.js'
 export { HostLlmError, streamHostLlm } from './llmClient.js'
-export type { HostLlmFetch } from './llmClient.js'
+export type { HostLlmErrorOptions, HostLlmFetch } from './llmClient.js'
+export {
+  detectMissingControlToolsDegradation,
+  formatToolContractDiagnostic,
+  logSuspiciousZeroToolEventTurn,
+  logToolContractAnomaly,
+} from './toolContractGuard.js'
+export type {
+  MissingToolsDegradationInput,
+  MissingToolsDegradationMatch,
+  ToolContractDiagnostic,
+} from './toolContractGuard.js'
 export { runHostAgentLoop } from './loop.js'
 export type { RunHostAgentLoopOptions } from './loop.js'
 export { HostAgentManager } from './manager.js'

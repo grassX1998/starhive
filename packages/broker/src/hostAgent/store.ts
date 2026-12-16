@@ -29,6 +29,10 @@ import {
   safeSliceChars,
   sanitizeTranscriptDraft,
   parseHostCacheDiagnostics,
+  readTranscriptAroundSeqFromFile,
+  readTranscriptEntryBySeqFromFile,
+  readTranscriptRangeFromFile,
+  readTranscriptSinceSeqFromFile,
   readTranscriptTailPage,
   resolveAdaptiveSoftBudgetTokens,
   updateHostCacheDiagnostics,
@@ -339,8 +343,21 @@ export class HostAgentStore {
   }
 
   readTranscriptEntryBySeq(hostId: string, seq: number): HostAgentTranscriptEntry | null {
-    const all = this.readAllTranscript(hostId)
-    return all.find(item => item.seq === seq) ?? null
+    return readTranscriptEntryBySeqFromFile(this.transcriptPath(hostId), seq)
+  }
+
+  /** 尾部逆向读取 seq > afterSeq 的记录（用于跳过已被连续压缩段覆盖的历史原始行）。 */
+  readTranscriptSinceSeq(hostId: string, afterSeq: number): HostAgentTranscriptEntry[] {
+    return readTranscriptSinceSeqFromFile(this.transcriptPath(hostId), afterSeq).entries
+  }
+
+  /** 尾部逆向读取区间 [startSeq..endSeq] 的记录（供 read_history 与增量摘要使用）。 */
+  readTranscriptRange(
+    hostId: string,
+    startSeq: number,
+    endSeq: number,
+  ): HostAgentTranscriptEntry[] {
+    return readTranscriptRangeFromFile(this.transcriptPath(hostId), startSeq, endSeq)
   }
 
   readTranscriptPage(
@@ -350,31 +367,14 @@ export class HostAgentStore {
     const rawLimit = options.limit ?? 100
     const safeLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100
     const limit = Math.max(1, Math.min(safeLimit, 500))
-    if (options.aroundSeq === undefined && options.afterSeq === undefined) {
-      return readTranscriptTailPage(this.transcriptPath(hostId), limit, options.beforeSeq)
-    }
-    const all = this.readAllTranscript(hostId)
+    const file = this.transcriptPath(hostId)
     if (options.aroundSeq !== undefined) {
-      const targetIdx = all.findIndex(item => item.seq >= options.aroundSeq!)
-      if (targetIdx === -1) {
-        const tail = all.slice(-limit)
-        return { entries: tail, hasMore: all.length > tail.length }
-      }
-      const half = Math.floor(limit / 2)
-      const start = Math.max(0, targetIdx - half)
-      const end = Math.min(all.length, start + limit)
-      const adjustedStart = Math.max(0, end - limit)
-      return {
-        entries: all.slice(adjustedStart, end),
-        hasMore: adjustedStart > 0,
-      }
+      return readTranscriptAroundSeqFromFile(file, options.aroundSeq, limit)
     }
-    const filtered = all.filter(item => item.seq > options.afterSeq!)
-    const slice = filtered.slice(0, limit)
-    return {
-      entries: slice,
-      hasMore: filtered.length > slice.length,
+    if (options.afterSeq !== undefined) {
+      return readTranscriptSinceSeqFromFile(file, options.afterSeq, limit)
     }
+    return readTranscriptTailPage(file, limit, options.beforeSeq)
   }
 
   /** 只读扫描迁移前遗留的旧项目 Host Agent transcript，供 search_history 跨历史召回。 */

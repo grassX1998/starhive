@@ -10,6 +10,7 @@ import {
 import { writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { silentLogger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { HostAgentManager } from './manager.js'
 import { HostOwnerGuard } from './ownerGuard.js'
@@ -101,6 +102,7 @@ function createHarness(options: {
   const backend = createHostToolsBackend({
     brokerRoot: options.root,
     store,
+    memoryStore: new HierarchicalMemoryStore(options.root),
     proposals,
     confirmations,
     taskBridge,
@@ -111,7 +113,6 @@ function createHarness(options: {
     emit: () => {},
     approveProposal: vi.fn(),
     rejectProposal: vi.fn(),
-    configureMemory: vi.fn(async () => ''),
     ...(options.botContext !== undefined ? { botContext: options.botContext } : {}),
   })
   const scope: HostAgentScope = { kind: 'device' }
@@ -213,8 +214,9 @@ describe('resume_task_delivery MCP tool', () => {
     expect(denied.isError).toBe(true)
     expect(denied.text).toContain('防环保护')
 
-    // HostAgentManager event turn excludes resume_task_delivery from LLM toolset
+    // HostAgentManager event turn keeps tool schemas stable for Prompt Cache, while runtime gate rejects resume_task_delivery
     const eventTurnTools: string[][] = []
+    let step = 0
     const manager = new HostAgentManager({
       brokerRoot: root,
       getChat: () => makeFakeHostChat(),
@@ -225,6 +227,15 @@ describe('resume_task_delivery MCP tool', () => {
       eventCoalesceWindowMs: 10,
       streamImpl: async (_route, req) => {
         eventTurnTools.push(req.tools.map(t => t.name))
+        step += 1
+        if (step === 1) {
+          return {
+            text: '',
+            toolCalls: [{ callId: 'ev-resume', name: 'resume_task_delivery', input: { chatId: 't1' }, rawInputJson: '{"chatId":"t1"}' }],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 0, outputTokens: 0 },
+          }
+        }
         return { text: '收到', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0 } }
       },
       logger: silentLogger,
@@ -237,8 +248,12 @@ describe('resume_task_delivery MCP tool', () => {
       summary: '任务完成',
       at: new Date().toISOString(),
     })
-    await vi.waitFor(() => expect(eventTurnTools.length).toBeGreaterThanOrEqual(1), { timeout: 3000 })
-    expect(eventTurnTools[0]).not.toContain('resume_task_delivery')
+    await vi.waitFor(() => expect(eventTurnTools.length).toBeGreaterThanOrEqual(2), { timeout: 3000 })
+    expect(eventTurnTools[0]).toContain('resume_task_delivery')
+    const hist = manager.store.readAllTranscript('device:self')
+    const assistantEntry = hist.find(e => e.kind === 'assistant')
+    expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.isError).toBe(true)
+    expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.outputText).toContain('权限拒绝')
     await manager.drainAndStop({ timeoutMs: 2000, reason: 'broker_restarting' })
   })
 
@@ -363,5 +378,92 @@ describe('resume_task_delivery MCP tool', () => {
       reason: '远端人工确认恢复',
     })
     expect(onBoardMutated).toHaveBeenCalledWith('/workspace/demo')
+  })
+
+  it('passes deliveryOverride through create_task and approve_proposal and omits PR confirmation hint in cardGuidance', async () => {
+    const root = makeRoot()
+    const dispatched: Array<{ op: string; body: Record<string, unknown> }> = []
+    const chat = makeFakeHostChat()
+    const origDispatch = chat.dispatch.bind(chat)
+    chat.dispatch = vi.fn(async (op: string, body: Record<string, unknown>) => {
+      dispatched.push({ op, body })
+      return origDispatch(op as never, body as never)
+    }) as typeof chat.dispatch
+
+    const store = new HostAgentStore(root)
+    const proposals = new ProposalStore(root)
+    const confirmations = new TaskConfirmationStore(root)
+    const taskBridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => chat,
+      listManagedProjects: () => ['/workspace/demo'],
+      proposals,
+      confirmations,
+      countEnabledCrons: () => 0,
+      logger: silentLogger,
+    })
+    const approveProposalSpy = vi.fn(async () => ({
+      proposal: { id: 'prop-1' } as never,
+      taskChatId: 'chat-approved',
+    }))
+    const backend = createHostToolsBackend({
+      brokerRoot: root,
+      store,
+      memoryStore: new HierarchicalMemoryStore(root),
+      proposals,
+      confirmations,
+      taskBridge,
+      now: () => new Date('2026-12-14T10:30:00.000Z'),
+      listManagedProjects: () => ['/workspace/demo'],
+      getCronBridge: () => null,
+      emit: () => {},
+      approveProposal: approveProposalSpy,
+      rejectProposal: vi.fn(),
+    })
+    const scope: HostAgentScope = { kind: 'device' }
+    const tools = buildHostControlTools(scope, store, backend)
+    const createTool = tools.find(t => t.name === 'create_task')!
+    const approveTool = tools.find(t => t.name === 'approve_proposal')!
+    const ctx = {
+      hostId: DEVICE_HOST_ID,
+      scope,
+      origin: 'user' as const,
+      signal: new AbortController().signal,
+    }
+
+    const createRes = await createTool.execute(
+      {
+        projectPath: '/workspace/demo',
+        title: 'Test delivery override',
+        prompt: 'Implement feature X',
+        deliveryOverride: { mode: 'prompt', autoMerge: false, draft: true },
+      },
+      ctx,
+    )
+    expect(createRes.isError).toBeUndefined()
+    const taskCreateCall = dispatched.find(d => d.op === 'task.create')
+    expect(taskCreateCall?.body.deliveryOverride).toEqual({
+      mode: 'prompt',
+      autoMerge: false,
+      draft: true,
+    })
+    const initialInput = taskCreateCall?.body.initialInput as { text?: string } | undefined
+    expect(initialInput?.text).toContain('方案分支、需求范围或破坏性变更')
+    expect(initialInput?.text).not.toContain('提交/PR/合并策略')
+
+    const approveRes = await approveTool.execute(
+      {
+        proposalId: 'prop-1',
+        deliveryOverride: { mode: 'autopilot', autoMerge: true },
+      },
+      ctx,
+    )
+    expect(approveRes.isError).toBeUndefined()
+    expect(approveProposalSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        proposalId: 'prop-1',
+        deliveryOverride: { mode: 'autopilot', autoMerge: true },
+      }),
+    )
   })
 })

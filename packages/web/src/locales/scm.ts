@@ -67,20 +67,37 @@ export const PROJECT_SCM_UI = {
   setupCommandPlaceholder: '如：pnpm install --frozen-lockfile',
   ciMonitorLabel: '为关联此项目的 Task 自动监控远端 PR/MR 与 CI 状态',
   deliverySectionTitle: 'PR 交付自治策略与 CI 托管',
-  deliveryModeLabel: '自治档位',
+  deliveryInheritanceChain: '优先级：任务覆写 > 项目设置 > 节点默认 > 全局默认（全自动直交）',
+  deliveryModeLabel: '项目自治档位',
+  deliveryModeInherit: '继承默认',
   deliveryModeAutopilot: '全自动直交',
   deliveryModePrompt: '提交前确认',
   deliveryModeManual: '仅手动',
-  deliveryModeAutopilotDesc: '验证通过后直接提交、创建 PR 并按下方策略自动托管；命中高危路径时确定性降级为 Draft PR。',
-  deliveryModePromptDesc: '收尾前先通过提问卡确认提交、PR 与托管策略（默认）。',
+  deliveryModeAutopilotDesc: '验证通过后直接提交、创建 PR 并按下方策略自动托管（全局默认）；本地触发不因高危路径降级，仅外部不可信触发来源命中高危路径时降级为 Draft PR。',
+  deliveryModePromptDesc: '收尾前先通过提问卡确认提交、PR 与托管策略。',
   deliveryModeManualDesc: '仅完成本地开发与验证，不主动弹窗，由你手动触发提交与 PR。',
+  deliverySourceLabel: (source: 'task' | 'project' | 'node' | 'global') =>
+    source === 'task'
+      ? '任务覆写'
+      : source === 'project'
+        ? '项目设置'
+        : source === 'node'
+          ? '节点默认'
+          : '全局默认',
+  nodeDeliveryTitle: '节点级默认交付策略',
+  nodeDeliverySubtitle: '作用于当前节点下未单独覆盖的项目（持久化在节点本地 state 目录）',
+  nodeDeliveryInheritGlobal: '继承全局（全自动直交）',
+  nodeDeliverySaveBtn: '保存节点默认',
+  nodeDeliverySavingBtn: '保存中…',
+  nodeDeliverySavedToast: '已保存当前节点默认交付策略',
+  nodeDeliveryOpenBtn: '节点默认设置 ↗',
   deliveryAutoMergeLabel: '自动合并（CI 通过且无冲突时自动合并）',
   deliveryAutoFixCiLabel: '自动修复 CI（CI 失败时自动唤醒 Agent 修复）',
   deliveryAutoFixConflictLabel: '自动修复冲突（出现合并冲突时自动处理）',
-  deliveryHighRiskPathsLabel: '自定义高危路径（可选，每行一条 glob，命中时自动降级 Draft PR）',
+  deliveryHighRiskPathsLabel: '外部触发自定义高危路径（可选，每行一条 glob，仅外部来源命中时降级 Draft PR）',
   deliveryHighRiskPathsPlaceholder: 'packages/core/billing/**\ninfra/prod/**',
   deliveryBuiltinHighRiskHint: (count: number) =>
-    `内置高危路径保护始终生效（共 ${count} 条，覆盖 CI 工作流、auth/security、sudo、CODEOWNERS 等），命中将强制降级为 Draft PR 并禁用自动合并。`,
+    `内置高危路径保护仅对外部触发来源生效（共 ${count} 条，覆盖 CI 工作流、auth/security、sudo、CODEOWNERS 等），外部来源命中将强制降级为 Draft PR 并禁用自动合并；本地触发任务不受此限制。`,
   deliveryPromptLabel: 'Task 接近结束时自动弹窗询问是否提交、创建 PR 及开启托管',
   defaultMergeMethodLabel: '默认 PR 合并方式',
   mergeMethodSquash: 'Squash Merge（推荐）',

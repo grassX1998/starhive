@@ -3,23 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectKey } from './projects'
 import {
   ACTIVE_KEY,
-  MIGRATION_MARKER_KEY,
   PROJECT_HINTS_KEY,
   PersistenceError,
-  V1_DOCK_KEY,
-  V1_TABS_KEY,
   WORKSPACE_KEY_PREFIX,
   patchWorkspace,
   readActive,
-  readMigrationMarker,
   readProjectHints,
-  readV1Dock,
-  readV1Tabs,
   readWorkspace,
   readWorkspaces,
   workspaceStorageKey,
   writeActive,
-  writeMigrationMarker,
   writeProjectHints,
   writeWorkspace,
 } from './persistence'
@@ -176,12 +169,21 @@ describe('v2 现场：按项目分键', () => {
 })
 
 describe('本窗口 active', () => {
-  it('项目与游离会话两种选中都可读写，坏数据回落到 null', () => {
+  it('项目、Bot 与游离会话选中都可读写，隐藏工作区与坏数据回落到 null', () => {
+    writeActive({ type: 'bot', botId: 'bot:starhive' })
+    expect(readActive()).toEqual({ type: 'bot', botId: 'bot:starhive' })
+
     writeActive({ type: 'project', key: KEY_A })
     expect(readActive()).toEqual({ type: 'project', key: KEY_A })
 
     writeActive({ type: 'loose', deviceId: 'd-1', session: 'loose-1' })
     expect(readActive()).toEqual({ type: 'loose', deviceId: 'd-1', session: 'loose-1' })
+
+    writeActive({
+      type: 'project',
+      key: projectKey('d-1', '/home/user/.local/share/starhive-broker2/state/device-workspace'),
+    })
+    expect(readActive()).toBeNull()
 
     window.sessionStorage.setItem(ACTIVE_KEY, JSON.stringify({ type: 'project', key: '' }))
     expect(readActive()).toBeNull()
@@ -200,23 +202,5 @@ describe('项目提示与迁移标记', () => {
 
     writeProjectHints(['d-1\u0000/a', 'd-1\u0000/a', 'd-1\u0000/b'])
     expect(readProjectHints()).toEqual(['d-1\u0000/a', 'd-1\u0000/b'])
-  })
-
-  it('迁移完成标记写本窗口 sessionStorage', () => {
-    expect(readMigrationMarker()).toBe(false)
-    writeMigrationMarker()
-    expect(readMigrationMarker()).toBe(true)
-    expect(window.sessionStorage.getItem(MIGRATION_MARKER_KEY)).toBe('1')
-  })
-
-  it('v1 旧键只读保留，v2 写入不会删除它们', () => {
-    window.sessionStorage.setItem(V1_TABS_KEY, JSON.stringify([]))
-    window.localStorage.setItem(V1_DOCK_KEY, JSON.stringify({ tab: { open: true, width: 360 } }))
-    writeWorkspace(KEY_A, workspace())
-
-    expect(readV1Tabs()).toEqual([])
-    expect(readV1Dock()).toEqual({ tab: { open: true, width: 360 } })
-    expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
-    expect(window.localStorage.getItem(V1_DOCK_KEY)).not.toBeNull()
   })
 })

@@ -5,12 +5,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { HostAgentStateBoard } from '@starhive/protocol'
 
-import { collectSessionTelemetry } from '../sessionReview/collector.js'
-import { BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
+import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
+import { buildPrunedLlmMessages } from './contextPruner.js'
 import { buildDeviceHostSummary } from './managerHelpers.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import {
+  computeContiguousCompressedEndSeq,
   isZeroCacheDegraded,
   readTranscriptTailPage,
   updateHostCacheDiagnostics,
@@ -104,9 +105,9 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     })
     expect(scenarioPrefix).toContain('你是 Starhive Scenario Bot「运维助手」(bot-ops)')
-    expect(scenarioPrefix).toContain('## Bot 长期记忆 (memory.md)')
+    expect(scenarioPrefix).toContain('## Bot 专属记忆索引 (bot)')
     expect(scenarioPrefix).not.toContain('单机 Host Agent')
-    expect(scenarioPrefix).not.toContain('设备全局长期记忆')
+    expect(scenarioPrefix).not.toContain('全局长期记忆索引')
 
     const metaPrefix = buildLayer0SystemPrefix({
       scope,
@@ -120,7 +121,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     })
     expect(metaPrefix).toContain('你是 Starhive 创世总控 Meta-Bot「Starhive」(bot-starhive)')
-    expect(metaPrefix).toContain('## Meta-Bot 全局长期记忆 (memory.md)')
+    expect(metaPrefix).toContain('## Meta-Bot 专属记忆索引 (bot)')
     expect(metaPrefix).not.toContain('单机 Host Agent')
   })
 
@@ -139,7 +140,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(prefix).toContain('控制面仅直接处理意图澄清、状态汇总与决策调度')
   })
 
-  it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and surfaces route hint in SessionReview', () => {
+  it('records sanitized zero-cache diagnostics when inputTokens crosses threshold with cacheReadTokens=0 and emits status alert', () => {
     let diag = updateHostCacheDiagnostics(null, {
       inputTokens: 8_000,
       cacheReadTokens: 0,
@@ -177,47 +178,10 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(recovered.consecutiveZeroCacheTurns).toBe(0)
     expect(recovered.zeroCacheAlertCount).toBe(1)
 
-    // 端到端验证：落盘 cache-diagnostics.json 后，SessionReview 采集中携带脱敏计数并提示排查路由缓存透传
-    const root = makeRoot()
-    const store = new HostAgentStore(root)
-    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-11T00:00:00.000Z')
-    for (let i = 1; i <= 3; i += 1) {
-      const at = `2026-12-11T00:0${i}:00.000Z`
-      store.appendTranscriptEntry(meta, {
-        at,
-        kind: 'assistant',
-        text: `第 ${i} 轮答复`,
-        origin: 'user',
-        usage: { inputTokens: 8_000, outputTokens: 200, cacheReadTokens: 0 },
-      })
-      store.recordCacheUsage(DEVICE_HOST_ID, {
-        inputTokens: 8_000,
-        cacheReadTokens: 0,
-        routeProtocol: 'anthropic-messages',
-        at,
-      })
-    }
-
-    const batch = collectSessionTelemetry({
-      brokerRoot: root,
-      now: new Date('2026-12-11T01:00:00.000Z'),
-      idleThresholdMs: 5 * 60_000,
-    })
-    const hostEval = batch.highSignal.find(item => item.digest.sourceKind === 'host_transcript')
-    expect(hostEval).toBeDefined()
-    const zeroCacheSig = hostEval!.gate.signals.find(s => s.kind === 'zero_cache_hit')
-    expect(zeroCacheSig?.detail).toContain('排查 LLM 路由/代理是否正确透传 Prompt Cache')
-    expect(
-      hostEval!.digest.snippets.some(s =>
-        s.includes('cache_diag:zero_cache_alerts=1,streak_turns=3,streak_input=24000,protocol=anthropic-messages'),
-      ),
-    ).toBe(true)
-
-    // 验证 recordHostCacheUsageAndAlert 达到阈值时向 brokerDiagBuffer 与状态栏写入明确诊断事件
+    // 验证 recordHostCacheUsageAndAlert 达到阈值时持久化 cache-diagnostics.json 并写入状态栏诊断事件
     const alertRoot = makeRoot()
     const alertStore = new HostAgentStore(alertRoot)
     const alertMeta = alertStore.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T02:00:00.000Z')
-    const diagBuffer = new BrokerDiagRingBuffer()
     const emitted: Array<{ type: string }> = []
     for (let i = 1; i <= 3; i += 1) {
       const res = recordHostCacheUsageAndAlert({
@@ -229,13 +193,10 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
         routeProtocol: 'anthropic-messages',
         at: `2026-12-11T02:0${i}:00.000Z`,
         emit: (_id, _sc, ev) => emitted.push(ev),
-        diagBuffer,
       })
       expect(res.alerted).toBe(i === 3)
     }
-    const diagDrain = diagBuffer.drainSince(0)
-    expect(diagDrain.counts.zero_cache_alert).toBe(1)
-    expect(diagDrain.byCode['zero_cache_alert:host_zero_cache_anthropic']).toBe(1)
+    expect(alertStore.readCacheDiagnostics(DEVICE_HOST_ID)?.zeroCacheAlertCount).toBe(1)
     const alertEntries = alertStore
       .readAllTranscript(DEVICE_HOST_ID)
       .filter(e => e.kind === 'system_event' && e.source === 'host.zero_cache_alert')
@@ -329,5 +290,163 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       entries: all.slice(0, 5),
       hasMore: false,
     })
+  })
+
+  it('performs fast reverse-chunked incremental reads on large transcript.jsonl identically to full scans and dedupes get_task_detail delivery', () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T05:00:00.000Z')
+    const transcriptFile = join(store.dirFor(DEVICE_HOST_ID), 'transcript.jsonl')
+    const totalEntries = 600
+    const lines: string[] = []
+    const payloadPad = '大型历史对话内容块🚀'.repeat(160)
+    for (let seq = 1; seq <= totalEntries; seq += 1) {
+      lines.push(
+        JSON.stringify(
+          seq % 2 === 1
+            ? { seq, at: '2026-12-11T05:00:00.000Z', kind: 'user', text: `U#${seq} ${payloadPad}` }
+            : { seq, at: '2026-12-11T05:00:01.000Z', kind: 'assistant', text: `A#${seq} ${payloadPad}`, origin: 'user' },
+        ),
+      )
+    }
+    appendFileSync(transcriptFile, `${lines.join('\n')}\n`, 'utf8')
+
+    // 1. 尾部增量读取（按 seq 查单条、sinceSeq、range、aroundSeq、afterSeq）与全量语义完全一致且极速
+    const t0 = performance.now()
+    const single = store.readTranscriptEntryBySeq(DEVICE_HOST_ID, 595)
+    const since590 = store.readTranscriptSinceSeq(DEVICE_HOST_ID, 590)
+    const range585to592 = store.readTranscriptRange(DEVICE_HOST_ID, 585, 592)
+    const around590 = store.readTranscriptPage(DEVICE_HOST_ID, { aroundSeq: 590, limit: 6 })
+    const after595 = store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: 595, limit: 3 })
+    const elapsedMs = performance.now() - t0
+
+    expect(single?.seq).toBe(595)
+    expect(store.readTranscriptEntryBySeq(DEVICE_HOST_ID, 9999)).toBeNull()
+    expect(since590.map(e => e.seq)).toEqual([591, 592, 593, 594, 595, 596, 597, 598, 599, 600])
+    expect(range585to592.map(e => e.seq)).toEqual([585, 586, 587, 588, 589, 590, 591, 592])
+    expect(around590.entries.map(e => e.seq)).toEqual([587, 588, 589, 590, 591, 592])
+    expect(around590.hasMore).toBe(true)
+    expect(after595.entries.map(e => e.seq)).toEqual([596, 597, 598])
+    expect(after595.hasMore).toBe(true)
+    expect(elapsedMs).toBeLessThan(250)
+
+    // 2. 跳过连续已压缩前缀后，buildPrunedLlmMessages 与传入全量 transcript 产出的 messages 字节级完全一致
+    const spans = [
+      { startSeq: 1, endSeq: 300, summary: '阶段一总结', createdAt: '2026-12-11T05:10:00.000Z' },
+      { startSeq: 301, endSeq: 590, summary: '阶段二总结', createdAt: '2026-12-11T05:20:00.000Z' },
+    ]
+    const skipSeq = computeContiguousCompressedEndSeq(spans)
+    expect(skipSeq).toBe(590)
+    const prunedIncremental = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: since590,
+      compressions: spans,
+      liveTailMessage: '最新请求',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const prunedFull = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: store.readAllTranscript(DEVICE_HOST_ID),
+      compressions: spans,
+      liveTailMessage: '最新请求',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(JSON.stringify(prunedIncremental.messages)).toBe(JSON.stringify(prunedFull.messages))
+
+    // 3. get_task_detail 载荷去重 remoteStatus.delivery 与顶层 delivery
+    const rawDetail = {
+      chatId: 't-detail',
+      remoteStatus: { pr: { number: 42 }, delivery: { phase: 'watching' } },
+      delivery: { phase: 'watching' },
+    }
+    const deduped = dedupeTaskDetailDelivery(rawDetail)
+    expect((deduped.remoteStatus as Record<string, unknown>).delivery).toBeUndefined()
+    expect(deduped.delivery).toEqual({ phase: 'watching' })
+  })
+
+  it('renders taskIntent/deliveryMode labels and closed PR recycle label without local-merge misguidance', () => {
+    const board = makeBoard()
+    board.activeTasks = [
+      {
+        chatId: 't-ops',
+        title: '检查节点磁盘',
+        engine: 'claude',
+        projectPath: '/state/device-workspace',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-local',
+        taskIntent: 'ops',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:00:00.000Z',
+      },
+      {
+        chatId: 't-explore',
+        title: '调研调度架构',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-local',
+        taskIntent: 'explore',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:01:00.000Z',
+      },
+      {
+        chatId: 't-plan',
+        title: '设计回收方案',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/plan',
+        vcsKind: 'git-local',
+        taskIntent: 'plan',
+        deliveryMode: 'none',
+        updatedAt: '2026-12-15T00:02:00.000Z',
+      },
+      {
+        chatId: 't-local',
+        title: '本地功能实现',
+        engine: 'claude',
+        projectPath: '/workspace/local-app',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/local',
+        vcsKind: 'git-local',
+        taskIntent: 'execute',
+        deliveryMode: 'local-merge',
+        updatedAt: '2026-12-15T00:03:00.000Z',
+      },
+      {
+        chatId: 't-closed-pr',
+        title: '已关闭PR任务',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'worktree',
+        branch: 'task/closed',
+        vcsKind: 'git-remote',
+        taskIntent: 'execute',
+        deliveryMode: 'pr',
+        prNumber: 42,
+        prState: 'closed',
+        updatedAt: '2026-12-15T00:04:00.000Z',
+      },
+    ]
+
+    const text = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const lines = text.split('\n')
+    const lineOf = (id: string) => lines.find(l => l.includes(id)) ?? ''
+
+    expect(lineOf('t-ops')).toContain('| 设备运维')
+    expect(lineOf('t-ops')).not.toContain('待本地合并')
+    expect(lineOf('t-explore')).toContain('| 只读调研')
+    expect(lineOf('t-explore')).not.toContain('待本地合并')
+    expect(lineOf('t-plan')).toContain('| 方案设计')
+    expect(lineOf('t-plan')).not.toContain('待本地合并')
+    expect(lineOf('t-local')).toContain('| 本地Git(待本地合并)')
+    expect(lineOf('t-closed-pr')).toContain('PR已关闭(待确认回收)')
   })
 })

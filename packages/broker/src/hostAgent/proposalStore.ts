@@ -12,10 +12,11 @@ import {
   type ProposalApplyAction,
   type ProposalSeverity,
   type ProposalStatus,
+  type ScenarioFlowUpsertInput,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import { normalizeThreePartFingerprint } from '../sessionReview/digestStore.js'
 import {
   DEVICE_HOST_ID,
   hostDirNameForId,
@@ -52,11 +53,12 @@ export interface CreateProposalInput {
   sourceScoutChatId?: string
   occurrenceCount?: number
   evidenceRefs?: string[]
-  /** 可选证据关联的项目路径列表，供 device 作用域自动收敛为 project 作用域。 */
-  evidenceProjectPaths?: string[]
   applyAction?: ProposalApplyAction
+  draftFlow?: ScenarioFlowUpsertInput
+  targetBotId?: string
   trustTier?: FlowTrustTier
   taintSources?: string[]
+  triggerOrigin?: TaskTriggerOrigin
   stagingDrafts?: FlowStagingDraft[]
 }
 
@@ -76,24 +78,6 @@ function mergeEvidenceRefs(
     }
   }
   return merged.length > 0 ? merged : undefined
-}
-
-function mergeAffectedFiles(
-  existing: readonly string[] | undefined,
-  incoming: readonly string[] | undefined,
-): string[] {
-  const merged: string[] = []
-  const seen = new Set<string>()
-  for (const list of [existing ?? [], incoming ?? []]) {
-    for (const raw of list) {
-      const cleaned = safeSliceChars(raw.trim(), 512)
-      if (cleaned.length === 0 || seen.has(cleaned)) continue
-      seen.add(cleaned)
-      merged.push(cleaned)
-      if (merged.length >= 100) return merged
-    }
-  }
-  return merged
 }
 
 function normalizeScope(scope: HostAgentScope): HostAgentScope {
@@ -120,55 +104,9 @@ function matchesHostFilter(proposal: HostProposal, filterHostId?: string): boole
  */
 export class ProposalStore {
   readonly baseDir: string
-  private readonly brokerRoot: string
 
   constructor(brokerRoot: string, baseDirOverride?: string) {
-    this.brokerRoot = brokerRoot
     this.baseDir = baseDirOverride ?? join(brokerRoot, 'state', 'proposals')
-  }
-
-  private resolveChatProjectPath(chatId: string): string | null {
-    if (!/^[A-Za-z0-9._-]+$/.test(chatId)) return null
-    const metaFile = join(this.brokerRoot, 'state', 'chats', chatId, 'meta.json')
-    if (!existsSync(metaFile)) return null
-    try {
-      const parsed = JSON.parse(readFileSync(metaFile, 'utf8')) as { projectPath?: unknown }
-      if (typeof parsed.projectPath === 'string' && parsed.projectPath.trim().length > 0) {
-        return normalizeProjectPath(parsed.projectPath)
-      }
-    } catch {
-      // ignore unreadable chat meta
-    }
-    return null
-  }
-
-  /** 若输入为 device 作用域但全部证据均归属同一项目，自动收敛为 project 作用域。 */
-  private resolveConvergedScope(
-    scope: HostAgentScope,
-    evidenceRefs?: readonly string[],
-    evidenceProjectPaths?: readonly string[],
-  ): HostAgentScope {
-    if (scope.kind === 'project') return normalizeScope(scope)
-    const projects = new Set<string>()
-    for (const raw of evidenceProjectPaths ?? []) {
-      if (raw.trim().length > 0) projects.add(normalizeProjectPath(raw))
-    }
-    let hasNonProjectRef = false
-    for (const ref of evidenceRefs ?? []) {
-      const trimmed = ref.trim()
-      if (trimmed.startsWith('chat:')) {
-        const chatId = trimmed.slice('chat:'.length).trim()
-        const resolved = this.resolveChatProjectPath(chatId)
-        if (resolved !== null) projects.add(resolved)
-        else hasNonProjectRef = true
-      } else if (trimmed.startsWith('host:') || trimmed.startsWith('diag:')) {
-        hasNonProjectRef = true
-      }
-    }
-    if (!hasNonProjectRef && projects.size === 1) {
-      return { kind: 'project', projectPath: [...projects][0]! }
-    }
-    return { kind: 'device' }
   }
 
   private unifiedDir(): string {
@@ -200,7 +138,16 @@ export class ProposalStore {
     const out: HostProposal[] = []
     for (const item of raw) {
       const parsed = hostProposalSchema.safeParse(item)
-      if (parsed.success) out.push(parsed.data)
+      if (!parsed.success) continue
+      // 安全忽略存量已失效的 session-review:* / review:* 脏 pending 提案（旧 append_memory 已由 Schema 过滤）
+      if (
+        parsed.data.status === 'pending' &&
+        (parsed.data.fingerprint.startsWith('session-review:') ||
+          parsed.data.fingerprint.startsWith('review:'))
+      ) {
+        continue
+      }
+      out.push(parsed.data)
     }
     return out
   }
@@ -276,31 +223,17 @@ export class ProposalStore {
     input: CreateProposalInput,
     nowIso: string,
   ): { proposal: HostProposal; created: boolean } | null {
-    const normScope = this.resolveConvergedScope(
-      input.scope,
-      input.evidenceRefs,
-      input.evidenceProjectPaths,
-    )
+    const normScope = normalizeScope(input.scope)
     const scopeKey = hostIdForScope(normScope)
-    const canonicalFp = normalizeThreePartFingerprint(
-      input.fingerprint,
-      input.category,
-      input.affectedFiles[0] ?? 'general',
-    )
-    const normFp = canonicalFp.trim().toLowerCase()
+    const normFp = input.fingerprint.trim().toLowerCase()
     if (this.isDismissed(scopeKey, normFp)) return null
 
     const all = this.readAllRaw()
     const dupIdx = all.findIndex(
       item =>
-        (hostIdForScope(item.scope) === scopeKey ||
-          (normScope.kind === 'project' && item.scope.kind === 'device')) &&
+        hostIdForScope(item.scope) === scopeKey &&
         (item.status === 'pending' || item.status === 'approved') &&
-        normalizeThreePartFingerprint(
-          item.fingerprint,
-          item.category,
-          item.affectedFiles[0] ?? 'general',
-        ) === normFp,
+        item.fingerprint.trim().toLowerCase() === normFp,
     )
     if (dupIdx !== -1) {
       const existing = all[dupIdx]!
@@ -308,17 +241,9 @@ export class ProposalStore {
       const inc = Math.max(1, Math.floor(input.occurrenceCount ?? 1))
       const nextCount = Math.min(10_000, (existing.occurrenceCount ?? 1) + inc)
       const mergedRefs = mergeEvidenceRefs(existing.evidenceRefs, input.evidenceRefs)
-      const mergedFiles = mergeAffectedFiles(existing.affectedFiles, input.affectedFiles)
-      const convergedScope =
-        existing.scope.kind === 'project'
-          ? existing.scope
-          : this.resolveConvergedScope(normScope, mergedRefs, input.evidenceProjectPaths)
       const updated = hostProposalSchema.parse({
         ...existing,
-        scope: convergedScope,
-        fingerprint: canonicalFp,
         occurrenceCount: nextCount,
-        affectedFiles: mergedFiles,
         ...(mergedRefs !== undefined ? { evidenceRefs: mergedRefs } : {}),
         updatedAt: nowIso,
       })
@@ -337,7 +262,7 @@ export class ProposalStore {
       title: safeSliceChars(input.title.trim(), 200),
       category: safeSliceChars(input.category.trim(), 64) || 'general',
       severity: input.severity,
-      fingerprint: safeSliceChars(canonicalFp, 256),
+      fingerprint: safeSliceChars(input.fingerprint.trim(), 256),
       summary: safeSliceChars(input.summary.trim(), 2000),
       context: safeSliceChars(input.context.trim(), 16_000),
       proposedPlan: safeSliceChars(input.proposedPlan.trim(), 16_000),
@@ -351,10 +276,13 @@ export class ProposalStore {
       occurrenceCount: initialCount,
       ...(initialRefs !== undefined ? { evidenceRefs: initialRefs } : {}),
       ...(input.applyAction !== undefined ? { applyAction: input.applyAction } : {}),
+      ...(input.draftFlow !== undefined ? { draftFlow: input.draftFlow } : {}),
+      ...(input.targetBotId !== undefined ? { targetBotId: input.targetBotId } : {}),
       ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0
         ? { taintSources: input.taintSources.slice(0, 50) }
         : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0
         ? { stagingDrafts: input.stagingDrafts.slice(0, 20) }
         : {}),
@@ -449,7 +377,7 @@ export class ProposalStore {
     return updated
   }
 
-  /** 将已预占的 append_memory 提案标记为已采纳生效，记录 adoptedAt 供下周期效果闭环对比。 */
+  /** 将已预占的 upsert_flow / staging draft 提案标记为已采纳生效。 */
   markAdopted(
     filterHostId: string,
     proposalId: string,
@@ -471,6 +399,28 @@ export class ProposalStore {
         : {}),
       updatedAt: nowIso,
     }
+    all[idx] = updated
+    this.writeAllRaw(all)
+    return updated
+  }
+
+  /** 更新提案关联的 Staging Draft 状态（例如人工确认外发后标记 `approved_sent`）。 */
+  updateStagingDrafts(
+    filterHostId: string,
+    proposalId: string,
+    stagingDrafts: readonly FlowStagingDraft[],
+    nowIso: string,
+  ): HostProposal | null {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
+    if (idx === -1) return null
+    const updated = hostProposalSchema.parse({
+      ...all[idx]!,
+      stagingDrafts: stagingDrafts.slice(0, 20),
+      updatedAt: nowIso,
+    })
     all[idx] = updated
     this.writeAllRaw(all)
     return updated

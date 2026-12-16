@@ -2,35 +2,22 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 
 import {
-  isTargetAllowedForBot,
-  isTargetInBotScope,
-  type BotDefinition,
-  type BotTagsRecord,
-  type EngineName,
-  type FlowRemoteCheckResponse,
-  type FlowSeverity,
-  type FlowStep,
-  type FlowStepResult,
-  type HostProposal,
-  type ScenarioFlow,
+  isTargetAllowedForBot, isTargetInBotScope,
+  type BotDefinition, type BotTagsRecord, type EngineName, type FlowRemoteCheckResponse,
+  type FlowSeverity, type FlowStep, type FlowStepResult, type ScenarioFlow,
+  type TaskIntent, type TaskRecyclePolicy, type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
 import {
-  buildSanitizedGateEnv,
-  resolveGitBaseline as defaultResolveGitBaseline,
-  runSanitizedShellCheck,
+  buildSanitizedGateEnv, resolveGitBaseline as defaultResolveGitBaseline, runSanitizedShellCheck,
 } from '../cron/gateRunner.js'
-import { extractProposalsFromText, type ParsedScoutProposal } from '../cron/scoutRunner.js'
 import {
-  clusterHighSignalDigests,
-  collectSessionTelemetry,
-  evaluateAdoptedProposalEffects,
-  formatClusteredSessionReviewContext,
-} from '../sessionReview/collector.js'
+  buildProposalOutputProtocol, extractProposalsWithStatus, hasProposalOutputProtocol, type ParsedScoutProposal,
+} from '../cron/proposalProtocol.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { enforceFlowStepGuard } from './actionGuard.js'
-import { computeFlowFingerprint } from './attentionGate.js'
+import { computeFlowFingerprint, type FlowProposalParseFailure } from './attentionGate.js'
 import type { FlowTrustContext } from './trustGuard.js'
 
 export interface FlowDispatchTaskInput {
@@ -43,6 +30,11 @@ export interface FlowDispatchTaskInput {
   model?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
   flowRunId?: string
+  triggerOrigin?: TaskTriggerOrigin
+  autoRecycleWorktree?: boolean
+  cronActionMode?: 'proposal' | 'report_only' | 'task'
+  taskIntent?: TaskIntent
+  recyclePolicy?: TaskRecyclePolicy
 }
 
 export interface FlowSynthesizeResult {
@@ -99,16 +91,15 @@ export interface FlowStepRunnerDeps {
     outputSchema: 'report' | 'proposals' | 'decision_request'
     stepResults: readonly FlowStepResult[]
   }) => Promise<FlowSynthesizeResult>
-  brokerRoot?: string
-  getAdoptedProposals?: (botId: string) => readonly HostProposal[]
   now: () => number
 }
 
 export function interpolateFlowTemplate(
   template: string,
   prevById: ReadonlyMap<string, FlowStepResult>,
+  triggerContext?: FlowTrustContext,
 ): string {
-  return template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
+  let out = template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
     const found = prevById.get(stepId)
     if (found === undefined) return `(missing step ${stepId})`
     return fenceUntrustedContent(found.summary, {
@@ -117,6 +108,28 @@ export function interpolateFlowTemplate(
       maxChars: 4000,
     })
   })
+  const payload = triggerContext?.triggerPayload
+  if (payload !== undefined) {
+    let embeddedFenced = false
+    out = out.replace(
+      /\{\{\s*trigger\.(fencedText|issue|issueNumber|ownerRepo|issueUrl|eventKind)\s*\}\}/g,
+      (_m, key: string) => {
+        if (key === 'fencedText' || key === 'issue') {
+          embeddedFenced = true
+          return payload.fencedText
+        }
+        if (key === 'issueNumber') return `#${String(payload.issueNumber)}`
+        if (key === 'ownerRepo') return payload.ownerRepo
+        if (key === 'issueUrl') return payload.issueUrl ?? ''
+        if (key === 'eventKind') return payload.eventKind ?? ''
+        return ''
+      },
+    )
+    if (!embeddedFenced && payload.fencedText.length > 0) {
+      out = `${out}\n\n${payload.fencedText}`
+    }
+  }
+  return out
 }
 
 export function defaultSynthesizeFlow(
@@ -222,31 +235,9 @@ export async function runFlowPreflight(
   bot: BotDefinition,
   flow: ScenarioFlow,
   signal: AbortSignal,
-): Promise<{ pass: boolean; reason: string; headSha?: string; sessionReviewContext?: string }> {
+): Promise<{ pass: boolean; reason: string; headSha?: string }> {
   const preflight = flow.preflight
   if (preflight === undefined) return { pass: true, reason: '无预检配置' }
-
-  let sessionReviewContext: string | undefined
-  let sessionReviewReason: string | undefined
-  if (preflight.sessionReview === true && deps.brokerRoot !== undefined) {
-    const collected = collectSessionTelemetry({
-      brokerRoot: deps.brokerRoot,
-      now: new Date(deps.now()),
-    })
-    if (collected.highSignal.length === 0) {
-      return {
-        pass: false,
-        reason: `SessionReviewer 增量扫描 ${collected.scannedDigests.length} 条摘要，未命中高信号异常，零 Token 跳过`,
-      }
-    }
-    const clusters = clusterHighSignalDigests(collected.highSignal)
-    const effects = evaluateAdoptedProposalEffects(
-      deps.getAdoptedProposals?.(bot.id) ?? [],
-      collected.watermark.signalHistory,
-    )
-    sessionReviewContext = formatClusteredSessionReviewContext(clusters, effects)
-    sessionReviewReason = `SessionReviewer 聚类命中 ${clusters.length} 簇高信号（${collected.highSignal.length}/${collected.scannedDigests.length}）`
-  }
 
   let headSha: string | undefined
   if (
@@ -289,11 +280,8 @@ export async function runFlowPreflight(
   if (preflight.command === undefined) {
     return {
       pass: true,
-      reason:
-        sessionReviewReason ??
-        (headSha !== undefined ? `检测到代码/目录变更（${headSha.slice(0, 12)}）` : '预检通过'),
+      reason: headSha !== undefined ? `检测到代码/目录变更（${headSha.slice(0, 12)}）` : '预检通过',
       ...(headSha !== undefined ? { headSha } : {}),
-      ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
     }
   }
   const triggerOn = preflight.commandTriggerOn ?? 'non_zero'
@@ -331,12 +319,9 @@ export async function runFlowPreflight(
   return {
     pass,
     reason: pass
-      ? sessionReviewReason !== undefined
-        ? `${sessionReviewReason}；预检命中（${details.join(', ')}）`
-        : `预检命中（${details.join(', ')}）`
+      ? `预检命中（${details.join(', ')}）`
       : `预检未命中信号，零 Token 跳过（${details.join(', ')}）`,
     ...(headSha !== undefined ? { headSha } : {}),
-    ...(sessionReviewContext !== undefined ? { sessionReviewContext } : {}),
   }
 }
 
@@ -350,10 +335,12 @@ export async function runFlowStep(
   allPrev: readonly FlowStepResult[],
   signal: AbortSignal,
   triggerContext?: FlowTrustContext,
+  triggerOrigin?: TaskTriggerOrigin,
 ): Promise<{
   result: FlowStepResult
   synth?: FlowSynthesizeResult
   proposals?: FlowStepProposal[]
+  proposalParseFailures?: FlowProposalParseFailure[]
   guardBlocks?: string[]
   downgradedReason?: string
 }> {
@@ -445,7 +432,18 @@ export async function runFlowStep(
   }
 
   if (step.kind === 'dispatch_task') {
-    const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+    const shouldAwait =
+      step.awaitCompletion === true ||
+      (flow.createdBy === 'cron_migration' &&
+        step.mode === 'readonly_scout' &&
+        step.awaitCompletion !== false)
+    const expectsProposals =
+      step.mode === 'readonly_scout' && shouldAwait && flow.approvalPolicy?.mode !== 'report_only'
+    const basePrompt = interpolateFlowTemplate(step.promptTemplate, prevById, triggerContext)
+    const prompt =
+      expectsProposals && !hasProposalOutputProtocol(basePrompt)
+        ? `${basePrompt.trimEnd()}\n\n${buildProposalOutputProtocol(step.engine)}`
+        : basePrompt
     const targets: Array<{ deviceId: string; projectPath: string }> = []
     if ('deviceId' in step.target) {
       const projects =
@@ -474,7 +472,31 @@ export async function runFlowStep(
       }
     }
 
+    const shouldAutoRecycle =
+      step.autoRecycleWorktree !== undefined
+        ? step.autoRecycleWorktree
+        : step.mode === 'readonly_scout'
+    const cronActionMode: 'proposal' | 'report_only' | 'task' =
+      step.mode === 'worktree_task'
+        ? 'task'
+        : flow.approvalPolicy?.mode === 'report_only'
+          ? 'report_only'
+          : 'proposal'
+    const effectiveTaskIntent: TaskIntent =
+      step.taskIntent ?? (step.mode === 'readonly_scout' ? 'explore' : 'execute')
+    const recyclePolicy: TaskRecyclePolicy | undefined =
+      step.autoRecycleWorktree === false
+        ? 'manual'
+        : shouldAutoRecycle
+          ? shouldAwait
+            ? 'on_stage_done'
+            : 'on_idle_grace'
+          : effectiveTaskIntent !== 'execute' && shouldAwait
+            ? 'on_stage_done'
+            : undefined
+
     const collectedProposals: FlowStepProposal[] = []
+    const proposalParseFailures: FlowProposalParseFailure[] = []
     const runOne = async (t: { deviceId: string; projectPath: string }) => {
       try {
         const created = await deps.dispatchTask({
@@ -487,8 +509,12 @@ export async function runFlowStep(
           ...(step.model !== undefined ? { model: step.model } : {}),
           workspaceMode: step.mode === 'worktree_task' ? 'worktree' : 'auto',
           flowRunId: runId,
+          ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+          ...(shouldAutoRecycle ? { autoRecycleWorktree: true, cronActionMode } : {}),
+          taskIntent: effectiveTaskIntent,
+          ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
         })
-        if (step.awaitCompletion === true && deps.waitForTaskCompletion !== undefined) {
+        if (shouldAwait && deps.waitForTaskCompletion !== undefined) {
           const waited = await deps.waitForTaskCompletion({
             deviceId: t.deviceId,
             chatId: created.chatId,
@@ -519,12 +545,27 @@ export async function runFlowStep(
               error: `子任务已中止 (${created.chatId})`,
             }
           }
-          const parsed = extractProposalsFromText(waited.finalAssistantText)
-          for (const p of parsed) {
-            collectedProposals.push({
-              ...p,
+          const extracted = extractProposalsWithStatus(waited.finalAssistantText)
+          if (extracted.status === 'parsed') {
+            for (const p of extracted.proposals) {
+              collectedProposals.push({
+                ...p,
+                projectPath: t.projectPath,
+                sourceChatId: created.chatId,
+              })
+            }
+          } else if (
+            expectsProposals &&
+            (extracted.status === 'missing_block' || extracted.status === 'invalid_json')
+          ) {
+            proposalParseFailures.push({
+              stepId: step.id,
+              deviceId: t.deviceId,
               projectPath: t.projectPath,
-              sourceChatId: created.chatId,
+              chatId: created.chatId,
+              status: extracted.status,
+              reason: extracted.reason ?? '未解析出合法的 json-proposals 结构化提案块',
+              excerpt: waited.finalAssistantText.replace(/\s+/g, ' ').trim().slice(0, 240),
             })
           }
           return {
@@ -577,11 +618,12 @@ export async function runFlowStep(
         durationMs: Math.max(0, deps.now() - started),
       },
       ...(collectedProposals.length > 0 ? { proposals: collectedProposals } : {}),
+      ...(proposalParseFailures.length > 0 ? { proposalParseFailures } : {}),
       ...guardMeta,
     }
   }
 
-  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById)
+  const prompt = interpolateFlowTemplate(step.promptTemplate, prevById, triggerContext)
   const synth =
     deps.synthesize !== undefined
       ? await deps.synthesize({

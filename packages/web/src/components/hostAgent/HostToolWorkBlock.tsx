@@ -183,18 +183,43 @@ export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
       return { category: '定时任务', summary: '删除定时任务' }
     case 'run_cron_now':
       return { category: '定时任务', summary: '立即运行一次定时任务' }
-    case 'get_memory': {
+    case 'memory_list': {
+      const scope = pickStr(input, 'scope')
       const proj = pickStr(input, 'projectPath')
+      if (proj) return { category: '记忆', summary: `浏览项目「${basename(proj)}」记忆目录` }
+      if (scope === 'global') return { category: '记忆', summary: '浏览全局记忆目录' }
+      if (scope === 'bot') return { category: '记忆', summary: '浏览 Bot 记忆目录' }
+      if (scope === 'project') return { category: '记忆', summary: '浏览项目记忆目录' }
+      return { category: '记忆', summary: '浏览长期记忆目录' }
+    }
+    case 'memory_read': {
+      const uri = pickStr(input, 'uri')
+      const slug = uri ? (uri.split('/').pop() ?? uri) : undefined
       return {
         category: '记忆',
-        summary: proj ? `读取项目「${basename(proj)}」记忆` : '读取长期记忆 memory.md',
+        summary: slug ? `查阅记忆 ${slug}` : '查阅长期记忆',
       }
     }
-    case 'update_memory': {
-      const proj = pickStr(input, 'projectPath')
+    case 'memory_note': {
+      const hint = pickStr(input, 'topicHint')
+      const isExplicit = input?.explicit === true
+      const prefix = isExplicit ? '记录显式笔记' : '记录笔记'
       return {
         category: '记忆',
-        summary: proj ? `更新项目「${basename(proj)}」记忆` : '更新长期记忆 memory.md',
+        summary: hint ? `${prefix}（${hint}）` : prefix,
+      }
+    }
+    case 'memory_forget': {
+      const uri = pickStr(input, 'uri')
+      const keyword = pickStr(input, 'keyword')
+      const slug = uri ? (uri.split('/').pop() ?? uri) : undefined
+      return {
+        category: '记忆',
+        summary: slug
+          ? `遗忘记忆 ${slug}`
+          : keyword
+            ? `遗忘记忆「${keyword}」`
+            : '遗忘长期记忆',
       }
     }
     case 'compress_history':
@@ -275,6 +300,8 @@ export interface HostToolWorkBlockProps {
   defaultOpen?: boolean
   /** 当前活跃任务集合（传入后仅对仍活跃的任务显示「会话 ↗」快捷跳转，避免跳转已归档任务）。 */
   activeTaskIds?: ReadonlySet<string>
+  /** 同条回复中独立渲染为委派/派发卡片的工具数量，用于消除与顶部工具计数的割裂感。 */
+  delegatedCount?: number
   onOpenTask?: (chatId: string) => void
   onInspectProposal?: (proposalId: string) => void
 }
@@ -284,6 +311,7 @@ export function HostToolWorkBlock({
   tools,
   defaultOpen = false,
   activeTaskIds,
+  delegatedCount = 0,
   onOpenTask,
   onInspectProposal,
 }: HostToolWorkBlockProps): ReactNode {
@@ -442,10 +470,11 @@ export function HostToolWorkBlock({
   }
 
   // 多条工具聚合为可展开分组卡
+  const delegatedSuffix = delegatedCount > 0 ? ` · 另含 ${delegatedCount} 项派发` : ''
   const groupTitle =
     runningCount > 0
-      ? `正在执行控制面工具（${tools.length - runningCount}/${tools.length}）`
-      : `已调用 ${tools.length} 个控制面工具`
+      ? `正在执行控制面工具（${tools.length - runningCount}/${tools.length}）${delegatedSuffix}`
+      : `已调用 ${tools.length} 个控制面工具${delegatedSuffix}`
   const groupStatusLabel =
     runningCount > 0
       ? '执行中…'

@@ -8,7 +8,6 @@ import {
   basename,
   deviceStatusText,
   folderEntryUnavailableText,
-  formatMessageRelativeTime,
   type ConnectionPhase,
 } from '../../copy'
 import { Icon } from '../../icons'
@@ -16,6 +15,7 @@ import { parseProjectKey } from '../../state/projects'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
 import { IconButton } from '../../ui'
 import { DeviceIcon } from '../DeviceIcon'
+import { RelativeTime } from '../RelativeTime'
 import {
   isHostItemSelected,
   writeHostSeenSeq,
@@ -39,7 +39,7 @@ export interface SidebarHostQueueProps {
   active: ActiveSelection
   workspaces?: Record<string, WorkspaceState>
   connection?: ConnectionPhase
-  now: number
+  now?: number
   canWrite?: boolean
   newDeviceIds?: readonly string[]
   updates?: UpdateRecord[]
@@ -119,7 +119,6 @@ export function SidebarHostQueue({
     const selected = isHostItemSelected(item, active, workspaces)
     const isDevice = item.scopeKind === 'device'
     const s = item.summary
-    const timeLabel = item.hasSummary ? formatMessageRelativeTime(s.updatedAt, now) : null
     const snippet = defaultSnippet(item)
     const toneClass =
       item.bucket === 'action'
@@ -179,7 +178,7 @@ export function SidebarHostQueue({
     const hasBadges = visibleSlots.length > 0
 
     const cardTitleParts: string[] = isDevice
-      ? [`${item.device.hostname} · ${deviceStatusText(item.device, connection, now)}`]
+      ? [`${item.device.hostname} · ${deviceStatusText(item.device, connection, now ?? Date.now())}`]
       : [`${item.name} (${item.device.hostname}) · ${item.projectPath ?? ''}`]
     if (isDevice && item.projectCount > 0) cardTitleParts.push(`${item.projectCount} 项目`)
     if (s.activeTasksCount > 0) cardTitleParts.push(`${s.activeTasksCount} 任务`)
@@ -241,15 +240,25 @@ export function SidebarHostQueue({
                 acked={acked}
                 newTag={isNew}
                 availableVersion={availableVersion}
-                now={now}
+                {...(now !== undefined ? { now } : {})}
                 onUpdate={version => onDeviceUpdate?.(item.deviceId, version)}
               />
-              {timeLabel !== null ? (
-                <span className={`hq-time${hasDeviceActs ? ' hide' : ''}`}>{timeLabel}</span>
+              {item.hasSummary ? (
+                <RelativeTime
+                  timestamp={s.updatedAt}
+                  variant="message"
+                  {...(now !== undefined ? { now } : {})}
+                  className={`hq-time${hasDeviceActs ? ' hide' : ''}`}
+                />
               ) : null}
             </>
-          ) : timeLabel !== null ? (
-            <span className="hq-time">{timeLabel}</span>
+          ) : item.hasSummary ? (
+            <RelativeTime
+              timestamp={s.updatedAt}
+              variant="message"
+              {...(now !== undefined ? { now } : {})}
+              className="hq-time"
+            />
           ) : null}
           {hasDeviceActs ? (
             <span className="hq-acts">

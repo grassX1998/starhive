@@ -30,7 +30,6 @@ import styles from './HostWorkspace.module.css'
 
 export type HostCanvasTabId =
   | 'overview'
-  | 'memory'
   | `proposal:${string}`
   | `task:${string}`
 
@@ -491,18 +490,12 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
               审阅最新提案
             </button>
           ) : null}
-          <button type="button" className={styles.btn} onClick={() => props.onSelectTab('memory')}>
-            编辑分层长期记忆
-          </button>
           <button
             type="button"
             className={styles.btn}
-            onClick={() => {
-              props.onOpenGovernance()
-              props.onSelectTab('memory')
-            }}
+            onClick={() => props.onOpenGovernance()}
           >
-            长期记忆与上下文压缩
+            上下文预算
           </button>
         </div>
       </div>

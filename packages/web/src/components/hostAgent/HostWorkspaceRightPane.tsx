@@ -3,24 +3,29 @@ import type {
   ChatSummary,
   DeviceSummary,
   EngineName,
+  HostAgentAutoArchivedTask,
   HostAgentReplyContext,
   HostAgentScope,
   HostAgentTaskDigest,
 } from '@starhive/protocol'
-import { useCallback, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { Icon } from '../../icons'
 import { Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
 import { loadChatImagePreview } from '../chat/chatImages'
+import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
 import { HostControlPanel } from './HostControlPanel'
 import { HostGovernancePanel } from './HostGovernancePanel'
 import type { HostDeviceOperations } from './HostOverviewPanel'
 import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostWorkspace.module.css'
+import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
+import { TaskTriggerPanelCard } from './TaskTriggerSection'
 import type { HostAgentSessionState } from './useHostAgentSession'
 
 export type HostSideTab = 'control' | 'governance' | 'files' | 'scm'
@@ -55,8 +60,10 @@ export interface HostWorkspaceRightPaneProps {
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
+  onAskHostAdvice?: (prefillText: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
   /** 可选：仅旧项目兼容模式传入，单机设备 Host 工作区不传。 */
@@ -64,9 +71,9 @@ export interface HostWorkspaceRightPaneProps {
 }
 
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
-  const [memoryInitProject, setMemoryInitProject] = useState<string | null>(null)
   const state = props.session
   const conn = props.connection
+  const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
   const isRunning = state.summary?.turnState === 'running'
   const actionDisabled = !props.ready || state.loading || state.busyAction || state.unsupported
   const tasks = state.board?.activeTasks ?? []
@@ -91,7 +98,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const openCanvasView = (tab: HostCanvasTabId): void => {
     props.onCanvasTabChange(tab)
     if (isEditorTab) {
-      props.onSideTabChange(tab === 'memory' ? 'governance' : 'control')
+      props.onSideTabChange('control')
     }
   }
 
@@ -120,31 +127,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       })
       await state.reloadAll()
     }, '已驳回提案')
-  }
-
-  const handleSaveMemory = async (projectPath?: string): Promise<void> => {
-    if (!conn) return
-    const normProj = projectPath?.replace(/[\\/]+$/, '')
-    const content = normProj ? (state.projectMemories[normProj] ?? '') : state.memoryDraft
-    await state.runAction(async isStillCurrent => {
-      const res = await conn.hostAgent.configure(props.deviceId, {
-        scope: props.scope,
-        memory: content,
-        ...(normProj ? { memoryTarget: { kind: 'project', projectPath: normProj } } : {}),
-      })
-      if (isStillCurrent()) state.setSummary(res.summary)
-    }, normProj ? '已保存项目专属记忆' : '已保存设备全局长期记忆')
-  }
-
-  const handleCompress = async (): Promise<void> => {
-    if (!conn) return
-    await state.runAction(async isStillCurrent => {
-      const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-      if (isStillCurrent()) {
-        state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
-        props.onToast(`已压缩上下文（${res.compression.estimatedTokens} tokens）`)
-      }
-    })
   }
 
   const handleAnswerApproval = (
@@ -189,6 +171,49 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       await state.reloadAll()
     }, '已跳过提问')
 
+  const handleArchiveMergedTasks = async (
+    targets: readonly HostAgentTaskDigest[],
+    onProgress?: (progress: BatchArchiveProgress) => void,
+  ): Promise<void> => {
+    if (conn === null || targets.length === 0) return
+    await state.runAction(async () => {
+      const result = await batchArchiveMerged({
+        connection: conn,
+        defaultDeviceId: props.deviceId,
+        tasks: targets,
+        ...(onProgress !== undefined ? { onProgress } : {}),
+      })
+      if (result.archived.length > 0) {
+        props.onTasksArchived?.(result.archived)
+      }
+      await state.reloadAll()
+      if (result.toastMessage !== '') {
+        props.onToast(result.toastMessage)
+      }
+    })
+  }
+
+  const handleReopenArchivedTask = async (item: HostAgentAutoArchivedTask): Promise<void> => {
+    if (conn === null || reopeningArchivedChatId !== null) return
+    setReopeningArchivedChatId(item.chatId)
+    try {
+      await state.runAction(async () => {
+        const res = await conn.reopenTask(item.deviceId ?? props.deviceId, {
+          chatId: item.chatId,
+          recyclePolicy: 'manual',
+        })
+        await state.reloadAll()
+        props.onToast(
+          res.alreadyActive
+            ? `任务「${item.title}」已处于活跃态`
+            : `已恢复任务「${item.title}」，可继续对话`,
+        )
+      })
+    } finally {
+      setReopeningArchivedChatId(null)
+    }
+  }
+
   const handleBatchPauseDelivery = async (
     targets: readonly HostAgentTaskDigest[],
   ): Promise<void> => {
@@ -221,6 +246,29 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     [conn, props.deviceId],
   )
 
+  const triggerTaskTitles = useMemo(
+    () =>
+      buildTriggerTaskTitleMap([
+        ...(props.deviceChats ?? []).map(c => ({ chatId: c.chatId, title: c.title })),
+        ...tasks,
+      ]),
+    [props.deviceChats, tasks],
+  )
+
+  const handleOpenTriggerTask = (chatId: string, targetDeviceId?: string): void => {
+    if (tasks.some(t => t.chatId === chatId)) {
+      openCanvasView(`task:${chatId}`)
+      return
+    }
+    const activeChat = props.deviceChats?.find(c => c.chatId === chatId && c.archived !== true)
+    if (activeChat !== undefined) {
+      if (targetDeviceId !== undefined) props.onEnterTask(chatId, activeChat.cwd, targetDeviceId)
+      else props.onEnterTask(chatId, activeChat.cwd)
+      return
+    }
+    props.onToast('该目标任务已归档或不在当前活跃列表中')
+  }
+
   return (
     <div className={styles.hostPane} data-testid="host-workspace-right-pane">
       <nav className={styles.actbar} role="tablist" aria-label="Host Agent 工作区视图">
@@ -246,8 +294,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           role="tab"
           aria-selected={props.sideTab === 'governance' && !props.treeCollapsed}
           className={`${styles.actBtn} ${props.sideTab === 'governance' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="长期记忆与上下文（分层 memory.md / 上下文压缩）"
-          aria-label="长期记忆与上下文"
+          title="上下文预算与归档"
+          aria-label="上下文预算与归档"
           onClick={() => clickTab('governance')}
         >
           <Icon name="worktree" />
@@ -321,26 +369,38 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     {...(props.onArchiveTask !== undefined
                       ? { onArchiveTask: props.onArchiveTask }
                       : {})}
+                    {...(conn !== null
+                      ? { onArchiveMergedTasks: handleArchiveMergedTasks }
+                      : {})}
                     {...(conn?.scm !== undefined
                       ? { onBatchPauseDelivery: handleBatchPauseDelivery }
                       : {})}
                     onInspectProposal={id => openCanvasView(`proposal:${id}`)}
+                    {...(state.board?.recentAutoArchived !== undefined
+                      ? { recentAutoArchived: state.board.recentAutoArchived }
+                      : {})}
+                    onInspectArchivedTask={item => openCanvasView(`task:${item.chatId}`)}
+                    {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+                    reopeningArchivedChatId={reopeningArchivedChatId}
+                    footer={
+                      <TaskTriggerPanelCard
+                        triggers={state.triggers}
+                        recentRuns={state.triggerRecentRuns}
+                        taskTitles={triggerTaskTitles}
+                        taskMeta={state.triggerTaskMeta}
+                        disabled={actionDisabled}
+                        testId="host-triggers-section"
+                        onCancel={state.cancelTrigger}
+                        onCancelBatch={state.cancelTriggersBatch}
+                        onOpenTask={handleOpenTriggerTask}
+                      />
+                    }
                   />
                 ) : (
                   <HostGovernancePanel
-                    memoryDraft={state.memoryDraft}
-                    projectMemories={state.projectMemories}
-                    {...(props.focusedProjectPath !== undefined
-                      ? { focusedProjectPath: props.focusedProjectPath }
-                      : {})}
                     compression={state.summary?.compression}
                     disabled={actionDisabled}
                     isRunning={isRunning}
-                    onOpenMemoryEditor={proj => {
-                      setMemoryInitProject(proj ?? null)
-                      openCanvasView('memory')
-                    }}
-                    onCompressContext={handleCompress}
                   />
                 )}
               </aside>
@@ -366,6 +426,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             unsupported={state.unsupported}
             {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
             {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
+            {...(state.board?.recentAutoArchived !== undefined
+              ? { recentAutoArchived: state.board.recentAutoArchived }
+              : {})}
             scope={props.scope}
             {...(props.managedProjects !== undefined
               ? { managedProjects: props.managedProjects }
@@ -386,9 +449,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             decisions={decisions}
             confirmations={confirmations}
             proposals={state.proposals}
-            memoryDraft={state.memoryDraft}
-            projectMemories={state.projectMemories}
-            initialMemoryProject={memoryInitProject}
             disabled={actionDisabled}
             onSelectTab={openCanvasView}
             onOpenGovernance={() => props.onSideTabChange('governance')}
@@ -404,16 +464,16 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             {...(props.onQuickReplyTask !== undefined
               ? { onQuickReplyTask: props.onQuickReplyTask }
               : {})}
+            {...(props.onAskHostAdvice !== undefined
+              ? { onAskHostAdvice: props.onAskHostAdvice }
+              : {})}
             onEnterTask={props.onEnterTask}
             {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+            {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+            reopeningArchivedChatId={reopeningArchivedChatId}
             onToast={props.onToast}
             onApproveProposal={handleApproveProposal}
             onRejectProposal={handleRejectProposal}
-            onMemoryChange={(next, proj) => {
-              if (proj) state.setProjectMemoryDraft(proj, next)
-              else state.setMemoryDraft(next)
-            }}
-            onSaveMemory={handleSaveMemory}
           />
         </>
       ) : null}

@@ -37,17 +37,9 @@ import { replaceDirectorySafely } from '../shared/atomicFs.js'
 import { overlayLiveProviderProxy } from '../shared/providerProxy.js'
 import { isAgyGlobalSkillsOptInEnabled, syncAgyGlobalSkills } from './agyGlobalSkills.js'
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
-import { listHostLlmModels, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
+import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
-import {
-  buildAcpMcpServers,
-  buildEngineEnv,
-  renderEngine,
-  renderSystemInstructions,
-  renderTaskScopedSkillBriefs,
-  resolveEngineProvider,
-  writeRenderedFiles,
-} from './render.js'
+import { buildAcpMcpServers, buildEngineEnv, renderEngine, renderSystemInstructions, renderTaskScopedSkillBriefs, resolveEngineProvider, writeRenderedFiles } from './render.js'
 import { scanLocalConfigs } from './scan.js'
 
 /**
@@ -58,7 +50,7 @@ import { scanLocalConfigs } from './scan.js'
  * - secrets 只在内存持有，不落盘、不写日志、不进渲染文件（文件里只有变量名）。
  * - `resolve(engine)` 给 host 提供 binPath / 隔离配置目录 / 运行环境；缺引擎、缺配置、
  *   缺模型密钥分别返回对应的 unavailable。
- * - `agentConfig.scan` 只读扫描；大正文与附件经 scan blob 分块供 gateway 拉取。
+ * - `agentConfig.scan` 只读扫描；大正文与附件经 scan blob 分块供对端拉取。
  */
 
 export class AgentConfigError extends Error {
@@ -76,7 +68,7 @@ export interface AgentConfigManagerOptions {
   home?: string
   /** 引擎安装状态（同一安装器实例）。 */
   engines: Pick<EngineManager, 'statusOf' | 'installed'> & Partial<Pick<EngineManager, 'retain'>>
-  /** broker → gateway 的 `agentConfig.blobGet` 实现（由 client 注入）。 */
+  /** 对端或本地 blob store 的 `agentConfig.blobGet` 实现（由上层注入）。 */
   requestBlob: BlobGetter
   /** 系统引擎（agy）探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
@@ -106,9 +98,8 @@ export interface AgentConfigManager extends AgentRuntimeProvider {
   releaseRev(rev: number): void
   waitForIdle(): Promise<void>
   listHostLlmModels(): HostAgentModelOption[]
-  resolveHostLlmRoute(
-    selection?: HostAgentModelSelection,
-  ): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveHostLlmRoute(selection?: HostAgentModelSelection): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
+  resolveDreamLlmRoute?(selection?: HostAgentModelSelection): { ok: true; route: ResolvedHostLlmRoute } | { ok: false; reason: string }
   /** 返回当前生效配置下指定引擎的运行时环境变量（供 tmux TUI 会话内存注入，不落盘）。 */
   resolveTuiEnv(engine: ChatEngine): Promise<Record<string, string>>
 }
@@ -644,6 +635,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     waitForIdle,
     listHostLlmModels: () => listHostLlmModels(currentConfig, secrets),
     resolveHostLlmRoute: selection => resolveHostLlmRoute(currentConfig, secrets, selection),
+    resolveDreamLlmRoute: selection => resolveDreamLlmRoute(currentConfig, secrets, selection),
   }
 }
 

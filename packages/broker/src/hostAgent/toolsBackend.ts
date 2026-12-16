@@ -4,7 +4,6 @@ import {
   type BotKind,
   type BotScope,
   type BotTagsRecord,
-  type CronJob,
   type HostAgentScope,
   type HostAgentStreamEvent,
   type HostProposal,
@@ -12,10 +11,17 @@ import {
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import {
+  canManageCrossBotFlows,
+  executeBotFlowTool,
+  type BotFlowToolContext,
+} from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
+import { buildMemoryActor, createHostMemoryToolsBridge } from './memoryBridge.js'
 import { mergeCompressionSpan } from './contextPruner.js'
 import { ensureDeviceWorkspace } from './deviceWorkspace.js'
 import {
@@ -34,6 +40,7 @@ import {
 } from './skillSourcesAdmin.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
+import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
@@ -43,6 +50,8 @@ export interface CreateToolsBackendDeps {
   homeDir?: string
   extraAllowedProjectRoots?: readonly string[]
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
+  onBotMemoryMutated?: (botId: string) => void | Promise<void>
   proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
@@ -63,11 +72,6 @@ export interface CreateToolsBackendDeps {
     reason?: string
     dismissPermanently?: boolean
   }) => Promise<{ proposal: HostProposal }>
-  configureMemory: (
-    scope: HostAgentScope,
-    memory: string,
-    memoryTarget?: HostAgentScope,
-  ) => Promise<string>
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
@@ -81,6 +85,7 @@ export interface CreateToolsBackendDeps {
   }
   getBotCollaboration?: () => HostBotCollaborationBridge | null
   getMissionService?: () => MissionService | null
+  getFlowToolsContext?: () => BotFlowToolContext | null
 }
 
 export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsBackend {
@@ -90,9 +95,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     deviceId.length > 0 &&
     deps.remote !== undefined &&
     deviceId !== deps.remote.selfDeviceId
-  const emitCrons = (jobs: CronJob[]): void => {
-    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs })
-  }
   const skillDeps = {
     ...(deps.getWorkspaceAgentConfig !== undefined
       ? { getWorkspaceAgentConfig: deps.getWorkspaceAgentConfig }
@@ -267,10 +269,12 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return deps.taskBridge.buildStateBoard(scope, projectPath)
     },
-    getTaskDetail: (chatId, scope, deviceId) =>
+    getTaskDetail: async (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId)
-        : deps.taskBridge.getTaskDetail(chatId, scope),
+        ? dedupeTaskDetailDelivery(
+            await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options),
+          )
+        : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
       assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)
       if (isRemoteDevice(input.deviceId)) {
@@ -284,6 +288,11 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
           ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+          ...(input.deliveryOverride !== undefined
+            ? { deliveryOverride: input.deliveryOverride }
+            : {}),
+          ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+          ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
           ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
           callerHostId: deps.botContext?.id ?? DEVICE_HOST_ID,
           ...(deps.botContext !== undefined
@@ -324,6 +333,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             chatId: input.chatId,
             text: input.text,
             ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+            ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           })
         : await deps.taskBridge.sendToTask(input)
       if (res.ok) {
@@ -342,7 +352,13 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         : deps.taskBridge.stopTask(chatId, scope),
     archiveTask: async (chatId, scope, force, origin, deviceId) => {
       if (isRemoteDevice(deviceId)) {
-        const res = await deps.remote!.cluster.archiveRemoteTask(deviceId, chatId, force, origin)
+        const res = await deps.remote!.cluster.archiveRemoteTask(
+          deviceId,
+          chatId,
+          force,
+          origin,
+          deps.botContext?.id,
+        )
         if (res.ok) {
           deps.remote!.tracker.untrack(deviceId, chatId)
           deps.confirmations.resolve(chatId, deps.now().toISOString())
@@ -369,6 +385,15 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         })
       }
       return res
+    },
+    reopenTask: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return { ok: false, reason: '暂不支持跨设备恢复已归档任务，请在目标设备本机操作' }
+      }
+      return deps.taskBridge.reopenTask({
+        chatId: input.chatId, scope: input.scope,
+        ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
+      })
     },
     answerDecision: async input => {
       const res = isRemoteDevice(input.deviceId)
@@ -518,49 +543,37 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return bridge.list(DEVICE_HOST_SCOPE)
     },
-    upsertCron: (input, callerScope) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      const job = bridge.upsert(input, callerScope)
-      emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
-      return job
-    },
-    toggleCron: (jobId, enabled, callerScope) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      const job = bridge.toggle(jobId, enabled, callerScope)
-      emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
-      return job
-    },
-    deleteCron: (jobId, callerScope) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      const deletedScope = bridge.delete(jobId, callerScope)
-      if (deletedScope !== null) emitCrons(bridge.list(DEVICE_HOST_SCOPE).jobs)
-    },
-    runCronNow: async (jobId, callerScope, signal) => {
-      const bridge = cron()
-      if (bridge === null) throw new Error('Cron 调度器未就绪')
-      return bridge.runNow(jobId, callerScope, signal)
-    },
-    getMemory: projectPath => {
-      if (projectPath === undefined) return deps.store.readMemory(DEVICE_HOST_ID)
-      const norm = normalizeProjectPath(projectPath)
-      const managed = deps.listManagedProjects().map(normalizeProjectPath)
-      if (!managed.includes(norm)) {
-        throw new Error(`项目路径 "${projectPath}" 不在当前设备已托管项目白名单中`)
-      }
-      return deps.store.readProjectMemory(norm)
-    },
-    updateMemory: (scope, content, projectPath) => {
-      if (projectPath !== undefined) {
-        return deps.configureMemory(scope, content, {
-          kind: 'project',
-          projectPath: normalizeProjectPath(projectPath),
-        })
-      }
-      return deps.configureMemory(scope, content, DEVICE_HOST_SCOPE)
-    },
+    ...(deps.getFlowToolsContext !== undefined
+      ? {
+          canManageCrossBotFlows: () => {
+            const ctx = deps.getFlowToolsContext!()
+            return ctx !== null && canManageCrossBotFlows(ctx)
+          },
+          executeFlowTool: async (toolName, args, opts) => {
+            const ctx = deps.getFlowToolsContext!()
+            if (ctx === null) {
+              return { ok: false, error: 'Unified Flow 引擎尚未就绪' }
+            }
+            return executeBotFlowTool(
+              {
+                ...ctx,
+                ...(opts?.isEventTurn === true ? { isEventTurn: true } : {}),
+                ...(opts?.isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
+              },
+              toolName,
+              args,
+            )
+          },
+        }
+      : {}),
+    memory: createHostMemoryToolsBridge({
+      memoryStore: deps.memoryStore,
+      actor: buildMemoryActor({
+        ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, kind: deps.botContext.kind ?? 'scenario', name: deps.botContext.name, description: '', personaPrompt: '', ...(deps.botContext.hostDeviceId !== undefined ? { hostDeviceId: deps.botContext.hostDeviceId } : {}), ...(deps.botContext.scope !== undefined ? { scope: deps.botContext.scope } : {}), ...(deps.botContext.getBotTags !== undefined ? { getBotTags: deps.botContext.getBotTags } : {}) } } : {}),
+        listManagedProjects: deps.listManagedProjects,
+      }),
+      ...(deps.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: deps.onBotMemoryMutated } : {}),
+    }),
     compressHistory: (hostId, startSeq, endSeq, summary) => {
       const merged = mergeCompressionSpan(deps.store.readCompressions(hostId), {
         startSeq,
@@ -602,9 +615,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       assertBotTargetAllowed(selfDeviceId)
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
       return deps.taskBridge.createTask({
-        projectPath: workspacePath,
-        title: input.title,
-        prompt: input.prompt,
+        projectPath: workspacePath, title: input.title, prompt: input.prompt,
+        taskIntent: input.taskIntent ?? 'ops',
+        workspaceMode: input.workspaceMode ?? 'inplace',
+        allowSharedInplace: input.allowSharedInplace ?? true,
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(input.branch !== undefined ? { branch: input.branch } : {}),

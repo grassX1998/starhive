@@ -18,6 +18,7 @@ import {
   chatTurnStateSchema,
   chatUsageSnapshotSchema,
   defaultChatModeFor,
+  deriveTaskDeliveryMode,
   isChatModeFor,
   type ChatMessage,
   type ChatStreamEvent,
@@ -308,15 +309,10 @@ export function deriveFallbackTitle(messages: readonly ChatMessage[]): string | 
 }
 
 export function resolveSummaryTitle(
-  meta: Pick<ChatMeta, 'title' | 'kind' | 'worktree'>,
+  meta: Pick<ChatMeta, 'title'>,
   fallbackTitle: string | undefined,
 ): string | undefined {
-  const isLegacyBranchTitle =
-    meta.kind === 'task' &&
-    meta.worktree !== undefined &&
-    meta.title === meta.worktree.branch
-  if (meta.title !== undefined && !isLegacyBranchTitle) return meta.title
-  return fallbackTitle ?? meta.title
+  return meta.title ?? fallbackTitle
 }
 
 export function buildChatSummary(
@@ -350,6 +346,15 @@ export function buildChatSummary(
   if (meta.archived !== undefined) summary.archived = meta.archived
   if (meta.kind !== undefined) summary.kind = meta.kind
   if (meta.taskKind !== undefined) summary.taskKind = meta.taskKind
+  if (meta.taskIntent !== undefined) summary.taskIntent = meta.taskIntent
+  if (meta.recyclePolicy !== undefined) summary.recyclePolicy = meta.recyclePolicy
+  if (meta.kind === 'task') {
+    summary.deliveryMode = deriveTaskDeliveryMode({
+      ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+      workspaceMode: meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace'),
+      vcsKind: meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git'),
+    })
+  }
   if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
   if (meta.worktree !== undefined) summary.worktree = meta.worktree
   if (meta.workspace !== undefined) summary.workspace = meta.workspace

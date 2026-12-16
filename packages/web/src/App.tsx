@@ -40,7 +40,7 @@ import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useHostAgentInbox } from './hooks/useHostAgentInbox'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
-import { useWorkspaceBootstrap } from './hooks/useV1Migration'
+import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap'
 import { useViewportMode } from './hooks/useViewportMode'
 import {
   collectPendingHostAttention,
@@ -93,7 +93,7 @@ export function App(props: AppProps): ReactNode {
   const api = apiRef.current
 
   const now = useCallback(() => props.now?.() ?? Date.now(), [props.now])
-  const [clock, setClock] = useState(now)
+  const fixedClock = props.now !== undefined ? props.now() : undefined
   const stateRef = useRef(state)
   stateRef.current = state
   const wsRef = useRef(ws)
@@ -165,11 +165,6 @@ export function App(props: AppProps): ReactNode {
     showToast,
   })
 
-  useEffect(() => {
-    const timer = setInterval(() => setClock(now()), 30_000)
-    return () => clearInterval(timer)
-  }, [now])
-
   const {
     connection,
     loginError,
@@ -204,19 +199,6 @@ export function App(props: AppProps): ReactNode {
   }, [state.ackedUpdates])
 
   const enabledEnginesByDevice = useEnabledEngines(api, state.auth, connection, ws.devices)
-
-  useWorkspaceBootstrap({
-    api,
-    auth: state.auth,
-    devices: ws.devices,
-    ws,
-    wsRef,
-    connectionRef,
-    connGenRef,
-    wsDispatch,
-    applyActive,
-    loadProjects,
-  })
 
   const requireConnection = (): UiConnection => {
     if (connectionRef.current === null) throw new ConnectionError('INTERNAL', 'connection is not open')
@@ -319,7 +301,9 @@ export function App(props: AppProps): ReactNode {
   })
   const inbox = useHostAgentInbox({
     api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
-    devices: ws.devices, hostAgentsByDevice, onOpenProjectChat: chatActions.openProjectChat,
+    devices: ws.devices, hostAgentsByDevice, chatsByDevice,
+    onRefreshDeviceChats: refreshDeviceChats,
+    onOpenProjectChat: chatActions.openProjectChat,
     onToast: showToast,
   })
 
@@ -327,6 +311,16 @@ export function App(props: AppProps): ReactNode {
   const [taskQueueScope, setTaskQueueScope] = useState<TaskQueueScope>(() => readSidebarTaskScope())
   const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
   const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
+  useWorkspaceBootstrap({
+    auth: state.auth,
+    devices: ws.devices,
+    bots: botShell.bots,
+    botsLoaded: botShell.loaded,
+    ws,
+    wsRef,
+    wsDispatch,
+    applyActive,
+  })
   const pendingHostAttention = useMemo(
     () =>
       collectPendingHostAttention({
@@ -372,7 +366,7 @@ export function App(props: AppProps): ReactNode {
     auth: state.auth, viewportMode, loginExpired: state.loginExpired, loginBusy, loginError,
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
-    unifiedAttention, canWrite, clock, toasts: state.toasts,
+    unifiedAttention, canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
     onRefreshGatewayInfo: refreshGatewayInfo,
     onCreateShell: (deviceId, cwd) => { void ops.createSession(deviceId, 'shell', cwd, undefined, false) },
@@ -400,7 +394,7 @@ export function App(props: AppProps): ReactNode {
           ackedUpdates={state.ackedUpdates}
           availableVersionFor={availableVersionFor}
           connection={connectionPhase}
-          now={clock}
+          {...(fixedClock !== undefined ? { now: fixedClock } : {})}
           canWrite={canWrite}
           active={ws.active}
           projectChats={projectChatsByKey}
@@ -441,9 +435,11 @@ export function App(props: AppProps): ReactNode {
           unifiedAttention={unifiedAttention}
           canManageWorkspace={inbox.canManageWorkspace}
           inboxBusyIds={inbox.busyIds}
+          chatApprovalPreviews={inbox.approvalPreviewsByChat}
           onOpenWorkspaceSettings={openWorkspaceSettings}
           onApproveProposal={item => void inbox.approveProposal(item)}
           onRejectProposal={item => void inbox.rejectProposal(item)}
+          onQuickApproveChat={(item, decision) => void inbox.quickApproveChat(item, decision)}
           onApproveJoinRequest={(id, role, host) => void inbox.approveJoinRequest(id, role, host)}
           onRejectJoinRequest={(id, host) => void inbox.rejectJoinRequest(id, host)}
         />
@@ -493,6 +489,7 @@ export function App(props: AppProps): ReactNode {
           draftRequests={chatActions.taskDraftRequests}
           onDraftDismiss={chatActions.dismissTaskDraft}
           onArchiveChat={chatActions.handleArchiveProjectChat}
+          onTasksArchived={chatActions.syncArchivedChats}
           onOpenProjectChat={chatActions.openProjectChat}
           onOpenDeviceHost={handleActivateDevice}
           onOpenProjectFile={(projectKey, filePath) => {
@@ -501,7 +498,7 @@ export function App(props: AppProps): ReactNode {
           }}
           onActivateProject={openProject}
           onChatListChanged={refreshDeviceChats}
-          now={clock}
+          {...(fixedClock !== undefined ? { now: fixedClock } : {})}
           availableVersionFor={availableVersionFor}
           projectMarks={projectMarksByKey}
           hints={hints}
@@ -586,7 +583,7 @@ export function App(props: AppProps): ReactNode {
         connectionPhase={connectionPhase}
         uiConnection={connection}
         canWrite={canWrite}
-        clock={clock}
+        clock={fixedClock ?? now()}
         sessionLabels={sessionLabels}
         editorGuards={editorGuards}
         availableVersionFor={availableVersionFor}

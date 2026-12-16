@@ -4,20 +4,14 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { join } from 'node:path'
 
 import {
-  MAX_SUBTASK_DEPTH,
-  MAX_SUBTASKS_PER_TASK,
-  subtaskDispatchDeliverySchema,
-  type ClusterProject,
-  type LinkedSubtaskRef,
-  type SubtaskArchiveResponse,
-  type SubtaskCreateBody,
-  type SubtaskCreateResponse,
-  type SubtaskDetailResponse,
-  type SubtaskDispatchDelivery,
-  type SubtaskDispatchResponse,
-  type SubtaskInterruptResponse,
-  type SubtaskNodeOp,
+  MAX_SUBTASK_DEPTH, MAX_SUBTASKS_PER_TASK, subtaskDispatchDeliverySchema,
+  type ChatWorkspacePromotionRequestEvent, type ClusterProject, type LinkedSubtaskRef,
+  type SubtaskArchiveResponse, type SubtaskCreateBody, type SubtaskCreateResponse,
+  type SubtaskDetailResponse, type SubtaskDispatchDelivery, type SubtaskDispatchResponse,
+  type SubtaskInterruptResponse, type SubtaskNodeOp,
 } from '@starhive/protocol'
+import type { MissionService } from '../mission/missionService.js'
+import { handlePlanMissionTool, handleRequestWorkspacePromotion, isPlanMissionIpcTool } from './subtaskPlanMission.js'
 
 import { createPersistedChatTokenStore } from '../ipcTokenStore.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -56,6 +50,10 @@ export interface SubtaskIpcLocalAdapter {
     linkId: string,
     patch: Partial<NonNullable<LinkedSubtaskRef['snapshot']>>,
   ): Promise<unknown>
+  emitWorkspacePromotionRequest?(
+    chatId: string,
+    event: ChatWorkspacePromotionRequestEvent,
+  ): Promise<number>
 }
 
 export interface SubtaskIpcRequest {
@@ -72,6 +70,11 @@ export interface SubtaskIpcRequest {
     | 'schedule_self_wakeup'
     | 'list_self_wakeups'
     | 'cancel_self_wakeup'
+    | 'propose_mission'
+    | 'get_managed_mission'
+    | 'update_mission_stages'
+    | 'control_mission'
+    | 'request_workspace_promotion'
   args?: Record<string, unknown>
 }
 
@@ -116,6 +119,7 @@ export function createSubtaskIpcServer(options: {
   local: SubtaskIpcLocalAdapter
   transport: ClusterTransport
   getTriggers?: () => SubtaskTriggerBackend | null
+  getMissionService?: () => MissionService | null
   logger?: Logger
   socketPath?: string
 }): SubtaskIpcServer {
@@ -179,6 +183,18 @@ export function createSubtaskIpcServer(options: {
     const parentMeta = await readChatMeta(options.root, parentChatId)
     if (parentMeta === null) {
       throw new ChatOpError('NOT_FOUND', '当前父对话元数据不存在')
+    }
+
+    if (isPlanMissionIpcTool(req.tool)) {
+      const missionSvc = options.getMissionService?.() ?? null
+      if (missionSvc === null) throw new ChatOpError('INTERNAL', '当前节点未启用 Mission 编排服务')
+      return handlePlanMissionTool(req.tool, missionSvc, parentChatId, parentMeta, args)
+    }
+
+    if (req.tool === 'request_workspace_promotion') {
+      const emitEvent = options.local.emitWorkspacePromotionRequest
+      if (emitEvent === undefined) throw new ChatOpError('INTERNAL', '当前节点不支持发送工作区晋升确认卡')
+      return handleRequestWorkspacePromotion({ root: options.root, parentChatId, parentMeta, args, emitEvent })
     }
 
     if (

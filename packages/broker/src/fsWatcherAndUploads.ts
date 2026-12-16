@@ -275,6 +275,9 @@ export function createFsUploadController(deps: {
     if (record.written !== record.size) {
       throw new FsError('BAD_REQUEST', `上传不完整：${record.written}/${record.size} 字节`)
     }
+    // 首个 await 前独占移出 uploads 并清除 TTL，防止并发 commit / abort / TTL 竞态导致重复 digest 或误删临时文件。
+    uploads.delete(record.id)
+    clearUploadTimer(record)
     record.inFlight = true
     try {
       let existing: Stats | null
@@ -323,9 +326,6 @@ export function createFsUploadController(deps: {
         await discardUpload(record)
         throw mapFsError(error, record.path)
       }
-
-      uploads.delete(record.id)
-      clearUploadTimer(record)
 
       let stats: Stats
       try {
@@ -477,6 +477,21 @@ export function createFsWatchController(deps: {
     if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
 
     const isDirectory = stats.isDirectory()
+    const known = new Set<string>()
+    if (isDirectory) {
+      try {
+        for (const name of await readdir(target)) known.add(join(target, name))
+      } catch (error) {
+        throw mapFsError(error, target)
+      }
+      if (epoch !== resetEpoch) throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+    } else {
+      known.add(target)
+    }
+    if (watches.size >= maxWatches) {
+      throw new FsError('BAD_REQUEST', `监听数量已达上限（${maxWatches}）`)
+    }
+
     const watchTarget = isDirectory ? target : dirname(target)
     let watcher: FSWatcher
     try {
@@ -493,25 +508,7 @@ export function createFsWatchController(deps: {
       watcher,
       timer: null,
       pending: new Map(),
-      known: new Set(),
-    }
-    if (isDirectory) {
-      try {
-        for (const name of await readdir(target)) record.known.add(join(target, name))
-      } catch (error) {
-        watcher.close()
-        throw mapFsError(error, target)
-      }
-    } else {
-      record.known.add(target)
-    }
-    if (epoch !== resetEpoch) {
-      try {
-        watcher.close()
-      } catch {
-        // ignore
-      }
-      throw new FsError('SERVICE_UNAVAILABLE', '会话已关闭')
+      known,
     }
 
     watcher.on('change', (eventType, filename) => {

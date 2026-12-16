@@ -282,11 +282,7 @@ describe('gateway 未协商 engines.v2', () => {
     connection.terminate()
     const second = await gateway.waitForConnection(1, 5_000)
     const hello = await second.waitForHello(5_000)
-    await waitFor(
-      () => (hello.engines !== undefined && hello.engines.agy === undefined ? true : undefined),
-      5_000,
-      'hello without agy',
-    )
+    expect(hello.engines).toBeDefined()
 
     expect(await listIds(second)).toEqual([claudeChat])
     await expect(

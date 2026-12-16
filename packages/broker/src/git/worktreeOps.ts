@@ -421,28 +421,33 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
           .catch(() => undefined)
       }
       if (exists) {
-        try {
-          await deps.execGit(
-            repoRoot,
-            [
-              '-c',
-              'status.showUntrackedFiles=normal',
-              'worktree',
-              'remove',
-              ...(input.force === true ? ['--force', '--force'] : []),
-              '--',
-              targetPath,
-            ],
-            { write: true, timeoutMs: Math.max(deps.writeTimeoutMs, 60_000) },
-          )
-        } catch (error) {
-          if (
-            error instanceof GitError &&
-            /contains modified or untracked/i.test(error.rawStderr ?? error.message)
-          ) {
-            throw new GitError('CONFLICT', 'Worktree 中存在未提交或未跟踪改动')
+        if (matched === undefined) {
+          // 非 git 登记的孤儿目录（已校验严格位于 worktreesDir 内）：直接递归删除再执行 prune。
+          await rm(targetPath, { recursive: true, force: true })
+        } else {
+          try {
+            await deps.execGit(
+              repoRoot,
+              [
+                '-c',
+                'status.showUntrackedFiles=normal',
+                'worktree',
+                'remove',
+                ...(input.force === true ? ['--force', '--force'] : []),
+                '--',
+                targetPath,
+              ],
+              { write: true, timeoutMs: Math.max(deps.writeTimeoutMs, 60_000) },
+            )
+          } catch (error) {
+            if (
+              error instanceof GitError &&
+              /contains modified or untracked/i.test(error.rawStderr ?? error.message)
+            ) {
+              throw new GitError('CONFLICT', 'Worktree 中存在未提交或未跟踪改动')
+            }
+            throw error
           }
-          throw error
         }
       }
       await deps.execGit(repoRoot, ['worktree', 'prune'], { write: true })

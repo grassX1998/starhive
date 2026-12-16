@@ -1,43 +1,32 @@
-import { basename } from 'node:path'
-
-import type {
-  BotKind,
-  BotScope,
-  BotTagsRecord,
-  CronJob,
-  HostAgentScope,
-  HostAgentStateBoard,
-  HostProposal,
-  TaskTriggerRecord,
+import {
+  deriveTaskDeliveryMode,
+  projectDisplayName,
+  type BotKind,
+  type BotScope,
+  type BotTagsRecord,
+  type CronJob,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type HostProposal,
+  type TaskIntent,
+  type TaskTriggerRecord,
 } from '@starhive/protocol'
 
 import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
-/** 实时状态板强打扰提案栈单周期展示上限（Top 3 注意力预算）。 */
-export const MAX_LIVE_BOARD_PENDING_PROPOSALS = 3
-
-const PROPOSAL_SEVERITY_RANK: Record<HostProposal['severity'], number> = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
-}
 
 const CORE_RULES_PROMPT = `核心准则：
 1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。凡涉及具体仓库代码、UI 布局、架构或模块改造的方案设计与技术选型，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
 2. 真相源与 VCS 决策：以【实时状态板】与工具返回为唯一真相源，严禁编造路径、状态或 PR/CI；派发任务须提供白名单 projectPath，有远端走 PR/CI 闭环（勿传 autoMergeLocal=true），仅纯本地 Git 按需用 autoMergeLocal。
 3. 提案先行：proposal 模式或诊断建议先沉淀 Proposal，经用户显式确认后再 approve_proposal。
-4. 后台事件唤醒（event Turn）：结合状态板处理——
-   a) 隔离 Task PR 已合并且满足门禁时，可 archive_task(force=false) 回收并 set_task_confirmation_state(state="resolved")；
-   b) 纯本地 Git 开启「自动本地合并」且已提交验证时，可 merge_task_local(autoArchive=true) 并标 resolved；冲突/未提交/未开启则登记待确认；
-   c) 待确认采用显式登记制（task.completed 不自动挂待验收），仅确需用户验收、拍板或处理异常时才调用 set_task_confirmation_state(state="awaiting_confirmation", category, summary)，阶段性完成不登记。
+4. 事件唤醒（event Turn）：PR 已合并且系统已自动安全归档时直接汇报结果（勿再调 archive_task）；未自动归档且过门禁时可 archive_task(force=false) 并标 resolved；纯本地 Git 开启自动本地合并且已提交验证时可 merge_task_local(autoArchive=true) 并标 resolved，否则登记待确认；交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task，应清晰汇报结论与待拍板项（确需验收/拍板/异常处理时调用 set_task_confirmation_state(state="awaiting_confirmation")），等待用户确认、追问、转为执行或手动归档；仅 ops 等无交付运维任务在无需用户确认时可由 Broker 静置回收；待确认采用显式登记制（task.completed 不自动挂待验收）；需中间汇报传 notifyOn="every_turn"，免汇报后台任务传 notifyOn="silent"。
 5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
-7. 记忆与压缩：全局 memory.md 常驻，项目规范按需 get_memory / update_memory；阶段讨论结束后可 compress_history(startSeq, endSeq, summary)（不含当前轮），回溯用 read_history / search_history。
-8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
-9. 跨 Bot 协作：遇跨领域需求，可直调控制面工具，或用 list_bots + delegate_to_bot 携带上下文转发对应领域 Bot 协同（无需让用户手动切换会话复制粘贴）。
-10. 多阶段长任务编排：涉及多 PR 串行/并行依赖或分阶段交付的长任务，优先使用 create_mission 声明完整阶段 DAG，交由 Broker MissionRunner 确定性 0-Token 自动推进至结束（自动同步远端基线并注入上游产出），切勿手工拼接多跳 upsert_task_trigger；异常暂停或需人工介入时，用 get_mission / list_missions 诊断并以 control_mission（pause/resume/skip_stage/cancel）续跑或收口。
+7. 分层记忆：Layer 0 仅含核心偏好与主题索引；涉及具体项目约定、环境或排障经验时主动调用 memory_read(uri) 按需探索；用户明确交代新约定或要求遗忘时调用 memory_note / memory_forget，切勿复述或要求用户手工编辑 memory 文件；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
+8. 跨设备调度：按需 list_devices / list_projects(deviceId) / get_state_snapshot(section="tasks", deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
+9. 跨 Bot 协作：跨领域需求可直调工具，或用 list_bots + delegate_to_bot 携带上下文转发协同。
+10. 多阶段编排：多 PR 串/并行依赖优先用 create_mission 声明 DAG 由 Broker 0-Token 自动推进，勿手工拼接多跳 upsert_task_trigger；异常暂停时用 get_mission/list_missions 诊断并 control_mission 续跑或收口。
 11. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
@@ -58,7 +47,7 @@ function summarizeProjectMemory(content: string, maxChars = MAX_PROJECT_MEMORY_S
 }
 
 function projectTag(projectPath: string): string {
-  return `[${basename(projectPath) || projectPath}]`
+  return `[${projectDisplayName(projectPath)}]`
 }
 
 function formatProjectVcsTag(p: NonNullable<HostAgentStateBoard['projectOverviews']>[number]): string {
@@ -108,21 +97,23 @@ function formatBotScopeHint(scope: BotScope): string {
   return segments.length > 0 ? segments.join('；') : '未限定特定聚焦目标'
 }
 
-function formatMemorySectionTitle(botContext?: HostAgentBotContext): string {
-  if (botContext === undefined || botContext.kind === 'host') return '## 设备全局长期记忆 (memory.md)'
+function formatFallbackMemorySectionTitle(botContext?: HostAgentBotContext): string {
+  if (botContext === undefined || botContext.kind === 'host') return '## 全局长期记忆索引 (global)'
   return botContext.kind === 'starhive'
-    ? '## Meta-Bot 全局长期记忆 (memory.md)'
-    : '## Bot 长期记忆 (memory.md)'
+    ? '## Meta-Bot 专属记忆索引 (bot)'
+    : '## Bot 专属记忆索引 (bot)'
 }
 
 /**
  * 构建 Layer 0 固定高命中 Cache 前缀：
- * 包含 System Prompt + 长期记忆 memory.md + 稳定项目记忆目录索引。
- * 不包含当前时间、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
+ * 包含 System Prompt + 紧凑稳定的分层记忆 L0 索引投影（INDEX.md + 托管项目 1 行目录表）。
+ * 不包含当前时间、hits 计数、动态归档里程碑或易变实时状态，确保跨轮次字节级恒定以吃满 Prompt Cache。
  */
 export function buildLayer0SystemPrefix(input: {
   scope: HostAgentScope
-  memory: string
+  memory?: string
+  /** 优先使用：由 HierarchicalMemoryStore 生成的紧凑稳定 L0 记忆索引投影（≤ 3072B）。 */
+  memoryProjection?: string
   projectMemories?: Readonly<Record<string, string>>
   botContext?: HostAgentBotContext
 }): string {
@@ -147,22 +138,27 @@ export function buildLayer0SystemPrefix(input: {
   if (input.botContext?.personaPrompt && input.botContext.personaPrompt.trim().length > 0) {
     parts.push(`## 场景专属指令\n${input.botContext.personaPrompt.trim()}`)
   }
-  const mem = input.memory.trim()
-  if (mem.length > 0) {
-    parts.push(`${formatMemorySectionTitle(input.botContext)}\n${mem}`)
-  }
 
-  const projMemEntries = Object.entries(input.projectMemories ?? {})
-    .filter(([, content]) => content.trim().length > 0)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-  if (projMemEntries.length > 0) {
-    const indexLines = projMemEntries.map(([projPath, content]) => {
-      const summary = summarizeProjectMemory(content, MAX_PROJECT_MEMORY_SUMMARY_CHARS)
-      return `- ${projPath} (${Buffer.byteLength(content, 'utf8')}B): ${summary}`
-    })
-    parts.push(
-      `## 项目专属记忆摘要（每项目 ≤300 字；按需调用 get_memory(projectPath) 读取全文）\n${indexLines.join('\n')}`,
-    )
+  const projection = (input.memoryProjection ?? '').trim()
+  if (projection.length > 0) {
+    parts.push(projection)
+  } else {
+    const mem = (input.memory ?? '').trim()
+    if (mem.length > 0) {
+      parts.push(`${formatFallbackMemorySectionTitle(input.botContext)}\n${mem}`)
+    }
+    const projMemEntries = Object.entries(input.projectMemories ?? {})
+      .filter(([, content]) => content.trim().length > 0)
+      .sort((a, b) => a[0].localeCompare(b[0]))
+    if (projMemEntries.length > 0) {
+      const indexLines = projMemEntries.map(([projPath, content]) => {
+        const summary = summarizeProjectMemory(content, MAX_PROJECT_MEMORY_SUMMARY_CHARS)
+        return `- project:${projPath} (${Buffer.byteLength(content, 'utf8')}B): ${summary}`
+      })
+      parts.push(
+        `## 托管项目记忆索引（按需调用 memory_read("project:<path>/<slug>") 探索）\n${indexLines.join('\n')}`,
+      )
+    }
   }
 
   return parts.join('\n\n')
@@ -188,25 +184,16 @@ export function renderLayer2LiveStateBoard(input: {
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
+    const roots = deviceWorkspace.allowedRoots.map(r => oneLine(r, 200)).join(', ')
+    const wsStatus = deviceWorkspace.deviceWorkspaceReady ? '已就绪' : '未启用'
     lines.push('### 设备工作区环境')
-    lines.push(
-      `- 允许创建/注册项目的根目录白名单: ${deviceWorkspace.allowedRoots.map(r => oneLine(r, 200)).join(', ')}`,
-    )
-    const primaryRoot = deviceWorkspace.allowedRoots[0]
-    if (primaryRoot !== undefined) {
-      lines.push(`- 推荐新建项目默认路径前缀: ${oneLine(primaryRoot, 200)}/<project-name>`)
-    }
-    lines.push(
-      `- 设备级隐藏系统工作区: ${deviceWorkspace.deviceWorkspaceReady ? '已就绪（可通过 create_device_task 派发纯设备级运维/诊断任务）' : '未启用'}`,
-    )
+    lines.push(`- 根目录白名单: ${roots} | 设备级隐藏系统工作区: ${wsStatus}`)
   }
 
   if (board.projectOverviews !== undefined) {
     lines.push(`### 本设备托管项目 (${board.projectOverviews.length})`)
     if (board.projectOverviews.length === 0) {
-      lines.push(
-        '- (当前尚无托管项目；可调用 register_project(createDir=true, initGit=true, scaffold=true) 在白名单根目录内新建并注册项目，或调用 create_device_task 执行设备级运维任务)',
-      )
+      lines.push('- (无托管项目；可 register_project 新建注册或 create_device_task 执行设备任务)')
     } else {
       const hot = board.projectOverviews.filter(
         p =>
@@ -223,11 +210,10 @@ export function renderLayer2LiveStateBoard(input: {
         )
       }
       if (cold.length > 0) {
-        if (board.projectOverviews.length <= 10) {
+        if (board.projectOverviews.length <= 6) {
           for (const p of cold) {
-            lines.push(
-              `- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)} | 空闲 | 定时任务:${p.enabledCrons}`,
-            )
+            const cronHint = p.enabledCrons > 0 ? ` | 定时:${p.enabledCrons}` : ''
+            lines.push(`- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)}${cronHint}`)
           }
         } else {
           const names = cold.slice(0, 15).map(p => p.projectPath).join(', ')
@@ -267,8 +253,16 @@ export function renderLayer2LiveStateBoard(input: {
   } else {
     for (const t of board.activeTasks.slice(0, 30)) {
       const wsMode = t.workspaceMode ?? (t.branch !== undefined ? 'worktree' : 'inplace')
-      const isNonGit = wsMode !== 'worktree' || t.vcsKind === 'non-git'
-      const isLocalGit = !isNonGit && t.vcsKind === 'git-local'
+      const intent: TaskIntent = t.taskIntent ?? 'execute'
+      const effectiveVcsKind = t.vcsKind ?? (wsMode === 'worktree' ? 'git-remote' : 'non-git')
+      const deliveryMode =
+        t.deliveryMode ??
+        deriveTaskDeliveryMode({
+          taskIntent: intent,
+          workspaceMode: wsMode,
+          vcsKind: effectiveVcsKind,
+        })
+      const isNonGit = wsMode !== 'worktree' || effectiveVcsKind === 'non-git'
       const bgTotal = (t.runningSubagents ?? 0) + (t.runningBgTasks ?? 0)
       const turnLabel =
         t.turnState !== 'running' && bgTotal > 0
@@ -277,28 +271,40 @@ export function renderLayer2LiveStateBoard(input: {
             ? `${t.turnState}(含子任务:${bgTotal})`
             : t.turnState
       const prLabel =
-        t.prNumber !== undefined
-          ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
-          : '无PR'
-      const statusTag = isNonGit
-        ? wsMode === 'copy'
-          ? '非Git·副本隔离'
-          : '非Git·主目录任务'
-        : isLocalGit
-          ? t.mergedLocally === true
-            ? '本地Git(已合入，可归档)'
-            : t.autoMergeLocal === true
-              ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
-              : '本地Git(待本地合并)'
-          : prLabel
+        t.prState === 'closed' && t.mergedLocally !== true
+          ? t.prNumber !== undefined
+            ? `PR#${t.prNumber} PR已关闭(待确认回收)`
+            : 'PR已关闭(待确认回收)'
+          : t.prNumber !== undefined
+            ? `PR#${t.prNumber}(${t.prDraft === true ? 'draft' : (t.prState ?? '?')}${t.autoMerge === true && t.prState !== 'merged' && t.prDraft !== true ? ',自动合并中' : ''})`
+            : '无PR'
+      const statusTag =
+        intent === 'ops'
+          ? '设备运维'
+          : intent === 'explore'
+            ? '只读调研'
+            : intent === 'plan'
+              ? '方案设计'
+              : deliveryMode === 'local-merge'
+                ? t.mergedLocally === true
+                  ? '本地Git(已合入，可归档)'
+                  : t.autoMergeLocal === true
+                    ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
+                    : '本地Git(待本地合并)'
+                : deliveryMode === 'none'
+                  ? wsMode === 'copy'
+                    ? '非Git·副本隔离'
+                    : '非Git·主目录任务'
+                  : prLabel
       const ci =
-        !isNonGit && !isLocalGit && t.prNumber !== undefined && t.ciState !== undefined
+        deliveryMode === 'pr' && t.prNumber !== undefined && t.prState !== 'closed' && t.ciState !== undefined
           ? `CI:${t.ciState}`
           : ''
       const blocked =
         t.blockedKind !== undefined
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
+      const stalled = t.recycleStalled === true ? ' ⏳已滞留>24h(需手动处理/归档)' : ''
       const branch =
         t.branch !== undefined
           ? ` [${oneLine(t.branch, 80)}]`
@@ -312,11 +318,11 @@ export function renderLayer2LiveStateBoard(input: {
           ? `[远端:${oneLine(t.deviceHostname ?? t.deviceId, 48)}|${t.deviceId}] `
           : ''
       lines.push(
-        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${stalled}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {
-      lines.push(`- …其余 ${board.activeTasks.length - 30} 个任务省略，可用 list_tasks 查询`)
+      lines.push(`- …其余 ${board.activeTasks.length - 30} 个任务省略，可用 get_state_snapshot(section="tasks") 查询`)
     }
   }
 
@@ -372,28 +378,17 @@ export function renderLayer2LiveStateBoard(input: {
     }
   }
 
-  const pending = pendingProposals
-    .filter(p => p.status === 'pending')
-    .sort((a, b) => {
-      const sevDiff = PROPOSAL_SEVERITY_RANK[b.severity] - PROPOSAL_SEVERITY_RANK[a.severity]
-      if (sevDiff !== 0) return sevDiff
-      const occDiff = (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1)
-      if (occDiff !== 0) return occDiff
-      return b.updatedAt.localeCompare(a.updatedAt)
-    })
+  const pending = pendingProposals.filter(p => p.status === 'pending')
   if (pending.length > 0) {
     lines.push(`### 待确认自动化提案 (${pending.length})`)
-    for (const p of pending.slice(0, MAX_LIVE_BOARD_PENDING_PROPOSALS)) {
+    for (const p of pending.slice(0, 15)) {
       const scopeLabel = p.scope.kind === 'project' ? projectTag(p.scope.projectPath) : '[设备]'
-      const occLabel = (p.occurrenceCount ?? 1) > 1 ? ` x${p.occurrenceCount}` : ''
       lines.push(
-        `- ${p.id} ${scopeLabel} [${p.severity}/${p.category}${occLabel}] ${oneLine(p.title, 100)} — ${oneLine(p.summary, 160)}`,
+        `- ${p.id} ${scopeLabel} [${p.severity}/${p.category}] ${oneLine(p.title, 100)} — ${oneLine(p.summary, 160)}`,
       )
     }
-    if (pending.length > MAX_LIVE_BOARD_PENDING_PROPOSALS) {
-      lines.push(
-        `- …其余 ${pending.length - MAX_LIVE_BOARD_PENDING_PROPOSALS} 条低优先级待确认提案省略，可用 list_proposals 查询`,
-      )
+    if (pending.length > 15) {
+      lines.push(`- …其余 ${pending.length - 15} 条待确认提案省略`)
     }
   }
 

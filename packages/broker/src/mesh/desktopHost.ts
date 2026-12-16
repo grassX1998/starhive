@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { arch as osArch, hostname as osHostname, platform as osPlatform } from 'node:os'
 
 import {
@@ -22,6 +22,7 @@ import {
 import { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
 import { WorkspaceBotRegistryService } from '../bot/registry.js'
 import { silentLogger, type Logger } from '../log.js'
+import { atomicWriteFileSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { addTrustKey } from '../trust.js'
 import { generateDeviceIdentity, type DeviceIdentity } from '../workspace/crypto.js'
@@ -314,7 +315,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     const previousSnapshot = existsSync(snapPath) ? readFileSync(snapPath) : null
     const restoreSnapshot = (): void => {
       try {
-        if (previousSnapshot !== null) writeFileSync(snapPath, previousSnapshot, { mode: 0o600 })
+        if (previousSnapshot !== null) atomicWriteFileSync(snapPath, previousSnapshot, 0o600)
         else rmSync(snapPath, { force: true })
       } catch {
         // ignore rollback cleanup error

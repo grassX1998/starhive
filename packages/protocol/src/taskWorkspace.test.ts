@@ -6,8 +6,6 @@ import {
   humanizeInplaceLockedError,
   isTasksV2OnlyOp,
   parseInplaceLockedError,
-  projectChatSummaryWithoutTasks,
-  projectChatSummaryWithoutTasksV2,
   projectGitInitBodySchema,
   projectInspectResponseSchema,
   taskApplyCopyResponseSchema,
@@ -18,7 +16,6 @@ import {
   taskMergeLocalResponseSchema,
   taskNonGitDiffResponseSchema,
   taskRollbackResponseSchema,
-  type ChatSummary,
 } from './index.js'
 
 describe('tasks.v2 protocol schemas & projections', () => {
@@ -163,36 +160,6 @@ describe('tasks.v2 protocol schemas & projections', () => {
         archived: true,
       }).applied,
     ).toBe(true)
-  })
-
-  it('projects ChatSummary backward-compatibly for tasks.v1 and non-tasks peers', () => {
-    const summary: ChatSummary = {
-      chatId: 'abc123def456',
-      engine: 'claude',
-      cwd: '/tmp/app',
-      mode: 'bypassPermissions',
-      turnState: 'idle',
-      pendingApprovals: 0,
-      kind: 'task',
-      projectPath: '/tmp/app',
-      workspace: {
-        mode: 'inplace',
-        rootPath: '/tmp/app',
-        vcsKind: 'non-git',
-      },
-      archiveReason: 'completed',
-      createdAt: '2026-12-04T00:00:00.000Z',
-      updatedAt: '2026-12-04T00:00:00.000Z',
-      lastSeq: 1,
-    }
-    const v1 = projectChatSummaryWithoutTasksV2(summary)
-    expect(v1.workspace).toBeUndefined()
-    expect(v1.archiveReason).toBe('merged')
-
-    const legacy = projectChatSummaryWithoutTasks(summary)
-    expect(legacy.workspace).toBeUndefined()
-    expect(legacy.kind).toBeUndefined()
-    expect(legacy.archiveReason).toBeUndefined()
   })
 
   it.each([
