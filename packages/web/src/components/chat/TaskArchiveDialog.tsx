@@ -20,6 +20,8 @@ export interface TaskArchiveDialogProps {
   connection: UiConnection | null
   deviceId: string
   chat: ChatSummary
+  /** 若待归档任务为 Mission，透传仍活跃的来源 Plan Task，支持联动勾选一并归档。 */
+  ownerPlanChat?: ChatSummary | null
   terminalCount: number
   sharedForkCount: number
   /** 直归档回退弹窗时预置服务端返回的阻塞信息（如 `active_children`）。 */
@@ -37,25 +39,13 @@ export interface TaskArchiveDialogProps {
 }
 
 export function TaskArchiveDialog({
-  connection,
-  deviceId,
-  chat,
-  initialBlocked = null,
-  terminalCount,
-  sharedForkCount,
-  subtaskRollup,
-  onOpenSubtask,
-  onSubtasksArchived,
-  onCancel,
-  onArchived,
+  connection, deviceId, chat, ownerPlanChat = null, initialBlocked = null,
+  terminalCount, sharedForkCount, subtaskRollup, onOpenSubtask, onSubtasksArchived,
+  onCancel, onArchived,
 }: TaskArchiveDialogProps): ReactNode {
   const flow = useTaskArchiveFlow({
-    connection,
-    deviceId,
-    chat,
-    initialBlocked,
-    subtaskRollup,
-    onSubtasksArchived,
+    connection, deviceId, chat, ownerPlanChat, initialBlocked, subtaskRollup,
+    ...(onSubtasksArchived !== undefined ? { onSubtasksArchived } : {}),
     onArchived,
   })
   const {
@@ -189,6 +179,28 @@ export function TaskArchiveDialog({
                 <li>归档后仍可在历史记录中回溯 Mission 账本与各阶段产出</li>
                 <li>不会删除任何项目代码或 Git 分支</li>
               </ul>
+              {flow.canArchiveOwnerPlan && ownerPlanChat !== null ? (
+                <>
+                  <label className="task-arch-confirm" data-testid="mission-archive-owner-plan-card">
+                    <input
+                      type="checkbox"
+                      checked={flow.archiveOwnerPlan}
+                      disabled={submitting}
+                      data-testid="mission-archive-owner-plan-checkbox"
+                      onChange={event => flow.setArchiveOwnerPlan(event.target.checked)}
+                    />
+                    <span>
+                      同时归档来源 Plan Task（{ownerPlanChat.title ?? ownerPlanChat.chatId.slice(0, 8)}）
+                      {ownerPlanChat.pendingApprovals > 0 ? ' · 当前存在待审批阻塞，默认不勾选' : ''}
+                    </span>
+                  </label>
+                  {!flow.archiveOwnerPlan ? (
+                    <div className="note info" data-testid="mission-archive-keep-plan-hint">
+                      仅归档 Mission 后，来源 Plan Task 将保留在活跃列表，其顶部胶囊自动降级为只读「已归档 Mission 摘要」。
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
             </>
           )
         ) : isNonWorktreeTask ? (
@@ -592,8 +604,12 @@ export function TaskArchiveDialog({
             {submitting ? <span className="spin" aria-hidden="true" /> : null}
             {isOrchestratorTask
               ? isCompletedMission
-                ? '确认验收并归档'
-                : '归档 Mission'
+                ? flow.canArchiveOwnerPlan && flow.archiveOwnerPlan
+                  ? '确认验收并归档（含来源 Plan）'
+                  : '确认验收并归档'
+                : flow.canArchiveOwnerPlan && flow.archiveOwnerPlan
+                  ? '归档 Mission + 来源 Plan'
+                  : '归档 Mission'
               : isNonWorktreeTask
                 ? rollbackChanges
                   ? '回滚改动并归档'

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ConnectionError, type GitMergeCheckResult, type TaskArchiveResult } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { apiErrorText } from '../../copy'
+import { keyForProject } from '../../state/workspaceState'
 import type { ParentSubtaskRollup, ResolvedSubtask } from '../../state/subtaskGraph'
 
 export interface ArchivedSubtaskRef {
@@ -94,6 +95,7 @@ export interface UseTaskArchiveFlowParams {
   connection: UiConnection | null
   deviceId: string
   chat: ChatSummary
+  ownerPlanChat?: ChatSummary | null
   initialBlocked?: BlockedArchiveInfo | null
   subtaskRollup?: ParentSubtaskRollup | null
   onSubtasksArchived?: (subtasks: readonly ArchivedSubtaskRef[]) => void
@@ -105,13 +107,8 @@ export interface UseTaskArchiveFlowParams {
 
 /** 封装并行 Task 归档前合并检查、关联 Subtask 级联归档与父 Task 归档提交状态机。 */
 export function useTaskArchiveFlow({
-  connection,
-  deviceId,
-  chat,
-  initialBlocked = null,
-  subtaskRollup,
-  onSubtasksArchived,
-  onArchived,
+  connection, deviceId, chat, ownerPlanChat = null,
+  initialBlocked = null, subtaskRollup, onSubtasksArchived, onArchived,
 }: UseTaskArchiveFlowParams) {
   const worktree = chat.worktree
   const workspace = chat.workspace
@@ -138,6 +135,9 @@ export function useTaskArchiveFlow({
   const [keepBranch, setKeepBranch] = useState(false)
   const [blocked, setBlocked] = useState<BlockedArchiveInfo | null>(initialBlocked)
   const [confirmedForce, setConfirmedForce] = useState(false)
+  const canArchiveOwnerPlan = isOrchestratorTask && ownerPlanChat !== null && ownerPlanChat.archived !== true
+  const defaultArchiveOwnerPlan = canArchiveOwnerPlan && ownerPlanChat.pendingApprovals === 0
+  const [archiveOwnerPlan, setArchiveOwnerPlan] = useState(defaultArchiveOwnerPlan)
   const [archiveSubtasks, setArchiveSubtasks] = useState(true)
   const [confirmedSubtaskRisk, setConfirmedSubtaskRisk] = useState(false)
   const [archivedSubtaskKeys, setArchivedSubtaskKeys] = useState<ReadonlySet<string>>(
@@ -183,6 +183,7 @@ export function useTaskArchiveFlow({
     setNonGitChangedCount(null)
     setNonGitHasBackup(false)
     setArchiveSubtasks(true)
+    setArchiveOwnerPlan(defaultArchiveOwnerPlan)
     setConfirmedSubtaskRisk(false)
     setArchivedSubtaskKeys(new Set())
     setArchivedSubtaskRefs([])
@@ -483,6 +484,27 @@ export function useTaskArchiveFlow({
         return
       }
       const allArchived = [...archivedSubtaskRefs, ...newlyArchivedRefs]
+      if (canArchiveOwnerPlan && archiveOwnerPlan && ownerPlanChat !== null) {
+        try {
+          const planRes = await withTimeout(
+            connection.archiveTask(deviceId, ownerPlanChat.chatId, false),
+            ARCHIVE_SUBMIT_TIMEOUT_MS,
+            '归档来源 Plan Task 超时',
+          )
+          if (planRes.archived) {
+            const planRef: ArchivedSubtaskRef = {
+              nodeId: deviceId,
+              projectKey: keyForProject({ deviceId, path: ownerPlanChat.projectPath ?? ownerPlanChat.cwd }),
+              chatId: ownerPlanChat.chatId,
+            }
+            allArchived.push(planRef)
+            onSubtasksArchived?.([planRef])
+          }
+        } catch {
+          // Mission 已成功归档并释放 manual 锁；来源 Plan 归档失败时不阻断主流程
+        }
+      }
+      if (!mountedRef.current) return
       onArchived(result, { archivedSubtasks: allArchived })
     } catch (err) {
       if (!mountedRef.current) return
@@ -596,49 +618,21 @@ export function useTaskArchiveFlow({
   }
 
   return {
-    worktree,
-    isTask,
-    isOrchestratorTask,
-    isWorktreeTask,
-    isNonWorktreeTask,
-    nonGitMode,
-    nonGitChangedCount,
-    nonGitHasBackup,
-    rollbackChanges,
-    setRollbackChanges,
-    keepBranch,
-    setKeepBranch,
-    cleaned,
-    remoteMerged,
-    checking,
-    checkError,
+    worktree, isTask, isOrchestratorTask, isWorktreeTask, isNonWorktreeTask,
+    nonGitMode, nonGitChangedCount, nonGitHasBackup, rollbackChanges, setRollbackChanges,
+    keepBranch, setKeepBranch, cleaned, remoteMerged, checking, checkError,
     retryCheck: () => setCheckNonce(n => n + 1),
-    mergeCheck,
-    blocked,
-    confirmedForce,
-    setConfirmedForce,
+    mergeCheck, blocked, confirmedForce, setConfirmedForce,
+    canArchiveOwnerPlan, archiveOwnerPlan, setArchiveOwnerPlan,
     archiveSubtasks,
     toggleArchiveSubtasks: (checked: boolean) => {
       setArchiveSubtasks(checked)
       setConfirmedSubtaskRisk(false)
       setError(null)
     },
-    confirmedSubtaskRisk,
-    setConfirmedSubtaskRisk,
-    archivedSubtaskKeys,
-    subtaskBlockedKeys,
-    subtaskErrors,
-    submitting,
-    error,
-    activeSubtasks,
-    remainingSubtasks,
-    onlineSubtasks,
-    offlineSubtasks,
-    riskyOnlineSubtasks,
-    riskySubtasks,
-    willArchiveSubtasks,
-    submitArchive,
-    mergeLocalAndArchive,
-    applyCopyAndArchive,
+    confirmedSubtaskRisk, setConfirmedSubtaskRisk, archivedSubtaskKeys, subtaskBlockedKeys,
+    subtaskErrors, submitting, error, activeSubtasks, remainingSubtasks,
+    onlineSubtasks, offlineSubtasks, riskyOnlineSubtasks, riskySubtasks, willArchiveSubtasks,
+    submitArchive, mergeLocalAndArchive, applyCopyAndArchive,
   }
 }

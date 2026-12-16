@@ -2,6 +2,7 @@ import {
   deriveTaskDeliveryMode,
   isSubtaskSummary,
   type ChatSummary,
+  type MissionGetResponse,
   type TaskIntent,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
@@ -39,6 +40,8 @@ export interface TaskContextBarProps {
   onOpenMission?: (missionChatId: string) => void
   onProposeMission?: (prompt: string) => void
   onWorkspacePromoted?: () => void
+  missionArchived?: boolean
+  onMissionDataChange?: (data: MissionGetResponse | null) => void
   onRequestArchive: (chat: ChatSummary) => void
   onFixCi?: (prompt: string) => void
   onRemoteUpdated?: (status: TaskRemoteStatus) => void
@@ -48,6 +51,7 @@ export interface TaskContextBarProps {
 export function TaskContextBar({
   connection, connectionOpen, deviceOnline, deviceId, chat, subtaskRollup,
   onOpenTaskPanel, onOpenParentTask, onOpenMission, onProposeMission, onWorkspacePromoted,
+  missionArchived, onMissionDataChange,
   onRequestArchive, onFixCi, onRemoteUpdated, onNotice,
 }: TaskContextBarProps): ReactNode {
   const worktree = chat.worktree
@@ -211,6 +215,8 @@ export function TaskContextBar({
                 {...(onOpenMission !== undefined ? { onOpenMission } : {})}
                 {...(onProposeMission !== undefined ? { onProposeMission } : {})}
                 {...(onWorkspacePromoted !== undefined ? { onWorkspacePromoted } : {})}
+                {...(missionArchived === true ? { missionArchived: true } : {})}
+                {...(onMissionDataChange !== undefined ? { onMissionDataChange } : {})}
                 {...(onNotice !== undefined ? { onNotice } : {})}
               />
               {!wsCleaned ? (
@@ -449,6 +455,8 @@ export function TaskContextBar({
             {...(onOpenMission !== undefined ? { onOpenMission } : {})}
             {...(onProposeMission !== undefined ? { onProposeMission } : {})}
             {...(onWorkspacePromoted !== undefined ? { onWorkspacePromoted } : {})}
+            {...(missionArchived === true ? { missionArchived: true } : {})}
+            {...(onMissionDataChange !== undefined ? { onMissionDataChange } : {})}
             {...(onNotice !== undefined ? { onNotice } : {})}
           />
           {isDeliveryAutopilotActive ? (

@@ -167,6 +167,18 @@ export function SidebarProjectItem({
             const isCompletedMissionChat = (c: ChatSummary): boolean =>
               c.taskKind === 'orchestrator' && c.missionProgress?.phase === 'completed'
             const rawTaskChats = chats.filter(chat => chat.kind === 'task' && !isSubtaskSummary(chat))
+            const rawById = new Map(rawTaskChats.map(c => [c.chatId, c]))
+            const boundMissionByPlanId = new Map<string, ChatSummary>()
+            const mergedMissionIds = new Set<string>()
+            for (const c of rawTaskChats) {
+              if (c.managedMissionId !== undefined && c.managedMissionId !== c.chatId) {
+                const m = rawById.get(c.managedMissionId)
+                if (m !== undefined) {
+                  boundMissionByPlanId.set(c.chatId, m)
+                  mergedMissionIds.add(m.chatId)
+                }
+              }
+            }
             const missionIdsInProject = new Set(
               rawTaskChats
                 .filter(c => c.taskKind === 'orchestrator' || c.missionProgress !== undefined)
@@ -175,6 +187,7 @@ export function SidebarProjectItem({
             const missionChildrenById = new Map<string, ChatSummary[]>()
             const taskChats: ChatSummary[] = []
             for (const c of rawTaskChats) {
+              if (mergedMissionIds.has(c.chatId)) continue
               const pId = c.orchestrator?.parentTaskId
               if (pId !== undefined && pId !== c.chatId && missionIdsInProject.has(pId)) {
                 const list = missionChildrenById.get(pId)
@@ -184,12 +197,20 @@ export function SidebarProjectItem({
                 taskChats.push(c)
               }
             }
-            taskChats.sort((a, b) => Number(isCompletedMissionChat(b)) - Number(isCompletedMissionChat(a)))
+            taskChats.sort(
+              (a, b) =>
+                Number(isCompletedMissionChat(boundMissionByPlanId.get(b.chatId) ?? b)) -
+                Number(isCompletedMissionChat(boundMissionByPlanId.get(a.chatId) ?? a)),
+            )
             const subtaskChats = chats.filter(chat => isSubtaskSummary(chat))
             const sessionChats = chats.filter(chat => chat.kind !== 'task')
             const renderChatRow = (chat: ChatSummary): ReactNode => {
+              const boundMission = boundMissionByPlanId.get(chat.chatId)
               const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
-              const chatSelected = selected && activeChatId === chat.chatId
+              const chatSelected =
+                selected &&
+                (activeChatId === chat.chatId ||
+                  (boundMission !== undefined && activeChatId === boundMission.chatId))
               const sesIndex = sessionOrder?.indexOf(`chat:${item.key}\u0000${chat.chatId}`) ?? -1
               const isTask = chat.kind === 'task'
               const isSubtask = isSubtaskSummary(chat)
@@ -200,7 +221,7 @@ export function SidebarProjectItem({
                 parentLink !== undefined
                   ? projectKey(parentLink.parent.nodeId, parentLink.parent.projectPath)
                   : undefined
-              const isCompletedMission = isCompletedMissionChat(chat)
+              const isCompletedMission = isCompletedMissionChat(boundMission ?? chat)
               const isRecyclableTask =
                 isCompletedMission ||
                 (isTask &&
@@ -266,7 +287,34 @@ export function SidebarProjectItem({
                             ↑ {chat.orchestrator.parentTaskTitle}
                           </span>
                         ) : null}
-                        {chat.taskKind === 'orchestrator' ? (
+                        {boundMission !== undefined ? (
+                          <>
+                            <span
+                              className="prj-task-pill"
+                              data-testid={`project-composite-plan-pill-${chat.chatId}`}
+                            >
+                              方案+监护
+                            </span>
+                            <span
+                              className={`prj-task-pill${
+                                isCompletedMission
+                                  ? ' merged'
+                                  : boundMission.missionProgress !== undefined
+                                    ? { err: ' failed', warn: '', ok: ' merged', run: ' running', neutral: '' }[
+                                        formatMissionBadge(boundMission.missionProgress).tone
+                                      ]
+                                    : ''
+                              }`}
+                              data-testid={`project-mission-badge-${boundMission.chatId}`}
+                            >
+                              {isCompletedMission
+                                ? '已完成 · 待验收'
+                                : boundMission.missionProgress !== undefined
+                                  ? formatMissionBadge(boundMission.missionProgress).label
+                                  : 'Mission'}
+                            </span>
+                          </>
+                        ) : chat.taskKind === 'orchestrator' ? (
                           <span
                             className={`prj-task-pill${
                               isCompletedMission
@@ -352,11 +400,13 @@ export function SidebarProjectItem({
                             : `${CHAT_UI.historyArchive} ${chatLabel}`
                       }
                       data-testid={
-                        isCompletedMission ? `project-mission-accept-${chat.chatId}` : undefined
+                        isCompletedMission
+                          ? `project-mission-accept-${boundMission?.chatId ?? chat.chatId}`
+                          : undefined
                       }
                       onClick={event => {
                         event.stopPropagation()
-                        onArchiveProjectChat(chat)
+                        onArchiveProjectChat(boundMission ?? chat)
                       }}
                     >
                       <Icon name={isRecyclableTask ? 'recycle' : 'archive'} />
@@ -401,7 +451,9 @@ export function SidebarProjectItem({
                       <span>{TASK_UI.tasksSection}</span>
                     </div>
                     {taskChats.map(chat => {
-                      const stageChildren = missionChildrenById.get(chat.chatId) ?? []
+                      const boundMission = boundMissionByPlanId.get(chat.chatId)
+                      const stageChildren =
+                        missionChildrenById.get(boundMission?.chatId ?? chat.chatId) ?? []
                       const stageOpen = stageChildren.length > 0 && expandedMissions[chat.chatId] === true
                       return (
                         <div key={chat.chatId}>

@@ -7,13 +7,14 @@ import type {
 } from '@starhive/protocol'
 
 type PromoteDeliveryMode = 'autopilot' | 'prompt' | 'manual'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
 import { missionPhaseLabel } from './missionBoardHelpers'
 import { TaskPromoteToExecuteButton } from './TaskIntentControls'
+import { useMissionLiveRefresh } from './useMissionLiveRefresh'
 
 export const PROPOSE_MISSION_DEFAULT_PROMPT =
   '请基于当前定稿方案调用 propose_mission 生成结构化多阶段 Mission 草案，我将审阅后批准并启动。'
@@ -31,6 +32,10 @@ export interface TaskPlanDualTrackControlsProps {
   onOpenMission?: (missionChatId: string) => void
   onProposeMission?: (prompt: string) => void
   onWorkspacePromoted?: () => void
+  /** 托管 Mission 已归档时降级为只读摘要，禁止失效会话跳转。 */
+  missionArchived?: boolean
+  /** 托管 Mission 数据更新时通知外层（如双面容器 Tab 进度同步）。 */
+  onMissionDataChange?: (data: MissionGetResponse | null) => void
   onNotice?: (message: string) => void
 }
 
@@ -65,6 +70,8 @@ export function TaskPlanDualTrackControls({
   onOpenMission,
   onProposeMission,
   onWorkspacePromoted,
+  missionArchived = false,
+  onMissionDataChange,
   onNotice,
 }: TaskPlanDualTrackControlsProps): ReactNode {
   const [optionsOpen, setOptionsOpen] = useState(false)
@@ -81,6 +88,8 @@ export function TaskPlanDualTrackControls({
   const ready = connection !== null && connectionOpen && deviceOnline
   const canQueryMission =
     ready && managedMissionId !== undefined && typeof connection.scm?.missionGet === 'function'
+  const onMissionDataChangeRef = useRef(onMissionDataChange)
+  onMissionDataChangeRef.current = onMissionDataChange
 
   useEffect(() => {
     setOptionsOpen(false)
@@ -92,33 +101,53 @@ export function TaskPlanDualTrackControls({
     setDirtyBlocked(null)
     setManagedMission(null)
     setStartingMission(false)
+    onMissionDataChangeRef.current?.(null)
   }, [chat.chatId])
+
+  const fetchManagedMission = useCallback(async (): Promise<void> => {
+    if (!canQueryMission || managedMissionId === undefined) return
+    try {
+      const res = await connection.scm.missionGet(deviceId, managedMissionId)
+      setManagedMission(res)
+      onMissionDataChangeRef.current?.(res)
+    } catch {
+      // 静默降级，保留基础展示
+    }
+  }, [canQueryMission, connection, deviceId, managedMissionId])
 
   useEffect(() => {
     if (!canQueryMission || managedMissionId === undefined) {
-      if (managedMissionId === undefined) setManagedMission(null)
+      if (managedMissionId === undefined) {
+        setManagedMission(null)
+        onMissionDataChangeRef.current?.(null)
+      }
       return
     }
-    let cancelled = false
-    void connection.scm
-      .missionGet(deviceId, managedMissionId)
-      .then(res => {
-        if (!cancelled) setManagedMission(res)
-      })
-      .catch(() => {
-        // 静默降级，保留基础跳转按钮
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [canQueryMission, connection, deviceId, managedMissionId, chat.lastSeq])
+    void fetchManagedMission()
+  }, [canQueryMission, managedMissionId, chat.lastSeq, fetchManagedMission])
+
+  const managedStageChatIds = useMemo(
+    () => (managedMission?.ledger.stages ?? []).map(s => s.chatId),
+    [managedMission],
+  )
+  useMissionLiveRefresh({
+    connection,
+    ready: canQueryMission && !missionArchived,
+    deviceId,
+    chatId: managedMissionId ?? '',
+    stageChatIds: managedStageChatIds,
+    onRefresh: fetchManagedMission,
+  })
 
   const missionPhase = managedMission?.ledger.phase
   const missionStageCount =
     managedMission?.progress.totalStages ?? managedMission?.ledger.stages?.length ?? 0
   const missionDoneStages = managedMission?.progress.doneStages ?? 0
   const hasActiveManagedMission =
-    managedMissionId !== undefined && missionPhase !== 'completed' && missionPhase !== 'cancelled'
+    managedMissionId !== undefined &&
+    !missionArchived &&
+    missionPhase !== 'completed' &&
+    missionPhase !== 'cancelled'
 
   const wsMode = chat.workspace?.mode ?? (chat.worktree !== undefined ? 'worktree' : 'inplace')
   const isChildTask = chat.parentTask !== undefined || chat.missionId !== undefined
@@ -181,11 +210,14 @@ export function TaskPlanDualTrackControls({
         chatId: managedMissionId,
         action: 'start',
       })
-      setManagedMission(prev =>
-        prev !== null
-          ? { ...prev, ledger: res.ledger, progress: res.progress }
-          : { chatId: managedMissionId, ledger: res.ledger, progress: res.progress },
-      )
+      setManagedMission(prev => {
+        const next: MissionGetResponse =
+          prev !== null
+            ? { ...prev, ledger: res.ledger, progress: res.progress }
+            : { chatId: managedMissionId, ledger: res.ledger, progress: res.progress }
+        onMissionDataChangeRef.current?.(next)
+        return next
+      })
       onNotice?.('已批准并启动关联 Mission')
       onWorkspacePromoted?.()
     } catch (error) {
@@ -241,41 +273,54 @@ export function TaskPlanDualTrackControls({
       ) : null}
 
       {managedMissionId !== undefined ? (
-        <>
-          {missionPhase === 'planning' ? (
-            <button
-              type="button"
-              className="btn sm pri"
-              disabled={!ready || startingMission}
-              data-testid="plan-approve-start-mission-btn"
-              title="批准当前 Mission 草案并立即交由 MissionRunner 推进"
-              onClick={() => void handleApproveStartMission()}
-            >
-              {startingMission ? (
-                <span className="spin" aria-hidden="true" />
-              ) : (
-                <Icon name="check" />
-              )}
-              {missionStageCount > 0
-                ? `批准并启动关联 Mission (${missionStageCount} 阶段)`
-                : '批准并启动关联 Mission'}
-            </button>
-          ) : null}
-          {onOpenMission !== undefined ? (
-            <button
-              type="button"
-              className={`btn sm${missionPhase === 'paused' ? ' task-mission-link warn' : ''}`}
-              data-testid="plan-open-managed-mission-btn"
-              title="查看当前 Plan Task 托管的 Mission 拓扑与进度"
-              onClick={() => onOpenMission(managedMissionId)}
-            >
-              <Icon name="layers" />
-              {missionPhase !== undefined
-                ? `查看托管 Mission · ${missionDoneStages}/${missionStageCount} ${missionPhaseLabel(missionPhase)}`
-                : '查看托管 Mission'}
-            </button>
-          ) : null}
-        </>
+        missionArchived ? (
+          <span
+            className="task-ctx-badge"
+            data-testid="plan-archived-mission-summary"
+            title={`原托管 Mission（${managedMissionId}）已归档，当前仅展示只读摘要`}
+          >
+            <Icon name="layers" />
+            {missionPhase !== undefined
+              ? `已归档 Mission 摘要 · ${missionDoneStages}/${missionStageCount} ${missionPhaseLabel(missionPhase)}`
+              : '已归档 Mission 摘要'}
+          </span>
+        ) : (
+          <>
+            {missionPhase === 'planning' ? (
+              <button
+                type="button"
+                className="btn sm pri"
+                disabled={!ready || startingMission}
+                data-testid="plan-approve-start-mission-btn"
+                title="批准当前 Mission 草案并立即交由 MissionRunner 推进"
+                onClick={() => void handleApproveStartMission()}
+              >
+                {startingMission ? (
+                  <span className="spin" aria-hidden="true" />
+                ) : (
+                  <Icon name="check" />
+                )}
+                {missionStageCount > 0
+                  ? `批准并启动关联 Mission (${missionStageCount} 阶段)`
+                  : '批准并启动关联 Mission'}
+              </button>
+            ) : null}
+            {onOpenMission !== undefined ? (
+              <button
+                type="button"
+                className={`btn sm${missionPhase === 'paused' ? ' task-mission-link warn' : ''}`}
+                data-testid="plan-open-managed-mission-btn"
+                title="查看当前 Plan Task 托管的 Mission 拓扑与进度"
+                onClick={() => onOpenMission(managedMissionId)}
+              >
+                <Icon name="layers" />
+                {missionPhase !== undefined
+                  ? `查看托管 Mission · ${missionDoneStages}/${missionStageCount} ${missionPhaseLabel(missionPhase)}`
+                  : '查看托管 Mission'}
+              </button>
+            ) : null}
+          </>
+        )
       ) : showDualTrack && !isChildTask && onProposeMission !== undefined ? (
         <button
           type="button"

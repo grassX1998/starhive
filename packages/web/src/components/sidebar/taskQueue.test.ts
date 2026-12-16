@@ -972,4 +972,68 @@ describe('selectSidebarTaskQueue', () => {
       ['running', '运行中', ['t-run']],
     ])
   })
+
+  it.each([
+    { phase: 'planning' as const, expectedBucket: 'attention' as const },
+    { phase: 'paused' as const, expectedBucket: 'attention' as const },
+    { phase: 'running' as const, expectedBucket: 'running' as const },
+    { phase: 'completed' as const, expectedBucket: 'finished' as const },
+  ])('方案 1 侧栏复合合并：Plan Task 与绑定 Mission ($phase) 合并为单一条目并归入 $expectedBucket', ({ phase, expectedBucket }) => {
+    const d1 = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
+    const k1 = projectKey('dev-1', '/repo/app')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/repo/app', project: makeProject('dev-1', '/repo/app'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const planChat = makeChat({
+      chatId: 'plan-1',
+      title: '统一编排升级',
+      taskIntent: 'plan',
+      managedMissionId: 'miss-1',
+      updatedAt: '2026-12-16T10:00:00Z',
+    })
+    const missionChat = makeChat({
+      chatId: 'miss-1',
+      title: 'Mission 4-Stage',
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase,
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: phase === 'completed' ? 2 : 1,
+        totalStages: 2,
+        runningStages: phase === 'running' ? 1 : 0,
+      },
+      updatedAt: '2026-12-16T10:01:00Z',
+    })
+    const stageChild = makeChat({
+      chatId: 'stage-1',
+      title: 'S1 协议契约',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'mission:miss-1',
+        parentTaskId: 'miss-1',
+        parentTaskTitle: 'Mission 4-Stage',
+        milestoneId: 's1',
+        boundAt: '2026-12-16T10:02:00Z',
+      },
+      updatedAt: '2026-12-16T10:02:00Z',
+    })
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: { [k1]: [planChat, missionChat, stageChild] },
+    })
+    expect(res.items).toHaveLength(1)
+    expect(res.items[0]?.chat.chatId).toBe('plan-1')
+    expect(res.items[0]?.boundMission?.chatId).toBe('miss-1')
+    expect(res.items[0]?.bucket).toBe(expectedBucket)
+    expect(res.items[0]?.subtaskRollup?.items.map(s => s.targetChatId)).toEqual(['stage-1'])
+  })
 })

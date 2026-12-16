@@ -31,7 +31,7 @@ import { Splitter } from '../../layout/Splitter'
 import { resolveSubtasksForParent } from '../../state/subtaskGraph'
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import type { PlanDecision } from '../chat/PlanCard'
-import { AgentInspectorPanel } from './AgentInspectorPanel'
+import { InspectorMissionSwitcher } from './InspectorMissionSwitcher'
 import { TaskInspectorPanel } from './TaskInspectorPanel'
 import { EditorArea, isFileDirty, type EditorAreaHandle } from './EditorArea'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
@@ -460,9 +460,18 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                   )}
                 </div>
                 <div className={`ed-side-pane${files.view === 'agent' ? '' : ' hidden'}`}>
-                  <AgentInspectorPanel
+                  <InspectorMissionSwitcher
+                    activeChat={props.activeChat ?? null}
+                    deviceId={tab.deviceId}
+                    connection={connection}
+                    connectionOpen={connectionOpen}
+                    deviceOnline={device?.status === 'online'}
                     snapshot={props.agentRuntime ?? null}
                     onOpenFile={path => openLinkedFile(path)}
+                    {...(props.onOpenProjectChat === undefined
+                      ? {}
+                      : { onOpenProjectChat: props.onOpenProjectChat })}
+                    onToast={onToast}
                     {...(props.onOpenChildSession === undefined
                       ? {}
                       : { onOpenChildSession: props.onOpenChildSession })}

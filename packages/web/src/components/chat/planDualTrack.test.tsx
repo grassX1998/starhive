@@ -15,7 +15,10 @@ import { HostCanvasMissionPreview } from '../hostAgent/HostCanvasMissionPreview'
 import { MessageList } from './MessageList'
 import { MissionBoard } from './MissionBoard'
 import { PlanCard } from './PlanCard'
+import { computeDualFaceState, PlanMissionDualFaceBar } from './PlanMissionDualFaceBar'
+import { TaskArchiveDialog } from './TaskArchiveDialog'
 import { TaskContextBar } from './TaskContextBar'
+import { InspectorMissionSwitcher } from '../editor/InspectorMissionSwitcher'
 
 afterEach(cleanup)
 
@@ -466,5 +469,220 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     expect(onPromoteWorktree).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByTestId('plan-card-approve-mission-btn'))
     expect(onApproveStartMission).toHaveBeenCalledTimes(1)
+  })
+
+  it('live-refreshes managed Mission capsule via useMissionLiveRefresh, deduplicates PlanCard planning button, and degrades archived Mission to read-only summary', async () => {
+    const subscribers = new Set<(event: unknown) => void>()
+    let phase: 'planning' | 'running' = 'planning'
+    let doneStages = 0
+    const missionGet = vi.fn(async () => ({
+      ...makeMissionData(),
+      ledger: { ...makeMissionData().ledger, phase },
+      progress: { ...makeMissionData().progress, phase, doneStages, totalStages: 2 },
+    }))
+    const conn = {
+      subscribe: (fn: (event: unknown) => void) => {
+        subscribers.add(fn)
+        return () => subscribers.delete(fn)
+      },
+      scm: { missionGet, missionControl: vi.fn() },
+    } as unknown as UiConnection
+
+    render(
+      <TaskContextBar
+        connection={conn}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={makePlanChat({ managedMissionId: 'miss00000001' })}
+        onOpenMission={vi.fn()}
+        onRequestArchive={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+    await waitFor(() =>
+      expect(screen.getByTestId('plan-approve-start-mission-btn')).toBeInTheDocument(),
+    )
+
+    // 模拟 Mission 独立推进（Plan Task 自身 lastSeq 未变），触发 chats-changed 实时刷新
+    phase = 'running'
+    doneStages = 1
+    for (const fn of subscribers) fn({ type: 'chats-changed', deviceId: 'dev-1' })
+    await waitFor(() =>
+      expect(screen.getByTestId('plan-open-managed-mission-btn')).toHaveTextContent('1/2'),
+    )
+    expect(screen.queryByTestId('plan-approve-start-mission-btn')).toBeNull()
+
+    cleanup()
+
+    // 防死链降级：missionArchived=true 时展示只读摘要且不渲染跳转/启动按钮
+    render(
+      <TaskContextBar
+        connection={conn}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={makePlanChat({ managedMissionId: 'miss00000001' })}
+        missionArchived
+        onOpenMission={vi.fn()}
+        onRequestArchive={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('plan-archived-mission-summary')).toHaveTextContent('已归档 Mission 摘要')
+    expect(screen.queryByTestId('plan-open-managed-mission-btn')).toBeNull()
+    expect(screen.queryByTestId('plan-approve-start-mission-btn')).toBeNull()
+
+    cleanup()
+
+    // PlanCard 按钮去重：topBarHandlesMissionStart=true 时收敛为轻量定位链接
+    const onOpenManagedMission = vi.fn()
+    render(
+      <PlanCard
+        request={{
+          type: 'approval_req',
+          requestId: 'req-plan-dedup',
+          kind: 'plan',
+          tool: 'ExitPlanMode',
+          summary: 'plan review',
+          choices: ['once', 'reject'],
+          plan: { text: '# Plan', editable: false },
+        }}
+        disabled={false}
+        dualTrack={{
+          managedMissionId: 'miss00000001',
+          managedMissionPhase: 'planning',
+          managedMissionStageCount: 2,
+          topBarHandlesMissionStart: true,
+          onApproveStartMission: vi.fn(),
+          onOpenManagedMission,
+        }}
+        onDecide={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('plan-card-approve-mission-btn')).toBeNull()
+    fireEvent.click(screen.getByTestId('plan-card-open-mission-btn'))
+    expect(onOpenManagedMission).toHaveBeenCalledTimes(1)
+  })
+
+  it('supports Option 1 dual-face tabs, Inspector switcher, and archive dialog owner Plan linkage', async () => {
+    const planChat = makePlanChat({ managedMissionId: 'miss00000001', title: '统一编排方案' })
+    const missionChat: ChatSummary = {
+      ...makePlanChat({ chatId: 'miss00000001', title: '4 阶段 Mission' }),
+      taskKind: 'orchestrator',
+      missionProgress: {
+        phase: 'completed',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 2,
+        totalStages: 2,
+      },
+    }
+    const pairedState = computeDualFaceState({
+      active: planChat,
+      chats: [planChat, missionChat],
+      activeChatIds: new Set(['plan00000001', 'miss00000001']),
+      loaded: true,
+      dualFace: 'plan',
+      liveMissionData: null,
+    })
+    expect(pairedState.pair.paired).toBe(true)
+    expect(pairedState.pair.isMissionArchived).toBe(false)
+
+    const archivedState = computeDualFaceState({
+      active: planChat,
+      chats: [planChat, { ...missionChat, archived: true }],
+      activeChatIds: new Set(['plan00000001']),
+      loaded: true,
+      dualFace: 'plan',
+      liveMissionData: null,
+    })
+    expect(archivedState.pair.paired).toBe(false)
+    expect(archivedState.pair.isMissionArchived).toBe(true)
+
+    const onChangeFace = vi.fn()
+    render(
+      <PlanMissionDualFaceBar
+        face="plan"
+        onChangeFace={onChangeFace}
+        missionPhase="paused"
+        doneStages={1}
+        totalStages={2}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('dual-face-tab-mission'))
+    expect(onChangeFace).toHaveBeenCalledWith('mission')
+
+    cleanup()
+
+    const missionData = makeMissionData()
+    const archiveTask = vi.fn(async () => ({
+      archived: true as const,
+      reason: 'completed' as const,
+      cleanup: { worktreeRemoved: false, branchDeleted: false, terminalsKilled: 0, sharedByOthers: false },
+    }))
+    const conn = {
+      archiveTask,
+      scm: { missionGet: vi.fn(async () => missionData) },
+    } as unknown as UiConnection
+
+    // Inspector 右侧对照切换
+    render(
+      <InspectorMissionSwitcher
+        activeChat={planChat}
+        deviceId="dev-1"
+        connection={conn}
+        connectionOpen
+        deviceOnline
+        snapshot={null}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('inspector-tab-mission-dag'))
+    await waitFor(() => expect(screen.getByTestId('mission-board')).toBeInTheDocument())
+
+    cleanup()
+
+    // 归档联动：Plan 无待审批阻塞时默认勾选，确认后顺序归档 Mission + 来源 Plan Task
+    const onArchived = vi.fn()
+    render(
+      <TaskArchiveDialog
+        connection={conn}
+        deviceId="dev-1"
+        chat={missionChat}
+        ownerPlanChat={planChat}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
+      />,
+    )
+    const chk = screen.getByTestId('mission-archive-owner-plan-checkbox') as HTMLInputElement
+    expect(chk.checked).toBe(true)
+    fireEvent.click(screen.getByTestId('archive-confirm-btn'))
+    await waitFor(() => expect(archiveTask).toHaveBeenCalledTimes(2))
+    expect(archiveTask).toHaveBeenNthCalledWith(1, 'dev-1', 'miss00000001', false)
+    expect(archiveTask).toHaveBeenNthCalledWith(2, 'dev-1', 'plan00000001', false)
+    expect(onArchived).toHaveBeenCalledTimes(1)
+
+    cleanup()
+
+    // 若 Plan 存在待审批阻塞，默认不勾选并展示降级提示
+    render(
+      <TaskArchiveDialog
+        connection={conn}
+        deviceId="dev-1"
+        chat={missionChat}
+        ownerPlanChat={{ ...planChat, pendingApprovals: 1 }}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={vi.fn()}
+      />,
+    )
+    const blockedChk = screen.getByTestId('mission-archive-owner-plan-checkbox') as HTMLInputElement
+    expect(blockedChk.checked).toBe(false)
+    expect(screen.getByTestId('mission-archive-keep-plan-hint')).toHaveTextContent('已归档 Mission 摘要')
   })
 })
