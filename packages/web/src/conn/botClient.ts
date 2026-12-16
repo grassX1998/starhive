@@ -1,5 +1,14 @@
 import type {
   BotRpcAction,
+  BotUiDeletePageResponse,
+  BotUiHistoryResponse,
+  BotUiListPagesResponse,
+  BotUiListProjectFilesResponse,
+  BotUiReadDataResponse,
+  BotUiReadPageBundleResponse,
+  BotUiReadProjectFileResponse,
+  BotUiRollbackPayload,
+  BotUiRollbackResponse,
   ChatAttachment,
   CronJobUpsertInput,
   HostAgentCompressResponse,
@@ -32,7 +41,55 @@ import type { ConnChannelHost } from './types'
 
 /** `bot.*` 浏览器 WS RPC 客户端（bot.v1，由 web-server 按 NS2 hostDeviceId 透明路由至对应宿主）。 */
 export class BotRpcClient {
-  constructor(private readonly host: ConnChannelHost) {}
+  /** `ui.*` Bot 多页自定义 UI 与 L2a/L2b 只读数据 RPC 子客户端。 */
+  readonly ui: {
+    listPages: (botId: string) => Promise<BotUiListPagesResponse>
+    readPageBundle: (botId: string, pageId: string) => Promise<BotUiReadPageBundleResponse>
+    readData: (botId: string, key: string) => Promise<BotUiReadDataResponse>
+    listProjectFiles: (
+      botId: string,
+      projectPath: string,
+      dir?: string,
+    ) => Promise<BotUiListProjectFilesResponse>
+    readProjectFile: (
+      botId: string,
+      projectPath: string,
+      filePath: string,
+    ) => Promise<BotUiReadProjectFileResponse>
+    history: (botId: string, limit?: number) => Promise<BotUiHistoryResponse>
+    rollback: (botId: string, input: BotUiRollbackPayload) => Promise<BotUiRollbackResponse>
+    deletePage: (botId: string, pageId: string) => Promise<BotUiDeletePageResponse>
+  }
+
+  constructor(private readonly host: ConnChannelHost) {
+    this.ui = {
+      listPages: botId => this.rpc<BotUiListPagesResponse>(botId, 'ui.listPages'),
+      readPageBundle: (botId, pageId) =>
+        this.rpc<BotUiReadPageBundleResponse>(botId, 'ui.readPageBundle', { pageId }),
+      readData: (botId, key) =>
+        this.rpc<BotUiReadDataResponse>(botId, 'ui.readData', { key }),
+      listProjectFiles: (botId, projectPath, dir) =>
+        this.rpc<BotUiListProjectFilesResponse>(botId, 'ui.listProjectFiles', {
+          projectPath,
+          ...(dir !== undefined ? { dir } : {}),
+        }),
+      readProjectFile: (botId, projectPath, filePath) =>
+        this.rpc<BotUiReadProjectFileResponse>(botId, 'ui.readProjectFile', {
+          projectPath,
+          filePath,
+        }),
+      history: (botId, limit) =>
+        this.rpc<BotUiHistoryResponse>(
+          botId,
+          'ui.history',
+          limit !== undefined ? { limit } : undefined,
+        ),
+      rollback: (botId, input) =>
+        this.rpc<BotUiRollbackResponse>(botId, 'ui.rollback', input),
+      deletePage: (botId, pageId) =>
+        this.rpc<BotUiDeletePageResponse>(botId, 'ui.deletePage', { pageId }),
+    }
+  }
 
   listSummaries(): Promise<UiResBody<'bot.listSummaries'>> {
     return this.host.request('bot.listSummaries', {})

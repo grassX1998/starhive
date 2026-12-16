@@ -1,0 +1,320 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import { BotRpcClient } from '../../../conn/botClient'
+import type { ConnChannelHost } from '../../../conn/types'
+import { BUILTIN_THEMES } from '../../../theme'
+import {
+  BOT_PAGE_INTERACTION_LIMIT,
+  createBotPageBridge,
+  validateExternalHttpsUrl,
+  type HostBridgeSnapshot,
+  type PageBridgeHandlers,
+} from './pageBridge'
+
+function makeSnapshot(): HostBridgeSnapshot {
+  return {
+    botId: 'bot:starhive',
+    botKind: 'starhive',
+    botName: 'Starhive',
+    pageId: 'ops',
+    pageTitle: '运维面板',
+    scheme: 'dark',
+    themeId: 'starhive-dark',
+    online: true,
+    updatedAt: 1_700_000_000_000,
+  }
+}
+
+function makeFakeIframe() {
+  const posted: Array<{ data: Record<string, unknown>; targetOrigin: string }> = []
+  const fakeWindow = {
+    postMessage: (data: Record<string, unknown>, targetOrigin: string) => {
+      posted.push({ data, targetOrigin })
+    },
+  } as unknown as Window
+  const iframe = { contentWindow: fakeWindow } as unknown as HTMLIFrameElement
+  return { iframe, fakeWindow, posted }
+}
+
+function makeHandlers(overrides?: Partial<PageBridgeHandlers>): PageBridgeHandlers {
+  return {
+    getHostState: vi.fn(() => makeSnapshot()),
+    readData: vi.fn(async key => ({
+      key,
+      ext: '.json' as const,
+      content: '{"ok":true}',
+      json: { ok: true },
+      sizeBytes: 11,
+      updatedAt: '2026-12-16T09:00:00.000Z',
+    })),
+    listProjectFiles: vi.fn(async (projectPath, dir) => ({
+      projectPath,
+      dir: dir ?? '',
+      entries: [{ name: 'README.md', path: 'README.md', kind: 'file' as const, sizeBytes: 42 }],
+      truncated: false,
+    })),
+    readProjectFile: vi.fn(async (projectPath, filePath) => ({
+      projectPath,
+      filePath,
+      content: '# Hello',
+      sizeBytes: 7,
+      updatedAt: '2026-12-16T09:00:00.000Z',
+    })),
+    prefillChat: vi.fn(),
+    openTab: vi.fn(),
+    openTask: vi.fn(),
+    confirmAction: vi.fn(async () => true),
+    runFlow: vi.fn(async flowId => ({ flowId, started: true })),
+    resolveFlowName: vi.fn(flowId => `Flow ${flowId}`),
+    openExternal: vi.fn(),
+    onReady: vi.fn(),
+    onRuntimeError: vi.fn(),
+    ...overrides,
+  }
+}
+
+async function flushPromises(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+}
+
+describe('pageBridge', () => {
+  it('严格校验 event.source 与 channelToken，丢弃伪造来源或错误令牌消息', async () => {
+    const { iframe, fakeWindow, posted } = makeFakeIframe()
+    const handlers = makeHandlers()
+    const bridge = createBotPageBridge({
+      getIframe: () => iframe,
+      channelToken: 'tok_valid',
+      pageId: 'ops',
+      pageTitle: '运维面板',
+      handlers,
+    })
+
+    // 错误 source
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: window,
+        data: { type: 'starhive:ready', channelToken: 'tok_valid' },
+      }),
+    )
+    // 错误 token
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeWindow,
+        data: { type: 'starhive:ready', channelToken: 'tok_wrong' },
+      }),
+    )
+    expect(handlers.onReady).not.toHaveBeenCalled()
+
+    // 合法 source + token
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeWindow,
+        data: { type: 'starhive:ready', channelToken: 'tok_valid' },
+      }),
+    )
+    expect(handlers.onReady).toHaveBeenCalledTimes(1)
+
+    // 推送主题与数据携带令牌
+    bridge.pushTheme(BUILTIN_THEMES[0]!, 'light')
+    bridge.pushHostState(makeSnapshot())
+    bridge.pushDataChange('metrics.json', {
+      key: 'metrics.json',
+      ext: '.json',
+      content: '{}',
+      sizeBytes: 2,
+      updatedAt: '2026-12-16T09:00:00.000Z',
+    })
+    expect(posted).toHaveLength(3)
+    expect(posted.every(p => p.data.channelToken === 'tok_valid')).toBe(true)
+
+    bridge.dispose()
+  })
+
+  it('支持 L1 host.getState、L2a data.read 与 L2b listProjectFiles / readProjectFile', async () => {
+    const { iframe, fakeWindow, posted } = makeFakeIframe()
+    const handlers = makeHandlers()
+    const bridge = createBotPageBridge({
+      getIframe: () => iframe,
+      channelToken: 'tok_1',
+      pageId: 'ops',
+      pageTitle: '运维面板',
+      handlers,
+    })
+
+    const sendRpc = (reqId: string, method: string, params?: Record<string, unknown>) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWindow,
+          data: { type: 'starhive:rpc', channelToken: 'tok_1', reqId, method, params },
+        }),
+      )
+    }
+
+    sendRpc('r1', 'host.getState')
+    sendRpc('r2', 'data.read', { key: 'stats.json' })
+    sendRpc('r3', 'data.listProjectFiles', { projectPath: '/repo/demo', relDir: 'src' })
+    sendRpc('r4', 'data.readProjectFile', { projectPath: '/repo/demo', relPath: 'README.md' })
+    await flushPromises()
+
+    expect(posted.find(p => p.data.reqId === 'r1')?.data.ok).toBe(true)
+    expect(handlers.readData).toHaveBeenCalledWith('stats.json')
+    expect(handlers.listProjectFiles).toHaveBeenCalledWith('/repo/demo', 'src')
+    expect(handlers.readProjectFile).toHaveBeenCalledWith('/repo/demo', 'README.md')
+    expect(posted.find(p => p.data.reqId === 'r4')?.data.result).toMatchObject({ content: '# Hello' })
+
+    bridge.dispose()
+  })
+
+  it('4A 回流：prefillChat 仅预填；requestRunFlow 与 openExternal 强制走确认弹窗；拦截非 https 外链', async () => {
+    const { iframe, fakeWindow, posted } = makeFakeIframe()
+    const confirmAction = vi.fn(async () => false)
+    const handlers = makeHandlers({ confirmAction })
+    const bridge = createBotPageBridge({
+      getIframe: () => iframe,
+      channelToken: 'tok_4a',
+      pageId: 'ops',
+      pageTitle: '运维面板',
+      handlers,
+    })
+
+    const sendRpc = (reqId: string, method: string, params?: Record<string, unknown>) => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWindow,
+          data: { type: 'starhive:rpc', channelToken: 'tok_4a', reqId, method, params },
+        }),
+      )
+    }
+
+    sendRpc('r1', 'ui.prefillChat', { text: '请帮我分析日志' })
+    sendRpc('r2', 'ui.openTab', { tabId: 'overview' })
+    sendRpc('r3', 'ui.openTask', { chatId: 'chat-99' })
+    sendRpc('r4', 'ui.requestRunFlow', { flowId: 'flow-deploy' })
+    sendRpc('r5', 'ui.openExternal', { url: 'javascript:alert(1)' })
+    sendRpc('r6', 'ui.openExternal', { url: 'http://insecure.example' })
+    sendRpc('r7', 'ui.openExternal', { url: 'https://example.com/docs' })
+    await flushPromises()
+
+    expect(handlers.prefillChat).toHaveBeenCalledWith('请帮我分析日志')
+    expect(handlers.openTab).toHaveBeenCalledWith('overview')
+    expect(handlers.openTask).toHaveBeenCalledWith('chat-99')
+    // 取消确认时不执行 Flow 或外链
+    expect(handlers.runFlow).not.toHaveBeenCalled()
+    expect(handlers.openExternal).not.toHaveBeenCalled()
+    expect(confirmAction).toHaveBeenCalledTimes(2)
+    expect(posted.find(p => p.data.reqId === 'r4')?.data.result).toEqual({ executed: false, cancelled: true })
+    expect(posted.find(p => p.data.reqId === 'r5')?.data.ok).toBe(false)
+    expect(posted.find(p => p.data.reqId === 'r6')?.data.ok).toBe(false)
+    expect(posted.find(p => p.data.reqId === 'r7')?.data.result).toEqual({ opened: false, cancelled: true })
+
+    // 确认放行后执行 Flow 与 https 外链
+    confirmAction.mockResolvedValue(true)
+    sendRpc('r8', 'ui.requestRunFlow', { flowId: 'flow-deploy' })
+    sendRpc('r9', 'ui.openExternal', { url: 'https://example.com/docs' })
+    await flushPromises()
+
+    expect(handlers.runFlow).toHaveBeenCalledWith('flow-deploy')
+    expect(handlers.openExternal).toHaveBeenCalledWith('https://example.com/docs')
+    expect(posted.find(p => p.data.reqId === 'r8')?.data.ok).toBe(true)
+    expect(posted.find(p => p.data.reqId === 'r9')?.data.result).toEqual({ opened: true })
+
+    bridge.dispose()
+  })
+
+  it('单页 10 req/10s 交互限频防止弹窗轰炸', async () => {
+    const { iframe, fakeWindow, posted } = makeFakeIframe()
+    let clock = 10_000
+    const handlers = makeHandlers()
+    const bridge = createBotPageBridge({
+      getIframe: () => iframe,
+      channelToken: 'tok_rl',
+      pageId: 'ops',
+      pageTitle: '运维面板',
+      handlers,
+      now: () => clock,
+    })
+
+    for (let i = 0; i < BOT_PAGE_INTERACTION_LIMIT + 1; i += 1) {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeWindow,
+          data: {
+            type: 'starhive:rpc',
+            channelToken: 'tok_rl',
+            reqId: `rl_${i}`,
+            method: 'ui.prefillChat',
+            params: { text: `msg ${i}` },
+          },
+        }),
+      )
+    }
+    await flushPromises()
+
+    expect(posted.filter(p => p.data.ok === true)).toHaveLength(BOT_PAGE_INTERACTION_LIMIT)
+    const blocked = posted.find(p => p.data.reqId === `rl_${BOT_PAGE_INTERACTION_LIMIT}`)
+    expect(blocked?.data.ok).toBe(false)
+    expect(String(blocked?.data.error)).toContain('过于频繁')
+
+    // 超过 10s 窗口后恢复
+    clock += 10_001
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: fakeWindow,
+        data: {
+          type: 'starhive:rpc',
+          channelToken: 'tok_rl',
+          reqId: 'rl_after',
+          method: 'ui.prefillChat',
+          params: { text: 'recovered' },
+        },
+      }),
+    )
+    await flushPromises()
+    expect(posted.find(p => p.data.reqId === 'rl_after')?.data.ok).toBe(true)
+
+    bridge.dispose()
+  })
+
+  it('validateExternalHttpsUrl 严格拒绝非 https 协议', () => {
+    expect(validateExternalHttpsUrl('https://github.com/starhive')).toBe('https://github.com/starhive')
+    expect(() => validateExternalHttpsUrl('http://github.com')).toThrow(/https:\/\//)
+    expect(() => validateExternalHttpsUrl('javascript:void(0)')).toThrow(/https:\/\//)
+    expect(() => validateExternalHttpsUrl('not-a-url')).toThrow(/格式无效/)
+  })
+
+  it('BotRpcClient.ui 正确映射全部 8 个 ui.* RPC 动作', async () => {
+    const actions: string[] = []
+    const request = vi.fn(async (_op: string, body: { action?: string }) => {
+      if (body.action !== undefined) actions.push(body.action)
+      return {}
+    })
+    const host: ConnChannelHost = {
+      isOpen: () => true,
+      connGen: () => 1,
+      request: request as unknown as ConnChannelHost['request'],
+      emit: vi.fn(),
+    }
+    const client = new BotRpcClient(host)
+
+    await client.ui.listPages('bot:starhive')
+    await client.ui.readPageBundle('bot:starhive', 'metrics')
+    await client.ui.readData('bot:starhive', 'stats.json')
+    await client.ui.listProjectFiles('bot:starhive', '/repo/a', 'src')
+    await client.ui.readProjectFile('bot:starhive', '/repo/a', 'README.md')
+    await client.ui.history('bot:starhive', 20)
+    await client.ui.rollback('bot:starhive', { toLastKnownGood: true })
+    await client.ui.deletePage('bot:starhive', 'metrics')
+
+    expect(actions).toEqual([
+      'ui.listPages',
+      'ui.readPageBundle',
+      'ui.readData',
+      'ui.listProjectFiles',
+      'ui.readProjectFile',
+      'ui.history',
+      'ui.rollback',
+      'ui.deletePage',
+    ])
+  })
+})
