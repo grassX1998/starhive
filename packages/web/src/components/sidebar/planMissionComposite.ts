@@ -5,6 +5,7 @@ import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 export type CompositeQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'idle' | 'offline'
 export type CompositeAttentionKind =
   | 'waiting'
+  | 'mission_attention'
   | 'subtask_attention'
   | 'ci_failed'
   | 'pr_closed_unmerged'
@@ -20,6 +21,17 @@ export interface SidebarPlanMissionIndex {
 /**
  * 扫描活跃项目会话，构建 Plan Task ↔ Mission 双向绑定索引（仅配对双方均未归档的活跃条目）。
  */
+export function resolveCompositeApprovalChatId(item: {
+  chat: Pick<ChatSummary, 'chatId' | 'pendingApprovals'>
+  boundMission?: Pick<ChatSummary, 'chatId' | 'pendingApprovals'>
+}): string | undefined {
+  if (item.chat.pendingApprovals > 0) return item.chat.chatId
+  if (item.boundMission !== undefined && item.boundMission.pendingApprovals > 0) {
+    return item.boundMission.chatId
+  }
+  return undefined
+}
+
 export function indexActivePlanMissionPairs(
   projectChats: Record<string, ChatSummary[]>,
 ): SidebarPlanMissionIndex {
@@ -44,8 +56,9 @@ export function indexActivePlanMissionPairs(
 
 /**
  * 合并 Plan Task 与其托管 Mission 的侧栏分区分类结果：
- * - Mission `paused` / `planning` / `waiting_decision` / `failedStages > 0` 或 Plan 待审批 → `attention`
- * - Mission `running` / `waiting_trigger` 或 Plan 运行中 → `running`
+ * - Plan 或 Mission 有真实待审批（`pendingApprovals > 0`）→ `attention`（`waiting`）
+ * - Mission `paused` / `waiting_decision` / `failedStages > 0` → `attention`（`mission_attention`）
+ * - Mission `running` / `waiting_trigger` / `planning`（伴随 Plan 运行中）或 Plan 运行中 → `running`
  * - Mission `completed` → `finished`（标记 `completedMission: true`）
  */
 export function classifyPlanMissionComposite(params: {
@@ -74,11 +87,10 @@ export function classifyPlanMissionComposite(params: {
   if (
     mp !== undefined &&
     (mp.phase === 'paused' ||
-      mp.phase === 'planning' ||
       mp.phase === 'waiting_decision' ||
       (mp.failedStages ?? 0) > 0)
   ) {
-    return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged: false, completedMission, unread: false }
+    return { bucket: 'attention', subRank: 1, attentionKind: 'mission_attention', merged: false, completedMission, unread: false }
   }
   if (rollup !== undefined && rollup.attention > 0) {
     return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged: false, completedMission, unread: false }

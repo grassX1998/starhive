@@ -17,6 +17,7 @@ export const ATTENTION_NOTIFICATION_COALESCE_MS = 3_000
 
 export type AttentionNotificationCategory =
   | 'decision'
+  | 'mission_attention'
   | 'chat:ci_failed'
   | 'join_request'
   | 'plan_approval'
@@ -26,6 +27,7 @@ export function notificationCategoryOf(
 ): AttentionNotificationCategory | null {
   if (entry.kind === 'chat') {
     if (entry.item.attentionKind === 'waiting') return 'decision'
+    if (entry.item.attentionKind === 'mission_attention') return 'mission_attention'
     if (entry.item.attentionKind === 'ci_failed' && !isAutoFixingCi(entry.item.chat)) {
       return 'chat:ci_failed'
     }
@@ -43,6 +45,7 @@ export function notificationCategoryOf(
 
 const CATEGORY_MERGED_LABEL: Record<AttentionNotificationCategory, string> = {
   decision: '待审批',
+  mission_attention: 'Mission 待决策/异常',
   'chat:ci_failed': 'CI 失败',
   join_request: '新设备入域申请',
   plan_approval: '高危方案待审',
@@ -66,20 +69,35 @@ export function formatAttentionDocumentTitle(count: number): string {
   return count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE
 }
 
-/** 仅针对 waiting / 非自动修复中的 ci_failed / 高危 plan_approval / 入域审批生成桌面原生通知负载。 */
+/** 仅针对 waiting / mission_attention / 非自动修复中的 ci_failed / 高危 plan_approval / 入域审批生成桌面原生通知负载。 */
 export function buildAttentionNotification(
   entry: UnifiedAttentionItem,
 ): DesktopAttentionNotificationPayload | null {
   if (entry.kind === 'chat') {
     const { item } = entry
     if (item.attentionKind === 'ci_failed' && isAutoFixingCi(item.chat)) return null
-    if (item.attentionKind !== 'waiting' && item.attentionKind !== 'ci_failed') return null
+    if (
+      item.attentionKind !== 'waiting' &&
+      item.attentionKind !== 'mission_attention' &&
+      item.attentionKind !== 'ci_failed'
+    ) {
+      return null
+    }
     const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
+    const targetChatId =
+      item.attentionKind === 'mission_attention' && item.boundMission !== undefined
+        ? item.boundMission.chatId
+        : item.chat.chatId
     return {
       id: entry.id,
-      title: item.attentionKind === 'waiting' ? `待审批 · ${title}` : `CI 失败 · ${title}`,
+      title:
+        item.attentionKind === 'waiting'
+          ? `待审批 · ${title}`
+          : item.attentionKind === 'mission_attention'
+            ? `Mission 待决策/异常 · ${title}`
+            : `CI 失败 · ${title}`,
       body: `${item.projectName}${item.chat.worktree ? ` (${item.chat.worktree.branch})` : ''}`,
-      target: { kind: 'chat', projectKey: item.projectKey, chatId: item.chat.chatId },
+      target: { kind: 'chat', projectKey: item.projectKey, chatId: targetChatId },
     }
   }
   if (entry.kind === 'host_attention') {
@@ -213,7 +231,11 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
   const navigateItem = useCallback(
     (entry: UnifiedAttentionItem): void => {
       if (entry.kind === 'chat') {
-        onOpenProjectChat(entry.item.projectKey, entry.item.chat.chatId)
+        const targetChatId =
+          entry.item.attentionKind === 'mission_attention' && entry.item.boundMission !== undefined
+            ? entry.item.boundMission.chatId
+            : entry.item.chat.chatId
+        onOpenProjectChat(entry.item.projectKey, targetChatId)
       } else if (entry.kind === 'host_attention') {
         if (entry.attention.sourceKind === 'bot') onOpenBot?.(entry.attention.targetId)
         else if (entry.attention.projectKey !== undefined) onOpenProject(entry.attention.projectKey)

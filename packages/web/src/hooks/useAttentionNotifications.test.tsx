@@ -136,4 +136,66 @@ describe('useAttentionNotifications', () => {
     expect(onOpenBot).toHaveBeenCalledWith('scn-1')
     expect(onOpenDeviceHost).not.toHaveBeenCalled()
   })
+
+  it('桌面通知区分「待审批」与「Mission 待决策/异常」，复合条目指向 boundMission', () => {
+    const dev = {
+      deviceId: 'd-1',
+      hostname: 'node-1',
+      os: 'linux' as const,
+      arch: 'x64' as const,
+      version: '0.50.0',
+      status: 'online' as const,
+      lastSeenAt: '2026-12-10T00:00:00Z',
+    }
+    const missionItem: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:d-1:/repo\u0000plan-1',
+      priority: 1,
+      updatedAtMs: 2000,
+      item: {
+        hotkeyId: 'chat:d-1:/repo\u0000plan-1',
+        projectKey: 'd-1:/repo',
+        projectName: 'repo',
+        projectPath: '/repo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: {
+          chatId: 'plan-1',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '发布自动化',
+          kind: 'task',
+          turnState: 'idle',
+          pendingApprovals: 0,
+          createdAt: '2026-12-10T00:00:00Z',
+          updatedAt: '2026-12-10T00:01:00Z',
+          lastSeq: 1,
+        },
+        boundMission: {
+          chatId: 'miss-1',
+          engine: 'agy',
+          cwd: '/repo',
+          mode: 'default',
+          title: '发布自动化 Mission',
+          kind: 'task',
+          taskKind: 'orchestrator',
+          turnState: 'idle',
+          pendingApprovals: 0,
+          createdAt: '2026-12-10T00:00:00Z',
+          updatedAt: '2026-12-10T00:02:00Z',
+          lastSeq: 2,
+        },
+        bucket: 'attention',
+        attentionKind: 'mission_attention',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+    const payload = buildAttentionNotification(missionItem)
+    expect(payload?.title).toBe('Mission 待决策/异常 · 发布自动化')
+    expect(payload?.target).toEqual({ kind: 'chat', projectKey: 'd-1:/repo', chatId: 'miss-1' })
+  })
 })
