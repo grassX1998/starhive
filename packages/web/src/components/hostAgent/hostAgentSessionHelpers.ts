@@ -14,6 +14,7 @@ export interface ActiveToolStatus {
   outputText?: string
   done: boolean
   isError?: boolean
+  autoHandled?: boolean
   startedAt?: number
   durationMs?: number
 }

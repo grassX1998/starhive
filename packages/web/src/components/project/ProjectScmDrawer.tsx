@@ -49,6 +49,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
   const [worktreeIncludeText, setWorktreeIncludeText] = useState('')
   const [setupCommand, setSetupCommand] = useState('')
   const [ciMonitorEnabled, setCiMonitorEnabled] = useState(true)
+  const [eventAutonomy, setEventAutonomy] = useState<'l0' | 'off'>('l0')
   const [deliveryMode, setDeliveryMode] = useState<ProjectDeliveryMode | 'inherit'>('inherit')
   const [nodeDeliveryDefaults, setNodeDeliveryDefaults] = useState<NodeDeliveryDefaults | undefined>(undefined)
   const [nodeDeliveryOpen, setNodeDeliveryOpen] = useState(false)
@@ -105,6 +106,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setSetupCommand(projRes.config.setupCommand ?? '')
         setDefaultTaskMode(projRes.config.defaultTaskMode === 'copy' ? 'copy' : 'inplace')
         setCiMonitorEnabled(projRes.config.ciMonitorEnabled)
+        setEventAutonomy(projRes.config.eventAutonomy === 'off' ? 'off' : 'l0')
         const dd = projRes.config.deliveryDefaults
         const nd = projRes.nodeDeliveryDefaults
         setNodeDeliveryDefaults(nd)
@@ -168,6 +170,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
       ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
       ...(!isGitRepo ? { defaultTaskMode } : {}),
       ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : true,
+      ...(eventAutonomy === 'off' ? { eventAutonomy: 'off' as const } : {}),
       deliveryDefaults: {
         ...(deliveryMode !== 'inherit' ? { mode: deliveryMode } : {}),
         ...(effectiveDelivery.mode === 'autopilot'
@@ -399,6 +402,19 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
                   value={setupCommand}
                   onChange={event => setSetupCommand(event.target.value)}
                 />
+              </label>
+
+              <label className="scm-field">
+                <span>后台事件自动核查（L0 只读）</span>
+                <select
+                  className="input"
+                  value={eventAutonomy}
+                  data-testid="project-event-autonomy-select"
+                  onChange={event => setEventAutonomy(event.target.value === 'off' ? 'off' : 'l0')}
+                >
+                  <option value="l0">开启（仅 L0 只读核查，默认）</option>
+                  <option value="off">关闭（高危项目禁用后台自动派发）</option>
+                </select>
               </label>
 
               {isGitRepo && detected.remotes.length > 0 ? (

@@ -160,6 +160,7 @@ export interface HostAgentMessageListProps {
   onOpenUpdates?: () => void
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onStopTask?: (chatId: string, targetDeviceId?: string) => Promise<void> | void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
   /** 当前仍活跃的任务 chatId 集合（状态板已加载时传入，用于过滤已归档任务的快捷回复 chip）。 */
   activeTaskIds?: ReadonlySet<string>
@@ -213,8 +214,16 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
       : undefined
   const openDelegationTask =
     props.onOpenTask !== undefined
-      ? (target: { chatId: string; projectPath?: string }) =>
-          props.onOpenTask?.(target.chatId, target.projectPath ?? props.baseDir ?? '')
+      ? (target: { chatId: string; projectPath?: string; nodeId?: string }) => {
+          const proj = target.projectPath ?? props.baseDir ?? ''
+          if (target.nodeId !== undefined) props.onOpenTask?.(target.chatId, proj, target.nodeId)
+          else props.onOpenTask?.(target.chatId, proj)
+        }
+      : undefined
+  const stopDelegationTask =
+    props.onStopTask !== undefined
+      ? (target: { chatId: string; nodeId?: string }) =>
+          props.onStopTask?.(target.chatId, target.nodeId)
       : undefined
 
   if (!props.online) {
@@ -467,10 +476,12 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             {delegationTools.length > 0 ? (
               <HostAgentDelegationCards
                 tools={delegationTools} hasLiveBoard={hasLiveBoard}
+                {...(entry.origin === 'event' ? { isEventOrigin: true } : {})}
                 {...(activeTasksById !== undefined ? { activeTasksById } : {})}
                 {...(props.triggerContext !== undefined ? { triggerContext: props.triggerContext } : {})}
                 {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
                 {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
+                {...(stopDelegationTask !== undefined ? { onStopTask: stopDelegationTask } : {})}
                 {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
               />
             ) : null}
@@ -590,6 +601,7 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               {...(props.triggerContext !== undefined ? { triggerContext: props.triggerContext } : {})}
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(openDelegationTask !== undefined ? { onOpenTask: openDelegationTask } : {})}
+              {...(stopDelegationTask !== undefined ? { onStopTask: stopDelegationTask } : {})}
               {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
             />
           ) : null}

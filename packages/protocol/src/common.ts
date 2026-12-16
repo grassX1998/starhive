@@ -433,3 +433,12 @@ export const brokerConfigSchema = z
     params: brokerConfigParamsSchema,
   })
   .strict()
+
+/**
+ * 后台唤醒轮（event Turn）自主处理档位（PR 1 仅开放 off / l0，全局默认 l0）：
+ * - `l0`：允许在无外部污点、未超深度与预算上限时，对本机或 trusted 节点自主发起只读核查（explore/plan）或向本 Bot 名下只读任务追加问题；
+ * - `off`：关闭该 Bot 或项目的后台 L0 自动派发/追加，全部降级为「待你拍板」。
+ */
+export const EVENT_TURN_AUTONOMY_MODES = ['off', 'l0'] as const
+export const eventTurnAutonomyModeSchema = z.enum(EVENT_TURN_AUTONOMY_MODES)
+export type EventTurnAutonomyMode = z.infer<typeof eventTurnAutonomyModeSchema>

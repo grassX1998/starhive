@@ -90,6 +90,7 @@ export interface HostCreateTaskInput {
   trustTier?: FlowTrustTier
   taintSources?: string[]
   stagingDrafts?: FlowStagingDraft[]
+  autoEventChainDepth?: number
 }
 
 /**

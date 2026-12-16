@@ -14,6 +14,7 @@ import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.js'
+import { collectEventBatchTaintSources, resolveEventBatchAutoChainDepth } from './eventAutonomy.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
@@ -382,6 +383,8 @@ export async function executeHostTurn(
         }
       }
     }
+    const activeTaintSources = origin === 'event' ? collectEventBatchTaintSources(triggerEvents) : []
+    const activeAutoChainDepth = origin === 'event' ? resolveEventBatchAutoChainDepth(triggerEvents) : 0
     const loopRes = await runHostAgentLoop({
       hostId,
       scope,
@@ -394,6 +397,8 @@ export async function executeHostTurn(
       currentSeq,
       ...(activeTriggerChainId !== undefined ? { triggerChainId: activeTriggerChainId } : {}),
       ...(activeTriggerDepth !== undefined ? { triggerDepth: activeTriggerDepth } : {}),
+      ...(activeAutoChainDepth > 0 ? { autoChainDepth: activeAutoChainDepth } : {}),
+      ...(activeTaintSources.length > 0 ? { taintSources: activeTaintSources } : {}),
       hardBudgetTokens,
       ...(proxyEnv !== undefined ? { proxyEnv } : {}),
       ...(priorMutation ? { disallowMutationTools: true } : {}),
@@ -425,13 +430,14 @@ export async function executeHostTurn(
           if (writeToolNames.has(name)) sideEffects = true
           deps.emit(hostId, scope, { type: 'tool_start', callId, name, inputJson })
         },
-        onToolEnd: (callId, name, outputText, isError) =>
+        onToolEnd: (callId, name, outputText, isError, autoHandled) =>
           deps.emit(hostId, scope, {
             type: 'tool_end',
             callId,
             name,
             outputText,
             ...(isError ? { isError: true } : {}),
+            ...(autoHandled === true ? { autoHandled: true } : {}),
           }),
         onSnapshot: snap => {
           latestSteps = priorSteps + snap.stepsCompleted

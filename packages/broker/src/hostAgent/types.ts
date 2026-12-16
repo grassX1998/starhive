@@ -135,7 +135,9 @@ export interface HostToolExecutionContext {
   /** taskTrigger.v1：后台触发器唤醒轮次的链标识与深度。 */
   triggerChainId?: string
   triggerDepth?: number
-  /** 当前轮次若携带外部不可信来源（Webhook / 外部评论等），禁止写入长期记忆。 */
+  /** 后台事件链 L0 自动派发深度（≥1 时禁止再次自动派发）。 */
+  autoChainDepth?: number
+  /** 当前轮次若携带外部不可信来源（Webhook / 外部评论 / CI 失败等），禁止写入长期记忆与后台 L0 自动派发。 */
   taintSources?: readonly string[]
 }
 
@@ -143,18 +145,20 @@ interface HostToolBase extends LlmToolDefinition {
   execute: (
     input: Record<string, unknown>,
     ctx: HostToolExecutionContext,
-  ) => Promise<{ text: string; isError?: boolean }>
+  ) => Promise<{ text: string; isError?: boolean; autoHandled?: boolean }>
 }
 
 /**
  * 编译期 + 运行期双保险：
- * - `mutation` 写操作（派发任务、审批提案、改 Cron、强删）强制 `allowInEventTurn: false`；
+ * - `mutation` 写操作默认强制 `allowInEventTurn: false`；
+ * - 仅白名单工具（`create_task` / `send_to_task`）可声明 `allowInEventTurn: 'l0_guarded'`，
+ *   并在其执行层通过单一集中鉴权函数 `evaluateEventTurnL0Action` 执行 L0 只读、污点、节点角色、深度与预算硬校验；
  * - `snapshot` / `detail` / `safe_mutation`（如记忆更新、历史折叠、安全归档）可显式配置是否允许后台 event Turn。
  */
 export type HostToolDefinition =
   | (HostToolBase & {
       resultKind: 'mutation'
-      allowInEventTurn: false
+      allowInEventTurn: false | 'l0_guarded'
     })
   | (HostToolBase & {
       resultKind: 'snapshot' | 'detail' | 'safe_mutation'
@@ -172,7 +176,13 @@ export interface HostAgentLoopHooks {
   onTextDelta?: (delta: string) => void
   onReasoningDelta?: (delta: string) => void
   onToolStart?: (callId: string, name: string, inputJson: string) => void
-  onToolEnd?: (callId: string, name: string, outputText: string, isError: boolean) => void
+  onToolEnd?: (
+    callId: string,
+    name: string,
+    outputText: string,
+    isError: boolean,
+    autoHandled?: boolean,
+  ) => void
   onSnapshot?: (snapshot: HostAgentLoopSnapshot) => void
 }
 

@@ -8,7 +8,7 @@ import {
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { listChatMetas, loadChatState, patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
@@ -39,6 +39,15 @@ import {
 import { reopenTaskImpl, type HostReopenTaskInput, type HostReopenTaskResult } from './taskReopenBridge.js'
 
 export { normalizeApprovalDecision }
+
+async function persistTaskAutoEventChainDepth(brokerRoot: string, chatId: string, depth: number | undefined): Promise<void> {
+  if (depth === undefined || !Number.isFinite(depth) || depth <= 0) return
+  const normalized = Math.trunc(depth)
+  await withChatMetaLock(brokerRoot, chatId, async () => {
+    const existing = await readChatMeta(brokerRoot, chatId)
+    if (normalized > (existing?.autoEventChainDepth ?? 0)) await patchChatMeta(brokerRoot, chatId, { autoEventChainDepth: normalized })
+  }).catch(() => undefined)
+}
 
 export interface HostTaskBridgeDeps {
   brokerRoot: string
@@ -426,6 +435,9 @@ export class HostTaskBridge {
       chat.invalidateChatSummary?.(res.chatId)
     }
     if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, res.chatId, input.notifyOn)
+    if (input.autoEventChainDepth !== undefined && input.autoEventChainDepth > 0) {
+      await persistTaskAutoEventChainDepth(this.deps.brokerRoot, res.chatId, input.autoEventChainDepth)
+    }
     if (hasModel) {
       await chat
         .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
@@ -498,8 +510,10 @@ export class HostTaskBridge {
     )
   }
 
-  sendToTask(input: HostSendToTaskInput): Promise<{ ok: boolean }> {
-    return sendToTaskImpl(
+  async sendToTask(
+    input: HostSendToTaskInput & { autoEventChainDepth?: number },
+  ): Promise<{ ok: boolean }> {
+    const res = await sendToTaskImpl(
       {
         brokerRoot: this.deps.brokerRoot,
         deviceWorkspacePath: this.deviceWorkspacePath,
@@ -511,6 +525,10 @@ export class HostTaskBridge {
       },
       input,
     )
+    if (res.ok && input.autoEventChainDepth !== undefined && input.autoEventChainDepth > 0) {
+      await persistTaskAutoEventChainDepth(this.deps.brokerRoot, input.chatId, input.autoEventChainDepth)
+    }
+    return res
   }
 
   async stopTask(chatId: string, scope: HostAgentScope): Promise<{ ok: boolean }> {

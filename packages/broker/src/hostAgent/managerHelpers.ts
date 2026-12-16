@@ -10,6 +10,7 @@ import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
+import { formatEventBatchForPrompt } from './eventAutonomy.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
@@ -262,12 +263,25 @@ export async function processDeviceEventBatch(
     return
   }
   deps.addPendingSeq(DEVICE_HOST_ID, entry.seq)
+  const formattedPrompt = formatEventBatchForPrompt(effectiveEvents)
   const hasAutoArchived = effectiveEvents.some(ev => ev.autoArchived === true)
-  const guidance = hasAutoArchived
-    ? '请按系统准则结合实时状态板处理：上述已标注「自动安全归档回收」的任务已完成 Worktree 回收，无需再次调用 archive_task，请直接向用户汇报合并结果与子任务最终产出（如需细节可调用 get_task_detail 查看）。'
-    : '请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。'
+  const hasTaint = formattedPrompt.taintSources.length > 0
+  const guidanceParts: string[] = []
+  if (hasAutoArchived) {
+    guidanceParts.push(
+      '上述已标注「自动安全归档回收」的任务已完成 Worktree 回收，无需再次调用 archive_task，请直接向用户汇报合并结果与子任务最终产出（如需细节可调用 get_task_detail 查看）。',
+    )
+  } else {
+    guidanceParts.push('请按系统准则结合实时状态板处理（必要时归档已合并任务或显式登记待确认）。')
+  }
+  if (hasTaint) {
+    guidanceParts.push(
+      `注意：本批事件包含外部不可信/CI 失败污点来源（${formattedPrompt.taintSources.join(', ')}），已禁用 L0 后台自动派发与长期记忆写入，请将建议动作放入「待你拍板」。`,
+    )
+  }
+  guidanceParts.push('回复请明确分为「后台已自动处理」与「待你拍板」两块。')
   await deps.runEventTurn({
-    payloadText: `【后台聚合事件通知】\n${summaryText}\n\n${guidance}`,
+    payloadText: `【后台聚合事件通知】\n${formattedPrompt.text}\n\n${guidanceParts.join('\n')}`,
     currentSeq: entry.seq,
     triggerEvents: effectiveEvents,
   })

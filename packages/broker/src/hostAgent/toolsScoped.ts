@@ -13,6 +13,7 @@ import {
   type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
+import { authorizeEventCreateTask, authorizeEventSendToTask } from './eventAutonomy.js'
 import {
   asEngine,
   asNonEmptyStringRecord,
@@ -65,14 +66,9 @@ function isPipelineTriggerOrigin(raw: unknown): boolean {
 }
 
 function isInteractiveExploreOrPlanDetail(detail: Record<string, unknown> | null): boolean {
-  if (detail === null) return false
-  const intent = detail.taskIntent
-  if (intent !== 'explore' && intent !== 'plan') return false
-  if (detail.cronScout === true) return false
-  if (typeof detail.missionId === 'string' && detail.missionId.trim().length > 0) return false
-  if (detail.recyclePolicy === 'on_stage_done') return false
-  if (isPipelineTriggerOrigin(detail.triggerOrigin)) return false
-  return true
+  if (detail === null || (detail.taskIntent !== 'explore' && detail.taskIntent !== 'plan')) return false
+  return detail.cronScout !== true && !(typeof detail.missionId === 'string' && detail.missionId.trim().length > 0) &&
+    detail.recyclePolicy !== 'on_stage_done' && !isPipelineTriggerOrigin(detail.triggerOrigin)
 }
 
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
@@ -88,6 +84,7 @@ export function buildScopedControlTools(
   backend: HostToolsBackend,
   options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
+  let turnL0Actions = 0
   const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null => {
     if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
       return {
@@ -140,8 +137,8 @@ export function buildScopedControlTools(
         additionalProperties: false,
       },
       resultKind: 'mutation',
-      allowInEventTurn: false,
-      execute: async input => {
+      allowInEventTurn: 'l0_guarded',
+      execute: async (input, ctx) => {
         const deviceId = asString(input.deviceId)
         const denied = denyRemoteWrite(deviceId)
         if (denied !== null) return denied
@@ -174,30 +171,36 @@ export function buildScopedControlTools(
         const recyclePolicy = asTaskRecyclePolicy(input.recyclePolicy)
         const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
         if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
-        const res = await backend.createTask({
+        const l0Auth = await authorizeEventCreateTask({
+          ctx, turnUsed: turnL0Actions, projectPath,
+          ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
           ...(deviceId !== undefined ? { deviceId } : {}),
-          projectPath,
-          title,
-          prompt,
+          ...(taskIntent !== undefined ? { taskIntent } : {}),
+          ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
+          ...(input.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
+          ...(deliveryParsed.value !== undefined ? { hasDeliveryOverride: true } : {}),
+        })
+        if (!l0Auth.allowed) return { text: l0Auth.reason, isError: true }
+        const isL0Auto = l0Auth.autoHandled
+        const res = await backend.createTask({
+          ...(deviceId !== undefined ? { deviceId } : {}), projectPath, title, prompt,
           ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
-          ...(wsMode !== undefined ? { workspaceMode: wsMode } : {}),
+          ...(isL0Auto ? { workspaceMode: 'inplace' as const, readonly: true } : wsMode !== undefined ? { workspaceMode: wsMode } : {}),
           ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-          ...(input.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
-          ...(input.autoMergeLocal === true && autoMergeLocalStrategy !== undefined
-            ? { autoMergeLocalStrategy }
-            : {}),
-          ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
+          ...(!isL0Auto && input.autoMergeLocal === true ? { autoMergeLocal: true } : {}),
+          ...(!isL0Auto && input.autoMergeLocal === true && autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy } : {}),
+          ...(!isL0Auto && deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
           ...(taskIntent !== undefined ? { taskIntent } : {}),
           ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
-          ...(asString(input.idempotencyKey) !== undefined
-            ? { idempotencyKey: asString(input.idempotencyKey) }
-            : {}),
+          ...(asString(input.idempotencyKey) !== undefined ? { idempotencyKey: asString(input.idempotencyKey) } : {}),
+          ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
-        return { text: JSON.stringify(res, null, 2) }
+        if (isL0Auto) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
+        return { text: JSON.stringify(res, null, 2), ...(isL0Auto ? { autoHandled: true } : {}) }
       },
     },
     {
@@ -270,7 +273,7 @@ export function buildScopedControlTools(
         additionalProperties: false,
       },
       resultKind: 'mutation',
-      allowInEventTurn: false,
+      allowInEventTurn: 'l0_guarded',
       execute: async (input, ctx) => {
         const deviceId = asString(input.deviceId)
         const denied = denyRemoteWrite(deviceId)
@@ -291,18 +294,24 @@ export function buildScopedControlTools(
             : 'queue'
         const notifyOn = asTaskNotifyPolicy(input.notifyOn)
         const taskIntent = asTaskIntent(input.taskIntent)
-        const res = await backend.sendToTask({
+        const l0Auth = await authorizeEventSendToTask({
+          ctx, turnUsed: turnL0Actions, scope, chatId,
+          ...(backend.eventAutonomy !== undefined ? { eventAutonomy: backend.eventAutonomy } : {}),
           ...(deviceId !== undefined ? { deviceId } : {}),
-          chatId,
-          scope,
-          text,
-          delivery,
+          ...(taskIntent !== undefined ? { requestedTaskIntent: taskIntent } : {}),
+          ...(authorizeMissionStart ? { authorizeMissionStart: true } : {}),
+        })
+        if (!l0Auth.allowed) return { text: l0Auth.reason, isError: true }
+        const isL0Auto = l0Auth.autoHandled
+        const res = await backend.sendToTask({
+          ...(deviceId !== undefined ? { deviceId } : {}), chatId, scope, text, delivery, origin: ctx.origin,
           ...(taskIntent !== undefined ? { taskIntent } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
           ...(authorizeMissionStart ? { authorizeMissionStart: true } : {}),
-          origin: ctx.origin,
+          ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
-        return { text: JSON.stringify(res) }
+        if (isL0Auto && res.ok) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
+        return { text: JSON.stringify(res), ...(isL0Auto && res.ok ? { autoHandled: true } : {}) }
       },
     },
     ...(backend.promoteTaskWorkspace !== undefined

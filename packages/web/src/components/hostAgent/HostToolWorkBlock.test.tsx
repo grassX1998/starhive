@@ -375,4 +375,56 @@ describe('HostAgentMessageList 已归档任务底部快捷回复 Chip 过滤', (
 
     expect(screen.queryByTitle('已回收任务')).toBeNull()
   })
+
+  it('event Turn 后台自动处理动作展示「后台已自动处理」徽标，运行中时支持一键停止', async () => {
+    const onStopTask = vi.fn()
+    const entries: HostAgentTranscriptEntry[] = [
+      {
+        seq: 30,
+        at: '2026-12-16T08:00:00.000Z',
+        kind: 'assistant',
+        origin: 'event',
+        text: '## 后台已自动处理\n- 已派发只读核查任务\n\n## 待你拍板\n- 无',
+        toolCalls: [
+          {
+            callId: 'auto-call-1',
+            name: 'create_task',
+            autoHandled: true,
+            inputJson: JSON.stringify({
+              projectPath: '/repo/trade',
+              title: '核查交易开关状态',
+              prompt: '检查 trading_enabled=false 是否阻挡次日开盘下单',
+              taskIntent: 'explore',
+            }),
+            outputText: JSON.stringify({ chatId: 'auto-task-1', projectPath: '/repo/trade', workspaceMode: 'inplace' }),
+          },
+        ],
+      },
+    ]
+
+    render(
+      <HostAgentMessageList
+        {...baseProps}
+        entries={entries}
+        activeTasks={[
+          {
+            chatId: 'auto-task-1',
+            title: '核查交易开关状态',
+            engine: 'claude',
+            projectPath: '/repo/trade',
+            turnState: 'running',
+            taskIntent: 'explore',
+            workspaceMode: 'inplace',
+            updatedAt: '2026-12-16T08:00:01.000Z',
+          },
+        ]}
+        onStopTask={onStopTask}
+      />,
+    )
+
+    expect(screen.getByTestId('auto-handled-badge').textContent).toBe('后台已自动处理')
+    const stopBtn = screen.getByTestId('auto-handled-stop-btn')
+    fireEvent.click(stopBtn)
+    expect(onStopTask).toHaveBeenCalledWith('auto-task-1', undefined)
+  })
 })

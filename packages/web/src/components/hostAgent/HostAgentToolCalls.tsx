@@ -204,17 +204,21 @@ export function HostAgentDelegationCards({
   activeTasksById,
   hasLiveBoard,
   triggerContext,
+  isEventOrigin,
   onOpenFile,
   onOpenTask,
   onOpenProject,
+  onStopTask,
 }: {
   tools: readonly NormalizedHostTool[]
   activeTasksById?: ReadonlyMap<string, HostAgentTaskDigest>
   hasLiveBoard?: boolean
   triggerContext?: HostAgentTriggerContext
+  isEventOrigin?: boolean
   onOpenFile?: (path: string, line?: number) => void
   onOpenTask?: (target: DelegationTaskTarget) => void
   onOpenProject?: (projectPath: string, nodeId?: string) => void
+  onStopTask?: (target: DelegationTaskTarget) => Promise<void> | void
 }): ReactNode {
   if (tools.length === 0) return null
   const triggerById =
@@ -261,6 +265,11 @@ export function HostAgentDelegationCards({
           parsedTargetId !== undefined &&
           liveTask === undefined &&
           item.status === 'succeeded'
+        const autoHandled =
+          tool.autoHandled === true ||
+          (isEventOrigin === true &&
+            item.status !== 'failed' &&
+            (item.name === 'create_task' || item.name === 'send_to_task'))
         return (
           <DelegationToolCard
             key={item.id}
@@ -268,9 +277,11 @@ export function HostAgentDelegationCards({
             {...(tool.durationMs !== undefined ? { durationMs: tool.durationMs } : {})}
             {...(liveTask !== undefined ? { liveTask } : {})}
             {...(taskArchived ? { taskArchived: true } : {})}
+            {...(autoHandled ? { autoHandled: true } : {})}
             {...(onOpenFile !== undefined ? { onOpenFile } : {})}
             {...(onOpenTask !== undefined ? { onOpenTask } : {})}
             {...(onOpenProject !== undefined ? { onOpenProject } : {})}
+            {...(onStopTask !== undefined ? { onStopTask } : {})}
           />
         )
       })}

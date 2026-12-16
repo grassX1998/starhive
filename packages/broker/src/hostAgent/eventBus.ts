@@ -49,6 +49,10 @@ export interface HostControlEvent {
   /** taskTrigger.v1：由触发器唤醒时透传的链标识与链深度（用于事件轮次防环门禁）。 */
   triggerChainId?: string
   triggerDepth?: number
+  /** 后台事件链 L0 自动派发深度（由 L0 自动派发/追加的任务回传，达上限 1 层时禁止再次自动派发）。 */
+  autoChainDepth?: number
+  /** 外部不可信污点来源（如 ci_failed、外部 PR 评论/Webhook 等；非空时该 event Turn 禁用 L0 放行与长期记忆写入）。 */
+  taintSources?: readonly string[]
   /** 任务汇报策略（透传自 ChatMeta.notifyOn）。 */
   notifyOn?: TaskNotifyPolicy
   /** 标记该任务属于 Cron 巡检 / Mission 阶段等后台静默任务，PR 自动归档后免唤醒 Bot。 */

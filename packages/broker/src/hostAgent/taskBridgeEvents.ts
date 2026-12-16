@@ -1,6 +1,7 @@
 import type { BrokerEvtBody, TaskRemoteStatus } from '@starhive/protocol'
 
 import { loadChatState, readChatMeta, readMissionLedger } from '../chat/log.js'
+import type { ChatMeta } from '../chat/storage/paths.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
@@ -12,6 +13,21 @@ import type { HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 
 const MAX_REMOTE_SIGNATURE_ENTRIES = 1_000
+
+/** 从任务元数据提取外部不可信污点来源（T1/T2 或非空 taintSources）。 */
+function extractMetaTaintSources(meta: Pick<ChatMeta, 'trustTier' | 'taintSources'>): string[] {
+  const out: string[] = []
+  if (meta.trustTier === 'T1' || meta.trustTier === 'T2') {
+    out.push(`trust:${meta.trustTier}`)
+  }
+  if (meta.taintSources !== undefined) {
+    for (const src of meta.taintSources) {
+      const trimmed = src.trim()
+      if (trimmed.length > 0 && !out.includes(trimmed)) out.push(trimmed)
+    }
+  }
+  return out
+}
 
 export interface TaskBridgeEventDeps {
   brokerRoot: string
@@ -91,6 +107,7 @@ export class TaskBridgeEventTranslator {
     const title = meta.title ?? meta.chatId
     const branch = meta.worktree?.branch
     const at = this.deps.now().toISOString()
+    const metaTaints = extractMetaTaintSources(meta)
     const base = {
       scope: DEVICE_HOST_SCOPE,
       projectPath,
@@ -100,6 +117,10 @@ export class TaskBridgeEventTranslator {
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
       ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
+      ...(metaTaints.length > 0 ? { taintSources: metaTaints } : {}),
+      ...(meta.autoEventChainDepth !== undefined && meta.autoEventChainDepth > 0
+        ? { autoChainDepth: meta.autoEventChainDepth }
+        : {}),
       at,
     }
 
@@ -247,6 +268,7 @@ export class TaskBridgeEventTranslator {
     const title = meta.title ?? meta.chatId
     const branch = meta.worktree?.branch
     const at = this.deps.now().toISOString()
+    const metaTaints = extractMetaTaintSources(meta)
     const base = {
       scope: DEVICE_HOST_SCOPE,
       projectPath,
@@ -256,6 +278,10 @@ export class TaskBridgeEventTranslator {
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
       ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
+      ...(metaTaints.length > 0 ? { taintSources: metaTaints } : {}),
+      ...(meta.autoEventChainDepth !== undefined && meta.autoEventChainDepth > 0
+        ? { autoChainDepth: meta.autoEventChainDepth }
+        : {}),
       at,
     }
 
@@ -284,10 +310,12 @@ export class TaskBridgeEventTranslator {
       }
     }
     if (prState === 'open' && ciState === 'failed' && status.pr !== undefined) {
+      const ciTaints = metaTaints.includes('ci_failed') ? metaTaints : [...metaTaints, 'ci_failed']
       return {
         event: {
           ...base,
           source: 'task.ci_failed',
+          taintSources: ciTaints,
           summary: `任务「${title}」(${chatId}) PR#${status.pr.number} CI 检查失败`,
           dedupeKey: `ci_fail:${chatId}:${status.headSha ?? status.syncedAt}`,
         },
