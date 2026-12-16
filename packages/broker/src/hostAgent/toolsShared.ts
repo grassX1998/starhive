@@ -52,6 +52,7 @@ import type {
 import type { TaskNotifyPolicy } from '../chat/storage/paths.js'
 import type { BotFlowToolName } from '../flow/botFlowTools.js'
 import type { TaskDetailTextOptions } from '../shared/textSlice.js'
+import type { DelegatedCreatedTask } from './types.js'
 
 export type { TaskDetailTextOptions }
 
@@ -103,6 +104,7 @@ export interface BotDelegationResult {
   targetHostDeviceId: string
   acceptedSeq?: number
   reply?: string
+  createdTasks?: DelegatedCreatedTask[]
   error?: string
 }
 

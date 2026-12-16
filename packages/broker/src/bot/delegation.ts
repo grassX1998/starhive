@@ -12,13 +12,14 @@ import {
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { trackDelegatedCreatedTasks } from '../hostAgent/deviceToolsBackend.js'
 import type {
   BotCollaborationListItem,
   BotDelegationInput,
   BotDelegationResult,
   HostBotCollaborationBridge,
 } from '../hostAgent/toolsShared.js'
-import type { PeerEffectiveRole } from '../hostAgent/types.js'
+import type { DelegatedCreatedTask, PeerEffectiveRole } from '../hostAgent/types.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { fenceUntrustedContent, sanitizeUntrustedText } from '../shared/untrustedFence.js'
@@ -179,8 +180,27 @@ export interface BotDelegationCallbackPayload {
   callerBotId: string
   targetBotId: string
   targetBotName: string
+  targetHostDeviceId?: string
   ok: boolean
   summary: string
+  createdTasks?: DelegatedCreatedTask[]
+}
+
+function sanitizeDelegatedCreatedTasks(raw: unknown): DelegatedCreatedTask[] {
+  if (!Array.isArray(raw)) return []
+  const out: DelegatedCreatedTask[] = []
+  for (const item of raw.slice(0, 20)) {
+    if (item === null || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    const chatId = typeof rec.chatId === 'string' ? rec.chatId.trim() : ''
+    if (chatId.length === 0 || chatId.length > 128) continue
+    const projectPath = typeof rec.projectPath === 'string' && rec.projectPath.trim().length > 0 ? rec.projectPath.trim().slice(0, 1024) : '/'
+    const title = typeof rec.title === 'string' && rec.title.trim().length > 0 ? sanitizeUntrustedText(rec.title, { singleLine: true, maxChars: 200 }) : chatId
+    const deviceId = typeof rec.deviceId === 'string' && rec.deviceId.trim().length > 0 ? rec.deviceId.trim().slice(0, 128) : undefined
+    const deviceHostname = typeof rec.deviceHostname === 'string' && rec.deviceHostname.trim().length > 0 ? sanitizeUntrustedText(rec.deviceHostname, { singleLine: true, maxChars: 200 }) : undefined
+    out.push({ chatId, projectPath, title, ...(deviceId !== undefined ? { deviceId } : {}), ...(deviceHostname !== undefined ? { deviceHostname } : {}) })
+  }
+  return out
 }
 
 function formatDelegatedPrompt(
@@ -264,6 +284,13 @@ export function deliverBotDelegationCallback(
   }
   try {
     const runtime = deps.getOrCreateRuntime(caller.id)
+    const trackedCount = trackDelegatedCreatedTasks(
+      runtime.remote,
+      deps.selfDeviceId,
+      payload.targetHostDeviceId ?? deps.selfDeviceId,
+      payload.createdTasks,
+    )
+    if (trackedCount > 0) runtime.invalidateStateBoardCache()
     const nowIso = deps.now().toISOString()
     const statusLabel = payload.ok ? '已完成' : '执行失败'
     const digestLine = `Bot「${payload.targetBotName}」(${payload.targetBotId}) ${statusLabel}委托 [${payload.delegationId}]：${summarizeReply(payload.summary, 180)}`
@@ -348,13 +375,16 @@ export function handleIncomingBotDelegationCallback(
     maxChars: 80,
   })
 
+  const createdTasks = sanitizeDelegatedCreatedTasks(rawPayload.createdTasks)
   return deliverBotDelegationCallback(deps, {
     delegationId,
     callerBotId: bot.id,
     targetBotId,
     targetBotName: safeTargetName,
+    targetHostDeviceId: consumed.targetHostDeviceId,
     ok: rawPayload.ok === true,
     summary: safeSummary,
+    ...(createdTasks.length > 0 ? { createdTasks } : {}),
   })
 }
 
@@ -449,42 +479,31 @@ export async function handleIncomingBotDelegation(
   )
   deps.touchInteraction(targetBot.id, deps.now().getTime())
 
+  const delegationContext = { delegationId, callerBotId, callerBotName, callerDeviceId }
+
   if (mode === 'sync') {
     const res = await runtime.sendUserMessageAndWait(
-      DEVICE_HOST_SCOPE,
-      promptText,
-      signal,
-      undefined,
-      undefined,
-      { isRemoteDelegatedTurn: true },
+      DEVICE_HOST_SCOPE, promptText, signal, undefined, undefined,
+      { isRemoteDelegatedTurn: true, delegationContext },
     )
     return {
-      ok: res.ok,
-      delegationId,
-      mode: 'sync',
-      targetBotId: targetBot.id,
-      targetBotName: targetBot.name,
-      targetHostDeviceId: targetBot.hostDeviceId,
-      reply: res.text,
+      ok: res.ok, delegationId, mode: 'sync', targetBotId: targetBot.id, targetBotName: targetBot.name,
+      targetHostDeviceId: targetBot.hostDeviceId, reply: res.text,
+      ...(res.createdTasks !== undefined && res.createdTasks.length > 0 ? { createdTasks: res.createdTasks } : {}),
       ...(!res.ok ? { error: res.text } : {}),
     }
   }
 
   const sendRes = await runtime.sendUserMessage(
-    DEVICE_HOST_SCOPE,
-    promptText,
-    undefined,
-    undefined,
+    DEVICE_HOST_SCOPE, promptText, undefined, undefined,
     {
       isRemoteDelegatedTurn: true,
+      delegationContext,
       onCompleted: res => {
         const cbPayload: BotDelegationCallbackPayload = {
-          delegationId,
-          callerBotId,
-          targetBotId: targetBot.id,
-          targetBotName: targetBot.name,
-          ok: res.ok,
-          summary: res.text,
+          delegationId, callerBotId, targetBotId: targetBot.id, targetBotName: targetBot.name,
+          targetHostDeviceId: targetBot.hostDeviceId, ok: res.ok, summary: res.text,
+          ...(res.createdTasks !== undefined && res.createdTasks.length > 0 ? { createdTasks: res.createdTasks } : {}),
         }
         if (callerDeviceId === undefined || callerDeviceId === deps.selfDeviceId) {
           deliverBotDelegationCallback(deps, cbPayload)
@@ -499,11 +518,7 @@ export async function handleIncomingBotDelegation(
             {
               botId: callerBotId,
               action: 'delegationCallback',
-              payload: {
-                ...cbPayload,
-                callerBotId: targetBot.id,
-                originalCallerBotId: callerBotId,
-              },
+              payload: { ...cbPayload, callerBotId: targetBot.id, originalCallerBotId: callerBotId },
             },
             10_000,
           )

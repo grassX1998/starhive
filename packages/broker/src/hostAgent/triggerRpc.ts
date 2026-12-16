@@ -1,14 +1,15 @@
 import path from 'node:path'
 
-import type {
-  HostAgentScope,
-  HostAgentTriggersCancelResponse,
-  HostAgentTriggersListResponse,
-  TaskTriggerCategory,
-  TaskTriggerRecord,
-  TaskTriggerRunRecord,
-  TaskTriggerStatus,
-  TaskTriggerTaskMeta,
+import {
+  areProjectPathsEqual,
+  type HostAgentScope,
+  type HostAgentTriggersCancelResponse,
+  type HostAgentTriggersListResponse,
+  type TaskTriggerCategory,
+  type TaskTriggerRecord,
+  type TaskTriggerRunRecord,
+  type TaskTriggerStatus,
+  type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 
 import { readChatMeta, type ChatMeta } from '../chat/log.js'
@@ -23,6 +24,7 @@ export interface ScopedTriggerRpcDeps {
   selfDeviceId?: string
   triggers: TaskTriggerEngine
   assertManagedScope: (scope: HostAgentScope) => HostAgentScope
+  resolveRemoteTaskMeta?: (chatId: string, deviceId: string) => TaskTriggerTaskMeta | null
 }
 
 export interface ListScopedTriggersInput {
@@ -90,14 +92,14 @@ async function isTriggerInProjectScope(
   metaCache: Map<string, ChatMeta | null>,
 ): Promise<boolean> {
   if (record.then.kind === 'create_task') {
-    return normalizeProjectPath(record.then.projectPath) === projectPath
+    return areProjectPathsEqual(normalizeProjectPath(record.then.projectPath), projectPath)
   }
   const chatIds = collectLocalChatIds(record, selfDeviceId)
   if (chatIds.length === 0) return false
   for (const chatId of chatIds) {
     const meta = await loadChatMetaCached(brokerRoot, chatId, metaCache)
     const resolved = meta !== null ? normalizeProjectPath(taskProjectOf(meta)) : null
-    if (resolved === projectPath) return true
+    if (resolved !== null && areProjectPathsEqual(resolved, projectPath)) return true
   }
   return false
 }
@@ -120,17 +122,51 @@ async function filterTriggersForScope(
   return out
 }
 
+function collectRemoteTargets(
+  record: TaskTriggerRecord,
+  selfDeviceId?: string,
+): Array<{ chatId: string; deviceId: string }> {
+  const out = new Map<string, string>()
+  const add = (chatId: string, deviceId?: string): void => {
+    if (deviceId === undefined || deviceId.length === 0) return
+    if (selfDeviceId !== undefined && deviceId === selfDeviceId) return
+    out.set(chatId, deviceId)
+  }
+  if (record.when.kind === 'task_event') {
+    add(record.when.target.chatId, record.when.target.deviceId)
+  } else if (record.when.kind === 'task_barrier') {
+    for (const target of record.when.targets) add(target.chatId, target.deviceId)
+  }
+  const then = record.then
+  if (
+    then.kind === 'send_to_task' ||
+    then.kind === 'stop_task' ||
+    then.kind === 'restart_task' ||
+    then.kind === 'archive_task'
+  ) {
+    add(then.target.chatId, then.target.deviceId)
+  } else if (then.kind === 'wake_orchestrator') {
+    add(then.orchestratorChatId, then.orchestratorDeviceId)
+  }
+  return [...out.entries()].map(([chatId, deviceId]) => ({ chatId, deviceId }))
+}
+
 async function buildTaskMetaMap(
   triggers: readonly TaskTriggerRecord[],
   brokerRoot: string,
   selfDeviceId: string | undefined,
   metaCache: Map<string, ChatMeta | null>,
+  resolveRemoteTaskMeta?: (chatId: string, deviceId: string) => TaskTriggerTaskMeta | null,
 ): Promise<Record<string, TaskTriggerTaskMeta>> {
   const out: Record<string, TaskTriggerTaskMeta> = {}
   const chatIds = new Set<string>()
+  const remoteTargets = new Map<string, string>()
   for (const item of triggers) {
     for (const id of collectLocalChatIds(item, selfDeviceId)) {
       chatIds.add(id)
+    }
+    for (const target of collectRemoteTargets(item, selfDeviceId)) {
+      remoteTargets.set(target.chatId, target.deviceId)
     }
   }
   for (const chatId of chatIds) {
@@ -143,6 +179,13 @@ async function buildTaskMetaMap(
       title: title.slice(0, 200),
       ...(projectName.length > 0 ? { projectName: projectName.slice(0, 128) } : {}),
       ...(meta.archived === true ? { archived: true } : {}),
+    }
+  }
+  if (resolveRemoteTaskMeta !== undefined) {
+    for (const [chatId, deviceId] of remoteTargets.entries()) {
+      if (out[chatId] !== undefined) continue
+      const remoteMeta = resolveRemoteTaskMeta(chatId, deviceId)
+      if (remoteMeta !== null) out[chatId] = remoteMeta
     }
   }
   return out
@@ -214,7 +257,13 @@ export async function listScopedTriggers(
     input,
     restrictRuns,
   ).slice(0, limit)
-  const taskMeta = await buildTaskMetaMap(triggers, deps.brokerRoot, deps.selfDeviceId, metaCache)
+  const taskMeta = await buildTaskMetaMap(
+    triggers,
+    deps.brokerRoot,
+    deps.selfDeviceId,
+    metaCache,
+    deps.resolveRemoteTaskMeta,
+  )
   return {
     triggers,
     recentRuns,

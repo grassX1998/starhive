@@ -1,4 +1,5 @@
 import {
+  areProjectPathsEqual,
   buildMissionProgress,
   type ChatApprovalDecision,
   type FlowStagingDraft,
@@ -22,6 +23,7 @@ import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
+import type { DelegatedTurnContext } from './types.js'
 
 export function taskProjectOf(meta: ChatMeta): string {
   return normalizeProjectPath(meta.projectPath ?? meta.cwd)
@@ -34,10 +36,10 @@ export function matchesScope(
 ): boolean {
   const proj = taskProjectOf(meta)
   if (scope.kind === 'project') {
-    return proj === normalizeProjectPath(scope.projectPath)
+    return areProjectPathsEqual(proj, normalizeProjectPath(scope.projectPath))
   }
   if (managedProjects.length === 0) return true
-  return managedProjects.map(normalizeProjectPath).includes(proj)
+  return managedProjects.some(p => areProjectPathsEqual(normalizeProjectPath(p), proj))
 }
 
 export function normalizeApprovalDecision(raw?: string): ChatApprovalDecision {
@@ -78,6 +80,7 @@ export interface HostCreateTaskInput {
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
   deliveryOverride?: TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
+  delegation?: DelegatedTurnContext
   taskIntent?: TaskIntent
   recyclePolicy?: TaskRecyclePolicy
   notifyOn?: TaskNotifyPolicy
@@ -427,13 +430,23 @@ export async function bindTaskBotOrchestrator(input: {
   botId: string
   botName: string
   boundAt: string
+  delegation?: DelegatedTurnContext
 }): Promise<void> {
+  const d = input.delegation
   await patchChatMeta(input.brokerRoot, input.chatId, {
     orchestrator: {
       deviceId: input.selfDeviceId,
       hostId: input.botId,
       botId: input.botId,
       botName: input.botName,
+      ...(d !== undefined
+        ? {
+            delegatedFromBotId: d.callerBotId,
+            delegatedFromBotName: d.callerBotName,
+            delegatedFromDeviceId: d.callerDeviceId,
+            delegationId: d.delegationId,
+          }
+        : {}),
       ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
       boundAt: input.boundAt,
     },

@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { basename, join, sep } from 'node:path'
+import { basename, dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
+
+import { areProjectPathsEqual } from '@starhive/protocol'
 
 import { buildGitEnv, buildSafeGitArgs } from '../git/env.js'
 import { locateGitBinary, mergePathIntoEnv, type LocatedGit } from '../git/locate.js'
@@ -20,6 +22,38 @@ const warmupTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** 返回设备级隐藏系统工作区路径（`<brokerRoot>/state/device-workspace`，不写入常规项目列表）。 */
 export function deviceWorkspacePathFor(brokerRoot: string): string {
   return normalizeProjectPath(join(brokerRoot, 'state', DEVICE_WORKSPACE_DIR_NAME))
+}
+
+/**
+ * 校验路径是否精确命中受控 `<brokerRoot>/state/device-workspace`（兼容 Windows 路径大小写与分隔符），
+ * 并阻断 `..` 路径穿越、NUL 字符与符号链接逃逸。命中则返回规范化设备工作区路径，否则返回 `null`。
+ */
+export function matchSafeDeviceWorkspacePath(brokerRoot: string, rawPath: string): string | null {
+  if (rawPath.includes('\0') || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(rawPath)) {
+    return null
+  }
+  const dw = deviceWorkspacePathFor(brokerRoot)
+  const norm = normalizeProjectPath(rawPath)
+  if (!areProjectPathsEqual(norm, dw)) return null
+  const stateDir = join(brokerRoot, 'state')
+  try {
+    if (existsSync(stateDir) && lstatSync(stateDir).isSymbolicLink()) return null
+    if (existsSync(dw)) {
+      if (lstatSync(dw).isSymbolicLink()) return null
+      const realDw = normalizeProjectPath(realpathSync(dw))
+      if (existsSync(rawPath)) {
+        const realCandidate = normalizeProjectPath(realpathSync(rawPath))
+        if (!areProjectPathsEqual(realCandidate, realDw)) return null
+      }
+      const realState = normalizeProjectPath(realpathSync(stateDir))
+      if (!areProjectPathsEqual(normalizeProjectPath(dirname(realDw)), realState)) return null
+    } else if (existsSync(rawPath) && lstatSync(rawPath).isSymbolicLink()) {
+      return null
+    }
+  } catch {
+    return null
+  }
+  return dw
 }
 
 async function writeFileExclusive(filePath: string, content: string): Promise<boolean> {

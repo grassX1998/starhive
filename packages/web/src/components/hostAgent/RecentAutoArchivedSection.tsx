@@ -96,6 +96,15 @@ export function RecentAutoArchivedSection({
                 <span className={styles.pill}>{formatArchivedAge(item.archivedAt) || '已回收'}</span>
               </div>
               <div className={styles.rowMeta}>
+                {item.deviceHostname !== undefined || item.deviceId !== undefined ? (
+                  <span
+                    className={styles.remoteDevicePill}
+                    data-testid={`recent-auto-archived-remote-${item.chatId}`}
+                    title={`远端节点：${item.deviceHostname ?? item.deviceId ?? ''}`}
+                  >
+                    [{item.deviceHostname ?? item.deviceId}]
+                  </span>
+                ) : null}
                 <span className={styles.pill}>{basename(item.projectPath)}</span>
                 {item.taskIntent !== undefined ? (
                   <span className={styles.pill}>{INTENT_SHORT_LABEL[item.taskIntent]}</span>

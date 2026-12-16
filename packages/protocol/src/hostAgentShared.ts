@@ -20,6 +20,14 @@ export const taskOrchestratorRefSchema = z
     botId: nonEmptyStringSchema.max(128).optional(),
     /** 发起方 Bot 名称快照（用于 UI 卡片与并发锁冲突提示）。 */
     botName: nonEmptyStringSchema.max(200).optional(),
+    /** 若经跨 Bot 委托（delegate_to_bot）创建，记录上游委托方 Bot ID。 */
+    delegatedFromBotId: nonEmptyStringSchema.max(128).optional(),
+    /** 上游委托方 Bot 名称快照（用于 UI 展示）。 */
+    delegatedFromBotName: nonEmptyStringSchema.max(200).optional(),
+    /** 上游委托方设备 ID（由目标节点根据 mTLS peerDeviceId 写入，防伪造）。 */
+    delegatedFromDeviceId: nonEmptyStringSchema.max(128).optional(),
+    /** 关联的跨 Bot 委托编号（dlg_*）。 */
+    delegationId: nonEmptyStringSchema.max(128).optional(),
     /** 若由 Scenario Flow 触发，记录对应的 Flow Run ID。 */
     flowRunId: nonEmptyStringSchema.max(128).optional(),
     /** 若由 L2 Orchestrator Task 派发，记录父编排任务 chatId。 */

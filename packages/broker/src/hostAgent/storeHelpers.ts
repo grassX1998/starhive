@@ -85,8 +85,12 @@ export interface ArchiveDigestRecord {
   refId: string
   line: string
   projectPath?: string
-  /** 标记该归档记录由 TaskAutoRecycler 0-Token 自动安全回收产生。 */
+  /** 标记该归档记录由 TaskAutoRecycler 0-Token 自动安全回收或远端任务归档产生。 */
   autoArchived?: boolean
+  /** 远端任务所属设备 ID 与节点名快照（用于委托方「最近自动回收」展示）。 */
+  deviceId?: string
+  deviceHostname?: string
+  taskTitle?: string
 }
 
 export type TranscriptEntryDraft =

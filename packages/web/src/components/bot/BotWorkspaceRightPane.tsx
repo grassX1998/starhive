@@ -256,6 +256,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             {sideTab === 'tasks' ? (
               <HostControlPanel
                 title="子任务"
+                viewerBotId={bot.id}
                 tasks={subtasks.tasks}
                 decisions={subtasks.decisions}
                 confirmations={subtasks.confirmations}
