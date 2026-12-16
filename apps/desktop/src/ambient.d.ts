@@ -25,7 +25,11 @@ declare module 'electron' {
     show(): void
     hide(): void
     focus(): void
+    isFocused(): boolean
     isMinimized(): boolean
+    isMaximized(): boolean
+    maximize(): void
+    getBounds(): { x: number; y: number; width: number; height: number }
     restore(): void
     isDestroyed(): boolean
     on(event: string, listener: (...args: unknown[]) => void): void
@@ -171,7 +175,12 @@ declare module 'electron' {
     setApplicationMenu(menu: unknown): void
   }
 
+  export interface NativeImage {
+    setTemplateImage?(option: boolean): void
+  }
+
   export interface Tray {
+    setImage(image: unknown): void
     setToolTip(tip: string): void
     setContextMenu(menu: unknown): void
     on(event: string, listener: () => void): void
@@ -183,8 +192,18 @@ declare module 'electron' {
   }
 
   export const nativeImage: {
-    createEmpty(): unknown
-    createFromPath(path: string): unknown
+    createEmpty(): NativeImage
+    createFromPath(path: string): NativeImage
+    createFromBuffer(
+      buffer: Buffer,
+      options?: { width?: number; height?: number; scaleFactor?: number },
+    ): NativeImage
+  }
+
+  export const screen: {
+    getAllDisplays(): Array<{
+      workArea: { x: number; y: number; width: number; height: number }
+    }>
   }
 }
 

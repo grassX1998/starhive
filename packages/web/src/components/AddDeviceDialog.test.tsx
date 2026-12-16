@@ -99,4 +99,65 @@ describe('AddDeviceDialog', () => {
     expect(screen.getByText('INV-QR-1234')).toBeInTheDocument()
     expect(createClientInvite).toHaveBeenCalledTimes(1)
   })
+
+  it('客户端二维码期间 2s 轮询检测到 pendingRequest 原地切换为 SAS 核对审批卡并支持批准', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const createToken = vi.fn<(options?: CreateJoinTokenRequest) => Promise<CreateJoinTokenResponse>>(
+        async () => ({
+          token: 'tok-1',
+          expiresAt: EXPIRES,
+          installCommand: 'curl -fsS https://hub/i/tok-1 | sh',
+        }),
+      )
+      const createClientInvite = vi.fn(async () => ({
+        workspaceId: 'ws_demo',
+        inviteCode: 'INV-QR-5678',
+        inviteHash: 'b'.repeat(64),
+        expiresAt: EXPIRES,
+        pairingToken: 'starhive-pair-v1:eyJ2IjoxLCJ0IjoiZGVtbyJ9',
+      }))
+      const pollPendingRequests = vi.fn(async () => [
+        {
+          requestId: 'req-qr-1',
+          deviceId: 'dev-pixel',
+          hostname: 'Pixel-9',
+          os: 'android',
+          arch: 'arm64',
+          deviceKind: 'client' as const,
+          signPubKey: 'pub-sign',
+          boxPubKey: 'pub-box',
+          sasCode: '654321',
+          createdAt: new Date().toISOString(),
+          expiresAt: EXPIRES,
+        },
+      ])
+      const onApproveJoinRequest = vi.fn(async () => undefined)
+      const onClose = vi.fn()
+
+      render(
+        <AddDeviceDialog
+          devices={[]}
+          initialTab="client"
+          createToken={createToken}
+          createClientInvite={createClientInvite}
+          pollPendingRequests={pollPendingRequests}
+          onApproveJoinRequest={onApproveJoinRequest}
+          onClose={onClose}
+          onStartSession={() => {}}
+        />,
+      )
+
+      expect(await screen.findByTestId('add-device-client-qr')).toBeInTheDocument()
+      await vi.advanceTimersByTimeAsync(2100)
+      expect(await screen.findByTestId('add-device-sas-card')).toBeInTheDocument()
+      expect(screen.getByTestId('add-device-sas-code')).toHaveTextContent('654 321')
+
+      fireEvent.click(screen.getByTestId('add-device-sas-approve'))
+      await waitFor(() => expect(onApproveJoinRequest).toHaveBeenCalledWith('req-qr-1', 'untrusted', 'Pixel-9'))
+      expect(onClose).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

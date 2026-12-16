@@ -95,6 +95,19 @@ export interface DesktopAttentionNotificationPayload {
   target?: DesktopNotificationTarget
 }
 
+export interface DesktopNotifyAttentionPayload extends DesktopAttentionNotificationPayload {
+  /** 可选同步更新 Dock / App / Tray 角标计数。 */
+  badgeCount?: number
+}
+
+export interface DesktopWindowBounds {
+  x?: number
+  y?: number
+  width: number
+  height: number
+  isMaximized?: boolean
+}
+
 export interface DesktopBridgePublicInfo {
   platform: NodeJS.Platform
   arch: string

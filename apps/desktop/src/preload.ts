@@ -4,6 +4,7 @@ import type {
   DesktopAttentionNotificationPayload,
   DesktopBridgePublicInfo,
   DesktopNotificationTarget,
+  DesktopNotifyAttentionPayload,
   DesktopUpdateState,
 } from './types.js'
 
@@ -66,6 +67,14 @@ const desktopBridge = {
   },
   showNotification(payload: DesktopAttentionNotificationPayload): Promise<boolean> {
     return ipcRenderer.invoke('starhive:showNotification', payload) as Promise<boolean>
+  },
+  notifyAttention(
+    payload: DesktopNotifyAttentionPayload,
+  ): Promise<{ notified: boolean; badgeCount?: number }> {
+    return ipcRenderer.invoke('starhive:notifyAttention', payload) as Promise<{
+      notified: boolean
+      badgeCount?: number
+    }>
   },
   onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void {
     const handler = (_event: unknown, target: unknown): void => {

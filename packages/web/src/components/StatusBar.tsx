@@ -6,8 +6,11 @@ import { resolveDeviceIconStatus } from './DeviceIcon'
 import { shortRemotePath } from './project/shortRemotePath'
 import type { ConnectionPhase } from '../copy'
 import { filterDesktopUpdateState } from '../hooks/useDesktopClientUpdate'
+import { isMac } from '../hooks/useHotkeys'
 import { Icon } from '../icons'
 import type { DesktopUpdateState } from '../lib/clientBridge'
+
+const ALT = isMac() ? '⌥' : 'Alt+'
 
 export interface StatusBarProps {
   connection: ConnectionPhase
@@ -17,6 +20,9 @@ export interface StatusBarProps {
   deviceId: string | undefined
   projectPath: string | undefined
   devices: DeviceSummary[]
+  /** 全局待处理阻塞项计数（聚合审批、Host/Bot 待拍板、入域 SAS 与高危提案）。 */
+  attentionCount?: number
+  onNextAttention?: () => void
   desktopVersion?: string
   desktopUpdate?: DesktopUpdateState
   onInstallDesktopUpdate?: () => void
@@ -70,6 +76,28 @@ export function StatusBar(props: StatusBarProps): ReactNode {
         </span>
       )}
       <span className="grow" />
+      {props.onNextAttention !== undefined ? (
+        <button
+          type="button"
+          className={`sb${(props.attentionCount ?? 0) > 0 ? ' warn' : ''}`}
+          data-testid="statusbar-attention-pill"
+          data-attention-count={props.attentionCount ?? 0}
+          onClick={props.onNextAttention}
+          title={
+            (props.attentionCount ?? 0) > 0
+              ? `当前有 ${props.attentionCount} 项待处理决策，点击直达下一项（${ALT}A）`
+              : `当前无待处理决策（${ALT}A）`
+          }
+          aria-label={
+            (props.attentionCount ?? 0) > 0
+              ? `${props.attentionCount} 项待处理决策，点击跳转`
+              : '0 项待处理决策'
+          }
+        >
+          <Icon name={(props.attentionCount ?? 0) > 0 ? 'warn' : 'check'} />
+          {(props.attentionCount ?? 0) > 0 ? `${props.attentionCount} 项待处理` : '0 待处理'}
+        </button>
+      ) : null}
       {desktopUpdate?.status === 'downloading' ? (
         <span className="sb warn" role="status" data-testid="desktop-update-status">
           <span className="spin" aria-hidden="true" />

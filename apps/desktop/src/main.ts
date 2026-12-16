@@ -2,19 +2,19 @@ import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, net, protocol, safeStorage, session, shell, type IpcMainInvokeEvent } from 'electron'
+import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, net, protocol, safeStorage, screen, session, shell, type IpcMainInvokeEvent } from 'electron'
 
-import { applyDesktopAttentionBadge, sanitizeNotificationPayload } from './attentionBridge.js'
+import { applyDesktopAttentionBadge, dispatchDesktopAttentionNotification, sanitizeNotificationPayload } from './attentionBridge.js'
 
 import { DesktopBundleManager, createDesktopBundleUpdater, loadDesktopBundleTrust, type DesktopRuntimePaths } from './bundleManager.js'
 import { DesktopHostManager } from './hostManager.js'
 import { DesktopIdentityVault } from './identityVault.js'
 import { attachToLocalBroker, probeLocalBroker, type AttachedLocalBrokerHandle } from './localBrokerProbe.js'
 import { HotBundleStabilityMonitor, createSerialQueue } from './mainLifecycle.js'
-import { DesktopPreferencesStore } from './preferences.js'
+import { DesktopPreferencesStore, attachWindowBoundsPersistence, resolveInitialWindowBounds } from './preferences.js'
 import { DESKTOP_APP_ORIGIN, DESKTOP_APP_SCHEME, DESKTOP_SESSION_COOKIE, DESKTOP_SPLASH_PATH, handleDesktopProtocolRequest, isAllowedDesktopPermission, isAllowedNavigationUrl, rewriteDesktopBackendHeaders } from './protocolHandler.js'
 import { bootstrapDesktopBackend } from './startup.js'
-import { buildApplicationMenuTemplate, buildTrayMenuTemplate, isSafeExternalUrl } from './trayAndMenu.js'
+import { buildApplicationMenuTemplate, buildTrayIconPng, buildTrayMenuTemplate, isSafeExternalUrl, shouldHideWindowOnClose } from './trayAndMenu.js'
 import type { DesktopBackendTarget, DesktopBridgePublicInfo } from './types.js'
 import { UPDATER_SESSION_PARTITION, createDesktopUpdateFetch } from './updateProxy.js'
 import { createDesktopUpdater } from './updater.js'
@@ -263,9 +263,14 @@ async function bootstrap(): Promise<void> {
   )
 
   const createMainWindow = (): BrowserWindow => {
+    const displays = typeof screen?.getAllDisplays === 'function' ? screen.getAllDisplays() : []
+    const initialBounds = resolveInitialWindowBounds(prefsStore.load().windowBounds, displays)
     const win = new BrowserWindow({
-      width: 1280,
-      height: 840,
+      width: initialBounds.width,
+      height: initialBounds.height,
+      ...(initialBounds.x !== undefined && initialBounds.y !== undefined
+        ? { x: initialBounds.x, y: initialBounds.y }
+        : {}),
       minWidth: 900,
       minHeight: 620,
       show: true,
@@ -282,6 +287,8 @@ async function bootstrap(): Promise<void> {
         webviewTag: false,
       },
     })
+    if (initialBounds.isMaximized) win.maximize()
+    const flushWindowBounds = attachWindowBoundsPersistence(win, prefsStore, initialBounds)
 
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (isSafeExternalUrl(url)) {
@@ -328,8 +335,10 @@ async function bootstrap(): Promise<void> {
     })
 
     win.on('close', (...args: unknown[]) => {
+      flushWindowBounds()
       const event = args[0] as { preventDefault(): void } | undefined
-      if (!isQuitting && process.platform === 'darwin') {
+      const minimizeToTray = prefsStore.load().minimizeToTrayOnClose
+      if (shouldHideWindowOnClose(process.platform, { isQuitting, hasTray: tray !== null, ...(minimizeToTray !== undefined ? { minimizeToTrayOnClose: minimizeToTray } : {}) })) {
         event?.preventDefault()
         win.hide()
       }
@@ -514,37 +523,41 @@ async function bootstrap(): Promise<void> {
     })
   })
 
-  ipcMain.handle('starhive:getUpdateState', event => { assertMainSender(event); return updater.getState() })
-  ipcMain.handle('starhive:checkForUpdates', async event => { assertMainSender(event); return updater.checkForUpdates() })
-  ipcMain.handle('starhive:installUpdate', async event => { assertMainSender(event); await updater.installAndRestart() })
-  ipcMain.handle('starhive:setAttentionBadge', (event, rawCount: unknown) => {
-    assertMainSender(event)
-    return applyDesktopAttentionBadge(
-      {
-        platform: process.platform,
-        setDockBadge: text => app.dock?.setBadge(text),
-        setAppBadgeCount: count => { app.setBadgeCount(count) },
-        updateTray: (tooltip, count) => {
-          tray?.setToolTip(tooltip)
-          tray?.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(menuCallbacks, count)))
-        },
-      },
-      rawCount,
-    )
-  })
-  ipcMain.handle('starhive:showNotification', (event, rawPayload: unknown) => {
-    assertMainSender(event)
-    if (mainWin !== null && !mainWin.isDestroyed() && mainWin.isFocused()) return false
+  const trayIconNormal = nativeImage.createFromBuffer(buildTrayIconPng({ hasAttention: false }), { width: 32, height: 32, scaleFactor: 2 })
+  const trayIconAlert = nativeImage.createFromBuffer(buildTrayIconPng({ hasAttention: true }), { width: 32, height: 32, scaleFactor: 2 })
+  const attentionHost = {
+    platform: process.platform,
+    setDockBadge: (text: string) => app.dock?.setBadge(text),
+    setAppBadgeCount: (count: number) => { app.setBadgeCount(count) },
+    updateTray: (tooltip: string, count: number) => {
+      tray?.setImage(count > 0 ? trayIconAlert : trayIconNormal)
+      tray?.setToolTip(tooltip)
+      tray?.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(menuCallbacks, count)))
+    },
+    isWindowFocused: () => mainWin !== null && !mainWin.isDestroyed() && mainWin.isFocused(),
+    isNotificationSupported: () => Notification.isSupported(),
+    showNativeNotification: (p: { title: string; body: string }, onClick: () => void) => {
+      const n = new Notification({ title: p.title, body: p.body })
+      n.on('click', onClick)
+      n.show()
+    },
+    onNotificationClick: (target: unknown) => {
+      showWindow()
+      if (mainWin !== null && !mainWin.isDestroyed()) mainWin.webContents.send('starhive:notificationClick', target)
+    },
+  }
+
+  ipcMain.handle('starhive:getUpdateState', e => { assertMainSender(e); return updater.getState() })
+  ipcMain.handle('starhive:checkForUpdates', async e => { assertMainSender(e); return updater.checkForUpdates() })
+  ipcMain.handle('starhive:installUpdate', async e => { assertMainSender(e); await updater.installAndRestart() })
+  ipcMain.handle('starhive:setAttentionBadge', (e, rawCount: unknown) => { assertMainSender(e); return applyDesktopAttentionBadge(attentionHost, rawCount) })
+  ipcMain.handle('starhive:notifyAttention', (e, rawPayload: unknown) => { assertMainSender(e); return dispatchDesktopAttentionNotification(attentionHost, rawPayload) })
+  ipcMain.handle('starhive:showNotification', (e, rawPayload: unknown) => {
+    assertMainSender(e)
+    if (attentionHost.isWindowFocused()) return false
     const payload = sanitizeNotificationPayload(rawPayload)
     if (payload === null || !Notification.isSupported()) return false
-    const notification = new Notification({ title: payload.title, body: payload.body })
-    notification.on('click', () => {
-      showWindow()
-      if (mainWin !== null && !mainWin.isDestroyed()) {
-        mainWin.webContents.send('starhive:notificationClick', payload.target)
-      }
-    })
-    notification.show()
+    attentionHost.showNativeNotification(payload, () => attentionHost.onNotificationClick(payload.target))
     return true
   })
 
@@ -572,7 +585,7 @@ async function bootstrap(): Promise<void> {
   )
 
   try {
-    tray = new Tray(nativeImage.createEmpty())
+    tray = new Tray(trayIconNormal)
     tray.setToolTip('Starhive')
     tray.setContextMenu(Menu.buildFromTemplate(buildTrayMenuTemplate(menuCallbacks)))
     tray.on('click', showWindow)

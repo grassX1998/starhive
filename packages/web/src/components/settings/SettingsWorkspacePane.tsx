@@ -46,12 +46,19 @@ function memberKindTag(deviceKind?: 'node' | 'client'): string {
   return deviceKind === 'client' ? '桌面/移动客户端' : '计算节点'
 }
 
+function formatSasCode(raw: string): string {
+  const digits = raw.replace(/\s+/g, '')
+  return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : raw
+}
+
 export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactNode {
   const [status, setStatus] = useState<WorkspaceStatusResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [errorText, setErrorText] = useState<string | null>(null)
   const [invite, setInvite] = useState<WorkspaceInviteResponse | null>(null)
   const [showQrModal, setShowQrModal] = useState(false)
+  const [qrBaselineIds, setQrBaselineIds] = useState<string[]>([])
+  const [qrForceCodeView, setQrForceCodeView] = useState(false)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const qrSvg = useMemo(() => {
@@ -92,6 +99,37 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [showQrModal])
+
+  // 二维码弹窗打开期间每 2s 静默轮询待审批入域申请，检测到新申请后原地切换为 SAS 核对审批卡
+  useEffect(() => {
+    if (!showQrModal || props.api === undefined) return
+    let active = true
+    const poll = (): void => {
+      void props.api
+        ?.getWorkspaceStatus()
+        .then(next => {
+          if (active) setStatus(next)
+        })
+        .catch(() => undefined)
+    }
+    const timer = setInterval(poll, 2_000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [props.api, showQrModal])
+
+  const openQrModal = (): void => {
+    setQrBaselineIds((status?.pendingRequests ?? []).map(req => req.requestId))
+    setQrForceCodeView(false)
+    setShowQrModal(true)
+  }
+
+  const modalPendingRequest = useMemo(() => {
+    if (!showQrModal || qrForceCodeView || status === null) return null
+    const fresh = status.pendingRequests.find(req => !qrBaselineIds.includes(req.requestId))
+    return fresh ?? status.pendingRequests[0] ?? null
+  }, [qrBaselineIds, qrForceCodeView, showQrModal, status])
 
   const canManage = props.canWrite && status?.canWrite === true
   const isRoot = props.canWrite && status?.isRoot === true
@@ -252,7 +290,7 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
                       <Button size="sm" variant="primary" onClick={handleCopyPairingToken}>
                         复制配对令牌
                       </Button>
-                      <Button size="sm" onClick={() => setShowQrModal(true)}>
+                      <Button size="sm" onClick={openQrModal}>
                         展示扫码二维码
                       </Button>
                     </>
@@ -281,48 +319,135 @@ export function SettingsWorkspacePane(props: SettingsWorkspacePaneProps): ReactN
             >
               <div
                 className="card"
-                style={{ maxWidth: 360, width: '100%', padding: 20, textAlign: 'center' }}
+                style={{ maxWidth: 380, width: '100%', padding: 20, textAlign: 'center' }}
                 onClick={e => e.stopPropagation()}
               >
-                <h4 style={{ margin: '0 0 8px' }}>手机 / 桌面端扫码配对</h4>
-                <p className="muted small" style={{ margin: '0 0 12px' }}>
-                  使用 Android 客户端扫描此二维码（有效期至{' '}
-                  {new Date(invite.expiresAt).toLocaleTimeString()}），提交后在下方核对 6 位 SAS 码批准。
-                </p>
-                {qrSvg !== null ? (
-                  <div
-                    style={{
-                      background: '#ffffff',
-                      padding: 12,
-                      borderRadius: 10,
-                      display: 'inline-block',
-                      marginBottom: 12,
-                    }}
-                  >
-                    <svg
-                      data-testid="pairing-qr-svg"
-                      width={220}
-                      height={220}
-                      viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
-                      shapeRendering="crispEdges"
-                      role="img"
-                      aria-label="Starhive 配对二维码"
+                {modalPendingRequest !== null ? (
+                  <div data-testid="pairing-qr-sas-card">
+                    <h4 style={{ margin: '0 0 6px' }}>核对 6 位确认码并批准</h4>
+                    <p className="muted small" style={{ margin: '0 0 12px' }}>
+                      检测到新设备 <b>{modalPendingRequest.hostname}</b>（{modalPendingRequest.os}/
+                      {modalPendingRequest.arch} · {memberKindTag(modalPendingRequest.deviceKind)}）发起配对申请，请核对两台设备上的确认码一致后批准：
+                    </p>
+                    <div
+                      data-testid="pairing-modal-sas-code"
+                      style={{
+                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                        fontSize: 32,
+                        fontWeight: 700,
+                        letterSpacing: '0.14em',
+                        padding: '12px 10px',
+                        margin: '0 0 14px',
+                        borderRadius: 10,
+                        border: '1px solid var(--line, rgba(128,128,128,0.28))',
+                        background: 'var(--sub, rgba(128,128,128,0.08))',
+                      }}
                     >
-                      <rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="#ffffff" />
-                      <path d={qrSvg.path} fill="#000000" />
-                    </svg>
+                      {formatSasCode(modalPendingRequest.sasCode)}
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        data-testid="pairing-modal-approve-btn"
+                        loading={busyKey === `approve:${modalPendingRequest.requestId}:untrusted`}
+                        disabled={!canManage || busyKey !== null}
+                        onClick={() => {
+                          void handleApprove(
+                            modalPendingRequest.requestId,
+                            'untrusted',
+                            modalPendingRequest.hostname,
+                          ).then(() => setShowQrModal(false))
+                        }}
+                      >
+                        {modalPendingRequest.deviceKind === 'client' ? '批准入域' : '批准为工作节点'}
+                      </Button>
+                      {isRoot ? (
+                        <Button
+                          size="sm"
+                          loading={busyKey === `approve:${modalPendingRequest.requestId}:trusted`}
+                          disabled={busyKey !== null}
+                          onClick={() => {
+                            void handleApprove(
+                              modalPendingRequest.requestId,
+                              'trusted',
+                              modalPendingRequest.hostname,
+                            ).then(() => setShowQrModal(false))
+                          }}
+                        >
+                          批准为 Trusted
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        data-testid="pairing-modal-reject-btn"
+                        loading={busyKey === `reject:${modalPendingRequest.requestId}`}
+                        disabled={!canManage || busyKey !== null}
+                        onClick={() => {
+                          void handleReject(
+                            modalPendingRequest.requestId,
+                            modalPendingRequest.hostname,
+                          )
+                        }}
+                      >
+                        拒绝
+                      </Button>
+                    </div>
+                    <button
+                      type="button"
+                      className="linkbtn small muted"
+                      onClick={() => setQrForceCodeView(true)}
+                    >
+                      返回查看二维码
+                    </button>
                   </div>
                 ) : (
-                  <div className="mark-err small">配对令牌超出二维码容量，请直接复制令牌粘贴</div>
+                  <>
+                    <h4 style={{ margin: '0 0 8px' }}>手机 / 桌面端扫码配对</h4>
+                    <p className="muted small" style={{ margin: '0 0 12px' }}>
+                      使用桌面端或 Android 客户端扫描此二维码（有效期至{' '}
+                      {new Date(invite.expiresAt).toLocaleTimeString()}），提交申请后此处将自动切换为 6 位 SAS 核对审批卡。
+                    </p>
+                    {qrSvg !== null ? (
+                      <div
+                        style={{
+                          background: '#ffffff',
+                          padding: 12,
+                          borderRadius: 10,
+                          display: 'inline-block',
+                          marginBottom: 10,
+                        }}
+                      >
+                        <svg
+                          data-testid="pairing-qr-svg"
+                          width={220}
+                          height={220}
+                          viewBox={`0 0 ${qrSvg.viewBoxSize} ${qrSvg.viewBoxSize}`}
+                          shapeRendering="crispEdges"
+                          role="img"
+                          aria-label="Starhive 配对二维码"
+                        >
+                          <rect width={qrSvg.viewBoxSize} height={qrSvg.viewBoxSize} fill="#ffffff" />
+                          <path d={qrSvg.path} fill="#000000" />
+                        </svg>
+                      </div>
+                    ) : (
+                      <div className="mark-err small">配对令牌超出二维码容量，请直接复制令牌粘贴</div>
+                    )}
+                    <div className="muted small" style={{ marginBottom: 12 }}>
+                      <span className="spin" aria-hidden="true" style={{ marginRight: 6 }} />
+                      等待新设备扫码提交…
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
+                      <Button size="sm" onClick={handleCopyPairingToken}>
+                        复制令牌
+                      </Button>
+                      <Button size="sm" variant="primary" onClick={() => setShowQrModal(false)}>
+                        关闭
+                      </Button>
+                    </div>
+                  </>
                 )}
-                <div style={{ display: 'flex', justifyContent: 'center', gap: 8 }}>
-                  <Button size="sm" onClick={handleCopyPairingToken}>
-                    复制令牌
-                  </Button>
-                  <Button size="sm" variant="primary" onClick={() => setShowQrModal(false)}>
-                    关闭
-                  </Button>
-                </div>
               </div>
             </div>
           ) : null}

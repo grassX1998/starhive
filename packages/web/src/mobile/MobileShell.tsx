@@ -1,4 +1,4 @@
-import type { ChatEngine, ChatSummary, DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
+import type { ChatEngine, ChatSummary, DeviceSummary, HostAgentScope, Project, SessionInfo } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
@@ -139,6 +139,103 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     return total
   }, [props.chatsByDevice])
 
+  const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
+    try {
+      await props.api.approveWorkspaceJoin(requestId, { role: 'untrusted', label: hostname })
+      bridge.haptic('success')
+      props.onToast(`已批准 ${hostname} 加入工作区`)
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '批准入域失败')
+      throw error
+    }
+  }
+
+  const handleRejectJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
+    try {
+      await props.api.rejectWorkspaceJoin(requestId, 'rejected_in_mobile')
+      bridge.haptic('warning')
+      props.onToast(`已拒绝 ${hostname} 的入域申请`)
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '拒绝入域失败')
+      throw error
+    }
+  }
+
+  const handleApproveProposal = async (
+    deviceId: string,
+    scope: HostAgentScope,
+    proposalId: string,
+  ): Promise<void> => {
+    if (props.connection === null) return
+    try {
+      await props.connection.hostAgent.approveProposal(deviceId, { scope, proposalId })
+      bridge.haptic('success')
+      props.onToast('已批准自动化提案')
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '批准提案失败')
+      throw error
+    }
+  }
+
+  const handleDismissProposal = async (
+    deviceId: string,
+    scope: HostAgentScope,
+    proposalId: string,
+  ): Promise<void> => {
+    if (props.connection === null) return
+    try {
+      await props.connection.hostAgent.rejectProposal(deviceId, { scope, proposalId })
+      bridge.haptic('light')
+      props.onToast('已忽略该提案')
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '忽略提案失败')
+      throw error
+    }
+  }
+
+  const handleQuickApproveChat = async (
+    deviceId: string,
+    chat: ChatSummary,
+    decision: 'once' | 'reject',
+  ): Promise<void> => {
+    const conn = props.connection
+    if (conn === null) return
+    let requestId: string | null = null
+    const unsub = conn.subscribe(event => {
+      if (event.type !== 'chat-event' || event.deviceId !== deviceId || event.chatId !== chat.chatId) return
+      const payload = event.event
+      if (payload.type === 'snapshot' && requestId === null) {
+        const first = payload.pending[0]
+        if (first !== undefined) requestId = first.requestId
+      } else if (payload.type === 'approval_req' && requestId === null) {
+        requestId = payload.requestId
+      } else if (payload.type === 'approval_res' && payload.requestId === requestId) {
+        requestId = null
+      }
+    })
+    try {
+      await conn.subscribeChat(deviceId, chat.chatId, 0)
+      if (requestId === null) {
+        await new Promise(resolve => setTimeout(resolve, 180))
+      }
+      if (requestId === null) {
+        pushRoute({ kind: 'chat', deviceId, chat })
+        props.onToast('该待处理项需在对话内查看上下文后确认')
+        return
+      }
+      await conn.approveChat(deviceId, chat.chatId, requestId, decision)
+      bridge.haptic(decision === 'once' ? 'success' : 'warning')
+      props.onToast(decision === 'once' ? '已放行本次审批' : '已拒绝该审批')
+      props.onRefreshChats(deviceId)
+    } catch (error) {
+      props.onToast(error instanceof Error ? error.message : '快捷审批失败')
+      throw error
+    } finally {
+      unsub()
+      void conn.unsubscribeChat(deviceId, chat.chatId).catch(() => undefined)
+    }
+  }
+
   const handleCreateChat = async (
     deviceId: string,
     cwd: string,
@@ -264,10 +361,16 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 projects={props.projects}
                 chatsByDevice={props.chatsByDevice}
                 {...(props.unifiedAttention !== undefined ? { attentionItems: props.unifiedAttention } : {})}
+                canWrite={props.canWrite}
                 now={props.now}
                 connectionPhase={props.connectionPhase}
                 onOpenChat={(deviceId, chat) => pushRoute({ kind: 'chat', deviceId, chat })}
                 onCreateChat={handleCreateChat}
+                onApproveJoinRequest={handleApproveJoinRequest}
+                onRejectJoinRequest={handleRejectJoinRequest}
+                onApproveProposal={handleApproveProposal}
+                onDismissProposal={handleDismissProposal}
+                onQuickApproveChat={handleQuickApproveChat}
               />
             ) : tab === 'projects' ? (
               <MobileProjectsView
