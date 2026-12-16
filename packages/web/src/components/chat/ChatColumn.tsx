@@ -5,6 +5,7 @@ import {
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
+  type MissionGetResponse,
   type Project,
 } from '@starhive/protocol'
 import {
@@ -32,6 +33,11 @@ import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
 import type { PlanDecision } from './PlanCard'
+import {
+  computeDualFaceState,
+  PlanMissionDualFaceBar,
+  type PlanMissionFace,
+} from './PlanMissionDualFaceBar'
 import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskPlanReviewPanel } from './TaskStagingDrafts'
@@ -129,6 +135,8 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
     const [prefill, setPrefill] = useState<{ seq: number; text: string } | null>(null)
     const [draftOpen, setDraftOpen] = useState(() => (props.draftRequest?.seq ?? 0) > 0)
+    const [dualFace, setDualFace] = useState<PlanMissionFace>('plan')
+    const [liveMissionData, setLiveMissionData] = useState<MissionGetResponse | null>(null)
     const lastDraftSeq = useRef(props.draftRequest?.seq ?? 0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
     const prefillSeq = useRef(0)
@@ -194,8 +202,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       if (prevActiveChatId.current !== props.activeChatId) {
         prevActiveChatId.current = props.activeChatId
         setDraftOpen(false)
+        setLiveMissionData(null)
+        const nextIsMission =
+          active !== undefined &&
+          (active.taskKind === 'orchestrator' || active.missionProgress !== undefined)
+        setDualFace(nextIsMission ? 'mission' : 'plan')
       }
-    }, [props.activeChatId])
+    }, [props.activeChatId, active])
 
     useEffect(() => {
       if (active !== undefined) {
@@ -410,9 +423,19 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, targetChatId)
         else props.onPatch({ activeChatId: targetChatId })
       }
+      const df = computeDualFaceState({
+        active,
+        chats,
+        ...(props.knownChats !== undefined ? { knownChats: props.knownChats } : {}),
+        ...(props.allProjectChats !== undefined ? { allProjectChats: props.allProjectChats } : {}),
+        ...(props.allDeviceChats !== undefined ? { allDeviceChats: props.allDeviceChats } : {}),
+        activeChatIds: activeMissionChatIds,
+        loaded,
+        dualFace,
+        liveMissionData,
+      })
       const showTaskContextBar =
-        active.kind === 'task' ||
-        (subtaskRollup !== undefined && subtaskRollup.total > 0)
+        df.contextBarChat.kind === 'task' || (subtaskRollup !== undefined && subtaskRollup.total > 0)
       body = (
         <>
           {showTaskContextBar ? (
@@ -421,11 +444,16 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               connectionOpen={props.connectionOpen}
               deviceOnline={online}
               deviceId={props.deviceId}
-              chat={active}
+              chat={df.contextBarChat}
               {...(subtaskRollup !== undefined && subtaskRollup.total > 0 ? { subtaskRollup } : {})}
               {...(props.onOpenTaskPanel === undefined ? {} : { onOpenTaskPanel: props.onOpenTaskPanel })}
               {...(openParent === undefined ? {} : { onOpenParentTask: openParent })}
-              onOpenMission={missionChatId => openChatById(missionChatId)}
+              missionArchived={df.pair.isMissionArchived}
+              onMissionDataChange={setLiveMissionData}
+              onOpenMission={missionChatId => {
+                if (df.pair.paired && df.pair.missionChatId === missionChatId) setDualFace('mission')
+                else openChatById(missionChatId)
+              }}
               onProposeMission={prompt => {
                 prefillSeq.current += 1
                 setPrefill({ seq: prefillSeq.current, text: prompt })
@@ -434,22 +462,31 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 if (!managedByDeviceCache) void refreshList()
                 props.onChatListChanged?.(props.deviceId)
               }}
-              onRequestArchive={chat => props.onArchiveChat?.(chat)}
+              onRequestArchive={chat =>
+                props.onArchiveChat?.(
+                  df.pair.paired && dualFace === 'mission' ? df.effectiveMissionChat : chat,
+                )
+              }
               onFixCi={prompt => {
                 prefillSeq.current += 1
                 setPrefill({ seq: prefillSeq.current, text: prompt })
               }}
-              onRemoteUpdated={status => updateRemoteStatus(active.chatId, status)}
+              onRemoteUpdated={status => updateRemoteStatus(df.contextBarChat.chatId, status)}
               onNotice={props.onNotice}
             />
           ) : null}
-          {active.kind === 'task' ? (
+          {df.pair.paired ? (
+            <PlanMissionDualFaceBar
+              face={dualFace} onChangeFace={setDualFace}
+              {...(df.missionPhase !== undefined ? { missionPhase: df.missionPhase } : {})}
+              doneStages={df.doneStages} totalStages={df.totalStages}
+              planAttention={(df.effectivePlanChat.pendingApprovals ?? 0) > 0}
+            />
+          ) : null}
+          {!df.renderMissionFace && df.effectivePlanChat.kind === 'task' ? (
             <TaskPlanReviewPanel
-              connection={props.connection}
-              connectionOpen={props.connectionOpen}
-              deviceOnline={online}
-              deviceId={props.deviceId}
-              chat={active}
+              connection={props.connection} connectionOpen={props.connectionOpen}
+              deviceOnline={online} deviceId={props.deviceId} chat={df.effectivePlanChat}
               onDraftsUpdated={() => {
                 if (!managedByDeviceCache) void refreshList()
                 props.onChatListChanged?.(props.deviceId)
@@ -476,39 +513,43 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ) : null}
             </div>
           )}
-          {active.taskKind === 'orchestrator' || active.missionProgress !== undefined ? (
+          {df.renderMissionFace ? (
             <MissionBoard
-              key={`mission:${active.chatId}`}
+              key={`mission:${df.effectiveMissionChatId}`}
               connection={props.connection}
               connectionOpen={props.connectionOpen}
               deviceOnline={online}
               deviceId={props.deviceId}
-              chatId={active.chatId}
+              chatId={df.effectiveMissionChatId}
               activeChatIds={activeMissionChatIds}
+              onDataChange={setLiveMissionData}
               onOpenStageTask={target => {
                 if (loaded && !activeMissionChatIds.has(target.chatId)) return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
                 const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })
               }}
-              onOpenOwnerPlan={target => openChatById(target.chatId, target.projectPath)}
+              onOpenOwnerPlan={target => {
+                if (df.pair.paired && df.pair.planChat?.chatId === target.chatId) setDualFace('plan')
+                else openChatById(target.chatId, target.projectPath)
+              }}
               onMissionChanged={() => {
                 if (!managedByDeviceCache) void refreshList()
                 props.onChatListChanged?.(props.deviceId)
               }}
-              {...(props.onArchiveChat !== undefined ? { onArchiveMission: () => props.onArchiveChat?.(active) } : {})}
+              {...(props.onArchiveChat !== undefined ? { onArchiveMission: () => props.onArchiveChat?.(df.effectiveMissionChat) } : {})}
               onNotice={props.onNotice}
             />
           ) : (
             <ChatSession
               ref={sessionRef}
-              key={`${active.chatId}:${active.engine}`}
+              key={`${df.effectivePlanChat.chatId}:${df.effectivePlanChat.engine}`}
               connection={props.connection}
               {...(parentResolved !== null ? { subtaskReadOnly: { parentProjectName: parentResolved.parentProjectName, goal: parentResolved.link.goal, ...(openParent === undefined ? {} : { onOpenParent: openParent }) } } : {})}
               deviceId={props.deviceId}
-              chatId={active.chatId}
-              engine={active.engine}
-              summary={active}
+              chatId={df.effectivePlanChat.chatId}
+              engine={df.effectivePlanChat.engine}
+              summary={df.effectivePlanChat}
               connectionOpen={props.connectionOpen}
               deviceOnline={online}
               deviceHome={props.device?.home}
@@ -518,7 +559,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 setAttachments(current => current.filter((_, cursor) => cursor !== index))
               }
               onAttach={attachFromEditor}
-              onTitle={title => setTitles(current => ({ ...current, [active.chatId]: title }))}
+              onTitle={title => setTitles(current => ({ ...current, [df.effectivePlanChat.chatId]: title }))}
               onOpenDiff={props.onOpenDiff}
               {...(props.onOpenFile === undefined ? {} : { onOpenFile: props.onOpenFile })}
               {...(props.onOpenChildSession === undefined

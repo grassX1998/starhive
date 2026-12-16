@@ -15,30 +15,21 @@ import {
   resolveSubtasksForParent,
   type ParentSubtaskRollup,
 } from '../../state/subtaskGraph'
+import {
+  classifyPlanMissionComposite,
+  indexActivePlanMissionPairs,
+} from './planMissionComposite'
 import type { TaskQueueScope } from './taskQueueStorage'
 
 export {
-  DEFAULT_ATTENTION_INBOX_RATIO,
-  MAX_ATTENTION_INBOX_RATIO,
-  MIN_ATTENTION_INBOX_RATIO,
-  SIDEBAR_ATTENTION_COLLAPSED_KEY,
-  SIDEBAR_ATTENTION_RATIO_KEY,
-  SIDEBAR_TAB_KEY,
-  SIDEBAR_TASK_SCOPE_KEY,
-  SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY,
-  clampAttentionInboxRatio,
-  readAttentionInboxCollapsed,
-  readAttentionInboxRatio,
-  readSidebarTab,
-  readSidebarTaskScope,
-  readSidebarTaskSubtasksExpanded,
-  writeAttentionInboxCollapsed,
-  writeAttentionInboxRatio,
-  writeSidebarTab,
-  writeSidebarTaskScope,
-  writeSidebarTaskSubtasksExpanded,
-  type SidebarTab,
-  type TaskQueueScope,
+  DEFAULT_ATTENTION_INBOX_RATIO, MAX_ATTENTION_INBOX_RATIO, MIN_ATTENTION_INBOX_RATIO,
+  SIDEBAR_ATTENTION_COLLAPSED_KEY, SIDEBAR_ATTENTION_RATIO_KEY, SIDEBAR_TAB_KEY,
+  SIDEBAR_TASK_SCOPE_KEY, SIDEBAR_TASK_SUBTASKS_EXPANDED_KEY,
+  clampAttentionInboxRatio, readAttentionInboxCollapsed, readAttentionInboxRatio,
+  readSidebarTab, readSidebarTaskScope, readSidebarTaskSubtasksExpanded,
+  writeAttentionInboxCollapsed, writeAttentionInboxRatio, writeSidebarTab,
+  writeSidebarTaskScope, writeSidebarTaskSubtasksExpanded,
+  type SidebarTab, type TaskQueueScope,
 } from './taskQueueStorage'
 
 export type TaskQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'offline'
@@ -64,6 +55,8 @@ export interface TaskQueueItem {
   promotedSession: boolean
   /** 若当前父 Task 存在跨项目 Subtask，聚合其运行与待处理计数。 */
   subtaskRollup?: ParentSubtaskRollup
+  /** 方案 1 复合条目：当 Plan Task 绑定活跃 Mission 时，合并后的 Mission 摘要。 */
+  boundMission?: ChatSummary
 }
 
 export interface TaskQueueSection {
@@ -470,15 +463,9 @@ export function selectSidebarTaskQueue(options: {
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): TaskQueueResult {
   const {
-    groups,
-    projectChats,
-    deviceChats,
-    loadedChatDevices,
-    scope,
-    activeChatKey = null,
-    readSeenSeq = readChatSeenSeqRecord,
-    pendingHostAttention,
-    pendingJoinRequests,
+    groups, projectChats, deviceChats, loadedChatDevices, scope,
+    activeChatKey = null, readSeenSeq = readChatSeenSeqRecord,
+    pendingHostAttention, pendingJoinRequests,
   } = options
   if (projectChats === undefined) {
     const unifiedAttention = selectUnifiedAttentionItems({
@@ -487,14 +474,9 @@ export function selectSidebarTaskQueue(options: {
       ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
     })
     return {
-      items: [],
-      sections: [],
-      unifiedAttention,
+      items: [], sections: [], unifiedAttention,
       attentionCount: countBadgeAttentionItems(unifiedAttention),
-      unreadCount: 0,
-      totalCount: 0,
-      hasAnyTask: false,
-      hasAnySession: false,
+      unreadCount: 0, totalCount: 0, hasAnyTask: false, hasAnySession: false,
     }
   }
 
@@ -511,6 +493,7 @@ export function selectSidebarTaskQueue(options: {
   const ranked: Array<{ item: TaskQueueItem; subRank: number }> = []
 
   const { incomingParentCoords, activeMissionIds } = indexSidebarTaskRelations(projectChats, deviceChats)
+  const { ownerPlanByMissionId, managedMissionByPlanId } = indexActivePlanMissionPairs(projectChats)
 
   const allDevices = groups.map(group => group.device)
   for (const group of groups) {
@@ -521,8 +504,9 @@ export function selectSidebarTaskQueue(options: {
       const duplicateProject = (projectNameCounts.get(projectName) ?? 0) > 1
       for (const chat of chats) {
         if (chat.archived === true) continue
-        // 严格只读跨项目 Subtask 与归属活跃 Mission 的阶段子任务收敛在父条目下追踪，不作为顶层队列刷屏。
+        // 严格只读跨项目 Subtask、归属活跃 Mission 的阶段子任务及已合并至来源 Plan Task 的 Mission 不作为独立顶层条目刷屏。
         if (isSubtaskSummary(chat)) continue
+        if (ownerPlanByMissionId.has(chat.chatId)) continue
         const parentMissionId = chat.orchestrator?.parentTaskId
         if (
           parentMissionId !== undefined &&
@@ -535,26 +519,34 @@ export function selectSidebarTaskQueue(options: {
         if (isTask) hasAnyTask = true
         else hasAnySession = true
 
+        const boundMission = managedMissionByPlanId.get(chat.chatId)
         const isMission = chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
         const hasPotentialSubtasks =
           (chat.subtasks !== undefined && chat.subtasks.length > 0) ||
           incomingParentCoords.has(`${group.device.deviceId}\u0000${chat.chatId}`)
-        const rollup = isMission
-          ? resolveMissionStageChildren({
-              missionChatId: chat.chatId,
-              allProjectChats: projectChats,
-              devices: allDevices,
-            })
-          : hasPotentialSubtasks
-            ? resolveSubtasksForParent({
-                parentNodeId: group.device.deviceId,
-                parentChat: chat,
+        const rollup =
+          boundMission !== undefined
+            ? resolveMissionStageChildren({
+                missionChatId: boundMission.chatId,
                 allProjectChats: projectChats,
-                ...(deviceChats === undefined ? {} : { allDeviceChats: deviceChats }),
-                ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
                 devices: allDevices,
               })
-            : undefined
+            : isMission
+              ? resolveMissionStageChildren({
+                  missionChatId: chat.chatId,
+                  allProjectChats: projectChats,
+                  devices: allDevices,
+                })
+              : hasPotentialSubtasks
+                ? resolveSubtasksForParent({
+                    parentNodeId: group.device.deviceId,
+                    parentChat: chat,
+                    allProjectChats: projectChats,
+                    ...(deviceChats === undefined ? {} : { allDeviceChats: deviceChats }),
+                    ...(loadedChatDevices === undefined ? {} : { loadedDeviceIds: loadedChatDevices }),
+                    devices: allDevices,
+                  })
+                : undefined
         const hasVisibleSubtasks =
           rollup !== undefined && rollup.items.some(subtask => !subtask.archived)
 
@@ -569,7 +561,16 @@ export function selectSidebarTaskQueue(options: {
           chat.lastSeq > 0 &&
           seenSeq !== null &&
           chat.lastSeq > seenSeq
-        const classified = classifyChat(chat, offline, unreadCandidate, rollup)
+        const classified =
+          boundMission !== undefined
+            ? classifyPlanMissionComposite({
+                planChat: chat,
+                missionChat: boundMission,
+                offline,
+                unreadCandidate,
+                ...(rollup !== undefined ? { rollup } : {}),
+              })
+            : classifyChat(chat, offline, unreadCandidate, rollup)
         ranked.push({
           subRank: classified.subRank,
           item: {
@@ -582,14 +583,13 @@ export function selectSidebarTaskQueue(options: {
             offline,
             chat,
             bucket: classified.bucket,
-            ...(classified.attentionKind !== undefined
-              ? { attentionKind: classified.attentionKind }
-              : {}),
+            ...(classified.attentionKind !== undefined ? { attentionKind: classified.attentionKind } : {}),
             merged: classified.merged,
             completedMission: classified.completedMission,
             unread: classified.unread,
             promotedSession: scope === 'tasks' && urgentSession,
             ...(rollup !== undefined && rollup.total > 0 ? { subtaskRollup: rollup } : {}),
+            ...(boundMission !== undefined ? { boundMission } : {}),
           },
         })
       }

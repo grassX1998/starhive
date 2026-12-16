@@ -26,6 +26,10 @@ export interface HostCanvasMissionPreviewProps {
   disabled: boolean
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onPreviewStageTask?: (target: MissionStageTarget) => void
+  /** 可选：在当前弹窗/画布内原地查看来源 Plan Task（不关闭弹窗跳离 Bot）。 */
+  onPreviewOwnerPlan?: (target: { chatId: string; projectPath?: string; deviceId?: string }) => void
+  /** 可选：Mission 账本加载完成后上报 ownerPlanChatId，供外层弹窗展示原地切换 Tab。 */
+  onMissionOwnerPlanResolved?: (ownerPlanChatId: string | undefined) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onMissionChanged?: () => void
   onToast?: (message: string) => void
@@ -125,6 +129,7 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
       .then(res => {
         if (cancelled) return
         setMissionData(res)
+        props.onMissionOwnerPlanResolved?.(res.ledger.ownerPlanChatId)
         setError(null)
       })
       .catch((err: unknown) => {
@@ -274,13 +279,21 @@ export function HostCanvasMissionPreview(props: HostCanvasMissionPreviewProps): 
               className={`${styles.btn} ${styles.btnXs}`}
               data-testid="host-mission-open-owner-plan-btn"
               title="查看该 Mission 的来源 Plan Task"
-              onClick={() =>
+              onClick={() => {
+                if (props.onPreviewOwnerPlan !== undefined) {
+                  props.onPreviewOwnerPlan({
+                    chatId: ledger.ownerPlanChatId!,
+                    projectPath: missionData?.projectPath ?? task.projectPath,
+                    deviceId: effectiveDeviceId,
+                  })
+                  return
+                }
                 props.onEnterTask(
                   ledger.ownerPlanChatId!,
                   missionData?.projectPath ?? task.projectPath,
                   effectiveDeviceId,
                 )
-              }
+              }}
             >
               查看来源 Plan
             </button>

@@ -214,12 +214,15 @@ export function SidebarTaskQueue({
 
   const renderItem = (item: TaskQueueItem): ReactNode => {
     const chat = item.chat
+    const boundMission = item.boundMission
     const chatLabel = chat.title ?? KIND_LABEL[chat.engine]
     const parentKey = `${item.projectKey}\u0000${chat.chatId}`
+    const activeChatIdInProj = workspaces?.[item.projectKey]?.activeChatId ?? null
     const selected =
       active?.type === 'project' &&
       active.key === item.projectKey &&
-      (workspaces?.[item.projectKey]?.activeChatId ?? null) === chat.chatId
+      (activeChatIdInProj === chat.chatId ||
+        (boundMission !== undefined && activeChatIdInProj === boundMission.chatId))
     const hotkeyIdx = sessionOrder?.indexOf(item.hotkeyId) ?? -1
     const projectLabel = item.duplicateProject
       ? `${item.projectName}@${item.device.hostname}`
@@ -276,6 +279,52 @@ export function SidebarTaskQueue({
               </span>
               {item.promotedSession ? (
                 <span className="tq-pill session">会话</span>
+              ) : boundMission !== undefined ? (
+                <>
+                  <span
+                    className="tq-pill review"
+                    data-testid={`sidebar-composite-plan-pill-${chat.chatId}`}
+                  >
+                    方案+监护
+                  </span>
+                  {item.completedMission ? (
+                    <span
+                      className="prj-task-pill merged"
+                      data-testid={`sidebar-mission-badge-${boundMission.chatId}`}
+                    >
+                      已完成 · 待验收
+                    </span>
+                  ) : boundMission.missionProgress !== undefined ? (
+                    (() => {
+                      const badge = formatMissionBadge(boundMission.missionProgress)
+                      const cls =
+                        badge.tone === 'err'
+                          ? 'prj-task-pill failed'
+                          : badge.tone === 'warn'
+                            ? 'tq-pill wait'
+                            : badge.tone === 'ok'
+                              ? 'prj-task-pill merged'
+                              : badge.tone === 'run'
+                                ? 'prj-task-pill running'
+                                : 'tq-pill session'
+                      return (
+                        <span
+                          className={cls}
+                          data-testid={`sidebar-mission-badge-${boundMission.chatId}`}
+                        >
+                          {badge.label}
+                        </span>
+                      )
+                    })()
+                  ) : (
+                    <span
+                      className="tq-pill session"
+                      data-testid={`sidebar-mission-badge-${boundMission.chatId}`}
+                    >
+                      Mission
+                    </span>
+                  )}
+                </>
               ) : chat.taskKind === 'orchestrator' ? (
                 item.completedMission ? (
                   <span
@@ -362,12 +411,12 @@ export function SidebarTaskQueue({
               }
               data-testid={
                 item.completedMission
-                  ? `sidebar-mission-accept-${chat.chatId}`
+                  ? `sidebar-mission-accept-${boundMission?.chatId ?? chat.chatId}`
                   : `sidebar-archive-${chat.chatId}`
               }
               onClick={event => {
                 event.stopPropagation()
-                onArchiveProjectChat(item.projectKey, chat)
+                onArchiveProjectChat(item.projectKey, boundMission ?? chat)
               }}
             >
               <Icon name={item.completedMission || item.merged ? 'recycle' : 'archive'} />
@@ -398,7 +447,9 @@ export function SidebarTaskQueue({
               <Icon name="chev" className={`chev${subtasksExpanded ? ' open' : ''}`} />
               <span className="tq-sub-toggle-lbl">
                 {visibleSubtasks.length}{' '}
-                {chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
+                {boundMission !== undefined ||
+                chat.taskKind === 'orchestrator' ||
+                chat.missionProgress !== undefined
                   ? '阶段'
                   : '子任务'}
               </span>

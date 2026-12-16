@@ -362,6 +362,8 @@ export function buildChatSummary(
   if (meta.parentTask !== undefined) summary.parentTask = meta.parentTask
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
   if (meta.orchestrator !== undefined) summary.orchestrator = meta.orchestrator
+  if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
+  if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (meta.findingMeta !== undefined) summary.findingMeta = meta.findingMeta
   if (meta.trustTier !== undefined) summary.trustTier = meta.trustTier
   if (meta.taintSources !== undefined && meta.taintSources.length > 0) summary.taintSources = meta.taintSources

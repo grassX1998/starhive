@@ -52,6 +52,8 @@ export interface HostCanvasTaskPreviewProps {
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   /** 可选：点击 Mission 阶段关联子任务时的原地预览回调（未传时回退 onEnterTask）。 */
   onPreviewStageTask?: (target: MissionStageTarget) => void
+  onPreviewOwnerPlan?: (target: { chatId: string; projectPath?: string; deviceId?: string }) => void
+  onMissionOwnerPlanResolved?: (ownerPlanChatId: string | undefined) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   /** 可选：已归档任务的一键恢复回调（调用 task.reopen）。 */
   archived?: boolean
@@ -634,6 +636,8 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
         disabled={props.disabled}
         onEnterTask={props.onEnterTask}
         {...(props.onPreviewStageTask !== undefined ? { onPreviewStageTask: props.onPreviewStageTask } : {})}
+        {...(props.onPreviewOwnerPlan !== undefined ? { onPreviewOwnerPlan: props.onPreviewOwnerPlan } : {})}
+        {...(props.onMissionOwnerPlanResolved !== undefined ? { onMissionOwnerPlanResolved: props.onMissionOwnerPlanResolved } : {})}
         {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
         {...(props.onMissionChanged !== undefined ? { onMissionChanged: props.onMissionChanged } : {})}
         {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}

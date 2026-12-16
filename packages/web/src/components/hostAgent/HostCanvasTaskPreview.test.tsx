@@ -6,6 +6,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import type { ConnectionEvent } from '../../conn/types'
 import { BotSubtaskModal, resolveBotSubtaskDigest } from '../bot/BotSubtaskModal'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
+import { groupMissionTasks } from './taskDigestStatus'
 
 type Listener = (ev: ConnectionEvent) => void
 
@@ -653,5 +654,96 @@ describe('HostCanvasTaskPreview', () => {
     expect(screen.queryByTestId('bot-subtask-composer')).toBeNull()
     expect(screen.queryByTestId('bot-subtask-stop-btn')).toBeNull()
     expect(screen.queryByText('暂无会话消息')).toBeNull()
+  })
+
+  it('BotSubtaskModal 打开绑定 ownerPlanChatId 的 Mission 时支持弹窗内原地切换「推进图 ⇄ 来源 Plan」，且 groupMissionTasks 合并复合条目', () => {
+    const onEnterTask = vi.fn()
+    const onClose = vi.fn()
+    const missionDigest: HostAgentTaskDigest = {
+      chatId: 'miss00000010',
+      title: '统一编排 Mission',
+      projectPath: '/workspace/starhive',
+      engine: 'claude',
+      turnState: 'idle',
+      taskKind: 'orchestrator',
+      ownerPlanChatId: 'plan00000010',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      missionProgress: {
+        phase: 'running',
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 1,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 2,
+        runningStages: 1,
+      },
+    }
+    const planDigest: HostAgentTaskDigest = {
+      chatId: 'plan00000010',
+      title: '统一编排方案',
+      projectPath: '/workspace/starhive',
+      engine: 'claude',
+      turnState: 'idle',
+      taskIntent: 'plan',
+      managedMissionId: 'miss00000010',
+      updatedAt: '2026-12-16T09:55:00.000Z',
+    }
+    const stageDigest: HostAgentTaskDigest = {
+      chatId: 'stage0000010',
+      title: 'Stage 1',
+      projectPath: '/workspace/starhive',
+      engine: 'claude',
+      turnState: 'running',
+      orchestrator: {
+        deviceId: 'dev-1',
+        hostId: 'mission:miss00000010',
+        parentTaskId: 'miss00000010',
+        parentTaskTitle: '统一编排 Mission',
+        milestoneId: 's1',
+        boundAt: '2026-12-16T10:01:00.000Z',
+      },
+      updatedAt: '2026-12-16T10:01:00.000Z',
+    }
+
+    const grouped = groupMissionTasks([planDigest, missionDigest, stageDigest], () => false)
+    expect(grouped.topLevelTasks).toHaveLength(1)
+    expect(grouped.topLevelTasks[0]?.chatId).toBe('plan00000010')
+    expect(grouped.boundMissionByPlanId.get('plan00000010')?.chatId).toBe('miss00000010')
+    expect(grouped.childrenByMissionId.get('plan00000010')?.children.map(c => c.chatId)).toEqual([
+      'stage0000010',
+    ])
+
+    render(
+      <BotSubtaskModal
+        connection={null}
+        connectionOpen={false}
+        canWrite
+        hostDeviceId="dev-1"
+        hostOffline={false}
+        task={missionDigest}
+        decisions={[]}
+        confirmation={undefined}
+        onReloadBoard={vi.fn(async () => undefined)}
+        onFocusDecision={vi.fn()}
+        onEnterTask={onEnterTask}
+        onClose={onClose}
+        onToast={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('bot-modal-dual-tabs')).toBeTruthy()
+    expect(screen.getByTestId('host-mission-topology-pane')).toBeTruthy()
+
+    // 点击「来源 Plan」在弹窗内原地切换，不关闭弹窗也不跳离 Bot 页面
+    fireEvent.click(screen.getByTestId('bot-modal-tab-plan'))
+    expect(screen.queryByTestId('host-mission-topology-pane')).toBeNull()
+    expect(screen.getByTestId('bot-subtask-composer')).toBeTruthy()
+    expect(onEnterTask).not.toHaveBeenCalled()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // 再切回「推进图」
+    fireEvent.click(screen.getByTestId('bot-modal-tab-mission'))
+    expect(screen.getByTestId('host-mission-topology-pane')).toBeTruthy()
   })
 })

@@ -24,6 +24,8 @@ export interface PlanCardDualTrack {
   managedMissionPhase?: MissionPhase
   managedMissionStageCount?: number
   startingMission?: boolean
+  /** 顶栏双面容器已展示「批准并启动 Mission」主按钮时，底部去重收敛为轻量定位链接。 */
+  topBarHandlesMissionStart?: boolean
   onApproveStartMission?: () => void
   onOpenManagedMission?: () => void
 }
@@ -262,6 +264,7 @@ export function PlanCard(props: PlanCardProps): ReactNode {
               ) : null}
               {props.dualTrack?.managedMissionId !== undefined &&
               props.dualTrack.managedMissionPhase === 'planning' &&
+              props.dualTrack.topBarHandlesMissionStart !== true &&
               props.dualTrack.onApproveStartMission !== undefined ? (
                 <button
                   type="button"
@@ -290,7 +293,9 @@ export function PlanCard(props: PlanCardProps): ReactNode {
                   onClick={props.dualTrack.onOpenManagedMission}
                 >
                   <Icon name="layers" />
-                  查看托管 Mission
+                  {props.dualTrack.managedMissionPhase === 'planning'
+                    ? '定位到 Mission 草案'
+                    : '查看托管 Mission'}
                 </button>
               ) : null}
               <span className="grow" />

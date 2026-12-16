@@ -127,10 +127,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     return props.tasks.filter(t => normalizePath(t.projectPath) === normFocus)
   }, [props.tasks, normFocus])
 
-  const activeDeliveryTasks = useMemo(
-    () => filteredTasks.filter(isTaskDeliveryActive),
-    [filteredTasks],
-  )
+  const activeDeliveryTasks = useMemo(() => filteredTasks.filter(isTaskDeliveryActive), [filteredTasks])
 
   const confirmationByChat = useMemo(() => {
     const map = new Map<string, HostAgentTaskConfirmation>()
@@ -335,7 +332,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const missionRollup = grouped.childrenByMissionId.get(task.chatId)
                 const missionChildren = missionRollup?.children ?? []
                 const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
-                const selected = props.activeCanvasId === `task:${task.chatId}`
+                const boundMission = grouped.boundMissionByPlanId.get(task.chatId)
+                const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
                 const projName = basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
@@ -400,7 +398,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       ) : null}
                       <span className={styles.pill}>{projName}</span>
                       {task.taskIntent === 'plan' || task.taskIntent === 'explore' ? (
-                        <span className={styles.pill}>{task.taskIntent === 'plan' ? '方案' : '调研'}</span>
+                        <span className={styles.pill}>{boundMission !== undefined ? '方案+监护' : task.taskIntent === 'plan' ? '方案' : '调研'}</span>
                       ) : null}
                       {task.missionProgress !== undefined ? (
                         <span

@@ -216,3 +216,51 @@ export function TaskFindingMetaSummary({ meta }: { meta: TaskFindingMeta }): Rea
     </div>
   )
 }
+
+export interface TaskFindingArchiveSectionProps {
+  fingerprint: string
+  checked: boolean
+  reason: string
+  disabled: boolean
+  onCheckedChange: (checked: boolean) => void
+  onReasonChange: (reason: string) => void
+}
+
+/** 归档携带 findingMeta.fingerprint 的任务时展示的永久忽略指纹勾选区。 */
+export function TaskFindingArchiveSection({
+  fingerprint,
+  checked,
+  reason,
+  disabled,
+  onCheckedChange,
+  onReasonChange,
+}: TaskFindingArchiveSectionProps): ReactNode {
+  return (
+    <div data-testid="archive-dismiss-finding-section" style={{ marginTop: 10 }}>
+      <label className="task-arch-confirm">
+        <input
+          type="checkbox"
+          checked={checked}
+          disabled={disabled}
+          data-testid="archive-dismiss-finding-checkbox"
+          onChange={event => onCheckedChange(event.target.checked)}
+        />
+        <span>
+          不再提醒同类巡检/遥测问题（永久忽略指纹 <code>{fingerprint}</code>）
+        </span>
+      </label>
+      {checked ? (
+        <input
+          type="text"
+          className="input"
+          style={{ width: '100%', boxSizing: 'border-box', marginTop: 6 }}
+          value={reason}
+          disabled={disabled}
+          placeholder="可选：说明忽略或驳回原因…"
+          data-testid="archive-dismiss-finding-reason"
+          onChange={event => onReasonChange(event.target.value)}
+        />
+      ) : null}
+    </div>
+  )
+}
