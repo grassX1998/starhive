@@ -2,23 +2,29 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
-import type {
-  ChatArchiveReason,
-  ChatEngine,
-  ChatKind,
-  ChatMode,
-  ChatSnapshotEventV3,
-  ChatStreamEvent,
-  ChatTaskWorkspace,
-  ChatWorktree,
-  LinkedSubtaskRef,
-  ParentTaskLink,
-  TaskDeliveryOverride,
-  TaskIntent,
-  TaskKind,
-  TaskOrchestratorRef,
-  TaskRecyclePolicy,
-  TaskTriggerOrigin,
+import {
+  flowStagingDraftSchema,
+  flowTrustTierSchema,
+  taskFindingMetaSchema,
+  type ChatArchiveReason,
+  type ChatEngine,
+  type ChatKind,
+  type ChatMode,
+  type ChatSnapshotEventV3,
+  type ChatStreamEvent,
+  type ChatTaskWorkspace,
+  type ChatWorktree,
+  type FlowStagingDraft,
+  type FlowTrustTier,
+  type LinkedSubtaskRef,
+  type ParentTaskLink,
+  type TaskDeliveryOverride,
+  type TaskFindingMeta,
+  type TaskIntent,
+  type TaskKind,
+  type TaskOrchestratorRef,
+  type TaskRecyclePolicy,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { KeyedLock } from '../shared/keyed-lock.js'
@@ -129,6 +135,14 @@ export interface ChatMeta {
   managedMissionId?: string
   /** 若当前 Task 为 Mission Runner 派发的阶段子任务，记录所属 Mission chatId（物理禁止嵌套造 Mission）。 */
   missionId?: string
+  /** 巡检/遥测 Finding 治理元数据（指纹去重、频次、证据与采纳时间）。 */
+  findingMeta?: TaskFindingMeta
+  /** 外部输入信任分级（T0 / T1 / T2）。 */
+  trustTier?: FlowTrustTier
+  /** 外部污点来源列表（非空时强制只读 Plan 隔离）。 */
+  taintSources?: string[]
+  /** 外部公开写回草稿列表（需人工经 task.executeStagingDrafts 确认外发）。 */
+  stagingDrafts?: FlowStagingDraft[]
 }
 
 export interface LoggedChatEvent {
@@ -286,4 +300,35 @@ export async function readRawObject(path: string): Promise<Record<string, unknow
   } catch {
     return null
   }
+}
+
+/** 解析并挂载持久化在 meta.json 中的 Task 治理/信任/StagingDraft 字段。 */
+export function parseTaskGovernanceMetaFields(
+  record: Record<string, unknown>,
+): Pick<ChatMeta, 'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts'> {
+  const out: Pick<ChatMeta, 'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts'> = {}
+  if (record.findingMeta !== undefined) {
+    const parsed = taskFindingMetaSchema.safeParse(record.findingMeta)
+    if (parsed.success) out.findingMeta = parsed.data
+  }
+  if (record.trustTier !== undefined) {
+    const parsed = flowTrustTierSchema.safeParse(record.trustTier)
+    if (parsed.success) out.trustTier = parsed.data
+  }
+  if (Array.isArray(record.taintSources)) {
+    const cleaned = record.taintSources
+      .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+      .slice(0, 50)
+    if (cleaned.length > 0) out.taintSources = cleaned
+  }
+  if (Array.isArray(record.stagingDrafts)) {
+    const drafts: FlowStagingDraft[] = []
+    for (const item of record.stagingDrafts) {
+      const parsed = flowStagingDraftSchema.safeParse(item)
+      if (parsed.success) drafts.push(parsed.data)
+      if (drafts.length >= 20) break
+    }
+    if (drafts.length > 0) out.stagingDrafts = drafts
+  }
+  return out
 }

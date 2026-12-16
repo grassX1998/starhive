@@ -12,6 +12,11 @@ import {
 
 import { ChatOpError } from '../errors.js'
 import { patchChatMeta, readChatMeta } from '../log.js'
+import {
+  assertTaintedTaskHumanConfirmed,
+  isTaintedTaskSource,
+  markFindingAdopted,
+} from './taskGovernance.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 function describeEffectiveDeliveryMode(mode: TaskSetIntentResponse['effectiveDeliveryMode']): string {
@@ -89,6 +94,9 @@ export async function handleTaskSetIntentOp(
   if (meta.archived === true || meta.closedAt !== undefined) {
     throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 不可切换意图阶段')
   }
+  assertTaintedTaskHumanConfirmed(meta, 'task.setIntent', {
+    ...(input.humanConfirmed !== undefined ? { humanConfirmed: input.humanConfirmed } : {}),
+  })
 
   const previousIntent: TaskIntent = meta.taskIntent ?? 'execute'
   const nextIntent: TaskIntent = input.taskIntent
@@ -110,11 +118,16 @@ export async function handleTaskSetIntentOp(
       ? deriveDefaultRecyclePolicy(nextIntent)
       : meta.recyclePolicy
 
+  const nowIso = ctx.now().toISOString()
+  const adoptedFindingMeta =
+    nextIntent === 'execute' ? markFindingAdopted(meta.findingMeta, nowIso) : undefined
   await patchChatMeta(ctx.root, input.chatId, {
     taskIntent: nextIntent,
     recyclePolicy: nextRecyclePolicy,
     ...(nextWorkspace !== undefined ? { workspace: nextWorkspace } : {}),
-    updatedAt: ctx.now().toISOString(),
+    ...(adoptedFindingMeta !== undefined ? { findingMeta: adoptedFindingMeta } : {}),
+    ...(isTaintedTaskSource(meta) ? { triggerOrigin: 'external' } : {}),
+    updatedAt: nowIso,
   })
   ctx.listSummaryCache.delete(input.chatId)
   ctx.notifyChatsChanged()

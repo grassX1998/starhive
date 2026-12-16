@@ -5,6 +5,7 @@ import type {
   ChatMode,
   ChatStreamEvent,
   ChatTurnState,
+  FlowStagingDraft,
   LinkedSubtaskRef,
   MissionProgress,
   NodeDeliveryDefaults,
@@ -136,6 +137,11 @@ export interface ChatManagerOptions {
   onTaskWorkspacePromoted?: (chatId: string) => void
   /** 查询指定任务当前挂起的自动归档预计时间（ISO8601），供 ChatSummary 透出倒计时。 */
   getTaskAutoRecycleAt?: (chatId: string) => string | undefined
+  /** 确定性执行 Plan Task 挂载的外部 StagingDraft 写回（如 GitHub Issue 评论/标签）。 */
+  executeStagingDraft?: (
+    context: { chatId: string; projectPath?: string },
+    draft: FlowStagingDraft,
+  ) => Promise<{ url?: string } | void>
 }
 
 export interface SendSystemPromptInput {
@@ -266,6 +272,10 @@ export interface ChatManagerOpsContext {
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   onTaskWorkspacePromoted?: (chatId: string) => void
   getTaskAutoRecycleAt?: (chatId: string) => string | undefined
+  executeStagingDraft?: (
+    context: { chatId: string; projectPath?: string },
+    draft: FlowStagingDraft,
+  ) => Promise<{ url?: string } | void>
   notifyChatsChanged: () => void
   runtimes: Map<string, ChatRuntime>
   listSummaryCache: Map<string, CachedListSummary>

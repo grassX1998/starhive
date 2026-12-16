@@ -13,10 +13,16 @@ import {
   validateChatEngineMode,
 } from './chatSchemas/primitives.js'
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
+import {
+  flowStagingDraftSchema,
+  flowTrustTierSchema,
+  stagingDraftEditSchema,
+} from './flow.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
 import {
   TASK_DELIVERY_MODES,
+  TASK_FINDING_SEVERITIES,
   TASK_INTENTS,
   TASK_RECYCLE_POLICIES,
   chatTaskWorkspaceSchema,
@@ -25,24 +31,33 @@ import {
   taskCreateWorkspaceModeSchema,
   taskDeliveryModeSchema,
   taskEmptyRepoStrategySchema,
+  taskFindingMetaSchema,
+  taskFindingSeveritySchema,
   taskIntentSchema,
   taskLocalMergeStrategySchema,
   taskRecyclePolicySchema,
   type TaskDeliveryMode,
+  type TaskFindingMeta,
+  type TaskFindingSeverity,
   type TaskIntent,
   type TaskRecyclePolicy,
 } from './taskWorkspacePrimitives.js'
 
 export {
   TASK_DELIVERY_MODES,
+  TASK_FINDING_SEVERITIES,
   TASK_INTENTS,
   TASK_RECYCLE_POLICIES,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
   taskDeliveryModeSchema,
+  taskFindingMetaSchema,
+  taskFindingSeveritySchema,
   taskIntentSchema,
   taskRecyclePolicySchema,
   type TaskDeliveryMode,
+  type TaskFindingMeta,
+  type TaskFindingSeverity,
   type TaskIntent,
   type TaskRecyclePolicy,
 }
@@ -155,6 +170,14 @@ export const taskCreateBodyObjectSchema = z
     taskIntent: taskIntentSchema.optional(),
     /** 任务回收策略（缺省按 taskIntent 推导）。 */
     recyclePolicy: taskRecyclePolicySchema.optional(),
+    /** 巡检/遥测 Finding 治理元数据（指纹去重、频次与证据追踪）。 */
+    findingMeta: taskFindingMetaSchema.optional(),
+    /** 外部输入信任分级（T0 / T1 / T2）；T1/T2 或携带 taintSources 时强制锁定只读 Plan。 */
+    trustTier: flowTrustTierSchema.optional(),
+    /** 外部污点来源列表（非空时强制锁定只读 Plan）。 */
+    taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
+    /** 外部公开写回草稿列表（需经人工 task.executeStagingDrafts 确认后外发）。 */
+    stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
     initialInput: taskInitialInputSchema.optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
@@ -216,6 +239,10 @@ export const taskArchiveBodySchema = z
     keepBranch: z.boolean().optional(),
     /** tasks.v2：非 Git inplace 放弃归档时是否按 Pre-edit Backup 回滚本次改动。 */
     rollbackChanges: z.boolean().optional(),
+    /** 归档携带 findingMeta.fingerprint 的任务时，是否将其写入永久忽略指纹表。 */
+    dismissFindingPermanently: z.boolean().optional(),
+    /** 可选：永久忽略 Finding 的驳回理由。 */
+    dismissFindingReason: z.string().max(2000).optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
@@ -311,6 +338,8 @@ export const taskSetIntentBodySchema = z
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
     /** 热切消息投递方式（缺省 queue）。 */
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
+    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝切出只读/Plan。 */
+    humanConfirmed: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
@@ -372,6 +401,8 @@ export const taskPromoteWorkspaceBodySchema = z
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     carryUncommitted: taskPromoteUncommittedStrategySchema.optional(),
     message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    /** 是否来自人工显式操作；false 时对携带外部 Taint 的任务硬拒绝晋升。 */
+    humanConfirmed: z.boolean().optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
@@ -444,6 +475,32 @@ export const taskReopenResponseSchema = z
 
 export type TaskReopenResponse = z.infer<typeof taskReopenResponseSchema>
 
+export const taskExecuteStagingDraftsBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    approvedDraftIds: z.array(nonEmptyStringSchema.max(64)).max(20),
+    editedDrafts: z.array(stagingDraftEditSchema).max(20).optional(),
+    /** 可选：丢弃未勾选草稿（标记为 discarded）。 */
+    discardDraftIds: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+    /** 强安全约束：必须由人工显式确认（true）才允许执行外部写回。 */
+    humanConfirmed: z.literal(true),
+    clientProto: chatClientProtoSchema.optional(),
+  })
+  .strict()
+
+export type TaskExecuteStagingDraftsBody = z.infer<typeof taskExecuteStagingDraftsBodySchema>
+
+export const taskExecuteStagingDraftsResponseSchema = z
+  .object({
+    chatId: chatIdSchema,
+    stagingDrafts: z.array(flowStagingDraftSchema).max(20),
+    sentCount: z.number().int().nonnegative(),
+    discardedCount: z.number().int().nonnegative().optional(),
+  })
+  .strict()
+
+export type TaskExecuteStagingDraftsResponse = z.infer<typeof taskExecuteStagingDraftsResponseSchema>
+
 /** 仅在协商 tasks.v1 后才可收发的 op/evt 集合。 */
 export const TASKS_V1_ONLY_OPS = [
   'task.create',
@@ -453,6 +510,7 @@ export const TASKS_V1_ONLY_OPS = [
   'task.setIntent',
   'task.setRecyclePolicy',
   'task.promoteWorkspace',
+  'task.executeStagingDrafts',
   'task.setupProgress',
   ...GIT_TASKS_V1_OPS,
 ] as const

@@ -14,6 +14,7 @@ import {
   chatPaths,
   ensureChatDir,
   isWinTransientFsError,
+  parseTaskGovernanceMetaFields,
   readRawObject,
   unlinkWithWinRetry,
   writeJsonAtomic,
@@ -52,7 +53,7 @@ const BROKER_OWNED_META_FIELDS = [
   'authMode',
   'providerId',
   'title',
-  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'missionId',
+  'cronScout', 'cronActionMode', 'deliveryOverride', 'triggerOrigin', 'notifyOn', 'taskIntent', 'recyclePolicy', 'managedMissionId', 'missionId', 'findingMeta', 'trustTier', 'taintSources', 'stagingDrafts',
 ] as const
 
 export interface PersistHostMetaOptions {
@@ -556,6 +557,7 @@ function normalizeMeta(value: unknown): ChatMeta | null {
   if (record.triggerOrigin === 'local' || record.triggerOrigin === 'external') meta.triggerOrigin = record.triggerOrigin
   if (typeof record.managedMissionId === 'string' && record.managedMissionId.length > 0) meta.managedMissionId = record.managedMissionId
   if (typeof record.missionId === 'string' && record.missionId.length > 0) meta.missionId = record.missionId
+  Object.assign(meta, parseTaskGovernanceMetaFields(record))
   return meta
 }
 

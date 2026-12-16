@@ -500,6 +500,7 @@ async function handleForwardedOp(
     frame.op === 'task.create' ||
     frame.op === 'task.setIntent' ||
     frame.op === 'task.setRecyclePolicy' ||
+    frame.op === 'task.executeStagingDrafts' ||
     frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||

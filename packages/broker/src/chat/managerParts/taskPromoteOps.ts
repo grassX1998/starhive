@@ -34,6 +34,11 @@ import {
 } from '../storage/copyWorkspace.js'
 import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLease.js'
 import { markHostInstancesEnded, waitForHostLockCleared } from './hostRuntimeDelivery.js'
+import {
+  assertTaintedTaskHumanConfirmed,
+  isTaintedTaskSource,
+  markFindingAdopted,
+} from './taskGovernance.js'
 import { runSetupScript } from './taskSetupRunner.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -215,6 +220,9 @@ export async function handleTaskPromoteWorkspaceOp(
     if (meta.cronScout === true) {
       throw new ChatOpError('BAD_REQUEST', 'Cron Scout 巡检任务禁止自升维工作区')
     }
+    assertTaintedTaskHumanConfirmed(meta, 'task.promoteWorkspace', {
+      ...(input.humanConfirmed !== undefined ? { humanConfirmed: input.humanConfirmed } : {}),
+    })
     if (meta.managedMissionId !== undefined) {
       const ledger = await readMissionLedger(ctx.root, meta.managedMissionId)
       if (ledger === null || (ledger.phase !== 'completed' && ledger.phase !== 'cancelled')) {
@@ -531,6 +539,10 @@ export async function handleTaskPromoteWorkspaceOp(
             recyclePolicy: nextRecyclePolicy,
             ...(input.deliveryOverride !== undefined
               ? { deliveryOverride: input.deliveryOverride }
+              : {}),
+            ...(isTaintedTaskSource(meta) ? { triggerOrigin: 'external' } : {}),
+            ...(markFindingAdopted(meta.findingMeta, promotedAt) !== undefined
+              ? { findingMeta: markFindingAdopted(meta.findingMeta, promotedAt)! }
               : {}),
             updatedAt: promotedAt,
           },

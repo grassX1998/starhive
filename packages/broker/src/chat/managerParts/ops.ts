@@ -48,6 +48,7 @@ import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
+import { handleTaskExecuteStagingDraftsOp } from './taskGovernance.js'
 import { handleTaskSetIntentOp, handleTaskSetRecyclePolicyOp } from './taskIntentOps.js'
 import { handleTaskPromoteWorkspaceOp } from './taskPromoteOps.js'
 import { handleTaskReopenOp } from './taskReopenOps.js'
@@ -588,6 +589,7 @@ export function createChatOpDispatcher(
     'task.setIntent': body => handleTaskSetIntentOp(ctx, body),
     'task.setRecyclePolicy': body => handleTaskSetRecyclePolicyOp(ctx, body),
     'task.promoteWorkspace': body => handleTaskPromoteWorkspaceOp(ctx, body),
+    'task.executeStagingDrafts': body => handleTaskExecuteStagingDraftsOp(ctx, body),
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
     'task.mergeLocal': body => taskWorkspaceHandlers.handleTaskMergeLocal(body),

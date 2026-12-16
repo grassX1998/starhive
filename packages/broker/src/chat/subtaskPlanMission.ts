@@ -95,6 +95,7 @@ export async function handleProposeMission(
     stages,
     ownerPlanChatId: parentChatId,
     autoStart: false,
+    humanConfirmed: false,
     ...(title !== undefined ? { title } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),

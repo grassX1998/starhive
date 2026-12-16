@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
-import type { HostAgentScope, HostProposal, ProposalSeverity } from '@starhive/protocol'
+import type { HostAgentScope, HostProposal, ProposalSeverity, TaskFindingMeta } from '@starhive/protocol'
 
 import type { HierarchicalMemoryStore } from '../memory/store.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -88,7 +88,7 @@ const SELF_HEALED_SUPPRESSED = new Set<TelemetrySignalKind>([
 const MAX_SIGNAL_HISTORY = 60
 
 export function telemetryWatermarkPath(brokerRoot: string): string {
-  return join(brokerRoot, 'state', 'session-review', 'watermark.json')
+  return join(brokerRoot, 'state', 'telemetry', 'watermark.json')
 }
 
 export function readTelemetryWatermark(brokerRoot: string): TelemetryWatermark {
@@ -108,7 +108,7 @@ export function readTelemetryWatermark(brokerRoot: string): TelemetryWatermark {
 }
 
 export function writeTelemetryWatermark(brokerRoot: string, wm: TelemetryWatermark): void {
-  mkdirSync(join(brokerRoot, 'state', 'session-review'), { recursive: true, mode: 0o700 })
+  mkdirSync(join(brokerRoot, 'state', 'telemetry'), { recursive: true, mode: 0o700 })
   atomicWriteJsonSync(telemetryWatermarkPath(brokerRoot), {
     ...wm,
     signalHistory: wm.signalHistory.slice(-MAX_SIGNAL_HISTORY),
@@ -354,6 +354,63 @@ function signalKindsForCategory(category: string): readonly TelemetrySignalKind[
     return ['error_or_crash', 'retry_storm', 'host_restart', 'consecutive_failures', 'redacted_pollution']
   }
   return ['error_or_crash', 'retry_storm', 'host_restart', 'consecutive_failures', 'high_correction', 'zero_cache_hit', 'redacted_pollution']
+}
+
+export interface AdoptedFindingTarget {
+  chatId: string
+  title?: string
+  findingMeta?: TaskFindingMeta
+}
+
+/** 复验闭环：跟踪已采纳 Finding Plan Task（findingMeta.adoptedAt）前后一周期同类信号频次变化验证收敛。 */
+export function evaluateAdoptedFindingEffects(
+  tasks: readonly AdoptedFindingTarget[],
+  signalHistory: readonly TelemetrySignalHistoryPoint[],
+): ProposalConvergenceReport[] {
+  const reports: ProposalConvergenceReport[] = []
+  for (const t of tasks) {
+    const fm = t.findingMeta
+    if (fm?.adoptedAt === undefined) continue
+    const adoptedMs = Date.parse(fm.adoptedAt)
+    if (!Number.isFinite(adoptedMs)) continue
+    const kinds = signalKindsForCategory(fm.category)
+    let beforePts = 0
+    let afterPts = 0
+    let beforeCount = 0
+    let afterCount = 0
+    for (const pt of signalHistory) {
+      const ms = Date.parse(pt.at)
+      if (!Number.isFinite(ms)) continue
+      const sum = kinds.reduce((acc, k) => acc + (pt.counts[k] ?? 0), 0)
+      if (ms <= adoptedMs) {
+        beforePts += 1
+        beforeCount += sum
+      } else {
+        afterPts += 1
+        afterCount += sum
+      }
+    }
+    const delta = afterCount - beforeCount
+    const status: ProposalConvergenceReport['status'] =
+      beforePts > 0 && afterPts > 0
+        ? delta < 0
+          ? 'improved'
+          : delta > 0
+            ? 'regressed'
+            : 'unchanged'
+        : 'insufficient_data'
+    reports.push({
+      proposalId: t.chatId,
+      title: t.title ?? fm.fingerprint,
+      category: fm.category,
+      adoptedAt: fm.adoptedAt,
+      beforeCount,
+      afterCount,
+      delta,
+      status,
+    })
+  }
+  return reports
 }
 
 /** 复验闭环：跟踪已采纳提案（adoptedAt）前后一周期同类信号频次变化验证收敛。 */

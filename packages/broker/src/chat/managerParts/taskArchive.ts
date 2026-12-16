@@ -15,6 +15,7 @@ import {
 } from '../log.js'
 import { archiveNonWorktreeTask } from './taskArchiveNonGit.js'
 import { archiveOrchestratorTask } from './taskArchiveOrchestrator.js'
+import { recordArchivedFindingDismissal } from './taskGovernance.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const SUBTASK_ARCHIVE_RPC_TIMEOUT_MS = 20_000
@@ -28,6 +29,8 @@ export interface TaskArchiveInternalInput {
   forceChildren?: boolean
   keepBranch?: boolean
   rollbackChanges?: boolean
+  dismissFindingPermanently?: boolean
+  dismissFindingReason?: string
 }
 
 export interface TaskArchiveDeps {
@@ -549,6 +552,7 @@ export async function archiveTaskInternal(
     listSummaryCache.delete(latest.chatId)
 
     await syncArchivedSubtaskToParent(ctx, afterClose, reason, stamp)
+    recordArchivedFindingDismissal(root, afterClose, input, stamp)
     notifyChatsChanged()
     ctx.onChatArchived?.(latest.chatId)
 

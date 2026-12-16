@@ -5,7 +5,7 @@ import {
   CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor, isSystemEngine,
   taskArchiveBodySchema, taskCancelSetupBodySchema, taskCreateBodySchema,
   type BrokerEvtBody, type ChatEngine, type ChatMode, type ChatTaskWorkspace, type ProjectVcsKind,
-  type TaskArchiveResponse, type TaskCreateResponse, type TaskIntent, type TaskWorkspaceMode,
+  type TaskArchiveResponse, type TaskCreateResponse, type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import { isPathWithin } from '../../git/worktree.js'
@@ -35,6 +35,7 @@ import {
 } from '../storage/workspaceLease.js'
 import { isRecord } from '../wire.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
+import { resolveTaskCreateGovernance } from './taskGovernance.js'
 import { createOrchestratorTask } from './taskOrchestratorOps.js'
 import {
   killChildGroup,
@@ -95,7 +96,8 @@ export function createTaskOpHandlers(
     if (isSystemEngine(input.engine) && !ctx.systemEnginesAllowed()) {
       throw new ChatOpError('PROTOCOL_UNSUPPORTED', `${input.engine} 需要协商 engines.v2`)
     }
-    if (ctx.git === undefined && input.workspaceMode === 'worktree') {
+    const gov = resolveTaskCreateGovernance(input)
+    if (ctx.git === undefined && gov.requestedMode === 'worktree') {
       throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
     }
 
@@ -142,16 +144,11 @@ export function createTaskOpHandlers(
         vcsKind = 'non-git'
       }
 
-      const effectiveIntent: TaskIntent = input.taskIntent ?? 'execute'
-      const requestedMode = input.workspaceMode ?? 'auto'
+      const { effectiveIntent, effectiveReadonly, requestedMode, triggerOrigin, allowAutoMergeLocal, governanceMeta } = gov
       const isGitRepo = vcsKind === 'git-remote' || vcsKind === 'git-local'
       const autoInplaceForIntent =
         requestedMode === 'auto' &&
         (effectiveIntent === 'explore' || effectiveIntent === 'plan' || effectiveIntent === 'ops')
-      const effectiveReadonly =
-        input.readonly === true ||
-        effectiveIntent === 'explore' ||
-        (effectiveIntent === 'plan' && input.readonly !== false)
       let resolvedMode: TaskWorkspaceMode = 'worktree'
       if (isGitRepo) {
         resolvedMode = requestedMode === 'inplace' || autoInplaceForIntent ? 'inplace' : 'worktree'
@@ -251,7 +248,7 @@ export function createTaskOpHandlers(
             rootPath: wt.path,
             vcsKind,
             ...(effectiveReadonly ? { readonly: true } : {}),
-            ...(vcsKind === 'git-local' && input.autoMergeLocal === true
+            ...(vcsKind === 'git-local' && allowAutoMergeLocal
               ? {
                   autoMergeLocal: true,
                   ...(input.autoMergeLocalStrategy !== undefined
@@ -406,8 +403,9 @@ export function createTaskOpHandlers(
           ...(input.cronScout === true ? { cronScout: true } : {}),
           ...(input.cronActionMode !== undefined ? { cronActionMode: input.cronActionMode } : {}),
           ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
-          ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
-          ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+          ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+          ...(gov.isTainted || input.taskIntent !== undefined ? { taskIntent: effectiveIntent } : {}),
+          ...governanceMeta,
           recyclePolicy:
             input.recyclePolicy ??
             (input.cronScout === true && input.cronActionMode !== 'task'
@@ -550,9 +548,9 @@ export function createTaskOpHandlers(
       ...(parsed.data.archiveChildren !== undefined ? { archiveChildren: parsed.data.archiveChildren } : {}),
       ...(parsed.data.forceChildren !== undefined ? { forceChildren: parsed.data.forceChildren } : {}),
       ...(parsed.data.keepBranch !== undefined ? { keepBranch: parsed.data.keepBranch } : {}),
-      ...(parsed.data.rollbackChanges !== undefined
-        ? { rollbackChanges: parsed.data.rollbackChanges }
-        : {}),
+      ...(parsed.data.rollbackChanges !== undefined ? { rollbackChanges: parsed.data.rollbackChanges } : {}),
+      ...(parsed.data.dismissFindingPermanently !== undefined ? { dismissFindingPermanently: parsed.data.dismissFindingPermanently } : {}),
+      ...(parsed.data.dismissFindingReason !== undefined ? { dismissFindingReason: parsed.data.dismissFindingReason } : {}),
     })
   }
 

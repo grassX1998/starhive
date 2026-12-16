@@ -19,6 +19,7 @@ import {
   rollbackNonGitInplaceChanges,
 } from '../storage/nonGitSnapshot.js'
 import { releaseInplaceLease } from '../storage/workspaceLease.js'
+import { recordArchivedFindingDismissal } from './taskGovernance.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaskArchiveNonGitInput {
@@ -28,6 +29,8 @@ export interface TaskArchiveNonGitInput {
   forceSubtasks?: boolean
   keepBranch?: boolean
   rollbackChanges?: boolean
+  dismissFindingPermanently?: boolean
+  dismissFindingReason?: string
 }
 
 export interface TaskArchiveNonGitDeps {
@@ -264,6 +267,7 @@ export async function archiveNonWorktreeTask(
 
     listSummaryCache.delete(latest.chatId)
     await syncSubtaskParentFn(ctx, afterClose, reason, stamp)
+    recordArchivedFindingDismissal(root, afterClose, input, stamp)
     notifyChatsChanged()
     ctx.onChatArchived?.(latest.chatId)
 
