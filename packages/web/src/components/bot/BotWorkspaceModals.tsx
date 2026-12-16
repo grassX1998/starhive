@@ -5,9 +5,10 @@ import type {
   HostAgentScope,
   HostAgentStateBoard,
   HostAgentTaskDigest,
-  HostProposal,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
+
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
