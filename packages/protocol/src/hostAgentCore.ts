@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
+import { botIdeaItemSchema, BOT_IDEAS_MAX_ITEMS } from './botIdeas.js'
 import { chatQuestionSchema } from './chatSchemas/events.js'
 import { chatApprovalChoicesSchema, chatAttachmentSchema, chatInteractionRequestKindSchema } from './chatSchemas/primitives.js'
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from './common.js'
@@ -515,6 +516,14 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       type: z.literal('ui_data_changed'),
       keys: z.array(nonEmptyStringSchema.max(128)).max(64),
       at: timestampSchema,
+    })
+    .strict(),
+  /** 原生 Bot Idea List 实时变更广播（由 Broker BotIdeaStore 扇出至全部订阅端）。 */
+  z
+    .object({
+      type: z.literal('ideas_changed'),
+      ideas: z.array(botIdeaItemSchema).max(BOT_IDEAS_MAX_ITEMS),
+      updatedAt: z.number().int().nonnegative(),
     })
     .strict(),
 ])

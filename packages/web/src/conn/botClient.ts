@@ -1,4 +1,9 @@
 import type {
+  BotIdeasDeleteResponse,
+  BotIdeasListResponse,
+  BotIdeasPromoteToTaskResponse,
+  BotIdeasUpsertPayload,
+  BotIdeasUpsertResponse,
   BotRpcAction,
   BotUiDeletePageResponse,
   BotUiHistoryResponse,
@@ -61,6 +66,14 @@ export class BotRpcClient {
     deletePage: (botId: string, pageId: string) => Promise<BotUiDeletePageResponse>
   }
 
+  /** `ideas.*` 原生 Bot Idea List 持久化与一键直发转调研 RPC 子客户端。 */
+  readonly ideas: {
+    list: (botId: string) => Promise<BotIdeasListResponse>
+    upsert: (botId: string, input: BotIdeasUpsertPayload) => Promise<BotIdeasUpsertResponse>
+    delete: (botId: string, ideaId: string) => Promise<BotIdeasDeleteResponse>
+    promoteToTask: (botId: string, ideaId: string) => Promise<BotIdeasPromoteToTaskResponse>
+  }
+
   constructor(private readonly host: ConnChannelHost) {
     this.ui = {
       listPages: botId => this.rpc<BotUiListPagesResponse>(botId, 'ui.listPages'),
@@ -88,6 +101,15 @@ export class BotRpcClient {
         this.rpc<BotUiRollbackResponse>(botId, 'ui.rollback', input),
       deletePage: (botId, pageId) =>
         this.rpc<BotUiDeletePageResponse>(botId, 'ui.deletePage', { pageId }),
+    }
+    this.ideas = {
+      list: botId => this.rpc<BotIdeasListResponse>(botId, 'ideas.list'),
+      upsert: (botId, input) =>
+        this.rpc<BotIdeasUpsertResponse>(botId, 'ideas.upsert', input as Record<string, unknown>),
+      delete: (botId, ideaId) =>
+        this.rpc<BotIdeasDeleteResponse>(botId, 'ideas.delete', { ideaId }),
+      promoteToTask: (botId, ideaId) =>
+        this.rpc<BotIdeasPromoteToTaskResponse>(botId, 'ideas.promoteToTask', { ideaId }),
     }
   }
 

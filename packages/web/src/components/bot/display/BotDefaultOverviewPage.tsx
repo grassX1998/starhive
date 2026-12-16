@@ -34,6 +34,8 @@ import {
   type OnboardingPanelMode,
 } from '../OnboardingCards'
 import shellStyles from './BotDisplayShell.module.css'
+import { BotIdeaListCard, type BotIdeaProjectOption } from './BotIdeaListCard'
+import type { UseBotIdeasResult } from './useBotIdeas'
 
 export interface BotDefaultOverviewPageProps {
   bot: BotDefinition
@@ -87,6 +89,7 @@ export interface BotDefaultOverviewPageProps {
   onOpenSettings?: () => void
   onRequestNewPage?: () => void
   onRequestMemoryInspect?: () => void
+  ideasState?: UseBotIdeasResult
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -135,6 +138,22 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
   const kpiCounts = useMemo(
     () => computeHostTaskOverviewCounts(subtasks.tasks, subtasks.confirmations),
     [subtasks.tasks, subtasks.confirmations],
+  )
+  const ideaProjectOptions = useMemo<BotIdeaProjectOption[]>(
+    () =>
+      scopedProjects.map(p => ({
+        projectPath: p.path,
+        deviceId: p.deviceId,
+        label: basename(p.path),
+      })),
+    [scopedProjects],
+  )
+  const backlogIdeaCount = useMemo(
+    () =>
+      (props.ideasState?.ideas ?? []).filter(
+        i => i.status === 'backlog' || i.status === 'promoting',
+      ).length,
+    [props.ideasState?.ideas],
   )
   const toggleKpiFilter = (id: HostTaskFilter): void =>
     setTaskFilter(cur => (id === 'all' ? 'all' : cur === id ? 'all' : id))
@@ -228,6 +247,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
               <span>· {isStarhive ? '纳管项目' : '领地项目'} {scopedProjects.length}</span>
               {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
               <span>· 活跃任务 {kpiCounts.total}</span>
+              <span>· 待调研 Idea {backlogIdeaCount}</span>
               <span>· Flow {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
             </div>
           </div>
@@ -296,13 +316,19 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
         </div>
       </section>
 
-      <div className={shellStyles.overviewColumns} data-testid="bot-overview-columns">
+      <div
+        className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
+        data-testid="bot-overview-columns"
+      >
         <div className={shellStyles.colStack} data-testid="bot-overview-primary-col">
           <HostControlPanel
             embedded
             hideKpiGrid
             taskFilter={taskFilter}
             onTaskFilterChange={setTaskFilter}
+            {...(props.ideasState !== undefined
+              ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
+              : {})}
             title="子任务"
             viewerBotId={bot.id}
             tasks={subtasks.tasks}
@@ -323,6 +349,24 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
             {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
             {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
+          />
+        </div>
+
+        <div className={shellStyles.colStack} data-testid="bot-overview-ideas-col">
+          <BotIdeaListCard
+            ideas={props.ideasState?.ideas ?? []}
+            loading={props.ideasState?.loading ?? false}
+            error={props.ideasState?.error ?? null}
+            {...(props.ideasState !== undefined
+              ? { promotingIds: props.ideasState.promotingIds }
+              : {})}
+            projectOptions={ideaProjectOptions}
+            canWrite={canWrite}
+            offline={hostOffline}
+            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
+            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
+            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
+            onOpenTask={props.onOpenTaskById}
           />
         </div>
 

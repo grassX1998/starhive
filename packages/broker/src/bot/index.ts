@@ -27,3 +27,10 @@ export {
 } from './uiProjectData.js'
 export { BotUiRpcHandler, type BotUiRpcDeps } from './uiRpc.js'
 export { BotUiWatcher, type BotUiWatcherOptions } from './uiWatcher.js'
+export { BotIdeaStore, type BotIdeaBeginPromoteOutcome, type BotIdeaStoreDeps } from './ideaStore.js'
+export {
+  BotIdeaRpcHandler,
+  buildPromoteIdeaPrompt,
+  type BotIdeaRpcDeps,
+  type BotIdeaRpcRuntime,
+} from './ideaRpc.js'

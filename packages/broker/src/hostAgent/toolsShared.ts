@@ -156,6 +156,7 @@ export interface HostToolsBackend {
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
   botUi?: HostBotUiBridge
+  markIdeaPromoted?(ideaId: string, link: { chatId: string; deviceId?: string }): Promise<unknown>
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>
   getStateBoard(

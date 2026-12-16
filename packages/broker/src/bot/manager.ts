@@ -28,6 +28,7 @@ import {
   type BotDelegationCallerPeer,
   type BotDelegationDeps,
 } from './delegation.js'
+import type { BotIdeaRpcHandler } from './ideaRpc.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
 import type { BotUiRpcHandler } from './uiRpc.js'
 import type { BotUiWatcher } from './uiWatcher.js'
@@ -81,6 +82,7 @@ export interface BotManagerDeps {
   flowEngine?: ScenarioFlowEngine
   uiRpc?: BotUiRpcHandler
   uiWatcher?: BotUiWatcher
+  ideaRpc?: BotIdeaRpcHandler
   now?: () => Date
 }
 
@@ -157,6 +159,7 @@ export class BotManager {
   private flowEngine: ScenarioFlowEngine | undefined
   private uiRpc: BotUiRpcHandler | undefined
   private uiWatcher: BotUiWatcher | undefined
+  private ideaRpc: BotIdeaRpcHandler | undefined
   private drainingReason: 'broker_updating' | 'broker_restarting' | null = null
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -167,6 +170,7 @@ export class BotManager {
     this.flowEngine = deps.flowEngine
     this.uiRpc = deps.uiRpc
     this.uiWatcher = deps.uiWatcher
+    this.ideaRpc = deps.ideaRpc
   }
 
   attachFlowRuntime(flowStore: ScenarioFlowStore, flowEngine: ScenarioFlowEngine): void {
@@ -177,6 +181,10 @@ export class BotManager {
   attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void {
     this.uiRpc = uiRpc
     this.uiWatcher = uiWatcher
+  }
+
+  attachIdeaRuntime(ideaRpc: BotIdeaRpcHandler): void {
+    this.ideaRpc = ideaRpc
   }
 
   private delegationDeps(): BotDelegationDeps {
@@ -349,6 +357,12 @@ export class BotManager {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot UI workspace service is not initialized')
       }
       return this.uiRpc.dispatch(bot, action, payload)
+    }
+    if (action.startsWith('ideas.')) {
+      if (this.ideaRpc === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Idea service is not initialized')
+      }
+      return this.ideaRpc.dispatch(bot, action, payload)
     }
     if (action.startsWith('flow.')) {
       return this.dispatchFlowRpc(bot, action, payload)

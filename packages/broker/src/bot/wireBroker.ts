@@ -31,6 +31,8 @@ import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
 import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { BotIdeaRpcHandler } from './ideaRpc.js'
+import { BotIdeaStore } from './ideaStore.js'
 import { BotManager } from './manager.js'
 import { WorkspaceBotRegistryService } from './registry.js'
 import { StarhiveOnboardingService } from './starhiveTools.js'
@@ -74,6 +76,7 @@ export interface BrokerBotBundle {
   onboarding: StarhiveOnboardingService
   uiWorkspace: BotUiWorkspace
   uiWatcher: BotUiWatcher
+  ideaStore: BotIdeaStore
   /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
   deviceCronCompatBridge: HostCronBridge
 }
@@ -91,6 +94,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     registry.listBots({ includeBuiltinHosts: false, includeArchived: false })
   let flowStoreRef: ScenarioFlowStore | null = null
   let flowEngineRef: ScenarioFlowEngine | null = null
+  let ideaStoreRef: BotIdeaStore | null = null
 
   const manager: BotManager = new BotManager({
     brokerRoot: input.root,
@@ -212,6 +216,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
             ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
           })
         },
+        onIdeaPromoted: (promotedBotId, ideaId, link) =>
+          ideaStoreRef?.markPromoted(promotedBotId, ideaId, link) ?? Promise.resolve(null),
         logger: input.logger,
       }),
   })
@@ -513,6 +519,24 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     logger: input.logger,
   })
   manager.attachUiRuntime(uiRpc, uiWatcher)
+  const ideaStore = new BotIdeaStore({
+    brokerRoot: input.root,
+    onIdeasChanged: (botId, ideas, updatedAt) => {
+      input.onFanoutBotEvent?.({
+        botId,
+        event: { type: 'ideas_changed', ideas, updatedAt },
+      })
+    },
+  })
+  ideaStoreRef = ideaStore
+  const ideaRpc = new BotIdeaRpcHandler({
+    store: ideaStore,
+    getRuntime: botId => manager.getOrCreateRuntime(botId),
+    touchInteraction: botId => {
+      manager.store.touchInteraction(botId)
+    },
+  })
+  manager.attachIdeaRuntime(ideaRpc)
   const syncWatchedBotIds = (): void => {
     const ids = new Set<string>([selfHostBotId, ...manager.listHostedBots().map(b => b.id)])
     uiWatcher.syncBots([...ids])
@@ -528,5 +552,5 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
-  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, uiWorkspace, uiWatcher, deviceCronCompatBridge }
+  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, uiWorkspace, uiWatcher, ideaStore, deviceCronCompatBridge }
 }

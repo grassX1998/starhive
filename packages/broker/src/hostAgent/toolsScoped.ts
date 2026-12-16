@@ -133,6 +133,7 @@ export function buildScopedControlTools(
             description: '任务汇报唤醒策略：terminal（默认，CI/AutoMerge 静默，PR 合并自动归档后唤醒汇报）| every_turn（每轮完成均唤醒）| silent（全程静默）',
           },
           idempotencyKey: { type: 'string' },
+          ideaId: { type: 'string', description: '可选：关联的 Idea List 条目 ID，创建成功后由 Broker 确定性自动回填' },
         },
         additionalProperties: false,
       },
@@ -200,6 +201,10 @@ export function buildScopedControlTools(
           ...(isL0Auto ? { autoEventChainDepth: (ctx.autoChainDepth ?? 0) + 1 } : {}),
         })
         if (isL0Auto) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
+        const ideaId = asString(input.ideaId)
+        if (ideaId !== undefined && backend.markIdeaPromoted !== undefined) {
+          await backend.markIdeaPromoted(ideaId, { chatId: res.chatId, ...(res.deviceId !== undefined ? { deviceId: res.deviceId } : {}) }).catch(() => undefined)
+        }
         return { text: JSON.stringify(res, null, 2), ...(isL0Auto ? { autoHandled: true } : {}) }
       },
     },

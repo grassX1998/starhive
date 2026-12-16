@@ -55,6 +55,7 @@ export interface HostControlPanelProps {
   taskFilter?: HostTaskFilter
   onTaskFilterChange?: (next: HostTaskFilter) => void
   hideKpiGrid?: boolean
+  highlightedChatIds?: ReadonlySet<string>
 }
 
 function callTaskTarget(
@@ -357,7 +358,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     tabIndex={0}
                     aria-pressed={selected}
                     data-testid={`host-control-task-${task.chatId}`}
-                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${isRowUrgent ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''}`}
+                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${isRowUrgent ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''} ${props.highlightedChatIds?.has(task.chatId) ? styles.taskRowJustAdded : ''}`}
                     onClick={() => props.onPreviewTask(task.chatId)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget) return

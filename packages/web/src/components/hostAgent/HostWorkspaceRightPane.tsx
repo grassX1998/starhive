@@ -17,6 +17,7 @@ import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { BotDisplayShell, type BotDisplayTabId } from '../bot/display/BotDisplayShell'
 import { DeviceHostOverviewPage } from '../bot/display/DeviceHostOverviewPage'
 import { useBotDisplayPages } from '../bot/display/useBotDisplayPages'
+import { useBotIdeas } from '../bot/display/useBotIdeas'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
@@ -254,6 +255,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const online = (props.deviceOnline ?? props.ready) && (props.connectionOpen ?? props.ready)
   const canRequestNewPage = online && canWrite
   const hostBotId = useMemo(() => hostBotIdForDevice(props.deviceId), [props.deviceId])
+  const ideasState = useBotIdeas(conn, hostBotId, online, props.onToast)
 
   const hostMeta = useMemo(
     () => ({
@@ -463,6 +465,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       onCancelTrigger={state.cancelTrigger}
       onCancelTriggersBatch={state.cancelTriggersBatch}
       onOpenTriggerTask={handleOpenTriggerTask}
+      ideasState={ideasState}
     />
   )
 

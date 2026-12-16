@@ -592,7 +592,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     const messagesEl = await screen.findByTestId('host-agent-messages')
     await waitFor(() => expect(messagesEl).toHaveTextContent('上一条历史回复'))
 
-    const input = screen.getByRole('textbox')
+    const input = screen.getByRole('textbox', { name: '向 Host Agent 发送消息' })
     fireEvent.change(input, { target: { value: '帮我检查一下当前集群状态' } })
     fireEvent.click(screen.getByRole('button', { name: '发送' }))
 
@@ -920,7 +920,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       // 点击概览页或顶栏的「+ 新建页面」应自动展开对话区并预填提示语
       fireEvent.click(screen.getByTestId('bot-display-new-page-btn'))
       expect(screen.getByTestId('bot-chat-pane')).toBeTruthy()
-      const input = screen.getByRole('textbox') as HTMLTextAreaElement
+      const input = screen.getByRole('textbox', { name: '向 Host Agent 发送消息' }) as HTMLTextAreaElement
       await waitFor(() => expect(input.value).toContain('自定义展示页面'))
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })

@@ -58,6 +58,7 @@ export interface CreateBrokerHostAgentInput {
   getFlowToolsContext?: () => BotFlowToolContext | null
   /** 将 `ci_failed`/`task_merged` 事件路由至 UnifiedFlowEngine（替代已退场的 CronScheduler）。 */
   onFlowEventTrigger?: (event: 'ci_failed' | 'task_merged', scope: HostAgentScope) => void
+  onIdeaPromoted?: (botId: string, ideaId: string, link: { chatId: string; deviceId?: string }) => Promise<unknown>
   logger: Logger
 }
 
@@ -136,6 +137,7 @@ export function createBrokerHostAgentAndCron(input: CreateBrokerHostAgentInput):
     ...(input.getFlowToolsContext !== undefined
       ? { getFlowToolsContext: input.getFlowToolsContext }
       : {}),
+    ...(input.onIdeaPromoted !== undefined ? { onIdeaPromoted: input.onIdeaPromoted } : {}),
     isIgnoredChat: chatId => cronRef?.isInternalScoutChat(chatId) ?? false,
     onCronEventTrigger: (event, scope) => {
       if (input.onFlowEventTrigger !== undefined) {
