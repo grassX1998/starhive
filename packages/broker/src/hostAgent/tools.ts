@@ -38,25 +38,60 @@ export function buildHostControlTools(
   backend: HostToolsBackend,
   options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
 ): HostToolDefinition[] {
+  const snapshotSections = ['tasks', 'pending_decisions', 'proposals']
   const tools: HostToolDefinition[] = [
     {
-      name: 'list_tasks',
-      description: '列出本机或指定远端设备的活跃任务。',
+      name: 'get_state_snapshot',
+      description:
+        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策 / proposals 自动化提案）。',
       inputSchema: {
         type: 'object',
+        required: ['section'],
         properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          section: { type: 'string', enum: snapshotSections },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机，仅 tasks/pending_decisions 有效）' },
           projectPath: { type: 'string', description: '项目路径过滤' },
+          status: {
+            type: 'string',
+            enum: ['pending', 'approved', 'rejected', 'dispatched'],
+            description: '提案状态过滤（仅 proposals 有效）',
+          },
         },
         additionalProperties: false,
       },
       resultKind: 'snapshot',
       allowInEventTurn: true,
       execute: async input => {
+        const section = asString(input.section)
         const deviceId = asString(input.deviceId)
         const projectPath = asString(input.projectPath)
-        const board = await backend.getStateBoard(scope, projectPath, deviceId)
-        return { text: JSON.stringify(board.activeTasks, null, 2) }
+        if (section === 'tasks') {
+          const board = await backend.getStateBoard(scope, projectPath, deviceId)
+          return { text: JSON.stringify(board.activeTasks, null, 2) }
+        }
+        if (section === 'pending_decisions') {
+          const board = await backend.getStateBoard(scope, projectPath, deviceId)
+          return { text: JSON.stringify(board.pendingDecisions, null, 2) }
+        }
+        if (section === 'proposals') {
+          const st = asString(input.status) as ProposalStatus | undefined
+          const list = backend.listProposals(scope, st, projectPath)
+          const compact = list.map(p => ({
+            id: p.id,
+            scope: p.scope,
+            status: p.status,
+            severity: p.severity,
+            category: p.category,
+            title: p.title,
+            summary: p.summary,
+            affectedFiles: p.affectedFiles,
+          }))
+          return { text: JSON.stringify(compact, null, 2) }
+        }
+        return {
+          text: `参数无效：section 必须为 ${snapshotSections.join(' | ')}`,
+          isError: true,
+        }
       },
     },
     {
@@ -97,56 +132,6 @@ export function buildHostControlTools(
             : undefined
         const detail = await backend.getTaskDetail(chatId, scope, deviceId, textOptions)
         return { text: JSON.stringify(detail, null, 2) }
-      },
-    },
-    {
-      name: 'list_pending_decisions',
-      description: '列出阻塞在问题卡或审批的子任务待决策项。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
-          projectPath: { type: 'string', description: '项目路径过滤' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'snapshot',
-      allowInEventTurn: true,
-      execute: async input => {
-        const deviceId = asString(input.deviceId)
-        const projectPath = asString(input.projectPath)
-        const board = await backend.getStateBoard(scope, projectPath, deviceId)
-        return { text: JSON.stringify(board.pendingDecisions, null, 2) }
-      },
-    },
-    {
-      name: 'list_proposals',
-      description: '列出自动化提案。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          projectPath: { type: 'string' },
-          status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'dispatched'] },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'snapshot',
-      allowInEventTurn: true,
-      execute: async input => {
-        const st = asString(input.status) as ProposalStatus | undefined
-        const projectPath = asString(input.projectPath)
-        const list = backend.listProposals(scope, st, projectPath)
-        const compact = list.map(p => ({
-          id: p.id,
-          scope: p.scope,
-          status: p.status,
-          severity: p.severity,
-          category: p.category,
-          title: p.title,
-          summary: p.summary,
-          affectedFiles: p.affectedFiles,
-        }))
-        return { text: JSON.stringify(compact, null, 2) }
       },
     },
     {
@@ -268,8 +253,8 @@ export function buildHostControlTools(
             isError: true,
           }
         }
-        const all = store.readAllTranscript(ctx.hostId)
-        const result = readTranscriptHistory(all, start, end)
+        const rangeEntries = store.readTranscriptRange(ctx.hostId, start, end)
+        const result = readTranscriptHistory(rangeEntries, start, end)
         return { text: JSON.stringify(result, null, 2) }
       },
     },

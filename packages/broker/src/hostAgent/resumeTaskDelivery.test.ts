@@ -214,8 +214,9 @@ describe('resume_task_delivery MCP tool', () => {
     expect(denied.isError).toBe(true)
     expect(denied.text).toContain('防环保护')
 
-    // HostAgentManager event turn excludes resume_task_delivery from LLM toolset
+    // HostAgentManager event turn keeps tool schemas stable for Prompt Cache, while runtime gate rejects resume_task_delivery
     const eventTurnTools: string[][] = []
+    let step = 0
     const manager = new HostAgentManager({
       brokerRoot: root,
       getChat: () => makeFakeHostChat(),
@@ -226,6 +227,15 @@ describe('resume_task_delivery MCP tool', () => {
       eventCoalesceWindowMs: 10,
       streamImpl: async (_route, req) => {
         eventTurnTools.push(req.tools.map(t => t.name))
+        step += 1
+        if (step === 1) {
+          return {
+            text: '',
+            toolCalls: [{ callId: 'ev-resume', name: 'resume_task_delivery', input: { chatId: 't1' }, rawInputJson: '{"chatId":"t1"}' }],
+            stopReason: 'tool_use',
+            usage: { inputTokens: 0, outputTokens: 0 },
+          }
+        }
         return { text: '收到', toolCalls: [], stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0 } }
       },
       logger: silentLogger,
@@ -238,8 +248,12 @@ describe('resume_task_delivery MCP tool', () => {
       summary: '任务完成',
       at: new Date().toISOString(),
     })
-    await vi.waitFor(() => expect(eventTurnTools.length).toBeGreaterThanOrEqual(1), { timeout: 3000 })
-    expect(eventTurnTools[0]).not.toContain('resume_task_delivery')
+    await vi.waitFor(() => expect(eventTurnTools.length).toBeGreaterThanOrEqual(2), { timeout: 3000 })
+    expect(eventTurnTools[0]).toContain('resume_task_delivery')
+    const hist = manager.store.readAllTranscript('device:self')
+    const assistantEntry = hist.find(e => e.kind === 'assistant')
+    expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.isError).toBe(true)
+    expect(assistantEntry?.kind === 'assistant' && assistantEntry.toolCalls?.[0]?.outputText).toContain('权限拒绝')
     await manager.drainAndStop({ timeoutMs: 2000, reason: 'broker_restarting' })
   })
 

@@ -235,16 +235,17 @@ describe('HostAgentManager 轮次级重试', () => {
 
   it('重试耗尽：写入错误卡片；手动 retry 按原 origin 重放并成功', async () => {
     let failing = true
-    const origins: string[] = []
-    const { manager, streamEvents } = makeManager(async (_route, req) => {
-      origins.push(req.tools.some(t => t.name === 'create_task') ? 'user' : 'event')
+    let streamCalls = 0
+    const { manager, streamEvents } = makeManager(async () => {
+      streamCalls += 1
       if (failing) throw new HostLlmError('HTTP 503: down', 503)
       return OK
     })
     manager.publishControlEvent({ scope, source: 'task.ci_failed', summary: 'CI 失败', dedupeKey: 'ci', at: '2026-12-04T00:00:00.000Z' })
     await waitFor(() => streamEvents().some(e => e.type === 'error'))
     await waitFor(() => streamEvents().some(e => e.type === 'summary_updated' && e.summary.turnState === 'error'))
-    expect(origins).toEqual(['event', 'event', 'event'])
+    expect(streamCalls).toBe(3)
+    expect(streamEvents().filter(e => e.type === 'turn_start').map(e => e.origin)).toEqual(['event'])
     let hist = await manager.getHistory(scope)
     expect(hist.entries.at(-1)?.kind).toBe('error')
 
@@ -254,7 +255,7 @@ describe('HostAgentManager 轮次级重试', () => {
     await waitFor(() => streamEvents().filter(e => e.type === 'turn_end').length >= 2)
     hist = await manager.getHistory(scope)
     expect(hist.entries.at(-1)).toMatchObject({ kind: 'assistant', origin: 'event' })
-    expect(origins.at(-1)).toBe('event')
+    expect(streamEvents().filter(e => e.type === 'turn_start').map(e => e.origin)).toEqual(['event', 'event'])
     await expect(manager.retryLastFailedTurn(scope)).rejects.toMatchObject({ code: 'NOT_FOUND' })
     manager.stop()
   })

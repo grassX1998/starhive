@@ -477,6 +477,65 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
     ).toBe(false)
   })
 
+  it.each([
+    ['archived local task.completed', 'task.completed', 't-archived', true],
+    ['archived local task.pr_merged', 'task.pr_merged', 't-archived', true],
+    ['archived local task.ci_failed', 'task.ci_failed', 't-archived', true],
+    ['archived local task.delivery_paused', 'task.delivery_paused', 't-archived', true],
+    ['task.completed with running subagents', 'task.completed', 't-bg-running', true],
+    ['stale task.delivery_paused after recovery to watching', 'task.delivery_paused', 't-recovered', true],
+    ['still-paused task.delivery_paused wakes LLM', 'task.delivery_paused', 't-still-paused', false],
+  ] as const)('filters non-actionable intermediate and archived local events (%s)', (_label, source, chatId, expected) => {
+    const board: HostAgentStateBoard = {
+      scope: { kind: 'device' },
+      generatedAt: '2026-12-14T03:00:00.000Z',
+      activeTasks: [
+        {
+          chatId: 't-bg-running',
+          title: '子任务运行中',
+          engine: 'agy',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          runningSubagents: 1,
+          updatedAt: '2026-12-14T03:00:00.000Z',
+        },
+        {
+          chatId: 't-recovered',
+          title: '已恢复自动交付',
+          engine: 'agy',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          deliveryPhase: 'watching',
+          updatedAt: '2026-12-14T03:00:00.000Z',
+        },
+        {
+          chatId: 't-still-paused',
+          title: '仍处于暂停',
+          engine: 'agy',
+          projectPath: '/workspace/starhive',
+          turnState: 'idle',
+          deliveryPhase: 'paused',
+          updatedAt: '2026-12-14T03:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+    expect(
+      shouldSuppressEventByAttentionGate(
+        {
+          scope: { kind: 'device' },
+          source,
+          chatId,
+          summary: '状态事件',
+          at: '2026-12-14T03:00:00.000Z',
+        },
+        board,
+      ),
+    ).toBe(expected)
+  })
+
   it('drops delayed task.error for cleaned/closed orphan tasks without waking LLM', async () => {
     const root = makeRoot()
     const proj = '/workspace/app-orphan'

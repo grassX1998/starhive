@@ -235,8 +235,10 @@ export async function runHostAgentLoop(
     toolMap.set(tool.name, tool)
   }
 
+  // 保持 user/event 轮次暴露给 LLM 的工具列表字节一致，避免跨轮切换击穿 Prompt Cache；
+  // 后台事件轮次的写操作仍由下方执行层 isToolAllowed 门禁强制物理拦截。
   const toolSchemas = options.tools
-    .filter(tool => isToolAllowed(tool, options.origin, disallowMutation))
+    .filter(tool => !disallowMutation || tool.resultKind !== 'mutation')
     .map(tool => ({
       name: tool.name,
       description: tool.description,

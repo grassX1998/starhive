@@ -16,6 +16,7 @@ export { searchTranscriptHistory } from './historyRecall.js'
 export { buildDeterministicSpanSummary, mergeCompressionSpan } from './spanSummarizer.js'
 
 const SNAPSHOT_TOOL_NAMES = new Set([
+  'get_state_snapshot',
   'list_devices',
   'list_projects',
   'list_tasks',
@@ -462,38 +463,28 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
   const chunks: RenderedChunk[] = []
   const emittedSpanIdx = new Set<number>()
   let spanCursor = 0
+  const pushSpanChunk = (idx: number, span: CompressionSpan): void => {
+    if (emittedSpanIdx.has(idx)) return
+    emittedSpanIdx.add(idx)
+    chunks.push(makeChunk(span.startSeq, span.endSeq, [
+      { role: 'user', content: `[历史阶段折叠 seq:${span.startSeq}-${span.endSeq}] ${span.summary}` },
+      { role: 'assistant', text: '已记录。', toolCalls: [] },
+    ], true))
+  }
+
+  // 支持调用方通过 readTranscriptSinceSeq 跳过已被连续压缩段覆盖的早期原始行
+  const firstTranscriptSeq = filteredTranscript[0]?.seq
+  while (spanCursor < sortedSpans.length && (firstTranscriptSeq === undefined || sortedSpans[spanCursor]!.endSeq < firstTranscriptSeq)) {
+    const span = sortedSpans[spanCursor]!
+    if (input.maxHistorySeq === undefined || span.endSeq <= input.maxHistorySeq) pushSpanChunk(spanCursor, span)
+    spanCursor += 1
+  }
 
   for (const entry of filteredTranscript) {
-    while (spanCursor < sortedSpans.length && sortedSpans[spanCursor]!.endSeq < entry.seq) {
-      spanCursor += 1
-    }
+    while (spanCursor < sortedSpans.length && sortedSpans[spanCursor]!.endSeq < entry.seq) spanCursor += 1
     const candidateSpan = sortedSpans[spanCursor]
-    if (
-      candidateSpan !== undefined &&
-      entry.seq >= candidateSpan.startSeq &&
-      entry.seq <= candidateSpan.endSeq
-    ) {
-      if (!emittedSpanIdx.has(spanCursor)) {
-        emittedSpanIdx.add(spanCursor)
-        chunks.push(
-          makeChunk(
-            candidateSpan.startSeq,
-            candidateSpan.endSeq,
-            [
-              {
-                role: 'user',
-                content: `[历史阶段折叠 seq:${candidateSpan.startSeq}-${candidateSpan.endSeq}] ${candidateSpan.summary}`,
-              },
-              {
-                role: 'assistant',
-                text: '已记录。',
-                toolCalls: [],
-              },
-            ],
-            true,
-          ),
-        )
-      }
+    if (candidateSpan !== undefined && entry.seq >= candidateSpan.startSeq && entry.seq <= candidateSpan.endSeq) {
+      pushSpanChunk(spanCursor, candidateSpan)
       continue
     }
 

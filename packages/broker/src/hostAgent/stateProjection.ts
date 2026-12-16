@@ -24,7 +24,7 @@ const CORE_RULES_PROMPT = `核心准则：
 5. 结构化卡片优先：存在 pendingDecisions 时简洁汇总并引导用户在待决策区点选提交，勿重复纯文本追问。
 6. 引用回复纪律：含【用户引用回复上下文】时严格聚焦关联的目标 Task（chatId），勿混淆并行任务。
 7. 分层记忆：Layer 0 仅含核心偏好与主题索引；涉及具体项目约定、环境或排障经验时主动调用 memory_read(uri) 按需探索；用户明确交代新约定或要求遗忘时调用 memory_note / memory_forget，切勿复述或要求用户手工编辑 memory 文件；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
-8. 跨设备调度：按需 list_devices / list_projects(deviceId) / list_tasks(deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
+8. 跨设备调度：按需 list_devices / list_projects(deviceId) / get_state_snapshot(section="tasks", deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
 9. 跨 Bot 协作：跨领域需求可直调工具，或用 list_bots + delegate_to_bot 携带上下文转发协同。
 10. 多阶段编排：多 PR 串/并行依赖优先用 create_mission 声明 DAG 由 Broker 0-Token 自动推进，勿手工拼接多跳 upsert_task_trigger；异常暂停时用 get_mission/list_missions 诊断并 control_mission 续跑或收口。
 11. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
@@ -322,7 +322,7 @@ export function renderLayer2LiveStateBoard(input: {
       )
     }
     if (board.activeTasks.length > 30) {
-      lines.push(`- …其余 ${board.activeTasks.length - 30} 个任务省略，可用 list_tasks 查询`)
+      lines.push(`- …其余 ${board.activeTasks.length - 30} 个任务省略，可用 get_state_snapshot(section="tasks") 查询`)
     }
   }
 

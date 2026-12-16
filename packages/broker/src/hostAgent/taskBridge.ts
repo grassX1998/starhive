@@ -15,7 +15,7 @@ import type { GitManager } from '../git/runner.js'; import type { Logger } from 
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
-import { extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
+import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -336,7 +336,7 @@ export class HostTaskBridge {
       ? countRunningTasks(state.runningTools, state.turnState)
       : { runningSubagents: 0, runningBgTasks: 0 }
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.())
-    return {
+    return dedupeTaskDetailDelivery({
       chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
       projectPath: taskProjectOf(meta), worktree: meta.worktree,
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
@@ -358,7 +358,7 @@ export class HostTaskBridge {
       ...(meta.recyclePolicy !== undefined ? { recyclePolicy: meta.recyclePolicy } : {}),
       ...(this.deps.getAutoRecycleAt?.(meta.chatId) !== undefined ? { autoRecycleAt: this.deps.getAutoRecycleAt(meta.chatId) } : {}),
       archived: meta.archived === true, closedAt: meta.closedAt,
-    }
+    })
   }
 
   async createTask(

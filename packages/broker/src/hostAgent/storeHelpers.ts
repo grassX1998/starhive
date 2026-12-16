@@ -13,7 +13,6 @@ import {
   hostAgentCompressionStatsSchema,
   hostAgentModelSelectionSchema,
   hostAgentScopeSchema,
-  hostAgentTranscriptEntrySchema,
   isAbsolutePath,
   isWindowsPath,
   normalizeCrossPlatformPath,
@@ -24,6 +23,15 @@ import {
   type HostAgentScope,
   type HostAgentTranscriptEntry,
 } from '@starhive/protocol'
+
+export {
+  computeContiguousCompressedEndSeq,
+  readTranscriptAroundSeqFromFile,
+  readTranscriptEntryBySeqFromFile,
+  readTranscriptRangeFromFile,
+  readTranscriptSinceSeqFromFile,
+  readTranscriptTailPage,
+} from './transcriptReader.js'
 
 export const DEVICE_HOST_ID = 'device:self'
 export const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
@@ -471,94 +479,6 @@ export function durableAppendJsonLine(filePath: string, line: string): void {
     const payload = Buffer.from(`${prefix}${line}\n`, 'utf8')
     writeSync(fd, payload)
     fsyncSync(fd)
-  } finally {
-    closeSync(fd)
-  }
-}
-
-const TRANSCRIPT_TAIL_CHUNK_BYTES = 64 * 1024
-
-/**
- * 尾部逆向分块读取 JSONL transcript（按 0x0a 字节切分保证多字节 UTF-8 零截断）：
- * - 支持默认尾读与 `beforeSeq` 向前翻页，结果与全量解析后过滤切片完全等价；
- * - 遇到足够条数且确认更早仍有至少一条有效记录时立即停止读盘。
- */
-export function readTranscriptTailPage(
-  filePath: string,
-  limit: number,
-  beforeSeq?: number,
-  chunkBytes = TRANSCRIPT_TAIL_CHUNK_BYTES,
-): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
-  let fd: number
-  try {
-    fd = openSync(filePath, 'r')
-  } catch {
-    return { entries: [], hasMore: false }
-  }
-  try {
-    const size = fstatSync(fd).size
-    if (size <= 0) return { entries: [], hasMore: false }
-    const step = Math.max(256, Math.floor(chunkBytes))
-    const collectedRev: HostAgentTranscriptEntry[] = []
-    let hasMore = false
-    let pos = size
-    let remainder: Buffer = Buffer.alloc(0)
-
-    const processLinesBlock = (block: Buffer): boolean => {
-      if (block.length === 0) return false
-      const lines = block.toString('utf8').split('\n')
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        const trimmed = lines[i]!.trim()
-        if (trimmed.length === 0) continue
-        try {
-          const parsed = hostAgentTranscriptEntrySchema.safeParse(JSON.parse(trimmed))
-          if (!parsed.success) continue
-          const entry = parsed.data
-          if (beforeSeq !== undefined && entry.seq >= beforeSeq) continue
-          if (collectedRev.length < limit) {
-            collectedRev.push(entry)
-          } else {
-            hasMore = true
-            return true
-          }
-        } catch {
-          // 忽略损坏单行，与全量解析行为保持一致
-        }
-      }
-      return false
-    }
-
-    while (pos > 0) {
-      const readSize = Math.min(step, pos)
-      pos -= readSize
-      const chunk = Buffer.allocUnsafe(readSize)
-      let offset = 0
-      while (offset < readSize) {
-        const n = readSync(fd, chunk, offset, readSize - offset, pos + offset)
-        if (n <= 0) break
-        offset += n
-      }
-      const validChunk = offset === readSize ? chunk : chunk.subarray(0, offset)
-      const combined = remainder.length > 0 ? Buffer.concat([validChunk, remainder]) : validChunk
-      if (pos > 0) {
-        const firstNl = combined.indexOf(0x0a)
-        if (firstNl === -1) {
-          remainder = combined
-          continue
-        }
-        remainder = combined.subarray(0, firstNl)
-        if (processLinesBlock(combined.subarray(firstNl + 1))) {
-          return { entries: collectedRev.reverse(), hasMore }
-        }
-      } else {
-        remainder = Buffer.alloc(0)
-        processLinesBlock(combined)
-      }
-    }
-    if (remainder.length > 0 && !hasMore) {
-      processLinesBlock(remainder)
-    }
-    return { entries: collectedRev.reverse(), hasMore }
   } finally {
     closeSync(fd)
   }

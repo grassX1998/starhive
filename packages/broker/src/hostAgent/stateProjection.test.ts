@@ -5,10 +5,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { HostAgentStateBoard } from '@starhive/protocol'
 
+import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
+import { buildPrunedLlmMessages } from './contextPruner.js'
 import { buildDeviceHostSummary } from './managerHelpers.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore } from './store.js'
 import {
+  computeContiguousCompressedEndSeq,
   isZeroCacheDegraded,
   readTranscriptTailPage,
   updateHostCacheDiagnostics,
@@ -287,6 +290,80 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       entries: all.slice(0, 5),
       hasMore: false,
     })
+  })
+
+  it('performs fast reverse-chunked incremental reads on large transcript.jsonl identically to full scans and dedupes get_task_detail delivery', () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T05:00:00.000Z')
+    const transcriptFile = join(store.dirFor(DEVICE_HOST_ID), 'transcript.jsonl')
+    const totalEntries = 600
+    const lines: string[] = []
+    const payloadPad = '大型历史对话内容块🚀'.repeat(160)
+    for (let seq = 1; seq <= totalEntries; seq += 1) {
+      lines.push(
+        JSON.stringify(
+          seq % 2 === 1
+            ? { seq, at: '2026-12-11T05:00:00.000Z', kind: 'user', text: `U#${seq} ${payloadPad}` }
+            : { seq, at: '2026-12-11T05:00:01.000Z', kind: 'assistant', text: `A#${seq} ${payloadPad}`, origin: 'user' },
+        ),
+      )
+    }
+    appendFileSync(transcriptFile, `${lines.join('\n')}\n`, 'utf8')
+
+    // 1. 尾部增量读取（按 seq 查单条、sinceSeq、range、aroundSeq、afterSeq）与全量语义完全一致且极速
+    const t0 = performance.now()
+    const single = store.readTranscriptEntryBySeq(DEVICE_HOST_ID, 595)
+    const since590 = store.readTranscriptSinceSeq(DEVICE_HOST_ID, 590)
+    const range585to592 = store.readTranscriptRange(DEVICE_HOST_ID, 585, 592)
+    const around590 = store.readTranscriptPage(DEVICE_HOST_ID, { aroundSeq: 590, limit: 6 })
+    const after595 = store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: 595, limit: 3 })
+    const elapsedMs = performance.now() - t0
+
+    expect(single?.seq).toBe(595)
+    expect(store.readTranscriptEntryBySeq(DEVICE_HOST_ID, 9999)).toBeNull()
+    expect(since590.map(e => e.seq)).toEqual([591, 592, 593, 594, 595, 596, 597, 598, 599, 600])
+    expect(range585to592.map(e => e.seq)).toEqual([585, 586, 587, 588, 589, 590, 591, 592])
+    expect(around590.entries.map(e => e.seq)).toEqual([587, 588, 589, 590, 591, 592])
+    expect(around590.hasMore).toBe(true)
+    expect(after595.entries.map(e => e.seq)).toEqual([596, 597, 598])
+    expect(after595.hasMore).toBe(true)
+    expect(elapsedMs).toBeLessThan(250)
+
+    // 2. 跳过连续已压缩前缀后，buildPrunedLlmMessages 与传入全量 transcript 产出的 messages 字节级完全一致
+    const spans = [
+      { startSeq: 1, endSeq: 300, summary: '阶段一总结', createdAt: '2026-12-11T05:10:00.000Z' },
+      { startSeq: 301, endSeq: 590, summary: '阶段二总结', createdAt: '2026-12-11T05:20:00.000Z' },
+    ]
+    const skipSeq = computeContiguousCompressedEndSeq(spans)
+    expect(skipSeq).toBe(590)
+    const prunedIncremental = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: since590,
+      compressions: spans,
+      liveTailMessage: '最新请求',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    const prunedFull = buildPrunedLlmMessages({
+      systemPrefix: 'SYS',
+      transcript: store.readAllTranscript(DEVICE_HOST_ID),
+      compressions: spans,
+      liveTailMessage: '最新请求',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+    expect(JSON.stringify(prunedIncremental.messages)).toBe(JSON.stringify(prunedFull.messages))
+
+    // 3. get_task_detail 载荷去重 remoteStatus.delivery 与顶层 delivery
+    const rawDetail = {
+      chatId: 't-detail',
+      remoteStatus: { pr: { number: 42 }, delivery: { phase: 'watching' } },
+      delivery: { phase: 'watching' },
+    }
+    const deduped = dedupeTaskDetailDelivery(rawDetail)
+    expect((deduped.remoteStatus as Record<string, unknown>).delivery).toBeUndefined()
+    expect(deduped.delivery).toEqual({ phase: 'watching' })
   })
 
   it('renders taskIntent/deliveryMode labels and closed PR recycle label without local-merge misguidance', () => {

@@ -40,6 +40,7 @@ import {
 } from './skillSourcesAdmin.js'
 import type { HostAgentStore } from './store.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
+import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
@@ -268,9 +269,11 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return deps.taskBridge.buildStateBoard(scope, projectPath)
     },
-    getTaskDetail: (chatId, scope, deviceId, options) =>
+    getTaskDetail: async (chatId, scope, deviceId, options) =>
       isRemoteDevice(deviceId)
-        ? deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options)
+        ? dedupeTaskDetailDelivery(
+            await deps.remote!.cluster.getRemoteTaskDetail(deviceId, chatId, options),
+          )
         : deps.taskBridge.getTaskDetail(chatId, scope, options),
     createTask: async input => {
       assertBotTargetAllowed(input.deviceId ?? selfDeviceId, input.projectPath)

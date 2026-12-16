@@ -240,9 +240,11 @@ describe('HostAgentManager integration (Round 3)', () => {
 
     await new Promise(resolve => setTimeout(resolve, 120))
     expect(batchCount).toBe(1)
-    expect(eventTurnTools[0]).not.toContain('create_task')
-    expect(eventTurnTools[0]).not.toContain('approve_proposal')
-    expect(eventTurnTools[0]).not.toContain('answer_task_decision')
+    // 为稳住 Prompt Cache，event Turn 工具列表与 user Turn 保持字节一致（写操作由执行层门禁拦截）
+    expect(eventTurnTools[0]).toContain('get_state_snapshot')
+    expect(eventTurnTools[0]).toContain('create_task')
+    expect(eventTurnTools[0]).toContain('approve_proposal')
+    expect(eventTurnTools[0]).toContain('answer_task_decision')
 
     const hist = await manager.getHistory(scope)
     expect(hist.entries.some(e => e.kind === 'system_event' && e.summary.includes('任务 A 需要你拍板'))).toBe(true)

@@ -36,6 +36,7 @@ import {
   DEVICE_HOST_ID,
   DEVICE_HOST_SCOPE,
   HOST_ZERO_CACHE_ALERT_MIN_TURNS,
+  computeContiguousCompressedEndSeq,
   resolveAdaptiveSoftBudgetTokens,
   type HostCacheDiagnostics,
 } from './storeHelpers.js'
@@ -115,16 +116,16 @@ export async function finalizeTurnCompression(
     pruned.shouldAutoCompress &&
     pruned.suggestedCompressRange !== undefined
   ) {
-    const allAfter = store.readAllTranscript(hostId)
     const currentSpans = store.readCompressions(hostId)
     const { startSeq, endSeq } = pruned.suggestedCompressRange
-    const uncovered = findUncoveredSeqRanges(allAfter, currentSpans, endSeq, startSeq)
+    const rangeEntries = store.readTranscriptRange(hostId, startSeq, endSeq)
+    const uncovered = findUncoveredSeqRanges(rangeEntries, currentSpans, endSeq, startSeq)
     if (uncovered.length > 0) {
       let merged = currentSpans
       const compressedAt = now().toISOString()
       for (const range of uncovered) {
         const res = await summarizeSpanWithLlm({
-          entries: allAfter,
+          entries: rangeEntries,
           startSeq: range.startSeq,
           endSeq: range.endSeq,
           route,
@@ -158,7 +159,10 @@ export async function finalizeTurnCompression(
   const memoryChanged = latestMemoryProjection !== priorMemory
 
   if (didCompress || memoryChanged) {
-    const latestTranscript = store.readAllTranscript(hostId)
+    const latestTranscript = store.readTranscriptSinceSeq(
+      hostId,
+      computeContiguousCompressedEndSeq(latestCompressions),
+    )
     const latestSystemPrefix = buildLayer0SystemPrefix({
       scope,
       memoryProjection: latestMemoryProjection,
@@ -230,7 +234,9 @@ export async function compressDeviceHostContextImpl(
   deps: CompressDeviceHostDeps,
 ): Promise<HostAgentCompressResponse> {
   const meta = deps.ensureMeta()
-  const entries = deps.store.readAllTranscript(DEVICE_HOST_ID)
+  const existingSpans = deps.store.readCompressions(DEVICE_HOST_ID)
+  const skipCompressedSeq = computeContiguousCompressedEndSeq(existingSpans)
+  const entries = deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, skipCompressedSeq)
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
   const route = routeRes.ok ? routeRes.route : undefined
   const nowIso = deps.now().toISOString()
@@ -239,7 +245,6 @@ export async function compressDeviceHostContextImpl(
   if (entries.length > 4) {
     const endIdx = Math.max(0, entries.length - 5)
     const targetEndSeq = entries[endIdx]!.seq
-    const existingSpans = deps.store.readCompressions(DEVICE_HOST_ID)
     const lastCompressedEndSeq = existingSpans.reduce((max, s) => Math.max(max, s.endSeq), 0)
     const uncovered = findUncoveredSeqRanges(
       entries,

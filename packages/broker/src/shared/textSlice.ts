@@ -243,3 +243,22 @@ export function formatTaskDetailAssistantText(
     },
   }
 }
+
+/** 合并并去重 get_task_detail 载荷中重复出现的 `remoteStatus.delivery` 与顶层 `delivery` 字段。 */
+export function dedupeTaskDetailDelivery(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const remoteObj =
+    raw.remoteStatus !== null &&
+    typeof raw.remoteStatus === 'object' &&
+    !Array.isArray(raw.remoteStatus)
+      ? (raw.remoteStatus as Record<string, unknown>)
+      : null
+  if (remoteObj === null || !('delivery' in remoteObj)) return raw
+  const { delivery: remoteDelivery, ...restRemote } = remoteObj
+  return {
+    ...raw,
+    remoteStatus: restRemote,
+    delivery: raw.delivery !== undefined && raw.delivery !== null ? raw.delivery : (remoteDelivery ?? null),
+  }
+}

@@ -412,6 +412,91 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(bpMessages[0]?.role).toBe('assistant')
   })
 
+  it('keeps multi-turn history prefix byte-identical, counts only user turns in ACTIVE_WINDOW_TURNS, and avoids head-truncation on overlap merge', () => {
+    // 1. 重叠合并超长时：完整保留最新摘要，旧摘要从开头保留并在句末/换行边界收口，绝不从头部截断产出残句
+    const oldSummary =
+      '阶段一结论：完成了认证网关重构与单测验收。\n' +
+      '阶段一细节：'.concat('记录大量背景排查过程与历史日志。').repeat(180)
+    const newSummary = '最新关键结论：PR#512 已合并并验证通过。'
+    const merged = mergeCompressionSpan(
+      [{ startSeq: 1, endSeq: 20, summary: oldSummary, createdAt: '2026-12-10T01:00:00.000Z' }],
+      { startSeq: 10, endSeq: 30, summary: newSummary, createdAt: '2026-12-10T02:00:00.000Z' },
+    )
+    expect(merged).toHaveLength(1)
+    const mergedText = merged[0]!.summary
+    expect(mergedText.length).toBeLessThanOrEqual(4_000)
+    expect(mergedText.startsWith('阶段一结论：完成了认证网关重构与单测验收。')).toBe(true)
+    expect(mergedText.startsWith('…')).toBe(false)
+    expect(mergedText).toContain(newSummary)
+    expect(mergedText).toContain('…\n' + newSummary)
+
+    // 2. 连续多轮 append-only 前缀字节恒定 + 高频 system_event 不挤占 ACTIVE_WINDOW_TURNS=8
+    const systemPrefix = buildLayer0SystemPrefix({
+      scope: { kind: 'device' },
+      memory: '全局规范：严格遵守 6 包 DAG',
+    })
+    const baseEntries: HostAgentTranscriptEntry[] = []
+    let seq = 0
+    for (let u = 1; u <= 4; u += 1) {
+      baseEntries.push({ seq: ++seq, at: '2026-12-10T01:00:00.000Z', kind: 'user', text: `用户诉求 #${u}` })
+      baseEntries.push({ seq: ++seq, at: '2026-12-10T01:00:01.000Z', kind: 'assistant', text: `助手答复 #${u}`, origin: 'user' })
+      // 插入大量后台事件，总数远超 8 条，但真实 user 轮次仅 4 轮 <= ACTIVE_WINDOW_TURNS
+      for (let e = 1; e <= 3; e += 1) {
+        baseEntries.push({
+          seq: ++seq,
+          at: '2026-12-10T01:00:02.000Z',
+          kind: 'system_event',
+          source: 'task.completed',
+          summary: `事件 ${u}-${e} ` + '详情'.repeat(40),
+        })
+      }
+    }
+    const turn1 = buildPrunedLlmMessages({
+      systemPrefix,
+      transcript: baseEntries,
+      compressions: [],
+      liveTailMessage: '本轮输入 A\n---\n状态板 A',
+      softBudgetTokens: 20_000,
+      hardBudgetTokens: 40_000,
+      archiveDigestCount: 0,
+      memoryBytes: 30,
+    })
+    const nextEntries: HostAgentTranscriptEntry[] = [
+      ...baseEntries,
+      { seq: ++seq, at: '2026-12-10T01:05:00.000Z', kind: 'user', text: '本轮输入 A' },
+      { seq: ++seq, at: '2026-12-10T01:05:05.000Z', kind: 'assistant', text: '助手答复 A', origin: 'user' },
+    ]
+    const turn2 = buildPrunedLlmMessages({
+      systemPrefix,
+      transcript: nextEntries,
+      compressions: [],
+      liveTailMessage: '本轮输入 B\n---\n状态板 B',
+      softBudgetTokens: 20_000,
+      hardBudgetTokens: 40_000,
+      archiveDigestCount: 0,
+      memoryBytes: 30,
+    })
+    // turn1 的历史前缀（不含最后一条 liveTailMessage）与 turn2 对应前缀字节级完全一致
+    const prefixLen = turn1.messages.length - 1
+    expect(prefixLen).toBeGreaterThan(0)
+    expect(JSON.stringify(turn2.messages.slice(0, prefixLen))).toBe(
+      JSON.stringify(turn1.messages.slice(0, prefixLen)),
+    )
+    // 即使触发软水位，真实 user 轮次仅 5 <= ACTIVE_WINDOW_TURNS，不被后台事件顶出活跃窗口
+    const softCheck = buildPrunedLlmMessages({
+      systemPrefix,
+      transcript: nextEntries,
+      compressions: [],
+      liveTailMessage: '状态',
+      softBudgetTokens: 1_500,
+      hardBudgetTokens: 40_000,
+      archiveDigestCount: 0,
+      memoryBytes: 30,
+    })
+    expect(JSON.stringify(softCheck.messages)).toContain('用户诉求 #1')
+    expect(JSON.stringify(softCheck.messages)).not.toContain('早期对话确定性摘要')
+  })
+
   it('prunes get_mission/get_flow detail payloads and list_missions/list_flows/list_bots snapshots', () => {
     const giantMissionTail = 'M'.repeat(18_000) + 'MISSION_TAIL_SECRET_'
     const giantFlowTail = 'F'.repeat(5_000) + 'FLOW_TAIL_SECRET_'
