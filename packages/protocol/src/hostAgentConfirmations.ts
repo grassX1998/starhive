@@ -76,6 +76,8 @@ export const hostAgentTaskConfirmationSchema = z
     summary: z.string().max(400),
     /** 最近一次用户针对此任务的回复 seq（处于 replied 态时记录）。 */
     repliedBySeq: z.number().int().positive().optional(),
+    /** 若为 true，即使任务已离开活跃列表（如远端异常终止并归档），仍在对账时保留该待处理项直至用户确认/消解。 */
+    retainAfterArchive: z.boolean().optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })

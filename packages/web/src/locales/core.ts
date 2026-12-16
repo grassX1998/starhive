@@ -152,8 +152,8 @@ export function gitErrorText(error: ProtocolError): string {
 const AUTO_SESSION_NAME = /^(shell|codex|claude|opencode|agy)-[a-z0-9]{4,}-[a-z0-9]{4,}$/
 
 export function basename(path: string): string {
-  const trimmed = path.replace(/\/+$/, '')
-  const name = trimmed.split('/').pop()
+  const trimmed = path.replace(/[\\/]+$/, '')
+  const name = trimmed.split(/[\\/]/).pop()
   return name === undefined || name === '' ? path : name
 }
 

@@ -93,6 +93,8 @@ export function countActiveTriggers(
 export interface ResolvedTriggerTaskInfo {
   readonly label: string
   readonly projectName?: string
+  readonly deviceId?: string
+  readonly deviceHostname?: string
   readonly archived: boolean
   readonly resolved: boolean
 }
@@ -109,6 +111,10 @@ export function resolveTriggerTaskInfo(
       label: metaTitle,
       ...(meta.projectName !== undefined && meta.projectName.length > 0
         ? { projectName: meta.projectName }
+        : {}),
+      ...(meta.deviceId !== undefined && meta.deviceId.length > 0 ? { deviceId: meta.deviceId } : {}),
+      ...(meta.deviceHostname !== undefined && meta.deviceHostname.length > 0
+        ? { deviceHostname: meta.deviceHostname }
         : {}),
       archived: meta.archived === true,
       resolved: true,

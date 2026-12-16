@@ -1,6 +1,7 @@
 import type {
   BrokerFeature,
   ChatImageMimeType,
+  EngineName,
   HostAgentScope,
   HostAgentStopKind,
   HostAgentToolCallInfo,
@@ -21,6 +22,24 @@ export interface HostAgentRpcCallerContext {
 }
 
 export type HostTurnOrigin = 'user' | 'event'
+
+/** 跨 Bot 委托（delegate_to_bot）透传给受托 Bot 执行轮次的结构化来源上下文。 */
+export interface DelegatedTurnContext {
+  delegationId: string
+  callerBotId: string
+  callerBotName: string
+  callerDeviceId: string
+}
+
+/** 委托轮次内受托 Bot 新建的任务摘要（用于委托回调自动登记远端追踪）。 */
+export interface DelegatedCreatedTask {
+  chatId: string
+  projectPath: string
+  title: string
+  engine?: EngineName
+  deviceId?: string
+  deviceHostname?: string
+}
 
 /** 插话注入边界处的当前输出段（自上次分段以来的助手文本、思考与工具调用）。 */
 export interface HostSteerSegment {

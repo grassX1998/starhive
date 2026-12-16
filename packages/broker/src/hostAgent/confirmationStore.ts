@@ -90,6 +90,7 @@ export class TaskConfirmationStore {
       severity?: TaskConfirmationSeverity
       summary: string
       reportSeq?: number
+      retainAfterArchive?: boolean
     },
     nowIso: string,
   ): HostAgentTaskConfirmation {
@@ -116,6 +117,9 @@ export class TaskConfirmationStore {
       state: 'pending',
       ...(severity !== undefined ? { severity } : {}),
       ...(reportSeq !== undefined ? { reportSeq } : {}),
+      ...(input.retainAfterArchive === true || prev?.retainAfterArchive === true
+        ? { retainAfterArchive: true }
+        : {}),
       summary: safeSliceChars(input.summary.replace(/[\r\n]+/g, ' ').trim() || '等待确认', 400),
       createdAt: prev?.state === 'pending' ? prev.createdAt : nowIso,
       updatedAt: nowIso,
@@ -200,7 +204,11 @@ export class TaskConfirmationStore {
     let changed = false
     const byChat = new Map<string, HostAgentTaskConfirmation>()
     for (const item of all) {
-      if (item.state !== 'resolved' && !activeChatIds.has(item.taskRef.chatId)) {
+      if (
+        item.state !== 'resolved' &&
+        item.retainAfterArchive !== true &&
+        !activeChatIds.has(item.taskRef.chatId)
+      ) {
         byChat.set(item.taskRef.chatId, { ...item, state: 'resolved', updatedAt: nowIso })
         changed = true
       } else {

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { keyForProject } from '../../state/workspaceState'
+import { HostControlPanel } from './HostControlPanel'
 import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
 import type { HostCanvasTabId } from './HostCanvasView'
 import type { HostAgentSessionState } from './useHostAgentSession'
@@ -952,5 +953,62 @@ describe('HostWorkspaceRightPane', () => {
     expect(screen.getByTestId('host-canvas-dual-tabs')).toBeTruthy()
     fireEvent.click(screen.getByTestId('host-canvas-tab-mission'))
     expect(onCanvasTabChange).toHaveBeenCalledWith('task:mission-c1')
+  })
+
+  it('委托任务卡片渲染「委托 · 对方 Bot / 节点」徽标，远端最近自动回收展示节点标识', () => {
+    render(
+      <HostControlPanel
+        title="子任务"
+        viewerBotId="bot:scn_infra"
+        tasks={[
+          {
+            chatId: 'rem-dlg-1',
+            title: 'Windows 服务状态排查',
+            engine: 'claude',
+            projectPath: 'C:\\Users\\alice\\.local\\share\\starhive-broker2\\state\\device-workspace',
+            turnState: 'running',
+            deviceId: 'dev-win-1',
+            deviceHostname: 'win-node',
+            isRemote: true,
+            orchestrator: {
+              deviceId: 'dev-win-1',
+              hostId: 'bot:host:dev-win-1',
+              botId: 'bot:host:dev-win-1',
+              botName: 'win-node Host',
+              delegatedFromBotId: 'bot:scn_infra',
+              delegatedFromBotName: '基础设施与多节点',
+              delegatedFromDeviceId: 'dev-root',
+              delegationId: 'dlg_xyz',
+              boundAt: '2026-12-16T06:00:00.000Z',
+            },
+            updatedAt: '2026-12-16T06:05:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        recentAutoArchived={[
+          {
+            chatId: 'rem-arch-1',
+            title: 'Windows 定时巡检',
+            projectPath: 'C:\\Users\\alice\\.local\\share\\starhive-broker2\\state\\device-workspace',
+            archivedAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+            summary: '远端任务 [win-node] 已自动安全归档',
+            deviceId: 'dev-win-1',
+            deviceHostname: 'win-node',
+          },
+        ]}
+        activeCanvasId="overview"
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onInspectArchivedTask={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('host-control-task-delegated-rem-dlg-1')).toHaveTextContent(
+      '委托 · win-node Host / win-node',
+    )
+    fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
+    expect(screen.getByTestId('recent-auto-archived-remote-rem-arch-1')).toHaveTextContent('[win-node]')
   })
 })

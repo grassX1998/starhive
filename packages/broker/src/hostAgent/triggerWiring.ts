@@ -398,6 +398,12 @@ export function createTriggerEngineForManager(input: {
   stateDir?: string
   getBackend: () => HostToolsBackend
   getNodeVersion?: (nodeId?: string) => string | null
+  onRemoteTargetReferenced?: (target: {
+    deviceId: string
+    chatId: string
+    projectPath?: string
+    title?: string
+  }) => void
   publishWakeControlEvent: (event: HostControlEvent) => void
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   now: () => Date
@@ -415,6 +421,9 @@ export function createTriggerEngineForManager(input: {
     executeDirectAction: (action, renderedText, meta) =>
       executeDirectTriggerAction(input.getBackend(), action, renderedText, meta),
     ...(input.getNodeVersion !== undefined ? { getNodeVersion: input.getNodeVersion } : {}),
+    ...(input.onRemoteTargetReferenced !== undefined
+      ? { onRemoteTargetReferenced: input.onRemoteTargetReferenced }
+      : {}),
     ...(input.onChanged !== undefined ? { onChanged: input.onChanged } : {}),
     publishWakeEvent: wake => {
       input.publishWakeControlEvent({

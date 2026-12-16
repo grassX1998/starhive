@@ -73,6 +73,13 @@ export interface TaskTriggerEngineDeps {
   onChanged?: (triggers: TaskTriggerRecord[]) => void
   /** 可选：读取本机或指定远端节点当前运行的 Broker 版本号（供 node_version 触发器 0-Token 检测）。 */
   getNodeVersion?: (nodeId?: string) => string | null
+  /** 可选：当触发器引用远端任务目标时自动登记 RemoteTaskTracker 实时追踪。 */
+  onRemoteTargetReferenced?: (target: {
+    deviceId: string
+    chatId: string
+    projectPath?: string
+    title?: string
+  }) => void
   now?: () => Date
   tickIntervalMs?: number
   reconcileIntervalMs?: number
@@ -136,7 +143,22 @@ function asNum(v: unknown): number | undefined {
 }
 
 function asRec(v: unknown): Record<string, unknown> | undefined {
-  return v !== null && typeof v === 'object' ? (v as Record<string, unknown>) : undefined
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? (v as Record<string, unknown>)
+    : undefined
+}
+
+export function isNotFoundTaskDetailError(error: unknown): boolean {
+  if (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'NOT_FOUND') {
+    return true
+  }
+  const msg = error instanceof Error ? error.message : String(error)
+  return /NOT_FOUND|未找到任务|不存在/.test(msg)
+}
+
+export function formatTaskDetailPollError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 240)
 }
 
 export function extractBaselineFromDetail(
@@ -537,50 +559,64 @@ export function buildUpstreamPrClosedWakeEvent(
   }
 }
 
+export interface TaskDetailFetchResult {
+  detail: Record<string, unknown> | null
+  error?: string
+  notFound?: boolean
+}
+
 export async function normalizeTriggerCondition(
   when: UpsertTaskTriggerInput['when'],
   nowDate: Date,
   deps: {
-    safeGetTaskDetail: (target: TaskTriggerTargetRef) => Promise<Record<string, unknown> | null>
+    fetchTaskDetail: (target: TaskTriggerTargetRef) => Promise<TaskDetailFetchResult>
+    trackRemoteTarget?: (target: TaskTriggerTargetRef, detail: Record<string, unknown> | null) => void
     getNodeVersion?: (nodeId?: string) => string | null
   },
-): Promise<TaskTriggerCondition> {
-  if (when.kind === 'timer') return normalizeTimerCondition(when, nowDate)
+): Promise<{ when: TaskTriggerCondition; baselineWarning?: string }> {
+  if (when.kind === 'timer') return { when: normalizeTimerCondition(when, nowDate) }
   if (when.kind === 'node_version') {
     const baseline = when.baselineVersion ?? deps.getNodeVersion?.(when.nodeId) ?? 'unknown'
-    return taskTriggerConditionSchema.parse({
-      kind: 'node_version',
-      ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}),
-      baselineVersion: baseline,
-      ...(when.expectedMinVersion !== undefined ? { expectedMinVersion: when.expectedMinVersion } : {}),
-    })
+    return {
+      when: taskTriggerConditionSchema.parse({
+        kind: 'node_version',
+        ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}),
+        baselineVersion: baseline,
+        ...(when.expectedMinVersion !== undefined ? { expectedMinVersion: when.expectedMinVersion } : {}),
+      }),
+    }
   }
   const nowIso = nowDate.toISOString()
   if (when.kind === 'task_event') {
-    const detail = await deps.safeGetTaskDetail(when.target)
-    const baseline = detail !== null ? extractBaselineFromDetail(detail, nowIso) : undefined
-    return taskTriggerConditionSchema.parse({
-      kind: 'task_event',
-      target: when.target,
-      on: when.on,
-      ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
-      ...(baseline !== undefined ? { baseline } : {}),
-    })
+    const res = await deps.fetchTaskDetail(when.target)
+    deps.trackRemoteTarget?.(when.target, res.detail)
+    const baseline = res.detail !== null ? extractBaselineFromDetail(res.detail, nowIso) : undefined
+    return {
+      when: taskTriggerConditionSchema.parse({
+        kind: 'task_event', target: when.target, on: when.on,
+        ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
+        ...(baseline !== undefined ? { baseline } : {}),
+      }),
+      ...(res.error !== undefined ? { baselineWarning: `暂未能拉取目标任务基线（${res.error}），已登记追踪并将继续后台轮询。` } : {}),
+    }
   }
   const baselines: Record<string, TaskTriggerBaseline> = {}
+  const errors: string[] = []
   for (const target of when.targets) {
-    const detail = await deps.safeGetTaskDetail(target)
-    if (detail !== null) baselines[taskTriggerTargetKey(target)] = extractBaselineFromDetail(detail, nowIso)
+    const res = await deps.fetchTaskDetail(target)
+    deps.trackRemoteTarget?.(target, res.detail)
+    if (res.detail !== null) baselines[taskTriggerTargetKey(target)] = extractBaselineFromDetail(res.detail, nowIso)
+    else if (res.error !== undefined) errors.push(`${target.chatId}: ${res.error}`)
   }
-  return taskTriggerConditionSchema.parse({
-    kind: 'task_barrier',
-    targets: when.targets,
-    on: when.on,
-    mode: when.mode ?? 'all',
-    ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
-    ...(Object.keys(baselines).length > 0 ? { baselines } : {}),
-    satisfied: {},
-  })
+  return {
+    when: taskTriggerConditionSchema.parse({
+      kind: 'task_barrier', targets: when.targets, on: when.on, mode: when.mode ?? 'all',
+      ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
+      ...(Object.keys(baselines).length > 0 ? { baselines } : {}),
+      satisfied: {},
+    }),
+    ...(errors.length > 0 ? { baselineWarning: `部分目标任务基线暂未就绪（${errors.join('；')}），将继续后台轮询。` } : {}),
+  }
 }
 
 export function buildExpiredSendText(

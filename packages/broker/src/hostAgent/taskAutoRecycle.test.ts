@@ -630,4 +630,24 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     expect(prompt).toContain('交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task')
     expect(prompt).not.toContain('提前收口')
   })
+
+  it('delegated tasks are only auto-recycled by executor bot and remote archived tasks project into recentAutoArchived', () => {
+    const delegatedMeta = makeMeta('t-delegated-1', '/state/device-workspace', {
+      title: 'Windows 节点巡检',
+      orchestrator: {
+        deviceId: 'win-node',
+        hostId: 'bot:host:win-node',
+        botId: 'bot:host:win-node',
+        botName: 'win-node Host',
+        delegatedFromBotId: 'bot:host:dev-root',
+        delegatedFromBotName: 'Root Host',
+        delegationId: 'dlg_1',
+        boundAt: '2026-12-16T00:00:00.000Z',
+      },
+    })
+    // 执行方负责自动回收，委托方不负责自动回收
+    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:host:win-node', botKind: 'host' })).toBe(true)
+    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:host:dev-root', botKind: 'host' })).toBe(false)
+    expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(false)
+  })
 })

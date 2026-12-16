@@ -391,4 +391,34 @@ describe('TaskTriggerCard 与 TaskTriggerList', () => {
     rerender(<TaskTriggerList triggers={[]} nowMs={NOW_MS} />)
     expect(screen.getByTestId('task-trigger-empty')).toHaveTextContent('暂无联动触发器')
   })
+
+  it('远端任务触发器卡片展示远端任务标题与节点名', () => {
+    const onOpenTask = vi.fn()
+    render(
+      <TaskTriggerCard
+        trigger={makeTrigger({
+          id: 'trg-remote-1',
+          when: {
+            kind: 'task_event',
+            target: { deviceId: 'dev-ivo-win', chatId: 'rem-9gd60' },
+            on: ['completed'],
+          },
+        })}
+        taskMeta={{
+          'rem-9gd60': {
+            title: 'Windows 服务巡检',
+            projectName: 'device-workspace',
+            deviceId: 'dev-ivo-win',
+            deviceHostname: 'ivo-win',
+          },
+        }}
+        nowMs={NOW_MS}
+        onOpenTask={onOpenTask}
+      />,
+    )
+    const link = screen.getByTestId('trigger-task-link-rem-9gd60')
+    expect(link).toHaveTextContent('[ivo-win] Windows 服务巡检')
+    fireEvent.click(link)
+    expect(onOpenTask).toHaveBeenCalledWith('rem-9gd60', 'dev-ivo-win')
+  })
 })

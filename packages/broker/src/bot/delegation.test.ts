@@ -681,6 +681,40 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
           { deviceId: 'edge-untrusted', role: 'untrusted' },
         ),
       ).rejects.toThrow(/拒绝伪造或未签发/)
+
+      // 异步委托回调携带 createdTasks 时自动登记委托方 RemoteTaskTracker
+      const issued2 = await bridge.delegateToBot({
+        callerBotId: STARHIVE_BOT_ID,
+        callerBotName: 'Starhive',
+        targetBotId: 'bot:scn_edge',
+        instruction: 'dispatch win task',
+        mode: 'async',
+      })
+      expect(issued2.ok).toBe(true)
+      const cbWithTasks = (await botManager.dispatchBotRpc(
+        STARHIVE_BOT_ID,
+        'delegationCallback',
+        {
+          delegationId: issued2.delegationId,
+          originalCallerBotId: STARHIVE_BOT_ID,
+          targetBotId: 'bot:scn_edge',
+          targetBotName: 'Edge Bot',
+          ok: true,
+          summary: '已派发 Windows 巡检任务',
+          createdTasks: [
+            {
+              chatId: 'remtask_9gd60',
+              projectPath: 'C:\\Users\\alice\\.local\\share\\starhive-broker2\\state\\device-workspace',
+              title: 'Windows 节点巡检',
+              deviceId: 'edge-untrusted',
+            },
+          ],
+        },
+        { deviceId: 'edge-untrusted', role: 'untrusted' },
+      )) as { ok: boolean }
+      expect(cbWithTasks.ok).toBe(true)
+      const tracked = starhiveRt.remote.tracker.list()
+      expect(tracked.some(t => t.deviceId === 'edge-untrusted' && t.chatId === 'remtask_9gd60' && t.title === 'Windows 节点巡检')).toBe(true)
     } finally {
       botManager.dispose()
     }

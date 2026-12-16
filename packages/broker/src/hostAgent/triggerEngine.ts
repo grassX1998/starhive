@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import {
   DEFAULT_TASK_TRIGGER_EXPIRES_HOURS, MAX_PENDING_TASK_TRIGGERS, MAX_TASK_TRIGGER_CHAIN_DEPTH,
   taskTriggerActionSchema, taskTriggerTargetKey,
-  type TaskTriggerCategory, type TaskTriggerEvent, type TaskTriggerRecord,
+  type TaskTriggerBaseline, type TaskTriggerCategory, type TaskTriggerEvent, type TaskTriggerRecord,
   type TaskTriggerSourceSnapshot, type TaskTriggerTargetRef,
 } from '@starhive/protocol'
 
@@ -11,8 +11,9 @@ import { silentLogger, type Logger } from '../log.js'
 import {
   buildDirectActionFailureWakeEvent, buildExpiredSendText, buildSnapshotFromDetail,
   buildUpstreamPrClosedWakeEvent, detectReconciledEvent, detectUpstreamPrClosedUnmerged,
-  formatNodeVersionWakePrefix, hasNodeVersionAdvanced, matchesTriggerTarget,
-  normalizeTriggerCondition, renderDirectActionText, renderTriggerText,
+  formatNodeVersionWakePrefix, formatTaskDetailPollError, hasNodeVersionAdvanced,
+  isNotFoundTaskDetailError, matchesTriggerTarget, normalizeTriggerCondition,
+  renderDirectActionText, renderTriggerText, type TaskDetailFetchResult,
   type TaskTriggerDirectActionMeta, type TaskTriggerDirectActionResult, type TaskTriggerEngineDeps,
   type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext,
   type UpsertTaskTriggerInput,
@@ -38,6 +39,7 @@ export class TaskTriggerEngine {
   private readonly logger: Logger
   private readonly firingIds = new Set<string>()
   private readonly fireTimestamps: number[] = []
+  private readonly detailWarnAt = new Map<string, number>()
   private timer: NodeJS.Timeout | null = null
   private lastReconcileMs = 0
   private tickInFlight = false
@@ -107,8 +109,9 @@ export class TaskTriggerEngine {
       throw new Error(`挂起触发器数量已达上限 (${MAX_PENDING_TASK_TRIGGERS})，请先取消过期规则`)
     }
 
-    const when = await normalizeTriggerCondition(input.when, nowDate, {
-      safeGetTaskDetail: target => this.safeGetTaskDetail(target),
+    const { when, baselineWarning } = await normalizeTriggerCondition(input.when, nowDate, {
+      fetchTaskDetail: target => this.fetchTaskDetail(target),
+      trackRemoteTarget: (target, detail) => this.trackRemoteTargetIfNeeded(target, detail),
       ...(this.deps.getNodeVersion !== undefined ? { getNodeVersion: this.deps.getNodeVersion } : {}),
     })
     const then = taskTriggerActionSchema.parse(input.then)
@@ -145,12 +148,13 @@ export class TaskTriggerEngine {
     })
     this.notifyChanged()
 
-    const warning =
+    const selfLinkWarning =
       when.kind === 'task_event' &&
       then.kind === 'send_to_task' &&
       when.target.chatId === then.target.chatId
         ? '已检测到同一任务自联动（one-shot 仅触发一次，不会形成循环）。'
         : undefined
+    const warning = [selfLinkWarning, baselineWarning].filter(Boolean).join(' ') || undefined
     return { trigger: saved, ...(warning !== undefined ? { warning } : {}) }
   }
 
@@ -341,62 +345,57 @@ export class TaskTriggerEngine {
     let matched = 0
     for (const trigger of this.deps.store.listPending().filter(t => t.status === 'pending')) {
       if (trigger.when.kind === 'task_event') {
-        const detail = await this.safeGetTaskDetail(trigger.when.target)
-        const ev =
-          detail !== null ? detectReconciledEvent(trigger.when.on, detail, trigger.when.baseline) : null
-        if (ev !== null) {
-          matched += await this.onTaskSignal({
-            ...(trigger.when.target.deviceId !== undefined ? { deviceId: trigger.when.target.deviceId } : {}),
-            chatId: trigger.when.target.chatId,
-            event: ev,
-          })
-        } else if (detail !== null) {
-          const closedReason = detectUpstreamPrClosedUnmerged(
-            trigger.when.on,
-            detail,
-            trigger.when.baseline,
-          )
-          if (closedReason !== null) {
-            this.terminateForUpstreamPrClosed(trigger, closedReason, trigger.when.target)
-          }
-        }
+        const res = await this.fetchTaskDetail(trigger.when.target)
+        const out = await this.handleReconcileTarget(trigger, trigger.when.target, trigger.when.on, trigger.when.baseline, res, true)
+        matched += out.matched
       } else if (trigger.when.kind === 'task_barrier') {
         for (const target of trigger.when.targets) {
           const key = taskTriggerTargetKey(target)
           if (trigger.when.satisfied[key] !== undefined) continue
-          const detail = await this.safeGetTaskDetail(target)
-          const ev =
-            detail !== null
-              ? detectReconciledEvent(trigger.when.on, detail, trigger.when.baselines?.[key])
-              : null
-          if (ev !== null) {
-            matched += await this.onTaskSignal({
-              ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
-              chatId: target.chatId,
-              event: ev,
-            })
-          } else if (detail !== null && trigger.when.mode === 'all') {
-            const closedReason = detectUpstreamPrClosedUnmerged(
-              trigger.when.on,
-              detail,
-              trigger.when.baselines?.[key],
-            )
-            if (closedReason !== null) {
-              this.terminateForUpstreamPrClosed(trigger, closedReason, target)
-              break
-            }
-          }
+          const res = await this.fetchTaskDetail(target)
+          const out = await this.handleReconcileTarget(trigger, target, trigger.when.on, trigger.when.baselines?.[key], res, trigger.when.mode === 'all')
+          matched += out.matched
+          if (out.terminated) break
         }
       }
     }
     return matched
   }
 
-  private terminateForUpstreamPrClosed(
-    trigger: TaskTriggerRecord,
-    reason: string,
-    target: TaskTriggerTargetRef,
-  ): void {
+  private async handleReconcileTarget(
+    trigger: TaskTriggerRecord, target: TaskTriggerTargetRef, onEvents: readonly TaskTriggerEvent[],
+    baseline: TaskTriggerBaseline | undefined, res: TaskDetailFetchResult, terminateOnPrClosed: boolean,
+  ): Promise<{ matched: number; terminated: boolean }> {
+    if (res.detail !== null) {
+      if (trigger.lastError !== undefined) {
+        this.deps.store.update(trigger.id, prev => { const { lastError: _, ...rest } = prev; return { ...rest, updatedAt: this.now().toISOString() } })
+      }
+      const ev = detectReconciledEvent(onEvents, res.detail, baseline)
+      if (ev !== null) {
+        const matched = await this.onTaskSignal({ ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, event: ev })
+        return { matched, terminated: false }
+      }
+      if (terminateOnPrClosed) {
+        const closedReason = detectUpstreamPrClosedUnmerged(onEvents, res.detail, baseline)
+        if (closedReason !== null) {
+          this.terminateForUpstreamPrClosed(trigger, closedReason, target)
+          return { matched: 0, terminated: true }
+        }
+      }
+      return { matched: 0, terminated: false }
+    }
+    if (res.notFound === true && onEvents.includes('archived')) {
+      const matched = await this.onTaskSignal({ ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, event: 'archived' })
+      return { matched, terminated: false }
+    }
+    if (res.error !== undefined && trigger.lastError !== res.error) {
+      this.deps.store.update(trigger.id, prev => ({ ...prev, lastError: res.error!, updatedAt: this.now().toISOString() }))
+      this.notifyChanged()
+    }
+    return { matched: 0, terminated: false }
+  }
+
+  private terminateForUpstreamPrClosed(trigger: TaskTriggerRecord, reason: string, target: TaskTriggerTargetRef): void {
     const nowIso = this.now().toISOString()
     let transitioned = false
     const updated = this.deps.store.update(trigger.id, prev => {
@@ -408,6 +407,13 @@ export class TaskTriggerEngine {
     this.recordRun(updated, 'cancelled', reason, nowIso, target.chatId)
     this.notifyChanged()
     this.deps.publishWakeEvent(buildUpstreamPrClosedWakeEvent(updated, reason, target))
+  }
+
+  private trackRemoteTargetIfNeeded(target: TaskTriggerTargetRef, detail: Record<string, unknown> | null): void {
+    if (target.deviceId === undefined || this.deps.onRemoteTargetReferenced === undefined) return
+    const projectPath = typeof detail?.projectPath === 'string' && detail.projectPath.length > 0 ? detail.projectPath : undefined
+    const title = typeof detail?.title === 'string' && detail.title.length > 0 ? detail.title : undefined
+    this.deps.onRemoteTargetReferenced({ deviceId: target.deviceId, chatId: target.chatId, ...(projectPath !== undefined ? { projectPath } : {}), ...(title !== undefined ? { title } : {}) })
   }
 
   private async handleEventMatch(
@@ -612,11 +618,23 @@ export class TaskTriggerEngine {
     return true
   }
 
-  private async safeGetTaskDetail(target: TaskTriggerTargetRef): Promise<Record<string, unknown> | null> {
+  private async fetchTaskDetail(
+    target: TaskTriggerTargetRef,
+  ): Promise<{ detail: Record<string, unknown> | null; error?: string; notFound?: boolean }> {
     try {
-      return await this.deps.getTaskDetail(target.chatId, target.deviceId)
-    } catch {
-      return null
+      const detail = await this.deps.getTaskDetail(target.chatId, target.deviceId)
+      this.detailWarnAt.delete(taskTriggerTargetKey(target))
+      return { detail }
+    } catch (error) {
+      const key = taskTriggerTargetKey(target)
+      const nowMs = this.now().getTime()
+      const lastWarn = this.detailWarnAt.get(key) ?? 0
+      const msg = formatTaskDetailPollError(error)
+      if (nowMs - lastWarn >= 300_000) {
+        this.detailWarnAt.set(key, nowMs)
+        this.logger.warn(`taskTrigger getTaskDetail failed (${key}): ${msg}`)
+      }
+      return { detail: null, error: msg, notFound: isNotFoundTaskDetailError(error) }
     }
   }
 
@@ -624,13 +642,8 @@ export class TaskTriggerEngine {
     target: TaskTriggerTargetRef,
     event: TaskTriggerEvent,
   ): Promise<TaskTriggerSourceSnapshot> {
-    const detail = await this.safeGetTaskDetail(target)
+    const { detail } = await this.fetchTaskDetail(target)
     if (detail !== null) return buildSnapshotFromDetail(target, event, detail)
-    return {
-      ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
-      chatId: target.chatId,
-      title: target.chatId,
-      event,
-    }
+    return { ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}), chatId: target.chatId, title: target.chatId, event }
   }
 }

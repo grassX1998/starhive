@@ -20,6 +20,33 @@ import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
+import type { DelegatedCreatedTask, DelegatedTurnContext } from './types.js'
+
+/** 将委托回传的新建远端任务登记到发起方 RemoteTaskTracker。 */
+export function trackDelegatedCreatedTasks(
+  remote: HostRemoteCoordinator | undefined,
+  selfDeviceId: string,
+  fallbackDeviceId: string,
+  tasks: readonly DelegatedCreatedTask[] | undefined,
+): number {
+  if (remote === undefined || tasks === undefined || tasks.length === 0) return 0
+  let count = 0
+  for (const task of tasks) {
+    const deviceId = task.deviceId ?? fallbackDeviceId
+    if (!deviceId || deviceId === selfDeviceId) continue
+    remote.tracker.track({
+      deviceId,
+      ...(task.deviceHostname !== undefined ? { deviceHostname: task.deviceHostname } : {}),
+      chatId: task.chatId,
+      projectPath: task.projectPath || '/',
+      title: task.title || task.chatId,
+      ...(task.engine !== undefined ? { engine: task.engine } : {}),
+      relation: 'watched',
+    })
+    count += 1
+  }
+  return count
+}
 
 export function buildDeviceToolsBackend(
   deps: {
@@ -64,6 +91,8 @@ export function buildDeviceToolsBackend(
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
     onTaskArchived?: (chatId: string) => void
     onTaskSent?: (chatId: string) => void
+    delegationContext?: DelegatedTurnContext
+    onTaskCreated?: (task: DelegatedCreatedTask) => void
   },
 ): HostToolsBackend {
   return createHostToolsBackend({
@@ -98,6 +127,8 @@ export function buildDeviceToolsBackend(
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),
+    ...(hooks?.delegationContext !== undefined ? { delegationContext: hooks.delegationContext } : {}),
+    ...(hooks?.onTaskCreated !== undefined ? { onTaskCreated: hooks.onTaskCreated } : {}),
     ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     ...(deps.getBotCollaboration !== undefined
       ? { getBotCollaboration: deps.getBotCollaboration }

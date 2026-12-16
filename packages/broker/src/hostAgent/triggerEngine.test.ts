@@ -720,4 +720,52 @@ describe('TaskTriggerEngine', () => {
     await engine.tick()
     expect(snapshots.at(-1)?.find(x => x.id === t4.id)?.status).toBe('failed')
   })
+
+  it('auto-tracks remote targets on upsert, records poll errors instead of swallowing them, and fires archived on NOT_FOUND', async () => {
+    const store = makeStore()
+    let nowMs = Date.parse('2026-12-16T08:00:00.000Z')
+    const tracked: Array<{ deviceId: string; chatId: string; projectPath?: string; title?: string }> = []
+    const warnings: string[] = []
+    const wakes: Array<{ triggerId: string; summary: string }> = []
+    let detailMode: 'unauthorized' | 'not_found' = 'unauthorized'
+
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      logger: { debug: () => undefined, info: () => undefined, warn: msg => { warnings.push(msg) }, error: () => undefined },
+      onRemoteTargetReferenced: target => { tracked.push(target) },
+      getTaskDetail: async () => {
+        if (detailMode === 'unauthorized') throw new Error('UNAUTHORIZED: 路径不在白名单')
+        const err = new Error('NOT_FOUND: 目标节点未找到任务') as Error & { code: string }
+        err.code = 'NOT_FOUND'
+        throw err
+      },
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: ev => { wakes.push({ triggerId: ev.triggerId, summary: ev.summary }) },
+    })
+
+    const { trigger, warning } = await engine.upsertTrigger(
+      {
+        name: '监听远端任务',
+        when: { kind: 'task_event', target: { deviceId: 'ivo-win', chatId: 'rem-9gd60' }, on: ['completed', 'archived'] },
+        then: { kind: 'wake_bot', severity: 'medium', instruction: '汇报结果', includeSourceContext: false },
+      },
+      { origin: 'user' },
+    )
+    expect(tracked).toEqual([{ deviceId: 'ivo-win', chatId: 'rem-9gd60' }])
+    expect(warning).toContain('UNAUTHORIZED')
+    expect(warnings.some(w => w.includes('rem-9gd60'))).toBe(true)
+
+    // 轮询失败写 lastError 而非静默吞错
+    await engine.reconcilePendingEventTriggers()
+    expect(store.get(trigger.id)?.lastError).toContain('UNAUTHORIZED')
+    expect(store.get(trigger.id)?.status).toBe('pending')
+
+    // 远端任务被归档（NOT_FOUND）时触发 archived 事件
+    detailMode = 'not_found'
+    nowMs += 60_000
+    await engine.reconcilePendingEventTriggers()
+    expect(store.get(trigger.id)?.status).toBe('fired')
+    expect(wakes).toHaveLength(1)
+  })
 })

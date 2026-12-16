@@ -1,4 +1,6 @@
 import {
+  areProjectPathsEqual,
+  isDelegatedTaskForBot,
   isTaskOwnedByBot,
   type BotTaskOwnershipFilter,
   type BrokerEvtBody,
@@ -130,15 +132,13 @@ export function buildRecentAutoArchivedTasks(input: {
     const projectPath = d.projectPath ?? (meta !== undefined ? taskProjectOf(meta) : '')
     if (projectPath === '') continue
     const normProj = normalizeProjectPath(projectPath)
-    if (projectPathFilter !== undefined && normProj !== projectPathFilter) continue
-    const title = safeSliceChars(meta?.title ?? d.refId, 200)
+    if (projectPathFilter !== undefined && !areProjectPathsEqual(normProj, projectPathFilter)) continue
+    const title = safeSliceChars(d.taskTitle ?? meta?.title ?? d.refId, 200)
     items.push({
-      chatId: d.refId,
-      title,
-      projectPath: normProj,
-      archivedAt: d.at,
-      summary: safeSliceChars(d.line, 400),
+      chatId: d.refId, title, projectPath: normProj, archivedAt: d.at, summary: safeSliceChars(d.line, 400),
       ...(meta?.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+      ...(d.deviceId !== undefined ? { deviceId: d.deviceId } : {}),
+      ...(d.deviceHostname !== undefined ? { deviceHostname: d.deviceHostname } : {}),
     })
   }
   items.sort((a, b) => b.archivedAt.localeCompare(a.archivedAt))
@@ -156,6 +156,8 @@ export function matchesAutoRecycleOwner(
   filter: BotTaskOwnershipFilter | undefined,
 ): boolean {
   if (filter === undefined) return true
+  // 委托任务仅由执行方负责自动回收，委托方不重复回收
+  if (isDelegatedTaskForBot(meta.orchestrator, filter.botId)) return false
   if (filter.botKind === 'starhive' || filter.botKind === 'scenario') {
     return meta.orchestrator?.botId?.trim() === filter.botId
   }
