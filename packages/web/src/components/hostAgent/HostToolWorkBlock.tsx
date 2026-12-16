@@ -89,6 +89,15 @@ export function describeHostTool(tool: NormalizedHostTool): ToolPresentation {
         summary: chatId ? `向任务 ${chatId} 发送补充指令` : '向子任务发送指令',
         ...(chatId ? { taskChatId: chatId } : {}),
       }
+    case 'promote_task_workspace': {
+      const mode = pickStr(input, 'targetMode')
+      const targetLabel = mode === 'copy' ? '隔离副本' : '隔离 Worktree'
+      return {
+        category: '晋升',
+        summary: chatId ? `晋升任务 ${chatId} 至${targetLabel}` : `晋升任务至${targetLabel}`,
+        ...(chatId ? { taskChatId: chatId } : {}),
+      }
+    }
     case 'stop_task':
       return {
         category: '控制',

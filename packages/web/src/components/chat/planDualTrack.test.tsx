@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { UiConnection } from '../../conn/UiConnection'
 import { foldChatStreamEvents } from '../../state/chatStore'
 import { HostCanvasMissionPreview } from '../hostAgent/HostCanvasMissionPreview'
+import { describeHostTool } from '../hostAgent/HostToolWorkBlock'
 import { MessageList } from './MessageList'
 import { MissionBoard } from './MissionBoard'
 import { PlanCard } from './PlanCard'
@@ -192,8 +193,77 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
       expect(setTaskIntent).toHaveBeenCalledWith('dev-1', {
         chatId: 'plan00000001',
         taskIntent: 'execute',
+        allowInplaceExecute: true,
       }),
     )
+  })
+
+  it('shows workspace promotion controls (default fetchRemote=true) for explore tasks without propose_mission, and labels promote_task_workspace tool', async () => {
+    const promoteTaskWorkspace = vi.fn(
+      async (): Promise<TaskPromoteWorkspaceResponse> => ({
+        promoted: true,
+        chatId: 'expl00000001',
+        worktree: {
+          path: '/worktrees/starhive/task-expl',
+          branch: 'task/expl',
+          baseBranch: 'master',
+        },
+        workspace: {
+          mode: 'worktree',
+          rootPath: '/worktrees/starhive/task-expl',
+          vcsKind: 'git-remote',
+        },
+        taskIntent: 'execute',
+        deliveryMode: 'pr',
+        effectiveDeliveryMode: 'autopilot',
+      }),
+    )
+    const conn = { promoteTaskWorkspace } as unknown as UiConnection
+    const onWorkspacePromoted = vi.fn()
+
+    render(
+      <TaskContextBar
+        connection={conn}
+        connectionOpen
+        deviceOnline
+        deviceId="dev-1"
+        chat={makePlanChat({ chatId: 'expl00000001', title: '源码调研', taskIntent: 'explore' })}
+        onProposeMission={vi.fn()}
+        onWorkspacePromoted={onWorkspacePromoted}
+        onRequestArchive={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('plan-promote-worktree-btn')).toHaveTextContent('晋升 Worktree 自执行')
+    expect(screen.queryByTestId('plan-propose-mission-btn')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('plan-promote-options-btn'))
+    const fetchChk = screen.getByTestId('promote-opt-fetch-remote') as HTMLInputElement
+    expect(fetchChk.checked).toBe(true)
+
+    fireEvent.click(screen.getByTestId('promote-opt-submit-btn'))
+    await waitFor(() =>
+      expect(promoteTaskWorkspace).toHaveBeenCalledWith('dev-1', {
+        chatId: 'expl00000001',
+        targetMode: 'worktree',
+        fetchRemote: true,
+      }),
+    )
+    expect(onWorkspacePromoted).toHaveBeenCalledTimes(1)
+
+    expect(
+      describeHostTool({
+        callId: 'c1',
+        name: 'promote_task_workspace',
+        inputJson: JSON.stringify({ chatId: 'expl00000001', targetMode: 'worktree' }),
+        status: 'succeeded',
+      }),
+    ).toEqual({
+      category: '晋升',
+      summary: '晋升任务 expl00000001 至隔离 Worktree',
+      taskChatId: 'expl00000001',
+    })
   })
 
   it('opens dirty-workspace choice modal when inplace writable repo has uncommitted changes and dispatches none vs patch', async () => {

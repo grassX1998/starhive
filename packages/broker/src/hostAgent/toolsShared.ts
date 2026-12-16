@@ -13,6 +13,8 @@ import type {
   TaskDeliveryOverride,
   TaskIntent,
   TaskLocalMergeStrategy,
+  TaskPromoteTargetMode,
+  TaskPromoteUncommittedStrategy,
   TaskRecyclePolicy,
   TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
@@ -32,6 +34,7 @@ import type {
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
 import type { HostResumeTaskDeliveryResult } from './taskBridgeHelpers.js'
+import type { HostPromoteTaskWorkspaceResult } from './taskPromoteBridge.js'
 import type {
   UpsertTaskTriggerContext,
   UpsertTaskTriggerInput,
@@ -179,6 +182,20 @@ export interface HostToolsBackend {
     authorizeMissionStart?: boolean
     origin?: 'user' | 'event'
   }): Promise<{ ok: boolean }>
+  promoteTaskWorkspace?(input: {
+    deviceId?: string
+    chatId: string
+    scope: HostAgentScope
+    targetMode?: TaskPromoteTargetMode
+    baseRef?: string
+    branch?: string
+    fetchRemote?: boolean
+    deliveryOverride?: TaskDeliveryOverride
+    carryUncommitted?: TaskPromoteUncommittedStrategy | 'drop'
+    handoffNotes?: string
+    message?: string
+    origin?: 'user' | 'event'
+  }): Promise<HostPromoteTaskWorkspaceResult>
   stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>
   archiveTask(
     chatId: string,

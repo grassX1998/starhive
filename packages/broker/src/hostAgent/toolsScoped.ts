@@ -254,7 +254,7 @@ export function buildScopedControlTools(
             type: 'string',
             enum: [...TASK_INTENTS],
             description:
-              '可选：免重启热切换任务意图阶段（如 plan → execute，Broker 自动重算生效交付策略并注入切换提示）',
+              '可选：免重启热切换任务意图阶段（如 explore → plan；注意 Git inplace 任务转为 execute 须调用 promote_task_workspace 晋升至隔离 Worktree，禁止直接用 send_to_task 切 execute）',
           },
           notifyOn: {
             type: 'string',
@@ -305,6 +305,63 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res) }
       },
     },
+    ...(backend.promoteTaskWorkspace !== undefined
+      ? ([
+          {
+            name: 'promote_task_workspace',
+            description:
+              '将 inplace 只读 explore/plan 任务原地晋升至隔离 Worktree（Git）或隔离副本（非 Git）并切入 execute 交付闭环；单 PR 落地优先复用原任务卡片，严禁无故归档重开。',
+            inputSchema: {
+              type: 'object',
+              required: ['chatId'],
+              properties: {
+                deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+                chatId: { type: 'string', description: '待晋升的 explore / plan 任务 ID' },
+                targetMode: { type: 'string', enum: ['worktree', 'copy'], description: '目标隔离模式（缺省按项目 VCS 自动推导）' },
+                baseRef: { type: 'string', description: '基准分支/Ref（留空取项目默认分支）' },
+                branch: { type: 'string', description: '新分支名（留空自动生成 task/<id>）' },
+                fetchRemote: { type: 'boolean', description: 'Git 远端仓是否先 fetch 最新提交（默认 true）' },
+                deliveryOverride: DELIVERY_OVERRIDE_SCHEMA,
+                carryUncommitted: { type: 'string', enum: ['drop', 'patch', 'none'], description: '遇脏主目录阻断后的处理策略：patch 迁移改动 / drop(none) 基于干净 HEAD 新建' },
+                handoffNotes: { type: 'string', description: '已拍板方案与关键约束（将置顶写入新工作区交接包）' },
+                message: { type: 'string', description: '晋升后立即下发给新工作区 Agent 的补充指令' },
+              },
+              additionalProperties: false,
+            },
+            resultKind: 'mutation',
+            allowInEventTurn: false,
+            execute: async (input, ctx) => {
+              const deviceId = asString(input.deviceId)
+              const denied = denyRemoteWrite(deviceId)
+              if (denied !== null) return denied
+              const chatId = asString(input.chatId)
+              if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
+              const targetMode = input.targetMode === 'worktree' || input.targetMode === 'copy' ? input.targetMode : undefined
+              const carryUncommitted =
+                input.carryUncommitted === 'patch' || input.carryUncommitted === 'drop' || input.carryUncommitted === 'none'
+                  ? input.carryUncommitted
+                  : undefined
+              const deliveryParsed = parseDeliveryOverride(input.deliveryOverride)
+              if (!deliveryParsed.ok) return { text: deliveryParsed.error, isError: true }
+              const res = await backend.promoteTaskWorkspace!({
+                ...(deviceId !== undefined ? { deviceId } : {}),
+                chatId,
+                scope,
+                ...(targetMode !== undefined ? { targetMode } : {}),
+                ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
+                ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
+                ...(typeof input.fetchRemote === 'boolean' ? { fetchRemote: input.fetchRemote } : {}),
+                ...(deliveryParsed.value !== undefined ? { deliveryOverride: deliveryParsed.value } : {}),
+                ...(carryUncommitted !== undefined ? { carryUncommitted } : {}),
+                ...(asString(input.handoffNotes) !== undefined ? { handoffNotes: asString(input.handoffNotes) } : {}),
+                ...(asString(input.message) !== undefined ? { message: asString(input.message) } : {}),
+                origin: ctx.origin,
+              })
+              return { text: JSON.stringify(res, null, 2) }
+            },
+          },
+        ] satisfies HostToolDefinition[])
+      : []),
     {
       name: 'stop_task',
       description: '中断运行中的任务。',

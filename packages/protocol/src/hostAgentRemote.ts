@@ -1,11 +1,23 @@
 import { z } from 'zod'
 
 import { filePathSchema, nonEmptyStringSchema } from './common.js'
+import { MAX_CHAT_TEXT_CHARS } from './constants.js'
 import { engineNameSchema } from './engines.js'
 import { taskConfirmationCategorySchema } from './hostAgentConfirmations.js'
 import { hostAgentIdSchema, hostAgentStateBoardSchema } from './hostAgentCore.js'
 import { taskDeliveryOverrideSchema, taskTriggerOriginSchema } from './scmStatus.js'
-import { taskIntentSchema, taskRecyclePolicySchema } from './taskWorkspacePrimitives.js'
+import {
+  taskCreateWorktreeSchema,
+  taskPromoteTargetModeSchema,
+  taskPromoteUncommittedStrategySchema,
+  taskPromoteWorkspaceBlockedDirtySchema,
+} from './task.js'
+import {
+  chatTaskWorkspaceSchema,
+  taskDeliveryModeSchema,
+  taskIntentSchema,
+  taskRecyclePolicySchema,
+} from './taskWorkspacePrimitives.js'
 
 /**
  * Host Agent 跨设备 Broker-to-Broker 控制面 RPC 协议定义（hostAgent.remote.v1）。
@@ -95,10 +107,56 @@ export const hostAgentRemoteTaskSendBodySchema = z
     text: nonEmptyStringSchema.max(32_000),
     delivery: z.enum(['queue', 'steer', 'interrupt']).optional(),
     taskIntent: taskIntentSchema.optional(),
+    notifyOn: z.enum(['terminal', 'every_turn', 'silent']).optional(),
+    origin: z.enum(['user', 'event']).optional(),
     projectPath: filePathSchema.optional(),
     callerBotId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
+
+export const hostAgentRemoteTaskPromoteBodySchema = z
+  .object({
+    chatId: nonEmptyStringSchema.max(64),
+    targetMode: taskPromoteTargetModeSchema.optional(),
+    baseRef: nonEmptyStringSchema.max(200).optional(),
+    branch: nonEmptyStringSchema.max(200).optional(),
+    fetchRemote: z.boolean().optional(),
+    deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    carryUncommitted: taskPromoteUncommittedStrategySchema.optional(),
+    handoffNotes: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    message: z.string().max(MAX_CHAT_TEXT_CHARS).optional(),
+    origin: z.enum(['user', 'event']).optional(),
+    projectPath: filePathSchema.optional(),
+    callerBotId: nonEmptyStringSchema.max(128).optional(),
+  })
+  .strict()
+
+export const hostAgentRemoteTaskPromoteResponseSchema = z.discriminatedUnion('promoted', [
+  z
+    .object({
+      ok: z.literal(true),
+      promoted: z.literal(true),
+      chatId: nonEmptyStringSchema.max(64),
+      worktree: taskCreateWorktreeSchema.optional(),
+      workspace: chatTaskWorkspaceSchema,
+      taskIntent: taskIntentSchema,
+      deliveryMode: taskDeliveryModeSchema,
+      effectiveDeliveryMode: z.enum(['autopilot', 'prompt', 'manual', 'none']),
+      carriedUncommitted: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      ok: z.literal(true),
+      promoted: z.literal(false),
+      chatId: nonEmptyStringSchema.max(64),
+      blocked: taskPromoteWorkspaceBlockedDirtySchema,
+    })
+    .strict(),
+])
+export type HostAgentRemoteTaskPromoteResponse = z.infer<
+  typeof hostAgentRemoteTaskPromoteResponseSchema
+>
 
 export const hostAgentRemoteTaskOkResponseSchema = z
   .object({
@@ -219,6 +277,7 @@ export const HOST_AGENT_REMOTE_READ_OPS = [
 export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.taskCreate',
   'hostAgent.remote.taskSend',
+  'hostAgent.remote.taskPromote',
   'hostAgent.remote.taskStop',
   'hostAgent.remote.taskArchive',
   'hostAgent.remote.taskAnswer',

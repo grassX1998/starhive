@@ -1,22 +1,13 @@
 import {
-  isWindowsPath,
-  normalizeCrossPlatformPath,
-  projectDisplayName,
-  type BrokerFeature,
-  type BrokerReqBody,
-  type BrokerReqOp,
-  type BrokerResBody,
-  type DeviceSummary,
-  type EngineName,
-  type HostAgentDeviceOverview,
-  type HostAgentRemoteBoardResponse,
-  type HostAgentRemoteDelegateResponse,
-  type HostAgentRemoteTaskConfirmationResponse,
-  type HostAgentRemoteTaskCreateResponse,
-  type HostAgentRemoteTaskOkResponse,
-  type HostAgentRemoteTaskResumeDeliveryResponse,
-  type HostAgentStateBoard,
-  type TaskConfirmationCategory,
+  isWindowsPath, normalizeCrossPlatformPath, projectDisplayName,
+  type BrokerFeature, type BrokerReqBody, type BrokerReqOp, type BrokerResBody,
+  type DeviceSummary, type EngineName, type HostAgentDeviceOverview,
+  type HostAgentRemoteBoardResponse, type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
+  type HostAgentRemoteTaskOkResponse, type HostAgentRemoteTaskPromoteResponse,
+  type HostAgentRemoteTaskResumeDeliveryResponse, type HostAgentStateBoard,
+  type TaskConfirmationCategory, type TaskDeliveryOverride, type TaskIntent,
+  type TaskPromoteTargetMode, type TaskPromoteUncommittedStrategy,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
@@ -536,15 +527,27 @@ export class HostRemoteCluster {
   async sendToRemoteTask(
     deviceId: string,
     input: {
-      chatId: string
-      text: string
-      delivery?: 'queue' | 'steer' | 'interrupt'
-      taskIntent?: import('@starhive/protocol').TaskIntent
+      chatId: string; text: string; delivery?: 'queue' | 'steer' | 'interrupt'
+      taskIntent?: TaskIntent; notifyOn?: 'terminal' | 'every_turn' | 'silent'; origin?: 'user' | 'event'
     },
   ): Promise<HostAgentRemoteTaskOkResponse> {
     this.assertSelfCanWriteRemote()
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     return pool.request(deviceId, 'hostAgent.remote.taskSend', input, WRITE_RPC_TIMEOUT_MS)
+  }
+
+  async promoteRemoteTask(
+    deviceId: string,
+    input: {
+      chatId: string; targetMode?: TaskPromoteTargetMode; baseRef?: string; branch?: string
+      fetchRemote?: boolean; deliveryOverride?: TaskDeliveryOverride; carryUncommitted?: TaskPromoteUncommittedStrategy
+      handoffNotes?: string; message?: string; origin?: 'user' | 'event'; callerBotId?: string
+    },
+  ): Promise<HostAgentRemoteTaskPromoteResponse> {
+    this.assertSelfCanWriteRemote()
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
+    this.invalidatePeerCache(deviceId)
+    return pool.request(deviceId, 'hostAgent.remote.taskPromote', input, CREATE_RPC_TIMEOUT_MS)
   }
 
   async stopRemoteTask(deviceId: string, chatId: string): Promise<HostAgentRemoteTaskOkResponse> {

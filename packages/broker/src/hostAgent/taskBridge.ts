@@ -8,10 +8,9 @@ import {
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, readChatMeta, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
+import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
-import { issueMissionStartAuthToken } from '../mission/ownerPlanBinding.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
@@ -30,6 +29,13 @@ import {
   isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
   type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
+import {
+  promoteTaskWorkspaceImpl,
+  sendToTaskImpl,
+  type HostPromoteTaskWorkspaceInput,
+  type HostPromoteTaskWorkspaceResult,
+  type HostSendToTaskInput,
+} from './taskPromoteBridge.js'
 import { reopenTaskImpl, type HostReopenTaskInput, type HostReopenTaskResult } from './taskReopenBridge.js'
 
 export { normalizeApprovalDecision }
@@ -464,47 +470,34 @@ export class HostTaskBridge {
     return res
   }
 
-  async sendToTask(input: {
-    chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'
-    taskIntent?: TaskIntent; notifyOn?: TaskNotifyPolicy; authorizeMissionStart?: boolean; origin?: 'user' | 'event'; issuedByBotId?: string
-  }): Promise<{ ok: boolean }> {
-    const chat = this.deps.getChat()
-    if (chat === null) throw new Error('ChatManager 未初始化')
-    const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
-    if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
-      throw new Error(`任务不存在或越界：${input.chatId}`)
-    }
-    if (input.authorizeMissionStart === true) {
-      if (input.origin !== 'user') throw new Error('权限拒绝：authorizeMissionStart 仅允许在 user Turn 签发')
-      await issueMissionStartAuthToken({ brokerRoot: this.deps.brokerRoot, planChatId: input.chatId, now: this.now, ...(input.issuedByBotId !== undefined ? { issuedByBotId: input.issuedByBotId } : {}) })
-    }
-    if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, input.chatId, input.notifyOn)
-    if (input.taskIntent !== undefined && meta.kind === 'task') {
-      await chat.dispatch('task.setIntent', {
-        chatId: input.chatId,
-        taskIntent: input.taskIntent,
-        message: input.text,
-        ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
-        humanConfirmed: false,
-        clientProto: 3,
-      })
-      this.invalidateStateBoardCache()
-      return { ok: true }
-    }
-    if (input.delivery === 'interrupt') {
-      await chat.dispatch('chat.interrupt', { chatId: input.chatId }).catch(() => undefined)
-    }
-    await chat.dispatch('chat.send', {
-      chatId: input.chatId,
-      clientMessageId: `host-send-${randomUUID().slice(0, 12)}`,
-      input: { kind: 'prompt', text: input.text },
-      ...(input.delivery === 'steer' || input.delivery === 'queue'
-        ? { delivery: input.delivery }
-        : {}),
-      clientProto: 3,
-    })
-    this.invalidateStateBoardCache()
-    return { ok: true }
+  promoteTaskWorkspace(input: HostPromoteTaskWorkspaceInput): Promise<HostPromoteTaskWorkspaceResult> {
+    return promoteTaskWorkspaceImpl(
+      {
+        brokerRoot: this.deps.brokerRoot,
+        deviceWorkspacePath: this.deviceWorkspacePath,
+        listManagedProjects: this.deps.listManagedProjects,
+        getChat: this.deps.getChat,
+        ...(this.deps.getGit !== undefined ? { getGit: this.deps.getGit } : {}),
+        invalidateStateBoardCache: () => this.invalidateStateBoardCache(),
+        now: this.now,
+      },
+      input,
+    )
+  }
+
+  sendToTask(input: HostSendToTaskInput): Promise<{ ok: boolean }> {
+    return sendToTaskImpl(
+      {
+        brokerRoot: this.deps.brokerRoot,
+        deviceWorkspacePath: this.deviceWorkspacePath,
+        listManagedProjects: this.deps.listManagedProjects,
+        getChat: this.deps.getChat,
+        ...(this.deps.getGit !== undefined ? { getGit: this.deps.getGit } : {}),
+        invalidateStateBoardCache: () => this.invalidateStateBoardCache(),
+        now: this.now,
+      },
+      input,
+    )
   }
 
   async stopTask(chatId: string, scope: HostAgentScope): Promise<{ ok: boolean }> {

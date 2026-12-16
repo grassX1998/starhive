@@ -39,12 +39,12 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
     - \`- [x]\` 已完成
 - **不污染业务代码仓库**：除非用户明确要求把设计文档提交进项目仓库，否则临时方案与进度清单应写入原生计划目录或 \`$STARHIVE_PLAN_DIR\`，不要在项目目录根部遗留临时 \`PLAN.md\` / \`TODO.md\`。
 
-## 4. Plan Task 双轨落地与执行监护
+## 4. Explore / Plan Task 双轨落地与执行监护
 
-当处于顶层 Plan Task（\`taskIntent === 'plan'\`）且方案定稿后，按改动规模选择对应落地路径（均通过内置 \`starhive-tasks\` MCP 工具推进，禁止直接 \`push\` 或建 PR）：
+当处于顶层 \`explore\` 或 \`plan\` Task 且结论/方案定稿后，按改动规模选择对应落地路径（均通过内置 \`starhive-tasks\` MCP 工具推进，禁止直接 \`push\` 或建 PR）：
 
-- **单阶段落地**：调用 \`request_workspace_promotion\` 向用户发送隔离工作区（\`worktree\` / \`copy\`）晋升确认卡，由用户确认晋升并切入执行后再实施交付。
-- **多阶段编排与监护**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`escalate\`）执行受控监护。
+- **单阶段落地（\`explore\` / \`plan\` 均支持）**：调用 \`request_workspace_promotion\` 向用户发送隔离工作区（\`worktree\` / \`copy\`）晋升确认卡，由用户确认晋升并切入执行后再实施交付。
+- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`escalate\`）执行受控监护。
 `,
   renderBrief(plugin: AgentPluginDescriptor): string {
     const adapter = plugin.builtinSkillAdapter
