@@ -14,6 +14,7 @@ import {
   parseSendMessageTool,
   sendMessageBadgeLabel,
 } from '../components/chat/sendMessageTool'
+import { MarkdownView } from '../components/chat/MarkdownView'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import type { UiConnection } from '../conn/UiConnection'
 import { DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
@@ -50,7 +51,9 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
   const [busy, setBusy] = useState(false)
   const [sheet, setSheet] = useState<'none' | 'plan' | 'diff' | 'more'>('none')
   const [keyboardOffset, setKeyboardOffset] = useState(0)
+  const [showScrollBottom, setShowScrollBottom] = useState(false)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const pinnedToBottomRef = useRef(true)
 
   const { state } = useChatSubscription({
     connection: props.connection,
@@ -81,10 +84,29 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
     }
   }, [])
 
+  const handleScroll = (): void => {
+    const el = scrollRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const atBottom = distance <= 48
+    pinnedToBottomRef.current = atBottom
+    setShowScrollBottom(prev => (prev === !atBottom ? prev : !atBottom))
+  }
+
+  const scrollToBottom = (): void => {
+    const el = scrollRef.current
+    if (!el) return
+    pinnedToBottomRef.current = true
+    setShowScrollBottom(false)
+    el.scrollTop = el.scrollHeight
+  }
+
   useEffect(() => {
     const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [state.items.length])
+    if (el && pinnedToBottomRef.current) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [state.items])
 
   const handleSend = async (): Promise<void> => {
     const text = draft.trim()
@@ -172,7 +194,13 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
         </button>
       </header>
 
-      <div ref={scrollRef} className="m-scroll">
+      <div
+        ref={scrollRef}
+        className="m-scroll"
+        data-testid="mobile-chat-scroll"
+        onScroll={handleScroll}
+        style={{ position: 'relative' }}
+      >
         {state.items.length === 0 ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 28 }}>
             暂无消息，在下方输入指令开始对话。
@@ -188,8 +216,22 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
             }
             if (item.kind === 'assistant') {
               return (
-                <div key={item.id} style={{ marginBottom: 10, padding: '10px 12px', borderRadius: 12, background: 'var(--bg-2, #151820)', border: '1px solid var(--line, rgba(255,255,255,0.08))', fontSize: 14, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                  {item.text}
+                <div
+                  key={item.id}
+                  className="m-md"
+                  data-testid="mobile-assistant-msg"
+                  style={{
+                    marginBottom: 10,
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'var(--bg-2, #151820)',
+                    border: '1px solid var(--line, rgba(255,255,255,0.08))',
+                    fontSize: 14,
+                    wordBreak: 'break-word',
+                    overflowWrap: 'anywhere',
+                  }}
+                >
+                  <MarkdownView text={item.text} />
                 </div>
               )
             }
@@ -397,6 +439,20 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
           </div>
         ) : null}
       </div>
+
+      {showScrollBottom ? (
+        <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0', flexShrink: 0 }}>
+          <button
+            type="button"
+            className="m-chip"
+            data-testid="mobile-scroll-bottom-btn"
+            style={{ minHeight: 30, fontSize: 12 }}
+            onClick={scrollToBottom}
+          >
+            ↓ 回到底部
+          </button>
+        </div>
+      ) : null}
 
       {(() => {
         const readOnlySubtask = isSubtaskSummary(props.summary)

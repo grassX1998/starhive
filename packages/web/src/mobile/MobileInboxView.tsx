@@ -1,4 +1,4 @@
-import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type Project } from '@starhive/protocol'
+import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type HostAgentScope, type Project } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
@@ -21,10 +21,16 @@ export interface MobileInboxViewProps {
   chatsByDevice: Record<string, readonly ChatSummary[]>
   /** 统一待处理收件箱（Host 待确认、入域审批、自动化提案等非 Chat 项）。 */
   attentionItems?: readonly UnifiedAttentionItem[]
+  canWrite?: boolean
   now: number
   connectionPhase: string
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
   onCreateChat: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
+  onApproveJoinRequest?: (requestId: string, hostname: string) => Promise<void>
+  onRejectJoinRequest?: (requestId: string, hostname: string) => Promise<void>
+  onApproveProposal?: (deviceId: string, scope: HostAgentScope, proposalId: string) => Promise<void>
+  onDismissProposal?: (deviceId: string, scope: HostAgentScope, proposalId: string) => Promise<void>
+  onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
 }
 
 type InboxFilter = 'all' | 'pending' | 'running' | 'done'
@@ -51,6 +57,24 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
   const [selectedEngine, setSelectedEngine] = useState<ChatEngine>(DEFAULT_ENGINE)
   const [firstPrompt, setFirstPrompt] = useState('')
   const [creating, setCreating] = useState(false)
+  const [busyActionId, setBusyActionId] = useState<string | null>(null)
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const canWrite = props.canWrite !== false
+
+  const runInlineAction = async (key: string, fn: () => Promise<void>, hideId?: string): Promise<void> => {
+    if (busyActionId !== null) return
+    setBusyActionId(key)
+    try {
+      await fn()
+      if (hideId !== undefined) {
+        setDismissedIds(prev => new Set(prev).add(hideId))
+      }
+    } catch {
+      // 错误由上层 Toast 提示
+    } finally {
+      setBusyActionId(null)
+    }
+  }
 
   const entries = useMemo(() => {
     const devMap = new Map(props.devices.map(d => [d.deviceId, d]))
@@ -72,8 +96,8 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
   }, [props.chatsByDevice, props.devices])
 
   const extraAttention = useMemo(
-    () => (props.attentionItems ?? []).filter(item => item.kind !== 'chat'),
-    [props.attentionItems],
+    () => (props.attentionItems ?? []).filter(item => item.kind !== 'chat' && !dismissedIds.has(item.id)),
+    [dismissedIds, props.attentionItems],
   )
 
   const pendingCount = entries.filter(e => isPendingChat(e.chat)).length + extraAttention.length
@@ -185,50 +209,130 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                 )
               }
               if (entry.kind === 'join_request') {
+                const req = entry.request
                 return (
                   <div
                     key={entry.id}
                     className="m-card urgent"
-                    data-testid={`mobile-attention-join-${entry.request.requestId}`}
+                    data-testid={`mobile-attention-join-${req.requestId}`}
                   >
                     <div className="m-card-row">
                       <StatusDot tone="warn" />
-                      <span className="m-card-title">入域审批 · {entry.request.hostname}</span>
-                      <code style={{ fontSize: 11 }}>{entry.request.sasCode}</code>
+                      <span className="m-card-title">入域审批 · {req.hostname}</span>
+                      <code style={{ fontSize: 11 }}>{req.sasCode}</code>
                     </div>
                     <div className="m-card-meta">
                       <span>
-                        {entry.request.os}/{entry.request.arch}
+                        {req.os}/{req.arch}
                       </span>
                       <span>·</span>
-                      <span>请在管理端核对 6 位确认码</span>
+                      <span>核对 6 位确认码后可原地审批</span>
                     </div>
+                    {canWrite && (props.onApproveJoinRequest !== undefined || props.onRejectJoinRequest !== undefined) ? (
+                      <div className="m-inline-actions">
+                        {props.onApproveJoinRequest !== undefined ? (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            data-testid={`mobile-inline-approve-join-${req.requestId}`}
+                            loading={busyActionId === `join:ok:${req.requestId}`}
+                            disabled={busyActionId !== null}
+                            onClick={() =>
+                              void runInlineAction(
+                                `join:ok:${req.requestId}`,
+                                () => props.onApproveJoinRequest!(req.requestId, req.hostname),
+                                entry.id,
+                              )
+                            }
+                          >
+                            批准入域
+                          </Button>
+                        ) : null}
+                        {props.onRejectJoinRequest !== undefined ? (
+                          <Button
+                            size="sm"
+                            data-testid={`mobile-inline-reject-join-${req.requestId}`}
+                            loading={busyActionId === `join:no:${req.requestId}`}
+                            disabled={busyActionId !== null}
+                            onClick={() =>
+                              void runInlineAction(
+                                `join:no:${req.requestId}`,
+                                () => props.onRejectJoinRequest!(req.requestId, req.hostname),
+                                entry.id,
+                              )
+                            }
+                          >
+                            拒绝
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 )
               }
               if (entry.kind === 'proposal') {
+                const prop = entry.proposal
                 const scopeLabel =
-                  entry.proposal.projectPath !== undefined
-                    ? `${basename(entry.proposal.projectPath)}@${entry.proposal.hostname}`
-                    : entry.proposal.hostname
+                  prop.projectPath !== undefined
+                    ? `${basename(prop.projectPath)}@${prop.hostname}`
+                    : prop.hostname
                 return (
                   <div
                     key={entry.id}
                     className="m-card urgent"
-                    data-testid={`mobile-attention-proposal-${entry.proposal.id}`}
+                    data-testid={`mobile-attention-proposal-${prop.id}`}
                   >
                     <div className="m-card-row">
                       <StatusDot tone="warn" />
-                      <span className="m-card-title">{entry.proposal.proposal.title}</span>
+                      <span className="m-card-title">{prop.proposal.title}</span>
                       <span className="muted" style={{ fontSize: 11 }}>
-                        提案·{entry.proposal.proposal.severity}
+                        提案·{prop.proposal.severity}
                       </span>
                     </div>
                     <div className="m-card-meta">
                       <span>{scopeLabel}</span>
                       <span>·</span>
-                      <span>{entry.proposal.proposal.category}</span>
+                      <span>{prop.proposal.category}</span>
                     </div>
+                    {canWrite && (props.onApproveProposal !== undefined || props.onDismissProposal !== undefined) ? (
+                      <div className="m-inline-actions">
+                        {props.onApproveProposal !== undefined ? (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            data-testid={`mobile-inline-approve-proposal-${prop.id}`}
+                            loading={busyActionId === `prop:ok:${prop.id}`}
+                            disabled={busyActionId !== null}
+                            onClick={() =>
+                              void runInlineAction(
+                                `prop:ok:${prop.id}`,
+                                () => props.onApproveProposal!(prop.deviceId, prop.scope, prop.proposal.id),
+                                entry.id,
+                              )
+                            }
+                          >
+                            批准执行
+                          </Button>
+                        ) : null}
+                        {props.onDismissProposal !== undefined ? (
+                          <Button
+                            size="sm"
+                            data-testid={`mobile-inline-dismiss-proposal-${prop.id}`}
+                            loading={busyActionId === `prop:no:${prop.id}`}
+                            disabled={busyActionId !== null}
+                            onClick={() =>
+                              void runInlineAction(
+                                `prop:no:${prop.id}`,
+                                () => props.onDismissProposal!(prop.deviceId, prop.scope, prop.proposal.id),
+                                entry.id,
+                              )
+                            }
+                          >
+                            忽略
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 )
               }
@@ -245,12 +349,21 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
           filtered.map(({ device, chat }) => {
             const urgent = isPendingChat(chat)
             const running = isRunningChat(chat)
+            const canInlineChatApprove =
+              urgent && canWrite && props.onQuickApproveChat !== undefined && device.status === 'online'
             return (
-              <button
+              <div
                 key={`${device.deviceId}:${chat.chatId}`}
-                type="button"
+                role="button"
+                tabIndex={0}
                 className={`m-card${urgent ? ' urgent' : ''}`}
                 onClick={() => props.onOpenChat(device.deviceId, chat)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    props.onOpenChat(device.deviceId, chat)
+                  }
+                }}
               >
                 <div className="m-card-row">
                   <StatusDot tone={urgent ? 'warn' : running ? 'ok' : 'off'} />
@@ -268,10 +381,45 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                 </div>
                 {urgent ? (
                   <div className="m-urgent-banner">
-                    等待审批 ({chat.pendingApprovals}) · 点击立即处理
+                    等待审批 ({chat.pendingApprovals}) · {canInlineChatApprove ? '可原地快审或点击查看详情' : '点击立即处理'}
                   </div>
                 ) : null}
-              </button>
+                {canInlineChatApprove ? (
+                  <div
+                    className="m-inline-actions"
+                    onClick={e => e.stopPropagation()}
+                    onKeyDown={e => e.stopPropagation()}
+                  >
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      data-testid={`mobile-inline-approve-chat-${chat.chatId}`}
+                      loading={busyActionId === `chat:once:${chat.chatId}`}
+                      disabled={busyActionId !== null}
+                      onClick={() =>
+                        void runInlineAction(`chat:once:${chat.chatId}`, () =>
+                          props.onQuickApproveChat!(device.deviceId, chat, 'once'),
+                        )
+                      }
+                    >
+                      允许本次
+                    </Button>
+                    <Button
+                      size="sm"
+                      data-testid={`mobile-inline-reject-chat-${chat.chatId}`}
+                      loading={busyActionId === `chat:reject:${chat.chatId}`}
+                      disabled={busyActionId !== null}
+                      onClick={() =>
+                        void runInlineAction(`chat:reject:${chat.chatId}`, () =>
+                          props.onQuickApproveChat!(device.deviceId, chat, 'reject'),
+                        )
+                      }
+                    >
+                      拒绝
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
             )
           })
         )}

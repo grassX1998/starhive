@@ -370,7 +370,7 @@ export function ClientOnboarding(props: ClientOnboardingProps): ReactNode {
             }}
           >
             <div className="muted small" style={{ marginBottom: 8 }}>
-              请在已登录的 Starhive「设置 → 工作区与角色」核对下方 6 位确认码并点击批准
+              请在已登录的 Starhive 配对弹窗（或「设置 → 工作区与角色」）核对下方 6 位确认码并点击批准
             </div>
             <div
               data-testid="sas-code-display"

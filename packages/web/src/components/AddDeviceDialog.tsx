@@ -3,7 +3,10 @@ import type {
   CreateJoinTokenResponse,
   DeviceSummary,
   WorkspaceInviteResponse,
+  WorkspaceStatusResponse,
 } from '@starhive/protocol'
+
+type WorkspacePendingJoinRequest = WorkspaceStatusResponse['pendingRequests'][number]
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { isApiError } from '../api/client'
@@ -29,12 +32,26 @@ function formatCountdown(seconds: number): string {
   return `${minutes}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+function formatSasCode(raw: string): string {
+  const digits = raw.replace(/\s+/g, '')
+  return digits.length === 6 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : raw
+}
+
 export interface AddDeviceDialogProps {
   devices: DeviceSummary[]
   tailnetEntries?: GatewayTailnetEntry[]
   createToken: (options?: CreateJoinTokenRequest) => Promise<CreateJoinTokenResponse>
   /** 生成桌面/手机客户端配对二维码与令牌（不传时在扫码标签页展示引导提示）。 */
   createClientInvite?: () => Promise<WorkspaceInviteResponse>
+  /** 二维码弹窗期间轮询待审批入域申请，检测到新申请后原地切换为 SAS 核对审批卡。 */
+  pollPendingRequests?: () => Promise<WorkspacePendingJoinRequest[]>
+  onApproveJoinRequest?: (
+    requestId: string,
+    role: 'trusted' | 'untrusted',
+    hostname: string,
+  ) => Promise<void>
+  onRejectJoinRequest?: (requestId: string, hostname: string) => Promise<void>
+  isRoot?: boolean
   /** 跳转到「设置 → 工作区成员」审批待处理申请。 */
   onOpenWorkspaceSettings?: () => void
   initialTab?: 'node' | 'client'
@@ -59,6 +76,8 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
   const [clientBusy, setClientBusy] = useState(false)
   const [clientError, setClientError] = useState('')
   const [copiedClientToken, setCopiedClientToken] = useState('复制配对码')
+  const [pendingJoinReq, setPendingJoinReq] = useState<WorkspacePendingJoinRequest | null>(null)
+  const [joinActionBusy, setJoinActionBusy] = useState(false)
   const codeRef = useRef<HTMLElement>(null)
   const accessRef = useRef<HTMLElement>(null)
   const reqSeqRef = useRef(0)
@@ -90,6 +109,26 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
       requestClientInvite()
     }
   }, [tab])
+
+  // 客户端扫码页每 2s 轮询 pendingRequest，检测到申请后原地切换为 SAS 核对审批卡
+  useEffect(() => {
+    if (tab !== 'client' || clientInvite === null || props.pollPendingRequests === undefined) return
+    let active = true
+    const poll = (): void => {
+      void props
+        .pollPendingRequests?.()
+        .then(list => {
+          if (!active) return
+          setPendingJoinReq(list[0] ?? null)
+        })
+        .catch(() => undefined)
+    }
+    const timer = setInterval(poll, 2_000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [tab, clientInvite, props.pollPendingRequests])
 
   const requestToken = (nextEntry = entry, nextNetOnly = netOnly): void => {
     const seq = ++reqSeqRef.current
@@ -189,7 +228,8 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
         <div
           className="seg"
           role="tablist"
-          aria-label="添加设备方式"
+          aria-label="选择设备类型"
+          data-testid="add-device-type-step"
           style={{ marginBottom: 14 }}
         >
           <button
@@ -200,7 +240,7 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
             data-testid="add-device-tab-node"
             onClick={() => setTab('node')}
           >
-            计算节点 CLI
+            计算节点（CLI）
           </button>
           <button
             type="button"
@@ -210,15 +250,96 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
             data-testid="add-device-tab-client"
             onClick={() => setTab('client')}
           >
-            客户端扫码配对
+            桌面 / 手机客户端（扫码）
           </button>
         </div>
 
         {tab === 'client' ? (
           <div data-testid="add-device-client-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <p style={{ margin: 0 }}>
-              在桌面端（macOS / Windows）或 Android 客户端扫描下方二维码，或复制配对码粘贴；提交后在「工作区成员」核对 6 位确认码即可批准接入。
-            </p>
+            {pendingJoinReq !== null ? (
+              <div data-testid="add-device-sas-card" style={{ textAlign: 'center' }}>
+                <p style={{ margin: '0 0 10px' }}>
+                  检测到 <b>{pendingJoinReq.hostname}</b>（{pendingJoinReq.os}/{pendingJoinReq.arch}）发起配对申请，请核对 6 位确认码一致后批准：
+                </p>
+                <div
+                  data-testid="add-device-sas-code"
+                  style={{
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    fontSize: 32,
+                    fontWeight: 700,
+                    letterSpacing: '0.14em',
+                    padding: '12px 10px',
+                    margin: '0 0 14px',
+                    borderRadius: 10,
+                    border: '1px solid var(--line, rgba(128,128,128,0.28))',
+                  }}
+                >
+                  {formatSasCode(pendingJoinReq.sasCode)}
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  {props.onApproveJoinRequest !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      data-testid="add-device-sas-approve"
+                      disabled={joinActionBusy}
+                      onClick={() => {
+                        setJoinActionBusy(true)
+                        void props
+                          .onApproveJoinRequest?.(pendingJoinReq.requestId, 'untrusted', pendingJoinReq.hostname)
+                          .then(() => {
+                            setPendingJoinReq(null)
+                            props.onClose()
+                          })
+                          .finally(() => setJoinActionBusy(false))
+                      }}
+                    >
+                      批准入域
+                    </button>
+                  ) : null}
+                  {props.isRoot && props.onApproveJoinRequest !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      disabled={joinActionBusy}
+                      onClick={() => {
+                        setJoinActionBusy(true)
+                        void props
+                          .onApproveJoinRequest?.(pendingJoinReq.requestId, 'trusted', pendingJoinReq.hostname)
+                          .then(() => {
+                            setPendingJoinReq(null)
+                            props.onClose()
+                          })
+                          .finally(() => setJoinActionBusy(false))
+                      }}
+                    >
+                      批准为 Trusted
+                    </button>
+                  ) : null}
+                  {props.onRejectJoinRequest !== undefined ? (
+                    <button
+                      type="button"
+                      className="btn sm"
+                      data-testid="add-device-sas-reject"
+                      disabled={joinActionBusy}
+                      onClick={() => {
+                        setJoinActionBusy(true)
+                        void props
+                          .onRejectJoinRequest?.(pendingJoinReq.requestId, pendingJoinReq.hostname)
+                          .then(() => setPendingJoinReq(null))
+                          .finally(() => setJoinActionBusy(false))
+                      }}
+                    >
+                      拒绝
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ) : (
+              <>
+                <p style={{ margin: 0 }}>
+                  在桌面端（macOS / Windows）或 Android 客户端扫描下方二维码，或复制配对码粘贴；提交后此处会自动切换为 6 位 SAS 核对审批卡。
+                </p>
             {props.createClientInvite === undefined ? (
               <div className="note info">
                 <Icon name="info" />
@@ -311,6 +432,8 @@ export function AddDeviceDialog(props: AddDeviceDialogProps): ReactNode {
                   ) : null}
                 </div>
               </div>
+            )}
+              </>
             )}
           </div>
         ) : newDeviceId !== undefined ? (

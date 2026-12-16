@@ -25,6 +25,7 @@ export interface DesktopAttentionNotificationPayload {
   title: string
   body: string
   target?: DesktopNotificationTarget
+  badgeCount?: number
 }
 
 export interface TailnetProbeInfo {
@@ -65,6 +66,9 @@ interface RawDesktopBridge {
   onHostRevoked?(listener: (reason: string) => void): () => void
   setAttentionBadge?(count: number): Promise<number>
   showNotification?(payload: DesktopAttentionNotificationPayload): Promise<boolean>
+  notifyAttention?(
+    payload: DesktopAttentionNotificationPayload,
+  ): Promise<{ notified: boolean; badgeCount?: number }>
   onNotificationClick?(listener: (target?: DesktopNotificationTarget) => void): () => void
 }
 
@@ -121,6 +125,7 @@ export interface ClientBridge {
   onHostRevoked(listener: (reason: string) => void): () => void
   setAttentionBadge(count: number): void
   showNotification(payload: DesktopAttentionNotificationPayload): void
+  notifyAttention(payload: DesktopAttentionNotificationPayload): void
   onNotificationClick(listener: (target?: DesktopNotificationTarget) => void): () => void
   exitApp(): void
 }
@@ -315,6 +320,19 @@ export function getClientBridge(): ClientBridge {
     },
 
     showNotification(payload: DesktopAttentionNotificationPayload): void {
+      if (desktop?.notifyAttention !== undefined) {
+        void desktop.notifyAttention(payload)
+        return
+      }
+      void desktop?.showNotification?.(payload)
+    },
+
+    notifyAttention(payload: DesktopAttentionNotificationPayload): void {
+      if (desktop?.notifyAttention !== undefined) {
+        void desktop.notifyAttention(payload)
+        return
+      }
+      if (payload.badgeCount !== undefined) void desktop?.setAttentionBadge?.(payload.badgeCount)
       void desktop?.showNotification?.(payload)
     },
 

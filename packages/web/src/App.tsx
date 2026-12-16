@@ -532,6 +532,8 @@ export function App(props: AppProps): ReactNode {
           gatewayVersion={state.gatewayInfo?.version} gatewayUpdateAvailable={gatewayLatest}
           deviceId={activeDeviceId} devices={ws.devices}
           projectPath={ws.active?.type === 'project' ? activePath : looseSession?.cwd}
+          attentionCount={unifiedAttention.filter(item => !(item.kind === 'proposal' && item.proposal.proposal.severity === 'low')).length}
+          onNextAttention={jumpToNextAttention}
           {...(desktopClientUpdate.isDesktop ? {
             ...(desktopClientUpdate.appVersion !== undefined ? { desktopVersion: desktopClientUpdate.appVersion } : {}),
             desktopUpdate: desktopClientUpdate.updateState,
@@ -553,6 +555,7 @@ export function App(props: AppProps): ReactNode {
             <CommandPalette
               devices={ws.devices} sessions={sessionsMap} projects={ws.projects} projectChats={projectChatsByKey}
               bots={botShell.bots} offlineBotIds={botShell.offlineBotIds}
+              pendingHostAttention={pendingHostAttention}
               pendingProposals={inbox.pendingProposals} pendingJoinRequests={inbox.pendingJoinRequests}
               connection={connectionPhase} activeDeviceId={activeDeviceId}
               {...(ws.active?.type === 'project' ? { activeProjectKey: ws.active.key } : {})}

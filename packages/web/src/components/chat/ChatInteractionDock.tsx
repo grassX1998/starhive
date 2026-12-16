@@ -4,7 +4,7 @@ import type {
   ChatEngine,
   ChatTodoState,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 
 import { CHAT_UI, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
@@ -99,6 +99,17 @@ export function ChatInteractionDock({
   onOpenDiff,
 }: ChatInteractionDockProps): ReactNode {
   const [selectedSlot, setSelectedSlot] = useState<'question' | 'plan' | 'proposal' | 'approval' | null>(null)
+  const [expandNonCritical, setExpandNonCritical] = useState(false)
+
+  const hasBlockingDecision =
+    question !== undefined ||
+    proposal !== undefined ||
+    plan !== undefined ||
+    pendingApprovals.length > 0
+
+  useEffect(() => {
+    if (!hasBlockingDecision) setExpandNonCritical(false)
+  }, [hasBlockingDecision])
 
   if (!visible) return null
 
@@ -122,22 +133,83 @@ export function ChatInteractionDock({
   const resolvedIndex = activeIndex >= 0 ? activeIndex : 0
   const focusedSlot = activeSlots[resolvedIndex]
 
+  const hasBgTasks = bgTasks.length > 0 || expectedRunningSubagents > 0
+  const hasTodo = features.has('todo') && todo !== undefined
+  const collapseNonCritical = hasBlockingDecision && (hasBgTasks || hasTodo) && !expandNonCritical
+  const nonCriticalSummaryParts: string[] = []
+  if (hasBgTasks) {
+    const count = Math.max(bgTasks.length, expectedRunningSubagents)
+    nonCriticalSummaryParts.push(`后台任务 (${count})`)
+  }
+  if (hasTodo && todo !== undefined) {
+    const done = todo.items.filter(item => item.status === 'completed').length
+    nonCriticalSummaryParts.push(`待办 (${done}/${todo.items.length})`)
+  }
+
   return (
     <>
-      {bgTasks.length > 0 || expectedRunningSubagents > 0 ? (
-        <BackgroundTasksBar
-          tasks={bgTasks}
-          {...(allItems === undefined ? {} : { allItems })}
-          expectedRunningSubagents={expectedRunningSubagents}
-          v3={v3}
-          canStopTask={canStopTask && !offline && synced}
-          {...(stoppingToolIds === undefined ? {} : { stoppingToolIds })}
-          {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
-          onFocusTool={onFocusTool}
-          {...(onStopTask === undefined ? {} : { onStopTask })}
-        />
-      ) : null}
-      {features.has('todo') && todo !== undefined ? <TodoBar todo={todo} /> : null}
+      {collapseNonCritical ? (
+        <div
+          className="cdock-collapsed-strip"
+          data-testid="dock-collapsed-noncritical"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '4px 12px',
+            fontSize: 12,
+            borderTop: '1px solid var(--line)',
+            background: 'var(--sub)',
+            color: 'var(--muted)',
+          }}
+        >
+          <span className="grow">已自动折叠非关键栏：{nonCriticalSummaryParts.join(' · ')}</span>
+          <button
+            type="button"
+            className="linkbtn small"
+            data-testid="dock-expand-noncritical-btn"
+            onClick={() => setExpandNonCritical(true)}
+          >
+            展开
+          </button>
+        </div>
+      ) : (
+        <>
+          {hasBlockingDecision && (hasBgTasks || hasTodo) ? (
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                padding: '2px 12px 0',
+                fontSize: 11,
+              }}
+            >
+              <button
+                type="button"
+                className="linkbtn small muted"
+                data-testid="dock-collapse-noncritical-btn"
+                onClick={() => setExpandNonCritical(false)}
+              >
+                收起非关键栏
+              </button>
+            </div>
+          ) : null}
+          {hasBgTasks ? (
+            <BackgroundTasksBar
+              tasks={bgTasks}
+              {...(allItems === undefined ? {} : { allItems })}
+              expectedRunningSubagents={expectedRunningSubagents}
+              v3={v3}
+              canStopTask={canStopTask && !offline && synced}
+              {...(stoppingToolIds === undefined ? {} : { stoppingToolIds })}
+              {...(onOpenChildSession === undefined ? {} : { onOpenChildSession })}
+              onFocusTool={onFocusTool}
+              {...(onStopTask === undefined ? {} : { onStopTask })}
+            />
+          ) : null}
+          {hasTodo && todo !== undefined ? <TodoBar todo={todo} /> : null}
+        </>
+      )}
       {activeSlots.length > 1 ? (
         <div className="cdock">
           <div

@@ -277,7 +277,8 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
           const batch = pendingBucketsRef.current.get(category)
           pendingBucketsRef.current.delete(category)
           if (batch !== undefined && batch.length > 0) {
-            bridge.showNotification(mergeCategoryNotifications(category, batch))
+            const merged = mergeCategoryNotifications(category, batch)
+            bridge.notifyAttention(merged)
           }
         }, coalesceWindowMs)
         bucketTimersRef.current.set(category, timer)

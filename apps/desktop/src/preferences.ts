@@ -1,7 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import type { DesktopWindowBounds } from './types.js'
+
 const PREFS_FILENAME = 'desktop-prefs.json'
+const DEFAULT_WIN_WIDTH = 1280
+const DEFAULT_WIN_HEIGHT = 840
+const MIN_WIN_WIDTH = 900
+const MIN_WIN_HEIGHT = 620
 
 export type DesktopPreferredMode = 'attached' | 'paired'
 
@@ -12,6 +18,108 @@ export interface DesktopPreferences {
   localBrokerRoot?: string
   /** 上次成功接入的模式，用于在内置已配对身份与本机常驻 broker 之间决定启动优先级。 */
   preferredMode?: DesktopPreferredMode
+  /** 上次主窗口几何尺寸与最大化状态。 */
+  windowBounds?: DesktopWindowBounds
+  /** Windows 点击关闭按钮时是否最小化到系统托盘（默认 true）。 */
+  minimizeToTrayOnClose?: boolean
+}
+
+export function sanitizeWindowBounds(raw: unknown): DesktopWindowBounds | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const obj = raw as Record<string, unknown>
+  const width =
+    typeof obj['width'] === 'number' && Number.isFinite(obj['width'])
+      ? Math.max(MIN_WIN_WIDTH, Math.min(7680, Math.round(obj['width'])))
+      : undefined
+  const height =
+    typeof obj['height'] === 'number' && Number.isFinite(obj['height'])
+      ? Math.max(MIN_WIN_HEIGHT, Math.min(4320, Math.round(obj['height'])))
+      : undefined
+  if (width === undefined || height === undefined) return undefined
+  const x =
+    typeof obj['x'] === 'number' && Number.isFinite(obj['x']) ? Math.round(obj['x']) : undefined
+  const y =
+    typeof obj['y'] === 'number' && Number.isFinite(obj['y']) ? Math.round(obj['y']) : undefined
+  const isMaximized = typeof obj['isMaximized'] === 'boolean' ? obj['isMaximized'] : undefined
+  return {
+    width,
+    height,
+    ...(x !== undefined && y !== undefined ? { x, y } : {}),
+    ...(isMaximized !== undefined ? { isMaximized } : {}),
+  }
+}
+
+export function resolveInitialWindowBounds(
+  saved: DesktopWindowBounds | undefined,
+  displays: ReadonlyArray<{ workArea: { x: number; y: number; width: number; height: number } }>,
+): { x?: number; y?: number; width: number; height: number; isMaximized: boolean } {
+  const width = saved?.width ?? DEFAULT_WIN_WIDTH
+  const height = saved?.height ?? DEFAULT_WIN_HEIGHT
+  const isMaximized = saved?.isMaximized === true
+  if (saved?.x === undefined || saved.y === undefined || displays.length === 0) {
+    return { width, height, isMaximized }
+  }
+  const visible = displays.some(({ workArea }) => {
+    const overlapX = Math.min(saved.x! + width, workArea.x + workArea.width) - Math.max(saved.x!, workArea.x)
+    const overlapY = Math.min(saved.y! + height, workArea.y + workArea.height) - Math.max(saved.y!, workArea.y)
+    return overlapX >= 120 && overlapY >= 80
+  })
+  return visible ? { x: saved.x, y: saved.y, width, height, isMaximized } : { width, height, isMaximized }
+}
+
+export interface WindowBoundsTrackable {
+  isDestroyed(): boolean
+  isMaximized(): boolean
+  isMinimized(): boolean
+  getBounds(): { x: number; y: number; width: number; height: number }
+  on(event: string, listener: (...args: unknown[]) => void): void
+}
+
+/** 监听主窗口几何变化并防抖持久化到 `desktop-prefs.json`，返回立即落盘的 flush 回调。 */
+export function attachWindowBoundsPersistence(
+  win: WindowBoundsTrackable,
+  prefsStore: DesktopPreferencesStore,
+  fallbackSize: { width: number; height: number },
+): () => void {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const persist = (): void => {
+    if (win.isDestroyed()) return
+    const isMaximized = win.isMaximized()
+    const current = prefsStore.load().windowBounds
+    if (isMaximized) {
+      prefsStore.update({
+        windowBounds: {
+          width: current?.width ?? fallbackSize.width,
+          height: current?.height ?? fallbackSize.height,
+          ...(current?.x !== undefined && current.y !== undefined ? { x: current.x, y: current.y } : {}),
+          isMaximized: true,
+        },
+      })
+      return
+    }
+    if (!win.isMinimized()) {
+      const b = win.getBounds()
+      prefsStore.update({ windowBounds: { x: b.x, y: b.y, width: b.width, height: b.height, isMaximized: false } })
+    }
+  }
+  const schedule = (): void => {
+    if (timer !== null) clearTimeout(timer)
+    timer = setTimeout(() => {
+      timer = null
+      persist()
+    }, 300)
+  }
+  win.on('resize', schedule)
+  win.on('move', schedule)
+  win.on('maximize', schedule)
+  win.on('unmaximize', schedule)
+  return () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+    persist()
+  }
 }
 
 const DEFAULT_PREFERENCES: DesktopPreferences = {
@@ -31,11 +139,16 @@ function normalizePreferences(raw: unknown): DesktopPreferences {
     obj['preferredMode'] === 'attached' || obj['preferredMode'] === 'paired'
       ? obj['preferredMode']
       : undefined
+  const windowBounds = sanitizeWindowBounds(obj['windowBounds'])
+  const minimizeToTrayOnClose =
+    typeof obj['minimizeToTrayOnClose'] === 'boolean' ? obj['minimizeToTrayOnClose'] : undefined
 
   return {
     autoAttachLocalBroker,
     ...(localBrokerRoot !== undefined ? { localBrokerRoot } : {}),
     ...(preferredMode !== undefined ? { preferredMode } : {}),
+    ...(windowBounds !== undefined ? { windowBounds } : {}),
+    ...(minimizeToTrayOnClose !== undefined ? { minimizeToTrayOnClose } : {}),
   }
 }
 
@@ -80,6 +193,16 @@ export class DesktopPreferencesStore {
         ? { preferredMode: patch.preferredMode }
         : current.preferredMode !== undefined
           ? { preferredMode: current.preferredMode }
+          : {}),
+      ...(patch.windowBounds !== undefined
+        ? { windowBounds: patch.windowBounds }
+        : current.windowBounds !== undefined
+          ? { windowBounds: current.windowBounds }
+          : {}),
+      ...(patch.minimizeToTrayOnClose !== undefined
+        ? { minimizeToTrayOnClose: patch.minimizeToTrayOnClose }
+        : current.minimizeToTrayOnClose !== undefined
+          ? { minimizeToTrayOnClose: current.minimizeToTrayOnClose }
           : {}),
     }
     this.save(merged)

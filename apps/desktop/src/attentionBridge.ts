@@ -1,4 +1,8 @@
-import type { DesktopAttentionNotificationPayload, DesktopNotificationTarget } from './types.js'
+import type {
+  DesktopAttentionNotificationPayload,
+  DesktopNotificationTarget,
+  DesktopNotifyAttentionPayload,
+} from './types.js'
 import { formatTrayTooltip } from './trayAndMenu.js'
 
 export function normalizeAttentionCount(raw: unknown): number {
@@ -56,6 +60,50 @@ export function sanitizeNotificationPayload(
   const body = typeof obj.body === 'string' ? obj.body.trim().slice(0, 240) : ''
   const target = sanitizeTarget(obj.target)
   return { id, title, body, ...(target !== undefined ? { target } : {}) }
+}
+
+export function sanitizeNotifyAttentionPayload(
+  raw: unknown,
+): DesktopNotifyAttentionPayload | null {
+  const base = sanitizeNotificationPayload(raw)
+  if (base === null) return null
+  const obj = raw as Record<string, unknown>
+  const badgeCount =
+    typeof obj.badgeCount === 'number' && Number.isFinite(obj.badgeCount)
+      ? normalizeAttentionCount(obj.badgeCount)
+      : undefined
+  return badgeCount !== undefined ? { ...base, badgeCount } : base
+}
+
+export interface AttentionNotificationHost extends AttentionPlatformHost {
+  isWindowFocused: () => boolean
+  isNotificationSupported: () => boolean
+  showNativeNotification: (payload: DesktopAttentionNotificationPayload, onClick: () => void) => void
+  onNotificationClick: (target: DesktopNotificationTarget | undefined) => void
+}
+
+/**
+ * 窄白名单桌面注意力唤醒：
+ * - 若携带 `badgeCount`，始终同步 Dock/App/Tray 角标与红点图标；
+ * - 仅在主窗口失焦且系统支持通知时弹出原生 Notification，点击后唤醒窗口并直达目标 Task。
+ */
+export function dispatchDesktopAttentionNotification(
+  host: AttentionNotificationHost,
+  rawPayload: unknown,
+): { notified: boolean; badgeCount?: number } {
+  const payload = sanitizeNotifyAttentionPayload(rawPayload)
+  if (payload === null) return { notified: false }
+  const badgeCount =
+    payload.badgeCount !== undefined
+      ? applyDesktopAttentionBadge(host, payload.badgeCount)
+      : undefined
+  if (host.isWindowFocused() || !host.isNotificationSupported()) {
+    return badgeCount !== undefined ? { notified: false, badgeCount } : { notified: false }
+  }
+  host.showNativeNotification(payload, () => {
+    host.onNotificationClick(payload.target)
+  })
+  return badgeCount !== undefined ? { notified: true, badgeCount } : { notified: true }
 }
 
 export interface AttentionPlatformHost {

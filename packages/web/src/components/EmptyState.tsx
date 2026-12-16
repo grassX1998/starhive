@@ -41,6 +41,7 @@ export interface EmptyStateProps {
   onAddDevice: () => void
   onOpenFolder?: (deviceId: string) => void
   onActivateProject?: (projectKey: string) => void
+  onCreateTask?: (projectKey: string) => void
   onOpenAgentConfig?: () => void
   onToast?: (message: string) => void
   onShowSidebar: () => void
@@ -137,6 +138,63 @@ export function EmptyState(props: EmptyStateProps): ReactNode {
               )
               : '完成下方 3 步检查，即可在本机并行运行 AI 编码任务'}
         </div>
+
+        {step1Done && props.connection === 'open' ? (
+          <div
+            data-testid="empty-hero-cta"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+              padding: '12px 14px',
+              marginBottom: 14,
+              borderRadius: 10,
+              border: '1px solid var(--line)',
+              background: 'var(--sub)',
+            }}
+          >
+            <div style={{ flex: 1, minWidth: 200 }}>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>
+                {!step2Done ? '先打开一个项目目录，立即启动首个 AI Task' : '项目已就绪，立即开始你的 AI Task'}
+              </div>
+              <div className="muted small">
+                {!step2Done
+                  ? '打开本地代码仓库后，可在隔离 Worktree 分支并行执行任务并自动追踪 Diff。'
+                  : '进入项目工作区发起并行编码任务，或从左侧栏切换其他项目。'}
+              </div>
+            </div>
+            {!step2Done ? (
+              <button
+                type="button"
+                className="btn pri"
+                data-testid="empty-hero-open-project"
+                disabled={!props.canWrite || selected === undefined}
+                onClick={() => {
+                  if (selected !== undefined) props.onOpenFolder?.(selected)
+                }}
+              >
+                <Icon name="folder" />
+                打开项目目录
+              </button>
+            ) : firstProject !== undefined ? (
+              <button
+                type="button"
+                className="btn pri"
+                data-testid="empty-hero-start-task"
+                onClick={() => {
+                  const key = keyForProject(firstProject)
+                  if (props.onCreateTask !== undefined) props.onCreateTask(key)
+                  else props.onActivateProject?.(key)
+                }}
+              >
+                <Icon name="plus" />
+                发起首个 Task
+              </button>
+            ) : null}
+          </div>
+        ) : null}
 
         <ol className="empty-steps" aria-label="上手检查清单">
           <li className={`empty-step${step1Done ? ' done' : ' active'}`} data-testid="empty-step-device">

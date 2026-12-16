@@ -406,3 +406,29 @@
   border-color: var(--line, rgba(255, 255, 255, 0.12));
   color: inherit;
 }
+
+.m-inline-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.m-md > :first-child {
+  margin-top: 0;
+}
+
+.m-md > :last-child {
+  margin-bottom: 0;
+}
+
+.m-md pre {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.m-md table {
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
+}
