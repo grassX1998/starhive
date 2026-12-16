@@ -4,7 +4,6 @@ import type {
   HostAgentTranscriptEntry,
   Project,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -52,14 +51,12 @@ function mockObjectUrl(value: string): () => void {
 
 function createMockConnection(options: {
   entries: HostAgentTranscriptEntry[]
-  proposals?: HostProposal[]
   boardOverride?: Partial<import('@starhive/protocol').HostAgentStateBoard>
   statFile?: (deviceId: string, path: string) => Promise<unknown>
   readFile?: (deviceId: string, path: string) => Promise<{ content: string; totalSize: number }>
   readFileBytes?: (deviceId: string, path: string, maxBytes?: number) => Promise<Uint8Array>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
-  const proposals = options.proposals ?? []
 
   const makeSummary = (scope: HostAgentScope) => ({
     hostId: scope.kind === 'project' ? 'project:starhive' : 'device:self',
@@ -71,7 +68,6 @@ function createMockConnection(options: {
     resolvedModel: 'claude-sonnet-4-5',
     activeTasksCount: 0,
     pendingDecisionsCount: 0,
-    pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
     enabledCronsCount: 0,
     compression: {
       estimatedTokens: 600,
@@ -92,7 +88,6 @@ function createMockConnection(options: {
     activeTasks: [],
     pendingDecisions: [],
     pendingTaskConfirmations: [],
-    pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
     enabledCronsCount: 0,
     ...options.boardOverride,
   })
@@ -112,7 +107,6 @@ function createMockConnection(options: {
       projectMemories: {},
       models: [],
     })),
-    listProposals: vi.fn(async () => ({ proposals })),
     listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     queueList: vi.fn(async () => ({ queue: [] })),
     send: vi.fn(async () => ({ hostId: 'device:self', acceptedSeq: 1 })),
@@ -209,25 +203,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
   it('在设备总控点击用户图片、Markdown 图片、文档链接、代码行号与二进制附件均原地弹窗预览，不触发项目切换', async () => {
     const restoreObjectUrl = mockObjectUrl('blob:device-host-preview')
     try {
-      const proposal: HostProposal = {
-        id: 'prop-1',
-        hostId: 'device:self',
-        scope: { kind: 'project', projectPath: '/workspace/starhive' },
-        status: 'pending',
-        title: '检查入口文件',
-        category: 'bugfix',
-        severity: 'medium',
-        fingerprint: 'fp-1',
-        summary: '检查 App.tsx 回调',
-        context: '上下文说明',
-        proposedPlan: '修改建议',
-        affectedFiles: ['packages/web/src/App.tsx'],
-        createdAt: '2026-12-04T08:00:00.000Z',
-        updatedAt: '2026-12-04T08:00:00.000Z',
-      }
-
       const mock = createMockConnection({
-        proposals: [proposal],
         entries: [
           {
             seq: 1,
@@ -358,20 +334,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       )
       fireEvent.click(within(zipPreview).getByRole('button', { name: '关闭' }))
 
-      // 7. 右侧提案涉及文件点击 -> 同样居中模态弹窗预览，右侧提案视图保持原位不被替换
-      fireEvent.click(screen.getByRole('button', { name: '审阅最新提案' }))
-      const propFileBtn = await waitFor(() =>
-        screen.getByRole('button', { name: 'packages/web/src/App.tsx' }),
-      )
-      fireEvent.click(propFileBtn)
-      const propFilePreview = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      expect(screen.getByTestId('host-canvas-proposal-prop-1')).toBeTruthy()
-      await waitFor(() => expect(within(propFilePreview).getByText('export function App() {')).toBeTruthy())
-      fireEvent.click(within(propFilePreview).getByRole('button', { name: '关闭' }))
-      expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
-      expect(screen.getByTestId('host-canvas-proposal-prop-1')).toBeTruthy()
-
-      // 8. 外部 https 链接仍保持新标签打开，且全程未触发任何跳出设备总控的回调
+      // 7. 外部 https 链接仍保持新标签打开，且全程未触发任何跳出设备总控的回调
       expect(screen.getByRole('link', { name: '官网' })).toHaveAttribute('target', '_blank')
       expect(onOpenProjectFile).not.toHaveBeenCalled()
       expect(onOpenProject).not.toHaveBeenCalled()

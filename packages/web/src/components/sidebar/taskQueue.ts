@@ -2,9 +2,8 @@ import {
   isSubtaskSummary,
   type ChatSummary,
   type DeviceSummary,
-  type HostAgentScope,
+  type TaskFindingSeverity,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 
 import { basename } from '../../copy'
 import { parseProjectKey } from '../../state/projects'
@@ -66,17 +65,6 @@ export interface TaskQueueSection {
   items: TaskQueueItem[]
 }
 
-export interface InboxProposalItem {
-  id: string
-  deviceId: string
-  hostname: string
-  hostId: string
-  scope: HostAgentScope
-  projectKey?: string
-  projectPath?: string
-  proposal: HostProposal
-}
-
 export interface InboxJoinRequestItem {
   requestId: string
   deviceId: string
@@ -136,11 +124,12 @@ export type UnifiedAttentionItem =
       request: InboxJoinRequestItem
     }
   | {
-      kind: 'proposal'
+      kind: 'plan_approval'
       id: string
       priority: number
       updatedAtMs: number
-      proposal: InboxProposalItem
+      item: TaskQueueItem
+      severity: TaskFindingSeverity
     }
 
 /** 判断 CI 失败是否处于自动修复阶段（fixing_ci），自动修复期间降级静默不计入红点与桌面通知。 */
@@ -149,14 +138,13 @@ export function isAutoFixingCi(chat: ChatSummary): boolean {
 }
 
 /**
- * 判断统一待处理条目是否计入红点、标题计数与 Dock 角标：
- * 仅阻塞审批/提问、高危/紧急提案（critical / high）、入域 SAS 核验与非自动修复中的 CI 失败计入；
- * medium/low 提案、fixing_ci 与无待拍板决策的 Host 提醒降级静默。
+ * 判断统一待处理条目是否计入红点、标题计数与 Dock 角标（4A 策略）：
+ * 仅阻塞审批/提问、高危/紧急巡检方案（critical / high `plan_approval`）、入域 SAS 核验与非自动修复中的 CI 失败计入；
+ * medium/low `plan_approval`、fixing_ci 与无待拍板决策的 Host 提醒降级静默。
  */
 export function isBadgeAttentionItem(entry: UnifiedAttentionItem): boolean {
-  if (entry.kind === 'proposal') {
-    const sev = entry.proposal.proposal.severity
-    return sev === 'critical' || sev === 'high'
+  if (entry.kind === 'plan_approval') {
+    return entry.severity === 'critical' || entry.severity === 'high'
   }
   if (entry.kind === 'host_attention') {
     return entry.attention.pendingDecisionsCount > 0
@@ -181,7 +169,7 @@ export function countBadgeAttentionItems(items: readonly UnifiedAttentionItem[])
 export interface TaskQueueResult {
   items: TaskQueueItem[]
   sections: TaskQueueSection[]
-  /** 统一待处理收件箱条目：聚合 Chat 审批/CI 失败、入域 SAS 审批与 Host 提案并按优先级排序。 */
+  /** 统一待处理收件箱条目：聚合 Chat 审批/CI 失败、入域 SAS 审批与巡检 Plan Task（plan_approval）并按优先级排序。 */
   unifiedAttention: UnifiedAttentionItem[]
   attentionCount: number
   unreadCount: number
@@ -216,19 +204,18 @@ function parseIsoMs(iso: string): number {
 }
 
 /**
- * 将 Chat 待处理、工作区入域 SAS 审批与 Host 提案合并为统一待处理收件箱并按优先级排序：
+ * 将 Chat 待处理、工作区入域 SAS 审批与巡检 Plan Task（plan_approval）合并为统一待处理收件箱并按优先级排序：
  * 0. Chat 审批/提问（waiting）
  * 1. 工作区入域 SAS 审批（join_request）
- * 2. 高危/紧急 Host 提案（critical / high）
+ * 2. 高危/紧急巡检方案待审（critical / high `plan_approval`）
  * 3. 子任务待处理（subtask_attention）
  * 4. CI 失败（ci_failed）
- * 5. 中/低风险 Host 提案（medium / low）
+ * 5. 中/低风险巡检方案待审（medium / low `plan_approval`）
  * 同优先级按更新时间倒序，ID 字典序兜底。
  */
 export function selectUnifiedAttentionItems(options: {
   chatItems: readonly TaskQueueItem[]
   pendingHostAttention?: readonly InboxHostAttentionItem[]
-  pendingProposals?: readonly InboxProposalItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): UnifiedAttentionItem[] {
   const entries: UnifiedAttentionItem[] = []
@@ -244,33 +231,55 @@ export function selectUnifiedAttentionItems(options: {
   }> = []
 
   for (const item of options.chatItems) {
-    if (item.bucket !== 'attention') continue
-    const coord = `${item.device.deviceId}\u0000${item.chat.chatId}`
-    if (seenChatCoords.has(coord)) continue
-    seenChatCoords.add(coord)
-    const priority =
-      item.attentionKind === 'waiting'
-        ? 0
-        : item.attentionKind === 'subtask_attention'
-          ? 3
-          : 4
-    entries.push({
-      kind: 'chat',
-      id: `chat:${item.projectKey}\u0000${item.chat.chatId}`,
-      priority,
-      updatedAtMs: parseIsoMs(item.chat.updatedAt),
-      item,
-    })
-    if (item.attentionKind === 'waiting') {
-      const botId = item.chat.orchestrator?.botId
-      coveredChatCoords.add(coord)
-      coveredChatIds.add(item.chat.chatId)
-      waitingChats.push({
-        coord,
-        deviceId: item.device.deviceId,
-        projectKey: item.projectKey,
-        ...(botId !== undefined && botId.length > 0 ? { botId } : {}),
-        weight: Math.max(1, item.chat.pendingApprovals),
+    if (item.bucket === 'attention') {
+      const coord = `${item.device.deviceId}\u0000${item.chat.chatId}`
+      if (seenChatCoords.has(coord)) continue
+      seenChatCoords.add(coord)
+      const priority =
+        item.attentionKind === 'waiting'
+          ? 0
+          : item.attentionKind === 'subtask_attention'
+            ? 3
+            : 4
+      entries.push({
+        kind: 'chat',
+        id: `chat:${item.projectKey}\u0000${item.chat.chatId}`,
+        priority,
+        updatedAtMs: parseIsoMs(item.chat.updatedAt),
+        item,
+      })
+      if (item.attentionKind === 'waiting') {
+        const botId = item.chat.orchestrator?.botId
+        coveredChatCoords.add(coord)
+        coveredChatIds.add(item.chat.chatId)
+        waitingChats.push({
+          coord,
+          deviceId: item.device.deviceId,
+          projectKey: item.projectKey,
+          ...(botId !== undefined && botId.length > 0 ? { botId } : {}),
+          weight: Math.max(1, item.chat.pendingApprovals),
+        })
+      }
+      continue
+    }
+    if (
+      !item.offline &&
+      item.chat.kind === 'task' &&
+      item.chat.taskIntent === 'plan' &&
+      item.chat.findingMeta !== undefined &&
+      item.chat.findingMeta.adoptedAt === undefined
+    ) {
+      const coord = `${item.device.deviceId}\u0000${item.chat.chatId}`
+      if (seenChatCoords.has(coord)) continue
+      seenChatCoords.add(coord)
+      const severity = item.chat.findingMeta.severity
+      entries.push({
+        kind: 'plan_approval',
+        id: `plan_approval:${item.projectKey}\u0000${item.chat.chatId}`,
+        priority: severity === 'critical' || severity === 'high' ? 2 : 5,
+        updatedAtMs: parseIsoMs(item.chat.updatedAt),
+        item,
+        severity,
       })
     }
   }
@@ -346,19 +355,6 @@ export function selectUnifiedAttentionItems(options: {
       priority: 1,
       updatedAtMs: request.createdAt,
       request,
-    })
-  }
-
-  for (const proposalItem of options.pendingProposals ?? []) {
-    if (proposalItem.proposal.status !== 'pending') continue
-    const sev = proposalItem.proposal.severity
-    const priority = sev === 'critical' || sev === 'high' ? 2 : 5
-    entries.push({
-      kind: 'proposal',
-      id: `proposal:${proposalItem.id}`,
-      priority,
-      updatedAtMs: parseIsoMs(proposalItem.proposal.updatedAt),
-      proposal: proposalItem,
     })
   }
 
@@ -463,21 +459,18 @@ export function selectSidebarTaskQueue(options: {
   readSeenSeq?: (chatId: string) => number | null
   /** 全局 Host / Bot 待确认汇总（并入统一待处理收件箱）。 */
   pendingHostAttention?: readonly InboxHostAttentionItem[]
-  /** 全局待审批 Host 提案（并入统一待处理收件箱）。 */
-  pendingProposals?: readonly InboxProposalItem[]
   /** 全局待审批工作区入域 SAS 请求（并入统一待处理收件箱）。 */
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
 }): TaskQueueResult {
   const {
     groups, projectChats, deviceChats, loadedChatDevices, scope,
     activeChatKey = null, readSeenSeq = readChatSeenSeqRecord,
-    pendingHostAttention, pendingProposals, pendingJoinRequests,
+    pendingHostAttention, pendingJoinRequests,
   } = options
   if (projectChats === undefined) {
     const unifiedAttention = selectUnifiedAttentionItems({
       chatItems: [],
       ...(pendingHostAttention !== undefined ? { pendingHostAttention } : {}),
-      ...(pendingProposals !== undefined ? { pendingProposals } : {}),
       ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
     })
     return {
@@ -629,7 +622,6 @@ export function selectSidebarTaskQueue(options: {
   const unifiedAttention = selectUnifiedAttentionItems({
     chatItems: items,
     ...(pendingHostAttention !== undefined ? { pendingHostAttention } : {}),
-    ...(pendingProposals !== undefined ? { pendingProposals } : {}),
     ...(pendingJoinRequests !== undefined ? { pendingJoinRequests } : {}),
   })
   const attentionCount = countBadgeAttentionItems(unifiedAttention)

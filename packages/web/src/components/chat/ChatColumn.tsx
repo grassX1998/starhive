@@ -40,6 +40,7 @@ import {
 } from './PlanMissionDualFaceBar'
 import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
+import { TaskPlanReviewPanel } from './TaskStagingDrafts'
 import { TaskDraftView } from './TaskDraftView'
 import { useChatColumnList } from './useChatColumnList'
 import {
@@ -476,12 +477,21 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           ) : null}
           {df.pair.paired ? (
             <PlanMissionDualFaceBar
-              face={dualFace}
-              onChangeFace={setDualFace}
+              face={dualFace} onChangeFace={setDualFace}
               {...(df.missionPhase !== undefined ? { missionPhase: df.missionPhase } : {})}
-              doneStages={df.doneStages}
-              totalStages={df.totalStages}
+              doneStages={df.doneStages} totalStages={df.totalStages}
               planAttention={(df.effectivePlanChat.pendingApprovals ?? 0) > 0}
+            />
+          ) : null}
+          {!df.renderMissionFace && df.effectivePlanChat.kind === 'task' ? (
+            <TaskPlanReviewPanel
+              connection={props.connection} connectionOpen={props.connectionOpen}
+              deviceOnline={online} deviceId={props.deviceId} chat={df.effectivePlanChat}
+              onDraftsUpdated={() => {
+                if (!managedByDeviceCache) void refreshList()
+                props.onChatListChanged?.(props.deviceId)
+              }}
+              onNotice={props.onNotice}
             />
           ) : null}
           {activeState === 'ready' ? null : (

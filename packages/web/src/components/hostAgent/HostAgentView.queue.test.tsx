@@ -7,7 +7,6 @@ import type {
   HostAgentScope,
   HostAgentSummary,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,9 +29,8 @@ const PROJECT_SCOPE: HostAgentScope = { kind: 'project', projectPath: '/workspac
 
 function makeSubscribeResponse(
   scope: HostAgentScope,
-  opts: { proposals?: HostProposal[]; queue?: HostAgentQueueItem[] } = {},
+  opts: { queue?: HostAgentQueueItem[] } = {},
 ) {
-  const proposals = opts.proposals ?? []
   return {
     hostId: 'device:self',
     summary: {
@@ -45,7 +43,6 @@ function makeSubscribeResponse(
       resolvedModel: 'claude-sonnet-4-5',
       activeTasksCount: 1,
       pendingDecisionsCount: 0,
-      pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
       enabledCronsCount: 1,
       singleHostMode: true,
       compression: {
@@ -65,7 +62,6 @@ function makeSubscribeResponse(
       scope,
       activeTasks: [],
       pendingDecisions: [],
-      pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
       enabledCronsCount: 1,
     },
     entries: [],

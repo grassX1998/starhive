@@ -17,7 +17,6 @@ import {
   selectSidebarTaskQueue,
   type InboxHostAttentionItem,
   type InboxJoinRequestItem,
-  type InboxProposalItem,
   type SidebarTab,
   type TaskQueueScope,
 } from '../components/sidebar/taskQueue'
@@ -45,7 +44,6 @@ export interface UseWorkspaceViewModelParams {
   sidebarTab?: SidebarTab
   taskQueueScope?: TaskQueueScope
   pendingHostAttention?: readonly InboxHostAttentionItem[]
-  pendingProposals?: readonly InboxProposalItem[]
   pendingJoinRequests?: readonly InboxJoinRequestItem[]
   terminalRuntime: Record<string, TerminalRuntime>
 }
@@ -149,7 +147,6 @@ export function useWorkspaceViewModel({
   loadedChatDevices,
   taskQueueScope = 'tasks',
   pendingHostAttention,
-  pendingProposals,
   pendingJoinRequests,
   terminalRuntime,
 }: UseWorkspaceViewModelParams) {
@@ -262,7 +259,6 @@ export function useWorkspaceViewModel({
         ...(chatsByDevice === undefined ? {} : { deviceChats: chatsByDevice }),
         ...(loadedChatDevices === undefined ? {} : { loadedChatDevices }),
         ...(pendingHostAttention === undefined ? {} : { pendingHostAttention }),
-        ...(pendingProposals === undefined ? {} : { pendingProposals }),
         ...(pendingJoinRequests === undefined ? {} : { pendingJoinRequests }),
         scope: taskQueueScope,
         activeChatKey,
@@ -274,7 +270,6 @@ export function useWorkspaceViewModel({
       loadedChatDevices,
       pendingHostAttention,
       pendingJoinRequests,
-      pendingProposals,
       projectChatsByKey,
       seenVersion,
       taskQueueScope,

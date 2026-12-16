@@ -88,24 +88,6 @@ export function createBotConnectionAdapter(
     compress: () => botClient.compress(botId),
     dismissConfirmation: (_deviceId, chatId, targetDeviceId) =>
       botClient.dismissConfirmation(botId, chatId, targetDeviceId),
-    listProposals: (_deviceId, _scope, status, projectPath) =>
-      botClient.listProposals(botId, status, projectPath),
-    approveProposal: (_deviceId, input) =>
-      botClient.approveProposal(botId, {
-        proposalId: input.proposalId,
-        ...(input.userNote !== undefined ? { userNote: input.userNote } : {}),
-        ...(input.engine !== undefined ? { engine: input.engine } : {}),
-        ...(input.model !== undefined ? { model: input.model } : {}),
-        ...(input.allowSharedInplace !== undefined ? { allowSharedInplace: input.allowSharedInplace } : {}),
-        ...(input.approvedDraftIds !== undefined ? { approvedDraftIds: input.approvedDraftIds } : {}),
-        ...(input.editedDrafts !== undefined ? { editedDrafts: input.editedDrafts } : {}),
-      }),
-    rejectProposal: (_deviceId, input) =>
-      botClient.rejectProposal(botId, {
-        proposalId: input.proposalId,
-        ...(input.reason !== undefined ? { reason: input.reason } : {}),
-        ...(input.dismissPermanently !== undefined ? { dismissPermanently: input.dismissPermanently } : {}),
-      }),
     listCrons: (_deviceId, scope) =>
       botClient.listCrons(botId, scope?.kind === 'project' ? scope.projectPath : undefined),
     upsertCron: (_deviceId, job) => botClient.upsertCron(botId, job),

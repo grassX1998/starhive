@@ -6,7 +6,6 @@ import {
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
@@ -20,31 +19,18 @@ import {
 
 export interface ResolvedCronActiveTask {
   task: HostAgentTaskDigest
-  proposalTitle?: string
 }
 
 /**
  * 关联指定定时任务触发的所有未归档活跃任务：
- * 1. 通过该定时任务产出的提案（sourceCronJobId === jobId）批准派发的执行任务（dispatchedTaskChatId）；
- * 2. 通过该定时任务最近运行记录关联的活跃调研会话（scoutChatId，若未归档且处于活跃列表）。
+ * 通过该定时任务最近运行记录关联的活跃调研/方案会话（scoutChatId，若未归档且处于活跃列表）。
  */
 export function resolveCronActiveTasks(
   jobId: string,
-  proposals: readonly HostProposal[],
   tasks: readonly HostAgentTaskDigest[],
   recentRuns: readonly CronRunRecord[],
 ): ResolvedCronActiveTask[] {
-  const proposalByChatId = new Map<string, HostProposal>()
   const relatedChatIds = new Set<string>()
-
-  for (const prop of proposals) {
-    if (prop.sourceCronJobId === jobId && prop.dispatchedTaskChatId !== undefined) {
-      relatedChatIds.add(prop.dispatchedTaskChatId)
-      if (!proposalByChatId.has(prop.dispatchedTaskChatId)) {
-        proposalByChatId.set(prop.dispatchedTaskChatId, prop)
-      }
-    }
-  }
 
   for (const run of recentRuns) {
     if (run.jobId === jobId && run.scoutChatId !== undefined) {
@@ -57,11 +43,7 @@ export function resolveCronActiveTasks(
   const matched: ResolvedCronActiveTask[] = []
   for (const task of tasks) {
     if (!relatedChatIds.has(task.chatId)) continue
-    const prop = proposalByChatId.get(task.chatId)
-    matched.push({
-      task,
-      ...(prop !== undefined ? { proposalTitle: prop.title } : {}),
-    })
+    matched.push({ task })
   }
   matched.sort((a, b) => b.task.updatedAt.localeCompare(a.task.updatedAt))
   return matched
@@ -70,7 +52,7 @@ export function resolveCronActiveTasks(
 const RUN_STATUS_LABEL: Record<CronRunStatus, string> = {
   running: '运行中',
   skipped: '已跳过',
-  scouted: '已产出提案',
+  scouted: '已产出方案',
   reported: '已汇报',
   completed: '已完成',
   failed: '执行失败',
@@ -136,7 +118,6 @@ export interface HostCronDetailViewProps {
   job: CronJob
   tasks: readonly HostAgentTaskDigest[]
   confirmations: readonly HostAgentTaskConfirmation[]
-  proposals: readonly HostProposal[]
   recentRuns: readonly CronRunRecord[]
   disabled: boolean
   onToggle: (jobId: string, enabled: boolean) => Promise<boolean>
@@ -144,7 +125,6 @@ export interface HostCronDetailViewProps {
   onManageCrons: () => void
   onPreviewTask: (chatId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
-  onInspectProposal: (proposalId: string) => void
   onToast?: (message: string) => void
 }
 
@@ -152,10 +132,7 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
   const { job } = props
   const [busyAction, setBusyAction] = useState<'run' | 'toggle' | null>(null)
 
-  const activeTasks = resolveCronActiveTasks(job.id, props.proposals, props.tasks, props.recentRuns)
-  const pendingProposals = props.proposals.filter(
-    p => p.sourceCronJobId === job.id && p.status === 'pending',
-  )
+  const activeTasks = resolveCronActiveTasks(job.id, props.tasks, props.recentRuns)
   const jobRuns = props.recentRuns.filter(r => r.jobId === job.id).slice(0, 5)
   const pendingConfByChat = new Map<string, HostAgentTaskConfirmation>()
   for (const conf of props.confirmations) {
@@ -342,7 +319,7 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
           </div>
         ) : (
           <div className={styles.cronList}>
-            {activeTasks.map(({ task, proposalTitle }) => {
+            {activeTasks.map(({ task }) => {
               const conf = pendingConfByChat.get(task.chatId)
               const primary = taskPrimaryStatus(task, conf !== undefined)
               const ciBadge = secondaryCiBadgeOf(task)
@@ -392,11 +369,6 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
                     {task.prNumber !== undefined ? (
                       <span className={styles.pill}>PR #{task.prNumber}</span>
                     ) : null}
-                    {proposalTitle ? (
-                      <span className={styles.cardHint} title={proposalTitle}>
-                        来自提案：{proposalTitle}
-                      </span>
-                    ) : null}
                   </div>
                   <div className={styles.rowActs} style={{ justifyContent: 'flex-end', gap: 6 }}>
                     <button
@@ -426,39 +398,6 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
           </div>
         )}
       </div>
-
-      {pendingProposals.length > 0 ? (
-        <div className={styles.docSec} data-testid="cron-detail-pending-proposals">
-          <h4 className={styles.docSecTitle}>待审提案（{pendingProposals.length}）</h4>
-          <div className={styles.cronList}>
-            {pendingProposals.map(prop => (
-              <div
-                key={prop.id}
-                role="button"
-                tabIndex={0}
-                className={`${styles.cronListItem} ${styles.cronListItemClickable}`}
-                onClick={() => props.onInspectProposal(prop.id)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    props.onInspectProposal(prop.id)
-                  }
-                }}
-              >
-                <div className={styles.rowTop}>
-                  <span className={styles.rowTitle} title={prop.title}>
-                    {prop.title}
-                  </span>
-                  <span className={`${styles.pill} ${styles.pillWarn}`}>{prop.severity}</span>
-                </div>
-                <div className={styles.cardHint} style={{ whiteSpace: 'normal' }}>
-                  {prop.summary}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
 
       {jobRuns.length > 0 ? (
         <div className={styles.docSec} data-testid="cron-detail-recent-runs">

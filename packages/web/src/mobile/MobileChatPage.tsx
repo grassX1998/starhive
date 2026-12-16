@@ -15,6 +15,7 @@ import {
   sendMessageBadgeLabel,
 } from '../components/chat/sendMessageTool'
 import { MarkdownView } from '../components/chat/MarkdownView'
+import { TaskPlanReviewPanel } from '../components/chat/TaskStagingDrafts'
 import { useChatSubscription } from '../components/chat/useChatSubscription'
 import type { UiConnection } from '../conn/UiConnection'
 import { DELEGATION_UI, SEND_MESSAGE_UI } from '../copy'
@@ -201,6 +202,16 @@ export function MobileChatPage(props: MobileChatPageProps): ReactNode {
         onScroll={handleScroll}
         style={{ position: 'relative' }}
       >
+        {props.summary.kind === 'task' ? (
+          <TaskPlanReviewPanel
+            connection={props.connection}
+            connectionOpen={props.connectionOpen}
+            deviceOnline={props.deviceOnline}
+            deviceId={props.deviceId}
+            chat={props.summary}
+            onNotice={props.onToast}
+          />
+        ) : null}
         {state.items.length === 0 ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 28 }}>
             暂无消息，在下方输入指令开始对话。

@@ -1,5 +1,4 @@
-import type { ChatSummary, Project } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
+import type { ChatSummary, Project, TaskFindingSeverity } from '@starhive/protocol'
 import { describe, expect, it } from 'vitest'
 
 import { projectKey } from '../../state/projects'
@@ -16,7 +15,6 @@ import {
   countBadgeAttentionItems,
   selectSidebarTaskQueue,
   type InboxJoinRequestItem,
-  type InboxProposalItem,
 } from './taskQueue'
 
 function makeProject(deviceId: string, path: string): Project {
@@ -354,29 +352,24 @@ describe('selectSidebarTaskQueue', () => {
       },
     ]
 
-    const makeProposal = (id: string, severity: HostProposal['severity'], updatedAt: string): InboxProposalItem => ({
-      id,
-      deviceId: 'd-1',
-      hostname: 'hub-node',
-      hostId: 'device',
-      scope: { kind: 'device' },
-      proposal: {
-        id,
-        hostId: 'device',
-        scope: { kind: 'device' },
-        status: 'pending',
-        title: `提案 ${id}`,
-        category: 'security',
-        severity,
-        fingerprint: `fp-${id}`,
-        summary: `摘要 ${id}`,
-        context: 'ctx',
-        proposedPlan: 'plan',
-        affectedFiles: [],
-        createdAt: updatedAt,
+    const makeFindingPlan = (
+      chatId: string,
+      severity: TaskFindingSeverity,
+      updatedAt: string,
+    ): ChatSummary =>
+      makeChat({
+        chatId,
+        kind: 'task',
+        taskIntent: 'plan',
+        title: `方案 ${chatId}`,
         updatedAt,
-      },
-    })
+        findingMeta: {
+          fingerprint: `security:check:${chatId}`,
+          category: 'security',
+          severity,
+          occurrenceCount: 1,
+        },
+      })
 
     const joinReq: InboxJoinRequestItem = {
       requestId: 'req-1',
@@ -409,12 +402,10 @@ describe('selectSidebarTaskQueue', () => {
             },
           }),
           makeChat({ chatId: 't-wait', pendingApprovals: 1, updatedAt: '2026-11-27T01:00:00Z' }),
+          makeFindingPlan('p-med', 'medium', '2026-11-27T03:00:00Z'),
+          makeFindingPlan('p-high', 'high', '2026-11-27T01:30:00Z'),
         ],
       },
-      pendingProposals: [
-        makeProposal('p-med', 'medium', '2026-11-27T03:00:00Z'),
-        makeProposal('p-high', 'high', '2026-11-27T01:30:00Z'),
-      ],
       pendingJoinRequests: [joinReq],
     })
 
@@ -422,13 +413,13 @@ describe('selectSidebarTaskQueue', () => {
     expect(result.unifiedAttention.map(entry => entry.id)).toEqual([
       `chat:${k1}\u0000t-wait`,
       'join:req-1',
-      'proposal:p-high',
+      `plan_approval:${k1}\u0000p-high`,
       `chat:${k1}\u0000t-ci`,
-      'proposal:p-med',
+      `plan_approval:${k1}\u0000p-med`,
     ])
   })
 
-  it('分级降噪：medium 提案与 fixing_ci 降级静默，自动修复耗尽（paused）与高危提案计入红点与通知', () => {
+  it('分级降噪：medium 方案待审与 fixing_ci 降级静默，自动修复耗尽（paused）与高危方案待审计入红点与通知', () => {
     const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
     const k1 = projectKey('dev-1', '/work/starhive')
     const groups: DeviceGroups[] = [
@@ -501,63 +492,40 @@ describe('selectSidebarTaskQueue', () => {
       },
     })
 
+    const medPlanChat = makeChat({
+      chatId: 'p-med-quiet',
+      kind: 'task',
+      taskIntent: 'plan',
+      title: '中风险巡检',
+      updatedAt: '2026-11-27T01:00:00Z',
+      findingMeta: {
+        fingerprint: 'maint:check:med',
+        category: 'maintenance',
+        severity: 'medium',
+        occurrenceCount: 1,
+      },
+    })
+    const critPlanChat = makeChat({
+      chatId: 'p-crit',
+      kind: 'task',
+      taskIntent: 'plan',
+      title: '紧急告警',
+      updatedAt: '2026-11-27T02:00:00Z',
+      findingMeta: {
+        fingerprint: 'incident:crash:crit',
+        category: 'incident',
+        severity: 'critical',
+        occurrenceCount: 1,
+      },
+    })
+
     const res = selectSidebarTaskQueue({
       groups,
       scope: 'tasks',
-      projectChats: { [k1]: [fixingCiChat, exhaustedCiChat] },
-      pendingProposals: [
-        {
-          id: 'p-med-quiet',
-          deviceId: 'dev-1',
-          hostname: 'alpha',
-          hostId: 'device',
-          scope: { kind: 'device' },
-          proposal: {
-            id: 'p-med-quiet',
-            hostId: 'device',
-            scope: { kind: 'device' },
-            status: 'pending',
-            title: '中风险巡检',
-            category: 'maintenance',
-            severity: 'medium',
-            fingerprint: 'fp-med-quiet',
-            summary: '建议优化',
-            context: '',
-            proposedPlan: '',
-            affectedFiles: [],
-            suggestedEngine: 'claude',
-            createdAt: '2026-11-27T01:00:00Z',
-            updatedAt: '2026-11-27T01:00:00Z',
-          },
-        },
-        {
-          id: 'p-crit',
-          deviceId: 'dev-1',
-          hostname: 'alpha',
-          hostId: 'device',
-          scope: { kind: 'device' },
-          proposal: {
-            id: 'p-crit',
-            hostId: 'device',
-            scope: { kind: 'device' },
-            status: 'pending',
-            title: '紧急告警',
-            category: 'incident',
-            severity: 'critical',
-            fingerprint: 'fp-crit',
-            summary: '服务崩溃',
-            context: '',
-            proposedPlan: '',
-            affectedFiles: [],
-            suggestedEngine: 'claude',
-            createdAt: '2026-11-27T02:00:00Z',
-            updatedAt: '2026-11-27T02:00:00Z',
-          },
-        },
-      ],
+      projectChats: { [k1]: [fixingCiChat, exhaustedCiChat, medPlanChat, critPlanChat] },
     })
 
-    // 统一收件箱保留 4 条，但仅 critical 提案与自动修复耗尽的 CI 失败计入红点（共 2 条）
+    // 统一收件箱保留 4 条，但仅 critical 方案待审与自动修复耗尽的 CI 失败计入红点（共 2 条）
     expect(res.unifiedAttention).toHaveLength(4)
     expect(res.attentionCount).toBe(2)
     expect(countBadgeAttentionItems(res.unifiedAttention)).toBe(2)
@@ -567,15 +535,43 @@ describe('selectSidebarTaskQueue', () => {
     expect(buildAttentionNotification(byId.get(`chat:${k1}\u0000t-fixing-ci`)!)).toBeNull()
     expect(notificationCategoryOf(byId.get(`chat:${k1}\u0000t-exhausted-ci`)!)).toBe('chat:ci_failed')
     expect(buildAttentionNotification(byId.get(`chat:${k1}\u0000t-exhausted-ci`)!)).not.toBeNull()
-    expect(notificationCategoryOf(byId.get('proposal:p-med-quiet')!)).toBeNull()
-    expect(notificationCategoryOf(byId.get('proposal:p-crit')!)).toBe('proposal')
+    expect(notificationCategoryOf(byId.get(`plan_approval:${k1}\u0000p-med-quiet`)!)).toBeNull()
+    expect(notificationCategoryOf(byId.get(`plan_approval:${k1}\u0000p-crit`)!)).toBe('plan_approval')
+    expect(buildAttentionNotification(byId.get(`plan_approval:${k1}\u0000p-crit`)!)).toMatchObject({
+      target: { kind: 'chat', projectKey: k1, chatId: 'p-crit' },
+    })
   })
 
-  it('聚合 Host/Bot 待确认，低危提案不计入角标计数，并合并同类通知负载', () => {
+  it('聚合 Host/Bot 待确认，低危方案待审不计入角标计数，并合并同类通知负载', () => {
     const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
+    const k1 = projectKey('dev-1', '/work/starhive')
     const res = selectSidebarTaskQueue({
-      groups: [{ device: dev, groups: [], loose: [], suggestions: [] }],
+      groups: [
+        {
+          device: dev,
+          groups: [{ key: k1, path: '/work/starhive', project: makeProject('dev-1', '/work/starhive'), sessions: [] }],
+          loose: [],
+          suggestions: [],
+        },
+      ],
       scope: 'tasks',
+      projectChats: {
+        [k1]: [
+          makeChat({
+            chatId: 'p-low',
+            kind: 'task',
+            taskIntent: 'plan',
+            title: '低危巡检',
+            updatedAt: '2026-11-27T01:00:00Z',
+            findingMeta: {
+              fingerprint: 'maint:check:low',
+              category: 'maintenance',
+              severity: 'low',
+              occurrenceCount: 1,
+            },
+          }),
+        ],
+      },
       pendingHostAttention: [
         {
           id: 'bot:scn-1',
@@ -585,32 +581,6 @@ describe('selectSidebarTaskQueue', () => {
           pendingDecisionsCount: 2,
           unconfirmedTasksCount: 0,
           updatedAtMs: 2000,
-        },
-      ],
-      pendingProposals: [
-        {
-          id: 'p-low',
-          deviceId: 'dev-1',
-          hostname: 'alpha',
-          hostId: 'device',
-          scope: { kind: 'device' },
-          proposal: {
-            id: 'p-low',
-            hostId: 'device',
-            scope: { kind: 'device' },
-            status: 'pending',
-            title: '低危巡检',
-            category: 'maintenance',
-            severity: 'low',
-            fingerprint: 'fp-low',
-            summary: '例行巡检提示',
-            context: '',
-            proposedPlan: '',
-            affectedFiles: [],
-            suggestedEngine: 'claude',
-            createdAt: '2026-11-27T01:00:00Z',
-            updatedAt: '2026-11-27T01:00:00Z',
-          },
         },
       ],
     })

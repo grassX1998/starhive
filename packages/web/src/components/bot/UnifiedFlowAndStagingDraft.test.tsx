@@ -1,15 +1,16 @@
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
   DEFAULT_FLOW_GUARDRAILS,
+  type ChatSummary,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import { HostProposalDetailView } from '../hostAgent/HostProposalDetailView'
-import { ProposalPanel } from '../hostAgent/ProposalPanel'
+import type { UiConnection } from '../../conn/UiConnection'
+import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
+import { TaskPlanReviewPanel } from '../chat/TaskStagingDrafts'
 import { FlowPanel } from './FlowPanel'
 
 function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
@@ -69,23 +70,28 @@ function makeIssueFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
   })
 }
 
-function makeIssueProposal(overrides: Partial<HostProposal> = {}): HostProposal {
+function makeIssuePlanTask(overrides: Partial<ChatSummary> = {}): ChatSummary {
   return {
-    id: 'prop_issue_42',
-    hostId: 'device:self',
-    scope: { kind: 'device' },
-    status: 'pending',
+    chatId: 'plan_issue_42',
+    engine: 'claude',
+    cwd: '/srv/app',
+    mode: 'default',
+    kind: 'task',
+    taskIntent: 'plan',
     title: 'Issue #42 分诊建议：修复空指针异常',
-    category: 'bug',
-    severity: 'high',
-    fingerprint: 'fp_issue_42',
-    summary: '外部用户报告在空配置下触发 TypeError。',
-    context: '来自 GitHub Issue `octocat/starhive#42` 的只读分诊结果。',
-    proposedPlan: '在初始化配置解析时补齐默认空对象回退并补充单测。',
-    affectedFiles: ['packages/broker/src/config.ts'],
+    turnState: 'idle',
+    pendingApprovals: 0,
+    lastSeq: 2,
+    findingMeta: {
+      fingerprint: 'bug:npe:config',
+      category: 'bug',
+      severity: 'high',
+      occurrenceCount: 2,
+      affectedFiles: ['packages/broker/src/config.ts'],
+      evidenceRefs: ['github:octocat/starhive#42'],
+    },
     trustTier: 'T2',
     taintSources: ['issue_body:@external-user', 'issue_comment:@stranger'],
-    triggerOrigin: 'external',
     stagingDrafts: [
       {
         id: 'draft_comment_1',
@@ -199,28 +205,37 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     })
   })
 
-  it('HostProposalDetailView 展示 T2 信任徽标、反注入提示、编辑并勾选 Staging Draft 后透传 approvedDraftIds 与 editedDrafts', async () => {
-    const onApproveProposal = vi.fn().mockResolvedValue(true)
-    const proposal = makeIssueProposal()
+  it('TaskPlanReviewPanel 展示 findingMeta、T2 信任徽标、反注入提示，并支持勾选/编辑 Staging Drafts 确定性外发', async () => {
+    const planTask = makeIssuePlanTask()
+    const executeTaskStagingDrafts = vi.fn().mockResolvedValue({
+      chatId: planTask.chatId,
+      sentCount: 2,
+      stagingDrafts: planTask.stagingDrafts!.map(d => ({ ...d, status: 'approved_sent' as const })),
+    })
+    const onNotice = vi.fn()
+    const conn = { executeTaskStagingDrafts } as unknown as UiConnection
 
     render(
-      <HostProposalDetailView
+      <TaskPlanReviewPanel
+        connection={conn}
+        connectionOpen
+        deviceOnline
         deviceId="dev-1"
-        proposal={proposal}
-        disabled={false}
-        onApproveProposal={onApproveProposal}
-        onRejectProposal={vi.fn().mockResolvedValue(true)}
+        chat={planTask}
+        onNotice={onNotice}
       />,
     )
 
-    expect(screen.getByTestId('proposal-trust-badge-prop_issue_42')).toHaveTextContent(
+    expect(screen.getByTestId('task-finding-meta')).toHaveTextContent('巡检发现 · 高危')
+    expect(screen.getByTestId('task-finding-meta')).toHaveTextContent('累计发现 ×2')
+    expect(screen.getByTestId('task-trust-badge-plan_issue_42')).toHaveTextContent(
       'T2 外部贡献者 · 已降级人工审批',
     )
-    expect(screen.getByTestId('proposal-issue-link-prop_issue_42')).toHaveAttribute(
+    expect(screen.getByTestId('task-issue-link-plan_issue_42')).toHaveAttribute(
       'href',
       'https://github.com/octocat/starhive/issues/42',
     )
-    expect(screen.getByTestId('proposal-anti-injection-notice')).toHaveTextContent(
+    expect(screen.getByTestId('task-anti-injection-notice')).toHaveTextContent(
       '反 Prompt 注入安全提示',
     )
 
@@ -234,49 +249,59 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       target: { value: 'bug, confirmed' },
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /确认写回（2 条草稿）/ }))
+    fireEvent.click(screen.getByTestId('staging-drafts-send-plan_issue_42'))
 
     await waitFor(() => {
-      expect(onApproveProposal).toHaveBeenCalledWith(
-        'prop_issue_42',
-        expect.objectContaining({
-          approvedDraftIds: ['draft_comment_1', 'draft_labels_1'],
-          editedDrafts: [
-            { id: 'draft_comment_1', body: '人工核验后的回复内容：已在 #99 修复。' },
-            { id: 'draft_labels_1', labels: ['bug', 'confirmed'] },
-          ],
-        }),
-      )
+      expect(executeTaskStagingDrafts).toHaveBeenCalledWith('dev-1', {
+        chatId: 'plan_issue_42',
+        approvedDraftIds: ['draft_comment_1', 'draft_labels_1'],
+        editedDrafts: [
+          { id: 'draft_comment_1', body: '人工核验后的回复内容：已在 #99 修复。' },
+          { id: 'draft_labels_1', labels: ['bug', 'confirmed'] },
+        ],
+        humanConfirmed: true,
+      })
     })
+    expect(onNotice).toHaveBeenCalledWith('已确定性外发 2 条公开写回草稿')
+    expect(screen.getByTestId('staging-draft-status-draft_comment_1')).toHaveTextContent('已发送')
   })
 
-  it('ProposalPanel 展开后同样支持 T0/T2 徽标展示与 Staging Draft 勾选确认', async () => {
-    const onApprove = vi.fn().mockResolvedValue(true)
-    const proposal = makeIssueProposal({ id: 'prop_panel_1', trustTier: 'T0', taintSources: [] })
+  it('TaskArchiveDialog 对带 findingMeta 的 Plan Task 默认勾选永久忽略指纹并透传 dismissFindingPermanently', async () => {
+    const planTask = makeIssuePlanTask()
+    const archiveTask = vi.fn().mockResolvedValue({
+      archived: true,
+      reason: 'completed',
+      cleanup: { worktreeRemoved: false, branchDeleted: false, terminalsKilled: 0, sharedByOthers: false },
+    })
+    const taskNonGitDiff = vi.fn().mockResolvedValue({ files: [], hasBackup: false })
+    const onArchived = vi.fn()
+    const conn = { archiveTask, taskNonGitDiff } as unknown as UiConnection
 
     render(
-      <ProposalPanel
-        proposals={[proposal]}
-        disabled={false}
-        onApprove={onApprove}
-        onReject={vi.fn().mockResolvedValue(undefined)}
+      <TaskArchiveDialog
+        connection={conn}
+        deviceId="dev-1"
+        chat={planTask}
+        terminalCount={0}
+        sharedForkCount={0}
+        onCancel={vi.fn()}
+        onArchived={onArchived}
       />,
     )
 
-    expect(screen.getByTestId('proposal-trust-badge-prop_panel_1')).toHaveTextContent('T0 维护者')
-    expect(screen.queryByTestId('proposal-anti-injection-notice')).toBeNull()
-
-    fireEvent.click(screen.getByRole('button', { name: '查看方案与上下文' }))
-    fireEvent.click(screen.getByTestId('staging-draft-check-draft_comment_1'))
-    fireEvent.click(screen.getByRole('button', { name: /确认派发并写回（1）/ }))
+    const checkbox = screen.getByTestId('archive-dismiss-finding-checkbox') as HTMLInputElement
+    expect(checkbox.checked).toBe(true)
+    fireEvent.change(screen.getByTestId('archive-dismiss-finding-reason'), {
+      target: { value: '已在其他 PR 修复' },
+    })
+    fireEvent.click(screen.getByTestId('archive-confirm-btn'))
 
     await waitFor(() => {
-      expect(onApprove).toHaveBeenCalledWith(
-        'prop_panel_1',
-        expect.objectContaining({
-          approvedDraftIds: ['draft_comment_1'],
-        }),
-      )
+      expect(archiveTask).toHaveBeenCalledWith('dev-1', 'plan_issue_42', false, {
+        dismissFindingPermanently: true,
+        dismissFindingReason: '已在其他 PR 修复',
+      })
     })
+    expect(onArchived).toHaveBeenCalledTimes(1)
   })
 })

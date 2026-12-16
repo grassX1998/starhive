@@ -24,7 +24,6 @@ import {
   type TaskTriggerRunRecord,
   type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useMemo, type ReactNode } from 'react'
 
 import { Icon } from '../../icons'
@@ -77,7 +76,6 @@ export interface BotWorkspaceRightPaneProps {
   onShowTree: () => void
   subtasks: BotScopedSubtasks
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
-  proposals?: readonly HostProposal[]
   crons: readonly CronJob[]
   recentRuns: readonly CronRunRecord[]
   triggers?: readonly TaskTriggerRecord[]
@@ -98,7 +96,6 @@ export interface BotWorkspaceRightPaneProps {
   onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
   onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
   reopeningArchivedChatId?: string | null
-  onInspectProposal?: (proposalId: string) => void
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onArchiveMergedTasks?: (tasks: readonly HostAgentTaskDigest[], onProgress?: (progress: BatchArchiveProgress) => void) => void | Promise<void>
@@ -173,7 +170,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   const triggerTaskTitles = useMemo(() => buildTriggerTaskTitleMap(subtasks.tasks), [subtasks.tasks])
   const flowCount = unifiedFlows.length
   const flowBadgeCount = flowCount + activeTriggerCount
-  const proposals = props.proposals ?? []
   const hostName = deviceNameById.get(bot.hostDeviceId) ?? bot.hostDeviceId
 
   const clickTab = (target: BotSideTab): void => {
@@ -263,8 +259,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 tasks={subtasks.tasks}
                 decisions={subtasks.decisions}
                 confirmations={subtasks.confirmations}
-                proposals={proposals}
-                showProposals={proposals.length > 0}
                 activeCanvasId=""
                 disabled={hostOffline || props.busyAction}
                 emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按领地派发并追踪子任务。"
@@ -273,7 +267,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
                 {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
                 onPreviewTask={handleOpenTaskById}
                 onEnterTask={props.onEnterTask}
-                {...(props.onInspectProposal !== undefined ? { onInspectProposal: props.onInspectProposal } : {})}
                 {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
                 {...(props.onInspectArchivedTask !== undefined ? { onInspectArchivedTask: props.onInspectArchivedTask } : {})}
                 {...(props.onReopenArchivedTask !== undefined ? { onReopenArchivedTask: props.onReopenArchivedTask } : {})}

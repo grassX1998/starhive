@@ -4,7 +4,6 @@ import type {
   HostAgentStreamEvent,
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -30,13 +29,11 @@ const PROJECT_SCOPE: HostAgentScope = {
 const DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 
 function createMockConnection(overrides?: {
-  proposals?: HostProposal[]
   entries?: HostAgentTranscriptEntry[]
   estimatedTokens?: number
   subscribeImpl?: (deviceId: string, scope: HostAgentScope) => Promise<unknown>
 }) {
   const listeners = new Set<(ev: ConnectionEvent) => void>()
-  const proposals: HostProposal[] = overrides?.proposals ?? []
   const entries: HostAgentTranscriptEntry[] = overrides?.entries ?? []
 
   const hostAgent = {
@@ -55,7 +52,6 @@ function createMockConnection(overrides?: {
           resolvedModel: 'claude-sonnet-4-5',
           activeTasksCount: 1,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
           compression: {
             estimatedTokens: overrides?.estimatedTokens ?? 1200,
@@ -74,7 +70,6 @@ function createMockConnection(overrides?: {
           scope,
           activeTasks: [],
           pendingDecisions: [],
-          pendingProposalsCount: proposals.filter(p => p.status === 'pending').length,
           enabledCronsCount: 1,
         },
         entries,
@@ -122,7 +117,6 @@ function createMockConnection(overrides?: {
         },
       ],
     })),
-    listProposals: vi.fn(async () => ({ proposals })),
     listCrons: vi.fn(async () => ({ jobs: [], recentRuns: [] })),
     send: vi.fn(async () => ({ hostId: 'project:abc', acceptedSeq: 1 })),
     abort: vi.fn(async () => ({})),
@@ -163,13 +157,6 @@ function createMockConnection(overrides?: {
         memoryBytes: 12,
       },
     })),
-    approveProposal: vi.fn(async () => ({
-      proposal: proposals[0]!,
-      taskChatId: 'task-new-1',
-    })),
-    rejectProposal: vi.fn(async () => ({
-      proposal: { ...proposals[0]!, status: 'rejected' as const },
-    })),
     upsertCron: vi.fn(async () => ({})),
     toggleCron: vi.fn(async () => ({})),
     deleteCron: vi.fn(async () => ({})),
@@ -204,24 +191,8 @@ describe('HostAgentView', () => {
     cleanup()
   })
 
-  it('在项目对话列中以极简形态渲染，支持发消息、流式展示、模型切换与内联提案审批', async () => {
-    const proposal: HostProposal = {
-      id: 'prop-1',
-      hostId: 'project:abc',
-      scope: PROJECT_SCOPE,
-      status: 'pending',
-      title: '修复空指针风险',
-      category: 'bugfix',
-      severity: 'high',
-      fingerprint: 'bug:npe',
-      summary: '在解析配置时缺少空值检查',
-      context: 'packages/broker/src/config.ts',
-      proposedPlan: '补充空值防御并添加单测',
-      affectedFiles: ['packages/broker/src/config.ts'],
-      createdAt: '2026-04-20T00:00:00.000Z',
-      updatedAt: '2026-04-20T00:00:00.000Z',
-    }
-    const mock = createMockConnection({ proposals: [proposal] })
+  it('在项目对话列中以极简形态渲染，支持发消息、流式展示与模型切换', async () => {
+    const mock = createMockConnection()
     const onToast = vi.fn()
 
     render(
@@ -240,16 +211,6 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId('project-host-agent-view')).toBeTruthy()
     expect(document.body.textContent).not.toContain('管家')
-
-    // 待确认提案自动内联呈现在对话区，未指定建议引擎时默认使用 agy 派发
-    expect(screen.getByTestId('proposal-card-prop-1')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
-    await waitFor(() =>
-      expect(mock.hostAgent.approveProposal).toHaveBeenCalledWith(
-        'dev-1',
-        expect.objectContaining({ proposalId: 'prop-1', engine: 'agy' }),
-      ),
-    )
 
     // 输入消息发送并渲染流式事件
     const textarea = screen.getByLabelText('向 Host Agent 发送消息')
@@ -522,8 +483,8 @@ describe('HostAgentView', () => {
             seq: 3,
             at: '2026-12-03T07:59:20.000Z',
             kind: 'system_event' as const,
-            source: 'proposal.created',
-            summary: '新自动化提案 prop-1：优化缓存策略',
+            source: 'cron.reported',
+            summary: '定时巡检已产出新 Plan Task：优化缓存策略',
           },
           {
             seq: 4,
@@ -550,12 +511,12 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. 连续系统事件折叠为清爽动态条，展开后无重复 [task.completed] 前缀且包含新提案标签
+    // 1. 连续系统事件折叠为清爽动态条，展开后无重复 [task.completed] 前缀且包含定时任务汇报标签
     const strip = await screen.findByTestId('host-agent-activity-strip')
     fireEvent.click(strip.querySelector('button')!)
     expect(strip.textContent).not.toContain('[task.completed]')
     expect(strip.textContent).toContain('已完成')
-    expect(strip.textContent).toContain('新提案')
+    expect(strip.textContent).toContain('定时任务汇报')
     expect(strip.textContent).toContain('已自动回收')
     expect(strip.textContent).toContain('每日代码巡检')
 
@@ -1267,93 +1228,6 @@ describe('HostAgentView', () => {
     expect(screen.getByTestId('host-agent-streaming')).toBeTruthy()
   })
 
-  it('提案派发遇 INPLACE_LOCKED 时弹出友好解除弹窗，支持归档并重试、查看占用任务与共享主目录并行派发', async () => {
-    const proposal: HostProposal = {
-      id: 'prop-lock',
-      hostId: 'project:nas',
-      scope: PROJECT_SCOPE,
-      status: 'pending',
-      title: '更新 NAS 影视推荐脚本',
-      category: 'maintenance',
-      severity: 'high',
-      fingerprint: 'nas:anime-sync',
-      summary: '同步本周影视推荐清单',
-      context: '非 Git 原地项目',
-      proposedPlan: '更新推荐列表脚本',
-      affectedFiles: ['scripts/recommend.sh'],
-      createdAt: '2026-12-09T10:00:00.000Z',
-      updatedAt: '2026-12-09T10:00:00.000Z',
-    }
-    const mock = createMockConnection({
-      proposals: [proposal],
-    })
-    mock.hostAgent.approveProposal
-      .mockRejectedValueOnce(new Error('INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'))
-      .mockResolvedValueOnce({
-        proposal: { ...proposal, status: 'dispatched' as const, dispatchedTaskChatId: 'task-retry-1' },
-        taskChatId: 'task-retry-1',
-      })
-      .mockRejectedValueOnce(new Error('INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'))
-      .mockResolvedValueOnce({
-        proposal: { ...proposal, status: 'dispatched' as const, dispatchedTaskChatId: 'task-shared-2' },
-        taskChatId: 'task-shared-2',
-      })
-
-    const onToast = vi.fn()
-    const onOpenTask = vi.fn()
-
-    render(
-      <HostAgentView
-        variant="column"
-        deviceId="dev-1"
-        device={ONLINE_DEVICE}
-        scope={PROJECT_SCOPE}
-        title="nas-config"
-        connection={mock.connection}
-        connectionOpen
-        onToast={onToast}
-        onOpenTask={onOpenTask}
-      />,
-    )
-
-    await waitFor(() => expect(screen.getByTestId('proposal-card-prop-lock')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
-
-    // 应弹出友好解除弹窗，而不是弹出原始 INPLACE_LOCKED 错误 Toast
-    const dialog = await screen.findByTestId('inplace-lock-conflict-dialog')
-    expect(dialog.textContent).toContain('Starhive 周五影视动漫推荐任务')
-    expect(dialog.textContent).toContain('初始化 Git')
-    expect(onToast).not.toHaveBeenCalledWith(expect.stringContaining('INPLACE_LOCKED:'))
-
-    // 点击「归档占用任务并派发」应先归档再重试派发
-    fireEvent.click(screen.getByTestId('inplace-lock-archive-retry'))
-    await waitFor(() =>
-      expect((mock.connection as unknown as { archiveTask: ReturnType<typeof vi.fn> }).archiveTask).toHaveBeenCalledWith(
-        'dev-1',
-        '23igs0b8sago',
-        false,
-      ),
-    )
-    await waitFor(() => expect(mock.hostAgent.approveProposal).toHaveBeenCalledTimes(2))
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith('已归档旧任务并派发执行任务 task-retry-1'))
-
-    // 再次触发锁冲突：测试「查看占用任务」与「共享主目录并行派发」
-    fireEvent.click(screen.getByRole('button', { name: '确认派发执行' }))
-    await screen.findByTestId('inplace-lock-conflict-dialog')
-    const sharedBtn = screen.getByTestId('inplace-lock-proceed-shared') as HTMLButtonElement
-    expect(sharedBtn.disabled).toBe(true)
-    fireEvent.click(screen.getByTestId('inplace-lock-confirm-shared'))
-    expect(sharedBtn.disabled).toBe(false)
-    fireEvent.click(sharedBtn)
-    await waitFor(() =>
-      expect(mock.hostAgent.approveProposal).toHaveBeenLastCalledWith(
-        'dev-1',
-        expect.objectContaining({ proposalId: 'prop-lock', allowSharedInplace: true }),
-      ),
-    )
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith('已共享主目录并派发执行任务 task-shared-2'))
-  })
-
   it('上下文占用 >=80% 时统一 ContextRing 标红高亮并作为唯一压缩入口，不再渲染重复提示横幅', async () => {
     const mock = createMockConnection({ estimatedTokens: 20_400 })
     render(
@@ -1380,54 +1254,6 @@ describe('HostAgentView', () => {
 
     fireEvent.click(screen.getByTestId('context-ring-compact-btn'))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
-  })
-
-  it('提案审批失败时仅弹出 Toast，不污染 Host Agent 对话顶部错误横幅或触发重试上一条按钮', async () => {
-    const deviceProposal: HostProposal = {
-      id: 'prop-dev-fail',
-      hostId: 'device:self',
-      scope: { kind: 'device' },
-      status: 'pending',
-      title: '设备级提案审批失败测试',
-      category: 'engine_adapter',
-      severity: 'high',
-      fingerprint: 'engine:dev-fail',
-      summary: '验证审批失败只走 Toast',
-      context: 'ctx',
-      proposedPlan: 'plan',
-      affectedFiles: [],
-      applyAction: 'dispatch_task',
-      createdAt: '2026-12-15T10:00:00.000Z',
-      updatedAt: '2026-12-15T10:00:00.000Z',
-    }
-    const mock = createMockConnection({
-      proposals: [deviceProposal],
-      entries: [
-        { seq: 1, kind: 'user', text: '之前发过的一条对话', at: '2026-12-15T09:50:00.000Z' },
-      ],
-    })
-    mock.hostAgent.approveProposal.mockRejectedValueOnce(new Error('模拟后端临时故障'))
-    const onToast = vi.fn()
-
-    render(
-      <HostAgentView
-        variant="page"
-        deviceId="dev-1"
-        device={ONLINE_DEVICE}
-        scope={{ kind: 'device' }}
-        title="dev-box"
-        connection={mock.connection}
-        connectionOpen
-        onToast={onToast}
-      />,
-    )
-
-    await waitFor(() => expect(screen.getByTestId('proposal-card-prop-dev-fail')).toBeTruthy())
-    fireEvent.click(screen.getByRole('button', { name: '派发设备运维任务' }))
-
-    await waitFor(() => expect(onToast).toHaveBeenCalledWith('操作失败：模拟后端临时故障'))
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.queryByRole('button', { name: '重试上一条' })).toBeNull()
   })
 
   it('派发任务卡片按子任务实时状态同步（运行中/已完成/已归档），工具折叠栏标明另含派发数，且流式态无双重转圈', async () => {

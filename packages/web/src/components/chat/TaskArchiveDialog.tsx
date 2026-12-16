@@ -7,6 +7,7 @@ import { KIND_LABEL, TASK_CI_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 import { Modal } from '../Modal'
+import { TaskFindingArchiveSection } from './TaskTrustMeta'
 import {
   subtaskArchiveBadge,
   subtaskArchiveKey,
@@ -60,6 +61,11 @@ export function TaskArchiveDialog({
     setRollbackChanges,
     keepBranch,
     setKeepBranch,
+    hasFindingFingerprint,
+    dismissFindingPermanently,
+    setDismissFindingPermanently,
+    dismissFindingReason,
+    setDismissFindingReason,
     cleaned,
     remoteMerged,
     checking,
@@ -526,6 +532,17 @@ export function TaskArchiveDialog({
               </label>
             ) : null}
           </div>
+        ) : null}
+
+        {hasFindingFingerprint && chat.findingMeta !== undefined ? (
+          <TaskFindingArchiveSection
+            fingerprint={chat.findingMeta.fingerprint}
+            checked={dismissFindingPermanently}
+            reason={dismissFindingReason}
+            disabled={submitting}
+            onCheckedChange={setDismissFindingPermanently}
+            onReasonChange={setDismissFindingReason}
+          />
         ) : null}
 
         {error !== null ? (

@@ -12,7 +12,6 @@ import {
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import type { ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
@@ -23,8 +22,6 @@ import {
   type HostCanvasTabId,
   type HostDeviceOperations,
 } from './HostOverviewPanel'
-import { HostProposalDetailView } from './HostProposalDetailView'
-import type { ProposalApproveOptions } from './ProposalStagingDrafts'
 import styles from './HostWorkspace.module.css'
 
 export type { HostCanvasTabId }
@@ -52,7 +49,6 @@ export interface HostCanvasViewProps {
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[]
   decisions: readonly HostAgentPendingDecision[]
   confirmations?: readonly HostAgentTaskConfirmation[]
-  proposals: readonly HostProposal[]
   disabled: boolean
   onSelectTab: (tab: HostCanvasTabId) => void
   onOpenGovernance: () => void
@@ -84,29 +80,15 @@ export interface HostCanvasViewProps {
   onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
   reopeningArchivedChatId?: string | null
   onToast?: (message: string) => void
-  onApproveProposal: (
-    proposalId: string,
-    opts: ProposalApproveOptions,
-  ) => Promise<boolean | void>
-  onRejectProposal: (
-    proposalId: string,
-    opts: { reason?: string; dismissPermanently: boolean },
-  ) => Promise<void>
   onAskHostAdvice?: (prefillText: string) => void
 }
 
 function viewTitleOf(
   tab: HostCanvasTabId,
   tasks: readonly HostAgentTaskDigest[],
-  proposals: readonly HostProposal[],
   recentAutoArchived?: readonly HostAgentAutoArchivedTask[],
 ): string {
   if (tab === 'overview') return '态势总览'
-  if (tab.startsWith('proposal:')) {
-    const id = tab.slice('proposal:'.length)
-    const p = proposals.find(item => item.id === id)
-    return p ? `提案审阅 · ${p.title}` : '提案审阅'
-  }
   const chatId = tab.slice('task:'.length)
   const t = tasks.find(item => item.chatId === chatId)
   if (t !== undefined) return `任务进展 · ${t.title}`
@@ -116,31 +98,13 @@ function viewTitleOf(
 
 /**
  * 单预览主画布视图（不堆叠多任务 Tab）：
- * - 在「态势总览」与「当前选中详情预览（任务进展 / 提案审阅 / 分层 memory.md / 定时任务详情与配置）」间清爽切换；
+ * - 在「态势总览」与「当前选中详情预览（任务进展）」间清爽切换；
  * - 点击任意任务直接替换当前预览内容，顶部提供一键返回「态势总览」。
  */
 export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
-  const pendingProposals = props.proposals.filter(p => p.status === 'pending')
   const pendingConfirmations = (props.confirmations ?? []).filter(c => c.state === 'pending')
 
   const renderContent = (): ReactNode => {
-    if (props.activeTab.startsWith('proposal:')) {
-      const id = props.activeTab.slice('proposal:'.length)
-      const prop = props.proposals.find(p => p.id === id)
-      return (
-        <HostProposalDetailView
-          deviceId={props.deviceId}
-          proposal={prop}
-          disabled={props.disabled}
-          {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-          {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
-          onApproveProposal={props.onApproveProposal}
-          onRejectProposal={props.onRejectProposal}
-          {...(props.onAskHostAdvice !== undefined ? { onAskHostAdvice: props.onAskHostAdvice } : {})}
-        />
-      )
-    }
-
     if (props.activeTab.startsWith('task:')) {
       const chatId = props.activeTab.slice('task:'.length)
       const archivedItem = props.recentAutoArchived?.find(a => a.chatId === chatId)
@@ -229,7 +193,6 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
         {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
         decisions={props.decisions}
         pendingConfirmations={pendingConfirmations}
-        pendingProposals={pendingProposals}
         {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
         {...(props.onSelectProjectFilter !== undefined
           ? { onSelectProjectFilter: props.onSelectProjectFilter }
@@ -265,7 +228,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
               whiteSpace: 'nowrap',
             }}
           >
-            {viewTitleOf(props.activeTab, props.tasks, props.proposals, props.recentAutoArchived)}
+            {viewTitleOf(props.activeTab, props.tasks, props.recentAutoArchived)}
           </span>
           <button
             type="button"

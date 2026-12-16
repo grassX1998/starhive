@@ -1,19 +1,14 @@
-import {
-  DEFAULT_ENGINE,
-  type ChatApprovalDecision,
-  type EngineName,
-  type HostAgentPendingDecision,
-} from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
+import type { ChatApprovalDecision, HostAgentPendingDecision } from '@starhive/protocol'
 import { useEffect, type RefObject } from 'react'
 
 import { isEditableOrTerminalTarget } from '../chat/ApprovalBar'
 import { decisionRiskOf } from './DecisionCardItem'
-import { proposalActionMode } from './proposalActionMode'
 
-export type DecisionDeckPendingEntry =
-  | { kind: 'decision'; id: string; item: HostAgentPendingDecision }
-  | { kind: 'proposal'; id: string; item: HostProposal }
+export type DecisionDeckPendingEntry = {
+  kind: 'decision'
+  id: string
+  item: HostAgentPendingDecision
+}
 
 export interface UseDecisionDeckHotkeysOptions {
   enabled: boolean
@@ -25,11 +20,10 @@ export interface UseDecisionDeckHotkeysOptions {
   onNext: () => void
   onCollapse: () => void
   onApprove: (item: HostAgentPendingDecision, cardId: string, dec: ChatApprovalDecision) => Promise<void>
-  onApproveProposal: (prop: HostProposal, cardId: string, engine?: EngineName) => Promise<void>
   onTriggerReject: (cardId: string) => void
 }
 
-/** 键盘速审：J/K/[/]/←/→ 翻卡，中低风险 Y 允许/派发、A/S 本会话信任（高风险锁定防盲批），N 触发拒绝/驳回说明，Esc 收起。 */
+/** 键盘速审：J/K/[/]/←/→ 翻卡，中低风险 Y 允许、A/S 本会话信任（高风险锁定防盲批），N 触发拒绝说明，Esc 收起。 */
 export function useDecisionDeckHotkeys({
   enabled,
   pendingActive,
@@ -40,7 +34,6 @@ export function useDecisionDeckHotkeys({
   onNext,
   onCollapse,
   onApprove,
-  onApproveProposal,
   onTriggerReject,
 }: UseDecisionDeckHotkeysOptions): void {
   useEffect(() => {
@@ -95,18 +88,6 @@ export function useDecisionDeckHotkeys({
           event.preventDefault()
           onTriggerReject(activeEntry.id)
         }
-      } else if (activeEntry.kind === 'proposal') {
-        if (lower === 'y' || event.code === 'KeyY') {
-          event.preventDefault()
-          const engine =
-            activeEntry.item.applyAction === 'upsert_flow'
-              ? undefined
-              : (activeEntry.item.suggestedEngine ?? DEFAULT_ENGINE)
-          void onApproveProposal(activeEntry.item, activeEntry.id, engine)
-        } else if (lower === 'n' || event.code === 'KeyN') {
-          event.preventDefault()
-          onTriggerReject(activeEntry.id)
-        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -117,7 +98,6 @@ export function useDecisionDeckHotkeys({
     deckRef,
     enabled,
     onApprove,
-    onApproveProposal,
     onCollapse,
     onNext,
     onPrev,

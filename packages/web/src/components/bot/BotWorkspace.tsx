@@ -87,8 +87,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
-  const [inspectedProposalId, setInspectedProposalId] = useState<string | null>(null)
-  useEffect(() => { setInspectedProposalId(null) }, [bot.id])
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -479,7 +477,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onOpenUpdates={props.onOpenUpdates}
               onOpenFile={(path, line) => preview.openFile(path, line)}
               onOpenTask={handleInspectTask}
-              onInspectProposal={setInspectedProposalId}
               onOpenProject={(projectPath, nodeId) =>
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
               }
@@ -519,7 +516,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               {...(session.board?.recentAutoArchived !== undefined
                 ? { recentAutoArchived: session.board.recentAutoArchived }
                 : {})}
-              proposals={session.proposals}
               crons={session.crons}
               recentRuns={session.recentRuns}
               triggers={session.triggers}
@@ -548,7 +544,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               }
               {...(connection !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
               reopeningArchivedChatId={reopeningArchivedChatId}
-              onInspectProposal={setInspectedProposalId}
               onEnterTask={handleEnterTask}
               {...(props.onArchiveProjectChat !== undefined ? { onArchiveTask: handleArchiveTask } : {})}
               {...(connection !== null ? { onArchiveMergedTasks: handleArchiveMergedTasks } : {})}
@@ -587,7 +582,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
 
       <BotWorkspaceModals
         connection={connection}
-        adaptedConnection={adaptedConn}
         connectionOpen={connectionOpen}
         canWrite={props.canWrite}
         hostDeviceId={bot.hostDeviceId}
@@ -596,12 +590,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         devices={devices}
         subtaskList={subtasks.tasks}
         board={session.board}
-        proposals={session.proposals}
-        busyAction={session.busyAction}
-        runAction={session.runAction}
         {...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {})}
         inspectedTaskRef={inspectedTaskRef}
-        inspectedProposalId={inspectedProposalId}
         filePreview={preview}
         onReloadBoard={session.reloadAll}
         onFocusDecision={triggerFocusDecision}
@@ -613,7 +603,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
           setInspectedTaskRef(cur => (cur !== null && cur.chatId === chatId ? { ...cur, readOnly: false } : cur))
         }
         onCloseTask={() => setInspectedTaskRef(null)}
-        onCloseProposal={() => setInspectedProposalId(null)}
         onToast={onToast}
       />
     </section>

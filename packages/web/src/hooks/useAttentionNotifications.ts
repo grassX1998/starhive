@@ -19,7 +19,7 @@ export type AttentionNotificationCategory =
   | 'decision'
   | 'chat:ci_failed'
   | 'join_request'
-  | 'proposal'
+  | 'plan_approval'
 
 export function notificationCategoryOf(
   entry: UnifiedAttentionItem,
@@ -35,11 +35,8 @@ export function notificationCategoryOf(
     return entry.attention.pendingDecisionsCount > 0 ? 'decision' : null
   }
   if (entry.kind === 'join_request') return 'join_request'
-  if (
-    entry.proposal.proposal.severity === 'high' ||
-    entry.proposal.proposal.severity === 'critical'
-  ) {
-    return 'proposal'
+  if (entry.severity === 'high' || entry.severity === 'critical') {
+    return 'plan_approval'
   }
   return null
 }
@@ -48,7 +45,7 @@ const CATEGORY_MERGED_LABEL: Record<AttentionNotificationCategory, string> = {
   decision: '待审批',
   'chat:ci_failed': 'CI 失败',
   join_request: '新设备入域申请',
-  proposal: '高危提案',
+  plan_approval: '高危方案待审',
 }
 
 export function mergeCategoryNotifications(
@@ -69,7 +66,7 @@ export function formatAttentionDocumentTitle(count: number): string {
   return count > 0 ? `(${count}) ${BASE_TITLE}` : BASE_TITLE
 }
 
-/** 仅针对 waiting / 非自动修复中的 ci_failed / 高危 proposal / 入域审批生成桌面原生通知负载。 */
+/** 仅针对 waiting / 非自动修复中的 ci_failed / 高危 plan_approval / 入域审批生成桌面原生通知负载。 */
 export function buildAttentionNotification(
   entry: UnifiedAttentionItem,
 ): DesktopAttentionNotificationPayload | null {
@@ -111,19 +108,17 @@ export function buildAttentionNotification(
       target: { kind: 'workspace-settings' },
     }
   }
-  const { proposal } = entry
-  if (proposal.proposal.severity !== 'high' && proposal.proposal.severity !== 'critical') {
+  if (entry.severity !== 'high' && entry.severity !== 'critical') {
     return null
   }
+  const { item } = entry
+  const title = item.chat.title ?? KIND_LABEL[item.chat.engine]
+  const category = item.chat.findingMeta?.category
   return {
     id: entry.id,
-    title: `高危提案 · ${proposal.proposal.title}`,
-    body: proposal.proposal.summary,
-    target: {
-      kind: 'host',
-      deviceId: proposal.deviceId,
-      ...(proposal.projectKey !== undefined ? { projectKey: proposal.projectKey } : {}),
-    },
+    title: `高危方案待审 · ${title}`,
+    body: `${item.projectName}${category !== undefined ? ` · ${category}` : ''}（请点进 Plan Task 详情审阅）`,
+    target: { kind: 'chat', projectKey: item.projectKey, chatId: item.chat.chatId },
   }
 }
 
@@ -225,10 +220,8 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
         else onOpenDeviceHost(entry.attention.targetId)
       } else if (entry.kind === 'join_request') {
         onOpenWorkspaceSettings()
-      } else if (entry.proposal.projectKey !== undefined) {
-        onOpenProject(entry.proposal.projectKey)
       } else {
-        onOpenDeviceHost(entry.proposal.deviceId)
+        onOpenProjectChat(entry.item.projectKey, entry.item.chat.chatId)
       }
     },
     [onOpenBot, onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],

@@ -22,7 +22,6 @@ import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
 import { HostControlPanel } from './HostControlPanel'
 import { HostGovernancePanel } from './HostGovernancePanel'
 import type { HostDeviceOperations } from './HostOverviewPanel'
-import { useProposalApproveFlow } from './InplaceLockConflictDialog'
 import styles from './HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
 import { TaskTriggerPanelCard } from './TaskTriggerSection'
@@ -79,7 +78,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const tasks = state.board?.activeTasks ?? []
   const decisions = state.board?.pendingDecisions ?? []
   const confirmations = state.board?.pendingTaskConfirmations ?? []
-  const pendingProposalsCount = state.proposals.filter(p => p.status === 'pending').length
   const attentionCount =
     decisions.length + confirmations.filter(c => c.state === 'pending').length
 
@@ -100,33 +98,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     if (isEditorTab) {
       props.onSideTabChange('control')
     }
-  }
-
-  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
-    connection: conn,
-    deviceId: props.deviceId,
-    scope: props.scope,
-    proposals: state.proposals,
-    activeTasks: state.board?.activeTasks ?? [],
-    runAction: state.runAction,
-    reloadAll: state.reloadAll,
-    onToast: props.onToast,
-    onOpenTask: props.onEnterTask,
-  })
-
-  const handleRejectProposal = async (
-    proposalId: string,
-    opts: { reason?: string; dismissPermanently: boolean },
-  ): Promise<void> => {
-    if (!conn) return
-    await state.runAction(async () => {
-      await conn.hostAgent.rejectProposal(props.deviceId, {
-        scope: props.scope,
-        proposalId,
-        ...opts,
-      })
-      await state.reloadAll()
-    }, '已驳回提案')
   }
 
   const handleAnswerApproval = (
@@ -284,8 +255,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           <Icon name="agent" />
           {attentionCount > 0 ? (
             <span className={styles.actDot} aria-hidden="true" />
-          ) : pendingProposalsCount > 0 ? (
-            <span className={styles.actBadge}>{pendingProposalsCount}</span>
           ) : null}
         </button>
 
@@ -353,7 +322,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     tasks={tasks}
                     decisions={decisions}
                     confirmations={confirmations}
-                    proposals={state.proposals}
                     activeCanvasId={props.canvasTab}
                     disabled={actionDisabled}
                     onOpenOverview={() => openCanvasView('overview')}
@@ -375,7 +343,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
                     {...(conn?.scm !== undefined
                       ? { onBatchPauseDelivery: handleBatchPauseDelivery }
                       : {})}
-                    onInspectProposal={id => openCanvasView(`proposal:${id}`)}
                     {...(state.board?.recentAutoArchived !== undefined
                       ? { recentAutoArchived: state.board.recentAutoArchived }
                       : {})}
@@ -448,7 +415,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             tasks={tasks}
             decisions={decisions}
             confirmations={confirmations}
-            proposals={state.proposals}
             disabled={actionDisabled}
             onSelectTab={openCanvasView}
             onOpenGovernance={() => props.onSideTabChange('governance')}
@@ -472,8 +438,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
             {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
             reopeningArchivedChatId={reopeningArchivedChatId}
             onToast={props.onToast}
-            onApproveProposal={handleApproveProposal}
-            onRejectProposal={handleRejectProposal}
           />
         </>
       ) : null}
@@ -483,7 +447,6 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
           {props.editorSlot}
         </div>
       ) : null}
-      {conflictDialog}
     </div>
   )
 }

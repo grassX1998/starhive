@@ -367,9 +367,17 @@ export class UiRpcFacade {
       forceChildren?: boolean
       keepBranch?: boolean
       rollbackChanges?: boolean
+      dismissFindingPermanently?: boolean
+      dismissFindingReason?: string
     },
   ): Promise<TaskArchiveResult> {
     return this.chatClient.archiveTask(deviceId, chatId, force, options)
+  }
+  executeTaskStagingDrafts(
+    deviceId: string,
+    body: Omit<UiReqBody<'task.executeStagingDrafts'>, 'deviceId'>,
+  ): Promise<UiResBody<'task.executeStagingDrafts'>> {
+    return this.chatClient.executeTaskStagingDrafts(deviceId, body)
   }
   projectInspect(
     deviceId: string,

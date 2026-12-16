@@ -7,7 +7,6 @@ import type {
   SessionInfo,
   UpdateRecord,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
 import {
@@ -30,7 +29,6 @@ import styles from './HostWorkspace.module.css'
 
 export type HostCanvasTabId =
   | 'overview'
-  | `proposal:${string}`
   | `task:${string}`
 
 export interface HostDeviceOperations {
@@ -71,7 +69,6 @@ export interface HostOverviewPanelProps {
   focusedProjectPath?: string | null
   decisions: readonly HostAgentPendingDecision[]
   pendingConfirmations: readonly HostAgentTaskConfirmation[]
-  pendingProposals: readonly HostProposal[]
   deviceOps?: HostDeviceOperations
   onSelectProjectFilter?: (projectPath: string | null) => void
   onEnterProject?: (projectPath: string) => void
@@ -137,7 +134,6 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
         projectKey: projectKey(props.deviceId, path),
         activeTasks: ov?.activeTasks ?? 0,
         attention: ov?.unconfirmedTasks ?? ov?.blockedDecisions ?? 0,
-        pendingProposals: 0,
         enabledCrons: ov?.enabledCrons ?? 0,
       }
     })
@@ -274,9 +270,9 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
           <div className={styles.overviewHint}>可在左侧锚点条或总控面板一键回复</div>
         </div>
         <div className={styles.docSec}>
-          <h4 className={styles.docSecTitle}>待审自动化提案</h4>
-          <div className={styles.overviewBig}>{props.pendingProposals.length}</div>
-          <div className={styles.overviewHint}>点选提案可在此展开完整 Markdown 方案</div>
+          <h4 className={styles.docSecTitle}>待确认 / 方案待审</h4>
+          <div className={styles.overviewBig}>{props.pendingConfirmations.length}</div>
+          <div className={styles.overviewHint}>点选 Plan Task 进入详情审阅后再升维或归档</div>
         </div>
       </div>
 
@@ -366,7 +362,6 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
                       <span className={item.attention > 0 ? styles.kpiWarn : undefined}>
                         · 待确认 {item.attention}
                       </span>
-                      <span>· 提案 {item.pendingProposals}</span>
                     </div>
 
                     <div className={styles.projCardActs}>
@@ -481,13 +476,13 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
       <div className={styles.docSec}>
         <h4 className={styles.docSecTitle}>快捷入口</h4>
         <div className={styles.actionRow} style={{ marginTop: 6 }}>
-          {props.pendingProposals[0] !== undefined ? (
+          {props.pendingConfirmations[0] !== undefined ? (
             <button
               type="button"
               className={`${styles.btn} ${styles.btnPri}`}
-              onClick={() => props.onSelectTab(`proposal:${props.pendingProposals[0]!.id}`)}
+              onClick={() => props.onSelectTab(`task:${props.pendingConfirmations[0]!.taskRef.chatId}`)}
             >
-              审阅最新提案
+              审阅最新待确认任务
             </button>
           ) : null}
           <button
