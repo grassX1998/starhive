@@ -5,33 +5,25 @@ import {
   type DeviceSummary,
   type HostAgentPendingDecision,
   type HostAgentReplyContext,
-  type HostAgentScope,
   type HostAgentStateBoard,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
 } from '@starhive/protocol'
-import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import { humanError } from '../../lib/errors'
-import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { Button } from '../../ui'
-import { loadChatImagePreview } from '../chat/chatImages'
 import { CenteredModal } from '../hostAgent/CenteredModal'
 import { isMissionTask, type MissionStageTarget } from '../hostAgent/HostCanvasMissionPreview'
 import { HostCanvasTaskPreview } from '../hostAgent/HostCanvasTaskPreview'
-import {
-  HostAgentFilePreviewModal,
-  type HostAgentPreviewTarget,
-} from '../hostAgent/HostAgentFilePreviewModal'
-import { HostProposalDetailView } from '../hostAgent/HostProposalDetailView'
-import { useProposalApproveFlow } from '../hostAgent/InplaceLockConflictDialog'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
-import type { HostAgentSessionState } from '../hostAgent/useHostAgentSession'
+import {
+  BotSubtaskDualTabs,
+  resolveBotPlanMissionPair,
+  type BotModalPlanMissionFace,
+} from './BotSubtaskDualTabs'
 import styles from './BotSubtaskModal.module.css'
-
-const BOT_PROPOSAL_SCOPE: HostAgentScope = { kind: 'device' }
 
 export interface BotInspectedTaskRef {
   chatId: string
@@ -78,9 +70,8 @@ export function resolveBotSubtaskDigest(params: {
     ...(device?.hostname !== undefined ? { deviceHostname: device.hostname } : {}),
     ...(liveSummary?.worktree?.branch !== undefined ? { branch: liveSummary.worktree.branch } : {}),
     ...(liveSummary?.taskKind !== undefined ? { taskKind: liveSummary.taskKind } : {}),
-    ...(liveSummary?.missionProgress !== undefined
-      ? { missionProgress: liveSummary.missionProgress }
-      : {}),
+    ...(liveSummary?.missionProgress !== undefined ? { missionProgress: liveSummary.missionProgress } : {}),
+    ...(liveSummary?.managedMissionId !== undefined ? { managedMissionId: liveSummary.managedMissionId } : {}),
   }
   return { task: fallback, liveSummary }
 }
@@ -104,6 +95,13 @@ export interface BotSubtaskModalProps {
   onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onPreviewStageTask?: (target: MissionStageTarget) => void
   onBackToMission?: () => void
+  /** 可选：外层已解析的 Plan↔Mission 原地切换 Tab 控制（BotWorkspaceModals 传入）。 */
+  dualFaceControl?: {
+    activeFace: BotModalPlanMissionFace
+    onChangeFace: (face: BotModalPlanMissionFace) => void
+    planAttention?: boolean
+  }
+  onMissionOwnerPlanResolved?: (ownerPlanChatId: string | undefined) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
   onReopened?: (chatId: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
@@ -114,8 +112,8 @@ export interface BotSubtaskModalProps {
 /**
  * Scenario Bot 子 Task 居中模态弹窗：
  * - 复用 `CenteredModal`（base 层，文档预览弹窗可自然叠于其上）与 `HostCanvasTaskPreview`；
- * - 支持查看完整实时 Task Chat、原位处理待拍板审批/提问、发送补充指令/插话、停止与归档，以及查看 PR/CI 与改动文件；
- * - 头部保留可选「进入任务会话 ↗」跳转逃生舱与「关闭」按钮。
+ * - 绑定 Plan Task ↔ Mission 时在顶栏提供「⊞ 推进图 ⇄ 💬 来源 Plan」Segmented Tabs，弹窗内原地切换不离场；
+ * - 支持 Stage 节点钻取 + 「← 返回 Mission」面包屑，并保留右上角「进入任务会话 ↗」逃生舱。
  */
 export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const {
@@ -134,12 +132,52 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [reopening, setReopening] = useState(false)
+  const [discoveredOwnerPlanId, setDiscoveredOwnerPlanId] = useState<string | undefined>(undefined)
+  const [localFace, setLocalFace] = useState<BotModalPlanMissionFace>(() =>
+    isMissionTask(task, props.liveSummary) ? 'mission' : 'plan',
+  )
 
-  const targetDeviceId = task.deviceId ?? hostDeviceId
-  const deviceOnline = task.isRemote === true ? task.turnState !== 'offline' : !hostOffline
-  const isReadOnly = props.readOnly === true || props.liveSummary?.archived === true
+  useEffect(() => {
+    setDiscoveredOwnerPlanId(undefined)
+    setLocalFace(isMissionTask(task, props.liveSummary) ? 'mission' : 'plan')
+  }, [task.chatId])
+
+  const localPair =
+    props.dualFaceControl === undefined && props.onBackToMission === undefined
+      ? resolveBotPlanMissionPair({
+          task,
+          ...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {}),
+          ...(discoveredOwnerPlanId !== undefined ? { discoveredOwnerPlanChatId: discoveredOwnerPlanId } : {}),
+          defaultDeviceId: hostDeviceId,
+        })
+      : { paired: false }
+  const activeTask =
+    localPair.paired
+      ? localFace === 'mission'
+        ? (localPair.missionTask ?? task)
+        : (localPair.planTask ?? task)
+      : task
+  const activeLiveSummary =
+    localPair.paired
+      ? localFace === 'mission'
+        ? localPair.missionLiveSummary
+        : localPair.planLiveSummary
+      : props.liveSummary
+  const effectiveDualControl =
+    props.dualFaceControl ??
+    (localPair.paired
+      ? {
+          activeFace: localFace,
+          onChangeFace: setLocalFace,
+          planAttention: localPair.planTask?.blockedKind !== undefined,
+        }
+      : undefined)
+
+  const targetDeviceId = activeTask.deviceId ?? hostDeviceId
+  const deviceOnline = activeTask.isRemote === true ? activeTask.turnState !== 'offline' : !hostOffline
+  const isReadOnly = props.readOnly === true || activeLiveSummary?.archived === true
   const actionDisabled = isReadOnly || connection === null || !connectionOpen || !deviceOnline || !canWrite
-  const mission = isMissionTask(task, props.liveSummary)
+  const mission = isMissionTask(activeTask, activeLiveSummary)
 
   const handleAnswerApproval = useCallback(
     async (
@@ -215,7 +253,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     if (text === '' || connection === null || actionDisabled || sending) return
     setSending(true)
     try {
-      await connection.sendChat(targetDeviceId, task.chatId, text)
+      await connection.sendChat(targetDeviceId, activeTask.chatId, text)
       setDraft('')
       onToast('已向子任务发送指令')
       void onReloadBoard()
@@ -224,31 +262,35 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     } finally {
       setSending(false)
     }
-  }, [actionDisabled, connection, draft, onReloadBoard, onToast, sending, targetDeviceId, task.chatId])
+  }, [actionDisabled, activeTask.chatId, connection, draft, onReloadBoard, onToast, sending, targetDeviceId])
 
   const handleReopenTask = useCallback(async (): Promise<void> => {
     if (connection === null || !connectionOpen || !deviceOnline || !canWrite || reopening) return
     setReopening(true)
     try {
       const res = await connection.reopenTask(targetDeviceId, {
-        chatId: task.chatId,
+        chatId: activeTask.chatId,
         recyclePolicy: 'manual',
       })
       await onReloadBoard()
-      onToast(res.alreadyActive ? `任务「${task.title}」已处于活跃态` : `已恢复任务「${task.title}」，可继续对话`)
-      props.onReopened?.(task.chatId)
+      onToast(
+        res.alreadyActive
+          ? `任务「${activeTask.title}」已处于活跃态`
+          : `已恢复任务「${activeTask.title}」，可继续对话`,
+      )
+      props.onReopened?.(activeTask.chatId)
     } catch (error) {
       onToast(humanError(error))
     } finally {
       setReopening(false)
     }
-  }, [canWrite, connection, connectionOpen, deviceOnline, onReloadBoard, onToast, props, reopening, targetDeviceId, task.chatId, task.title])
+  }, [activeTask.chatId, activeTask.title, canWrite, connection, connectionOpen, deviceOnline, onReloadBoard, onToast, props, reopening, targetDeviceId])
 
   const handleStopTask = useCallback(async (): Promise<void> => {
     if (connection === null || actionDisabled || stopping) return
     setStopping(true)
     try {
-      await connection.interruptChat(targetDeviceId, task.chatId)
+      await connection.interruptChat(targetDeviceId, activeTask.chatId)
       onToast('已请求停止当前子任务')
       void onReloadBoard()
     } catch (error) {
@@ -256,13 +298,13 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     } finally {
       setStopping(false)
     }
-  }, [actionDisabled, connection, onReloadBoard, onToast, stopping, targetDeviceId, task.chatId])
+  }, [actionDisabled, activeTask.chatId, connection, onReloadBoard, onToast, stopping, targetDeviceId])
 
   return (
     <CenteredModal
       size="task"
       layer="base"
-      label={mission ? `Mission 详情 · ${task.title}` : `子任务详情 · ${task.title}`}
+      label={mission ? `Mission 详情 · ${activeTask.title}` : `子任务详情 · ${activeTask.title}`}
       testId="bot-subtask-modal"
       onClose={onClose}
     >
@@ -273,8 +315,8 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         connection={connection}
         connectionOpen={connectionOpen}
         deviceOnline={deviceOnline}
-        task={task}
-        {...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {})}
+        task={activeTask}
+        {...(activeLiveSummary !== undefined ? { liveSummary: activeLiveSummary } : {})}
         decisions={props.decisions}
         confirmation={props.confirmation}
         disabled={isReadOnly ? (connection === null || !connectionOpen || !deviceOnline || !canWrite) : actionDisabled}
@@ -311,6 +353,16 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         {...(props.onPreviewStageTask !== undefined
           ? { onPreviewStageTask: props.onPreviewStageTask }
           : {})}
+        onPreviewOwnerPlan={target => {
+          setDiscoveredOwnerPlanId(target.chatId)
+          props.onMissionOwnerPlanResolved?.(target.chatId)
+          if (effectiveDualControl !== undefined) effectiveDualControl.onChangeFace('plan')
+          else setLocalFace('plan')
+        }}
+        onMissionOwnerPlanResolved={ownerId => {
+          if (ownerId !== undefined) setDiscoveredOwnerPlanId(ownerId)
+          props.onMissionOwnerPlanResolved?.(ownerId)
+        }}
         onMissionChanged={() => {
           void onReloadBoard()
         }}
@@ -326,6 +378,15 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         onToast={onToast}
         extraHeaderActions={({ isRunning }) => (
           <>
+            {effectiveDualControl !== undefined && props.onBackToMission === undefined ? (
+              <BotSubtaskDualTabs
+                activeFace={effectiveDualControl.activeFace}
+                onChangeFace={effectiveDualControl.onChangeFace}
+                {...(effectiveDualControl.planAttention !== undefined
+                  ? { planAttention: effectiveDualControl.planAttention }
+                  : {})}
+              />
+            ) : null}
             {props.onBackToMission !== undefined ? (
               <button
                 type="button"
@@ -399,248 +460,5 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
           : {})}
       />
     </CenteredModal>
-  )
-}
-
-export interface BotWorkspaceModalsProps {
-  connection: UiConnection | null
-  adaptedConnection: UiConnection | null
-  connectionOpen: boolean
-  canWrite: boolean
-  hostDeviceId: string
-  hostDeviceHome?: string
-  hostOffline: boolean
-  devices: readonly DeviceSummary[]
-  subtaskList: readonly HostAgentTaskDigest[]
-  board: HostAgentStateBoard | null
-  proposals: readonly HostProposal[]
-  busyAction: boolean
-  runAction: HostAgentSessionState['runAction']
-  chatsByDevice?: Readonly<Record<string, readonly ChatSummary[]>>
-  inspectedTaskRef: BotInspectedTaskRef | null
-  inspectedProposalId: string | null
-  filePreview: {
-    active: HostAgentPreviewTarget | undefined
-    canGoBack: boolean
-    openFile: (path: string, line?: number, projectPath?: string) => void
-    goBack: () => void
-    close: () => void
-  }
-  onReloadBoard: () => Promise<void>
-  onFocusDecision: (decisionKey: string) => void
-  onLocateReport?: (seq: number) => void
-  onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
-  onEnterTask: (chatId: string, projectPath: string, targetDeviceId?: string) => void
-  onPreviewStageTask?: (target: MissionStageTarget) => void
-  onBackToMission?: () => void
-  onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
-  onReopenedTask?: (chatId: string) => void
-  onCloseTask: () => void
-  onCloseProposal: () => void
-  onToast: (message: string) => void
-}
-
-/** Scenario Bot 工作区统一弹窗层：底层子 Task / 提案审阅弹窗与可自然叠开的顶层文档预览弹窗。 */
-export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
-  const {
-    connection,
-    adaptedConnection,
-    connectionOpen,
-    hostDeviceId,
-    inspectedTaskRef,
-    inspectedProposalId,
-    filePreview,
-  } = props
-
-  const [drilldownStageRef, setDrilldownStageRef] = useState<BotInspectedTaskRef | null>(null)
-
-  useEffect(() => {
-    setDrilldownStageRef(null)
-  }, [inspectedTaskRef?.chatId])
-
-  const activeTaskRef = drilldownStageRef ?? inspectedTaskRef
-  const resolved =
-    activeTaskRef !== null
-      ? resolveBotSubtaskDigest({
-          target: activeTaskRef,
-          subtaskList: props.subtaskList,
-          board: props.board,
-          ...(props.chatsByDevice !== undefined ? { chatsByDevice: props.chatsByDevice } : {}),
-          defaultDeviceId: hostDeviceId,
-          devices: props.devices,
-        })
-      : null
-
-  const inspectedProposal =
-    inspectedProposalId !== null
-      ? props.proposals.find(p => p.id === inspectedProposalId)
-      : undefined
-
-  const { handleApproveProposal, conflictDialog } = useProposalApproveFlow({
-    connection: adaptedConnection,
-    deviceId: hostDeviceId,
-    scope: BOT_PROPOSAL_SCOPE,
-    proposals: props.proposals,
-    activeTasks: props.board?.activeTasks ?? [],
-    runAction: props.runAction,
-    reloadAll: props.onReloadBoard,
-    onToast: props.onToast,
-    onOpenTask: props.onEnterTask,
-  })
-
-  const handleApproveAndClose = useCallback(
-    async (
-      proposalId: string,
-      opts: Parameters<typeof handleApproveProposal>[1],
-    ): Promise<boolean> => {
-      const ok = await handleApproveProposal(proposalId, opts)
-      if (ok) props.onCloseProposal()
-      return ok
-    },
-    [handleApproveProposal, props],
-  )
-
-  const handleRejectProposal = useCallback(
-    async (
-      proposalId: string,
-      opts: { reason?: string; dismissPermanently: boolean },
-    ): Promise<boolean> => {
-      if (adaptedConnection === null) return false
-      const ok = await props.runAction(async () => {
-        await adaptedConnection.hostAgent.rejectProposal(hostDeviceId, {
-          scope: BOT_PROPOSAL_SCOPE,
-          proposalId,
-          ...opts,
-        })
-        await props.onReloadBoard()
-      }, '已驳回提案')
-      if (ok) props.onCloseProposal()
-      return ok
-    },
-    [adaptedConnection, hostDeviceId, props],
-  )
-
-  const previewDeviceId = resolved?.task.deviceId ?? hostDeviceId
-  const loadImage = useCallback(
-    (path: string, mimeType: string): Promise<string> => {
-      if (connection === null || !connectionOpen) {
-        return Promise.reject(new Error('not connected'))
-      }
-      return loadChatImagePreview(
-        connection,
-        previewDeviceId,
-        path,
-        mimeType,
-        MAX_PREVIEW_IMAGE_BYTES,
-      )
-    },
-    [connection, connectionOpen, previewDeviceId],
-  )
-
-  return (
-    <>
-      {resolved !== null ? (
-        <BotSubtaskModal
-          connection={connection}
-          connectionOpen={connectionOpen}
-          canWrite={props.canWrite}
-          hostDeviceId={hostDeviceId}
-          {...(props.hostDeviceHome !== undefined ? { hostDeviceHome: props.hostDeviceHome } : {})}
-          hostOffline={props.hostOffline}
-          task={resolved.task}
-          {...(resolved.liveSummary !== undefined ? { liveSummary: resolved.liveSummary } : {})}
-          {...(activeTaskRef?.readOnly === true ? { readOnly: true } : {})}
-          decisions={(props.board?.pendingDecisions ?? []).filter(
-            d => d.chatId === resolved.task.chatId,
-          )}
-          confirmation={(props.board?.pendingTaskConfirmations ?? []).find(
-            c => c.taskRef.chatId === resolved.task.chatId && c.state !== 'resolved',
-          )}
-          onReloadBoard={props.onReloadBoard}
-          onFocusDecision={props.onFocusDecision}
-          {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
-          {...(props.onQuickReplyTask !== undefined
-            ? { onQuickReplyTask: props.onQuickReplyTask }
-            : {})}
-          onEnterTask={props.onEnterTask}
-          onPreviewStageTask={target => setDrilldownStageRef(target)}
-          {...(drilldownStageRef !== null
-            ? { onBackToMission: () => setDrilldownStageRef(null) }
-            : {})}
-          {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
-          {...(props.onReopenedTask !== undefined ? { onReopened: props.onReopenedTask } : {})}
-          onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
-          onClose={() => {
-            setDrilldownStageRef(null)
-            props.onCloseTask()
-          }}
-          onToast={props.onToast}
-        />
-      ) : null}
-
-      {inspectedProposalId !== null ? (
-        <CenteredModal
-          label={inspectedProposal ? `提案审阅 · ${inspectedProposal.title}` : '提案审阅'}
-          size="doc"
-          layer="base"
-          testId="bot-proposal-modal"
-          onClose={props.onCloseProposal}
-        >
-          <div className={hostStyles.tabsBar} data-testid="bot-proposal-modal-header">
-            <span
-              style={{
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--text)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {inspectedProposal ? `提案审阅 · ${inspectedProposal.title}` : '提案审阅'}
-            </span>
-            <button
-              type="button"
-              className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnGhost}`}
-              style={{ marginLeft: 'auto', flexShrink: 0 }}
-              aria-label="关闭提案审阅弹窗"
-              data-testid="bot-proposal-modal-close"
-              onClick={props.onCloseProposal}
-            >
-              ×
-            </button>
-          </div>
-          <div className={hostStyles.canvasBody}>
-            <HostProposalDetailView
-              deviceId={hostDeviceId}
-              proposal={inspectedProposal}
-              disabled={props.hostOffline || !props.canWrite || props.busyAction}
-              testId={`bot-proposal-detail-${inspectedProposalId}`}
-              onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
-              loadImage={loadImage}
-              onApproveProposal={handleApproveAndClose}
-              onRejectProposal={handleRejectProposal}
-            />
-          </div>
-        </CenteredModal>
-      ) : null}
-
-      {filePreview.active !== undefined ? (
-        <HostAgentFilePreviewModal
-          connection={connection}
-          connectionOpen={connectionOpen}
-          deviceId={previewDeviceId}
-          target={filePreview.active}
-          canGoBack={filePreview.canGoBack}
-          loadImage={loadImage}
-          onOpenFile={(path, line) => filePreview.openFile(path, line)}
-          onGoBack={filePreview.goBack}
-          onClose={filePreview.close}
-          onToast={props.onToast}
-        />
-      ) : null}
-
-      {conflictDialog}
-    </>
   )
 }

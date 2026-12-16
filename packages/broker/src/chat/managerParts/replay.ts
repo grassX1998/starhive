@@ -185,6 +185,9 @@ export async function collectSnapshot(
           ? { subtasks: meta.subtasks }
           : {}),
         ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+        ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+        ...(meta.managedMissionId !== undefined ? { managedMissionId: meta.managedMissionId } : {}),
+        ...(meta.missionId !== undefined ? { missionId: meta.missionId } : {}),
       }
       if (Object.keys(brokerSummaryPatch).length > 0) {
         result.summary = { ...result.summary, ...brokerSummaryPatch }

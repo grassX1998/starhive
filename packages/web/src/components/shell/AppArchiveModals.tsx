@@ -67,11 +67,19 @@ export function AppArchiveModals({
         />
       )}
 
-      {taskArchiveTarget === null ? null : (
+      {taskArchiveTarget === null ? null : (() => {
+        const ownerPlanChat =
+          taskArchiveTarget.chat.taskKind === 'orchestrator'
+            ? (chatsByDevice[taskArchiveTarget.deviceId] ?? []).find(
+                c => c.archived !== true && c.managedMissionId === taskArchiveTarget.chat.chatId,
+              )
+            : undefined
+        return (
         <TaskArchiveDialog
           connection={connection}
           deviceId={taskArchiveTarget.deviceId}
           chat={taskArchiveTarget.chat}
+          {...(ownerPlanChat !== undefined ? { ownerPlanChat } : {})}
           {...(taskArchiveTarget.initialBlocked !== undefined
             ? { initialBlocked: taskArchiveTarget.initialBlocked }
             : {})}
@@ -97,7 +105,8 @@ export function AppArchiveModals({
           onCancel={onCancelTaskArchive}
           onArchived={onTaskArchived}
         />
-      )}
+        )
+      })()}
     </>
   )
 }

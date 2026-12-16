@@ -397,28 +397,56 @@ export interface MissionChildrenRollup {
 export interface GroupedHostTasks {
   topLevelTasks: HostAgentTaskDigest[]
   childrenByMissionId: ReadonlyMap<string, MissionChildrenRollup>
+  /** 方案 1 复合条目：planChatId -> 合并进来的活跃 Mission Digest。 */
+  boundMissionByPlanId: ReadonlyMap<string, HostAgentTaskDigest>
 }
 
 /**
  * 将归属同列表内 Mission 的阶段子任务（`orchestrator.parentTaskId`）收拢到所属 Mission 下，
- * 并将子阶段的阻塞态聚合上浮至父 Mission 摘要，避免顶层重复展示与重复计数。
+ * 并将 Plan Task ↔ Mission 绑定对（`managedMissionId` / `ownerPlanChatId`）合并为单一复合条目，
+ * 同时将子阶段的阻塞态聚合上浮至父条目，避免顶层重复展示与重复计数。
  */
 export function groupMissionTasks(
   tasks: readonly HostAgentTaskDigest[],
   hasPendingConfOf: (chatId: string) => boolean,
 ): GroupedHostTasks {
-  const missionIds = new Set<string>()
+  const missionById = new Map<string, HostAgentTaskDigest>()
+  const taskById = new Map<string, HostAgentTaskDigest>()
   for (const t of tasks) {
-    if (isMissionDigest(t)) missionIds.add(t.chatId)
+    taskById.set(t.chatId, t)
+    if (isMissionDigest(t)) missionById.set(t.chatId, t)
   }
-  if (missionIds.size === 0) {
-    return { topLevelTasks: [...tasks], childrenByMissionId: new Map() }
+  if (missionById.size === 0) {
+    return { topLevelTasks: [...tasks], childrenByMissionId: new Map(), boundMissionByPlanId: new Map() }
+  }
+  const boundMissionByPlanId = new Map<string, HostAgentTaskDigest>()
+  const mergedMissionIds = new Set<string>()
+  for (const t of tasks) {
+    if (t.managedMissionId !== undefined && t.managedMissionId !== t.chatId) {
+      const m = missionById.get(t.managedMissionId)
+      if (m !== undefined) {
+        boundMissionByPlanId.set(t.chatId, m)
+        mergedMissionIds.add(m.chatId)
+      }
+    }
+  }
+  for (const m of missionById.values()) {
+    if (mergedMissionIds.has(m.chatId)) continue
+    const planId = m.ownerPlanChatId
+    if (planId !== undefined && planId !== m.chatId) {
+      const plan = taskById.get(planId)
+      if (plan !== undefined && !isMissionDigest(plan) && !boundMissionByPlanId.has(planId)) {
+        boundMissionByPlanId.set(planId, m)
+        mergedMissionIds.add(m.chatId)
+      }
+    }
   }
   const childrenMap = new Map<string, HostAgentTaskDigest[]>()
   const rawTop: HostAgentTaskDigest[] = []
   for (const t of tasks) {
+    if (mergedMissionIds.has(t.chatId)) continue
     const parentId = t.orchestrator?.parentTaskId
-    if (parentId !== undefined && parentId !== t.chatId && missionIds.has(parentId)) {
+    if (parentId !== undefined && parentId !== t.chatId && missionById.has(parentId)) {
       const bucket = childrenMap.get(parentId)
       if (bucket !== undefined) bucket.push(t)
       else childrenMap.set(parentId, [t])
@@ -428,8 +456,30 @@ export function groupMissionTasks(
   }
   const rollupMap = new Map<string, MissionChildrenRollup>()
   const topLevelTasks = rawTop.map(t => {
-    const children = childrenMap.get(t.chatId)
-    if (children === undefined || children.length === 0) return t
+    const boundMission = boundMissionByPlanId.get(t.chatId)
+    const effectiveMissionId = boundMission?.chatId ?? t.chatId
+    const children = childrenMap.get(effectiveMissionId)
+    let mergedTask: HostAgentTaskDigest =
+      boundMission !== undefined
+        ? {
+            ...t,
+            managedMissionId: boundMission.chatId,
+            ...(boundMission.missionProgress !== undefined
+              ? { missionProgress: boundMission.missionProgress }
+              : {}),
+            ...(t.blockedKind === undefined && boundMission.blockedKind !== undefined
+              ? {
+                  blockedKind: boundMission.blockedKind,
+                  ...(boundMission.blockedSummary !== undefined
+                    ? { blockedSummary: boundMission.blockedSummary }
+                    : {}),
+                }
+              : {}),
+            updatedAt:
+              boundMission.updatedAt > t.updatedAt ? boundMission.updatedAt : t.updatedAt,
+          }
+        : t
+    if (children === undefined || children.length === 0) return mergedTask
     let blockedChild: HostAgentTaskDigest | undefined
     let runningCount = 0
     let attentionCount = 0
@@ -449,14 +499,14 @@ export function groupMissionTasks(
       runningCount,
       attentionCount,
     })
-    if (blockedChild?.blockedKind !== undefined && t.blockedKind === undefined) {
-      return {
-        ...t,
+    if (blockedChild?.blockedKind !== undefined && mergedTask.blockedKind === undefined) {
+      mergedTask = {
+        ...mergedTask,
         blockedKind: blockedChild.blockedKind,
         blockedSummary: `阶段「${blockedChild.title}」：${blockedChild.blockedSummary ?? (blockedChild.blockedKind === 'approval' ? '等待审批' : '等待回答')}`,
       }
     }
-    return t
+    return mergedTask
   })
-  return { topLevelTasks, childrenByMissionId: rollupMap }
+  return { topLevelTasks, childrenByMissionId: rollupMap, boundMissionByPlanId }
 }

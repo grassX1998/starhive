@@ -1,0 +1,98 @@
+import type { ChatSummary } from '@starhive/protocol'
+
+import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
+
+export type CompositeQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'offline'
+export type CompositeAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
+
+export interface SidebarPlanMissionIndex {
+  /** missionChatId -> active owner Plan ChatSummary */
+  ownerPlanByMissionId: ReadonlyMap<string, ChatSummary>
+  /** planChatId -> active managed Mission ChatSummary */
+  managedMissionByPlanId: ReadonlyMap<string, ChatSummary>
+}
+
+/**
+ * 扫描活跃项目会话，构建 Plan Task ↔ Mission 双向绑定索引（仅配对双方均未归档的活跃条目）。
+ */
+export function indexActivePlanMissionPairs(
+  projectChats: Record<string, ChatSummary[]>,
+): SidebarPlanMissionIndex {
+  const activeById = new Map<string, ChatSummary>()
+  for (const list of Object.values(projectChats)) {
+    for (const chat of list) {
+      if (chat.archived !== true) activeById.set(chat.chatId, chat)
+    }
+  }
+  const ownerPlanByMissionId = new Map<string, ChatSummary>()
+  const managedMissionByPlanId = new Map<string, ChatSummary>()
+  for (const chat of activeById.values()) {
+    const missionId = chat.managedMissionId
+    if (missionId === undefined || missionId === chat.chatId) continue
+    const mission = activeById.get(missionId)
+    if (mission === undefined) continue
+    ownerPlanByMissionId.set(missionId, chat)
+    managedMissionByPlanId.set(chat.chatId, mission)
+  }
+  return { ownerPlanByMissionId, managedMissionByPlanId }
+}
+
+/**
+ * 合并 Plan Task 与其托管 Mission 的侧栏分区分类结果：
+ * - Mission `paused` / `planning` / `waiting_decision` / `failedStages > 0` 或 Plan 待审批 → `attention`
+ * - Mission `running` / `waiting_trigger` 或 Plan 运行中 → `running`
+ * - Mission `completed` → `finished`（标记 `completedMission: true`）
+ */
+export function classifyPlanMissionComposite(params: {
+  planChat: ChatSummary
+  missionChat: ChatSummary
+  offline: boolean
+  unreadCandidate: boolean
+  rollup?: ParentSubtaskRollup
+}): {
+  bucket: CompositeQueueBucket
+  subRank: number
+  attentionKind?: CompositeAttentionKind
+  merged: boolean
+  completedMission: boolean
+  unread: boolean
+} {
+  const { planChat, missionChat, offline, unreadCandidate, rollup } = params
+  const mp = missionChat.missionProgress
+  const completedMission = mp?.phase === 'completed'
+  if (offline) {
+    return { bucket: 'offline', subRank: 0, merged: false, completedMission, unread: false }
+  }
+  if (planChat.pendingApprovals > 0 || missionChat.pendingApprovals > 0) {
+    return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged: false, completedMission, unread: false }
+  }
+  if (
+    mp !== undefined &&
+    (mp.phase === 'paused' ||
+      mp.phase === 'planning' ||
+      mp.phase === 'waiting_decision' ||
+      (mp.failedStages ?? 0) > 0)
+  ) {
+    return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged: false, completedMission, unread: false }
+  }
+  if (rollup !== undefined && rollup.attention > 0) {
+    return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged: false, completedMission, unread: false }
+  }
+  const activeRun =
+    planChat.turnState === 'running' ||
+    (planChat.runningSubagents ?? 0) > 0 ||
+    (planChat.runningBgTasks ?? 0) > 0 ||
+    (mp !== undefined &&
+      (mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0)) ||
+    (rollup !== undefined && rollup.running > 0)
+  if (activeRun) {
+    return { bucket: 'running', subRank: 0, merged: false, completedMission, unread: false }
+  }
+  return {
+    bucket: 'finished',
+    subRank: completedMission ? 0 : unreadCandidate ? 3 : 4,
+    merged: false,
+    completedMission,
+    unread: unreadCandidate,
+  }
+}

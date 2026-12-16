@@ -17,7 +17,8 @@ import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
 import { HostAgentView } from '../hostAgent/HostAgentView'
 import { useHostAgentSession } from '../hostAgent/useHostAgentSession'
 import { createBotConnectionAdapter } from './botConnectionAdapter'
-import { BotWorkspaceModals, type BotInspectedTaskRef } from './BotSubtaskModal'
+import type { BotInspectedTaskRef } from './BotSubtaskModal'
+import { BotWorkspaceModals } from './BotWorkspaceModals'
 import { BotWorkspaceHeader } from './BotWorkspaceHeader'
 import {
   BotWorkspaceRightPane,

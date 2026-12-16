@@ -46,6 +46,8 @@ export interface MissionBoardProps {
   chatId: string
   /** 嵌入外层预览容器时隐藏重复顶栏（由外层统一展示标题与操作按钮）。 */
   embedded?: boolean
+  /** 隐藏右侧阶段详情抽屉（用于右侧 Inspector 紧凑同屏对照模式）。 */
+  hideDrawer?: boolean
   /** 当前仍活跃（未归档）的会话 ID 集合；传入后对已归档子任务隐藏直达按钮避免落入草稿页。 */
   activeChatIds?: ReadonlySet<string>
   /** 允许在预览容器内下钻已归档子任务。 */
@@ -80,7 +82,7 @@ const edgeToneClass = (tone: DagEdgeTone): string => EDGE_TONE_CLASS[tone] ?? st
 
 export function MissionBoard({
   connection, connectionOpen, deviceOnline, deviceId, chatId,
-  embedded = false, activeChatIds, allowArchivedStageOpen = false,
+  embedded = false, hideDrawer = false, activeChatIds, allowArchivedStageOpen = false,
   initialData, onDataChange, onOpenStageTask, onOpenOwnerPlan, onArchiveMission, onMissionChanged, onNotice,
 }: MissionBoardProps): ReactNode {
   const [data, setData] = useState<MissionGetResponse | null>(initialData ?? null)
@@ -610,6 +612,7 @@ export function MissionBoard({
           )}
         </div>
 
+        {!hideDrawer ? (
         <MissionStageDrawer
           open={drawerOpen}
           stage={selectedStage}
@@ -631,6 +634,7 @@ export function MissionBoard({
           onOpenTriggerTask={handleOpenTriggerTask}
           {...(onOpenStageTask !== undefined ? { onOpenStageTask } : {})}
         />
+        ) : null}
       </div>
     </div>
   )
