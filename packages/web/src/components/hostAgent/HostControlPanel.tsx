@@ -17,29 +17,12 @@ import { HostMissionChildrenList } from './HostMissionChildrenList'
 import styles from './HostWorkspace.module.css'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
-  compareTaskUrgency,
-  countHostTasks,
-  groupMissionTasks,
-  hasActivePrCiFailure,
-  hasOpenPr,
-  isAwaitingReviewTask,
-  isTaskCompletedForArchive,
-  isTaskDeliveryActive,
-  isTaskMerged,
-  isTaskPrClosedUnmerged,
-  isTaskRecycleStalled,
-  matchesTaskFilter,
-  partitionHostTasks,
-  primaryBadgeLabel,
-  secondaryCiBadgeOf,
-  secondaryConfirmationBadgeOf,
-  taskBackgroundCount,
-  taskBackgroundDetail,
-  taskPrimaryStatus,
-  type HostTaskFilter,
-  type HostTaskGroupKey,
-  type HostTaskPrimaryStatus,
-  type SecondaryCiTone,
+  compareTaskUrgency, countHostTasks, groupMissionTasks, hasActivePrCiFailure, hasOpenPr,
+  isAwaitingReviewTask, isTaskCompletedForArchive, isTaskDeliveryActive, isTaskMerged,
+  isTaskPrClosedUnmerged, isTaskRecycleStalled, matchesTaskFilter, partitionHostTasks,
+  primaryBadgeLabel, secondaryCiBadgeOf, secondaryConfirmationBadgeOf, taskBackgroundCount,
+  taskBackgroundDetail, taskPrimaryStatus, type HostTaskFilter, type HostTaskGroupKey,
+  type HostTaskPrimaryStatus, type SecondaryCiTone,
 } from './taskDigestStatus'
 
 export interface HostControlPanelProps {
@@ -66,7 +49,9 @@ export interface HostControlPanelProps {
   onInspectArchivedTask?: (item: HostAgentAutoArchivedTask) => void
   onReopenArchivedTask?: (item: HostAgentAutoArchivedTask) => void | Promise<void>
   reopeningArchivedChatId?: string | null
-  emptyTasksText?: string; footer?: ReactNode
+  emptyTasksText?: string
+  footer?: ReactNode
+  embedded?: boolean
 }
 
 function callTaskTarget(
@@ -213,18 +198,26 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [props.managedProjects, props.tasks])
 
+  const embedded = props.embedded === true
+
   return (
     <>
-      <div className={styles.sideHead}>
-        <span>{props.title ?? '设备总控'}</span>
-        {props.onOpenOverview !== undefined ? (
-          <button type="button" className={`${styles.btn} ${styles.btnXs}`} onClick={props.onOpenOverview}>
-            全景
-          </button>
-        ) : null}
-      </div>
+      {!embedded ? (
+        <div className={styles.sideHead}>
+          <span>{props.title ?? '设备总控'}</span>
+          {props.onOpenOverview !== undefined ? (
+            <button type="button" className={`${styles.btn} ${styles.btnXs}`} onClick={props.onOpenOverview}>
+              全景
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
-      <div className={styles.sideScroll} data-testid="host-control-panel">
+      <div
+        className={embedded ? undefined : styles.sideScroll}
+        style={embedded ? { display: 'flex', flexDirection: 'column', gap: 10, minWidth: 0 } : undefined}
+        data-testid="host-control-panel"
+      >
         {props.onFocusedProjectChange !== undefined && projectOptions.length > 0 ? (
           <div style={{ padding: '0 0 8px' }}>
             <select

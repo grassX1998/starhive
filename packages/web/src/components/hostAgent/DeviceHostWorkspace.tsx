@@ -13,6 +13,7 @@ import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
+import type { BotDisplayTabId } from '../bot/display/BotDisplayShell'
 import { loadChatImagePreview } from '../chat/chatImages'
 import {
   HostAgentFilePreviewModal,
@@ -21,7 +22,7 @@ import {
 import { HostAgentView } from './HostAgentView'
 import type { HostCanvasTabId } from './HostCanvasView'
 import type { HostDeviceOperations } from './HostOverviewPanel'
-import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
+import { HostWorkspaceRightPane } from './HostWorkspaceRightPane'
 import { useHostAgentSession } from './useHostAgentSession'
 
 const DEVICE_HOST_SCOPE: HostAgentScope = { kind: 'device' }
@@ -66,14 +67,10 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const [focusedProjectPath, setFocusedProjectPath] = useState<string | null>(
     props.initialFocusProjectPath ?? null,
   )
-  const [sideTab, setSideTab] = useState<HostSideTab>('control')
+  const [activeDisplayTab, setActiveDisplayTab] = useState<BotDisplayTabId>('overview')
   const [canvasTab, setCanvasTab] = useState<HostCanvasTabId>('overview')
   const [chatWidth, setChatWidth] = useState<number>(440)
-  const [treeWidth, setTreeWidth] = useState<number>(280)
-  const [treeCollapsed, setTreeCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1440 : false,
-  )
-  const treeUserToggledRef = useRef(false)
+  const [chatCollapsed, setChatCollapsed] = useState<boolean>(false)
   const [narrow, setNarrow] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth < 960 : false,
   )
@@ -97,6 +94,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   }, [device.deviceId, props.initialFocusProjectPath])
 
   useEffect(() => {
+    setActiveDisplayTab('overview')
     setCanvasTab('overview')
   }, [device.deviceId])
 
@@ -104,7 +102,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     if (typeof window === 'undefined') return
     const onResize = (): void => {
       setNarrow(window.innerWidth < 960)
-      if (!treeUserToggledRef.current) setTreeCollapsed(window.innerWidth < 1440)
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -139,7 +136,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
             props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
             ''
       if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
-        setSideTab('control')
+        setActiveDisplayTab('overview')
         setCanvasTab(`task:${chatId}`)
         if (narrow) setMobilePane('panel')
         return
@@ -203,6 +200,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     (key: string) => {
       seqRef.current += 1
       setFocusedDecisionKey({ key, seq: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
@@ -212,6 +210,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     (seq: number) => {
       seqRef.current += 1
       setExternalJumpSeq({ seq, nonce: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
@@ -221,6 +220,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     (replyTo: HostAgentReplyContext) => {
       seqRef.current += 1
       setExternalReply({ replyTo, seq: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
@@ -230,10 +230,15 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     (text: string) => {
       seqRef.current += 1
       setExternalPrefill({ text, seq: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
   )
+
+  const handleRequestNewPage = useCallback(() => {
+    triggerAskHostAdvice('帮我为当前设备工作区自举一个新的自定义展示页面，用于展示：')
+  }, [triggerAskHostAdvice])
 
   return (
     <section
@@ -273,8 +278,9 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
           overflow: 'hidden',
         }}
       >
-        {!narrow || mobilePane === 'chat' ? (
+        {(!narrow && !chatCollapsed) || (narrow && mobilePane === 'chat') ? (
           <div
+            data-testid="device-chat-pane"
             style={{
               width: narrow ? '100%' : chatWidth,
               minWidth: narrow ? 0 : WORKSPACE_LIMITS.chatWidth.min,
@@ -310,12 +316,13 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
                 : {})}
               onOpenFile={(path, line) => handleOpenFile(path, line)}
               onInspectTask={chatId => {
-                setSideTab('control')
+                setActiveDisplayTab('overview')
                 setCanvasTab(`task:${chatId}`)
                 if (narrow) setMobilePane('panel')
               }}
               onOpenGovernance={() => {
-                setSideTab('governance')
+                setActiveDisplayTab('overview')
+                setCanvasTab('overview')
                 if (narrow) setMobilePane('panel')
               }}
               {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
@@ -324,7 +331,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
           </div>
         ) : null}
 
-        {!narrow ? (
+        {!narrow && !chatCollapsed ? (
           <Splitter
             orientation="vertical"
             value={chatWidth}
@@ -357,21 +364,16 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               deviceOnline={device.status === 'online'}
               ready={ready}
               session={session}
-              sideTab={sideTab}
               canvasTab={canvasTab}
-              treeCollapsed={treeCollapsed}
-              treeWidth={treeWidth}
-              onSideTabChange={setSideTab}
               onCanvasTabChange={setCanvasTab}
-              onTreeWidth={setTreeWidth}
-              onToggleTree={() => {
-                treeUserToggledRef.current = true
-                setTreeCollapsed(v => !v)
-              }}
-              onShowTree={() => {
-                treeUserToggledRef.current = true
-                setTreeCollapsed(false)
-              }}
+              chatCollapsed={chatCollapsed}
+              onToggleChatCollapsed={() => setChatCollapsed(v => !v)}
+              sidebarVisible={props.sidebarVisible}
+              onShowSidebar={props.onShowSidebar}
+              narrow={narrow}
+              activeTabId={activeDisplayTab}
+              onSelectTab={setActiveDisplayTab}
+              onRequestNewPage={handleRequestNewPage}
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}

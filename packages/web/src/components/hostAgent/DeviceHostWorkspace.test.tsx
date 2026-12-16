@@ -566,7 +566,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     const replyBanner = await waitFor(() => screen.getByTestId('host-reply-banner'))
     expect(replyBanner.textContent).toContain('[VM-0-5-ubuntu]')
 
-    // 4. 点击任务卡片 -> 右侧原生画布以 dev-2 订阅远端实时会话
+    // 4. 点击任务卡片 -> Tab 1 原地钻取，以 dev-2 订阅远端实时会话且不污染顶部 Tab 栏
     fireEvent.click(taskRow)
     await waitFor(() => expect(screen.getByTestId('host-canvas-task-remote-rem-task-1')).toBeTruthy())
     expect(mock.connection.subscribeChat).toHaveBeenCalledWith(
@@ -575,8 +575,10 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       expect.anything(),
     )
 
-    // 5. 通过次级菜单点击「进会话 ↗」-> 路由到远端 dev-2 项目
-    fireEvent.click(within(taskRow).getByTestId('host-control-task-more-rem-task-1'))
+    // 返回概览后通过次级菜单点击「进会话 ↗」-> 路由到远端 dev-2 项目
+    fireEvent.click(screen.getByTestId('host-canvas-back-overview'))
+    const restoredRow = await waitFor(() => screen.getByTestId('host-control-task-rem-task-1'))
+    fireEvent.click(within(restoredRow).getByTestId('host-control-task-more-rem-task-1'))
     fireEvent.click(within(screen.getByTestId('host-control-task-menu-rem-task-1')).getByRole('menuitem', { name: '进会话 ↗' }))
     expect(onOpenProjectChat).toHaveBeenCalledWith(
       keyForProject({ deviceId: 'dev-2', path: '/srv/api' }),
@@ -596,6 +598,62 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       ),
     )
     expect(onToast).not.toHaveBeenCalled()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
+  })
+
+  it('支持 1A 折叠对话区、防困死展开侧栏按钮与窄屏隐藏折叠按钮', async () => {
+    const mock = createMockConnection({ entries: [] })
+    const onShowSidebar = vi.fn()
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 })
+    try {
+      const { unmount } = render(
+        <DeviceHostWorkspace
+          device={DEVICE}
+          projects={PROJECTS}
+          connection={mock.connection}
+          connectionOpen
+          sidebarVisible={false}
+          onShowSidebar={onShowSidebar}
+          onOpenUpdates={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      )
+
+      expect(screen.getByTestId('device-chat-pane')).toBeTruthy()
+      expect(screen.queryByTestId('bot-display-expand-sidebar')).toBeNull()
+
+      fireEvent.click(screen.getByTestId('bot-display-toggle-chat'))
+      expect(screen.queryByTestId('device-chat-pane')).toBeNull()
+      fireEvent.click(screen.getByTestId('bot-display-expand-sidebar'))
+      expect(onShowSidebar).toHaveBeenCalledTimes(1)
+
+      // 点击 + 新建页面 自动展开对话区并预填提示语
+      fireEvent.click(screen.getByTestId('bot-display-new-page-btn'))
+      expect(screen.getByTestId('device-chat-pane')).toBeTruthy()
+      const input = screen.getByRole('textbox') as HTMLTextAreaElement
+      await waitFor(() => expect(input.value).toContain('自定义展示页面'))
+      unmount()
+
+      // 窄屏（<960px）切到画布面板时隐藏 [◧] 按钮，保留顶部 Tab 栏
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 760 })
+      render(
+        <DeviceHostWorkspace
+          device={DEVICE}
+          projects={PROJECTS}
+          connection={mock.connection}
+          connectionOpen
+          sidebarVisible
+          onShowSidebar={vi.fn()}
+          onOpenUpdates={vi.fn()}
+          onToast={vi.fn()}
+        />,
+      )
+      fireEvent.click(screen.getByRole('tab', { name: '总控与画布' }))
+      expect(screen.queryByTestId('bot-display-toggle-chat')).toBeNull()
+      expect(screen.getByTestId('bot-display-tab-overview')).toBeTruthy()
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
     }

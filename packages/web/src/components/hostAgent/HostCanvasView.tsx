@@ -311,7 +311,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
             data-testid="host-canvas-back-overview"
             onClick={() => props.onSelectTab('overview')}
           >
-            ← 返回态势总览
+            ← 返回概览
           </button>
           <span
             style={{

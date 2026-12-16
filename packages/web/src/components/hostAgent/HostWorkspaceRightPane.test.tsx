@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { keyForProject } from '../../state/workspaceState'
 import { HostControlPanel } from './HostControlPanel'
-import { HostWorkspaceRightPane, type HostSideTab } from './HostWorkspaceRightPane'
+import { HostWorkspaceRightPane } from './HostWorkspaceRightPane'
 import type { HostCanvasTabId } from './HostCanvasView'
 import type { HostAgentSessionState } from './useHostAgentSession'
 
@@ -123,13 +123,12 @@ function makeSession(): HostAgentSessionState {
 afterEach(() => cleanup())
 
 describe('HostWorkspaceRightPane', () => {
-  it('默认激活项目总控，支持去拍板联动、预览提案及切换到巡检与记忆', async () => {
+  it('默认在共享 Top-Tab 展示壳的 Tab 1 展示总控任务、上下文预算卡片，支持去拍板联动与顶部警示计数', () => {
     const onFocusDecision = vi.fn()
     const onEnterTask = vi.fn()
-    let sideTab: HostSideTab = 'control'
     let canvasTab: HostCanvasTabId = 'overview'
 
-    const { rerender } = render(
+    render(
       <HostWorkspaceRightPane
         projectName="starhive"
         deviceId="dev-1"
@@ -137,63 +136,28 @@ describe('HostWorkspaceRightPane', () => {
         connection={null}
         ready
         session={makeSession()}
-        sideTab={sideTab}
         canvasTab={canvasTab}
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={t => {
-          sideTab = t
-        }}
         onCanvasTabChange={t => {
           canvasTab = t
         }}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
         onToast={vi.fn()}
-        editorSlot={<div data-testid="editor-slot">editor</div>}
       />,
     )
 
+    expect(screen.getByTestId('bot-display-tab-overview')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('bot-display-overview-badge')).toHaveTextContent('1')
     expect(screen.getByTestId('host-control-panel')).toBeTruthy()
     expect(screen.getByTestId('host-canvas-overview')).toBeTruthy()
+    expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
 
     // 点击「去拍板」触发与左侧待拍板工作台的联动
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledWith('task-blocked:q-1')
-
-    rerender(
-      <HostWorkspaceRightPane
-        projectName="starhive"
-        deviceId="dev-1"
-        scope={SCOPE}
-        connection={null}
-        ready
-        session={makeSession()}
-        sideTab="governance"
-        canvasTab="overview"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
-        onCanvasTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
-        onFocusDecision={onFocusDecision}
-        onEnterTask={onEnterTask}
-        onToast={vi.fn()}
-        editorSlot={<div data-testid="editor-slot">editor</div>}
-      />,
-    )
-
-    await waitFor(() => {
-      expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
-    })
   })
 
-  it('任务预览采用单预览替换不堆叠多 Tab，并支持原地直接点选并提交回答', async () => {
+  it('任务预览在 Tab 1 内原地钻取不污染顶栏 Tab，并支持原地直接点选并提交回答与返回概览', async () => {
     const chatAnswer = vi.fn(async () => ({ ok: true }))
     const fakeConn = { chatAnswer } as unknown as Parameters<typeof HostWorkspaceRightPane>[0]['connection']
     let canvasTab: HostCanvasTabId = 'overview'
@@ -210,22 +174,15 @@ describe('HostWorkspaceRightPane', () => {
         connection={fakeConn}
         ready
         session={makeSession()}
-        sideTab="control"
         canvasTab={canvasTab}
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={onCanvasTabChange}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onToast={vi.fn()}
       />,
     )
 
-    // 不再渲染冗余的「预览进展」按钮；点击整卡（阻塞优先排在首位）即可单预览切换，无堆叠 Tab 栏
+    // 不再渲染冗余的「预览进展」按钮；点击整卡（阻塞优先排在首位）即可触发原地钻取
     expect(screen.queryByRole('button', { name: '预览进展' })).toBeNull()
     fireEvent.click(screen.getByTestId('host-control-task-task-blocked'))
     expect(canvasTab).toBe('task:task-blocked')
@@ -241,25 +198,17 @@ describe('HostWorkspaceRightPane', () => {
         connection={fakeConn}
         ready
         session={makeSession()}
-        sideTab="control"
         canvasTab="task:task-blocked"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={onCanvasTabChange}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onToast={vi.fn()}
       />,
     )
 
-    // 单预览顶部只出现「← 返回态势总览」，不出现多个 task tab，且对应任务卡片呈选中态
-    expect(screen.getByTestId('host-control-task-task-blocked').getAttribute('aria-pressed')).toBe('true')
-    expect(screen.getByTestId('host-control-task-task-run').getAttribute('aria-pressed')).toBe('false')
-    expect(screen.getByTestId('host-canvas-back-overview')).toBeTruthy()
+    // 顶部 Tab 栏只保留固定 Tab 1「概览」，不污染顶栏；Tab 1 内出现「← 返回概览」与任务预览
+    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    expect(screen.getByTestId('host-canvas-back-overview').textContent).toContain('返回概览')
     expect(screen.getByTestId('host-canvas-task-task-blocked')).toBeTruthy()
     expect(screen.queryByRole('tab', { name: /进展 ·/ })).toBeNull()
 
@@ -278,7 +227,7 @@ describe('HostWorkspaceRightPane', () => {
       })
     })
 
-    // 点击一键返回态势总览
+    // 点击一键返回概览
     fireEvent.click(screen.getByTestId('host-canvas-back-overview'))
     expect(onCanvasTabChange).toHaveBeenLastCalledWith('overview')
   })
@@ -362,15 +311,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={null}
         ready
         session={session}
-        sideTab="control"
         canvasTab="overview"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onToast={vi.fn()}
@@ -429,15 +371,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={null}
         ready
         session={makeSession()}
-        sideTab="control"
         canvasTab="overview"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={onCanvasTabChange}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={onFocusDecision}
         onQuickReplyTask={onQuickReplyTask}
         onEnterTask={onEnterTask}
@@ -498,7 +433,7 @@ describe('HostWorkspaceRightPane', () => {
       enabledCronsCount: 0,
     }
 
-    render(
+    const { rerender } = render(
       <HostWorkspaceRightPane
         projectName="starhive"
         deviceId="dev-1"
@@ -506,15 +441,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={null}
         ready
         session={session}
-        sideTab="control"
-        canvasTab="task:t-run-pr"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
+        canvasTab="overview"
         onCanvasTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onToast={vi.fn()}
@@ -523,7 +451,6 @@ describe('HostWorkspaceRightPane', () => {
 
     expect(screen.getByTestId('host-control-task-primary-t-run-pr').textContent).toBe('运行中')
     expect(screen.getByTestId('host-control-task-conf-t-run-pr').textContent).toBe('PR 待确认')
-    expect(screen.getByTestId('host-canvas-task-conf-t-run-pr').textContent).toBe('PR 待确认')
     expect(screen.getByTestId('host-control-task-primary-t-sub-review').textContent).toBe('子任务运行中 (2)')
     expect(screen.getByTestId('host-control-task-conf-t-sub-review').textContent).toBe('待验收')
     expect(screen.getByTestId('host-control-task-primary-t-merged-rec').textContent).toBe('待回收')
@@ -553,6 +480,23 @@ describe('HostWorkspaceRightPane', () => {
     ])
     fireEvent.click(mergedBtn)
     expect(listTaskIds()).toEqual(['host-control-task-t-merged-rec'])
+
+    rerender(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={null}
+        ready
+        session={session}
+        canvasTab="task:t-run-pr"
+        onCanvasTabChange={vi.fn()}
+        onFocusDecision={vi.fn()}
+        onEnterTask={vi.fn()}
+        onToast={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('host-canvas-task-conf-t-run-pr').textContent).toBe('PR 待确认')
   })
 
   it('多活跃任务（25 条）与待审提案共存时全部渲染且各筛选 Tab 完整无截断', () => {
@@ -583,15 +527,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={null}
         ready
         session={session}
-        sideTab="control"
         canvasTab="overview"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onToast={vi.fn()}
@@ -686,15 +623,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={fakeConn}
         ready
         session={session}
-        sideTab="control"
         canvasTab="overview"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onArchiveTask={onArchiveTask}
@@ -788,15 +718,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={conn}
         ready
         session={session}
-        sideTab="control"
         canvasTab="task:t-arch-plan"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={vi.fn()}
         onToast={onToast}
@@ -896,7 +819,7 @@ describe('HostWorkspaceRightPane', () => {
     const onEnterTask = vi.fn()
     const onCanvasTabChange = vi.fn()
 
-    render(
+    const { rerender } = render(
       <HostWorkspaceRightPane
         projectName="starhive"
         deviceId="dev-1"
@@ -904,15 +827,8 @@ describe('HostWorkspaceRightPane', () => {
         connection={fakeConn}
         ready
         session={session}
-        sideTab="control"
-        canvasTab="task:plan-c1"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
+        canvasTab="overview"
         onCanvasTabChange={onCanvasTabChange}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={onFocusDecision}
         onEnterTask={onEnterTask}
         onArchiveTask={onArchiveTask}
@@ -949,7 +865,23 @@ describe('HostWorkspaceRightPane', () => {
       expect(archiveTask).toHaveBeenCalledWith('dev-1', 'mission-c1', false)
     })
 
-    // 6) HostCanvasView 顶栏展示双面切换 Tab，点击「⊞ 推进图」原地切换到 task:mission-c1
+    // 6) 原地钻取 task:plan-c1 时，顶栏展示双面切换 Tab，点击「⊞ 推进图」原地切换到 task:mission-c1
+    rerender(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={fakeConn}
+        ready
+        session={session}
+        canvasTab="task:plan-c1"
+        onCanvasTabChange={onCanvasTabChange}
+        onFocusDecision={onFocusDecision}
+        onEnterTask={onEnterTask}
+        onArchiveTask={onArchiveTask}
+        onToast={vi.fn()}
+      />,
+    )
     expect(screen.getByTestId('host-canvas-dual-tabs')).toBeTruthy()
     fireEvent.click(screen.getByTestId('host-canvas-tab-mission'))
     expect(onCanvasTabChange).toHaveBeenCalledWith('task:mission-c1')

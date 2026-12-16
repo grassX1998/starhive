@@ -23,9 +23,8 @@ import { BotWorkspaceHeader } from './BotWorkspaceHeader'
 import {
   BotWorkspaceRightPane,
   filterBotDispatchedSubtasks,
-  type BotRightCanvasTab,
-  type BotSideTab,
 } from './BotWorkspaceRightPane'
+import type { BotDisplayTabId } from './display/BotDisplayShell'
 import {
   readOnboardingDismissed,
   writeOnboardingDismissed,
@@ -68,20 +67,20 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const hostOffline = hostDevice === undefined || hostDevice.status !== 'online'
   const ready = connection !== null && connectionOpen && !hostOffline
 
-  const [sideTab, setSideTab] = useState<BotSideTab>('tasks')
-  const [canvasTab, setCanvasTab] = useState<BotRightCanvasTab>(null)
+  const [activeDisplayTab, setActiveDisplayTab] = useState<BotDisplayTabId>('overview')
   const [chatWidth, setChatWidth] = useState<number>(440)
-  const [treeWidth, setTreeWidth] = useState<number>(280)
-  const [treeCollapsed, setTreeCollapsed] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 1440 : false,
-  )
-  const treeUserToggledRef = useRef(false)
+  const [chatCollapsed, setChatCollapsed] = useState<boolean>(false)
   const [narrow, setNarrow] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 960 : false))
   const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
   const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(null)
   const [externalReply, setExternalReply] = useState<{ replyTo: HostAgentReplyContext; seq: number } | null>(null)
   const [externalJumpSeq, setExternalJumpSeq] = useState<{ seq: number; nonce: number } | null>(null)
+  const [externalPrefill, setExternalPrefill] = useState<{ text: string; seq: number } | null>(null)
   const seqRef = useRef(0)
+
+  useEffect(() => {
+    setActiveDisplayTab('overview')
+  }, [bot.id])
 
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
@@ -97,7 +96,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     if (typeof window === 'undefined') return
     const onResize = (): void => {
       setNarrow(window.innerWidth < 960)
-      if (!treeUserToggledRef.current) setTreeCollapsed(window.innerWidth < 1440)
     }
     window.addEventListener('resize', onResize)
     return () => window.removeEventListener('resize', onResize)
@@ -280,6 +278,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     (key: string) => {
       seqRef.current += 1
       setFocusedDecisionKey({ key, seq: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
@@ -288,6 +287,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     (seq: number) => {
       seqRef.current += 1
       setExternalJumpSeq({ seq, nonce: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
@@ -296,10 +296,26 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     (replyTo: HostAgentReplyContext) => {
       seqRef.current += 1
       setExternalReply({ replyTo, seq: seqRef.current })
+      setChatCollapsed(false)
       if (narrow) setMobilePane('chat')
     },
     [narrow],
   )
+  const triggerPrefill = useCallback(
+    (text: string) => {
+      seqRef.current += 1
+      setExternalPrefill({ text, seq: seqRef.current })
+      setChatCollapsed(false)
+      if (narrow) setMobilePane('chat')
+    },
+    [narrow],
+  )
+  const handleRequestNewPage = useCallback(() => {
+    triggerPrefill('帮我为当前工作区自举一个新的自定义展示页面，用于展示：')
+  }, [triggerPrefill])
+  const handleRequestMemoryInspect = useCallback(() => {
+    triggerPrefill('请帮我查看当前分层记忆与最近 Dreaming 巩固状态。')
+  }, [triggerPrefill])
 
   const handleCompressNow = useCallback(async () => {
     if (adaptedConn === null || !ready) return
@@ -446,8 +462,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
       />
 
       <div style={{ display: 'flex', flex: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
-        {!narrow || mobilePane === 'chat' ? (
+        {(!narrow && !chatCollapsed) || (narrow && mobilePane === 'chat') ? (
           <div
+            data-testid="bot-chat-pane"
             style={{
               width: narrow ? '100%' : chatWidth,
               minWidth: narrow ? 0 : WORKSPACE_LIMITS.chatWidth.min,
@@ -472,6 +489,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               focusedDecisionKey={focusedDecisionKey}
               externalReply={externalReply}
               externalJumpSeq={externalJumpSeq}
+              externalPrefill={externalPrefill}
               sidebarVisible={props.sidebarVisible}
               onShowSidebar={props.onShowSidebar}
               onOpenUpdates={props.onOpenUpdates}
@@ -481,10 +499,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
                 props.onOpenProject?.(projectPath, nodeId ?? bot.hostDeviceId, { botId: bot.id, botName: bot.name })
               }
               showCronMenu
-              onOpenGovernance={target => {
-                setSideTab(target === 'crons' ? 'flow' : 'scope')
-                treeUserToggledRef.current = true
-                setTreeCollapsed(false)
+              onOpenGovernance={() => {
+                setActiveDisplayTab('overview')
                 if (narrow) setMobilePane('panel')
               }}
               onToast={onToast}
@@ -492,7 +508,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
           </div>
         ) : null}
 
-        {!narrow ? (
+        {!narrow && !chatCollapsed ? (
           <Splitter orientation="vertical" value={chatWidth} min={WORKSPACE_LIMITS.chatWidth.min} max={WORKSPACE_LIMITS.chatWidth.max} onChange={setChatWidth} label="调整 Bot 对话列宽度" />
         ) : null}
 
@@ -505,16 +521,21 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               devices={devices}
               projects={projects}
               hostOffline={hostOffline}
-              sideTab={sideTab}
-              treeCollapsed={treeCollapsed}
-              treeWidth={treeWidth}
-              onSideTabChange={setSideTab}
-              onTreeWidth={setTreeWidth}
-              onToggleTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(v => !v) }}
-              onShowTree={() => { treeUserToggledRef.current = true; setTreeCollapsed(false) }}
+              chatCollapsed={chatCollapsed}
+              onToggleChatCollapsed={() => setChatCollapsed(v => !v)}
+              sidebarVisible={props.sidebarVisible}
+              onShowSidebar={props.onShowSidebar}
+              narrow={narrow}
+              activeTabId={activeDisplayTab}
+              onSelectTab={setActiveDisplayTab}
+              onRequestNewPage={handleRequestNewPage}
+              onRequestMemoryInspect={handleRequestMemoryInspect}
               subtasks={subtasks}
               {...(session.board?.recentAutoArchived !== undefined
                 ? { recentAutoArchived: session.board.recentAutoArchived }
+                : {})}
+              {...(session.summary?.compression !== undefined
+                ? { compression: session.summary.compression }
                 : {})}
               crons={session.crons}
               recentRuns={session.recentRuns}
@@ -523,8 +544,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               triggerTaskMeta={session.triggerTaskMeta}
               onCancelTrigger={session.cancelTrigger}
               onCancelTriggersBatch={session.cancelTriggersBatch}
-              canvasTab={canvasTab}
-              onCanvasTabChange={setCanvasTab}
               onToast={onToast}
               flows={flows}
               flowRuns={flowRuns}
