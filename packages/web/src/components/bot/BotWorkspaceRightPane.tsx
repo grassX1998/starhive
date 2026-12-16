@@ -35,6 +35,7 @@ import type { BotOnboardingBridge } from './BotRightCanvasOverview'
 import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
 import { useBotDisplayPages } from './display/useBotDisplayPages'
+import { useBotIdeas } from './display/useBotIdeas'
 
 export type { BotScopedSubtasks }
 
@@ -195,6 +196,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
 
   const canWrite = props.canWrite ?? true
   const online = !hostOffline && (props.connectionOpen ?? true)
+  const ideasState = useBotIdeas(props.connection, bot.id, online, props.onToast)
 
   const hostMeta = useMemo(
     () => ({
@@ -361,6 +363,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
             {...(props.onRequestMemoryInspect !== undefined
               ? { onRequestMemoryInspect: props.onRequestMemoryInspect }
               : {})}
+            ideasState={ideasState}
           />
         }
       />

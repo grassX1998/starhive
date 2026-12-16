@@ -1363,3 +1363,17 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+.taskRowJustAdded {
+  animation: taskRowFadeHighlight 2.2s ease-out;
+  box-shadow: inset 3px 0 0 var(--run);
+}
+
+@keyframes taskRowFadeHighlight {
+  0% {
+    background: color-mix(in srgb, var(--run) 22%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}

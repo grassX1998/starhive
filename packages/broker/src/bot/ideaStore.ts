@@ -1,0 +1,303 @@
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import {
+  BOT_IDEAS_MAX_ITEMS,
+  botIdeasFileSchema,
+  type BotIdeaItem,
+  type BotIdeasFile,
+  type BotIdeasUpsertPayload,
+} from '@starhive/protocol'
+
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { BrokerRequestError } from '../shared/errors.js'
+import { safeBotDirName } from './uiWorkspace.js'
+
+export interface BotIdeaStoreDeps {
+  brokerRoot: string
+  onIdeasChanged?: (botId: string, ideas: BotIdeaItem[], updatedAt: number) => void
+  now?: () => Date
+}
+
+export type BotIdeaBeginPromoteOutcome =
+  | { outcome: 'started'; idea: BotIdeaItem; ideas: BotIdeaItem[] }
+  | { outcome: 'already_linked'; idea: BotIdeaItem; ideas: BotIdeaItem[] }
+  | { outcome: 'already_promoting'; idea: BotIdeaItem; ideas: BotIdeaItem[] }
+
+/**
+ * 原生 Bot Idea List 持久化存储：
+ * - 存储路径：`<brokerRoot>/state/bots/<safeBotId>/ideas.json`；
+ * - per-bot 串行锁避免并发写覆盖，临时文件原子写（atomic rename）防止半写损坏；
+ * - 任意写变更后通过 `onIdeasChanged` 广播 `ideas_changed` 实现多端实时同步。
+ */
+export class BotIdeaStore {
+  private readonly baseDir: string
+  private readonly now: () => Date
+  private readonly locks = new Map<string, Promise<unknown>>()
+
+  constructor(private readonly deps: BotIdeaStoreDeps) {
+    this.baseDir = join(deps.brokerRoot, 'state', 'bots')
+    this.now = deps.now ?? (() => new Date())
+  }
+
+  filePathFor(botId: string): string {
+    return join(this.baseDir, safeBotDirName(botId), 'ideas.json')
+  }
+
+  list(botId: string): { ideas: BotIdeaItem[]; updatedAt: number } {
+    const file = this.readFile(botId)
+    return { ideas: file.ideas, updatedAt: file.updatedAt }
+  }
+
+  get(botId: string, ideaId: string): BotIdeaItem | undefined {
+    return this.readFile(botId).ideas.find(item => item.id === ideaId)
+  }
+
+  upsert(
+    botId: string,
+    input: BotIdeasUpsertPayload,
+  ): Promise<{ idea: BotIdeaItem; ideas: BotIdeaItem[] }> {
+    return this.withLock(botId, () => {
+      const file = this.readFile(botId)
+      const nowMs = this.now().getTime()
+      const ideas = [...file.ideas]
+
+      if (input.id !== undefined) {
+        const idx = ideas.findIndex(item => item.id === input.id)
+        if (idx === -1) {
+          throw new BrokerRequestError('NOT_FOUND', `未找到 Idea "${input.id}"`)
+        }
+        const cur = ideas[idx]!
+        const nextStatus = input.status ?? cur.status
+        const next: BotIdeaItem = {
+          id: cur.id,
+          title: input.title !== undefined ? input.title.trim() : cur.title,
+          priority: input.priority ?? cur.priority,
+          status: nextStatus,
+          createdAt: cur.createdAt,
+          updatedAt: nowMs,
+        }
+        const notes = input.notes === undefined ? cur.notes : input.notes === null ? undefined : input.notes.trim()
+        if (notes !== undefined && notes.length > 0) next.notes = notes
+        const projectPath =
+          input.projectPath === undefined
+            ? cur.projectPath
+            : input.projectPath === null
+              ? undefined
+              : input.projectPath.trim()
+        if (projectPath !== undefined && projectPath.length > 0) next.projectPath = projectPath
+        const deviceId =
+          input.deviceId === undefined
+            ? cur.deviceId
+            : input.deviceId === null
+              ? undefined
+              : input.deviceId.trim()
+        if (deviceId !== undefined && deviceId.length > 0) next.deviceId = deviceId
+        const linkedTaskChatId =
+          input.linkedTaskChatId === undefined
+            ? cur.linkedTaskChatId
+            : input.linkedTaskChatId === null
+              ? undefined
+              : input.linkedTaskChatId.trim()
+        if (linkedTaskChatId !== undefined && linkedTaskChatId.length > 0) {
+          next.linkedTaskChatId = linkedTaskChatId
+        }
+        const linkedTaskDeviceId =
+          input.linkedTaskDeviceId === undefined
+            ? cur.linkedTaskDeviceId
+            : input.linkedTaskDeviceId === null
+              ? undefined
+              : input.linkedTaskDeviceId.trim()
+        if (linkedTaskDeviceId !== undefined && linkedTaskDeviceId.length > 0) {
+          next.linkedTaskDeviceId = linkedTaskDeviceId
+        }
+        if (nextStatus === 'promoting') {
+          next.promotingAt = cur.promotingAt ?? nowMs
+        }
+        if (nextStatus === 'promoted') {
+          next.promotedAt = cur.promotedAt ?? nowMs
+        } else if (cur.promotedAt !== undefined && nextStatus === 'archived') {
+          next.promotedAt = cur.promotedAt
+        }
+        ideas[idx] = next
+        this.writeFile(botId, ideas, nowMs)
+        return { idea: next, ideas }
+      }
+
+      if (ideas.length >= BOT_IDEAS_MAX_ITEMS) {
+        throw new BrokerRequestError(
+          'BAD_REQUEST',
+          `Idea List 已达上限（${BOT_IDEAS_MAX_ITEMS} 条），请先清理旧条目`,
+        )
+      }
+      const title = input.title?.trim() ?? ''
+      if (title.length === 0) {
+        throw new BrokerRequestError('BAD_REQUEST', 'Idea 标题不能为空')
+      }
+      const created: BotIdeaItem = {
+        id: `idea_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
+        title,
+        priority: input.priority ?? 'p1',
+        status: input.status ?? 'backlog',
+        createdAt: nowMs,
+        updatedAt: nowMs,
+      }
+      if (typeof input.notes === 'string' && input.notes.trim().length > 0) {
+        created.notes = input.notes.trim()
+      }
+      if (typeof input.projectPath === 'string' && input.projectPath.trim().length > 0) {
+        created.projectPath = input.projectPath.trim()
+      }
+      if (typeof input.deviceId === 'string' && input.deviceId.trim().length > 0) {
+        created.deviceId = input.deviceId.trim()
+      }
+      if (created.status === 'promoting') created.promotingAt = nowMs
+      if (created.status === 'promoted') created.promotedAt = nowMs
+      ideas.unshift(created)
+      this.writeFile(botId, ideas, nowMs)
+      return { idea: created, ideas }
+    })
+  }
+
+  delete(botId: string, ideaId: string): Promise<{ deleted: boolean; ideas: BotIdeaItem[] }> {
+    return this.withLock(botId, () => {
+      const file = this.readFile(botId)
+      const next = file.ideas.filter(item => item.id !== ideaId)
+      if (next.length === file.ideas.length) {
+        return { deleted: false, ideas: file.ideas }
+      }
+      const nowMs = this.now().getTime()
+      this.writeFile(botId, next, nowMs)
+      return { deleted: true, ideas: next }
+    })
+  }
+
+  /**
+   * 原子推进 Idea 至 `promoting`（幂等防重）：
+   * - 已关联 `linkedTaskChatId` 且处于 `promoted` → 返回 `already_linked`；
+   * - 已处于 `promoting` → 返回 `already_promoting`；
+   * - 否则原子写入 `promoting` + `promotingAt` 并广播 `ideas_changed`。
+   */
+  beginPromote(botId: string, ideaId: string): Promise<BotIdeaBeginPromoteOutcome> {
+    return this.withLock(botId, () => {
+      const file = this.readFile(botId)
+      const ideas = [...file.ideas]
+      const idx = ideas.findIndex(item => item.id === ideaId)
+      if (idx === -1) {
+        throw new BrokerRequestError('NOT_FOUND', `未找到 Idea "${ideaId}"`)
+      }
+      const cur = ideas[idx]!
+      if (cur.status === 'promoted' && cur.linkedTaskChatId !== undefined) {
+        return { outcome: 'already_linked', idea: cur, ideas }
+      }
+      if (cur.status === 'promoting') {
+        return { outcome: 'already_promoting', idea: cur, ideas }
+      }
+      const nowMs = this.now().getTime()
+      const next: BotIdeaItem = {
+        ...cur,
+        status: 'promoting',
+        promotingAt: nowMs,
+        updatedAt: nowMs,
+      }
+      ideas[idx] = next
+      this.writeFile(botId, ideas, nowMs)
+      return { outcome: 'started', idea: next, ideas }
+    })
+  }
+
+  /** 若派发唤醒失败，立即原子回滚至 `backlog` 并广播 `ideas_changed`。 */
+  rollbackPromote(
+    botId: string,
+    ideaId: string,
+    expectedPromotingAt?: number,
+  ): Promise<BotIdeaItem | null> {
+    return this.withLock(botId, () => {
+      const file = this.readFile(botId)
+      const ideas = [...file.ideas]
+      const idx = ideas.findIndex(item => item.id === ideaId)
+      if (idx === -1) return null
+      const cur = ideas[idx]!
+      if (cur.status !== 'promoting') return null
+      if (expectedPromotingAt !== undefined && cur.promotingAt !== expectedPromotingAt) {
+        return null
+      }
+      const nowMs = this.now().getTime()
+      const next: BotIdeaItem = { ...cur, status: 'backlog', updatedAt: nowMs }
+      delete next.promotingAt
+      ideas[idx] = next
+      this.writeFile(botId, ideas, nowMs)
+      return next
+    })
+  }
+
+  /** `create_task(..., ideaId)` 成功后由 Broker 确定性回填 `linkedTaskChatId` 并置为 `promoted`。 */
+  markPromoted(
+    botId: string,
+    ideaId: string,
+    link: { chatId: string; deviceId?: string },
+  ): Promise<BotIdeaItem | null> {
+    return this.withLock(botId, () => {
+      const file = this.readFile(botId)
+      const ideas = [...file.ideas]
+      const idx = ideas.findIndex(item => item.id === ideaId)
+      if (idx === -1) return null
+      const cur = ideas[idx]!
+      const nowMs = this.now().getTime()
+      const next: BotIdeaItem = {
+        ...cur,
+        status: 'promoted',
+        linkedTaskChatId: link.chatId,
+        ...(link.deviceId !== undefined && link.deviceId.trim().length > 0
+          ? { linkedTaskDeviceId: link.deviceId.trim() }
+          : {}),
+        promotedAt: nowMs,
+        updatedAt: nowMs,
+      }
+      delete next.promotingAt
+      ideas[idx] = next
+      this.writeFile(botId, ideas, nowMs)
+      return next
+    })
+  }
+
+  private readFile(botId: string): BotIdeasFile {
+    const path = this.filePathFor(botId)
+    if (!existsSync(path)) {
+      return { version: 1, ideas: [], updatedAt: 0 }
+    }
+    try {
+      const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+      const parsed = botIdeasFileSchema.safeParse(raw)
+      if (parsed.success) return parsed.data
+    } catch {
+      // 文件损坏时退回空列表，避免阻塞 Bot 运行
+    }
+    return { version: 1, ideas: [], updatedAt: 0 }
+  }
+
+  private writeFile(botId: string, ideas: BotIdeaItem[], updatedAt: number): void {
+    const dir = join(this.baseDir, safeBotDirName(botId))
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const payload: BotIdeasFile = { version: 1, ideas, updatedAt }
+    atomicWriteJsonSync(join(dir, 'ideas.json'), payload)
+    this.deps.onIdeasChanged?.(botId, ideas, updatedAt)
+  }
+
+  private withLock<T>(botId: string, fn: () => T | Promise<T>): Promise<T> {
+    const prev = this.locks.get(botId) ?? Promise.resolve()
+    const run = prev.then(fn, fn)
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.locks.set(botId, tail)
+    void tail.finally(() => {
+      if (this.locks.get(botId) === tail) {
+        this.locks.delete(botId)
+      }
+    })
+    return run
+  }
+}

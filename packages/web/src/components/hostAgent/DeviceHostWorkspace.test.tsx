@@ -633,7 +633,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       // 点击 + 新建页面 自动展开对话区并预填提示语
       fireEvent.click(screen.getByTestId('bot-display-new-page-btn'))
       expect(screen.getByTestId('device-chat-pane')).toBeTruthy()
-      const input = screen.getByRole('textbox') as HTMLTextAreaElement
+      const input = screen.getByRole('textbox', { name: '向 Host Agent 发送消息' }) as HTMLTextAreaElement
       await waitFor(() => expect(input.value).toContain('自定义展示页面'))
       unmount()
 

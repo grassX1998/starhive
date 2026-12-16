@@ -16,7 +16,7 @@ import type {
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
-import { deviceStatusText, formatGigabytes } from '../../../copy'
+import { basename, deviceStatusText, formatGigabytes } from '../../../copy'
 import { Icon } from '../../../icons'
 import type { BatchArchiveProgress } from '../../hostAgent/batchArchiveMerged'
 import { HostControlPanel } from '../../hostAgent/HostControlPanel'
@@ -25,7 +25,9 @@ import hostStyles from '../../hostAgent/HostWorkspace.module.css'
 import { computeHostTaskOverviewCounts, type HostTaskFilter } from '../../hostAgent/taskDigestStatus'
 import { TaskTriggerPanelCard } from '../../hostAgent/TaskTriggerSection'
 import shellStyles from './BotDisplayShell.module.css'
+import { BotIdeaListCard, type BotIdeaProjectOption } from './BotIdeaListCard'
 import { DeviceManagedProjectsCard } from './DeviceManagedProjectsCard'
+import type { UseBotIdeasResult } from './useBotIdeas'
 
 export interface DeviceHostOverviewPageProps {
   projectName: string
@@ -71,6 +73,7 @@ export interface DeviceHostOverviewPageProps {
   onCancelTrigger?: (triggerId: string) => Promise<boolean>
   onCancelTriggersBatch?: (triggerIds: readonly string[], reason?: string) => Promise<boolean>
   onOpenTriggerTask: (chatId: string, targetDeviceId?: string) => void
+  ideasState?: UseBotIdeasResult
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -101,6 +104,22 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
   const toggleKpiFilter = (id: HostTaskFilter): void =>
     setTaskFilter(cur => (id === 'all' ? 'all' : cur === id ? 'all' : id))
   const managedCount = props.managedProjects?.length ?? 0
+  const ideaProjectOptions = useMemo<BotIdeaProjectOption[]>(
+    () =>
+      (props.managedProjects ?? []).map(projectPath => ({
+        projectPath,
+        deviceId: props.deviceId,
+        label: basename(projectPath),
+      })),
+    [props.deviceId, props.managedProjects],
+  )
+  const backlogIdeaCount = useMemo(
+    () =>
+      (props.ideasState?.ideas ?? []).filter(
+        i => i.status === 'backlog' || i.status === 'promoting',
+      ).length,
+    [props.ideasState?.ideas],
+  )
 
   const enabledCrons = props.crons.filter(c => c.enabled)
   const latestRunByCron = new Map<string, CronRunRecord>()
@@ -141,6 +160,7 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
                       {formatGigabytes(metrics.mem.usedBytes)}/{formatGigabytes(metrics.mem.totalBytes)}
                     </span>
                   ) : null}
+                  <span>· 待调研 Idea {backlogIdeaCount}</span>
                 </>
               ) : (
                 <span>一屏统筹本机全部托管项目、并行子任务、待确认回复与自动化触发器</span>
@@ -244,13 +264,19 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
         </div>
       ) : null}
 
-      <div className={shellStyles.overviewColumns} data-testid="device-overview-columns">
+      <div
+        className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
+        data-testid="device-overview-columns"
+      >
         <div className={shellStyles.colStack} data-testid="device-overview-primary-col">
           <HostControlPanel
             embedded
             hideKpiGrid
             taskFilter={taskFilter}
             onTaskFilterChange={setTaskFilter}
+            {...(props.ideasState !== undefined
+              ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
+              : {})}
             title={isDeviceScope ? '设备总控' : '项目总控'}
             {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
             {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
@@ -276,6 +302,24 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
             {...(props.reopeningArchivedChatId !== undefined
               ? { reopeningArchivedChatId: props.reopeningArchivedChatId }
               : {})}
+          />
+        </div>
+
+        <div className={shellStyles.colStack} data-testid="device-overview-ideas-col">
+          <BotIdeaListCard
+            ideas={props.ideasState?.ideas ?? []}
+            loading={props.ideasState?.loading ?? false}
+            error={props.ideasState?.error ?? null}
+            {...(props.ideasState !== undefined
+              ? { promotingIds: props.ideasState.promotingIds }
+              : {})}
+            projectOptions={ideaProjectOptions}
+            canWrite={canWrite}
+            offline={!online}
+            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
+            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
+            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
+            onOpenTask={props.onOpenTriggerTask}
           />
         </div>
 

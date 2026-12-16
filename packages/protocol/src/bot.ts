@@ -454,6 +454,10 @@ export const BOT_RPC_ACTIONS = [
   'ui.history',
   'ui.rollback',
   'ui.deletePage',
+  'ideas.list',
+  'ideas.upsert',
+  'ideas.delete',
+  'ideas.promoteToTask',
 ] as const
 export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)

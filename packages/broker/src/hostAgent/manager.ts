@@ -81,7 +81,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions
   /** 无交付任务自动安全回收静置宽限期（`on_idle_grace` 默认 10 分钟 / `on_stage_done` 默认 60 秒）。 */
   cronAutoRecycleGraceMs?: number; taskAutoRecycleStageDoneGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; onIdeaPromoted?: (botId: string, ideaId: string, link: { chatId: string; deviceId?: string }) => Promise<unknown>
 }
 
 export class HostAgentManager {
@@ -512,6 +512,7 @@ export class HostAgentManager {
         ...(o.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: o.onBotMemoryMutated } : {}), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
+      ...(o.onIdeaPromoted !== undefined ? { markIdeaPromoted: (ideaId, link) => o.onIdeaPromoted!(selfBotId, ideaId, link) } : {}),
       botUi: createHostBotUiBridge({ brokerRoot: o.brokerRoot, ...(o.homeDir !== undefined ? { homeDir: o.homeDir } : {}), botId: selfBotId, selfDeviceId: this.remote.selfDeviceId, taskBridge: this.taskBridge, publishBotEvent: ev => { if (o.publishBotEvent !== undefined) o.publishBotEvent(selfBotId, ev); else this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, ev) }, ...(hooks?.delegationContext !== undefined ? { delegationContext: hooks.delegationContext } : {}), ...(hooks?.onTaskCreated !== undefined ? { onTaskCreated: hooks.onTaskCreated } : {}), now: this.now }),
       eventAutonomy: createHostEventAutonomyBridge({
         brokerRoot: o.brokerRoot,

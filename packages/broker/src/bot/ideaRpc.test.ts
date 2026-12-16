@@ -1,0 +1,230 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { createGenesisStarhiveBot, type BotIdeaItem } from '@starhive/protocol'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { buildScopedControlTools } from '../hostAgent/toolsScoped.js'
+import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
+import { BotIdeaRpcHandler, buildPromoteIdeaPrompt } from './ideaRpc.js'
+import { BotIdeaStore } from './ideaStore.js'
+
+const tempDirs: string[] = []
+
+function makeTempRoot(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'starhive-ideas-test-'))
+  tempDirs.push(dir)
+  return dir
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+describe('BotIdeaStore & BotIdeaRpcHandler', () => {
+  it('persists ideas atomically under state/bots/<safeBotId>/ideas.json and emits changes', async () => {
+    const root = makeTempRoot()
+    const events: Array<{ botId: string; count: number; statuses: string[] }> = []
+    let clock = 1730000000000
+    const store = new BotIdeaStore({
+      brokerRoot: root,
+      now: () => new Date((clock += 1000)),
+      onIdeasChanged: (botId, ideas) => {
+        events.push({ botId, count: ideas.length, statuses: ideas.map(i => i.status) })
+      },
+    })
+
+    const bot = createGenesisStarhiveBot('dev-root', clock)
+    const created = await store.upsert(bot.id, {
+      title: '调研工作区状态同步性能',
+      notes: '关注 200+ Task 下的渲染帧率',
+      priority: 'p0',
+      projectPath: '/workspace/starhive',
+      deviceId: 'dev-root',
+    })
+    expect(created.idea.id).toMatch(/^idea_/)
+    expect(created.idea.status).toBe('backlog')
+    expect(created.ideas).toHaveLength(1)
+
+    const filePath = store.filePathFor(bot.id)
+    expect(existsSync(filePath)).toBe(true)
+    const raw = JSON.parse(readFileSync(filePath, 'utf8')) as { version: number; ideas: BotIdeaItem[] }
+    expect(raw.version).toBe(1)
+    expect(raw.ideas[0]?.title).toBe('调研工作区状态同步性能')
+
+    // Partial update + clear notes
+    const updated = await store.upsert(bot.id, {
+      id: created.idea.id,
+      priority: 'p1',
+      notes: null,
+      status: 'archived',
+    })
+    expect(updated.idea.priority).toBe('p1')
+    expect(updated.idea.notes).toBeUndefined()
+    expect(updated.idea.status).toBe('archived')
+
+    // Delete
+    const deleted = await store.delete(bot.id, created.idea.id)
+    expect(deleted.deleted).toBe(true)
+    expect(deleted.ideas).toHaveLength(0)
+    expect(events).toHaveLength(3)
+  })
+
+  it('serializes concurrent upserts per bot without losing items', async () => {
+    const root = makeTempRoot()
+    const store = new BotIdeaStore({ brokerRoot: root })
+    const botId = 'bot:scn_concurrent'
+
+    await Promise.all(
+      Array.from({ length: 8 }, (_, idx) =>
+        store.upsert(botId, { title: `并发灵感 ${idx}`, priority: 'p1' }),
+      ),
+    )
+
+    expect(store.list(botId).ideas).toHaveLength(8)
+  })
+
+  it('promotes idea with origin=user wakeup, enforces idempotency, and rolls back on send failure', async () => {
+    const root = makeTempRoot()
+    const broadcastStatuses: string[] = []
+    const store = new BotIdeaStore({
+      brokerRoot: root,
+      onIdeasChanged: (_botId, ideas) => {
+        broadcastStatuses.push(ideas.map(i => i.status).join(','))
+      },
+    })
+    const bot = createGenesisStarhiveBot('dev-root')
+    const sendUserMessage = vi.fn().mockResolvedValue({ hostId: 'device:self', acceptedSeq: 42 })
+    const touchInteraction = vi.fn()
+    const rpc = new BotIdeaRpcHandler({
+      store,
+      getRuntime: () => ({ sendUserMessage }),
+      touchInteraction,
+    })
+
+    const { idea } = (await rpc.dispatch(bot, 'ideas.upsert', {
+      title: '调研自定义看板缓存策略',
+      priority: 'p0',
+      projectPath: '/workspace/starhive',
+    })) as { idea: BotIdeaItem }
+
+    // 1. First promote succeeds -> status transitions to promoting & sends user prompt
+    const res1 = (await rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea.id })) as {
+      idea: BotIdeaItem
+      accepted: boolean
+      seq?: number
+    }
+    expect(res1.accepted).toBe(true)
+    expect(res1.seq).toBe(42)
+    expect(res1.idea.status).toBe('promoting')
+    expect(touchInteraction).toHaveBeenCalledWith(bot.id)
+    expect(sendUserMessage).toHaveBeenCalledTimes(1)
+    const sentText = sendUserMessage.mock.calls[0]![1] as string
+    expect(sentText).toContain(idea.id)
+    expect(sentText).toContain('taskIntent: "explore"')
+    expect(sentText).toContain('/workspace/starhive')
+
+    // 2. Duplicate promote while promoting -> idempotent no-op
+    const res2 = (await rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea.id })) as {
+      accepted: boolean
+      alreadyPromoting?: boolean
+    }
+    expect(res2.accepted).toBe(false)
+    expect(res2.alreadyPromoting).toBe(true)
+    expect(sendUserMessage).toHaveBeenCalledTimes(1)
+
+    // 3. After markPromoted -> duplicate promote returns alreadyLinked
+    await store.markPromoted(bot.id, idea.id, { chatId: 'chat_explore_1', deviceId: 'dev-root' })
+    const res3 = (await rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea.id })) as {
+      accepted: boolean
+      alreadyLinked?: boolean
+      idea: BotIdeaItem
+    }
+    expect(res3.accepted).toBe(false)
+    expect(res3.alreadyLinked).toBe(true)
+    expect(res3.idea.linkedTaskChatId).toBe('chat_explore_1')
+
+    // 4. Send failure -> immediately rolls back to backlog
+    const { idea: idea2 } = (await rpc.dispatch(bot, 'ideas.upsert', {
+      title: '离线失败回滚验证',
+      priority: 'p2',
+    })) as { idea: BotIdeaItem }
+    sendUserMessage.mockRejectedValueOnce(new Error('host offline'))
+    await expect(rpc.dispatch(bot, 'ideas.promoteToTask', { ideaId: idea2.id })).rejects.toThrow('host offline')
+    expect(store.get(bot.id, idea2.id)?.status).toBe('backlog')
+    expect(store.get(bot.id, idea2.id)?.promotingAt).toBeUndefined()
+    expect(broadcastStatuses.at(-1)).toContain('backlog')
+  })
+
+  it('builds auto-match prompt when projectPath is omitted', () => {
+    const prompt = buildPromoteIdeaPrompt({
+      id: 'idea_nomatch',
+      title: '排查日志膨胀原因',
+      priority: 'p1',
+      status: 'promoting',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    expect(prompt).toContain('idea_nomatch')
+    expect(prompt).toContain('自动匹配最相关项目')
+  })
+
+  it('deterministically marks idea promoted via create_task(ideaId) without adding new tools', async () => {
+    const root = makeTempRoot()
+    const store = new BotIdeaStore({ brokerRoot: root })
+    const botId = 'bot:starhive'
+    const { idea } = await store.upsert(botId, {
+      title: '验证 create_task 确定性回填',
+      priority: 'p0',
+      projectPath: '/workspace/starhive',
+    })
+    await store.beginPromote(botId, idea.id)
+
+    const createTask = vi.fn().mockResolvedValue({
+      chatId: 'chat_task_99',
+      deviceId: 'dev-root',
+      projectPath: '/workspace/starhive',
+      workspaceMode: 'inplace',
+    })
+    const backend: Partial<HostToolsBackend> = {
+      listManagedProjects: () => ['/workspace/starhive'],
+      createTask,
+      markIdeaPromoted: (ideaId, link) => store.markPromoted(botId, ideaId, link),
+    }
+    const tools = buildScopedControlTools({ kind: 'device' }, backend as HostToolsBackend)
+    const toolNames = tools.map(t => t.name)
+    // Ensure no extra idea_* tools were added (protects Prompt Cache)
+    expect(toolNames.some(n => n.includes('idea'))).toBe(false)
+
+    const createTaskTool = tools.find(t => t.name === 'create_task')!
+    const props = (createTaskTool.inputSchema as { properties: Record<string, unknown> }).properties
+    expect(props.ideaId).toBeDefined()
+
+    const execRes = await createTaskTool.execute(
+      {
+        projectPath: '/workspace/starhive',
+        title: '调研 create_task 确定性回填',
+        prompt: '只读调研',
+        taskIntent: 'explore',
+        ideaId: idea.id,
+      },
+      {
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        origin: 'user',
+        signal: new AbortController().signal,
+      },
+    )
+    expect(execRes.isError).toBeUndefined()
+    const updated = store.get(botId, idea.id)
+    expect(updated?.status).toBe('promoted')
+    expect(updated?.linkedTaskChatId).toBe('chat_task_99')
+    expect(updated?.linkedTaskDeviceId).toBe('dev-root')
+    expect(updated?.promotingAt).toBeUndefined()
+    expect(updated?.promotedAt).toBeTypeOf('number')
+  })
+})
