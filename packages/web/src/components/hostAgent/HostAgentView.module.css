@@ -1593,3 +1593,55 @@
   color: var(--pri);
   white-space: nowrap;
 }
+
+.stopBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 32%, var(--line));
+  background: color-mix(in srgb, var(--warn, #d97706) 8%, var(--card, var(--panel)));
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text);
+}
+
+.stopBannerDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--warn, #d97706);
+  flex-shrink: 0;
+}
+
+.stopBannerText {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+}
+
+.stopBannerBtn {
+  border: 1px solid color-mix(in srgb, var(--warn, #d97706) 40%, var(--line));
+  background: var(--card, var(--panel));
+  color: var(--text);
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 2px 9px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.stopBannerBtn:hover:not(:disabled) {
+  border-color: var(--warn, #d97706);
+  background: var(--hover);
+}
+
+.stopBannerBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

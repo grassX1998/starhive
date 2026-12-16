@@ -2,6 +2,7 @@ import type {
   BrokerFeature,
   ChatImageMimeType,
   HostAgentScope,
+  HostAgentStopKind,
   HostAgentToolCallInfo,
   HostAgentUsage,
 } from '@starhive/protocol'
@@ -171,6 +172,8 @@ export interface HostAgentLoopResult {
   usage: HostAgentUsage
   steps: number
   aborted: boolean
+  /** 本轮收尾状态（用于精确区分正常结束、步数上限、循环熔断、输出截断与空正文兜底）。 */
+  stopKind: HostAgentStopKind
   hasExecutedMutation: boolean
   newMessages: LlmMessage[]
 }

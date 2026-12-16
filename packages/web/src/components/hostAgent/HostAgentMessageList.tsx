@@ -1,18 +1,18 @@
 import type {
-  ChatAttachment, HostAgentTaskDigest, HostAgentTaskRef,
-  HostAgentTranscriptEntry, HostAgentUsage,
+  ChatAttachment, HostAgentStopKind, HostAgentTaskDigest, HostAgentTaskRef,
+  HostAgentTranscriptEntry,
 } from '@starhive/protocol'
 import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 
 import { basename, CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { copyTextToClipboard } from '../../lib/clipboard'
-import { formatTokenCount } from '../chat/formatTokens'
 import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
 import { ActivityStrip, type SystemEventEntry } from './ActivityStrip'
 import { HostAgentRetryNotice } from './HostAgentRetryNotice'
+import { formatUsageBadge, HostAgentStopBanner } from './HostAgentStopBanner'
 import {
   extractArchivedTaskIds,
   HostAgentDelegationCards,
@@ -62,18 +62,6 @@ function useRelativeClock(entries: readonly HostAgentTranscriptEntry[]): number 
     return () => clearTimeout(timer)
   }, [entries, now])
   return now
-}
-
-function formatUsageBadge(usage: HostAgentUsage | undefined): string | null {
-  if (!usage) return null
-  if (usage.inputTokens === 0 && usage.outputTokens === 0) return null
-  const base = `↑${formatTokenCount(usage.inputTokens)} ↓${formatTokenCount(usage.outputTokens)}`
-  if (usage.cacheReadTokens && usage.cacheReadTokens > 0) {
-    const denom = usage.inputTokens + usage.cacheReadTokens + (usage.cacheWriteTokens ?? 0)
-    const pct = denom > 0 ? Math.round((usage.cacheReadTokens / denom) * 100) : 0
-    return pct > 0 ? `${base} · 缓存 ${pct}%` : base
-  }
-  return base
 }
 
 function HostUserImage({
@@ -181,6 +169,7 @@ export interface HostAgentMessageListProps {
   highlightedSeq?: number | null
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
+  onContinueTurn?: (stopKind: HostAgentStopKind) => void
 }
 
 export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNode {
@@ -438,7 +427,8 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
         const { delegationTools, regularTools } = partitionHostTools(recordedTools)
         const hasReasoning = entry.reasoning !== undefined && entry.reasoning.trim().length > 0
         const hasRegularTools = regularTools.length > 0
-        const usageText = formatUsageBadge(entry.usage)
+        const usageBadge = formatUsageBadge(entry.usage)
+        const isLatestAssistant = entry.seq === lastEntrySeq && !props.isRunning
         const copyId = `a-${entry.seq}`
 
         const workSection =
@@ -490,6 +480,14 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
               {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
               {...(props.loadImage !== undefined ? { loadImage: props.loadImage } : {})}
             />
+            {entry.stopKind !== undefined && entry.stopKind !== 'normal' ? (
+              <HostAgentStopBanner
+                stopKind={entry.stopKind}
+                showContinue={isLatestAssistant}
+                disabled={props.ready === false}
+                {...(props.onContinueTurn !== undefined ? { onContinue: props.onContinueTurn } : {})}
+              />
+            ) : null}
             {relatedTasks.length > 0 ? (
               <div className={styles.relatedTasksBar}>
                 {relatedTasks.map(ref => (
@@ -518,7 +516,15 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
             <div className={styles.msgFootAssistant}>
               <MessageTime at={entry.at} now={now} />
               {entry.origin === 'event' ? <span className={styles.originTag}>后台同步</span> : null}
-              {usageText !== null ? <span className={styles.usageTag}>{usageText}</span> : null}
+              {usageBadge !== null ? (
+                <span
+                  className={styles.usageTag}
+                  title={usageBadge.title}
+                  data-testid={`host-usage-${entry.seq}`}
+                >
+                  {usageBadge.label}
+                </span>
+              ) : null}
               <span className={styles.msgFootActions}>
                 {props.onReplyToEntry !== undefined ? (
                   <button

@@ -1,5 +1,6 @@
 import type {
   HostAgentScope,
+  HostAgentStopKind,
   HostAgentToolCallInfo,
   HostAgentUsage,
 } from '@starhive/protocol'
@@ -9,11 +10,24 @@ import type { Logger } from '../log.js'
 import { retryWithBackoff, type RetryAttemptInfo } from '../shared/retry.js'
 import {
   computeContextBudgets,
-  estimateLlmMessageTokens,
   estimateTokens,
   estimateToolsTokens,
 } from './contextPruner.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
+import {
+  accumulateStepUsage,
+  appendSoftLimitReminder,
+  buildForcedSummaryPrompt,
+  buildMaxTokensContinuationPrompt,
+  enforceLoopStepBudget,
+  HostLoopGuard,
+  logLoopStopDiagnostics,
+  normalizeCallId,
+  normalizeToolName,
+  toolCallFingerprint,
+  truncateToolOutput,
+  type LoopBreakReason,
+} from './loopGuards.js'
 import {
   detectMissingControlToolsDegradation,
   HostLlmError,
@@ -30,14 +44,12 @@ import type {
   LlmMessage,
   LlmStreamRequest,
   LlmStreamResponse,
+  LlmToolDefinition,
   LlmToolResultBlock,
 } from './types.js'
 
 const DEFAULT_MAX_STEPS = 12
-const MAX_TOOL_OUTPUT_CHARS = 12_000
 const MAX_TOOL_INPUT_HOOK_CHARS = 16_000
-const MAX_TOOL_CALL_ID_CHARS = 128
-const MAX_TOOL_NAME_CHARS = 64
 
 export interface HostLoopRetryInfo extends RetryAttemptInfo {
   /** 失败尝试已通过 onTextDelta 推送、需由展示层丢弃的字符数。 */
@@ -86,46 +98,6 @@ export interface RunHostAgentLoopOptions {
   logger?: Logger
 }
 
-function truncateToolOutput(text: string): string {
-  if (text.length <= MAX_TOOL_OUTPUT_CHARS) return text
-  const kept = text.slice(0, MAX_TOOL_OUTPUT_CHARS - 80)
-  return `${kept}\n…[已截断，总长度 ${text.length} 字符]`
-}
-
-function normalizeCallId(
-  raw: string,
-  step: number,
-  fallbackIdx: number,
-  usedCallIds: Set<string>,
-): string {
-  const trimmed = raw.trim()
-  let candidate =
-    trimmed.length === 0 ? `call_s${step}_${fallbackIdx}` : trimmed.slice(0, MAX_TOOL_CALL_ID_CHARS)
-  if (usedCallIds.has(candidate)) {
-    const suffix = `_s${step}_${fallbackIdx}`
-    candidate = `${candidate.slice(0, MAX_TOOL_CALL_ID_CHARS - suffix.length)}${suffix}`
-  }
-  usedCallIds.add(candidate)
-  return candidate
-}
-
-function normalizeToolName(raw: string): string {
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return 'unknown'
-  return trimmed.slice(0, MAX_TOOL_NAME_CHARS)
-}
-
-function accumulateUsage(total: HostAgentUsage, delta: HostAgentUsage): void {
-  total.inputTokens += delta.inputTokens
-  total.outputTokens += delta.outputTokens
-  if (delta.cacheReadTokens !== undefined) {
-    total.cacheReadTokens = (total.cacheReadTokens ?? 0) + delta.cacheReadTokens
-  }
-  if (delta.cacheWriteTokens !== undefined) {
-    total.cacheWriteTokens = (total.cacheWriteTokens ?? 0) + delta.cacheWriteTokens
-  }
-}
-
 function isToolAllowed(
   def: HostToolDefinition,
   origin: HostTurnOrigin,
@@ -134,89 +106,6 @@ function isToolAllowed(
   if (disallowMutationTools && def.resultKind === 'mutation') return false
   if (origin === 'user') return true
   return def.resultKind !== 'mutation' && def.allowInEventTurn
-}
-
-function totalWorkingTokens(fixedTokens: number, messages: readonly LlmMessage[]): number {
-  let total = fixedTokens
-  for (const msg of messages) {
-    total += estimateLlmMessageTokens(msg)
-  }
-  return total
-}
-
-/**
- * 多步循环单轮预算保护：
- * 在追加工具结果或插话后若总 Token 超过 hardBudgetTokens：
- * 1) 优先压缩同轮更早步骤的大体积 tool_result（不破坏 tool_use/tool_result 成对关系）；
- * 2) 仍超限时裁剪队首更早的历史消息对（保留本轮用户输入与本轮步骤）；
- * 3) 极端情况下裁剪最新一步超大 tool_result，防止单轮多步撑爆上下文窗口。
- */
-function enforceLoopStepBudget(
-  workingMessages: LlmMessage[],
-  fixedTokens: number,
-  hardBudgetTokens: number,
-  protectedTailIdx: number,
-): number {
-  let tailIdx = protectedTailIdx
-  if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
-    return tailIdx
-  }
-
-  const lastIdx = workingMessages.length - 1
-  for (let i = tailIdx + 1; i < lastIdx; i += 1) {
-    const msg = workingMessages[i]!
-    if (msg.role !== 'user_tool_results') continue
-    let changed = false
-    const compacted = msg.results.map(block => {
-      if (block.content.length <= 320) return block
-      changed = true
-      return {
-        ...block,
-        content: `${block.content.slice(0, 200)}\n…[同轮早期工具输出已为单轮预算压缩，原长 ${block.content.length} 字符]`,
-      }
-    })
-    if (changed) {
-      workingMessages[i] = { role: 'user_tool_results', results: compacted }
-      if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
-        return tailIdx
-      }
-    }
-  }
-
-  while (tailIdx > 0 && totalWorkingTokens(fixedTokens, workingMessages) > hardBudgetTokens) {
-    workingMessages.shift()
-    tailIdx -= 1
-    while (tailIdx > 0 && workingMessages[0]?.role !== 'user') {
-      workingMessages.shift()
-      tailIdx -= 1
-    }
-  }
-
-  if (totalWorkingTokens(fixedTokens, workingMessages) <= hardBudgetTokens) {
-    return tailIdx
-  }
-
-  const latest = workingMessages[workingMessages.length - 1]
-  if (latest?.role === 'user_tool_results' && latest.results.length > 0) {
-    const otherTokens = totalWorkingTokens(fixedTokens, workingMessages.slice(0, -1))
-    const availForLatest = Math.max(256, hardBudgetTokens - otherTokens)
-    const perBlockChars = Math.max(
-      120,
-      Math.floor(((availForLatest / latest.results.length) - 24) / 0.75),
-    )
-    workingMessages[workingMessages.length - 1] = {
-      role: 'user_tool_results',
-      results: latest.results.map(block =>
-        block.content.length <= perBlockChars
-          ? block
-          : {
-              ...block,
-              content: `${block.content.slice(0, Math.max(80, perBlockChars - 48))}\n…[工具输出因单轮预算上限已截断]`,
-            },
-      ),
-    }
-  }
-  return tailIdx
 }
 
 /**
@@ -281,7 +170,7 @@ export async function runHostAgentLoop(
     })
   }
 
-  const buildResult = (aborted: boolean): HostAgentLoopResult => {
+  const buildResult = (aborted: boolean, stopKind: HostAgentStopKind): HostAgentLoopResult => {
     const reasoning = reasoningParts.join('\n\n').trim()
     const tailReasoning = reasoningParts.slice(segmentReasoningStart).join('\n\n').trim()
     return {
@@ -294,6 +183,7 @@ export async function runHostAgentLoop(
       usage: totalUsage,
       steps,
       aborted,
+      stopKind,
       hasExecutedMutation,
       newMessages,
     }
@@ -341,22 +231,29 @@ export async function runHostAgentLoop(
         options.fetchImpl,
       ))
 
-  while (steps < maxSteps) {
-    if (options.signal.aborted) {
-      return buildResult(true)
-    }
+  const toolSchemaNames = toolSchemas.map(t => t.name)
+  const loopGuard = new HostLoopGuard()
+  let lastStepHadTools = false
+  let lastStopReason: LlmStreamResponse['stopReason'] = 'unknown'
+  let breakReason: LoopBreakReason | undefined
+  let stopKind: HostAgentStopKind = 'normal'
+  let maxTokensContinued = false
+
+  /** 执行单步流式 LLM 请求（自动承接轮次级重试与中止快照）。 */
+  const invokeLlmStep = async (
+    stepTools: readonly LlmToolDefinition[],
+    checkDegradation: boolean,
+  ): Promise<{ aborted: true } | { aborted: false; response: LlmStreamResponse; stepReasoning: string }> => {
     steps += 1
     let stepText = ''
     let stepReasoning = ''
-    let response: LlmStreamResponse
-    const toolSchemaNames = toolSchemas.map(t => t.name)
     const callOnce = async (): Promise<LlmStreamResponse> => {
       stepText = ''
       stepReasoning = ''
       const res = await callStream(options.route, {
         systemPrefix: options.systemPrefix,
         messages: workingMessages,
-        tools: toolSchemas,
+        tools: stepTools,
         signal: options.signal,
         origin: options.origin,
         ...(options.logger !== undefined ? { logger: options.logger } : {}),
@@ -371,38 +268,40 @@ export async function runHostAgentLoop(
           options.hooks?.onReasoningDelta?.(delta)
         },
       })
-      const degradation = detectMissingControlToolsDegradation({
-        sentToolsCount: toolSchemas.length,
-        step: steps,
-        returnedToolCallsCount: res.toolCalls.length,
-        text: res.text,
-        ...(res.reasoning !== undefined ? { reasoning: res.reasoning } : {}),
-        origin: options.origin,
-        sentToolNames: toolSchemaNames,
-      })
-      if (degradation !== null) {
-        logToolContractAnomaly(options.logger, {
-          providerId: options.route.providerId,
-          model: options.route.model,
-          protocol: options.route.protocol,
-          origin: options.origin,
-          sentToolsCount: toolSchemas.length,
-          returnedToolCallsCount: res.toolCalls.length,
-          cacheReadTokens: res.usage.cacheReadTokens ?? 0,
-          stopReason: res.stopReason,
+      if (checkDegradation) {
+        const degradation = detectMissingControlToolsDegradation({
+          sentToolsCount: stepTools.length,
           step: steps,
-          reason: 'upstream_missing_tools',
-          matchedPattern: degradation.pattern,
+          returnedToolCallsCount: res.toolCalls.length,
+          text: res.text,
+          ...(res.reasoning !== undefined ? { reasoning: res.reasoning } : {}),
+          origin: options.origin,
+          sentToolNames: toolSchemaNames,
         })
-        throw new HostLlmError(
-          `上游网关疑似静默丢弃控制面工具声明（upstream_missing_tools，pattern=${degradation.pattern}，provider=${options.route.providerId}，model=${options.route.model}）`,
-          { retryable: true, code: 'upstream_missing_tools' },
-        )
+        if (degradation !== null) {
+          logToolContractAnomaly(options.logger, {
+            providerId: options.route.providerId,
+            model: options.route.model,
+            protocol: options.route.protocol,
+            origin: options.origin,
+            sentToolsCount: stepTools.length,
+            returnedToolCallsCount: res.toolCalls.length,
+            cacheReadTokens: res.usage.cacheReadTokens ?? 0,
+            stopReason: res.stopReason,
+            step: steps,
+            reason: 'upstream_missing_tools',
+            matchedPattern: degradation.pattern,
+          })
+          throw new HostLlmError(
+            `上游网关疑似静默丢弃控制面工具声明（upstream_missing_tools，pattern=${degradation.pattern}，provider=${options.route.providerId}，model=${options.route.model}）`,
+            { retryable: true, code: 'upstream_missing_tools' },
+          )
+        }
       }
       return res
     }
     try {
-      response =
+      const response =
         retry === undefined
           ? await callOnce()
           : await retryWithBackoff(callOnce, {
@@ -423,17 +322,40 @@ export async function runHostAgentLoop(
               },
               ...(retry.sleep !== undefined ? { sleep: retry.sleep } : {}),
             })
+      return { aborted: false, response, stepReasoning }
     } catch (error) {
       if (options.signal.aborted) {
         if (stepText.trim().length > 0) finalTextParts.push(stepText.trim())
         if (stepReasoning.trim().length > 0) reasoningParts.push(stepReasoning.trim())
         emitSnapshot()
-        return buildResult(true)
+        return { aborted: true }
       }
       throw error
     }
+  }
 
-    accumulateUsage(totalUsage, response.usage)
+  const recordStepOutput = (response: LlmStreamResponse, stepReasoning: string): void => {
+    accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
+    lastStopReason = response.stopReason
+    if (response.text.trim().length > 0) {
+      finalTextParts.push(response.text.trim())
+    }
+    const effectiveReasoning = response.reasoning?.trim() ?? stepReasoning.trim()
+    if (effectiveReasoning.length > 0) {
+      reasoningParts.push(effectiveReasoning)
+    }
+    emitSnapshot()
+  }
+
+  while (steps < maxSteps) {
+    if (options.signal.aborted) {
+      return buildResult(true, stopKind)
+    }
+    const invoked = await invokeLlmStep(toolSchemas, true)
+    if (invoked.aborted) return buildResult(true, stopKind)
+    const { response, stepReasoning } = invoked
+
+    recordStepOutput(response, stepReasoning)
     logSuspiciousZeroToolEventTurn(options.logger, {
       providerId: options.route.providerId,
       model: options.route.model,
@@ -445,14 +367,6 @@ export async function runHostAgentLoop(
       stopReason: response.stopReason,
       step: steps,
     })
-    if (response.text.trim().length > 0) {
-      finalTextParts.push(response.text.trim())
-    }
-    const effectiveReasoning = response.reasoning?.trim() ?? stepReasoning.trim()
-    if (effectiveReasoning.length > 0) {
-      reasoningParts.push(effectiveReasoning)
-    }
-    emitSnapshot()
 
     const normalizedCalls = response.toolCalls.map((call, idx) => ({
       ...call,
@@ -469,13 +383,48 @@ export async function runHostAgentLoop(
     newMessages.push(assistantMsg)
 
     if (normalizedCalls.length === 0) {
-      if (options.signal.aborted) return buildResult(true)
+      lastStepHadTools = false
+      if (options.signal.aborted) return buildResult(true, stopKind)
+      if (response.stopReason === 'max_tokens') {
+        options.logger?.warn('HostAgent 单步输出触发 max_tokens，尝试无工具续写', {
+          hostId: options.hostId,
+          providerId: options.route.providerId,
+          model: options.route.model,
+          step: steps,
+          textLen: response.text.length,
+          outputTokens: response.usage.outputTokens,
+        })
+        if (!maxTokensContinued) {
+          maxTokensContinued = true
+          const contUserMsg: LlmMessage = { role: 'user', content: buildMaxTokensContinuationPrompt() }
+          workingMessages.push(contUserMsg)
+          newMessages.push(contUserMsg)
+          protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+          const contInvoked = await invokeLlmStep([], false)
+          if (contInvoked.aborted) return buildResult(true, 'max_tokens')
+          recordStepOutput(contInvoked.response, contInvoked.stepReasoning)
+          const contAssistant: LlmMessage = { role: 'assistant', text: contInvoked.response.text, toolCalls: [] }
+          workingMessages.push(contAssistant)
+          newMessages.push(contAssistant)
+          if (contInvoked.response.stopReason === 'max_tokens' || contInvoked.response.text.trim().length === 0) {
+            stopKind = 'max_tokens'
+          }
+        } else {
+          stopKind = 'max_tokens'
+        }
+        break
+      }
       if (steps < maxSteps && (await appendSteerMessages())) continue
       break
     }
 
+    lastStepHadTools = true
     const resultBlocks: LlmToolResultBlock[] = []
+    const stepFingerprints = new Set<string>()
+    let anyIntercepted = false
+    let allErrored = true
     let abortedMidTools = false
+
     for (const call of normalizedCalls) {
       const safeInputJson = call.rawInputJson.slice(0, MAX_TOOL_INPUT_HOOK_CHARS)
       if (options.signal.aborted) {
@@ -488,21 +437,22 @@ export async function runHostAgentLoop(
           outputText: abortOutput,
           isError: true,
         })
-        resultBlocks.push({
-          callId: call.callId,
-          name: call.name,
-          content: abortOutput,
-          isError: true,
-        })
+        resultBlocks.push({ callId: call.callId, name: call.name, content: abortOutput, isError: true })
         continue
       }
 
       options.hooks?.onToolStart?.(call.callId, call.name, safeInputJson)
+      stepFingerprints.add(toolCallFingerprint(call.name, call.input))
+      const repeatCheck = loopGuard.checkAndRecord(call.name, call.input)
       const def = toolMap.get(call.name)
       let outputText: string
       let isError = false
 
-      if (def === undefined) {
+      if (repeatCheck.intercepted) {
+        anyIntercepted = true
+        outputText = repeatCheck.message!
+        isError = true
+      } else if (def === undefined) {
         outputText = `拒绝执行：未知控制面工具 "${call.name}"`
         isError = true
       } else if (!isToolAllowed(def, options.origin, disallowMutation)) {
@@ -535,6 +485,7 @@ export async function runHostAgentLoop(
         }
       }
 
+      if (!isError) allErrored = false
       options.hooks?.onToolEnd?.(call.callId, call.name, outputText, isError)
       recordedCalls.push({
         callId: call.callId,
@@ -552,6 +503,10 @@ export async function runHostAgentLoop(
       })
     }
 
+    if (!abortedMidTools && !options.signal.aborted) {
+      appendSoftLimitReminder(resultBlocks, steps, maxSteps)
+    }
+
     const toolResultMsg: LlmMessage = {
       role: 'user_tool_results',
       results: resultBlocks,
@@ -560,8 +515,17 @@ export async function runHostAgentLoop(
     newMessages.push(toolResultMsg)
 
     if (abortedMidTools || options.signal.aborted) {
-      return buildResult(true)
+      return buildResult(true, stopKind)
     }
+
+    const detectedBreak = loopGuard.finishStep({ stepFingerprints, allErrored, anyIntercepted })
+    if (detectedBreak !== null) {
+      breakReason = detectedBreak
+      stopKind = 'loop_broken'
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+      break
+    }
+
     if (steps < maxSteps) await appendSteerMessages()
     protectedTailIdx = enforceLoopStepBudget(
       workingMessages,
@@ -571,5 +535,48 @@ export async function runHostAgentLoop(
     )
   }
 
-  return buildResult(false)
+  // 撞步数上限或熔断跳出且末步执行了工具：强制追加 1 步 tools: [] 收尾请求，消费末步 tool_result 并输出总结。
+  if (!options.signal.aborted && lastStepHadTools) {
+    if (stopKind === 'normal') stopKind = 'max_steps'
+    const summaryReason = stopKind === 'loop_broken' ? 'loop_broken' : 'max_steps'
+    const summaryPromptMsg: LlmMessage = {
+      role: 'user',
+      content: buildForcedSummaryPrompt(summaryReason),
+    }
+    workingMessages.push(summaryPromptMsg)
+    newMessages.push(summaryPromptMsg)
+    protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+    const finalInvoked = await invokeLlmStep([], false)
+    if (finalInvoked.aborted) return buildResult(true, stopKind)
+    recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning)
+    const finalAssistant: LlmMessage = {
+      role: 'assistant',
+      text: finalInvoked.response.text,
+      toolCalls: [],
+    }
+    workingMessages.push(finalAssistant)
+    newMessages.push(finalAssistant)
+  }
+
+  const tailText = finalTextParts.slice(segmentTextStart).join('\n\n').trim()
+  if (stopKind === 'normal' && tailText.length === 0) {
+    stopKind = 'empty_fallback'
+  }
+  logLoopStopDiagnostics(options.logger, {
+    hostId: options.hostId,
+    origin: options.origin,
+    providerId: options.route.providerId,
+    model: options.route.model,
+    protocol: options.route.protocol,
+    stopKind,
+    steps,
+    maxSteps,
+    toolCallsCount: recordedCalls.length,
+    lastStopReason,
+    usage: totalUsage,
+    ...(breakReason !== undefined ? { breakReason } : {}),
+    hasTailText: tailText.length > 0,
+  })
+
+  return buildResult(false, stopKind)
 }

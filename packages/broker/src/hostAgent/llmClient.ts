@@ -25,7 +25,7 @@ import type {
   LlmToolDefinition,
 } from './types.js'
 
-const DEFAULT_MAX_TOKENS = 4096
+const DEFAULT_MAX_TOKENS = 8192
 const DEFAULT_TIMEOUT_MS = 120_000
 
 export { HostLlmError, type HostLlmErrorOptions }
