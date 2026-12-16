@@ -446,6 +446,14 @@ export const BOT_RPC_ACTIONS = [
   'triggers.cancel',
   'delegate',
   'delegationCallback',
+  'ui.listPages',
+  'ui.readPageBundle',
+  'ui.readData',
+  'ui.listProjectFiles',
+  'ui.readProjectFile',
+  'ui.history',
+  'ui.rollback',
+  'ui.deletePage',
 ] as const
 export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)

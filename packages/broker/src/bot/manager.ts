@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -30,6 +29,9 @@ import {
   type BotDelegationDeps,
 } from './delegation.js'
 import type { WorkspaceBotRegistryService } from './registry.js'
+import type { BotUiRpcHandler } from './uiRpc.js'
+import type { BotUiWatcher } from './uiWatcher.js'
+import { safeBotDirName } from './uiWorkspace.js'
 
 export interface BotInstanceMeta {
   botId: string
@@ -77,13 +79,9 @@ export interface BotManagerDeps {
   publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean
   flowStore?: ScenarioFlowStore
   flowEngine?: ScenarioFlowEngine
+  uiRpc?: BotUiRpcHandler
+  uiWatcher?: BotUiWatcher
   now?: () => Date
-}
-
-function safeBotDirName(botId: string): string {
-  const cleaned = botId.replace(/[^a-zA-Z0-9._-]/g, '_')
-  const hash = createHash('sha256').update(botId).digest('hex').slice(0, 8)
-  return `${cleaned.slice(0, 48)}-${hash}`
 }
 
 /**
@@ -157,6 +155,8 @@ export class BotManager {
   private readonly runtimes = new Map<string, HostAgentManager>()
   private flowStore: ScenarioFlowStore | undefined
   private flowEngine: ScenarioFlowEngine | undefined
+  private uiRpc: BotUiRpcHandler | undefined
+  private uiWatcher: BotUiWatcher | undefined
   private drainingReason: 'broker_updating' | 'broker_restarting' | null = null
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -165,11 +165,18 @@ export class BotManager {
     this.memoryStore = new HierarchicalMemoryStore(deps.brokerRoot, { now: this.now })
     this.flowStore = deps.flowStore
     this.flowEngine = deps.flowEngine
+    this.uiRpc = deps.uiRpc
+    this.uiWatcher = deps.uiWatcher
   }
 
   attachFlowRuntime(flowStore: ScenarioFlowStore, flowEngine: ScenarioFlowEngine): void {
     this.flowStore = flowStore
     this.flowEngine = flowEngine
+  }
+
+  attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void {
+    this.uiRpc = uiRpc
+    this.uiWatcher = uiWatcher
   }
 
   private delegationDeps(): BotDelegationDeps {
@@ -337,6 +344,12 @@ export class BotManager {
     callerPeer?: BotDelegationCallerPeer,
   ): Promise<unknown> {
     const bot = this.requireHostedBot(botId)
+    if (action.startsWith('ui.')) {
+      if (this.uiRpc === undefined) {
+        throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot UI workspace service is not initialized')
+      }
+      return this.uiRpc.dispatch(bot, action, payload)
+    }
     if (action.startsWith('flow.')) {
       return this.dispatchFlowRpc(bot, action, payload)
     }
@@ -453,9 +466,9 @@ export class BotManager {
   isBusy(): boolean { for (const rt of this.runtimes.values()) { if (rt.isBusy?.() === true) return true } return false }
   activeTurnCount(): number { let total = 0; for (const rt of this.runtimes.values()) total += rt.activeTurnCount?.() ?? 0; return total }
   beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.drainingReason = reason; this.flowEngine?.stop(); for (const rt of this.runtimes.values()) rt.beginDrain?.(reason) }
-  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
+  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
-  dispose(): void { this.flowEngine?.stop(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
+  dispose(): void { this.flowEngine?.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeBuiltinHosts: true, includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }
