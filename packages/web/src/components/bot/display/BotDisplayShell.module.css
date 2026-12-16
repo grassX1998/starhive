@@ -1,0 +1,387 @@
+@layer features {
+  .shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    background: var(--panel);
+    color: var(--text);
+  }
+
+  .tabBar {
+    height: 40px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 10px;
+    background: var(--side);
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
+  }
+
+  .iconBtn {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    display: inline-grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .iconBtn:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+
+  .iconBtnActive {
+    background: var(--sel);
+    border-color: var(--line-strong);
+    color: var(--pri);
+  }
+
+  .barDivider {
+    width: 1px;
+    height: 18px;
+    background: var(--line);
+    flex: none;
+    margin: 0 2px;
+  }
+
+  .tabList {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+
+  .tabList::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tabBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    padding: 0 12px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .tabBtn:hover {
+    color: var(--text);
+    background: var(--hover);
+  }
+
+  .tabBtnOn {
+    color: var(--text);
+    font-weight: 600;
+    background: var(--panel);
+    border-bottom-color: var(--pri);
+  }
+
+  .tabIcon {
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .tabAlertBadge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--warnbg);
+    border: 1px solid var(--warnbd);
+    color: var(--warn);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .tabAlertDot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn-dot);
+    flex: none;
+  }
+
+  .tabBadge {
+    display: inline-flex;
+    align-items: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .newPageBtn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: center;
+    height: 26px;
+    margin-left: 6px;
+    padding: 0 9px;
+    border-radius: 6px;
+    border: 1px dashed var(--line-strong);
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .newPageBtn:hover:not(:disabled) {
+    background: var(--hover);
+    border-color: var(--pri);
+    color: var(--text);
+  }
+
+  .newPageBtn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .headerActions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    margin-left: 4px;
+  }
+
+  .contentHost {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    container-type: inline-size;
+    container-name: display-canvas;
+  }
+
+  .contentScroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 16px 20px 24px;
+  }
+
+  .contentFlush {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* 概览页共享响应式布局（基于展示区容器宽度 860px 断点） */
+  .overviewRoot {
+    max-width: 1280px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .overviewColumns {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+    min-width: 0;
+  }
+
+  @container display-canvas (min-width: 860px) {
+    .overviewColumns {
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    }
+  }
+
+  .colStack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-width: 0;
+  }
+
+  .heroBar {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    min-width: 0;
+  }
+
+  .heroTop {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .heroTitleWrap {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  .heroTitle {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--text);
+    line-height: 1.3;
+  }
+
+  .heroSub {
+    font-size: 12px;
+    color: var(--muted);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    line-height: 1.45;
+  }
+
+  .quickActions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .summaryGrid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: 8px;
+  }
+
+  .summaryTile {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--sub);
+    padding: 8px 10px;
+    min-width: 0;
+  }
+
+  .summaryLabel {
+    font-size: 11px;
+    color: var(--faint);
+    margin-bottom: 2px;
+  }
+
+  .summaryValue {
+    font-size: 16px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+
+  .summarySub {
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .kvList {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .kvRow {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .tagWrap {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .cronList {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .cronRow {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .cronRow:last-child {
+    border-bottom: 0;
+  }
+
+  .cronName {
+    font-weight: 550;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+}

@@ -243,7 +243,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(queue.scenarios[0]?.runningTaskCount).toBe(1)
   })
 
-  it('BotWorkspaceRightPane 对齐三栏结构：展示子任务状态、支持跳转/拍板/折叠与留空主展示区', () => {
+  it('BotWorkspaceRightPane 接入共享 Top-Tab 展示壳与默认双栏概览：展示子任务状态、支持跳转/拍板/折叠对话区与自举页槽位', () => {
     const dGw = makeDevice({ deviceId: 'hk-gw', hostname: 'hk-gw', status: 'online' })
     const proxyBot = makeScenarioBot()
     const nasBot = makeScenarioBot({
@@ -259,10 +259,11 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     }
     const onEnterTask = vi.fn()
     const onFocusDecision = vi.fn()
-    const onSideTabChange = vi.fn()
-    const onToggleTree = vi.fn()
+    const onToggleChatCollapsed = vi.fn()
+    const onRequestNewPage = vi.fn()
+    const onShowSidebar = vi.fn()
 
-    render(
+    const { rerender } = render(
       <BotWorkspaceRightPane
         bot={proxyBot}
         allBots={[proxyBot, nasBot]}
@@ -270,13 +271,15 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         devices={[dGw]}
         projects={[proj]}
         hostOffline={false}
-        sideTab="tasks"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={onSideTabChange}
-        onTreeWidth={vi.fn()}
-        onToggleTree={onToggleTree}
-        onShowTree={vi.fn()}
+        chatCollapsed={false}
+        onToggleChatCollapsed={onToggleChatCollapsed}
+        sidebarVisible={false}
+        onShowSidebar={onShowSidebar}
+        onRequestNewPage={onRequestNewPage}
+        pages={[
+          { id: 'ops-board', title: '巡检看板', icon: '📡', entry: 'index.html', order: 1 },
+        ]}
+        renderCustomPage={page => <div data-testid={`custom-page-${page.id}`}>custom:{page.title}</div>}
         subtasks={{
           tasks: [
             {
@@ -325,12 +328,14 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       />,
     )
 
-    // 右侧主展示区默认渲染精简场景就绪概览，不再空白
+    // 顶部共享 Tab 栏：固定 Tab 1「概览」含待确认计数 + 动态自举页 Tab + 末尾新建页面按钮
     const rightCanvas = screen.getByTestId('bot-right-canvas')
     expect(rightCanvas).toBeInTheDocument()
+    expect(screen.getByTestId('bot-display-tab-overview')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('bot-display-overview-badge')).toHaveTextContent('1')
     expect(screen.getByTestId('bot-right-overview')).toHaveTextContent('Proxy Ops')
 
-    // 中栏子任务展示 PR / CI / 同领地提示
+    // 左主列子任务展示 PR / CI，右辅列展示同领地提示与宿主领地卡片
     const taskCard = screen.getByTestId('host-control-task-t-cert')
     expect(taskCard).toHaveTextContent('检查 jp-gw TLS 证书')
     expect(taskCard).toHaveTextContent('#42')
@@ -345,13 +350,46 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledTimes(1)
 
-    // 再次点击当前激活的 tasks tab 折叠中栏
-    fireEvent.click(screen.getByTestId('bot-side-tab-tasks'))
-    expect(onToggleTree).toHaveBeenCalledTimes(1)
+    // 点击 [◧] 切换对话区折叠，点击 + 新建页面 预填对话
+    fireEvent.click(screen.getByTestId('bot-display-toggle-chat'))
+    expect(onToggleChatCollapsed).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('bot-display-new-page-btn'))
+    expect(onRequestNewPage).toHaveBeenCalledTimes(1)
 
-    // 点击 scope tab 切换侧栏
-    fireEvent.click(screen.getByTestId('bot-side-tab-scope'))
-    expect(onSideTabChange).toHaveBeenCalledWith('scope')
+    // 切换到动态自举页槽位
+    fireEvent.click(screen.getByTestId('bot-display-tab-ops-board'))
+    expect(screen.getByTestId('custom-page-ops-board')).toHaveTextContent('custom:巡检看板')
+    fireEvent.click(screen.getByTestId('bot-display-tab-overview'))
+    expect(screen.getByTestId('bot-right-overview')).toBeInTheDocument()
+
+    // 当对话区折叠且侧栏隐藏时，自动补位「展开侧栏」按钮防困死
+    rerender(
+      <BotWorkspaceRightPane
+        bot={proxyBot}
+        allBots={[proxyBot, nasBot]}
+        tags={emptyTags}
+        devices={[dGw]}
+        projects={[proj]}
+        hostOffline={false}
+        chatCollapsed
+        onToggleChatCollapsed={onToggleChatCollapsed}
+        sidebarVisible={false}
+        onShowSidebar={onShowSidebar}
+        subtasks={{ tasks: [], decisions: [], confirmations: [] }}
+        crons={[]}
+        recentRuns={[]}
+        onCompressNow={vi.fn(async () => undefined)}
+        onFocusDecision={onFocusDecision}
+        onEnterTask={onEnterTask}
+        onUpsertCron={vi.fn(async () => true)}
+        onToggleCron={vi.fn(async () => true)}
+        onDeleteCron={vi.fn(async () => true)}
+        onRunCronNow={vi.fn(async () => true)}
+        busyAction={false}
+      />,
+    )
+    fireEvent.click(screen.getByTestId('bot-display-expand-sidebar'))
+    expect(onShowSidebar).toHaveBeenCalledTimes(1)
   })
 
   it('在 Scenario Bot 的「Flow 与定时任务」视图中展示定时任务卡片、详情页与配置面板', () => {
@@ -387,13 +425,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         devices={[dev]}
         projects={[proj]}
         hostOffline={false}
-        sideTab="flow"
-        treeCollapsed={false}
-        treeWidth={280}
-        onSideTabChange={vi.fn()}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         subtasks={{ tasks: [], decisions: [], confirmations: [] }}
         crons={[cronJob]}
         recentRuns={[]}
@@ -843,7 +874,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     }
   })
 
-  it('在 <1440px 视口默认折叠中间任务树，避免 4 列挤压右侧画布', () => {
+  it('支持 1A 折叠左侧对话区全屏展示、点击 + 新建页面 自动展开并预填对话输入框', async () => {
     const rootDevice = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
     const proxyBot = makeScenarioBot({
       id: 'bot:scn_proxy',
@@ -864,14 +895,22 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
           connection={null}
           connectionOpen={false}
           canWrite
-          sidebarVisible
+          sidebarVisible={false}
           onShowSidebar={vi.fn()}
           onOpenUpdates={vi.fn()}
           onToast={vi.fn()}
         />,
       )
-      expect(screen.queryByTestId('bot-right-tree')).toBeNull()
-      expect(screen.getByTestId('bot-workspace')).toBeTruthy()
+      expect(screen.getByTestId('bot-chat-pane')).toBeTruthy()
+      fireEvent.click(screen.getByTestId('bot-display-toggle-chat'))
+      expect(screen.queryByTestId('bot-chat-pane')).toBeNull()
+      expect(screen.getByTestId('bot-display-expand-sidebar')).toBeTruthy()
+
+      // 点击概览页或顶栏的「+ 新建页面」应自动展开对话区并预填提示语
+      fireEvent.click(screen.getByTestId('bot-display-new-page-btn'))
+      expect(screen.getByTestId('bot-chat-pane')).toBeTruthy()
+      const input = screen.getByRole('textbox') as HTMLTextAreaElement
+      await waitFor(() => expect(input.value).toContain('自定义展示页面'))
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
     }

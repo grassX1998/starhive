@@ -161,7 +161,7 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
     expect(fallbackCard.textContent).toContain('10 分钟后复查')
   })
 
-  it('HostWorkspaceRightPane 在 HostControlPanel 底部挂载触发器区块并区分活跃/已归档任务导航', () => {
+  it('HostWorkspaceRightPane 在概览页右辅列挂载触发器区块并区分活跃/已归档任务导航', () => {
     const onCanvasTabChange = vi.fn()
     const onEnterTask = vi.fn()
     const onToast = vi.fn()
@@ -176,15 +176,8 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
         connection={null}
         ready
         session={makeSession({ triggers: [activeTrg, archivedTrg], activeTriggersCount: 2 })}
-        sideTab="control"
         canvasTab="overview"
-        treeCollapsed={false}
-        treeWidth={300}
-        onSideTabChange={vi.fn()}
         onCanvasTabChange={onCanvasTabChange}
-        onTreeWidth={vi.fn()}
-        onToggleTree={vi.fn()}
-        onShowTree={vi.fn()}
         onFocusDecision={vi.fn()}
         onEnterTask={onEnterTask}
         onToast={onToast}
@@ -200,8 +193,7 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
     expect(onToast).toHaveBeenCalledWith('该目标任务已归档或不在当前活跃列表中')
   })
 
-  it('BotWorkspaceRightPane 在 tasks 页签按需展示紧凑摘要条，在 flow 页签展示完整触发器列表', () => {
-    const onSideTabChange = vi.fn()
+  it('BotWorkspaceRightPane 在默认概览页右辅列并列渲染 Unified Flow 与完整触发器列表卡片', () => {
     const activeTrg = makeTrigger({ id: 'trg_bot_1', status: 'pending' })
     const firedTrg = makeTrigger({ id: 'trg_bot_2', name: '已触发规则', status: 'fired' })
 
@@ -212,12 +204,6 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
       devices: [],
       projects: [],
       hostOffline: false,
-      treeCollapsed: false,
-      treeWidth: 300,
-      onSideTabChange,
-      onTreeWidth: vi.fn(),
-      onToggleTree: vi.fn(),
-      onShowTree: vi.fn(),
       subtasks: { tasks: [], decisions: [], confirmations: [] },
       crons: [],
       recentRuns: [],
@@ -231,25 +217,8 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
       busyAction: false,
     }
 
-    // 1. 仅存在已结束触发器时，tasks 页签不展示紧凑摘要条
-    const { rerender } = render(
-      <BotWorkspaceRightPane {...baseProps} sideTab="tasks" triggers={[firedTrg]} />,
-    )
-    expect(screen.queryByTestId('bot-active-triggers-banner')).toBeNull()
-
-    // 2. 存在活跃触发器时展示折叠摘要条，支持展开与跳转到 flow 页签
-    rerender(
-      <BotWorkspaceRightPane {...baseProps} sideTab="tasks" triggers={[activeTrg, firedTrg]} />,
-    )
-    expect(screen.getByTestId('bot-active-triggers-banner').textContent).toContain('1 条生效中')
-    fireEvent.click(screen.getByTestId('bot-active-triggers-toggle'))
-    expect(screen.getByTestId('bot-active-triggers-expanded')).toBeTruthy()
-    fireEvent.click(screen.getByTestId('bot-active-triggers-manage'))
-    expect(onSideTabChange).toHaveBeenCalledWith('flow')
-
-    // 3. flow 页签与 Unified Flow 面板并列渲染完整触发器列表卡片
-    rerender(
-      <BotWorkspaceRightPane {...baseProps} sideTab="flow" triggers={[activeTrg, firedTrg]} />,
+    render(
+      <BotWorkspaceRightPane {...baseProps} triggers={[activeTrg, firedTrg]} />,
     )
     expect(screen.getByTestId('bot-flow-panel')).toBeTruthy()
     expect(screen.getByTestId('bot-triggers-card').textContent).toContain('联动触发器（1/2）')

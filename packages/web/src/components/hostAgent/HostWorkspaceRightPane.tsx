@@ -1,8 +1,8 @@
 import type {
+  BotUiPageDefinition,
   ChatApprovalDecision,
   ChatSummary,
   DeviceSummary,
-  EngineName,
   HostAgentAutoArchivedTask,
   HostAgentReplyContext,
   HostAgentScope,
@@ -12,22 +12,16 @@ import { useCallback, useMemo, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
-import { Icon } from '../../icons'
-import { Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
-import { DEFAULT_WORKSPACE_LAYOUT, WORKSPACE_LIMITS } from '../../state/workspaceState'
+import { BotDisplayShell, type BotDisplayTabId } from '../bot/display/BotDisplayShell'
+import { DeviceHostOverviewPage } from '../bot/display/DeviceHostOverviewPage'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
-import { HostControlPanel } from './HostControlPanel'
-import { HostGovernancePanel } from './HostGovernancePanel'
 import type { HostDeviceOperations } from './HostOverviewPanel'
 import styles from './HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
-import { TaskTriggerPanelCard } from './TaskTriggerSection'
 import type { HostAgentSessionState } from './useHostAgentSession'
-
-export type HostSideTab = 'control' | 'governance' | 'files' | 'scm'
 
 export interface HostWorkspaceRightPaneProps {
   projectName: string
@@ -47,15 +41,20 @@ export interface HostWorkspaceRightPaneProps {
   deviceOnline?: boolean
   ready: boolean
   session: HostAgentSessionState
-  sideTab: HostSideTab
   canvasTab: HostCanvasTabId
-  treeCollapsed: boolean
-  treeWidth: number
-  onSideTabChange: (tab: HostSideTab) => void
   onCanvasTabChange: (tab: HostCanvasTabId) => void
-  onTreeWidth: (width: number) => void
-  onToggleTree: () => void
-  onShowTree: () => void
+  chatCollapsed?: boolean
+  onToggleChatCollapsed?: () => void
+  sidebarVisible?: boolean
+  onShowSidebar?: () => void
+  narrow?: boolean
+  activeTabId?: BotDisplayTabId
+  onSelectTab?: (tabId: BotDisplayTabId) => void
+  pages?: readonly BotUiPageDefinition[]
+  pageBadges?: Readonly<Record<string, string | number>>
+  renderCustomPage?: (page: BotUiPageDefinition) => ReactNode
+  onRequestNewPage?: () => void
+  headerActions?: ReactNode
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
   onQuickReplyTask?: (replyTo: HostAgentReplyContext) => void
@@ -65,15 +64,26 @@ export interface HostWorkspaceRightPaneProps {
   onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
-  /** 可选：仅旧项目兼容模式传入，单机设备 Host 工作区不传。 */
-  editorSlot?: ReactNode
 }
 
+/**
+ * DeviceHostWorkspace 右侧展示区（共享 Top-Tab 展示壳 + 默认状态概览页 + Tab 1 内原地任务钻取）。
+ */
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
   const state = props.session
   const conn = props.connection
+  const [localTabId, setLocalTabId] = useState<BotDisplayTabId>('overview')
   const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
-  const isRunning = state.summary?.turnState === 'running'
+
+  const activeTabId = props.activeTabId ?? localTabId
+  const handleSelectDisplayTab = (tabId: BotDisplayTabId): void => {
+    if (props.onSelectTab !== undefined) props.onSelectTab(tabId)
+    else setLocalTabId(tabId)
+    if (tabId === 'overview' && props.canvasTab !== 'overview') {
+      props.onCanvasTabChange('overview')
+    }
+  }
+
   const actionDisabled = !props.ready || state.loading || state.busyAction || state.unsupported
   const tasks = state.board?.activeTasks ?? []
   const decisions = state.board?.pendingDecisions ?? []
@@ -81,23 +91,10 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const attentionCount =
     decisions.length + confirmations.filter(c => c.state === 'pending').length
 
-  const hasEditorSlot = props.editorSlot !== undefined
-  const isEditorTab = hasEditorSlot && (props.sideTab === 'files' || props.sideTab === 'scm')
-
-  const clickTab = (target: HostSideTab): void => {
-    if (props.sideTab === target && !props.treeCollapsed && !isEditorTab) {
-      props.onToggleTree()
-      return
-    }
-    props.onSideTabChange(target)
-    if (props.treeCollapsed) props.onShowTree()
-  }
-
   const openCanvasView = (tab: HostCanvasTabId): void => {
+    if (props.onSelectTab !== undefined) props.onSelectTab('overview')
+    else setLocalTabId('overview')
     props.onCanvasTabChange(tab)
-    if (isEditorTab) {
-      props.onSideTabChange('control')
-    }
   }
 
   const handleAnswerApproval = (
@@ -240,213 +237,134 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
     props.onToast('该目标任务已归档或不在当前活跃列表中')
   }
 
+  const isTaskDrilldown = props.canvasTab !== 'overview'
+  const canRequestNewPage = (props.deviceOnline ?? props.ready) && (props.deviceOps?.canWrite ?? true)
+
+  const overviewContent = isTaskDrilldown ? (
+    <HostCanvasView
+      projectName={props.projectName}
+      deviceId={props.deviceId}
+      {...(props.device !== undefined ? { device: props.device } : {})}
+      {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
+      connection={conn}
+      connectionOpen={props.connectionOpen ?? props.ready}
+      deviceOnline={props.deviceOnline ?? props.ready}
+      unsupported={state.unsupported}
+      {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
+      {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
+      {...(state.board?.recentAutoArchived !== undefined
+        ? { recentAutoArchived: state.board.recentAutoArchived }
+        : {})}
+      scope={props.scope}
+      {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
+      {...(state.board?.projectOverviews !== undefined
+        ? { projectOverviews: state.board.projectOverviews }
+        : {})}
+      {...(props.focusedProjectPath !== undefined
+        ? { focusedProjectPath: props.focusedProjectPath }
+        : {})}
+      {...(props.onFocusedProjectChange !== undefined
+        ? { onSelectProjectFilter: props.onFocusedProjectChange }
+        : {})}
+      {...(props.onEnterProject !== undefined ? { onEnterProject: props.onEnterProject } : {})}
+      {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
+      activeTab={props.canvasTab}
+      tasks={tasks}
+      decisions={decisions}
+      confirmations={confirmations}
+      disabled={actionDisabled}
+      onSelectTab={openCanvasView}
+      onOpenGovernance={() => openCanvasView('overview')}
+      {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
+      loadImage={loadImage}
+      onFocusDecision={props.onFocusDecision}
+      onAnswerApproval={handleAnswerApproval}
+      onAnswerQuestion={handleAnswerQuestion}
+      onCancelQuestion={handleCancelQuestion}
+      {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
+      {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
+      {...(props.onAskHostAdvice !== undefined ? { onAskHostAdvice: props.onAskHostAdvice } : {})}
+      onEnterTask={props.onEnterTask}
+      {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+      {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+      reopeningArchivedChatId={reopeningArchivedChatId}
+      onToast={props.onToast}
+    />
+  ) : (
+    <DeviceHostOverviewPage
+      projectName={props.projectName}
+      deviceId={props.deviceId}
+      {...(props.device !== undefined ? { device: props.device } : {})}
+      {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
+      deviceOnline={props.deviceOnline ?? props.ready}
+      unsupported={state.unsupported}
+      scope={props.scope}
+      {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
+      {...(state.board?.projectOverviews !== undefined
+        ? { projectOverviews: state.board.projectOverviews }
+        : {})}
+      {...(props.focusedProjectPath !== undefined
+        ? { focusedProjectPath: props.focusedProjectPath }
+        : {})}
+      {...(props.onFocusedProjectChange !== undefined
+        ? { onFocusedProjectChange: props.onFocusedProjectChange }
+        : {})}
+      {...(props.onEnterProject !== undefined ? { onEnterProject: props.onEnterProject } : {})}
+      {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
+      {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
+      tasks={tasks}
+      decisions={decisions}
+      confirmations={confirmations}
+      {...(state.board?.recentAutoArchived !== undefined
+        ? { recentAutoArchived: state.board.recentAutoArchived }
+        : {})}
+      crons={state.crons}
+      recentRuns={state.recentRuns}
+      triggers={state.triggers}
+      triggerRecentRuns={state.triggerRecentRuns}
+      triggerTaskTitles={triggerTaskTitles}
+      triggerTaskMeta={state.triggerTaskMeta}
+      {...(state.summary?.compression !== undefined ? { compression: state.summary.compression } : {})}
+      disabled={actionDisabled}
+      reopeningArchivedChatId={reopeningArchivedChatId}
+      onFocusDecision={props.onFocusDecision}
+      {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
+      {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
+      onPreviewTask={chatId => openCanvasView(`task:${chatId}`)}
+      onInspectArchivedTask={item => openCanvasView(`task:${item.chatId}`)}
+      {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
+      onEnterTask={props.onEnterTask}
+      {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+      {...(conn !== null ? { onArchiveMergedTasks: handleArchiveMergedTasks } : {})}
+      {...(conn?.scm !== undefined ? { onBatchPauseDelivery: handleBatchPauseDelivery } : {})}
+      onCancelTrigger={state.cancelTrigger}
+      onCancelTriggersBatch={state.cancelTriggersBatch}
+      onOpenTriggerTask={handleOpenTriggerTask}
+    />
+  )
+
   return (
     <div className={styles.hostPane} data-testid="host-workspace-right-pane">
-      <nav className={styles.actbar} role="tablist" aria-label="Host Agent 工作区视图">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.sideTab === 'control' && !props.treeCollapsed}
-          className={`${styles.actBtn} ${props.sideTab === 'control' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="设备总控（活跃任务、待确认与提案）"
-          aria-label="设备总控"
-          onClick={() => clickTab('control')}
-        >
-          <Icon name="agent" />
-          {attentionCount > 0 ? (
-            <span className={styles.actDot} aria-hidden="true" />
-          ) : null}
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={props.sideTab === 'governance' && !props.treeCollapsed}
-          className={`${styles.actBtn} ${props.sideTab === 'governance' && !props.treeCollapsed ? styles.actBtnOn : ''}`}
-          title="上下文预算与归档"
-          aria-label="上下文预算与归档"
-          onClick={() => clickTab('governance')}
-        >
-          <Icon name="worktree" />
-        </button>
-
-        {hasEditorSlot ? (
-          <>
-            <div className={styles.actSep} />
-            <button
-              type="button"
-              role="tab"
-              aria-selected={props.sideTab === 'files'}
-              className={`${styles.actBtn} ${props.sideTab === 'files' ? styles.actBtnOn : ''}`}
-              title="项目文件（主分支浏览）"
-              aria-label="项目文件"
-              onClick={() => clickTab('files')}
-            >
-              <Icon name="file" />
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={props.sideTab === 'scm'}
-              className={`${styles.actBtn} ${props.sideTab === 'scm' ? styles.actBtnOn : ''}`}
-              title="主分支 Git 状态"
-              aria-label="主分支 Git"
-              onClick={() => clickTab('scm')}
-            >
-              <Icon name="git" />
-            </button>
-          </>
-        ) : null}
-      </nav>
-
-      {!isEditorTab ? (
-        <>
-          {!props.treeCollapsed ? (
-            <>
-              <aside
-                className={styles.sidePane}
-                style={{ width: props.treeWidth || DEFAULT_WORKSPACE_LAYOUT.treeWidth }}
-              >
-                {props.sideTab === 'control' ? (
-                  <HostControlPanel
-                    title={props.scope.kind === 'device' ? '设备总控' : '项目总控'}
-                    {...(props.managedProjects !== undefined
-                      ? { managedProjects: props.managedProjects }
-                      : {})}
-                    {...(props.focusedProjectPath !== undefined
-                      ? { focusedProjectPath: props.focusedProjectPath }
-                      : {})}
-                    {...(props.onFocusedProjectChange !== undefined
-                      ? { onFocusedProjectChange: props.onFocusedProjectChange }
-                      : {})}
-                    tasks={tasks}
-                    decisions={decisions}
-                    confirmations={confirmations}
-                    activeCanvasId={props.canvasTab}
-                    disabled={actionDisabled}
-                    onOpenOverview={() => openCanvasView('overview')}
-                    onFocusDecision={props.onFocusDecision}
-                    {...(props.onLocateReport !== undefined
-                      ? { onLocateReport: props.onLocateReport }
-                      : {})}
-                    {...(props.onQuickReplyTask !== undefined
-                      ? { onQuickReplyTask: props.onQuickReplyTask }
-                      : {})}
-                    onPreviewTask={chatId => openCanvasView(`task:${chatId}`)}
-                    onEnterTask={props.onEnterTask}
-                    {...(props.onArchiveTask !== undefined
-                      ? { onArchiveTask: props.onArchiveTask }
-                      : {})}
-                    {...(conn !== null
-                      ? { onArchiveMergedTasks: handleArchiveMergedTasks }
-                      : {})}
-                    {...(conn?.scm !== undefined
-                      ? { onBatchPauseDelivery: handleBatchPauseDelivery }
-                      : {})}
-                    {...(state.board?.recentAutoArchived !== undefined
-                      ? { recentAutoArchived: state.board.recentAutoArchived }
-                      : {})}
-                    onInspectArchivedTask={item => openCanvasView(`task:${item.chatId}`)}
-                    {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
-                    reopeningArchivedChatId={reopeningArchivedChatId}
-                    footer={
-                      <TaskTriggerPanelCard
-                        triggers={state.triggers}
-                        recentRuns={state.triggerRecentRuns}
-                        taskTitles={triggerTaskTitles}
-                        taskMeta={state.triggerTaskMeta}
-                        disabled={actionDisabled}
-                        testId="host-triggers-section"
-                        onCancel={state.cancelTrigger}
-                        onCancelBatch={state.cancelTriggersBatch}
-                        onOpenTask={handleOpenTriggerTask}
-                      />
-                    }
-                  />
-                ) : (
-                  <HostGovernancePanel
-                    compression={state.summary?.compression}
-                    disabled={actionDisabled}
-                    isRunning={isRunning}
-                  />
-                )}
-              </aside>
-              <Splitter
-                orientation="vertical"
-                value={props.treeWidth}
-                min={WORKSPACE_LIMITS.treeWidth.min}
-                max={WORKSPACE_LIMITS.treeWidth.max}
-                onChange={props.onTreeWidth}
-                label="调整 Host 侧栏宽度"
-              />
-            </>
-          ) : null}
-
-          <HostCanvasView
-            projectName={props.projectName}
-            deviceId={props.deviceId}
-            {...(props.device !== undefined ? { device: props.device } : {})}
-            {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
-            connection={conn}
-            connectionOpen={props.connectionOpen ?? props.ready}
-            deviceOnline={props.deviceOnline ?? props.ready}
-            unsupported={state.unsupported}
-            {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
-            {...(props.deviceChats !== undefined ? { deviceChats: props.deviceChats } : {})}
-            {...(state.board?.recentAutoArchived !== undefined
-              ? { recentAutoArchived: state.board.recentAutoArchived }
-              : {})}
-            scope={props.scope}
-            {...(props.managedProjects !== undefined
-              ? { managedProjects: props.managedProjects }
-              : {})}
-            {...(state.board?.projectOverviews !== undefined
-              ? { projectOverviews: state.board.projectOverviews }
-              : {})}
-            {...(props.focusedProjectPath !== undefined
-              ? { focusedProjectPath: props.focusedProjectPath }
-              : {})}
-            {...(props.onFocusedProjectChange !== undefined
-              ? { onSelectProjectFilter: props.onFocusedProjectChange }
-              : {})}
-            {...(props.onEnterProject !== undefined ? { onEnterProject: props.onEnterProject } : {})}
-            {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
-            activeTab={props.canvasTab}
-            tasks={tasks}
-            decisions={decisions}
-            confirmations={confirmations}
-            disabled={actionDisabled}
-            onSelectTab={openCanvasView}
-            onOpenGovernance={() => props.onSideTabChange('governance')}
-            {...(props.onOpenFile !== undefined ? { onOpenFile: props.onOpenFile } : {})}
-            loadImage={loadImage}
-            onFocusDecision={props.onFocusDecision}
-            onAnswerApproval={handleAnswerApproval}
-            onAnswerQuestion={handleAnswerQuestion}
-            onCancelQuestion={handleCancelQuestion}
-            {...(props.onLocateReport !== undefined
-              ? { onLocateReport: props.onLocateReport }
-              : {})}
-            {...(props.onQuickReplyTask !== undefined
-              ? { onQuickReplyTask: props.onQuickReplyTask }
-              : {})}
-            {...(props.onAskHostAdvice !== undefined
-              ? { onAskHostAdvice: props.onAskHostAdvice }
-              : {})}
-            onEnterTask={props.onEnterTask}
-            {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
-            {...(conn !== null ? { onReopenArchivedTask: handleReopenArchivedTask } : {})}
-            reopeningArchivedChatId={reopeningArchivedChatId}
-            onToast={props.onToast}
-          />
-        </>
-      ) : null}
-
-      {hasEditorSlot ? (
-        <div className={isEditorTab ? styles.embeddedEditor : styles.hiddenPane}>
-          {props.editorSlot}
-        </div>
-      ) : null}
+      <BotDisplayShell
+        activeTabId={activeTabId}
+        onSelectTab={handleSelectDisplayTab}
+        overviewAttentionCount={attentionCount}
+        {...(props.pages !== undefined ? { pages: props.pages } : {})}
+        {...(props.pageBadges !== undefined ? { pageBadges: props.pageBadges } : {})}
+        {...(props.renderCustomPage !== undefined ? { renderCustomPage: props.renderCustomPage } : {})}
+        chatCollapsed={props.chatCollapsed ?? false}
+        onToggleChatCollapsed={props.onToggleChatCollapsed ?? (() => undefined)}
+        {...(props.sidebarVisible !== undefined ? { sidebarVisible: props.sidebarVisible } : {})}
+        {...(props.onShowSidebar !== undefined ? { onShowSidebar: props.onShowSidebar } : {})}
+        {...(props.narrow !== undefined ? { narrow: props.narrow } : {})}
+        {...(props.onRequestNewPage !== undefined ? { onRequestNewPage: props.onRequestNewPage } : {})}
+        canRequestNewPage={canRequestNewPage}
+        {...(props.headerActions !== undefined ? { headerActions: props.headerActions } : {})}
+        overviewFlush={isTaskDrilldown}
+        overviewContent={overviewContent}
+        testId={isTaskDrilldown ? 'host-display-shell' : 'host-canvas-view'}
+        ariaLabel="设备展示区页签"
+      />
     </div>
   )
 }
