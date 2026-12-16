@@ -8,11 +8,11 @@ import {
   type HostAgentStateBoard,
   type HostAgentSummary,
   type HostAgentTranscriptEntry,
-  type HostProposal,
   type TaskTriggerRecord,
   type TaskTriggerRunRecord,
   type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { readCachedHostAgent, writeCachedHostAgent } from '../../chatCore'
@@ -354,9 +354,6 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
             abortingRef.current = false
             setAborting(false)
           }
-          break
-        case 'proposals_changed':
-          setProposals(payload.proposals)
           break
         case 'crons_changed':
           setCrons(payload.jobs)

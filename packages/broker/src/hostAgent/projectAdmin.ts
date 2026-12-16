@@ -78,7 +78,6 @@ export interface ManagedProjectDetail {
   deliveryMode?: ProjectDeliveryMode
   activeTasks: number
   blockedDecisions: number
-  pendingProposals: number
   enabledCrons: number
 }
 
@@ -385,7 +384,6 @@ export async function listManagedProjectDetails(deps: {
       ...(deliveryMode !== undefined ? { deliveryMode } : {}),
       activeTasks: stats?.activeTasks ?? 0,
       blockedDecisions: stats?.blockedDecisions ?? 0,
-      pendingProposals: stats?.pendingProposals ?? 0,
       enabledCrons: stats?.enabledCrons ?? 0,
     })
   }

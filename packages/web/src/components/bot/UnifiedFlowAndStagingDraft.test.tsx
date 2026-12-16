@@ -1,10 +1,10 @@
 import {
   DEFAULT_FLOW_ATTENTION_GATE,
   DEFAULT_FLOW_GUARDRAILS,
-  type HostProposal,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 

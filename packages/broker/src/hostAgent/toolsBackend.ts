@@ -6,7 +6,6 @@ import {
   type BotTagsRecord,
   type HostAgentScope,
   type HostAgentStreamEvent,
-  type HostProposal,
   type TaskConfirmationCategory,
 } from '@starhive/protocol'
 
@@ -29,7 +28,6 @@ import {
   registerManagedProject,
   resolveAllowedProjectRoots,
 } from './projectAdmin.js'
-import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostCronBridge } from './rpcDispatch.js'
 import {
@@ -52,7 +50,6 @@ export interface CreateToolsBackendDeps {
   store: HostAgentStore
   memoryStore: HierarchicalMemoryStore
   onBotMemoryMutated?: (botId: string) => void | Promise<void>
-  proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
   remote?: HostRemoteCoordinator
@@ -65,13 +62,6 @@ export interface CreateToolsBackendDeps {
   onProjectRegistered?: (projectPath: string) => Promise<void> | void
   getCronBridge: () => HostCronBridge | null
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
-  approveProposal: HostToolsBackend['approveProposal']
-  rejectProposal: (input: {
-    scope: HostAgentScope
-    proposalId: string
-    reason?: string
-    dismissPermanently?: boolean
-  }) => Promise<{ proposal: HostProposal }>
   onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
   onTaskArchived?: (chatId: string) => void
   onTaskSent?: (chatId: string) => void
@@ -515,11 +505,6 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       deps.onTaskConfirmationTouched?.(input.chatId, 'awaiting_confirmation')
       return { ok: true, state: 'pending' }
     },
-    listProposals: (_scope, status, projectPath) =>
-      deps.proposals.list(DEVICE_HOST_ID, status, projectPath),
-    getProposal: (_scope, proposalId) => deps.proposals.get(DEVICE_HOST_ID, proposalId),
-    approveProposal: input => deps.approveProposal(input),
-    rejectProposal: async input => (await deps.rejectProposal(input)).proposal,
     listCrons: (_scope, projectPath) => {
       const bridge = cron()
       if (bridge === null) return { jobs: [], recentRuns: [] }

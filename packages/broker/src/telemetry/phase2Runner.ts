@@ -9,7 +9,7 @@ import type { HierarchicalMemoryStore } from '../memory/store.js'
 import {
   evaluateTelemetryClusteringWakeup,
   type AdoptedFindingTarget,
-  type ProposalConvergenceReport,
+  type FindingConvergenceReport,
   type TelemetrySignalCluster,
 } from './clusterGate.js'
 import { FindingDedupeStore, scopeKeyForProjectPath } from './findingDedupeStore.js'
@@ -31,7 +31,7 @@ export interface TelemetryPhase2RunResult {
   createdPlanTaskIds: string[]
   reusedPlanTaskIds: string[]
   skippedDismissedCount: number
-  convergenceReports: ProposalConvergenceReport[]
+  convergenceReports: FindingConvergenceReport[]
 }
 
 function isMemoryPreferenceCluster(cluster: TelemetrySignalCluster): boolean {
@@ -40,7 +40,7 @@ function isMemoryPreferenceCluster(cluster: TelemetrySignalCluster): boolean {
 
 export function telemetryClusterToFinding(
   cluster: TelemetrySignalCluster,
-  convergenceReports: readonly ProposalConvergenceReport[] = [],
+  convergenceReports: readonly FindingConvergenceReport[] = [],
 ): ParsedScoutFinding {
   const scopeLabel =
     cluster.convergedScope.kind === 'project'
@@ -49,7 +49,7 @@ export function telemetryClusterToFinding(
   const convergenceLines = convergenceReports
     .filter(r => r.category === cluster.category)
     .slice(0, 5)
-    .map(r => `- ${r.proposalId}「${r.title}」: ${r.beforeCount} -> ${r.afterCount} (${r.status})`)
+    .map(r => `- ${r.taskChatId}「${r.title}」: ${r.beforeCount} -> ${r.afterCount} (${r.status})`)
   const contextLines = [
     `遥测聚类指纹：\`${cluster.fingerprint}\`（累计命中 ${cluster.occurrenceCount} 次，作用域：${scopeLabel}）`,
     cluster.details.length > 0 ? `信号详情：${cluster.details.join('；')}` : '',

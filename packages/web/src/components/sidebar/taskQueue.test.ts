@@ -1,4 +1,5 @@
-import type { ChatSummary, HostProposal, Project } from '@starhive/protocol'
+import type { ChatSummary, Project } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { describe, expect, it } from 'vitest'
 
 import { projectKey } from '../../state/projects'
@@ -759,7 +760,6 @@ describe('selectSidebarTaskQueue', () => {
             activeTasksCount: 1,
             pendingDecisionsCount: 1,
             unconfirmedTasksCount: 0,
-            pendingProposalsCount: 0,
             enabledCronsCount: 0,
             compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
             lastSeq: 1,
@@ -774,7 +774,6 @@ describe('selectSidebarTaskQueue', () => {
             activeTasksCount: 1,
             pendingDecisionsCount: 1,
             unconfirmedTasksCount: 1,
-            pendingProposalsCount: 0,
             enabledCronsCount: 0,
             compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
             lastSeq: 1,
@@ -806,7 +805,6 @@ describe('selectSidebarTaskQueue', () => {
           activeTasksCount: 1,
           pendingDecisionsCount: 1,
           unconfirmedTasksCount: 0,
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
           lastSeq: 1,

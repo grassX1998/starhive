@@ -625,7 +625,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     expect(nextRes.ok).toBe(true)
     expect(seenToolsByTurn).toHaveLength(3)
     expect(seenToolsByTurn[2]).toContain('create_task')
-    expect(seenToolsByTurn[2]).toContain('approve_proposal')
+    expect(seenToolsByTurn[2]).toContain('archive_task')
     mgr.stop()
   })
 

@@ -1,7 +1,6 @@
 import {
   TASK_REOPEN_RECYCLE_POLICIES,
   type HostAgentScope,
-  type ProposalStatus,
   type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
 
@@ -38,24 +37,19 @@ export function buildHostControlTools(
   backend: HostToolsBackend,
   options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
 ): HostToolDefinition[] {
-  const snapshotSections = ['tasks', 'pending_decisions', 'proposals']
+  const snapshotSections = ['tasks', 'pending_decisions']
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
       description:
-        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策 / proposals 自动化提案）。',
+        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策）。',
       inputSchema: {
         type: 'object',
         required: ['section'],
         properties: {
           section: { type: 'string', enum: snapshotSections },
-          deviceId: { type: 'string', description: '目标设备 ID（默认本机，仅 tasks/pending_decisions 有效）' },
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           projectPath: { type: 'string', description: '项目路径过滤' },
-          status: {
-            type: 'string',
-            enum: ['pending', 'approved', 'rejected', 'dispatched'],
-            description: '提案状态过滤（仅 proposals 有效）',
-          },
         },
         additionalProperties: false,
       },
@@ -72,21 +66,6 @@ export function buildHostControlTools(
         if (section === 'pending_decisions') {
           const board = await backend.getStateBoard(scope, projectPath, deviceId)
           return { text: JSON.stringify(board.pendingDecisions, null, 2) }
-        }
-        if (section === 'proposals') {
-          const st = asString(input.status) as ProposalStatus | undefined
-          const list = backend.listProposals(scope, st, projectPath)
-          const compact = list.map(p => ({
-            id: p.id,
-            scope: p.scope,
-            status: p.status,
-            severity: p.severity,
-            category: p.category,
-            title: p.title,
-            summary: p.summary,
-            affectedFiles: p.affectedFiles,
-          }))
-          return { text: JSON.stringify(compact, null, 2) }
         }
         return {
           text: `参数无效：section 必须为 ${snapshotSections.join(' | ')}`,
@@ -132,25 +111,6 @@ export function buildHostControlTools(
             : undefined
         const detail = await backend.getTaskDetail(chatId, scope, deviceId, textOptions)
         return { text: JSON.stringify(detail, null, 2) }
-      },
-    },
-    {
-      name: 'get_proposal',
-      description: '获取提案完整诊断与方案。',
-      inputSchema: {
-        type: 'object',
-        required: ['proposalId'],
-        properties: { proposalId: { type: 'string' } },
-        additionalProperties: false,
-      },
-      resultKind: 'detail',
-      allowInEventTurn: true,
-      execute: async input => {
-        const proposalId = asString(input.proposalId)
-        if (proposalId === undefined) return { text: '缺少必填参数 proposalId', isError: true }
-        const prop = backend.getProposal(scope, proposalId)
-        if (prop === null) return { text: `未找到提案 ${proposalId}`, isError: true }
-        return { text: JSON.stringify(prop, null, 2) }
       },
     },
     ...(options.includeFlowTools === true ? buildFlowControlTools(backend, options) : []),

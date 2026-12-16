@@ -1,4 +1,5 @@
-import type { HostAgentScope, HostProposal } from '@starhive/protocol'
+import type { HostAgentScope } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -38,7 +39,6 @@ function makeSession(): HostAgentSessionState {
       modelSelection: {},
       activeTasksCount: 2,
       pendingDecisionsCount: 1,
-      pendingProposalsCount: 1,
       enabledCronsCount: 1,
       compression: {
         estimatedTokens: 4200,
@@ -91,7 +91,6 @@ function makeSession(): HostAgentSessionState {
           createdAt: '2026-12-03T07:28:00.000Z',
         },
       ],
-      pendingProposalsCount: 1,
       enabledCronsCount: 1,
     },
     models: [],
@@ -376,7 +375,6 @@ describe('HostWorkspaceRightPane', () => {
         },
       ],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -521,7 +519,6 @@ describe('HostWorkspaceRightPane', () => {
         { id: 'conf:t-sub-review', taskRef: { chatId: 't-sub-review', title: '后台子任务且挂待验收', projectPath: proj }, category: 'review_result', state: 'pending', summary: '请验收阶段成果', createdAt: '2026-12-04T07:45:00.000Z', updatedAt: '2026-12-04T07:50:00.000Z' },
         { id: 'conf:t-merged-rec', taskRef: { chatId: 't-merged-rec', title: '已合并待回收任务', projectPath: proj }, category: 'recycle_confirm', state: 'pending', summary: 'PR #105 已合并，待回收 Worktree', createdAt: '2026-12-04T07:35:00.000Z', updatedAt: '2026-12-04T07:40:00.000Z' },
       ],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -599,7 +596,6 @@ describe('HostWorkspaceRightPane', () => {
       })),
       pendingDecisions: [],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: session.proposals.length,
       enabledCronsCount: 0,
     }
 
@@ -681,7 +677,6 @@ describe('HostWorkspaceRightPane', () => {
       ],
       pendingDecisions: [],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -797,7 +792,6 @@ describe('HostWorkspaceRightPane', () => {
       scope: { kind: 'device' },
       activeTasks: [],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       recentAutoArchived: [
         {

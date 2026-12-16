@@ -17,7 +17,6 @@ import type {
   HostAgentStreamEvent,
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
-  HostProposal,
   MemoryScopeTarget,
   TaskTriggerCategory,
   TaskTriggerStatus,
@@ -75,27 +74,6 @@ export interface HostAgentDispatchTarget {
   retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
   dismissConfirmation(chatId: string, targetDeviceId?: string): Promise<unknown>
-  listProposals(
-    scope: HostAgentScope,
-    status?: HostProposal['status'],
-    projectPath?: string,
-  ): unknown
-  approveProposal(input: {
-    scope: HostAgentScope
-    proposalId: string
-    userNote?: string
-    engine?: HostProposal['suggestedEngine']
-    model?: string
-    allowSharedInplace?: boolean
-    approvedDraftIds?: string[]
-    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
-  }): Promise<unknown>
-  rejectProposal(input: {
-    scope: HostAgentScope
-    proposalId: string
-    reason?: string
-    dismissPermanently?: boolean
-  }): Promise<unknown>
   getCronBridge(): HostCronBridge | null
   listTriggers?: (input: {
     scope?: HostAgentScope
@@ -203,34 +181,6 @@ export async function dispatchHostAgentRpc(
       return target.dismissConfirmation(
         body.chatId as string,
         body.targetDeviceId as string | undefined,
-      )
-    case 'hostAgent.proposals.list':
-      return target.listProposals(
-        body.scope as HostAgentScope,
-        body.status as HostProposal['status'] | undefined,
-        body.projectPath as string | undefined,
-      )
-    case 'hostAgent.proposals.approve':
-      return target.approveProposal(
-        body as {
-          scope: HostAgentScope
-          proposalId: string
-          userNote?: string
-          engine?: HostProposal['suggestedEngine']
-          model?: string
-          allowSharedInplace?: boolean
-          approvedDraftIds?: string[]
-    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
-        },
-      )
-    case 'hostAgent.proposals.reject':
-      return target.rejectProposal(
-        body as {
-          scope: HostAgentScope
-          proposalId: string
-          reason?: string
-          dismissPermanently?: boolean
-        },
       )
     /** @deprecated 3-day compatibility window — forwards to Unified Flow via HostCronBridge. */
     case 'hostAgent.cron.list': {

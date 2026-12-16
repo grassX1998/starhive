@@ -32,7 +32,6 @@ import {
   resolveAllowedProjectRoots,
   validateRegisterProjectPath,
 } from './projectAdmin.js'
-import { ProposalStore } from './proposalStore.js'
 import { HostAgentStore } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { buildHostControlTools, type HostToolsBackend } from './tools.js'
@@ -257,7 +256,6 @@ describe('HostAgent project creation, whitelist exposure & hidden device workspa
       brokerRoot,
       getChat: () => null,
       listManagedProjects: () => [],
-      proposals: new ProposalStore(brokerRoot),
       confirmations: new TaskConfirmationStore(brokerRoot),
       countEnabledCrons: () => 0,
     })

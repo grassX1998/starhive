@@ -136,11 +136,10 @@ export function SidebarHostQueue({
     const hasDeviceActs = isDevice && (onOpenFolder !== undefined || onDeviceInfo !== undefined)
     const showRunning = !item.offline && item.isRunning
     const actionCount =
-      s.pendingDecisionsCount + (s.unconfirmedTasksCount ?? 0) + s.pendingProposalsCount
+      s.pendingDecisionsCount + (s.unconfirmedTasksCount ?? 0)
     const actionParts: string[] = []
     if (s.pendingDecisionsCount > 0) actionParts.push(`${s.pendingDecisionsCount} 待拍板`)
     if ((s.unconfirmedTasksCount ?? 0) > 0) actionParts.push(`${s.unconfirmedTasksCount} 待确认`)
-    if (s.pendingProposalsCount > 0) actionParts.push(`${s.pendingProposalsCount} 提案`)
     const actionTooltip = actionParts.join(' · ')
     const statusSlots: ReactNode[] = []
     if (item.hasError) {

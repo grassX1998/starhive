@@ -15,7 +15,6 @@ import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProj
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import { collectTaskPendingDecisions } from './taskBridgeHelpers.js'
 import { HostTaskBridge } from './taskBridge.js'
-import { ProposalStore } from './proposalStore.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import type { HostMissionToolsBridge, HostToolsBackend } from './toolsShared.js'
 
@@ -185,7 +184,6 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
       brokerRoot: root,
       getChat: () => chat,
       listManagedProjects: () => ['/repo/app'],
-      proposals: new ProposalStore(root),
       countEnabledCrons: () => 0,
       now: () => new Date('2026-12-14T12:05:00.000Z'),
     })
@@ -194,7 +192,7 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
     const missionDigest = board.activeTasks.find(t => t.chatId === created.chatId)
     expect(planDigest?.managedMissionId).toBe(created.chatId)
     expect(missionDigest?.ownerPlanChatId).toBe(planChatId)
-    const boardText = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const boardText = renderLayer2LiveStateBoard({ board, crons: [] })
     expect(boardText).toContain(`托管Mission:${created.chatId}`)
     expect(boardText).toContain(`来源Plan:${planChatId}`)
 

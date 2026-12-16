@@ -4,7 +4,6 @@ export {
   evaluateCommandExfilGuard,
   evaluateFlowActionGuard,
   guardFindingsForTrust,
-  guardProposalsForTrust,
   stagePublicWriteDraft,
   type CommandExfilGuardResult,
   type CreateStagingDraftInput,

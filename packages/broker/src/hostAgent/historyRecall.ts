@@ -2,7 +2,6 @@ import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 const KEY_TOOL_ARG_FIELDS = [
   'chatId',
-  'proposalId',
   'jobId',
   'title',
   'projectPath',
@@ -24,7 +23,7 @@ const DEFAULT_READ_HISTORY_MAX_CHARS = 10_000
 const MAX_SNIPPET_CHARS = 240
 
 /**
- * 从工具调用的 inputJson 中提取关键业务入参（如 chatId、proposalId、title 等），
+ * 从工具调用的 inputJson 中提取关键业务入参（如 chatId、title 等），
  * 返回紧凑的 `k=v, ...` 摘要，便于历史投影和确定性摘要保留操作对象上下文。
  */
 export function extractKeyToolArgs(inputJson: string): string {

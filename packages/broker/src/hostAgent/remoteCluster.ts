@@ -62,7 +62,6 @@ export interface ClusterProjectItem {
   projectName: string
   activeTasks: number
   blockedDecisions: number
-  pendingProposals: number
 }
 
 export interface HostRemoteClusterDeps {
@@ -270,7 +269,7 @@ export class HostRemoteCluster {
             const ov = byKey.get(key)?.overview
             return {
               deviceId: summary.deviceId, hostname: host, online: true, projectPath: p, projectName: projectNameOf(p),
-              activeTasks: ov?.activeTasks ?? 0, blockedDecisions: ov?.blockedDecisions ?? 0, pendingProposals: ov?.pendingProposals ?? 0,
+              activeTasks: ov?.activeTasks ?? 0, blockedDecisions: ov?.blockedDecisions ?? 0,
             }
           })
         const next: CachedPeerOverview = {
@@ -292,7 +291,7 @@ export class HostRemoteCluster {
           const norm = normalizeCrossPlatformPath(p.path)
           return {
             deviceId: summary.deviceId, hostname: summary.hostname, online: true,
-            projectPath: norm, projectName: projectNameOf(norm), activeTasks: 0, blockedDecisions: 0, pendingProposals: 0,
+            projectPath: norm, projectName: projectNameOf(norm), activeTasks: 0, blockedDecisions: 0,
           }
         })
         const next: CachedPeerOverview = {
@@ -430,7 +429,6 @@ export class HostRemoteCluster {
             projectName: projectNameOf(p),
             activeTasks: ov?.activeTasks ?? 0,
             blockedDecisions: ov?.blockedDecisions ?? 0,
-            pendingProposals: ov?.pendingProposals ?? 0,
           }
         })
     }

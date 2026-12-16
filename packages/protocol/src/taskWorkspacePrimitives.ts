@@ -181,7 +181,7 @@ export function humanizeInplaceLockedError(
   return parsed === null ? message : formatInplaceLockedMessage(parsed, options)
 }
 
-/** 巡检/遥测 Finding 的严重级别（对齐 ProposalSeverity）。 */
+/** 巡检/遥测 Finding 的严重级别。 */
 export const TASK_FINDING_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
 
 export const taskFindingSeveritySchema = z.enum(TASK_FINDING_SEVERITIES)

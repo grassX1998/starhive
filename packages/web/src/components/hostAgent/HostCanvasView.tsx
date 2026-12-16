@@ -11,8 +11,8 @@ import {
   type HostAgentScope,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import type { ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'

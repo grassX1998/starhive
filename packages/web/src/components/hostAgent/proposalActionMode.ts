@@ -1,4 +1,4 @@
-import type { HostProposal } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 
 export type ProposalActionMode = 'device_task' | 'project_task'
 

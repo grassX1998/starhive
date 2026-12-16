@@ -4,9 +4,9 @@ import type {
   HostAgentPendingDecision,
   HostAgentScope,
   HostAgentSummary,
-  HostProposal,
   WorkspaceStatusResponse,
 } from '@starhive/protocol'
+import type { HostProposal } from '../conn/legacyProposalTypes'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import type { ApiClient } from '../api/client'
@@ -179,12 +179,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
         const key = scopeBucketKey(deviceId, summary.hostId)
         activeKeys.add(key)
         const prevCount = fetchedCountRef.current.get(key)
-        if (summary.pendingProposalsCount > 0) {
-          if (prevCount !== summary.pendingProposalsCount) {
-            fetchedCountRef.current.set(key, summary.pendingProposalsCount)
-            void fetchProposalsForScope(deviceId, summary.hostId, summary.scope)
-          }
-        } else if (prevCount !== 0) {
+        if (prevCount !== 0) {
           fetchedCountRef.current.set(key, 0)
           setProposalsByKey(prev => {
             if (!(key in prev)) return prev
@@ -347,20 +342,6 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
       if (ev.type === 'host-agent-event' && ev.event.type === 'state_board') {
         applyBoardDecisions(ev.deviceId, ev.event.board.pendingDecisions)
         return
-      }
-      if (ev.type === 'host-agent-event' && ev.event.type === 'proposals_changed') {
-        const key = scopeBucketKey(ev.deviceId, ev.hostId)
-        const pending = ev.event.proposals.filter(p => p.status === 'pending')
-        fetchedCountRef.current.set(key, pending.length)
-        setProposalsByKey(prev => {
-          if (pending.length === 0) {
-            if (!(key in prev)) return prev
-            const next = { ...prev }
-            delete next[key]
-            return next
-          }
-          return { ...prev, [key]: pending }
-        })
       }
     })
   }, [applyBoardDecisions, connection, fetchWorkspaceStatus])
@@ -589,11 +570,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     for (const [deviceId, agents] of Object.entries(hostAgentsRef.current)) {
       const device = devicesRef.current.find(d => d.deviceId === deviceId)
       if (device === undefined || device.status !== 'online') continue
-      for (const summary of agents) {
-        if (summary.pendingProposalsCount > 0) {
-          void fetchProposalsForScope(deviceId, summary.hostId, summary.scope)
-        }
-      }
+      void agents
     }
     void fetchWorkspaceStatus()
   }, [fetchProposalsForScope, fetchWorkspaceStatus])

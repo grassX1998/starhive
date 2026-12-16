@@ -12,13 +12,11 @@ export type { CronBotResolver, CronSchedulerOptions } from './scheduler.js'
 export {
   buildScoutPrompt,
   extractFindingsFromText,
-  extractProposalsFromText,
   normalizeFindingForPlan,
   runScoutSubtask,
 } from './scoutRunner.js'
 export type {
   ParsedScoutFinding,
-  ParsedScoutProposal,
   RunScoutSubtaskInput,
   ScoutExecutionResult,
 } from './scoutRunner.js'

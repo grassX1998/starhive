@@ -6,6 +6,7 @@ import {
   type FlowRemoteCheckResponse,
   type FlowStepResult,
   type FlowTrustTier,
+  type HostAgentScope,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
   type TaskDeliveryOverride,
@@ -13,9 +14,11 @@ import {
   type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
-import { appendChatEvent, listChatMetas, readChatLog } from '../chat/log.js'
+import { appendChatEvent, listChatMetas, readChatLog, readChatMeta } from '../chat/log.js'
 import type { TaskConfirmationStore } from '../hostAgent/confirmationStore.js'
-import type { HostCreateTaskInput } from '../hostAgent/taskBridgeHelpers.js'
+import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
+import { normalizeProjectPath } from '../hostAgent/storeHelpers.js'
+import { taskProjectOf, type HostCreateTaskInput } from '../hostAgent/taskBridgeHelpers.js'
 import type { Logger } from '../log.js'
 import {
   FindingDedupeStore,
@@ -557,6 +560,37 @@ export function evaluateFlowAttentionGate(
   return input.forceNotify && !raw.shouldNotify
     ? { ...raw, outcome: 'notify', shouldNotify: true, reason: '手动触发强制汇报结果' }
     : raw
+}
+
+const CHAT_EVIDENCE_REF_RE = /^chat:([^:\s]+)/
+
+/** 从 `evidenceRefs`（如 `chat:<chatId>`）推导唯一关联的已托管项目路径，将设备级单项目证据收敛为项目级 scope。 */
+export async function resolveFindingScopeForCreation(
+  brokerRoot: string,
+  baseScope: HostAgentScope,
+  evidenceRefs: readonly string[] | undefined,
+  isManagedProject?: (projectPath: string) => boolean,
+): Promise<HostAgentScope> {
+  if (baseScope.kind !== 'device' || isManagedProject === undefined) return baseScope
+  if (evidenceRefs === undefined || evidenceRefs.length === 0) return baseScope
+  const seenChatIds = new Set<string>()
+  const matchedProjects = new Set<string>()
+  const normalizedDeviceWs = normalizeProjectPath(deviceWorkspacePathFor(brokerRoot))
+  for (const ref of evidenceRefs) {
+    const chatId = CHAT_EVIDENCE_REF_RE.exec(ref.trim())?.[1]
+    if (!chatId || seenChatIds.has(chatId)) continue
+    seenChatIds.add(chatId)
+    const meta = await readChatMeta(brokerRoot, chatId).catch(() => null)
+    if (meta === null) continue
+    const projectPath = normalizeProjectPath(taskProjectOf(meta))
+    if (projectPath.length === 0 || projectPath === normalizedDeviceWs || !isManagedProject(projectPath)) {
+      return baseScope
+    }
+    matchedProjects.add(projectPath)
+    if (matchedProjects.size > 1) return baseScope
+  }
+  const inferred = matchedProjects.size === 1 ? [...matchedProjects][0] : undefined
+  return inferred !== undefined ? { kind: 'project', projectPath: inferred } : baseScope
 }
 
 export { isExternalTriggerSource }

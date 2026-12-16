@@ -116,10 +116,9 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
           createdAt: '2026-12-02T07:59:00.000Z',
         },
       ],
-      pendingProposalsCount: 1,
       enabledCronsCount: 1,
     }
-    const boardText = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const boardText = renderLayer2LiveStateBoard({ board, crons: [] })
     const tail = attachLiveBoardToPayload(boardText, '请帮我回复选 60s')
     expect(tail).toContain('实现支付重试 带换行')
     expect(tail).toContain('PR#88(open)')

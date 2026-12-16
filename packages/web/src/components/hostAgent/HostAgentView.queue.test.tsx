@@ -6,8 +6,8 @@ import type {
   HostAgentReplyContext,
   HostAgentScope,
   HostAgentSummary,
-  HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -599,7 +599,6 @@ describe('HostAgentView queue & steer (hostAgent.queue.v1)', () => {
         prunedToolResults: 0,
         archiveDigestCount: 0,
       },
-      pendingProposalsCount: 0,
       pendingDecisionsCount: 0,
       enabledCronsCount: 0,
       modelSelection: {},

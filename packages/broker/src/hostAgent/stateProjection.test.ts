@@ -28,7 +28,6 @@ function makeBoard(): HostAgentStateBoard {
     scope: { kind: 'device' },
     activeTasks: [],
     pendingDecisions: [],
-    pendingProposalsCount: 0,
     enabledCronsCount: 0,
   }
 }
@@ -46,7 +45,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     const afterDigests: ArchiveDigestRecord[] = [
       ...beforeDigests,
       { at: '2026-12-11T08:00:00.000Z', kind: 'task', refId: 't2', line: '完成缓存前缀稳定性优化' },
-      { at: '2026-12-11T09:00:00.000Z', kind: 'proposal', refId: 'p3', line: '采纳空闲微碎片整理提案' },
+      { at: '2026-12-11T09:00:00.000Z', kind: 'cron', refId: 'c3', line: '完成空闲微碎片整理巡检' },
     ]
 
     const prefixBefore = buildLayer0SystemPrefix({
@@ -82,13 +81,12 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
 
     const layer2 = renderLayer2LiveStateBoard({
       board: makeBoard(),
-      pendingProposals: [],
       crons: [],
       archiveDigests: afterDigests,
     })
     expect(layer2).toContain('### 已归档里程碑 (最近 3 条')
     expect(layer2).toContain('[task:t2] 完成缓存前缀稳定性优化')
-    expect(layer2).toContain('[proposal:p3] 采纳空闲微碎片整理提案')
+    expect(layer2).toContain('[cron:c3] 完成空闲微碎片整理巡检')
   })
 
   it('parameterizes identity header and memory title for Scenario Bot and Meta-Bot without single-host conflict', () => {
@@ -210,7 +208,6 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     const meta = store.ensureMeta(DEVICE_HOST_SCOPE, '2026-12-11T03:00:00.000Z')
     const deps = {
       store,
-      proposals: { list: () => [] } as unknown as Parameters<typeof buildDeviceHostSummary>[0]['proposals'],
       taskBridge: {} as unknown as Parameters<typeof buildDeviceHostSummary>[0]['taskBridge'],
       buildStateBoard: async () => makeBoard(),
       resolveLlmRoute: () => ({ ok: false as const, reason: 'none' }),
@@ -436,7 +433,7 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
       },
     ]
 
-    const text = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const text = renderLayer2LiveStateBoard({ board, crons: [] })
     const lines = text.split('\n')
     const lineOf = (id: string) => lines.find(l => l.includes(id)) ?? ''
 

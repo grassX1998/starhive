@@ -16,7 +16,6 @@ export type GuardedFlowAction =
   | 'toggle_flow'
   | 'delete_flow'
   | 'run_flow_now'
-  | 'approve_proposal'
   | 'bot_ui_write'
   | 'append_memory'
   | 'external_public_write'
@@ -69,7 +68,6 @@ const MUTATION_ACTIONS = new Set<GuardedFlowAction>([
   'toggle_flow',
   'delete_flow',
   'run_flow_now',
-  'approve_proposal',
   'bot_ui_write',
 ])
 
@@ -85,7 +83,7 @@ const SENSITIVE_STATE_CMD_RE =
  * L4 确定性动作护栏（Magpie agent-guard 风格）：
  * - 任何上下文禁止 Flow 直接执行 `external_public_write`（必须走 Staging Draft）；
  * - 带 Taint 上下文禁止自动执行 `append_memory`（严防持久记忆投毒）；
- * - 事件轮次或带 Taint 上下文硬禁止 `upsert_flow` / `toggle_flow` / `delete_flow` / `run_flow_now` / `approve_proposal` / `bot_ui_write`。
+ * - 事件轮次或带 Taint 上下文硬禁止 `upsert_flow` / `toggle_flow` / `delete_flow` / `run_flow_now` / `bot_ui_write`。
  */
 export function evaluateFlowActionGuard(
   action: GuardedFlowAction,
@@ -353,22 +351,4 @@ export function guardFindingsForTrust<
   })
 
   return { findings: guarded, guardBlocks }
-}
-
-/** 兼容别称（供尚未在 PR 3 清理的旧测试引用）。 */
-export function guardProposalsForTrust<
-  T extends { applyAction?: string; stagingDrafts?: readonly CreateStagingDraftInput[] },
->(
-  proposals: readonly T[],
-  options: {
-    trustContext?: FlowTrustContext
-    policy?: FlowApprovalPolicy
-    nowIso?: string
-  },
-): {
-  proposals: Array<Omit<T, 'stagingDrafts'> & { stagingDrafts?: FlowStagingDraft[] }>
-  guardBlocks: string[]
-} {
-  const res = guardFindingsForTrust(proposals, options)
-  return { proposals: res.findings, guardBlocks: res.guardBlocks }
 }

@@ -7,7 +7,6 @@ import type { GitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import { HostAgentManager } from './manager.js'
-import { ProposalStore } from './proposalStore.js'
 import { HostRemoteCluster } from './remoteCluster.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
 import { HostTaskBridge, normalizeApprovalDecision } from './taskBridge.js'
@@ -42,10 +41,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       sendToTask: vi.fn(),
       stopTask: vi.fn(),
       archiveTask: vi.fn(),
-      listProposals: vi.fn(() => []),
-      getProposal: vi.fn(() => null),
-      approveProposal: vi.fn(),
-      rejectProposal: vi.fn(),
       listCrons: vi.fn(() => ({ jobs: [], recentRuns: [] })),
       updateMemory: vi.fn(),
       compressHistory: vi.fn(() => ({ spans: 1 })),
@@ -129,7 +124,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     await expect(wired.hostAgent.subscribeAgent(rogueScope)).rejects.toThrow(/托管项目/)
     await expect(wired.hostAgent.getHistory(rogueScope)).rejects.toThrow(/托管项目/)
     expect(() => wired.hostAgent.abortTurn(rogueScope)).toThrow(/托管项目/)
-    expect(() => wired.hostAgent.listProposals(rogueScope)).toThrow(/托管项目/)
     expect(() =>
       wired.cron.upsert({
         scope: rogueScope,
@@ -215,7 +209,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       brokerRoot: root,
       getChat: () => makeFakeChat(ops),
       listManagedProjects: () => ['/workspace/app-a'],
-      proposals: new ProposalStore(root),
       countEnabledCrons: () => 0,
     })
 
@@ -240,85 +233,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       prompt: 'Use system default engine',
     })
     expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
-
-    ops.length = 0
-    const propStore = new ProposalStore(root)
-    const prop = propStore.create(
-      {
-        scope: { kind: 'project', projectPath: '/workspace/app-a' },
-        title: '无建议引擎的提案',
-        category: 'bug',
-        severity: 'medium',
-        fingerprint: 'bug:default-engine',
-        summary: '验证默认派发引擎',
-        context: 'context',
-        proposedPlan: 'plan',
-        affectedFiles: [],
-      },
-      '2026-12-07T00:00:00.000Z',
-    )
-    await bridge.dispatchApprovedProposal(prop!)
-    expect((ops[0]?.body as { engine?: string }).engine).toBe('agy')
-
-    // 设备级存量提案：evidenceRefs 全部指向同一托管项目时推导派发到该项目
-    const makeEvidenceMeta = (chatId: string, projectPath: string): ChatMeta => ({
-      chatId,
-      engine: 'claude',
-      cwd: projectPath,
-      projectPath,
-      mode: 'default',
-      createdAt: '2026-12-07T00:00:00.000Z',
-      updatedAt: '2026-12-07T00:00:00.000Z',
-      configRev: 0,
-      baseSeq: 0,
-      hostInstances: [],
-      pendingNativeConfirms: [],
-    })
-    await writeChatMeta(root, makeEvidenceMeta('ev-chat-1', '/workspace/app-a'))
-    await writeChatMeta(root, makeEvidenceMeta('ev-chat-2', '/workspace/app-a'))
-    const devPropSingleProject = propStore.create(
-      {
-        scope: { kind: 'device' },
-        title: '单项目证据的存量设备提案',
-        category: 'engine_adapter',
-        severity: 'high',
-        fingerprint: 'engine:single-proj',
-        summary: '证据会话全部属于 app-a',
-        context: 'context',
-        proposedPlan: 'plan',
-        affectedFiles: ['src/adapter.ts'],
-        evidenceRefs: ['chat:ev-chat-1', 'chat:ev-chat-2'],
-        applyAction: 'dispatch_task',
-      },
-      '2026-12-07T00:02:00.000Z',
-    )
-    ops.length = 0
-    const singleRes = await bridge.dispatchApprovedProposal(devPropSingleProject!)
-    expect(singleRes.projectPath).toBe('/workspace/app-a')
-    expect((ops[0]?.body as { projectPath?: string }).projectPath).toBe('/workspace/app-a')
-
-    // 设备级存量提案：跨项目或无匹配证据时自动初始化并派发至 device-workspace
-    await writeChatMeta(root, makeEvidenceMeta('ev-chat-other', '/workspace/app-b'))
-    const devPropMultiProject = propStore.create(
-      {
-        scope: { kind: 'device' },
-        title: '跨项目证据的设备提案',
-        category: 'engine_adapter',
-        severity: 'medium',
-        fingerprint: 'engine:multi-proj',
-        summary: '跨多个项目，回退到设备工作区',
-        context: 'context',
-        proposedPlan: 'plan',
-        affectedFiles: [],
-        evidenceRefs: ['chat:ev-chat-1', 'chat:ev-chat-other'],
-        applyAction: 'dispatch_task',
-      },
-      '2026-12-07T00:04:00.000Z',
-    )
-    ops.length = 0
-    const multiRes = await bridge.dispatchApprovedProposal(devPropMultiProject!)
-    expect(multiRes.projectPath).toBe(deviceWorkspacePathFor(root))
-    expect((ops[0]?.body as { projectPath?: string }).projectPath).toBe(deviceWorkspacePathFor(root))
   })
 
   it('recomputes memoryBytes and compressedSpans after turn tools mutate them, and validates compress_history & Flow Origin Gate', async () => {
@@ -456,40 +370,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
     manager.stop()
   })
 
-  it('ProposalStore 阻止已进入 approved/dispatched 态的提案被驳回并污染 dismissed，阻止非 approved 态 markDispatched', () => {
-    const store = new ProposalStore(makeRoot())
-    const created = store.create(
-      {
-        scope: { kind: 'device' },
-        title: '清理死代码',
-        summary: '摘要',
-        context: '上下文',
-        proposedPlan: '计划',
-        affectedFiles: [],
-        severity: 'medium',
-        category: 'refactor',
-        fingerprint: 'fp-race-1',
-      },
-      '2026-01-01T00:00:00.000Z',
-    )
-    expect(created).not.toBeNull()
-    const propId = created!.id
-
-    store.reserveForDispatch(DEVICE_HOST_ID, propId, '2026-01-01T00:00:01.000Z')
-    expect(() =>
-      store.markRejected(DEVICE_HOST_ID, propId, '2026-01-01T00:00:02.000Z', {
-        reason: '并发驳回',
-        dismissPermanently: true,
-      }),
-    ).toThrow(/无法驳回/)
-    expect(store.isDismissed(DEVICE_HOST_ID, 'fp-race-1')).toBe(false)
-
-    const dispatched = store.markDispatched(DEVICE_HOST_ID, propId, 'chat-100', '2026-01-01T00:00:03.000Z')
-    expect(dispatched?.status).toBe('dispatched')
-    expect(store.markDispatched(DEVICE_HOST_ID, propId, 'chat-200', '2026-01-01T00:00:04.000Z')).toBeNull()
-    expect(() => store.markRejected(DEVICE_HOST_ID, propId, '2026-01-01T00:00:05.000Z')).toThrow(/无法驳回/)
-  })
-
   it('HostRemoteCluster.delegateToRemoteHost 在 pool.request 挂起时响应 AbortSignal 立即中止', async () => {
     const cluster = new HostRemoteCluster({
       selfDeviceId: 'dev-a',
@@ -501,7 +381,6 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
         activeTasks: [],
         pendingDecisions: [],
         generatedAt: '2026-01-01T00:00:00.000Z',
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       }),
       getPeerPool: () =>

@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
-import type { HostAgentScope, HostProposal, ProposalSeverity, TaskFindingMeta } from '@starhive/protocol'
+import type { HostAgentScope, TaskFindingMeta, TaskFindingSeverity } from '@starhive/protocol'
 
 import type { HierarchicalMemoryStore } from '../memory/store.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -21,7 +21,7 @@ export type TelemetryCategory = 'prompt_skill' | 'dcp_memory' | 'engine_adapter'
 export interface TelemetrySignalMatch {
   kind: TelemetrySignalKind
   category: TelemetryCategory
-  severity: ProposalSeverity
+  severity: TaskFindingSeverity
   score: number
   detail: string
 }
@@ -43,7 +43,7 @@ export interface TelemetrySignalCluster {
   category: TelemetryCategory
   signalKind: TelemetrySignalKind
   targetKey: string
-  severity: ProposalSeverity
+  severity: TaskFindingSeverity
   score: number
   occurrenceCount: number
   evidenceRefs: string[]
@@ -66,8 +66,8 @@ export interface TelemetryWatermark {
   signalHistory: TelemetrySignalHistoryPoint[]
 }
 
-export interface ProposalConvergenceReport {
-  proposalId: string
+export interface FindingConvergenceReport {
+  taskChatId: string
   title: string
   category: string
   adoptedAt: string
@@ -77,8 +77,8 @@ export interface ProposalConvergenceReport {
   status: 'improved' | 'unchanged' | 'regressed' | 'insufficient_data'
 }
 
-const SEVERITY_RANK: Record<ProposalSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
-const SEVERITY_SCORE: Record<ProposalSeverity, number> = { low: 10, medium: 25, high: 50, critical: 80 }
+const SEVERITY_RANK: Record<TaskFindingSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
+const SEVERITY_SCORE: Record<TaskFindingSeverity, number> = { low: 10, medium: 25, high: 50, critical: 80 }
 const SELF_HEALED_SUPPRESSED = new Set<TelemetrySignalKind>([
   'error_or_crash',
   'consecutive_failures',
@@ -126,7 +126,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
 
   const totalErrs = m.errorCount + m.flowFailedCount + m.flowTimedOutCount
   if (totalErrs >= 1) {
-    const severity: ProposalSeverity = totalErrs >= 3 ? 'high' : 'medium'
+    const severity: TaskFindingSeverity = totalErrs >= 3 ? 'high' : 'medium'
     signals.push({
       kind: 'error_or_crash',
       category: 'engine_adapter',
@@ -136,7 +136,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
     })
   }
   if (m.hostRestartCount >= 1) {
-    const severity: ProposalSeverity = m.hostRestartCount >= 2 ? 'high' : 'medium'
+    const severity: TaskFindingSeverity = m.hostRestartCount >= 2 ? 'high' : 'medium'
     signals.push({
       kind: 'host_restart',
       category: 'engine_adapter',
@@ -146,7 +146,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
     })
   }
   if (m.maxConsecutiveFailures >= 2) {
-    const severity: ProposalSeverity = m.maxConsecutiveFailures >= 4 ? 'critical' : 'high'
+    const severity: TaskFindingSeverity = m.maxConsecutiveFailures >= 4 ? 'critical' : 'high'
     signals.push({
       kind: 'consecutive_failures',
       category: 'engine_adapter',
@@ -156,7 +156,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
     })
   }
   if (m.maxRepeatedErrorCount >= 5) {
-    const severity: ProposalSeverity = m.maxRepeatedErrorCount >= 20 ? 'critical' : 'high'
+    const severity: TaskFindingSeverity = m.maxRepeatedErrorCount >= 20 ? 'critical' : 'high'
     signals.push({
       kind: 'retry_storm',
       category: 'engine_adapter',
@@ -167,7 +167,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
   }
   const corrRatio = m.userTurnCount > 0 ? m.correctionCount / m.userTurnCount : 0
   if (m.correctionCount >= 2 || m.interruptedCount >= 2 || (m.userTurnCount >= 4 && corrRatio >= 0.4)) {
-    const severity: ProposalSeverity = m.correctionCount >= 4 || m.interruptedCount >= 3 ? 'high' : 'medium'
+    const severity: TaskFindingSeverity = m.correctionCount >= 4 || m.interruptedCount >= 3 ? 'high' : 'medium'
     signals.push({
       kind: 'high_correction',
       category: 'prompt_skill',
@@ -186,7 +186,7 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
     })
   }
   if (m.redactedCount >= 1) {
-    const severity: ProposalSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
+    const severity: TaskFindingSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
     signals.push({
       kind: 'redacted_pollution',
       category: 'engine_adapter',
@@ -366,8 +366,8 @@ export interface AdoptedFindingTarget {
 export function evaluateAdoptedFindingEffects(
   tasks: readonly AdoptedFindingTarget[],
   signalHistory: readonly TelemetrySignalHistoryPoint[],
-): ProposalConvergenceReport[] {
-  const reports: ProposalConvergenceReport[] = []
+): FindingConvergenceReport[] {
+  const reports: FindingConvergenceReport[] = []
   for (const t of tasks) {
     const fm = t.findingMeta
     if (fm?.adoptedAt === undefined) continue
@@ -391,7 +391,7 @@ export function evaluateAdoptedFindingEffects(
       }
     }
     const delta = afterCount - beforeCount
-    const status: ProposalConvergenceReport['status'] =
+    const status: FindingConvergenceReport['status'] =
       beforePts > 0 && afterPts > 0
         ? delta < 0
           ? 'improved'
@@ -400,7 +400,7 @@ export function evaluateAdoptedFindingEffects(
             : 'unchanged'
         : 'insufficient_data'
     reports.push({
-      proposalId: t.chatId,
+      taskChatId: t.chatId,
       title: t.title ?? fm.fingerprint,
       category: fm.category,
       adoptedAt: fm.adoptedAt,
@@ -413,59 +413,9 @@ export function evaluateAdoptedFindingEffects(
   return reports
 }
 
-/** 复验闭环：跟踪已采纳提案（adoptedAt）前后一周期同类信号频次变化验证收敛。 */
-export function evaluateAdoptedProposalEffects(
-  proposals: readonly HostProposal[],
-  signalHistory: readonly TelemetrySignalHistoryPoint[],
-): ProposalConvergenceReport[] {
-  const reports: ProposalConvergenceReport[] = []
-  for (const p of proposals) {
-    if (p.adoptedAt === undefined) continue
-    const adoptedMs = Date.parse(p.adoptedAt)
-    if (!Number.isFinite(adoptedMs)) continue
-    const kinds = signalKindsForCategory(p.category)
-    let beforePts = 0
-    let afterPts = 0
-    let beforeCount = 0
-    let afterCount = 0
-    for (const pt of signalHistory) {
-      const ms = Date.parse(pt.at)
-      if (!Number.isFinite(ms)) continue
-      const sum = kinds.reduce((acc, k) => acc + (pt.counts[k] ?? 0), 0)
-      if (ms <= adoptedMs) {
-        beforePts += 1
-        beforeCount += sum
-      } else {
-        afterPts += 1
-        afterCount += sum
-      }
-    }
-    const delta = afterCount - beforeCount
-    const status: ProposalConvergenceReport['status'] =
-      beforePts > 0 && afterPts > 0
-        ? delta < 0
-          ? 'improved'
-          : delta > 0
-            ? 'regressed'
-            : 'unchanged'
-        : 'insufficient_data'
-    reports.push({
-      proposalId: p.id,
-      title: p.title,
-      category: p.category,
-      adoptedAt: p.adoptedAt,
-      beforeCount,
-      afterCount,
-      delta,
-      status,
-    })
-  }
-  return reports
-}
-
 export function formatClusteredTelemetryContext(
   clusters: readonly TelemetrySignalCluster[],
-  effects: readonly ProposalConvergenceReport[] = [],
+  effects: readonly FindingConvergenceReport[] = [],
 ): string {
   const lines: string[] = [`### 高信号会话聚类摘要（共 ${clusters.length} 簇，已脱敏且单源 ≤1.5KB）`]
   for (const c of clusters.slice(0, 12)) {
@@ -477,9 +427,9 @@ export function formatClusteredTelemetryContext(
     if (c.snippets.length > 0) lines.push(`  snippets: ${c.snippets.join(' | ')}`)
   }
   if (effects.length > 0) {
-    lines.push('', '### 已采纳提案收敛复验（adoptedAt 前后同类信号频次）')
+    lines.push('', '### 已采纳 Finding 收敛复验（adoptedAt 前后同类信号频次）')
     for (const rep of effects.slice(0, 10)) {
-      lines.push(`- ${rep.proposalId} [${rep.category}] 「${rep.title}」: ${rep.beforeCount} -> ${rep.afterCount} (delta=${rep.delta}, ${rep.status})`)
+      lines.push(`- ${rep.taskChatId} [${rep.category}] 「${rep.title}」: ${rep.beforeCount} -> ${rep.afterCount} (delta=${rep.delta}, ${rep.status})`)
     }
   }
   return lines.join('\n')
@@ -490,7 +440,6 @@ export function evaluateTelemetryClusteringWakeup(options: {
   brokerRoot: string
   now?: Date
   adoptedFindings?: readonly AdoptedFindingTarget[]
-  adoptedProposals?: readonly HostProposal[]
   memoryStore?: HierarchicalMemoryStore
   dryRun?: boolean
 }): {
@@ -498,7 +447,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   scannedCount: number
   clusters: TelemetrySignalCluster[]
   routedMemoryCount: number
-  convergenceReports: ProposalConvergenceReport[]
+  convergenceReports: FindingConvergenceReport[]
   context?: string
   watermark: TelemetryWatermark
 } {
@@ -531,10 +480,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
     if (options.dryRun !== true) writeTelemetryWatermark(options.brokerRoot, wm)
   }
 
-  const effects =
-    options.adoptedFindings !== undefined
-      ? evaluateAdoptedFindingEffects(options.adoptedFindings, wm.signalHistory)
-      : evaluateAdoptedProposalEffects(options.adoptedProposals ?? [], wm.signalHistory)
+  const effects = evaluateAdoptedFindingEffects(options.adoptedFindings ?? [], wm.signalHistory)
 
   if (clusters.length === 0) {
     return {

@@ -3,8 +3,8 @@ import type {
   CronJobUpsertInput,
   CronRunRecord,
   HostAgentScope,
-  HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useEffect, type ReactNode } from 'react'
 
 import { CronPanel } from './CronPanel'

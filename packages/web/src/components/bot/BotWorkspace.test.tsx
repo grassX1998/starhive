@@ -182,7 +182,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
           updatedAt: '2026-12-09T09:00:00Z',
         },
       ],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -221,7 +220,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       turnState: 'idle',
       modelSelection: {},
       ...counts,
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       compression: {
         estimatedTokens: 0, softBudgetTokens: 80000, hardBudgetTokens: 120000,
@@ -452,7 +450,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       modelSelection: {},
       activeTasksCount: 0,
       pendingDecisionsCount: 0,
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       compression: {
         estimatedTokens: 200,
@@ -477,7 +474,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       activeTasks: [],
       pendingDecisions: [],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -623,7 +619,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       modelSelection: {},
       activeTasksCount: 1,
       pendingDecisionsCount: 1,
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       compression: {
         estimatedTokens: 200,
@@ -679,7 +674,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         },
       ],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -866,7 +860,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       modelSelection: {},
       activeTasksCount: 0,
       pendingDecisionsCount: 0,
-      pendingProposalsCount: 2,
       enabledCronsCount: 1,
       compression: {
         estimatedTokens: 200,
@@ -886,7 +879,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       activeTasks: [],
       pendingDecisions: [],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: 2,
       enabledCronsCount: 1,
     }
     const proposals = [

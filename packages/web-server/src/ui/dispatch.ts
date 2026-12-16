@@ -165,13 +165,11 @@ export async function dispatchUiRequest(
       if (!ctx.router.hasFeature(hostDeviceId, 'bot.v1')) {
         throw protocolError('UNSUPPORTED_BY_DEVICE', `宿主设备 ${hostDeviceId} 尚未支持 bot.v1`)
       }
-      const res = await ctx.router.request(hostDeviceId, 'bot.rpc', {
+      return ctx.router.request(hostDeviceId, 'bot.rpc', {
         botId,
         action,
         ...(payload !== undefined ? { payload } : {}),
       })
-      if (action === 'proposals.approve') ctx.chatsChanged(hostDeviceId)
-      return res
     }
     case 'bot.listSummaries': {
       if (!hasBotV1(conn.features)) {
@@ -501,7 +499,6 @@ async function handleForwardedOp(
     frame.op === 'task.setIntent' ||
     frame.op === 'task.setRecyclePolicy' ||
     frame.op === 'task.executeStagingDrafts' ||
-    frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||
     frame.op === 'mission.create' ||

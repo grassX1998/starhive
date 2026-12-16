@@ -157,15 +157,6 @@ export function useDeviceHostAgents(options: {
             turnState: 'error',
             previewText: compactPreview(event.message),
           }
-        } else if (event.type === 'proposals_changed') {
-          const pending = event.proposals.filter(p => p.status === 'pending')
-          patched = {
-            ...existing,
-            pendingProposalsCount: pending.length,
-            ...(existing.pendingDecisionsCount === 0 && pending[0] !== undefined
-              ? { previewText: compactPreview(`提案：${pending[0].title}`) }
-              : {}),
-          }
         } else if (event.type === 'state_board') {
           const decision = event.board.pendingDecisions[0]
           const unconf = (event.board.pendingTaskConfirmations ?? []).filter(
@@ -177,7 +168,6 @@ export function useDeviceHostAgents(options: {
             activeTasksCount: event.board.activeTasks.length,
             pendingDecisionsCount: event.board.pendingDecisions.length,
             unconfirmedTasksCount: unconf.length,
-            pendingProposalsCount: event.board.pendingProposalsCount,
             enabledCronsCount: event.board.enabledCronsCount,
             ...(decision !== undefined
               ? {
@@ -200,8 +190,7 @@ export function useDeviceHostAgents(options: {
               ? compactPreview(entry.message)
               : entry.kind === 'assistant' &&
                   entry.text.trim().length > 0 &&
-                  existing.pendingDecisionsCount === 0 &&
-                  existing.pendingProposalsCount === 0
+                  existing.pendingDecisionsCount === 0
                 ? compactPreview(entry.text)
                 : existing.previewText
           patched = {

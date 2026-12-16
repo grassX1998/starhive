@@ -3,8 +3,8 @@ import type {
   HostAgentScope,
   HostAgentStreamEvent,
   HostAgentTranscriptEntry,
-  HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -91,7 +91,6 @@ function createMockConnection(overrides?: {
         resolvedModel: 'claude-sonnet-4-5',
         activeTasksCount: 0,
         pendingDecisionsCount: 0,
-        pendingProposalsCount: 0,
         enabledCronsCount: 1,
         compression: {
           estimatedTokens: 1200,
@@ -110,7 +109,6 @@ function createMockConnection(overrides?: {
         scope,
         activeTasks: [],
         pendingDecisions: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 1,
       },
       memory: '请优先保证架构简洁。',
@@ -140,7 +138,6 @@ function createMockConnection(overrides?: {
         resolvedModel: 'claude-sonnet-4-5',
         activeTasksCount: 0,
         pendingDecisionsCount: 0,
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
         compression: {
           estimatedTokens: 1200,
@@ -291,7 +288,6 @@ describe('HostAgentView', () => {
           resolvedModel: 'claude-sonnet-4-5',
           activeTasksCount: 1,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: {
             estimatedTokens: 3200,
@@ -310,7 +306,6 @@ describe('HostAgentView', () => {
           scope,
           activeTasks: [],
           pendingDecisions: [],
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
         },
         entries: [
@@ -489,7 +484,6 @@ describe('HostAgentView', () => {
           resolvedModel: 'neon',
           activeTasksCount: 1,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: {
             estimatedTokens: 800,
@@ -508,7 +502,6 @@ describe('HostAgentView', () => {
           scope,
           activeTasks: [],
           pendingDecisions: [],
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
         },
         entries: [
@@ -584,7 +577,6 @@ describe('HostAgentView', () => {
           activeTasksCount: 1,
           pendingDecisionsCount: 1,
           unconfirmedTasksCount: 1,
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: {
             estimatedTokens: 1200,
@@ -643,7 +635,6 @@ describe('HostAgentView', () => {
               updatedAt: '2026-12-03T08:05:00.000Z',
             },
           ],
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
         },
         entries: [
@@ -852,7 +843,6 @@ describe('HostAgentView', () => {
           resolvedModel: 'group/neon',
           activeTasksCount: 0,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: {
             estimatedTokens: 1200,
@@ -871,7 +861,6 @@ describe('HostAgentView', () => {
           scope,
           activeTasks: [],
           pendingDecisions: [],
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
         },
         entries: [
@@ -1214,7 +1203,6 @@ describe('HostAgentView', () => {
             resolvedModel: 'claude-sonnet-4-5',
             activeTasksCount: 0,
             pendingDecisionsCount: 0,
-            pendingProposalsCount: 0,
             enabledCronsCount: 0,
             compression: {
               estimatedTokens: 600,
@@ -1233,7 +1221,6 @@ describe('HostAgentView', () => {
             scope,
             activeTasks: [],
             pendingDecisions: [],
-            pendingProposalsCount: 0,
             enabledCronsCount: 0,
           },
           entries: [
@@ -1532,7 +1519,6 @@ describe('HostAgentView', () => {
           },
         ],
         pendingDecisions: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       },
     })
@@ -1559,7 +1545,6 @@ describe('HostAgentView', () => {
           },
         ],
         pendingDecisions: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       },
     })
@@ -1574,7 +1559,6 @@ describe('HostAgentView', () => {
         generatedAt: '2026-12-15T09:16:15.000Z',
         activeTasks: [],
         pendingDecisions: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       },
     })

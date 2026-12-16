@@ -3,8 +3,8 @@ import {
   type ChatApprovalDecision,
   type EngineName,
   type HostAgentPendingDecision,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { KIND_LABEL } from '../../copy'

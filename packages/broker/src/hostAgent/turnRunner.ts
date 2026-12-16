@@ -1,7 +1,7 @@
 import type {
   ChatAttachment, CronJob, HostAgentModelSelection, HostAgentReplyContext, HostAgentScope,
   HostAgentStateBoard, HostAgentStreamEvent, HostAgentSummary, HostAgentTaskRef,
-  HostAgentToolCallInfo, HostAgentTranscriptEntry, HostAgentTurnState, HostProposal,
+  HostAgentToolCallInfo, HostAgentTranscriptEntry, HostAgentTurnState,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -17,7 +17,6 @@ import { buildPrunedLlmMessages, computeContextBudgets } from './contextPruner.j
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
-import type { ProposalStore } from './proposalStore.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
 import { attachLiveBoardToPayload, buildLayer0SystemPrefix, renderLayer2LiveStateBoard, type HostAgentBotContext } from './stateProjection.js'
@@ -37,7 +36,6 @@ import type { HostSteerDrainResult, HostSteerSegment, HostTurnOrigin, LlmStreamR
 export interface ExecuteHostTurnDeps {
   store: HostAgentStore
   memoryStore: HierarchicalMemoryStore
-  proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
   buildStateBoard?: (scope: HostAgentScope) => Promise<HostAgentStateBoard>
@@ -299,7 +297,6 @@ export async function executeHostTurn(
     const pendingTriggers = toolsBackend.triggers?.listTriggers({ status: 'active', limit: 10 }).triggers
     const boardText = renderLayer2LiveStateBoard({
       board,
-      pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: deps.listCrons(scope),
       ...(digests.length > 0 ? { archiveDigests: digests } : {}),
       ...(pendingTriggers !== undefined && pendingTriggers.length > 0 ? { pendingTriggers } : {}),
@@ -519,7 +516,6 @@ export async function executeHostTurn(
       scope,
       store: deps.store,
       memoryStore: deps.memoryStore,
-      proposals: deps.proposals,
       now: deps.now,
       listManagedProjects: deps.listManagedProjects,
       listCrons: deps.listCrons,

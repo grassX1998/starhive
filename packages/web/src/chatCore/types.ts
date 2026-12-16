@@ -11,11 +11,11 @@ import type {
   HostAgentStateBoard,
   HostAgentSummary,
   HostAgentTranscriptEntry,
-  HostProposal,
   TaskTriggerRecord,
   TaskTriggerRunRecord,
   TaskTriggerTaskMeta,
 } from '@starhive/protocol'
+import type { HostProposal } from '../conn/legacyProposalTypes'
 
 import type { ChatItem, ChatState } from '../state/chat/types'
 
