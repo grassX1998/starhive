@@ -7,13 +7,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { PROJECT_UI } from './copy'
-import {
-  ACTIVE_KEY,
-  MIGRATION_MARKER_KEY,
-  V1_TABS_KEY,
-  workspaceStorageKey,
-} from './state/persistence'
-import { projectKey } from './state/projects'
+import { ACTIVE_KEY } from './state/persistence'
 import { bytesToBase64 } from './conn/helpers'
 import { makeDevice, makeSession } from './test/fixtures'
 import { createFakeApi, renderApp, subscribe, waitForMain } from './test/harness'
@@ -37,23 +31,8 @@ const DEVICE = makeDevice({
 })
 const PROJECT = { deviceId: 'd-1', path: PROJECT_A, addedAt: '2026-11-20T00:00:00.000Z' }
 
-function writeV1Tab(): void {
-  window.sessionStorage.setItem(
-    V1_TABS_KEY,
-    JSON.stringify([
-      {
-        type: 'editor',
-        deviceId: 'd-1',
-        rootPath: PROJECT_A,
-        label: 'starhive',
-      },
-    ]),
-  )
-}
-
-describe('项目列表与迁移', () => {
-  it('鉴权失效只回到登录，不清掉 v1 只读标签', async () => {
-    writeV1Tab()
+describe('鉴权失效', () => {
+  it('鉴权失效回到登录页', async () => {
     const api = createFakeApi({ devices: [DEVICE], sessions: { 'd-1': [] } })
     renderApp(api)
     await waitForMain()
@@ -62,63 +41,7 @@ describe('项目列表与迁移', () => {
     expect(handler).toBeTypeOf('function')
     act(() => handler?.())
 
-    expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
     expect(await screen.findByRole('heading', { name: '登录 starhive' })).toBeInTheDocument()
-  })
-
-  it('v1 标签在 hub 支持项目后迁移成项目、现场与本窗口选中', async () => {
-    writeV1Tab()
-    const api = createFakeApi({
-      devices: [DEVICE],
-      sessions: { 'd-1': [] },
-      projects: [],
-    })
-    const fetchSpy = vi.spyOn(api.projectServer, 'fetchImpl')
-    const { sockets } = renderApp(api)
-    await waitForMain()
-    await subscribe(sockets, [DEVICE])
-
-    await waitFor(() => expect(api.projectServer.projects).toHaveLength(1))
-    expect(api.projectServer.projects[0]).toMatchObject({ deviceId: 'd-1', path: PROJECT_A })
-    const post = fetchSpy.mock.calls.find(([, init]) => init?.method === 'POST')
-    expect(post).toBeDefined()
-
-    await waitFor(() =>
-      expect(
-        window.localStorage.getItem(workspaceStorageKey(projectKey('d-1', PROJECT_A))),
-      ).not.toBeNull(),
-    )
-    expect(window.sessionStorage.getItem(MIGRATION_MARKER_KEY)).toBe('1')
-    // 旧键只读保留；迁移后侧栏 Host 卡片展示该项目计数且主区已激活 starhive 工作区。
-    expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
-    const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    expect(await within(sidebar).findByText(/1 个项目/)).toBeInTheDocument()
-  })
-
-  it('hub 不支持项目列表时不迁移、不写现场', async () => {
-    writeV1Tab()
-    const api = createFakeApi({
-      devices: [DEVICE],
-      sessions: { 'd-1': [] },
-      projects: [],
-      projectMode: 'unsupported',
-    })
-    const fetchSpy = vi.spyOn(api.projectServer, 'fetchImpl')
-    const { sockets } = renderApp(api)
-    await waitForMain()
-    await subscribe(sockets, [DEVICE])
-
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled())
-    await act(async () => {
-      await new Promise(resolve => setTimeout(resolve, 20))
-    })
-
-    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
-    expect(
-      window.localStorage.getItem(workspaceStorageKey(projectKey('d-1', PROJECT_A))),
-    ).toBeNull()
-    expect(window.sessionStorage.getItem(MIGRATION_MARKER_KEY)).toBeNull()
-    expect(window.sessionStorage.getItem(V1_TABS_KEY)).not.toBeNull()
   })
 })
 

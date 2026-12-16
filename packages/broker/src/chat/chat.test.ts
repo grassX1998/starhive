@@ -4,7 +4,6 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { chatEventSchemaV2 } from '@starhive/protocol'
 import type {
   ChatApprovalDecision,
   ChatEngine,

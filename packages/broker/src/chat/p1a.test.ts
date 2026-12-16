@@ -485,62 +485,6 @@ describe('P1a 兼容底座', () => {
     expect(replay[replay.length - 1]?.seq).toBe(subscription.replayTo)
   })
 
-  it('旧版活 host（回复不带 events）：无快照时 manager 读日志补尾部，有快照时改标到 replayTo', async () => {
-    const root = await newRoot()
-    const frames: Frame[] = []
-    const manager = makeManager(root, new NoopLauncher(), frames)
-    await manager.start()
-    await writeChatMeta(root, baseMeta({ cwd: root, baseSeq: 2 }))
-    await appendChatEvents(root, CHAT_ID, [message('three', 3), message('four', 4)])
-    await startServerWithoutHost(manager, CHAT_ID)
-    const socket = await connectFakeHost(root, CHAT_ID, {
-      t: 'hello',
-      hostProto: 1,
-      chatId: CHAT_ID,
-      engine: 'claude',
-      lastSeq: 4,
-    })
-    // 扮演升级前的 host：fromSeq < baseSeq 时回「当前状态」快照却标旧 baseSeq，否则只回屏障。
-    onHostLines(socket, value => {
-      if (value.t !== 'op' || value.op !== 'snapshot') return
-      void (async () => {
-        const current = (await readChatMeta(root, CHAT_ID)) as ChatMeta
-        const loaded = await loadChatState(root, current)
-        const fromSeq = (value.body as { fromSeq: number }).fromSeq
-        const body: Record<string, unknown> = {
-          summary: buildChatSummary(current, loaded.state, { hostAlive: true }),
-          replayTo: 4,
-        }
-        if (fromSeq < current.baseSeq) {
-          body.snapshot = buildChatSnapshot(current, loaded.state, { baseSeq: current.baseSeq })
-        }
-        socket.write(`${JSON.stringify({ t: 'res', id: value.id, ok: true, body })}\n`)
-      })()
-    })
-
-    await manager.dispatch('chat.subscribe', { chatId: CHAT_ID, fromSeq: 2, subscriptionId: 'legacy-tail' })
-    await waitFor(
-      () => frames.filter(frame => frame.subscriptionId === 'legacy-tail').length >= 2,
-      5_000,
-      'legacy tail frames',
-    )
-    expect(
-      frames.filter(frame => frame.subscriptionId === 'legacy-tail').map(frame => frame.seq).sort(),
-    ).toEqual([3, 4])
-
-    await manager.dispatch('chat.subscribe', { chatId: CHAT_ID, fromSeq: 0, subscriptionId: 'legacy-snap' })
-    await waitFor(
-      () => frames.some(frame => frame.subscriptionId === 'legacy-snap'),
-      5_000,
-      'legacy snapshot frame',
-    )
-    await delay(50)
-    const snap = frames.filter(frame => frame.subscriptionId === 'legacy-snap')
-    expect(snap).toHaveLength(1)
-    expect(snap[0]?.seq).toBe(4)
-    expect(snap[0]?.event).toMatchObject({ type: 'snapshot', baseSeq: 4 })
-  })
-
   it('订阅回放（离线）：collect 与发送之间压缩日志，仍按当次快照+尾部回放到 replayTo', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] })
     const root = await newRoot()

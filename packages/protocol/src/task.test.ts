@@ -11,7 +11,6 @@ import {
   parseUiResponse,
   type BrokerEvtOp,
   type BrokerReqOp,
-  type ChatSummary,
   type UiEvtOp,
   type UiReqOp,
 } from './index.js'
@@ -296,29 +295,7 @@ describe.each(taskReqCases)('tasks.v1 req $op', testCase => {
   })
 })
 
-describe('tasks.v1 legacy projections and fixture compatibility', () => {
-  const taskSummary: ChatSummary = {
-    chatId: 'a1b2c3d4e5f6',
-    engine: 'claude',
-    cwd: '/tmp/wt/repo/feat-task',
-    mode: 'bypassPermissions',
-    turnState: 'idle',
-    pendingApprovals: 0,
-    archived: false,
-    kind: 'task',
-    projectPath: '/home/user/repo',
-    worktree: {
-      path: '/tmp/wt/repo/feat-task',
-      branch: 'feat/task',
-      baseBranch: 'main',
-      managed: true,
-    },
-    archiveReason: 'merged',
-    createdAt,
-    updatedAt: createdAt,
-    lastSeq: 2,
-  }
-
+describe('tasks.v1 mergeCheck compatibility', () => {
   it('accepts git.mergeCheck response without optional hasCommits field', () => {
     const legacyMergeCheck = {
       isAncestor: true,

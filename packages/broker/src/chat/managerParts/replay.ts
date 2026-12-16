@@ -149,20 +149,6 @@ export function eventsFromLog(
   return frames
 }
 
-async function normalizeLegacyHostSnapshot(
-  root: string,
-  meta: ChatMeta,
-  fromSeq: number,
-  result: ChatSnapshotResult,
-): Promise<ChatSnapshotResult> {
-  if (result.events !== undefined) return result
-  if (result.snapshot !== undefined) {
-    return { ...result, snapshot: { ...result.snapshot, baseSeq: result.replayTo } }
-  }
-  const loaded = await loadChatState(root, meta)
-  return { ...result, events: eventsFromLog(loaded.log, fromSeq, result.replayTo) }
-}
-
 /**
  * 捕获回放数据与屏障。返回的快照/尾部事件在订阅回执前已经确定；
  * scheduleReplay 只按序发送，不再读盘——host 在这之后压缩也不会造成缺帧。
@@ -185,7 +171,6 @@ export async function collectSnapshot(
     try {
       const input: ChatSnapshotInput = { fromSeq }
       const result = (await deps.requestHost(runtime, 'snapshot', input)) as ChatSnapshotResult
-      const normalized = await normalizeLegacyHostSnapshot(deps.root, meta, fromSeq, result)
       const brokerSummaryPatch: Partial<ChatSummary> = {
         ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
         ...(meta.archiveReason !== undefined ? { archiveReason: meta.archiveReason } : {}),
@@ -198,15 +183,15 @@ export async function collectSnapshot(
         ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       }
       if (Object.keys(brokerSummaryPatch).length > 0) {
-        normalized.summary = { ...normalized.summary, ...brokerSummaryPatch }
+        result.summary = { ...result.summary, ...brokerSummaryPatch }
       }
       if (meta.kind === 'task') {
         const remoteStatus = await readTaskRemoteStatus(deps.root, meta.chatId)
         if (remoteStatus !== null) {
-          normalized.summary = { ...normalized.summary, remoteStatus }
+          result.summary = { ...result.summary, remoteStatus }
         }
       }
-      return normalized
+      return result
     } catch (error) {
       deps.logger.warn(`host snapshot failed, falling back to log: ${(error as Error).message}`)
     }

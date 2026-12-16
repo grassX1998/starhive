@@ -309,15 +309,10 @@ export function deriveFallbackTitle(messages: readonly ChatMessage[]): string | 
 }
 
 export function resolveSummaryTitle(
-  meta: Pick<ChatMeta, 'title' | 'kind' | 'worktree'>,
+  meta: Pick<ChatMeta, 'title'>,
   fallbackTitle: string | undefined,
 ): string | undefined {
-  const isLegacyBranchTitle =
-    meta.kind === 'task' &&
-    meta.worktree !== undefined &&
-    meta.title === meta.worktree.branch
-  if (meta.title !== undefined && !isLegacyBranchTitle) return meta.title
-  return fallbackTitle ?? meta.title
+  return meta.title ?? fallbackTitle
 }
 
 export function buildChatSummary(

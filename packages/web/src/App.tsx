@@ -40,7 +40,7 @@ import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
 import { useHostAgentInbox } from './hooks/useHostAgentInbox'
 import { useProjectChatActions } from './hooks/useProjectChatActions'
-import { useWorkspaceBootstrap } from './hooks/useV1Migration'
+import { useWorkspaceBootstrap } from './hooks/useWorkspaceBootstrap'
 import { useViewportMode } from './hooks/useViewportMode'
 import {
   collectPendingHostAttention,
@@ -312,18 +312,14 @@ export function App(props: AppProps): ReactNode {
   const openProject = useCallback((key: string): void => { chatActions.dismissTaskDraft(key); activateProject(key) }, [activateProject, chatActions])
   const botShell = useBotShellController({ api, auth: state.auth, connection, connectionOpen: state.connection === 'open', active: ws.active, projects: ws.projects, wsDispatch, openProjectChat: chatActions.openProjectChat, openProject, addProject: ops.addProject, onToast: showToast })
   useWorkspaceBootstrap({
-    api,
     auth: state.auth,
     devices: ws.devices,
     bots: botShell.bots,
     botsLoaded: botShell.loaded,
     ws,
     wsRef,
-    connectionRef,
-    connGenRef,
     wsDispatch,
     applyActive,
-    loadProjects,
   })
   const pendingHostAttention = useMemo(
     () =>

@@ -388,11 +388,7 @@ export class HostAdapterEventHandler {
   private async handleAdapterTitle(title: string): Promise<void> {
     const meta = this.ctx.getMeta()
     if (meta === null) return
-    const isLegacyBranchTitle =
-      meta.kind === 'task' &&
-      meta.worktree !== undefined &&
-      meta.title === meta.worktree.branch
-    if (meta.title !== undefined && !isLegacyBranchTitle) return
+    if (meta.title !== undefined) return
     const trimmed = title.trim().slice(0, 200)
     if (trimmed.length === 0) return
     meta.title = trimmed

@@ -21,7 +21,7 @@ const BASE_META: ChatMeta = {
 }
 
 describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () => {
-  it('主 turn 空闲但存在运行中的子 Agent 与后台命令时准确区分计数，且 v2 投影剥离新字段', () => {
+  it('主 turn 空闲但存在运行中的子 Agent 与后台命令时准确区分计数', () => {
     const state = reconstructChat(BASE_META, [])
     applyChatStateEvent(state, {
       type: 'turn_state',
@@ -94,7 +94,7 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
     expect(finished.runningBgTasks).toBeUndefined()
   })
 
-  it('runningTools 合并保留静态字段、支持快照持久化与 excludeToolIds 过滤，v2 投影剥离并排除控制类工具', () => {
+  it('runningTools 合并保留静态字段、支持快照持久化与 excludeToolIds 过滤并排除控制类工具', () => {
     const snapMeta: ChatMeta = { ...BASE_META, chatId: 'a1b2c3d4e5f6' }
     const state = reconstructChat(snapMeta, [])
     applyChatStateEvent(state, {
