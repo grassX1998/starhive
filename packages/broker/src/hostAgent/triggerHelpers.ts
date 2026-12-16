@@ -2,6 +2,7 @@ import {
   DEFAULT_TASK_TRIGGER_GRACE_SECONDS,
   MIN_TASK_TRIGGER_DELAY_SECONDS,
   taskTriggerConditionSchema,
+  taskTriggerTargetKey,
   type TaskTriggerAction,
   type TaskTriggerBaseline,
   type TaskTriggerCategory,
@@ -38,9 +39,25 @@ export interface TaskTriggerWakeEvent {
   deviceId?: string
 }
 
+export interface TaskTriggerDirectActionMeta {
+  readonly triggerId: string
+  readonly triggerName: string
+  readonly createdOrigin: 'user' | 'event'
+  readonly snapshots: readonly TaskTriggerSourceSnapshot[]
+  readonly nodeVersionPrefix?: string
+}
+
 export interface TaskTriggerDirectActionResult {
   affectedChatId?: string
   summary: string
+  /** 可重试错误（如 CHAT_BUSY）返回退避秒数，由引擎转入 delayed 重试。 */
+  retryAfterSeconds?: number
+  /** 直接动作成功后的轻量 Bot 汇报（如 promote_task 自动晋升完成）。 */
+  notifyBot?: {
+    summary: string
+    instruction: string
+    severity?: 'low' | 'medium' | 'high'
+  }
 }
 
 export interface TaskTriggerEngineDeps {
@@ -49,6 +66,7 @@ export interface TaskTriggerEngineDeps {
   executeDirectAction: (
     action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
     renderedText: string,
+    meta?: TaskTriggerDirectActionMeta,
   ) => Promise<TaskTriggerDirectActionResult>
   publishWakeEvent: (ev: TaskTriggerWakeEvent) => void
   /** 可选：触发器创建/更新/状态流转/触发/取消/过期后通知最新列表。 */
@@ -447,6 +465,158 @@ export function renderDirectActionText(
   return nodeVersionPrefix !== undefined && nodeVersionPrefix.length > 0
     ? `${nodeVersionPrefix}\n\n${body}`
     : body
+}
+
+export function detectUpstreamPrClosedUnmerged(
+  events: readonly TaskTriggerEvent[],
+  detail: Record<string, unknown>,
+  baseline?: TaskTriggerBaseline,
+): string | null {
+  if (!events.includes('pr_merged')) return null
+  const onlyPrLifecycle = events.every(
+    ev => ev === 'pr_merged' || ev === 'ci_passed' || ev === 'ci_failed',
+  )
+  if (!onlyPrLifecycle) return null
+  if (detail.mergedLocally === true) return null
+  const remote = asRec(detail.remoteStatus)
+  const pr = asRec(remote?.pr)
+  const prState = asStr(pr?.state)
+  if (prState !== 'closed' || baseline?.prState === 'closed') return null
+  const prNum = asNum(pr?.number)
+  const title = asStr(detail.title)
+  const prTag = prNum !== undefined ? `PR #${prNum}` : '上游 PR'
+  const titleTag = title !== undefined ? `「${title}」` : ''
+  return `${titleTag}${prTag} 已关闭且未合并，pr_merged 条件已无法满足，提前终止触发器`
+}
+
+export function renderPromoteTaskTexts(
+  action: Extract<TaskTriggerAction, { kind: 'promote_task' }>,
+  snapshots: readonly TaskTriggerSourceSnapshot[],
+  nodeVersionPrefix?: string,
+): { handoffNotes?: string; message?: string } {
+  const prefix = nodeVersionPrefix !== undefined && nodeVersionPrefix.length > 0 ? `${nodeVersionPrefix}\n\n` : ''
+  let handoffNotes: string | undefined
+  let message: string | undefined
+  if (action.handoffNotes !== undefined) {
+    handoffNotes = `${prefix}${renderTriggerText(action.handoffNotes, snapshots, action.includeSourceContext)}`
+    if (action.message !== undefined) {
+      message = renderTriggerText(action.message, snapshots, false)
+    }
+  } else if (action.message !== undefined) {
+    message = `${prefix}${renderTriggerText(action.message, snapshots, action.includeSourceContext)}`
+  } else if (action.includeSourceContext && snapshots.length > 0) {
+    const block = formatSnapshotBlock(snapshots)
+    if (block.length > 0) handoffNotes = `${prefix}${block}`
+  }
+  return {
+    ...(handoffNotes !== undefined ? { handoffNotes } : {}),
+    ...(message !== undefined ? { message } : {}),
+  }
+}
+
+export function buildDirectActionFailureWakeEvent(
+  trigger: TaskTriggerRecord,
+  errMsg: string,
+  snapshots: readonly TaskTriggerSourceSnapshot[],
+): TaskTriggerWakeEvent {
+  const targetChatId =
+    'target' in trigger.then
+      ? trigger.then.target.chatId
+      : snapshots[0]?.chatId
+  const targetDeviceId =
+    'target' in trigger.then
+      ? trigger.then.target.deviceId
+      : snapshots[0]?.deviceId
+  const conciseErr = errMsg.slice(0, 400)
+  return {
+    triggerId: trigger.id,
+    triggerName: trigger.name,
+    summary: `触发器「${trigger.name}」执行 ${trigger.then.kind} 失败：${conciseErr}`,
+    instruction: `触发器「${trigger.name}」（动作 ${trigger.then.kind}${targetChatId ? `，目标 ${targetChatId}` : ''}）后台执行失败：${conciseErr}。请向用户说明失败原因并提出下一步处理建议。`,
+    severity: 'high',
+    chainId: trigger.chainId,
+    chainDepth: trigger.chainDepth,
+    ...(targetChatId !== undefined ? { chatId: targetChatId } : {}),
+    ...(targetDeviceId !== undefined ? { deviceId: targetDeviceId } : {}),
+  }
+}
+
+export function buildUpstreamPrClosedWakeEvent(
+  trigger: TaskTriggerRecord,
+  reason: string,
+  target: TaskTriggerTargetRef,
+): TaskTriggerWakeEvent {
+  return {
+    triggerId: trigger.id,
+    triggerName: trigger.name,
+    summary: `触发器「${trigger.name}」已提前终止：${reason}`,
+    instruction: `触发器「${trigger.name}」监听的上游任务 ${target.chatId} 的 PR 已关闭且未合并（${reason}），已自动取消该触发器，请告知用户并确认后续安排。`,
+    severity: 'medium',
+    chainId: trigger.chainId,
+    chainDepth: trigger.chainDepth,
+    chatId: target.chatId,
+    ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
+  }
+}
+
+export interface TaskDetailFetchResult {
+  detail: Record<string, unknown> | null
+  error?: string
+  notFound?: boolean
+}
+
+export async function normalizeTriggerCondition(
+  when: UpsertTaskTriggerInput['when'],
+  nowDate: Date,
+  deps: {
+    fetchTaskDetail: (target: TaskTriggerTargetRef) => Promise<TaskDetailFetchResult>
+    trackRemoteTarget?: (target: TaskTriggerTargetRef, detail: Record<string, unknown> | null) => void
+    getNodeVersion?: (nodeId?: string) => string | null
+  },
+): Promise<{ when: TaskTriggerCondition; baselineWarning?: string }> {
+  if (when.kind === 'timer') return { when: normalizeTimerCondition(when, nowDate) }
+  if (when.kind === 'node_version') {
+    const baseline = when.baselineVersion ?? deps.getNodeVersion?.(when.nodeId) ?? 'unknown'
+    return {
+      when: taskTriggerConditionSchema.parse({
+        kind: 'node_version',
+        ...(when.nodeId !== undefined ? { nodeId: when.nodeId } : {}),
+        baselineVersion: baseline,
+        ...(when.expectedMinVersion !== undefined ? { expectedMinVersion: when.expectedMinVersion } : {}),
+      }),
+    }
+  }
+  const nowIso = nowDate.toISOString()
+  if (when.kind === 'task_event') {
+    const res = await deps.fetchTaskDetail(when.target)
+    deps.trackRemoteTarget?.(when.target, res.detail)
+    const baseline = res.detail !== null ? extractBaselineFromDetail(res.detail, nowIso) : undefined
+    return {
+      when: taskTriggerConditionSchema.parse({
+        kind: 'task_event', target: when.target, on: when.on,
+        ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
+        ...(baseline !== undefined ? { baseline } : {}),
+      }),
+      ...(res.error !== undefined ? { baselineWarning: `暂未能拉取目标任务基线（${res.error}），已登记追踪并将继续后台轮询。` } : {}),
+    }
+  }
+  const baselines: Record<string, TaskTriggerBaseline> = {}
+  const errors: string[] = []
+  for (const target of when.targets) {
+    const res = await deps.fetchTaskDetail(target)
+    deps.trackRemoteTarget?.(target, res.detail)
+    if (res.detail !== null) baselines[taskTriggerTargetKey(target)] = extractBaselineFromDetail(res.detail, nowIso)
+    else if (res.error !== undefined) errors.push(`${target.chatId}: ${res.error}`)
+  }
+  return {
+    when: taskTriggerConditionSchema.parse({
+      kind: 'task_barrier', targets: when.targets, on: when.on, mode: when.mode ?? 'all',
+      ...(when.afterDelaySeconds !== undefined ? { afterDelaySeconds: when.afterDelaySeconds } : {}),
+      ...(Object.keys(baselines).length > 0 ? { baselines } : {}),
+      satisfied: {},
+    }),
+    ...(errors.length > 0 ? { baselineWarning: `部分目标任务基线暂未就绪（${errors.join('；')}），将继续后台轮询。` } : {}),
+  }
 }
 
 export function buildExpiredSendText(

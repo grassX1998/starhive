@@ -163,6 +163,72 @@ async function main() {
       createdOrigin: 'user',
     },
     {
+      id: 'trg_e2e_promote_pending',
+      name: '上游 PR 合入后自动晋升下游',
+      status: 'pending',
+      when: { kind: 'task_event', target: { chatId: 'task-ui-1' }, on: ['pr_merged'] },
+      then: {
+        kind: 'promote_task',
+        target: { chatId: 'task-plan-3' },
+        baseRef: 'origin/master',
+        fetchRemote: true,
+        handoffNotes: '上游协议 PR 已合入，按 1A/2A/3A 落地',
+        message: '请拉取最新 master 并开始执行',
+        includeSourceContext: true,
+      },
+      createdAt: ISO_NOW,
+      updatedAt: ISO_NOW,
+      expiresAt: ISO_EXPIRES,
+      onExpire: 'wake_bot',
+      category: 'host',
+      chainId: 'chn_e2e_p1',
+      chainDepth: 0,
+      createdOrigin: 'user',
+    },
+    {
+      id: 'trg_e2e_promote_fired',
+      name: '已完成自动晋升并开工',
+      status: 'fired',
+      when: { kind: 'task_event', target: { chatId: 'task-ui-1' }, on: ['pr_merged'] },
+      then: {
+        kind: 'promote_task',
+        target: { chatId: 'task-plan-3' },
+        baseRef: 'origin/master',
+        fetchRemote: true,
+        message: '开始集成验证',
+        includeSourceContext: true,
+      },
+      createdAt: ISO_NOW,
+      updatedAt: ISO_NOW,
+      firedAt: ISO_NOW,
+      onExpire: 'wake_bot',
+      category: 'host',
+      chainId: 'chn_e2e_p2',
+      chainDepth: 0,
+      createdOrigin: 'user',
+    },
+    {
+      id: 'trg_e2e_promote_failed',
+      name: '脏工作区晋升阻断示例',
+      status: 'failed',
+      when: { kind: 'task_event', target: { chatId: 'task-ui-1' }, on: ['pr_merged'] },
+      then: {
+        kind: 'promote_task',
+        target: { chatId: 'task-plan-3' },
+        baseRef: 'origin/master',
+        fetchRemote: true,
+        includeSourceContext: true,
+      },
+      createdAt: ISO_NOW,
+      updatedAt: ISO_NOW,
+      lastError: '工作区晋升被阻断（dirty_workspace）：存在 2 个未提交改动',
+      onExpire: 'wake_bot',
+      category: 'host',
+      chainId: 'chn_e2e_p3',
+      chainDepth: 0,
+      createdOrigin: 'user',
+    },
+    {
       id: 'trg_e2e_sys',
       name: 'Subtask终态:跨项目只读子任务',
       status: 'pending',
@@ -186,6 +252,7 @@ async function main() {
   const triggerTaskMeta = {
     'task-ui-1': { title: '前端触发器挂载与验收', projectName: 'starhive', archived: false },
     'task-api-2': { title: '后端协议与推送路由', projectName: 'starhive', archived: true },
+    'task-plan-3': { title: '自动晋升 Worktree 落地', projectName: 'starhive', archived: false },
   }
 
   const triggerRecentRuns = [
@@ -198,6 +265,18 @@ async function main() {
       actionKind: 'wake_bot',
       summary: '已汇总构建与告警状态并推送至主对话',
       chainId: 'chn_e2e_3',
+      chainDepth: 0,
+    },
+    {
+      runId: 'run_e2e_p2',
+      triggerId: 'trg_e2e_promote_fired',
+      triggerName: '已完成自动晋升并开工',
+      outcome: 'fired',
+      at: ISO_NOW,
+      actionKind: 'promote_task',
+      summary: '已自动晋升任务 task-plan-3 至隔离工作区（分支 task/plan-3）并已下发开工指令',
+      affectedChatId: 'task-plan-3',
+      chainId: 'chn_e2e_p2',
       chainDepth: 0,
     },
   ]
@@ -262,6 +341,22 @@ async function main() {
             then: { kind: 'wake_bot', instruction: '检查发布流水线并推送通知', severity: 'high' },
           }),
           outputText: JSON.stringify({ ok: true, trigger: triggersState[0] }),
+        },
+        {
+          callId: 'call_trg_promote',
+          name: 'upsert_task_trigger',
+          inputJson: JSON.stringify({
+            name: '上游 PR 合入后自动晋升下游',
+            when: { kind: 'task_event', target: { chatId: 'task-ui-1' }, on: ['pr_merged'] },
+            then: {
+              kind: 'promote_task',
+              target: { chatId: 'task-plan-3' },
+              baseRef: 'origin/master',
+              fetchRemote: true,
+              message: '请拉取最新 master 并开始执行',
+            },
+          }),
+          outputText: JSON.stringify({ ok: true, trigger: triggersState[3] }),
         },
         {
           callId: 'call_trg_snapshot',
@@ -500,10 +595,16 @@ async function main() {
     assert((await inlineSnap.getAttribute('data-snapshot')) === 'true', '缺失触发器应回落为快照模式')
     assert((await inlineSnap.textContent())?.includes('快照'), '快照卡片应展示快照标识')
 
+    const inlinePromote = page.locator('[data-testid="host-agent-messages"] [data-testid="task-trigger-card-trg_e2e_promote_pending"]')
+    await inlinePromote.waitFor({ state: 'visible', timeout: 8000 })
+    assert((await inlinePromote.getAttribute('data-variant')) === 'inline', 'promote_task 内联卡片应为 inline 形态')
+    assert((await inlinePromote.textContent())?.includes('晋升工作区'), 'promote_task 内联卡片应展示「晋升工作区」')
+    assert((await inlinePromote.textContent())?.includes('自动晋升 Worktree 落地'), 'promote_task 内联卡片应展示目标任务标题')
+
     // 2. 验证 Bot tasks 页签紧凑触发器摘要条（展开 + 跳转至 flow 页签）
     const banner = page.getByTestId('bot-active-triggers-banner')
     await banner.waitFor({ state: 'visible', timeout: 8000 })
-    assert((await banner.textContent())?.includes('2 条生效中'), '紧凑摘要条应显示 2 条生效中')
+    assert((await banner.textContent())?.includes('3 条生效中'), '紧凑摘要条应显示 3 条生效中')
     await page.getByTestId('bot-active-triggers-toggle').click()
     await page.getByTestId('bot-active-triggers-expanded').waitFor({ state: 'visible' })
     await page.getByTestId('bot-active-triggers-manage').click()
@@ -542,7 +643,7 @@ async function main() {
       (await inlineLive.getAttribute('data-status')) === 'cancelled',
       '取消后对话流内联卡片应实时同步为已取消',
     )
-    // 切换至「全部」查看已取消卡片与已触发卡片 recentRun 摘要
+    // 切换至「全部」查看已取消卡片、已触发 promote_task 与失败 promote_task 三态
     await botTriggersCard.getByTestId('trigger-filter-all').click()
     await page.waitForFunction(
       () =>
@@ -551,6 +652,16 @@ async function main() {
           ?.getAttribute('data-status') === 'cancelled',
       { timeout: 5000 },
     )
+    const promotePending = botTriggersCard.getByTestId('task-trigger-card-trg_e2e_promote_pending')
+    await promotePending.getByTestId('trigger-expand-btn').click()
+    assert((await promotePending.getByTestId('trigger-details').textContent())?.includes('baseRef=origin/master'), 'promote_task 待触发卡片展开应展示 baseRef')
+    const promoteFired = botTriggersCard.getByTestId('task-trigger-card-trg_e2e_promote_fired')
+    assert((await promoteFired.getAttribute('data-status')) === 'fired', 'promote_task 已触发态应为 fired')
+    const promoteFailed = botTriggersCard.getByTestId('task-trigger-card-trg_e2e_promote_failed')
+    assert((await promoteFailed.getAttribute('data-status')) === 'failed', 'promote_task 失败态应为 failed')
+    await promoteFailed.getByTestId('trigger-expand-btn').click()
+    assert((await promoteFailed.getByTestId('trigger-error-box').textContent())?.includes('dirty_workspace'), 'promote_task 失败态展开应展示 dirty_workspace 错误')
+    await maybeShot(page, '02-bot-promote-all-light.png')
     const sysCheckbox = botTriggersCard.locator('[data-testid="trigger-system-toggle"] input[type="checkbox"]')
     await sysCheckbox.check()
     await botTriggersCard.getByTestId('task-trigger-card-trg_e2e_sys').waitFor({ state: 'visible', timeout: 5000 })

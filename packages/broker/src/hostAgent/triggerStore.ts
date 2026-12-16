@@ -31,7 +31,8 @@ export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string)
     (then.kind === 'send_to_task' ||
       then.kind === 'stop_task' ||
       then.kind === 'restart_task' ||
-      then.kind === 'archive_task') &&
+      then.kind === 'archive_task' ||
+      then.kind === 'promote_task') &&
     then.target.chatId === chatId
   ) {
     return true

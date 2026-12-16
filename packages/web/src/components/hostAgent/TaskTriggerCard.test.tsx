@@ -2,6 +2,7 @@ import type { TaskTriggerRecord, TaskTriggerStatus } from '@starhive/protocol'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { HostAgentDelegationCards } from './HostAgentToolCalls'
 import { TaskTriggerCard, type TaskTriggerCardSnapshot } from './TaskTriggerCard'
 import { TaskTriggerList } from './TaskTriggerList'
 
@@ -116,6 +117,112 @@ describe('TaskTriggerCard 与 TaskTriggerList', () => {
     )
     expect(screen.getByTestId('trigger-timer-countdown')).toHaveTextContent('15分钟后')
     expect(screen.getByTestId('trigger-then-capsule')).toHaveTextContent('发布后巡检')
+  })
+
+  it('渲染 promote_task 触发器卡片（待触发/已触发/失败三态、目标任务链接、摘要与 baseRef）及内联工具卡', () => {
+    const onOpenTask = vi.fn()
+    const taskTitles = {
+      'chat-up': '上游协议 PR',
+      'chat-plan': '下游自动晋升任务',
+    }
+    const pendingPromote = makeTrigger({
+      id: 'trg-promote-pending',
+      name: '上游合入后自动晋升',
+      status: 'pending',
+      when: { kind: 'task_event', target: { chatId: 'chat-up' }, on: ['pr_merged'] },
+      then: {
+        kind: 'promote_task',
+        target: { chatId: 'chat-plan' },
+        baseRef: 'origin/master',
+        fetchRemote: true,
+        handoffNotes: '上游已合入，按方案 1A/2A/3A 落地',
+        message: '请拉取最新 master 并开始实现',
+        includeSourceContext: true,
+      },
+    })
+
+    const { rerender } = render(
+      <TaskTriggerCard
+        trigger={pendingPromote}
+        taskTitles={taskTitles}
+        nowMs={NOW_MS}
+        onOpenTask={onOpenTask}
+      />,
+    )
+    expect(screen.getByTestId('trigger-then-capsule')).toHaveTextContent('晋升工作区')
+    expect(screen.getByTestId('trigger-then-capsule')).toHaveTextContent('下游自动晋升任务')
+    expect(screen.getByTestId('trigger-action-snippet')).toHaveTextContent('请拉取最新 master 并开始实现')
+    fireEvent.click(screen.getByTestId('trigger-task-link-chat-plan'))
+    expect(onOpenTask).toHaveBeenCalledWith('chat-plan', undefined)
+    fireEvent.click(screen.getByTestId('trigger-expand-btn'))
+    expect(screen.getByTestId('trigger-details')).toHaveTextContent('baseRef=origin/master')
+    expect(screen.getByTestId('trigger-details')).toHaveTextContent('上游已合入，按方案 1A/2A/3A 落地')
+
+    // 已触发态
+    rerender(
+      <TaskTriggerCard
+        trigger={{ ...pendingPromote, status: 'fired', firedAt: '2026-12-14T10:05:00.000Z' }}
+        recentRun={{
+          runId: 'run-p1',
+          triggerId: 'trg-promote-pending',
+          triggerName: pendingPromote.name,
+          outcome: 'fired',
+          at: '2026-12-14T10:05:00.000Z',
+          actionKind: 'promote_task',
+          summary: '已自动晋升任务 chat-plan 至隔离工作区（分支 task/plan）并已下发开工指令',
+          affectedChatId: 'chat-plan',
+          chainId: 'chain-1',
+          chainDepth: 0,
+        }}
+        taskTitles={taskTitles}
+        nowMs={NOW_MS}
+      />,
+    )
+    expect(screen.getByTestId('trigger-status-badge')).toHaveTextContent('已触发')
+    expect(screen.getByTestId('trigger-run-summary')).toHaveTextContent('已自动晋升任务 chat-plan')
+
+    // 失败态
+    rerender(
+      <TaskTriggerCard
+        trigger={{
+          ...pendingPromote,
+          status: 'failed',
+          lastError: '工作区晋升被阻断（dirty_workspace）：存在 2 个未提交改动',
+        }}
+        taskTitles={taskTitles}
+        nowMs={NOW_MS}
+      />,
+    )
+    expect(screen.getByTestId('trigger-status-badge')).toHaveTextContent('失败')
+    expect(screen.getByTestId('trigger-error-box')).toHaveTextContent('dirty_workspace')
+
+    // 内联工具卡解析 promote_task
+    rerender(
+      <HostAgentDelegationCards
+        tools={[
+          {
+            callId: 'call_promote_trg',
+            name: 'upsert_task_trigger',
+            status: 'succeeded',
+            inputJson: JSON.stringify({
+              name: pendingPromote.name,
+              when: pendingPromote.when,
+              then: pendingPromote.then,
+            }),
+            outputText: JSON.stringify({ ok: true, trigger: pendingPromote }),
+          },
+        ]}
+        triggerContext={{
+          triggers: [pendingPromote],
+          taskTitles,
+          onOpenTask,
+        }}
+      />,
+    )
+    const inlineCard = screen.getByTestId('task-trigger-card-trg-promote-pending')
+    expect(inlineCard).toHaveAttribute('data-variant', 'inline')
+    expect(inlineCard).toHaveTextContent('晋升工作区')
+    expect(inlineCard).toHaveTextContent('下游自动晋升任务')
   })
 
   it.each<[TaskTriggerStatus, string, boolean]>([
