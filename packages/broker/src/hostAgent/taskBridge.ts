@@ -215,6 +215,9 @@ export class HostTaskBridge {
         ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
         ...(meta.workspace?.mode !== undefined ? { workspaceMode: meta.workspace.mode } : {}),
+        ...(meta.workspace?.mode === 'inplace' && meta.workspace.inplaceBranchHealth !== undefined
+          ? { inplaceBranchHealth: meta.workspace.inplaceBranchHealth }
+          : {}),
         ...(effectiveVcsKind !== undefined ? { vcsKind: effectiveVcsKind } : {}),
         ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
         ...(effectiveAutoMergeLocal ? { autoMergeLocal: true } : {}),

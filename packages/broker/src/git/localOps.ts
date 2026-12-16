@@ -52,6 +52,14 @@ export interface GitDirectoryInspection {
   hasRemotes: boolean
   remotes: GitRemoteEntry[]
   defaultBranch?: string
+  /** 当前检出分支名（detached HEAD 或无提交时为 undefined）。 */
+  currentBranch?: string
+  /** 当前 HEAD 是否处于 detached 状态（仅 hasCommits 为 true 时探测）。 */
+  isDetached?: boolean
+  /** 当前 HEAD 落后本地/远端默认分支的提交数（仅轻量本地 rev-list --count，不做网络 fetch）。 */
+  behindDefaultBranch?: number
+  /** 工作区是否存在未提交改动。 */
+  dirty?: boolean
 }
 
 export interface GitInitProjectInput {
@@ -167,6 +175,50 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
         ? 'git-remote'
         : 'git-local'
 
+    let currentBranch: string | undefined
+    let isDetached: boolean | undefined
+    let behindDefaultBranch: number | undefined
+    let dirty: boolean | undefined
+
+    if (hasCommits) {
+      const preferredRemote = remotes.find(r => r.name === 'origin')?.name ?? remotes[0]?.name
+      const defaultBranch = info.defaultBranch
+      const [symRes, statusRes, behindRes] = await Promise.all([
+        deps.execGitWithStatus(repoRoot, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
+        deps.readStatus(repoRoot, 'normal').catch(() => null),
+        (async (): Promise<number | undefined> => {
+          if (defaultBranch === undefined || !isValidGitRefName(defaultBranch)) return undefined
+          const candidates: string[] = []
+          if (preferredRemote !== undefined && isValidGitRefName(preferredRemote)) {
+            candidates.push(`refs/remotes/${preferredRemote}/${defaultBranch}`)
+          }
+          candidates.push(`refs/heads/${defaultBranch}`)
+          for (const ref of candidates) {
+            const rev = await deps.execGitWithStatus(repoRoot, [
+              'rev-list',
+              '--count',
+              `HEAD..${ref}`,
+            ])
+            if (rev.exitCode === 0) {
+              const count = Number.parseInt(rev.stdout.toString('utf8').trim(), 10)
+              if (Number.isFinite(count) && count >= 0) return count
+            }
+          }
+          return undefined
+        })(),
+      ])
+
+      const rawBranch = symRes.exitCode === 0 ? symRes.stdout.toString('utf8').trim() : ''
+      if (rawBranch.length > 0) {
+        currentBranch = rawBranch
+        isDetached = false
+      } else {
+        isDetached = true
+      }
+      if (behindRes !== undefined) behindDefaultBranch = behindRes
+      if (statusRes !== null) dirty = statusRes.changes.length > 0
+    }
+
     return {
       projectPath,
       exists: true,
@@ -179,6 +231,10 @@ export function createGitLocalOps(deps: GitLocalOpsDeps) {
       hasRemotes,
       remotes,
       ...(info.defaultBranch !== undefined ? { defaultBranch: info.defaultBranch } : {}),
+      ...(currentBranch !== undefined ? { currentBranch } : {}),
+      ...(isDetached !== undefined ? { isDetached } : {}),
+      ...(behindDefaultBranch !== undefined ? { behindDefaultBranch } : {}),
+      ...(dirty !== undefined ? { dirty } : {}),
     }
   }
 

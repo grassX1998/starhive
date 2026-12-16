@@ -21,6 +21,7 @@ import {
   deliveryPillText,
   formatIntentSwitchToast,
   prPillText,
+  TaskInplaceBranchBadge,
   TaskIntentBadge,
 } from './TaskIntentControls'
 import { TaskPlanDualTrackControls } from './TaskPlanDualTrackControls'
@@ -186,6 +187,9 @@ export function TaskContextBar({
               {isNonGitTask ? (wsMode === 'copy' ? '副本隔离 Task' : '主目录 Task') : '主目录'}
             </span>
             {isNonGitTask ? <TaskIntentBadge intent={effectiveIntent} /> : null}
+            {isNonGitTask && wsMode === 'inplace' && !wsCleaned && ws?.inplaceBranchHealth !== undefined ? (
+              <TaskInplaceBranchBadge health={ws.inplaceBranchHealth} />
+            ) : null}
             {ws?.sharedInplace === true && !wsCleaned ? (
               <span className="task-ctx-badge warn" title="已跳过独占写锁，与主目录其他任务并行">
                 共享并行

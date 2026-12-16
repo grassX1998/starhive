@@ -559,4 +559,87 @@ describe('task.promoteWorkspace', () => {
       }),
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
   })
+
+  it('builds high-fidelity handoff with 4000-char multi-turn summary, top handoffNotes, log traceback, and branch drift warning', async () => {
+    const repo = await createTempGitRepo({ withRemote: true })
+    // Switch main dir to stale feature branch behind origin/main
+    gitSync(repo, ['checkout', '-b', 'feat/old-explore'])
+    gitSync(repo, ['checkout', 'main'])
+    await writeFile(join(repo, 'app.ts'), 'export const v = 2\n', 'utf8')
+    gitSync(repo, ['add', 'app.ts'])
+    gitSync(repo, ['commit', '-m', 'advance main'])
+    gitSync(repo, ['push', 'origin', 'main'])
+    gitSync(repo, ['remote', 'set-head', 'origin', 'main'])
+    gitSync(repo, ['checkout', 'feat/old-explore'])
+
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: {
+        taskIntent: 'explore',
+        workspace: {
+          mode: 'inplace',
+          rootPath: repo,
+          vcsKind: 'git-remote',
+          readonly: true,
+          inplaceBranchHealth: {
+            currentBranch: 'feat/old-explore',
+            defaultBranch: 'main',
+            isDetached: false,
+            behindDefaultBranch: 1,
+            dirty: false,
+            inspectedAt: '2026-12-15T00:00:00.000Z',
+          },
+        },
+      },
+    })
+
+    const longConclusion = `核心方案结论：${'A'.repeat(2200)} 结尾验证点`
+    await appendChatEvent(fx.root, fx.chatId, 1, {
+      type: 'message',
+      message: { id: 'm1', role: 'user', text: '第1轮：请调研认证模块', at: '2026-12-15T00:01:00.000Z' },
+    })
+    await appendChatEvent(fx.root, fx.chatId, 2, {
+      type: 'message',
+      message: { id: 'm2', role: 'assistant', text: '第1轮结论：认证入口在 auth.ts', at: '2026-12-15T00:02:00.000Z' },
+    })
+    await appendChatEvent(fx.root, fx.chatId, 3, {
+      type: 'message',
+      message: { id: 'm3', role: 'user', text: '第2轮：拍板走方案B并补单测', at: '2026-12-15T00:03:00.000Z' },
+    })
+    await appendChatEvent(fx.root, fx.chatId, 4, {
+      type: 'message',
+      message: { id: 'm4', role: 'assistant', text: longConclusion, at: '2026-12-15T00:04:00.000Z' },
+    })
+
+    const res = await handleTaskPromoteWorkspaceOp(fx.ctx, {
+      chatId: fx.chatId,
+      targetMode: 'worktree',
+      baseRef: 'main',
+      branch: 'task/fidelity',
+      handoffNotes: '已拍板：严格按方案B实现',
+    })
+    expect(res.promoted).toBe(true)
+
+    const sendCall = fx.hostCalls.find(c => c.op === 'send')
+    const sentText = (sendCall?.body as { input: { text: string } }).input.text
+
+    // 1. handoffNotes placed at top before workspace metadata & conversation summary
+    const notesIdx = sentText.indexOf('### 已拍板方案与约束')
+    const metaIdx = sentText.indexOf('- 新工作目录（cwd）')
+    const summaryIdx = sentText.indexOf('### 晋升前最近对话与结论摘要')
+    expect(notesIdx).toBeGreaterThan(-1)
+    expect(metaIdx).toBeGreaterThan(notesIdx)
+    expect(summaryIdx).toBeGreaterThan(metaIdx)
+
+    // 2. Branch drift warning & traceback path present
+    expect(sentText).toContain('⚠️ 分支基准警示')
+    expect(sentText).toContain('feat/old-explore')
+    expect(sentText).toContain('以当前 Worktree 实际代码为准')
+    expect(sentText).toContain(chatPaths(fx.root, fx.chatId).eventsPath)
+
+    // 3. Multi-turn context & >1500 char conclusion preserved without premature 1500-char truncation
+    expect(sentText).toContain('第1轮：请调研认证模块')
+    expect(sentText).toContain('第2轮：拍板走方案B并补单测')
+    expect(sentText).toContain('结尾验证点')
+  })
 })

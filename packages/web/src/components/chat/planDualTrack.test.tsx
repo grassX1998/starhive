@@ -755,4 +755,78 @@ describe('PR 4 · Plan Task dual-track controls, dirty modal, milestone & bidire
     expect(blockedChk.checked).toBe(false)
     expect(screen.getByTestId('mission-archive-keep-plan-hint')).toHaveTextContent('已归档 Mission 摘要')
   })
+
+  it('renders inplace branch drift warning badge with tooltip in TaskContextBar when drifted, and hides when healthy', () => {
+    const conn = {} as unknown as UiConnection
+    const driftedChat = makePlanChat({
+      chatId: 'expl00000099',
+      title: '旧分支调研',
+      taskIntent: 'explore',
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/workspace/starhive',
+        vcsKind: 'git-remote',
+        readonly: true,
+        inplaceBranchHealth: {
+          currentBranch: 'feat/legacy',
+          defaultBranch: 'master',
+          isDetached: false,
+          behindDefaultBranch: 3,
+          dirty: true,
+          inspectedAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+    })
+
+    render(
+      <TaskContextBar
+        connection={conn}
+        connectionOpen={true}
+        deviceOnline={true}
+        deviceId="dev-1"
+        chat={driftedChat}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    const warnBadge = screen.getByTestId('task-inplace-branch-warn')
+    expect(warnBadge).toHaveTextContent('主目录分支: feat/legacy · 落后 3')
+    expect(warnBadge.getAttribute('title')).toContain('默认分支为 master')
+    expect(warnBadge.getAttribute('title')).toContain('存在未提交改动')
+
+    cleanup()
+
+    const healthyChat = makePlanChat({
+      chatId: 'expl00000100',
+      title: '健康主目录调研',
+      taskIntent: 'explore',
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/workspace/starhive',
+        vcsKind: 'git-remote',
+        readonly: true,
+        inplaceBranchHealth: {
+          currentBranch: 'master',
+          defaultBranch: 'master',
+          isDetached: false,
+          behindDefaultBranch: 0,
+          dirty: false,
+          inspectedAt: '2026-12-15T00:00:00.000Z',
+        },
+      },
+    })
+
+    render(
+      <TaskContextBar
+        connection={conn}
+        connectionOpen={true}
+        deviceOnline={true}
+        deviceId="dev-1"
+        chat={healthyChat}
+        onRequestArchive={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByTestId('task-inplace-branch-warn')).toBeNull()
+  })
 })
