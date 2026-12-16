@@ -8,9 +8,11 @@ import {
   hasActivePrCiFailure,
   isTaskAutoMerging,
   matchesTaskFilter,
+  partitionHostTasks,
   primaryBadgeLabel,
   secondaryCiBadgeOf,
   secondaryConfirmationBadgeOf,
+  taskNeedsAttention,
   taskPrimaryStatus,
 } from './taskDigestStatus'
 
@@ -338,5 +340,135 @@ describe('taskDigestStatus', () => {
     expect(enrichedM1.blockedKind).toBe('approval')
     expect(enrichedM1.blockedSummary).toContain('阶段 2 实现')
     expect(primaryBadgeLabel(enrichedM1, taskPrimaryStatus(enrichedM1, false))).toBe('阶段待审批')
+  })
+
+  it('partitionHostTasks 严格按 5 组语义分区并准确展示 idle 主徽标', () => {
+    const cases: Array<{
+      task: HostAgentTaskDigest
+      conf?: boolean
+      group: 'attention' | 'running' | 'review' | 'idle' | 'completed'
+      badge: string
+      needsAttention: boolean
+    }> = [
+      {
+        task: makeTask({ chatId: 't-run-plan', turnState: 'running', taskIntent: 'plan' }),
+        group: 'running',
+        badge: '运行中',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-idle-wt', turnState: 'idle', branch: 'task/abc' }),
+        group: 'idle',
+        badge: '空闲',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-open-pr', turnState: 'idle', prNumber: 48, prState: 'open' }),
+        group: 'idle',
+        badge: 'PR 待合并',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-draft-pr', turnState: 'idle', prNumber: 49, prState: 'open', prDraft: true }),
+        group: 'idle',
+        badge: 'PR 草稿',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-open-pr-ci-fail', turnState: 'idle', prNumber: 50, prState: 'open', ciState: 'failed' }),
+        group: 'attention',
+        badge: 'PR 待合并',
+        needsAttention: true,
+      },
+      {
+        task: makeTask({ chatId: 't-closed-unmerged', turnState: 'idle', prNumber: 51, prState: 'closed', mergedLocally: false }),
+        group: 'attention',
+        badge: '空闲',
+        needsAttention: true,
+      },
+      {
+        task: makeTask({ chatId: 't-stalled', turnState: 'idle', taskIntent: 'ops', recycleStalled: true }),
+        group: 'attention',
+        badge: '空闲',
+        needsAttention: true,
+      },
+      {
+        task: makeTask({ chatId: 't-plan-idle', turnState: 'idle', taskIntent: 'plan' }),
+        group: 'review',
+        badge: '方案待拍板',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-explore-idle', turnState: 'idle', taskIntent: 'explore' }),
+        group: 'review',
+        badge: '调研完成',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-merged-pr', turnState: 'idle', prNumber: 52, prState: 'merged' }),
+        group: 'completed',
+        badge: '已合并',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-merged-local', turnState: 'idle', mergedLocally: true }),
+        group: 'completed',
+        badge: '已合并',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({
+          chatId: 't-mission-done',
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          missionProgress: {
+            phase: 'completed',
+            doneMilestones: 2,
+            totalMilestones: 2,
+            activeChildCount: 0,
+            autoAdvanceEnabled: true,
+          },
+        }),
+        group: 'completed',
+        badge: '已完成',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-ops-done', turnState: 'idle', taskIntent: 'ops' }),
+        group: 'completed',
+        badge: '空闲',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-auto-recycle', turnState: 'idle', autoRecycleAt: '2026-12-16T08:00:00.000Z' }),
+        group: 'completed',
+        badge: '空闲',
+        needsAttention: false,
+      },
+      {
+        task: makeTask({ chatId: 't-offline', turnState: 'offline', isRemote: true, deviceHostname: 'mac-mini' }),
+        group: 'idle',
+        badge: '离线',
+        needsAttention: false,
+      },
+    ]
+
+    const groups = partitionHostTasks(
+      cases.map(c => c.task),
+      chatId => cases.find(c => c.task.chatId === chatId)?.conf === true,
+    )
+    expect(groups.map(g => g.key)).toEqual(['attention', 'running', 'review', 'idle', 'completed'])
+
+    const actualGroupById = new Map<string, string>()
+    for (const g of groups) {
+      for (const t of g.tasks) actualGroupById.set(t.chatId, g.key)
+    }
+    for (const c of cases) {
+      const conf = c.conf === true
+      expect(actualGroupById.get(c.task.chatId), c.task.chatId).toBe(c.group)
+      const status = taskPrimaryStatus(c.task, conf)
+      expect(primaryBadgeLabel(c.task, status), c.task.chatId).toBe(c.badge)
+      expect(taskNeedsAttention(c.task, conf), c.task.chatId).toBe(c.needsAttention)
+    }
   })
 })

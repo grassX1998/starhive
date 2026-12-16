@@ -791,4 +791,90 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
     )
     expect(onInspectArchivedTask).not.toHaveBeenCalled()
   })
+
+  it('HostControlPanel 渲染 5 组严格分区与细化主徽标（开放 PR / 草稿 / 离线 / 空闲 / 终态）', () => {
+    render(
+      <HostControlPanel
+        tasks={[
+          {
+            chatId: 't-att-ci',
+            title: '开放 PR CI 失败',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            prNumber: 48,
+            prState: 'open',
+            ciState: 'failed',
+            updatedAt: '2026-12-16T05:00:00.000Z',
+          },
+          {
+            chatId: 't-run',
+            title: '运行中方案',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'running',
+            taskIntent: 'plan',
+            updatedAt: '2026-12-16T04:00:00.000Z',
+          },
+          {
+            chatId: 't-review',
+            title: '调研完成待看',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            taskIntent: 'explore',
+            updatedAt: '2026-12-16T03:00:00.000Z',
+          },
+          {
+            chatId: 't-idle-pr',
+            title: '开放 PR 待合并',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            prNumber: 49,
+            prState: 'open',
+            updatedAt: '2026-12-16T02:30:00.000Z',
+          },
+          {
+            chatId: 't-idle-offline',
+            title: '远端离线任务',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'offline',
+            isRemote: true,
+            deviceHostname: 'mac-mini',
+            updatedAt: '2026-12-16T02:00:00.000Z',
+          },
+          {
+            chatId: 't-done-merged',
+            title: '已合并终态任务',
+            engine: 'claude',
+            projectPath: '/repo/demo',
+            turnState: 'idle',
+            prNumber: 50,
+            prState: 'merged',
+            updatedAt: '2026-12-16T01:00:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        activeCanvasId=""
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onArchiveTask={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('host-task-group-head-attention').textContent).toContain('待处理 / 待确认')
+    expect(screen.getByTestId('host-task-group-head-running').textContent).toContain('运行中')
+    expect(screen.getByTestId('host-task-group-head-review').textContent).toContain('待拍板 / 调研完成')
+    expect(screen.getByTestId('host-task-group-head-idle').textContent).toContain('进行中 / 空闲')
+    expect(screen.getByTestId('host-task-group-head-completed').textContent).toContain('已完成未归档')
+
+    expect(screen.getByTestId('host-control-task-primary-t-run').textContent).toBe('运行中')
+    expect(screen.getByTestId('host-control-task-primary-t-idle-pr').textContent).toBe('PR 待合并')
+    expect(screen.getByTestId('host-control-task-primary-t-idle-offline').textContent).toBe('离线')
+    expect(screen.getByTestId('host-control-task-primary-t-done-merged').textContent).toBe('已合并')
+  })
 })

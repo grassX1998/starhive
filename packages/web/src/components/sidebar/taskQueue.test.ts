@@ -97,6 +97,7 @@ describe('selectSidebarTaskQueue', () => {
               ownerRepo: 'org/starhive',
               branch: 'task/t-ci-fail',
               baseBranch: 'main',
+              pr: { number: 12, title: 'Fix CI', url: 'https://github.com/org/starhive/pull/12', state: 'open', draft: false },
               mergedIntoBase: false,
               ci: { state: 'failed', total: 2, passed: 1, failed: 1, pending: 0, checks: [] },
               syncedAt: '2026-11-25T02:30:00Z',
@@ -113,17 +114,18 @@ describe('selectSidebarTaskQueue', () => {
       't-wait',
       't-ci-fail',
       't-merged',
-      't-done-new',
-      't-done-old',
       't-run-main',
       't-run-sub',
+      't-done-new',
+      't-done-old',
       't-offline',
     ])
     expect(result.attentionCount).toBe(2)
     expect(result.sections.map(sec => [sec.bucket, sec.items.length])).toEqual([
       ['attention', 2],
-      ['finished', 3],
+      ['finished', 1],
       ['running', 2],
+      ['idle', 2],
       ['offline', 1],
     ])
     // 跨设备同名项目标记 duplicateProject
@@ -396,6 +398,7 @@ describe('selectSidebarTaskQueue', () => {
               ownerRepo: 'org/starhive',
               branch: 'task/t-ci',
               baseBranch: 'main',
+              pr: { number: 15, title: 'CI PR', url: 'https://github.com/org/starhive/pull/15', state: 'open', draft: false },
               mergedIntoBase: false,
               ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
               syncedAt: '2026-11-27T02:00:00Z',
@@ -440,6 +443,7 @@ describe('selectSidebarTaskQueue', () => {
         ownerRepo: 'org/repo',
         branch: 'task/fix',
         baseBranch: 'master',
+        pr: { number: 21, title: 'Fix PR', url: 'https://github.com/org/repo/pull/21', state: 'open', draft: false },
         mergedIntoBase: false,
         ci: { state: 'failed', total: 2, passed: 1, failed: 1, pending: 0, checks: [] },
         delivery: {
@@ -470,6 +474,7 @@ describe('selectSidebarTaskQueue', () => {
         ownerRepo: 'org/repo',
         branch: 'task/exhausted',
         baseBranch: 'master',
+        pr: { number: 22, title: 'Exhausted PR', url: 'https://github.com/org/repo/pull/22', state: 'open', draft: false },
         mergedIntoBase: false,
         ci: { state: 'failed', total: 2, passed: 1, failed: 1, pending: 0, checks: [] },
         delivery: {
@@ -930,14 +935,109 @@ describe('selectSidebarTaskQueue', () => {
           makeChat({ chatId: 't-run', turnState: 'running', taskIntent: 'execute', updatedAt: '2026-12-15T10:03:00Z' }),
           makeChat({ chatId: 't-plan', turnState: 'idle', taskIntent: 'plan', recyclePolicy: 'manual', updatedAt: '2026-12-15T10:02:00Z' }),
           makeChat({ chatId: 't-explore', turnState: 'idle', taskIntent: 'explore', recyclePolicy: 'manual', updatedAt: '2026-12-15T10:01:00Z' }),
-          makeChat({ chatId: 't-exec-done', turnState: 'idle', taskIntent: 'execute', updatedAt: '2026-12-15T10:00:00Z' }),
+          makeChat({ chatId: 't-ops-done', turnState: 'idle', taskIntent: 'ops', updatedAt: '2026-12-15T10:00:30Z' }),
+          makeChat({ chatId: 't-exec-idle', turnState: 'idle', taskIntent: 'execute', updatedAt: '2026-12-15T10:00:00Z' }),
         ],
       },
     })
     expect(res.sections.map(s => [s.bucket, s.label, s.items.map(i => i.chat.chatId)])).toEqual([
       ['review', '待确认 / 方案待拍板', ['t-plan', 't-explore']],
-      ['finished', '已完成未归档', ['t-exec-done']],
+      ['finished', '已完成未归档', ['t-ops-done']],
       ['running', '运行中', ['t-run']],
+      ['idle', '进行中 / 空闲', ['t-exec-idle']],
+    ])
+  })
+
+  it('左侧栏与右侧面板语义对齐：无 PR 历史 CI 不误报，PR 关闭未合并与滞留入 attention，普通空闲/开放 PR 入 idle，终态可回收入 finished', () => {
+    const d1 = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
+    const k1 = projectKey('dev-1', '/repo/app')
+    const groups: DeviceGroups[] = [
+      {
+        device: d1,
+        groups: [{ key: k1, path: '/repo/app', project: makeProject('dev-1', '/repo/app'), sessions: [] }],
+        loose: [],
+        suggestions: [],
+      },
+    ]
+    const res = selectSidebarTaskQueue({
+      groups,
+      scope: 'tasks',
+      projectChats: {
+        [k1]: [
+          makeChat({
+            chatId: 't-nopr-ci',
+            updatedAt: '2026-12-16T10:05:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/app',
+              branch: 'task/nopr',
+              baseBranch: 'main',
+              mergedIntoBase: false,
+              ci: { state: 'failed', total: 1, passed: 0, failed: 1, pending: 0, checks: [] },
+              syncedAt: '2026-12-16T10:05:00Z',
+            },
+          }),
+          makeChat({
+            chatId: 't-open-pr',
+            updatedAt: '2026-12-16T10:04:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/app',
+              branch: 'task/open-pr',
+              baseBranch: 'main',
+              pr: { number: 48, title: 'Open PR', url: 'https://github.com/org/app/pull/48', state: 'open', draft: false },
+              mergedIntoBase: false,
+              ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+              syncedAt: '2026-12-16T10:04:00Z',
+            },
+          }),
+          makeChat({
+            chatId: 't-closed-unmerged',
+            updatedAt: '2026-12-16T10:03:00Z',
+            remoteStatus: {
+              provider: 'github',
+              host: 'github.com',
+              ownerRepo: 'org/app',
+              branch: 'task/closed',
+              baseBranch: 'main',
+              pr: { number: 49, title: 'Closed PR', url: 'https://github.com/org/app/pull/49', state: 'closed', draft: false },
+              mergedIntoBase: false,
+              ci: { state: 'none', total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
+              syncedAt: '2026-12-16T10:03:00Z',
+            },
+          }),
+          makeChat({
+            chatId: 't-stalled',
+            taskIntent: 'ops',
+            recycleStalled: true,
+            updatedAt: '2026-12-16T10:02:00Z',
+          }),
+          makeChat({
+            chatId: 't-auto-recycle',
+            autoRecycleAt: '2026-12-16T11:00:00Z',
+            updatedAt: '2026-12-16T10:01:00Z',
+          }),
+        ],
+      },
+    })
+    expect(res.sections.map(s => [s.bucket, s.items.map(i => [i.chat.chatId, i.attentionKind])])).toEqual([
+      [
+        'attention',
+        [
+          ['t-closed-unmerged', 'pr_closed_unmerged'],
+          ['t-stalled', 'recycle_stalled'],
+        ],
+      ],
+      ['finished', [['t-auto-recycle', undefined]]],
+      [
+        'idle',
+        [
+          ['t-nopr-ci', undefined],
+          ['t-open-pr', undefined],
+        ],
+      ],
     ])
   })
 

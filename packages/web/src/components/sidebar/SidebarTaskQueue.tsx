@@ -373,6 +373,10 @@ export function SidebarTaskQueue({
                 <span className="tq-pill wait">子任务待处理</span>
               ) : item.bucket === 'attention' && item.attentionKind === 'ci_failed' ? (
                 <span className="prj-task-pill failed">CI✕</span>
+              ) : item.bucket === 'attention' && item.attentionKind === 'pr_closed_unmerged' ? (
+                <span className="tq-pill wait">PR已关闭</span>
+              ) : item.bucket === 'attention' && item.attentionKind === 'recycle_stalled' ? (
+                <span className="tq-pill wait">滞留&gt;24h</span>
               ) : item.bucket === 'review' ? (
                 <span
                   className="tq-pill review"

@@ -32,8 +32,8 @@ export {
   type SidebarTab, type TaskQueueScope,
 } from './taskQueueStorage'
 
-export type TaskQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'offline'
-export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
+export type TaskQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'idle' | 'offline'
+export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed' | 'pr_closed_unmerged' | 'recycle_stalled'
 
 export interface TaskQueueItem {
   hotkeyId: string
@@ -179,19 +179,12 @@ export interface TaskQueueResult {
 }
 
 export const TASK_QUEUE_BUCKET_LABELS: Record<TaskQueueBucket, string> = {
-  attention: '待处理',
-  review: '待确认 / 方案待拍板',
-  finished: '已完成未归档',
-  running: '运行中',
-  offline: '离线',
+  attention: '待处理', review: '待确认 / 方案待拍板', finished: '已完成未归档',
+  running: '运行中', idle: '进行中 / 空闲', offline: '离线',
 }
 
 const BUCKET_RANK: Record<TaskQueueBucket, number> = {
-  attention: 0,
-  review: 1,
-  finished: 2,
-  running: 3,
-  offline: 4,
+  attention: 0, review: 1, finished: 2, running: 3, idle: 4, offline: 5,
 }
 
 export function hotkeyIdForChat(projectKey: string, chatId: string): string {
@@ -374,6 +367,15 @@ function isCompletedMissionTask(chat: ChatSummary): boolean {
   return chat.taskKind === 'orchestrator' && chat.missionProgress?.phase === 'completed'
 }
 
+function hasOpenPrCiFailure(chat: ChatSummary): boolean {
+  const pr = chat.remoteStatus?.pr
+  return pr !== undefined && pr.state === 'open' && chat.remoteStatus?.ci.state === 'failed'
+}
+
+function isPrClosedUnmerged(chat: ChatSummary): boolean {
+  return chat.remoteStatus?.pr?.state === 'closed' && chat.remoteStatus?.mergedIntoBase !== true
+}
+
 function classifyChat(
   chat: ChatSummary,
   offline: boolean,
@@ -389,14 +391,12 @@ function classifyChat(
 } {
   const merged = isMergedTask(chat)
   const completedMission = isCompletedMissionTask(chat)
-  if (offline) {
-    return { bucket: 'offline', subRank: 0, merged, completedMission, unread: false }
-  }
+  if (offline) return { bucket: 'offline', subRank: 0, merged, completedMission, unread: false }
   if (chat.pendingApprovals > 0) {
     return { bucket: 'attention', subRank: 0, attentionKind: 'waiting', merged, completedMission, unread: false }
   }
   const mp = chat.taskKind === 'orchestrator' ? chat.missionProgress : undefined
-  if (mp !== undefined && (mp.phase === 'paused' || (mp.failedStages ?? 0) > 0)) {
+  if (mp !== undefined && (mp.phase === 'paused' || mp.phase === 'waiting_decision' || (mp.failedStages ?? 0) > 0)) {
     return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged, completedMission, unread: false }
   }
   if (rollup !== undefined && rollup.attention > 0) {
@@ -406,39 +406,36 @@ function classifyChat(
     chat.turnState === 'running' ||
     (chat.runningSubagents ?? 0) > 0 ||
     (chat.runningBgTasks ?? 0) > 0 ||
-    (mp !== undefined &&
-      (mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0))
-  if (!activeRun && chat.remoteStatus?.ci.state === 'failed') {
-    return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged, completedMission, unread: false }
-  }
+    (mp !== undefined && (mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0))
   if (activeRun) {
-    return {
-      bucket: 'running',
-      subRank: chat.turnState === 'running' ? 0 : 1,
-      merged,
-      completedMission,
-      unread: false,
-    }
+    return { bucket: 'running', subRank: chat.turnState === 'running' ? 0 : 1, merged, completedMission, unread: false }
   }
   if (rollup !== undefined && rollup.running > 0) {
-    return {
-      bucket: 'running',
-      subRank: 2,
-      merged,
-      completedMission,
-      unread: false,
-    }
+    return { bucket: 'running', subRank: 2, merged, completedMission, unread: false }
+  }
+  if (hasOpenPrCiFailure(chat)) {
+    return { bucket: 'attention', subRank: 2, attentionKind: 'ci_failed', merged, completedMission, unread: false }
+  }
+  if (isPrClosedUnmerged(chat)) {
+    return { bucket: 'attention', subRank: 3, attentionKind: 'pr_closed_unmerged', merged, completedMission, unread: false }
+  }
+  if (chat.recycleStalled === true) {
+    return { bucket: 'attention', subRank: 4, attentionKind: 'recycle_stalled', merged, completedMission, unread: false }
   }
   const unread = unreadCandidate
-  const awaitingReview =
-    !merged && !completedMission && (chat.taskIntent === 'plan' || chat.taskIntent === 'explore')
-  return {
-    bucket: awaitingReview ? 'review' : 'finished',
-    subRank: completedMission ? 0 : merged && unread ? 1 : merged ? 2 : unread ? 3 : 4,
-    merged,
-    completedMission,
-    unread,
+  if (merged || completedMission || chat.taskIntent === 'ops' || chat.autoRecycleAt !== undefined) {
+    return {
+      bucket: 'finished',
+      subRank: completedMission ? 0 : merged && unread ? 1 : merged ? 2 : unread ? 3 : 4,
+      merged,
+      completedMission,
+      unread,
+    }
   }
+  if (chat.taskIntent === 'plan' || chat.taskIntent === 'explore') {
+    return { bucket: 'review', subRank: unread ? 0 : 1, merged, completedMission, unread }
+  }
+  return { bucket: 'idle', subRank: unread ? 0 : 1, merged, completedMission, unread }
 }
 
 /**
@@ -606,7 +603,7 @@ export function selectSidebarTaskQueue(options: {
   })
 
   const items = ranked.map(entry => entry.item)
-  const bucketOrder: readonly TaskQueueBucket[] = ['attention', 'review', 'finished', 'running', 'offline']
+  const bucketOrder: readonly TaskQueueBucket[] = ['attention', 'review', 'finished', 'running', 'idle', 'offline']
   const sections: TaskQueueSection[] = []
   for (const bucket of bucketOrder) {
     const bucketItems = items.filter(item => item.bucket === bucket)

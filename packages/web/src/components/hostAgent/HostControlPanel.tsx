@@ -20,7 +20,9 @@ import {
   countHostTasks,
   groupMissionTasks,
   hasActivePrCiFailure,
+  hasOpenPr,
   isAwaitingReviewTask,
+  isTaskCompletedForArchive,
   isTaskDeliveryActive,
   isTaskMerged,
   isTaskPrClosedUnmerged,
@@ -77,6 +79,11 @@ const normalizePath = (p: string): string => p.replace(/[\\/]+$/, '')
 
 function primaryPillClass(t: HostAgentTaskDigest, status: HostTaskPrimaryStatus): string {
   if (status === 'blocked') return `${styles.pill} ${t.blockedKind === 'approval' ? styles.pillErr : styles.pillWarn}`
+  if (status === 'idle') {
+    if (t.turnState === 'offline') return `${styles.pill} ${styles.pillOffline}`
+    if (hasOpenPr(t) && t.prDraft !== true) return `${styles.pill} ${styles.pillAutoMerge}`
+    return styles.pill ?? ''
+  }
   const map: Partial<Record<HostTaskPrimaryStatus, string | undefined>> = {
     running: styles.pillRun, subrunning: styles.pillSubRun, auto_merging: styles.pillAutoMerge, unconfirmed: styles.pillWarn, merged: styles.pillOk,
   }
@@ -84,10 +91,8 @@ function primaryPillClass(t: HostAgentTaskDigest, status: HostTaskPrimaryStatus)
 }
 
 const GROUP_DOT_CLASS: Record<HostTaskGroupKey, string | undefined> = {
-  attention: styles.taskGroupDotAttention,
-  running: styles.taskGroupDotRunning,
-  review: styles.taskGroupDotReview,
-  completed: styles.taskGroupDotCompleted,
+  attention: styles.taskGroupDotAttention, running: styles.taskGroupDotRunning,
+  review: styles.taskGroupDotReview, idle: styles.taskGroupDotIdle, completed: styles.taskGroupDotCompleted,
 }
 
 function secondaryCiPillClass(tone: SecondaryCiTone): string {
@@ -338,7 +343,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
                 const awaitingReview = isAwaitingReviewTask(task, hasPendingConf)
-                const canArchive = isTaskMerged(task) || prClosedUnmerged || recycleStalled || awaitingReview
+                const canArchive = isTaskCompletedForArchive(task, status) || prClosedUnmerged || recycleStalled || awaitingReview
+                const isRowUrgent = status === 'blocked' || status === 'unconfirmed' || hasPendingConf || prClosedUnmerged || recycleStalled
                 return (
                   <div key={task.chatId}>
                     <div
@@ -346,7 +352,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     tabIndex={0}
                     aria-pressed={selected}
                     data-testid={`host-control-task-${task.chatId}`}
-                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${status === 'blocked' || status === 'unconfirmed' || hasPendingConf ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''}`}
+                    className={`${styles.taskRow} ${styles.taskRowInteractive} ${isRowUrgent ? styles.taskRowUrgent : status === 'idle' && prCiFailed ? styles.taskRowErr : awaitingReview ? styles.taskRowReview : ''} ${selected ? styles.taskRowSel : ''}`}
                     onClick={() => props.onPreviewTask(task.chatId)}
                     onKeyDown={event => {
                       if (event.target !== event.currentTarget) return
@@ -454,13 +460,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     ) : null}
 
                     {(() => {
-                      interface TaskAction {
-                        id: string
-                        label: string
-                        btnClass: string
-                        disabled?: boolean
-                        run: () => void
-                      }
+                      interface TaskAction { id: string; label: string; btnClass: string; disabled?: boolean; run: () => void }
                       const enterTask = (): void => callTaskTarget(props.onEnterTask, task)
                       const archiveTask = (): void => callTaskTarget(props.onArchiveTask, task)
                       const quickReply = (): void => {
@@ -515,10 +515,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                               title={missionExpanded ? '收起阶段子任务' : '展开阶段子任务'}
                               onClick={event => {
                                 event.stopPropagation()
-                                setExpandedMissions(prev => ({
-                                  ...prev,
-                                  [task.chatId]: !missionExpanded,
-                                }))
+                                setExpandedMissions(prev => ({ ...prev, [task.chatId]: !missionExpanded }))
                               }}
                             >
                               {missionExpanded ? '▾' : '▸'} {missionChildren.length} 阶段
