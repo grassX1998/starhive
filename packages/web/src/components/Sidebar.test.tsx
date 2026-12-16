@@ -789,8 +789,9 @@ describe('Sidebar：Scenario | Host 导航', () => {
       />,
     )
 
-    // 低危 plan_approval 不计入红点角标（仅计 1 条高危）
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    // 选项 A：标题计数与下方展示条目数（2）一致，且高优项驱动 warn 高亮与自动展开
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('2')
+    expect(screen.getByTestId('attention-inbox-count').className).toContain('warn')
     const highCard = screen.getByTestId('attention-item-plan-plan-high')
     expect(within(highCard).queryByRole('button')).toBeNull()
     fireEvent.click(highCard)
@@ -864,11 +865,13 @@ describe('Sidebar：Scenario | Host 导航', () => {
       />,
     )
 
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
+    // 选项 A：标题展示全量条目数（1），但 badgeCount === 0 保持 muted 与静默折叠
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    expect(screen.getByTestId('attention-inbox-count').className).toContain('muted')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByTestId('attention-inbox-resizer')).toBeNull()
 
-    // 新增需要角标的待处理项 -> 自动展开
+    // 新增需要角标的待处理项 -> 自动展开，标题显示 2 张卡
     rerender(
       <Sidebar
         {...makeProps(dev, {
@@ -876,10 +879,11 @@ describe('Sidebar：Scenario | Host 导航', () => {
         })}
       />,
     )
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('2')
+    expect(screen.getByTestId('attention-inbox-count').className).toContain('warn')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'true')
 
-    // 审批清零只剩低危提案 -> 自动折叠
+    // 审批清零只剩低危提案 -> 自动折叠，标题仍与列表长度一致（1）
     rerender(
       <Sidebar
         {...makeProps(dev, {
@@ -887,7 +891,8 @@ describe('Sidebar：Scenario | Host 导航', () => {
         })}
       />,
     )
-    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('0')
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('1')
+    expect(screen.getByTestId('attention-inbox-count').className).toContain('muted')
     expect(screen.getByTestId('attention-inbox-toggle')).toHaveAttribute('aria-expanded', 'false')
   })
 
@@ -953,5 +958,112 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'once')
     fireEvent.click(screen.getByTestId('attention-quick-reject-chat-approve-1'))
     expect(onQuickApproveChat).toHaveBeenCalledWith(chatItem.item, 'reject')
+  })
+
+  it('mission_attention 复合条目展示 Mission 徽标且绝不渲染假审批按钮，点击直达 boundMission', () => {
+    localStorage.clear()
+    const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha' })
+    const onActivateProjectChat = vi.fn()
+    const onQuickApproveChat = vi.fn()
+    const planChat = {
+      chatId: 'plan-comp-1',
+      engine: 'agy' as const,
+      cwd: '/repo/demo',
+      mode: 'default' as const,
+      kind: 'task' as const,
+      taskIntent: 'plan' as const,
+      managedMissionId: 'miss-comp-1',
+      title: '自动化发布方案',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:01:00.000Z',
+      lastSeq: 5,
+    }
+    const boundMission = {
+      chatId: 'miss-comp-1',
+      engine: 'agy' as const,
+      cwd: '/repo/demo',
+      mode: 'default' as const,
+      kind: 'task' as const,
+      taskKind: 'orchestrator' as const,
+      title: '自动化发布 Mission',
+      turnState: 'idle' as const,
+      pendingApprovals: 0,
+      missionProgress: {
+        phase: 'paused' as const,
+        doneMilestones: 0,
+        totalMilestones: 0,
+        activeChildCount: 0,
+        autoAdvanceEnabled: true,
+        doneStages: 1,
+        totalStages: 3,
+      },
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:02:00.000Z',
+      lastSeq: 8,
+    }
+    const missionAttentionItem: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:dev-1:/repo/demo\u0000plan-comp-1',
+      priority: 1,
+      updatedAtMs: Date.parse(planChat.updatedAt),
+      item: {
+        hotkeyId: 'chat:dev-1:/repo/demo\u0000plan-comp-1',
+        projectKey: 'dev-1:/repo/demo',
+        projectName: 'demo',
+        projectPath: '/repo/demo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: planChat,
+        boundMission,
+        bucket: 'attention',
+        attentionKind: 'mission_attention',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+    const staleWaitingNoPreview: UnifiedAttentionItem = {
+      kind: 'chat',
+      id: 'chat:dev-1:/repo/demo\u0000chat-stale-1',
+      priority: 0,
+      updatedAtMs: Date.parse(planChat.updatedAt),
+      item: {
+        hotkeyId: 'chat:dev-1:/repo/demo\u0000chat-stale-1',
+        projectKey: 'dev-1:/repo/demo',
+        projectName: 'demo',
+        projectPath: '/repo/demo',
+        duplicateProject: false,
+        device: dev,
+        offline: false,
+        chat: { ...planChat, chatId: 'chat-stale-1', pendingApprovals: 1, managedMissionId: undefined },
+        bucket: 'attention',
+        attentionKind: 'waiting',
+        merged: false,
+        unread: false,
+        promotedSession: false,
+      },
+    }
+
+    render(
+      <Sidebar
+        {...makeProps(dev, {
+          unifiedAttention: [missionAttentionItem, staleWaitingNoPreview],
+          chatApprovalPreviews: {},
+          onActivateProjectChat,
+          onQuickApproveChat,
+        })}
+      />,
+    )
+
+    expect(screen.getByTestId('attention-inbox-count')).toHaveTextContent('2')
+    expect(screen.getByTestId('sidebar-mission-badge-miss-comp-1')).toBeTruthy()
+    expect(screen.queryByTestId('attention-quick-approve-plan-comp-1')).toBeNull()
+    expect(screen.queryByTestId('attention-quick-approve-chat-stale-1')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('attention-item-chat-plan-comp-1'))
+    expect(onActivateProjectChat).toHaveBeenCalledWith('dev-1:/repo/demo', 'miss-comp-1')
   })
 })

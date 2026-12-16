@@ -9,7 +9,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ApiClient } from '../api/client'
 import type { InboxChatApprovalPreview } from '../components/sidebar/SidebarAttentionInbox'
-import type { InboxJoinRequestItem, TaskQueueItem } from '../components/sidebar/taskQueue'
+import {
+  resolveApprovalChatId,
+  type InboxJoinRequestItem,
+  type TaskQueueItem,
+} from '../components/sidebar/taskQueue'
 import type { ConnectionEvent } from '../conn/types'
 import type { UiConnection } from '../conn/UiConnection'
 import { humanError } from '../lib/errors'
@@ -312,7 +316,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
     async (item: TaskQueueItem, decision: 'once' | 'reject'): Promise<void> => {
       if (connection === null) return
       const deviceId = item.device.deviceId
-      const chatId = item.chat.chatId
+      const chatId = resolveApprovalChatId(item) ?? item.chat.chatId
       const key = chatApprovalKey(deviceId, chatId)
       const busyKey = `chat:${chatId}`
       markBusy(busyKey, true)
@@ -323,6 +327,7 @@ export function useHostAgentInbox(options: UseHostAgentInboxOptions): UseHostAge
           preview = fresh[key]
         }
         if (preview === undefined || preview.kind !== 'approval') {
+          onRefreshDeviceChats?.(deviceId)
           onOpenProjectChat?.(item.projectKey, chatId)
           onToast('请在该会话中查看并回复待处理请求')
           return

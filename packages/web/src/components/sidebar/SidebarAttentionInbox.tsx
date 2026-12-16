@@ -22,6 +22,7 @@ import {
   countBadgeAttentionItems,
   readAttentionInboxCollapsed,
   readAttentionInboxRatio,
+  resolveApprovalChatId,
   writeAttentionInboxCollapsed,
   writeAttentionInboxRatio,
   type UnifiedAttentionItem,
@@ -186,36 +187,60 @@ export function SidebarAttentionInbox({
       const projectLabel = item.duplicateProject
         ? `${item.projectName}@${item.device.hostname}`
         : item.projectName
+      const effectiveMissionProgress =
+        item.boundMission?.missionProgress ??
+        (item.chat.taskKind === 'orchestrator' ? item.chat.missionProgress : undefined)
       const missionBadge =
-        item.chat.taskKind === 'orchestrator' && item.chat.missionProgress !== undefined
-          ? formatMissionBadge(item.chat.missionProgress)
+        effectiveMissionProgress !== undefined
+          ? formatMissionBadge(effectiveMissionProgress)
           : null
+      const showMissionBadge = item.attentionKind !== 'waiting' && missionBadge !== null
       const pillText =
-        missionBadge !== null
-          ? missionBadge.label
-          : item.attentionKind === 'waiting'
-            ? '待审批'
-            : item.attentionKind === 'ci_failed'
-              ? 'CI✕'
-              : item.attentionKind === 'pr_closed_unmerged'
-                ? 'PR已关闭'
-                : item.attentionKind === 'recycle_stalled'
-                  ? '滞留>24h'
-                  : '子任务待处理'
+        item.attentionKind === 'waiting'
+          ? '待审批'
+          : showMissionBadge
+            ? missionBadge.label
+            : item.attentionKind === 'mission_attention'
+              ? 'Mission 待处理'
+              : item.attentionKind === 'ci_failed'
+                ? 'CI✕'
+                : item.attentionKind === 'pr_closed_unmerged'
+                  ? 'PR已关闭'
+                  : item.attentionKind === 'recycle_stalled'
+                    ? '滞留>24h'
+                    : '子任务待处理'
+      const approvalChatId =
+        item.attentionKind === 'waiting' ? resolveApprovalChatId(item) : undefined
+      const targetChatId =
+        item.attentionKind === 'mission_attention' && item.boundMission !== undefined
+          ? item.boundMission.chatId
+          : approvalChatId ?? item.chat.chatId
       const activate = (): void => {
         if (item.chat.lastSeq > 0) writeChatSeenSeq(item.chat.chatId, item.chat.lastSeq)
+        if (
+          item.boundMission !== undefined &&
+          targetChatId === item.boundMission.chatId &&
+          item.boundMission.lastSeq > 0
+        ) {
+          writeChatSeenSeq(item.boundMission.chatId, item.boundMission.lastSeq)
+        }
         if (onActivateProjectChat !== undefined) {
-          onActivateProjectChat(item.projectKey, item.chat.chatId)
+          onActivateProjectChat(item.projectKey, targetChatId)
         } else {
           onActivateProject(item.projectKey)
         }
       }
       const approvalPreview =
-        item.attentionKind === 'waiting'
-          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${item.chat.chatId}`]
+        approvalChatId !== undefined
+          ? chatApprovalPreviews?.[`${item.device.deviceId}\u0000${approvalChatId}`]
           : undefined
       const approvalSummary =
         approvalPreview !== undefined ? formatChatApprovalSummary(approvalPreview) : ''
+      const showQuickApprove =
+        canWrite &&
+        approvalChatId !== undefined &&
+        approvalPreview?.kind === 'approval' &&
+        onQuickApproveChat !== undefined
       return (
         <div
           key={entry.id}
@@ -236,8 +261,12 @@ export function SidebarAttentionInbox({
             <Icon name={item.chat.engine} className="ainbox-ico" />
             <span className="ainbox-title">{title}</span>
             <span
-              className={`ainbox-pill ${missionBadge?.tone === 'err' || item.attentionKind === 'ci_failed' ? 'err' : 'warn'}`}
-              data-testid={missionBadge !== null ? `sidebar-mission-badge-${item.chat.chatId}` : undefined}
+              className={`ainbox-pill ${(showMissionBadge && missionBadge.tone === 'err') || item.attentionKind === 'ci_failed' ? 'err' : 'warn'}`}
+              data-testid={
+                showMissionBadge
+                  ? `sidebar-mission-badge-${item.boundMission?.chatId ?? item.chat.chatId}`
+                  : undefined
+              }
             >
               {pillText}
             </span>
@@ -255,27 +284,29 @@ export function SidebarAttentionInbox({
             <span>{projectLabel}</span>
             {item.chat.worktree !== undefined ? <code>{item.chat.worktree.branch}</code> : null}
           </div>
-          {canWrite &&
-          missionBadge === null &&
-          item.attentionKind === 'waiting' &&
-          approvalPreview?.kind !== 'question' &&
-          onQuickApproveChat !== undefined ? (
-            <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
+          {showQuickApprove ? (
+            <div className="ainbox-acts">
               <button
                 type="button"
                 className="btn xs pri"
-                disabled={busyIds?.has(`chat:${item.chat.chatId}`) === true}
+                disabled={busyIds?.has(`chat:${approvalChatId}`) === true}
                 data-testid={`attention-quick-approve-${item.chat.chatId}`}
-                onClick={() => onQuickApproveChat(item, 'once')}
+                onClick={e => {
+                  e.stopPropagation()
+                  onQuickApproveChat(item, 'once')
+                }}
               >
                 允许本次
               </button>
               <button
                 type="button"
                 className="btn xs"
-                disabled={busyIds?.has(`chat:${item.chat.chatId}`) === true}
+                disabled={busyIds?.has(`chat:${approvalChatId}`) === true}
                 data-testid={`attention-quick-reject-${item.chat.chatId}`}
-                onClick={() => onQuickApproveChat(item, 'reject')}
+                onClick={e => {
+                  e.stopPropagation()
+                  onQuickApproveChat(item, 'reject')
+                }}
               >
                 拒绝
               </button>
@@ -395,12 +426,15 @@ export function SidebarAttentionInbox({
               ) : null}
             </div>
           ) : (
-            <div className="ainbox-acts" onClick={e => e.stopPropagation()}>
+            <div className="ainbox-acts">
               <button
                 type="button"
                 className="btn xs"
                 data-testid={`attention-expand-${entry.id}`}
-                onClick={() => toggleExpandEntry(entry.id)}
+                onClick={e => {
+                  e.stopPropagation()
+                  toggleExpandEntry(entry.id)
+                }}
               >
                 展开核对后决策
               </button>
@@ -522,7 +556,7 @@ export function SidebarAttentionInbox({
             className={`tq-badge ${badgeCount > 0 ? 'warn' : 'muted'}`}
             data-testid="attention-inbox-count"
           >
-            {badgeCount}
+            {items.length}
           </span>
         </button>
       </div>

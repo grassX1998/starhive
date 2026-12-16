@@ -166,6 +166,15 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
     }, [])
 
     const narrow = viewportWidth < 760
+    const prevActiveChatIdRef = useRef<string | null>(workspace.activeChatId)
+    useEffect(() => {
+      if (prevActiveChatIdRef.current !== workspace.activeChatId) {
+        prevActiveChatIdRef.current = workspace.activeChatId
+        if (narrow && workspace.activeChatId !== null) {
+          setMobile('chat')
+        }
+      }
+    }, [narrow, workspace.activeChatId])
     const autoTree = !narrow && mainWidth > 0 && mainWidth < 1100
     const autoChat = !narrow && mainWidth > 0 && mainWidth < 860
     const treeCollapsed = narrow ? false : layout.treeCollapsed || autoTree

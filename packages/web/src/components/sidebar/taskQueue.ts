@@ -18,6 +18,7 @@ import {
 import {
   classifyPlanMissionComposite,
   indexActivePlanMissionPairs,
+  resolveCompositeApprovalChatId,
 } from './planMissionComposite'
 import type { TaskQueueScope } from './taskQueueStorage'
 
@@ -33,7 +34,8 @@ export {
 } from './taskQueueStorage'
 
 export type TaskQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'idle' | 'offline'
-export type TaskAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed' | 'pr_closed_unmerged' | 'recycle_stalled'
+export type TaskAttentionKind = 'waiting' | 'mission_attention' | 'subtask_attention' | 'ci_failed' | 'pr_closed_unmerged' | 'recycle_stalled'
+export const resolveApprovalChatId = resolveCompositeApprovalChatId
 
 export interface TaskQueueItem {
   hotkeyId: string
@@ -231,9 +233,11 @@ export function selectUnifiedAttentionItems(options: {
       const priority =
         item.attentionKind === 'waiting'
           ? 0
-          : item.attentionKind === 'subtask_attention'
-            ? 3
-            : 4
+          : item.attentionKind === 'mission_attention'
+            ? 1
+            : item.attentionKind === 'subtask_attention'
+              ? 3
+              : 4
       entries.push({
         kind: 'chat',
         id: `chat:${item.projectKey}\u0000${item.chat.chatId}`,
@@ -245,12 +249,18 @@ export function selectUnifiedAttentionItems(options: {
         const botId = item.chat.orchestrator?.botId
         coveredChatCoords.add(coord)
         coveredChatIds.add(item.chat.chatId)
+        if (item.boundMission !== undefined && item.boundMission.pendingApprovals > 0) {
+          coveredChatCoords.add(`${item.device.deviceId}\u0000${item.boundMission.chatId}`)
+          coveredChatIds.add(item.boundMission.chatId)
+        }
+        const approvalWeight =
+          item.chat.pendingApprovals + (item.boundMission?.pendingApprovals ?? 0)
         waitingChats.push({
           coord,
           deviceId: item.device.deviceId,
           projectKey: item.projectKey,
           ...(botId !== undefined && botId.length > 0 ? { botId } : {}),
-          weight: Math.max(1, item.chat.pendingApprovals),
+          weight: Math.max(1, approvalWeight),
         })
       }
       continue
@@ -397,7 +407,7 @@ function classifyChat(
   }
   const mp = chat.taskKind === 'orchestrator' ? chat.missionProgress : undefined
   if (mp !== undefined && (mp.phase === 'paused' || mp.phase === 'waiting_decision' || (mp.failedStages ?? 0) > 0)) {
-    return { bucket: 'attention', subRank: 1, attentionKind: 'waiting', merged, completedMission, unread: false }
+    return { bucket: 'attention', subRank: 1, attentionKind: 'mission_attention', merged, completedMission, unread: false }
   }
   if (rollup !== undefined && rollup.attention > 0) {
     return { bucket: 'attention', subRank: 1, attentionKind: 'subtask_attention', merged, completedMission, unread: false }

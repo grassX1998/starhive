@@ -139,6 +139,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const [liveMissionData, setLiveMissionData] = useState<MissionGetResponse | null>(null)
     const lastDraftSeq = useRef(props.draftRequest?.seq ?? 0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
+    const syncedDualFaceChatIdRef = useRef<string | null>(null)
     const prefillSeq = useRef(0)
     const pendingActive = useRef<string | null>(null)
     const syncActiveRef = useRef<{ chatId: string; startedAtVersion: number } | null>(null)
@@ -201,12 +202,13 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     useEffect(() => {
       if (prevActiveChatId.current !== props.activeChatId) {
         prevActiveChatId.current = props.activeChatId
+        syncedDualFaceChatIdRef.current = null
         setDraftOpen(false)
         setLiveMissionData(null)
-        const nextIsMission =
-          active !== undefined &&
-          (active.taskKind === 'orchestrator' || active.missionProgress !== undefined)
-        setDualFace(nextIsMission ? 'mission' : 'plan')
+      }
+      if (props.activeChatId !== null && active?.chatId === props.activeChatId && syncedDualFaceChatIdRef.current !== props.activeChatId) {
+        syncedDualFaceChatIdRef.current = props.activeChatId
+        setDualFace(active.taskKind === 'orchestrator' || active.missionProgress !== undefined ? 'mission' : 'plan')
       }
     }, [props.activeChatId, active])
 

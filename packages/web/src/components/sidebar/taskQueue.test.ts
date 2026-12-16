@@ -1042,11 +1042,77 @@ describe('selectSidebarTaskQueue', () => {
   })
 
   it.each([
-    { phase: 'planning' as const, expectedBucket: 'attention' as const },
-    { phase: 'paused' as const, expectedBucket: 'attention' as const },
-    { phase: 'running' as const, expectedBucket: 'running' as const },
-    { phase: 'completed' as const, expectedBucket: 'finished' as const },
-  ])('方案 1 侧栏复合合并：Plan Task 与绑定 Mission ($phase) 合并为单一条目并归入 $expectedBucket', ({ phase, expectedBucket }) => {
+    { phase: 'planning' as const, planTurnState: 'running' as const, expectedBucket: 'running' as const, expectedKind: undefined },
+    { phase: 'planning' as const, planTurnState: 'idle' as const, expectedBucket: 'idle' as const, expectedKind: undefined },
+    { phase: 'paused' as const, planTurnState: 'idle' as const, expectedBucket: 'attention' as const, expectedKind: 'mission_attention' as const },
+    { phase: 'waiting_decision' as const, planTurnState: 'idle' as const, expectedBucket: 'attention' as const, expectedKind: 'mission_attention' as const },
+    { phase: 'running' as const, planTurnState: 'idle' as const, expectedBucket: 'running' as const, expectedKind: undefined },
+    { phase: 'completed' as const, planTurnState: 'idle' as const, expectedBucket: 'finished' as const, expectedKind: undefined },
+  ])(
+    '方案 1 侧栏复合合并：Plan Task($planTurnState) + Mission($phase) 归入 $expectedBucket ($expectedKind)',
+    ({ phase, planTurnState, expectedBucket, expectedKind }) => {
+      const d1 = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
+      const k1 = projectKey('dev-1', '/repo/app')
+      const groups: DeviceGroups[] = [
+        {
+          device: d1,
+          groups: [{ key: k1, path: '/repo/app', project: makeProject('dev-1', '/repo/app'), sessions: [] }],
+          loose: [],
+          suggestions: [],
+        },
+      ]
+      const planChat = makeChat({
+        chatId: 'plan-1',
+        title: '统一编排升级',
+        taskIntent: 'plan',
+        turnState: planTurnState,
+        managedMissionId: 'miss-1',
+        updatedAt: '2026-12-16T10:00:00Z',
+      })
+      const missionChat = makeChat({
+        chatId: 'miss-1',
+        title: 'Mission 4-Stage',
+        taskKind: 'orchestrator',
+        missionProgress: {
+          phase,
+          doneMilestones: 0,
+          totalMilestones: 0,
+          activeChildCount: 1,
+          autoAdvanceEnabled: true,
+          doneStages: phase === 'completed' ? 2 : 1,
+          totalStages: 2,
+          runningStages: phase === 'running' ? 1 : 0,
+        },
+        updatedAt: '2026-12-16T10:01:00Z',
+      })
+      const stageChild = makeChat({
+        chatId: 'stage-1',
+        title: 'S1 协议契约',
+        orchestrator: {
+          deviceId: 'dev-1',
+          hostId: 'mission:miss-1',
+          parentTaskId: 'miss-1',
+          parentTaskTitle: 'Mission 4-Stage',
+          milestoneId: 's1',
+          boundAt: '2026-12-16T10:02:00Z',
+        },
+        updatedAt: '2026-12-16T10:02:00Z',
+      })
+      const res = selectSidebarTaskQueue({
+        groups,
+        scope: 'tasks',
+        projectChats: { [k1]: [planChat, missionChat, stageChild] },
+      })
+      expect(res.items).toHaveLength(1)
+      expect(res.items[0]?.chat.chatId).toBe('plan-1')
+      expect(res.items[0]?.boundMission?.chatId).toBe('miss-1')
+      expect(res.items[0]?.bucket).toBe(expectedBucket)
+      expect(res.items[0]?.attentionKind).toBe(expectedKind)
+      expect(res.items[0]?.subtaskRollup?.items.map(s => s.targetChatId)).toEqual(['stage-1'])
+    },
+  )
+
+  it('mission_attention 不参与 Host 待拍板去重，仅真实 waiting 计入去重权重', () => {
     const d1 = makeDevice({ deviceId: 'dev-1', hostname: 'node-1', status: 'online' })
     const k1 = projectKey('dev-1', '/repo/app')
     const groups: DeviceGroups[] = [
@@ -1059,49 +1125,43 @@ describe('selectSidebarTaskQueue', () => {
     ]
     const planChat = makeChat({
       chatId: 'plan-1',
-      title: '统一编排升级',
       taskIntent: 'plan',
       managedMissionId: 'miss-1',
+      pendingApprovals: 0,
       updatedAt: '2026-12-16T10:00:00Z',
     })
-    const missionChat = makeChat({
+    const missionPaused = makeChat({
       chatId: 'miss-1',
-      title: 'Mission 4-Stage',
       taskKind: 'orchestrator',
+      pendingApprovals: 0,
       missionProgress: {
-        phase,
+        phase: 'paused',
         doneMilestones: 0,
         totalMilestones: 0,
-        activeChildCount: 1,
+        activeChildCount: 0,
         autoAdvanceEnabled: true,
-        doneStages: phase === 'completed' ? 2 : 1,
+        doneStages: 0,
         totalStages: 2,
-        runningStages: phase === 'running' ? 1 : 0,
       },
       updatedAt: '2026-12-16T10:01:00Z',
-    })
-    const stageChild = makeChat({
-      chatId: 'stage-1',
-      title: 'S1 协议契约',
-      orchestrator: {
-        deviceId: 'dev-1',
-        hostId: 'mission:miss-1',
-        parentTaskId: 'miss-1',
-        parentTaskTitle: 'Mission 4-Stage',
-        milestoneId: 's1',
-        boundAt: '2026-12-16T10:02:00Z',
-      },
-      updatedAt: '2026-12-16T10:02:00Z',
     })
     const res = selectSidebarTaskQueue({
       groups,
       scope: 'tasks',
-      projectChats: { [k1]: [planChat, missionChat, stageChild] },
+      projectChats: { [k1]: [planChat, missionPaused] },
+      pendingHostAttention: [
+        {
+          id: 'host:dev-1',
+          sourceKind: 'host',
+          targetId: 'dev-1',
+          label: 'node-1',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: Date.parse('2026-12-16T10:02:00Z'),
+        },
+      ],
     })
-    expect(res.items).toHaveLength(1)
-    expect(res.items[0]?.chat.chatId).toBe('plan-1')
-    expect(res.items[0]?.boundMission?.chatId).toBe('miss-1')
-    expect(res.items[0]?.bucket).toBe(expectedBucket)
-    expect(res.items[0]?.subtaskRollup?.items.map(s => s.targetChatId)).toEqual(['stage-1'])
+    const hostEntry = res.unifiedAttention.find(e => e.kind === 'host_attention')
+    expect(hostEntry?.kind === 'host_attention' ? hostEntry.attention.pendingDecisionsCount : 0).toBe(1)
   })
 })

@@ -158,4 +158,100 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
       expect(onToast).toHaveBeenCalledWith('已允许本次操作')
     })
   })
+
+  it('quickApproveChat 支持 boundMission 真实审批并在 preview 缺失时刷新设备会话并跳转', async () => {
+    const approveChat = vi.fn(async () => undefined)
+    const getBoard = vi.fn(async () => ({
+      board: {
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingTaskConfirmations: [],
+        updatedAt: '2026-04-01T00:00:00.000Z',
+      },
+    }))
+    const connection = {
+      subscribe: vi.fn(() => () => undefined),
+      approveChat,
+      hostAgent: { listProposals: vi.fn(async () => ({ proposals: [] })), get: getBoard },
+    } as unknown as UiConnection
+    const onRefreshDeviceChats = vi.fn()
+    const onOpenProjectChat = vi.fn()
+    const onToast = vi.fn()
+    const api = {
+      getWorkspaceStatus: vi.fn(async () => ({ canWrite: true, isRoot: true, pendingRequests: [] })),
+    } as unknown as ApiClient
+
+    function FallbackHarness() {
+      const inbox = useHostAgentInbox({
+        api,
+        auth: 'authed',
+        connection,
+        connectionOpen: true,
+        devices: [DEVICE],
+        hostAgentsByDevice: { 'dev-1': [SUMMARY] },
+        chatsByDevice: { 'dev-1': [] },
+        onRefreshDeviceChats,
+        onOpenProjectChat,
+        onToast,
+      })
+      return (
+        <button
+          type="button"
+          data-testid="approve-bound-mission"
+          onClick={() =>
+            void inbox.quickApproveChat(
+              {
+                hotkeyId: 'plan-1',
+                projectKey: 'dev-1\u0000/repo/demo',
+                projectName: 'demo',
+                projectPath: '/repo/demo',
+                duplicateProject: false,
+                device: DEVICE,
+                offline: false,
+                chat: {
+                  chatId: 'plan-1',
+                  engine: 'agy',
+                  cwd: '/repo/demo',
+                  mode: 'default',
+                  turnState: 'idle',
+                  pendingApprovals: 0,
+                  createdAt: '2026-04-01T00:00:00.000Z',
+                  updatedAt: '2026-04-01T00:00:00.000Z',
+                  lastSeq: 1,
+                },
+                boundMission: {
+                  chatId: 'miss-1',
+                  engine: 'agy',
+                  cwd: '/repo/demo',
+                  mode: 'default',
+                  taskKind: 'orchestrator',
+                  turnState: 'idle',
+                  pendingApprovals: 1,
+                  createdAt: '2026-04-01T00:00:00.000Z',
+                  updatedAt: '2026-04-01T00:00:00.000Z',
+                  lastSeq: 2,
+                },
+                bucket: 'attention',
+                attentionKind: 'waiting',
+                merged: false,
+                unread: false,
+                promotedSession: false,
+              },
+              'once',
+            )
+          }
+        >
+          触发
+        </button>
+      )
+    }
+
+    render(<FallbackHarness />)
+    fireEvent.click(screen.getByTestId('approve-bound-mission'))
+    await waitFor(() => {
+      expect(approveChat).not.toHaveBeenCalled()
+      expect(onRefreshDeviceChats).toHaveBeenCalledWith('dev-1')
+      expect(onOpenProjectChat).toHaveBeenCalledWith('dev-1\u0000/repo/demo', 'miss-1')
+    })
+  })
 })

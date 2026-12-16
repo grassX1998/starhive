@@ -173,7 +173,10 @@ export function useAppShellActions({
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === key) ||
         wsRef.current.workspaces[key] !== undefined
-      if (!known) return
+      if (!known) {
+        showToast('目标项目未注册或尚未同步，请稍后重试')
+        return
+      }
       let hydratedActiveChatId: string | null | undefined = wsRef.current.workspaces[key]?.activeChatId
       if (wsRef.current.workspaces[key] === undefined) {
         try {
@@ -192,7 +195,7 @@ export function useAppShellActions({
         patchProject(key, { activeChatId: null, layout: { chatCollapsed: false } })
       }
     },
-    [confirmLeaveAgentConfig, patchProject, wsDispatch, wsRef],
+    [confirmLeaveAgentConfig, patchProject, showToast, wsDispatch, wsRef],
   )
 
   const activateLoose = useCallback(
