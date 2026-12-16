@@ -65,7 +65,7 @@ function makeCronJob(overrides: Partial<CronJob> = {}): CronJob {
     name: '凌晨巡检',
     enabled: true,
     trigger: { kind: 'schedule', expr: '0 3 * * *' },
-    action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查并发竞态' },
+    action: { mode: 'plan', engine: 'claude', promptTemplate: '检查并发竞态' },
     guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     createdAt: '2026-12-02T00:00:00.000Z',
     updatedAt: '2026-12-02T00:00:00.000Z',
@@ -136,7 +136,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
   it('extracts structured proposals from scout fenced JSON and builds prompt with dismissed fingerprints', () => {
     const rawText = [
       '巡检完成，发现 1 个高危问题：',
-      '```json-proposals',
+      '```json-findings',
       JSON.stringify([
         {
           title: '修复空指针崩溃',
@@ -166,7 +166,8 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       memory: '严禁自动合并 PR',
       dismissed: [
         {
-          fingerprint: 'refactor:old',
+          fingerprint: 'refactor:old:general',
+          scopeKey: 'project:/workspace/app',
           title: '旧重构',
           reason: '暂不动',
           dismissedAt: '2026-12-01T00:00:00.000Z',
@@ -181,6 +182,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     // 超过 15 条 dismissed 时 Prompt 仅注入最近 15 条，全量去重由 ProposalStore 机械化兜底
     const manyDismissed = Array.from({ length: 20 }, (_, i) => ({
       fingerprint: `fp:${i + 1}`,
+      scopeKey: 'project:/workspace/app',
       title: `已驳回项 ${i + 1}`,
       dismissedAt: `2026-12-01T00:${String(i).padStart(2, '0')}:00.000Z`,
     }))
@@ -262,7 +264,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(createBody?.readonly).toBeUndefined()
     expect(createBody?.mode).toBe('bypassPermissions')
     expect(createBody?.cronScout).toBe(true)
-    expect(createBody?.cronActionMode).toBe('proposal')
+    expect(createBody?.cronActionMode).toBe('plan')
     expect(ops.some(item => item.op === 'chat.interrupt')).toBe(true)
     expect(ops.some(item => item.op === 'task.archive')).toBe(false)
   })
@@ -277,7 +279,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       job: makeCronJob({
         id: 'cron-prompt-sample',
         scope: { kind: 'project', projectPath: '/workspace/app' },
-        action: { mode: 'proposal', engine: 'agy', promptTemplate: 'check' },
+        action: { mode: 'plan', engine: 'agy', promptTemplate: 'check' },
       }),
       gate: { pass: true, reason: 'ok' },
       memory: '',
@@ -433,7 +435,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           type: 'message',
           message: {
             role: 'assistant',
-            text: '调研完成。\n```json-proposals\n[{"title":"修复边界","summary":"摘要","context":"ctx","proposedPlan":"plan","severity":"medium","category":"bug","fingerprint":"fp-bound-1"}]\n```',
+            text: '调研完成。\n```json-findings\n[{"title":"修复边界","summary":"摘要","context":"ctx","proposedPlan":"plan","severity":"medium","category":"bug","fingerprint":"bug:bound:src/a.ts"}]\n```',
             at: '2026-12-02T00:00:01.000Z',
           },
         },
@@ -461,8 +463,8 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
 
     expect(res.timedOut).toBe(false)
     expect(res.summary).toContain('调研完成')
-    expect(res.proposals).toHaveLength(1)
-    expect(res.proposals[0]?.fingerprint).toBe('fp-bound-1')
+    expect(res.findings).toHaveLength(1)
+    expect(res.findings[0]?.fingerprint).toBe('bug:bound:src/a.ts')
   })
 
   it('aborts runCronGate subprocess on AbortSignal, rejects unsafe gate.command, and executes task mode as completed', async () => {
@@ -477,7 +479,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           enabled: true,
           trigger: { kind: 'schedule', expr: '0 3 * * *' },
           gate: { command: 'echo ok\nrm -rf /' },
-          action: { mode: 'proposal', engine: 'claude', promptTemplate: 'x' },
+          action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
         },
         new Date('2026-12-02T00:00:00.000Z'),
       ),
@@ -491,7 +493,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           enabled: true,
           trigger: { kind: 'schedule', expr: '0 3 * * *' },
           gate: { command: 'echo hi' },
-          action: { mode: 'proposal', engine: 'claude', promptTemplate: 'x' },
+          action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
         },
         new Date('2026-12-02T00:00:00.000Z'),
         { kind: 'project', projectPath: '/workspace/app' },
@@ -521,7 +523,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       scoutImpl: async () => ({
         scoutChatId: 'task-run-1',
         summary: '已完成依赖升级并跑通测试',
-        proposals: [],
+        findings: [],
         timedOut: false,
         aborted: false,
       }),
@@ -594,7 +596,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           scoutChatId: 'scout-async-cron',
           finalAssistantText: 'ok',
           summary: 'ok',
-          proposals: [],
+          findings: [],
           timedOut: false,
           aborted: false,
         }
@@ -673,12 +675,12 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
           summary: '发现 1 条架构问题',
           timedOut: false,
           aborted: false,
-          proposals: [
+          findings: [
             {
               title: '修复任务队列泄漏',
               category: 'architecture',
               severity: 'high',
-              fingerprint: 'arch:queue-leak',
+              fingerprint: 'architecture:queue-leak:src/queue.ts',
               summary: '异常分支未释放队列锁',
               context: 'queue.ts L55 缺少 finally',
               proposedPlan: '改为 try/finally 释放锁',
@@ -698,34 +700,21 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
       gate: { requireGitChangesSinceLastRun: true },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查架构与 Bug' },
+      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查架构与 Bug' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     })
 
     const skipRun = await scheduler.executeJob(job, 'schedule')
     expect(skipRun.status).toBe('skipped')
-    expect(hostAgent.listProposals(projectScope).proposals).toHaveLength(0)
+    expect(hostAgent.confirmations.list()).toHaveLength(0)
 
     gateShouldPass = true
     const scoutRun = await scheduler.executeJob(job, 'schedule')
     expect(scoutRun.status).toBe('scouted')
-    expect(scoutRun.proposalIds).toHaveLength(1)
-
-    await vi.waitFor(
-      () => {
-        expect(hostWoken).toBeGreaterThanOrEqual(1)
-      },
-      { timeout: 5_000, interval: 20 },
-    )
-
-    const proposals = hostAgent.listProposals(projectScope, 'pending').proposals
-    expect(proposals).toHaveLength(1)
-    const approved = await hostAgent.approveProposal({
-      scope: projectScope,
-      proposalId: proposals[0]!.id,
-      userNote: '按方案做，顺便加压测',
-    })
-    expect(approved.taskChatId).toBe('exec-task-1')
+    expect(scoutRun.createdPlanTaskIds).toHaveLength(1)
+    expect(hostAgent.confirmations.list()).toHaveLength(1)
+    expect(hostAgent.confirmations.list()[0]?.category).toBe('plan_approval')
+    expect(hostAgent.confirmations.list()[0]?.severity).toBe('high')
 
     scoutErrorMessage = 'INPLACE_LOCKED:23igs0b8sago:Starhive 周五影视动漫推荐任务'
     const fail1 = await scheduler.executeJob(scheduler.get(job.id)!, 'schedule')
@@ -917,19 +906,20 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     await writeChatMeta(root, mkMeta('c-starhive-1', '/repo/starhive'))
     await writeChatMeta(root, mkMeta('c-starhive-2', '/repo/starhive'))
     await writeChatMeta(root, mkMeta('c-other-1', '/repo/other'))
-    const createdProposals: Array<{ scope: HostAgentScope; title: string }> = []
+    const createdPlanTasks: Array<{ projectPath: string; title: string }> = []
     const fakeHostAgent = {
-      proposals: {
-        list: () => [],
-        listDismissed: () => [],
+      confirmations: {
+        upsertPending: vi.fn(),
       },
+      getTaskBridge: () => ({
+        createTask: vi.fn(async (input: { projectPath: string; title: string }) => {
+          createdPlanTasks.push({ projectPath: input.projectPath, title: input.title })
+          return { chatId: `plan-${createdPlanTasks.length}`, projectPath: input.projectPath }
+        }),
+      }),
       store: {
         readCombinedMemory: () => '',
       },
-      createProposal: vi.fn((input: { scope: HostAgentScope; title: string }) => {
-        createdProposals.push({ scope: input.scope, title: input.title })
-        return { id: `prop-${createdProposals.length}`, ...input }
-      }),
       publishControlEvent: vi.fn(),
     } as unknown as HostAgentManager
 
@@ -944,30 +934,28 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
         summary: 'done',
         timedOut: false,
         aborted: false,
-        proposals: [
+        findings: [
           {
-            title: '单项目证据提案',
+            title: '单项目证据发现',
             category: 'engine_adapter',
             severity: 'high',
-            fingerprint: 'fp:single',
+            fingerprint: 'engine_adapter:single:starhive',
             summary: '来自 starhive 的两个会话',
             context: 'ctx',
             proposedPlan: 'plan',
             affectedFiles: ['packages/broker/src/a.ts'],
             evidenceRefs: ['chat:c-starhive-1', 'chat:c-starhive-2'],
-            applyAction: 'dispatch_task',
           },
           {
-            title: '跨项目证据提案',
+            title: '跨项目证据发现',
             category: 'engine_adapter',
             severity: 'medium',
-            fingerprint: 'fp:multi',
+            fingerprint: 'engine_adapter:multi:device',
             summary: '跨越两个项目',
             context: 'ctx',
             proposedPlan: 'plan',
             affectedFiles: [],
             evidenceRefs: ['chat:c-starhive-1', 'chat:c-other-1'],
-            applyAction: 'dispatch_task',
           },
         ],
       }),
@@ -977,16 +965,16 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       name: '全设备遥测复盘',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 4 * * *' },
-      action: { mode: 'proposal', engine: 'agy', promptTemplate: '复盘' },
+      action: { mode: 'plan', engine: 'agy', promptTemplate: '复盘' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 60_000 },
     })
 
     const run = await scheduler.executeJob(job, 'manual')
     expect(run.status).toBe('scouted')
-    expect(createdProposals).toEqual([
-      { scope: { kind: 'project', projectPath: '/repo/starhive' }, title: '单项目证据提案' },
-      { scope: { kind: 'device' }, title: '跨项目证据提案' },
-    ])
+    expect(createdPlanTasks).toHaveLength(2)
+    expect(createdPlanTasks[0]).toEqual({ projectPath: '/repo/starhive', title: '单项目证据发现' })
+    expect(createdPlanTasks[1]?.title).toBe('跨项目证据发现')
+    expect(createdPlanTasks[1]?.projectPath).toContain('device-workspace')
     await scheduler.stop()
   })
 })

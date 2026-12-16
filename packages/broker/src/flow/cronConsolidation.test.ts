@@ -46,7 +46,7 @@ function makeLegacyCronJob(overrides: Partial<CronJob> = {}): CronJob {
     enabled: true,
     trigger: { kind: 'schedule', expr: '0 9 * * *', timezone: 'Asia/Shanghai' },
     gate: { requireGitChangesSinceLastRun: true },
-    action: { mode: 'proposal', engine: 'agy', promptTemplate: '检查近 24 小时提交风险' },
+    action: { mode: 'plan', engine: 'agy', promptTemplate: '检查近 24 小时提交风险' },
     guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
@@ -261,7 +261,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
     expect(runRes.run.jobId).toBe('daily_audit')
     expect(runRes.run.status).toBe('running')
     await vi.waitFor(() => {
-      expect(dispatched).toEqual([{ autoRecycleWorktree: true, cronActionMode: 'proposal' }])
+      expect(dispatched).toEqual([{ autoRecycleWorktree: true, cronActionMode: 'plan' }])
       expect(store.listRecentRuns(botId, 5, 'daily_audit')[0]?.status).toBe('notified')
     })
 
@@ -272,7 +272,7 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
         kind: 'task',
         worktree: { path: '/tmp/wt', branch: 'task/1', baseBranch: 'master', repoRoot: '/srv/starhive' },
         cronScout: true,
-        cronActionMode: 'proposal',
+        cronActionMode: 'plan',
       } as never),
     ).toBe(true)
 

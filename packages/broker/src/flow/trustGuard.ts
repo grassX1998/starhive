@@ -214,8 +214,8 @@ export function evaluateExternalInputTrust(
   let downgradedReason: string | undefined
   if (tainted) {
     downgradedReason = maintainerLabelAuthorized
-      ? `虽由 T0 维护者贴标授权触发，但正文或评论含外部不可信来源（${effectiveTier} Taint），已强制降级为 readonly_scout 分诊并仅产出 pending 提案等待人工审批`
-      : `包含外部不可信来源（${effectiveTier} Taint），已强制降级为 readonly_scout 分诊并仅产出 pending 提案等待人工审批`
+      ? `虽由 T0 维护者贴标授权触发，但正文或评论含外部不可信来源（${effectiveTier} Taint），已强制降级为 readonly_scout 分诊并仅产出只读 Plan Task 等待人工审批`
+      : `包含外部不可信来源（${effectiveTier} Taint），已强制降级为 readonly_scout 分诊并仅产出只读 Plan Task 等待人工审批`
   }
 
   const allowAutoApprove = !tainted && effectiveTier === 'T0' && authorTier === 'T0'

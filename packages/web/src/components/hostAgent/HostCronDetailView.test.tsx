@@ -24,7 +24,7 @@ function makeJob(overrides: Partial<CronJob> = {}): CronJob {
     trigger: { kind: 'schedule', expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
     gate: { requireGitChangesSinceLastRun: true },
     action: {
-      mode: 'proposal',
+      mode: 'plan',
       engine: 'claude',
       model: 'claude-sonnet-4-6',
       promptTemplate: '请检查过去 24 小时的代码变更：\n1. 是否存在并发竞态\n2. 是否违反分层边界',
@@ -90,7 +90,7 @@ function makeRun(overrides: Partial<CronRunRecord> = {}): CronRunRecord {
     finishedAt: '2026-04-14T03:02:30.000Z',
     durationMs: 150_000,
     scoutChatId: 'scout-closed-1',
-    proposalIds: ['prop-1'],
+    createdPlanTaskIds: ['task-plan-1'],
     summary: '调研完成，产出 1 条提案',
     ...overrides,
   }

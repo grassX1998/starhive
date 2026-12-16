@@ -41,7 +41,7 @@ describe('AttentionGateEvaluator', () => {
     const silent = gate.evaluate({
       flowId: 'f1',
       botId: 'bot:scn_ops',
-      gate: { notifyWhen: 'on_anomaly_or_proposal', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
+      gate: { notifyWhen: 'on_anomaly_or_finding', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
       failed: false,
       anomalyDetected: false,
       hasProposals: false,
@@ -54,7 +54,7 @@ describe('AttentionGateEvaluator', () => {
     const firstAlert = gate.evaluate({
       flowId: 'f1',
       botId: 'bot:scn_ops',
-      gate: { notifyWhen: 'on_anomaly_or_proposal', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
+      gate: { notifyWhen: 'on_anomaly_or_finding', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
       failed: false,
       anomalyDetected: true,
       hasProposals: false,
@@ -68,7 +68,7 @@ describe('AttentionGateEvaluator', () => {
     const suppressed = gate.evaluate({
       flowId: 'f1',
       botId: 'bot:scn_ops',
-      gate: { notifyWhen: 'on_anomaly_or_proposal', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
+      gate: { notifyWhen: 'on_anomaly_or_finding', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
       failed: false,
       anomalyDetected: true,
       hasProposals: false,
@@ -82,7 +82,7 @@ describe('AttentionGateEvaluator', () => {
     const afterCooldown = gate.evaluate({
       flowId: 'f1',
       botId: 'bot:scn_ops',
-      gate: { notifyWhen: 'on_anomaly_or_proposal', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
+      gate: { notifyWhen: 'on_anomaly_or_finding', minSeverity: 'medium', dedupeCooldownMinutes: 60 },
       failed: false,
       anomalyDetected: true,
       hasProposals: false,
@@ -144,7 +144,7 @@ describe('ScenarioFlowStore legacy Cron migration', () => {
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 2 * * *' },
       gate: { requireGitChangesSinceLastRun: true },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查潜在 bug' },
+      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查潜在 bug' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
@@ -260,7 +260,7 @@ describe('ScenarioFlowEngine multi-node pipeline & conversational tools', () => 
         },
       ],
       attentionGate: {
-        notifyWhen: 'on_anomaly_or_proposal',
+        notifyWhen: 'on_anomaly_or_finding',
         minSeverity: 'medium',
         dedupeCooldownMinutes: 60,
         recordDigestOnSilent: true,

@@ -81,7 +81,7 @@ describe('Single-Host Agent: layered memory, anti-storm, reply & confirmations',
         return {
           scoutChatId: 'scout-1',
           summary: '巡检无异常',
-          proposals: [],
+          findings: [],
           timedOut: false,
           aborted: false,
         }

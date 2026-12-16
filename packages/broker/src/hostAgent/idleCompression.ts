@@ -292,9 +292,7 @@ export function selectAdjacentMicroSpanGroups(
 }
 
 export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
-  isStopped: () => boolean
-  isDraining: () => boolean
-  isBusy: () => boolean
+  brokerRoot?: string; isStopped: () => boolean; isDraining: () => boolean; isBusy: () => boolean
   resolveDreamLlmRoute?: CompressDeviceHostDeps['resolveLlmRoute']
   onBotMemoryMutated?: (botId: string) => void | Promise<void>
   logger?: Logger

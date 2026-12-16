@@ -10,7 +10,7 @@ import {
   type ScenarioFlow,
 } from '@starhive/protocol'
 
-import type { ProposalExtractionStatus } from '../cron/proposalProtocol.js'
+import type { FindingExtractionStatus } from './findingProtocol.js'
 
 export interface AttentionGateInput {
   flowId: string
@@ -19,7 +19,9 @@ export interface AttentionGateInput {
   botPolicy?: BotAttentionPolicy
   failed: boolean
   anomalyDetected: boolean
-  hasProposals: boolean
+  hasFindings?: boolean
+  /** 兼容别名（等价于 hasFindings）。 */
+  hasProposals?: boolean
   severity?: FlowSeverity
   fingerprint?: string
   nowMs?: number
@@ -84,8 +86,8 @@ export function computeFlowFingerprint(parts: readonly string[]): string {
  * 规则：
  * 1. `never_silent_log` 永远静默；
  * 2. `on_failure_only` 仅失败时考虑通知；
- * 3. `on_anomaly_or_proposal` 仅异常/提案/失败时考虑通知（正常巡检零打扰）；
- * 4. 严重度需达到 `minSeverity`（除非存在待拍板提案或执行失败）；
+ * 3. `on_anomaly_or_finding` 仅异常/待审发现/失败时考虑通知（正常巡检零打扰）；
+ * 4. 严重度需达到 `minSeverity`（除非存在高危待审发现或执行失败）；
  * 5. 非 `critical` 命中静默期（`quietHours`）推迟打扰；
  * 6. 相同指纹（`botId + flowId + fingerprint`）在 `dedupeCooldownMinutes` 冷却期内防刷屏。
  */
@@ -95,6 +97,7 @@ export class AttentionGateEvaluator {
   evaluate(input: AttentionGateInput): AttentionGateDecision {
     const nowMs = input.nowMs ?? Date.now()
     const gate = input.gate ?? DEFAULT_FLOW_ATTENTION_GATE
+    const hasFindings = input.hasFindings === true || input.hasProposals === true
     const severity: FlowSeverity = input.severity ?? (input.failed ? 'high' : 'low')
     const fingerprint =
       input.fingerprint !== undefined && input.fingerprint.trim().length > 0
@@ -120,15 +123,15 @@ export class AttentionGateEvaluator {
     }
 
     if (
-      gate.notifyWhen === 'on_anomaly_or_proposal' &&
+      gate.notifyWhen === 'on_anomaly_or_finding' &&
       !input.failed &&
       !input.anomalyDetected &&
-      !input.hasProposals
+      !hasFindings
     ) {
       return {
         outcome: 'silent',
         shouldNotify: false,
-        reason: '巡检正常且无待拍板提案，静默归档（零打扰）',
+        reason: '巡检正常且无待审发现，静默归档（零打扰）',
         fingerprint,
       }
     }
@@ -136,7 +139,7 @@ export class AttentionGateEvaluator {
     const effectiveMinSeverity = gate.minSeverity ?? input.botPolicy?.notifyMinSeverity ?? 'medium'
     if (
       !input.failed &&
-      !input.hasProposals &&
+      !hasFindings &&
       flowSeverityRank(severity) < flowSeverityRank(effectiveMinSeverity)
     ) {
       return {
@@ -179,8 +182,8 @@ export class AttentionGateEvaluator {
       shouldNotify: true,
       reason: input.failed
         ? 'Flow 执行失败，通知用户关注'
-        : input.hasProposals
-          ? '产出待拍板提案，推送至对话流'
+        : hasFindings
+          ? '产出待审发现（Plan Task），推送至对话流'
           : `命中异常（severity=${severity}），推送摘要卡`,
       fingerprint,
     }
@@ -192,12 +195,12 @@ export class AttentionGateEvaluator {
   }
 }
 
-export interface FlowProposalParseFailure {
+export interface FlowFindingParseFailure {
   stepId: string
   deviceId: string
   projectPath: string
   chatId: string
-  status: Exclude<ProposalExtractionStatus, 'parsed' | 'empty_text'>
+  status: Exclude<FindingExtractionStatus, 'parsed' | 'empty_text'>
   reason: string
   excerpt: string
 }
@@ -211,11 +214,11 @@ function maxFlowSeverity(severities: readonly FlowSeverity[]): FlowSeverity {
 }
 
 /**
- * 将 `readonly_scout` 产出的提案与解析失败信号并入综合结果：
- * - 产出提案时将 `severity` 提升至提案最高严重度，并在摘要中列出提案清单；
- * - 产出非空报告但未解析出合法 `json-proposals` 块时强制记为 `anomalyDetected: true`（`severity >= medium`），避免被静默吞掉。
+ * 将 `readonly_scout` 产出的 Finding 与解析失败信号并入综合结果：
+ * - 产出 Finding 时将 `severity` 提升至最高严重度，并在摘要中列出清单；
+ * - 产出非空报告但未解析出合法 `json-findings` 块时强制记为 `anomalyDetected: true`（`severity >= medium`），避免被静默吞掉。
  */
-export function mergeProposalSignalsIntoSynth<
+export function mergeFindingSignalsIntoSynth<
   TSynth extends {
     summary: string
     anomalyDetected: boolean
@@ -225,38 +228,38 @@ export function mergeProposalSignalsIntoSynth<
 >(
   flow: ScenarioFlow,
   synth: TSynth,
-  proposals: ReadonlyArray<{ title: string; severity: FlowSeverity; fingerprint: string }>,
-  parseFailures: readonly FlowProposalParseFailure[],
+  findings: ReadonlyArray<{ title: string; severity: FlowSeverity; fingerprint: string }>,
+  parseFailures: readonly FlowFindingParseFailure[],
 ): TSynth {
-  if (proposals.length === 0 && parseFailures.length === 0) return synth
+  if (findings.length === 0 && parseFailures.length === 0) return synth
   const hasParseFailures = parseFailures.length > 0
   const severity = maxFlowSeverity([
     synth.severity,
-    ...proposals.map(p => p.severity),
+    ...findings.map(f => f.severity),
     ...(hasParseFailures ? (['medium'] as const) : []),
   ])
   const anomalyDetected = synth.anomalyDetected || hasParseFailures
   const extraLines: string[] = []
-  if (proposals.length > 0) {
-    const titles = proposals
+  if (findings.length > 0) {
+    const titles = findings
       .slice(0, 5)
-      .map(p => `[${p.severity}] ${p.title}`)
+      .map(f => `[${f.severity}] ${f.title}`)
       .join('；')
-    const more = proposals.length > 5 ? ` 等共 ${proposals.length} 条` : ''
-    extraLines.push(`产出 ${proposals.length} 条待审提案：${titles}${more}`)
+    const more = findings.length > 5 ? ` 等共 ${findings.length} 条` : ''
+    extraLines.push(`产出 ${findings.length} 条待审发现（Plan Task）：${titles}${more}`)
   }
   if (hasParseFailures) {
     const details = parseFailures
       .slice(0, 3)
       .map(f => `chat:${f.chatId}（${f.reason}）`)
       .join('；')
-    extraLines.push(`⚠️ 只读巡检产出报告但未能解析结构化 Proposal：${details}，请人工核查报告`)
+    extraLines.push(`⚠️ 只读巡检产出报告但未能解析结构化 json-findings：${details}，请人工核查报告`)
   }
   const summary = `${synth.summary}\n${extraLines.join('\n')}`.slice(0, 2000)
   const fpParts = [
     flow.id,
     severity,
-    ...proposals.map(p => p.fingerprint).sort().slice(0, 10),
+    ...findings.map(f => f.fingerprint).sort().slice(0, 10),
     ...parseFailures.map(f => `parse_fail:${f.stepId}:${f.chatId}:${f.status}`),
   ]
   return {

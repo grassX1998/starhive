@@ -192,7 +192,7 @@ describe('taskMcpServer Subtask 工具过滤', () => {
   })
 
   it.each([
-    { label: 'proposal Scout', cronActionMode: 'proposal' as const, expectSkipped: true },
+    { label: 'plan Scout', cronActionMode: 'plan' as const, expectSkipped: true },
     { label: 'report_only Scout', cronActionMode: 'report_only' as const, expectSkipped: true },
     { label: 'legacy Cron Scout', cronActionMode: undefined, expectSkipped: true },
     { label: 'executable Cron task', cronActionMode: 'task' as const, expectSkipped: false },

@@ -549,8 +549,10 @@ function normalizeMeta(value: unknown): ChatMeta | null {
     if (planFiles.length > 0) meta.planFiles = planFiles
   }
   if (record.cronScout === true) meta.cronScout = true
-  if (record.cronActionMode === 'proposal' || record.cronActionMode === 'report_only' || record.cronActionMode === 'task') {
+  if (record.cronActionMode === 'plan' || record.cronActionMode === 'report_only' || record.cronActionMode === 'task') {
     meta.cronActionMode = record.cronActionMode
+  } else if (record.cronActionMode === 'proposal') {
+    meta.cronActionMode = 'plan'
   }
   if (record.notifyOn === 'terminal' || record.notifyOn === 'every_turn' || record.notifyOn === 'silent') meta.notifyOn = record.notifyOn
   if (record.deliveryOverride !== null && typeof record.deliveryOverride === 'object') meta.deliveryOverride = record.deliveryOverride as ChatMeta['deliveryOverride']

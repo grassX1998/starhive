@@ -80,12 +80,12 @@ async function waitFor(predicate: () => boolean, timeoutMs = 1500): Promise<void
 
 describe('Cron inspect task 0-Token auto-recycle', () => {
   it.each([
-    ['Cron proposal worktree task', { cronScout: true, cronActionMode: 'proposal' as const }, true],
+    ['Cron proposal worktree task', { cronScout: true, cronActionMode: 'plan' as const }, true],
     ['Cron report_only worktree task', { cronScout: true, cronActionMode: 'report_only' as const }, true],
     ['Cron task execution mode', { cronScout: true, cronActionMode: 'task' as const }, false],
     ['Manual readonly worktree task', { cronScout: undefined, cronActionMode: undefined }, false],
     ['Legacy cronScout without cronActionMode', { cronScout: true, cronActionMode: undefined }, true],
-    ['Cron proposal inplace task (no worktree)', { cronScout: true, cronActionMode: 'proposal' as const, worktree: undefined }, false],
+    ['Cron proposal inplace task (no worktree)', { cronScout: true, cronActionMode: 'plan' as const, worktree: undefined }, false],
   ])('classifies auto-recycle eligibility (%s)', (_label, overrides, expected) => {
     const meta = makeTaskMeta('t-1', '/workspace/starhive', overrides)
     expect(isCronInspectTaskMeta(meta)).toBe(expected)
@@ -97,7 +97,7 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
     await seedTask(root, 't-prop', projectPath, {
       title: '每日代码巡检',
       cronScout: true,
-      cronActionMode: 'proposal',
+      cronActionMode: 'plan',
     })
     await seedTask(root, 't-rep', projectPath, {
       title: '每日健康汇报',
@@ -192,7 +192,7 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
     const projectPath = '/workspace/starhive'
     await seedTask(root, 't-cancel', projectPath, {
       cronScout: true,
-      cronActionMode: 'proposal',
+      cronActionMode: 'plan',
     })
 
     const archiveCalls: Array<{ chatId: string; force: boolean }> = []
@@ -240,14 +240,14 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
     const projectPath = '/workspace/starhive'
 
     // 1. 脏改动拦截（底层 archiveTask force=false 返回 blocked）
-    await seedTask(root, 't-dirty', projectPath, { cronScout: true, cronActionMode: 'proposal' })
+    await seedTask(root, 't-dirty', projectPath, { cronScout: true, cronActionMode: 'plan' })
     // 2. 未合并提交拦截（底层 archiveTask force=false 返回 blocked）
     await seedTask(root, 't-unmerged', projectPath, { cronScout: true, cronActionMode: 'report_only' })
     // 3. awaiting_confirmation 拦截
-    await seedTask(root, 't-confirm', projectPath, { cronScout: true, cronActionMode: 'proposal' })
+    await seedTask(root, 't-confirm', projectPath, { cronScout: true, cronActionMode: 'plan' })
     // 4. pendingQuestions 拦截
     await ensureChatDir(root, 't-question')
-    await writeChatMeta(root, makeTaskMeta('t-question', projectPath, { cronScout: true, cronActionMode: 'proposal' }))
+    await writeChatMeta(root, makeTaskMeta('t-question', projectPath, { cronScout: true, cronActionMode: 'plan' }))
     await appendChatEvents(root, 't-question', [
       {
         seq: 1,
@@ -260,7 +260,7 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
       },
     ])
     // 5. 已有 open PR 拦截
-    await seedTask(root, 't-pr', projectPath, { cronScout: true, cronActionMode: 'proposal' })
+    await seedTask(root, 't-pr', projectPath, { cronScout: true, cronActionMode: 'plan' })
     const remoteWithPr: TaskRemoteStatus = {
       provider: 'github',
       host: 'github.com',

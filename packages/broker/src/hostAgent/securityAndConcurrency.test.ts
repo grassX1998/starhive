@@ -136,7 +136,7 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
         name: 'rogue',
         enabled: true,
         trigger: { kind: 'schedule', expr: '0 3 * * *' },
-        action: { mode: 'proposal', engine: 'claude', promptTemplate: 'x' },
+        action: { mode: 'plan', engine: 'claude', promptTemplate: 'x' },
       }),
     ).toThrow(/白名单/)
 
