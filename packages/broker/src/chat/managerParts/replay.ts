@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 
 import {
   defaultChatModeFor,
+  deriveTaskDeliveryMode,
   isChatModeFor,
   type ChatStreamEvent,
   type ChatSummary,
@@ -42,10 +43,27 @@ export async function listSummarySignature(root: string, meta: ChatMeta): Promis
   return `${meta.updatedAt}|${meta.title ?? ''}|${meta.baseSeq}|${meta.mode}|${meta.closedAt ?? ''}|${meta.archived === true ? 1 : 0}|${meta.worktree?.branch ?? ''}|${meta.worktree?.cleanedAt ?? ''}|${meta.workspace?.mode ?? ''}|${meta.workspace?.mergedLocallyAt ?? ''}|${meta.workspace?.cleanedAt ?? ''}|${ev}|${sn}|${rm}|${ms}`
 }
 
+const CHAT_RECYCLE_STALL_THRESHOLD_MS = 24 * 60 * 60 * 1000
+
+function isAutoRecyclableSummaryMeta(meta: ChatMeta): boolean {
+  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') return false
+  if (meta.archived === true || meta.closedAt !== undefined) return false
+  if (meta.recyclePolicy === 'manual') return false
+  return (
+    meta.recyclePolicy === 'on_idle_grace' ||
+    meta.recyclePolicy === 'on_stage_done' ||
+    (meta.cronScout === true && meta.cronActionMode !== 'task') ||
+    meta.taskIntent === 'ops' ||
+    meta.taskIntent === 'explore' ||
+    meta.taskIntent === 'plan'
+  )
+}
+
 export function buildSummaryFromCached(
   meta: ChatMeta,
   cached: CachedListSummary,
   hostAlive: boolean,
+  options?: { autoRecycleAt?: string; nowMs?: number },
 ): ChatSummary {
   const turnState = !hostAlive && meta.closedAt === undefined ? 'unknown' : cached.turnState
   const mode = isChatModeFor(meta.engine, cached.mode)
@@ -71,6 +89,32 @@ export function buildSummaryFromCached(
   if (meta.archived !== undefined) summary.archived = meta.archived
   if (meta.kind !== undefined) summary.kind = meta.kind
   if (meta.taskKind !== undefined) summary.taskKind = meta.taskKind
+  if (meta.taskIntent !== undefined) summary.taskIntent = meta.taskIntent
+  if (meta.recyclePolicy !== undefined) summary.recyclePolicy = meta.recyclePolicy
+  if (options?.autoRecycleAt !== undefined && meta.archived !== true && meta.closedAt === undefined) {
+    summary.autoRecycleAt = options.autoRecycleAt
+  }
+  const isRunningNow =
+    turnState === 'running' ||
+    (hostAlive && meta.closedAt === undefined && (cached.runningSubagents > 0 || cached.runningBgTasks > 0))
+  if (
+    options?.nowMs !== undefined &&
+    !isRunningNow &&
+    cached.remoteStatus?.pr === undefined &&
+    isAutoRecyclableSummaryMeta(meta)
+  ) {
+    const updatedMs = Date.parse(meta.updatedAt)
+    if (Number.isFinite(updatedMs) && options.nowMs - updatedMs >= CHAT_RECYCLE_STALL_THRESHOLD_MS) {
+      summary.recycleStalled = true
+    }
+  }
+  if (meta.kind === 'task') {
+    summary.deliveryMode = deriveTaskDeliveryMode({
+      ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+      workspaceMode: meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace'),
+      vcsKind: meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git'),
+    })
+  }
   if (meta.projectPath !== undefined) summary.projectPath = meta.projectPath
   if (meta.worktree !== undefined) summary.worktree = meta.worktree
   if (meta.workspace !== undefined) summary.workspace = meta.workspace
@@ -79,6 +123,8 @@ export function buildSummaryFromCached(
   if (meta.subtasks !== undefined && meta.subtasks.length > 0) summary.subtasks = meta.subtasks
   if (cached.remoteStatus !== undefined) summary.remoteStatus = cached.remoteStatus
   if (cached.missionProgress !== undefined) summary.missionProgress = cached.missionProgress
+  if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
+  if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (hostAlive && meta.closedAt === undefined) {
     if (cached.runningSubagents > 0) summary.runningSubagents = cached.runningSubagents
     if (cached.runningBgTasks > 0) summary.runningBgTasks = cached.runningBgTasks

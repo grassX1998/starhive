@@ -107,8 +107,6 @@ export async function verifyScryptAdminPassword(
   }
 }
 
-export const verifyScryptAdminPasswordAsync = verifyScryptAdminPassword
-
 export interface LocalWebAuthOptions {
   /** 从 Workspace NS1 读取域级 scrypt-v1 校验器。 */
   getVerifier: () => AdminAuthVerifier | undefined
@@ -165,7 +163,7 @@ export class LocalWebAuth implements WebAuthProvider {
   async login(token: string): Promise<WebSessionResult | undefined> {
     const verifier = this.getVerifier()
     if (verifier === undefined) return undefined
-    if (!(await verifyScryptAdminPasswordAsync(token, verifier))) return undefined
+    if (!(await verifyScryptAdminPassword(token, verifier))) return undefined
     return this.createSession({
       kind: 'local-admin',
       id: 'local-admin',

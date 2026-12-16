@@ -16,6 +16,7 @@ import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import {
+  isWritableWorktreeTaskMeta,
   resolveAutoMergeSetup,
   runBrokerFallbackMerge,
   triggerCiFix,
@@ -174,6 +175,9 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
     return locks.run(chatId, async () => {
       const meta = await readChatMeta(deps.brokerRoot, chatId)
       if (meta === null) throw new ScmError('NOT_FOUND', `对话不存在：${chatId}`)
+      if (!isWritableWorktreeTaskMeta(meta)) {
+        throw new ScmError('BAD_REQUEST', '仅可写独立 Worktree Task 支持开启 PR 交付托管')
+      }
       const projectDefaults =
         meta.projectPath !== undefined
           ? (await deps.scm.getProjectTaskDefaults(meta.projectPath).catch(() => null))
@@ -293,6 +297,15 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
       }
 
       const merged = resolveMergedPolicyInputs(body, prev, basePolicy)
+      if (
+        (body.action === 'resume' ||
+          merged.wantAutoMerge ||
+          merged.autoFixCi ||
+          merged.autoResolveConflict) &&
+        !isWritableWorktreeTaskMeta(meta)
+      ) {
+        throw new ScmError('BAD_REQUEST', '仅可写独立 Worktree Task 支持开启或恢复 PR 交付托管')
+      }
       const allowFallback = projectDefaults?.allowBrokerFallbackMerge !== false
       let autoMergeEnabled = merged.wantAutoMerge
       let autoMergeMode = prev?.policy.autoMergeMode
@@ -383,9 +396,16 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
 
       if (incoming.mergedIntoBase || pr?.state === 'merged') {
         clearRetryTrackers(chatId)
-        if (state.phase !== 'merged') {
+        if (
+          state.phase !== 'merged' ||
+          state.pausedReason !== undefined ||
+          state.downgradeReason !== undefined ||
+          state.highRiskMatchedPaths !== undefined
+        ) {
           state = { ...state, phase: 'merged', updatedAt: stamp }
           delete state.pausedReason
+          delete state.downgradeReason
+          delete state.highRiskMatchedPaths
           await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
         }
         return finish({ ...incoming, delivery: state })
@@ -437,7 +457,18 @@ export function createDeliveryAutopilot(deps: DeliveryAutopilotDeps): DeliveryAu
       if (state.phase !== 'watching') return finish({ ...incoming, delivery: state })
 
       const meta = await readChatMeta(deps.brokerRoot, chatId)
-      if (meta === null || meta.closedAt !== undefined || meta.archived === true) {
+      if (meta === null) {
+        return finish({ ...incoming, delivery: state })
+      }
+      if (meta.closedAt !== undefined || meta.archived === true) {
+        clearRetryTrackers(chatId)
+        state = {
+          ...state,
+          phase: 'paused',
+          pausedReason: '当前任务会话已关闭或归档，无法继续自动托管，已暂停',
+          updatedAt: stamp,
+        }
+        await writeTaskDeliveryState(deps.brokerRoot, chatId, state)
         return finish({ ...incoming, delivery: state })
       }
 

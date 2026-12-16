@@ -71,13 +71,13 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - **在线判定**：超过 15s 没心跳即 offline；重连后用 `session.list` 对账。
 
 ### 鉴权
-- **设备间 mTLS（Zero-Hub）**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS PeerServer 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录双向校验身份与角色（`root` / `trusted` / `untrusted`），并实时校验吊销列表。
-- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v1` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；角色写权限由 `root` / `trusted` 管理节点门控。
+- **设备间 mTLS（Zero-Hub）**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录双向校验身份与角色（`root` / `trusted` / `untrusted`），并实时校验吊销列表（无中心 CA 单点）。
+- **新设备入域**：通过一次性入域邀请码、配对令牌/二维码（`starhive-pair-v1` + 6 位 SAS 验证码审批）或自包含成员包（`workspace apply-bundle`）完成授权接入；写操作严格执行双级信任门控（仅 `root` / `trusted` 可写，授予/吊销 `trusted` 与推进 `ConfigEpoch` 仅限 `root`，`untrusted` 一律返回 `403`）。
 - **管理员 Web 会话**：
   - 域管理员口令以单向 `scrypt-v1` 校验器存于工作区 NS1 `webAuth`（绝不广播明文口令），也支持本机 CLI `web open` 签发 60s 一次性登录票据。
   - 登录后换取 `HttpOnly` + `SameSite=Strict` 的签名 Cookie（启用 TLS 时附带 `Secure`）。
-  - `/ws/ui` 与所有浏览器写类 API 均严格校验 Origin 与 Host 一致；`untrusted` 角色节点的管理写接口统一返回 `403`。
-- **监听**：本地开发默认 `127.0.0.1:18080`（Vite 代理）+ `127.0.0.1:18081`；生产非 loopback 地址未配置 TLS 时拒绝启动。
+  - `/ws/ui` 与所有浏览器写类 API 均严格校验 Origin 与 Host 一致；生产非 loopback 地址未配置 TLS 时拒绝启动（证书到期自动续签，SIGHUP 通过 `setSecureContext` 热加载不断连）。
+- **监听**：本地开发默认 `127.0.0.1:18080`（Vite 代理）+ `127.0.0.1:18081`。
 
 ## 3. 热加载与热更新（保状态快速重启）
 
@@ -90,7 +90,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 ```
 - 生产环境 broker 默认 root 为 `~/.local/share/starhive-broker2`；开发（`.tmp/dev`）和测试使用隔离的 root。
 
-### 切换事务（oracle 二审 BLOCKER 修订）
+### 切换事务
 - 只保留**一条** `current` 符号链接。上一版本记在事务文件里，不再维护 `previous` 链接，避免两条链接无法整体原子切换。
 - 事务文件 `state/update-txn.json` 记录 `{txnId, from, to, phase, gen, startedAt}`，phase 依次为：
   `prepared → switched → confirming → committed | rolling_back → rolled_back | halted`
@@ -113,7 +113,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - 其他非预期退出（已 committed 的版本运行中崩溃）：指数退避重启，不触发回滚。
 - launcher 自身崩溃：由 systemd / LaunchDaemon 拉起，重启后靠事务文件续做。
 
-### 制品与信任链（oracle 二审 BLOCKER 修订）
+### 制品与信任链
 - **可信发布者 = 构建机 / CI Release 流水线**。release 签名私钥 ed25519 默认放在 `~/.config/starhive-hub/release-signing.key`（0600，不入库；CI 使用 Secret `STARHIVE_RELEASE_SIGNING_KEY`）。
   公钥在安装时写入各节点 broker 的 `state/trust.json`。
 - `pnpm build:release` / GitHub Release 流水线产出签名三件套：
@@ -180,7 +180,7 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ## 6. Web 工作区与核心交互
 
-### 6.1 项目工作区（2026-11-20 定稿）
+### 6.1 项目工作区
 
 - **项目 = 设备 + 文件夹绝对路径**，列表由工作区状态（NS2）对等同步，通过 `GET/POST/DELETE /api/projects` 管理（添加幂等，删除只解除归属、不结束会话），增删后经 `/ws/ui` 推送全量 `projects` 事件；设备吊销时级联清理。
 - **主界面**：侧栏列「设备 → 项目」，另有「发现项目」建议、「其他会话」与「本地未保存」分组；项目内为对话列 | 文件树 | 编辑器，底部终端横跨后两者。会话按工作目录在同设备内取最深项目归属；设备信息、新会话、添加设备、设置、命令面板均为浮层。
@@ -190,9 +190,9 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - **外观**：默认整屏浅色（编辑器、终端同色系），设置里可选深色或跟随系统；终端开启最低对比度 4.5。
 - **向后兼容接口**：`GET /api/gateway`（历史兼容路由，返回当前节点运行版本、协议、启动时间、可用更新与 `workspace` 角色）。
 
-### 6.2 图形对话列能力对齐（2026-11-22 批准，`chat.v3` + `agentConfig.v2` 定稿）
+### 6.2 图形对话列（`chat.v3` + `agentConfig.v2`）
 
-审批记录：2026-11-22 用户批准图形对话列能力对齐原型（`docs/design/chat-parity/prototype.html` 与 `agent-models.html`），按三批上线完成后设计目录已按 page-design-flow 删除，协议与状态机细则见 `packages/protocol/README.md` §`chat.v3`。
+协议与状态机细则见 `packages/protocol/README.md` §`chat.v3`。
 
 - **布局与停靠区**：列头（引擎 + 标题历史面板 + 未读圆点 +「改动」抽屉按钮 + 新建 + 收起）→ 状态横幅（重连 / 旧版 host 需重开 / OpenCode 暂存回退 / 子会话只读提示）→ 消息流 → 停靠区 `.cdock`（常驻待办条 + 问题卡 / 提案审阅卡 / 计划审阅卡 / 权限审批条）→ 输入区（排队面板、图片缩略图、引用芯片、输入框、快捷提示、底栏模式与模型选择器、上下文环与主动压缩）。
 - **两引擎能力对齐（同一套组件，按 `catalog.features` 门控）**：
@@ -200,9 +200,9 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
   - OpenCode（对齐 v2.2.1 官方 Web）：`/` 命令、`@` 提及、`!` 显式 shell（按字节 cursor 流式输出）、模型 variant、运行中切 primary agent（下一轮生效）、inbox 排队 / 插话（steer）与排队项行内替换（先 DELETE 再补发防双送达）、原生 form 问题卡（按 `ownerRef` 路由）、用户消息分叉（共享 `<chatDir(familyRoot)>/opencode/` 家族存储并回填原输入）、暂存回退（`revert/stage`、横幅恢复 `clear`、下次发送带 `revertVersion` 定稿，非 git 目录提示仅回退对话）、子代理卡片只读下钻查看子会话历史、会话导出（Markdown / JSON）与轮次/整会话改动对比、SSE 断线重连权威快照对账。
 - **历史面板与可选模型目录**：对话切换菜单支持搜索、进行中/已归档分组、未读圆点、行内重命名与归档（须先结束对话）；可选模型目录只在全局维护（`agentConfig.v2`），设备范围只覆盖默认模型。
 
-### 6.3 并行 Task、Worktree 隔离与远端 SCM/CI（2026-11-25 批准，`tasks.v1` + `scm.v1` 定稿）
+### 6.3 并行 Task、Worktree 隔离与远端 SCM/CI（`tasks.v1` + `scm.v1`）
 
-审批记录：2026-11-25 用户批准并行 Task 与 Git Worktree 方案及交互原型（`docs/design/task-worktree/`）；全部三期实现与 Playwright 真机截图验收完成后，原型与设计目录已按 page-design-flow 删除，定稿协议细节见 `packages/protocol/README.md` §`tasks.v1 与 scm.v1`。
+协议细节见 `packages/protocol/README.md` §`tasks.v1 与 scm.v1`。
 
 - **Session 与 Task 分层建模**：同一项目下区分 `session`（共享主项目根目录）与 `task`（`kind: 'task'`，独占一个关联 Git worktree 与独立分支，工作目录、`fs.*`、SCM/`git.*`、底部 `ShellPanel` 均严格以 `effectiveRoot` 隔离；侧栏分 `TASKS · WORKTREE` 与 `SESSIONS · 主目录` 展示，Task 行附带 PR `#N`、CI 状态与「可回收」徽标）。
 - **Draft 延迟创建与 5 阶段流水线**：新建 Task 先进入纯本地 Draft 表单（选择工作目录同步/新 Worktree、基线分支、分支名、引擎、模型与模式），用户确认并发送首条消息时才执行 `task.create`（按基线分支切换并 `worktree.add` → 复制 `.worktreeinclude` 与项目 `worktreeInclude` 并过滤符号链接与敏感路径 → 可选执行 `setupCommand` 并将进度与尾部日志实时经 `task.setupProgress` 推送给前端 `WorktreeSetupCard` → 启动 `chat` 与首轮发送）；支持 `task.cancelSetup` 中断并回滚清理。
@@ -210,9 +210,9 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - **Broker 侧远端凭据与 SCM 能力**：GitHub 与自托管 GitLab Personal Access Token 仅保存在各设备 Broker 的 `<root>/state/scm-secrets.json`（文件权限 `0600`），Web BFF 与前端绝不落盘或回显明文令牌，并全链路脱敏（`redactSecrets`）及在 `/ws/ui` 透传层统一遮蔽；`git.fetch` / `git.push` 通过临时一次性 `GIT_ASKPASS` 脚本注入认证并遵循账号代理策略（`auto` / `direct` / `proxy`），显式拒绝向 `main`/`master` 等保护分支强推；支持 `scm.account.*`（含多在线设备同步配置）、`scm.project.*` 与 `scm.prCreate`。
 - **分支 CI 自动监控与修复闭环**：Broker 侧 `TaskMonitor` 对开启 `ciMonitorEnabled` 的活跃 Task 实施自适应轮询（存在进行中 Check 或刚刚触发 Push/CreatePR 时 `20s`，有打开 PR/MR 时 `60s`，其余无 PR 场景 `5min`，并发上限 `3`，支持 HTTP ETag `If-None-Match` 304 缓存复用与 403/429 `rateLimitedUntil` 限流退避），状态变化经 `task.remoteStatus` 推送至前端，并在 `TaskContextBar`、`TaskChecksPopover` 与 `ScmView` 实时联动；点击「让 Agent 修复 CI」可通过 `task.failedCheckLog` 拉取脱敏并截取尾部的失败日志上下文，一键回填到当前 Task 对话输入区。
 
-### 6.4 Agent 插件化管理、内置 Skill/统一 AGENTS.md 声明式投递与自动热更新（2026-11-26 批准，`agentConfig.v4` 定稿）
+### 6.4 Agent 插件化、内置 Skill 与版本自动热更新（`agentConfig.v4`）
 
-审批记录：2026-11-26 用户批准 Agent 管理插件化、内置 Skill / 统一 `AGENTS.md` 声明式投递、Subagents 归属各 Agent 插件独立设计以及 Agent 版本自动热更新下发方案与交互原型（`docs/design/agent-plugins/prototype.html`）；全栈实现与 Playwright 真机截图验收完成后，设计目录已按 page-design-flow 删除，定稿协议细节见 `packages/protocol/README.md` §`agentConfig.v4`。
+协议细节见 `packages/protocol/README.md` §`agentConfig.v4`。
 
 - **三层统一插件注册表**：
   - `@starhive/protocol`（`agentPlugins/`）：以 `AgentPluginDescriptor` 声明每个已注册 Agent 插件（`claude` / `codex` / `opencode` / `agy`）的统一托管生命周期（均已收口为 `managed`：前三者走 npm 包通道，`agy` 走官方 manifest 通道）、统一指令投递契约（`file` vs `runtime-append`）、内置 Skill 适配提示（`builtinSkillAdapter`）、Skills/MCP/Subagents 能力矩阵与兼容性判定。新增 Agent 只需按统一契约注册插件并实现对应适配器。
@@ -236,10 +236,9 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 - 本机开发环境 `pnpm dev` 保持 `127.0.0.1:18080`（Vite 代理）+ `127.0.0.1:18081`（broker 内嵌本地 Web），与生产互不影响。
 - Tailnet 控制面由 Headscale（回环）+ `broker net-front` 控制面入口（`127.0.0.1:18443`）+ 反向隧道与 DERP/STUN 中继组成，全部通过 `scripts/install-net.mjs` 幂等编排。
 
-### 7.2 证书与身份信任
-- **Zero-Hub 节点身份**：每个节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，节点间 `:8445` mTLS 由工作区 NS1 公钥目录直验，无中心 CA 单点。
-- **本地 Web TLS**：非 loopback 地址监听必须启用 TLS（启用 TLS 时 cookie 自动加 `Secure`）；证书到期前自动续签，收到 SIGHUP 时通过 `setSecureContext` 热加载不断连。
-- **防代理劫持**：访问内网或 Tailnet（`100.64.0.0/10`）地址时，安装命令与脚本内所有 `curl` 调用均强制加 `--noproxy '*'` 直连。
+### 7.2 防代理劫持与网络接入
+- 节点间 mTLS 与本地 Web TLS 机制见 §2「鉴权」。
+- 访问内网或 Tailnet（`100.64.0.0/10`）地址时，安装命令与脚本内所有 `curl` 调用均强制加 `--noproxy '*'` 直连。
 
 ### 7.3 新设备接入与修复安装
 - 通过 Web「设置 → 工作区与角色」生成一次性入域邀请码 / 配对令牌二维码（`starhive-pair-v1`）、导出成员包（`workspace apply-bundle <member-bundle.json> [--enable-web]`），或经「添加设备」复制入网命令完成接入。
@@ -261,27 +260,23 @@ broker（每台设备）◀──mTLS :8445──▶ broker（域内其他设备
 
 ## 8. 分布式 Zero-Hub Mesh 架构终态（`mesh.v1`）
 
-自 2026-12-01 完成单轨 Zero-Hub 收敛后，中心化 `packages/gateway` 及旧 Hub 过渡桥接/迁移脚本均已彻底退役；所有设备运行对等 `broker` 节点，核心能力分层如下：
+中心化 `packages/gateway` 及旧 Hub 过渡脚本已彻底退役，所有设备运行对等 `broker` 节点（mTLS 与鉴权见 §2，直连自更新见 §3，包分层门禁见 §1）：
 
-### 8.1 对等节点、mTLS 与本地 Web BFF
+### 8.1 节点数据面、对等同步与本地 Web 热启停
 
-- **无中心 CA 的 mTLS 与对等同步**：节点使用永久 Ed25519 `identity.sign` 私钥签发自签名 X.509 证书，`:8445` mTLS `PeerServer` 与 `MtlsPeerPool` 依据工作区 NS1 成员公钥目录直验身份与角色（`root` / `trusted` / `untrusted`），并复用 `workspace.sync` 帧完成 Eager Push、Anti-Entropy 与吊销即时断连。
-- **节点数据面与本地 Web**：
-  - 访问本机走进程内零拷贝 `LocalPeerSession`（`linkMode: 'local'`），访问域内其他设备走按需建立的 1 跳 mTLS 直连池 `MtlsPeerPool`（`linkMode: 'direct'`）。
-  - 本地 Web BFF（`@starhive/web-server`，制品打包自动内嵌 `web/`）支持不重启守护进程、不断开 tmux/PeerServer 的热启停（`current/main.mjs web {enable|disable|status|open}` 或 `GET/PUT /api/devices/:id/web-config`）；认证采用 NS1 单向 `scrypt-v1` 域管理员口令或本机 CLI 签发的 60s 一次性登录票据。
+- **数据面路由**：访问本机走进程内零拷贝 `LocalPeerSession`（`linkMode: 'local'`），访问域内其他设备走按需建立的 1 跳 mTLS 直连池 `MtlsPeerPool`（`linkMode: 'direct'`），并复用 `workspace.sync` 帧完成 Eager Push、Anti-Entropy 与吊销即时断连。
+- **本地 Web BFF 热启停**：`@starhive/web-server`（制品打包自动内嵌 `web/`）支持不重启守护进程、不断开 tmux/PeerServer 的热启停（`current/main.mjs web {enable|disable|status|open}` 或 `GET/PUT /api/devices/:id/web-config`）。
 
-### 8.2 工作区共享状态、成员治理与直连自更新
+### 8.2 工作区共享状态与成员治理
 
 - **共享配置与加密 Secrets（NS2）**：`WorkspaceAgentConfigService` 将 `AgentConfig` 写入 NS2 `agent.config`，大文本与 Skill 附件走内容寻址 `WorkspaceBlobStore`，密钥以 `secret:<id>` 经 X25519 + AES-256-GCM 密封信封对等同步；任意节点收到变更后在本地解封并原子渲染隔离配置目录。
-- **去中心化成员与角色门控**：提供 `/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:deviceId/revoke}` 与 `workspace {status,members,invite,revoke,export-member,apply-bundle}` CLI；写操作严格执行双级信任门控（仅 `root` / `trusted` 可写，授予/吊销 `trusted` 与推进 `ConfigEpoch` 仅限 `root`，`untrusted` 一律返回 `403`）。
-- **节点直连自更新**：`BrokerDirectReleaseService` 从 NS2 `release.source` 读取发布源与加密 Token，对接 GitHub Releases API 校验更新；管理节点经 `broker.directUpdate` P2P RPC 触发目标节点直连下载、Ed25519 验签、SHA-256 校验、安全解压与 `exit(75)` 交由 launcher 原子切换。
+- **去中心化成员治理**：提供 `/api/workspace/{status,invites,join-requests/:id/approve|reject,members/:deviceId/revoke}` 与 `workspace {status,members,invite,revoke,export-member,apply-bundle}` CLI。
 
 ### 8.3 域内 Tailnet 网络策略（`tailnet-admin` 能力化）
 
 - **能力化下沉与单一事实源**：声明式策略编译器与连通性仿真位于 `@starhive/protocol`（`tailnetPolicyCompiler.ts`）；具备 Headscale 访问能力的 Broker 挂载 `BrokerTailnetPolicyService` 并宣告 `tailnet-admin` 能力，通过 `tailnet.policy.*` P2P RPC 管理策略，发布后同步至 NS2 `tailnet.policy`。
 - **防自锁基线与安全门禁**：`scripts/install-net.mjs policy migrate-db` 将 Headscale 迁至 `policy.mode: database`；编译期强制注入只读系统保护基线（4 个保留标签锁定、`mesh-p2p` `:8445`、`admin-guard` `*:*`、`relay-minimal` 仅 `icmp` 等），硬拦截危险子网路由并按活跃节点生成防自锁 `tests` 经 Headscale `check` 预检后才发布，支持漂移检测、历史回滚与连通性仿真。
 
-### 8.4 全仓分层治理与静态守卫
+### 8.4 对话引擎适配器对称拆分
 
-- 全仓 6 包及 `scripts/` 消除全部循环依赖并接入零依赖门禁 `pnpm check:cycles`；`eslint.config.mjs` 强制跨包与包内单向分层规则及生产源码文件 **650 行** 上限。
 - `broker/src/chat/adapters/` 复用 `shared/` 公共原语（`pendingQueue`、`jsonRpcTransport`、`parse`/`errors`/`process`/`prompt`），对称拆分 4 大引擎适配器，支持 Antigravity / Codex 子代理异步生命周期跟踪、`<childConvId>:` 工具调用隔离与真实 `transcript.jsonl` 解析。

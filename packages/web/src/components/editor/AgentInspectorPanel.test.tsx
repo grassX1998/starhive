@@ -379,4 +379,45 @@ describe('AgentInspectorPanel', () => {
     fireEvent.click(screen.getByText('phase-reviewer：M1 Reviewer'))
     expect(onFocusTool).toHaveBeenCalledWith('call_m1')
   })
+
+  it('pendingPlan 存在且提供 onDecidePlan 时支持在 Plan 面板原地一键批准与退回修改', () => {
+    const onDecidePlan = vi.fn()
+    render(
+      <AgentInspectorPanel
+        onDecidePlan={onDecidePlan}
+        snapshot={makeSnapshot({
+          pendingApprovals: [
+            {
+              status: 'pending',
+              request: {
+                type: 'approval_req',
+                requestId: 'plan-req-1',
+                kind: 'plan',
+                tool: 'ExitPlanMode',
+                summary: '实施计划',
+                choices: ['once', 'reject'],
+                plan: { text: '1. 改造\n2. 验证', editable: true },
+              },
+            },
+          ],
+        })}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('inspector-plan-approve'))
+    expect(onDecidePlan).toHaveBeenCalledWith('plan-req-1', {
+      decision: 'once',
+      nextMode: 'acceptEdits',
+    })
+
+    fireEvent.click(screen.getByTestId('inspector-plan-reject'))
+    fireEvent.change(screen.getByTestId('inspector-plan-revise-input'), {
+      target: { value: '请补充边界测试' },
+    })
+    fireEvent.click(screen.getByTestId('inspector-plan-revise-submit'))
+    expect(onDecidePlan).toHaveBeenLastCalledWith('plan-req-1', {
+      decision: 'reject',
+      message: '请补充边界测试',
+    })
+  })
 })

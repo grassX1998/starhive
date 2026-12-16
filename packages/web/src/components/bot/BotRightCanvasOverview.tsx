@@ -3,7 +3,6 @@ import type {
   ChatEngine,
   DeviceSummary,
   Project,
-  SessionReviewSuggestion,
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
@@ -18,7 +17,6 @@ import {
   writeOnboardingDismissed,
   type OnboardingPanelMode,
 } from './OnboardingCards'
-import { SessionReviewCards } from './SessionReviewCards'
 
 export interface BotOnboardingBridge {
   api?: ApiClient
@@ -47,9 +45,6 @@ export interface BotRightCanvasOverviewProps {
   onCreateBot?: () => void
   onOpenSettings?: () => void
   onEditBot?: () => void
-  reviewSuggestions?: readonly SessionReviewSuggestion[]
-  memoryDraft?: string
-  onResolveReviewSuggestion?: (fingerprint: string, decision: 'apply' | 'dismiss') => Promise<boolean>
   onboardingDismissed?: boolean
   onReopenOnboarding?: () => void
 }
@@ -256,24 +251,10 @@ export function BotRightCanvasOverview(props: BotRightCanvasOverviewProps): Reac
               编辑领地与宿主
             </Button>
           ) : (
-            <Button onClick={props.onOpenScope}>查看领地与记忆</Button>
+            <Button onClick={props.onOpenScope}>查看领地与宿主</Button>
           )}
         </div>
       </div>
-
-      {(props.reviewSuggestions ?? []).some(s => (s.status ?? 'pending') === 'pending') ? (
-        <div className={styles.card} style={{ padding: 12, marginBottom: 12 }}>
-          <SessionReviewCards
-            suggestions={props.reviewSuggestions ?? []}
-            currentMemory={props.memoryDraft ?? ''}
-            disabled={!canWrite}
-            variant="overview"
-            {...(props.onResolveReviewSuggestion !== undefined
-              ? { onResolveSuggestion: props.onResolveReviewSuggestion }
-              : {})}
-          />
-        </div>
-      ) : null}
 
       {isStarhive && devices.length > 0 ? (
         <div className={styles.card} style={{ padding: 12 }}>

@@ -5,6 +5,7 @@ import { isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhiv
 
 import type { Logger } from '../../log.js'
 import { planRecoveryExpirations } from '../approvals.js'
+import { isDirectoryExisting } from '../host/helpers.js'
 import { isHostLockAlive } from '../host/snapshotAndLog.js'
 import {
   appendChatEvents,
@@ -14,6 +15,7 @@ import {
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import type { ChatHostPlannedExitReason } from '../storage/paths.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
 import { enrichRuntimeWithSubtaskIpc } from './subtasks.js'
 import { applyTaskRuntimePatch } from './tasks.js'
@@ -193,19 +195,26 @@ export async function reportHostUsageEvent(
   })
 }
 
-async function markHostInstancesEnded(
-  deps: HostRuntimeDeliveryDeps,
+export async function markHostInstancesEnded(
+  root: string,
   meta: ChatMeta,
-  pendingNativeConfirms?: string[],
+  now: () => Date,
+  options: { pendingNativeConfirms?: string[]; exitReason?: ChatHostPlannedExitReason } = {},
 ): Promise<void> {
-  await withChatMetaLock(deps.options.root, meta.chatId, async () => {
-    const latest = (await readChatMeta(deps.options.root, meta.chatId)) ?? meta
-    const stamp = deps.now().toISOString()
+  await withChatMetaLock(root, meta.chatId, async () => {
+    const latest = (await readChatMeta(root, meta.chatId)) ?? meta
+    const stamp = now().toISOString()
     let changed = false
     const nextInstances = latest.hostInstances.map(item => {
       if (item.endedAt === undefined) {
         changed = true
-        return { ...item, endedAt: stamp }
+        return {
+          ...item,
+          endedAt: stamp,
+          ...(options.exitReason !== undefined && item.exitReason === undefined
+            ? { exitReason: options.exitReason }
+            : {}),
+        }
       }
       return item
     })
@@ -214,15 +223,15 @@ async function markHostInstancesEnded(
       patch.hostInstances = nextInstances
       meta.hostInstances = nextInstances
     }
-    if (pendingNativeConfirms !== undefined) {
-      patch.pendingNativeConfirms = pendingNativeConfirms
-      meta.pendingNativeConfirms = pendingNativeConfirms
+    if (options.pendingNativeConfirms !== undefined) {
+      patch.pendingNativeConfirms = options.pendingNativeConfirms
+      meta.pendingNativeConfirms = options.pendingNativeConfirms
       changed = true
     }
     if (changed) {
       patch.updatedAt = stamp
       meta.updatedAt = stamp
-      await patchChatMeta(deps.options.root, meta.chatId, patch)
+      await patchChatMeta(root, meta.chatId, patch)
     }
   })
 }
@@ -259,7 +268,7 @@ export async function recoverAfterHostDeathInternal(
     state.questions.size === 0 &&
     state.runningTools.size === 0
   ) {
-    await markHostInstancesEnded(deps, meta)
+    await markHostInstancesEnded(root, meta, deps.now)
     return
   }
   const plan = planRecoveryExpirations({
@@ -275,7 +284,9 @@ export async function recoverAfterHostDeathInternal(
     await appendChatEvents(root, runtime.chatId, plan.entries)
     for (const entry of plan.entries) deps.emit(runtime.chatId, entry.seq, entry.event)
   }
-  await markHostInstancesEnded(deps, meta, plan.pendingNativeConfirms)
+  await markHostInstancesEnded(root, meta, deps.now, {
+    pendingNativeConfirms: plan.pendingNativeConfirms,
+  })
 }
 
 export interface StaleHostRecycleDeps {
@@ -317,25 +328,56 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-/** 等待旧 agent-host 退出并释放 host.lock（避免 tmux kill 异步收尾期间新 host 立即因锁冲突退出）。 */
-async function waitForHostLockCleared(root: string, chatId: string, timeoutMs = 2_000): Promise<void> {
-  const lockPath = join(root, 'state', 'chats', chatId, 'host.lock')
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    try {
-      const raw = JSON.parse(await readFile(lockPath, 'utf8')) as { pid?: unknown }
-      if (typeof raw.pid !== 'number' || raw.pid === process.pid || !isPidAlive(raw.pid)) return
-    } catch {
-      return
-    }
-    await new Promise(resolve => setTimeout(resolve, 25))
+async function readLiveLockPid(lockPath: string): Promise<number | null> {
+  try {
+    const raw = JSON.parse(await readFile(lockPath, 'utf8')) as { pid?: unknown }
+    if (typeof raw.pid !== 'number' || raw.pid === process.pid || !isPidAlive(raw.pid)) return null
+    return raw.pid
+  } catch {
+    return null
   }
+}
+
+async function pollLockCleared(lockPath: string, timeoutMs: number): Promise<number | null> {
+  const deadline = Date.now() + timeoutMs
+  let livePid = await readLiveLockPid(lockPath)
+  while (livePid !== null && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 25))
+    livePid = await readLiveLockPid(lockPath)
+  }
+  return livePid
+}
+
+/**
+ * 等待旧 agent-host 退出并释放 host.lock（避免 tmux kill 异步收尾期间新 host 立即因锁冲突退出）。
+ * 优雅等待超时后若旧 PID 仍存活，仅向 host.lock 确认的旧 PID 补发 SIGTERM 再短等；仍未退出则返回 false。
+ */
+export async function waitForHostLockCleared(
+  root: string,
+  chatId: string,
+  options: { timeoutMs?: number; sigtermGraceMs?: number; signalPid?: (pid: number) => void } = {},
+): Promise<boolean> {
+  const lockPath = join(root, 'state', 'chats', chatId, 'host.lock')
+  const livePid = await pollLockCleared(lockPath, options.timeoutMs ?? 3_500)
+  if (livePid === null) return true
+  const sendTerm =
+    options.signalPid ??
+    ((pid: number) => {
+      try {
+        process.kill(pid, 'SIGTERM')
+      } catch {
+        // 进程可能恰好已退出
+      }
+    })
+  sendTerm(livePid)
+  return (await pollLockCleared(lockPath, options.sigtermGraceMs ?? 1_500)) === null
 }
 
 async function restartIdleHost(
   deps: StaleHostRecycleDeps,
   runtime: ChatRuntime,
   reasonLabel: string,
+  exitReason: 'version_recycle' | 'proxy_recycle',
   markVersionRecycleAttempted: boolean,
 ): Promise<boolean> {
   const { options, logger } = deps
@@ -364,11 +406,27 @@ async function restartIdleHost(
   runtime.connected = false
   runtime.runtime = null
   runtime.hostVersion = undefined
-  await waitForHostLockCleared(options.root, runtime.chatId)
+  const lockCleared = await waitForHostLockCleared(options.root, runtime.chatId)
+  if (!lockCleared) {
+    if (!deps.isStopping()) runtime.stopping = false
+    if (markVersionRecycleAttempted) runtime.recycleAttempted = false
+    logger.warn(
+      `deferring recycle for ${runtime.chatId}: previous agent-host still holds host.lock after stop`,
+    )
+    return false
+  }
   if (deps.isStopping()) return false
   const latestMeta = await readChatMeta(options.root, runtime.chatId)
   if (latestMeta === null || latestMeta.closedAt !== undefined) return false
+  await markHostInstancesEnded(options.root, latestMeta, () => new Date(), { exitReason })
   runtime.stopping = false
+  if (!(await isDirectoryExisting(latestMeta.cwd))) {
+    logger.warn(
+      `skip restarting recycled agent-host for ${runtime.chatId}: cwd missing (${latestMeta.cwd})`,
+    )
+    deps.notifyChatsChanged()
+    return true
+  }
   await deps.ensureHost(runtime.chatId)
   deps.notifyChatsChanged()
   return true
@@ -401,6 +459,7 @@ export async function recycleStaleHost(
         deps,
         runtime,
         `recycling stale idle agent-host for ${runtime.chatId} (${runtime.hostVersion ?? 'legacy'} -> ${brokerVersion})`,
+        'version_recycle',
         true,
       )
     } catch (error) {
@@ -454,6 +513,7 @@ export async function recycleHostOnProxyConfigChange(
         recycleDeps,
         runtime,
         `recycling idle agent-host for ${runtime.chatId} after provider proxy config change`,
+        'proxy_recycle',
         false,
       )
       if (!restarted) {

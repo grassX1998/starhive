@@ -1,12 +1,9 @@
 import {
   hasBotV1,
-  hasChatChildEventsV1,
-  hasEnginesV2,
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1, hasHostAgentRetryV1,
+  hasHostAgentRemoteV1,
+  hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
   hasScmV1,
   hasSubtasksV1,
   hasTasksV1,
@@ -15,19 +12,12 @@ import {
   isHostAgentRemoteOp,
   isSystemEngine,
   isTasksV1DiffBaseBody,
-  projectEnginesForNegotiated,
-  projectHostAgentRpcResultWithoutProjectVcsV1,
-  projectHostAgentRpcResultWithoutRemoteV1,
-  projectHostAgentRpcResultWithoutV2,
-  projectSessionsWithoutSystemEngines,
   protocolError,
-  stripHostAgentSubscribeQueue,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
   type BrokerRequestFrame,
   type BrokerResBody,
-  type ChatChildHistoryResponse,
   type ChatListResponse,
   type ErrorCode,
   type ProtocolError,
@@ -128,11 +118,7 @@ export async function dispatchBrokerRequest(
     }
     case 'session.list': {
       const sessions = await ctx.tmux.list()
-      return {
-        sessions: hasEnginesV2(ctx.negotiated)
-          ? sessions
-          : projectSessionsWithoutSystemEngines(sessions),
-      }
+      return { sessions }
     }
     case 'session.create': {
       if (frame.body.name !== undefined && isInternalSessionName(frame.body.name)) {
@@ -172,11 +158,11 @@ export async function dispatchBrokerRequest(
       return {}
     }
     case 'broker.update': {
+      if (ctx.peer !== undefined && ctx.peer.role === 'untrusted') {
+        throw new BrokerRequestError('UNAUTHORIZED', `设备 ${ctx.peer.deviceId} 非管理角色，无权触发 broker.update`)
+      }
       if (ctx.updater === null) {
-        throw new BrokerRequestError(
-          'INTERNAL',
-          'broker.update requires a root directory (updates are not configured)',
-        )
+        throw new BrokerRequestError('INTERNAL', 'broker.update requires a root directory (updates are not configured)')
       }
       ctx.updater.start(frame.body)
       return {}
@@ -324,6 +310,10 @@ export async function dispatchBrokerRequest(
       ctx.hostAgent?.invalidateProjectVcsCache(frame.body.projectPath); ctx.taskMonitor?.triggerForRepo(frame.body.projectPath)
       return saved
     }
+    case 'scm.nodeDeliveryGet':
+      return requireScm(ctx, frame.op).nodeDeliveryGet()
+    case 'scm.nodeDeliveryPut':
+      return requireScm(ctx, frame.op).nodeDeliveryPut(frame.body.deliveryDefaults)
     case 'scm.prCreate': {
       const created = await requireScm(ctx, frame.op).prCreate(frame.body)
       if (
@@ -416,9 +406,7 @@ export async function dispatchBrokerRequest(
       const engines = ctx.requireEngines()
       const auth = await probeAllLocalEngineAuth(ctx.home, ctx.toolsEnv)
       engines.setAuthStatuses(auth)
-      return {
-        engines: projectEnginesForNegotiated(ctx.negotiated, engines.status()),
-      }
+      return { engines: engines.status() }
     }
     case 'engines.loginStart': {
       ctx.requireFeature('engines.v1')
@@ -445,9 +433,7 @@ export async function dispatchBrokerRequest(
       const polled = await ctx.engineLogin.poll(frame.body.sessionId)
       return {
         session: polled.session,
-        ...(polled.engines !== undefined
-          ? { engines: projectEnginesForNegotiated(ctx.negotiated, polled.engines) }
-          : {}),
+        ...(polled.engines !== undefined ? { engines: polled.engines } : {}),
       }
     }
     case 'engines.loginSubmit': {
@@ -532,14 +518,6 @@ export async function dispatchBrokerRequest(
           const visible = ctx.isProjectAllowed ? list.chats.filter(s => ctx.isProjectAllowed!(s.projectPath ?? s.cwd)) : list.chats
           return { ...list, chats: visible }
         }
-        if (frame.op === 'chat.childHistory') {
-          const child = result as ChatChildHistoryResponse
-          if (child.events !== undefined && !hasChatChildEventsV1(ctx.negotiated)) {
-            const { events: _events, ...rest } = child
-            return rest
-          }
-          return child
-        }
         return result
       }
       if (frame.op.startsWith('task.') || frame.op === 'project.inspect' || frame.op === 'project.gitInit') {
@@ -547,7 +525,7 @@ export async function dispatchBrokerRequest(
         assertTaskOrProjectOpNegotiated(frame.op, ctx.negotiated)
         return ctx.chat.dispatch(frame.op, frame.body)
       }
-      if (frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control') {
+      if (frame.op === 'mission.create' || frame.op === 'mission.get' || frame.op === 'mission.list' || frame.op === 'mission.control' || frame.op === 'mission.updateStages') {
         if (!ctx.missionService) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', `${frame.op} requires mission service`)
         return dispatchMissionRpc(ctx.missionService, frame.op, frame.body)
       }
@@ -575,10 +553,7 @@ export async function dispatchBrokerRequest(
         const res = isHostAgentRemoteOp(frame.op)
           ? await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>, { ...(ctx.peer !== undefined ? { peer: ctx.peer } : {}), negotiated: ctx.negotiated })
           : await ctx.hostAgent.dispatch(frame.op, frame.body as Record<string, unknown>)
-        let projected: unknown = hasHostAgentV2(ctx.negotiated) ? res : projectHostAgentRpcResultWithoutV2(frame.op, res)
-        if (!hasHostAgentProjectVcsV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
-        if (!hasHostAgentRemoteV1(ctx.negotiated)) projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
-        return frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(ctx.negotiated) ? stripHostAgentSubscribeQueue(projected as { queue?: unknown }) : projected
+        return res
       }
       throw new BrokerRequestError('BAD_REQUEST', `unsupported broker op: ${frame.op}`)
   }

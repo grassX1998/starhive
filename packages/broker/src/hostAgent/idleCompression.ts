@@ -20,6 +20,8 @@ export {
   replaceMergedSpanGroup,
   selectDeterministicUpgradeSpans,
 }
+import { HostIdleDreamRunner, type HostIdleDreamOptions } from './idleDreamRunner.js'
+import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
 import {
@@ -60,6 +62,8 @@ export interface HostIdleCompressionOptions {
   microSpanMaxMergedSeq?: number
   /** 单次空闲窗口限量对历史 deterministic 摘要执行 LLM 重摘要升级的段数上限（默认 2，0 关闭）。 */
   maxDeterministicUpgradesPerIdle?: number
+  /** 后台无感 Dreaming 记忆巩固调度选项（默认启用，与 DCP 互斥错峰协同）。 */
+  dream?: HostIdleDreamOptions
 }
 
 export interface MicroSpanMergeGroup {
@@ -291,8 +295,8 @@ export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
   isStopped: () => boolean
   isDraining: () => boolean
   isBusy: () => boolean
-  /** 空闲窗口内静默触发的可选回调（用于 SessionReviewer 自进化复盘）。 */
-  onIdleReview?: () => void | Promise<void>
+  resolveDreamLlmRoute?: CompressDeviceHostDeps['resolveLlmRoute']
+  onBotMemoryMutated?: (botId: string) => void | Promise<void>
   logger?: Logger
 }
 
@@ -314,10 +318,12 @@ export class HostIdleCompressor {
   private readonly microSpanMaxMergedSeq: number
   private readonly maxDeterministicUpgradesPerIdle: number
   private readonly logger: Logger
+  private readonly dreamRunner: HostIdleDreamRunner
   private timer: NodeJS.Timeout | null = null
   private activeAbort: AbortController | null = null
   private activeRun: Promise<boolean> | null = null
   private lastEvaluatedMaxSeq = 0
+  private hasPendingDeterministicUpgrade = false
   private stopped = false
 
   constructor(
@@ -328,28 +334,17 @@ export class HostIdleCompressor {
     this.idleAfterMs = Math.max(0, options?.idleAfterMs ?? DEFAULT_IDLE_COMPRESS_AFTER_MS)
     this.minEntries = Math.max(1, options?.minEntries ?? DEFAULT_IDLE_COMPRESS_MIN_ENTRIES)
     this.minTokens = Math.max(0, options?.minTokens ?? DEFAULT_IDLE_COMPRESS_MIN_TOKENS)
-    this.keepTailEntries = Math.max(
-      1,
-      options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES,
-    )
-    this.keepTailUserTurns = Math.max(
-      0,
-      options?.keepTailUserTurns ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS,
-    )
+    this.keepTailEntries = Math.max(1, options?.keepTailEntries ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_ENTRIES)
+    this.keepTailUserTurns = Math.max(0, options?.keepTailUserTurns ?? DEFAULT_IDLE_COMPRESS_KEEP_TAIL_USER_TURNS)
     this.microSpanMaxSeq = Math.max(1, options?.microSpanMaxSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_SEQ)
-    this.microSpanMinMergeCount = Math.max(
-      2,
-      options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT,
-    )
+    this.microSpanMinMergeCount = Math.max(2, options?.microSpanMinMergeCount ?? DEFAULT_IDLE_MICRO_SPAN_MIN_MERGE_COUNT)
     this.microSpanMaxMergedSeq = Math.max(
       this.microSpanMaxSeq * this.microSpanMinMergeCount,
       options?.microSpanMaxMergedSeq ?? DEFAULT_IDLE_MICRO_SPAN_MAX_MERGED_SEQ,
     )
-    this.maxDeterministicUpgradesPerIdle = Math.max(
-      0,
-      options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT,
-    )
+    this.maxDeterministicUpgradesPerIdle = Math.max(0, options?.maxDeterministicUpgradesPerIdle ?? DEFAULT_IDLE_UPGRADE_DETERMINISTIC_LIMIT)
     this.logger = deps.logger ?? silentLogger
+    this.dreamRunner = new HostIdleDreamRunner({ ...deps, isCompressionRunning: () => this.activeRun !== null }, options?.dream)
   }
 
   private isInterrupted(signal?: AbortSignal): boolean {
@@ -363,9 +358,8 @@ export class HostIdleCompressor {
   }
 
   /** 当前是否挂载了待触发的空闲压缩定时器（便于测试断言防空转）。 */
-  hasPendingTimer(): boolean {
-    return this.timer !== null
-  }
+  hasPendingTimer(): boolean { return this.timer !== null }
+  hasPendingDreamTimer(): boolean { return this.dreamRunner.hasPendingTimer() }
 
   /** 记录当前最大 seq 已评估（如手动 compressNow 后），无新消息前不再重复调度。 */
   markEvaluated(maxSeq?: number): void {
@@ -375,11 +369,12 @@ export class HostIdleCompressor {
     }
   }
 
-  /** 在 Host Agent 回到空闲态时调用，按需启动一次性延迟定时器。 */
+  /** 在 Host Agent 回到空闲态时调用，按需启动一次性延迟定时器（并协同调度后台 Dreaming）。 */
   schedule(): void {
     if (!this.enabled || this.isInterrupted()) return
+    this.dreamRunner.schedule()
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
-    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return
+    if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !this.hasPendingDeterministicUpgrade)) return
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
@@ -391,8 +386,10 @@ export class HostIdleCompressor {
     if (typeof this.timer.unref === 'function') this.timer.unref()
   }
 
-  /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要请求。 */
+  /** 新消息、事件唤醒、手动压缩、中止或排空时调用：立即取消待触发定时器与在途摘要/Dreaming 请求。 */
   cancel(): void {
+    this.dreamRunner.cancel()
+    this.hasPendingDeterministicUpgrade = false
     if (this.timer !== null) {
       clearTimeout(this.timer)
       this.timer = null
@@ -405,11 +402,12 @@ export class HostIdleCompressor {
 
   stop(): void {
     this.stopped = true
+    this.dreamRunner.stop()
     this.cancel()
   }
 
   private async runIfIdle(): Promise<boolean> {
-    if (!this.enabled || this.activeRun !== null || this.isInterrupted()) return false
+    if (!this.enabled || this.activeRun !== null || this.dreamRunner.isRunning() || this.isInterrupted()) return false
     const runPromise = this.executeOnce()
     this.activeRun = runPromise
     try {
@@ -419,12 +417,20 @@ export class HostIdleCompressor {
       return false
     } finally {
       if (this.activeRun === runPromise) this.activeRun = null
+      if (this.hasPendingDeterministicUpgrade && !this.isInterrupted()) {
+        this.schedule()
+      }
+      this.dreamRunner.onCompressionFinished()
     }
   }
 
   private async executeOnce(): Promise<boolean> {
+    const allowUpgradeContinuation = this.hasPendingDeterministicUpgrade
+    this.hasPendingDeterministicUpgrade = false
     const meta = this.deps.store.readMeta(DEVICE_HOST_ID)
-    if (meta === null || meta.lastSeq <= this.lastEvaluatedMaxSeq) return false
+    if (meta === null || (meta.lastSeq <= this.lastEvaluatedMaxSeq && !allowUpgradeContinuation)) {
+      return false
+    }
     const snapshotMaxSeq = meta.lastSeq
 
     const entries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
@@ -446,14 +452,12 @@ export class HostIdleCompressor {
     })
     if (!selection.eligible && microGroups.length === 0 && upgradeSpans.length === 0) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
-      await this.deps.onIdleReview?.()
       return false
     }
 
     const routeRes = this.deps.resolveLlmRoute(meta.modelSelection)
     if (!routeRes.ok) {
       this.lastEvaluatedMaxSeq = Math.max(this.lastEvaluatedMaxSeq, snapshotMaxSeq)
-      await this.deps.onIdleReview?.()
       return false
     }
 
@@ -586,8 +590,12 @@ export class HostIdleCompressor {
       if (this.isInterrupted(abortCtrl.signal)) return true
 
       const latestEntries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
-      const memory = this.deps.store.readMemory(DEVICE_HOST_ID)
-      const projectMemories = this.deps.store.listProjectMemories(this.deps.listManagedProjects())
+      const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID)
+      const actor = buildMemoryActor({
+        ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
+        listManagedProjects: this.deps.listManagedProjects,
+      })
+      const memoryProjection = buildActorLayer0MemoryProjection(this.deps.memoryStore, actor)
       const digests = this.deps.store.readArchiveDigests(DEVICE_HOST_ID)
       const toolSchemas = this.deps.listToolSchemas?.()
       const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
@@ -600,12 +608,11 @@ export class HostIdleCompressor {
       const pruned = buildPrunedLlmMessages({
         systemPrefix: buildLayer0SystemPrefix({
           scope: DEVICE_HOST_SCOPE,
-          memory,
-          projectMemories,
+          memoryProjection,
           ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         }),
         transcript: latestEntries,
-        compressions: this.deps.store.readCompressions(DEVICE_HOST_ID),
+        compressions: latestSpans,
         liveTailMessage: renderLayer2LiveStateBoard({
           board,
           pendingProposals: this.deps.proposals.list(DEVICE_HOST_ID, 'pending'),
@@ -616,22 +623,25 @@ export class HostIdleCompressor {
         softBudgetTokens,
         hardBudgetTokens,
         archiveDigestCount: digests.length,
-        memoryBytes: Buffer.byteLength(memory, 'utf8'),
+        memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
         lastCompressedAt: nowIso,
       })
       const updated = this.deps.store.updateMeta(
         DEVICE_HOST_SCOPE,
         this.deps.now().toISOString(),
-        cur => ({
-          ...cur,
-          compression: pruned.stats,
-        }),
+        cur => ({ ...cur, compression: pruned.stats }),
       )
       this.deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
         type: 'summary_updated',
         summary: await this.deps.buildSummary(updated, board),
       })
-      await this.deps.onIdleReview?.()
+      if (
+        !this.isInterrupted(abortCtrl.signal) &&
+        upgradedSpans.length > 0 &&
+        selectDeterministicUpgradeSpans(latestSpans, latestEntries, { maxCount: 1 }).length > 0
+      ) {
+        this.hasPendingDeterministicUpgrade = true
+      }
       return true
     } finally {
       if (this.activeAbort === abortCtrl) this.activeAbort = null

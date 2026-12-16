@@ -6,7 +6,7 @@ import {
   type EffectiveAgentConfig,
 } from '@starhive/protocol'
 
-import { listHostLlmModels, resolveHostLlmRoute } from './hostLlmRoute.js'
+import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute } from './hostLlmRoute.js'
 
 function baseConfig(overrides: Partial<EffectiveAgentConfig> = {}): EffectiveAgentConfig {
   return {
@@ -308,6 +308,74 @@ describe('hostLlmRoute', () => {
     if (resolved.ok) {
       expect(resolved.route.providerId).toBe('fallback-chat')
       expect(resolved.route.model).toBe('model-0')
+    }
+  })
+
+  it('resolveDreamLlmRoute defaults to agent route, prefers global dreamModelSelection override, and falls back when override is invalid', () => {
+    const secrets = new Map([
+      ['k-magpie', 'sk-magpie'],
+      ['k-alt', 'sk-alt'],
+    ])
+    const base = baseConfig({
+      providers: [
+        {
+          id: 'magpie',
+          name: 'Magpie',
+          baseUrl: 'https://magpie.example.com',
+          keySecret: { secretId: 'k-magpie' },
+          models: {
+            claude: [
+              { id: 'group/main', protocols: ['anthropic-messages'] },
+              { id: 'group/fast-dream', protocols: ['anthropic-messages'] },
+            ],
+          },
+        },
+        {
+          id: 'alt',
+          name: 'Alt',
+          baseUrl: 'https://alt.example.com',
+          keySecret: { secretId: 'k-alt' },
+          models: {
+            opencode: [{ id: 'gpt-4o-mini', protocols: ['openai-chat'] }],
+          },
+        },
+      ],
+    })
+
+    // 1. 未配置 dreamModelSelection 时默认复用当前 Agent 显式路由
+    const defaultDream = resolveDreamLlmRoute(base, secrets, { providerId: 'alt', model: 'gpt-4o-mini' })
+    expect(defaultDream.ok).toBe(true)
+    if (defaultDream.ok) {
+      expect(defaultDream.route.providerId).toBe('alt')
+      expect(defaultDream.route.model).toBe('gpt-4o-mini')
+    }
+
+    // 2. 配置全局 dreamModelSelection 后优先走低成本 Dream 模型覆盖项
+    const withOverride = baseConfig({
+      ...base,
+      hostAgent: {
+        dreamModelSelection: { providerId: 'magpie', model: 'group/fast-dream' },
+      },
+    })
+    const overrideDream = resolveDreamLlmRoute(withOverride, secrets, { providerId: 'alt', model: 'gpt-4o-mini' })
+    expect(overrideDream.ok).toBe(true)
+    if (overrideDream.ok) {
+      expect(overrideDream.route.providerId).toBe('magpie')
+      expect(overrideDream.route.model).toBe('group/fast-dream')
+    }
+
+    // 3. 覆盖项指向失效 Provider 时平滑回退复用当前 Agent 自身模型路由
+    const brokenOverride = baseConfig({
+      ...base,
+      hostAgent: {
+        dreamModelSelection: { providerId: 'missing-provider', model: 'cheap-model' },
+      },
+    })
+    const fallbackDream = resolveDreamLlmRoute(brokenOverride, secrets, { providerId: 'alt', model: 'gpt-4o-mini' })
+    expect(fallbackDream.ok).toBe(true)
+    if (fallbackDream.ok) {
+      expect(fallbackDream.route.providerId).toBe('alt')
+      expect(fallbackDream.route.model).toBe('gpt-4o-mini')
     }
   })
 })

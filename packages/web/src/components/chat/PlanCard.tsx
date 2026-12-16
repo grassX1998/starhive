@@ -1,4 +1,4 @@
-import type { ChatMode, ChatStreamEvent } from '@starhive/protocol'
+import type { ChatMode, ChatStreamEvent, MissionPhase } from '@starhive/protocol'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { CHAT_UI } from '../../copy'
@@ -16,11 +16,24 @@ export interface PlanDecision {
   edited?: { proposalId: string; text: string }
 }
 
+export interface PlanCardDualTrack {
+  canPromoteWorktree?: boolean
+  promoting?: boolean
+  onPromoteWorktree?: () => void
+  managedMissionId?: string
+  managedMissionPhase?: MissionPhase
+  managedMissionStageCount?: number
+  startingMission?: boolean
+  onApproveStartMission?: () => void
+  onOpenManagedMission?: () => void
+}
+
 export interface PlanCardProps {
   request: ApprovalRequest
   disabled: boolean
   submitting?: boolean
   loadBlob?: BlobLoader
+  dualTrack?: PlanCardDualTrack
   onDecide: (decision: PlanDecision) => void
 }
 
@@ -230,6 +243,56 @@ export function PlanCard(props: PlanCardProps): ReactNode {
                 </button>
               </span>
               <span className="small muted">{execLabel}</span>
+              {props.dualTrack?.canPromoteWorktree === true &&
+              props.dualTrack.onPromoteWorktree !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={props.disabled || props.dualTrack.promoting === true}
+                  data-testid="plan-card-promote-worktree-btn"
+                  onClick={props.dualTrack.onPromoteWorktree}
+                >
+                  {props.dualTrack.promoting === true ? (
+                    <span className="spin" aria-hidden="true" />
+                  ) : (
+                    <Icon name="branch" />
+                  )}
+                  晋升 Worktree 自执行
+                </button>
+              ) : null}
+              {props.dualTrack?.managedMissionId !== undefined &&
+              props.dualTrack.managedMissionPhase === 'planning' &&
+              props.dualTrack.onApproveStartMission !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm pri"
+                  disabled={props.disabled || props.dualTrack.startingMission === true}
+                  data-testid="plan-card-approve-mission-btn"
+                  onClick={props.dualTrack.onApproveStartMission}
+                >
+                  {props.dualTrack.startingMission === true ? (
+                    <span className="spin" aria-hidden="true" />
+                  ) : (
+                    <Icon name="layers" />
+                  )}
+                  {props.dualTrack.managedMissionStageCount !== undefined &&
+                  props.dualTrack.managedMissionStageCount > 0
+                    ? `批准并启动关联 Mission (${props.dualTrack.managedMissionStageCount} 阶段)`
+                    : '批准并启动关联 Mission'}
+                </button>
+              ) : props.dualTrack?.managedMissionId !== undefined &&
+                props.dualTrack.onOpenManagedMission !== undefined ? (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={props.disabled}
+                  data-testid="plan-card-open-mission-btn"
+                  onClick={props.dualTrack.onOpenManagedMission}
+                >
+                  <Icon name="layers" />
+                  查看托管 Mission
+                </button>
+              ) : null}
               <span className="grow" />
               {plan.editable ? (
                 <button

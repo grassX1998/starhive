@@ -251,14 +251,6 @@ describe('MeshWebServer engine management routes', () => {
     expect(fullBody.engines.agy).toBeDefined()
     expect(fullBody.engines.claude.auth?.loggedIn).toBe(true)
 
-    const legacyGet = await fetch(`${origin}/api/devices/dev-linux/engines`, {
-      headers: { cookie, [FEATURE_HEADER]: 'engines.v1' },
-    })
-    expect(legacyGet.status).toBe(200)
-    const legacyBody = (await legacyGet.json()) as { engines: EngineStatusMap }
-    expect(legacyBody.engines.agy).toBeUndefined()
-    expect(legacyBody.engines.claude.auth).toBeUndefined()
-
     // 2. PUT /api/devices/:id/engines/policy
     const putPolicy = await fetch(`${origin}/api/devices/dev-linux/engines/policy`, {
       method: 'PUT',
@@ -468,12 +460,12 @@ describe('MeshWebServer engine management routes', () => {
     expect(loginRes.status).toBe(200)
 
     const pollRes = await fetch(`${origin}/api/devices/dev-linux/engines/login/sess-1`, {
-      headers: { cookie, [FEATURE_HEADER]: 'engines.v1' },
+      headers: { cookie, [FEATURE_HEADER]: 'engines.v1,engines.v2,agentConfig.v3' },
     })
     expect(pollRes.status).toBe(200)
     const pollBody = (await pollRes.json()) as { engines?: EngineStatusMap }
-    expect(pollBody.engines?.agy).toBeUndefined()
-    expect(pollBody.engines?.claude.auth).toBeUndefined()
+    expect(pollBody.engines?.agy).toBeDefined()
+    expect(pollBody.engines?.claude.auth?.loggedIn).toBe(true)
 
     const submitRes = await fetch(`${origin}/api/devices/dev-linux/engines/login/sess-1/submit`, {
       method: 'POST',

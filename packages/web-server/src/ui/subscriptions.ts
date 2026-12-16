@@ -5,7 +5,6 @@ import {
   isSystemEngine,
   protocolError,
   type BrokerEvtBody,
-  type BrokerReqBody,
   type BrokerResBody,
   type DeviceCap,
   type UiEvtBody,
@@ -19,12 +18,6 @@ export interface SubscriptionManagerDeps {
   router: PeerRouter
   connections: Set<UiConnection>
   requireCapability: (deviceId: string, cap: DeviceCap) => void
-  withClientProto: (
-    conn: UiConnection,
-    deviceId: string,
-    op: string,
-    body: Record<string, unknown>,
-  ) => Record<string, unknown>
   sendEvent: <T extends UiEvtOp>(conn: UiConnection, op: T, body: UiEvtBody<T>) => void
 }
 
@@ -155,26 +148,16 @@ export class UiSubscriptionManager {
     // 必须在发起 RPC 前登记 subscriptionId，避免本地/高速节点回放帧先于 RPC 回执到达而被静默丢弃。
     this.registerSubscription(conn, key, subscriptionId)
     try {
-      const response = await this.deps.router.request(
-        deviceId,
-        'chat.subscribe',
-        this.deps.withClientProto(conn, deviceId, 'chat.subscribe', {
-          chatId,
-          fromSeq,
-          subscriptionId,
-        }) as BrokerReqBody<'chat.subscribe'>,
-      )
+      const response = await this.deps.router.request(deviceId, 'chat.subscribe', {
+        chatId,
+        fromSeq,
+        subscriptionId,
+      })
       if (conn.closed || !conn.chats.has(key)) {
         this.unregisterSubscription(conn, key, subscriptionId)
         if (!this.chatSubscriptions.has(key) && this.deps.router.isOnline(deviceId)) {
           void this.deps.router
-            .request(
-              deviceId,
-              'chat.unsubscribe',
-              this.deps.withClientProto(conn, deviceId, 'chat.unsubscribe', {
-                chatId,
-              }) as BrokerReqBody<'chat.unsubscribe'>,
-            )
+            .request(deviceId, 'chat.unsubscribe', { chatId })
             .catch(() => {
               // 补偿退订失败时忽略。
             })
@@ -268,13 +251,7 @@ export class UiSubscriptionManager {
     const chatId = key.slice(separator + 1)
     if (!this.deps.router.isOnline(deviceId)) return
     void this.deps.router
-      .request(
-        deviceId,
-        'chat.unsubscribe',
-        this.deps.withClientProto(conn, deviceId, 'chat.unsubscribe', {
-          chatId,
-        }) as BrokerReqBody<'chat.unsubscribe'>,
-      )
+      .request(deviceId, 'chat.unsubscribe', { chatId })
       .catch(() => {
         // peer 已离线时订阅已随连接清理。
       })

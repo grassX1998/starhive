@@ -1,6 +1,6 @@
 import type { BrokerEvtBody, TaskRemoteStatus } from '@starhive/protocol'
 
-import { loadChatState, readChatMeta } from '../chat/log.js'
+import { loadChatState, readChatMeta, readMissionLedger } from '../chat/log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import {
@@ -86,7 +86,7 @@ export class TaskBridgeEventTranslator {
       return null
     }
     const meta = await readChatMeta(this.deps.brokerRoot, body.chatId).catch(() => null)
-    if (meta === null || meta.archived === true) return null
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) return null
     const projectPath = normalizeProjectPath(meta.projectPath ?? meta.cwd)
     const title = meta.title ?? meta.chatId
     const branch = meta.worktree?.branch
@@ -98,6 +98,8 @@ export class TaskBridgeEventTranslator {
       taskTitle: title,
       ...(branch !== undefined ? { branch } : {}),
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+      ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
+      ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
       at,
     }
 
@@ -131,25 +133,38 @@ export class TaskBridgeEventTranslator {
         dedupeKey: `err:${meta.chatId}:${body.seq}`,
       }
     }
+    let autoHandledByDeliveryOrCi = false
     if (ev.state === 'idle') {
       if (this.activeDecisionRequests.has(body.chatId)) return null
       const loaded = await loadChatState(this.deps.brokerRoot, meta).catch(() => null)
       if (loaded !== null && (loaded.state.questions.size > 0 || loaded.state.pending.size > 0)) {
         return null
       }
-      // 0-Token AttentionGate：PR 自动合并/CI 运行中或 DeliveryAutopilot 自动处理中时仅刷新状态板，不唤醒 LLM
+      // 0-Token AttentionGate：PR 自动合并/CI 运行中或 DeliveryAutopilot 自动处理中时仅标记供门控静默，
+      // 不在翻译层直接截断，确保 Bot 显式注册的 task_event(on: ['completed']) Trigger 仍能稳定触发。
       const [remote, delivery] = await Promise.all([
         readTaskRemoteStatus(this.deps.brokerRoot, body.chatId).catch(() => null),
         readTaskDeliveryState(this.deps.brokerRoot, body.chatId).catch(() => null),
       ])
-      if (isTaskAutoHandledByDeliveryOrCi(remote, delivery)) {
-        return null
-      }
+      autoHandledByDeliveryOrCi = isTaskAutoHandledByDeliveryOrCi(remote, delivery)
       // 0-Token 巡检任务静默：Cron proposal/report_only 已有专属通知且宽限期后自动回收，正常 idle 完成不唤醒 LLM
-      if (isCronInspectTaskMeta(meta) && remote?.pr === undefined) {
+      if (meta.notifyOn !== 'every_turn' && isCronInspectTaskMeta(meta) && remote?.pr === undefined) {
         const hasErrorEvent = loaded?.log.events.some(entry => entry.event.type === 'error') === true
         const hasAssistantReply = loaded?.state.messages.some(m => m.role === 'assistant') === true
         if (!hasErrorEvent || hasAssistantReply) {
+          return null
+        }
+      }
+      // 0-Token Mission 阶段静默：由 Broker MissionRunner 确定性推进的阶段子任务常规 idle 不唤醒 Bot LLM
+      const parentMissionId = meta.orchestrator?.parentTaskId
+      if (parentMissionId !== undefined) {
+        const parentLedger = await readMissionLedger(this.deps.brokerRoot, parentMissionId).catch(
+          () => null,
+        )
+        if (
+          parentLedger !== null &&
+          (parentLedger.phase === 'running' || parentLedger.phase === 'waiting_trigger')
+        ) {
           return null
         }
       }
@@ -165,6 +180,7 @@ export class TaskBridgeEventTranslator {
       source: 'task.completed',
       summary: `任务「${title}」(${meta.chatId}) ${stateDesc}`,
       dedupeKey: `end:${meta.chatId}:${body.seq}`,
+      ...(autoHandledByDeliveryOrCi ? { autoHandledByDeliveryOrCi: true } : {}),
     }
   }
 
@@ -180,7 +196,7 @@ export class TaskBridgeEventTranslator {
   ): Promise<{ event: HostControlEvent | null; boardChanged: boolean; projectPath?: string }> {
     if (this.deps.isIgnoredChat?.(chatId) === true) return { event: null, boardChanged: false }
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
-    if (meta === null || meta.archived === true) {
+    if (meta === null || meta.archived === true || meta.closedAt !== undefined) {
       this.lastRemoteEventSignature.delete(chatId)
       this.lastRemoteBoardSignature.delete(chatId)
       return { event: null, boardChanged: false }
@@ -238,6 +254,8 @@ export class TaskBridgeEventTranslator {
       taskTitle: title,
       ...(branch !== undefined ? { branch } : {}),
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
+      ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
+      ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
       at,
     }
 

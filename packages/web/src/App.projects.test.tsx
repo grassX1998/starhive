@@ -1,7 +1,13 @@
+import {
+  DEFAULT_BOT_ATTENTION_POLICY,
+  type BotDefinition,
+  type BotListResponse,
+} from '@starhive/protocol'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { PROJECT_UI } from './copy'
+import { ACTIVE_KEY } from './state/persistence'
 import { bytesToBase64 } from './conn/helpers'
 import { makeDevice, makeSession } from './test/fixtures'
 import { createFakeApi, renderApp, subscribe, waitForMain } from './test/harness'
@@ -105,5 +111,106 @@ describe('远端移除项目', () => {
     fireEvent.click(orphan)
     expect(await screen.findByText(PROJECT_UI.removedBanner)).toBeInTheDocument()
     expect(screen.getByLabelText('编辑器内容')).toHaveValue('const a=2')
+  })
+
+  it('无持久化状态且存在 bot:starhive 时默认落到 Starhive Bot，不误落 device-workspace 草稿页', async () => {
+    const hiddenWorkspace = {
+      deviceId: 'd-1',
+      path: '/home/alpha/.local/share/starhive-broker2/state/device-workspace',
+      addedAt: '2026-11-19T00:00:00.000Z',
+    }
+    const api = createFakeApi({
+      devices: [DEVICE],
+      sessions: { 'd-1': [] },
+      projects: [hiddenWorkspace, PROJECT],
+    })
+    const resolvers: Array<(value: BotListResponse) => void> = []
+    api.bots.listBots.mockImplementation(
+      () =>
+        new Promise<BotListResponse>(resolve => {
+          resolvers.push(resolve)
+        }),
+    )
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [DEVICE])
+    // 模拟 /api/projects 已先返回，/api/bots 稍后返回
+    await waitFor(() => expect(api.listProjects).toHaveBeenCalled())
+    expect(screen.queryByText('新建并行任务（延迟创建）')).toBeNull()
+
+    const starhiveBot: BotDefinition = {
+      id: 'bot:starhive',
+      kind: 'starhive',
+      name: 'Starhive',
+      description: '全局主控助手',
+      personaPrompt: '',
+      hostDeviceId: 'd-1',
+      scope: { mode: 'cluster' },
+      attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const botsPayload: BotListResponse = {
+      bots: [starhiveBot],
+      tags: { version: 1, deviceTags: {}, projectTags: {} },
+    }
+    await act(async () => {
+      for (const resolve of resolvers.splice(0)) resolve(botsPayload)
+    })
+
+    expect(await screen.findByTestId('bot-workspace')).toBeInTheDocument()
+    expect(screen.queryByText('新建并行任务（延迟创建）')).toBeNull()
+    expect(window.sessionStorage.getItem(ACTIVE_KEY)).toBe(
+      JSON.stringify({ type: 'bot', botId: 'bot:starhive' }),
+    )
+  })
+
+  it('刷新时保留上次停留的 Scenario Bot 视图', async () => {
+    window.sessionStorage.setItem(
+      ACTIVE_KEY,
+      JSON.stringify({ type: 'bot', botId: 'bot:scn_ops' }),
+    )
+    const api = createFakeApi({
+      devices: [DEVICE],
+      sessions: { 'd-1': [] },
+      projects: [PROJECT],
+    })
+    api.bots.listBots.mockResolvedValue({
+      bots: [
+        {
+          id: 'bot:starhive',
+          kind: 'starhive',
+          name: 'Starhive',
+          description: '全局主控助手',
+          personaPrompt: '',
+          hostDeviceId: 'd-1',
+          scope: { mode: 'cluster' },
+          attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        {
+          id: 'bot:scn_ops',
+          kind: 'scenario',
+          name: '运维值守',
+          description: '监控并处理节点告警',
+          personaPrompt: '',
+          hostDeviceId: 'd-1',
+          scope: { mode: 'cluster' },
+          attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+          createdAt: 2,
+          updatedAt: 2,
+        },
+      ],
+      tags: { version: 1, deviceTags: {}, projectTags: {} },
+    })
+
+    const { sockets } = renderApp(api)
+    await waitForMain()
+    await subscribe(sockets, [DEVICE])
+
+    const botWs = await screen.findByTestId('bot-workspace')
+    expect(botWs).toHaveAttribute('data-bot-id', 'bot:scn_ops')
   })
 })

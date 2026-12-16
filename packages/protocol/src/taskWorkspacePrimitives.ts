@@ -37,6 +37,69 @@ export const taskLocalMergeStrategySchema = z.enum(TASK_LOCAL_MERGE_STRATEGIES)
 
 export type TaskLocalMergeStrategy = z.infer<typeof taskLocalMergeStrategySchema>
 
+/** 任务意图阶段（与交付策略正交解耦）：execute（默认执行）| plan（方案设计）| explore（只读调研）| ops（设备运维）。 */
+export const TASK_INTENTS = ['execute', 'plan', 'explore', 'ops'] as const
+
+export const taskIntentSchema = z.enum(TASK_INTENTS)
+
+export type TaskIntent = z.infer<typeof taskIntentSchema>
+
+/** 任务自回收策略（与 taskIntent 正交配置，可按 taskIntent 推导默认值）。 */
+export const TASK_RECYCLE_POLICIES = [
+  'on_merged',
+  'on_idle_grace',
+  'on_stage_done',
+  'manual',
+] as const
+
+export const taskRecyclePolicySchema = z.enum(TASK_RECYCLE_POLICIES)
+
+export type TaskRecyclePolicy = z.infer<typeof taskRecyclePolicySchema>
+
+/** 任务交付模式（与工作区载体、任务意图正交推导）：pr | local-merge | none。 */
+export const TASK_DELIVERY_MODES = ['pr', 'local-merge', 'none'] as const
+
+export const taskDeliveryModeSchema = z.enum(TASK_DELIVERY_MODES)
+
+export type TaskDeliveryMode = z.infer<typeof taskDeliveryModeSchema>
+
+/**
+ * 按任务意图推导默认回收策略：
+ * - `execute`（或缺省）：`on_merged`（PR 合并或本地合入后回收）
+ * - `explore` / `plan`：`manual`（面向人类审阅的交互型任务默认不自动回收，由用户确认后手动归档或热升维为 `execute`；Flow / Mission / Cron 等自动化流水线按需显式指定 `on_stage_done` / `on_idle_grace`）
+ * - `ops`：`on_idle_grace`（完成后经静置宽限期自动安全回收）
+ */
+export function deriveDefaultRecyclePolicy(taskIntent?: TaskIntent): TaskRecyclePolicy {
+  switch (taskIntent ?? 'execute') {
+    case 'explore':
+    case 'plan':
+      return 'manual'
+    case 'ops':
+      return 'on_idle_grace'
+    case 'execute':
+      return 'on_merged'
+  }
+}
+
+/**
+ * 显式推导任务交付模式（`pr` | `local-merge` | `none`）：
+ * - 凡 `taskIntent !== 'execute'`（即 `ops` / `explore` / `plan`），无论目录 `vcsKind` 为 `git-remote` 还是 `git-local`，均强制返回 `none`；
+ * - 非 worktree 工作区（`inplace` / `copy` / `none`）返回 `none`；
+ * - `execute` + `worktree`：`git-remote` → `pr`，`git-local` → `local-merge`，其余 → `none`。
+ */
+export function deriveTaskDeliveryMode(input: {
+  taskIntent?: TaskIntent
+  workspaceMode?: TaskWorkspaceMode
+  vcsKind?: ProjectVcsKind
+}): TaskDeliveryMode {
+  const intent = input.taskIntent ?? 'execute'
+  if (intent !== 'execute') return 'none'
+  if (input.workspaceMode !== undefined && input.workspaceMode !== 'worktree') return 'none'
+  if (input.vcsKind === 'git-remote') return 'pr'
+  if (input.vcsKind === 'git-local') return 'local-merge'
+  return 'none'
+}
+
 /**
  * tasks.v2：Task 统一工作区元数据（与 `worktree` 字段并存以保持 tasks.v1 向后兼容）。
  * - `mode === 'worktree'` 时，同时写入传统 `worktree` 字段；

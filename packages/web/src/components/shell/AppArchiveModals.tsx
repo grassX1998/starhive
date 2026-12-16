@@ -72,6 +72,9 @@ export function AppArchiveModals({
           connection={connection}
           deviceId={taskArchiveTarget.deviceId}
           chat={taskArchiveTarget.chat}
+          {...(taskArchiveTarget.initialBlocked !== undefined
+            ? { initialBlocked: taskArchiveTarget.initialBlocked }
+            : {})}
           terminalCount={countWorktreeTerminals(
             sessionsMap[taskArchiveTarget.deviceId] ?? [],
             taskArchiveTarget.chat,

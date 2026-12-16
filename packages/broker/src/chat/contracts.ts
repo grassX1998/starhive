@@ -80,6 +80,8 @@ export interface EngineRuntime {
   instructions?: string
   /** 仅在 STARHIVE_TASK_MODE=1 会话按条件注入的 Task 交付引导（空串表示配置已停用）。 */
   taskDeliveryBrief?: string
+  /** 仅在托管项目 Task / Subtask 会话启动时按需只读注入的项目 Layer 0 记忆索引（≤ 1KB，字节稳定）。 */
+  taskProjectMemoryIndex?: string
   /** agentConfig.v3：本会话启用的鉴权通道与 Provider Id（用于用量归属）。 */
   authMode?: 'provider' | 'subscription'
   providerId?: string

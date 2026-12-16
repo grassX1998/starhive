@@ -422,7 +422,8 @@ describe('chat.lazy.v1 host buffering, blob offloading & history compaction', ()
     expect(dText.data.toString('utf8')).toBe(bigPatch)
   })
 
-  it('supports HTTP br/gzip decompression and enforces maxBytes limit', async () => {
+  it('supports HTTP br/gzip decompression with maxBytes guard', async () => {
+    // gatewayRequest 解压 br / gzip 并限制 maxBytes 防解压炸弹
     const payload = JSON.stringify({ hello: 'compressed-world-'.repeat(100) })
     const server = createHttpServer((req, res) => {
       if (req.url === '/br') {

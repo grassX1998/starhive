@@ -1,5 +1,6 @@
 import type {
   ArtifactInfo,
+  BotListResponse,
   ConfigResponse,
   CreateSessionRequest,
   DeviceSummary,
@@ -316,9 +317,9 @@ export function createFakeApi(options: FakeApiOptions = {}) {
       ).removeProject(deviceId, path),
     ),
     bots: {
-      listBots: vi.fn(async () => ({
+      listBots: vi.fn(async (): Promise<BotListResponse> => ({
         bots: [],
-        tags: { version: 1 as const, deviceTags: {}, projectTags: {} },
+        tags: { version: 1, deviceTags: {}, projectTags: {} },
       })),
       upsertBot: vi.fn(),
       archiveBot: vi.fn(),

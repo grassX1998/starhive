@@ -1,0 +1,197 @@
+import {
+  MAX_MISSION_STAGES,
+  validateMissionStagesDag,
+  type MissionLedger,
+  type MissionStage,
+  type MissionStageInput,
+  type TaskDeliveryOverride,
+} from '@starhive/protocol'
+
+import { BrokerRequestError } from '../shared/errors.js'
+
+/** 判断阶段是否允许在 planning/paused 态被动态改图（仅 pending / failed 允许修改或移除）。 */
+export function isMutableMissionStage(stage: Pick<MissionStage, 'status'>): boolean {
+  return stage.status === 'pending' || stage.status === 'failed'
+}
+
+function sameStringArray(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? []
+  const right = b ?? []
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function sameDeliveryOverride(
+  a: TaskDeliveryOverride | undefined,
+  b: TaskDeliveryOverride | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return (
+    a.mode === b.mode &&
+    a.autoMerge === b.autoMerge &&
+    a.autoFixCi === b.autoFixCi &&
+    a.autoFixConflict === b.autoFixConflict &&
+    a.draft === b.draft
+  )
+}
+
+/** 比较已有阶段与新输入的核心执行定义是否完全一致。 */
+export function isStageDefinitionEqual(
+  existing: MissionStage,
+  incoming: MissionStageInput,
+): boolean {
+  return (
+    existing.title === incoming.title &&
+    existing.description === incoming.description &&
+    existing.prompt === incoming.prompt &&
+    existing.projectPath === incoming.projectPath &&
+    sameStringArray(existing.dependsOn, incoming.dependsOn ?? []) &&
+    existing.advanceOn === (incoming.advanceOn ?? 'pr_merged') &&
+    sameDeliveryOverride(existing.deliveryOverride, incoming.deliveryOverride) &&
+    existing.baseRef === incoming.baseRef &&
+    existing.branch === incoming.branch &&
+    existing.engine === incoming.engine &&
+    existing.model === incoming.model &&
+    existing.workspaceMode === incoming.workspaceMode &&
+    existing.deviceId === incoming.deviceId
+  )
+}
+
+function buildPendingStage(input: MissionStageInput, nowIso: string): MissionStage {
+  return {
+    id: input.id,
+    title: input.title,
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    prompt: input.prompt,
+    projectPath: input.projectPath,
+    dependsOn: input.dependsOn ? [...input.dependsOn] : [],
+    status: 'pending',
+    advanceOn: input.advanceOn ?? 'pr_merged',
+    ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+    ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+    ...(input.branch !== undefined ? { branch: input.branch } : {}),
+    ...(input.engine !== undefined ? { engine: input.engine } : {}),
+    ...(input.model !== undefined ? { model: input.model } : {}),
+    ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
+    ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
+    failureCount: 0,
+    updatedAt: nowIso,
+  }
+}
+
+export interface PlannedMissionStagesUpdate {
+  nextStages: MissionStage[]
+  updatedStageIds: string[]
+  addedStageIds: string[]
+  removedStageIds: string[]
+  unbindChatIds: string[]
+  changedStagesForAuth: MissionStageInput[]
+}
+
+/**
+ * 校验并规划动态改图结果：
+ * 1. 仅允许在 `planning` 或 `paused` 阶段执行；
+ * 2. 严禁修改或删除任何非 `pending`/`failed` 阶段（如 `running`/`pr_open`/`merged`/`completed`/`paused`/`skipped`）；
+ * 3. 修改 `failed` 阶段后自动重置为 `pending` 并解绑旧失败子任务；
+ * 4. 完整新拓扑必须满足阶段上限与 DAG 无环约束。
+ */
+export function planMissionStageUpdates(
+  current: MissionLedger,
+  incomingStages: readonly MissionStageInput[],
+  nowIso: string,
+): PlannedMissionStagesUpdate {
+  if (current.phase !== 'planning' && current.phase !== 'paused') {
+    throw new BrokerRequestError(
+      'CONFLICT',
+      `仅允许在 planning 或 paused 状态修改 Mission 阶段，当前状态为 ${current.phase}`,
+    )
+  }
+  if (incomingStages.length === 0) {
+    throw new BrokerRequestError('BAD_REQUEST', 'Mission 至少需要保留一个阶段 (stages)')
+  }
+  if (incomingStages.length > MAX_MISSION_STAGES) {
+    throw new BrokerRequestError(
+      'BAD_REQUEST',
+      `Mission 阶段数量超出上限（最多 ${MAX_MISSION_STAGES} 个，当前 ${incomingStages.length} 个）`,
+    )
+  }
+
+  const dag = validateMissionStagesDag(
+    incomingStages.map(stage => ({ id: stage.id, dependsOn: stage.dependsOn ?? [] })),
+  )
+  if (!dag.ok) {
+    throw new BrokerRequestError('BAD_REQUEST', dag.error)
+  }
+
+  const existingStages = current.stages ?? []
+  const existingById = new Map<string, MissionStage>(existingStages.map(stage => [stage.id, stage]))
+  const incomingById = new Map<string, MissionStageInput>(
+    incomingStages.map(stage => [stage.id, stage]),
+  )
+
+  for (const existing of existingStages) {
+    if (isMutableMissionStage(existing)) continue
+    const incoming = incomingById.get(existing.id)
+    if (incoming === undefined) {
+      throw new BrokerRequestError(
+        'CONFLICT',
+        `严禁删除不可变阶段「${existing.title}」(${existing.id}，当前状态：${existing.status})`,
+      )
+    }
+    if (!isStageDefinitionEqual(existing, incoming)) {
+      throw new BrokerRequestError(
+        'CONFLICT',
+        `严禁修改不可变阶段「${existing.title}」(${existing.id}，当前状态：${existing.status})`,
+      )
+    }
+  }
+
+  const nextStages: MissionStage[] = []
+  const updatedStageIds: string[] = []
+  const addedStageIds: string[] = []
+  const removedStageIds: string[] = []
+  const unbindChatIds: string[] = []
+  const changedStagesForAuth: MissionStageInput[] = []
+
+  for (const incoming of incomingStages) {
+    const existing = existingById.get(incoming.id)
+    if (existing === undefined) {
+      addedStageIds.push(incoming.id)
+      changedStagesForAuth.push(incoming)
+      nextStages.push(buildPendingStage(incoming, nowIso))
+      continue
+    }
+    if (!isMutableMissionStage(existing)) {
+      nextStages.push(existing)
+      continue
+    }
+    if (isStageDefinitionEqual(existing, incoming)) {
+      nextStages.push(existing)
+      continue
+    }
+    updatedStageIds.push(incoming.id)
+    changedStagesForAuth.push(incoming)
+    if (existing.chatId !== undefined) unbindChatIds.push(existing.chatId)
+    nextStages.push(buildPendingStage(incoming, nowIso))
+  }
+
+  for (const existing of existingStages) {
+    if (!incomingById.has(existing.id)) {
+      removedStageIds.push(existing.id)
+      if (existing.chatId !== undefined) unbindChatIds.push(existing.chatId)
+    }
+  }
+
+  return {
+    nextStages,
+    updatedStageIds,
+    addedStageIds,
+    removedStageIds,
+    unbindChatIds,
+    changedStagesForAuth,
+  }
+}

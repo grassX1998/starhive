@@ -89,6 +89,16 @@ export function formatArchiveToast(
   sharedByOthers: boolean,
   archivedSubtaskCount: number,
 ): string {
+  if (chat.kind === 'task' && chat.taskKind === 'orchestrator') {
+    const name = chat.title ?? KIND_LABEL[chat.engine]
+    const prefix =
+      chat.missionProgress?.phase === 'completed'
+        ? `已验收并归档 Mission「${name}」`
+        : `已归档 Mission「${name}」`
+    return archivedSubtaskCount > 0
+      ? `${prefix}，并同时归档 ${archivedSubtaskCount} 个关联子任务`
+      : prefix
+  }
   if (chat.kind === 'task' && chat.worktree !== undefined) {
     return TASK_UI.archiveSuccessToast(chat.worktree.branch, sharedByOthers, archivedSubtaskCount)
   }

@@ -411,4 +411,75 @@ describe('HostAgentStore & StateProjection & DcpPruner (Round 2)', () => {
     expect(bpMessages).toHaveLength(1)
     expect(bpMessages[0]?.role).toBe('assistant')
   })
+
+  it('prunes get_mission/get_flow detail payloads and list_missions/list_flows/list_bots snapshots', () => {
+    const giantMissionTail = 'M'.repeat(18_000) + 'MISSION_TAIL_SECRET_'
+    const giantFlowTail = 'F'.repeat(5_000) + 'FLOW_TAIL_SECRET_'
+    const transcript: HostAgentTranscriptEntry[] = [
+      { seq: 1, at: '2026-12-15T01:00:00.000Z', kind: 'user', text: '巡检所有 mission、flow 和 bot 状态' },
+      {
+        seq: 2,
+        at: '2026-12-15T01:00:05.000Z',
+        kind: 'assistant',
+        text: '已完成巡检。',
+        origin: 'user',
+        toolCalls: [
+          {
+            callId: 'c-gm',
+            name: 'get_mission',
+            inputJson: JSON.stringify({ chatId: 'm-101' }),
+            outputText: 'MISSION_HEAD_INFO ' + giantMissionTail,
+          },
+          {
+            callId: 'c-gf',
+            name: 'get_flow',
+            inputJson: JSON.stringify({ name: 'nightly-review' }),
+            outputText: 'FLOW_HEAD_INFO ' + giantFlowTail,
+          },
+          {
+            callId: 'c-lm',
+            name: 'list_missions',
+            inputJson: '{}',
+            outputText: 'OLD_MISSIONS_SNAPSHOT_PAYLOAD',
+          },
+          {
+            callId: 'c-lf',
+            name: 'list_flows',
+            inputJson: '{}',
+            outputText: 'OLD_FLOWS_SNAPSHOT_PAYLOAD',
+          },
+          {
+            callId: 'c-lb',
+            name: 'list_bots',
+            inputJson: '{}',
+            outputText: 'OLD_BOTS_SNAPSHOT_PAYLOAD',
+          },
+        ],
+      },
+      { seq: 3, at: '2026-12-15T01:01:00.000Z', kind: 'user', text: '继续下一步' },
+    ]
+
+    const pruned = buildPrunedLlmMessages({
+      systemPrefix: 'SYSTEM',
+      transcript,
+      compressions: [],
+      excludeSeq: 3,
+      liveTailMessage: '继续下一步',
+      archiveDigestCount: 0,
+      memoryBytes: 0,
+    })
+
+    expect(pruned.stats.prunedToolResults).toBe(5)
+    const serialized = JSON.stringify(pruned.messages)
+    expect(serialized).toContain('get_mission(chatId=m-101) 详情摘要: MISSION_HEAD_INFO')
+    expect(serialized).toContain('get_flow(name=nightly-review) 详情摘要: FLOW_HEAD_INFO')
+    expect(serialized).not.toContain('MISSION_TAIL_SECRET_')
+    expect(serialized).not.toContain('FLOW_TAIL_SECRET_')
+    expect(serialized).not.toContain('OLD_MISSIONS_SNAPSHOT_PAYLOAD')
+    expect(serialized).not.toContain('OLD_FLOWS_SNAPSHOT_PAYLOAD')
+    expect(serialized).not.toContain('OLD_BOTS_SNAPSHOT_PAYLOAD')
+    expect(serialized).toContain('list_missions 历史快照已过期裁剪')
+    expect(serialized).toContain('list_flows 历史快照已过期裁剪')
+    expect(serialized).toContain('list_bots 历史快照已过期裁剪')
+  })
 })
