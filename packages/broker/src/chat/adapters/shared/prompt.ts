@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises'
 
-import type { ChatAttachment } from '@starhive/protocol'
+import { hasInplaceBranchDrift, type ChatAttachment } from '@starhive/protocol'
 
 import type { EngineRuntime } from '../../contracts.js'
 
@@ -117,11 +117,65 @@ export function resolveTaskProjectMemoryBrief(
   return `## 项目长期记忆索引（只读参考）\n${idx}`
 }
 
-/** 合并 Task 会话条件注入块（交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
+/** 仅在 inplace Git 任务存在主目录分支偏差时返回系统提示词告警。 */
+export function resolveTaskInplaceBranchWarning(
+  env: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (env?.STARHIVE_TASK_MODE !== '1' || env.STARHIVE_TASK_WORKSPACE_MODE !== 'inplace') {
+    return undefined
+  }
+  const currentBranch = env.STARHIVE_TASK_INPLACE_BRANCH?.trim() || undefined
+  const defaultBranch = env.STARHIVE_TASK_DEFAULT_BRANCH?.trim() || undefined
+  const isDetached = env.STARHIVE_TASK_INPLACE_DETACHED === '1'
+  const rawBehind = env.STARHIVE_TASK_INPLACE_BEHIND
+  const parsedBehind = rawBehind !== undefined ? Number.parseInt(rawBehind, 10) : Number.NaN
+  const behindDefaultBranch =
+    Number.isFinite(parsedBehind) && parsedBehind > 0 ? parsedBehind : undefined
+  const dirty = env.STARHIVE_TASK_INPLACE_DIRTY === '1'
+  if (
+    !hasInplaceBranchDrift({
+      ...(currentBranch !== undefined ? { currentBranch } : {}),
+      ...(defaultBranch !== undefined ? { defaultBranch } : {}),
+      ...(isDetached ? { isDetached: true } : {}),
+      ...(behindDefaultBranch !== undefined ? { behindDefaultBranch } : {}),
+    })
+  ) {
+    return undefined
+  }
+
+  const location = isDetached ? 'detached HEAD' : `分支 \`${currentBranch ?? 'HEAD'}\``
+  const reasons: string[] = []
+  if (isDetached) {
+    reasons.push(
+      defaultBranch !== undefined ? `偏离默认分支 \`${defaultBranch}\`` : '未检出任何分支',
+    )
+  } else if (
+    currentBranch !== undefined &&
+    defaultBranch !== undefined &&
+    currentBranch !== defaultBranch
+  ) {
+    reasons.push(`偏离默认分支 \`${defaultBranch}\``)
+  }
+  if (behindDefaultBranch !== undefined) {
+    reasons.push(`落后默认分支 ${behindDefaultBranch} commits`)
+  }
+  if (dirty) {
+    reasons.push('存在未提交改动')
+  }
+  const checkCmd =
+    defaultBranch !== undefined
+      ? `git show origin/${defaultBranch}:<path>`
+      : 'git show origin/<defaultBranch>:<path>'
+  return `⚠️ 主目录分支偏差告警：当前主目录位于 ${location}（${reasons.join(' / ')}），当前只读工作区文件可能非最新代码；核查最新源码请优先使用 \`${checkCmd}\` 或提醒用户确认基准版本。`
+}
+
+/** 合并 Task 会话条件注入块（主目录分支偏差告警 + 交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
 export function resolveTaskAppendPrompt(
   runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief' | 'taskProjectMemoryIndex'>,
 ): string | undefined {
   const parts: string[] = []
+  const branchWarning = resolveTaskInplaceBranchWarning(runtime.env)
+  if (branchWarning !== undefined) parts.push(branchWarning)
   const delivery = resolveTaskDeliveryBrief(runtime)
   if (delivery !== undefined) parts.push(delivery)
   const memory = resolveTaskProjectMemoryBrief(runtime)

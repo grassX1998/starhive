@@ -2,6 +2,7 @@ import {
   MEMORY_INDEX_MAX_BYTES,
   applyTaskIntentToDeliveryPolicy,
   deriveTaskDeliveryMode,
+  hasInplaceBranchDrift,
   resolveEffectiveDeliveryPolicy,
 } from '@starhive/protocol'
 
@@ -91,6 +92,26 @@ export function createTaskRuntimePatchResolver(deps: {
       meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git')
 
     if (wsMode !== 'worktree' || meta.worktree === undefined) {
+      const branchHealth = wsMode === 'inplace' ? meta.workspace?.inplaceBranchHealth : undefined
+      const branchHealthEnv: Record<string, string> =
+        branchHealth !== undefined && hasInplaceBranchDrift(branchHealth)
+          ? {
+              ...(branchHealth.currentBranch !== undefined
+                ? { STARHIVE_TASK_INPLACE_BRANCH: branchHealth.currentBranch }
+                : {}),
+              ...(branchHealth.defaultBranch !== undefined
+                ? { STARHIVE_TASK_DEFAULT_BRANCH: branchHealth.defaultBranch }
+                : {}),
+              ...(branchHealth.isDetached === true
+                ? { STARHIVE_TASK_INPLACE_DETACHED: '1' }
+                : {}),
+              ...(branchHealth.behindDefaultBranch !== undefined &&
+              branchHealth.behindDefaultBranch > 0
+                ? { STARHIVE_TASK_INPLACE_BEHIND: String(branchHealth.behindDefaultBranch) }
+                : {}),
+              ...(branchHealth.dirty === true ? { STARHIVE_TASK_INPLACE_DIRTY: '1' } : {}),
+            }
+          : {}
       return {
         env: {
           ...baseEnv,
@@ -100,6 +121,7 @@ export function createTaskRuntimePatchResolver(deps: {
           STARHIVE_TASK_VCS: vcsKind,
           STARHIVE_TASK_DELIVERY_MODE: 'none',
           STARHIVE_TASK_DELIVERY_PROMPT: '0',
+          ...branchHealthEnv,
         },
         ...(basePathDirs.length > 0 ? { extraPathDirs: basePathDirs } : {}),
         ...projectMemoryField,

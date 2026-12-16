@@ -14,6 +14,7 @@ import { hostAgentDeviceOverviewSchema, taskOrchestratorRefSchema } from './host
 import { isMissionProgressRunning, missionProgressSchema, taskKindSchema } from './mission.js'
 import { taskTriggerRecordSchema } from './taskTrigger.js'
 import {
+  inplaceBranchHealthSchema,
   taskDeliveryModeSchema,
   taskIntentSchema,
   taskLocalMergeStrategySchema,
@@ -79,6 +80,8 @@ export const hostAgentTaskDigestSchema = z
     runningBgTasks: z.number().int().nonnegative().optional(),
     branch: z.string().max(200).optional(),
     workspaceMode: taskWorkspaceModeSchema.optional(),
+    /** inplace Git 任务主目录分支健康诊断快照（用于状态板告警与 baseRef 决策）。 */
+    inplaceBranchHealth: inplaceBranchHealthSchema.optional(),
     taskKind: taskKindSchema.optional(),
     taskIntent: taskIntentSchema.optional(),
     recyclePolicy: taskRecyclePolicySchema.optional(),

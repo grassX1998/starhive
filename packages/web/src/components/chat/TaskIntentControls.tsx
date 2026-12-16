@@ -1,5 +1,7 @@
 import {
+  hasInplaceBranchDrift,
   TASK_INTENTS,
+  type InplaceBranchHealth,
   type TaskDeliveryState,
   type TaskIntent,
   type TaskRemoteStatus,
@@ -100,6 +102,45 @@ export function TaskIntentBadge({ intent }: { intent: TaskIntent }): ReactNode {
       title={meta.hint}
     >
       {meta.label}
+    </span>
+  )
+}
+
+export function TaskInplaceBranchBadge({
+  health,
+}: {
+  health?: InplaceBranchHealth
+}): ReactNode {
+  if (!hasInplaceBranchDrift(health) || health === undefined) return null
+  const isDetached = health.isDetached === true
+  const current = health.currentBranch
+  const defBranch = health.defaultBranch
+  const behind = health.behindDefaultBranch ?? 0
+  const label = isDetached
+    ? behind > 0
+      ? `主目录 detached HEAD · 落后 ${behind}`
+      : '主目录 detached HEAD'
+    : current !== undefined && defBranch !== undefined && current !== defBranch
+      ? behind > 0
+        ? `主目录分支: ${current} · 落后 ${behind}`
+        : `主目录分支: ${current}`
+      : `主目录落后 ${defBranch ?? '默认分支'} ${behind} 提交`
+  const detailParts: string[] = [
+    isDetached
+      ? '主目录处于 detached HEAD'
+      : `主目录当前分支为 ${current ?? 'HEAD'}`,
+  ]
+  if (defBranch !== undefined) detailParts.push(`默认分支为 ${defBranch}`)
+  if (behind > 0) detailParts.push(`落后 ${behind} 个提交`)
+  if (health.dirty === true) detailParts.push('存在未提交改动')
+  const tooltip = `${detailParts.join('，')}。当前只读目录文件可能非最新代码，核查最新源码可参考默认分支或晋升至最新 Worktree。`
+  return (
+    <span
+      className="task-ctx-badge warn"
+      data-testid="task-inplace-branch-warn"
+      title={tooltip}
+    >
+      ⚠ {label}
     </span>
   )
 }

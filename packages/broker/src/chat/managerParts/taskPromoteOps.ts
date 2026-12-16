@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  hasInplaceBranchDrift,
   resolveEffectiveDeliveryPolicy,
   taskPromoteWorkspaceBodySchema,
   type ChatSummary,
   type ChatTaskWorkspace,
   type ChatWorkspacePromotedEvent,
+  type InplaceBranchHealth,
   type ProjectVcsKind,
   type TaskIntent,
   type TaskPromoteWorkspaceResponse,
@@ -19,13 +21,11 @@ import { GitError, type GitDirtyInspection, type GitManager } from '../../git/ru
 import { ChatOpError } from '../errors.js'
 import {
   appendChatEvent,
-  chatPaths,
   loadChatState,
   patchChatMeta,
   readChatMeta,
   readMissionLedger,
   withChatMetaLock,
-  type ChatMeta,
 } from '../log.js'
 import {
   createCopyWorkspace,
@@ -36,14 +36,14 @@ import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLe
 import { markHostInstancesEnded, waitForHostLockCleared } from './hostRuntimeDelivery.js'
 import {
   assertTaintedTaskHumanConfirmed,
+  buildInplaceBranchHealth,
   isTaintedTaskSource,
   markFindingAdopted,
 } from './taskGovernance.js'
+import { buildHandoffPrompt } from './taskPromoteHandoff.js'
 import { runSetupScript } from './taskSetupRunner.js'
 import type { ChatManagerOpsContext } from './types.js'
 
-const MAX_HANDOFF_PLAN_CHARS = 6_000
-const MAX_HANDOFF_SUMMARY_CHARS = 1_500
 const inFlightPromotions = new Set<string>()
 
 async function inspectDirtyState(git: GitManager, projectPath: string): Promise<GitDirtyInspection> {
@@ -56,135 +56,6 @@ async function inspectDirtyState(git: GitManager, projectPath: string): Promise<
     dirtyFiles: status.changes.length,
     samplePaths: status.changes.slice(0, 20).map(c => c.path),
   }
-}
-
-async function readTextExcerpt(filePath: string, maxChars: number): Promise<string | null> {
-  try {
-    const raw = (await readFile(filePath, 'utf8')).trim()
-    if (raw.length === 0) return null
-    if (raw.length <= maxChars) return raw
-    return `${raw.slice(0, maxChars)}\n...（内容已截断，完整正文请直接读取 ${filePath}）`
-  } catch {
-    return null
-  }
-}
-
-function describeDeliveryModeForHandoff(
-  deliveryMode: 'pr' | 'local-merge' | 'none',
-  effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none',
-): string {
-  if (deliveryMode === 'pr') {
-    switch (effectiveDeliveryMode) {
-      case 'autopilot':
-        return 'PR 自动托管交付（autopilot：完成开发与本地验证后可直接 commit、starhive-task push 与 starhive-task pr create）'
-      case 'prompt':
-        return 'PR 确认交付（prompt：完成开发与本地验证后请先使用原生问题卡向用户确认交付方式，再 push 与创建 PR）'
-      case 'manual':
-        return 'PR 手动交付（manual：完成本地开发、提交与验证后汇报结果，不主动 push 或创建 PR）'
-      case 'none':
-        return '无远端 PR 交付（none）'
-    }
-  }
-  if (deliveryMode === 'local-merge') {
-    return '纯本地 Git Worktree 交付（local-merge：完成开发与本地验证后直接汇报，由用户决定是否合并回基准分支）'
-  }
-  return '副本隔离交付（none：完成开发与验证后汇报，由用户决定是否回写主目录）'
-}
-
-async function buildHandoffPrompt(args: {
-  root: string
-  meta: ChatMeta
-  previousIntent: TaskIntent
-  nextCwd: string
-  targetMode: 'worktree' | 'copy'
-  branch?: string
-  baseBranch?: string
-  deliveryMode: 'pr' | 'local-merge' | 'none'
-  effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none'
-  carriedUncommitted: boolean
-  handoffNotes?: string
-  lastAssistantText?: string
-  userMessage?: string
-}): Promise<string> {
-  const {
-    root,
-    meta,
-    previousIntent,
-    nextCwd,
-    targetMode,
-    branch,
-    baseBranch,
-    deliveryMode,
-    effectiveDeliveryMode,
-    carriedUncommitted,
-    handoffNotes,
-    lastAssistantText,
-    userMessage,
-  } = args
-
-  const planPath = join(chatPaths(root, meta.chatId).planDir, 'plan.md')
-  let planExcerpt = await readTextExcerpt(planPath, MAX_HANDOFF_PLAN_CHARS)
-  let primaryPlanPath: string | undefined = planExcerpt !== null ? planPath : undefined
-
-  const nativePlanFiles = meta.planFiles ?? []
-  if (planExcerpt === null) {
-    for (let idx = nativePlanFiles.length - 1; idx >= 0; idx -= 1) {
-      const candidate = nativePlanFiles[idx]
-      if (candidate === undefined) continue
-      const excerpt = await readTextExcerpt(candidate, MAX_HANDOFF_PLAN_CHARS)
-      if (excerpt !== null) {
-        planExcerpt = excerpt
-        primaryPlanPath = candidate
-        break
-      }
-    }
-  }
-
-  const lines: string[] = [
-    `[Starhive 工作区已晋升：inplace → ${targetMode}，意图 ${previousIntent} → execute]`,
-    '当前会话已在新隔离工作区重启并承接此前的方案设计上下文（底层会话已刷新以加载新工作目录与交付工具链）：',
-    `- 新工作目录（cwd）：${nextCwd}`,
-  ]
-  if (branch !== undefined) lines.push(`- 隔离分支：${branch}`)
-  if (baseBranch !== undefined) lines.push(`- 基准分支：${baseBranch}`)
-  lines.push(`- 交付模式：${describeDeliveryModeForHandoff(deliveryMode, effectiveDeliveryMode)}`)
-  if (carriedUncommitted) {
-    lines.push('- 未提交改动迁移：已通过 patch 将主目录未提交改动完整迁移至当前新 Worktree（主目录已恢复干净 HEAD）。')
-  }
-  if (primaryPlanPath !== undefined) {
-    lines.push(`- 方案文档路径：${primaryPlanPath}`)
-  }
-  if (nativePlanFiles.length > 0) {
-    const extraPaths = nativePlanFiles.filter(p => p !== primaryPlanPath)
-    if (extraPaths.length > 0) {
-      lines.push(`- 其他关联计划/Artifact 路径：${extraPaths.join(', ')}`)
-    }
-  }
-
-  const trimmedHandoffNotes = handoffNotes?.trim() ?? ''
-  if (trimmedHandoffNotes.length > 0) {
-    lines.push('', '### 已拍板方案与约束', trimmedHandoffNotes)
-  }
-
-  if (planExcerpt !== null) {
-    lines.push('', '### 承接方案摘要', planExcerpt)
-  } else if (lastAssistantText !== undefined && lastAssistantText.trim().length > 0) {
-    const trimmed = lastAssistantText.trim()
-    const summary =
-      trimmed.length <= MAX_HANDOFF_SUMMARY_CHARS
-        ? trimmed
-        : `${trimmed.slice(0, MAX_HANDOFF_SUMMARY_CHARS)}\n...`
-    lines.push('', '### 晋升前最近一轮方案摘要', summary)
-  }
-
-  const trimmedUser = userMessage?.trim() ?? ''
-  if (trimmedUser.length > 0) {
-    lines.push('', '### 用户补充指令', trimmedUser)
-  } else {
-    lines.push('', '请基于上述已确认方案在当前隔离工作区中直接开始实施，完成后执行本地验证并按交付策略收口。')
-  }
-
-  return lines.join('\n')
 }
 
 export async function handleTaskPromoteWorkspaceOp(
@@ -252,11 +123,16 @@ export async function handleTaskPromoteWorkspaceOp(
     const isReadonly = meta.workspace?.readonly === true
     let vcsKind: ProjectVcsKind = meta.workspace?.vcsKind ?? 'non-git'
     let inspectedDefaultBranch: string | undefined
+    let prePromoteBranchHealth: InplaceBranchHealth | undefined = meta.workspace?.inplaceBranchHealth
 
     if (ctx.git?.inspectDirectory !== undefined) {
       const inspected = await ctx.git.inspectDirectory(projectPath)
       vcsKind = inspected.vcsKind
       inspectedDefaultBranch = inspected.defaultBranch
+      const inspectedHealth = buildInplaceBranchHealth(inspected, ctx.now().toISOString())
+      prePromoteBranchHealth = hasInplaceBranchDrift(inspectedHealth)
+        ? inspectedHealth
+        : (prePromoteBranchHealth ?? inspectedHealth)
     }
 
     if (input.targetMode === 'worktree') {
@@ -477,14 +353,6 @@ export async function handleTaskPromoteWorkspaceOp(
     }
 
     const loadedBefore = await loadChatState(ctx.root, meta)
-    let lastAssistantText: string | undefined
-    for (let idx = loadedBefore.state.messages.length - 1; idx >= 0; idx -= 1) {
-      const msg = loadedBefore.state.messages[idx]
-      if (msg?.role === 'assistant' && msg.text.trim().length > 0) {
-        lastAssistantText = msg.text
-        break
-      }
-    }
 
     const handoffText = await buildHandoffPrompt({
       root: ctx.root,
@@ -499,7 +367,8 @@ export async function handleTaskPromoteWorkspaceOp(
       effectiveDeliveryMode,
       carriedUncommitted,
       ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
-      ...(lastAssistantText !== undefined ? { lastAssistantText } : {}),
+      messages: loadedBefore.state.messages,
+      ...(prePromoteBranchHealth !== undefined ? { prePromoteBranchHealth } : {}),
       ...(input.message !== undefined ? { userMessage: input.message } : {}),
     })
 

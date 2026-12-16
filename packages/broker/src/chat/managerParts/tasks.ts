@@ -35,7 +35,7 @@ import {
 } from '../storage/workspaceLease.js'
 import { isRecord } from '../wire.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
-import { resolveTaskCreateGovernance } from './taskGovernance.js'
+import { buildInplaceBranchHealth, resolveTaskCreateGovernance } from './taskGovernance.js'
 import { createOrchestratorTask } from './taskOrchestratorOps.js'
 import {
   killChildGroup,
@@ -136,10 +136,11 @@ export function createTaskOpHandlers(
       // 1. 探测项目 VCS 画像并推导工作区隔离模式（保持对无 inspectDirectory 旧 mock 的向后兼容）
       let vcsKind: ProjectVcsKind = 'git-remote'
       let inspectedDefaultBranch: string | undefined
+      let inspectedDir: Awaited<ReturnType<NonNullable<NonNullable<typeof git>['inspectDirectory']>>> | undefined
       if (git?.inspectDirectory !== undefined) {
-        const inspected = await git.inspectDirectory(projectPath)
-        vcsKind = inspected.vcsKind
-        inspectedDefaultBranch = inspected.defaultBranch
+        inspectedDir = await git.inspectDirectory(projectPath)
+        vcsKind = inspectedDir.vcsKind
+        inspectedDefaultBranch = inspectedDir.defaultBranch
       } else if (git === undefined || input.workspaceMode === 'inplace' || input.workspaceMode === 'copy') {
         vcsKind = 'non-git'
       }
@@ -296,12 +297,17 @@ export function createTaskOpHandlers(
           stages = updateStageList(stages, 'files', 'done', { detail: '使用项目主目录' })
           pushProgress('running')
           taskCwd = projectPath
+          const inplaceBranchHealth =
+            isGitRepo && (effectiveIntent === 'explore' || effectiveIntent === 'plan')
+              ? buildInplaceBranchHealth(inspectedDir, now().toISOString())
+              : undefined
           workspace = {
             mode: 'inplace',
             rootPath: projectPath,
             vcsKind,
             ...(effectiveReadonly ? { readonly: true } : {}),
             ...(input.allowSharedInplace === true ? { sharedInplace: true } : {}),
+            ...(inplaceBranchHealth !== undefined ? { inplaceBranchHealth } : {}),
           }
         }
 

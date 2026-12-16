@@ -20,6 +20,7 @@ import {
   formatPrompt,
   readImageBlocks,
   resolveTaskDeliveryBrief,
+  resolveTaskInplaceBranchWarning,
   resolveTaskProjectMemoryBrief,
 } from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
@@ -321,6 +322,8 @@ export function composeAgyInstructions(
       })
       if (deliveryBrief !== undefined) parts.push(deliveryBrief)
     }
+    const branchWarning = resolveTaskInplaceBranchWarning(taskEnv)
+    if (branchWarning !== undefined) parts.push(branchWarning)
     const projectMemoryBrief = resolveTaskProjectMemoryBrief({
       env: taskEnv,
       ...(taskProjectMemoryIndex !== undefined ? { taskProjectMemoryIndex } : {}),

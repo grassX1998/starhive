@@ -1,5 +1,6 @@
 import {
   deriveTaskDeliveryMode,
+  hasInplaceBranchDrift,
   isHighPriorityTaskConfirmation,
   projectDisplayName,
   type BotKind,
@@ -8,6 +9,7 @@ import {
   type CronJob,
   type HostAgentScope,
   type HostAgentStateBoard,
+  type InplaceBranchHealth,
   type TaskIntent,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
@@ -48,6 +50,26 @@ function summarizeProjectMemory(content: string, maxChars = MAX_PROJECT_MEMORY_S
 
 function projectTag(projectPath: string): string {
   return `[${projectDisplayName(projectPath)}]`
+}
+
+function formatInplaceBranchDriftTag(health: InplaceBranchHealth | undefined): string {
+  if (!hasInplaceBranchDrift(health) || health === undefined) return ''
+  const parts: string[] = []
+  if (health.isDetached === true) {
+    parts.push('detached HEAD')
+  } else if (
+    health.currentBranch !== undefined &&
+    health.defaultBranch !== undefined &&
+    health.currentBranch !== health.defaultBranch
+  ) {
+    parts.push(`${oneLine(health.currentBranch, 48)}≠${oneLine(health.defaultBranch, 32)}`)
+  } else if (health.currentBranch !== undefined) {
+    parts.push(oneLine(health.currentBranch, 48))
+  }
+  if ((health.behindDefaultBranch ?? 0) > 0) {
+    parts.push(`落后${health.behindDefaultBranch}`)
+  }
+  return ` ⚠️主目录非默认分支(${parts.join(', ')})`
 }
 
 function formatProjectVcsTag(p: NonNullable<HostAgentStateBoard['projectOverviews']>[number]): string {
@@ -303,6 +325,8 @@ export function renderLayer2LiveStateBoard(input: {
           ? ` ⚠️阻塞[${t.blockedKind}]: ${oneLine(t.blockedSummary ?? '', 140)}`
           : ''
       const stalled = t.recycleStalled === true ? ' ⏳已滞留>24h(需手动处理/归档)' : ''
+      const branchDriftTag =
+        wsMode === 'inplace' ? formatInplaceBranchDriftTag(t.inplaceBranchHealth) : ''
       const branch =
         t.branch !== undefined
           ? ` [${oneLine(t.branch, 80)}]`
@@ -321,7 +345,7 @@ export function renderLayer2LiveStateBoard(input: {
       ]
       const bindingSegment = bindingTag.length > 0 ? ` | ${bindingTag.join(' | ')}` : ''
       lines.push(
-        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag}${bindingSegment} ${ci}${stalled}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch}${branchDriftTag} | ${turnLabel} | ${statusTag}${bindingSegment} ${ci}${stalled}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {

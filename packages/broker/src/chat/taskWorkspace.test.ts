@@ -20,6 +20,7 @@ import { silentLogger } from '../log.js'
 import { createTaskRuntimePatchResolver } from '../rpc/taskRuntimePatch.js'
 import { createScmManager } from '../scm/manager.js'
 import { composeAgyInstructions } from './adapters/agy/helpers.js'
+import { resolveTaskAppendPrompt } from './adapters/shared/prompt.js'
 import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentRuntimeProvider } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
@@ -563,6 +564,68 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         }),
       ).rejects.toThrow(/关联子任务归档失败或存在未合并改动/)
       expect((await readChatMeta(brokerRoot, planAuto.chatId))?.archived).not.toBe(true)
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('persists inplaceBranchHealth on explore/plan task creation and injects branch drift warning into adapter prompts', async () => {
+    const brokerRoot = await makeDir('sh-broker-branchhealth-')
+    const wtRoot = await makeDir('sh-wt-branchhealth-')
+    const repo = await makeDir('sh-repo-branchhealth-')
+    const bare = await makeDir('sh-bare-branchhealth-')
+    await git(bare, ['init', '--bare', '-b', 'main'])
+    await git(repo, ['init', '-b', 'main'])
+    await writeFile(join(repo, 'app.ts'), 'export const v = 1\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'init'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'main'])
+    await git(repo, ['remote', 'set-head', 'origin', 'main'])
+
+    // Create stale branch behind origin/main by 1 commit
+    await git(repo, ['checkout', '-b', 'feat/stale'])
+    await git(repo, ['checkout', 'main'])
+    await writeFile(join(repo, 'app.ts'), 'export const v = 2\n')
+    await git(repo, ['add', 'app.ts'])
+    await git(repo, ['commit', '-m', 'v2'])
+    await git(repo, ['push', 'origin', 'main'])
+    await git(repo, ['checkout', 'feat/stale'])
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-explore-drifted',
+        projectPath: repo,
+        engine: 'claude',
+        taskIntent: 'explore',
+        workspaceMode: 'auto',
+        clientProto: 3,
+      })) as TaskCreateResponse
+
+      expect(created.workspace?.mode).toBe('inplace')
+      expect(created.workspace?.inplaceBranchHealth).toMatchObject({
+        currentBranch: 'feat/stale',
+        defaultBranch: 'main',
+        isDetached: false,
+        behindDefaultBranch: 1,
+        dirty: false,
+      })
+
+      const meta = (await readChatMeta(brokerRoot, created.chatId))!
+      const patch = await createTaskRuntimePatchResolver({ scm: h.scmMgr, taskBridge: null })(meta)
+      expect(patch?.env.STARHIVE_TASK_INPLACE_BRANCH).toBe('feat/stale')
+      expect(patch?.env.STARHIVE_TASK_DEFAULT_BRANCH).toBe('main')
+      expect(patch?.env.STARHIVE_TASK_INPLACE_BEHIND).toBe('1')
+
+      const appendPrompt = resolveTaskAppendPrompt({ env: patch!.env })
+      expect(appendPrompt).toContain('主目录分支偏差告警')
+      expect(appendPrompt).toContain('feat/stale')
+      expect(appendPrompt).toContain('git show origin/main:<path>')
+
+      const agyInstr = composeAgyInstructions(undefined, undefined, patch?.env)
+      expect(agyInstr).toContain('主目录分支偏差告警')
+      expect(agyInstr).toContain('git show origin/main:<path>')
     } finally {
       await h.cleanup()
     }

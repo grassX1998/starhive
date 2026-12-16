@@ -101,6 +101,41 @@ export function deriveTaskDeliveryMode(input: {
 }
 
 /**
+ * `inplace` Git 任务创建时的主目录分支健康快照（仅轻量本地探测，不做网络 fetch）。
+ * 用于识别主目录偏离默认分支、detached HEAD 或落后默认分支，支撑提示词/UI/状态板告警。
+ */
+export const inplaceBranchHealthSchema = z
+  .object({
+    currentBranch: nonEmptyStringSchema.max(200).optional(),
+    defaultBranch: nonEmptyStringSchema.max(200).optional(),
+    isDetached: z.boolean().optional(),
+    behindDefaultBranch: z.number().int().nonnegative().optional(),
+    dirty: z.boolean().optional(),
+    inspectedAt: timestampSchema,
+  })
+  .strict()
+
+export type InplaceBranchHealth = z.infer<typeof inplaceBranchHealthSchema>
+
+/** 判定 `inplace` Git 主目录是否存在分支偏差（detached HEAD / 非默认分支 / 落后默认分支）。 */
+export function hasInplaceBranchDrift(
+  health:
+    | Pick<InplaceBranchHealth, 'currentBranch' | 'defaultBranch' | 'isDetached' | 'behindDefaultBranch'>
+    | undefined,
+): boolean {
+  if (health === undefined) return false
+  if (health.isDetached === true) return true
+  if (
+    health.currentBranch !== undefined &&
+    health.defaultBranch !== undefined &&
+    health.currentBranch !== health.defaultBranch
+  ) {
+    return true
+  }
+  return (health.behindDefaultBranch ?? 0) > 0
+}
+
+/**
  * tasks.v2：Task 统一工作区元数据（与 `worktree` 字段并存以保持 tasks.v1 向后兼容）。
  * - `mode === 'worktree'` 时，同时写入传统 `worktree` 字段；
  * - `mode === 'inplace' | 'copy'` 时，`worktree` 保持省略。
@@ -114,6 +149,8 @@ export const chatTaskWorkspaceSchema = z
     readonly: z.boolean().optional(),
     /** inplace 模式显式跳过独占写租约时的并发告警标记。 */
     sharedInplace: z.boolean().optional(),
+    /** inplace Git 任务创建时采集的主目录分支健康诊断快照。 */
+    inplaceBranchHealth: inplaceBranchHealthSchema.optional(),
     /** 纯本地 Git 通过 `task.mergeLocal` 合入基准分支的时间戳。 */
     mergedLocallyAt: timestampSchema.optional(),
     /** 纯本地 Git Worktree 任务是否开启受控自动本地合并（由后台 event Turn 执行）。 */

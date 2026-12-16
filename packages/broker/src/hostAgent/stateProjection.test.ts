@@ -446,4 +446,58 @@ describe('HostAgent stateProjection & prompt cache diagnostics', () => {
     expect(lineOf('t-local')).toContain('| 本地Git(待本地合并)')
     expect(lineOf('t-closed-pr')).toContain('PR已关闭(待确认回收)')
   })
+
+  it('projects inplaceBranchHealth drift tag on inplace tasks in live state board', () => {
+    const board = makeBoard()
+    board.activeTasks = [
+      {
+        chatId: 't-drifted',
+        title: '旧分支调研',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-remote',
+        taskIntent: 'explore',
+        deliveryMode: 'none',
+        inplaceBranchHealth: {
+          currentBranch: 'feat/legacy',
+          defaultBranch: 'master',
+          isDetached: false,
+          behindDefaultBranch: 5,
+          dirty: false,
+          inspectedAt: '2026-12-15T00:00:00.000Z',
+        },
+        updatedAt: '2026-12-15T00:01:00.000Z',
+      },
+      {
+        chatId: 't-healthy',
+        title: '默认分支调研',
+        engine: 'claude',
+        projectPath: '/workspace/starhive',
+        turnState: 'idle',
+        workspaceMode: 'inplace',
+        vcsKind: 'git-remote',
+        taskIntent: 'explore',
+        deliveryMode: 'none',
+        inplaceBranchHealth: {
+          currentBranch: 'master',
+          defaultBranch: 'master',
+          isDetached: false,
+          behindDefaultBranch: 0,
+          dirty: false,
+          inspectedAt: '2026-12-15T00:00:00.000Z',
+        },
+        updatedAt: '2026-12-15T00:02:00.000Z',
+      },
+    ]
+
+    const text = renderLayer2LiveStateBoard({ board, crons: [] })
+    const lines = text.split('\n')
+    const driftedLine = lines.find(l => l.includes('t-drifted')) ?? ''
+    const healthyLine = lines.find(l => l.includes('t-healthy')) ?? ''
+
+    expect(driftedLine).toContain('⚠️主目录非默认分支(feat/legacy≠master, 落后5)')
+    expect(healthyLine).not.toContain('⚠️主目录非默认分支')
+  })
 })

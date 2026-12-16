@@ -1,6 +1,7 @@
 import {
   taskExecuteStagingDraftsBodySchema,
   type FlowTrustTier,
+  type InplaceBranchHealth,
   type TaskCreateBody,
   type TaskCreateWorkspaceMode,
   type TaskExecuteStagingDraftsResponse,
@@ -8,6 +9,7 @@ import {
   type TaskIntent,
   type TaskTriggerOrigin,
 } from '@starhive/protocol'
+import type { GitDirectoryInspection } from '../../git/localOps.js'
 
 import { executeTaskStagingDrafts } from '../../hostAgent/stagingDraftExecutor.js'
 import {
@@ -209,5 +211,32 @@ export async function handleTaskExecuteStagingDraftsOp(
     stagingDrafts: result.stagingDrafts,
     sentCount: result.sentCount,
     ...(result.discardedCount > 0 ? { discardedCount: result.discardedCount } : {}),
+  }
+}
+
+/** 从 `inspectDirectory` 结果提取 `inplace` explore/plan 任务的主目录分支健康诊断快照。 */
+export function buildInplaceBranchHealth(
+  inspected: GitDirectoryInspection | undefined,
+  inspectedAt: string,
+): InplaceBranchHealth | undefined {
+  if (inspected === undefined || !inspected.isGitRepo || !inspected.hasCommits) return undefined
+  if (
+    inspected.currentBranch === undefined &&
+    inspected.defaultBranch === undefined &&
+    inspected.isDetached === undefined &&
+    inspected.behindDefaultBranch === undefined &&
+    inspected.dirty === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...(inspected.currentBranch !== undefined ? { currentBranch: inspected.currentBranch } : {}),
+    ...(inspected.defaultBranch !== undefined ? { defaultBranch: inspected.defaultBranch } : {}),
+    ...(inspected.isDetached !== undefined ? { isDetached: inspected.isDetached } : {}),
+    ...(inspected.behindDefaultBranch !== undefined
+      ? { behindDefaultBranch: inspected.behindDefaultBranch }
+      : {}),
+    ...(inspected.dirty !== undefined ? { dirty: inspected.dirty } : {}),
+    inspectedAt,
   }
 }

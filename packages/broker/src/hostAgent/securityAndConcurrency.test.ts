@@ -585,7 +585,12 @@ describe('HostAgent security, concurrency, and tool validation regressions', () 
       at: nowIso,
     })
 
-    await new Promise(resolve => setTimeout(resolve, 120))
+    await vi.waitFor(
+      () => {
+        expect(step).toBeGreaterThanOrEqual(2)
+      },
+      { timeout: 5_000 },
+    )
     expect(dispatched).toEqual([{ op: 'task.mergeLocal', body: { chatId: 't-auto-ok', strategy: 'merge', autoArchive: true } }])
     expect(toolErrors.some(err => err.includes('policy_denied') && err.includes('autoMergeLocal'))).toBe(true)
     manager.stop()
