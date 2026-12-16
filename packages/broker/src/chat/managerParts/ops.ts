@@ -48,6 +48,9 @@ import { createChatLifecycleOps } from './chatLifecycleOps.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
+import { handleTaskSetIntentOp, handleTaskSetRecyclePolicyOp } from './taskIntentOps.js'
+import { handleTaskPromoteWorkspaceOp } from './taskPromoteOps.js'
+import { handleTaskReopenOp } from './taskReopenOps.js'
 import { createTaskWorkspaceOpHandlers } from './taskWorkspaceOps.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './types.js'
 
@@ -67,7 +70,6 @@ interface SafeParseSchema<T> {
 interface ForwardHostOpSpec<TBody extends { chatId: string }, TResult> {
   name: string
   hostOp: ChatHostOp
-  requireV3?: boolean
   hostCap?: string
   schema?: SafeParseSchema<TBody>
   pickKeys?: readonly string[]
@@ -91,12 +93,6 @@ export function createChatOpDispatcher(
 ): ChatOpDispatcherResult {
   const { root, launcher, notifyChatsChanged, runtimes, listSummaryCache } = ctx
 
-  function requireV3Client(body: Record<string, unknown>): void {
-    if (body.clientProto !== 3) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', '该操作需要协商 chat.v3')
-    }
-  }
-
   async function ensureHostWithCap(
     chatId: string,
     cap?: string,
@@ -110,7 +106,7 @@ export function createChatOpDispatcher(
   }
 
   /**
-   * 声明式 host 转发工厂：统一处理参数校验、v3 协商检查、Subtask 只读保护、
+   * 声明式 host 转发工厂：统一处理参数校验、Subtask 只读保护、
    * opId 幂等缓存、cwd 互斥锁、host 能力校验与请求转发，消除重复样板代码。
    */
   function forwardHostOp<TBody extends { chatId: string }, TResult = Record<string, never>>(
@@ -120,7 +116,6 @@ export function createChatOpDispatcher(
       if (!isRecord(body) || typeof body.chatId !== 'string') {
         throw new ChatOpError('BAD_REQUEST', `invalid ${spec.name} body`)
       }
-      if (spec.requireV3 === true) requireV3Client(body)
 
       let forwardPayload: Record<string, unknown>
       let chatId = body.chatId
@@ -140,10 +135,10 @@ export function createChatOpDispatcher(
             : undefined
         forwardPayload = {
           ...(parsed.data as Record<string, unknown>),
-          ...(spec.requireV3 === true ? { clientProto: 3 } : {}),
+          clientProto: 3,
         }
       } else {
-        forwardPayload = { chatId }
+        forwardPayload = { chatId, clientProto: 3 }
         for (const key of spec.pickKeys ?? []) {
           if (key in body) forwardPayload[key] = body[key]
         }
@@ -186,7 +181,6 @@ export function createChatOpDispatcher(
       'input',
       'delivery',
       'revertVersion',
-      'clientProto',
     ],
     notifyChatsChanged: true,
     emptyResponse: true,
@@ -206,19 +200,17 @@ export function createChatOpDispatcher(
   const handleAnswer = forwardHostOp<{ chatId: string }>({
     name: 'chat.answer',
     hostOp: 'answer',
-    requireV3: true,
     hostCap: HOST_CAP_INTERACTIONS2,
-    pickKeys: ['requestId', 'answers', 'cancel', 'clientProto'],
+    pickKeys: ['requestId', 'answers', 'cancel'],
     emptyResponse: true,
   })
 
   const handleSetModel = forwardHostOp<{ chatId: string }>({
     name: 'chat.setModel',
     hostOp: 'setModel',
-    requireV3: true,
     hostCap: HOST_CAP_INTERACTIONS2,
     rejectReadOnlySubtask: true,
-    pickKeys: ['model', 'variant', 'effort', 'thinking', 'clientProto'],
+    pickKeys: ['model', 'variant', 'effort', 'thinking'],
     notifyChatsChanged: true,
     emptyResponse: true,
   })
@@ -226,10 +218,9 @@ export function createChatOpDispatcher(
   const handleQueueEdit = forwardHostOp<{ chatId: string }>({
     name: 'chat.queueEdit',
     hostOp: 'queueEdit',
-    requireV3: true,
     hostCap: HOST_CAP_INTERACTIONS2,
     rejectReadOnlySubtask: true,
-    pickKeys: ['clientMessageId', 'version', 'op', 'text', 'clientProto'],
+    pickKeys: ['clientMessageId', 'version', 'op', 'text'],
     emptyResponse: true,
   })
 
@@ -239,7 +230,6 @@ export function createChatOpDispatcher(
   >({
     name: 'chat.rewindFiles',
     hostOp: 'rewindFiles',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatRewindFilesBodySchema,
     rejectReadOnlySubtask: true,
@@ -250,7 +240,6 @@ export function createChatOpDispatcher(
   const handleRevert = forwardHostOp<{ chatId: string; opId: string }, ChatRevertState>({
     name: 'chat.revert',
     hostOp: 'revert',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatRevertBodySchema,
     rejectReadOnlySubtask: true,
@@ -261,7 +250,6 @@ export function createChatOpDispatcher(
   const handleCompact = forwardHostOp<{ chatId: string }>({
     name: 'chat.compact',
     hostOp: 'compact',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatCompactBodySchema,
     rejectReadOnlySubtask: true,
@@ -271,7 +259,6 @@ export function createChatOpDispatcher(
   const handleMcp = forwardHostOp<{ chatId: string }, { servers: ChatCatalogMcp[] }>({
     name: 'chat.mcp',
     hostOp: 'mcp',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatMcpBodySchema,
   })
@@ -279,7 +266,6 @@ export function createChatOpDispatcher(
   const handleExport = forwardHostOp<{ chatId: string }, { blob: ChatBlobRef }>({
     name: 'chat.export',
     hostOp: 'export',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatExportBodySchema,
   })
@@ -290,7 +276,6 @@ export function createChatOpDispatcher(
   >({
     name: 'chat.diff',
     hostOp: 'diff',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatDiffBodySchema,
   })
@@ -298,7 +283,6 @@ export function createChatOpDispatcher(
   const forwardChildHistory = forwardHostOp<{ chatId: string }, ChatChildHistoryResponse>({
     name: 'chat.childHistory',
     hostOp: 'childHistory',
-    requireV3: true,
     hostCap: HOST_CAP_SESSION_OPS3,
     schema: chatChildHistoryBodySchema,
   })
@@ -326,7 +310,6 @@ export function createChatOpDispatcher(
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
     }
-    requireV3Client(body)
     const parsed = chatChildHistoryBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.childHistory body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
@@ -368,7 +351,6 @@ export function createChatOpDispatcher(
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
     }
-    requireV3Client(body)
     const parsed = chatStopTaskBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
@@ -409,7 +391,7 @@ export function createChatOpDispatcher(
       await ctx.ensureServer(runtime)
       await ctx.waitForConnection(runtime)
     }
-    const forward: Record<string, unknown> = { chatId: body.chatId }
+    const forward: Record<string, unknown> = { chatId: body.chatId, clientProto: 3 }
     for (const key of [
       'requestId',
       'decision',
@@ -417,7 +399,6 @@ export function createChatOpDispatcher(
       'message',
       'edited',
       'nextMode',
-      'clientProto',
     ]) {
       if (key in body) forward[key] = body[key]
     }
@@ -513,7 +494,7 @@ export function createChatOpDispatcher(
     await ctx.requestHost(runtime, 'setMode', {
       chatId: ensured.chatId,
       ...input,
-      ...(body.clientProto === 3 ? { clientProto: 3 } : {}),
+      clientProto: 3,
     })
     notifyChatsChanged()
     return {}
@@ -523,7 +504,6 @@ export function createChatOpDispatcher(
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
     }
-    requireV3Client(body)
     const parsed = chatForkBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.fork body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
@@ -604,6 +584,10 @@ export function createChatOpDispatcher(
     'task.create': body => taskHandlers.handleTaskCreate(body),
     'task.cancelSetup': body => taskHandlers.handleTaskCancelSetup(body),
     'task.archive': body => taskHandlers.handleTaskArchive(body),
+    'task.reopen': body => handleTaskReopenOp(ctx, body),
+    'task.setIntent': body => handleTaskSetIntentOp(ctx, body),
+    'task.setRecyclePolicy': body => handleTaskSetRecyclePolicyOp(ctx, body),
+    'task.promoteWorkspace': body => handleTaskPromoteWorkspaceOp(ctx, body),
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
     'task.mergeLocal': body => taskWorkspaceHandlers.handleTaskMergeLocal(body),

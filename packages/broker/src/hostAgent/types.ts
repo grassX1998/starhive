@@ -6,6 +6,8 @@ import type {
   HostAgentUsage,
 } from '@starhive/protocol'
 
+import type { Logger } from '../log.js'
+
 export type PeerEffectiveRole = 'root' | 'trusted' | 'untrusted' | 'revoked' | 'unknown'
 
 export interface HostAgentRpcCallerContext {
@@ -88,6 +90,9 @@ export interface LlmStreamRequest {
   timeoutMs?: number
   /** 可选代理环境变量覆盖（缺省使用 process.env，供 LaunchDaemon/systemd 注入 shell 代理）。 */
   proxyEnv?: Readonly<Record<string, string | undefined>>
+  /** 可选调用来源与日志器，用于异常路径输出结构化工具契约诊断日志。 */
+  origin?: HostTurnOrigin
+  logger?: Logger
   onTextDelta?: (delta: string) => void
   onReasoningDelta?: (delta: string) => void
 }
@@ -110,6 +115,8 @@ export interface HostToolExecutionContext {
   /** taskTrigger.v1：后台触发器唤醒轮次的链标识与深度。 */
   triggerChainId?: string
   triggerDepth?: number
+  /** 当前轮次若携带外部不可信来源（Webhook / 外部评论等），禁止写入长期记忆。 */
+  taintSources?: readonly string[]
 }
 
 interface HostToolBase extends LlmToolDefinition {

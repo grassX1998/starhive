@@ -65,12 +65,6 @@ import type { ChatManagerOpsContext } from './types.js'
 
 const CLOSE_HOST_TIMEOUT_MS = 4_000
 
-function requireV3Client(body: Record<string, unknown>): void {
-  if (body.clientProto !== 3) {
-    throw new ChatOpError('PROTOCOL_UNSUPPORTED', '该操作需要协商 chat.v3')
-  }
-}
-
 export interface ChatLifecycleOps {
   handleCreate(body: unknown): Promise<{ chatId: string }>
   handleList(body: unknown): Promise<{ chats: ChatSummary[]; nextCursor?: string }>
@@ -146,9 +140,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
   async function handleList(body: unknown): Promise<{ chats: ChatSummary[]; nextCursor?: string }> {
     const includeClosed = isRecord(body) && body.includeClosed === true
     const includeArchived = isRecord(body) && body.includeArchived === true
-    if (includeArchived && (!isRecord(body) || body.clientProto !== 3)) {
-      throw new ChatOpError('PROTOCOL_UNSUPPORTED', 'includeArchived 需要协商 chat.v3')
-    }
     const cursor = isRecord(body) && typeof body.cursor === 'string' ? body.cursor : undefined
     const metas = await listChatMetas(root)
     const entries: ChatSummary[] = []
@@ -196,7 +187,13 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
         listSummaryCache.set(meta.chatId, cached)
       }
       const hostAlive = runtimes.get(meta.chatId)?.connected ?? false
-      entries.push(buildSummaryFromCached(meta, cached, hostAlive))
+      const autoRecycleAt = ctx.getTaskAutoRecycleAt?.(meta.chatId)
+      entries.push(
+        buildSummaryFromCached(meta, cached, hostAlive, {
+          ...(autoRecycleAt !== undefined ? { autoRecycleAt } : {}),
+          nowMs: ctx.now().getTime(),
+        }),
+      )
     }
     entries.sort((left, right) => {
       if (left.updatedAt === right.updatedAt) return left.chatId.localeCompare(right.chatId)
@@ -217,7 +214,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
     }
-    requireV3Client(body)
     const parsed = chatRenameBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.rename body')
     await ctx.requireMeta(parsed.data.chatId)
@@ -245,7 +241,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.archive body')
     }
-    requireV3Client(body)
     const parsed = chatArchiveBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.archive body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
@@ -362,7 +357,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
     }
-    requireV3Client(body)
     const parsed = chatHistoryBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.history body')
     const meta = await ctx.requireMeta(parsed.data.chatId)
@@ -475,7 +469,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.catalog body')
     }
-    requireV3Client(body)
     const meta = await ctx.ensureHost(body.chatId)
     const runtime = ctx.runtimeFor(meta.chatId)
     await ctx.recycleIfStale(runtime)
@@ -489,7 +482,6 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
     if (!isRecord(body) || typeof body.chatId !== 'string') {
       throw new ChatOpError('BAD_REQUEST', 'invalid chat.blobGet body')
     }
-    requireV3Client(body)
     await ctx.requireMeta(body.chatId)
     const parsed = chatBlobGetBodySchema.safeParse(body)
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.blobGet body')

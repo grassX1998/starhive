@@ -4,6 +4,8 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { CHAT_MODE_LABELS, KIND_LABEL } from '../../copy'
 import { Icon } from '../../icons'
 import type { AgentPlanArtifact, AgentRuntimeSnapshot } from '../../state/chat/types'
+import type { PlanDecision } from '../chat/PlanCard'
+import { AgentInspectorPendingPlan } from './AgentInspectorPendingPlan'
 import { SessionStatusIcon, sessionStatusDetail, sessionStatusOf } from '../chat/SessionStatusIcon'
 import {
   effectiveToolDurationMs,
@@ -42,6 +44,8 @@ export interface AgentInspectorPanelProps {
   onFocusTool?: (toolId: string) => void
   onStopTask?: (toolId: string, childRef?: string) => void
   onOpenFile?: (path: string) => void
+  onDecidePlan?: (requestId: string, decision: PlanDecision) => void
+  submittingPlan?: string | null
 }
 
 /**
@@ -54,6 +58,8 @@ export function AgentInspectorPanel({
   onFocusTool,
   onStopTask,
   onOpenFile,
+  onDecidePlan,
+  submittingPlan,
 }: AgentInspectorPanelProps): ReactNode {
   const [showAllSubagents, setShowAllSubagents] = useState(false)
   const [nowMs, setNowMs] = useState(() => Date.now())
@@ -292,10 +298,11 @@ export function AgentInspectorPanel({
           {planBadge === undefined ? null : <span>{planBadge}</span>}
         </div>
         {pendingPlan === undefined ? null : (
-          <div className="ai-plan-wait">
-            <Icon name="alert" />
-            <span>存在待审阅的计划提案，请在对话中确认</span>
-          </div>
+          <AgentInspectorPendingPlan
+            pendingPlan={pendingPlan}
+            {...(submittingPlan === undefined ? {} : { submittingPlan })}
+            {...(onDecidePlan === undefined ? {} : { onDecidePlan })}
+          />
         )}
         {todoItems.length > 0 ? (
           <>

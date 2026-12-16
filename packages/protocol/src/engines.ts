@@ -122,31 +122,6 @@ export const engineStatusMapSchema = z
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
-/** 未协商 `engines.v2` 的对端：去掉系统引擎键（返回新对象，不修改输入）。 */
-export function projectEngineStatusMapWithoutSystemEngines(map: EngineStatusMap): EngineStatusMap {
-  if (!SYSTEM_ENGINES.some(engine => engine in map)) return map
-  const copy: Record<string, unknown> = { ...map }
-  for (const engine of SYSTEM_ENGINES) delete copy[engine]
-  return copy as EngineStatusMap
-}
-
-/** 未协商 `agentConfig.v3` 的对端：去掉引擎状态的 `auth` 字段（返回新对象，不修改输入）。 */
-export function projectEngineStatusMapWithoutAuth(map: EngineStatusMap): EngineStatusMap {
-  let changed = false
-  const copy: Record<string, EngineStatus> = {}
-  for (const [engine, status] of Object.entries(map)) {
-    if (status === undefined) continue
-    if ('auth' in status && status.auth !== undefined) {
-      changed = true
-      const { auth: _auth, ...rest } = status
-      copy[engine] = rest
-    } else {
-      copy[engine] = status
-    }
-  }
-  return changed ? (copy as EngineStatusMap) : map
-}
-
 /** 系统引擎的状态；缺失按 missing 处理（A4）。 */
 export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
   if (map === undefined) return undefined

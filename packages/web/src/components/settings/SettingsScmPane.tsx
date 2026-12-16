@@ -6,6 +6,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { SCM_SETTINGS_UI } from '../../copy'
 import { Icon } from '../../icons'
 import { Button } from '../../ui'
+import { NodeDeliveryDefaultsCard } from '../project/NodeDeliveryDefaultsCard'
 
 export interface SettingsScmPaneProps {
   devices: DeviceSummary[]
@@ -381,6 +382,17 @@ export function SettingsScmPane({
               </div>
             </form>
           ) : null}
+
+          <div style={{ marginTop: 12 }}>
+            <NodeDeliveryDefaultsCard
+              deviceId={selectedDeviceId}
+              online={selectedOnline}
+              canWrite={canWrite}
+              uiConnection={uiConnection}
+              autoLoad
+              {...(onToast !== undefined ? { onToast } : {})}
+            />
+          </div>
 
           <div className="grp" style={{ marginTop: 12 }}>
             {loading ? (

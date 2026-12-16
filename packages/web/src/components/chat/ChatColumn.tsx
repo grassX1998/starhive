@@ -18,11 +18,9 @@ import {
   type ReactNode,
 } from 'react'
 
-import type { ConnectionEvent } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { CHAT_COLUMN_UI, CHAT_UI, KIND_LABEL, TASK_UI, basename, deviceCapAvailable } from '../../copy'
 import { Icon } from '../../icons'
-import { chatOwnerProject } from '../../state/projects'
 import { keyForProject, type WorkspacePatch } from '../../state/workspaceState'
 import type { CatalogSheetKind } from './CatalogSheet'
 import { ChatCollapsedRail, ChatOldDeviceEmpty } from './ChatColumnViews'
@@ -33,9 +31,11 @@ import {
 import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import { ChatColumnHeader } from './ChatColumnHeader'
 import { ChatSession, type ChatSessionHandle } from './ChatSession'
-import { MissionBoard } from './MissionBoard'
+import type { PlanDecision } from './PlanCard'
+import { collectActiveChatIds, MissionBoard } from './MissionBoard'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
+import { useChatColumnList } from './useChatColumnList'
 import {
   engineState,
   modesForEngine,
@@ -54,15 +54,11 @@ export interface ChatListEntry {
 }
 
 export interface ChatColumnHandle {
-  /** 从编辑器「引用此文件 / 引用选区」加入当前对话的输入区。 */
   attach: (attachment: ChatAttachment) => void
-  /** 从右侧 Agent 状态面板打开子会话下钻抽屉。 */
   openChildSession: (childRef: string, title: string) => void
-  /** 从右侧 Agent 状态面板定位并展开对应工具卡片。 */
   focusTool: (toolId: string) => void
-  /** 从右侧 Agent 状态面板手动停止运行中的后台任务或子代理。 */
   stopTask: (toolId: string, childRef?: string) => void
-  /** 从右侧 Task 状态面板把 Subtask 摘要回填到父 Task 输入框。 */
+  decidePlan: (requestId: string, decision: PlanDecision) => void
   prefillInput: (text: string) => void
 }
 
@@ -127,9 +123,6 @@ export interface ChatColumnProps {
  */
 export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
   function ChatColumn(props, ref): ReactNode {
-    const [chats, setChats] = useState<ChatSummary[]>([])
-    const [loaded, setLoaded] = useState(false)
-    const [listVersion, setListVersion] = useState(0)
     const [titles, setTitles] = useState<Record<string, string>>({})
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [sheet, setSheet] = useState<CatalogSheetKind | null>(null)
@@ -138,97 +131,40 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
     const lastDraftSeq = useRef(props.draftRequest?.seq ?? 0)
     const prevActiveChatId = useRef<string | null>(props.activeChatId)
     const prefillSeq = useRef(0)
-    const listGen = useRef(0)
     const pendingActive = useRef<string | null>(null)
     const syncActiveRef = useRef<{ chatId: string; startedAtVersion: number } | null>(null)
     const onPatchRef = useRef(props.onPatch)
     onPatchRef.current = props.onPatch
-    const onNoticeRef = useRef(props.onNotice)
-    onNoticeRef.current = props.onNotice
     const sessionRef = useRef<ChatSessionHandle>(null)
 
     const chatCapable = deviceCapAvailable(props.device, 'chat')
     const online = props.device?.status === 'online'
     const ready = props.connectionOpen && online && chatCapable
-    const prevDeviceStatusRef = useRef<DeviceSummary['status'] | undefined>(props.device?.status)
 
-    useEffect(() => {
-      prevDeviceStatusRef.current = props.device?.status
-    }, [props.device?.status])
-
-    const belongsToProject = useCallback(
-      (chat: ChatSummary): boolean => {
-        const owner = chatOwnerProject(props.projects, props.deviceId, chat, props.device?.home)
-        if (owner === undefined) return false
-        return keyForProject(owner) === keyForProject({ deviceId: props.deviceId, path: props.projectPath })
-      },
-      [props.projects, props.deviceId, props.device?.home, props.projectPath],
-    )
-
-    const refreshList = useCallback(async (): Promise<void> => {
-      const connection = props.connection
-      if (connection === null || !ready) return
-      const gen = ++listGen.current
-      try {
-        const all: ChatSummary[] = []
-        let cursor: string | undefined
-        for (let page = 0; page < 20; page += 1) {
-          const result = await connection.listChats(props.deviceId, {
-            includeClosed: true,
-            includeArchived: true,
-            ...(cursor === undefined ? {} : { cursor }),
-          })
-          all.push(...result.chats)
-          cursor = result.nextCursor
-          if (cursor === undefined) break
-        }
-        if (listGen.current !== gen) return
-        setChats(all.filter(belongsToProject).sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)))
-        setListVersion(version => version + 1)
-        setLoaded(true)
-      } catch {
-        if (listGen.current !== gen) return
-        setLoaded(true)
-        onNoticeRef.current(CHAT_UI.listFailed)
-      }
-    }, [belongsToProject, props.connection, props.deviceId, ready])
-
-    useEffect(() => {
-      if (!ready) {
-        setLoaded(false)
-        return
-      }
-      void refreshList()
-    }, [ready, refreshList])
-
-    useEffect(() => {
-      const connection = props.connection
-      if (connection === null) return
-      return connection.subscribe((event: ConnectionEvent) => {
-        if (event.type === 'chats-changed' && event.deviceId === props.deviceId) {
-          void refreshList()
-        }
-        if (event.type === 'task-remote-status' && event.deviceId === props.deviceId) {
-          setChats(current =>
-            current.map(item =>
-              item.chatId === event.chatId ? { ...item, remoteStatus: event.status } : item,
-            ),
-          )
-        }
-        if (event.type === 'device' && event.device.deviceId === props.deviceId) {
-          const prev = prevDeviceStatusRef.current
-          prevDeviceStatusRef.current = event.device.status
-          if (prev !== 'online' && event.device.status === 'online') {
-            void refreshList()
-          }
-        }
-        if (event.type === 'device-removed' && event.deviceId === props.deviceId) {
-          prevDeviceStatusRef.current = undefined
-        }
-      })
-    }, [props.connection, props.deviceId, refreshList])
+    const {
+      chats,
+      loaded,
+      listVersion,
+      managedByDeviceCache,
+      refreshList,
+      addOptimisticChat,
+      updateRemoteStatus,
+    } = useChatColumnList({
+      deviceId: props.deviceId,
+      projectPath: props.projectPath,
+      device: props.device,
+      projects: props.projects,
+      connection: props.connection,
+      ready,
+      ...(props.knownChats !== undefined ? { knownChats: props.knownChats } : {}),
+      ...(props.allDeviceChats !== undefined ? { allDeviceChats: props.allDeviceChats } : {}),
+      ...(props.loadedChatDevices !== undefined ? { loadedChatDevices: props.loadedChatDevices } : {}),
+      onNotice: props.onNotice,
+      ...(props.onChatListChanged !== undefined ? { onChatListChanged: props.onChatListChanged } : {}),
+    })
 
     const activeChats = useMemo(() => chats.filter(chat => chat.archived !== true), [chats])
+    const activeMissionChatIds = useMemo(() => collectActiveChatIds(activeChats, props.knownChats, props.allProjectChats, props.allDeviceChats), [activeChats, props.knownChats, props.allProjectChats, props.allDeviceChats])
     const active = useMemo(() => {
       if (props.activeChatId === null) return undefined
       const local = activeChats.find(chat => chat.chatId === props.activeChatId)
@@ -324,6 +260,9 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
         stopTask: (toolId, childRef) => {
           sessionRef.current?.stopTask(toolId, childRef)
         },
+        decidePlan: (requestId, decision) => {
+          sessionRef.current?.decidePlan(requestId, decision)
+        },
         prefillInput: text => {
           props.onPatch({ layout: { chatCollapsed: false } })
           prefillSeq.current += 1
@@ -410,26 +349,19 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               props.onDraftDismiss?.()
               pendingActive.current = chatId
               const nowIso = new Date().toISOString()
-              setChats(current =>
-                current.some(item => item.chatId === chatId)
-                  ? current
-                  : [
-                      {
-                        chatId,
-                        engine,
-                        cwd: props.projectPath,
-                        mode: modesForEngine(engine)[0] ?? 'default',
-                        turnState: 'idle',
-                        pendingApprovals: 0,
-                        createdAt: nowIso,
-                        updatedAt: nowIso,
-                        lastSeq: 0,
-                      },
-                      ...current,
-                    ],
-              )
+              addOptimisticChat({
+                chatId,
+                engine,
+                cwd: props.projectPath,
+                mode: modesForEngine(engine)[0] ?? 'default',
+                turnState: 'idle',
+                pendingApprovals: 0,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                lastSeq: 0,
+              })
               props.onPatch({ activeChatId: chatId })
-              void refreshList()
+              if (!managedByDeviceCache) void refreshList()
               props.onChatListChanged?.(props.deviceId)
             }}
             onNotice={props.onNotice}
@@ -467,6 +399,16 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 parentResolved.link.parent.chatId,
               )
           : undefined
+      const openChatById = (targetChatId: string, projectPathHint?: string): void => {
+        const targetKey =
+          projectPathHint !== undefined
+            ? keyForProject({ deviceId: props.deviceId, path: projectPathHint })
+            : Object.entries(props.allProjectChats ?? {}).find(([, list]) =>
+                list.some(entry => entry.chatId === targetChatId),
+              )?.[0] ?? keyForProject({ deviceId: props.deviceId, path: props.projectPath })
+        if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, targetChatId)
+        else props.onPatch({ activeChatId: targetChatId })
+      }
       const showTaskContextBar =
         active.kind === 'task' ||
         (subtaskRollup !== undefined && subtaskRollup.total > 0)
@@ -482,18 +424,21 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               {...(subtaskRollup !== undefined && subtaskRollup.total > 0 ? { subtaskRollup } : {})}
               {...(props.onOpenTaskPanel === undefined ? {} : { onOpenTaskPanel: props.onOpenTaskPanel })}
               {...(openParent === undefined ? {} : { onOpenParentTask: openParent })}
+              onOpenMission={missionChatId => openChatById(missionChatId)}
+              onProposeMission={prompt => {
+                prefillSeq.current += 1
+                setPrefill({ seq: prefillSeq.current, text: prompt })
+              }}
+              onWorkspacePromoted={() => {
+                if (!managedByDeviceCache) void refreshList()
+                props.onChatListChanged?.(props.deviceId)
+              }}
               onRequestArchive={chat => props.onArchiveChat?.(chat)}
               onFixCi={prompt => {
                 prefillSeq.current += 1
                 setPrefill({ seq: prefillSeq.current, text: prompt })
               }}
-              onRemoteUpdated={status =>
-                setChats(current =>
-                  current.map(item =>
-                    item.chatId === active.chatId ? { ...item, remoteStatus: status } : item,
-                  ),
-                )
-              }
+              onRemoteUpdated={status => updateRemoteStatus(active.chatId, status)}
               onNotice={props.onNotice}
             />
           ) : null}
@@ -524,12 +469,19 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               deviceOnline={online}
               deviceId={props.deviceId}
               chatId={active.chatId}
+              activeChatIds={activeMissionChatIds}
               onOpenStageTask={target => {
+                if (loaded && !activeMissionChatIds.has(target.chatId)) return props.onNotice('该子任务已归档，请在阶段详情抽屉查看归档摘要或 PR 链接')
                 const targetKey = keyForProject({ deviceId: target.deviceId ?? props.deviceId, path: target.projectPath })
                 if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(targetKey, target.chatId)
                 else props.onPatch({ activeChatId: target.chatId })
               }}
-              onMissionChanged={() => { void refreshList(); props.onChatListChanged?.(props.deviceId) }}
+              onOpenOwnerPlan={target => openChatById(target.chatId, target.projectPath)}
+              onMissionChanged={() => {
+                if (!managedByDeviceCache) void refreshList()
+                props.onChatListChanged?.(props.deviceId)
+              }}
+              {...(props.onArchiveChat !== undefined ? { onArchiveMission: () => props.onArchiveChat?.(active) } : {})}
               onNotice={props.onNotice}
             />
           ) : (
@@ -537,15 +489,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
               ref={sessionRef}
               key={`${active.chatId}:${active.engine}`}
               connection={props.connection}
-              {...(parentResolved !== null
-                ? {
-                    subtaskReadOnly: {
-                      parentProjectName: parentResolved.parentProjectName,
-                      goal: parentResolved.link.goal,
-                      ...(openParent === undefined ? {} : { onOpenParent: openParent }),
-                    },
-                  }
-                : {})}
+              {...(parentResolved !== null ? { subtaskReadOnly: { parentProjectName: parentResolved.parentProjectName, goal: parentResolved.link.goal, ...(openParent === undefined ? {} : { onOpenParent: openParent }) } } : {})}
               deviceId={props.deviceId}
               chatId={active.chatId}
               engine={active.engine}

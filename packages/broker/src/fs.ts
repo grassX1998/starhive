@@ -36,6 +36,7 @@ import { expandHome } from './shared/paths.js'
 import {
   assertPathAllowed as assertSensitivePathAllowed,
   defaultSensitiveRoots,
+  resolveReadOnlyPlanAllowedRoots,
 } from './shared/sensitivePaths.js'
 
 export { FsError }
@@ -157,10 +158,13 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function assertPathAllowed(
     target: string,
-    opts?: { forbidAncestors?: boolean },
+    opts?: { forbidAncestors?: boolean; readOnly?: boolean },
   ): Promise<void> {
+    const allowedRoots =
+      opts?.readOnly === true ? await resolveReadOnlyPlanAllowedRoots(target, deniedRoots) : undefined
     await assertSensitivePathAllowed(target, deniedRoots, {
       ...(opts?.forbidAncestors === true ? { forbidAncestors: true } : {}),
+      ...(allowedRoots !== undefined && allowedRoots.length > 0 ? { allowedRoots } : {}),
       createError: message => new FsError('UNAUTHORIZED', message),
       insideMessage: '禁止访问受保护的系统敏感目录',
       ancestorMessage: '禁止移动或删除包含受保护系统敏感目录的祖先目录',
@@ -169,14 +173,14 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   const uploadCtrl = createFsUploadController({
     resolvePath,
-    assertPathAllowed,
+    assertPathAllowed: target => assertPathAllowed(target),
     uploadTtlMs,
     maxUploads,
     logger,
   })
   const watchCtrl = createFsWatchController({
     resolvePath,
-    assertPathAllowed,
+    assertPathAllowed: target => assertPathAllowed(target, { readOnly: true }),
     send: options.send,
     watchDebounceMs,
     maxWatches,
@@ -185,7 +189,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function list(input: BrokerReqBody<'fs.list'>): Promise<BrokerResBody<'fs.list'>> {
     const target = resolvePath(input.path)
-    await assertPathAllowed(target)
+    await assertPathAllowed(target, { readOnly: true })
     let dirents
     try {
       dirents = await readdir(target, { withFileTypes: true })
@@ -218,7 +222,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function statPath(input: BrokerReqBody<'fs.stat'>): Promise<BrokerResBody<'fs.stat'>> {
     const target = resolvePath(input.path)
-    await assertPathAllowed(target)
+    await assertPathAllowed(target, { readOnly: true })
     let stats: Stats
     try {
       stats = await lstat(target)
@@ -251,7 +255,7 @@ export function createFsManager(options: FsManagerOptions): FsManager {
 
   async function readFileChunk(input: BrokerReqBody<'fs.read'>): Promise<BrokerResBody<'fs.read'>> {
     const target = resolvePath(input.path)
-    await assertPathAllowed(target)
+    await assertPathAllowed(target, { readOnly: true })
     let stats: Stats
     try {
       stats = await stat(target)

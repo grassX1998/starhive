@@ -90,21 +90,16 @@ describe('check-skills-budget', () => {
     const heavyPlan = makeSkill({
       id: 'starhive-plan',
       name: 'starhive-plan',
-      renderBrief: () => '高密度常驻引导。'.repeat(22),
-    })
-    const heavyCross = makeSkill({
-      id: 'starhive-cross-task',
-      name: 'starhive-cross-task',
-      renderBrief: () => '跨项目常驻引导。'.repeat(22),
+      renderBrief: () => '高密度常驻引导。'.repeat(45),
     })
     const heavyTask = makeSkill({
       id: 'starhive-task-delivery',
       name: 'starhive-task-delivery',
       sessionScope: 'task',
-      renderBrief: () => '任务交付常驻引导。'.repeat(22),
+      renderBrief: () => '任务交付常驻引导。'.repeat(30),
     })
 
-    const result = evaluateSystemSkillsBudget([heavyPlan, heavyCross, heavyTask], [plugin], {
+    const result = evaluateSystemSkillsBudget([heavyPlan, heavyTask], [plugin], {
       agentsMdText: '核心提示词膨胀内容。'.repeat(300),
     })
 

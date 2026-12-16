@@ -1,9 +1,11 @@
-import type { ProjectDeliveryDefaults } from './scm.js'
+import type { NodeDeliveryDefaults, ProjectDeliveryDefaults } from './scm.js'
 import type { ProjectDeliveryMode, TaskDeliveryOverride } from './scmStatus.js'
+import type { TaskIntent } from './taskWorkspacePrimitives.js'
 
 /**
- * 内置高危路径匹配规则（确定性硬拦截）：
- * 命中任意规则时，PR 交付自动降级为 Draft PR 并禁用 auto-merge，绝不静默自动合并。
+ * 内置高危路径匹配规则（确定性硬拦截，仅对外部触发来源生效）：
+ * 外部触发（如外部 GitHub Issue / 外部事件来源）命中任意规则时，PR 交付自动降级为 Draft PR 并禁用 auto-merge，绝不静默自动合并；
+ * 本地触发的任务（本地用户、本地 Host/Scenario Bot、本地 Mission、本地定时任务等）不受此高危路径降级限制。
  */
 export const BUILTIN_HIGH_RISK_PATHS: readonly string[] = [
   // CI / CD 与发版流水线
@@ -34,13 +36,17 @@ export const BUILTIN_HIGH_RISK_PATHS: readonly string[] = [
   'SECURITY.md',
 ] as const
 
+export type DeliveryPolicySource = 'task' | 'project' | 'node' | 'global'
+
 export interface EffectiveDeliveryPolicy {
   mode: ProjectDeliveryMode
+  /** 有效 `mode` 的继承来源（四层优先级：`task > project > node > global`）。 */
+  modeSource: DeliveryPolicySource
   autoMerge: boolean
   autoFixCi: boolean
   autoFixConflict: boolean
   draft: boolean
-  /** 项目自定义高危路径规则（评估时与 BUILTIN_HIGH_RISK_PATHS 合并）。 */
+  /** 节点级与项目级合并去重后的自定义高危路径规则（评估时与 BUILTIN_HIGH_RISK_PATHS 合并）。 */
   highRiskPaths: string[]
 }
 
@@ -58,33 +64,48 @@ export interface HighRiskEvaluationResult {
 
 /**
  * 解析任务的有效 PR 交付策略：
- * 优先级 `deliveryOverride` > `ProjectDeliveryDefaults` > 默认 `prompt`。
+ * 四层优先级：`Task.deliveryOverride > Project.deliveryDefaults > Node.deliveryDefaults > Global(autopilot)`。
  *
- * 向后兼容：
- * - 未配置 `mode` 且 `deliveryPromptEnabled === false` 时映射为 `manual`；
- * - 未配置 `mode` 且 `deliveryPromptEnabled` 未设置或为 `true` 时映射为 `prompt`；
  * - `autopilot` 模式下 `autoMerge` / `autoFixCi` / `autoFixConflict` 缺省均为 `true`，
- *   其他模式下缺省均为 `false`。
+ *   其他模式下缺省均为 `false`；
+ * - `highRiskPaths` 合并去重节点级与项目级自定义规则。
  */
 export function resolveEffectiveDeliveryPolicy(
-  defaults?: ProjectDeliveryDefaults,
+  projectDefaults?: ProjectDeliveryDefaults,
   override?: TaskDeliveryOverride,
+  nodeDefaults?: NodeDeliveryDefaults,
 ): EffectiveDeliveryPolicy {
-  const mode: ProjectDeliveryMode =
-    override?.mode ??
-    defaults?.mode ??
-    (defaults?.deliveryPromptEnabled === false ? 'manual' : 'prompt')
+  let mode: ProjectDeliveryMode
+  let modeSource: DeliveryPolicySource
+  if (override?.mode !== undefined) {
+    mode = override.mode
+    modeSource = 'task'
+  } else if (projectDefaults?.mode !== undefined) {
+    mode = projectDefaults.mode
+    modeSource = 'project'
+  } else if (nodeDefaults?.mode !== undefined) {
+    mode = nodeDefaults.mode
+    modeSource = 'node'
+  } else {
+    mode = 'autopilot'
+    modeSource = 'global'
+  }
 
   const modeDefaultToggle = mode === 'autopilot'
-  const autoMerge = override?.autoMerge ?? defaults?.autoMerge ?? modeDefaultToggle
-  const autoFixCi = override?.autoFixCi ?? defaults?.autoFixCi ?? modeDefaultToggle
+  const autoMerge =
+    override?.autoMerge ?? projectDefaults?.autoMerge ?? nodeDefaults?.autoMerge ?? modeDefaultToggle
+  const autoFixCi =
+    override?.autoFixCi ?? projectDefaults?.autoFixCi ?? nodeDefaults?.autoFixCi ?? modeDefaultToggle
   const autoFixConflict =
-    override?.autoFixConflict ?? defaults?.autoFixConflict ?? modeDefaultToggle
+    override?.autoFixConflict ??
+    projectDefaults?.autoFixConflict ??
+    nodeDefaults?.autoFixConflict ??
+    modeDefaultToggle
   const draft = override?.draft ?? false
 
   const seen = new Set<string>()
   const highRiskPaths: string[] = []
-  for (const raw of defaults?.highRiskPaths ?? []) {
+  for (const raw of [...(nodeDefaults?.highRiskPaths ?? []), ...(projectDefaults?.highRiskPaths ?? [])]) {
     const trimmed = raw.trim()
     if (trimmed.length === 0 || seen.has(trimmed)) continue
     seen.add(trimmed)
@@ -93,12 +114,34 @@ export function resolveEffectiveDeliveryPolicy(
 
   return {
     mode,
+    modeSource,
     autoMerge,
     autoFixCi,
     autoFixConflict,
     draft,
     highRiskPaths,
   }
+}
+
+/**
+ * 将任务意图阶段叠加到有效交付策略（与四层配置正交解耦）：
+ * - `plan` / `ops`：运行期有效交付策略暂挂为 `manual`（禁止自动合并与直交 PR）；
+ * - `execute` / `explore`：保持基础策略（非 `execute` 均在运行期由 `STARHIVE_TASK_DELIVERY_MODE=none` 与 taskBridge 硬门禁拦截）。
+ */
+export function applyTaskIntentToDeliveryPolicy(
+  policy: EffectiveDeliveryPolicy,
+  taskIntent?: TaskIntent,
+): EffectiveDeliveryPolicy {
+  if (taskIntent === 'plan' || taskIntent === 'ops') {
+    return {
+      ...policy,
+      mode: 'manual',
+      autoMerge: false,
+      autoFixCi: false,
+      autoFixConflict: false,
+    }
+  }
+  return policy
 }
 
 function normalizeRepoPath(raw: string): string {

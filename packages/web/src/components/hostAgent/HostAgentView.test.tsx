@@ -415,20 +415,14 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(mock.hostAgent.subscribe).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId('device-host-agent-view')).toBeTruthy()
 
-    // Host Device 默认不展示定时任务菜单项
+    // Host Device 默认不展示定时任务、长期记忆与压缩上下文菜单项（压缩统一收敛到底部 ContextRing）
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
     expect(screen.queryByRole('menuitem', { name: /定时任务/ })).toBeNull()
-
-    // 打开轻量菜单 -> 长期记忆弹层
-    fireEvent.click(screen.getByRole('menuitem', { name: /长期记忆/ }))
-    expect(screen.getByTestId('host-agent-modal-memory')).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: '保存记忆' }))
-    await waitFor(() => expect(mock.hostAgent.configure).toHaveBeenCalled())
-    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
-
-    // 打开轻量菜单 -> 压缩上下文
+    expect(screen.queryByRole('menuitem', { name: /长期记忆/ })).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: /压缩上下文/ })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Host Agent 选项' }))
-    fireEvent.click(screen.getByRole('menuitem', { name: /压缩上下文/ }))
+    fireEvent.click(screen.getByTestId('context-ring-trigger'))
+    fireEvent.click(screen.getByTestId('context-ring-compact-btn'))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledWith('dev-1', DEVICE_SCOPE))
 
     // Scenario Bot 开启 showCronMenu 时展示定时任务入口，新建表单默认选中 agy
@@ -686,10 +680,8 @@ describe('HostAgentView', () => {
       />,
     )
 
-    // 1. DecisionDeck 展开时自动隐藏顶部待确认锚点条；收起 DecisionDeck 后仅展示待验收汇报（不重复展示选择卡）
+    // 1. DecisionDeck 展开时顶部待验收条与决策卡共存（且待验收条仅展示待验收汇报，不重复展示选择卡）
     await screen.findByTestId('host-agent-decision-bar')
-    expect(screen.queryByTestId('host-pending-confirmations-strip')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: '收起工作台' }))
     const strip = await screen.findByTestId('host-pending-confirmations-strip')
     expect(strip.textContent).toContain('1 个任务待验收汇报')
     expect(strip.textContent).not.toContain('数据库迁移')
@@ -1296,7 +1288,7 @@ describe('HostAgentView', () => {
       status: 'pending',
       title: '更新 NAS 影视推荐脚本',
       category: 'maintenance',
-      severity: 'medium',
+      severity: 'high',
       fingerprint: 'nas:anime-sync',
       summary: '同步本周影视推荐清单',
       context: '非 Git 原地项目',
@@ -1375,7 +1367,7 @@ describe('HostAgentView', () => {
     await waitFor(() => expect(onToast).toHaveBeenCalledWith('已共享主目录并派发执行任务 task-shared-2'))
   })
 
-  it('上下文占用 >=80% 展示可关闭轻提示条并支持一键压缩，且弹窗不再暴露 DCP 缩写', async () => {
+  it('上下文占用 >=80% 时统一 ContextRing 标红高亮并作为唯一压缩入口，不再渲染重复提示横幅', async () => {
     const mock = createMockConnection({ estimatedTokens: 20_400 })
     render(
       <HostAgentView
@@ -1390,15 +1382,222 @@ describe('HostAgentView', () => {
       />,
     )
 
-    const banner = await screen.findByTestId('host-context-warning-banner')
-    expect(banner.textContent).toContain('85%')
+    const trigger = await screen.findByTestId('context-ring-trigger')
+    expect(trigger.className).toContain('err')
+    expect(trigger.textContent).toContain('85%')
+    expect(screen.queryByTestId('host-context-warning-banner')).toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: '上下文占用与压缩' }))
-    expect(screen.getByText('上下文容量')).toBeInTheDocument()
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('context-ring-compressed-spans').textContent).toContain('0 段')
     expect(screen.queryByText(/DCP/)).toBeNull()
 
-    fireEvent.click(screen.getByTestId('host-context-warning-compress'))
+    fireEvent.click(screen.getByTestId('context-ring-compact-btn'))
     await waitFor(() => expect(mock.hostAgent.compress).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(screen.queryByTestId('host-context-warning-banner')).toBeNull())
+  })
+
+  it('提案审批失败时仅弹出 Toast，不污染 Host Agent 对话顶部错误横幅或触发重试上一条按钮', async () => {
+    const deviceProposal: HostProposal = {
+      id: 'prop-dev-fail',
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      status: 'pending',
+      title: '设备级提案审批失败测试',
+      category: 'engine_adapter',
+      severity: 'high',
+      fingerprint: 'engine:dev-fail',
+      summary: '验证审批失败只走 Toast',
+      context: 'ctx',
+      proposedPlan: 'plan',
+      affectedFiles: [],
+      applyAction: 'dispatch_task',
+      createdAt: '2026-12-15T10:00:00.000Z',
+      updatedAt: '2026-12-15T10:00:00.000Z',
+    }
+    const mock = createMockConnection({
+      proposals: [deviceProposal],
+      entries: [
+        { seq: 1, kind: 'user', text: '之前发过的一条对话', at: '2026-12-15T09:50:00.000Z' },
+      ],
+    })
+    mock.hostAgent.approveProposal.mockRejectedValueOnce(new Error('模拟后端临时故障'))
+    const onToast = vi.fn()
+
+    render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={{ kind: 'device' }}
+        title="dev-box"
+        connection={mock.connection}
+        connectionOpen
+        onToast={onToast}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('proposal-card-prop-dev-fail')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: '派发设备运维任务' }))
+
+    await waitFor(() => expect(onToast).toHaveBeenCalledWith('操作失败：模拟后端临时故障'))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByRole('button', { name: '重试上一条' })).toBeNull()
+  })
+
+  it('派发任务卡片按子任务实时状态同步（运行中/已完成/已归档），工具折叠栏标明另含派发数，且流式态无双重转圈', async () => {
+    const entry: HostAgentTranscriptEntry = {
+      seq: 1,
+      at: '2026-12-15T08:22:00.000Z',
+      kind: 'assistant',
+      origin: 'user',
+      text: '已向 tencent-sh1 派发只读排查任务。',
+      toolCalls: [
+        {
+          callId: 'c1',
+          name: 'list_projects',
+          inputJson: '{"deviceId":"dev-b"}',
+          outputText: '{"projects":[]}',
+        },
+        {
+          callId: 'c2',
+          name: 'get_state_board',
+          isError: true,
+          inputJson: '{"deviceId":"dev-b"}',
+          outputText: '{"error":"timeout"}',
+        },
+        {
+          callId: 'c3',
+          name: 'create_task',
+          inputJson: JSON.stringify({
+            deviceId: 'dev-b',
+            projectPath: '/home/ubuntu/magpie-docker',
+            title: '排查 Magpie 容器异常',
+            prompt: 'check logs',
+          }),
+          outputText: JSON.stringify({
+            chatId: 'jg9vav6my3i4',
+            projectPath: '/home/ubuntu/magpie-docker',
+            deviceId: 'dev-b',
+          }),
+        },
+      ],
+    }
+
+    const mock = createMockConnection({ entries: [entry] })
+
+    const emit = (event: HostAgentStreamEvent): void =>
+      mock.emit({
+        type: 'host-agent-event',
+        deviceId: 'dev-1',
+        hostId: 'device:self',
+        scope: DEVICE_SCOPE,
+        event,
+      })
+
+    const { container } = render(
+      <HostAgentView
+        variant="page"
+        deviceId="dev-1"
+        device={ONLINE_DEVICE}
+        scope={DEVICE_SCOPE}
+        title="infra-ops"
+        connection={mock.connection}
+        connectionOpen
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1. 工具折叠栏标明「另含 1 项派发」，消除与下方独立派发卡片的计数割裂
+    const workBlock = await screen.findByTestId('host-tool-work-block')
+    expect(workBlock.textContent).toContain('已调用 2 个控制面工具 · 另含 1 项派发')
+
+    // 2. 派发任务卡片实时绑定子任务态：运行中 -> 已完成 -> 已归档
+    const delegCard = container.querySelector('.cdeleg') as HTMLElement
+    expect(delegCard).not.toBeNull()
+    emit({
+      type: 'state_board',
+      board: {
+        scope: DEVICE_SCOPE,
+        generatedAt: '2026-12-15T08:22:01.000Z',
+        activeTasks: [
+          {
+            chatId: 'jg9vav6my3i4',
+            title: '排查 Magpie 容器异常',
+            engine: 'claude',
+            projectPath: '/home/ubuntu/magpie-docker',
+            turnState: 'running',
+            deviceId: 'dev-b',
+            deviceHostname: 'tencent-sh1',
+            isRemote: true,
+            updatedAt: '2026-12-15T08:22:01.000Z',
+          },
+        ],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+    })
+    await waitFor(() =>
+      expect(delegCard.querySelector('.cdeleg-status')?.textContent).toBe('运行中'),
+    )
+
+    emit({
+      type: 'state_board',
+      board: {
+        scope: DEVICE_SCOPE,
+        generatedAt: '2026-12-15T08:25:00.000Z',
+        activeTasks: [
+          {
+            chatId: 'jg9vav6my3i4',
+            title: '排查 Magpie 容器异常',
+            engine: 'claude',
+            projectPath: '/home/ubuntu/magpie-docker',
+            turnState: 'idle',
+            deviceId: 'dev-b',
+            deviceHostname: 'tencent-sh1',
+            isRemote: true,
+            updatedAt: '2026-12-15T08:25:00.000Z',
+          },
+        ],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+    })
+    await waitFor(() =>
+      expect(delegCard.querySelector('.cdeleg-status')?.textContent).toBe('已完成'),
+    )
+
+    emit({
+      type: 'state_board',
+      board: {
+        scope: DEVICE_SCOPE,
+        generatedAt: '2026-12-15T09:16:15.000Z',
+        activeTasks: [],
+        pendingDecisions: [],
+        pendingProposalsCount: 0,
+        enabledCronsCount: 0,
+      },
+    })
+    await waitFor(() =>
+      expect(delegCard.querySelector('.cdeleg-status')?.textContent).toBe('已归档'),
+    )
+
+    // 3. 流式态不出现双重转圈：思考中仅 1 个 spinner；工具开始/完成后顶部思考块收尾，不卡在「正在思考…」
+    emit({ type: 'turn_start', origin: 'user' })
+    emit({ type: 'reasoning_delta', delta: '先查询远端任务详情' })
+    const streamingEl = await screen.findByTestId('host-agent-streaming')
+    await waitFor(() => expect(streamingEl.textContent).toContain('正在思考…'))
+    expect(streamingEl.querySelectorAll('.spin')).toHaveLength(1)
+
+    emit({ type: 'tool_start', callId: 't1', name: 'get_task_detail', inputJson: '{"chatId":"jg9vav6my3i4"}' })
+    await waitFor(() => expect(streamingEl.textContent).toContain('思考过程'))
+    expect(streamingEl.textContent).not.toContain('正在思考…')
+    expect(streamingEl.textContent).not.toContain('正在处理…')
+    expect(streamingEl.textContent).not.toContain('正在生成回复…')
+
+    emit({ type: 'tool_end', callId: 't1', name: 'get_task_detail', outputText: '{"ok":true}' })
+    await waitFor(() => expect(streamingEl.textContent).toContain('正在生成回复…'))
+    expect(streamingEl.textContent).not.toContain('正在思考…')
+    expect(streamingEl.querySelectorAll('.spin')).toHaveLength(1)
   })
 })

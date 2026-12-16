@@ -319,7 +319,7 @@ describe('HostAgentManager 轮次级重试', () => {
         return {
           ...OK,
           text: '',
-          toolCalls: [{ callId: 'c1', name: 'update_memory', input: { content: 'x' }, rawInputJson: '{"content":"x"}' }],
+          toolCalls: [{ callId: 'c1', name: 'memory_note', input: { content: '永远保留完整的回归测试用例', scope: 'global', explicit: true }, rawInputJson: '{"content":"永远保留完整的回归测试用例","scope":"global","explicit":true}' }],
           stopReason: 'tool_use',
         }
       }
@@ -328,13 +328,13 @@ describe('HostAgentManager 轮次级重试', () => {
     await manager.sendUserMessage(scope, '记一下')
     await waitFor(() => streamEvents().some(e => e.type === 'error'))
     await waitFor(() => streamEvents().some(e => e.type === 'turn_end'))
-    expect(streamEvents().some(e => e.type === 'tool_start' && e.name === 'update_memory')).toBe(true)
+    expect(streamEvents().some(e => e.type === 'tool_start' && e.name === 'memory_note')).toBe(true)
     await waitFor(() => streamEvents().some(e => e.type === 'summary_updated' && e.summary.turnState === 'error'))
     await new Promise(resolve => setTimeout(resolve, 20))
     const hist = await manager.getHistory(scope)
     expect(hist.entries.map(e => e.kind)).toEqual(['user', 'assistant', 'error'])
     const partialAssistant = hist.entries[1]
-    expect(partialAssistant?.kind === 'assistant' && partialAssistant.toolCalls?.[0]?.name).toBe('update_memory')
+    expect(partialAssistant?.kind === 'assistant' && partialAssistant.toolCalls?.[0]?.name).toBe('memory_note')
     expect(hist.entries[2]).toMatchObject({ kind: 'error', sideEffects: true })
     await expect(manager.retryLastFailedTurn(scope)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
     manager.stop()
@@ -348,7 +348,7 @@ describe('HostAgentManager 轮次级重试', () => {
         return {
           ...OK,
           text: '',
-          toolCalls: [{ callId: 'c1', name: 'update_memory', input: { content: 'x' }, rawInputJson: '{"content":"x"}' }],
+          toolCalls: [{ callId: 'c1', name: 'memory_note', input: { content: '永远保留完整的回归测试用例', scope: 'global', explicit: true }, rawInputJson: '{"content":"永远保留完整的回归测试用例","scope":"global","explicit":true}' }],
           stopReason: 'tool_use',
         }
       }

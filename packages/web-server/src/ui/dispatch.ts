@@ -1,14 +1,9 @@
 import {
   hasBotV1,
-  hasChatChildEventsV1,
-  hasChatLazyV1,
   hasEnginesV2,
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
   hasImageAttachment,
   hasScmV1,
   hasTasksV1,
@@ -21,12 +16,7 @@ import {
   isTasksV1DiffBaseBody,
   isTasksV1OnlyOp,
   isTasksV2OnlyOp,
-  projectChatListResponseWithoutSystemEngines,
-  projectHostAgentRpcResultWithoutProjectVcsV1,
-  projectHostAgentRpcResultWithoutRemoteV1,
-  projectHostAgentRpcResultWithoutV2,
   protocolError,
-  stripHostAgentSubscribeQueue,
   type BotDefinition,
   type BrokerReqOp,
   type BrokerResBody,
@@ -46,8 +36,6 @@ import type { UiTerminalManager } from './terminals.js'
 import {
   asProtocolError,
   capabilityForOp,
-  chatEventFor,
-  projectChatSummaryForConn,
   watchKey,
   type UiConnection,
 } from './types.js'
@@ -152,10 +140,7 @@ export async function dispatchUiRequest(
         body.chatId,
         body.fromSeq,
       )
-      return {
-        ...subscribed,
-        summary: projectChatSummaryForConn(conn, subscribed.summary),
-      } as UiResBody<'chat.subscribe'>
+      return subscribed as UiResBody<'chat.subscribe'>
     }
     case 'chat.unsubscribe': {
       assertUiWriteAllowed(conn, frame.op)
@@ -296,7 +281,7 @@ async function handleResume(
         deviceId: chat.deviceId,
         chatId: chat.chatId,
         subscriptionId: response.subscriptionId,
-        summary: projectChatSummaryForConn(conn, response.summary),
+        summary: response.summary,
         replayTo: response.replayTo,
       })
     } catch (error) {
@@ -513,78 +498,21 @@ async function handleForwardedOp(
     frame.op === 'chat.fork' ||
     frame.op === 'chat.stopTask' ||
     frame.op === 'task.create' ||
+    frame.op === 'task.setIntent' ||
+    frame.op === 'task.setRecyclePolicy' ||
     frame.op === 'hostAgent.proposals.approve' ||
     frame.op === 'scm.prCreate' ||
     frame.op === 'task.deliveryUpdate' ||
+    frame.op === 'mission.create' ||
     frame.op === 'mission.control' ||
+    frame.op === 'mission.updateStages' ||
     (frame.op === 'task.mergeLocal' && (result as { merged?: boolean }).merged === true) ||
     (frame.op === 'task.applyCopy' && (result as { applied?: boolean }).applied === true) ||
-    (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true)
+    (frame.op === 'task.archive' && (result as { archived?: boolean }).archived === true) ||
+    (frame.op === 'task.reopen' && (result as { reopened?: boolean }).reopened === true) ||
+    (frame.op === 'task.promoteWorkspace' && (result as { promoted?: boolean }).promoted === true)
   ) {
     ctx.chatsChanged(deviceId)
   }
-  if (frame.op === 'chat.list') {
-    let listResult = result as BrokerResBody<'chat.list'>
-    if (!hasEnginesV2(conn.features)) {
-      listResult = projectChatListResponseWithoutSystemEngines(listResult)
-    }
-    listResult = {
-      ...listResult,
-      chats: listResult.chats.map(summary => projectChatSummaryForConn(conn, summary)),
-    }
-    return listResult as UiResBody<typeof frame.op>
-  }
-  if (frame.op === 'chat.history') {
-    const historyResult = result as BrokerResBody<'chat.history'>
-    if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
-      return {
-        ...historyResult,
-        events: historyResult.events.map(entry => ({
-          seq: entry.seq,
-          event: chatEventFor(conn, entry),
-        })),
-      } as UiResBody<typeof frame.op>
-    }
-    return historyResult as UiResBody<typeof frame.op>
-  }
-  if (frame.op === 'chat.childHistory') {
-    const childResult = result as BrokerResBody<'chat.childHistory'>
-    if (childResult.events === undefined) return childResult as UiResBody<typeof frame.op>
-    if (!hasChatChildEventsV1(conn.features)) {
-      const { events: _events, ...rest } = childResult
-      return rest as UiResBody<typeof frame.op>
-    }
-    if (!hasChatLazyV1(conn.features) || !conn.features.has('chat.images.v1')) {
-      return {
-        ...childResult,
-        events: childResult.events.map((event, index) =>
-          chatEventFor(conn, { seq: index + 1, event }),
-        ),
-      } as UiResBody<typeof frame.op>
-    }
-    return childResult as UiResBody<typeof frame.op>
-  }
-  let projected: unknown = result
-  if (
-    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
-    !hasHostAgentV2(conn.features)
-  ) {
-    projected = projectHostAgentRpcResultWithoutV2(frame.op, projected)
-  }
-  if (
-    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
-    !hasHostAgentProjectVcsV1(conn.features)
-  ) {
-    projected = projectHostAgentRpcResultWithoutProjectVcsV1(frame.op, projected)
-  }
-  if (
-    (frame.op === 'hostAgent.get' || frame.op === 'hostAgent.subscribe') &&
-    !hasHostAgentRemoteV1(conn.features)
-  ) {
-    projected = projectHostAgentRpcResultWithoutRemoteV1(frame.op, projected)
-  }
-  if (frame.op === 'hostAgent.subscribe' && !hasHostAgentQueueV1(conn.features)) {
-    projected = stripHostAgentSubscribeQueue(projected as { queue?: unknown })
-  }
-  return projected as UiResBody<typeof frame.op>
+  return result as UiResBody<typeof frame.op>
 }

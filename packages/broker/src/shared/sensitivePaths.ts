@@ -150,6 +150,61 @@ async function resolveSafeAllowedRoots(
   return resolved
 }
 
+const CHAT_ID_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+const NON_BROKER_STATE_ROOT_NAMES = new Set(['starhive-net', 'starhive-hub'])
+
+function isNonBrokerStateRoot(root: string): boolean {
+  const name = basename(root)
+  const norm = process.platform === 'win32' ? name.toLowerCase() : name
+  return NON_BROKER_STATE_ROOT_NAMES.has(norm)
+}
+
+function matchChatPlanIdFromRelative(rel: string): string | null {
+  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) return null
+  const segments = rel.split(/[\\/]+/)
+  if (segments.length < 3) return null
+  if (segments[0] !== 'chats' || segments[2] !== 'plan') return null
+  const chatId = segments[1]
+  if (chatId === undefined || !CHAT_ID_SEGMENT_RE.test(chatId)) return null
+  return chatId
+}
+
+/**
+ * 针对只读文件系统操作，精准解析 `<stateDir>/chats/<chatId>/plan` 及其子路径的受控白名单目录。
+ *
+ * 安全不变量：
+ * - 仅针对 broker state 敏感根目录（排除 `starhive-net` / `starhive-hub`）；
+ * - 词法路径必须严格匹配 `<stateDir>/chats/<chatId>/plan(/...)?`；
+ * - `<stateDir>/chats`、`<chatId>`、`plan` 任一段均不得为指向其他位置的符号链接
+ *   （规范 realpath 必须严格等于 `resolve(rootReal, 'chats', chatId, 'plan')`）；
+ * - 目标路径自身的 realpath 校验由调用方 `assertPathAllowed` 统一兜底。
+ */
+export async function resolveReadOnlyPlanAllowedRoots(
+  target: string,
+  deniedRoots: readonly string[],
+): Promise<string[]> {
+  const lexical = resolve(target)
+  const allowed: string[] = []
+  for (const root of deniedRoots) {
+    if (isNonBrokerStateRoot(root)) continue
+    const rootReal = await resolveWithNearestExistingRealpath(root)
+    let chatId: string | null = null
+    if (isInsideSensitiveRoot(root, lexical)) {
+      chatId = matchChatPlanIdFromRelative(relative(root, lexical))
+    }
+    if (chatId === null && rootReal !== root && isInsideSensitiveRoot(rootReal, lexical)) {
+      chatId = matchChatPlanIdFromRelative(relative(rootReal, lexical))
+    }
+    if (chatId === null) continue
+    const planLexical = resolve(root, 'chats', chatId, 'plan')
+    const expectedCanonical = resolve(rootReal, 'chats', chatId, 'plan')
+    const actualCanonical = await resolveWithNearestExistingRealpath(planLexical)
+    if (!isSamePath(actualCanonical, expectedCanonical)) continue
+    allowed.push(planLexical)
+  }
+  return allowed
+}
+
 /**
  * 基于词法路径与 realpath 校验目标路径不得落入受保护的敏感目录；
  * 当 `forbidAncestors: true` 时同时禁止目标路径成为任何敏感目录的祖先目录。

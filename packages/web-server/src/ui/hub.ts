@@ -4,19 +4,13 @@ import {
   ChatSummaryChangeTracker,
   MAX_WS_BUFFERED_BYTES,
   hasBotV1,
-  hasHostAgentProjectVcsV1,
   hasHostAgentQueueV1,
-  hasHostAgentRemoteV1,
   hasHostAgentRetryV1,
   hasHostAgentV1,
-  hasHostAgentV2,
   hasScmV1,
   hasTasksV1,
   isUiOpFrom,
   parseUiFrame,
-  projectHostAgentEventWithoutProjectVcsV1,
-  projectHostAgentEventWithoutRemoteV1,
-  projectHostAgentEventWithoutV2,
   protocolError,
   type BotDefinition,
   type BrokerEvtBody,
@@ -94,7 +88,6 @@ export class MeshUiHub {
       router: this.router,
       connections: this.connections,
       requireCapability: (deviceId, cap) => this.requireCapability(deviceId, cap),
-      withClientProto: (conn, deviceId, op, body) => this.withClientProto(conn, deviceId, op, body),
       sendEvent: (conn, op, body) => this.sendEvent(conn, op, body),
     })
     const pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_INTERVAL_MS
@@ -324,16 +317,7 @@ export class MeshUiHub {
       if (!hasHostAgentV1(conn.features) || !this.subscribes(conn, deviceId)) continue
       if (body.event.type === 'queue' && !hasHostAgentQueueV1(conn.features)) continue
       if (body.event.type === 'turn_retrying' && !hasHostAgentRetryV1(conn.features)) continue
-      let projected = hasHostAgentV2(conn.features)
-        ? body
-        : projectHostAgentEventWithoutV2(body)
-      if (!hasHostAgentProjectVcsV1(conn.features)) {
-        projected = projectHostAgentEventWithoutProjectVcsV1(projected)
-      }
-      if (!hasHostAgentRemoteV1(conn.features)) {
-        projected = projectHostAgentEventWithoutRemoteV1(projected)
-      }
-      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...projected })
+      this.sendEvent(conn, 'hostAgent.event', { deviceId, ...body })
     }
   }
 
@@ -516,7 +500,7 @@ export class MeshUiHub {
   }
 
   private async forwardOp(
-    conn: UiConnection,
+    _conn: UiConnection,
     deviceId: string,
     op: BrokerReqOp,
     body: Record<string, unknown>,
@@ -526,23 +510,7 @@ export class MeshUiHub {
       throw protocolError('BAD_REQUEST', `op ${op} is not forwardable`)
     }
     this.requireCapability(deviceId, cap)
-    return this.router.request(
-      deviceId,
-      op,
-      this.withClientProto(conn, deviceId, op, body) as BrokerReqBody<BrokerReqOp>,
-    )
-  }
-
-  private withClientProto(
-    conn: UiConnection,
-    deviceId: string,
-    op: string,
-    body: Record<string, unknown>,
-  ): Record<string, unknown> {
-    const { clientProto: _clientProto, ...rest } = body
-    if (!op.startsWith('chat.') && op !== 'task.create' && op !== 'task.archive') return rest
-    if (!this.router.hasFeature(deviceId, 'chat.v3')) return rest
-    return { ...rest, clientProto: conn.features.has('chat.v3') ? 3 : 2 }
+    return this.router.request(deviceId, op, body as BrokerReqBody<BrokerReqOp>)
   }
 
   private updateSubscription(conn: UiConnection, deviceIds: string[] | undefined): void {

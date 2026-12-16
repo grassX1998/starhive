@@ -13,7 +13,10 @@ import {
   scenarioFlowRunRecordSchema,
   scenarioFlowSchema,
   scenarioFlowUpsertInputSchema,
+  type BotDefinition,
   type BotFlowsRecord,
+  type BotTagsRecord,
+  type CronJob,
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
@@ -22,6 +25,38 @@ import {
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import {
+  buildActiveBotFlowIndex,
+  findSupersedingActiveBotForLegacyHostFlow,
+  normalizeFlowNameForDedupe,
+  type LegacyHostFlowSupersedeMatch,
+} from './legacyCleanup.js'
+
+export interface LegacyCronMigrationOptions {
+  resolveBotId?: (job: CronJob) => string
+  /** 集群内活跃（未归档）非 Host Bot，用于跳过已迁出至 Scenario/Starhive Bot 的旧任务。 */
+  listActiveNonHostBots?: () => readonly BotDefinition[]
+  /** 可选标签表，用于判断 Scenario Bot 领地覆盖。 */
+  getTags?: () => BotTagsRecord
+}
+
+export interface ReconcileLegacyHostFlowsInput {
+  selfDeviceId: string
+  activeNonHostBots: readonly BotDefinition[]
+  /** 待对账的设备 ID 列表（仅 root/trusted 允许跨设备清理 NS2；untrusted 始终收敛为本机）。 */
+  targetDeviceIds?: readonly string[]
+  tags?: BotTagsRecord
+}
+
+export interface ReconcileLegacyHostFlowsItem {
+  hostBotId: string
+  removedFlowIds: string[]
+  matchedBy: Record<string, LegacyHostFlowSupersedeMatch>
+}
+
+export interface ReconcileLegacyHostFlowsResult {
+  cleaned: ReconcileLegacyHostFlowsItem[]
+}
 
 interface FlowLocalStats {
   lastRunAt?: number
@@ -90,39 +125,62 @@ export class ScenarioFlowStore {
     atomicWriteJsonSync(this.localStatsPath(botId), map)
   }
 
-  private readRawDefinitions(botId: string): ScenarioFlow[] {
+  private readNs2Record(botId: string): BotFlowsRecord | null {
     const ws = this.deps.workspace
-    if (ws !== undefined && ws !== null) {
-      const raw = ws.getConfig<unknown>(botFlowsNs2Key(botId))
-      if (raw !== undefined) {
-        const parsed = botFlowsRecordSchema.safeParse(raw)
-        if (parsed.success) return parsed.data.flows
-      }
-    }
+    if (ws === undefined || ws === null) return null
+    const raw = ws.getConfig<unknown>(botFlowsNs2Key(botId))
+    if (raw === undefined) return null
+    const parsed = botFlowsRecordSchema.safeParse(raw)
+    return parsed.success ? parsed.data : null
+  }
+
+  private readLocalRecord(botId: string): BotFlowsRecord | null {
     const localPath = this.localFlowsPath(botId)
-    if (!existsSync(localPath)) return []
+    if (!existsSync(localPath)) return null
     try {
       const raw = JSON.parse(readFileSync(localPath, 'utf8')) as unknown
       const parsed = botFlowsRecordSchema.safeParse(raw)
-      if (parsed.success) return parsed.data.flows
+      if (parsed.success) return parsed.data
       if (Array.isArray(raw)) {
-        return raw
+        const flows = raw
           .map(item => scenarioFlowSchema.safeParse(item))
           .filter(r => r.success)
           .map(r => r.data)
+        return { version: 1, botId, flows, updatedAt: 0 }
       }
     } catch {
       // ignore corrupted file
     }
+    return null
+  }
+
+  private readRawDefinitions(botId: string): ScenarioFlow[] {
+    const ns2Rec = this.readNs2Record(botId)
+    const localRec = this.readLocalRecord(botId)
+    if (ns2Rec !== null && localRec !== null) {
+      // untrusted 节点本地自管理或对账清理的 updatedAt 严格高于旧 NS2 快照时优先本地，避免被旧 NS2 阴影覆盖
+      const isUntrusted =
+        this.deps.workspace !== undefined &&
+        this.deps.workspace !== null &&
+        !this.deps.workspace.isTrusted
+      if (isUntrusted && localRec.updatedAt > ns2Rec.updatedAt) {
+        return localRec.flows
+      }
+      return ns2Rec.flows
+    }
+    if (ns2Rec !== null) return ns2Rec.flows
+    if (localRec !== null) return localRec.flows
     return []
   }
 
   private async persistDefinitions(botId: string, flows: ScenarioFlow[]): Promise<void> {
+    const ns2UpdatedAt = this.readNs2Record(botId)?.updatedAt ?? 0
+    const localUpdatedAt = this.readLocalRecord(botId)?.updatedAt ?? 0
     const record: BotFlowsRecord = {
       version: 1,
       botId,
       flows,
-      updatedAt: this.now(),
+      updatedAt: Math.max(this.now(), ns2UpdatedAt + 1, localUpdatedAt + 1),
     }
     const dir = this.deps.getBotStateDir(botId)
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -298,10 +356,13 @@ export class ScenarioFlowStore {
         .map(l => l.trim())
         .filter(Boolean)
       const out: ScenarioFlowRunRecord[] = []
+      const seenRunIds = new Set<string>()
       for (let i = lines.length - 1; i >= 0 && out.length < limit; i -= 1) {
         const parsed = scenarioFlowRunRecordSchema.safeParse(JSON.parse(lines[i]!))
         if (!parsed.success) continue
         if (flowId !== undefined && parsed.data.flowId !== flowId) continue
+        if (seenRunIds.has(parsed.data.runId)) continue
+        seenRunIds.add(parsed.data.runId)
         out.push(parsed.data)
       }
       return out
@@ -311,41 +372,220 @@ export class ScenarioFlowStore {
   }
 
   /**
-   * 幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 自动迁移为本机 `bot:host:<selfDeviceId>` 的单步 Flow。
-   * 仅迁移尚未存在的 `cron_<job.id>`，保证零数据丢失与重复调用安全。
+   * 一次性幂等将旧版 `<brokerRoot>/state/cron/jobs.json` 迁移至对应 Bot 的 Unified Flow：
+   * - 若 `<brokerRoot>/state/cron/migrated-to-flow.json` 标记已存在，直接跳过（避免已删除 Flow 复活或重复迁移）；
+   * - 按 `options.resolveBotId(job) ?? job.botId ?? bot:host:<selfDeviceId>` 分发至目标 Bot；
+   * - 若目标解析为 `bot:host:<selfDeviceId>` 但已被活跃 Scenario/Starhive Bot 接管（同 ID 或领地内同名），跳过不回填；
+   * - 迁移完成后落盘 `migrated-to-flow.json` 标记文件。
    */
-  async migrateLegacyCronJobs(selfDeviceId: string): Promise<{ migratedCount: number; flowIds: string[] }> {
-    const legacyPath = join(this.deps.brokerRoot, 'state', 'cron', 'jobs.json')
-    if (!existsSync(legacyPath)) return { migratedCount: 0, flowIds: [] }
-    let rawJobs: unknown[] = []
-    try {
-      const parsed = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
-      rawJobs = Array.isArray(parsed) ? parsed : Array.isArray(parsed.jobs) ? parsed.jobs : []
-    } catch {
-      return { migratedCount: 0, flowIds: [] }
+  async migrateLegacyCronJobs(
+    selfDeviceId: string,
+    options?: LegacyCronMigrationOptions,
+  ): Promise<{
+    migratedCount: number
+    flowIds: string[]
+    skippedSupersededIds: string[]
+    disabledLegacyJobIds?: string[]
+    alreadyMigrated?: boolean
+  }> {
+    const cronDir = join(this.deps.brokerRoot, 'state', 'cron')
+    const markerPath = join(cronDir, 'migrated-to-flow.json')
+    if (existsSync(markerPath)) {
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        skippedSupersededIds: [],
+        disabledLegacyJobIds: [],
+        alreadyMigrated: true,
+      }
     }
-    if (rawJobs.length === 0) return { migratedCount: 0, flowIds: [] }
+    const legacyPath = join(cronDir, 'jobs.json')
+    if (!existsSync(legacyPath)) {
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        skippedSupersededIds: [],
+        disabledLegacyJobIds: [],
+        alreadyMigrated: false,
+      }
+    }
+    let parsedContainer: { jobs?: unknown[] } | unknown[]
+    let rawJobs: unknown[] = []
+    let isArrayFormat = false
+    try {
+      parsedContainer = JSON.parse(readFileSync(legacyPath, 'utf8')) as { jobs?: unknown[] } | unknown[]
+      if (Array.isArray(parsedContainer)) {
+        isArrayFormat = true
+        rawJobs = parsedContainer
+      } else if (Array.isArray(parsedContainer.jobs)) {
+        rawJobs = parsedContainer.jobs
+      }
+    } catch {
+      return {
+        migratedCount: 0,
+        flowIds: [],
+        skippedSupersededIds: [],
+        disabledLegacyJobIds: [],
+        alreadyMigrated: false,
+      }
+    }
 
     const hostBotId = hostBotIdForDevice(selfDeviceId)
-    const existing = this.readRawDefinitions(hostBotId)
-    const existingIds = new Set(existing.map(f => f.id))
-    const additions: ScenarioFlow[] = []
+    const activeNonHostBots = (options?.listActiveNonHostBots?.() ?? []).filter(
+      b => b.archived !== true && b.kind !== 'host',
+    )
+    const tags = options?.getTags?.()
+    const activeIndex = buildActiveBotFlowIndex(activeNonHostBots, botId => this.readRawDefinitions(botId))
 
-    for (const raw of rawJobs) {
+    const grouped = new Map<string, CronJob[]>()
+    const disabledLegacyJobIds: string[] = []
+    let jobsFileChanged = false
+    const updatedRawJobs = rawJobs.map(raw => {
       const parsedJob = cronJobSchema.safeParse(raw)
-      if (!parsedJob.success) continue
-      const mapped = cronJobToScenarioFlow(parsedJob.data, hostBotId, selfDeviceId)
-      if (existingIds.has(mapped.id)) continue
-      existingIds.add(mapped.id)
-      additions.push(mapped)
+      if (!parsedJob.success) return raw
+      const job = parsedJob.data
+      const targetBotId = options?.resolveBotId?.(job) ?? job.botId ?? hostBotId
+      const bucket = grouped.get(targetBotId)
+      if (bucket !== undefined) bucket.push(job)
+      else grouped.set(targetBotId, [job])
+      if (job.enabled) {
+        jobsFileChanged = true
+        disabledLegacyJobIds.push(job.id)
+        return {
+          ...job,
+          enabled: false,
+          pausedReason: 'migrated_to_unified_flow',
+          updatedAt: new Date(this.now()).toISOString(),
+        }
+      }
+      return raw
+    })
+
+    const migratedFlowIds: string[] = []
+    const skippedSupersededIds: string[] = []
+    const touchedBotIds: string[] = []
+    for (const [botId, jobs] of grouped.entries()) {
+      const existing = this.readRawDefinitions(botId)
+      const existingIds = new Set(existing.map(f => f.id))
+      const existingNames = new Set(
+        existing.map(f => normalizeFlowNameForDedupe(f.name)).filter(Boolean),
+      )
+      const additions: ScenarioFlow[] = []
+      for (const job of jobs) {
+        const mapped = cronJobToScenarioFlow(job, botId, selfDeviceId)
+        if (existingIds.has(mapped.id)) continue
+        if (botId === hostBotId) {
+          const superseded = findSupersedingActiveBotForLegacyHostFlow({
+            flow: mapped,
+            hostDeviceId: selfDeviceId,
+            index: activeIndex,
+            ...(tags !== undefined ? { tags } : {}),
+          })
+          if (superseded !== null) {
+            skippedSupersededIds.push(mapped.id)
+            continue
+          }
+        } else {
+          const normName = normalizeFlowNameForDedupe(mapped.name)
+          if (normName.length > 0 && existingNames.has(normName)) {
+            skippedSupersededIds.push(mapped.id)
+            continue
+          }
+          if (normName.length > 0) existingNames.add(normName)
+        }
+        existingIds.add(mapped.id)
+        additions.push(mapped)
+      }
+      if (additions.length === 0) continue
+      await this.persistDefinitions(botId, [...existing, ...additions])
+      touchedBotIds.push(botId)
+      for (const f of additions) migratedFlowIds.push(f.id)
     }
 
-    if (additions.length === 0) return { migratedCount: 0, flowIds: [] }
-    await this.persistDefinitions(hostBotId, [...existing, ...additions])
-    return {
-      migratedCount: additions.length,
-      flowIds: additions.map(f => f.id),
+    mkdirSync(cronDir, { recursive: true, mode: 0o700 })
+    atomicWriteJsonSync(markerPath, {
+      version: 1,
+      migratedAt: new Date(this.now()).toISOString(),
+      selfDeviceId,
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      skippedSupersededIds,
+      disabledLegacyJobIds,
+      botIds: touchedBotIds,
+    })
+    if (jobsFileChanged) {
+      const nextPayload = isArrayFormat
+        ? updatedRawJobs
+        : { ...(parsedContainer as Record<string, unknown>), jobs: updatedRawJobs }
+      atomicWriteJsonSync(legacyPath, nextPayload)
     }
+
+    return {
+      migratedCount: migratedFlowIds.length,
+      flowIds: migratedFlowIds,
+      skippedSupersededIds,
+      disabledLegacyJobIds,
+      alreadyMigrated: false,
+    }
+  }
+
+  /**
+   * 自动清理 Host Bot（`bot:host:<deviceId>`）中已迁出至活跃 Scenario/Starhive Bot 的遗留迁移副本，防止双跑：
+   * - 严禁触碰任何 Scenario/Starhive Bot 的正式 Flow，也严禁误删未迁移或手工新建的 Host Bot Flow；
+   * - `root`/`trusted` 管理节点可对全集群 `targetDeviceIds` 的 NS2 `bots.flows.bot:host:<dev>` 执行持久化清理；
+   * - `untrusted` 节点严格收敛为仅清理本机 `selfDeviceId` 的本地 `flows.json`（不写 NS2）。
+   */
+  async reconcileLegacyHostFlows(
+    input: ReconcileLegacyHostFlowsInput,
+  ): Promise<ReconcileLegacyHostFlowsResult> {
+    const canWriteNs2 = this.deps.workspace?.isTrusted === true
+    const candidateDevices = canWriteNs2
+      ? [...new Set((input.targetDeviceIds ?? [input.selfDeviceId]).filter(d => d.trim().length > 0))]
+      : [input.selfDeviceId]
+
+    if (candidateDevices.length === 0) return { cleaned: [] }
+    const activeNonHostBots = input.activeNonHostBots.filter(
+      b => b.archived !== true && b.kind !== 'host',
+    )
+    if (activeNonHostBots.length === 0) return { cleaned: [] }
+
+    const index = buildActiveBotFlowIndex(activeNonHostBots, botId => this.readRawDefinitions(botId))
+    const cleaned: ReconcileLegacyHostFlowsItem[] = []
+
+    for (const deviceId of candidateDevices) {
+      const hostBotId = hostBotIdForDevice(deviceId)
+      if (deviceId !== input.selfDeviceId) {
+        const rawNs2 = this.deps.workspace?.getConfig<unknown>(botFlowsNs2Key(hostBotId))
+        if (rawNs2 === undefined) continue
+      }
+      const existing = this.readRawDefinitions(hostBotId)
+      if (existing.length === 0) continue
+
+      const kept: ScenarioFlow[] = []
+      const removedFlowIds: string[] = []
+      const matchedBy: Record<string, LegacyHostFlowSupersedeMatch> = {}
+
+      for (const flow of existing) {
+        const match = findSupersedingActiveBotForLegacyHostFlow({
+          flow,
+          hostDeviceId: deviceId,
+          index,
+          ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        })
+        if (match !== null) {
+          removedFlowIds.push(flow.id)
+          matchedBy[flow.id] = match
+        } else {
+          kept.push(flow)
+        }
+      }
+
+      if (removedFlowIds.length === 0) continue
+      await this.persistDefinitions(hostBotId, kept)
+      cleaned.push({ hostBotId, removedFlowIds, matchedBy })
+    }
+
+    return { cleaned }
   }
 }
 

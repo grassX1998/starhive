@@ -1,11 +1,12 @@
-import type {
-  BotDefinition,
-  BotTagsRecord,
-  ChatEngine,
-  ChatSummary,
-  DeviceSummary,
-  SessionInfo,
-  SessionKind,
+import {
+  isHiddenDeviceWorkspacePath,
+  type BotDefinition,
+  type BotTagsRecord,
+  type ChatEngine,
+  type ChatSummary,
+  type DeviceSummary,
+  type SessionInfo,
+  type SessionKind,
 } from '@starhive/protocol'
 import {
   Suspense,
@@ -43,6 +44,7 @@ const LooseSessionView = lazyWithRecovery(() =>
 import type { TerminalRuntime } from '../project/terminalTab'
 import type { UiConnection } from '../../conn/UiConnection'
 import { basename, sessionDisplayName, type ConnectionPhase } from '../../copy'
+import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import type { AppState, ExecRun, ToastTone } from '../../state/appState'
 import { parseProjectKey } from '../../state/projects'
 import { terminalKey } from '../../state/terminalKey'
@@ -99,6 +101,7 @@ export interface AppMainContentProps {
   draftRequests?: Record<string, { seq: number } | undefined>
   onDraftDismiss?: (key: string) => void
   onArchiveChat?: (key: string, chat: ChatSummary) => void
+  onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
   onOpenDeviceHost?: (deviceId: string, focusProjectPath?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
@@ -344,6 +347,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               {...(props.onArchiveChat !== undefined
                 ? { onArchiveProjectChat: props.onArchiveChat }
                 : {})}
+              {...(props.onTasksArchived !== undefined
+                ? { onTasksArchived: props.onTasksArchived }
+                : {})}
               {...(props.onOpenBotProjectChat !== undefined
                 ? { onOpenProjectChat: props.onOpenBotProjectChat }
                 : {})}
@@ -379,8 +385,15 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                 {...(props.onArchiveChat !== undefined
                   ? { onArchiveProjectChat: props.onArchiveChat }
                   : {})}
+                {...(props.onTasksArchived !== undefined
+                  ? { onTasksArchived: props.onTasksArchived }
+                  : {})}
                 {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
                 onOpenProject={(projectPath, nodeId) => {
+                  if (isHiddenDeviceWorkspacePath(projectPath)) {
+                    props.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
+                    return
+                  }
                   const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
                   const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
                   if (

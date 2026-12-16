@@ -2,7 +2,6 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
-  projectHostAgentStateBoardWithoutV2,
   type BrokerEvtBody,
   type BrokerFeature,
   type BrokerRequestFrame,
@@ -405,40 +404,15 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
         hostAgent: manager,
       }) as unknown as BrokerDispatchContext
 
-    const resV1 = (await dispatchBrokerRequest(
-      frame,
-      makeCtx(['chat.v3', 'tasks.v1', 'hostAgent.v1']),
-    )) as HostAgentGetResponse
-    const taskV1 = resV1.board.activeTasks[0]!
-    expect('runningSubagents' in taskV1).toBe(false)
-    expect('prDraft' in taskV1).toBe(false)
-    expect('autoMerge' in taskV1).toBe(false)
-    expect(taskV1.prNumber).toBe(5)
-    expect('vcsKind' in (resV1.board.projectOverviews?.[0] ?? {})).toBe(false)
-
-    // 模拟已发布 0.62.2 旧端（已协商 hostAgent.v2，未协商 hostAgent.projectVcs.v1）
-    const resV2Legacy = (await dispatchBrokerRequest(
-      frame,
-      makeCtx(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2']),
-    )) as HostAgentGetResponse
-    const taskV2 = resV2Legacy.board.activeTasks[0]!
-    expect(taskV2).toMatchObject({
-      runningSubagents: 1,
-      prDraft: true,
-      autoMerge: true,
-    })
-    const overviewLegacy = resV2Legacy.board.projectOverviews?.[0]
-    expect(overviewLegacy).toBeDefined()
-    expect('vcsKind' in overviewLegacy!).toBe(false)
-    expect('remoteProvider' in overviewLegacy!).toBe(false)
-    expect('remoteRepo' in overviewLegacy!).toBe(false)
-    expect('scmBound' in overviewLegacy!).toBe(false)
-
-    // 协商了 hostAgent.projectVcs.v1 的新端完整保留 4 个字段
     const resProjectVcs = (await dispatchBrokerRequest(
       frame,
       makeCtx(['chat.v3', 'tasks.v1', 'hostAgent.v1', 'hostAgent.v2', 'hostAgent.projectVcs.v1']),
     )) as HostAgentGetResponse
+    expect(resProjectVcs.board.activeTasks[0]).toMatchObject({
+      runningSubagents: 1,
+      prDraft: true,
+      autoMerge: true,
+    })
     expect(resProjectVcs.board.projectOverviews?.[0]).toMatchObject({
       vcsKind: 'git-remote',
       remoteProvider: 'github',
@@ -539,9 +513,6 @@ describe('HostAgent state board: subagents/bg tasks, autoMerge/prDraft, no-PR CI
       remoteRepo: 'org/switch',
       scmBound: true,
     })
-    const v1Projected = projectHostAgentStateBoardWithoutV2(remoteBoard)
-    expect('vcsKind' in (v1Projected.projectOverviews?.[0] ?? {})).toBe(false)
-    expect('scmBound' in (v1Projected.projectOverviews?.[0] ?? {})).toBe(false)
 
     expect(remoteBoard.activeTasks[0]?.vcsKind).toBe('git-remote')
     expect(remoteBoard.activeTasks[0]?.autoMergeLocal).toBeUndefined()

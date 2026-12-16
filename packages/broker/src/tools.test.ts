@@ -94,7 +94,7 @@ describe('detectTools', () => {
 })
 
 describe('hello.tools', () => {
-  it('broker 启动时把工具可用性放进 hello（未协商 engines.v2 时剥离 agy）', async () => {
+  it('broker 启动时把工具可用性放进 hello', async () => {
     const env = await fakeToolEnv('codex', 'agy')
     const gateway = new FakeGateway()
     gateways.push(gateway)
@@ -116,6 +116,6 @@ describe('hello.tools', () => {
 
     const connection = await gateway.waitForConnection(0, 5_000)
     const hello = await connection.waitForHello(5_000)
-    expect(hello.tools).toEqual({ codex: true, claude: false, opencode: false })
+    expect(hello.tools).toEqual({ codex: true, claude: false, opencode: false, agy: true })
   })
 })

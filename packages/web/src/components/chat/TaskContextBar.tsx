@@ -1,7 +1,8 @@
 import {
+  deriveTaskDeliveryMode,
   isSubtaskSummary,
   type ChatSummary,
-  type TaskDeliveryState,
+  type TaskIntent,
   type TaskRemoteStatus,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -14,9 +15,17 @@ import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 import { TaskDeliveryPopover, type TaskDeliveryUpdatePayload } from './TaskDeliveryPopover'
+import {
+  ciPillText,
+  deliveryPillText,
+  formatIntentSwitchToast,
+  prPillText,
+  TaskIntentBadge,
+} from './TaskIntentControls'
+import { TaskPlanDualTrackControls } from './TaskPlanDualTrackControls'
 import { TaskLocalMergePopover } from './TaskLocalMergePopover'
 import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
-import { TaskReviewSummaryCard } from './TaskReviewSummaryCard'
+import { TaskRecycleControls } from './TaskRecycleControls'
 
 export interface TaskContextBarProps {
   connection: UiConnection | null
@@ -27,72 +36,19 @@ export interface TaskContextBarProps {
   subtaskRollup?: ParentSubtaskRollup
   onOpenTaskPanel?: () => void
   onOpenParentTask?: () => void
+  onOpenMission?: (missionChatId: string) => void
+  onProposeMission?: (prompt: string) => void
+  onWorkspacePromoted?: () => void
   onRequestArchive: (chat: ChatSummary) => void
   onFixCi?: (prompt: string) => void
   onRemoteUpdated?: (status: TaskRemoteStatus) => void
   onNotice?: (message: string) => void
 }
 
-function prPillText(pr: NonNullable<TaskRemoteStatus['pr']>): string {
-  if (pr.state === 'merged') return TASK_CI_UI.prMerged(pr.number)
-  if (pr.state === 'closed') return TASK_CI_UI.prClosed(pr.number)
-  return pr.draft ? TASK_CI_UI.prDraft(pr.number) : TASK_CI_UI.prOpen(pr.number)
-}
-
-function ciPillText(ci: TaskRemoteStatus['ci']): string {
-  switch (ci.state) {
-    case 'running':
-      return TASK_CI_UI.ciRunning(ci.passed + ci.failed, ci.total)
-    case 'pending':
-      return TASK_CI_UI.ciPending
-    case 'passed':
-      return TASK_CI_UI.ciPassed(ci.passed, ci.total)
-    case 'failed':
-      return TASK_CI_UI.ciFailed(ci.failed, ci.total)
-    case 'cancelled':
-      return TASK_CI_UI.ciCancelled
-    default:
-      return TASK_CI_UI.ciNone
-  }
-}
-
-function deliveryPillText(delivery: TaskDeliveryState): string {
-  switch (delivery.phase) {
-    case 'watching':
-      return delivery.policy.autoMerge
-        ? TASK_CI_UI.deliveryWatchingAutoMerge
-        : TASK_CI_UI.deliveryWatching
-    case 'fixing_ci':
-      return TASK_CI_UI.deliveryFixingCi(delivery.ciFixRounds, delivery.policy.maxCiFixRounds)
-    case 'resolving_conflict':
-      return TASK_CI_UI.deliveryResolvingConflict(
-        delivery.conflictRounds,
-        delivery.policy.maxConflictRounds,
-      )
-    case 'merging':
-      return TASK_CI_UI.deliveryMerging
-    case 'merged':
-      return TASK_CI_UI.deliveryMerged
-    case 'paused':
-      return TASK_CI_UI.deliveryPaused
-    default:
-      return TASK_CI_UI.deliveryConfigureBtn
-  }
-}
-
 export function TaskContextBar({
-  connection,
-  connectionOpen,
-  deviceOnline,
-  deviceId,
-  chat,
-  subtaskRollup,
-  onOpenTaskPanel,
-  onOpenParentTask,
-  onRequestArchive,
-  onFixCi,
-  onRemoteUpdated,
-  onNotice,
+  connection, connectionOpen, deviceOnline, deviceId, chat, subtaskRollup,
+  onOpenTaskPanel, onOpenParentTask, onOpenMission, onProposeMission, onWorkspacePromoted,
+  onRequestArchive, onFixCi, onRemoteUpdated, onNotice,
 }: TaskContextBarProps): ReactNode {
   const worktree = chat.worktree
   const worktreePath = worktree?.path
@@ -103,28 +59,37 @@ export function TaskContextBar({
   const [mergeCheck, setMergeCheck] = useState<GitMergeCheckResult | null>(null)
   const [remoteOverride, setRemoteOverride] = useState<TaskRemoteStatus | undefined>(undefined)
   const [checking, setChecking] = useState(false)
-  const [checksOpen, setChecksOpen] = useState(false)
-  const [deliveryOpen, setDeliveryOpen] = useState(false)
-  const [localMergeOpen, setLocalMergeOpen] = useState(false)
-  const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
-  const [updatingDelivery, setUpdatingDelivery] = useState(false)
-  const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
-  const [reviewDismissed, setReviewDismissed] = useState(false)
+  const [checksOpen, setChecksOpen] = useState(false); const [deliveryOpen, setDeliveryOpen] = useState(false)
+  const [localMergeOpen, setLocalMergeOpen] = useState(false); const [nonGitChangesOpen, setNonGitChangesOpen] = useState(false)
+  const [updatingDelivery, setUpdatingDelivery] = useState(false); const [emergencyConfirmOpen, setEmergencyConfirmOpen] = useState(false)
+  const [intentOverride, setIntentOverride] = useState<TaskIntent | undefined>(undefined); const [switchingIntent, setSwitchingIntent] = useState(false)
 
-  const onRemoteUpdatedRef = useRef(onRemoteUpdated)
-  onRemoteUpdatedRef.current = onRemoteUpdated
+  const onRemoteUpdatedRef = useRef(onRemoteUpdated); onRemoteUpdatedRef.current = onRemoteUpdated
   const checkSeqRef = useRef(0)
 
   useEffect(() => {
-    setRemoteOverride(undefined)
-    setChecksOpen(false)
-    setDeliveryOpen(false)
-    setLocalMergeOpen(false)
-    setNonGitChangesOpen(false)
-    setChecking(false)
-    setEmergencyConfirmOpen(false)
-    setReviewDismissed(false)
+    setRemoteOverride(undefined); setChecksOpen(false); setDeliveryOpen(false); setLocalMergeOpen(false); setNonGitChangesOpen(false)
+    setChecking(false); setEmergencyConfirmOpen(false); setIntentOverride(undefined); setSwitchingIntent(false)
   }, [chat.chatId])
+
+  useEffect(() => {
+    setIntentOverride(undefined)
+  }, [chat.taskIntent])
+
+  const effectiveIntent: TaskIntent = intentOverride ?? chat.taskIntent ?? 'execute'
+  const promoteToExecute = async (): Promise<void> => {
+    if (connection === null || !connectionOpen || !deviceOnline || switchingIntent) return
+    setSwitchingIntent(true)
+    try {
+      const res = await connection.setTaskIntent(deviceId, { chatId: chat.chatId, taskIntent: 'execute' })
+      setIntentOverride(res.taskIntent)
+      onNotice?.(formatIntentSwitchToast(res.effectiveDeliveryMode))
+    } catch (error) {
+      onNotice?.(error instanceof Error ? error.message : '切换任务意图失败')
+    } finally {
+      setSwitchingIntent(false)
+    }
+  }
 
   useEffect(() => {
     checkSeqRef.current += 1
@@ -185,17 +150,7 @@ export function TaskContextBar({
         if (withRemoteRefresh && checkSeqRef.current === seq) setChecking(false)
       }
     },
-    [
-      chat.chatId,
-      connection,
-      connectionOpen,
-      deviceId,
-      deviceOnline,
-      worktreeBaseBranch,
-      worktreeBranch,
-      worktreeCleanedAt,
-      worktreePath,
-    ],
+    [chat.chatId, connection, connectionOpen, deviceId, deviceOnline, worktreeBaseBranch, worktreeBranch, worktreeCleanedAt, worktreePath],
   )
 
   useEffect(() => {
@@ -218,12 +173,9 @@ export function TaskContextBar({
         >
           <div className="task-ctx-meta">
             <span className="task-ctx-badge">
-              {isNonGitTask
-                ? wsMode === 'copy'
-                  ? '副本隔离 Task'
-                  : '主目录 Task'
-                : '主目录'}
+              {isNonGitTask ? (wsMode === 'copy' ? '副本隔离 Task' : '主目录 Task') : '主目录'}
             </span>
+            {isNonGitTask ? <TaskIntentBadge intent={effectiveIntent} /> : null}
             {ws?.sharedInplace === true && !wsCleaned ? (
               <span className="task-ctx-badge warn" title="已跳过独占写锁，与主目录其他任务并行">
                 共享并行
@@ -252,6 +204,15 @@ export function TaskContextBar({
           </div>
           {isNonGitTask ? (
             <div className="task-ctx-acts">
+              <TaskPlanDualTrackControls
+                connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+                chat={chat} effectiveIntent={effectiveIntent} cleaned={wsCleaned} switchingIntent={switchingIntent}
+                onFallbackPromoteInplace={() => void promoteToExecute()}
+                {...(onOpenMission !== undefined ? { onOpenMission } : {})}
+                {...(onProposeMission !== undefined ? { onProposeMission } : {})}
+                {...(onWorkspacePromoted !== undefined ? { onWorkspacePromoted } : {})}
+                {...(onNotice !== undefined ? { onNotice } : {})}
+              />
               {!wsCleaned ? (
                 <button
                   type="button"
@@ -275,6 +236,14 @@ export function TaskContextBar({
             </div>
           ) : null}
         </div>
+        {isNonGitTask ? (
+          <TaskRecycleControls
+            connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+            chat={chat} effectiveIntent={effectiveIntent} cleaned={wsCleaned} onRequestArchive={onRequestArchive}
+            onPromoteToExecute={() => void promoteToExecute()} promotingToExecute={switchingIntent}
+            {...(onNotice !== undefined ? { onNotice } : {})}
+          />
+        ) : null}
         {nonGitChangesOpen && isNonGitTask ? (
           <TaskNonGitChangesPopover
             connection={connection}
@@ -324,16 +293,22 @@ export function TaskContextBar({
     pr === undefined &&
     mergeCheck !== null &&
     (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)
-  const canLocalMerge = !cleaned && !merged && (isLocalGitOnly || pr === undefined)
-  const showReviewCard =
+  const effectiveDeliveryMode =
+    chat.deliveryMode ??
+    deriveTaskDeliveryMode({
+      taskIntent: effectiveIntent,
+      workspaceMode: chat.workspace?.mode ?? 'worktree',
+      vcsKind: chat.workspace?.vcsKind ?? 'git-remote',
+    })
+  const isDeliveryAllowed = effectiveIntent === 'execute' && effectiveDeliveryMode !== 'none'
+  const canLocalMerge = !cleaned && !merged && isDeliveryAllowed && (isLocalGitOnly || pr === undefined)
+  const hasReviewableChanges =
     !cleaned &&
-    !reviewDismissed &&
-    chat.turnState === 'idle' &&
-    chat.pendingApprovals === 0 &&
-    (merged ||
-      pr !== undefined ||
+    !merged &&
+    (pr !== undefined ||
       (mergeCheck !== null &&
         (mergeCheck.dirtyFiles > 0 || mergeCheck.unpushedCommits > 0 || mergeCheck.hasCommits === true)))
+  const deliverNowIsPrimary = hasPendingChanges && isDeliveryAllowed && onFixCi !== undefined
 
   const updateDelivery = async (
     body: TaskDeliveryUpdatePayload,
@@ -367,6 +342,7 @@ export function TaskContextBar({
             <code>{worktree.branch}</code>
             <span className="task-ctx-arrow">→ {worktree.baseBranch}</span>
           </span>
+          <TaskIntentBadge intent={effectiveIntent} />
           {isLocalGitOnly ? (
             <span className="task-ctx-badge" data-testid="task-local-git-badge">
               纯本地 Git
@@ -466,6 +442,15 @@ export function TaskContextBar({
         </div>
 
         <div className="task-ctx-acts">
+          <TaskPlanDualTrackControls
+            connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+            chat={chat} effectiveIntent={effectiveIntent} cleaned={cleaned} switchingIntent={switchingIntent}
+            onFallbackPromoteInplace={() => void promoteToExecute()}
+            {...(onOpenMission !== undefined ? { onOpenMission } : {})}
+            {...(onProposeMission !== undefined ? { onProposeMission } : {})}
+            {...(onWorkspacePromoted !== undefined ? { onWorkspacePromoted } : {})}
+            {...(onNotice !== undefined ? { onNotice } : {})}
+          />
           {isDeliveryAutopilotActive ? (
             emergencyConfirmOpen ? (
               <span className="task-emergency-confirm" data-testid="task-emergency-stop-confirm-group">
@@ -521,10 +506,22 @@ export function TaskContextBar({
               {TASK_CI_UI.deliveryResumeBtn}
             </button>
           ) : null}
-          {canLocalMerge ? (
+          {hasReviewableChanges && onOpenTaskPanel !== undefined ? (
             <button
               type="button"
               className="btn sm"
+              disabled={!connectionOpen || !deviceOnline}
+              data-testid="task-review-open-diff"
+              onClick={onOpenTaskPanel}
+            >
+              <Icon name="diff" />
+              审阅变更
+            </button>
+          ) : null}
+          {canLocalMerge ? (
+            <button
+              type="button"
+              className={`btn sm${!deliverNowIsPrimary ? ' pri' : ''}`}
               disabled={!connectionOpen || !deviceOnline}
               data-testid="local-merge-open-btn"
               onClick={() => {
@@ -537,11 +534,12 @@ export function TaskContextBar({
               合并到 {worktree.baseBranch}
             </button>
           ) : null}
-          {hasPendingChanges && onFixCi !== undefined ? (
+          {deliverNowIsPrimary ? (
             <button
               type="button"
-              className="btn sm"
+              className="btn sm pri"
               disabled={!connectionOpen || !deviceOnline}
+              data-testid="task-deliver-now-btn"
               onClick={() => onFixCi(TASK_CI_UI.deliverNowPrompt)}
             >
               <Icon name="pr" />
@@ -564,6 +562,7 @@ export function TaskContextBar({
             type="button"
             className={`btn sm${merged ? ' ok' : ''}`}
             disabled={!connectionOpen || !deviceOnline}
+            data-testid="task-archive-btn"
             onClick={() => onRequestArchive(chat)}
           >
             <Icon name={merged ? 'recycle' : 'archive'} />
@@ -572,29 +571,11 @@ export function TaskContextBar({
         </div>
       </div>
 
-      {showReviewCard ? (
-        <TaskReviewSummaryCard
-          baseBranch={worktree.baseBranch}
-          mergeCheck={mergeCheck}
-          {...(pr !== undefined ? { pr } : {})}
-          {...(ci !== undefined ? { ci } : {})}
-          merged={merged}
-          canLocalMerge={canLocalMerge}
-          hasPendingChanges={hasPendingChanges}
-          disabled={!connectionOpen || !deviceOnline}
-          {...(onOpenTaskPanel !== undefined ? { onReviewChanges: onOpenTaskPanel } : {})}
-          onOpenLocalMerge={() => {
-            setChecksOpen(false)
-            setDeliveryOpen(false)
-            setLocalMergeOpen(true)
-          }}
-          {...(onFixCi !== undefined
-            ? { onDeliverNow: () => onFixCi(TASK_CI_UI.deliverNowPrompt) }
-            : {})}
-          onArchive={() => onRequestArchive(chat)}
-          onDismiss={() => setReviewDismissed(true)}
-        />
-      ) : null}
+      <TaskRecycleControls
+        connection={connection} connectionOpen={connectionOpen} deviceOnline={deviceOnline} deviceId={deviceId}
+        chat={chat} effectiveIntent={effectiveIntent} cleaned={cleaned} prClosedUnmerged={pr?.state === 'closed' && !merged}
+        onRequestArchive={onRequestArchive} {...(onNotice !== undefined ? { onNotice } : {})}
+      />
 
       {deliveryOpen && showDeliveryPill ? (
         <TaskDeliveryPopover

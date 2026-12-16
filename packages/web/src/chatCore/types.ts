@@ -12,6 +12,9 @@ import type {
   HostAgentSummary,
   HostAgentTranscriptEntry,
   HostProposal,
+  TaskTriggerRecord,
+  TaskTriggerRunRecord,
+  TaskTriggerTaskMeta,
 } from '@starhive/protocol'
 
 import type { ChatItem, ChatState } from '../state/chat/types'
@@ -92,6 +95,9 @@ export interface CachedHostAgentSnapshot {
   proposals: HostProposal[]
   crons: CronJob[]
   recentRuns: CronRunRecord[]
+  triggers?: TaskTriggerRecord[]
+  triggerRecentRuns?: TaskTriggerRunRecord[]
+  triggerTaskMeta?: Record<string, TaskTriggerTaskMeta>
   memoryDraft: string
   projectMemories: Record<string, string>
   queue: HostAgentQueueItem[]

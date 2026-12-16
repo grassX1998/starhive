@@ -392,15 +392,24 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
     )
     expect(nodeBTurns.length).toBe(0)
 
-    // 4. 目标节点后台 event Turn 禁止非 Owner 自动归档
-    const localAutoArchive = await managerB.remote.rpcHandler
-      .dispatch(
+    // 4. 后台 event Turn 严禁 force=true 强制归档远端任务（即使由 Owner 发起亦硬拒绝）
+    await expect(
+      managerB.remote.rpcHandler.dispatch(
         'hostAgent.remote.taskArchive',
-        { chatId: createdChatId, force: false, origin: 'event' },
-        { peer: { deviceId: 'dev-c', role: 'trusted', isLocal: false }, negotiated: BROKER_FEATURES },
-      )
-    expect((localAutoArchive as { ok: boolean; reason?: string }).ok).toBe(false)
-    expect((localAutoArchive as { reason?: string }).reason).toMatch(/OWNED_BY_REMOTE_HOST/)
+        { chatId: createdChatId, force: true, origin: 'event' },
+        { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
+      ),
+    ).rejects.toThrow(/不允许强制归档远端任务/)
+
+    // 本机内部直接误用 force=true + origin='event' 仍受 OWNED_BY_REMOTE_HOST 兜底拦截
+    const directForceArchive = await managerB.getTaskBridge().archiveTask(
+      createdChatId,
+      { kind: 'device' },
+      true,
+      'event',
+    )
+    expect(directForceArchive.ok).toBe(false)
+    expect(directForceArchive.reason).toMatch(/OWNED_BY_REMOTE_HOST/)
 
     // 5. Owner 离线超时后，目标节点对阻塞事件自动降级接管唤醒
     managerA.stop()
@@ -419,6 +428,21 @@ describe('HostAgent cross-device orchestration (hostAgent.remote.v1)', () => {
       { timeout: 2_000, interval: 10 },
     )
     expect(nodeBTurns[0]!.payload).toContain('降级接管提醒')
+
+    // 6. 满足合并门禁的安全归档（force=false, origin='event'）：Owner 与受信任节点均可安全回收，不再误报 OWNED_BY_REMOTE_HOST
+    const ownerSafeArchive = await managerB.remote.rpcHandler.dispatch(
+      'hostAgent.remote.taskArchive',
+      { chatId: createdChatId, force: false, origin: 'event', callerBotId: 'bot:scn_ops' },
+      { peer: { deviceId: 'dev-a', role: 'root', isLocal: false }, negotiated: BROKER_FEATURES },
+    )
+    expect((ownerSafeArchive as { ok: boolean; reason?: string }).ok).toBe(true)
+
+    const peerSafeArchive = await managerB.remote.rpcHandler.dispatch(
+      'hostAgent.remote.taskArchive',
+      { chatId: createdChatId, force: false, origin: 'event' },
+      { peer: { deviceId: 'dev-c', role: 'trusted', isLocal: false }, negotiated: BROKER_FEATURES },
+    )
+    expect((peerSafeArchive as { ok: boolean; reason?: string }).ok).toBe(true)
 
     managerB.stop()
   })

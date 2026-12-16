@@ -363,6 +363,85 @@ describe('Phase 1: unified Bot registry, controlled lateral authz & untrusted lo
       }),
     ).toThrow(/受控 Bot 横向鉴权拒绝/)
 
+    // C3. 未写入 NS2 的内置 Host Bot（bot:host:<peerDeviceId>）：
+    // - 放行 delegationCallback（含防伪造 targetBotId 校验）与对同级 untrusted 节点 Bot 的 delegate
+    // - 禁止委派给 root/trusted 节点 Bot、禁止冒充其他设备 Host Bot、禁止调用非委托类工作面 RPC
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('bot.rpc', {
+          botId: 'bot:starhive',
+          action: 'delegationCallback',
+          payload: { callerBotId: 'bot:host:ivo-wsl', targetBotId: 'bot:host:ivo-wsl' },
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'dev-root',
+        workspace: rootWs,
+      }),
+    ).not.toThrow()
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('bot.rpc', {
+          botId: 'bot:starhive',
+          action: 'delegationCallback',
+          payload: { callerBotId: 'bot:host:ivo-wsl', targetBotId: 'bot:scn_spoofed' },
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'dev-root',
+        workspace: rootWs,
+      }),
+    ).toThrow(/targetBotId/)
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('bot.rpc', {
+          botId: 'bot:scn_nas_worker',
+          action: 'delegate',
+          payload: { callerBotId: 'bot:host:ivo-wsl', instruction: 'check nas' },
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).not.toThrow()
+    for (const [targetBotId, targetSelfDeviceId, targetWs] of [
+      ['bot:starhive', 'dev-root', rootWs],
+      ['bot:scn_root_ops', 'dev-root', rootWs],
+    ] as const) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame('bot.rpc', {
+            botId: targetBotId,
+            action: 'delegate',
+            payload: { callerBotId: 'bot:host:ivo-wsl', instruction: 'escalate' },
+          }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: targetSelfDeviceId,
+          workspace: targetWs,
+        }),
+      ).toThrow(/受控 Bot 横向鉴权拒绝/)
+    }
+    expect(() =>
+      assertPeerRequestAuthorized({
+        frame: makeFrame('bot.rpc', {
+          botId: 'bot:scn_nas_worker',
+          action: 'delegate',
+          payload: { callerBotId: 'bot:host:nas-box', instruction: 'spoof host bot' },
+        }),
+        peerDeviceId: 'ivo-wsl',
+        selfDeviceId: 'nas-box',
+        workspace: nasWs,
+      }),
+    ).toThrow(/未在 NS2 注册表中找到活跃 Bot/)
+    for (const op of ['hostAgent.remote.board', 'hostAgent.remote.taskCreate', 'projects.list', 'chat.list']) {
+      expect(() =>
+        assertPeerRequestAuthorized({
+          frame: makeFrame(op, { callerBotId: 'bot:host:ivo-wsl', projectPath: '/srv/infra' }),
+          peerDeviceId: 'ivo-wsl',
+          selfDeviceId: 'nas-box',
+          workspace: nasWs,
+        }),
+      ).toThrow(/未在 NS2 注册表中找到活跃 Bot/)
+    }
+
     // D. 冒充其他宿主上的 Bot（nas-box 冒充 ivo-wsl 的 Bot 访问 root）→ 拒绝
     expect(() =>
       assertPeerRequestAuthorized({

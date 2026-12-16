@@ -13,14 +13,15 @@ import {
   type ChatToolStatus,
 } from '@starhive/protocol'
 
-import {
-  shouldSkipCrossTaskSkill,
-  stripCrossTaskSkillBrief,
-} from '../../../agentPlugins/shared/instructionsAndSkills.js'
 import { AGY_FORCE_FILE_STORAGE_ENV } from '../../../shared/agyAuth.js'
 import type { AcpMcpServer, SendPayload } from '../../contracts.js'
 import { isRecord, stringField } from '../shared/parse.js'
-import { formatPrompt, readImageBlocks, resolveTaskDeliveryBrief } from '../shared/prompt.js'
+import {
+  formatPrompt,
+  readImageBlocks,
+  resolveTaskDeliveryBrief,
+  resolveTaskProjectMemoryBrief,
+} from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
 
 export const AGY_ARGS = ['acp']
@@ -260,23 +261,34 @@ export function composeAgyInstructions(
   planDir: string | undefined,
   taskEnv?: Readonly<Record<string, string>>,
   taskDeliveryBrief?: string,
+  taskProjectMemoryIndex?: string,
 ): string {
   const parts: string[] = []
   if (base !== undefined && base.length > 0) {
-    const normalizedBase = shouldSkipCrossTaskSkill(taskEnv)
-      ? stripCrossTaskSkillBrief(base, 'agy')
-      : base
-    if (normalizedBase.length > 0) parts.push(normalizedBase)
+    parts.push(base)
   }
   if (planDir !== undefined && planDir.length > 0) {
     parts.push(`当前 Starhive 会话共享计划目录（STARHIVE_PLAN_DIR）：${planDir}`)
   }
   if (taskEnv?.STARHIVE_TASK_MODE === '1') {
     const wsMode = taskEnv.STARHIVE_TASK_WORKSPACE_MODE ?? 'worktree'
+    const taskIntent = taskEnv.STARHIVE_TASK_INTENT
     const deliveryMode = taskEnv.STARHIVE_TASK_DELIVERY_MODE
     const branch = taskEnv.STARHIVE_TASK_BRANCH ?? ''
     const baseBranch = taskEnv.STARHIVE_TASK_BASE_BRANCH ?? ''
-    if (wsMode !== 'worktree' || deliveryMode === 'none') {
+    if (taskIntent === 'explore') {
+      parts.push(
+        `当前为 Starhive 只读调研 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=explore，只读模式；请仅调研分析并输出结论，禁止修改交付、执行 push 或创建 PR）。`,
+      )
+    } else if (taskIntent === 'ops') {
+      parts.push(
+        `当前为 Starhive 设备运维 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=ops，无 PR 或本地合并流程；请专注完成设备运维/诊断并汇报结果，切勿执行 git push 或创建 PR）。`,
+      )
+    } else if (taskIntent === 'plan') {
+      parts.push(
+        `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR，等待热切为 execute 后再交付）。`,
+      )
+    } else if (wsMode !== 'worktree' || deliveryMode === 'none') {
       const modeLabel = wsMode === 'copy' ? '受控副本隔离 Task' : '非 Git 主目录 Task'
       parts.push(
         `当前为 Starhive ${modeLabel} 会话（STARHIVE_TASK_MODE=1，无 Git 远端与 PR 流程；请专注完成任务与本地验证，切勿执行 git push 或创建 PR）。`,
@@ -293,11 +305,13 @@ export function composeAgyInstructions(
       const policyMode = taskEnv.STARHIVE_TASK_DELIVERY_POLICY_MODE
       const promptFlag = taskEnv.STARHIVE_TASK_DELIVERY_PROMPT === '1' ? '开启' : '关闭'
       const policySummary =
-        policyMode === 'autopilot'
-          ? '交付策略：autopilot（免审批直交，命中高危路径将自动降级 Draft）'
-          : policyMode === 'manual'
-            ? '交付策略：manual（仅汇报完成，不自动建 PR）'
-            : `收尾交付确认：${promptFlag}`
+        taskIntent === 'plan'
+          ? '意图阶段：plan（方案设计阶段，交付策略暂挂为 manual，允许写计划文档、禁止直交 PR；等待热切为 execute 后再交付）'
+          : policyMode === 'autopilot'
+            ? '交付策略：autopilot（免审批直交，仅外部触发命中高危路径时降级 Draft）'
+            : policyMode === 'manual'
+              ? '交付策略：manual（仅汇报完成，不自动建 PR）'
+              : `收尾交付确认：${promptFlag}`
       parts.push(
         `当前为 Starhive Task Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，${policySummary}）。`,
       )
@@ -307,6 +321,11 @@ export function composeAgyInstructions(
       })
       if (deliveryBrief !== undefined) parts.push(deliveryBrief)
     }
+    const projectMemoryBrief = resolveTaskProjectMemoryBrief({
+      env: taskEnv,
+      ...(taskProjectMemoryIndex !== undefined ? { taskProjectMemoryIndex } : {}),
+    })
+    if (projectMemoryBrief !== undefined) parts.push(projectMemoryBrief)
   }
   return parts.join('\n\n')
 }

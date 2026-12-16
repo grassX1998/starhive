@@ -53,6 +53,10 @@ export interface HostCanvasTaskPreviewProps {
   /** 可选：点击 Mission 阶段关联子任务时的原地预览回调（未传时回退 onEnterTask）。 */
   onPreviewStageTask?: (target: MissionStageTarget) => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  /** 可选：已归档任务的一键恢复回调（调用 task.reopen）。 */
+  archived?: boolean
+  reopening?: boolean
+  onReopenTask?: () => void | Promise<void>
   /** 可选：Mission 状态变更后的刷新回调。 */
   onMissionChanged?: () => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
@@ -69,24 +73,17 @@ function pillClassForStatus(
   status: ReturnType<typeof taskPrimaryStatus>,
   blockedKind: HostAgentTaskDigest['blockedKind'],
 ): string {
-  switch (status) {
-    case 'running':
-      return `${styles.pill} ${styles.pillRun}`
-    case 'subrunning':
-      return `${styles.pill} ${styles.pillSubRun}`
-    case 'auto_merging':
-      return `${styles.pill} ${styles.pillAutoMerge}`
-    case 'merged':
-      return `${styles.pill} ${styles.pillOk}`
-    case 'blocked':
-      return blockedKind === 'approval'
-        ? `${styles.pill} ${styles.pillErr}`
-        : `${styles.pill} ${styles.pillWarn}`
-    case 'unconfirmed':
-      return `${styles.pill} ${styles.pillWarn}`
-    default:
-      return styles.pill ?? ''
+  if (status === 'blocked') {
+    return `${styles.pill} ${blockedKind === 'approval' ? styles.pillErr : styles.pillWarn}`
   }
+  const map: Partial<Record<ReturnType<typeof taskPrimaryStatus>, string | undefined>> = {
+    running: styles.pillRun,
+    subrunning: styles.pillSubRun,
+    auto_merging: styles.pillAutoMerge,
+    merged: styles.pillOk,
+    unconfirmed: styles.pillWarn,
+  }
+  return map[status] ? `${styles.pill} ${map[status]}` : (styles.pill ?? '')
 }
 
 interface HostCanvasTaskPreviewBodyProps extends Omit<HostCanvasTaskPreviewProps, 'task'> {
@@ -151,8 +148,9 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
   )
 
   const firstDecision = decisions[0]
+  const isArchived = props.archived === true || props.liveSummary?.archived === true
   const status = taskPrimaryStatus(task, confirmation?.state === 'pending')
-  const primaryLabel = primaryBadgeLabel(task, status, confirmation)
+  const primaryLabel = isArchived ? '已归档' : primaryBadgeLabel(task, status, confirmation)
   const confBadgeLabel = secondaryConfirmationBadgeOf(status, confirmation)
   const bgDetail = taskBackgroundDetail(task)
   const ciBadge = secondaryCiBadgeOf(task)
@@ -197,7 +195,9 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
   const activeController = session.childController ?? session.controller
 
   const footerStatusText =
-    activeTool !== undefined
+    isArchived
+      ? '任务已归档 · 保留完整上下文与计划文档，可一键恢复继续对话'
+      : activeTool !== undefined
       ? `正在执行 ${activeTool.name}${activeTool.summary ? ` · ${activeTool.summary}` : ''}`
       : session.state.turnState === 'running'
         ? '只读实时预览 · 主 Agent 正在处理中…'
@@ -301,7 +301,12 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
             ↩ 引用回复
           </button>
         ) : null}
-        {canArchive && props.onArchiveTask !== undefined ? (
+        {isArchived && props.onReopenTask !== undefined ? (
+          <button type="button" className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`} disabled={!props.connectionOpen || !effectiveOnline || props.reopening === true} data-testid="host-canvas-task-reopen-btn" onClick={() => void props.onReopenTask?.()}>
+            {props.reopening === true ? '恢复中…' : '恢复继续对话'}
+          </button>
+        ) : null}
+        {!isArchived && canArchive && props.onArchiveTask !== undefined ? (
           <button
             type="button"
             className={`${styles.btn} ${styles.btnXs} ${styles.btnOk}`}
@@ -315,17 +320,19 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
             归档
           </button>
         ) : null}
-        <button
-          type="button"
-          className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
-          onClick={() =>
-            task.deviceId !== undefined
-              ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
-              : props.onEnterTask(task.chatId, task.projectPath)
-          }
-        >
-          进入任务会话 ↗
-        </button>
+        {!isArchived || props.onReopenTask === undefined ? (
+          <button
+            type="button"
+            className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`}
+            onClick={() =>
+              task.deviceId !== undefined
+                ? props.onEnterTask(task.chatId, task.projectPath, task.deviceId)
+                : props.onEnterTask(task.chatId, task.projectPath)
+            }
+          >
+            进入任务会话 ↗
+          </button>
+        ) : null}
         {props.extraHeaderActions?.({ isRunning: isLiveRunning, disabled })}
       </div>
     </header>
@@ -519,6 +526,11 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
         statusText={footerStatusText}
         actions={
           <>
+            {isArchived && props.onReopenTask !== undefined ? (
+              <button type="button" className={`${styles.btn} ${styles.btnXs} ${styles.btnPri}`} disabled={!props.connectionOpen || !effectiveOnline || props.reopening === true} data-testid="host-canvas-task-footer-reopen-btn" onClick={() => void props.onReopenTask?.()}>
+                {props.reopening === true ? '恢复中…' : '恢复继续对话'}
+              </button>
+            ) : null}
             {props.onQuickReplyTask !== undefined ? (
               <button
                 type="button"
@@ -621,17 +633,11 @@ export function HostCanvasTaskPreview(props: HostCanvasTaskPreviewProps): ReactN
         {...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {})}
         disabled={props.disabled}
         onEnterTask={props.onEnterTask}
-        {...(props.onPreviewStageTask !== undefined
-          ? { onPreviewStageTask: props.onPreviewStageTask }
-          : {})}
+        {...(props.onPreviewStageTask !== undefined ? { onPreviewStageTask: props.onPreviewStageTask } : {})}
         {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
-        {...(props.onMissionChanged !== undefined
-          ? { onMissionChanged: props.onMissionChanged }
-          : {})}
+        {...(props.onMissionChanged !== undefined ? { onMissionChanged: props.onMissionChanged } : {})}
         {...(props.onToast !== undefined ? { onToast: props.onToast } : {})}
-        {...(props.extraHeaderActions !== undefined
-          ? { extraHeaderActions: props.extraHeaderActions }
-          : {})}
+        {...(props.extraHeaderActions !== undefined ? { extraHeaderActions: props.extraHeaderActions } : {})}
       />
     )
   }

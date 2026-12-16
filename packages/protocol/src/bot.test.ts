@@ -188,4 +188,100 @@ describe('bot domain schemas and scope matching', () => {
       activeTasksCount: 2, runningTasksCount: 1, pendingDecisionsCount: 1, unconfirmedTasksCount: 1,
     })
   })
+
+  it('excludes standalone botless missions from starhive/host bots and deduplicates stage children in counts', () => {
+    const activeIds = () => new Set(['bot:scn_dev'])
+    const standaloneMissionOrch = {
+      deviceId: 'd1',
+      hostId: 'mission:m-free',
+      boundAt: '2026-12-10T08:00:00.000Z',
+    }
+    const standaloneStageOrch = {
+      deviceId: 'd1',
+      hostId: 'mission:m-free',
+      parentTaskId: 'm-free',
+      milestoneId: 's1',
+      boundAt: '2026-12-10T08:01:00.000Z',
+    }
+    expect(
+      isTaskOwnedByBot(standaloneMissionOrch, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds }),
+    ).toBe(false)
+    expect(
+      isTaskOwnedByBot(standaloneStageOrch, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds }),
+    ).toBe(false)
+    expect(
+      isTaskOwnedByBot(standaloneStageOrch, { botId: 'bot:host:d1', botKind: 'host', listActiveScenarioBotIds: activeIds }),
+    ).toBe(false)
+
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-10T09:00:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [
+        {
+          chatId: 'm-dev',
+          title: '多阶段发布',
+          engine: 'claude',
+          projectPath: '/srv/starhive',
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          missionProgress: {
+            phase: 'running',
+            doneMilestones: 0,
+            totalMilestones: 0,
+            activeChildCount: 1,
+            autoAdvanceEnabled: true,
+            doneStages: 0,
+            totalStages: 2,
+            runningStages: 1,
+          },
+          orchestrator: { deviceId: 'd1', hostId: 'bot:scn_dev', botId: 'bot:scn_dev', boundAt: '2026-12-10T08:00:00.000Z' },
+          updatedAt: '2026-12-10T09:00:00.000Z',
+        },
+        {
+          chatId: 's-dev-1',
+          title: '阶段 1',
+          engine: 'claude',
+          projectPath: '/srv/starhive',
+          turnState: 'running',
+          orchestrator: {
+            deviceId: 'd1',
+            hostId: 'bot:scn_dev',
+            botId: 'bot:scn_dev',
+            parentTaskId: 'm-dev',
+            parentTaskTitle: '多阶段发布',
+            milestoneId: 's1',
+            boundAt: '2026-12-10T08:01:00.000Z',
+          },
+          updatedAt: '2026-12-10T09:00:00.000Z',
+        },
+      ],
+      pendingDecisions: [
+        {
+          kind: 'approval',
+          chatId: 's-dev-1',
+          projectPath: '/srv/starhive',
+          taskTitle: '阶段 1',
+          parentTaskId: 'm-dev',
+          parentTaskTitle: '多阶段发布',
+          requestId: 'req-1',
+          summary: '审批',
+          createdAt: '2026-12-10T09:00:00.000Z',
+        },
+      ],
+      pendingTaskConfirmations: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }
+
+    const starhiveSlice = filterBotOwnedSubtasks(board, { botId: STARHIVE_BOT_ID, botKind: 'starhive', listActiveScenarioBotIds: activeIds })
+    expect(starhiveSlice.tasks).toEqual([])
+    const devSlice = filterBotOwnedSubtasks(board, { botId: 'bot:scn_dev', botKind: 'scenario', listActiveScenarioBotIds: activeIds })
+    expect(devSlice.tasks.map(t => t.chatId)).toEqual(['m-dev', 's-dev-1'])
+    expect(summarizeBotBoardCounts(devSlice)).toEqual({
+      activeTasksCount: 1,
+      runningTasksCount: 1,
+      pendingDecisionsCount: 1,
+      unconfirmedTasksCount: 0,
+    })
+  })
 })

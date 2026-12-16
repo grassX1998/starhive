@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { isSubagentToolCall, projectChatFrameToV2, projectChatSummaryToV2 } from '@starhive/protocol'
+import { isSubagentToolCall } from '@starhive/protocol'
 
 import type { ChatMeta } from './paths.js'
 import { buildChatSnapshot, buildChatSummary } from './snapshot-store.js'
@@ -62,10 +62,6 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
     expect(summary.turnState).toBe('idle')
     expect(summary.runningSubagents).toBe(1)
     expect(summary.runningBgTasks).toBe(1)
-
-    const v2 = projectChatSummaryToV2(summary)
-    expect('runningSubagents' in v2).toBe(false)
-    expect('runningBgTasks' in v2).toBe(false)
 
     // 宿主不存活时不再误报运行中的任务。
     const deadSummary = buildChatSummary(BASE_META, state, { hostAlive: false })
@@ -146,10 +142,6 @@ describe('state-reducer & buildChatSummary 子 Agent / 后台任务计数', () =
       excludeToolIds: new Set(['sub-1']),
     })
     expect(excludedSnap.runningTools).toBeUndefined()
-
-    const v2Frame = projectChatFrameToV2({ seq: 20, event: fullSnap })
-    expect(v2Frame.event.type).toBe('snapshot')
-    expect('runningTools' in v2Frame.event).toBe(false)
 
     // oh-my-opencode-slim 控制工具不误判为子 Agent。
     expect(

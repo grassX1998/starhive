@@ -8,10 +8,14 @@ import {
 import {
   missionControlBodySchema,
   missionControlResponseSchema,
+  missionCreateBodySchema,
+  missionCreateResponseSchema,
   missionGetBodySchema,
   missionGetResponseSchema,
   missionListBodySchema,
   missionListResponseSchema,
+  missionUpdateStagesBodySchema,
+  missionUpdateStagesResponseSchema,
 } from '../../missionRpc.js'
 import {
   scmAccountDeleteBodySchema,
@@ -21,6 +25,10 @@ import {
   scmAccountPutResponseSchema,
   scmAccountTestBodySchema,
   scmAccountTestResponseSchema,
+  scmNodeDeliveryGetBodySchema,
+  scmNodeDeliveryGetResponseSchema,
+  scmNodeDeliveryPutBodySchema,
+  scmNodeDeliveryPutResponseSchema,
   scmPrCreateBodySchema,
   scmPrCreateResponseSchema,
   scmProjectGetBodySchema,
@@ -57,6 +65,14 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodySchema,
   taskCreateResponseSchema,
+  taskPromoteWorkspaceBodySchema,
+  taskPromoteWorkspaceResponseSchema,
+  taskReopenBodySchema,
+  taskReopenResponseSchema,
+  taskSetIntentBodySchema,
+  taskSetIntentResponseSchema,
+  taskSetRecyclePolicyBodySchema,
+  taskSetRecyclePolicyResponseSchema,
   taskSetupProgressBodySchema,
 } from '../../task.js'
 import {
@@ -112,6 +128,18 @@ export const brokerTasksScmOps = {
     body: scmProjectPutBodySchema,
     response: scmProjectPutResponseSchema,
   },
+  'scm.nodeDeliveryGet': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: scmNodeDeliveryGetBodySchema,
+    response: scmNodeDeliveryGetResponseSchema,
+  },
+  'scm.nodeDeliveryPut': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: scmNodeDeliveryPutBodySchema,
+    response: scmNodeDeliveryPutResponseSchema,
+  },
   'scm.prCreate': {
     kind: 'req',
     direction: 'gateway->broker',
@@ -135,6 +163,30 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskArchiveBodySchema,
     response: taskArchiveResponseSchema,
+  },
+  'task.reopen': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskReopenBodySchema,
+    response: taskReopenResponseSchema,
+  },
+  'task.setIntent': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskSetIntentBodySchema,
+    response: taskSetIntentResponseSchema,
+  },
+  'task.setRecyclePolicy': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskSetRecyclePolicyBodySchema,
+    response: taskSetRecyclePolicyResponseSchema,
+  },
+  'task.promoteWorkspace': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskPromoteWorkspaceBodySchema,
+    response: taskPromoteWorkspaceResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',
@@ -254,6 +306,12 @@ export const brokerTasksScmOps = {
     body: taskReviewGetBodySchema,
     response: taskReviewGetResponseSchema,
   },
+  'mission.create': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionCreateBodySchema,
+    response: missionCreateResponseSchema,
+  },
   'mission.get': {
     kind: 'req',
     direction: 'gateway->broker',
@@ -271,5 +329,11 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: missionControlBodySchema,
     response: missionControlResponseSchema,
+  },
+  'mission.updateStages': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: missionUpdateStagesBodySchema,
+    response: missionUpdateStagesResponseSchema,
   },
 } as const
