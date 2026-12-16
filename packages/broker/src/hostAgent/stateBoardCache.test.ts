@@ -13,7 +13,6 @@ import { silentLogger } from '../log.js'
 import { createScmManager } from '../scm/manager.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { HostAgentManager } from './manager.js'
-import { ProposalStore } from './proposalStore.js'
 import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
 import { HostRemoteCoordinator } from './remoteCoordinator.js'
 import { CoalescedBroadcaster, ProjectVcsCache, SharedStateBoardCache } from './stateBoardCache.js'
@@ -223,7 +222,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
         getGit: () => git,
         getScm: () => null,
         listManagedProjects: () => [proj],
-        proposals: new ProposalStore(root),
         countEnabledCrons: () => 0,
         sharedBoardCache: sharedCache,
         ...(botId !== undefined
@@ -282,7 +280,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => [proj],
-      proposals: new ProposalStore(root),
       confirmations,
       countEnabledCrons: () => 0,
     })
@@ -382,7 +379,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
         activeTasks: [],
         pendingDecisions: [],
         pendingTaskConfirmations: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       }
       const cluster = new HostRemoteCluster({
@@ -429,7 +425,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
             activeTasks: [],
             pendingDecisions: [],
             pendingTaskConfirmations: [],
-            pendingProposalsCount: 0,
             enabledCronsCount: 0,
             projectOverviews: [],
           },
@@ -442,7 +437,6 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
       activeTasks: [],
       pendingDecisions: [],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
     const cluster = new HostRemoteCluster({

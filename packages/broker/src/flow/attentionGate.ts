@@ -20,8 +20,6 @@ export interface AttentionGateInput {
   failed: boolean
   anomalyDetected: boolean
   hasFindings?: boolean
-  /** 兼容别名（等价于 hasFindings）。 */
-  hasProposals?: boolean
   severity?: FlowSeverity
   fingerprint?: string
   nowMs?: number
@@ -97,7 +95,7 @@ export class AttentionGateEvaluator {
   evaluate(input: AttentionGateInput): AttentionGateDecision {
     const nowMs = input.nowMs ?? Date.now()
     const gate = input.gate ?? DEFAULT_FLOW_ATTENTION_GATE
-    const hasFindings = input.hasFindings === true || input.hasProposals === true
+    const hasFindings = input.hasFindings === true
     const severity: FlowSeverity = input.severity ?? (input.failed ? 'high' : 'low')
     const fingerprint =
       input.fingerprint !== undefined && input.fingerprint.trim().length > 0

@@ -1,5 +1,5 @@
 import {
-  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentProposalApproveResponse, type HostAgentProposalRejectResponse, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type HostProposal, type ScenarioFlowUpsertInput, type TaskRemoteStatus,
+  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -12,10 +12,8 @@ import type { TaskConfirmationStore } from './confirmationStore.js'
 import { syncSubtaskEventToHosts } from './decisionSync.js'
 import { formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
-import type { ProposalStore, CreateProposalInput } from './proposalStore.js'
 import { HOST_STEER_PREFIX, type DrainedSteerEntry } from './queueOrchestrator.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
-import { createGitHubStagingDraftExecutor, executeApprovedProposalStagingDrafts, isStagingDraftOnlyProposal, type StagingDraftExecutorFn } from './stagingDraftExecutor.js'
 import type { HostAgentBotContext } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
 import {
@@ -37,7 +35,6 @@ import type {
 export interface ManagerHelperDeps {
   store: HostAgentStore
   memoryStore: HierarchicalMemoryStore
-  proposals: ProposalStore
   confirmations: TaskConfirmationStore
   taskBridge: HostTaskBridge
   remote?: HostRemoteCoordinator
@@ -57,20 +54,17 @@ export interface ManagerHelperDeps {
     projectFilter?: string,
   ) => Promise<HostAgentSummary>
   broadcastDeviceState: () => Promise<void>
-  runWithProposalLock: <T>(fn: () => Promise<T>) => Promise<T>
   listToolSchemas?: () => readonly LlmToolDefinition[]
   botContext?: HostAgentBotContext
   isMissionStageTask?: (chatId: string) => boolean
   getProxyEnv?: () => Promise<Record<string, string>>
-  upsertFlow?: (botId: string | undefined, flow: ScenarioFlowUpsertInput) => Promise<unknown>
   getScm?: () => ScmManager | null | undefined
-  executeStagingDraft?: StagingDraftExecutorFn
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
 }
 
 export async function buildDeviceHostSummary(
-  deps: Pick<ManagerHelperDeps, 'store' | 'proposals' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'getTurnState'>,
+  deps: Pick<ManagerHelperDeps, 'store' | 'taskBridge' | 'buildStateBoard' | 'resolveLlmRoute' | 'getTurnState'>,
   meta: HostAgentMetaRecord,
   existingBoard?: HostAgentStateBoard,
   projectFilter?: string,
@@ -81,9 +75,8 @@ export async function buildDeviceHostSummary(
       ? deps.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)
       : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)))
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
-  const pendingProposals = deps.proposals.list(DEVICE_HOST_ID, 'pending', projectFilter)
   const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1 }).entries[0]
-  const previewText = buildHostPreviewText(board, pendingProposals, tailEntry)
+  const previewText = buildHostPreviewText(board, tailEntry)
   const cacheDiagnostics = summarizeHostCacheDiagnostics(
     deps.store.readCacheDiagnostics(meta.hostId),
   )
@@ -102,7 +95,6 @@ export async function buildDeviceHostSummary(
       ? { resolvedProviderId: routeRes.route.providerId, resolvedModel: routeRes.route.model }
       : {}),
     ...counts,
-    pendingProposalsCount: board.pendingProposalsCount,
     enabledCronsCount: board.enabledCronsCount,
     singleHostMode: true,
     compression: meta.compression,
@@ -146,32 +138,6 @@ export async function configureDeviceHost(
   return { summary }
 }
 
-export function createDeviceProposal(
-  deps: Pick<ManagerHelperDeps, 'proposals' | 'now' | 'emit'> & {
-    publishControlEvent: (ev: HostControlEvent) => void
-  },
-  input: CreateProposalInput,
-  scope: HostAgentScope,
-): HostProposal | null {
-  const res = deps.proposals.createOrAccumulate({ ...input, scope }, deps.now().toISOString())
-  if (res === null) return null
-  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-    type: 'proposals_changed',
-    proposals: deps.proposals.list(DEVICE_HOST_ID),
-  })
-  if (!res.created) return null
-  const created = res.proposal
-  deps.publishControlEvent({
-    scope: DEVICE_HOST_SCOPE,
-    ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
-    source: 'proposal.created',
-    summary: `新自动化提案 ${created.id} [${created.severity}/${created.category}]：${created.title} — ${created.summary.slice(0, 160)}`,
-    dedupeKey: `prop:${created.id}`,
-    at: created.createdAt,
-  })
-  return created
-}
-
 export async function waitWithTimeout(promise: Promise<unknown>, maxWaitMs: number): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | null = null
   try {
@@ -191,141 +157,6 @@ export function compressDeviceHostContext(
   deps: ManagerHelperDeps,
 ): Promise<HostAgentCompressResponse> {
   return compressDeviceHostContextImpl(deps)
-}
-
-/** 带独立锁 + 状态预占（pending → approved → dispatched）防止并发双击重复派发。 */
-export async function approveDeviceProposal(
-  deps: ManagerHelperDeps,
-  input: {
-    proposalId: string
-    userNote?: string
-    engine?: HostProposal['suggestedEngine']
-    model?: string
-    allowSharedInplace?: boolean
-    deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
-    approvedDraftIds?: string[]
-    editedDrafts?: import('@starhive/protocol').StagingDraftEdit[]
-    humanConfirmed?: boolean
-  },
-): Promise<HostAgentProposalApproveResponse> {
-  const reserved = await deps.runWithProposalLock(async () =>
-    deps.proposals.reserveForDispatch(
-      DEVICE_HOST_ID,
-      input.proposalId,
-      deps.now().toISOString(),
-      input.userNote,
-    ),
-  )
-
-  const stagingExecutor = deps.executeStagingDraft ?? (deps.getScm ? createGitHubStagingDraftExecutor({ getScm: deps.getScm }) : undefined)
-  const runDrafts = (proposal: HostProposal, nowIso: string): Promise<HostProposal> =>
-    executeApprovedProposalStagingDrafts({
-      proposal,
-      ...(input.approvedDraftIds ? { approvedDraftIds: input.approvedDraftIds } : {}),
-      ...(input.editedDrafts ? { editedDrafts: input.editedDrafts } : {}),
-      humanConfirmed: input.humanConfirmed !== false,
-      proposals: deps.proposals,
-      store: deps.store,
-      ...(stagingExecutor ? { executor: stagingExecutor } : {}),
-      nowIso,
-    })
-
-  if (
-    reserved.applyAction === 'upsert_flow' ||
-    isStagingDraftOnlyProposal(reserved, input.approvedDraftIds)
-  ) {
-    const nowIso = deps.now().toISOString()
-    try {
-      if (reserved.applyAction === 'upsert_flow') {
-        if (reserved.draftFlow === undefined || deps.upsertFlow === undefined) {
-          throw new Error(`提案 ${reserved.id} 缺少 Flow 草案或当前节点未启用 Scenario Flow 服务`)
-        }
-        await deps.upsertFlow(reserved.targetBotId, reserved.draftFlow)
-      } else {
-        await runDrafts(reserved, nowIso)
-      }
-    } catch (error) {
-      await deps.runWithProposalLock(async () => { deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString()) })
-      throw error
-    }
-    const updated = await deps.runWithProposalLock(async () => deps.proposals.markAdopted(DEVICE_HOST_ID, reserved.id, nowIso, input.userNote))
-    if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
-    if (reserved.applyAction === 'upsert_flow') {
-      deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-        at: nowIso, kind: 'proposal', refId: updated.id,
-        line: `已采纳提案「${updated.title}」并自动创建 Scenario Flow「${reserved.draftFlow?.name ?? ''}」`,
-        ...(updated.scope.kind === 'project' ? { projectPath: updated.scope.projectPath } : {}),
-      })
-    }
-    deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'proposals_changed', proposals: deps.proposals.list(DEVICE_HOST_ID) })
-    await deps.broadcastDeviceState()
-    return { proposal: updated }
-  }
-
-  let createdTask: { chatId: string; branch?: string; projectPath: string }
-  try {
-    createdTask = await deps.taskBridge.dispatchApprovedProposal(reserved, {
-      ...(input.userNote !== undefined ? { userNote: input.userNote } : {}),
-      ...(input.engine !== undefined ? { engine: input.engine } : {}),
-      ...(input.model !== undefined ? { model: input.model } : {}),
-      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
-    })
-  } catch (error) {
-    await deps.runWithProposalLock(async () => {
-      deps.proposals.rollbackToPending(DEVICE_HOST_ID, reserved.id, deps.now().toISOString())
-    })
-    throw error
-  }
-
-  const nowIso = deps.now().toISOString()
-  const updated = await deps.runWithProposalLock(async () =>
-    deps.proposals.markDispatched(
-      DEVICE_HOST_ID,
-      reserved.id,
-      createdTask.chatId,
-      nowIso,
-      input.userNote,
-    ),
-  )
-  if (updated === null) throw new Error(`更新提案状态失败：${reserved.id}`)
-  const finalProposal = await runDrafts(updated, nowIso)
-  deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-    at: nowIso,
-    kind: 'proposal',
-    refId: finalProposal.id,
-    line: `已确认提案「${finalProposal.title}」并派发任务 ${createdTask.chatId}`,
-    projectPath: createdTask.projectPath,
-  })
-  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-    type: 'proposals_changed',
-    proposals: deps.proposals.list(DEVICE_HOST_ID),
-  })
-  await deps.broadcastDeviceState()
-  return { proposal: finalProposal, taskChatId: createdTask.chatId }
-}
-
-export async function rejectDeviceProposal(
-  deps: ManagerHelperDeps,
-  input: {
-    proposalId: string
-    reason?: string
-    dismissPermanently?: boolean
-  },
-): Promise<HostAgentProposalRejectResponse> {
-  const updated = await deps.runWithProposalLock(async () =>
-    deps.proposals.markRejected(DEVICE_HOST_ID, input.proposalId, deps.now().toISOString(), {
-      ...(input.reason !== undefined ? { reason: input.reason } : {}),
-      ...(input.dismissPermanently !== undefined ? { dismissPermanently: input.dismissPermanently } : {}),
-    }),
-  )
-  if (updated === null) throw new Error(`未找到提案：${input.proposalId}`)
-  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
-    type: 'proposals_changed',
-    proposals: deps.proposals.list(DEVICE_HOST_ID),
-  })
-  await deps.broadcastDeviceState()
-  return { proposal: updated }
 }
 
 export async function processDeviceEventBatch(

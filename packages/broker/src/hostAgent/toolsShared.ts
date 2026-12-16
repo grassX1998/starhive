@@ -8,8 +8,6 @@ import type {
   HostAgentDeviceOverview,
   HostAgentScope,
   HostAgentStateBoard,
-  HostProposal,
-  ProposalStatus,
   TaskConfirmationCategory,
   TaskCreateWorkspaceMode,
   TaskDeliveryOverride,
@@ -239,23 +237,6 @@ export interface HostToolsBackend {
     input: BotDelegationInput,
     signal: AbortSignal,
   ): Promise<BotDelegationResult>
-  listProposals(scope: HostAgentScope, status?: ProposalStatus, projectPath?: string): HostProposal[]
-  getProposal(scope: HostAgentScope, proposalId: string): HostProposal | null
-  approveProposal(input: {
-    scope: HostAgentScope
-    proposalId: string
-    userNote?: string
-    engine?: EngineName
-    model?: string
-    allowSharedInplace?: boolean
-    deliveryOverride?: TaskDeliveryOverride
-  }): Promise<{ proposal: HostProposal; taskChatId?: string }>
-  rejectProposal(input: {
-    scope: HostAgentScope
-    proposalId: string
-    reason?: string
-    dismissPermanently?: boolean
-  }): Promise<HostProposal>
   listCrons(scope: HostAgentScope, projectPath?: string): { jobs: CronJob[]; recentRuns: CronRunRecord[] }
   canManageCrossBotFlows?(): boolean
   executeFlowTool?(

@@ -568,10 +568,9 @@ describe('bot:starhive cross-bot flow governance & Zero-Hub authorization', () =
       dispatchTask: async () => ({ chatId: 'c1' }),
     })
     const hostBackend = createHostToolsBackend({
-      brokerRoot: root, store: new HostAgentStore(root), memoryStore: new HierarchicalMemoryStore(root), proposals: { list: () => [], get: () => null } as never,
+      brokerRoot: root, store: new HostAgentStore(root), memoryStore: new HierarchicalMemoryStore(root),
       confirmations: { list: () => [] } as never, taskBridge: {} as never, now: () => new Date(clock),
-      listManagedProjects: () => [], getCronBridge: () => null, emit: vi.fn(), approveProposal: vi.fn(),
-      rejectProposal: vi.fn(),
+      listManagedProjects: () => [], getCronBridge: () => null, emit: vi.fn(),
       getFlowToolsContext: () => ({ botId: hostBotId, botKind: 'host', isTrustedNode: false, store, engine: hostEngine }),
     })
     expect(hostBackend.canManageCrossBotFlows?.()).toBe(false)

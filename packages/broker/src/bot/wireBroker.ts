@@ -18,7 +18,7 @@ import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
 import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
-import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
+import { resolveFindingScopeForCreation } from '../flow/findingDispatch.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import type { HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
@@ -258,7 +258,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         finding.projectPath !== undefined
           ? ({ kind: 'project', projectPath: finding.projectPath } as const)
           : DEVICE_HOST_SCOPE
-      const resolvedScope = await resolveProposalScopeForCreation(
+      const resolvedScope = await resolveFindingScopeForCreation(
         input.root,
         baseScope,
         finding.evidenceRefs,
@@ -296,7 +296,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         finding.projectPath !== undefined
           ? ({ kind: 'project', projectPath: finding.projectPath } as const)
           : DEVICE_HOST_SCOPE
-      const resolvedScope = await resolveProposalScopeForCreation(
+      const resolvedScope = await resolveFindingScopeForCreation(
         input.root,
         baseScope,
         finding.evidenceRefs,

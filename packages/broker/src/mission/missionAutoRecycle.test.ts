@@ -8,7 +8,6 @@ import type { MissionLedger } from '@starhive/protocol'
 
 import { ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { writeMissionLedger } from '../chat/storage/missionStore.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import {
@@ -324,7 +323,6 @@ describe('MissionAutoRecycler & event archive gate', () => {
       brokerRoot: root,
       getChat: () => ({ dispatch } as never),
       listManagedProjects: () => [proj],
-      proposals: new ProposalStore(root),
       countEnabledCrons: () => 0,
     })
 

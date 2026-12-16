@@ -239,7 +239,6 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
       scope: { kind: 'device' },
       activeTasks: [],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
     expect(
@@ -430,7 +429,6 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
         },
       ],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
     // 建任务失败已回滚的本地孤儿 task.error -> 静默拦截
@@ -519,7 +517,6 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
         },
       ],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
     expect(
@@ -556,7 +553,6 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
         },
       ],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
     const suppressedReasons: string[] = []

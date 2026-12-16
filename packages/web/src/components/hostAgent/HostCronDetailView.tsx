@@ -5,8 +5,8 @@ import {
   type CronRunStatus,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'

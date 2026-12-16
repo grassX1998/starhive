@@ -137,8 +137,7 @@ Workspace NS2（仅 Root/Trusted 可签名写入，全网只读同步）
  ├─ transcript.jsonl       → 追加式完整对话与事件日志
  ├─ compressions.json      → DCP 压缩区间
  ├─ archive-digest.jsonl   → 历史里程碑摘要
- ├─ proposals.json         → 场景级 Proposal 存储
- ├─ confirmations.json     → 场景级待确认状态机
+ ├─ confirmations.json     → 场景级待确认状态机（含 plan_approval）
  └─ flow-runs.jsonl        → Flow 执行轨迹与步骤状态
 ```
 
@@ -280,13 +279,13 @@ export type FlowStep =
       id: string
       kind: 'bot_synthesize' // 由所属 Scenario Bot LLM 汇总前序步骤结果并产出结构化结论
       promptTemplate: string
-      outputSchema: 'report' | 'proposals' | 'decision_request'
+      outputSchema: 'report' | 'findings' | 'decision_request'
     }
 
 /** 最小打扰门禁（Attention Gate） */
 export interface FlowAttentionGate {
-  /** 仅当结论严重度达到阈值，或产出待拍板提案/决策时才在对话流高亮并通知用户 */
-  notifyWhen: 'always' | 'on_anomaly_or_proposal' | 'on_failure_only' | 'never_silent_log'
+  /** 仅当结论严重度达到阈值，或产出待审发现/决策时才在对话流高亮并通知用户 */
+  notifyWhen: 'always' | 'on_anomaly_or_finding' | 'on_failure_only' | 'never_silent_log'
   minSeverity?: 'low' | 'medium' | 'high' | 'critical'
   /** 相同指纹（fingerprint）在冷却期内不重复打扰 */
   dedupeCooldownMinutes?: number
@@ -305,7 +304,7 @@ export interface ScenarioFlow {
   steps: FlowStep[]
   attentionGate: FlowAttentionGate
   guardrails: { maxConcurrent: number; maxConsecutiveFailures: number; timeoutMs: number }
-  createdBy: 'user' | 'bot_conversation' | 'session_review'
+  createdBy: 'user' | 'bot_conversation' | 'cron_migration'
   version: number
   updatedAt: number
 }
@@ -316,11 +315,11 @@ export interface ScenarioFlow {
 - **向后兼容映射**：现有 `CronJob`（`packages/protocol/src/cron.ts`）本质上是「`steps.length === 1`（`dispatch_task`）+ 固定本机目标 + `attentionGate` 按 `action.mode` 映射」的特例。Phase 3 升级时：
   - `CronScheduler` 重构为 `ScenarioFlowEngine`，读取旧 `state/cron/jobs.json` 自动映射为对应 `bot:host:<deviceId>` 下的单步 Flow，**零数据丢失**；
   - 复用 `gateRunner.ts`（脱敏环境 + 进程组超时强杀）作为 `remote_check` 与 `preflight` 执行器，并支持经 `MeshPeerRouter` 远端执行；
-  - `bot_synthesize` 产出的提案直接写入该 Bot 独立的 `ProposalStore`（复用指纹去重与 `dismissed.json` 永久屏蔽机制）；
+  - `bot_synthesize` 与 `readonly_scout` 产出的待审发现统一落盘为 `Plan Task`（复用 `FindingDedupeStore` 指纹去重与 `dismissed-findings.json` 永久忽略，并登记 `plan_approval` 待确认）；
   - 需要用户介入的阻断项直接进入该 Bot 的 `DecisionDeck` 与 `TaskConfirmationStore`。
 - **防打扰闭环**：
-  - 巡检正常（`on_anomaly_or_proposal` 未命中异常）→ 静默归档至 `flow-runs.jsonl` 并在右侧 Flow 面板更新绿点，**不产生未读红点、不把 Bot 顶到左侧列表顶部**；
-  - 发现异常或高价值提案 → 在对话流插入一张结构化 **Flow 摘要卡 / Decision Card**，并触发未读提醒，用户只需点「批准执行 / 忽略同类 / 追问细节」。
+  - 巡检正常（`on_anomaly_or_finding` 未命中异常）→ 静默归档至 `flow-runs.jsonl` 并在右侧 Flow 面板更新绿点，**不产生未读红点、不把 Bot 顶到左侧列表顶部**；
+  - 发现异常或高价值问题 → 创建/复用 `Plan Task` 并挂 `plan_approval` 待确认提醒，用户审阅后可一键 `promoteWorkspace` 升维执行、外发 Staging Draft 或归档忽略同类指纹。
 
 ### 4.3 对话生成 Flow 与 Session Review 自进化闭环
 
@@ -331,7 +330,7 @@ export interface ScenarioFlow {
    - 触发时机：复用 `HostIdleCompressor`（空闲 6 分钟后低成本后台扫描）或用户手动触发「复盘并沉淀」。
    - 机制：`SessionReviewer` 检查近期完成的对话与 Task 轨迹，识别以下两类高价值模式：
      - **知识沉淀**：新发现的运维经验、排障命令、架构约束 → 生成「更新 `memory.md`」轻量建议（或低风险自动合入并附变更摘要）；
-     - **重复动作自动化**：用户反复要求 Bot 执行的跨机检查/发布前验证/日志巡检 → 生成一条 `createdBy: 'session_review'` 的 **`Flow 建议提案`**（走现有 `ProposalStore`），用户一键批准即可固化为长期运行的 Scenario Flow。
+     - **重复动作自动化**：用户反复要求 Bot 执行的跨机检查/发布前验证/日志巡检 → 通过 Bot 对话内 `draft_flow` 预览卡（`FlowDraftCard`）引导用户确认并固化为长期运行的 Scenario Flow；工程缺陷类遥测聚类则经 `FindingDedupeStore` 落盘为 `Plan Task`。
 
 ---
 
@@ -494,5 +493,5 @@ flowchart LR
 | **`untrusted` 宿主离线导致其承载的 Scenario Bot 暂不可用** | 中 | Bot 定义、Flow 与 `memory.md` 均通过 NS2 实时同步；宿主离线时左侧列表明确标灰「宿主离线」，用户可查看历史摘要，或在 `root`/`trusted` 管理端一键修改 `hostDeviceId` 迁移至其他在线宿主续跑。 |
 | **`untrusted` 宿主失陷时的爆炸半径控制** | 高 | ① NS2 签名注册表强制将横向调用锁死在该 Bot 声明的 `scope` 与工作面 RPC 白名单内，绝对禁止 `ADMIN_ONLY_OPS` 与 NS1/NS2 写操作；② 一旦发现异常，`root`/`trusted` 可一键吊销该节点（NS1 epoch 递增立即断连并使密钥失效）或清空其 Bot `scope`。 |
 | **多 Bot 重叠领地导致并发写冲突或重复派单** | 中 | ① Git 项目默认 Worktree 隔离；② 非 Git 项目由 `workspaceLease.ts` 硬互斥并返回占用方 `botName`；③ Layer 2 状态板交叉展示同领地其他 Bot 的活跃写任务，从提示词层避免重复派单。 |
-| **Flow 误触发导致 Token 飙升或告警疲劳** | 中 | ① 默认强制启用零 Token `preflight` 门禁与 `guardrails`（并发上限 + 连续失败自动暂停）；② `AttentionGate` 默认 `on_anomaly_or_proposal` + 指纹冷却期；③ 所有由 Bot 起草的含 `command` 的 Flow 必须经 `root`/`trusted` 显式确认卡批准并签名写入 NS2 后方可生效。 |
+| **Flow 误触发导致 Token 飙升或告警疲劳** | 中 | ① 默认强制启用零 Token `preflight` 门禁与 `guardrails`（并发上限 + 连续失败自动暂停）；② `AttentionGate` 默认 `on_anomaly_or_finding` + 指纹冷却期；③ 所有由 Bot 起草的含 `command` 的 Flow 必须经 `root`/`trusted` 显式确认卡批准并签名写入 NS2 后方可生效。 |
 | **Vibe Onboarding 期间 SSH 凭据泄露风险** | 高 | SSH 密码/临时私钥仅走内存态 IPC + 一次性 `SSH_ASKPASS` 管道，严禁作为工具参数回传给 LLM 或写入 `transcript.jsonl`；远程 `member-bundle.json` 导入后立即 `shred/rm` 清理。 |

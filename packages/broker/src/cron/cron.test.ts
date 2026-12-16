@@ -11,7 +11,6 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { chatPaths, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
 import { runCronGate } from './gateRunner.js'
 import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
@@ -20,7 +19,7 @@ import {
   buildScoutPrompt,
   defaultModeForEngine,
   detectBaseRef,
-  extractProposalsFromText,
+  extractFindingsFromText,
   runScoutSubtask,
 } from './scoutRunner.js'
 import { CronStore } from './store.js'
@@ -154,7 +153,7 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
       '```',
     ].join('\n')
 
-    const extracted = extractProposalsFromText(rawText)
+    const extracted = extractFindingsFromText(rawText)
     expect(extracted).toHaveLength(1)
     expect(extracted[0]?.fingerprint).toBe('bug:npe:src/foo.ts')
 
@@ -197,43 +196,6 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(cappedPrompt).not.toContain('- fp:5 ')
     expect(cappedPrompt).toContain('- fp:6 ')
     expect(cappedPrompt).toContain('- fp:20 ')
-
-    const storeRoot = makeRoot()
-    const proposals = new ProposalStore(storeRoot)
-    const createdOlder = proposals.create(
-      {
-        scope: { kind: 'project', projectPath: '/repo/demo' },
-        title: '旧驳回项',
-        category: 'bug',
-        severity: 'medium',
-        fingerprint: 'fp:1',
-        summary: 's',
-        context: 'c',
-        proposedPlan: 'p',
-        affectedFiles: ['a.ts'],
-      },
-      '2026-12-01T00:01:00.000Z',
-    )
-    expect(createdOlder).not.toBeNull()
-    proposals.markRejected(createdOlder!.hostId, createdOlder!.id, '2026-12-01T00:02:00.000Z', {
-      reason: 'not needed',
-      dismissPermanently: true,
-    })
-    const dupOlder = proposals.create(
-      {
-        scope: { kind: 'project', projectPath: '/repo/demo' },
-        title: '旧驳回项复发',
-        category: 'bug',
-        severity: 'medium',
-        fingerprint: 'fp:1',
-        summary: 's',
-        context: 'c',
-        proposedPlan: 'p',
-        affectedFiles: ['a.ts'],
-      },
-      '2026-12-10T00:00:00.000Z',
-    )
-    expect(dupOlder).toBeNull()
   })
 
   it('interrupts without force-archiving worktree when scheduled task aborts', async () => {

@@ -9,8 +9,8 @@ import {
   type HostAgentStateBoard,
   type HostAgentTaskConfirmation,
   type HostAgentTaskDigest,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'

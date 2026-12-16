@@ -350,10 +350,8 @@ describe('TaskTriggerEngine', () => {
         generatedAt: '2026-12-10T00:00:00.000Z',
         activeTasks: [],
         pendingDecisions: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       },
-      pendingProposals: [],
       crons: [],
       pendingTriggers: store.listPending(),
     })

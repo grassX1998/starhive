@@ -613,7 +613,6 @@ export class HostIdleCompressor {
         compressions: latestSpans,
         liveTailMessage: renderLayer2LiveStateBoard({
           board,
-          pendingProposals: this.deps.proposals.list(DEVICE_HOST_ID, 'pending'),
           crons: this.deps.listCrons(),
           ...(digests.length > 0 ? { archiveDigests: digests } : {}),
         }),

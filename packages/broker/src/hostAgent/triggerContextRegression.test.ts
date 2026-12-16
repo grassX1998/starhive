@@ -15,7 +15,6 @@ import type { GitManager } from '../git/runner.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { HostOwnerGuard } from './ownerGuard.js'
-import { ProposalStore } from './proposalStore.js'
 import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
 import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
@@ -96,7 +95,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       getChat: () => null,
       getGit: () => ({ diffBranch }) as unknown as GitManager,
       listManagedProjects: () => [projectPath],
-      proposals: new ProposalStore(join(brokerRoot, 'proposals')),
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
       countEnabledCrons: () => 0,
     })
@@ -177,10 +175,8 @@ describe('TaskTrigger context, archived signal and delayed projection regression
         activeTasks: [],
         pendingDecisions: [],
         pendingTaskConfirmations: [],
-        pendingProposalsCount: 0,
         enabledCronsCount: 0,
       },
-      pendingProposals: [],
       crons: [],
       pendingTriggers: activeList,
     })
@@ -229,7 +225,6 @@ describe('TaskTrigger context, archived signal and delayed projection regression
       brokerRoot,
       getChat: () => null,
       listManagedProjects: () => [projectPath],
-      proposals: new ProposalStore(join(brokerRoot, 'proposals')),
       confirmations: new TaskConfirmationStore(join(brokerRoot, 'confirmations')),
       countEnabledCrons: () => 0,
     })

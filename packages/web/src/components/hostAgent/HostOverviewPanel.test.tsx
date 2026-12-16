@@ -58,7 +58,6 @@ describe('HostOverviewPanel：设备态势总览与托管项目工作台', () =>
             activeTasks: 2,
             blockedDecisions: 1,
             unconfirmedTasks: 1,
-            pendingProposals: 1,
             enabledCrons: 2,
           },
         ]}

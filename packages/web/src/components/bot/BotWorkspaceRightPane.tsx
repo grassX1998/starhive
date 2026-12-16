@@ -1,16 +1,30 @@
 import {
   cronJobToScenarioFlow,
-  filterBotOwnedSubtasks, inferBotKindFromId, isTargetInBotScope, listActiveScenarioBotIdsFromBots,
+  filterBotOwnedSubtasks,
+  inferBotKindFromId,
+  isTargetInBotScope,
+  listActiveScenarioBotIdsFromBots,
   summarizeBotBoardCounts,
-  type BotDefinition, type BotScopedSubtasks, type BotTagsRecord, type CronJob,
-  type CronJobUpsertInput, type CronRunRecord, type DeviceSummary,
-  type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentStateBoard,
-  type HostAgentTaskDigest, type HostProposal, type Project, type ScenarioFlow,
-  type ScenarioFlowRunRecord, type ScenarioFlowUpsertInput,
+  type BotDefinition,
+  type BotScopedSubtasks,
+  type BotTagsRecord,
+  type CronJob,
+  type CronJobUpsertInput,
+  type CronRunRecord,
+  type DeviceSummary,
+  type HostAgentAutoArchivedTask,
+  type HostAgentReplyContext,
+  type HostAgentStateBoard,
+  type HostAgentTaskDigest,
+  type Project,
+  type ScenarioFlow,
+  type ScenarioFlowRunRecord,
+  type ScenarioFlowUpsertInput,
   type TaskTriggerRecord,
   type TaskTriggerRunRecord,
   type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useMemo, type ReactNode } from 'react'
 
 import { Icon } from '../../icons'

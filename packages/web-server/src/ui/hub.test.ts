@@ -300,7 +300,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
             },
           ],
           pendingDecisions: [],
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           projectOverviews: [
             {
@@ -308,7 +307,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
               hostId: 'project:/workspace/demo',
               activeTasks: 1,
               blockedDecisions: 0,
-              pendingProposals: 0,
               enabledCrons: 0,
               vcsKind: 'git-remote',
               remoteProvider: 'github',
@@ -541,7 +539,6 @@ describe('MeshUiHub protocol feature gates & events', () => {
           createdAt: '2026-12-11T00:00:00.000Z',
         },
       ],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
     const router = makeRouter({

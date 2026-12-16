@@ -152,7 +152,6 @@ function buildFallbackDeviceSummary(device: DeviceSummary): HostAgentSummary {
     modelSelection: {},
     lastSeq: 0,
     pendingDecisionsCount: 0,
-    pendingProposalsCount: 0,
     activeTasksCount: 0,
     enabledCronsCount: 0,
     compression: FALLBACK_COMPRESSION,
@@ -244,7 +243,7 @@ export function selectSidebarHostQueue(options: {
 
       const needsDecision = !offline && summary.pendingDecisionsCount > 0
       const needsConfirmation = !offline && (summary.unconfirmedTasksCount ?? 0) > 0
-      const needsProposal = !offline && summary.pendingProposalsCount > 0
+      const needsProposal = false
       const hasError = !offline && summary.turnState === 'error'
       const isRunning = !offline && summary.turnState === 'running'
 

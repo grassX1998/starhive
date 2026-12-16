@@ -41,12 +41,6 @@ import {
   hostAgentHistoryResponseSchema,
   hostAgentListBodySchema,
   hostAgentListResponseSchema,
-  hostAgentProposalApproveBodySchema,
-  hostAgentProposalApproveResponseSchema,
-  hostAgentProposalRejectBodySchema,
-  hostAgentProposalRejectResponseSchema,
-  hostAgentProposalsListBodySchema,
-  hostAgentProposalsListResponseSchema,
   hostAgentQueueEditBodySchema,
   hostAgentQueueEditResponseSchema,
   hostAgentRemoteBoardBodySchema,
@@ -86,9 +80,6 @@ import {
   type HostAgentGetResponse,
   type HostAgentHistoryResponse,
   type HostAgentListResponse,
-  type HostAgentProposalApproveResponse,
-  type HostAgentProposalRejectResponse,
-  type HostAgentProposalsListResponse,
   type HostAgentQueueEditResponse,
   type HostAgentRemoteBoardResponse,
   type HostAgentRemoteDelegateResponse,
@@ -145,18 +136,6 @@ export interface BrokerHostAgentOps {
   readonly 'hostAgent.confirmations.dismiss': ReqDef<
     z.infer<typeof hostAgentConfirmationDismissBodySchema>,
     HostAgentConfirmationDismissResponse
-  >
-  readonly 'hostAgent.proposals.list': ReqDef<
-    z.infer<typeof hostAgentProposalsListBodySchema>,
-    HostAgentProposalsListResponse
-  >
-  readonly 'hostAgent.proposals.approve': ReqDef<
-    z.infer<typeof hostAgentProposalApproveBodySchema>,
-    HostAgentProposalApproveResponse
-  >
-  readonly 'hostAgent.proposals.reject': ReqDef<
-    z.infer<typeof hostAgentProposalRejectBodySchema>,
-    HostAgentProposalRejectResponse
   >
   readonly 'hostAgent.cron.list': ReqDef<
     z.infer<typeof hostAgentCronListBodySchema>,
@@ -313,24 +292,6 @@ export const brokerHostAgentOps: BrokerHostAgentOps = {
     direction: 'gateway->broker',
     body: hostAgentConfirmationDismissBodySchema,
     response: hostAgentConfirmationDismissResponseSchema,
-  },
-  'hostAgent.proposals.list': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentProposalsListBodySchema,
-    response: hostAgentProposalsListResponseSchema,
-  },
-  'hostAgent.proposals.approve': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentProposalApproveBodySchema,
-    response: hostAgentProposalApproveResponseSchema,
-  },
-  'hostAgent.proposals.reject': {
-    kind: 'req',
-    direction: 'gateway->broker',
-    body: hostAgentProposalRejectBodySchema,
-    response: hostAgentProposalRejectResponseSchema,
   },
   'hostAgent.cron.list': {
     kind: 'req',

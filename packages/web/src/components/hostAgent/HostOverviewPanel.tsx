@@ -4,10 +4,10 @@ import type {
   HostAgentProjectOverview,
   HostAgentScope,
   HostAgentTaskConfirmation,
-  HostProposal,
   SessionInfo,
   UpdateRecord,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 
 import {
@@ -137,7 +137,7 @@ export function HostOverviewPanel(props: HostOverviewPanelProps): ReactNode {
         projectKey: projectKey(props.deviceId, path),
         activeTasks: ov?.activeTasks ?? 0,
         attention: ov?.unconfirmedTasks ?? ov?.blockedDecisions ?? 0,
-        pendingProposals: ov?.pendingProposals ?? 0,
+        pendingProposals: 0,
         enabledCrons: ov?.enabledCrons ?? 0,
       }
     })

@@ -8,7 +8,6 @@ import type {
   HostAgentSummary,
   HostAgentToolCallInfo,
   HostAgentUsage,
-  HostProposal,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -18,7 +17,6 @@ import {
   type PruneContextOutput,
 } from './contextPruner.js'
 import type { HostLlmFetch } from './llmClient.js'
-import type { ProposalStore } from './proposalStore.js'
 import {
   findUncoveredSeqRanges,
   mergeCompressionSpan,
@@ -48,7 +46,6 @@ export interface FinalizeTurnCompressionInput {
   scope: HostAgentScope
   store: HostAgentStore
   memoryStore: HierarchicalMemoryStore
-  proposals: ProposalStore
   now: () => Date
   listManagedProjects: () => string[]
   listCrons: (scope: HostAgentScope) => CronJob[]
@@ -83,7 +80,6 @@ export async function finalizeTurnCompression(
     scope,
     store,
     memoryStore,
-    proposals,
     now,
     listManagedProjects,
     listCrons,
@@ -170,7 +166,6 @@ export async function finalizeTurnCompression(
     })
     const latestBoardText = renderLayer2LiveStateBoard({
       board: latestBoard,
-      pendingProposals: proposals.list(DEVICE_HOST_ID, 'pending') as HostProposal[],
       crons: listCrons(scope),
       ...(latestDigests.length > 0 ? { archiveDigests: latestDigests } : {}),
     })
@@ -201,7 +196,6 @@ export async function finalizeTurnCompression(
 export interface CompressDeviceHostDeps {
   store: HostAgentStore
   memoryStore: HierarchicalMemoryStore
-  proposals: ProposalStore
   taskBridge: HostTaskBridge
   buildStateBoard?: (scope: HostAgentScope, projectFilter?: string) => Promise<HostAgentStateBoard>
   ensureMeta: () => HostAgentMetaRecord
@@ -313,7 +307,6 @@ export async function compressDeviceHostContextImpl(
     compressions: deps.store.readCompressions(DEVICE_HOST_ID),
     liveTailMessage: renderLayer2LiveStateBoard({
       board,
-      pendingProposals: deps.proposals.list(DEVICE_HOST_ID, 'pending'),
       crons: deps.listCrons(),
       ...(digests.length > 0 ? { archiveDigests: digests } : {}),
     }),

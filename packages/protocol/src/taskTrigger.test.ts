@@ -94,7 +94,6 @@ describe('taskTrigger RPC & stream protocol', () => {
       scope: { kind: 'device' },
       activeTasks: [],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       activeTriggersCount: 3,
     })

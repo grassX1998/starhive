@@ -41,12 +41,6 @@ import {
   hostAgentHistoryResponseSchema,
   hostAgentListBodySchema,
   hostAgentListResponseSchema,
-  hostAgentProposalApproveBodySchema,
-  hostAgentProposalApproveResponseSchema,
-  hostAgentProposalRejectBodySchema,
-  hostAgentProposalRejectResponseSchema,
-  hostAgentProposalsListBodySchema,
-  hostAgentProposalsListResponseSchema,
   hostAgentQueueEditBodySchema,
   hostAgentQueueEditResponseSchema,
   hostAgentSendBodyObjectSchema,
@@ -70,9 +64,6 @@ import {
   type HostAgentGetResponse,
   type HostAgentHistoryResponse,
   type HostAgentListResponse,
-  type HostAgentProposalApproveResponse,
-  type HostAgentProposalRejectResponse,
-  type HostAgentProposalsListResponse,
   type HostAgentQueueEditResponse,
   type HostAgentRetryResponse,
   type HostAgentSendResponse,
@@ -98,9 +89,6 @@ export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodyS
 export const uiHostAgentConfirmationDismissBodySchema = withDeviceId(
   hostAgentConfirmationDismissBodySchema,
 )
-export const uiHostAgentProposalsListBodySchema = withDeviceId(hostAgentProposalsListBodySchema)
-export const uiHostAgentProposalApproveBodySchema = withDeviceId(hostAgentProposalApproveBodySchema)
-export const uiHostAgentProposalRejectBodySchema = withDeviceId(hostAgentProposalRejectBodySchema)
 export const uiHostAgentCronListBodySchema = withDeviceId(hostAgentCronListBodySchema)
 export const uiHostAgentCronUpsertBodySchema = withDeviceId(hostAgentCronUpsertBodySchema)
 export const uiHostAgentCronToggleBodySchema = withDeviceId(hostAgentCronToggleBodySchema)
@@ -164,18 +152,6 @@ export interface UiHostAgentOps {
   readonly 'hostAgent.confirmations.dismiss': UiReqDef<
     z.infer<typeof uiHostAgentConfirmationDismissBodySchema>,
     HostAgentConfirmationDismissResponse
-  >
-  readonly 'hostAgent.proposals.list': UiReqDef<
-    z.infer<typeof uiHostAgentProposalsListBodySchema>,
-    HostAgentProposalsListResponse
-  >
-  readonly 'hostAgent.proposals.approve': UiReqDef<
-    z.infer<typeof uiHostAgentProposalApproveBodySchema>,
-    HostAgentProposalApproveResponse
-  >
-  readonly 'hostAgent.proposals.reject': UiReqDef<
-    z.infer<typeof uiHostAgentProposalRejectBodySchema>,
-    HostAgentProposalRejectResponse
   >
   readonly 'hostAgent.cron.list': UiReqDef<
     z.infer<typeof uiHostAgentCronListBodySchema>,
@@ -292,24 +268,6 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentConfirmationDismissBodySchema,
     response: hostAgentConfirmationDismissResponseSchema,
-  },
-  'hostAgent.proposals.list': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentProposalsListBodySchema,
-    response: hostAgentProposalsListResponseSchema,
-  },
-  'hostAgent.proposals.approve': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentProposalApproveBodySchema,
-    response: hostAgentProposalApproveResponseSchema,
-  },
-  'hostAgent.proposals.reject': {
-    kind: 'req',
-    direction: 'browser->gateway',
-    body: uiHostAgentProposalRejectBodySchema,
-    response: hostAgentProposalRejectResponseSchema,
   },
   'hostAgent.cron.list': {
     kind: 'req',

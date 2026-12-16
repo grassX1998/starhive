@@ -8,7 +8,6 @@ import {
   type CronJob,
   type HostAgentScope,
   type HostAgentStateBoard,
-  type HostProposal,
   type TaskIntent,
   type TaskTriggerRecord,
 } from '@starhive/protocol'
@@ -16,15 +15,6 @@ import {
 import { LAYER0_ARCHIVE_DIGEST_COUNT, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 
 export const MAX_PROJECT_MEMORY_SUMMARY_CHARS = 300
-/** 实时状态板强打扰提案栈单周期展示上限（Top 3 注意力预算）。 */
-export const MAX_LIVE_BOARD_PENDING_PROPOSALS = 3
-
-const PROPOSAL_SEVERITY_RANK: Record<HostProposal['severity'], number> = {
-  critical: 4,
-  high: 3,
-  medium: 2,
-  low: 1,
-}
 
 const CORE_RULES_PROMPT = `核心准则：
 1. 严禁读写代码或执行 Shell；所有开发/调研/修复经控制面工具派发 Task/Subtask（Git 用隔离 Worktree，非 Git 用主目录或受控副本）。凡涉及具体仓库代码、UI 布局、架构或模块改造的方案设计与技术选型，严禁凭空盲推，须第一时间派发只读调研/方案 Task 读完源码后再与用户讨论，控制面仅直接处理意图澄清、状态汇总与决策调度。
@@ -184,13 +174,12 @@ export interface DeviceWorkspaceStateView {
  */
 export function renderLayer2LiveStateBoard(input: {
   board: HostAgentStateBoard
-  pendingProposals: readonly HostProposal[]
   crons: readonly CronJob[]
   pendingTriggers?: readonly TaskTriggerRecord[]
   deviceWorkspace?: DeviceWorkspaceStateView
   archiveDigests?: readonly ArchiveDigestRecord[]
 }): string {
-  const { board, pendingProposals, crons, pendingTriggers, deviceWorkspace, archiveDigests } = input
+  const { board, crons, pendingTriggers, deviceWorkspace, archiveDigests } = input
   const lines: string[] = [`【实时状态板 · ${board.generatedAt}】`]
 
   if (board.scope.kind === 'device' && deviceWorkspace !== undefined) {
@@ -209,14 +198,13 @@ export function renderLayer2LiveStateBoard(input: {
         p =>
           p.activeTasks > 0 ||
           p.blockedDecisions > 0 ||
-          (p.unconfirmedTasks ?? 0) > 0 ||
-          p.pendingProposals > 0,
+          (p.unconfirmedTasks ?? 0) > 0,
       )
       const cold = board.projectOverviews.filter(p => !hot.includes(p))
       for (const p of hot.slice(0, 20)) {
         const unconf = p.unconfirmedTasks !== undefined ? ` | 待确认:${p.unconfirmedTasks}` : ''
         lines.push(
-          `- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 提案:${p.pendingProposals} | 定时任务:${p.enabledCrons}`,
+          `- ${oneLine(p.projectPath, 200)}${formatProjectVcsTag(p)} | 活跃:${p.activeTasks} | 阻塞:${p.blockedDecisions}${unconf} | 定时任务:${p.enabledCrons}`,
         )
       }
       if (cold.length > 0) {
@@ -393,31 +381,6 @@ export function renderLayer2LiveStateBoard(input: {
     }
     if (board.pendingDecisions.length > 15) {
       lines.push(`- …其余 ${board.pendingDecisions.length - 15} 条待决策省略`)
-    }
-  }
-
-  const pending = pendingProposals
-    .filter(p => p.status === 'pending')
-    .sort((a, b) => {
-      const sevDiff = PROPOSAL_SEVERITY_RANK[b.severity] - PROPOSAL_SEVERITY_RANK[a.severity]
-      if (sevDiff !== 0) return sevDiff
-      const occDiff = (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1)
-      if (occDiff !== 0) return occDiff
-      return b.updatedAt.localeCompare(a.updatedAt)
-    })
-  if (pending.length > 0) {
-    lines.push(`### 待确认自动化提案 (${pending.length})`)
-    for (const p of pending.slice(0, MAX_LIVE_BOARD_PENDING_PROPOSALS)) {
-      const scopeLabel = p.scope.kind === 'project' ? projectTag(p.scope.projectPath) : '[设备]'
-      const occLabel = (p.occurrenceCount ?? 1) > 1 ? ` x${p.occurrenceCount}` : ''
-      lines.push(
-        `- ${p.id} ${scopeLabel} [${p.severity}/${p.category}${occLabel}] ${oneLine(p.title, 100)} — ${oneLine(p.summary, 160)}`,
-      )
-    }
-    if (pending.length > MAX_LIVE_BOARD_PENDING_PROPOSALS) {
-      lines.push(
-        `- …其余 ${pending.length - MAX_LIVE_BOARD_PENDING_PROPOSALS} 条低优先级待确认提案省略，可用 list_proposals 查询`,
-      )
     }
   }
 

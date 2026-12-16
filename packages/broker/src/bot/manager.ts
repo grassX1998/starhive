@@ -410,13 +410,6 @@ export class BotManager {
     throw new BrokerRequestError('BAD_REQUEST', `unsupported flow action: ${action}`)
   }
 
-  /** 供统一 ProposalStore 一键采纳 upsert_flow 提案时创建/启用 Scenario Flow。 */
-  async upsertFlowForProposal(botId: string | undefined, flow: Parameters<ScenarioFlowStore['upsertFlow']>[1]): Promise<unknown> {
-    if (this.flowStore === undefined) throw new BrokerRequestError('SERVICE_UNAVAILABLE', 'Scenario Flow 服务未就绪')
-    const targetBotId = botId ?? hostBotIdForDevice(this.deps.selfDeviceId)
-    return this.flowStore.upsertFlow(targetBotId, flow)
-  }
-
   /** 汇总当前节点托管的全部活跃 Bot 摘要（供侧栏 IM 倒序排序与未读/徽标展示）。 */
   async listHostedSummaries(): Promise<Record<string, HostAgentSummary>> {
     const summaries: Record<string, HostAgentSummary> = {}

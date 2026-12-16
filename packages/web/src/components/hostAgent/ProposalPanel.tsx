@@ -1,4 +1,5 @@
-import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName, type HostProposal } from '@starhive/protocol'
+import { DEFAULT_ENGINE, ENGINE_NAMES, type EngineName } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useState, type ReactNode } from 'react'
 
 import { MarkdownView } from '../chat/MarkdownView'

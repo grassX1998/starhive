@@ -14,7 +14,6 @@ import { HierarchicalMemoryStore } from '../memory/index.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { HostAgentManager } from './manager.js'
 import { HostOwnerGuard } from './ownerGuard.js'
-import { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
 import { DEVICE_HOST_ID, HostAgentStore } from './store.js'
@@ -84,7 +83,6 @@ function createHarness(options: {
 }) {
   const managed = options.managedProjects ?? ['/workspace/demo']
   const store = new HostAgentStore(options.root)
-  const proposals = new ProposalStore(options.root)
   const confirmations = new TaskConfirmationStore(options.root)
   const taskBridge = new HostTaskBridge({
     brokerRoot: options.root,
@@ -94,7 +92,6 @@ function createHarness(options: {
       ? { onTriggerTaskMonitorChat: options.onTriggerTaskMonitorChat }
       : {}),
     listManagedProjects: () => managed,
-    proposals,
     confirmations,
     countEnabledCrons: () => 0,
     logger: silentLogger,
@@ -103,7 +100,6 @@ function createHarness(options: {
     brokerRoot: options.root,
     store,
     memoryStore: new HierarchicalMemoryStore(options.root),
-    proposals,
     confirmations,
     taskBridge,
     ...(options.remote !== undefined ? { remote: options.remote } : {}),
@@ -111,8 +107,6 @@ function createHarness(options: {
     listManagedProjects: () => managed,
     getCronBridge: () => null,
     emit: () => {},
-    approveProposal: vi.fn(),
-    rejectProposal: vi.fn(),
     ...(options.botContext !== undefined ? { botContext: options.botContext } : {}),
   })
   const scope: HostAgentScope = { kind: 'device' }
@@ -380,7 +374,7 @@ describe('resume_task_delivery MCP tool', () => {
     expect(onBoardMutated).toHaveBeenCalledWith('/workspace/demo')
   })
 
-  it('passes deliveryOverride through create_task and approve_proposal and omits PR confirmation hint in cardGuidance', async () => {
+  it('passes deliveryOverride through create_task and omits PR confirmation hint in cardGuidance', async () => {
     const root = makeRoot()
     const dispatched: Array<{ op: string; body: Record<string, unknown> }> = []
     const chat = makeFakeHostChat()
@@ -391,39 +385,29 @@ describe('resume_task_delivery MCP tool', () => {
     }) as typeof chat.dispatch
 
     const store = new HostAgentStore(root)
-    const proposals = new ProposalStore(root)
     const confirmations = new TaskConfirmationStore(root)
     const taskBridge = new HostTaskBridge({
       brokerRoot: root,
       getChat: () => chat,
       listManagedProjects: () => ['/workspace/demo'],
-      proposals,
       confirmations,
       countEnabledCrons: () => 0,
       logger: silentLogger,
     })
-    const approveProposalSpy = vi.fn(async () => ({
-      proposal: { id: 'prop-1' } as never,
-      taskChatId: 'chat-approved',
-    }))
     const backend = createHostToolsBackend({
       brokerRoot: root,
       store,
       memoryStore: new HierarchicalMemoryStore(root),
-      proposals,
       confirmations,
       taskBridge,
       now: () => new Date('2026-12-14T10:30:00.000Z'),
       listManagedProjects: () => ['/workspace/demo'],
       getCronBridge: () => null,
       emit: () => {},
-      approveProposal: approveProposalSpy,
-      rejectProposal: vi.fn(),
     })
     const scope: HostAgentScope = { kind: 'device' }
     const tools = buildHostControlTools(scope, store, backend)
     const createTool = tools.find(t => t.name === 'create_task')!
-    const approveTool = tools.find(t => t.name === 'approve_proposal')!
     const ctx = {
       hostId: DEVICE_HOST_ID,
       scope,
@@ -450,20 +434,5 @@ describe('resume_task_delivery MCP tool', () => {
     const initialInput = taskCreateCall?.body.initialInput as { text?: string } | undefined
     expect(initialInput?.text).toContain('方案分支、需求范围或破坏性变更')
     expect(initialInput?.text).not.toContain('提交/PR/合并策略')
-
-    const approveRes = await approveTool.execute(
-      {
-        proposalId: 'prop-1',
-        deliveryOverride: { mode: 'autopilot', autoMerge: true },
-      },
-      ctx,
-    )
-    expect(approveRes.isError).toBeUndefined()
-    expect(approveProposalSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        proposalId: 'prop-1',
-        deliveryOverride: { mode: 'autopilot', autoMerge: true },
-      }),
-    )
   })
 })

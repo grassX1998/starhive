@@ -20,7 +20,6 @@ function makeSummary(overrides: Partial<HostAgentSummary> & { hostId: string }):
     modelSelection: {},
     lastSeq: 1,
     pendingDecisionsCount: 0,
-    pendingProposalsCount: 0,
     activeTasksCount: 0,
     enabledCronsCount: 0,
     compression: {

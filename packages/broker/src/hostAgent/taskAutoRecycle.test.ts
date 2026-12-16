@@ -469,7 +469,6 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
 
       const boardText = renderLayer2LiveStateBoard({
         board: agentRes.board,
-        pendingProposals: [],
         crons: [],
       })
       expect(boardText).toContain('⏳已滞留>24h(需手动处理/归档)')

@@ -160,8 +160,7 @@ export function selectSidebarBotQueue(options: {
     const unread = !selected && lastSeq > 0 && seenSeq !== null && lastSeq > seenSeq
     const actionCount =
       (summary?.pendingDecisionsCount ?? 0) +
-      (summary?.unconfirmedTasksCount ?? 0) +
-      (summary?.pendingProposalsCount ?? 0)
+      (summary?.unconfirmedTasksCount ?? 0)
     const managedTaskCount = hostOffline ? 0 : (summary?.activeTasksCount ?? 0)
     const runningTaskCount = hostOffline
       ? 0

@@ -172,7 +172,6 @@ describe('bot domain schemas and scope matching', () => {
         { id: 'c1', taskRef: { chatId: 't-scn-1', title: '巡检任务 1', projectPath: '/srv/starhive' }, category: 'decision_needed', state: 'pending', summary: '重复项', createdAt: '2026-12-10T09:00:00.000Z', updatedAt: '2026-12-10T09:00:00.000Z' },
         { id: 'c2', taskRef: { chatId: 't-scn-2', title: '巡检任务 2', projectPath: '/srv/starhive' }, category: 'review_result', state: 'pending', summary: '待确认', createdAt: '2026-12-10T09:00:00.000Z', updatedAt: '2026-12-10T09:00:00.000Z' },
       ],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 
@@ -269,7 +268,6 @@ describe('bot domain schemas and scope matching', () => {
         },
       ],
       pendingTaskConfirmations: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
 

@@ -119,7 +119,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
         modelSelection: {},
         lastSeq: 5,
         pendingDecisionsCount: 1,
-        pendingProposalsCount: 0,
         activeTasksCount: 0,
         enabledCronsCount: 0,
         compression: baseComp,
@@ -134,7 +133,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
         modelSelection: {},
         lastSeq: 1,
         pendingDecisionsCount: 0,
-        pendingProposalsCount: 0,
         activeTasksCount: 0,
         enabledCronsCount: 0,
         compression: baseComp,
@@ -368,7 +366,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
           lastSeq: 12,
           pendingDecisionsCount: 2,
           unconfirmedTasksCount: 1,
-          pendingProposalsCount: 1,
           activeTasksCount: 1,
           enabledCronsCount: 0,
           compression: baseCompression,
@@ -386,7 +383,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
           modelSelection: {},
           lastSeq: 3,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
           activeTasksCount: 0,
           enabledCronsCount: 0,
           compression: baseCompression,
@@ -428,7 +424,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
       expect(card.querySelector('.hq-snip-row')).not.toBeNull()
     }
     const alphaCard = screen.getByTestId('host-queue-item-d-1')
-    expect(within(alphaCard).getByLabelText('2 待拍板 · 1 待确认 · 1 提案')).toHaveTextContent('4')
+    expect(within(alphaCard).getByLabelText('2 待拍板 · 1 待确认')).toHaveTextContent('3')
     expect(alphaCard).toHaveAttribute('title', expect.stringContaining('2 项目'))
 
     expect(cards.map(c => c.getAttribute('data-testid'))).toEqual([
@@ -487,7 +483,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
         modelSelection: {},
         lastSeq: 2,
         pendingDecisionsCount: 0,
-        pendingProposalsCount: 0,
         activeTasksCount: 1,
         enabledCronsCount: 0,
         compression: baseComp,
@@ -502,7 +497,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
         modelSelection: {},
         lastSeq: 2,
         pendingDecisionsCount: 0,
-        pendingProposalsCount: 0,
         activeTasksCount: 0,
         enabledCronsCount: 0,
         compression: baseComp,
@@ -521,7 +515,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
           modelSelection: {},
           lastSeq: 5,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
           activeTasksCount: 1,
           enabledCronsCount: 0,
           compression: baseComp,
@@ -592,7 +585,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
       activeTasksCount: 0,
       runningTasksCount: 0,
       pendingDecisionsCount: 0,
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       compression: {
         estimatedTokens: 0,

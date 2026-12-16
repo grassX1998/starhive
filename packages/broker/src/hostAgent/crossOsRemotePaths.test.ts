@@ -42,7 +42,6 @@ function makeEmptyBoard(overviews: HostAgentStateBoard['projectOverviews'] = [])
     generatedAt: '2026-12-15T00:00:00.000Z',
     activeTasks: [],
     pendingDecisions: [],
-    pendingProposalsCount: 0,
     enabledCronsCount: 0,
     projectOverviews: overviews,
   }
@@ -113,7 +112,6 @@ describe('cross-OS remote projectPath handling', () => {
                 projectPath: 'C:\\Users\\alice\\qmt-diag',
                 activeTasks: 2,
                 blockedDecisions: 1,
-                pendingProposals: 0,
                 enabledCrons: 0,
               },
             ]),
@@ -330,7 +328,6 @@ describe('cross-OS remote projectPath handling', () => {
 
     const rendered = renderLayer2LiveStateBoard({
       board,
-      pendingProposals: [],
       crons: [],
     })
     expect(rendered).toContain('[远端:win-vm1|win-vm1-id] [qmt-diag]')

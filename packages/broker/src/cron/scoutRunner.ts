@@ -40,17 +40,6 @@ export {
   type FindingExtractionStatus,
   type ParsedScoutFinding,
 } from '../flow/findingProtocol.js'
-export {
-  buildFindingOutputProtocol as buildProposalOutputProtocol,
-  extractFindingsFromText as extractProposalsFromText,
-  extractFindingsWithStatus as extractProposalsWithStatus,
-  filterActionableTelemetryFindings as filterActionableTelemetryProposals,
-  hasFindingOutputProtocol as hasProposalOutputProtocol,
-  selectTopRoiFindings as selectTopRoiProposals,
-  type FindingExtractionResult as ProposalExtractionResult,
-  type FindingExtractionStatus as ProposalExtractionStatus,
-  type ParsedScoutFinding as ParsedScoutProposal,
-} from '../flow/findingProtocol.js'
 
 export interface ScoutExecutionResult {
   scoutChatId: string
@@ -457,7 +446,7 @@ function slugifyFingerprintSegment(raw: string, allowPathChars = false): string 
 
 /**
  * 规范化提案稳定指纹为 `<category>:<signalKind>:<targetKey>`：
- * 剥离动态 `seq`、时间戳与具体次数噪声，保证 `ProposalStore` 去重与永久忽略稳定生效。
+ * 剥离动态 `seq`、时间戳与具体次数噪声，保证 `FindingDedupeStore` 去重与永久忽略稳定生效。
  */
 export function normalizeStableFingerprint(input: {
   fingerprint?: string

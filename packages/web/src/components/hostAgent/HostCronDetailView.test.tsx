@@ -4,8 +4,8 @@ import type {
   CronRunRecord,
   HostAgentScope,
   HostAgentTaskDigest,
-  HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 

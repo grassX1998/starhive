@@ -317,7 +317,6 @@ export async function emitShutdownInterruptState(input: {
     modelSelection: latestMeta.modelSelection,
     activeTasksCount: 0,
     pendingDecisionsCount: 0,
-    pendingProposalsCount: 0,
     enabledCronsCount: 0,
     compression: latestMeta.compression,
     lastSeq: latestMeta.lastSeq,

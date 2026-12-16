@@ -212,7 +212,7 @@ describe('L3/L4/L5 actionGuard: step downgrade, exfil blocking, memory poisoning
       allowed: false,
       blockCode: 'blocked:append_memory_on_tainted_input',
     })
-    for (const action of ['upsert_flow', 'toggle_flow', 'approve_proposal', 'bot_ui_write'] as const) {
+    for (const action of ['upsert_flow', 'toggle_flow', 'bot_ui_write'] as const) {
       expect(evaluateFlowActionGuard(action, { tainted: true }).allowed).toBe(false)
     }
 

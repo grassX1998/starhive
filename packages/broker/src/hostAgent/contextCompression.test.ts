@@ -350,8 +350,8 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
           },
           {
             callId: 'c2',
-            name: 'approve_proposal',
-            inputJson: '{"proposalId":"prop-42","title":"优化缓存"}',
+            name: 'toggle_cron',
+            inputJson: '{"jobId":"cron-42","title":"优化缓存"}',
             outputText: '{"ok":true}',
           },
         ],
@@ -385,7 +385,7 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(assistantMsgA?.role).toBe('assistant')
     if (assistantMsgA?.role === 'assistant') {
       expect(assistantMsgA.text).toContain('get_task_detail(chatId=task-abc-9)')
-      expect(assistantMsgA.text).toContain('approve_proposal(proposalId=prop-42, title=优化缓存)')
+      expect(assistantMsgA.text).toContain('toggle_cron(jobId=cron-42, title=优化缓存)')
     }
     // 验证前两段历史消息跨 3 轮后字节级恒定
     expect(turnB.messages[0]).toEqual(turnA.messages[0])
@@ -613,8 +613,8 @@ describe('Host Agent Context Compression, Budget & Recall Optimization', () => {
     expect(overlapRes.text).toContain('重叠')
 
     // 工具参数提取 & 未覆盖区间辅助函数 sanity check
-    expect(extractKeyToolArgs('{"chatId":"c1","proposalId":"p2","extra":{}}')).toBe(
-      'chatId=c1, proposalId=p2',
+    expect(extractKeyToolArgs('{"chatId":"c1","jobId":"j2","extra":{}}')).toBe(
+      'chatId=c1, jobId=j2',
     )
     expect(
       findUncoveredSeqRanges(
