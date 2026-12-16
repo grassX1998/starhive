@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
 import { chatQuestionSchema } from './chatSchemas/events.js'
 import { chatApprovalChoicesSchema, chatAttachmentSchema, chatInteractionRequestKindSchema } from './chatSchemas/primitives.js'
-import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
+import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
@@ -90,6 +90,10 @@ export const hostAgentTaskDigestSchema = z
     recycleStalled: z.boolean().optional(),
     /** 最近一次熔断跳过回收的原因说明（辅助前端 tooltip 展示）。 */
     recycleBlockedReason: z.string().max(200).optional(),
+    /** 若当前 Plan Task 托管了长程 Mission，记录绑定的 Mission chatId。 */
+    managedMissionId: opaqueIdSchema.optional(),
+    /** 若当前 Mission 由 Plan Task 提议孵化，记录来源 Plan Task chatId。 */
+    ownerPlanChatId: opaqueIdSchema.optional(),
     missionProgress: missionProgressSchema.optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),

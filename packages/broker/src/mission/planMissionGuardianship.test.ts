@@ -443,13 +443,15 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     const ownerToken = ipc.issueToken(ownerPlanId)
     const otherToken = ipc.issueToken(otherPlanId)
 
-    // 1. 仅顶层 Plan Task 可见 update_mission_stages / control_mission
+    // 1. 支持热切换的顶层 Task 暴露 update_mission_stages / control_mission，受限上下文严格隐藏
     expect(visibleTaskMcpTools({ STARHIVE_TASK_INTENT: 'plan' }).map(t => t.name)).toEqual(
       expect.arrayContaining(['update_mission_stages', 'control_mission']),
     )
-    expect(visibleTaskMcpTools({ STARHIVE_TASK_INTENT: 'execute' }).map(t => t.name)).not.toContain(
-      'update_mission_stages',
-    )
+    expect(
+      visibleTaskMcpTools({ STARHIVE_TASK_INTENT: 'plan', STARHIVE_MISSION_ID: 'miss01' }).map(
+        t => t.name,
+      ),
+    ).not.toContain('update_mission_stages')
 
     // 2. Owner Plan Task 提议草案
     const proposed = (await callSubtaskIpc(ipc.socketPath, ownerToken, 'propose_mission', {

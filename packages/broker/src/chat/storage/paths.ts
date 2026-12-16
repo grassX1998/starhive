@@ -62,6 +62,13 @@ export interface ChatHostInstanceRecord {
   exitReason?: string
 }
 
+/** 用户在 Bot user Turn 明确拍板后签发给目标 Plan Task 的一次性 Mission 启动授权令牌。 */
+export interface PendingMissionStartAuth {
+  issuedAt: string
+  expiresAt: string
+  issuedByBotId?: string
+}
+
 /**
  * `<root>/state/chats/<chatId>/meta.json`。
  *
@@ -133,6 +140,8 @@ export interface ChatMeta {
   recyclePolicy?: TaskRecyclePolicy
   /** 若当前 Plan Task 托管了长程 Mission，记录绑定的 Mission chatId。 */
   managedMissionId?: string
+  /** 一次性 10 分钟 TTL 授权令牌：允许 Plan Task 调 propose_mission 时原子创建并直接启动 Mission。 */
+  pendingMissionStartAuth?: PendingMissionStartAuth
   /** 若当前 Task 为 Mission Runner 派发的阶段子任务，记录所属 Mission chatId（物理禁止嵌套造 Mission）。 */
   missionId?: string
   /** 巡检/遥测 Finding 治理元数据（指纹去重、频次、证据与采纳时间）。 */
@@ -302,11 +311,17 @@ export async function readRawObject(path: string): Promise<Record<string, unknow
   }
 }
 
-/** 解析并挂载持久化在 meta.json 中的 Task 治理/信任/StagingDraft 字段。 */
+/** 解析并挂载持久化在 meta.json 中的 Task 治理/信任/StagingDraft/授权令牌字段。 */
 export function parseTaskGovernanceMetaFields(
   record: Record<string, unknown>,
-): Pick<ChatMeta, 'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts'> {
-  const out: Pick<ChatMeta, 'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts'> = {}
+): Pick<
+  ChatMeta,
+  'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts' | 'pendingMissionStartAuth'
+> {
+  const out: Pick<
+    ChatMeta,
+    'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts' | 'pendingMissionStartAuth'
+  > = {}
   if (record.findingMeta !== undefined) {
     const parsed = taskFindingMetaSchema.safeParse(record.findingMeta)
     if (parsed.success) out.findingMeta = parsed.data
@@ -329,6 +344,29 @@ export function parseTaskGovernanceMetaFields(
       if (drafts.length >= 20) break
     }
     if (drafts.length > 0) out.stagingDrafts = drafts
+  }
+  if (
+    typeof record.pendingMissionStartAuth === 'object' &&
+    record.pendingMissionStartAuth !== null &&
+    !Array.isArray(record.pendingMissionStartAuth)
+  ) {
+    const auth = record.pendingMissionStartAuth as Record<string, unknown>
+    if (
+      typeof auth.issuedAt === 'string' &&
+      auth.issuedAt.length > 0 &&
+      Number.isFinite(Date.parse(auth.issuedAt)) &&
+      typeof auth.expiresAt === 'string' &&
+      auth.expiresAt.length > 0 &&
+      Number.isFinite(Date.parse(auth.expiresAt))
+    ) {
+      out.pendingMissionStartAuth = {
+        issuedAt: auth.issuedAt,
+        expiresAt: auth.expiresAt,
+        ...(typeof auth.issuedByBotId === 'string' && auth.issuedByBotId.trim().length > 0
+          ? { issuedByBotId: auth.issuedByBotId.trim() }
+          : {}),
+      }
+    }
   }
   return out
 }

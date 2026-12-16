@@ -261,18 +261,30 @@ export function buildScopedControlTools(
             enum: ['terminal', 'every_turn', 'silent'],
             description: '可选：更新该任务的汇报唤醒策略（terminal / every_turn / silent）',
           },
+          authorizeMissionStart: {
+            type: 'boolean',
+            description:
+              '可选：仅限 user Turn 且目标为顶层 Plan Task；签发 10 分钟一次性授权令牌，允许其调用 propose_mission 时免二次审批直接启动 Mission',
+          },
         },
         additionalProperties: false,
       },
       resultKind: 'mutation',
       allowInEventTurn: false,
-      execute: async input => {
+      execute: async (input, ctx) => {
         const deviceId = asString(input.deviceId)
         const denied = denyRemoteWrite(deviceId)
         if (denied !== null) return denied
         const chatId = asString(input.chatId)
         const text = asString(input.text)
         if (!chatId || !text) return { text: '缺少必填参数 chatId/text', isError: true }
+        const authorizeMissionStart = input.authorizeMissionStart === true
+        if (authorizeMissionStart && ctx.origin !== 'user') {
+          return {
+            text: '权限拒绝：authorizeMissionStart 仅允许在 user Turn 签发，禁止在后台 event Turn 使用',
+            isError: true,
+          }
+        }
         const delivery =
           input.delivery === 'steer' || input.delivery === 'interrupt' || input.delivery === 'queue'
             ? input.delivery
@@ -287,6 +299,8 @@ export function buildScopedControlTools(
           delivery,
           ...(taskIntent !== undefined ? { taskIntent } : {}),
           ...(notifyOn !== undefined ? { notifyOn } : {}),
+          ...(authorizeMissionStart ? { authorizeMissionStart: true } : {}),
+          origin: ctx.origin,
         })
         return { text: JSON.stringify(res) }
       },

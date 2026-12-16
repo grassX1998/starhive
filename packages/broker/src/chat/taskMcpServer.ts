@@ -198,7 +198,7 @@ const PLAN_MISSION_TOOLS = [
   {
     name: 'propose_mission',
     description:
-      '为当前 Plan Task 提议多阶段 Mission 草案（强制 phase=planning，绝不直接启动 Stage 或写盘，等待用户审阅启动）。',
+      '为当前 Plan Task 提议多阶段 Mission（仅当任务当前意图为 plan 时可调用；存在有效用户授权令牌时原子创建并启动，否则强制 phase=planning 等待用户审阅启动）。',
     inputSchema: {
       type: 'object',
       required: ['goal', 'stages'],
@@ -239,7 +239,7 @@ const PLAN_MISSION_TOOLS = [
   },
   {
     name: 'get_managed_mission',
-    description: '查询当前 Plan Task 绑定的 Mission 账本、阶段进度与关联触发器。',
+    description: '查询当前 Plan Task 绑定的 Mission 账本、阶段进度与关联触发器（仅当任务当前意图为 plan 时可调用）。',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -249,7 +249,7 @@ const PLAN_MISSION_TOOLS = [
   {
     name: 'update_mission_stages',
     description:
-      '动态修订当前 Plan Task 绑定的 Mission 阶段拓扑（仅允许在 planning / paused 态修改 pending / failed 阶段或增删未执行阶段，严禁篡改已运行/已合并阶段）。',
+      '动态修订当前 Plan Task 绑定的 Mission 阶段拓扑（仅当任务当前意图为 plan 时可调用；仅允许在 planning / paused 态修改 pending / failed 阶段或增删未执行阶段，严禁篡改已运行/已合并阶段）。',
     inputSchema: {
       type: 'object',
       required: ['stages'],
@@ -287,7 +287,7 @@ const PLAN_MISSION_TOOLS = [
   {
     name: 'control_mission',
     description:
-      '对当前 Plan Task 绑定的 Mission 执行受控监护操作（支持 pause / resume[仅 paused 态] / skip_stage[仅 paused 态] / escalate[向 HostAgent 上报需人工决策]；严禁 start 或 cancel）。',
+      '对当前 Plan Task 绑定的 Mission 执行受控监护操作（仅当任务当前意图为 plan 时可调用；支持 pause / resume[仅 paused 态] / skip_stage[仅 paused 态] / escalate[向 HostAgent 上报需人工决策]；严禁 start 或 cancel）。',
     inputSchema: {
       type: 'object',
       required: ['action'],
@@ -315,7 +315,7 @@ const PLAN_MISSION_TOOLS = [
   {
     name: 'request_workspace_promotion',
     description:
-      '向用户发送工作区晋升确认卡（申请 inplace → worktree/copy；仅弹确认卡，不经用户确认绝不创建分支或解除只读）。',
+      '向用户发送工作区晋升确认卡（仅当任务当前意图为 plan 时可调用；申请 inplace → worktree/copy；仅弹确认卡，不经用户确认绝不创建分支或解除只读）。',
     inputSchema: {
       type: 'object',
       required: ['reason'],
@@ -354,21 +354,40 @@ export function isMissionStageContext(env: NodeJS.ProcessEnv): boolean {
   return typeof env.STARHIVE_MISSION_ID === 'string' && env.STARHIVE_MISSION_ID.trim().length > 0
 }
 
-/** 判断当前 MCP 进程是否运行在顶层 Plan Task 上下文中（可提议 Mission 与申请晋升工作区）。 */
-export function isPlanTaskContext(env: NodeJS.ProcessEnv): boolean {
+/** 判断当前 MCP 进程是否运行在 Orchestrator 任务上下文中。 */
+export function isOrchestratorContext(env: NodeJS.ProcessEnv): boolean {
+  return env.STARHIVE_TASK_KIND === 'orchestrator'
+}
+
+/**
+ * 判断当前 MCP 进程是否运行在支持 `task.setIntent` 热切换为 `plan` 的顶层 Task 上下文中：
+ * - 排除永不可成为顶层 Plan Task 的受限上下文（Subtask / Cron Scout / Mission Stage / Orchestrator）及普通非 Task 会话；
+ * - 对所有顶层 Task（`explore` / `plan` / `execute` / `ops`）启动时即开放 `PLAN_MISSION_TOOLS`，
+ *   避免 `explore → plan` 热切换后因静态环境变量或第三方引擎缓存 `tools/list` 丢失 Plan 工具集；
+ *   实时 `taskIntent === 'plan'` 鉴权统一交由 Broker IPC 侧基于最新 `ChatMeta` 强制执行。
+ */
+export function isTopLevelTaskContext(env: NodeJS.ProcessEnv): boolean {
+  const hasTaskMarker =
+    env.STARHIVE_TASK_MODE === '1' ||
+    (typeof env.STARHIVE_TASK_INTENT === 'string' && env.STARHIVE_TASK_INTENT.trim().length > 0)
   return (
-    env.STARHIVE_TASK_INTENT === 'plan' &&
-    env.STARHIVE_TASK_KIND !== 'orchestrator' &&
+    hasTaskMarker &&
+    !isOrchestratorContext(env) &&
     !isSubtaskContext(env) &&
     !isCronScoutContext(env) &&
     !isMissionStageContext(env)
   )
 }
 
-/** 根据会话上下文过滤暴露给模型的 MCP 工具列表：Subtask 与 Cron Scout 隐藏全部工具；Plan Task 额外开放 Mission 提议与工作区晋升申请。 */
+/** 判断当前 MCP 进程启动期环境变量是否标记为顶层 Plan Task 上下文。 */
+export function isPlanTaskContext(env: NodeJS.ProcessEnv): boolean {
+  return env.STARHIVE_TASK_INTENT === 'plan' && isTopLevelTaskContext(env)
+}
+
+/** 根据会话上下文过滤暴露给模型的 MCP 工具列表：Subtask 与 Cron Scout 隐藏全部工具；支持热切换的顶层 Task 暴露 Plan 工具集（实时意图鉴权由 Broker 执行）。 */
 export function visibleTaskMcpTools(env: NodeJS.ProcessEnv): readonly (typeof ALL_TOOLS)[number][] {
   if (isSubtaskContext(env) || isCronScoutContext(env)) return []
-  return isPlanTaskContext(env) ? ALL_TOOLS : TOOLS
+  return isTopLevelTaskContext(env) ? ALL_TOOLS : TOOLS
 }
 
 function isSubtaskIpcTool(name: string): name is SubtaskIpcRequest['tool'] {
@@ -530,7 +549,7 @@ export async function runTaskMcpServer(
         })
         return
       }
-      if (PLAN_TOOL_NAMES.has(name) && !isPlanTaskContext(env)) {
+      if (PLAN_TOOL_NAMES.has(name) && !isTopLevelTaskContext(env)) {
         writeResponse({
           id: req.id,
           result: {
@@ -538,7 +557,7 @@ export async function runTaskMcpServer(
             content: [
               {
                 type: 'text',
-                text: `工具 ${name} 仅对顶层 Plan Task（STARHIVE_TASK_INTENT=plan 且非 Mission 阶段子任务）开放`,
+                text: `工具 ${name} 仅对顶层 Task（非 Subtask / Cron Scout / Mission Stage / Orchestrator）开放`,
               },
             ],
           },

@@ -11,9 +11,11 @@ import { silentLogger } from '../log.js'
 import { MissionRunner } from '../mission/missionRunner.js'
 import { MissionService } from '../mission/missionService.js'
 import { createBrokerMissionRunner, createBrokerMissionService } from '../mission/wireBroker.js'
-import { buildLayer0SystemPrefix } from './stateProjection.js'
+import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import { collectTaskPendingDecisions } from './taskBridgeHelpers.js'
+import { HostTaskBridge } from './taskBridge.js'
+import { ProposalStore } from './proposalStore.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import type { HostMissionToolsBridge, HostToolsBackend } from './toolsShared.js'
 
@@ -79,36 +81,30 @@ async function createFixture() {
   })
 
   const missions: HostMissionToolsBridge = {
-    createMission: input => service.createMission(input),
     getMission: chatId => service.getMission(chatId),
     listMissions: filter => service.listMissions(filter),
     controlMission: input => service.controlMission(input),
   }
   const backend = { missions } as unknown as HostToolsBackend
 
-  return { root, runner, service, backend, createdStageTasks }
+  return { root, runner, service, backend, createdStageTasks, chat }
 }
 
 describe('Bot Mission MCP tools & prompt guidance', () => {
-  it('exposes create/get/list/control mission tools with strict Origin Gate permissions', async () => {
+  it('exposes only get/list/control mission tools (create_mission removed) with strict Origin Gate permissions', async () => {
     const { backend } = await createFixture()
     const tools = buildMissionControlTools(backend)
     const byName = new Map(tools.map(t => [t.name, t]))
 
-    expect([...byName.keys()]).toEqual([
-      'create_mission',
-      'get_mission',
-      'list_missions',
-      'control_mission',
-    ])
-    expect(byName.get('create_mission')?.allowInEventTurn).toBe(false)
+    expect([...byName.keys()]).toEqual(['get_mission', 'list_missions', 'control_mission'])
+    expect(byName.has('create_mission')).toBe(false)
     expect(byName.get('control_mission')?.allowInEventTurn).toBe(false)
     expect(byName.get('get_mission')?.allowInEventTurn).toBe(true)
     expect(byName.get('list_missions')?.allowInEventTurn).toBe(true)
   })
 
-  it('creates, lists, inspects, pauses, resumes from failed stage, skips and cancels a mission', async () => {
-    const { backend, runner, createdStageTasks } = await createFixture()
+  it('lists (with ownerPlanChatId filter), inspects, pauses, resumes from failed stage, skips and cancels a mission', async () => {
+    const { root, backend, service, runner, createdStageTasks, chat } = await createFixture()
     const tools = new Map(buildMissionControlTools(backend).map(t => [t.name, t]))
     const ctx = {
       hostId: 'device',
@@ -117,45 +113,90 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
       signal: new AbortController().signal,
     }
 
-    const createdRes = await tools.get('create_mission')!.execute(
-      {
-        goal: '端到端多阶段发布',
-        stages: [
-          {
-            id: 's1',
-            title: '阶段1 底座',
-            description: '完成协议与存储层底座实现',
-            prompt: '实现底座',
-            projectPath: '/repo/app',
-          },
-          {
-            id: 's2',
-            title: '阶段2 UI',
-            prompt: '实现前端',
-            projectPath: '/repo/app',
-            dependsOn: ['s1'],
-          },
-        ],
-      },
-      ctx,
-    )
-    expect(createdRes.isError).toBeUndefined()
-    const created = JSON.parse(createdRes.text) as {
-      ok: boolean
-      chatId: string
-      ledger: { stages: Array<{ id: string; description?: string }> }
-    }
-    expect(created.ok).toBe(true)
-    expect(created.ledger.stages.find(s => s.id === 's1')?.description).toBe(
+    const planChatId = 'planowner001'
+    await writeChatMeta(root, {
+      chatId: planChatId,
+      engine: 'claude',
+      cwd: root,
+      mode: 'default',
+      title: 'Plan 方案任务',
+      kind: 'task',
+      taskKind: 'execution',
+      taskIntent: 'plan',
+      projectPath: '/repo/app',
+      workspace: { mode: 'inplace', rootPath: '/repo/app', vcsKind: 'git-remote', readonly: true },
+      createdAt: '2026-12-14T12:00:00.000Z',
+      updatedAt: '2026-12-14T12:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const created = await service.createMission({
+      goal: '端到端多阶段发布',
+      ownerPlanChatId: planChatId,
+      autoStart: true,
+      authorizedByUserToken: true,
+      stages: [
+        {
+          id: 's1',
+          title: '阶段1 底座',
+          description: '完成协议与存储层底座实现',
+          prompt: '实现底座',
+          projectPath: '/repo/app',
+        },
+        {
+          id: 's2',
+          title: '阶段2 UI',
+          prompt: '实现前端',
+          projectPath: '/repo/app',
+          dependsOn: ['s1'],
+        },
+      ],
+    })
+    expect(created.ledger.stages?.find(s => s.id === 's1')?.description).toBe(
       '完成协议与存储层底座实现',
     )
-    expect(created.ledger.stages.find(s => s.id === 's2')?.description).toBeUndefined()
+    expect(created.ledger.stages?.find(s => s.id === 's2')?.description).toBeUndefined()
     expect(createdStageTasks).toHaveLength(1)
     expect(createdStageTasks[0]?.stageId).toBe('s1')
 
-    const listRes = await tools.get('list_missions')!.execute({ phase: 'active' }, ctx)
-    const listData = JSON.parse(listRes.text) as { missions: Array<{ chatId: string }> }
-    expect(listData.missions.map(m => m.chatId)).toContain(created.chatId)
+    const listRes = await tools.get('list_missions')!.execute(
+      { phase: 'active', ownerPlanChatId: planChatId },
+      ctx,
+    )
+    const listData = JSON.parse(listRes.text) as { missions: Array<{ chatId: string; ownerPlanChatId?: string }> }
+    expect(listData.missions.map(m => m.chatId)).toEqual([created.chatId])
+    expect(listData.missions[0]?.ownerPlanChatId).toBe(planChatId)
+
+    const emptyList = JSON.parse(
+      (
+        await tools.get('list_missions')!.execute(
+          { phase: 'active', ownerPlanChatId: 'other-plan' },
+          ctx,
+        )
+      ).text,
+    ) as { missions: Array<{ chatId: string }> }
+    expect(emptyList.missions).toHaveLength(0)
+
+    // 验证双向绑定字段在 HostAgentTaskDigest 与状态板文本中的投影
+    const bridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => chat,
+      listManagedProjects: () => ['/repo/app'],
+      proposals: new ProposalStore(root),
+      countEnabledCrons: () => 0,
+      now: () => new Date('2026-12-14T12:05:00.000Z'),
+    })
+    const board = await bridge.buildStateBoard({ kind: 'device' })
+    const planDigest = board.activeTasks.find(t => t.chatId === planChatId)
+    const missionDigest = board.activeTasks.find(t => t.chatId === created.chatId)
+    expect(planDigest?.managedMissionId).toBe(created.chatId)
+    expect(missionDigest?.ownerPlanChatId).toBe(planChatId)
+    const boardText = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    expect(boardText).toContain(`托管Mission:${created.chatId}`)
+    expect(boardText).toContain(`来源Plan:${planChatId}`)
 
     // 模拟 s1 连续失败两次触发熔断暂停
     const s1ChatId = createdStageTasks[0]!.chatId
@@ -205,9 +246,11 @@ describe('Bot Mission MCP tools & prompt guidance', () => {
     expect(cancelled.ledger.phase).toBe('cancelled')
   })
 
-  it('includes create_mission orchestration preference in CORE_RULES_PROMPT', () => {
+  it('points CORE_RULES_PROMPT orchestration rule to Plan Task propose_mission and authorizeMissionStart', () => {
     const prefix = buildLayer0SystemPrefix({ scope: { kind: 'device' }, memory: '' })
-    expect(prefix).toContain('create_mission')
+    expect(prefix).not.toContain('create_mission')
+    expect(prefix).toContain('propose_mission')
+    expect(prefix).toContain('authorizeMissionStart')
     expect(prefix).toContain('control_mission')
     expect(prefix).toContain('upsert_task_trigger')
   })

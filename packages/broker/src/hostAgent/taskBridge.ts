@@ -11,6 +11,7 @@ import {
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
+import { issueMissionStartAuthToken } from '../mission/ownerPlanBinding.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
@@ -20,14 +21,7 @@ import type { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { ProposalStore } from './proposalStore.js'
-import {
-  DEVICE_HOST_ID,
-  DEVICE_HOST_SCOPE,
-  hostIdForScope,
-  normalizeProjectPath,
-  safeSliceChars,
-  type ArchiveDigestRecord,
-} from './storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
@@ -170,7 +164,7 @@ export class HostTaskBridge {
       const state = loaded?.state ?? null
       const remote = await readTaskRemoteStatus(this.deps.brokerRoot, meta.chatId).catch(() => null)
       const delivery = await readTaskDeliveryState(this.deps.brokerRoot, meta.chatId).catch(() => null)
-      const missionProgress = await readTaskMissionProgress(this.deps.brokerRoot, meta)
+      const missionInfo = await readTaskMissionProgress(this.deps.brokerRoot, meta)
 
       const { taskDecisions, blockedKind, blockedSummary } = collectTaskPendingDecisions(meta, proj, state)
       bucket.blockedDecisions += taskDecisions.length
@@ -244,7 +238,9 @@ export class HostTaskBridge {
           workspaceMode: meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace'),
           vcsKind: effectiveVcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git'),
         }),
-        ...(missionProgress !== undefined ? { missionProgress } : {}),
+        ...(meta.managedMissionId !== undefined ? { managedMissionId: meta.managedMissionId } : {}),
+        ...(missionInfo?.ownerPlanChatId !== undefined ? { ownerPlanChatId: missionInfo.ownerPlanChatId } : {}),
+        ...(missionInfo?.progress !== undefined ? { missionProgress: missionInfo.progress } : {}),
         updatedAt: meta.updatedAt,
       })
     }
@@ -267,19 +263,9 @@ export class HostTaskBridge {
       }
     }
 
-    const filteredConfirmations =
-      effectiveFilter !== undefined
-        ? allConfirmations.filter(
-            c => normalizeProjectPath(c.taskRef.projectPath) === effectiveFilter,
-          )
-        : allConfirmations
-
+    const filteredConfirmations = effectiveFilter !== undefined ? allConfirmations.filter(c => normalizeProjectPath(c.taskRef.projectPath) === effectiveFilter) : allConfirmations
     const pendingProposalsCount = (effectiveFilter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).length
-
-    const enabledCronsCount =
-      effectiveFilter !== undefined
-        ? this.deps.countEnabledCrons({ kind: 'project', projectPath: effectiveFilter })
-        : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
+    const enabledCronsCount = effectiveFilter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: effectiveFilter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
 
     let projectOverviews: HostAgentProjectOverview[] | undefined
     if (scope.kind === 'device' && effectiveFilter === undefined) {
@@ -501,12 +487,19 @@ export class HostTaskBridge {
     return this.createTask(taskInput)
   }
 
-  async sendToTask(input: { chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'; taskIntent?: TaskIntent; notifyOn?: TaskNotifyPolicy }): Promise<{ ok: boolean }> {
+  async sendToTask(input: {
+    chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'
+    taskIntent?: TaskIntent; notifyOn?: TaskNotifyPolicy; authorizeMissionStart?: boolean; origin?: 'user' | 'event'; issuedByBotId?: string
+  }): Promise<{ ok: boolean }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
     if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
+    }
+    if (input.authorizeMissionStart === true) {
+      if (input.origin !== 'user') throw new Error('权限拒绝：authorizeMissionStart 仅允许在 user Turn 签发')
+      await issueMissionStartAuthToken({ brokerRoot: this.deps.brokerRoot, planChatId: input.chatId, now: this.now, ...(input.issuedByBotId !== undefined ? { issuedByBotId: input.issuedByBotId } : {}) })
     }
     if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, input.chatId, input.notifyOn)
     if (input.taskIntent !== undefined && meta.kind === 'task') {

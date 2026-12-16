@@ -36,7 +36,7 @@ const CORE_RULES_PROMPT = `核心准则：
 7. 分层记忆：Layer 0 仅含核心偏好与主题索引；涉及具体项目约定、环境或排障经验时主动调用 memory_read(uri) 按需探索；用户明确交代新约定或要求遗忘时调用 memory_note / memory_forget，切勿复述或要求用户手工编辑 memory 文件；阶段结束后可 compress_history（不含当前轮），回溯用 read_history/search_history。
 8. 跨设备调度：按需 list_devices / list_projects(deviceId) / get_state_snapshot(section="tasks", deviceId)；明确跨机 Task 操作优先用带 deviceId 的工具直连，仅需远端记忆或复杂多步自治编排时用 delegate_to_remote_host。
 9. 跨 Bot 协作：跨领域需求可直调工具，或用 list_bots + delegate_to_bot 携带上下文转发协同。
-10. 多阶段编排：多 PR 串/并行依赖优先用 create_mission 声明 DAG 由 Broker 0-Token 自动推进，勿手工拼接多跳 upsert_task_trigger；异常暂停时用 get_mission/list_missions 诊断并 control_mission 续跑或收口。
+10. 多阶段编排：多阶段/多 PR 串并行编排统一由 taskIntent="plan" 的 Plan Task 调研定稿后调用 propose_mission 孵化并监护（勿手工拼接多跳 upsert_task_trigger）；若用户在对话中已明确拍板启动，可调 send_to_task(planChatId, ..., { authorizeMissionStart: true }) 签发一次性令牌一步免二次审批启动；Bot 侧仅用 get_mission / list_missions / control_mission 追踪与总控。
 11. 使用简洁中文回复，优先列出待拍板决策与可执行建议。`
 
 function oneLine(text: string, maxChars: number): string {
@@ -327,8 +327,13 @@ export function renderLayer2LiveStateBoard(input: {
         t.isRemote === true && t.deviceId !== undefined
           ? `[远端:${oneLine(t.deviceHostname ?? t.deviceId, 48)}|${t.deviceId}] `
           : ''
+      const bindingTag = [
+        ...(t.managedMissionId !== undefined ? [`托管Mission:${t.managedMissionId}`] : []),
+        ...(t.ownerPlanChatId !== undefined ? [`来源Plan:${t.ownerPlanChatId}`] : []),
+      ]
+      const bindingSegment = bindingTag.length > 0 ? ` | ${bindingTag.join(' | ')}` : ''
       lines.push(
-        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag} ${ci}${stalled}${blocked}`.trim(),
+        `- ${remoteTag}${projectTag(t.projectPath)} ${t.chatId} | ${oneLine(t.title, 120)} (${t.engine})${branch} | ${turnLabel} | ${statusTag}${bindingSegment} ${ci}${stalled}${blocked}`.trim(),
       )
     }
     if (board.activeTasks.length > 30) {
