@@ -192,9 +192,12 @@ export async function dispatchMeshRequest(
 }
 
 function assertTrustedCaller(ctx: MeshRpcContext, actionLabel: string): void {
+  const caller = ctx.peerDeviceId ?? ''
+  if (ctx.isRemote !== false && ctx.peerRole === 'untrusted') {
+    throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 非管理角色，无权${actionLabel}`)
+  }
   const ws = ctx.workspace
   if (ws === null || ws === undefined) return
-  const caller = ctx.peerDeviceId ?? ''
   if (!ws.isTrustedRole(caller)) {
     throw new BrokerRequestError('UNAUTHORIZED', `设备 ${caller} 非管理角色，无权${actionLabel}`)
   }

@@ -9,6 +9,7 @@ import { assertPeerRequestAuthorized } from '../mesh/peerAuthz.js'
 import { UpdateInProgressError, UpdateInvalidError } from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { dispatchMeshRequest, isMeshRpcOp, type MeshRpcContext } from './meshHandlers.js'
+import { dispatchBrokerRequest, type BrokerDispatchContext } from './router.js'
 
 const TRUSTED_DEVICES = new Set(['dev-root', 'dev-trusted'])
 
@@ -316,5 +317,56 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
       } as unknown as MeshRpcContext['updater'],
     })
     await expect(dispatchMeshRequest(updateFrame, ctxInvalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+  })
+
+  it('fails closed on untrusted remote admin op even when workspace runtime is absent', async () => {
+    const ctx = createMeshContext({
+      workspace: null,
+      peerDeviceId: 'dev-untrusted',
+      peerRole: 'untrusted',
+      isRemote: true,
+    })
+    await expect(
+      dispatchMeshRequest(
+        { t: 'req', id: 'fc1', op: 'node.webConfig.set', body: { enabled: false } } as BrokerRequestFrame,
+        ctx,
+      ),
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+  })
+
+  it.each([
+    { role: 'root' as const, deviceId: 'dev-root', allowed: true },
+    { role: 'trusted' as const, deviceId: 'dev-trusted', allowed: true },
+    { role: 'untrusted' as const, deviceId: 'dev-untrusted', allowed: false },
+  ])('enforces role boundary on router broker.update for $role ($deviceId) -> allowed=$allowed', async ({ role, deviceId, allowed }) => {
+    const frame = {
+      t: 'req',
+      id: 'bu-1',
+      op: 'broker.update',
+      body: { updateId: 'upd-1', version: '2.0.0' },
+    } as BrokerRequestFrame
+    const start = vi.fn()
+    const routerCtx = {
+      peer: { deviceId, role, isLocal: false },
+      updater: { start },
+    } as unknown as BrokerDispatchContext
+    const ws = createWorkspaceStub()
+    const peerAuthzCall = () =>
+      assertPeerRequestAuthorized({
+        frame,
+        peerDeviceId: deviceId,
+        selfDeviceId: 'dev-self',
+        workspace: ws,
+      })
+
+    if (allowed) {
+      expect(peerAuthzCall).not.toThrow()
+      await expect(dispatchBrokerRequest(frame, routerCtx)).resolves.toEqual({})
+      expect(start).toHaveBeenCalledWith({ updateId: 'upd-1', version: '2.0.0' })
+    } else {
+      expect(peerAuthzCall).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
+      await expect(dispatchBrokerRequest(frame, routerCtx)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      expect(start).not.toHaveBeenCalled()
+    }
   })
 })
