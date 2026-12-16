@@ -575,16 +575,16 @@ export async function collectTaskChangedFiles(
   }
 }
 
-/** 读取 L2 Orchestrator Task 的轻量 Mission 进度摘要。 */
+/** 读取 L2 Orchestrator Task 的轻量 Mission 进度摘要与来源 Plan Task 绑定 ID。 */
 export async function readTaskMissionProgress(
   brokerRoot: string,
   meta: ChatMeta,
-): Promise<MissionProgress | undefined> {
+): Promise<{ progress: MissionProgress; ownerPlanChatId?: string } | undefined> {
   if (meta.taskKind !== 'orchestrator') return undefined
   const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
   if (ledger === null) return undefined
   const active = (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
-  return buildMissionProgress(ledger, active)
+  return { progress: buildMissionProgress(ledger, active), ...(ledger.ownerPlanChatId !== undefined ? { ownerPlanChatId: ledger.ownerPlanChatId } : {}) }
 }
 
 function isPipelineTaskMeta(meta: ChatMeta): boolean {
@@ -594,14 +594,7 @@ function isPipelineTaskMeta(meta: ChatMeta): boolean {
   return originKind === 'flow' || originKind === 'cron'
 }
 
-/**
- * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
- * - `taskKind === 'orchestrator'`：仅放行 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
- * - `recyclePolicy === 'manual'` 或 `force=true`：一律拦截；
- * - `explore` / `plan`：仅放行显式配置自动回收策略（`on_stage_done` / `on_idle_grace`）或自动化流水线来源（Cron / Flow / Mission Stage）的任务；交互型 `explore` / `plan` 严格拦截；
- * - 非强制（`force=false`）且 `taskIntent === 'ops'` 或非交互只读任务（`workspace.readonly === true`）：放行自动安全归档；
- * - 普通 `[主目录]` / `[副本]` 写任务（如 `execute`）与未完成 Mission 仍严格拦截，交由用户显式确认归档。
- */
+/** 评估 `origin='event'` 对非 Worktree Task 的归档门禁。 */
 export async function evaluateEventArchiveNonWorktreeGate(
   brokerRoot: string,
   meta: ChatMeta,
@@ -609,42 +602,20 @@ export async function evaluateEventArchiveNonWorktreeGate(
 ): Promise<{ allowed: boolean; reason?: string }> {
   if (meta.taskKind === 'orchestrator') {
     const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
-    if (ledger !== null && ledger.phase === 'completed') {
-      return { allowed: true }
-    }
-    return {
-      allowed: false,
-      reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
-    }
+    if (ledger !== null && ledger.phase === 'completed') return { allowed: true }
+    return { allowed: false, reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档' }
   }
   if (force) {
-    return {
-      allowed: false,
-      reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档',
-    }
+    return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档' }
   }
   if (meta.recyclePolicy === 'manual') {
-    return {
-      allowed: false,
-      reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档',
-    }
+    return { allowed: false, reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档' }
   }
   if (meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
-    const allowedAutoPolicy =
-      meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
-    if (allowedAutoPolicy || isPipelineTaskMeta(meta)) {
-      return { allowed: true }
-    }
-    return {
-      allowed: false,
-      reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行',
-    }
+    const allowedAutoPolicy = meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
+    if (allowedAutoPolicy || isPipelineTaskMeta(meta)) return { allowed: true }
+    return { allowed: false, reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行' }
   }
-  if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) {
-    return { allowed: true }
-  }
-  return {
-    allowed: false,
-    reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
-  }
+  if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) return { allowed: true }
+  return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档' }
 }

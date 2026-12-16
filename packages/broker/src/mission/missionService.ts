@@ -60,6 +60,8 @@ export interface CreateMissionInput {
   ownerPlanChatId?: string
   scopeProjects?: readonly string[]
   autoStart?: boolean
+  /** 仅限 Broker 内部消费一次性用户授权令牌后置 true，严禁暴露给外部 RPC Schema。 */
+  authorizedByUserToken?: boolean
   /** 是否来自人工显式操作；false 时禁止从带外部 Taint 的 Plan Task 创建 Mission。 */
   humanConfirmed?: boolean
   /** 是否来自后台事件轮次；true 时禁止从带外部 Taint 的 Plan Task 创建 Mission。 */
@@ -104,6 +106,11 @@ export class MissionService {
 
   constructor(private readonly deps: MissionServiceDeps) {
     this.now = deps.now ?? (() => new Date())
+  }
+
+  /** 暴露注入时钟供 Plan MCP 消费授权令牌复用。 */
+  currentTime(): Date {
+    return this.now()
   }
 
   async createMission(input: CreateMissionInput): Promise<CreateMissionResult> {
@@ -234,8 +241,11 @@ export class MissionService {
         })
       }
 
-      // Plan Task 提议的 Mission 强制 Draft-First（phase: 'planning'），绝不直接启动 Stage。
-      const shouldAutoStart = ownerPlanChatId === undefined && input.autoStart !== false
+      // Plan Task 提议的 Mission 默认严格 Draft-First（phase: 'planning'）；仅当消费到有效用户一次性授权令牌时允许原子启动。
+      const shouldAutoStart =
+        ownerPlanChatId === undefined
+          ? input.autoStart !== false
+          : input.authorizedByUserToken === true && input.autoStart === true
       let finalLedger = initialLedger
       if (shouldAutoStart) {
         finalLedger = await this.deps.runner.startMission(created.chatId)
@@ -464,6 +474,12 @@ export class MissionService {
   ): void {
     const managed = this.deps.listManagedProjects?.() ?? []
     for (const stage of stages) {
+      if (stage.deviceId !== undefined && stage.deviceId !== selfDeviceId) {
+        throw new BrokerRequestError(
+          'BAD_REQUEST',
+          '当前 Mission 暂仅支持本机托管项目阶段，不支持跨设备 stage.deviceId',
+        )
+      }
       const targetDev = stage.deviceId ?? selfDeviceId
       if (ownerBotId !== undefined && this.deps.assertBotTargetAllowed !== undefined) {
         this.deps.assertBotTargetAllowed(ownerBotId, targetDev, stage.projectPath)

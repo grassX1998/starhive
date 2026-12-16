@@ -286,7 +286,7 @@ export function composeAgyInstructions(
       )
     } else if (taskIntent === 'plan') {
       parts.push(
-        `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR，等待热切为 execute 后再交付）。`,
+        `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR；方案定稿后单阶段可调用 request_workspace_promotion 申请隔离工作区晋升，多阶段可调用 propose_mission 提议 Mission 并使用 get_managed_mission / update_mission_stages / control_mission 持续监护）。`,
       )
     } else if (wsMode !== 'worktree' || deliveryMode === 'none') {
       const modeLabel = wsMode === 'copy' ? '受控副本隔离 Task' : '非 Git 主目录 Task'

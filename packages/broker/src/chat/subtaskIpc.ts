@@ -188,7 +188,7 @@ export function createSubtaskIpcServer(options: {
     if (isPlanMissionIpcTool(req.tool)) {
       const missionSvc = options.getMissionService?.() ?? null
       if (missionSvc === null) throw new ChatOpError('INTERNAL', '当前节点未启用 Mission 编排服务')
-      return handlePlanMissionTool(req.tool, missionSvc, parentChatId, parentMeta, args)
+      return handlePlanMissionTool(options.root, req.tool, missionSvc, parentChatId, parentMeta, args)
     }
 
     if (req.tool === 'request_workspace_promotion') {

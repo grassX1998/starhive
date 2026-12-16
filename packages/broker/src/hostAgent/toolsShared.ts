@@ -48,13 +48,11 @@ import type {
 } from '@starhive/protocol'
 import type { TaskNotifyPolicy } from '../chat/storage/paths.js'
 import type { BotFlowToolName } from '../flow/botFlowTools.js'
-import type { CreateMissionInput, CreateMissionResult } from '../mission/missionService.js'
 import type { TaskDetailTextOptions } from '../shared/textSlice.js'
 
 export type { TaskDetailTextOptions }
 
 export interface HostMissionToolsBridge {
-  createMission(input: CreateMissionInput): Promise<CreateMissionResult>
   getMission(chatId: string): Promise<MissionGetResponse | null>
   listMissions(filter?: MissionListBody): Promise<MissionListResponse>
   controlMission(input: MissionControlBody): Promise<MissionControlResponse>
@@ -178,6 +176,8 @@ export interface HostToolsBackend {
     delivery?: 'queue' | 'steer' | 'interrupt'
     taskIntent?: TaskIntent
     notifyOn?: TaskNotifyPolicy
+    authorizeMissionStart?: boolean
+    origin?: 'user' | 'event'
   }): Promise<{ ok: boolean }>
   stopTask(chatId: string, scope: HostAgentScope, deviceId?: string): Promise<{ ok: boolean }>
   archiveTask(

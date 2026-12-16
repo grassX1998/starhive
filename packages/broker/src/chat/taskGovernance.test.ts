@@ -250,7 +250,7 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
     await expect(
-      handleProposeMission(missionService, meta.chatId, meta, {
+      handleProposeMission(root, missionService, meta.chatId, meta, {
         goal: 'Fix issue 42',
         stages: [{ id: 's1', title: 'Stage 1', projectPath: projectDir, prompt: 'fix issue 42' }],
       }),

@@ -52,7 +52,8 @@ function buildIntentTransitionText(args: {
   } else if (nextIntent === 'plan') {
     notice =
       `[Starhive 任务意图热切换：${previousIntent} → plan] 任务已切换为方案设计阶段，` +
-      `当前不启用 PR 或本地合并交付（允许编写计划文档，禁止直接创建 PR）。`
+      `当前不启用 PR 或本地合并交付（允许编写计划文档，禁止直接创建 PR）。` +
+      `方案定稿后可按规模推进落地与监护：单阶段可调用 request_workspace_promotion 申请隔离工作区晋升，多阶段可调用 propose_mission 提议 Mission 并使用 get_managed_mission / update_mission_stages / control_mission 持续监护。`
   } else if (nextIntent === 'ops') {
     notice =
       `[Starhive 任务意图热切换：${previousIntent} → ops] 任务已切换为设备运维阶段，` +
