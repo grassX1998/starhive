@@ -52,6 +52,7 @@ import { join } from 'node:path'
 import {
   assertPeerRequestAuthorized,
   createBotProjectFilter,
+  createLocalChatMetaResolver,
   createLocalChatProjectPathResolver,
 } from './peerAuthz.js'
 import type { LocalProjectsStore } from './localProjects.js'
@@ -221,7 +222,10 @@ export class PeerSession {
       selfDeviceId: this.runtime.deps.deviceId,
       workspace: ws,
       ...(brokerRoot !== null
-        ? { resolveChatProjectPath: createLocalChatProjectPathResolver(brokerRoot) }
+        ? {
+            resolveChatProjectPath: createLocalChatProjectPathResolver(brokerRoot),
+            resolveChatMeta: createLocalChatMetaResolver(brokerRoot),
+          }
         : {}),
     })
     const isProjectAllowed =

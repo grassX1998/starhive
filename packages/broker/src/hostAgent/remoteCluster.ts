@@ -61,6 +61,7 @@ export interface HostRemoteClusterDeps {
   getSelfSummary?: () => DeviceSummary | undefined
   getSelfRole?: () => PeerEffectiveRole
   getPeerRole?: (deviceId: string) => PeerEffectiveRole
+  getCallerBotId?: () => string | undefined
   listLocalManagedProjects: () => string[]
   getLocalDeviceBoard: () => Promise<HostAgentStateBoard>
   getPeerPool: () => HostRemotePeerPool | null
@@ -453,38 +454,28 @@ export class HostRemoteCluster {
 
   async getRemoteBoard(
     deviceId: string,
-    opts?: { projectPath?: string; chatIds?: string[]; timeoutMs?: number; connectIfOffline?: boolean },
+    opts?: { projectPath?: string; chatIds?: string[]; callerBotId?: string; timeoutMs?: number; connectIfOffline?: boolean },
   ): Promise<HostAgentRemoteBoardResponse> {
-    const pool = await this.requirePeer(deviceId, {
-      requireRemoteHost: true,
-      ...(opts?.connectIfOffline !== undefined ? { connectIfOffline: opts.connectIfOffline } : {}),
-    })
+    const pool = await this.requirePeer(deviceId, { requireRemoteHost: true, ...(opts?.connectIfOffline !== undefined ? { connectIfOffline: opts.connectIfOffline } : {}) })
     const timeoutMs = opts?.timeoutMs ?? READ_RPC_TIMEOUT_MS
-    return withRpcTimeout(
-      pool.request(
-        deviceId,
-        'hostAgent.remote.board',
-        {
-          ...(opts?.projectPath !== undefined
-            ? { projectPath: normalizeCrossPlatformPath(opts.projectPath) }
-            : {}),
-          ...(opts?.chatIds !== undefined ? { chatIds: opts.chatIds } : {}),
-        },
-        timeoutMs,
-      ),
-      timeoutMs,
-      `hostAgent.remote.board(${deviceId})`,
-    )
+    const callerBotId = (opts?.callerBotId ?? this.deps.getCallerBotId?.())?.trim()
+    const body = {
+      ...(opts?.projectPath !== undefined ? { projectPath: normalizeCrossPlatformPath(opts.projectPath) } : {}),
+      ...(opts?.chatIds !== undefined ? { chatIds: opts.chatIds } : {}),
+      ...(callerBotId ? { callerBotId } : {}),
+    }
+    return withRpcTimeout(pool.request(deviceId, 'hostAgent.remote.board', body, timeoutMs), timeoutMs, `hostAgent.remote.board(${deviceId})`)
   }
 
   async getRemoteTaskDetail(
     deviceId: string,
     chatId: string,
-    options?: TaskDetailTextOptions,
+    options?: TaskDetailTextOptions & { callerBotId?: string },
   ): Promise<Record<string, unknown>> {
     const pool = await this.requirePeer(deviceId, { requireRemoteHost: true })
     const sliceOpts = normalizeTaskDetailTextOptions(options)
-    const res = await pool.request(deviceId, 'hostAgent.remote.taskDetail', { chatId, ...sliceOpts }, READ_RPC_TIMEOUT_MS)
+    const callerBotId = (options?.callerBotId ?? this.deps.getCallerBotId?.())?.trim()
+    const res = await pool.request(deviceId, 'hostAgent.remote.taskDetail', { chatId, ...sliceOpts, ...(callerBotId ? { callerBotId } : {}) }, READ_RPC_TIMEOUT_MS)
     return { ...res.detail, deviceId, deviceHostname: this.resolveHostname(deviceId), isRemote: true }
   }
 

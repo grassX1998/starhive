@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
 import {
+  delegationTaskGrantSchema,
   flowStagingDraftSchema,
   flowTrustTierSchema,
   taskFindingMetaSchema,
@@ -14,6 +15,7 @@ import {
   type ChatStreamEvent,
   type ChatTaskWorkspace,
   type ChatWorktree,
+  type DelegationTaskGrant,
   type FlowStagingDraft,
   type FlowTrustTier,
   type LinkedSubtaskRef,
@@ -106,6 +108,8 @@ export interface ChatMeta {
   subtasks?: LinkedSubtaskRef[]
   /** hostAgent.remote.v1：跨设备总控归属元信息（Owner Binding，基于 mTLS peerDeviceId 写入）。 */
   orchestrator?: TaskOrchestratorRef
+  /** 任务级跨 Bot 委托只读授权（严格由执行方 Broker 在委托 Turn 中基于 mTLS 身份确定性写入）。 */
+  delegationGrant?: DelegationTaskGrant
   /** hostAgent.remote.v1：远端创建幂等键（防重入创建重复 Worktree）。 */
   remoteIdempotencyKey?: string
   resumeId?: string
@@ -316,12 +320,26 @@ export function parseTaskGovernanceMetaFields(
   record: Record<string, unknown>,
 ): Pick<
   ChatMeta,
-  'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts' | 'pendingMissionStartAuth'
+  | 'delegationGrant'
+  | 'findingMeta'
+  | 'trustTier'
+  | 'taintSources'
+  | 'stagingDrafts'
+  | 'pendingMissionStartAuth'
 > {
   const out: Pick<
     ChatMeta,
-    'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts' | 'pendingMissionStartAuth'
+    | 'delegationGrant'
+    | 'findingMeta'
+    | 'trustTier'
+    | 'taintSources'
+    | 'stagingDrafts'
+    | 'pendingMissionStartAuth'
   > = {}
+  if (record.delegationGrant !== undefined) {
+    const parsed = delegationTaskGrantSchema.safeParse(record.delegationGrant)
+    if (parsed.success) out.delegationGrant = parsed.data
+  }
   if (record.findingMeta !== undefined) {
     const parsed = taskFindingMetaSchema.safeParse(record.findingMeta)
     if (parsed.success) out.findingMeta = parsed.data

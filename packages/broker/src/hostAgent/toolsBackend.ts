@@ -268,7 +268,12 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         deps.onTaskCreated?.({ chatId: res.chatId, projectPath: res.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: input.deviceId, deviceHostname })
         return out
       }
-      const localRes = await deps.taskBridge.createTask({ ...input, ...(deps.delegationContext ? { delegation: deps.delegationContext } : {}) })
+      const safeInput = { ...input }
+      delete (safeInput as { delegation?: unknown }).delegation
+      const localRes = await deps.taskBridge.createTask({
+        ...safeInput,
+        ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),
+      })
       deps.onTaskCreated?.({ chatId: localRes.chatId, projectPath: localRes.projectPath, title: input.title, ...(input.engine ? { engine: input.engine } : {}), deviceId: selfDeviceId })
       return localRes
     },
