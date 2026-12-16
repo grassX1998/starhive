@@ -40,6 +40,7 @@ import { createAutopilotClientMessageId, createDeliveryAutopilot, isChatDiskStat
 import { createBrokerMissionRunner, createBrokerMissionService, type MissionRunner, type MissionService } from '../mission/index.js'
 import { createTaskBridgeServer, type TaskBridgeServer } from '../scm/taskBridge.js'
 import { createTaskMonitor, type TaskMonitor } from '../scm/taskMonitor.js'
+import { captureChatSessionDigest } from '../telemetry/sessionDigest.js'
 import { createBrokerSudoBundle, type BrokerSudoBundle } from '../sudo/wireBroker.js'
 import { createTerminalManager, type TerminalManager } from '../terminal.js'
 import { createTmuxManager, type TmuxManager } from '../tmux.js'
@@ -550,8 +551,8 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           resolveTaskRuntimePatch: createTaskRuntimePatchResolver({ scm, taskBridge, sudoBridge: sudo?.sudoBridge ?? null, readProjectMemoryIndex: projectPath => hostAgentRef?.memoryStore.readIndex({ kind: 'project', projectPath }) }),
           onChatInterrupt: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId, '用户中断对话，自动取消自唤醒'); return deliveryAutopilot?.onUserInterrupt(chatId) },
           onUserChatSend: chatId => { const t = getSubtaskTriggers(); if (t !== null) cleanupSelfWakeupsOnUserActivity(t, chatId) },
-          onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId) },
-          onChatArchived: chatId => { if (botManagerRef !== null) void botManagerRef.onTaskArchived(chatId).catch(() => undefined); else hostAgentRef?.onTaskArchived(chatId); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined) },
+          onChatClosed: chatId => { taskBridge?.revokeForChat(chatId); subtaskIpcRef?.revokeToken(chatId); sudo?.sudoBridge.revokeForChat(chatId); const t = getSubtaskTriggers(); if (t !== null) cleanupChatTriggersOnClose(t, chatId); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId) } catch { /* best-effort */ } }) },
+          onChatArchived: chatId => { if (botManagerRef !== null) void botManagerRef.onTaskArchived(chatId).catch(() => undefined); else hostAgentRef?.onTaskArchived(chatId); void missionRunnerRef?.onTaskArchived(chatId).catch(() => undefined); queueMicrotask(() => { try { captureChatSessionDigest(root, chatId) } catch { /* best-effort */ } }) },
           onTaskRecyclePolicyChanged: (chatId, policy) => { if (botManagerRef !== null) void botManagerRef.onTaskRecyclePolicyChanged(chatId, policy).catch(() => undefined); else hostAgentRef?.onTaskRecyclePolicyChanged(chatId, policy) },
           onTaskWorkspacePromoted: chatId => { taskMonitorRef?.triggerForChat(chatId) },
           getTaskAutoRecycleAt: chatId => botManagerRef?.getTaskAutoRecycleAt(chatId) ?? hostAgentRef?.getTaskAutoRecycleAt(chatId),

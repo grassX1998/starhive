@@ -90,6 +90,11 @@ export interface ScenarioFlowEngineDeps {
     flow: ScenarioFlow
     run: ScenarioFlowRunRecord
   }) => void
+  onRunCompleted?: (input: {
+    botId: string
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+  }) => void
   attentionGate?: AttentionGateEvaluator
   now?: () => number
   logger?: Logger

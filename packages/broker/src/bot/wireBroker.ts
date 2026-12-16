@@ -26,6 +26,7 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotManager } from './manager.js'
 import { WorkspaceBotRegistryService } from './registry.js'
@@ -344,6 +345,15 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       } catch {
         // 忽略暂未就绪的 Bot 运行时
       }
+    },
+    onRunCompleted: ({ run }) => {
+      queueMicrotask(() => {
+        try {
+          captureFlowRunDigest(input.root, run)
+        } catch {
+          // best-effort telemetry capture
+        }
+      })
     },
     runRemoteCheck: async (deviceId, payload) => {
       const pool = input.getPeerPool()
