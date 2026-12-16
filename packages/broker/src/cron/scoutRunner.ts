@@ -17,6 +17,7 @@ import type { GitManager } from '../git/runner.js'
 import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
+import { normalizeThreePartFingerprint } from '../telemetry/clusterGate.js'
 import type { GateCheckResult } from './gateRunner.js'
 import {
   buildProposalOutputProtocol,
@@ -74,6 +75,49 @@ export interface RunScoutSubtaskInput {
 
 /** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
 export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
+const SEVERITY_RANK: Record<ProposalSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
+
+/** 按三段式指纹聚重并按严重度/频次排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
+export function selectTopRoiProposals(
+  proposals: readonly ParsedScoutProposal[],
+  maxCount = 3,
+): ParsedScoutProposal[] {
+  const byFp = new Map<string, ParsedScoutProposal>()
+  for (const p of proposals) {
+    const fp = normalizeThreePartFingerprint(p.fingerprint, p.category, p.affectedFiles[0] ?? 'general')
+    const cur = byFp.get(fp)
+    if (cur === undefined) {
+      byFp.set(fp, { ...p, fingerprint: fp })
+    } else {
+      const refs = [...new Set([...(cur.evidenceRefs ?? []), ...(p.evidenceRefs ?? [])])].slice(0, 50)
+      byFp.set(fp, {
+        ...cur,
+        severity: SEVERITY_RANK[p.severity] > SEVERITY_RANK[cur.severity] ? p.severity : cur.severity,
+        occurrenceCount: (cur.occurrenceCount ?? 1) + (p.occurrenceCount ?? 1),
+        affectedFiles: [...new Set([...cur.affectedFiles, ...p.affectedFiles])].slice(0, 100),
+        ...(refs.length > 0 ? { evidenceRefs: refs } : {}),
+      })
+    }
+  }
+  return [...byFp.values()]
+    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1))
+    .slice(0, Math.max(0, Math.floor(maxCount)))
+}
+
+/** 遥测聚类提案准入门禁：拦截机械单会话模板（review:chat:*）与空 affectedFiles 缺陷提案，聚重并限流 Top 3。 */
+export function filterActionableTelemetryProposals(
+  proposals: readonly ParsedScoutProposal[],
+  maxCount = 3,
+): ParsedScoutProposal[] {
+  return selectTopRoiProposals(
+    proposals.filter(
+      p =>
+        !/^review:chat:/i.test(p.fingerprint.trim()) &&
+        (p.applyAction === 'upsert_flow' || p.affectedFiles.length > 0),
+    ),
+    maxCount,
+  )
+}
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
   const entry = CHAT_ENGINE_MODES[engine]

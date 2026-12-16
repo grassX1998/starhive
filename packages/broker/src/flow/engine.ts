@@ -642,6 +642,7 @@ export class ScenarioFlowEngine {
       ...(pausedReason !== undefined ? { pausedReason } : {}),
     })
     this.deps.store.appendRun(botId, record)
+    this.deps.onRunCompleted?.({ botId, flow, run: record })
     if (pausedReason !== undefined) {
       await this.deps.store.toggleFlow(botId, flow.id, false).catch(() => undefined)
     }
