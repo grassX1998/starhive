@@ -379,8 +379,32 @@ export async function handlePlanMissionTool(
   }
 }
 
+function assertEligiblePromotionRequestMeta(meta: ChatMeta, chatId: string): void {
+  if (meta.archived === true || meta.closedAt !== undefined) {
+    throw new ChatOpError('BAD_REQUEST', '已关闭或已归档的 Task 禁止申请工作区晋升')
+  }
+  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') {
+    throw new ChatOpError('BAD_REQUEST', `会话 ${chatId} 不是普通 Task，禁止申请工作区晋升`)
+  }
+  if (meta.taskIntent !== 'plan' && meta.taskIntent !== 'explore') {
+    throw new ChatOpError(
+      'BAD_REQUEST',
+      `当前任务意图为 ${meta.taskIntent ?? 'execute'}，仅 explore 或 plan 意图的顶层 Task 可调用 request_workspace_promotion`,
+    )
+  }
+  if (meta.parentTask !== undefined) {
+    throw new ChatOpError('BAD_REQUEST', '跨项目 Subtask 禁止申请工作区晋升')
+  }
+  if (meta.missionId !== undefined || meta.orchestrator?.parentTaskId !== undefined) {
+    throw new ChatOpError('BAD_REQUEST', 'Mission 阶段子任务禁止申请工作区晋升')
+  }
+  if (meta.cronScout === true) {
+    throw new ChatOpError('BAD_REQUEST', 'Cron Scout 巡检任务禁止申请工作区晋升')
+  }
+}
+
 /**
- * Plan Task 申请晋升工作区：仅向对话流发送 `workspace_promotion_req` 确认卡事件，
+ * Explore / Plan Task 申请晋升工作区：仅向对话流发送 `workspace_promotion_req` 确认卡事件，
  * 绝不未授权创建分支、创建 Worktree 或解除只读状态。
  */
 export async function handleRequestWorkspacePromotion(options: {
@@ -391,7 +415,7 @@ export async function handleRequestWorkspacePromotion(options: {
   emitEvent: (chatId: string, event: ChatWorkspacePromotionRequestEvent) => Promise<number>
 }): Promise<unknown> {
   const { root, parentChatId, parentMeta, args, emitEvent } = options
-  assertEligibleOwnerPlanMeta(parentMeta, parentChatId)
+  assertEligiblePromotionRequestMeta(parentMeta, parentChatId)
   await assertNoActiveManagedMission(root, parentMeta)
 
   const currentMode =
@@ -399,7 +423,7 @@ export async function handleRequestWorkspacePromotion(options: {
   if (currentMode !== 'inplace') {
     throw new ChatOpError(
       'BAD_REQUEST',
-      `当前工作区模式为 ${currentMode}，仅 inplace 态 Plan Task 可申请晋升工作区`,
+      `当前工作区模式为 ${currentMode}，仅 inplace 态 explore / plan Task 可申请晋升工作区`,
     )
   }
 

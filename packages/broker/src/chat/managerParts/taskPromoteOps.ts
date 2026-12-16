@@ -102,6 +102,7 @@ async function buildHandoffPrompt(args: {
   deliveryMode: 'pr' | 'local-merge' | 'none'
   effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none'
   carriedUncommitted: boolean
+  handoffNotes?: string
   lastAssistantText?: string
   userMessage?: string
 }): Promise<string> {
@@ -116,6 +117,7 @@ async function buildHandoffPrompt(args: {
     deliveryMode,
     effectiveDeliveryMode,
     carriedUncommitted,
+    handoffNotes,
     lastAssistantText,
     userMessage,
   } = args
@@ -157,6 +159,11 @@ async function buildHandoffPrompt(args: {
     if (extraPaths.length > 0) {
       lines.push(`- 其他关联计划/Artifact 路径：${extraPaths.join(', ')}`)
     }
+  }
+
+  const trimmedHandoffNotes = handoffNotes?.trim() ?? ''
+  if (trimmedHandoffNotes.length > 0) {
+    lines.push('', '### 已拍板方案与约束', trimmedHandoffNotes)
   }
 
   if (planExcerpt !== null) {
@@ -341,13 +348,13 @@ export async function handleTaskPromoteWorkspaceOp(
     try {
       if (input.targetMode === 'worktree') {
         const baseRef = input.baseRef ?? inspectedDefaultBranch ?? 'HEAD'
-        const fetchRemote = vcsKind === 'git-local' ? false : input.fetchRemote
+        const fetchRemote = vcsKind === 'git-local' ? false : (input.fetchRemote ?? true)
         const copyPatterns = input.copyPatterns ?? projectDefaults?.copyPatterns
         const wt = await ctx.git!.worktreeCreate({
           root: projectPath,
           baseRef,
           ...(input.branch !== undefined ? { branch: input.branch } : {}),
-          ...(fetchRemote !== undefined ? { fetchRemote } : {}),
+          fetchRemote,
           ...(copyPatterns !== undefined ? { copyPatterns } : {}),
         })
         createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
@@ -491,6 +498,7 @@ export async function handleTaskPromoteWorkspaceOp(
       deliveryMode,
       effectiveDeliveryMode,
       carriedUncommitted,
+      ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
       ...(lastAssistantText !== undefined ? { lastAssistantText } : {}),
       ...(input.message !== undefined ? { userMessage: input.message } : {}),
     })

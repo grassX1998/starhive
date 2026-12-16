@@ -598,13 +598,12 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
       return JSON.parse(out.join('')) as { result?: { isError?: boolean; content?: Array<{ text: string }> } }
     }
 
-    // 1. explore 实时状态下，Broker 明确拒绝 propose_mission 与 request_workspace_promotion
+    // 1. explore 实时状态下，Broker 明确拒绝 propose_mission，同时允许 request_workspace_promotion
     const deniedPropose = await callMcp('propose_mission', { goal: 'g', stages: [makeStage('s1')] })
     expect(deniedPropose.result?.isError).toBe(true)
     expect(deniedPropose.result?.content?.[0]?.text).toContain('explore')
-    const deniedPromo = await callMcp('request_workspace_promotion', { reason: 'promote' })
-    expect(deniedPromo.result?.isError).toBe(true)
-    expect(deniedPromo.result?.content?.[0]?.text).toContain('explore')
+    const allowedExplorePromo = await callMcp('request_workspace_promotion', { reason: 'explore 调研后直接晋升' })
+    expect(allowedExplorePromo.result?.isError).toBeUndefined()
 
     // 2. 通过 task.setIntent 热切换为 plan（校验过渡提示包含落地工具指引）
     const sentPrompts: string[] = []

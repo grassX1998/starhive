@@ -306,6 +306,8 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             text: input.text,
             ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
             ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
+            ...(input.notifyOn !== undefined ? { notifyOn: input.notifyOn } : {}),
+            ...(input.origin !== undefined ? { origin: input.origin } : {}),
           })
         : await deps.taskBridge.sendToTask({
             ...input,
@@ -317,6 +319,36 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
           ['review_result', 'pr_merge'],
           deps.now().toISOString(),
         )
+        deps.onTaskSent?.(input.chatId)
+      }
+      return res
+    },
+    promoteTaskWorkspace: async input => {
+      const carry = input.carryUncommitted === 'drop' ? 'none' : input.carryUncommitted
+      let res
+      if (isRemoteDevice(input.deviceId)) {
+        const tracked = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId)
+        assertBotTargetAllowed(input.deviceId, tracked?.projectPath)
+        res = await deps.remote!.cluster.promoteRemoteTask(input.deviceId, {
+          chatId: input.chatId,
+          ...(input.targetMode !== undefined ? { targetMode: input.targetMode } : {}),
+          ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+          ...(input.branch !== undefined ? { branch: input.branch } : {}),
+          ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
+          ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+          ...(carry !== undefined ? { carryUncommitted: carry } : {}),
+          ...(input.handoffNotes !== undefined ? { handoffNotes: input.handoffNotes } : {}),
+          ...(input.message !== undefined ? { message: input.message } : {}),
+          ...(input.origin !== undefined ? { origin: input.origin } : {}),
+          ...(deps.botContext !== undefined ? { callerBotId: deps.botContext.id } : {}),
+        })
+      } else {
+        const ref = await deps.taskBridge.resolveTaskRef(input.chatId)
+        assertBotTargetAllowed(selfDeviceId, ref?.projectPath)
+        res = await deps.taskBridge.promoteTaskWorkspace(input)
+      }
+      if (res.promoted) {
+        deps.confirmations.resolveIfCategory(input.chatId, ['plan_approval', 'review_result'], deps.now().toISOString())
         deps.onTaskSent?.(input.chatId)
       }
       return res
