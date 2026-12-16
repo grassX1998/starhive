@@ -7,8 +7,9 @@ import type { SudoBridgeServer } from '../sudo/bridge.js'
 
 /**
  * 为 Agent 会话解析精准的运行时环境变量与受限桥接 CLI PATH：
- * - 非只读、非跨项目 Subtask 会话（含普通 session 与 task）：注入 `starhive-sudo` 受限桥接 CLI 与会话 Token；
- *   跨项目 Subtask（`meta.parentTask !== undefined`）或只读工作区（`meta.workspace?.readonly === true`）跳过签发；
+ * - 非只读、非跨项目 Subtask、非只读 Cron Scout 会话（含普通 session 与 task）：注入 `starhive-sudo` 受限桥接 CLI 与会话 Token；
+ *   跨项目 Subtask（`meta.parentTask !== undefined`）、只读工作区（`meta.workspace?.readonly === true`）或只读 Cron Scout 跳过签发；
+ * - 只读 Cron Scout（`meta.cronScout === true && meta.cronActionMode !== 'task'`）：跳过 `STARHIVE_TASK_MODE` 与 `starhive-task` 交付桥接注入，避免向提案/汇报巡检注入 PR 交付提示词；
  * - `git-remote`（且绑定 SCM）：`STARHIVE_TASK_DELIVERY_MODE=pr`、`STARHIVE_TASK_SCM_BOUND=1`，按项目策略开启 `STARHIVE_TASK_DELIVERY_PROMPT=1`；
  * - `git-remote`（已配置远端但未绑定 SCM 账号）：`STARHIVE_TASK_DELIVERY_MODE=pr`、`STARHIVE_TASK_SCM_BOUND=0`、`STARHIVE_TASK_DELIVERY_PROMPT=0`，不误导为纯本地无远端；
  * - `git-local`（无远端）：`STARHIVE_TASK_DELIVERY_MODE=local-merge`，关闭 PR 弹窗并仍提供 `starhive-task status`；
@@ -20,6 +21,8 @@ export function createTaskRuntimePatchResolver(deps: {
   sudoBridge?: SudoBridgeServer | null
 }): (meta: ChatMeta) => Promise<{ env: Record<string, string>; extraPathDirs?: string[] } | null> {
   return async meta => {
+    const isReadonlyCronScout = meta.cronScout === true && meta.cronActionMode !== 'task'
+    if (isReadonlyCronScout) return null
     const isRestrictedSudoSession =
       meta.parentTask !== undefined || meta.workspace?.readonly === true
     const sudoCtx =

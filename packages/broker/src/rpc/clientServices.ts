@@ -486,14 +486,18 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             if (meta.cronScout === true) {
               return { env: { STARHIVE_CRON_SCOUT: '1' } }
             }
+            if (meta.parentTask !== undefined) {
+              return {
+                env: {
+                  STARHIVE_SUBTASK_PARENT: `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`,
+                },
+              }
+            }
             if (subtaskIpcRef === null) return null
             const token = subtaskIpcRef.issueToken(chatId)
             const env: Record<string, string> = {
               STARHIVE_TASK_IPC: subtaskIpcRef.socketPath,
               STARHIVE_TASK_TOKEN: token,
-            }
-            if (meta.parentTask !== undefined) {
-              env.STARHIVE_SUBTASK_PARENT = `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`
             }
             return {
               env,

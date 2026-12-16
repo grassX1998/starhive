@@ -10,19 +10,31 @@ export function enrichRuntimeWithSubtaskIpc(
   subtaskRuntimeFor: ChatManagerOptions['subtaskRuntimeFor'],
 ): EngineRuntime {
   const extra = subtaskRuntimeFor?.(meta.chatId, meta) ?? null
+  const parentTask = meta.parentTask
+  const isSubtask = parentTask !== undefined
+  const isCronScout = meta.cronScout === true
+  const contextEnv: Record<string, string> = {
+    ...(isCronScout ? { STARHIVE_CRON_SCOUT: '1' } : {}),
+    ...(parentTask !== undefined
+      ? {
+          STARHIVE_SUBTASK_PARENT: `${parentTask.parent.projectPath}:${parentTask.parent.chatId}`,
+        }
+      : {}),
+  }
   if (extra === null) {
-    return meta.cronScout === true
-      ? { ...result, env: { ...result.env, STARHIVE_CRON_SCOUT: '1' } }
+    return Object.keys(contextEnv).length > 0
+      ? { ...result, env: { ...result.env, ...contextEnv } }
       : result
   }
+  const allowTaskMcp = !isCronScout && !isSubtask
   return {
     ...result,
     env: {
       ...result.env,
       ...extra.env,
-      ...(meta.cronScout === true ? { STARHIVE_CRON_SCOUT: '1' } : {}),
+      ...contextEnv,
     },
-    ...(extra.acpMcpServer !== undefined && meta.engine === 'agy' && meta.cronScout !== true
+    ...(extra.acpMcpServer !== undefined && meta.engine === 'agy' && allowTaskMcp
       ? {
           mcpServers: [
             ...(result.mcpServers ?? []).filter(item => item.name !== extra.acpMcpServer?.name),
