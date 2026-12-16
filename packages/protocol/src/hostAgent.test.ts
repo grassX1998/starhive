@@ -14,7 +14,6 @@ import {
   hasHostAgentV2,
   hostAgentScopeSchema,
   hostAgentTaskDigestSchema,
-  hostProposalSchema,
   isHostAgentRemoteOp,
   isHostAgentRemoteWriteOp,
   isHostAgentV1OnlyOp,
@@ -78,7 +77,7 @@ describe('hostAgent.v1 protocol', () => {
     expect(invalidScope.success).toBe(false)
   })
 
-  it('validates cronJobUpsertInputSchema and hostProposalSchema', () => {
+  it('validates cronJobUpsertInputSchema', () => {
     const job = cronJobUpsertInputSchema.parse({
       scope: { kind: 'project', projectPath: '/workspace/demo' },
       name: '每日架构与 Bug 巡检',
@@ -92,26 +91,6 @@ describe('hostAgent.v1 protocol', () => {
     })
     expect(job.enabled).toBe(true)
     expect(job.action.mode).toBe('plan')
-
-    const proposal = hostProposalSchema.parse({
-      id: 'prop-1',
-      hostId: 'project:abc123',
-      scope: { kind: 'project', projectPath: '/workspace/demo' },
-      status: 'pending',
-      title: '修复鉴权缓存并发竞态',
-      category: 'bug',
-      severity: 'high',
-      fingerprint: 'bug:auth-cache-race:src/auth.ts',
-      summary: '高并发刷新时可能双写 token 缓存',
-      context: '在 src/auth.ts L42-L68 中存在先读后写未加锁路径',
-      proposedPlan: '引入 KeyedLock 保护单 key 刷新',
-      affectedFiles: ['src/auth.ts'],
-      verificationPlan: '新增并发刷新单测',
-      suggestedEngine: 'claude',
-      createdAt: '2026-12-02T03:10:00.000Z',
-      updatedAt: '2026-12-02T03:10:00.000Z',
-    })
-    expect(proposal.status).toBe('pending')
   })
 
   it('validates hostAgent.send image attachments, reasoning_delta, and summary previewText', () => {
@@ -202,7 +181,6 @@ describe('hostAgent.v1 protocol', () => {
               modelSelection: {},
               lastSeq: 5,
               pendingDecisionsCount: 1,
-              pendingProposalsCount: 0,
               activeTasksCount: 1,
               enabledCronsCount: 0,
               compression: {
@@ -355,7 +333,6 @@ describe('hostAgent.remote.v1 protocol', () => {
           createdAt: '2026-12-04T06:00:00.000Z',
         },
       ],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       clusterDevices: [
         {
@@ -396,7 +373,6 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
       scope: { kind: 'device' },
       activeTasks: [],
       pendingDecisions: [],
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       projectOverviews: [
         {
@@ -404,7 +380,6 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
           hostId: 'project:/workspace/demo',
           activeTasks: 0,
           blockedDecisions: 0,
-          pendingProposals: 0,
           enabledCrons: 0,
           vcsKind: 'git-local',
           futureProjectFlag: true,
@@ -425,7 +400,6 @@ describe('hostAgent.projectVcs.v1 & forward compatibility', () => {
           modelSelection: {},
           activeTasksCount: 0,
           pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
           enabledCronsCount: 0,
           compression: {
             estimatedTokens: 0,

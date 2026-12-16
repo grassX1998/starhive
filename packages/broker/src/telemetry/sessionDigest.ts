@@ -55,12 +55,8 @@ export const BENIGN_HOST_EXIT_REASONS = new Set([
   'broker_updating',
 ])
 
-/** Host 自省/治理工具集合：其输入输出可能引用历史提案或记忆中的 `[REDACTED]`，跳过计数防自指递归。 */
+/** Host 自省/治理工具集合：其输入输出可能引用历史记忆中的 `[REDACTED]`，跳过计数防自指递归。 */
 export const HOST_INTROSPECTION_TOOLS = new Set([
-  'get_proposal',
-  'list_proposals',
-  'approve_proposal',
-  'reject_proposal',
   'read_history',
   'search_history',
   'get_memory',

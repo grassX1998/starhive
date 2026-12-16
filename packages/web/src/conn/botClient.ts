@@ -13,9 +13,6 @@ import type {
   HostAgentGetResponse,
   HostAgentHistoryResponse,
   HostAgentModelSelection,
-  HostAgentProposalApproveResponse,
-  HostAgentProposalRejectResponse,
-  HostAgentProposalsListResponse,
   HostAgentQueueEditResponse,
   HostAgentReplyContext,
   HostAgentRetryResponse,
@@ -23,7 +20,6 @@ import type {
   HostAgentSubscribeResponse,
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
-  HostProposal,
   ScenarioFlow,
   ScenarioFlowRunRecord,
   ScenarioFlowUpsertInput,
@@ -32,6 +28,13 @@ import type {
   TaskTriggerStatus,
   UiResBody,
 } from '@starhive/protocol'
+
+import type {
+  HostAgentProposalApproveResponse,
+  HostAgentProposalRejectResponse,
+  HostAgentProposalsListResponse,
+  HostProposal,
+} from './legacyProposalTypes'
 
 import type { ConnChannelHost } from './types'
 
@@ -133,19 +136,16 @@ export class BotRpcClient {
   }
 
   listProposals(
-    botId: string,
-    status?: HostProposal['status'],
-    projectPath?: string,
+    _botId: string,
+    _status?: HostProposal['status'],
+    _projectPath?: string,
   ): Promise<HostAgentProposalsListResponse> {
-    return this.rpc<HostAgentProposalsListResponse>(botId, 'proposals.list', {
-      ...(status !== undefined ? { status } : {}),
-      ...(projectPath !== undefined ? { projectPath } : {}),
-    })
+    return Promise.resolve({ proposals: [] })
   }
 
   approveProposal(
-    botId: string,
-    input: {
+    _botId: string,
+    _input: {
       proposalId: string
       userNote?: string
       engine?: HostProposal['suggestedEngine']
@@ -155,14 +155,14 @@ export class BotRpcClient {
       editedDrafts?: StagingDraftEdit[]
     },
   ): Promise<HostAgentProposalApproveResponse> {
-    return this.rpc<HostAgentProposalApproveResponse>(botId, 'proposals.approve', input)
+    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
   }
 
   rejectProposal(
-    botId: string,
-    input: { proposalId: string; reason?: string; dismissPermanently?: boolean },
+    _botId: string,
+    _input: { proposalId: string; reason?: string; dismissPermanently?: boolean },
   ): Promise<HostAgentProposalRejectResponse> {
-    return this.rpc<HostAgentProposalRejectResponse>(botId, 'proposals.reject', input)
+    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
   }
 
   listCrons(botId: string, projectPath?: string): Promise<HostAgentCronListResponse> {

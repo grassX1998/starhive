@@ -18,9 +18,6 @@ import type {
   HostAgentMemoryInspectResponse,
   HostAgentMemoryReadTopicResponse,
   HostAgentModelSelection,
-  HostAgentProposalApproveResponse,
-  HostAgentProposalRejectResponse,
-  HostAgentProposalsListResponse,
   HostAgentQueueEditResponse,
   HostAgentReplyContext,
   HostAgentRetryResponse,
@@ -30,11 +27,17 @@ import type {
   HostAgentTriggersCancelResponse,
   HostAgentTriggersListResponse,
   MemoryScopeTarget,
-  ProposalStatus,
   StagingDraftEdit,
   TaskTriggerCategory,
   TaskTriggerStatus,
 } from '@starhive/protocol'
+
+import type {
+  HostAgentProposalApproveResponse,
+  HostAgentProposalRejectResponse,
+  HostAgentProposalsListResponse,
+  ProposalStatus,
+} from './legacyProposalTypes'
 
 import type { ConnChannelHost } from './types'
 
@@ -160,22 +163,17 @@ export class HostAgentRpcClient {
   }
 
   listProposals(
-    deviceId: string,
-    scope: HostAgentScope,
-    status?: ProposalStatus,
-    projectPath?: string,
+    _deviceId: string,
+    _scope: HostAgentScope,
+    _status?: ProposalStatus,
+    _projectPath?: string,
   ): Promise<HostAgentProposalsListResponse> {
-    return this.host.request('hostAgent.proposals.list', {
-      deviceId,
-      scope,
-      ...(status !== undefined ? { status } : {}),
-      ...(projectPath !== undefined ? { projectPath } : {}),
-    })
+    return Promise.resolve({ proposals: [] })
   }
 
   approveProposal(
-    deviceId: string,
-    input: {
+    _deviceId: string,
+    _input: {
       scope: HostAgentScope
       proposalId: string
       userNote?: string
@@ -186,25 +184,19 @@ export class HostAgentRpcClient {
       editedDrafts?: StagingDraftEdit[]
     },
   ): Promise<HostAgentProposalApproveResponse> {
-    return this.host.request('hostAgent.proposals.approve', { deviceId, ...input })
+    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
   }
 
   rejectProposal(
-    deviceId: string,
-    input: {
+    _deviceId: string,
+    _input: {
       scope: HostAgentScope
       proposalId: string
       reason?: string
       dismissPermanently?: boolean
     },
   ): Promise<HostAgentProposalRejectResponse> {
-    return this.host.request('hostAgent.proposals.reject', {
-      deviceId,
-      scope: input.scope,
-      proposalId: input.proposalId,
-      dismissPermanently: input.dismissPermanently ?? true,
-      ...(input.reason !== undefined ? { reason: input.reason } : {}),
-    })
+    return Promise.reject(new Error('自动化提案已下线，请改用 Plan Task'))
   }
 
   listCrons(deviceId: string, scope?: HostAgentScope): Promise<HostAgentCronListResponse> {

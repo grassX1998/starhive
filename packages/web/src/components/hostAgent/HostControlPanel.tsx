@@ -4,8 +4,8 @@ import type {
   HostAgentReplyContext,
   HostAgentTaskConfirmation,
   HostAgentTaskDigest,
-  HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'

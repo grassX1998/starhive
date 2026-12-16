@@ -2,8 +2,8 @@ import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
   type EngineName,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'

@@ -223,9 +223,6 @@ describe('PR 2: Legacy Cron consolidation & CronScheduler retirement', () => {
       retryLastFailedTurn: vi.fn(),
       compressNow: vi.fn(),
       dismissConfirmation: vi.fn(),
-      listProposals: vi.fn(),
-      approveProposal: vi.fn(),
-      rejectProposal: vi.fn(),
       getCronBridge: () => bridge,
       emitEvent: (_scope: HostAgentScope, event: HostAgentStreamEvent) => {
         emitted.push(event)

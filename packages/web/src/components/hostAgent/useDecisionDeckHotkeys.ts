@@ -3,8 +3,8 @@ import {
   type ChatApprovalDecision,
   type EngineName,
   type HostAgentPendingDecision,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useEffect, type RefObject } from 'react'
 
 import { isEditableOrTerminalTarget } from '../chat/ApprovalBar'

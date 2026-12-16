@@ -8,15 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { BotDefinition, FlowStagingDraft, ScenarioFlow } from '@starhive/protocol'
 
-import { approveDeviceProposal, type ManagerHelperDeps } from '../hostAgent/managerHelpers.js'
-import { HierarchicalMemoryStore } from '../memory/index.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
 import {
-  createGitHubStagingDraftExecutor,
-  readStagingDraftAuditLog,
+  createGitHubTaskStagingDraftExecutor,
+  executeTaskStagingDrafts,
+  readTaskStagingDraftAuditLog,
 } from '../hostAgent/stagingDraftExecutor.js'
-import { HostAgentStore } from '../hostAgent/store.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { createScmManager } from '../scm/manager.js'
 import { ScenarioFlowEngine, type FlowDispatchTaskInput } from './engine.js'
 import { GitHubIssuePoller } from './githubIssuePoller.js'
@@ -340,7 +336,6 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
 
   it('T2 外部注入 Issue：清洗围栏、核验维护者标签、强制降级 readonly_scout 并拦截 auto_if_trusted', async () => {
     const { scm, account, bot, botStateDir, flowStore } = await setupScmAndStore()
-    const proposals = new ProposalStore(tmpDir, join(botStateDir, 'proposals'))
     const dispatched: FlowDispatchTaskInput[] = []
     const autoApproved: string[] = []
 
@@ -608,10 +603,8 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     expect(autoApproveCalls[0]!.deliveryOverride).toEqual({ draft: true, autoMerge: false })
   })
 
-  it('人工批准 Proposal 后由 Broker 确定性执行 Staging Draft 写回并记录审计日志', async () => {
-    const { scm, botStateDir } = await setupScmAndStore()
-    const proposals = new ProposalStore(tmpDir, join(botStateDir, 'proposals'))
-    const store = new HostAgentStore(tmpDir, join(botStateDir, 'agent'))
+  it('人工确认 Plan Task Staging Draft 后由 Broker 确定性执行写回并记录审计日志', async () => {
+    const { scm } = await setupScmAndStore()
     const nowIso = '2026-12-14T12:00:00.000Z'
 
     const drafts: FlowStagingDraft[] = [
@@ -656,77 +649,29 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       },
     ]
 
-    const created = proposals.create(
-      {
-        scope: { kind: 'project', projectPath: '/repo/app' },
-        title: 'Issue #42 分诊与写回',
-        category: 'bug',
-        severity: 'high',
-        fingerprint: 'gh:acme/app:42:writeback',
-        summary: '分诊结论',
-        context: 'Issue #42',
-        proposedPlan: '修复空指针',
-        affectedFiles: ['src/index.ts'],
-        trustTier: 'T2',
-        triggerOrigin: 'external',
-        stagingDrafts: drafts,
-      },
-      nowIso,
-    )!
-    expect(created).not.toBeNull()
-
-    const helperDeps: ManagerHelperDeps = {
-      store,
-      memoryStore: new HierarchicalMemoryStore(tmpDir),
-      proposals,
-      confirmations: {} as ManagerHelperDeps['confirmations'],
-      taskBridge: {
-        dispatchApprovedProposal: vi.fn(async () => ({
-          chatId: 'chat_approved_42',
-          projectPath: '/repo/app',
-        })),
-      } as unknown as ManagerHelperDeps['taskBridge'],
-      ensureMeta: vi.fn() as unknown as ManagerHelperDeps['ensureMeta'],
-      listManagedProjects: () => ['/repo/app'],
-      listCrons: () => [],
-      resolveLlmRoute: () => ({ ok: false, reason: 'unused' }),
-      getTurnState: () => undefined,
-      now: () => new Date(nowIso),
-      emit: vi.fn(),
-      buildSummary: vi.fn() as unknown as ManagerHelperDeps['buildSummary'],
-      broadcastDeviceState: vi.fn(async () => undefined),
-      runWithProposalLock: fn => fn(),
-      getScm: () => scm,
-      executeStagingDraft: createGitHubStagingDraftExecutor({ getScm: () => scm }),
-    }
+    const executor = createGitHubTaskStagingDraftExecutor({ getScm: () => scm })
 
     // 1. 非人工确认（humanConfirmed: false）严禁外发任何 Staging Draft
-    const autoOnlyProp = proposals.create(
-      {
-        scope: DEVICE_HOST_SCOPE,
-        title: '非人工确认拦截测试',
-        category: 'bug',
-        severity: 'medium',
-        fingerprint: 'gh:acme/app:42:no-human',
-        summary: 'test',
-        context: 'test',
-        proposedPlan: 'test',
-        affectedFiles: [],
+    await expect(
+      executeTaskStagingDrafts({
+        brokerRoot: tmpDir,
+        chatId: 'plan_chat_no_human',
+        projectPath: '/repo/app',
         stagingDrafts: [drafts[0]!],
-      },
-      nowIso,
-    )!
-    const blockedApprove = await approveDeviceProposal(helperDeps, {
-      proposalId: autoOnlyProp.id,
-      approvedDraftIds: ['draft_comment'],
-      humanConfirmed: false,
-    })
-    expect(blockedApprove.proposal.stagingDrafts![0]!.status).toBe('staged')
+        approvedDraftIds: ['draft_comment'],
+        humanConfirmed: false,
+        executor,
+        nowIso,
+      }),
+    ).rejects.toThrow(/humanConfirmed/)
     expect(mockState.requests.filter(r => r.method !== 'GET')).toHaveLength(0)
 
     // 2. 人工显式勾选确认（并支持原地编辑草稿正文/标签）后，Broker 确定性执行 comment / add_labels / remove_labels / close_issue
-    const approved = await approveDeviceProposal(helperDeps, {
-      proposalId: created.id,
+    const approved = await executeTaskStagingDrafts({
+      brokerRoot: tmpDir,
+      chatId: 'plan_chat_42',
+      projectPath: '/repo/app',
+      stagingDrafts: drafts,
       approvedDraftIds: [
         'draft_comment',
         'draft_add_labels',
@@ -737,9 +682,11 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
         { id: 'draft_comment', body: '人工核验后回复：已复现该问题，将在下个版本修复。' },
       ],
       humanConfirmed: true,
+      executor,
+      nowIso,
     })
-    expect(approved.taskChatId).toBe('chat_approved_42')
-    const byId = new Map(approved.proposal.stagingDrafts!.map(d => [d.id, d]))
+    expect(approved.sentCount).toBe(4)
+    const byId = new Map(approved.stagingDrafts.map(d => [d.id, d]))
     expect(byId.get('draft_comment')!.status).toBe('approved_sent')
     expect(byId.get('draft_comment')!.body).toBe('人工核验后回复：已复现该问题，将在下个版本修复。')
     expect(byId.get('draft_add_labels')!.status).toBe('approved_sent')
@@ -760,7 +707,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     expect(writes[3]!.body).toEqual({ state: 'closed' })
 
     // 校验持久化审计日志记录（1 条 blocked + 4 条 approved_sent）
-    const auditLogs = readStagingDraftAuditLog(proposals.baseDir)
+    const auditLogs = readTaskStagingDraftAuditLog(tmpDir)
     expect(auditLogs.filter(a => a.status === 'blocked')).toHaveLength(1)
     expect(auditLogs.filter(a => a.status === 'approved_sent')).toHaveLength(4)
     expect(

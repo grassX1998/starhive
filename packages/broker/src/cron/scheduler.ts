@@ -15,7 +15,7 @@ import { selectTopRoiFindings } from '../flow/findingProtocol.js'
 import type { GitManager } from '../git/runner.js'
 import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
-import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
+import { resolveFindingScopeForCreation } from '../flow/findingDispatch.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import { DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -508,7 +508,7 @@ export class CronScheduler implements HostCronBridge {
         const candidates = selectTopRoiFindings(scoutRes.findings.map(normalizeFindingForPlan), 3)
         const taskBridge = targetHostAgent.getTaskBridge()
         for (const item of candidates) {
-          const resolvedScope = await resolveProposalScopeForCreation(this.options.brokerRoot, job.scope, item.evidenceRefs, this.options.isManagedProject)
+          const resolvedScope = await resolveFindingScopeForCreation(this.options.brokerRoot, job.scope, item.evidenceRefs, this.options.isManagedProject)
           const targetProjectPath = resolvedScope.kind === 'project' ? resolvedScope.projectPath : await ensureDeviceWorkspace(this.options.brokerRoot, this.options.getGit?.())
           const materialized = await materializeFindingToPlanTask({
             brokerRoot: this.options.brokerRoot, projectPath: targetProjectPath, finding: { ...item, suggestedEngine: item.suggestedEngine ?? job.action.engine },

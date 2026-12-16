@@ -4,8 +4,8 @@ import {
   type EngineName,
   type HostAgentScope,
   type HostAgentTaskDigest,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useCallback, useState, type ReactNode } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'

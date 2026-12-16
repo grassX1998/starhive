@@ -1,4 +1,4 @@
-import type { HostProposal } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 

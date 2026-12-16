@@ -80,8 +80,7 @@ export function SidebarProjectItem({
   }
 
   const hostDecisionCount = hostItem?.summary.pendingDecisionsCount ?? 0
-  const hostProposalCount = hostItem?.summary.pendingProposalsCount ?? 0
-  const hostActionTotal = hostDecisionCount + hostProposalCount
+  const hostActionTotal = hostDecisionCount
   const hostUnread = hostItem?.unread === true
   const hostError = hostItem?.hasError === true
   const hostRunning = hostItem?.isRunning === true
@@ -127,7 +126,7 @@ export function SidebarProjectItem({
         ) : hostActionTotal > 0 ? (
           <span
             className="hq-pill warn"
-            title={`Host Agent：${hostDecisionCount > 0 ? `${hostDecisionCount} 待拍板` : ''}${hostDecisionCount > 0 && hostProposalCount > 0 ? ' · ' : ''}${hostProposalCount > 0 ? `${hostProposalCount} 待审提案` : ''}`}
+            title={`Host Agent：${hostDecisionCount > 0 ? `${hostDecisionCount} 待拍板` : ''}`}
           >
             {hostActionTotal}
           </span>

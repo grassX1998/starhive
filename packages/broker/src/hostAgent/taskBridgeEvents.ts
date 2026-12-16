@@ -147,7 +147,7 @@ export class TaskBridgeEventTranslator {
         readTaskDeliveryState(this.deps.brokerRoot, body.chatId).catch(() => null),
       ])
       autoHandledByDeliveryOrCi = isTaskAutoHandledByDeliveryOrCi(remote, delivery)
-      // 0-Token 巡检任务静默：Cron proposal/report_only 已有专属通知且宽限期后自动回收，正常 idle 完成不唤醒 LLM
+      // 0-Token 巡检任务静默：Cron plan/report_only 已有专属通知且宽限期后自动回收，正常 idle 完成不唤醒 LLM
       if (meta.notifyOn !== 'every_turn' && isCronInspectTaskMeta(meta) && remote?.pr === undefined) {
         const hasErrorEvent = loaded?.log.events.some(entry => entry.event.type === 'error') === true
         const hasAssistantReply = loaded?.state.messages.some(m => m.role === 'assistant') === true

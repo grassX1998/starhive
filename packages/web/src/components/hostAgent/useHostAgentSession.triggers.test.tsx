@@ -51,7 +51,6 @@ function makeSummary(hostId = 'device:self'): HostAgentSummary {
     modelSelection: {},
     activeTasksCount: 0,
     pendingDecisionsCount: 0,
-    pendingProposalsCount: 0,
     enabledCronsCount: 0,
     compression: {
       estimatedTokens: 0,
@@ -73,7 +72,6 @@ function makeBoard(activeTriggersCount?: number): HostAgentStateBoard {
     scope: DEVICE_SCOPE,
     activeTasks: [],
     pendingDecisions: [],
-    pendingProposalsCount: 0,
     enabledCronsCount: 0,
     ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
   }

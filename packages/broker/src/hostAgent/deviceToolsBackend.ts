@@ -3,12 +3,8 @@ import type {
   BotScope,
   BotTagsRecord,
   CronJob,
-  HostAgentProposalApproveResponse,
-  HostAgentProposalRejectResponse,
   HostAgentScope,
   HostAgentStreamEvent,
-  HostProposal,
-  TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
@@ -18,7 +14,6 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
-import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostAgentStore } from './store.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -34,7 +29,6 @@ export function buildDeviceToolsBackend(
     store: HostAgentStore
     memoryStore: HierarchicalMemoryStore
     onBotMemoryMutated?: (botId: string) => void | Promise<void>
-    proposals: ProposalStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
     remote?: HostRemoteCoordinator
@@ -54,21 +48,6 @@ export function buildDeviceToolsBackend(
       countEnabled: (scope?: HostAgentScope) => number
     } | null
     emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
-    approveProposal: (input: {
-      scope: HostAgentScope
-      proposalId: string
-      userNote?: string
-      engine?: HostProposal['suggestedEngine']
-      model?: string
-      allowSharedInplace?: boolean
-      deliveryOverride?: TaskDeliveryOverride
-    }) => Promise<HostAgentProposalApproveResponse>
-    rejectProposal: (input: {
-      scope: HostAgentScope
-      proposalId: string
-      reason?: string
-      dismissPermanently?: boolean
-    }) => Promise<HostAgentProposalRejectResponse>
     botContext?: {
       id: string
       kind?: BotKind
@@ -98,7 +77,6 @@ export function buildDeviceToolsBackend(
     ...(deps.onBotMemoryMutated !== undefined
       ? { onBotMemoryMutated: deps.onBotMemoryMutated }
       : {}),
-    proposals: deps.proposals,
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
     ...(deps.remote !== undefined ? { remote: deps.remote } : {}),
@@ -117,8 +95,6 @@ export function buildDeviceToolsBackend(
       : {}),
     getCronBridge: deps.getCronBridge as never,
     emit: deps.emit,
-    approveProposal: deps.approveProposal,
-    rejectProposal: deps.rejectProposal,
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),

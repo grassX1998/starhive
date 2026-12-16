@@ -21,7 +21,6 @@ const SNAPSHOT_TOOL_NAMES = new Set([
   'list_projects',
   'list_tasks',
   'list_pending_decisions',
-  'list_proposals',
   'list_crons',
   'list_missions',
   'list_flows',
@@ -30,7 +29,6 @@ const SNAPSHOT_TOOL_NAMES = new Set([
 
 const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
-  'get_proposal',
   'get_flow',
   'list_flow_runs',
   'memory_list',
@@ -211,7 +209,7 @@ function makeChunk(
 
 /**
  * 稳定化历史工具投影（跨轮次字节恒定以提升 Prompt Cache 命中率），
- * 同时保留关键业务入参（chatId / proposalId / title / deviceId 等）。
+ * 同时保留关键业务入参（chatId / title / deviceId 等）。
  */
 function summarizeAssistantToolHistory(
   entry: Extract<HostAgentTranscriptEntry, { kind: 'assistant' }>,

@@ -4,15 +4,10 @@ import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { HostProposal } from '@starhive/protocol'
-
-import { filterActionableTelemetryProposals } from '../cron/scoutRunner.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
-import { MAX_LIVE_BOARD_PENDING_PROPOSALS, renderLayer2LiveStateBoard } from '../hostAgent/stateProjection.js'
-import { DEVICE_HOST_ID } from '../hostAgent/storeHelpers.js'
+import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
 import {
-  evaluateAdoptedProposalEffects,
+  evaluateAdoptedFindingEffects,
   evaluateSignalGate,
   evaluateTelemetryClusteringWakeup,
   normalizeThreePartFingerprint,
@@ -113,9 +108,9 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       {
         seq: 1,
         kind: 'assistant',
-        text: '查到旧提案包含 [REDACTED] 污染描述',
+        text: '查到自省工具包含 [REDACTED] 污染描述',
         toolCalls: [
-          { name: 'get_proposal', outputText: 'context: path=/[REDACTED]/worktrees' },
+          { name: 'list_flows', outputText: 'context: path=/[REDACTED]/worktrees' },
           { name: 'read_history', outputText: 'err: [REDACTED]' },
           { name: 'explore_memory', outputText: '[REDACTED] note' },
         ],
@@ -228,7 +223,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(wake2.clusters).toHaveLength(0)
 
     // 准入门禁：拦截 review:chat:* 与空 affectedFiles 缺陷项，三段式聚重
-    const gated = filterActionableTelemetryProposals([
+    const gated = filterActionableTelemetryFindings([
       {
         title: '机械单会话模板',
         category: 'engine_adapter',
@@ -280,80 +275,21 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       'dcp_memory:zero_cache_hit:starhive',
     )
 
-    // ProposalStore 自动收敛 device -> project 作用域 & stateProjection Top-3 注意力预算
-    const store = new ProposalStore(root)
-    const pA = store.createOrAccumulate(
-      {
-        scope: { kind: 'device' },
-        title: 'P1',
-        category: 'dcp_memory',
-        severity: 'high',
-        fingerprint: 'dcp_memory:zero_cache_hit:starhive:chat:c-dup-1',
-        summary: 's',
-        context: 'c',
-        proposedPlan: 'p',
-        affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
-        evidenceRefs: ['chat:c-dup-1'],
-      },
-      '2026-12-16T10:00:00.000Z',
-    )
-    expect(pA?.proposal.scope).toEqual({ kind: 'project', projectPath })
-    const pB = store.createOrAccumulate(
-      {
-        scope: { kind: 'device' },
-        title: 'P1 dup',
-        category: 'dcp_memory',
-        severity: 'high',
-        fingerprint: 'dcp_memory:zero_cache_hit:starhive:chat:c-dup-2',
-        summary: 's',
-        context: 'c',
-        proposedPlan: 'p',
-        affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
-        evidenceRefs: ['chat:c-dup-2'],
-      },
-      '2026-12-16T10:05:00.000Z',
-    )
-    expect(pB?.created).toBe(false)
-    expect(pB?.proposal.occurrenceCount).toBe(2)
-
-    for (const [idx, severity] of (['low', 'medium', 'critical', 'high'] as const).entries()) {
-      store.create(
-        {
-          scope: { kind: 'device' },
-          title: `Extra-${severity}`,
-          category: 'ux_attention',
-          severity,
-          fingerprint: `ux_attention:sig-${idx}:target`,
-          summary: `summary-${severity}`,
-          context: 'c',
-          proposedPlan: 'p',
-          affectedFiles: ['a.ts'],
-        },
-        `2026-12-16T10:1${idx}:00.000Z`,
-      )
-    }
-    const boardText = renderLayer2LiveStateBoard({
-      board: {
-        generatedAt: '2026-12-16T10:20:00.000Z',
-        scope: { kind: 'device' },
-        activeTasks: [],
-        pendingDecisions: [],
-        pendingProposalsCount: 5,
-        enabledCronsCount: 0,
-      },
-      pendingProposals: store.list(DEVICE_HOST_ID),
-      crons: [],
-    })
-    expect(MAX_LIVE_BOARD_PENDING_PROPOSALS).toBe(3)
-    expect(boardText).toContain('Extra-critical')
-    expect(boardText).toContain('P1')
-    expect(boardText).toContain('x2')
-    expect(boardText).toContain('其余 2 条低优先级待确认提案省略')
-    expect(boardText).not.toContain('Extra-low')
-
     // Phase C adoptedAt 前后收敛复验
-    const reports = evaluateAdoptedProposalEffects(
-      [{ ...pA!.proposal, adoptedAt: '2026-12-16T10:00:00.000Z' } as HostProposal],
+    const reports = evaluateAdoptedFindingEffects(
+      [
+        {
+          chatId: 'plan-adopted-1',
+          title: 'P1',
+          findingMeta: {
+            fingerprint: 'dcp_memory:zero_cache_hit:starhive',
+            category: 'dcp_memory',
+            severity: 'high',
+            occurrenceCount: 2,
+            adoptedAt: '2026-12-16T10:00:00.000Z',
+          },
+        },
+      ],
       [
         { at: '2026-12-16T09:00:00.000Z', counts: { zero_cache_hit: 5 }, scannedCount: 6 },
         { at: '2026-12-16T12:00:00.000Z', counts: { zero_cache_hit: 1 }, scannedCount: 6 },

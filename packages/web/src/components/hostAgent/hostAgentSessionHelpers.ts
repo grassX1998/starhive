@@ -73,7 +73,6 @@ export function applyBoardToSummary(
       decisions: board.pendingDecisions,
       confirmations: board.pendingTaskConfirmations ?? [],
     }),
-    pendingProposalsCount: board.pendingProposalsCount,
     enabledCronsCount: board.enabledCronsCount,
   }
 }

@@ -333,10 +333,9 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
       activeTasks: [],
       pendingDecisions: [],
       pendingTaskConfirmations: confs,
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
     }
-    const rendered = renderLayer2LiveStateBoard({ board, pendingProposals: [], crons: [] })
+    const rendered = renderLayer2LiveStateBoard({ board, crons: [] })
     expect(rendered).toContain('plan-high')
     expect(rendered).not.toContain('plan-low')
     expect(rendered).toContain('另有 1 条低/中危巡检 Plan Task 待审')
@@ -466,6 +465,6 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
     })
     expect(res2.scannedCount).toBe(0)
     expect(res2.createdPlanTaskIds).toEqual([])
-    expect(res2.convergenceReports.some(r => r.proposalId === 'adopted-plan-1')).toBe(true)
+    expect(res2.convergenceReports.some(r => r.taskChatId === 'adopted-plan-1')).toBe(true)
   })
 })

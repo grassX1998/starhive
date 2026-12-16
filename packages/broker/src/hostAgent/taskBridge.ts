@@ -4,7 +4,7 @@ import {
   DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
   type BrokerEvtBody, type ChatApprovalDecision, type EngineName, type HostAgentPendingDecision,
   type HostAgentProjectOverview, type HostAgentScope, type HostAgentStateBoard,
-  type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef, type HostProposal,
+  type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef,
   type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -20,12 +20,10 @@ import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailA
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
-import type { ProposalStore } from './proposalStore.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
-import { buildApprovedProposalTaskInput } from './proposalDispatch.js'
 import {
   bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
@@ -43,7 +41,6 @@ export interface HostTaskBridgeDeps {
   getDeliveryAutopilot?: () => DeliveryAutopilot | null; onTriggerTaskMonitorChat?: (chatId: string) => void
   onTriggerTaskMonitorRepo?: (repoRoot: string) => void; logger?: Logger
   listManagedProjects: () => string[]
-  proposals: ProposalStore
   confirmations?: TaskConfirmationStore
   countEnabledCrons: (scope?: HostAgentScope) => number
   countActiveTriggers?: () => number
@@ -116,11 +113,10 @@ export class HostTaskBridge {
     const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
     const key = `${opts?.includeAllBots ? 'all' : (this.deps.botOwnership?.botId ?? 'device')}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
     const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter, opts))
-    const pendingProposalsCount = (filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
     const activeTriggersCount = this.deps.countActiveTriggers?.()
-    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
-    return { ...board, pendingProposalsCount, enabledCronsCount, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
+    if (board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
+    return { ...board, enabledCronsCount, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
   }
 
   private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
@@ -264,7 +260,6 @@ export class HostTaskBridge {
     }
 
     const filteredConfirmations = effectiveFilter !== undefined ? allConfirmations.filter(c => normalizeProjectPath(c.taskRef.projectPath) === effectiveFilter) : allConfirmations
-    const pendingProposalsCount = (effectiveFilter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).length
     const enabledCronsCount = effectiveFilter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: effectiveFilter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
 
     let projectOverviews: HostAgentProjectOverview[] | undefined
@@ -281,7 +276,6 @@ export class HostTaskBridge {
             activeTasks: stats.activeTasks,
             blockedDecisions: stats.blockedDecisions,
             unconfirmedTasks: stats.unconfirmedTasks,
-            pendingProposals: this.deps.proposals.list(hostIdForScope(pScope), 'pending').length,
             enabledCrons: this.deps.countEnabledCrons(pScope),
             ...(vcs !== undefined
               ? {
@@ -299,7 +293,7 @@ export class HostTaskBridge {
       const recentAutoArchived = this.deps.readArchiveDigests !== undefined ? buildRecentAutoArchivedTasks({ digests: this.deps.readArchiveDigests(), metas, nowMs: this.now().getTime(), ...(effectiveFilter !== undefined ? { projectPathFilter: effectiveFilter } : {}) }) : []
     return {
       generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
-      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), pendingProposalsCount, enabledCronsCount,
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), enabledCronsCount,
       ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
       ...(recentAutoArchived.length > 0 ? { recentAutoArchived } : {}),
@@ -468,23 +462,6 @@ export class HostTaskBridge {
     if (res.archived === true) this.events.clearTask(input.chatId)
     this.invalidateStateBoardCache()
     return res
-  }
-
-  async dispatchApprovedProposal(
-    proposal: HostProposal,
-    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride } = {},
-  ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
-    const taskInput = await buildApprovedProposalTaskInput(
-      {
-        brokerRoot: this.deps.brokerRoot,
-        deviceWorkspacePath: this.deviceWorkspacePath,
-        listManagedProjects: this.deps.listManagedProjects,
-        ...(this.deps.getGit !== undefined ? { getGit: this.deps.getGit } : {}),
-      },
-      proposal,
-      options,
-    )
-    return this.createTask(taskInput)
   }
 
   async sendToTask(input: {

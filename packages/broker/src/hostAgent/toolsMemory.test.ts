@@ -40,15 +40,12 @@ function buildToolsFor(
     brokerRoot: root,
     store,
     memoryStore,
-    proposals: { list: () => [], get: () => null } as never,
     confirmations: { list: () => [] } as never,
     taskBridge: {} as never,
     now: () => new Date('2026-12-15T10:00:00.000Z'),
     listManagedProjects: () => managedProjects,
     getCronBridge: () => null,
     emit: vi.fn(),
-    approveProposal: vi.fn(),
-    rejectProposal: vi.fn(),
     ...(botContext !== undefined ? { botContext } : {}),
   })
   const tools = buildHostControlTools(DEVICE_HOST_SCOPE, store, backend)

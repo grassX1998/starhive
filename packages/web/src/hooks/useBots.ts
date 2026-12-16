@@ -170,7 +170,6 @@ export function useBots(
               [botId]: {
                 ...cur,
                 ...counts,
-                pendingProposalsCount: streamEv.board.pendingProposalsCount,
                 enabledCronsCount: streamEv.board.enabledCronsCount,
               },
             }

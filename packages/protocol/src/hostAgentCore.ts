@@ -7,8 +7,7 @@ import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema }
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
 import { engineNameSchema } from './engines.js'
-import { flowStagingDraftSchema, flowTrustTierSchema, scenarioFlowSchema, scenarioFlowUpsertInputSchema } from './flow.js'
-import { taskTriggerOriginSchema } from './scmStatus.js'
+import { scenarioFlowSchema } from './flow.js'
 import { hostAgentReplyContextSchema, hostAgentTaskConfirmationSchema, hostAgentTaskRefSchema } from './hostAgentConfirmations.js'
 import { hostAgentQueueItemsSchema } from './hostAgentQueue.js'
 import { hostAgentDeviceOverviewSchema, taskOrchestratorRefSchema } from './hostAgentShared.js'
@@ -189,60 +188,6 @@ export const hostAgentPendingDecisionSchema = z
 
 export type HostAgentPendingDecision = z.infer<typeof hostAgentPendingDecisionSchema>
 
-export const PROPOSAL_STATUSES = ['pending', 'approved', 'rejected', 'dispatched'] as const
-export const proposalStatusSchema = z.enum(PROPOSAL_STATUSES)
-export type ProposalStatus = z.infer<typeof proposalStatusSchema>
-
-export const PROPOSAL_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
-export const proposalSeveritySchema = z.enum(PROPOSAL_SEVERITIES)
-export type ProposalSeverity = z.infer<typeof proposalSeveritySchema>
-
-export const PROPOSAL_APPLY_ACTIONS = ['dispatch_task', 'upsert_flow'] as const
-export const proposalApplyActionSchema = z.enum(PROPOSAL_APPLY_ACTIONS)
-export type ProposalApplyAction = z.infer<typeof proposalApplyActionSchema>
-
-export const hostProposalSchema = z
-  .object({
-    id: nonEmptyStringSchema.max(64),
-    hostId: hostAgentIdSchema,
-    scope: hostAgentScopeSchema,
-    status: proposalStatusSchema,
-    title: nonEmptyStringSchema.max(200),
-    category: nonEmptyStringSchema.max(64),
-    severity: proposalSeveritySchema,
-    fingerprint: nonEmptyStringSchema.max(256),
-    summary: nonEmptyStringSchema.max(2000),
-    context: nonEmptyStringSchema.max(16_000),
-    proposedPlan: nonEmptyStringSchema.max(16_000),
-    affectedFiles: z.array(z.string().max(512)).max(100),
-    verificationPlan: z.string().max(4000).optional(),
-    suggestedEngine: engineNameSchema.optional(),
-    sourceCronJobId: nonEmptyStringSchema.max(64).optional(),
-    sourceScoutChatId: nonEmptyStringSchema.max(64).optional(),
-    dispatchedTaskChatId: nonEmptyStringSchema.max(64).optional(),
-    userNote: z.string().max(4000).optional(),
-    rejectedReason: z.string().max(2000).optional(),
-    /** 同指纹触发累计次数（缺省视为 1）。 */
-    occurrenceCount: z.number().int().positive().max(10_000).optional(),
-    /** 脱敏证据引用（如 chat:<id>、host:seq-<n>、cron:<runId>）。 */
-    evidenceRefs: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
-    /** 采纳动作：默认派发任务（dispatch_task）或创建流程（upsert_flow）。 */
-    applyAction: proposalApplyActionSchema.optional(),
-    draftFlow: scenarioFlowUpsertInputSchema.optional(),
-    targetBotId: nonEmptyStringSchema.max(128).optional(),
-    /** 提案采纳时间戳（ISO8601），用于下周期自动对比同类异常信号频次变化。 */
-    adoptedAt: timestampSchema.optional(),
-    trustTier: flowTrustTierSchema.optional(),
-    taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
-    triggerOrigin: taskTriggerOriginSchema.optional(),
-    stagingDrafts: z.array(flowStagingDraftSchema).max(20).optional(),
-    createdAt: timestampSchema,
-    updatedAt: timestampSchema,
-  })
-  .strict()
-
-export type HostProposal = z.infer<typeof hostProposalSchema>
-
 export const hostAgentProjectOverviewSchema = z
   .object({
     projectPath: filePathSchema,
@@ -250,7 +195,6 @@ export const hostAgentProjectOverviewSchema = z
     activeTasks: z.number().int().nonnegative(),
     blockedDecisions: z.number().int().nonnegative(),
     unconfirmedTasks: z.number().int().nonnegative().optional(),
-    pendingProposals: z.number().int().nonnegative(),
     enabledCrons: z.number().int().nonnegative(),
     /** 项目实时 VCS 形态（hostAgent.projectVcs.v1，未协商旧端按需剥离）。 */
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
@@ -287,7 +231,6 @@ export const hostAgentStateBoardSchema = z
     activeTasks: z.array(hostAgentTaskDigestSchema).max(200),
     pendingDecisions: z.array(hostAgentPendingDecisionSchema).max(100),
     pendingTaskConfirmations: z.array(hostAgentTaskConfirmationSchema).max(200).optional(),
-    pendingProposalsCount: z.number().int().nonnegative(),
     enabledCronsCount: z.number().int().nonnegative(),
     activeTriggersCount: z.number().int().nonnegative().optional(),
     projectOverviews: z.array(hostAgentProjectOverviewSchema).max(200).optional(),
@@ -342,7 +285,6 @@ export const hostAgentSummarySchema = z
     runningTasksCount: z.number().int().nonnegative().optional(),
     pendingDecisionsCount: z.number().int().nonnegative(),
     unconfirmedTasksCount: z.number().int().nonnegative().optional(),
-    pendingProposalsCount: z.number().int().nonnegative(),
     enabledCronsCount: z.number().int().nonnegative(),
     /** 标记该设备 Broker 已启用单机单 Host Agent 模式（向后兼容旧节点探测）。 */
     singleHostMode: z.boolean().optional(),
@@ -482,12 +424,6 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
     .object({
       type: z.literal('summary_updated'),
       summary: hostAgentSummarySchema,
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal('proposals_changed'),
-      proposals: z.array(hostProposalSchema).max(200),
     })
     .strict(),
   z

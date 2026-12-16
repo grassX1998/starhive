@@ -20,7 +20,6 @@ import {
   visibleTaskMcpTools,
 } from '../chat/taskMcpServer.js'
 import { readMissionLedger } from '../chat/storage/missionStore.js'
-import { ProposalStore } from '../hostAgent/proposalStore.js'
 import { HostTaskBridge } from '../hostAgent/taskBridge.js'
 import { buildScopedControlTools } from '../hostAgent/toolsScoped.js'
 import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
@@ -487,7 +486,6 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
       brokerRoot: root,
       getChat: () => fakeChat,
       listManagedProjects: () => ['/repo/starhive'],
-      proposals: new ProposalStore(root),
       countEnabledCrons: () => 0,
       now: clock,
     })

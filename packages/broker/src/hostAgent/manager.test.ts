@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BrokerEvtBody } from '@starhive/protocol'
 
 import { HostAgentManager } from './manager.js'
-import { ProposalStore } from './proposalStore.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { MOCK_HOST_ROUTE as MOCK_ROUTE, makeFakeHostChat, useTempRoots } from './testFixtures.js'
 import type { LlmStreamResponse } from './types.js'
@@ -14,7 +13,7 @@ import type { LlmStreamResponse } from './types.js'
 const makeRoot = useTempRoots('starhive-host-r3-')
 
 describe('HostAgentManager integration (Round 3)', () => {
-  it('manages Project & Device scopes, creates tasks, approves/rejects proposals with dedupe, and delegates', async () => {
+  it('manages Project & Device scopes, creates tasks, and delegates', async () => {
     const root = makeRoot()
     const dispatchedOps: Array<{ op: string; body: unknown }> = []
     const events: BrokerEvtBody<'hostAgent.event'>[] = []
@@ -89,103 +88,13 @@ describe('HostAgentManager integration (Round 3)', () => {
     expect(reply.text).toContain('收到处理完成')
     expect(dispatchedOps.some(item => item.op === 'task.create')).toBe(true)
 
-    // 3. Proposal 创建、永久驳回去重、确认批准派发 Worktree Task
-    const p1 = manager.createProposal({
-      scope: projectScope,
-      title: '清理未使用的旧路由',
-      category: 'refactor',
-      severity: 'low',
-      fingerprint: 'refactor:unused-route',
-      summary: '发现 2 个废弃端点',
-      context: 'packages/api/old.ts 无任何引用',
-      proposedPlan: '移除 old.ts 并删除路由注册',
-      affectedFiles: ['packages/api/old.ts'],
-    })
-    expect(p1).not.toBeNull()
-    // 相同指纹 pending 去重
-    expect(
-      manager.createProposal({
-        scope: projectScope,
-        title: '重复提案',
-        category: 'refactor',
-        severity: 'low',
-        fingerprint: 'refactor:unused-route',
-        summary: 'dup',
-        context: 'dup',
-        proposedPlan: 'dup',
-        affectedFiles: [],
-      }),
-    ).toBeNull()
-
-    // 驳回并永久去重
-    await manager.rejectProposal({
-      scope: projectScope,
-      proposalId: p1!.id,
-      reason: '旧客户端还要兼容一个季度',
-      dismissPermanently: true,
-    })
-    expect(
-      manager.createProposal({
-        scope: projectScope,
-        title: '第二天夜间再次提出',
-        category: 'refactor',
-        severity: 'low',
-        fingerprint: 'refactor:unused-route',
-        summary: 'dup2',
-        context: 'dup2',
-        proposedPlan: 'dup2',
-        affectedFiles: [],
-      }),
-    ).toBeNull()
-
-    // 创建高优 Bug 提案并确认派发执行
-    const p2 = manager.createProposal({
-      scope: projectScope,
-      title: '修复并发写锁丢失',
-      category: 'bug',
-      severity: 'high',
-      fingerprint: 'bug:lock-race',
-      summary: '并发写入 meta.json 存在覆盖风险',
-      context: 'store.ts L88 未串行化',
-      proposedPlan: '引入 KeyedLock 串行写盘',
-      affectedFiles: ['src/store.ts'],
-      verificationPlan: '补充并发写单测',
-      suggestedEngine: 'claude',
-    })
-    expect(p2).not.toBeNull()
-    // 并发双击 approveProposal 只允许成功派发 1 次（防 TOCTOU 双建 Worktree）
-    const [rA, rB] = await Promise.allSettled([
-      manager.approveProposal({
-        scope: projectScope,
-        proposalId: p2!.id,
-        userNote: '顺便把超时日志也补上',
-      }),
-      manager.approveProposal({
-        scope: projectScope,
-        proposalId: p2!.id,
-        userNote: '并发双击',
-      }),
-    ])
-    const fulfilled = [rA, rB].filter(r => r.status === 'fulfilled')
-    const rejected = [rA, rB].filter(r => r.status === 'rejected')
-    expect(fulfilled).toHaveLength(1)
-    expect(rejected).toHaveLength(1)
-    const approved = fulfilled[0]!.value
-    expect(approved.proposal.status).toBe('dispatched')
-    expect(approved.taskChatId).toMatch(/^task-/)
-    const createBody = dispatchedOps[dispatchedOps.length - 1]?.body as {
-      initialInput?: { text?: string }
-    }
-    expect(createBody.initialInput?.text).toContain('顺便把超时日志也补上')
-
-    // 4. 单机 Host Agent 跨项目直接响应（不再依赖 delegate_to_project_host）
+    // 3. 单机 Host Agent 跨项目直接响应（不再依赖 delegate_to_project_host）
     const devReply = await manager.sendUserMessageAndWait(
       { kind: 'device' },
       '帮我查看 app-a 的最新态势',
     )
     expect(devReply.ok).toBe(true)
     expect(devReply.text).toContain('收到处理完成')
-    expect(events.some(e => e.event.type === 'proposals_changed')).toBe(true)
 
     manager.stop()
   })
@@ -243,7 +152,6 @@ describe('HostAgentManager integration (Round 3)', () => {
     // 为稳住 Prompt Cache，event Turn 工具列表与 user Turn 保持字节一致（写操作由执行层门禁拦截）
     expect(eventTurnTools[0]).toContain('get_state_snapshot')
     expect(eventTurnTools[0]).toContain('create_task')
-    expect(eventTurnTools[0]).toContain('approve_proposal')
     expect(eventTurnTools[0]).toContain('answer_task_decision')
 
     const hist = await manager.getHistory(scope)
@@ -309,7 +217,6 @@ describe('HostAgentManager integration (Round 3)', () => {
       brokerRoot: root,
       getChat: () => null,
       listManagedProjects: () => ['/workspace/app-a'],
-      proposals: new ProposalStore(root),
       countEnabledCrons: () => 0,
     })
 

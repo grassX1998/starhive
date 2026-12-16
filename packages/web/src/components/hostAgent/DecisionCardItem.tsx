@@ -5,8 +5,8 @@ import {
   type ChatQuestion,
   type EngineName,
   type HostAgentPendingDecision,
-  type HostProposal,
 } from '@starhive/protocol'
+import type { HostProposal } from '../../conn/legacyProposalTypes'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 import { KIND_LABEL, basename } from '../../copy'

@@ -6,7 +6,6 @@ import {
   type ChatImageMimeType,
   type HostAgentStateBoard,
   type HostAgentTranscriptEntry,
-  type HostProposal,
 } from '@starhive/protocol'
 
 import { prepareImageAttachments } from '../chat/images.js'
@@ -20,10 +19,9 @@ function compactLine(text: string, maxLen = 140): string {
   return oneLine.length <= maxLen ? oneLine : `${oneLine.slice(0, maxLen - 1)}…`
 }
 
-/** 为侧栏 Host 队列生成一行高信息密度预览（待拍板 > 待确认回复 > 待审提案 > 最新错误/助手回复）。 */
+/** 为侧栏 Host 队列生成一行高信息密度预览（待拍板 > 待确认回复 > 最新错误/助手回复）。 */
 export function buildHostPreviewText(
   board: HostAgentStateBoard,
-  pendingProposals: readonly HostProposal[],
   tailEntry: HostAgentTranscriptEntry | undefined,
 ): string | undefined {
   const decision = board.pendingDecisions[0]
@@ -35,10 +33,6 @@ export function buildHostPreviewText(
   const conf = board.pendingTaskConfirmations?.find(c => c.state === 'pending')
   if (conf !== undefined) {
     return compactLine(`待确认（${conf.taskRef.title}）：${conf.summary}`)
-  }
-  const proposal = pendingProposals[0]
-  if (proposal !== undefined) {
-    return compactLine(`提案：${proposal.title}`)
   }
   if (tailEntry?.kind === 'error') {
     return compactLine(tailEntry.message)

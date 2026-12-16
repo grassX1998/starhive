@@ -1,4 +1,4 @@
-import type { ProposalSeverity } from '@starhive/protocol'
+import type { ProposalSeverity } from '../../conn/legacyProposalTypes'
 import {
   useEffect,
   useRef,

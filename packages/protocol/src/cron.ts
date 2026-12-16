@@ -12,7 +12,7 @@ import { engineNameSchema } from './engines.js'
  * Broker 原生 Cron / 事件触发定时任务协议（hostAgent.v1）。
  *
  * 定位：由 Broker 确定性调度（0 Token），支持前置脚本/Git 变更门控、
- * 复用现有 Coding 引擎按默认可读写权限派发常规隔离任务（支持直接执行、沉淀 Proposal 或仅汇报），带并发锁与失败熔断。
+ * 复用现有 Coding 引擎按默认可读写权限派发常规隔离任务（支持直接执行、产出 Plan Task 或仅汇报），带并发锁与失败熔断。
  */
 
 export const cronScopeSchema = z.discriminatedUnion('kind', [

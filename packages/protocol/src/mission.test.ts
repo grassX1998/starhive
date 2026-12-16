@@ -129,7 +129,6 @@ describe('mission & orchestrator protocol contracts', () => {
       activeTasksCount: 1,
       activeOrchestratorsCount: 1,
       pendingDecisionsCount: 1,
-      pendingProposalsCount: 0,
       enabledCronsCount: 0,
       compression: {
         estimatedTokens: 1200,

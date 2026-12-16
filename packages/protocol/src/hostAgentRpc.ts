@@ -8,8 +8,6 @@ import {
   cronJobUpsertInputSchema,
   cronRunRecordSchema,
 } from './cron.js'
-import { engineNameSchema } from './engines.js'
-import { stagingDraftEditSchema } from './flow.js'
 import {
   hostAgentCompressionStatsSchema,
   hostAgentIdSchema,
@@ -20,8 +18,6 @@ import {
   hostAgentStreamEventSchema,
   hostAgentSummarySchema,
   hostAgentTranscriptEntrySchema,
-  hostProposalSchema,
-  proposalStatusSchema,
 } from './hostAgentCore.js'
 import {
   MAX_HOST_MEMORY_CHARS,
@@ -211,55 +207,6 @@ export const hostAgentCompressResponseSchema = z
   .strict()
 export type HostAgentCompressResponse = z.infer<typeof hostAgentCompressResponseSchema>
 
-export const hostAgentProposalsListBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-    status: proposalStatusSchema.optional(),
-    projectPath: filePathSchema.optional(),
-  })
-  .strict()
-export const hostAgentProposalsListResponseSchema = z
-  .object({
-    proposals: z.array(hostProposalSchema).max(200),
-  })
-  .strict()
-export type HostAgentProposalsListResponse = z.infer<typeof hostAgentProposalsListResponseSchema>
-
-export const hostAgentProposalApproveBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-    proposalId: nonEmptyStringSchema.max(64),
-    userNote: z.string().max(4000).optional(),
-    engine: engineNameSchema.optional(),
-    model: nonEmptyStringSchema.max(200).optional(),
-    allowSharedInplace: z.boolean().optional(),
-    approvedDraftIds: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
-    editedDrafts: z.array(stagingDraftEditSchema).max(20).optional(),
-  })
-  .strict()
-export const hostAgentProposalApproveResponseSchema = z
-  .object({
-    proposal: hostProposalSchema,
-    taskChatId: nonEmptyStringSchema.max(64).optional(),
-  })
-  .strict()
-export type HostAgentProposalApproveResponse = z.infer<typeof hostAgentProposalApproveResponseSchema>
-
-export const hostAgentProposalRejectBodySchema = z
-  .object({
-    scope: hostAgentScopeSchema,
-    proposalId: nonEmptyStringSchema.max(64),
-    reason: z.string().max(2000).optional(),
-    dismissPermanently: z.boolean().default(true),
-  })
-  .strict()
-export const hostAgentProposalRejectResponseSchema = z
-  .object({
-    proposal: hostProposalSchema,
-  })
-  .strict()
-export type HostAgentProposalRejectResponse = z.infer<typeof hostAgentProposalRejectResponseSchema>
-
 export const hostAgentCronListBodySchema = z
   .object({
     scope: hostAgentScopeSchema.optional(),
@@ -383,9 +330,6 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.retry',
   'hostAgent.compress',
   'hostAgent.confirmations.dismiss',
-  'hostAgent.proposals.list',
-  'hostAgent.proposals.approve',
-  'hostAgent.proposals.reject',
   'hostAgent.cron.list',
   'hostAgent.cron.upsert',
   'hostAgent.cron.toggle',
