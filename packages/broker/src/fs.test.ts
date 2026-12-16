@@ -462,6 +462,71 @@ describe('fs.reset 清理未提交上传', () => {
     expect(committed.sha256).toBe(sha256('helloworld'))
     expect(await readFile(target, 'utf8')).toBe('helloworld')
   })
+
+  it('同 uploadId 并发 writeCommit 与 TTL/abort 竞态：仅一次提交成功且不触发 hash 重复 digest 或误删临时文件', async () => {
+    const dir = await newDir()
+    const target = join(dir, 'commit-race.txt')
+    const baseContent = 'old-content'
+    await writeFile(target, baseContent, 'utf8')
+    const { manager } = createHarness(dir, { uploadTtlMs: 80 })
+    const { uploadId } = await manager.writeBegin({
+      path: target,
+      size: 11,
+      baseSha256: sha256(baseContent),
+    })
+    await manager.writeChunk({ uploadId, offset: 0, data: b64('new-content') })
+
+    // 首个 await 前即应独占移出 uploads 并清除 TTL，因此同步 activeUploads() 归零，并发 commit/abort 均报 NOT_FOUND。
+    const firstCommit = manager.writeCommit({ uploadId })
+    expect(manager.activeUploads()).toBe(0)
+    const [res1, res2, abortRes] = await Promise.allSettled([
+      firstCommit,
+      manager.writeCommit({ uploadId }),
+      manager.writeAbort({ uploadId }),
+    ])
+
+    expect(res1.status).toBe('fulfilled')
+    if (res1.status === 'fulfilled') {
+      expect(res1.value.sha256).toBe(sha256('new-content'))
+    }
+    expect(res2.status).toBe('rejected')
+    expect((res2 as PromiseRejectedResult).reason).toMatchObject({ code: 'NOT_FOUND' })
+    expect(abortRes.status).toBe('rejected')
+    expect((abortRes as PromiseRejectedResult).reason).toMatchObject({ code: 'NOT_FOUND' })
+    expect(await readFile(target, 'utf8')).toBe('new-content')
+    expect(await tempFiles(dir)).toEqual([])
+  })
+
+  it('目录 watch 在异步初始化（含 readdir）期间遇 reset 立即中止且不泄漏 watcher', async () => {
+    const dir = await newDir()
+    const watchedDir = join(dir, 'watched-dir')
+    await mkdir(watchedDir, { recursive: true })
+    await writeFile(join(watchedDir, 'seed.txt'), 'seed', 'utf8')
+
+    let releaseGate!: () => void
+    const gate = new Promise<void>(resolve => {
+      releaseGate = resolve
+    })
+    const watchCtrl = createFsWatchController({
+      resolvePath: p => p,
+      assertPathAllowed: async () => {
+        await gate
+      },
+      send: () => {},
+      watchDebounceMs: 20,
+      maxWatches: 4,
+      logger: silentLogger,
+    })
+
+    const watchPromise = watchCtrl.watch({ path: watchedDir })
+    // 放行 assertPathAllowed 后立即在同一轮事件循环触发 reset，覆盖 lstat/readdir 期间竞态。
+    releaseGate()
+    await Promise.resolve()
+    watchCtrl.reset()
+
+    await expect(watchPromise).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' })
+    expect(watchCtrl.activeCount()).toBe(0)
+  })
 })
 
 describe('fs.rename / fs.delete 阻断敏感目录祖先逃逸', () => {

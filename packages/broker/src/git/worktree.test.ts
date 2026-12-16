@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { chmod, lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -665,5 +665,53 @@ describe('GitManager worktree lifecycle & guards', () => {
       try { process.kill(childPid, 'SIGKILL') } catch { /* ignore */ }
     }
     expect(alive).toBe(false)
+  })
+
+  it('rolls back created worktree directory and branch when aborted after checkout', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-rollback-')
+    const gitMgr = createGitManager({ home: repo, worktreesDir: wtRoot, logger: silentLogger })
+    const ctrl = new AbortController()
+
+    await expect(
+      gitMgr.worktreeCreate(
+        {
+          root: repo,
+          baseRef: 'main',
+          branch: 'task/rollback-me',
+          fetchRemote: false,
+        },
+        {
+          signal: ctrl.signal,
+          onStage: (stage, status) => {
+            if (stage === 'checkout' && status === 'done') {
+              ctrl.abort()
+            }
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: '已取消创建 Worktree' })
+
+    // 确认 worktree 注册、目录与新分支均已回滚清理
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+    const branchList = await git(repo, ['branch', '--list', 'task/rollback-me'])
+    expect(branchList.trim()).toBe('')
+    const repoSlugDir = join(wtRoot, repo.split('/').at(-1)!)
+    const leftovers = await readdir(repoSlugDir).catch(() => [])
+    expect(leftovers).toEqual([])
+  })
+
+  it('worktreeRemove cleans unregistered orphan directory within worktreesDir and prunes', async () => {
+    const repo = await createRepo()
+    const wtRoot = await newDir('starhive-wt-orphan-')
+    const gitMgr = createGitManager({ home: repo, worktreesDir: wtRoot, logger: silentLogger })
+
+    const orphanDir = join(wtRoot, 'orphan-repo', 'task-orphan-deadbeef')
+    await mkdir(orphanDir, { recursive: true })
+    await writeFile(join(orphanDir, 'leftover.txt'), 'orphan\n', 'utf8')
+
+    await gitMgr.worktreeRemove({ root: repo, path: orphanDir, force: true })
+    await expect(lstat(orphanDir)).rejects.toThrow()
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
   })
 })
