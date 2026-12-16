@@ -857,7 +857,6 @@ describe('PR #2 自治交付 UI 契约（单任务覆写 / 一键急停 / 批量
           },
         ]}
         decisions={[]}
-        proposals={[]}
         activeCanvasId=""
         disabled={false}
         onFocusDecision={vi.fn()}
