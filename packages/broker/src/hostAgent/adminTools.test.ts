@@ -253,7 +253,7 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       name: '每日巡检',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查健康度' },
+      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查健康度' },
     })
     expect(cronJob.name).toBe('每日巡检')
     expect(

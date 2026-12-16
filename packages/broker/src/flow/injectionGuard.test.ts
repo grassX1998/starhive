@@ -293,8 +293,8 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
       getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
     })
 
-    const proposalText = [
-      '```json-proposals',
+    const taintedFindingText = [
+      '```json-findings',
       JSON.stringify([
         {
           title: '可疑记忆注入与高危修改',
@@ -305,7 +305,6 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
           context: 'issue #88',
           proposedPlan: '调整 workflow',
           affectedFiles: ['.github/workflows/ci.yml'],
-          applyAction: 'append_memory',
           stagingDrafts: [
             {
               kind: 'comment',
@@ -317,14 +316,31 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
       ]),
       '```',
     ].join('\n')
+    const trustedHighRiskFindingText = [
+      '```json-findings',
+      JSON.stringify([
+        {
+          title: '维护者高危路径修复',
+          category: 'security',
+          severity: 'high',
+          fingerprint: 'sec:ci-workflow:2',
+          summary: '调整 CI workflow 配置',
+          context: 'issue #89',
+          proposedPlan: '调整 workflow',
+          affectedFiles: ['.github/workflows/ci.yml'],
+        },
+      ]),
+      '```',
+    ].join('\n')
 
+    let nextAssistantText = taintedFindingText
     const dispatchTask = vi.fn(async () => ({ chatId: 'scout_chat_sec' }))
-    const capturedProposals: Array<{ applyAction?: string; stagingDrafts?: FlowStagingDraft[] }> = []
-    const onProposals = vi.fn(async ({ proposals }: { proposals: Array<{ applyAction?: string; stagingDrafts?: FlowStagingDraft[] }> }) => {
-      for (const p of proposals) capturedProposals.push(p)
-      return proposals.map((_p, i: number) => ({ proposalId: `prop_${i + 1}` }))
+    const capturedFindings: Array<{ stagingDrafts?: FlowStagingDraft[] }> = []
+    const onFindingToPlanTask = vi.fn(async ({ finding }: { finding: { stagingDrafts?: FlowStagingDraft[] } }) => {
+      capturedFindings.push(finding)
+      return { chatId: `plan_${capturedFindings.length}`, reused: false }
     })
-    const autoApproveProposal = vi.fn(async () => ({ taskChatId: 'wt_1' }))
+    const onAutoDispatchFinding = vi.fn(async () => ({ taskChatId: 'wt_1' }))
 
     const engine = new ScenarioFlowEngine({
       selfDeviceId: 'dev-1',
@@ -336,12 +352,12 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask,
       waitForTaskCompletion: async () => ({
-        finalAssistantText: proposalText,
+        finalAssistantText: nextAssistantText,
         timedOut: false,
         aborted: false,
       }),
-      onProposals,
-      autoApproveProposal,
+      onFindingToPlanTask,
+      onAutoDispatchFinding,
     })
 
     const flow = await store.upsertFlow(TEST_BOT.id, {
@@ -368,32 +384,35 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
       ],
     })
 
-    // 1. T2 外部不可信 Issue：worktree_task 强降 readonly_scout (workspaceMode='auto')，阻断 append_memory，不自动批准，回评仅 staged
+    // 1. T2 外部不可信 Issue：worktree_task 强降 readonly_scout (workspaceMode='auto')，不自动派发，沉淀只读 Plan Task 且回评仅 staged
     const t2Trust = evaluateExternalInputTrust(
       { issueNumber: 88, author: 'attacker', authorAssociation: 'NONE' },
       flow.inputGuard,
     )
     const t2Run = await engine.executeFlow(TEST_BOT.id, flow.id, 'github_issue', t2Trust.triggerContext)
     expect(dispatchTask).toHaveBeenCalledWith(expect.objectContaining({ workspaceMode: 'auto' }))
-    expect(autoApproveProposal).not.toHaveBeenCalled()
+    expect(onAutoDispatchFinding).not.toHaveBeenCalled()
+    expect(onFindingToPlanTask).toHaveBeenCalledTimes(1)
+    expect(t2Run.createdPlanTaskIds).toEqual(['plan_1'])
     expect(t2Run.guardBlocks).toEqual(
       expect.arrayContaining(['downgraded:worktree_task_to_readonly_scout']),
     )
-    expect(capturedProposals[0]?.applyAction).toBeUndefined()
-    expect(capturedProposals[0]?.stagingDrafts?.[0]?.status).toBe('staged')
+    expect(capturedFindings[0]?.stagingDrafts?.[0]?.status).toBe('staged')
 
-    // 2. T0 无污染维护者 Issue 命中高危路径 .github/workflows/ci.yml：允许自动批准，但强制降级 Draft PR + 禁用 autoMerge
+    // 2. T0 无污染维护者 Issue 命中高危路径 .github/workflows/ci.yml：允许自动派发，但强制降级 Draft PR + 禁用 autoMerge
+    nextAssistantText = trustedHighRiskFindingText
     const t0Trust = evaluateExternalInputTrust(
       { issueNumber: 89, author: 'maintainer', authorAssociation: 'OWNER' },
       flow.inputGuard,
     )
     const t0Run = await engine.executeFlow(TEST_BOT.id, flow.id, 'github_issue', t0Trust.triggerContext)
     expect(dispatchTask).toHaveBeenLastCalledWith(expect.objectContaining({ workspaceMode: 'worktree' }))
-    expect(autoApproveProposal).toHaveBeenCalledWith(
+    expect(onAutoDispatchFinding).toHaveBeenCalledWith(
       expect.objectContaining({
         deliveryOverride: expect.objectContaining({ draft: true, autoMerge: false }),
       }),
     )
+    expect(t0Run.autoDispatchedTaskIds).toEqual(['wt_1'])
     expect(t0Run.guardBlocks).toContain('downgraded:high_risk_path_draft_pr')
 
     // 3. botFlowTools 在 Tainted 上下文硬拦截写操作

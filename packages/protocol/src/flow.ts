@@ -228,7 +228,7 @@ export const flowStepBotSynthesizeSchema = z
     id: nonEmptyStringSchema.max(64),
     kind: z.literal('bot_synthesize'),
     promptTemplate: nonEmptyStringSchema.max(16_000),
-    outputSchema: z.enum(['report', 'proposals', 'decision_request']).default('report'),
+    outputSchema: z.enum(['report', 'findings', 'decision_request']).default('report'),
   })
   .strict()
 
@@ -241,7 +241,7 @@ export type FlowStep = z.infer<typeof flowStepSchema>
 
 export const FLOW_NOTIFY_WHEN = [
   'always',
-  'on_anomaly_or_proposal',
+  'on_anomaly_or_finding',
   'on_failure_only',
   'never_silent_log',
 ] as const
@@ -252,7 +252,7 @@ export type FlowSeverity = (typeof FLOW_SEVERITIES)[number]
 
 export const flowAttentionGateSchema = z
   .object({
-    notifyWhen: z.enum(FLOW_NOTIFY_WHEN).default('on_anomaly_or_proposal'),
+    notifyWhen: z.enum(FLOW_NOTIFY_WHEN).default('on_anomaly_or_finding'),
     minSeverity: z.enum(FLOW_SEVERITIES).optional(),
     dedupeCooldownMinutes: z.number().int().min(0).max(10_080).optional(),
     recordDigestOnSilent: z.boolean().optional(),
@@ -261,7 +261,7 @@ export const flowAttentionGateSchema = z
 export type FlowAttentionGate = z.infer<typeof flowAttentionGateSchema>
 
 export const DEFAULT_FLOW_ATTENTION_GATE: FlowAttentionGate = {
-  notifyWhen: 'on_anomaly_or_proposal',
+  notifyWhen: 'on_anomaly_or_finding',
   minSeverity: 'medium',
   dedupeCooldownMinutes: 60,
   recordDigestOnSilent: true,
@@ -282,7 +282,7 @@ export const DEFAULT_FLOW_GUARDRAILS: FlowGuardrails = {
   timeoutMs: 900_000,
 }
 
-export const FLOW_CREATED_BY = ['user', 'bot_conversation', 'session_review', 'cron_migration'] as const
+export const FLOW_CREATED_BY = ['user', 'bot_conversation', 'cron_migration'] as const
 export type FlowCreatedBy = (typeof FLOW_CREATED_BY)[number]
 
 export const scenarioFlowSchema = z
@@ -394,8 +394,8 @@ export const scenarioFlowRunRecordSchema = z
     anomalyDetected: z.boolean().optional(),
     fingerprint: z.string().max(128).optional(),
     attentionOutcome: z.enum(FLOW_ATTENTION_OUTCOMES).optional(),
-    proposalIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
-    autoDispatchedProposalIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
+    createdPlanTaskIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
+    autoDispatchedTaskIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
     trustTier: flowTrustTierSchema.optional(),
     taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
     guardBlocks: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
@@ -517,8 +517,8 @@ export function cronJobToScenarioFlow(
   const notifyWhen: FlowNotifyWhen =
     job.action.mode === 'report_only'
       ? 'always'
-      : job.action.mode === 'proposal'
-        ? 'on_anomaly_or_proposal'
+      : job.action.mode === 'plan'
+        ? 'on_anomaly_or_finding'
         : 'on_failure_only'
 
   const updatedMs = Date.parse(job.updatedAt)

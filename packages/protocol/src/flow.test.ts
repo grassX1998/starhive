@@ -131,8 +131,8 @@ describe('Unified Flow protocol schemas', () => {
       taintSources: ['issue:#42:@external'],
       guardBlocks: ['append_memory'],
       downgradedReason: '外部不可信来源降级为人工审批',
-      proposalIds: ['prop_1'],
-      autoDispatchedProposalIds: [],
+      createdPlanTaskIds: ['task_plan_1'],
+      autoDispatchedTaskIds: [],
     })
     expect(run.trustTier).toBe('T2')
     expect(run.taintSources).toEqual(['issue:#42:@external'])
@@ -149,7 +149,7 @@ describe('Unified Flow protocol schemas', () => {
   })
 
   it.each([
-    { mode: 'proposal' as const, expectedApproval: 'manual', expectedRecycle: true },
+    { mode: 'plan' as const, expectedApproval: 'manual', expectedRecycle: true },
     { mode: 'report_only' as const, expectedApproval: 'report_only', expectedRecycle: true },
     { mode: 'task' as const, expectedApproval: 'auto_if_trusted', expectedRecycle: undefined },
   ])('maps legacy CronJob ($mode) to UnifiedFlow with approvalPolicy & awaitCompletion', ({

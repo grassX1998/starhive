@@ -11,10 +11,12 @@ import type { ChatManager } from '../chat/manager.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
 import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
+import { buildFindingTaskPrompt, materializeFindingToPlanTask } from '../flow/findingDispatch.js'
 import { GitHubIssuePoller } from '../flow/githubIssuePoller.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
+import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
 import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
@@ -26,6 +28,7 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
 import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotManager } from './manager.js'
@@ -218,9 +221,11 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       }
     },
   })
+  const findingDedupeStore = new FindingDedupeStore(input.root)
   const flowEngine = new ScenarioFlowEngine({
     selfDeviceId: input.selfDeviceId,
     store: flowStore,
+    findingDedupeStore,
     listHostedBots: () => manager.listHostedBots(),
     listActiveNonHostBots,
     getBot: botId => registry.getBot(botId),
@@ -246,68 +251,72 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         signal,
       })
     },
-    onProposals: async ({ bot, flow, run, proposals }) => {
+    onFindingToPlanTask: async ({ bot, flow, run, finding, triggerContext }) => {
       const runtime = manager.getOrCreateRuntime(bot.id)
-      const created: Array<{ proposalId: string; projectPath?: string }> = []
       const managedSet = new Set(listManaged().map(normalizeProjectPath))
-      for (const p of proposals) {
-        const baseScope =
-          p.projectPath !== undefined
-            ? ({ kind: 'project', projectPath: p.projectPath } as const)
-            : DEVICE_HOST_SCOPE
-        const scope = await resolveProposalScopeForCreation(
-          input.root,
-          baseScope,
-          p.evidenceRefs,
-          managedSet.size > 0 ? proj => managedSet.has(normalizeProjectPath(proj)) : undefined,
-        )
-        const saved = runtime.createProposal({
-          scope,
-          title: p.title,
-          category: p.category,
-          severity: p.severity,
-          fingerprint: p.fingerprint,
-          summary: p.summary,
-          context: p.context,
-          proposedPlan: p.proposedPlan,
-          affectedFiles: p.affectedFiles,
-          ...(p.verificationPlan !== undefined ? { verificationPlan: p.verificationPlan } : {}),
-          ...(p.suggestedEngine !== undefined ? { suggestedEngine: p.suggestedEngine } : {}),
-          sourceCronJobId: flow.id,
-          ...(p.sourceChatId !== undefined ? { sourceScoutChatId: p.sourceChatId } : {}),
-          ...(p.occurrenceCount !== undefined ? { occurrenceCount: p.occurrenceCount } : {}),
-          ...(p.evidenceRefs !== undefined ? { evidenceRefs: p.evidenceRefs } : {}),
-          ...(p.applyAction !== undefined ? { applyAction: p.applyAction } : {}),
-          ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
-          ...(run.taintSources !== undefined && run.taintSources.length > 0
-            ? { taintSources: run.taintSources }
-            : {}),
-          ...(isExternalTriggerSource(run.triggerSource, run)
-            ? { triggerOrigin: 'external' as const }
-            : {}),
-          ...(p.stagingDrafts !== undefined && p.stagingDrafts.length > 0
-            ? { stagingDrafts: p.stagingDrafts }
-            : {}),
-        })
-        if (saved !== null) {
-          created.push({
-            proposalId: saved.id,
-            ...(p.projectPath !== undefined ? { projectPath: p.projectPath } : {}),
-          })
-        }
-      }
-      return created
-    },
-    autoApproveProposal: async ({ bot, proposalId, deliveryOverride }) => {
-      const runtime = manager.getOrCreateRuntime(bot.id)
-      const res = await runtime.approveProposal({
-        scope: DEVICE_HOST_SCOPE,
-        proposalId,
-        userNote: 'Unified Flow auto_if_trusted 自动批准',
-        humanConfirmed: false,
-        ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+      const baseScope =
+        finding.projectPath !== undefined
+          ? ({ kind: 'project', projectPath: finding.projectPath } as const)
+          : DEVICE_HOST_SCOPE
+      const resolvedScope = await resolveProposalScopeForCreation(
+        input.root,
+        baseScope,
+        finding.evidenceRefs,
+        managedSet.size > 0 ? proj => managedSet.has(normalizeProjectPath(proj)) : undefined,
+      )
+      const targetProjectPath =
+        resolvedScope.kind === 'project'
+          ? resolvedScope.projectPath
+          : await ensureDeviceWorkspace(input.root, input.git)
+      const isExternal = isExternalTriggerSource(run.triggerSource, triggerContext ?? run)
+      const res = await materializeFindingToPlanTask({
+        brokerRoot: input.root,
+        projectPath: targetProjectPath,
+        finding,
+        dedupeStore: findingDedupeStore,
+        createTask: taskInput => runtime.getTaskBridge().createTask(taskInput),
+        confirmations: runtime.confirmations,
+        sourceFlowId: flow.id,
+        ...(finding.sourceChatId !== undefined ? { sourceScoutChatId: finding.sourceChatId } : {}),
+        sourceLabel: `Flow「${flow.name}」`,
+        ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
+        ...(run.taintSources !== undefined && run.taintSources.length > 0
+          ? { taintSources: run.taintSources }
+          : {}),
+        ...(isExternal ? { triggerOrigin: 'external' as const } : {}),
       })
-      return { ...(res.taskChatId !== undefined ? { taskChatId: res.taskChatId } : {}) }
+      if (res.skipped !== false) return null
+      runtime.invalidateStateBoardCache()
+      return { chatId: res.chatId, reused: res.reused, projectPath: res.projectPath }
+    },
+    onAutoDispatchFinding: async ({ bot, flow, run, finding, deliveryOverride }) => {
+      const runtime = manager.getOrCreateRuntime(bot.id)
+      const managedSet = new Set(listManaged().map(normalizeProjectPath))
+      const baseScope =
+        finding.projectPath !== undefined
+          ? ({ kind: 'project', projectPath: finding.projectPath } as const)
+          : DEVICE_HOST_SCOPE
+      const resolvedScope = await resolveProposalScopeForCreation(
+        input.root,
+        baseScope,
+        finding.evidenceRefs,
+        managedSet.size > 0 ? proj => managedSet.has(normalizeProjectPath(proj)) : undefined,
+      )
+      const targetProjectPath =
+        resolvedScope.kind === 'project'
+          ? resolvedScope.projectPath
+          : await ensureDeviceWorkspace(input.root, input.git)
+      const created = await runtime.getTaskBridge().createTask({
+        projectPath: targetProjectPath,
+        title: finding.title,
+        prompt: buildFindingTaskPrompt(finding, { mode: 'execute', sourceLabel: `Flow「${flow.name}」auto_if_trusted` }),
+        ...(finding.suggestedEngine !== undefined ? { engine: finding.suggestedEngine } : {}),
+        workspaceMode: 'worktree',
+        taskIntent: 'execute',
+        ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+        ...(isExternalTriggerSource(run.triggerSource, run) ? { triggerOrigin: 'external' as const } : {}),
+      })
+      return { taskChatId: created.chatId }
     },
     onNotify: ({ bot, flow, run }) => {
       try {
@@ -317,15 +326,19 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           typeof run.durationMs === 'number' && run.durationMs > 0
             ? `（耗时 ${Math.max(1, Math.round(run.durationMs / 1000))}s）`
             : ''
-        const proposalNote =
-          run.proposalIds !== undefined && run.proposalIds.length > 0
-            ? `；产出 ${run.proposalIds.length} 条提案`
+        const planNote =
+          run.createdPlanTaskIds !== undefined && run.createdPlanTaskIds.length > 0
+            ? `；沉淀 ${run.createdPlanTaskIds.length} 个待审 Plan Task`
+            : ''
+        const autoNote =
+          run.autoDispatchedTaskIds !== undefined && run.autoDispatchedTaskIds.length > 0
+            ? `；已自动派发 ${run.autoDispatchedTaskIds.length} 个执行 Task`
             : ''
         const baseSummary = run.summary ?? `Flow「${flow.name}」执行结束（${run.status}）`
         runtime.publishControlEvent({
           scope: DEVICE_HOST_SCOPE,
           source: run.status === 'failed' || run.status === 'timed_out' ? 'cron.failed' : 'cron.reported',
-          summary: `${prefix}${baseSummary}${durationNote}${proposalNote}`,
+          summary: `${prefix}${baseSummary}${durationNote}${planNote}${autoNote}`,
           dedupeKey: `flow:${flow.id}:${run.runId}`,
           at: run.finishedAt ?? new Date().toISOString(),
         })
@@ -420,6 +433,22 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       input.logger.warn(`legacy cron migration skipped: ${String(err)}`)
     })
     .finally(() => {
+      const botIds = [
+        selfHostBotId,
+        ...manager.listHostedBots().map(b => b.id),
+      ]
+      void flowStore
+        .migrateLegacyProposalFlows(botIds)
+        .then(res => {
+          if (res.migratedFlowIds.length > 0) {
+            input.logger.info(
+              `migrated ${res.migratedFlowIds.length} legacy proposal flow(s) to json-findings/Plan Task: ${res.migratedFlowIds.join(', ')}`,
+            )
+          }
+        })
+        .catch(err => {
+          input.logger.warn(`legacy proposal flow migration skipped: ${String(err)}`)
+        })
       void runLegacyHostFlowReconcile()
     })
   flowEngine.start()

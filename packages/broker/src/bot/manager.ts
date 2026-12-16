@@ -55,7 +55,7 @@ export interface BotDispatchTaskInput {
   deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
   /** 巡检类 Flow 任务完成后交由 TaskAutoRecycler 自动安全回收。 */
-  autoRecycleWorktree?: boolean; cronActionMode?: 'proposal' | 'report_only' | 'task'; taskIntent?: TaskIntent; recyclePolicy?: TaskRecyclePolicy
+  autoRecycleWorktree?: boolean; cronActionMode?: 'plan' | 'report_only' | 'task'; taskIntent?: TaskIntent; recyclePolicy?: TaskRecyclePolicy
 }
 
 export interface BotManagerDeps {
@@ -561,7 +561,7 @@ export class BotManager {
         const created = await bridge.createTask(common)
         await patchChatMeta(this.deps.brokerRoot, created.chatId, {
           orchestrator: { deviceId: this.deps.selfDeviceId, hostId: bot.id, botId: bot.id, botName: bot.name, ...(input.flowRunId !== undefined ? { flowRunId: input.flowRunId } : {}), hostname: this.deps.hostname, boundAt: this.now().toISOString() },
-          ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'proposal' } : {}),
+          ...(input.autoRecycleWorktree === true ? { cronScout: true, cronActionMode: input.cronActionMode ?? 'plan' } : {}),
         })
         return { chatId: created.chatId, ...(created.branch !== undefined ? { branch: created.branch } : {}), projectPath: input.projectPath, ...(created.workspaceMode !== undefined ? { workspaceMode: created.workspaceMode } : {}) }
       } catch (error) {

@@ -13,24 +13,26 @@ import { computeNextRunAt } from '../cron/parser.js'
 import { silentLogger, type Logger } from '../log.js'
 import {
   AttentionGateEvaluator,
-  mergeProposalSignalsIntoSynth,
-  type FlowProposalParseFailure,
+  mergeFindingSignalsIntoSynth,
+  type FlowFindingParseFailure,
 } from './attentionGate.js'
-import { createSupersededHostFlowChecker } from './legacyCleanup.js'
 import {
-  collectGuardedFlowProposals,
-  dispatchFlowProposals,
+  collectGuardedFlowFindings,
+  dispatchFlowFindings,
   evaluateFlowAttentionGate,
+  filterEffectiveFlowFindings,
   type FlowExecutionOptions,
+  type FlowPlanTaskMaterializeResult,
   type FlowRunTriggerContext,
   type ScenarioFlowEngineDeps,
   type StartFlowRunResult,
-} from './proposalDispatch.js'
+} from './findingDispatch.js'
+import { createSupersededHostFlowChecker } from './legacyCleanup.js'
 import {
   defaultSynthesizeFlow,
   runFlowPreflight,
   runFlowStep,
-  type FlowStepProposal,
+  type FlowStepFinding,
   type FlowStepRunnerDeps,
   type FlowSynthesizeResult,
 } from './stepRunner.js'
@@ -38,13 +40,14 @@ import { isExternalTriggerSource } from './trustGuard.js'
 
 export type {
   FlowExecutionOptions,
+  FlowPlanTaskMaterializeResult,
   FlowRunTriggerContext,
   ScenarioFlowEngineDeps,
   StartFlowRunResult,
-} from './proposalDispatch.js'
+} from './findingDispatch.js'
 export type {
   FlowDispatchTaskInput,
-  FlowStepProposal,
+  FlowStepFinding,
   FlowSynthesizeResult,
   FlowTaskCompletionResult,
 } from './stepRunner.js'
@@ -431,8 +434,8 @@ export class ScenarioFlowEngine {
 
       const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
-      const stepProposals: FlowStepProposal[] = []
-      const proposalParseFailures: FlowProposalParseFailure[] = []
+      const stepFindings: FlowStepFinding[] = []
+      const findingParseFailures: FlowFindingParseFailure[] = []
       const collectedGuardBlocks = new Set<string>(triggerContext?.guardBlocks ?? [])
       let downgradedReason = triggerContext?.downgradedReason
       let synthesized: FlowSynthesizeResult | undefined
@@ -446,8 +449,8 @@ export class ScenarioFlowEngine {
         const {
           result,
           synth,
-          proposals,
-          proposalParseFailures: stepParseFailures,
+          findings,
+          findingParseFailures: stepParseFailures,
           guardBlocks: stepBlocks,
           downgradedReason: stepDowngraded,
         } = await runFlowStep(runnerDeps, bot, flow, step, runId, prevById, stepResults, abortCtrl.signal, triggerContext, stepTriggerOrigin)
@@ -455,33 +458,33 @@ export class ScenarioFlowEngine {
         prevById.set(step.id, result)
         if (result.status === 'failed') anyFailed = true
         if (synth !== undefined) synthesized = synth
-        if (proposals !== undefined && proposals.length > 0) stepProposals.push(...proposals)
-        if (stepParseFailures !== undefined && stepParseFailures.length > 0) proposalParseFailures.push(...stepParseFailures)
+        if (findings !== undefined && findings.length > 0) stepFindings.push(...findings)
+        if (stepParseFailures !== undefined && stepParseFailures.length > 0) findingParseFailures.push(...stepParseFailures)
         for (const b of stepBlocks ?? []) collectedGuardBlocks.add(b)
         if (downgradedReason === undefined && stepDowngraded !== undefined) downgradedReason = stepDowngraded
       }
 
       const baseSynth = synthesized ?? defaultSynthesizeFlow(flow, stepResults)
       const policy = flow.approvalPolicy ?? { mode: 'manual' as const }
-      const guardedProposalsRes = collectGuardedFlowProposals({
+      const guardedFindingsRes = collectGuardedFlowFindings({
         flow,
-        stepProposals,
+        stepFindings,
         finalSynth: baseSynth,
         policy,
         ...(triggerContext !== undefined ? { triggerContext } : {}),
         nowIso: new Date(this.now()).toISOString(),
       })
-      const allProposals = guardedProposalsRes.proposals
-      for (const b of guardedProposalsRes.guardBlocks) collectedGuardBlocks.add(b)
-      const effectiveProposals = policy.mode === 'report_only' ? [] : allProposals
-      const finalSynth = mergeProposalSignalsIntoSynth(flow, baseSynth, effectiveProposals, proposalParseFailures)
-      const hasProposals = effectiveProposals.length > 0
+      const allFindings = guardedFindingsRes.findings
+      for (const b of guardedFindingsRes.guardBlocks) collectedGuardBlocks.add(b)
+      const nonDismissedFindings = filterEffectiveFlowFindings(allFindings, policy, this.deps.findingDedupeStore)
+      const finalSynth = mergeFindingSignalsIntoSynth(flow, baseSynth, nonDismissedFindings, findingParseFailures)
+      const hasFindings = nonDismissedFindings.length > 0
       const gateDecision = evaluateFlowAttentionGate(this.attentionGate, {
         bot,
         flow,
         failed: anyFailed,
         anomalyDetected: finalSynth.anomalyDetected,
-        hasProposals,
+        hasFindings,
         severity: finalSynth.severity,
         ...(finalSynth.fingerprint !== undefined ? { fingerprint: finalSynth.fingerprint } : {}),
         nowMs: this.now(),
@@ -520,37 +523,26 @@ export class ScenarioFlowEngine {
         ...(downgradedReason !== undefined ? { downgradedReason } : {}),
       }
 
-      await dispatchFlowProposals(
+      await dispatchFlowFindings(
         {
           store: this.deps.store,
-          ...(this.deps.onProposals !== undefined ? { onProposals: this.deps.onProposals } : {}),
-          ...(this.deps.autoApproveProposal !== undefined
-            ? { autoApproveProposal: this.deps.autoApproveProposal }
-            : {}),
+          ...(this.deps.findingDedupeStore !== undefined ? { findingDedupeStore: this.deps.findingDedupeStore } : {}),
+          ...(this.deps.onFindingToPlanTask !== undefined ? { onFindingToPlanTask: this.deps.onFindingToPlanTask } : {}),
+          ...(this.deps.onAutoDispatchFinding !== undefined ? { onAutoDispatchFinding: this.deps.onAutoDispatchFinding } : {}),
           logger: this.logger,
         },
-        {
-          bot,
-          flow,
-          record,
-          allProposals,
-          policy,
-          triggerSource,
-          ...(triggerContext !== undefined ? { triggerContext } : {}),
-          collectedGuardBlocks,
-          finishedMs,
-        },
+        { bot, flow, record, allFindings: nonDismissedFindings, policy, triggerSource, ...(triggerContext !== undefined ? { triggerContext } : {}), collectedGuardBlocks, finishedMs },
       )
 
       if (gateDecision.shouldNotify && this.deps.onNotify !== undefined) {
-        const proposalIds = await this.deps.onNotify({
+        const extraTaskIds = await this.deps.onNotify({
           bot,
           flow,
           run: record,
-          ...(finalSynth.proposals !== undefined ? { proposals: finalSynth.proposals } : {}),
+          ...(finalSynth.findings !== undefined ? { findings: finalSynth.findings } : {}),
         })
-        if (Array.isArray(proposalIds) && proposalIds.length > 0) {
-          record.proposalIds = [...new Set([...(record.proposalIds ?? []), ...proposalIds])]
+        if (Array.isArray(extraTaskIds) && extraTaskIds.length > 0) {
+          record.createdPlanTaskIds = [...new Set([...(record.createdPlanTaskIds ?? []), ...extraTaskIds])]
         }
       } else if (!gateDecision.shouldNotify && flow.attentionGate.recordDigestOnSilent !== false) {
         this.deps.onSilentDigest?.({ bot, flow, run: record })
@@ -589,7 +581,7 @@ export class ScenarioFlowEngine {
         flow,
         failed: true,
         anomalyDetected: true,
-        hasProposals: false,
+        hasFindings: false,
         severity: 'high',
         nowMs: finishedMs,
         forceNotify,

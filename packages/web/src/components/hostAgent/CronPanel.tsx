@@ -47,7 +47,7 @@ const CRON_PRESETS: readonly CronPreset[] = [
     name: '每日凌晨架构与 Bug 定时检查',
     triggerKind: 'schedule',
     expr: '0 3 * * *',
-    mode: 'proposal',
+    mode: 'plan',
     requireGitChanges: true,
     promptTemplate:
       '检查最近代码变更中的架构合理性、边界 Bug 与潜在并发风险，定好修复方案与验证计划供确认。',
@@ -80,7 +80,7 @@ const CRON_PRESETS: readonly CronPreset[] = [
     name: 'PR 合入后同步变更说明',
     triggerKind: 'event',
     eventOn: 'task_merged',
-    mode: 'proposal',
+    mode: 'plan',
     requireGitChanges: false,
     promptTemplate:
       '根据最新合入主分支的提交摘要，整理用户可见的变更说明与文档更新提案。',
@@ -265,7 +265,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               onChange={e => setMode(e.target.value as CronActionMode)}
             >
               <option value="task">直接执行任务（可读写隔离任务）</option>
-              <option value="proposal">提案模式（定方案待你确认）</option>
+              <option value="plan">方案模式（定方案待你确认）</option>
               <option value="report_only">仅汇报</option>
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>

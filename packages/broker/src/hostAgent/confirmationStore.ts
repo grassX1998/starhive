@@ -8,6 +8,7 @@ import {
   type HostAgentTaskConfirmation,
   type HostAgentTaskRef,
   type TaskConfirmationCategory,
+  type TaskConfirmationSeverity,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -86,6 +87,7 @@ export class TaskConfirmationStore {
     input: {
       taskRef: HostAgentTaskRef
       category: TaskConfirmationCategory
+      severity?: TaskConfirmationSeverity
       summary: string
       reportSeq?: number
     },
@@ -106,11 +108,13 @@ export class TaskConfirmationStore {
         : {}),
     }
     const reportSeq = input.reportSeq ?? prev?.reportSeq
+    const severity = input.severity ?? prev?.severity
     const record = hostAgentTaskConfirmationSchema.parse({
       id,
       taskRef: nextRef,
       category: input.category,
       state: 'pending',
+      ...(severity !== undefined ? { severity } : {}),
       ...(reportSeq !== undefined ? { reportSeq } : {}),
       summary: safeSliceChars(input.summary.replace(/[\r\n]+/g, ' ').trim() || '等待确认', 400),
       createdAt: prev?.state === 'pending' ? prev.createdAt : nowIso,

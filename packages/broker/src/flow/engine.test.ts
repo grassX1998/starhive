@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import type { BotDefinition, BotTagsRecord, ScenarioFlowUpsertInput } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { extractProposalsWithStatus } from '../cron/proposalProtocol.js'
+import { extractFindingsWithStatus } from './findingProtocol.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { buildFlowControlTools } from '../hostAgent/toolsFlow.js'
@@ -268,9 +268,9 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       now: () => nowMs,
     })
 
-    const proposalText = [
+    const findingText = [
       '发现一个高优先级缺陷：',
-      '```json-proposals',
+      '```json-findings',
       JSON.stringify([
         {
           title: '修复空指针',
@@ -296,11 +296,9 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       '```',
     ].join('\n')
 
-    let propSeq = 0
-    const onProposals = vi.fn(async ({ proposals }) =>
-      proposals.map(() => ({ proposalId: `prop_${++propSeq}` })),
-    )
-    const autoApproveProposal = vi.fn(async () => ({ taskChatId: 'worktree_chat_1' }))
+    let planSeq = 0
+    const onFindingToPlanTask = vi.fn(async () => ({ chatId: `plan_${++planSeq}`, reused: false }))
+    const onAutoDispatchFinding = vi.fn(async () => ({ taskChatId: 'worktree_chat_1' }))
 
     const engine = new ScenarioFlowEngine({
       selfDeviceId: 'dev-1',
@@ -312,12 +310,12 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask: async () => ({ chatId: 'scout_chat_1' }),
       waitForTaskCompletion: async () => ({
-        finalAssistantText: proposalText,
+        finalAssistantText: findingText,
         timedOut: false,
         aborted: false,
       }),
-      onProposals,
-      autoApproveProposal,
+      onFindingToPlanTask,
+      onAutoDispatchFinding,
       now: () => nowMs,
     })
 
@@ -346,25 +344,26 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       ],
     })
 
-    // 1. 外部不可信来源（T2 + taintSources）：生成 pending 提案，但确定性降级人工审批，绝不自动派发
+    // 1. 外部不可信来源（T2 + taintSources）：生成只读 Plan Task，确定性降级人工审批，绝不自动派发
     const taintedRun = await engine.executeFlow(TEST_BOT.id, flow.id, 'github_issue', {
       trustTier: 'T2',
       taintSources: ['issue:#99:@stranger'],
     })
-    expect(onProposals).toHaveBeenCalledTimes(1)
-    expect(taintedRun.proposalIds).toEqual(['prop_1', 'prop_2'])
-    expect(autoApproveProposal).not.toHaveBeenCalled()
+    expect(onFindingToPlanTask).toHaveBeenCalledTimes(2)
+    expect(taintedRun.createdPlanTaskIds).toEqual(['plan_1', 'plan_2'])
+    expect(onAutoDispatchFinding).not.toHaveBeenCalled()
     expect(taintedRun.downgradedReason).toContain('Taint')
 
-    // 2. T0 受信任来源：受 maxAutoDispatchesPerDay=1 限制，仅自动批准第 1 条，第 2 条降级人工审批
+    // 2. T0 受信任来源：受 maxAutoDispatchesPerDay=1 限制，仅自动派发第 1 条，第 2 条降级只读 Plan Task
     const trustedRun = await engine.executeFlow(TEST_BOT.id, flow.id, 'github_issue', {
       trustTier: 'T0',
     })
-    expect(autoApproveProposal).toHaveBeenCalledTimes(1)
-    expect(trustedRun.autoDispatchedProposalIds).toEqual(['prop_3'])
+    expect(onAutoDispatchFinding).toHaveBeenCalledTimes(1)
+    expect(trustedRun.autoDispatchedTaskIds).toEqual(['worktree_chat_1'])
+    expect(trustedRun.createdPlanTaskIds).toEqual(['plan_3'])
     expect(trustedRun.downgradedReason).toContain('每日自动派发上限')
 
-    // 3. report_only 模式：不写入 ProposalStore
+    // 3. report_only 模式：不创建 Plan Task
     const reportFlow = await store.upsertFlow(TEST_BOT.id, {
       name: '只读报告',
       enabled: true,
@@ -373,8 +372,8 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       steps: flow.steps,
     })
     const reportRun = await engine.runFlowNow(TEST_BOT.id, reportFlow.id)
-    expect(reportRun.proposalIds).toBeUndefined()
-    expect(onProposals).toHaveBeenCalledTimes(2)
+    expect(reportRun.createdPlanTaskIds).toBeUndefined()
+    expect(onFindingToPlanTask).toHaveBeenCalledTimes(3)
   })
 
   it('supports unified botFlowTools (get/list/runs/toggle/delete) and blocks all writes on event turns', async () => {
@@ -480,7 +479,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
         },
       ],
       attentionGate: {
-        notifyWhen: 'on_anomaly_or_proposal',
+        notifyWhen: 'on_anomaly_or_finding',
         minSeverity: 'high',
         dedupeCooldownMinutes: 60,
         recordDigestOnSilent: true,
@@ -893,28 +892,29 @@ describe('ScenarioFlowEngine shutdown abort, concurrent failures, notify resilie
   })
 })
 
-describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly & AttentionGate', () => {
+describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & AttentionGate', () => {
   it.each([
     ['空白回复', '   \n  ', 'empty_text', 0],
-    ['明确空数组', '巡检正常。\n```json-proposals\n[]\n```', 'parsed', 0],
-    ['明确空 proposals 对象', '```json\n{"proposals": []}\n```', 'parsed', 0],
+    ['明确空数组', '巡检正常。\n```json-findings\n[]\n```', 'parsed', 0],
+    ['明确空 findings 对象', '```json-findings\n{"findings": []}\n```', 'parsed', 0],
     [
-      '合法提案数组',
-      '报告完成。\n```json-proposals\n[{"title":"修复泄漏","summary":"句柄未关闭","severity":"critical"}]\n```',
+      '合法发现数组',
+      '报告完成。\n```json-findings\n[{"title":"修复泄漏","summary":"句柄未关闭","severity":"critical"}]\n```',
       'parsed',
       1,
     ],
-    ['自由文本报告缺少 json-proposals', '发现 3 项 P0 问题，详见 proposal.md。', 'missing_block', 0],
-    ['仅含非提案普通 JSON 块', '配置示例：\n```json\n{"foo": 1}\n```', 'missing_block', 0],
-    ['损坏 json-proposals 语法', '```json-proposals\n[{bad json\n```', 'invalid_json', 0],
-    ['条目缺少必填 title/summary', '```json-proposals\n[{"severity":"high"}]\n```', 'invalid_json', 0],
-  ] as const)('extractProposalsWithStatus handles %s', (_label, text, expectedStatus, expectedLen) => {
-    const res = extractProposalsWithStatus(text)
+    ['旧 json-proposals 不再兼容解析（3B 拍板）', '```json-proposals\n[{"title":"旧提案","summary":"摘要"}]\n```', 'missing_block', 0],
+    ['自由文本报告缺少 json-findings', '发现 3 项 P0 问题，详见 plan.md。', 'missing_block', 0],
+    ['仅含普通 JSON 块', '配置示例：\n```json\n{"foo": 1}\n```', 'missing_block', 0],
+    ['损坏 json-findings 语法', '```json-findings\n[{bad json\n```', 'invalid_json', 0],
+    ['条目缺少必填 title/summary', '```json-findings\n[{"severity":"high"}]\n```', 'invalid_json', 0],
+  ] as const)('extractFindingsWithStatus handles %s', (_label, text, expectedStatus, expectedLen) => {
+    const res = extractFindingsWithStatus(text)
     expect(res.status).toBe(expectedStatus)
-    expect(res.proposals).toHaveLength(expectedLen)
+    expect(res.findings).toHaveLength(expectedLen)
   })
 
-  it('injects proposal protocol for cron_migration readonly_scout, persists proposals & penetrates quietHours on critical', async () => {
+  it('injects finding protocol for cron_migration readonly_scout, materializes Plan Task & penetrates quietHours on critical', async () => {
     const root = makeTempRoot()
     // 凌晨 04:00 Asia/Shanghai（20:00 UTC），处于 23:00-08:00 静默期内
     const nowMs = Date.parse('2026-12-14T20:00:05.000Z')
@@ -933,10 +933,9 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
     })
 
     let assistantReply = ''
+    let planSeq = 0
     const dispatchTask = vi.fn(async (_input: { prompt: string }) => ({ chatId: 'scout_znb9p5kbaoiv' }))
-    const onProposals = vi.fn(async ({ proposals }: { proposals: unknown[] }) =>
-      proposals.map((_item, i) => ({ proposalId: `prop_${i + 1}` })),
-    )
+    const onFindingToPlanTask = vi.fn(async () => ({ chatId: `plan_${++planSeq}`, reused: false }))
     const onNotify = vi.fn()
     const onSilentDigest = vi.fn()
 
@@ -954,7 +953,7 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
         timedOut: false,
         aborted: false,
       }),
-      onProposals,
+      onFindingToPlanTask,
       onNotify,
       onSilentDigest,
       now: () => nowMs,
@@ -979,7 +978,7 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
       ],
       approvalPolicy: { mode: 'manual' },
       attentionGate: {
-        notifyWhen: 'on_anomaly_or_proposal',
+        notifyWhen: 'on_anomaly_or_finding',
         minSeverity: 'medium',
         dedupeCooldownMinutes: 60,
         recordDigestOnSilent: true,
@@ -987,10 +986,10 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
       createdBy: 'cron_migration',
     })
 
-    // 1. 成功沉淀 P0(critical) 提案：自动注入协议、入库 Proposal、提升 severity 穿透静默期并唤醒 Bot
+    // 1. 成功沉淀 P0(critical) 发现：自动注入 json-findings 协议、落盘 Plan Task、提升 severity 穿透静默期并唤醒 Bot
     assistantReply = [
       '完成全量审查，发现 1 项 P0 缺陷：',
-      '```json-proposals',
+      '```json-findings',
       JSON.stringify([
         {
           title: '修复权限绕过漏洞',
@@ -1008,17 +1007,17 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
 
     const propRun = await engine.executeFlow(botWithQuietHours.id, migratedFlow.id, 'schedule')
     expect(dispatchTask).toHaveBeenCalledTimes(1)
-    expect(dispatchTask.mock.calls[0]![0].prompt).toContain('```json-proposals')
-    expect(onProposals).toHaveBeenCalledTimes(1)
-    expect(propRun.proposalIds).toEqual(['prop_1'])
+    expect(dispatchTask.mock.calls[0]![0].prompt).toContain('```json-findings')
+    expect(onFindingToPlanTask).toHaveBeenCalledTimes(1)
+    expect(propRun.createdPlanTaskIds).toEqual(['plan_1'])
     expect(propRun.severity).toBe('critical')
     expect(propRun.attentionOutcome).toBe('notify')
     expect(propRun.status).toBe('notified')
-    expect(propRun.summary).toContain('产出 1 条待审提案')
+    expect(propRun.summary).toContain('产出 1 条待审发现')
     expect(onNotify).toHaveBeenCalledTimes(1)
     expect(onSilentDigest).not.toHaveBeenCalled()
 
-    // 2. 巡检产出非空报告但缺少 json-proposals（解析失败）：标记为 anomaly 且不静默吞通知
+    // 2. 巡检产出非空报告但缺少 json-findings（解析失败）：标记为 anomaly 且不静默吞通知
     const activeEngine = new ScenarioFlowEngine({
       selfDeviceId: 'dev-1',
       store,
@@ -1033,7 +1032,7 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
         timedOut: false,
         aborted: false,
       }),
-      onProposals,
+      onFindingToPlanTask,
       onNotify,
       onSilentDigest,
       now: () => nowMs + 1_000,
@@ -1045,13 +1044,13 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
     expect(parseFailRun.severity).toBe('medium')
     expect(parseFailRun.attentionOutcome).toBe('notify')
     expect(parseFailRun.status).toBe('notified')
-    expect(parseFailRun.summary).toContain('未能解析结构化 Proposal')
+    expect(parseFailRun.summary).toContain('未能解析结构化 json-findings')
     expect(parseFailRun.summary).toContain('scout_znb9p5kbaoiv')
     expect(onNotify).toHaveBeenCalledTimes(2)
-    expect(onProposals).toHaveBeenCalledTimes(1)
+    expect(onFindingToPlanTask).toHaveBeenCalledTimes(1)
 
     // 3. 无问题时明确返回空数组 []：正常静默归档，零打扰
-    assistantReply = '今日代码无明显缺陷。\n```json-proposals\n[]\n```'
+    assistantReply = '今日代码无明显缺陷。\n```json-findings\n[]\n```'
     const cleanRun = await activeEngine.executeFlow(TEST_BOT.id, migratedFlow.id, 'schedule')
     expect(cleanRun.anomalyDetected).toBe(false)
     expect(cleanRun.severity).toBe('low')
@@ -1060,7 +1059,7 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
     expect(onNotify).toHaveBeenCalledTimes(2)
     expect(onSilentDigest).toHaveBeenCalledTimes(1)
 
-    // 4. report_only 模式不注入 json-proposals 协议，也不因纯文本报告误报解析失败
+    // 4. report_only 模式不注入 json-findings 协议，也不因纯文本报告误报解析失败
     const reportFlow = await store.upsertFlow(TEST_BOT.id, {
       name: '每日纯报告',
       enabled: true,
@@ -1077,7 +1076,7 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
     assistantReply = '系统运行平稳，无异常。'
     const reportRun = await activeEngine.executeFlow(TEST_BOT.id, reportFlow.id, 'schedule')
     const lastDispatchPrompt = dispatchTask.mock.calls.at(-1)![0].prompt
-    expect(lastDispatchPrompt).not.toContain('```json-proposals')
+    expect(lastDispatchPrompt).not.toContain('```json-findings')
     expect(reportRun.anomalyDetected).toBe(false)
     expect(reportRun.attentionOutcome).toBe('notify')
   })
@@ -1106,7 +1105,7 @@ describe('Unified Flow readonly_scout Proposal protocol, parse-failure anomaly &
         return { chatId: `c-${dispatched.length}` }
       },
       waitForTaskCompletion: async () => ({
-        finalAssistantText: 'ok\n```json-proposals\n[]\n```',
+        finalAssistantText: 'ok\n```json-findings\n[]\n```',
         timedOut: false,
         aborted: false,
       }),

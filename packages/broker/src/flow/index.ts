@@ -3,6 +3,7 @@ export {
   enforceFlowStepGuard,
   evaluateCommandExfilGuard,
   evaluateFlowActionGuard,
+  guardFindingsForTrust,
   guardProposalsForTrust,
   stagePublicWriteDraft,
   type CommandExfilGuardResult,
@@ -51,6 +52,11 @@ export {
   type RemoteFlowRpcAction,
 } from './botFlowTools.js'
 export {
+  migrateLegacyProposalPrompt,
+  normalizeLegacyBotFlowsRecord,
+  normalizeLegacyFlowRecord,
+} from './legacyProposalMigration.js'
+export {
   buildActiveBotFlowIndex,
   createSupersededHostFlowChecker,
   extractFlowProjectPath,
@@ -69,11 +75,28 @@ export {
   type CreateFlowCronCompatBridgeInput,
 } from './cronCompatBridge.js'
 export {
+  buildFindingOutputProtocol,
+  extractFindingsFromText,
+  extractFindingsWithStatus,
+  filterActionableTelemetryFindings,
+  hasFindingOutputProtocol,
+  selectTopRoiFindings,
+  type FindingExtractionResult,
+  type FindingExtractionStatus,
+  type ParsedScoutFinding,
+} from './findingProtocol.js'
+export {
+  buildFindingTaskPrompt,
+  materializeFindingToPlanTask,
+  type FlowPlanTaskMaterializeResult,
+  type MaterializeFindingToPlanTaskInput,
+} from './findingDispatch.js'
+export {
   ScenarioFlowEngine,
   type FlowDispatchTaskInput,
   type FlowExecutionOptions,
   type FlowRunTriggerContext,
-  type FlowStepProposal,
+  type FlowStepFinding,
   type FlowSynthesizeResult,
   type FlowTaskCompletionResult,
   type ScenarioFlowEngineDeps,

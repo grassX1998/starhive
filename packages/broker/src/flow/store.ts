@@ -31,6 +31,10 @@ import {
   normalizeFlowNameForDedupe,
   type LegacyHostFlowSupersedeMatch,
 } from './legacyCleanup.js'
+import {
+  normalizeLegacyBotFlowsRecord,
+  runLegacyProposalFlowsMigration,
+} from './legacyProposalMigration.js'
 
 export interface LegacyCronMigrationOptions {
   resolveBotId?: (job: CronJob) => string
@@ -130,7 +134,8 @@ export class ScenarioFlowStore {
     if (ws === undefined || ws === null) return null
     const raw = ws.getConfig<unknown>(botFlowsNs2Key(botId))
     if (raw === undefined) return null
-    const parsed = botFlowsRecordSchema.safeParse(raw)
+    const normalized = normalizeLegacyBotFlowsRecord(raw)
+    const parsed = botFlowsRecordSchema.safeParse(normalized.data)
     return parsed.success ? parsed.data : null
   }
 
@@ -139,10 +144,11 @@ export class ScenarioFlowStore {
     if (!existsSync(localPath)) return null
     try {
       const raw = JSON.parse(readFileSync(localPath, 'utf8')) as unknown
-      const parsed = botFlowsRecordSchema.safeParse(raw)
+      const normalized = normalizeLegacyBotFlowsRecord(raw)
+      const parsed = botFlowsRecordSchema.safeParse(normalized.data)
       if (parsed.success) return parsed.data
-      if (Array.isArray(raw)) {
-        const flows = raw
+      if (Array.isArray(normalized.data)) {
+        const flows = normalized.data
           .map(item => scenarioFlowSchema.safeParse(item))
           .filter(r => r.success)
           .map(r => r.data)
@@ -441,7 +447,22 @@ export class ScenarioFlowStore {
     const disabledLegacyJobIds: string[] = []
     let jobsFileChanged = false
     const updatedRawJobs = rawJobs.map(raw => {
-      const parsedJob = cronJobSchema.safeParse(raw)
+      const normalizedRaw =
+        raw !== null &&
+        typeof raw === 'object' &&
+        !Array.isArray(raw) &&
+        typeof (raw as { action?: { mode?: unknown } }).action === 'object' &&
+        (raw as { action?: { mode?: unknown } }).action !== null &&
+        (raw as { action?: { mode?: unknown } }).action?.mode === 'proposal'
+          ? {
+              ...(raw as Record<string, unknown>),
+              action: {
+                ...((raw as { action: Record<string, unknown> }).action),
+                mode: 'plan',
+              },
+            }
+          : raw
+      const parsedJob = cronJobSchema.safeParse(normalizedRaw)
       if (!parsedJob.success) return raw
       const job = parsedJob.data
       const targetBotId = options?.resolveBotId?.(job) ?? job.botId ?? hostBotId
@@ -586,6 +607,23 @@ export class ScenarioFlowStore {
     }
 
     return { cleaned }
+  }
+
+  /** 启动幂等迁移存量 Flow（3B 拍板）：自动改写旧 Proposal / `json-proposals` / `on_anomaly_or_proposal`。 */
+  async migrateLegacyProposalFlows(
+    botIds: readonly string[],
+  ): Promise<{ migratedBotIds: string[]; migratedFlowIds: string[] }> {
+    return runLegacyProposalFlowsMigration({
+      botIds,
+      readRawNs2: botId => this.deps.workspace?.getConfig<unknown>(botFlowsNs2Key(botId)),
+      readRawLocal: botId => {
+        const p = this.localFlowsPath(botId)
+        if (!existsSync(p)) return undefined
+        try { return JSON.parse(readFileSync(p, 'utf8')) as unknown } catch { return undefined }
+      },
+      readNormalizedFlows: botId => this.readRawDefinitions(botId),
+      persistDefinitions: (botId, flows) => this.persistDefinitions(botId, flows),
+    })
   }
 }
 

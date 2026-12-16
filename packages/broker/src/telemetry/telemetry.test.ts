@@ -227,7 +227,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(wake2.shouldWake).toBe(false)
     expect(wake2.clusters).toHaveLength(0)
 
-    // 准入门禁：拦截 review:chat:* 与空 affectedFiles 代码提案，保留 append_memory 并三段式聚重
+    // 准入门禁：拦截 review:chat:* 与空 affectedFiles 缺陷项，三段式聚重
     const gated = filterActionableTelemetryProposals([
       {
         title: '机械单会话模板',
@@ -240,7 +240,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
         affectedFiles: [],
       },
       {
-        title: '空文件代码提案',
+        title: '空文件代码缺陷',
         category: 'engine_adapter',
         severity: 'high',
         fingerprint: 'engine_adapter:error_or_crash:codex',
@@ -248,18 +248,6 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
         context: 'ctx',
         proposedPlan: 'plan',
         affectedFiles: [],
-        applyAction: 'dispatch_task',
-      },
-      {
-        title: '固化巡检 Flow 提案',
-        category: 'ux_attention',
-        severity: 'medium',
-        fingerprint: 'ux_attention:flow_automation:starhive:seq-1-20',
-        summary: '自动化巡检',
-        context: 'ctx',
-        proposedPlan: '创建只读巡检 Flow',
-        affectedFiles: [],
-        applyAction: 'upsert_flow',
       },
       {
         title: '修复 Cache 失效 A',
@@ -270,7 +258,6 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
         context: 'c1',
         proposedPlan: 'p1',
         affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
-        applyAction: 'dispatch_task',
         evidenceRefs: ['chat:c-dup-1'],
       },
       {
@@ -282,11 +269,10 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
         context: 'c2',
         proposedPlan: 'p2',
         affectedFiles: ['packages/broker/src/hostAgent/stateProjection.ts'],
-        applyAction: 'dispatch_task',
         evidenceRefs: ['chat:c-dup-2'],
       },
     ])
-    expect(gated).toHaveLength(2)
+    expect(gated).toHaveLength(1)
     expect(gated[0]?.fingerprint).toBe('dcp_memory:zero_cache_hit:starhive')
     expect(gated[0]?.occurrenceCount).toBe(2)
     expect(gated[0]?.evidenceRefs).toEqual(['chat:c-dup-1', 'chat:c-dup-2'])

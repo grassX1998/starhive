@@ -647,7 +647,7 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
 
   it.each([
     { label: 'notifyOn=silent 任务', chatId: 't-silent', extra: { notifyOn: 'silent' as const }, isMissionStage: false },
-    { label: 'Cron 巡检任务', chatId: 't-cron', extra: { cronScout: true, cronActionMode: 'proposal' as const }, isMissionStage: false },
+    { label: 'Cron 巡检任务', chatId: 't-cron', extra: { cronScout: true, cronActionMode: 'plan' as const }, isMissionStage: false },
     { label: 'Mission 阶段任务', chatId: 't-mission', extra: {}, isMissionStage: true },
   ])('keeps 0 LLM wakeups after pr_merged auto-archive for $label', async tc => {
     const root = makeRoot()

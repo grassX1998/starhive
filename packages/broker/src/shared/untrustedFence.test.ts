@@ -205,7 +205,7 @@ describe('untrustedFence', () => {
       enabled: true,
       scope: { kind: 'project', projectPath: '/repo/demo' },
       trigger: { kind: 'schedule', expr: '0 * * * *' },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: '检查最近变更' },
+      action: { mode: 'plan', engine: 'claude', promptTemplate: '检查最近变更' },
       guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 60_000 },
       consecutiveFailures: 0,
       createdAt: '2026-01-01T00:00:00.000Z',

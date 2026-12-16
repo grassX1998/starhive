@@ -85,13 +85,13 @@ describe('hostAgent.v1 protocol', () => {
       trigger: { kind: 'schedule', expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
       gate: { requireGitChangesSinceLastRun: true },
       action: {
-        mode: 'proposal',
+        mode: 'plan',
         engine: 'claude',
         promptTemplate: '检查过去 24 小时变更是否存在架构问题或边界 Bug',
       },
     })
     expect(job.enabled).toBe(true)
-    expect(job.action.mode).toBe('proposal')
+    expect(job.action.mode).toBe('plan')
 
     const proposal = hostProposalSchema.parse({
       id: 'prop-1',
