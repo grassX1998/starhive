@@ -16,6 +16,7 @@ import {
   type HostAgentStateBoard,
   type TaskConfirmationCategory,
   type TaskDeliveryOverride,
+  type TaskOrchestratorRef,
 } from '@starhive/protocol'
 
 import { listChatMetas, patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -23,14 +24,28 @@ import { BrokerRequestError } from '../shared/errors.js'
 import { KeyedLock } from '../shared/keyedLock.js'
 import { normalizeTaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
-import { matchSafeDeviceWorkspacePath } from './deviceWorkspace.js'
+import {
+  canAccessRemoteDeviceWorkspace,
+  matchSafeDeviceWorkspacePath,
+  type RemoteDeviceWorkspaceAuthInput,
+} from './deviceWorkspace.js'
 import type { HostOwnerGuard } from './ownerGuard.js'
+
+export { canAccessRemoteDeviceWorkspace, type RemoteDeviceWorkspaceAuthInput }
 import { normalizeProjectPath } from './store.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostAgentRpcCallerContext, PeerEffectiveRole } from './types.js'
 
 const MAX_REMOTE_DELEGATION_DEPTH = 1
 const VALID_CONF_CATEGORIES = new Set<string>(TASK_CONFIRMATION_CATEGORIES)
+
+interface RemoteRpcCallerAuth {
+  peerDeviceId: string
+  peerRole: PeerEffectiveRole
+  callerBotId?: string
+  untrustedBotId?: string
+  op: string
+}
 
 export interface HostRemoteRpcDeps {
   brokerRoot: string
@@ -123,12 +138,24 @@ export class HostRemoteRpcHandler {
     this.now = deps.now ?? (() => new Date())
   }
 
-  private assertManagedProject(projectPath: string, allowDeviceWorkspace = false): string {
+  private assertManagedProject(
+    projectPath: string,
+    auth: RemoteRpcCallerAuth,
+    taskOrchestrator?: TaskOrchestratorRef,
+  ): string {
     const norm = normalizeProjectPath(projectPath)
     const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
     const matched = managed.find(item => areProjectPathsEqual(item, norm))
     if (matched !== undefined) return matched
-    if (allowDeviceWorkspace) {
+    if (
+      canAccessRemoteDeviceWorkspace({
+        peerDeviceId: auth.peerDeviceId,
+        peerRole: auth.peerRole,
+        ...(auth.callerBotId !== undefined ? { callerBotId: auth.callerBotId } : {}),
+        op: auth.op,
+        ...(taskOrchestrator !== undefined ? { taskOrchestrator } : {}),
+      })
+    ) {
       const safeDw = matchSafeDeviceWorkspacePath(this.deps.brokerRoot, projectPath)
       if (safeDw !== null) return safeDw
     }
@@ -140,28 +167,26 @@ export class HostRemoteRpcHandler {
 
   private async assertTaskInManagedProject(
     chatId: string,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
+    auth: RemoteRpcCallerAuth,
   ): Promise<string> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
     if (meta === null) {
       throw new BrokerRequestError('NOT_FOUND', `目标节点未找到任务：${chatId}`)
     }
     const rawProj = meta.projectPath ?? meta.cwd
-    const allowDeviceWorkspace = botCheck === undefined && (peerRole === 'root' || peerRole === 'trusted')
-    const managed = this.assertManagedProject(rawProj, allowDeviceWorkspace)
+    const managed = this.assertManagedProject(rawProj, auth, meta.orchestrator)
     if (
-      botCheck !== undefined &&
+      auth.untrustedBotId !== undefined &&
       this.deps.isAuthorizedBotCaller?.({
-        peerDeviceId: botCheck.peerDeviceId,
-        callerBotId: botCheck.untrustedBotId,
-        op: botCheck.op,
+        peerDeviceId: auth.peerDeviceId,
+        callerBotId: auth.untrustedBotId,
+        op: auth.op,
         projectPath: managed,
       }) !== true
     ) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `受控 Bot "${botCheck.untrustedBotId}" 无权访问任务 "${chatId}" 所属项目 "${managed}"`,
+        `受控 Bot "${auth.untrustedBotId}" 无权访问任务 "${chatId}" 所属项目 "${managed}"`,
       )
     }
     return managed
@@ -184,34 +209,33 @@ export class HostRemoteRpcHandler {
       body,
       this.deps.isAuthorizedBotCaller,
     )
-    const botCheck =
-      untrustedBotId !== undefined ? { peerDeviceId, untrustedBotId, op } : undefined
+    const bodyCallerBotId =
+      typeof body.callerBotId === 'string' && body.callerBotId.trim().length > 0
+        ? body.callerBotId.trim()
+        : undefined
+    const callerBotId = untrustedBotId ?? bodyCallerBotId
+    const auth: RemoteRpcCallerAuth = {
+      peerDeviceId,
+      peerRole,
+      op,
+      ...(callerBotId !== undefined ? { callerBotId } : {}),
+      ...(untrustedBotId !== undefined ? { untrustedBotId } : {}),
+    }
 
     this.deps.ownerGuard.markOwnerSeen(peerDeviceId)
 
     switch (op) {
-      case 'hostAgent.remote.board':
-        return this.handleBoard(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskDetail':
-        return this.handleTaskDetail(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskCreate':
-        return this.handleTaskCreate(body, peerDeviceId, peerRole, botCheck)
-      case 'hostAgent.remote.taskSend':
-        return this.handleTaskSend(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskPromote':
-        return this.handleTaskPromote(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskStop':
-        return this.handleTaskStop(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskArchive':
-        return this.handleTaskArchive(body, peerDeviceId, peerRole, botCheck)
-      case 'hostAgent.remote.taskAnswer':
-        return this.handleTaskAnswer(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskConfirmation':
-        return this.handleTaskConfirmation(body, peerRole, botCheck)
-      case 'hostAgent.remote.taskResumeDelivery':
-        return this.handleTaskResumeDelivery(body, peerRole, botCheck)
-      case 'hostAgent.remote.delegate':
-        return this.handleDelegate(body, peerDeviceId, peerRole)
+      case 'hostAgent.remote.board': return this.handleBoard(body, auth)
+      case 'hostAgent.remote.taskDetail': return this.handleTaskDetail(body, auth)
+      case 'hostAgent.remote.taskCreate': return this.handleTaskCreate(body, auth)
+      case 'hostAgent.remote.taskSend': return this.handleTaskSend(body, auth)
+      case 'hostAgent.remote.taskPromote': return this.handleTaskPromote(body, auth)
+      case 'hostAgent.remote.taskStop': return this.handleTaskStop(body, auth)
+      case 'hostAgent.remote.taskArchive': return this.handleTaskArchive(body, auth)
+      case 'hostAgent.remote.taskAnswer': return this.handleTaskAnswer(body, auth)
+      case 'hostAgent.remote.taskConfirmation': return this.handleTaskConfirmation(body, auth)
+      case 'hostAgent.remote.taskResumeDelivery': return this.handleTaskResumeDelivery(body, auth)
+      case 'hostAgent.remote.delegate': return this.handleDelegate(body, auth)
       default:
         throw new BrokerRequestError('BAD_REQUEST', `unsupported remote hostAgent op: ${op}`)
     }
@@ -219,27 +243,25 @@ export class HostRemoteRpcHandler {
 
   private async handleBoard(
     body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
+    auth: RemoteRpcCallerAuth,
   ): Promise<HostAgentRemoteBoardResponse> {
     const isProjectAllowed = (p: string): boolean => {
-      if (botCheck === undefined || this.deps.isAuthorizedBotCaller === undefined) return true
+      if (auth.untrustedBotId === undefined || this.deps.isAuthorizedBotCaller === undefined) return true
       return this.deps.isAuthorizedBotCaller({
-        peerDeviceId: botCheck.peerDeviceId,
-        callerBotId: botCheck.untrustedBotId,
-        op: botCheck.op,
+        peerDeviceId: auth.peerDeviceId,
+        callerBotId: auth.untrustedBotId,
+        op: auth.op,
         projectPath: normalizeProjectPath(p),
       })
     }
-    const allowDeviceWorkspace = botCheck === undefined && (peerRole === 'root' || peerRole === 'trusted')
     const projectPath =
       typeof body.projectPath === 'string' && body.projectPath.length > 0
-        ? this.assertManagedProject(body.projectPath, allowDeviceWorkspace)
+        ? this.assertManagedProject(body.projectPath, auth)
         : undefined
     if (projectPath !== undefined && !isProjectAllowed(projectPath)) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `受控 Bot "${botCheck?.untrustedBotId ?? ''}" 无权访问项目 "${projectPath}" 状态板`,
+        `受控 Bot "${auth.untrustedBotId ?? ''}" 无权访问项目 "${projectPath}" 状态板`,
       )
     }
     const chatIds = Array.isArray(body.chatIds)
@@ -289,29 +311,19 @@ export class HostRemoteRpcHandler {
     }
   }
 
-  private async handleTaskDetail(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskDetailResponse> {
+  private async handleTaskDetail(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskDetailResponse> {
     const chatId = String(body.chatId ?? '')
-    await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    await this.assertTaskInManagedProject(chatId, auth)
     const textOptions = normalizeTaskDetailTextOptions({
       ...(typeof body.textOffset === 'number' ? { textOffset: body.textOffset } : {}),
       ...(typeof body.textMaxChars === 'number' ? { textMaxChars: body.textMaxChars } : {}),
     })
-    const detail = await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' }, textOptions)
-    return { detail }
+    return { detail: await this.deps.taskBridge.getTaskDetail(chatId, { kind: 'device' }, textOptions) }
   }
 
-  private async handleTaskCreate(
-    body: Record<string, unknown>,
-    peerDeviceId: string,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskCreateResponse> {
-    const allowDeviceWorkspace = botCheck === undefined && (peerRole === 'root' || peerRole === 'trusted')
-    const projectPath = this.assertManagedProject(String(body.projectPath ?? ''), allowDeviceWorkspace)
+  private async handleTaskCreate(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskCreateResponse> {
+    const peerDeviceId = auth.peerDeviceId
+    const projectPath = this.assertManagedProject(String(body.projectPath ?? ''), auth)
     const title = String(body.title ?? '').trim()
     const prompt = String(body.prompt ?? '').trim()
     const idempotencyKey =
@@ -406,13 +418,9 @@ export class HostRemoteRpcHandler {
     })
   }
 
-  private async handleTaskSend(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskOkResponse> {
+  private async handleTaskSend(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const delivery =
       body.delivery === 'steer' || body.delivery === 'interrupt' || body.delivery === 'queue'
         ? body.delivery
@@ -443,13 +451,9 @@ export class HostRemoteRpcHandler {
     return res
   }
 
-  private async handleTaskPromote(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskPromoteResponse> {
+  private async handleTaskPromote(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskPromoteResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const targetMode =
       body.targetMode === 'worktree' || body.targetMode === 'copy' ? body.targetMode : undefined
     const carryUncommitted =
@@ -476,26 +480,17 @@ export class HostRemoteRpcHandler {
     return res
   }
 
-  private async handleTaskStop(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskOkResponse> {
+  private async handleTaskStop(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const res = await this.deps.taskBridge.stopTask(chatId, { kind: 'device' })
     this.deps.onBoardMutated?.(projectPath)
     return res
   }
 
-  private async handleTaskArchive(
-    body: Record<string, unknown>,
-    peerDeviceId: string,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskOkResponse> {
+  private async handleTaskArchive(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const force = body.force === true
     const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
     if (force && origin === 'event') {
@@ -509,19 +504,15 @@ export class HostRemoteRpcHandler {
       { kind: 'device' },
       force,
       origin,
-      peerDeviceId,
+      auth.peerDeviceId,
     )
     if (res.ok) this.deps.onBoardMutated?.(projectPath)
     return res
   }
 
-  private async handleTaskAnswer(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskOkResponse> {
+  private async handleTaskAnswer(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskOkResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const kind = body.kind === 'approval' ? 'approval' : 'question'
     const res = await this.deps.taskBridge.answerDecision({
       chatId,
@@ -538,13 +529,9 @@ export class HostRemoteRpcHandler {
     return res
   }
 
-  private async handleTaskConfirmation(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskConfirmationResponse> {
+  private async handleTaskConfirmation(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskConfirmationResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const state =
       body.state === 'awaiting_confirmation' || body.state === 'resolved'
         ? body.state
@@ -573,13 +560,9 @@ export class HostRemoteRpcHandler {
     return { ok: true, chatId, state: 'pending' }
   }
 
-  private async handleTaskResumeDelivery(
-    body: Record<string, unknown>,
-    peerRole: PeerEffectiveRole,
-    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
-  ): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {
+  private async handleTaskResumeDelivery(body: Record<string, unknown>, auth: RemoteRpcCallerAuth): Promise<HostAgentRemoteTaskResumeDeliveryResponse> {
     const chatId = String(body.chatId ?? '')
-    const projectPath = await this.assertTaskInManagedProject(chatId, peerRole, botCheck)
+    const projectPath = await this.assertTaskInManagedProject(chatId, auth)
     const reason =
       typeof body.reason === 'string' && body.reason.trim().length > 0
         ? body.reason.trim()
@@ -603,9 +586,9 @@ export class HostRemoteRpcHandler {
 
   private async handleDelegate(
     body: Record<string, unknown>,
-    peerDeviceId: string,
-    peerRole: PeerEffectiveRole,
+    auth: RemoteRpcCallerAuth,
   ): Promise<HostAgentRemoteDelegateResponse> {
+    const { peerDeviceId, peerRole } = auth
     if (peerRole !== 'root' && peerRole !== 'trusted') {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
@@ -632,7 +615,7 @@ export class HostRemoteRpcHandler {
 
     const scope: HostAgentScope =
       typeof body.projectPath === 'string' && body.projectPath.length > 0
-        ? { kind: 'project', projectPath: this.assertManagedProject(body.projectPath, true) }
+        ? { kind: 'project', projectPath: this.assertManagedProject(body.projectPath, auth) }
         : { kind: 'device' }
     const instruction = String(body.instruction ?? '').trim()
     const res = await this.deps.delegateLocalHost(scope, instruction, {

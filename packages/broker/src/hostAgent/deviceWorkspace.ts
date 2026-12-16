@@ -4,13 +4,32 @@ import { writeFile } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import { promisify } from 'node:util'
 
-import { areProjectPathsEqual } from '@starhive/protocol'
+import { areProjectPathsEqual, type TaskOrchestratorRef } from '@starhive/protocol'
 
 import { buildGitEnv, buildSafeGitArgs } from '../git/env.js'
 import { locateGitBinary, mergePathIntoEnv, type LocatedGit } from '../git/locate.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import { normalizeProjectPath } from './storeHelpers.js'
+import type { PeerEffectiveRole } from './types.js'
+
+export interface RemoteDeviceWorkspaceAuthInput {
+  peerDeviceId: string
+  peerRole: PeerEffectiveRole
+  callerBotId?: string
+  op: string
+  taskOrchestrator?: TaskOrchestratorRef
+}
+
+/**
+ * 跨节点访问受控 `<root>/state/device-workspace` 的唯一鉴权入口：
+ * - 当前仅对 `root` / `trusted` 调用方放行；
+ * - 统一收口调用方身份（`peerDeviceId`、`callerBotId`）与目标任务 `taskOrchestrator`，
+ *   便于后续按委托来源（`delegatedFromBotId` / `delegationId`）扩展任务级机制化授权。
+ */
+export function canAccessRemoteDeviceWorkspace(input: RemoteDeviceWorkspaceAuthInput): boolean {
+  return input.peerRole === 'root' || input.peerRole === 'trusted'
+}
 
 const execFileAsync = promisify(execFile)
 const GIT_EXEC_TIMEOUT_MS = 15_000

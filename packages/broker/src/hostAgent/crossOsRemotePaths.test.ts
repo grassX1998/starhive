@@ -21,7 +21,7 @@ import { formatEventBatchSummary, HostEventBus, type HostEventBatch } from './ev
 import { HostOwnerGuard } from './ownerGuard.js'
 import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
 import { HostRemoteCoordinator } from './remoteCoordinator.js'
-import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
+import { HostRemoteRpcHandler, canAccessRemoteDeviceWorkspace } from './remoteRpcHandler.js'
 import { renderLayer2LiveStateBoard } from './stateProjection.js'
 import { normalizeProjectPath } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
@@ -433,6 +433,11 @@ describe('cross-OS remote projectPath handling', () => {
     await expect(
       rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001', callerBotId: 'bot:scn_edge' }, untrustedCaller),
     ).rejects.toThrow('不在目标节点已托管项目白名单中')
+
+    // 统一鉴权函数契约：当前仅 root/trusted 放行，完整接收 peerDeviceId / callerBotId / taskOrchestrator 便于后续扩展委托授权
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-root', peerRole: 'root', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-trusted', peerRole: 'trusted', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-edge', peerRole: 'untrusted', callerBotId: 'bot:scn_edge', op: 'hostAgent.remote.taskDetail' })).toBe(false)
 
     // Windows 路径变体放行 & 路径穿越/软链逃逸拦截
     const winRoot = 'C:\\Users\\alice\\.local\\share\\starhive-broker2'
