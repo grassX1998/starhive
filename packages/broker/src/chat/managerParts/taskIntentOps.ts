@@ -102,6 +102,27 @@ export async function handleTaskSetIntentOp(
   const previousIntent: TaskIntent = meta.taskIntent ?? 'execute'
   const nextIntent: TaskIntent = input.taskIntent
 
+  // Git 仓库 inplace → execute 防呆守卫：默认拦截，引导走 promote_task_workspace 晋升至隔离 Worktree
+  const currentWorkspaceMode =
+    meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
+  if (
+    nextIntent === 'execute' &&
+    currentWorkspaceMode === 'inplace' &&
+    input.allowInplaceExecute !== true
+  ) {
+    let vcsKind = meta.workspace?.vcsKind
+    if (vcsKind === undefined && ctx.git?.inspectDirectory !== undefined) {
+      const inspected = await ctx.git.inspectDirectory(meta.projectPath ?? meta.cwd).catch(() => null)
+      vcsKind = inspected?.vcsKind
+    }
+    if (vcsKind === 'git-remote' || vcsKind === 'git-local') {
+      throw new ChatOpError(
+        'BAD_REQUEST',
+        'Git 仓库的 inplace 任务不可直接热切为 execute（会解除主目录只读锁并丢失隔离 Worktree 与 PR 闭环），请改用 promote_task_workspace（或 task.promoteWorkspace）晋升至隔离 Worktree',
+      )
+    }
+  }
+
   // 同步更新 meta.taskIntent 与 workspace.readonly（explore 自动只读，切出 explore 自动解除只读）
   const nextWorkspace =
     meta.workspace !== undefined

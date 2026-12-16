@@ -182,6 +182,7 @@ describe('task.reopen', () => {
     const intentRes = await handleTaskSetIntentOp(fx.ctx, {
       chatId: fx.chatId,
       taskIntent: 'execute',
+      allowInplaceExecute: true,
     })
     expect(intentRes.taskIntent).toBe('execute')
     expect(fx.ensureHost).toHaveBeenCalledWith(fx.chatId)

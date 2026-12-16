@@ -278,7 +278,7 @@ export function composeAgyInstructions(
     const baseBranch = taskEnv.STARHIVE_TASK_BASE_BRANCH ?? ''
     if (taskIntent === 'explore') {
       parts.push(
-        `当前为 Starhive 只读调研 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=explore，只读模式；请仅调研分析并输出结论，禁止修改交付、执行 push 或创建 PR）。`,
+        `当前为 Starhive 只读调研 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=explore，只读模式；请仅调研分析并输出结论，禁止修改交付、执行 push 或创建 PR；如需单阶段落地修改，可调用 request_workspace_promotion 申请隔离工作区晋升）。`,
       )
     } else if (taskIntent === 'ops') {
       parts.push(

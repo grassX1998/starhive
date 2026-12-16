@@ -23,6 +23,8 @@ afterEach(async () => {
 
 async function makeOpsCtx(opts: {
   taskIntent?: 'execute' | 'plan' | 'explore'
+  workspaceMode?: 'worktree' | 'inplace'
+  vcsKind?: 'git-remote' | 'git-local' | 'non-git'
   deliveryOverride?: ChatMeta['deliveryOverride']
   projectMode?: 'autopilot' | 'prompt' | 'manual'
   nodeMode?: 'autopilot' | 'prompt' | 'manual'
@@ -30,18 +32,23 @@ async function makeOpsCtx(opts: {
   const root = await mkdtemp(join(tmpdir(), 'starhive-task-intent-'))
   tempDirs.push(root)
   const chatId = 'taskintent01'
+  const wsMode = opts.workspaceMode ?? 'worktree'
+  const vcsKind = opts.vcsKind ?? 'git-remote'
+  const workDir = wsMode === 'worktree' ? join(root, 'wt') : join(root, 'repo')
   const meta: ChatMeta = {
     chatId,
     engine: 'agy',
-    cwd: join(root, 'wt'),
+    cwd: workDir,
     mode: 'agent',
     kind: 'task',
     projectPath: join(root, 'repo'),
-    worktree: { path: join(root, 'wt'), branch: 'task/intent', baseBranch: 'main', managed: true },
+    ...(wsMode === 'worktree'
+      ? { worktree: { path: workDir, branch: 'task/intent', baseBranch: 'main', managed: true } }
+      : {}),
     workspace: {
-      mode: 'worktree',
-      rootPath: join(root, 'wt'),
-      vcsKind: 'git-remote',
+      mode: wsMode,
+      rootPath: workDir,
+      vcsKind,
       ...(opts.taskIntent === 'explore' ? { readonly: true } : {}),
     },
     ...(opts.taskIntent !== undefined ? { taskIntent: opts.taskIntent } : {}),
@@ -258,5 +265,34 @@ describe('task.setIntent hot-switch & host tools', () => {
     expect((await readChatMeta(fx.root, fx.chatId))?.recyclePolicy).toBe('manual')
     expect(onTaskRecyclePolicyChanged).toHaveBeenCalledWith(fx.chatId, 'manual')
     expect(fx.sentPayloads).toHaveLength(0)
+  })
+
+  it.each(['git-remote', 'git-local'] as const)(
+    'blocks %s inplace -> execute by default and allows when allowInplaceExecute=true',
+    async vcsKind => {
+      const fx = await makeOpsCtx({ taskIntent: 'explore', workspaceMode: 'inplace', vcsKind })
+      await expect(
+        handleTaskSetIntentOp(fx.ctx, { chatId: fx.chatId, taskIntent: 'execute' }),
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('promote_task_workspace'),
+      })
+      expect((await readChatMeta(fx.root, fx.chatId))?.taskIntent).toBe('explore')
+
+      const allowed = await handleTaskSetIntentOp(fx.ctx, {
+        chatId: fx.chatId,
+        taskIntent: 'execute',
+        allowInplaceExecute: true,
+      })
+      expect(allowed.taskIntent).toBe('execute')
+      expect((await readChatMeta(fx.root, fx.chatId))?.taskIntent).toBe('execute')
+    },
+  )
+
+  it('allows non-git inplace -> execute without allowInplaceExecute', async () => {
+    const fx = await makeOpsCtx({ taskIntent: 'explore', workspaceMode: 'inplace', vcsKind: 'non-git' })
+    const res = await handleTaskSetIntentOp(fx.ctx, { chatId: fx.chatId, taskIntent: 'execute' })
+    expect(res.taskIntent).toBe('execute')
+    expect(res.effectiveDeliveryMode).toBe('none')
   })
 })

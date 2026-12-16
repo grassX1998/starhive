@@ -71,6 +71,7 @@ const NON_DELEGATION_COMPACT_NAMES = new Set([
   'stoptask',
   'archivetask',
   'mergetasklocal',
+  'promotetaskworkspace',
   'answertaskdecision',
   'settaskconfirmationstate',
   'listsubtasks',

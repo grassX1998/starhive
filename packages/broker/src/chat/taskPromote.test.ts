@@ -21,6 +21,7 @@ import {
 } from './log.js'
 import { acquireInplaceLease, checkInplaceWriteConflict } from './storage/workspaceLease.js'
 import { handleTaskPromoteWorkspaceOp } from './managerParts/taskPromoteOps.js'
+import { handleRequestWorkspacePromotion } from './subtaskPlanMission.js'
 import type { ChatManagerOpsContext, ChatRuntime } from './managerParts/types.js'
 
 const tempDirs: string[] = []
@@ -501,5 +502,61 @@ describe('task.promoteWorkspace', () => {
       fromMode: 'inplace',
       toMode: 'copy',
     })
+  })
+
+  it('defaults fetchRemote=true for git-remote promotion and injects handoffNotes before plan summary', async () => {
+    const repo = await createTempGitRepo({ withRemote: true })
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      planMarkdown: '# 实施方案\n1. 原方案步骤',
+    })
+    const worktreeCreateSpy = vi.spyOn(fx.git, 'worktreeCreate')
+
+    const res = await handleTaskPromoteWorkspaceOp(fx.ctx, {
+      chatId: fx.chatId,
+      targetMode: 'worktree',
+      baseRef: 'main',
+      branch: 'task/handoff-notes',
+      handoffNotes: '已拍板：优先复用现有 helper，不新增依赖',
+    })
+    expect(res.promoted).toBe(true)
+    expect(worktreeCreateSpy).toHaveBeenCalledWith(expect.objectContaining({ fetchRemote: true }))
+
+    const sendCall = fx.hostCalls.find(c => c.op === 'send')
+    const sentText = (sendCall?.body as { input: { text: string } }).input.text
+    const notesIdx = sentText.indexOf('### 已拍板方案与约束')
+    const planIdx = sentText.indexOf('### 承接方案摘要')
+    expect(notesIdx).toBeGreaterThan(-1)
+    expect(planIdx).toBeGreaterThan(notesIdx)
+    expect(sentText).toContain('已拍板：优先复用现有 helper，不新增依赖')
+  })
+
+  it('allows top-level explore Task to call request_workspace_promotion while keeping execute/subtask blocked', async () => {
+    const repo = await createTempGitRepo()
+    const fx = await makePromoteFixture({
+      projectPath: repo,
+      metaPatch: { taskIntent: 'explore' },
+    })
+    const meta = (await readChatMeta(fx.root, fx.chatId))!
+    const emitEvent = vi.fn(async () => 7)
+    const res = await handleRequestWorkspacePromotion({
+      root: fx.root,
+      parentChatId: fx.chatId,
+      parentMeta: meta,
+      args: { reason: '调研完成，申请晋升 Worktree 落地修复' },
+      emitEvent,
+    })
+    expect(res).toMatchObject({ ok: true, pendingUserConfirmation: true, targetMode: 'worktree', seq: 7 })
+    expect(emitEvent).toHaveBeenCalledTimes(1)
+
+    await expect(
+      handleRequestWorkspacePromotion({
+        root: fx.root,
+        parentChatId: fx.chatId,
+        parentMeta: { ...meta, taskIntent: 'execute' },
+        args: { reason: 'should fail' },
+        emitEvent,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
   })
 })

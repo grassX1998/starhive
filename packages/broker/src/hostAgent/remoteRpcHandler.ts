@@ -10,10 +10,12 @@ import {
   type HostAgentRemoteTaskCreateResponse,
   type HostAgentRemoteTaskDetailResponse,
   type HostAgentRemoteTaskOkResponse,
+  type HostAgentRemoteTaskPromoteResponse,
   type HostAgentRemoteTaskResumeDeliveryResponse,
   type HostAgentScope,
   type HostAgentStateBoard,
   type TaskConfirmationCategory,
+  type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import { listChatMetas, patchChatMeta, readChatMeta } from '../chat/log.js'
@@ -191,6 +193,8 @@ export class HostRemoteRpcHandler {
         return this.handleTaskCreate(body, peerDeviceId)
       case 'hostAgent.remote.taskSend':
         return this.handleTaskSend(body, botCheck)
+      case 'hostAgent.remote.taskPromote':
+        return this.handleTaskPromote(body, botCheck)
       case 'hostAgent.remote.taskStop':
         return this.handleTaskStop(body, botCheck)
       case 'hostAgent.remote.taskArchive':
@@ -408,14 +412,54 @@ export class HostRemoteRpcHandler {
       body.taskIntent === 'ops'
         ? body.taskIntent
         : undefined
+    const notifyOn =
+      body.notifyOn === 'terminal' || body.notifyOn === 'every_turn' || body.notifyOn === 'silent'
+        ? body.notifyOn
+        : undefined
+    const origin: 'user' | 'event' | undefined =
+      body.origin === 'user' || body.origin === 'event' ? body.origin : undefined
     const res = await this.deps.taskBridge.sendToTask({
       chatId,
       scope: { kind: 'device' },
       text: String(body.text ?? ''),
       ...(delivery !== undefined ? { delivery } : {}),
       ...(taskIntent !== undefined ? { taskIntent } : {}),
+      ...(notifyOn !== undefined ? { notifyOn } : {}),
+      ...(origin !== undefined ? { origin } : {}),
     })
     this.deps.onBoardMutated?.(projectPath)
+    return res
+  }
+
+  private async handleTaskPromote(
+    body: Record<string, unknown>,
+    botCheck?: { peerDeviceId: string; untrustedBotId: string; op: string },
+  ): Promise<HostAgentRemoteTaskPromoteResponse> {
+    const chatId = String(body.chatId ?? '')
+    const projectPath = await this.assertTaskInManagedProject(chatId, botCheck)
+    const targetMode =
+      body.targetMode === 'worktree' || body.targetMode === 'copy' ? body.targetMode : undefined
+    const carryUncommitted =
+      body.carryUncommitted === 'patch' || body.carryUncommitted === 'none'
+        ? body.carryUncommitted
+        : undefined
+    const origin: 'user' | 'event' = body.origin === 'event' ? 'event' : 'user'
+    const res = await this.deps.taskBridge.promoteTaskWorkspace({
+      chatId,
+      scope: { kind: 'device' },
+      ...(targetMode !== undefined ? { targetMode } : {}),
+      ...(typeof body.baseRef === 'string' && body.baseRef.trim().length > 0 ? { baseRef: body.baseRef.trim() } : {}),
+      ...(typeof body.branch === 'string' && body.branch.trim().length > 0 ? { branch: body.branch.trim() } : {}),
+      ...(typeof body.fetchRemote === 'boolean' ? { fetchRemote: body.fetchRemote } : {}),
+      ...(body.deliveryOverride !== undefined && typeof body.deliveryOverride === 'object' && body.deliveryOverride !== null
+        ? { deliveryOverride: body.deliveryOverride as TaskDeliveryOverride }
+        : {}),
+      ...(carryUncommitted !== undefined ? { carryUncommitted } : {}),
+      ...(typeof body.handoffNotes === 'string' && body.handoffNotes.trim().length > 0 ? { handoffNotes: body.handoffNotes.trim() } : {}),
+      ...(typeof body.message === 'string' && body.message.trim().length > 0 ? { message: body.message.trim() } : {}),
+      origin,
+    })
+    if (res.promoted) this.deps.onBoardMutated?.(projectPath)
     return res
   }
 

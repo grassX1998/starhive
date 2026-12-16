@@ -419,7 +419,8 @@ async function main() {
     await maybeShot(page, 'e2e-recent-auto-archived.png')
 
     // 2. 进入倒计时中的 ops 任务：验证倒计时与「保持活跃」锁定防回收
-    await page.getByTestId('host-control-task-acts-taskops00001').getByRole('button', { name: /进会话/ }).click()
+    await page.getByTestId('host-control-task-more-taskops00001').click()
+    await page.getByTestId('host-control-task-menu-taskops00001').getByRole('menuitem', { name: /进会话/ }).click()
     const countdown = page.getByTestId('task-auto-recycle-countdown')
     await countdown.waitFor({ timeout: 10000 })
     assert((await countdown.textContent())?.includes('已完成 · 将在'), '任务顶栏应展示自动归档倒计时')

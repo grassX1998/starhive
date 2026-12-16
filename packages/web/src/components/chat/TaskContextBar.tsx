@@ -81,11 +81,17 @@ export function TaskContextBar({
   }, [chat.taskIntent])
 
   const effectiveIntent: TaskIntent = intentOverride ?? chat.taskIntent ?? 'execute'
+  const isInplaceWorkspace =
+    (chat.workspace?.mode ?? (chat.worktree !== undefined ? 'worktree' : 'inplace')) === 'inplace'
   const promoteToExecute = async (): Promise<void> => {
     if (connection === null || !connectionOpen || !deviceOnline || switchingIntent) return
     setSwitchingIntent(true)
     try {
-      const res = await connection.setTaskIntent(deviceId, { chatId: chat.chatId, taskIntent: 'execute' })
+      const res = await connection.setTaskIntent(deviceId, {
+        chatId: chat.chatId,
+        taskIntent: 'execute',
+        ...(isInplaceWorkspace ? { allowInplaceExecute: true } : {}),
+      })
       setIntentOverride(res.taskIntent)
       onNotice?.(formatIntentSwitchToast(res.effectiveDeliveryMode))
     } catch (error) {

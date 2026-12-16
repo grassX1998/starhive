@@ -2,8 +2,13 @@ import type { ChatSummary } from '@starhive/protocol'
 
 import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
 
-export type CompositeQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'offline'
-export type CompositeAttentionKind = 'waiting' | 'subtask_attention' | 'ci_failed'
+export type CompositeQueueBucket = 'attention' | 'review' | 'finished' | 'running' | 'idle' | 'offline'
+export type CompositeAttentionKind =
+  | 'waiting'
+  | 'subtask_attention'
+  | 'ci_failed'
+  | 'pr_closed_unmerged'
+  | 'recycle_stalled'
 
 export interface SidebarPlanMissionIndex {
   /** missionChatId -> active owner Plan ChatSummary */
@@ -89,7 +94,7 @@ export function classifyPlanMissionComposite(params: {
     return { bucket: 'running', subRank: 0, merged: false, completedMission, unread: false }
   }
   return {
-    bucket: 'finished',
+    bucket: completedMission ? 'finished' : 'idle',
     subRank: completedMission ? 0 : unreadCandidate ? 3 : 4,
     merged: false,
     completedMission,

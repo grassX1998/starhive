@@ -74,10 +74,11 @@ export function TaskPlanDualTrackControls({
   onMissionDataChange,
   onNotice,
 }: TaskPlanDualTrackControlsProps): ReactNode {
+  const defaultFetchRemote = chat.workspace?.vcsKind !== 'git-local'
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [baseRef, setBaseRef] = useState('')
   const [branch, setBranch] = useState('')
-  const [fetchRemote, setFetchRemote] = useState(true)
+  const [fetchRemote, setFetchRemote] = useState(defaultFetchRemote)
   const [deliveryOverrideMode, setDeliveryOverrideMode] = useState<'' | PromoteDeliveryMode>('')
   const [promoting, setPromoting] = useState(false)
   const [dirtyBlocked, setDirtyBlocked] = useState<TaskPromoteWorkspaceBlockedDirty | null>(null)
@@ -95,14 +96,14 @@ export function TaskPlanDualTrackControls({
     setOptionsOpen(false)
     setBaseRef('')
     setBranch('')
-    setFetchRemote(true)
+    setFetchRemote(chat.workspace?.vcsKind !== 'git-local')
     setDeliveryOverrideMode('')
     setPromoting(false)
     setDirtyBlocked(null)
     setManagedMission(null)
     setStartingMission(false)
     onMissionDataChangeRef.current?.(null)
-  }, [chat.chatId])
+  }, [chat.chatId, chat.workspace?.vcsKind])
 
   const fetchManagedMission = useCallback(async (): Promise<void> => {
     if (!canQueryMission || managedMissionId === undefined) return
@@ -151,10 +152,11 @@ export function TaskPlanDualTrackControls({
 
   const wsMode = chat.workspace?.mode ?? (chat.worktree !== undefined ? 'worktree' : 'inplace')
   const isChildTask = chat.parentTask !== undefined || chat.missionId !== undefined
+  const isExploreOrPlan = effectiveIntent === 'plan' || effectiveIntent === 'explore'
   const canPromoteWorkspace =
     chat.kind === 'task' &&
     !cleaned &&
-    effectiveIntent === 'plan' &&
+    isExploreOrPlan &&
     chat.worktree === undefined &&
     wsMode === 'inplace' &&
     !isChildTask &&
@@ -227,14 +229,15 @@ export function TaskPlanDualTrackControls({
     }
   }
 
-  const showDualTrack = chat.kind === 'task' && !cleaned && effectiveIntent === 'plan'
+  const showPromoteTrack = chat.kind === 'task' && !cleaned && isExploreOrPlan
+  const showMissionTrack = chat.kind === 'task' && !cleaned && effectiveIntent === 'plan'
   const showManagedMissionCapsule = managedMissionId !== undefined
 
-  if (!showDualTrack && !showManagedMissionCapsule) return null
+  if (!showPromoteTrack && !showManagedMissionCapsule) return null
 
   return (
     <>
-      {showDualTrack && canPromoteWorkspace ? (
+      {showPromoteTrack && canPromoteWorkspace ? (
         <span className="split" data-testid="plan-promote-split-btn">
           <button
             type="button"
@@ -264,7 +267,7 @@ export function TaskPlanDualTrackControls({
             <Icon name="chev" className="chev dn" />
           </button>
         </span>
-      ) : showDualTrack && !hasActiveManagedMission ? (
+      ) : showMissionTrack && !hasActiveManagedMission ? (
         <TaskPromoteToExecuteButton
           disabled={!ready}
           busy={switchingIntent}
@@ -321,7 +324,7 @@ export function TaskPlanDualTrackControls({
             ) : null}
           </>
         )
-      ) : showDualTrack && !isChildTask && onProposeMission !== undefined ? (
+      ) : showMissionTrack && !isChildTask && onProposeMission !== undefined ? (
         <button
           type="button"
           className="btn sm"

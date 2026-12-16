@@ -189,6 +189,7 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'hostAgent.remote.taskDetail',
   'hostAgent.remote.taskCreate',
   'hostAgent.remote.taskSend',
+  'hostAgent.remote.taskPromote',
   'hostAgent.remote.taskStop',
   'hostAgent.remote.taskArchive',
   'hostAgent.remote.taskAnswer',

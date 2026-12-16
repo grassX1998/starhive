@@ -1482,6 +1482,10 @@ button.row {
 .tq-gdot.running {
   background: var(--run);
 }
+.tq-gdot.idle {
+  background: var(--muted);
+  opacity: 0.75;
+}
 .tq-gdot.offline {
   background: var(--faint);
 }
