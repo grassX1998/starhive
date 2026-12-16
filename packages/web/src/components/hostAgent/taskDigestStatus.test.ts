@@ -7,6 +7,7 @@ import {
   groupMissionTasks,
   hasActivePrCiFailure,
   isTaskAutoMerging,
+  isTaskRunning,
   matchesTaskFilter,
   partitionHostTasks,
   primaryBadgeLabel,
@@ -340,6 +341,74 @@ describe('taskDigestStatus', () => {
     expect(enrichedM1.blockedKind).toBe('approval')
     expect(enrichedM1.blockedSummary).toContain('阶段 2 实现')
     expect(primaryBadgeLabel(enrichedM1, taskPrimaryStatus(enrichedM1, false))).toBe('阶段待审批')
+  })
+
+  it('Plan ↔ Mission 复合条目运行态与已归档 Mission 文案边界对齐左侧栏', () => {
+    const completedProgress = {
+      phase: 'completed' as const,
+      doneMilestones: 0,
+      totalMilestones: 0,
+      activeChildCount: 0,
+      autoAdvanceEnabled: true,
+      doneStages: 2,
+      totalStages: 2,
+    }
+    const pausedProgress = {
+      ...completedProgress,
+      phase: 'paused' as const,
+      doneStages: 1,
+    }
+
+    // 1) Mission 已完成但 Plan 正在新一轮对话运行中：判为 running，不被压成 merged
+    const compositePlanRunning = makeTask({
+      chatId: 'plan-1',
+      taskIntent: 'plan',
+      managedMissionId: 'mission-1',
+      turnState: 'running',
+      missionProgress: completedProgress,
+    })
+    expect(taskPrimaryStatus(compositePlanRunning, false)).toBe('running')
+    expect(isTaskRunning(compositePlanRunning)).toBe(true)
+    expect(primaryBadgeLabel(compositePlanRunning, 'running')).toBe('运行中')
+
+    // 2) Mission 处于 planning 但 Plan 有后台子任务运行中：判为 subrunning
+    const compositePlanSubrunning = makeTask({
+      chatId: 'plan-2',
+      taskIntent: 'plan',
+      managedMissionId: 'mission-2',
+      turnState: 'idle',
+      runningSubagents: 2,
+      missionProgress: { ...completedProgress, phase: 'planning', doneStages: 0 },
+    })
+    expect(taskPrimaryStatus(compositePlanSubrunning, false)).toBe('subrunning')
+    expect(isTaskRunning(compositePlanSubrunning)).toBe(true)
+    expect(primaryBadgeLabel(compositePlanSubrunning, 'subrunning')).toBe('子任务运行中 (2)')
+
+    // 3) Mission 处于 paused / waiting_decision / 失败阶段时，即使 Plan running 仍优先判为 unconfirmed
+    const compositeMissionPaused = makeTask({
+      chatId: 'plan-3',
+      taskIntent: 'plan',
+      managedMissionId: 'mission-3',
+      turnState: 'running',
+      missionProgress: pausedProgress,
+    })
+    expect(taskPrimaryStatus(compositeMissionPaused, false)).toBe('unconfirmed')
+    expect(isTaskRunning(compositeMissionPaused)).toBe(false)
+    expect(primaryBadgeLabel(compositeMissionPaused, 'unconfirmed')).toBe('已暂停')
+
+    // 4) 关联 Mission 已归档、Plan 仍未归档（有 managedMissionId 但无 missionProgress）：文案弱化为「已孵化方案」
+    const orphanPlan = makeTask({
+      chatId: 'plan-archived-mission',
+      taskIntent: 'plan',
+      managedMissionId: 'mission-gone',
+      turnState: 'idle',
+    })
+    expect(taskPrimaryStatus(orphanPlan, false)).toBe('idle')
+    expect(primaryBadgeLabel(orphanPlan, 'idle')).toBe('已孵化方案')
+
+    // 未孵化 Mission 的普通 Plan 仍显示「方案待拍板」
+    const freshPlan = makeTask({ chatId: 'plan-fresh', taskIntent: 'plan', turnState: 'idle' })
+    expect(primaryBadgeLabel(freshPlan, 'idle')).toBe('方案待拍板')
   })
 
   it('partitionHostTasks 严格按 5 组语义分区并准确展示 idle 主徽标', () => {

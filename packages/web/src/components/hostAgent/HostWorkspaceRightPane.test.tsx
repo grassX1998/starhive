@@ -812,4 +812,145 @@ describe('HostWorkspaceRightPane', () => {
       expect(onToast).toHaveBeenCalledWith('已恢复任务「已归档方案设计」，可继续对话')
     })
   })
+
+  it('Plan ↔ Mission 复合条目补齐归档联动、待确认/待决策穿透、直达推进图菜单与画布双面切换', async () => {
+    const proj = '/workspace/starhive'
+    const session = makeSession()
+    session.board = {
+      generatedAt: '2026-12-16T06:00:00.000Z',
+      scope: SCOPE,
+      activeTasks: [
+        {
+          chatId: 'plan-c1',
+          title: '架构改造方案',
+          engine: 'claude',
+          projectPath: proj,
+          turnState: 'idle',
+          // 刻意省略 taskIntent，验证绑定 Mission 时仍渲染「方案+监护」
+          managedMissionId: 'mission-c1',
+          updatedAt: '2026-12-16T05:50:00.000Z',
+        },
+        {
+          chatId: 'mission-c1',
+          title: '架构改造 Mission',
+          engine: 'claude',
+          projectPath: proj,
+          turnState: 'idle',
+          taskKind: 'orchestrator',
+          ownerPlanChatId: 'plan-c1',
+          missionProgress: {
+            phase: 'completed',
+            doneMilestones: 0,
+            totalMilestones: 0,
+            activeChildCount: 0,
+            autoAdvanceEnabled: true,
+            doneStages: 2,
+            totalStages: 2,
+          },
+          updatedAt: '2026-12-16T05:59:00.000Z',
+        },
+        {
+          chatId: 'plan-orphan',
+          title: 'Mission 已归档的方案',
+          engine: 'claude',
+          projectPath: proj,
+          turnState: 'idle',
+          taskIntent: 'plan',
+          managedMissionId: 'mission-gone',
+          updatedAt: '2026-12-16T05:40:00.000Z',
+        },
+      ],
+      pendingDecisions: [
+        {
+          chatId: 'mission-c1',
+          taskTitle: '架构改造 Mission',
+          projectPath: proj,
+          kind: 'question',
+          requestId: 'q-m1',
+          summary: '是否继续执行收尾阶段？',
+          questionKey: 'next_step',
+          options: ['继续', '暂停'],
+          allowOther: false,
+          createdAt: '2026-12-16T05:58:00.000Z',
+        },
+      ],
+      pendingTaskConfirmations: [
+        {
+          id: 'conf:mission-c1',
+          taskRef: { chatId: 'mission-c1', title: '架构改造 Mission', projectPath: proj },
+          category: 'review_result',
+          state: 'pending',
+          summary: 'Mission 阶段已全部完成，请验收',
+          createdAt: '2026-12-16T05:58:00.000Z',
+          updatedAt: '2026-12-16T05:59:00.000Z',
+        },
+      ],
+      enabledCronsCount: 0,
+    }
+
+    const archiveTask = vi.fn(async () => ({ archived: true as const, reason: 'merged' as const }))
+    const fakeConn = { archiveTask } as unknown as Parameters<typeof HostWorkspaceRightPane>[0]['connection']
+    const onArchiveTask = vi.fn()
+    const onFocusDecision = vi.fn()
+    const onEnterTask = vi.fn()
+    const onCanvasTabChange = vi.fn()
+
+    render(
+      <HostWorkspaceRightPane
+        projectName="starhive"
+        deviceId="dev-1"
+        scope={SCOPE}
+        connection={fakeConn}
+        ready
+        session={session}
+        sideTab="control"
+        canvasTab="task:plan-c1"
+        treeCollapsed={false}
+        treeWidth={280}
+        onSideTabChange={vi.fn()}
+        onCanvasTabChange={onCanvasTabChange}
+        onTreeWidth={vi.fn()}
+        onToggleTree={vi.fn()}
+        onShowTree={vi.fn()}
+        onFocusDecision={onFocusDecision}
+        onEnterTask={onEnterTask}
+        onArchiveTask={onArchiveTask}
+        onToast={vi.fn()}
+      />,
+    )
+
+    // 1) Plan 与 Mission 聚合为单卡，不重复渲染 mission-c1，且无 taskIntent 仍渲染「方案+监护」
+    const compositeCard = screen.getByTestId('host-control-task-plan-c1')
+    expect(screen.queryByTestId('host-control-task-mission-c1')).toBeNull()
+    expect(compositeCard.textContent).toContain('方案+监护')
+
+    // 2) 挂在 mission-c1 上的待确认与待决策穿透到复合条目：KPI 待确认=1，主徽标=待验收，点击「去拍板」定位 mission-c1:q-m1
+    expect(screen.getByRole('button', { name: /1\s*待确认/ })).toBeTruthy()
+    expect(screen.getByTestId('host-control-task-primary-plan-c1').textContent).toBe('待验收')
+    fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
+    expect(onFocusDecision).toHaveBeenCalledWith('mission-c1:q-m1')
+
+    // 3) 关联 Mission 已归档的 Plan 弱化主徽标为「已孵化方案」
+    expect(screen.getByTestId('host-control-task-primary-plan-orphan').textContent).toBe('已孵化方案')
+
+    // 4) 次级菜单包含「查看推进图 ↗」（直达 mission-c1）与「归档」（触发 boundMission 的归档联动）
+    fireEvent.click(screen.getByTestId('host-control-task-more-plan-c1'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '查看推进图 ↗' }))
+    expect(onEnterTask).toHaveBeenCalledWith('mission-c1', proj)
+
+    fireEvent.click(screen.getByTestId('host-control-task-more-plan-c1'))
+    fireEvent.click(screen.getByRole('menuitem', { name: '归档' }))
+    expect(onArchiveTask).toHaveBeenCalledWith('mission-c1', proj)
+
+    // 5) 一键归档已合并传入的是 mission-c1 而非 plan-c1
+    fireEvent.click(screen.getByTestId('host-archive-all-merged'))
+    await waitFor(() => {
+      expect(archiveTask).toHaveBeenCalledWith('dev-1', 'mission-c1', false)
+    })
+
+    // 6) HostCanvasView 顶栏展示双面切换 Tab，点击「⊞ 推进图」原地切换到 task:mission-c1
+    expect(screen.getByTestId('host-canvas-dual-tabs')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('host-canvas-tab-mission'))
+    expect(onCanvasTabChange).toHaveBeenCalledWith('task:mission-c1')
+  })
 })

@@ -250,6 +250,13 @@ export function secondaryCiBadgeOf(t: HostAgentTaskDigest): SecondaryCiBadge | n
   }
 }
 
+/** 判断是否为 Plan Task ↔ Mission 复合条目（持有 managedMissionId 且合并了 missionProgress）。 */
+export function isPlanMissionCompositeDigest(
+  t: Pick<HostAgentTaskDigest, 'managedMissionId' | 'missionProgress'>,
+): boolean {
+  return t.managedMissionId !== undefined && t.missionProgress !== undefined
+}
+
 /**
  * 右上角主徽章状态（拆离执行/介入态与远端 CI 态）：
  * 优先级：待决策 > 运行中 > 子任务运行中 > 自动合并中 > 待验收 > 已合并 > 空闲。
@@ -262,6 +269,10 @@ export function taskPrimaryStatus(
   if (isMissionDigest(t)) {
     if (isMissionPausedOrFailed(t)) return 'unconfirmed'
     if (isMissionRunning(t)) return 'running'
+    if (isPlanMissionCompositeDigest(t)) {
+      if (t.turnState === 'running') return 'running'
+      if (taskBackgroundCount(t) > 0) return 'subrunning'
+    }
     if (hasPendingConf) return 'unconfirmed'
     if (t.missionProgress?.phase === 'completed') return 'merged'
     return 'idle'
@@ -290,7 +301,9 @@ export function primaryBadgeLabel(
         if (t.missionProgress?.phase === 'waiting_decision') return '待决策'
         return conf !== undefined ? CONF_LABEL[conf.category] : '待处理'
       case 'running':
-        return '推进中'
+        return isMissionRunning(t) ? '推进中' : '运行中'
+      case 'subrunning':
+        return `子任务运行中 (${taskBackgroundCount(t)})`
       case 'merged':
         return '已完成'
       default:
@@ -314,7 +327,9 @@ export function primaryBadgeLabel(
     case 'idle':
       if (t.turnState === 'offline') return '离线'
       if (hasOpenPr(t)) return t.prDraft === true ? 'PR 草稿' : 'PR 待合并'
-      if (t.taskIntent === 'plan') return '方案待拍板'
+      if (t.taskIntent === 'plan') {
+        return t.managedMissionId !== undefined ? '已孵化方案' : '方案待拍板'
+      }
       if (t.taskIntent === 'explore') return '调研完成'
       return '空闲'
   }
@@ -344,7 +359,13 @@ export function taskNeedsAttention(t: HostAgentTaskDigest, hasPendingConf: boole
 /** 判定任务是否处于活跃执行态（主 Turn / 后台子任务 / PR 自动合并 / 运行中的 Mission；阻塞态除外）。 */
 export function isTaskRunning(t: HostAgentTaskDigest): boolean {
   if (t.blockedKind !== undefined) return false
-  if (isMissionDigest(t)) return isMissionRunning(t)
+  if (isMissionDigest(t)) {
+    if (isMissionRunning(t)) return true
+    if (isPlanMissionCompositeDigest(t) && !isMissionPausedOrFailed(t)) {
+      return t.turnState === 'running' || taskBackgroundCount(t) > 0
+    }
+    return false
+  }
   return t.turnState === 'running' || taskBackgroundCount(t) > 0 || isTaskAutoMerging(t)
 }
 

@@ -5,7 +5,7 @@ import type {
   HostAgentTaskConfirmation,
   HostAgentTaskDigest,
 } from '@starhive/protocol'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
 import { formatMissionBadge } from '../chat/MissionBoard'
@@ -147,37 +147,46 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
     [filteredTasks, confirmationByChat],
   )
 
+  const resolveConfirmation = useCallback(
+    (chatId: string): HostAgentTaskConfirmation | undefined => {
+      const direct = confirmationByChat.get(chatId)
+      const bound = grouped.boundMissionByPlanId.get(chatId)
+      const boundConf = bound !== undefined ? confirmationByChat.get(bound.chatId) : undefined
+      if (direct?.state === 'pending') return direct
+      if (boundConf?.state === 'pending') return boundConf
+      return direct ?? boundConf
+    },
+    [confirmationByChat, grouped.boundMissionByPlanId],
+  )
+  const hasPendingConfOf = useCallback(
+    (chatId: string): boolean => resolveConfirmation(chatId)?.state === 'pending',
+    [resolveConfirmation],
+  )
+
   const sortedTasks = useMemo(
     () =>
       [...grouped.topLevelTasks].sort((a, b) =>
-        compareTaskUrgency(
-          a,
-          confirmationByChat.get(a.chatId)?.state === 'pending',
-          b,
-          confirmationByChat.get(b.chatId)?.state === 'pending',
-        ),
+        compareTaskUrgency(a, hasPendingConfOf(a.chatId), b, hasPendingConfOf(b.chatId)),
       ),
-    [grouped.topLevelTasks, confirmationByChat],
+    [grouped.topLevelTasks, hasPendingConfOf],
   )
 
   const counts = useMemo(
-    () => countHostTasks(grouped.topLevelTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending'),
-    [grouped.topLevelTasks, confirmationByChat],
+    () => countHostTasks(grouped.topLevelTasks, hasPendingConfOf),
+    [grouped.topLevelTasks, hasPendingConfOf],
   )
 
   const shownTasks = useMemo(() => {
     if (filter === 'all') return sortedTasks
-    return sortedTasks.filter(t =>
-      matchesTaskFilter(t, confirmationByChat.get(t.chatId)?.state === 'pending', filter),
-    )
-  }, [sortedTasks, filter, confirmationByChat])
+    return sortedTasks.filter(t => matchesTaskFilter(t, hasPendingConfOf(t.chatId), filter))
+  }, [sortedTasks, filter, hasPendingConfOf])
 
   const taskGroups = useMemo(
     () =>
       filter === 'all'
-        ? partitionHostTasks(shownTasks, chatId => confirmationByChat.get(chatId)?.state === 'pending')
+        ? partitionHostTasks(shownTasks, hasPendingConfOf)
         : [{ key: (filter === 'merged' ? 'completed' : filter) as HostTaskGroupKey, label: '', tasks: shownTasks }],
-    [filter, shownTasks, confirmationByChat],
+    [filter, shownTasks, hasPendingConfOf],
   )
   const showGroupHeaders = filter === 'all' && (taskGroups.length > 1 || taskGroups[0]?.key === 'review')
 
@@ -270,7 +279,9 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 data-testid="host-archive-all-merged"
                 onClick={() => {
                   if (archivingMergedRef.current) return
-                  const mergedTasks = grouped.topLevelTasks.filter(isTaskMerged)
+                  const mergedTasks = grouped.topLevelTasks
+                    .filter(isTaskMerged)
+                    .map(t => grouped.boundMissionByPlanId.get(t.chatId) ?? t)
                   if (mergedTasks.length === 0) return
                   archivingMergedRef.current = true
                   setArchiveProgress({ completed: 0, total: mergedTasks.length })
@@ -318,7 +329,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     </div>
                   ) : null}
                   {group.tasks.map(task => {
-                const conf = confirmationByChat.get(task.chatId)
+                const boundMission = grouped.boundMissionByPlanId.get(task.chatId)
+                const conf = resolveConfirmation(task.chatId)
                 const hasPendingConf = conf?.state === 'pending'
                 const status = taskPrimaryStatus(task, hasPendingConf)
                 const primaryLabel = primaryBadgeLabel(task, status, conf)
@@ -327,17 +339,15 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const bgDetail = taskBackgroundDetail(task)
                 const ciBadge = secondaryCiBadgeOf(task)
                 const prCiFailed = hasActivePrCiFailure(task)
+                const missionRollup = grouped.childrenByMissionId.get(task.chatId)
                 const decKey =
                   decisionKeyByChat.get(task.chatId) ??
-                  (grouped.childrenByMissionId.get(task.chatId)?.blockedChild !== undefined
-                    ? decisionKeyByChat.get(
-                        grouped.childrenByMissionId.get(task.chatId)!.blockedChild!.chatId,
-                      )
+                  (boundMission !== undefined ? decisionKeyByChat.get(boundMission.chatId) : undefined) ??
+                  (missionRollup?.blockedChild !== undefined
+                    ? decisionKeyByChat.get(missionRollup.blockedChild.chatId)
                     : undefined)
-                const missionRollup = grouped.childrenByMissionId.get(task.chatId)
                 const missionChildren = missionRollup?.children ?? []
                 const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
-                const boundMission = grouped.boundMissionByPlanId.get(task.chatId)
                 const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
                 const projName = basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
@@ -403,7 +413,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </span>
                       ) : null}
                       <span className={styles.pill}>{projName}</span>
-                      {task.taskIntent === 'plan' || task.taskIntent === 'explore' ? (
+                      {boundMission !== undefined || task.taskIntent === 'plan' || task.taskIntent === 'explore' ? (
                         <span className={styles.pill}>{boundMission !== undefined ? '方案+监护' : task.taskIntent === 'plan' ? '方案' : '调研'}</span>
                       ) : null}
                       {task.missionProgress !== undefined ? (
@@ -462,7 +472,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                     {(() => {
                       interface TaskAction { id: string; label: string; btnClass: string; disabled?: boolean; run: () => void }
                       const enterTask = (): void => callTaskTarget(props.onEnterTask, task)
-                      const archiveTask = (): void => callTaskTarget(props.onArchiveTask, task)
+                      const archiveTask = (): void => callTaskTarget(props.onArchiveTask, boundMission ?? task)
                       const quickReply = (): void => {
                         props.onQuickReplyTask?.({
                           replyToSeq: conf?.reportSeq ?? 1,
@@ -491,6 +501,9 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
                       }
                       actions.push({ id: 'enter', label: '进会话 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: enterTask })
+                      if (boundMission !== undefined) {
+                        actions.push({ id: 'enter-mission', label: '查看推进图 ↗', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnGhost}`, run: () => callTaskTarget(props.onEnterTask, boundMission) })
+                      }
                       if (!canArchive && props.onArchiveTask !== undefined) {
                         actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs}`, disabled: props.disabled, run: archiveTask })
                       }
