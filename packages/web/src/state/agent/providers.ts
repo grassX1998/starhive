@@ -490,9 +490,13 @@ export function withHostAgentDefaultModel(
   const providerId = selection?.providerId?.trim()
   const model = selection?.model?.trim()
   if ((providerId === undefined || providerId === '') && (model === undefined || model === '')) {
-    if (config.hostAgent === undefined) return config
-    const { hostAgent: _old, ...rest } = config
-    return rest
+    if (config.hostAgent?.defaultModel === undefined) return config
+    const { defaultModel: _old, ...remainingHostAgent } = config.hostAgent
+    if (Object.keys(remainingHostAgent).length === 0) {
+      const { hostAgent: _removed, ...rest } = config
+      return rest
+    }
+    return { ...config, hostAgent: remainingHostAgent }
   }
   const nextDefault: HostAgentDefaultModel = {
     ...(providerId !== undefined && providerId !== '' ? { providerId } : {}),
@@ -503,6 +507,35 @@ export function withHostAgentDefaultModel(
     hostAgent: {
       ...(config.hostAgent ?? {}),
       defaultModel: nextDefault,
+    },
+  }
+}
+
+/** 设置或清空后台 Dreaming 记忆巩固专用低成本模型覆盖项（留空则复用 Agent 自身模型路由）。 */
+export function withHostAgentDreamModel(
+  config: AgentConfig,
+  selection: HostAgentDefaultModel | undefined,
+): AgentConfig {
+  const providerId = selection?.providerId?.trim()
+  const model = selection?.model?.trim()
+  if ((providerId === undefined || providerId === '') && (model === undefined || model === '')) {
+    if (config.hostAgent?.dreamModelSelection === undefined) return config
+    const { dreamModelSelection: _old, ...remainingHostAgent } = config.hostAgent
+    if (Object.keys(remainingHostAgent).length === 0) {
+      const { hostAgent: _removed, ...rest } = config
+      return rest
+    }
+    return { ...config, hostAgent: remainingHostAgent }
+  }
+  const nextDream: HostAgentDefaultModel = {
+    ...(providerId !== undefined && providerId !== '' ? { providerId } : {}),
+    ...(model !== undefined && model !== '' ? { model } : {}),
+  }
+  return {
+    ...config,
+    hostAgent: {
+      ...(config.hostAgent ?? {}),
+      dreamModelSelection: nextDream,
     },
   }
 }

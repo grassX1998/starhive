@@ -5,10 +5,14 @@ import {
   type HostAgentScope,
   type MissionProgress,
   type ProjectVcsKind,
+  type TaskDeliveryOverride,
+  type TaskIntent,
   type TaskLocalMergeStrategy,
+  type TaskRecyclePolicy,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
-import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
@@ -66,8 +70,63 @@ export interface HostCreateTaskInput {
   baseRef?: string
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
   allowSharedInplace?: boolean
+  readonly?: boolean
   autoMergeLocal?: boolean
   autoMergeLocalStrategy?: TaskLocalMergeStrategy
+  deliveryOverride?: TaskDeliveryOverride
+  triggerOrigin?: TaskTriggerOrigin
+  taskIntent?: TaskIntent
+  recyclePolicy?: TaskRecyclePolicy
+  notifyOn?: TaskNotifyPolicy
+}
+
+/**
+ * 解析 Host Agent 派发 Task 的默认语义与工作区策略：
+ * - `device-workspace`：默认 `taskIntent: 'ops'` + `workspaceMode: 'inplace'` + `allowSharedInplace: true`，不再建 Worktree/分支；
+ * - `explore` / `plan` 且未显式指定 `workspaceMode`：在 Git 仓库下默认 `workspaceMode: 'inplace'` + `readonly: true`；
+ * - 显式指定 `workspaceMode: 'worktree'` 则保留隔离工作区（但 `deliveryMode` 仍强制 `'none'`）。
+ */
+export function resolveHostCreateTaskOptions(args: {
+  input: HostCreateTaskInput
+  normalizedProj: string
+  deviceWorkspacePath: string
+  isGitReady: boolean
+}): {
+  taskIntent: TaskIntent
+  workspaceMode: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none'
+  allowSharedInplace: boolean
+  readonly: boolean
+} {
+  const isDeviceWorkspace = args.normalizedProj === args.deviceWorkspacePath
+  const taskIntent: TaskIntent = args.input.taskIntent ?? (isDeviceWorkspace ? 'ops' : 'execute')
+  const explicitMode = args.input.workspaceMode
+  let workspaceMode: 'auto' | 'worktree' | 'inplace' | 'copy' | 'none' = explicitMode ?? 'auto'
+  let readonly = args.input.readonly === true || taskIntent === 'explore'
+  let allowSharedInplace = args.input.allowSharedInplace === true
+
+  if (isDeviceWorkspace) {
+    if (explicitMode === undefined || explicitMode === 'auto') workspaceMode = 'inplace'
+    if (args.input.allowSharedInplace === undefined) allowSharedInplace = true
+  } else if (
+    (taskIntent === 'explore' || taskIntent === 'plan') &&
+    (explicitMode === undefined || explicitMode === 'auto') &&
+    args.isGitReady
+  ) {
+    workspaceMode = 'inplace'
+    readonly = true
+  }
+
+  return { taskIntent, workspaceMode, allowSharedInplace, readonly }
+}
+
+/** 持久化任务汇报策略 `notifyOn` 到 `meta.json`。 */
+export async function persistTaskNotifyPolicy(
+  brokerRoot: string,
+  chatId: string,
+  notifyOn: TaskNotifyPolicy | undefined,
+): Promise<void> {
+  if (notifyOn === undefined) return
+  await patchChatMeta(brokerRoot, chatId, { notifyOn }).catch(() => undefined)
 }
 
 export interface HostMergeTaskLocalInput {
@@ -183,7 +242,9 @@ export function deriveProjectDeliveryMode(
   vcsKind: ProjectVcsKind | undefined,
   scmBound: boolean | undefined,
   workspaceMode?: string,
+  taskIntent?: TaskIntent,
 ): ProjectDeliveryMode {
+  if (taskIntent !== undefined && taskIntent !== 'execute') return 'none'
   if (workspaceMode !== undefined && workspaceMode !== 'worktree') return 'none'
   if (vcsKind === 'git-remote') return scmBound === true ? 'pr' : 'pr-unbound'
   if (vcsKind === 'git-local') return 'local-merge'
@@ -228,6 +289,12 @@ export function collectTaskPendingDecisions(
       ...(firstQ?.allowOther !== undefined ? { allowOther: firstQ.allowOther } : {}),
       ...(q.questions.length > 1 ? { multiQuestion: true } : {}),
       ...(q.questions.length > 0 ? { questions: q.questions.slice(0, 4) } : {}),
+      ...(meta.orchestrator?.parentTaskId !== undefined
+        ? { parentTaskId: meta.orchestrator.parentTaskId }
+        : {}),
+      ...(meta.orchestrator?.parentTaskTitle !== undefined
+        ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
+        : {}),
       createdAt: meta.updatedAt,
     })
   }
@@ -251,6 +318,12 @@ export function collectTaskPendingDecisions(
       ...(ap.command !== undefined ? { command: ap.command.slice(0, 4000) } : {}),
       ...(ap.target !== undefined ? { target: ap.target } : {}),
       choices: [...ap.choices],
+      ...(meta.orchestrator?.parentTaskId !== undefined
+        ? { parentTaskId: meta.orchestrator.parentTaskId }
+        : {}),
+      ...(meta.orchestrator?.parentTaskTitle !== undefined
+        ? { parentTaskTitle: meta.orchestrator.parentTaskTitle }
+        : {}),
       createdAt: meta.updatedAt,
     })
   }
@@ -507,59 +580,64 @@ export async function readTaskMissionProgress(
   return buildMissionProgress(ledger, active)
 }
 
-export const DEFAULT_TASK_DETAIL_ASSISTANT_CHARS = 800
-export const MAX_TASK_DETAIL_FULL_ASSISTANT_CHARS = 8_000
-
-export interface TaskDetailQueryOptions {
-  includeFullOutput?: boolean
-  maxAssistantChars?: number
-}
-
-function safeSliceTail(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  const start = text.length - maxChars
-  const first = text.charCodeAt(start)
-  return first >= 0xdc00 && first <= 0xdfff ? text.slice(start + 1) : text.slice(start)
+function isPipelineTaskMeta(meta: ChatMeta): boolean {
+  if (meta.cronScout === true) return true
+  if (meta.missionId !== undefined && meta.missionId.trim().length > 0) return true
+  const originKind = (meta.triggerOrigin as { kind?: unknown } | undefined)?.kind
+  return originKind === 'flow' || originKind === 'cron'
 }
 
 /**
- * 精简 get_task_detail 载荷：
- * 1. 合并并去重 `remoteStatus.delivery` 与顶层 `delivery`；
- * 2. `lastAssistantText` 默认截取尾部 800 字摘要，支持 `includeFullOutput=true` 按需拉取全文（上限 8000 字）。
+ * 评估 `origin='event'` 对非 Worktree Task 的归档门禁：
+ * - `taskKind === 'orchestrator'`：仅放行 `mission.json` 已进入 `completed` 终态的 Mission 主控记录；
+ * - `recyclePolicy === 'manual'` 或 `force=true`：一律拦截；
+ * - `explore` / `plan`：仅放行显式配置自动回收策略（`on_stage_done` / `on_idle_grace`）或自动化流水线来源（Cron / Flow / Mission Stage）的任务；交互型 `explore` / `plan` 严格拦截；
+ * - 非强制（`force=false`）且 `taskIntent === 'ops'` 或非交互只读任务（`workspace.readonly === true`）：放行自动安全归档；
+ * - 普通 `[主目录]` / `[副本]` 写任务（如 `execute`）与未完成 Mission 仍严格拦截，交由用户显式确认归档。
  */
-export function compactTaskDetailPayload(
-  raw: Record<string, unknown>,
-  options?: TaskDetailQueryOptions,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...raw }
-  const remoteObj =
-    out.remoteStatus !== null && typeof out.remoteStatus === 'object' && !Array.isArray(out.remoteStatus)
-      ? (out.remoteStatus as Record<string, unknown>)
-      : null
-  if (remoteObj !== null && 'delivery' in remoteObj) {
-    const { delivery: remoteDelivery, ...restRemote } = remoteObj
-    out.remoteStatus = restRemote
-    if (out.delivery === undefined || out.delivery === null) {
-      out.delivery = remoteDelivery ?? null
+export async function evaluateEventArchiveNonWorktreeGate(
+  brokerRoot: string,
+  meta: ChatMeta,
+  force = false,
+): Promise<{ allowed: boolean; reason?: string }> {
+  if (meta.taskKind === 'orchestrator') {
+    const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
+    if (ledger !== null && ledger.phase === 'completed') {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档',
     }
   }
-  if (typeof out.lastAssistantText === 'string') {
-    const fullText = out.lastAssistantText
-    const limit =
-      options?.includeFullOutput === true
-        ? Math.max(1, options.maxAssistantChars ?? MAX_TASK_DETAIL_FULL_ASSISTANT_CHARS)
-        : Math.max(1, options?.maxAssistantChars ?? DEFAULT_TASK_DETAIL_ASSISTANT_CHARS)
-    if (fullText.length > limit) {
-      const tail = safeSliceTail(fullText, limit)
-      const hint =
-        options?.includeFullOutput === true
-          ? `…[已截取尾部 ${tail.length}/${fullText.length} 字]\n`
-          : `…[已截取尾部 ${tail.length}/${fullText.length} 字；如需全文请传 includeFullOutput=true]\n`
-      out.lastAssistantText = `${hint}${tail}`
-      out.lastAssistantTextTruncated = true
-      out.lastAssistantTextTotalChars = fullText.length
+  if (force) {
+    return {
+      allowed: false,
+      reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档',
     }
   }
-  return out
+  if (meta.recyclePolicy === 'manual') {
+    return {
+      allowed: false,
+      reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档',
+    }
+  }
+  if (meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
+    const allowedAutoPolicy =
+      meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
+    if (allowedAutoPolicy || isPipelineTaskMeta(meta)) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行',
+    }
+  }
+  if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) {
+    return { allowed: true }
+  }
+  return {
+    allowed: false,
+    reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
+  }
 }

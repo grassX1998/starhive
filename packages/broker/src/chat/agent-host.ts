@@ -1,31 +1,22 @@
 import type { Socket } from 'node:net'
 
 import {
-  HOST_PROTO,
-  chatIdSchema,
-  type ChatAttachment,
-  type ChatBlobRef,
-  type ChatEngine,
-  type ChatMode,
-  type ChatStreamEvent,
-  type ChatSummary,
-  type ErrorCode,
+  HOST_PROTO, chatIdSchema, type ChatAttachment, type ChatBlobRef, type ChatEngine,
+  type ChatMode, type ChatStreamEvent, type ChatSummary, type ErrorCode,
 } from '@starhive/protocol'
 
 import { silentLogger, type Logger } from '../log.js'
 import { createEngineAdapter } from './adapters/index.js'
 import { resolveSafeReadAutoApproveForRoot } from './approvalPolicy.js'
 import { generateHostInstance, planRecoveryExpirations } from './approvals.js'
-import type {
-  AdapterHostApi,
-  EngineAdapter,
-  EngineRuntime,
-  EngineRuntimeUnavailable,
-} from './contracts.js'
+import type { AdapterHostApi, EngineAdapter, EngineRuntime, EngineRuntimeUnavailable } from './contracts.js'
 import { ChatOpError } from './errors.js'
 import { HostAdapterEventHandler } from './host/adapterEvents.js'
 import { HostInteractionController } from './host/approvalsAndQuestions.js'
-import { delayWithAbort, nowIso, prepareAdapterStartOptions, startErrorKind } from './host/helpers.js'
+import {
+  delayWithAbort, evaluateAdapterStartFailure, nowIso, prepareAdapterStartOptions,
+  shouldSkipPassiveAdapterStart, type AdapterStartFailureState,
+} from './host/helpers.js'
 import {
   buildHostHelloMessage,
   connectHostSocketOnce,
@@ -61,12 +52,7 @@ import {
   type ReconstructedChat,
 } from './log.js'
 import { chatSocketPath } from './socket-path.js'
-import {
-  encodeHostLine,
-  isRecord,
-  type ChatHostOp,
-  type HostToBrokerMessage,
-} from './wire.js'
+import { encodeHostLine, isRecord, type ChatHostOp, type HostToBrokerMessage } from './wire.js'
 
 export { CHAT_TYPED_OP_COMMANDS, type AgentHostHandle, type AgentHostOptions } from './host/types.js'
 
@@ -93,6 +79,7 @@ class AgentHostRuntime {
   private adapterStarted = false
   private adapterReady: Promise<void> | null = null
   private runtimeUnavailableReported = false
+  private lastStartFailure: AdapterStartFailureState | null = null
   private runtime: EngineRuntime | null = null
   private planWatcher: SessionPlanWatcher | null = null
   private socket: Socket | null = null
@@ -304,6 +291,7 @@ class AgentHostRuntime {
       const resolved = typeof event === 'function' ? event(seq) : event
       await appendChatEvent(this.options.root, this.options.chatId, seq, resolved)
       this.applyEvent(seq, resolved)
+      if (resolved.type === 'message' && resolved.message.role === 'user') this.lastStartFailure = null
       if (
         resolved.type === 'turn_state' ||
         resolved.type === 'message' ||
@@ -406,7 +394,11 @@ class AgentHostRuntime {
     if (value.t === 'runtime') {
       const runtime = value.runtime as EngineRuntime
       this.runtime = runtime
-      if (this.adapter === null && !this.adapterStarted) {
+      if (
+        this.adapter === null &&
+        !this.adapterStarted &&
+        !shouldSkipPassiveAdapterStart(this.lastStartFailure, runtime)
+      ) {
         void this.ensureAdapterReady(true)
       }
       return
@@ -505,12 +497,11 @@ class AgentHostRuntime {
       if (this.adapterAbort === adapterAbort) this.adapterAbort = null
       this.adapter = null
       this.adapterStarted = false
+      const failure = evaluateAdapterStartFailure(this.lastStartFailure, runtime, error)
+      this.lastStartFailure = failure.next
       if (!this.closed && !this.hardStopped) {
-        await this.record({
-          type: 'error',
-          kind: startErrorKind(error),
-          message: `引擎启动失败：${(error as Error).message}`,
-        })
+        if (failure.duplicate) this.logger.warn(`skip duplicate adapter start error: ${failure.message}`)
+        else await this.record({ type: 'error', kind: failure.kind, message: failure.message })
       }
       return
     }
@@ -523,6 +514,7 @@ class AgentHostRuntime {
     }
     this.adapter = adapter
     this.runtimeUnavailableReported = false
+    this.lastStartFailure = null
     void this.consume(adapter)
   }
 

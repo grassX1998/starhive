@@ -42,6 +42,7 @@ import {
   CLOSED_REPLAY_FEATURES,
   buildFallbackChatController,
   catalogFeatureSet,
+  computeChatCompactionStats,
   findLastRetryableUserItem,
   resolveChatModes,
 } from './chatViewHelpers'
@@ -481,6 +482,8 @@ export function ChatView(props: ChatViewProps): ReactNode {
       </div>
   )
 
+  const compactionStats = useMemo(() => computeChatCompactionStats(state.items, state.usage?.context?.usedTokens), [state.items, state.usage?.context?.usedTokens])
+
   return (
     <UnifiedChatSurface
       variant="workspace"
@@ -618,12 +621,8 @@ export function ChatView(props: ChatViewProps): ReactNode {
             {...(modelLabel === undefined ? {} : { modelLabel })}
             {...(features.has('usage') && state.usage !== undefined ? { usage: state.usage } : {})}
             {...(contextLimit === undefined ? {} : { contextLimit })}
-            {...(sheetKinds.length > 0
-              ? {
-                  onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind),
-                  sheetKinds,
-                }
-              : {})}
+            {...(compactionStats === undefined ? {} : { compaction: compactionStats })}
+            {...(sheetKinds.length > 0 ? { onOpenSheet: (kind: CatalogSheetKind) => setSheet(kind), sheetKinds } : {})}
           />
         )
       }

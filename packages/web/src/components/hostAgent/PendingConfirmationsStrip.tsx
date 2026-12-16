@@ -56,6 +56,9 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
   const localMergeableByChat = useMemo(() => {
     const map = new Map<string, HostAgentTaskDigest>()
     for (const t of props.tasks ?? []) {
+      const intent = t.taskIntent ?? 'execute'
+      if (intent !== 'execute') continue
+      if (t.deliveryMode === 'none') continue
       if (
         t.vcsKind === 'git-local' &&
         t.mergedLocally !== true &&

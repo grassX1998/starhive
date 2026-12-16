@@ -61,7 +61,6 @@ describe('Web-Server UI 断线在途 RPC 补偿清理（Batch 5 P1-27）', () =>
       router: router as never,
       connections: new Set(),
       requireCapability: () => undefined,
-      withClientProto: (_conn, _deviceId, _op, body) => body,
       sendEvent: vi.fn(),
     })
 

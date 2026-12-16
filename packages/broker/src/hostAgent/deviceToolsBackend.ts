@@ -8,17 +8,19 @@ import type {
   HostAgentScope,
   HostAgentStreamEvent,
   HostProposal,
+  TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
+import type { BotFlowToolContext } from '../flow/botFlowTools.js'
 import type { GitManager } from '../git/runner.js'
 import type { LocalProjectsStore } from '../mesh/localProjects.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { ProposalStore } from './proposalStore.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
 import { createHostToolsBackend } from './toolsBackend.js'
@@ -30,6 +32,8 @@ export function buildDeviceToolsBackend(
     homeDir?: string
     extraAllowedProjectRoots?: readonly string[]
     store: HostAgentStore
+    memoryStore: HierarchicalMemoryStore
+    onBotMemoryMutated?: (botId: string) => void | Promise<void>
     proposals: ProposalStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
@@ -43,9 +47,9 @@ export function buildDeviceToolsBackend(
     onProjectRegistered?: (projectPath: string) => Promise<void> | void
     getCronBridge: () => {
       list: (scope?: HostAgentScope) => { jobs: CronJob[]; recentRuns: unknown[] }
-      upsert: (input: never, callerScope?: HostAgentScope) => CronJob
-      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob
-      delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null
+      upsert: (input: never, callerScope?: HostAgentScope) => CronJob | Promise<CronJob>
+      toggle: (jobId: string, enabled: boolean, callerScope?: HostAgentScope) => CronJob | Promise<CronJob>
+      delete: (jobId: string, callerScope?: HostAgentScope) => HostAgentScope | null | Promise<HostAgentScope | null>
       runNow: (jobId: string, callerScope?: HostAgentScope, signal?: AbortSignal) => Promise<unknown>
       countEnabled: (scope?: HostAgentScope) => number
     } | null
@@ -57,6 +61,7 @@ export function buildDeviceToolsBackend(
       engine?: HostProposal['suggestedEngine']
       model?: string
       allowSharedInplace?: boolean
+      deliveryOverride?: TaskDeliveryOverride
     }) => Promise<HostAgentProposalApproveResponse>
     rejectProposal: (input: {
       scope: HostAgentScope
@@ -64,11 +69,6 @@ export function buildDeviceToolsBackend(
       reason?: string
       dismissPermanently?: boolean
     }) => Promise<HostAgentProposalRejectResponse>
-    configureAgent: (input: {
-      scope: HostAgentScope
-      memory?: string
-      memoryTarget?: HostAgentScope
-    }) => Promise<unknown>
     botContext?: {
       id: string
       kind?: BotKind
@@ -79,6 +79,7 @@ export function buildDeviceToolsBackend(
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
     getMissionService?: () => MissionService | null
+    getFlowToolsContext?: () => BotFlowToolContext | null
   },
   hooks?: {
     onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
@@ -93,6 +94,10 @@ export function buildDeviceToolsBackend(
       ? { extraAllowedProjectRoots: deps.extraAllowedProjectRoots }
       : {}),
     store: deps.store,
+    memoryStore: deps.memoryStore,
+    ...(deps.onBotMemoryMutated !== undefined
+      ? { onBotMemoryMutated: deps.onBotMemoryMutated }
+      : {}),
     proposals: deps.proposals,
     confirmations: deps.confirmations,
     taskBridge: deps.taskBridge,
@@ -114,12 +119,6 @@ export function buildDeviceToolsBackend(
     emit: deps.emit,
     approveProposal: deps.approveProposal,
     rejectProposal: deps.rejectProposal,
-    configureMemory: async (scope, content, memoryTarget) => {
-      await deps.configureAgent({ scope, memory: content, ...(memoryTarget ? { memoryTarget } : {}) })
-      return memoryTarget?.kind === 'project'
-        ? deps.store.readProjectMemory(memoryTarget.projectPath)
-        : deps.store.readMemory(DEVICE_HOST_ID)
-    },
     ...(hooks?.onTaskConfirmationTouched ? { onTaskConfirmationTouched: hooks.onTaskConfirmationTouched } : {}),
     ...(hooks?.onTaskArchived ? { onTaskArchived: hooks.onTaskArchived } : {}),
     ...(hooks?.onTaskSent ? { onTaskSent: hooks.onTaskSent } : {}),
@@ -129,6 +128,9 @@ export function buildDeviceToolsBackend(
       : {}),
     ...(deps.getMissionService !== undefined
       ? { getMissionService: deps.getMissionService }
+      : {}),
+    ...(deps.getFlowToolsContext !== undefined
+      ? { getFlowToolsContext: deps.getFlowToolsContext }
       : {}),
   })
 }

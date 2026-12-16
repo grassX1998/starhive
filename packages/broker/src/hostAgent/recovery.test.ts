@@ -618,7 +618,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     expect(seenPayloads[1]).toContain('帮我立刻触发巡检定时任务')
     expect(seenToolsByTurn[1]).toContain('create_task')
     expect(seenToolsByTurn[1]).toContain('register_project')
-    expect(seenToolsByTurn[1]).not.toContain('run_cron_now')
+    expect(seenToolsByTurn[1]).not.toContain('run_flow_now')
 
     // 恢复完成后的后续正常用户指令同样挂载完整写操作工具
     const nextRes = await mgr.sendUserMessageAndWait(PROJECT_SCOPE, '再帮我派发一个修复任务')

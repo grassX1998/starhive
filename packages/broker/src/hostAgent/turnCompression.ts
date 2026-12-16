@@ -12,7 +12,6 @@ import type {
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import {
   buildPrunedLlmMessages,
   computeContextBudgets,
@@ -25,6 +24,8 @@ import {
   mergeCompressionSpan,
   summarizeSpanWithLlm,
 } from './spanSummarizer.js'
+import type { HierarchicalMemoryStore } from '../memory/index.js'
+import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import {
   buildLayer0SystemPrefix,
   renderLayer2LiveStateBoard,
@@ -46,6 +47,7 @@ export interface FinalizeTurnCompressionInput {
   hostId: string
   scope: HostAgentScope
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   now: () => Date
   listManagedProjects: () => string[]
@@ -80,6 +82,7 @@ export async function finalizeTurnCompression(
     hostId,
     scope,
     store,
+    memoryStore,
     proposals,
     now,
     listManagedProjects,
@@ -146,21 +149,23 @@ export async function finalizeTurnCompression(
     }
   }
 
-  const latestMemory = store.readMemory(hostId)
+  const actor = buildMemoryActor({
+    ...(botContext !== undefined ? { botContext } : {}),
+    listManagedProjects,
+  })
+  const latestMemoryProjection = buildActorLayer0MemoryProjection(memoryStore, actor)
   const latestCompressions = store.readCompressions(hostId)
   const latestDigests = store.readArchiveDigests(hostId)
-  const memoryChanged = latestMemory !== priorMemory
+  const memoryChanged = latestMemoryProjection !== priorMemory
 
   if (didCompress || memoryChanged) {
     const latestTranscript = store.readTranscriptSinceSeq(
       hostId,
       computeContiguousCompressedEndSeq(latestCompressions),
     )
-    const projectMemories = store.listProjectMemories(listManagedProjects())
     const latestSystemPrefix = buildLayer0SystemPrefix({
       scope,
-      memory: latestMemory,
-      projectMemories,
+      memoryProjection: latestMemoryProjection,
       ...(botContext !== undefined ? { botContext } : {}),
     })
     const latestBoardText = renderLayer2LiveStateBoard({
@@ -178,7 +183,7 @@ export async function finalizeTurnCompression(
       softBudgetTokens,
       hardBudgetTokens,
       archiveDigestCount: latestDigests.length,
-      memoryBytes: Buffer.byteLength(latestMemory, 'utf8'),
+      memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
       ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
     })
     return recomputed.stats
@@ -186,7 +191,7 @@ export async function finalizeTurnCompression(
 
   return {
     ...pruned.stats,
-    memoryBytes: Buffer.byteLength(latestMemory, 'utf8'),
+    memoryBytes: Buffer.byteLength(latestMemoryProjection, 'utf8'),
     compressedSpans: latestCompressions.length,
     archiveDigestCount: latestDigests.length,
     ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
@@ -195,6 +200,7 @@ export async function finalizeTurnCompression(
 
 export interface CompressDeviceHostDeps {
   store: HostAgentStore
+  memoryStore: HierarchicalMemoryStore
   proposals: ProposalStore
   taskBridge: HostTaskBridge
   buildStateBoard?: (scope: HostAgentScope, projectFilter?: string) => Promise<HostAgentStateBoard>
@@ -283,8 +289,11 @@ export async function compressDeviceHostContextImpl(
   const board = await (deps.buildStateBoard
     ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
     : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
-  const memory = deps.store.readMemory(DEVICE_HOST_ID)
-  const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
+  const actor = buildMemoryActor({
+    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
+    listManagedProjects: deps.listManagedProjects,
+  })
+  const memoryProjection = buildActorLayer0MemoryProjection(deps.memoryStore, actor)
   const digests = deps.store.readArchiveDigests(DEVICE_HOST_ID)
   const toolSchemas = deps.listToolSchemas?.()
   const baseBudgets = computeContextBudgets(route?.contextWindow)
@@ -297,8 +306,7 @@ export async function compressDeviceHostContextImpl(
   const pruned = buildPrunedLlmMessages({
     systemPrefix: buildLayer0SystemPrefix({
       scope: DEVICE_HOST_SCOPE,
-      memory,
-      projectMemories,
+      memoryProjection,
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     }),
     transcript: entries,
@@ -313,7 +321,7 @@ export async function compressDeviceHostContextImpl(
     softBudgetTokens,
     hardBudgetTokens,
     archiveDigestCount: digests.length,
-    memoryBytes: Buffer.byteLength(memory, 'utf8'),
+    memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
     ...(lastCompressedAt !== undefined ? { lastCompressedAt } : {}),
   })
   const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, deps.now().toISOString(), cur => ({
@@ -328,9 +336,8 @@ export async function compressDeviceHostContextImpl(
 }
 
 /**
- * 记录本轮 Prompt Cache 命中统计；当连续 0 命中达到告警阈值时：
- * 1. 向 brokerDiagBuffer 写入脱敏 `zero_cache_alert` 诊断事件供 SessionReview 采集；
- * 2. 在首次触发及每满阈值倍数的轮次写入 0-Token `system_event`（`host.zero_cache_alert`），供状态栏展示。
+ * 记录本轮 Prompt Cache 命中统计；当连续 0 命中达到告警阈值时，
+ * 在首次触发及每满阈值倍数的轮次写入 0-Token `system_event`（`host.zero_cache_alert`），供状态栏展示。
  */
 export function recordHostCacheUsageAndAlert(input: {
   hostId: string
@@ -341,7 +348,6 @@ export function recordHostCacheUsageAndAlert(input: {
   routeProtocol: 'anthropic-messages' | 'openai-chat'
   at: string
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
-  diagBuffer?: BrokerDiagRingBuffer
 }): { diagnostics: HostCacheDiagnostics; alerted: boolean } {
   const prevAlerts = input.store.readCacheDiagnostics(input.hostId)?.zeroCacheAlertCount ?? 0
   const diagnostics = input.store.recordCacheUsage(input.hostId, {
@@ -351,8 +357,6 @@ export function recordHostCacheUsageAndAlert(input: {
   })
   const alerted = diagnostics.zeroCacheAlertCount > prevAlerts
   if (alerted) {
-    const protoTag = input.routeProtocol === 'anthropic-messages' ? 'anthropic' : 'openai'
-    ;(input.diagBuffer ?? brokerDiagBuffer).record('zero_cache_alert', `host_zero_cache_${protoTag}`)
     if (
       diagnostics.zeroCacheAlertCount === 1 ||
       diagnostics.consecutiveZeroCacheTurns % HOST_ZERO_CACHE_ALERT_MIN_TURNS === 0

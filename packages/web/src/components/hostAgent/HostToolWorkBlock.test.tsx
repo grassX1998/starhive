@@ -51,22 +51,22 @@ describe('HostToolWorkBlock 控制面工具语义映射与折叠行为', () => {
       {
         tool: {
           callId: 'c4',
-          name: 'get_memory',
-          inputJson: JSON.stringify({ projectPath: '/workspace/starhive' }),
+          name: 'memory_list',
+          inputJson: JSON.stringify({ scope: 'project', projectPath: '/workspace/starhive' }),
           status: 'succeeded',
         },
         category: '记忆',
-        summary: '读取项目「starhive」记忆',
+        summary: '浏览项目「starhive」记忆目录',
       },
       {
         tool: {
           callId: 'c5',
-          name: 'update_memory',
-          inputJson: JSON.stringify({ projectPath: '/workspace/starhive', content: 'rule' }),
+          name: 'memory_read',
+          inputJson: JSON.stringify({ uri: 'project:/workspace/starhive/architecture' }),
           status: 'succeeded',
         },
         category: '记忆',
-        summary: '更新项目「starhive」记忆',
+        summary: '查阅记忆 architecture',
       },
       {
         tool: { callId: 'c6', name: 'list_projects', inputJson: '{}', status: 'succeeded' },
@@ -206,6 +206,38 @@ describe('HostToolWorkBlock 控制面工具语义映射与折叠行为', () => {
     )
     fireEvent.click(screen.getByText('会话 ↗'))
     expect(onOpenTask).toHaveBeenCalledWith('task-archived')
+  })
+
+  it.each([
+    {
+      name: 'memory_list',
+      inputJson: JSON.stringify({ scope: 'project', projectPath: '/workspace/starhive' }),
+      expectedSummary: '浏览项目「starhive」记忆目录',
+    },
+    {
+      name: 'memory_read',
+      inputJson: JSON.stringify({ uri: 'project:/workspace/starhive/ui-verify' }),
+      expectedSummary: '查阅记忆 ui-verify',
+    },
+    {
+      name: 'memory_note',
+      inputJson: JSON.stringify({ content: '记住使用中文', explicit: true, topicHint: 'prefs' }),
+      expectedSummary: '记录显式笔记（prefs）',
+    },
+    {
+      name: 'memory_forget',
+      inputJson: JSON.stringify({ uri: 'global/old-rule' }),
+      expectedSummary: '遗忘记忆 old-rule',
+    },
+  ])('为分层记忆探索工具 $name 生成精简折叠摘要', ({ name, inputJson, expectedSummary }) => {
+    const desc = describeHostTool({
+      callId: `call-${name}`,
+      name,
+      inputJson,
+      status: 'succeeded',
+    })
+    expect(desc.category).toBe('记忆')
+    expect(desc.summary).toBe(expectedSummary)
   })
 })
 

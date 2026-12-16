@@ -15,6 +15,7 @@ import { ScmError } from './errors.js'
 import type { ScmManager } from './manager.js'
 import { readTaskRemoteStatus } from './remoteStatusStore.js'
 import {
+  assertWritableBridgeWriteAllowed,
   executeBridgePrCreate,
   resolveTaskEffectiveDeliveryPolicy,
 } from './taskBridgeDelivery.js'
@@ -348,6 +349,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
           ci: remoteStatus?.ci ?? null,
           delivery: delivery ?? remoteStatus?.delivery ?? null,
           deliveryPolicy,
+          taskIntent: meta.taskIntent ?? 'execute',
         }
       }
       case 'fetch': {
@@ -355,6 +357,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return { ok: true, baseBranch: meta.worktree.baseBranch }
       }
       case 'push': {
+        assertWritableBridgeWriteAllowed(meta, 'push')
         const forceWithLease = payload.forceWithLease === true
         const pushed = await git.push({
           root: workRoot,
@@ -366,6 +369,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         return pushed
       }
       case 'pr.create': {
+        assertWritableBridgeWriteAllowed(meta, 'pr.create')
         return executeBridgePrCreate({
           scm: deps.scm,
           getTaskMonitor: deps.getTaskMonitor,
@@ -378,6 +382,7 @@ export function createTaskBridgeServer(deps: TaskBridgeDeps): TaskBridgeServer {
         })
       }
       case 'pr.update': {
+        assertWritableBridgeWriteAllowed(meta, 'pr.update')
         const hasTitle = payload.title !== undefined
         const hasBody = payload.body !== undefined
         if (hasTitle && typeof payload.title !== 'string') {

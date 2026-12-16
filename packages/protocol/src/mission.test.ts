@@ -2,15 +2,20 @@ import { describe, expect, it } from 'vitest'
 
 import {
   buildMissionProgress,
+  chatSummarySchema,
+  chatWorkspacePromotionRequestEventSchema,
   DEFAULT_MISSION_MAX_AUTO_TURNS,
   DEFAULT_MISSION_MAX_CHILD_TASKS,
   findReadyMissionStages,
   hostAgentPendingDecisionSchema,
   hostAgentSummarySchema,
+  MAX_ACTIVE_MISSIONS_PER_PLAN,
   missionControlBodySchema,
+  missionCreateBodySchema,
   missionGetBodySchema,
   missionLedgerSchema,
   missionListBodySchema,
+  missionUpdateStagesBodySchema,
   taskCreateBodySchema,
   taskMergeGateBlockSchema,
   taskOrchestratorRefSchema,
@@ -242,5 +247,83 @@ describe('mission & orchestrator protocol contracts', () => {
     expect(
       missionControlBodySchema.safeParse({ chatId: 'mission00001', action: 'invalid' }).success,
     ).toBe(false)
+  })
+
+  it('validates PR 2 ownerPlanChatId, mission.create, ChatSummary bindings and workspace_promotion_req', () => {
+    expect(MAX_ACTIVE_MISSIONS_PER_PLAN).toBe(1)
+
+    const ledger = missionLedgerSchema.parse({
+      schemaVersion: 1,
+      goal: '由 Plan Task 托管的 Mission',
+      phase: 'planning',
+      ownerPlanChatId: 'plan00000001',
+      milestones: [],
+      budget: {},
+      updatedAt: NOW,
+    })
+    expect(ledger.ownerPlanChatId).toBe('plan00000001')
+
+    const createReq = missionCreateBodySchema.parse({
+      goal: '多阶段实现',
+      ownerPlanChatId: 'plan00000001',
+      stages: [
+        {
+          id: 's1',
+          title: '阶段 1',
+          prompt: '实现核心模块',
+          projectPath: '/repo/starhive',
+        },
+      ],
+    })
+    expect(createReq.ownerPlanChatId).toBe('plan00000001')
+    expect(createReq.autoStart).toBeUndefined()
+
+    const listReq = missionListBodySchema.parse({ ownerPlanChatId: 'plan00000001' })
+    expect(listReq.ownerPlanChatId).toBe('plan00000001')
+
+    const promoReq = chatWorkspacePromotionRequestEventSchema.parse({
+      type: 'workspace_promotion_req',
+      requestId: 'prom_123456',
+      targetMode: 'worktree',
+      reason: '需要修改代码并提交 PR',
+      baseRef: 'master',
+      requestedAt: NOW,
+    })
+    expect(promoReq.type).toBe('workspace_promotion_req')
+
+    const summary = chatSummarySchema.parse({
+      chatId: 'plan00000001',
+      engine: 'claude',
+      cwd: '/repo/starhive',
+      mode: 'bypassPermissions',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      kind: 'task',
+      taskIntent: 'plan',
+      managedMissionId: 'mission00001',
+      missionId: 'mission00002',
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastSeq: 1,
+    })
+    expect(summary.managedMissionId).toBe('mission00001')
+    expect(summary.missionId).toBe('mission00002')
+
+    const updateReq = missionUpdateStagesBodySchema.parse({
+      chatId: 'mission00001',
+      reason: '修订失败阶段',
+      stages: [
+        {
+          id: 's1',
+          title: '阶段 1（修订）',
+          prompt: '拆分为更小改动',
+          projectPath: '/repo/starhive',
+        },
+      ],
+    })
+    expect(updateReq.stages).toHaveLength(1)
+    expect(missionUpdateStagesBodySchema.safeParse({ chatId: 'mission00001', stages: [] }).success).toBe(
+      false,
+    )
   })
 })

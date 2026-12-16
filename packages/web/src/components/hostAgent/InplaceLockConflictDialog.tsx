@@ -11,6 +11,7 @@ import { useCallback, useState, type ReactNode } from 'react'
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { Modal } from '../Modal'
+import type { ProposalApproveOptions } from './ProposalStagingDrafts'
 
 export interface ProposalLockConflict {
   proposalId: string
@@ -19,7 +20,7 @@ export interface ProposalLockConflict {
   hostId?: string
   scope?: HostAgentScope
   projectPath?: string
-  opts: { userNote?: string; engine?: EngineName }
+  opts: ProposalApproveOptions
   holderChatId: string
   holderTitle: string
   holderTurnState?: string
@@ -199,7 +200,7 @@ export function useProposalApproveFlow({
 }: UseProposalApproveFlowParams): {
   handleApproveProposal: (
     proposalId: string,
-    opts: { userNote?: string; engine?: EngineName },
+    opts: ProposalApproveOptions,
     targetOverride?: ProposalApproveTargetOverride,
   ) => Promise<boolean>
   conflictDialog: ReactNode
@@ -211,7 +212,7 @@ export function useProposalApproveFlow({
   const openConflictFor = useCallback(
     (
       proposalId: string,
-      opts: { userNote?: string; engine?: EngineName },
+      opts: ProposalApproveOptions,
       rawMessage: string,
       targetOverride?: ProposalApproveTargetOverride,
     ): boolean => {
@@ -248,7 +249,7 @@ export function useProposalApproveFlow({
   const handleApproveProposal = useCallback(
     async (
       proposalId: string,
-      opts: { userNote?: string; engine?: EngineName },
+      opts: ProposalApproveOptions,
       targetOverride?: ProposalApproveTargetOverride,
     ): Promise<boolean> => {
       if (!connection) return false
@@ -268,10 +269,15 @@ export function useProposalApproveFlow({
         })
         await reloadAll()
         if (isStillCurrent() && !suppressSuccessToast) {
+          const title = targetOverride?.proposalTitle ?? res.proposal?.title
           onToast(
-            targetOverride?.proposalTitle !== undefined
-              ? `已批准提案并派发任务：${targetOverride.proposalTitle}`
-              : `已派发执行任务 ${res.taskChatId}`,
+            res.taskChatId !== undefined
+              ? targetOverride?.proposalTitle !== undefined
+                ? `已批准提案并派发任务：${targetOverride.proposalTitle}`
+                : `已派发执行任务 ${res.taskChatId}`
+              : (opts.approvedDraftIds?.length ?? 0) > 0
+                ? '已确认提案并执行公开写回草稿'
+                : '已确认采纳提案',
           )
         }
       }

@@ -7,7 +7,10 @@ import {
   type FlowAttentionGate,
   type FlowAttentionOutcome,
   type FlowSeverity,
+  type ScenarioFlow,
 } from '@starhive/protocol'
+
+import type { ProposalExtractionStatus } from '../cron/proposalProtocol.js'
 
 export interface AttentionGateInput {
   flowId: string
@@ -186,5 +189,81 @@ export class AttentionGateEvaluator {
   /** 清理过期冷却记录或重置状态（测试用）。 */
   clearCooldowns(): void {
     this.cooldownMap.clear()
+  }
+}
+
+export interface FlowProposalParseFailure {
+  stepId: string
+  deviceId: string
+  projectPath: string
+  chatId: string
+  status: Exclude<ProposalExtractionStatus, 'parsed' | 'empty_text'>
+  reason: string
+  excerpt: string
+}
+
+function maxFlowSeverity(severities: readonly FlowSeverity[]): FlowSeverity {
+  let best: FlowSeverity = 'low'
+  for (const s of severities) {
+    if (flowSeverityRank(s) > flowSeverityRank(best)) best = s
+  }
+  return best
+}
+
+/**
+ * 将 `readonly_scout` 产出的提案与解析失败信号并入综合结果：
+ * - 产出提案时将 `severity` 提升至提案最高严重度，并在摘要中列出提案清单；
+ * - 产出非空报告但未解析出合法 `json-proposals` 块时强制记为 `anomalyDetected: true`（`severity >= medium`），避免被静默吞掉。
+ */
+export function mergeProposalSignalsIntoSynth<
+  TSynth extends {
+    summary: string
+    anomalyDetected: boolean
+    severity: FlowSeverity
+    fingerprint?: string
+  },
+>(
+  flow: ScenarioFlow,
+  synth: TSynth,
+  proposals: ReadonlyArray<{ title: string; severity: FlowSeverity; fingerprint: string }>,
+  parseFailures: readonly FlowProposalParseFailure[],
+): TSynth {
+  if (proposals.length === 0 && parseFailures.length === 0) return synth
+  const hasParseFailures = parseFailures.length > 0
+  const severity = maxFlowSeverity([
+    synth.severity,
+    ...proposals.map(p => p.severity),
+    ...(hasParseFailures ? (['medium'] as const) : []),
+  ])
+  const anomalyDetected = synth.anomalyDetected || hasParseFailures
+  const extraLines: string[] = []
+  if (proposals.length > 0) {
+    const titles = proposals
+      .slice(0, 5)
+      .map(p => `[${p.severity}] ${p.title}`)
+      .join('；')
+    const more = proposals.length > 5 ? ` 等共 ${proposals.length} 条` : ''
+    extraLines.push(`产出 ${proposals.length} 条待审提案：${titles}${more}`)
+  }
+  if (hasParseFailures) {
+    const details = parseFailures
+      .slice(0, 3)
+      .map(f => `chat:${f.chatId}（${f.reason}）`)
+      .join('；')
+    extraLines.push(`⚠️ 只读巡检产出报告但未能解析结构化 Proposal：${details}，请人工核查报告`)
+  }
+  const summary = `${synth.summary}\n${extraLines.join('\n')}`.slice(0, 2000)
+  const fpParts = [
+    flow.id,
+    severity,
+    ...proposals.map(p => p.fingerprint).sort().slice(0, 10),
+    ...parseFailures.map(f => `parse_fail:${f.stepId}:${f.chatId}:${f.status}`),
+  ]
+  return {
+    ...synth,
+    summary,
+    anomalyDetected,
+    severity,
+    fingerprint: computeFlowFingerprint(fpParts),
   }
 }

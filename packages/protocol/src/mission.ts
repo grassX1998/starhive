@@ -84,6 +84,8 @@ export const missionStageSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
     title: nonEmptyStringSchema.max(200),
+    /** 简洁的一句话阶段目标说明（用于纵向推进图节点直接展示）。 */
+    description: z.string().max(300).optional(),
     prompt: z.string().min(1).max(8000),
     projectPath: filePathSchema,
     /** 依赖的上游阶段 ID 列表（空数组表示入口阶段；支持串行与并行扇出/扇入 DAG）。 */
@@ -121,6 +123,7 @@ export const missionStageInputSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
     title: nonEmptyStringSchema.max(200),
+    description: z.string().max(300).optional(),
     prompt: z.string().min(1).max(8000),
     projectPath: filePathSchema,
     dependsOn: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
@@ -165,6 +168,7 @@ export const DEFAULT_MISSION_MAX_CHILD_TASKS = 12
 export const DEFAULT_MISSION_MAX_STAGE_FAILURES = 2
 export const MAX_MISSION_MILESTONES = 32
 export const MAX_MISSION_STAGES = 32
+export const MAX_ACTIVE_MISSIONS_PER_PLAN = 1
 
 export const missionBudgetSchema = z
   .object({
@@ -224,6 +228,8 @@ export const missionLedgerSchema = z
     pausedReason: z.string().max(1000).optional(),
     /** 可选归属 Bot ID，用于暂停/完成时定向通知。 */
     ownerBotId: nonEmptyStringSchema.max(128).optional(),
+    /** 若由 Plan Task 提议并托管，记录来源 Plan Task chatId。 */
+    ownerPlanChatId: opaqueIdSchema.optional(),
     /** 授权允许派发子任务的项目路径白名单（须为归属 Bot 领地子集）。 */
     scopeProjects: z.array(filePathSchema).max(64).optional(),
     budget: missionBudgetSchema,
@@ -258,6 +264,20 @@ export type MissionProgress = z.infer<typeof missionProgressSchema>
 /** 判断单个阶段是否已达到可推进下游的终态。 */
 export function isMissionStageSatisfied(stage: Pick<MissionStage, 'status'>): boolean {
   return stage.status === 'merged' || stage.status === 'completed' || stage.status === 'skipped'
+}
+
+/** 判定 Mission 轻量进度是否处于非阻塞的自动推进运行态。 */
+export function isMissionProgressRunning(mp: MissionProgress | undefined): boolean {
+  if (mp === undefined) return false
+  if (
+    mp.phase === 'paused' ||
+    mp.phase === 'waiting_decision' ||
+    mp.phase === 'completed' ||
+    mp.phase === 'cancelled'
+  ) {
+    return false
+  }
+  return mp.phase === 'running' || mp.phase === 'waiting_trigger' || (mp.runningStages ?? 0) > 0
 }
 
 /** 校验多阶段 DAG 定义：ID 唯一、依赖存在、无循环依赖。 */

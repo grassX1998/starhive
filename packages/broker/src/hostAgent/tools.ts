@@ -1,10 +1,8 @@
 import {
-  DEFAULT_ENGINE,
-  ENGINE_NAMES,
-  cronTriggerSchema,
-  hostAgentScopeSchema,
+  TASK_REOPEN_RECYCLE_POLICIES,
   type HostAgentScope,
   type ProposalStatus,
+  type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
 
 import {
@@ -18,9 +16,11 @@ import {
   findOverlappingSpans,
 } from './spanSummarizer.js'
 import type { HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, normalizeProjectPath } from './storeHelpers.js'
+import { DEVICE_HOST_ID } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildBotCollaborationTools } from './toolsBots.js'
+import { buildFlowControlTools } from './toolsFlow.js'
+import { buildMemoryExploreTools } from './toolsMemory.js'
 import { buildMissionControlTools } from './toolsMission.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import { buildTriggerControlTools } from './toolsTriggers.js'
@@ -36,19 +36,14 @@ export function buildHostControlTools(
   scope: HostAgentScope,
   store: HostAgentStore,
   backend: HostToolsBackend,
-  options: { isRemoteDelegatedTurn?: boolean; includeCronTools?: boolean } = {},
+  options: { isRemoteDelegatedTurn?: boolean; includeFlowTools?: boolean } = {},
 ): HostToolDefinition[] {
-  const snapshotSections =
-    options.includeCronTools === true
-      ? ['tasks', 'pending_decisions', 'proposals', 'crons']
-      : ['tasks', 'pending_decisions', 'proposals']
+  const snapshotSections = ['tasks', 'pending_decisions', 'proposals']
   const tools: HostToolDefinition[] = [
     {
       name: 'get_state_snapshot',
       description:
-        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策 / proposals 自动化提案' +
-        (options.includeCronTools === true ? ' / crons 定时任务' : '') +
-        '）。',
+        '按分区查询实时控制面快照（tasks 活跃任务 / pending_decisions 待决策 / proposals 自动化提案）。',
       inputSchema: {
         type: 'object',
         required: ['section'],
@@ -93,10 +88,6 @@ export function buildHostControlTools(
           }))
           return { text: JSON.stringify(compact, null, 2) }
         }
-        if (section === 'crons' && options.includeCronTools === true) {
-          const data = backend.listCrons(scope, projectPath)
-          return { text: JSON.stringify(data, null, 2) }
-        }
         return {
           text: `参数无效：section 必须为 ${snapshotSections.join(' | ')}`,
           isError: true,
@@ -105,14 +96,22 @@ export function buildHostControlTools(
     },
     {
       name: 'get_task_detail',
-      description: '获取单个任务详情（结论摘要、Plan、变更文件、失败 CI；默认截取最近 800 字回复，设 includeFullOutput=true 拉全文）。',
+      description:
+        '获取单个任务详情（结论、Plan、变更文件、失败 CI）。超长回复默认头尾保留（≤6000 字完整返回），支持通过 textOffset / textMaxChars 分页无损拉取全文。',
       inputSchema: {
         type: 'object',
         required: ['chatId'],
         properties: {
           deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
-          includeFullOutput: { type: 'boolean', description: '是否返回完整 lastAssistantText（默认 false 仅返回尾部摘要）' },
+          textOffset: {
+            type: 'number',
+            description: '可选：按字符偏移切片读取 lastAssistantText（从 0 开始）',
+          },
+          textMaxChars: {
+            type: 'number',
+            description: '可选：单次切片最大字符数（上限自动限制为 9000）',
+          },
         },
         additionalProperties: false,
       },
@@ -122,13 +121,16 @@ export function buildHostControlTools(
         const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (chatId === undefined) return { text: '缺少必填参数 chatId', isError: true }
-        const includeFullOutput = input.includeFullOutput === true
-        const detail = await backend.getTaskDetail(
-          chatId,
-          scope,
-          deviceId,
-          includeFullOutput ? { includeFullOutput: true } : undefined,
-        )
+        const textOffset = asNumber(input.textOffset)
+        const textMaxChars = asNumber(input.textMaxChars)
+        const textOptions =
+          textOffset !== undefined || textMaxChars !== undefined
+            ? {
+                ...(textOffset !== undefined ? { textOffset } : {}),
+                ...(textMaxChars !== undefined ? { textMaxChars } : {}),
+              }
+            : undefined
+        const detail = await backend.getTaskDetail(chatId, scope, deviceId, textOptions)
         return { text: JSON.stringify(detail, null, 2) }
       },
     },
@@ -151,226 +153,8 @@ export function buildHostControlTools(
         return { text: JSON.stringify(prop, null, 2) }
       },
     },
-    ...(options.includeCronTools === true
-      ? ([
-          {
-            name: 'upsert_cron',
-            description: '新增或更新归属当前 Bot 的定时/事件任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['name', 'trigger', 'promptTemplate'],
-              properties: {
-                id: { type: 'string' },
-                targetScope: {
-                  type: 'object',
-                  description: '{ kind:"project", projectPath } | { kind:"device" }',
-                },
-                projectPath: {
-                  type: 'string',
-                  description: '项目路径（与 targetScope 二选一）',
-                },
-                name: { type: 'string' },
-                description: { type: 'string' },
-                enabled: { type: 'boolean' },
-                trigger: {
-                  type: 'object',
-                  description:
-                    '{ kind:"schedule", expr, timezone? } | { kind:"event", on:"ci_failed"|"task_merged" }',
-                },
-                requireGitChangesSinceLastRun: { type: 'boolean' },
-                mode: {
-                  type: 'string',
-                  enum: ['task', 'proposal', 'report_only'],
-                  description: '默认 proposal',
-                },
-                engine: {
-                  type: 'string',
-                  enum: [...ENGINE_NAMES],
-                  description: `默认 ${DEFAULT_ENGINE}`,
-                },
-                model: { type: 'string' },
-                promptTemplate: { type: 'string' },
-              },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async input => {
-              if (backend.upsertCron === undefined) {
-                return { text: 'Cron 调度器尚未启用', isError: true }
-              }
-              const name = asString(input.name)
-              const parsedEngine = asEngine(input.engine)
-              if (input.engine !== undefined && parsedEngine === undefined) {
-                return { text: '参数无效：engine 必须为合法引擎名', isError: true }
-              }
-              const promptTemplate = asString(input.promptTemplate)
-              const parsedTrigger = cronTriggerSchema.safeParse(input.trigger)
-              if (!name || !promptTemplate || !parsedTrigger.success) {
-                return { text: '参数无效：请提供合法的 name/trigger/promptTemplate', isError: true }
-              }
-
-              let targetScope: HostAgentScope = scope
-              if (input.targetScope !== undefined) {
-                const parsedScope = hostAgentScopeSchema.safeParse(input.targetScope)
-                if (!parsedScope.success) {
-                  return { text: '参数无效：targetScope 必须为 device 或合法 project scope', isError: true }
-                }
-                targetScope = parsedScope.data
-              } else if (asString(input.projectPath) !== undefined) {
-                targetScope = { kind: 'project', projectPath: normalizeProjectPath(asString(input.projectPath)!) }
-              }
-
-              const existingId = asString(input.id)
-              const existingJob =
-                existingId !== undefined
-                  ? backend.listCrons(scope).jobs.find(item => item.id === existingId)
-                  : undefined
-              if (existingJob !== undefined && input.targetScope === undefined && input.projectPath === undefined) {
-                targetScope = existingJob.scope
-              }
-              const engine = parsedEngine ?? existingJob?.action.engine ?? DEFAULT_ENGINE
-              const nextGate = {
-                ...(existingJob?.gate ?? {}),
-                requireGitChangesSinceLastRun:
-                  typeof input.requireGitChangesSinceLastRun === 'boolean'
-                    ? input.requireGitChangesSinceLastRun
-                    : (existingJob?.gate?.requireGitChangesSinceLastRun ?? true),
-              }
-              const job = backend.upsertCron(
-                {
-                  ...(existingId !== undefined ? { id: existingId } : {}),
-                  scope: targetScope,
-                  name,
-                  ...(asString(input.description) !== undefined
-                    ? { description: asString(input.description) }
-                    : {}),
-                  enabled: typeof input.enabled === 'boolean' ? input.enabled : true,
-                  trigger: parsedTrigger.data,
-                  gate: nextGate,
-                  action: {
-                    mode:
-                      input.mode === 'report_only' || input.mode === 'task' || input.mode === 'proposal'
-                        ? input.mode
-                        : (existingJob?.action.mode ?? 'proposal'),
-                    engine,
-                    ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
-                    promptTemplate,
-                  },
-                },
-                scope,
-              )
-              return { text: JSON.stringify(job, null, 2) }
-            },
-          },
-          {
-            name: 'toggle_cron',
-            description: '启停指定定时任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['jobId', 'enabled'],
-              properties: { jobId: { type: 'string' }, enabled: { type: 'boolean' } },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async input => {
-              if (backend.toggleCron === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
-              const jobId = asString(input.jobId)
-              if (!jobId || typeof input.enabled !== 'boolean') {
-                return { text: '缺少必填参数 jobId/enabled', isError: true }
-              }
-              const job = backend.toggleCron(jobId, input.enabled, scope)
-              return { text: JSON.stringify(job, null, 2) }
-            },
-          },
-          {
-            name: 'delete_cron',
-            description: '删除指定定时任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['jobId'],
-              properties: { jobId: { type: 'string' } },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async input => {
-              if (backend.deleteCron === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
-              const jobId = asString(input.jobId)
-              if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-              backend.deleteCron(jobId, scope)
-              return { text: JSON.stringify({ ok: true, deletedJobId: jobId }) }
-            },
-          },
-          {
-            name: 'run_cron_now',
-            description: '立即触发指定定时任务。',
-            inputSchema: {
-              type: 'object',
-              required: ['jobId'],
-              properties: { jobId: { type: 'string' } },
-              additionalProperties: false,
-            },
-            resultKind: 'mutation',
-            allowInEventTurn: false,
-            execute: async (input, ctx) => {
-              if (backend.runCronNow === undefined) return { text: 'Cron 调度器尚未启用', isError: true }
-              const jobId = asString(input.jobId)
-              if (!jobId) return { text: '缺少必填参数 jobId', isError: true }
-              const run = await backend.runCronNow(jobId, scope, ctx.signal)
-              return { text: JSON.stringify(run, null, 2) }
-            },
-          },
-        ] satisfies HostToolDefinition[])
-      : []),
-    {
-      name: 'get_memory',
-      description: '读取全局或指定项目长期记忆。',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          projectPath: { type: 'string', description: '项目路径（省略读全局）' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'detail',
-      allowInEventTurn: true,
-      execute: async input => {
-        const projectPath = asString(input.projectPath)
-        const content = backend.getMemory(projectPath)
-        return {
-          text:
-            content.length > 0
-              ? content
-              : projectPath !== undefined
-                ? `项目 ${projectPath} 尚未配置专属长期记忆`
-                : '设备全局 memory.md 当前为空',
-        }
-      },
-    },
-    {
-      name: 'update_memory',
-      description: '更新全局或项目长期记忆（≤2KB）。',
-      inputSchema: {
-        type: 'object',
-        required: ['content'],
-        properties: {
-          projectPath: { type: 'string', description: '项目路径（省略写全局）' },
-          content: { type: 'string' },
-        },
-        additionalProperties: false,
-      },
-      resultKind: 'safe_mutation',
-      allowInEventTurn: true,
-      execute: async input => {
-        const content = typeof input.content === 'string' ? input.content : ''
-        const projectPath = asString(input.projectPath)
-        const saved = await backend.updateMemory(scope, content, projectPath)
-        const label = projectPath !== undefined ? `项目记忆 (${projectPath})` : '设备全局 memory.md'
-        return { text: `已更新${label}（${saved.length} 字符）` }
-      },
-    },
+    ...(options.includeFlowTools === true ? buildFlowControlTools(backend, options) : []),
+    ...buildMemoryExploreTools(backend),
     {
       name: 'compress_history',
       description: '折叠已完成区间 [startSeq..endSeq] 为摘要（1<=startSeq<=endSeq<当前seq，≥20字）。',
@@ -579,6 +363,50 @@ export function buildHostControlTools(
           text: JSON.stringify(res, null, 2),
           ...(res.ok ? {} : { isError: true }),
         }
+      },
+    })
+  }
+
+  if (backend.reopenTask !== undefined) {
+    tools.push({
+      name: 'reopen_task',
+      description: '恢复已归档且工作区完整的原地任务（explore / plan / inplace）继续对话，默认将自动回收策略切为 manual。',
+      inputSchema: {
+        type: 'object',
+        required: ['chatId'],
+        properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
+          chatId: { type: 'string' },
+          recyclePolicy: {
+            type: 'string',
+            enum: [...TASK_REOPEN_RECYCLE_POLICIES],
+            description: '恢复后的自动回收策略（默认 manual）',
+          },
+        },
+        additionalProperties: false,
+      },
+      resultKind: 'safe_mutation',
+      allowInEventTurn: false,
+      execute: async input => {
+        const deviceId = asString(input.deviceId)
+        if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
+          return {
+            text: '权限拒绝：当前正处于跨设备被委托执行上下文中，禁止再次发起跨设备写操作（防环保护）',
+            isError: true,
+          }
+        }
+        const chatId = asString(input.chatId)
+        if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
+        const rawPolicy = asString(input.recyclePolicy)
+        const recyclePolicy: TaskReopenRecyclePolicy | undefined =
+          rawPolicy === 'manual' || rawPolicy === 'on_idle_grace' ? rawPolicy : undefined
+        const res = await backend.reopenTask!({
+          chatId,
+          scope,
+          ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),
+          ...(deviceId !== undefined ? { deviceId } : {}),
+        })
+        return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     })
   }

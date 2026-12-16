@@ -23,12 +23,19 @@ const SNAPSHOT_TOOL_NAMES = new Set([
   'list_pending_decisions',
   'list_proposals',
   'list_crons',
+  'list_missions',
+  'list_flows',
+  'list_bots',
 ])
 
 const DETAIL_TOOL_NAMES = new Set([
   'get_task_detail',
   'get_proposal',
-  'get_memory',
+  'get_flow',
+  'list_flow_runs',
+  'memory_list',
+  'memory_read',
+  'get_mission',
   'search_history',
   'read_history',
 ])
@@ -324,7 +331,7 @@ function foldOverflowRunsInPlace(
           },
           {
             role: 'assistant',
-            text: `已了解早期背景，如需原文可调用 read_history(${startSeq}, ${endSeq})。`,
+            text: '已记录。',
             toolCalls: [],
           },
         ],
@@ -409,8 +416,8 @@ function coalesceAdjacentCompressedChunks(chunks: readonly RenderedChunk[]): Ren
       const s = batch[0]!.startSeq
       const e = batch[batch.length - 1]!.endSeq
       out.push(makeChunk(s, e, [
-        { role: 'user', content: `[历史阶段索引 seq:${s}-${e}，共 ${batch.length} 段，按需调用 read_history(startSeq, endSeq) 或 search_history 回溯]\n${lines.join('\n')}` },
-        { role: 'assistant', text: `已记录上述历史阶段索引（seq:${s}-${e}），按需可调用 read_history(startSeq, endSeq) 读取原文或 search_history 检索明细。`, toolCalls: [] },
+        { role: 'user', content: `[历史阶段索引 seq:${s}-${e}，共 ${batch.length} 段]\n${lines.join('\n')}` },
+        { role: 'assistant', text: '已记录。', toolCalls: [] },
       ], true))
     }
     run = []
@@ -461,33 +468,22 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     emittedSpanIdx.add(idx)
     chunks.push(makeChunk(span.startSeq, span.endSeq, [
       { role: 'user', content: `[历史阶段折叠 seq:${span.startSeq}-${span.endSeq}] ${span.summary}` },
-      { role: 'assistant', text: `已记录该阶段摘要，按需可调用 read_history(${span.startSeq}, ${span.endSeq}) 读取原文或 search_history 检索明细。`, toolCalls: [] },
+      { role: 'assistant', text: '已记录。', toolCalls: [] },
     ], true))
   }
 
   // 支持调用方通过 readTranscriptSinceSeq 跳过已被连续压缩段覆盖的早期原始行
   const firstTranscriptSeq = filteredTranscript[0]?.seq
-  while (
-    spanCursor < sortedSpans.length &&
-    (firstTranscriptSeq === undefined || sortedSpans[spanCursor]!.endSeq < firstTranscriptSeq)
-  ) {
+  while (spanCursor < sortedSpans.length && (firstTranscriptSeq === undefined || sortedSpans[spanCursor]!.endSeq < firstTranscriptSeq)) {
     const span = sortedSpans[spanCursor]!
-    if (input.maxHistorySeq === undefined || span.endSeq <= input.maxHistorySeq) {
-      pushSpanChunk(spanCursor, span)
-    }
+    if (input.maxHistorySeq === undefined || span.endSeq <= input.maxHistorySeq) pushSpanChunk(spanCursor, span)
     spanCursor += 1
   }
 
   for (const entry of filteredTranscript) {
-    while (spanCursor < sortedSpans.length && sortedSpans[spanCursor]!.endSeq < entry.seq) {
-      spanCursor += 1
-    }
+    while (spanCursor < sortedSpans.length && sortedSpans[spanCursor]!.endSeq < entry.seq) spanCursor += 1
     const candidateSpan = sortedSpans[spanCursor]
-    if (
-      candidateSpan !== undefined &&
-      entry.seq >= candidateSpan.startSeq &&
-      entry.seq <= candidateSpan.endSeq
-    ) {
+    if (candidateSpan !== undefined && entry.seq >= candidateSpan.startSeq && entry.seq <= candidateSpan.endSeq) {
       pushSpanChunk(spanCursor, candidateSpan)
       continue
     }
@@ -592,8 +588,8 @@ export function buildPrunedLlmMessages(input: PruneContextInput): PruneContextOu
     systemTokens + toolsTokens + tailTokens + HARD_DROP_NOTICE_TOKENS_RESERVE <= hardBudget
   ) {
     activeChunks.unshift(makeChunk(0, 0, [
-      { role: 'user', content: `[硬水位自动裁剪：已将 ${droppedHardCount} 段更早记录移出活跃窗口，需回溯请调用 search_history 或 read_history]` },
-      { role: 'assistant', text: '明白，当前聚焦最新任务状态板。', toolCalls: [] },
+      { role: 'user', content: `[硬水位自动裁剪：已移出 ${droppedHardCount} 段更早记录]` },
+      { role: 'assistant', text: '已记录。', toolCalls: [] },
     ], true))
   }
 

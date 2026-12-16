@@ -9,6 +9,7 @@ import {
 
 import type { UnifiedChatController } from '../../chatCore'
 import type { ChatItem, ChatState, ChatUserItem } from '../../state/chatStore'
+import type { ContextRingCompactionStats } from './ContextRing'
 
 const KNOWN_CATALOG_FEATURES = new Set<string>(CHAT_CATALOG_FEATURES)
 
@@ -106,5 +107,28 @@ export function buildFallbackChatController(params: {
       supportsChildDrilldown: true,
       supportsReplyQuote: false,
     },
+  }
+}
+
+/** 汇总消息流中已完成的自动/手动压缩段数与估算节省 Token，供统一 ContextRing 展示 DCP 压缩反馈。 */
+export function computeChatCompactionStats(
+  items: readonly ChatItem[],
+  currentUsedTokens?: number,
+): ContextRingCompactionStats | undefined {
+  const completed = items.filter(
+    (item): item is Extract<ChatItem, { kind: 'compaction' }> =>
+      item.kind === 'compaction' && item.phase === 'completed',
+  )
+  if (completed.length === 0) return undefined
+  let savedTokens = 0
+  if (currentUsedTokens !== undefined) {
+    const latestWithPre = [...completed].reverse().find(item => item.preTokens !== undefined)
+    if (latestWithPre?.preTokens !== undefined && latestWithPre.preTokens > currentUsedTokens) {
+      savedTokens = latestWithPre.preTokens - currentUsedTokens
+    }
+  }
+  return {
+    compressedSpans: completed.length,
+    ...(savedTokens > 0 ? { savedTokens } : {}),
   }
 }

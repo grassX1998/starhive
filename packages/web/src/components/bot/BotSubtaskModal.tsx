@@ -37,6 +37,8 @@ export interface BotInspectedTaskRef {
   chatId: string
   projectPath?: string
   deviceId?: string
+  title?: string
+  readOnly?: boolean
 }
 
 /**
@@ -67,7 +69,7 @@ export function resolveBotSubtaskDigest(params: {
   const device = devices.find(d => d.deviceId === resolvedDeviceId)
   const fallback: HostAgentTaskDigest = {
     chatId: target.chatId,
-    title: liveSummary?.title ?? `任务 ${target.chatId.slice(0, 8)}`,
+    title: target.title ?? liveSummary?.title ?? `任务 ${target.chatId.slice(0, 8)}`,
     engine: liveSummary?.engine ?? DEFAULT_ENGINE,
     projectPath: target.projectPath ?? liveSummary?.projectPath ?? liveSummary?.cwd ?? '',
     turnState: liveSummary?.turnState ?? 'idle',
@@ -92,6 +94,7 @@ export interface BotSubtaskModalProps {
   hostOffline: boolean
   task: HostAgentTaskDigest
   liveSummary?: ChatSummary
+  readOnly?: boolean
   decisions: readonly HostAgentPendingDecision[]
   confirmation: HostAgentTaskConfirmation | undefined
   onReloadBoard: () => Promise<void>
@@ -102,6 +105,7 @@ export interface BotSubtaskModalProps {
   onPreviewStageTask?: (target: MissionStageTarget) => void
   onBackToMission?: () => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onReopened?: (chatId: string) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onClose: () => void
   onToast: (message: string) => void
@@ -129,10 +133,12 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [reopening, setReopening] = useState(false)
 
   const targetDeviceId = task.deviceId ?? hostDeviceId
   const deviceOnline = task.isRemote === true ? task.turnState !== 'offline' : !hostOffline
-  const actionDisabled = connection === null || !connectionOpen || !deviceOnline || !canWrite
+  const isReadOnly = props.readOnly === true || props.liveSummary?.archived === true
+  const actionDisabled = isReadOnly || connection === null || !connectionOpen || !deviceOnline || !canWrite
   const mission = isMissionTask(task, props.liveSummary)
 
   const handleAnswerApproval = useCallback(
@@ -220,6 +226,24 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
     }
   }, [actionDisabled, connection, draft, onReloadBoard, onToast, sending, targetDeviceId, task.chatId])
 
+  const handleReopenTask = useCallback(async (): Promise<void> => {
+    if (connection === null || !connectionOpen || !deviceOnline || !canWrite || reopening) return
+    setReopening(true)
+    try {
+      const res = await connection.reopenTask(targetDeviceId, {
+        chatId: task.chatId,
+        recyclePolicy: 'manual',
+      })
+      await onReloadBoard()
+      onToast(res.alreadyActive ? `任务「${task.title}」已处于活跃态` : `已恢复任务「${task.title}」，可继续对话`)
+      props.onReopened?.(task.chatId)
+    } catch (error) {
+      onToast(humanError(error))
+    } finally {
+      setReopening(false)
+    }
+  }, [canWrite, connection, connectionOpen, deviceOnline, onReloadBoard, onToast, props, reopening, targetDeviceId, task.chatId, task.title])
+
   const handleStopTask = useCallback(async (): Promise<void> => {
     if (connection === null || actionDisabled || stopping) return
     setStopping(true)
@@ -243,7 +267,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
       onClose={onClose}
     >
       <HostCanvasTaskPreview
-        interactive
+        interactive={!isReadOnly}
         deviceId={hostDeviceId}
         {...(props.hostDeviceHome !== undefined ? { deviceHome: props.hostDeviceHome } : {})}
         connection={connection}
@@ -253,7 +277,10 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         {...(props.liveSummary !== undefined ? { liveSummary: props.liveSummary } : {})}
         decisions={props.decisions}
         confirmation={props.confirmation}
-        disabled={actionDisabled}
+        disabled={isReadOnly ? (connection === null || !connectionOpen || !deviceOnline || !canWrite) : actionDisabled}
+        archived={isReadOnly}
+        reopening={reopening}
+        {...(isReadOnly && canWrite && connection !== null ? { onReopenTask: handleReopenTask } : {})}
         onFocusDecision={key => {
           onClose()
           props.onFocusDecision(key)
@@ -287,7 +314,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
         onMissionChanged={() => {
           void onReloadBoard()
         }}
-        {...(props.onArchiveTask !== undefined
+        {...(!isReadOnly && props.onArchiveTask !== undefined
           ? {
               onArchiveTask: (chatId, projectPath, devId) => {
                 onClose()
@@ -309,7 +336,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
                 ← 返回 Mission
               </button>
             ) : null}
-            {!mission && isRunning ? (
+            {!isReadOnly && !mission && isRunning ? (
               <button
                 type="button"
                 className={`${hostStyles.btn} ${hostStyles.btnXs} ${hostStyles.btnDanger}`}
@@ -330,7 +357,7 @@ export function BotSubtaskModal(props: BotSubtaskModalProps): ReactNode {
             </button>
           </>
         )}
-        {...(!mission
+        {...(!isReadOnly && !mission
           ? {
               customFooter: ({ isRunning }: { isRunning: boolean; disabled: boolean }) => (
                 <div className={styles.composer} data-testid="bot-subtask-composer">
@@ -407,6 +434,7 @@ export interface BotWorkspaceModalsProps {
   onPreviewStageTask?: (target: MissionStageTarget) => void
   onBackToMission?: () => void
   onArchiveTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
+  onReopenedTask?: (chatId: string) => void
   onCloseTask: () => void
   onCloseProposal: () => void
   onToast: (message: string) => void
@@ -521,6 +549,7 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
           hostOffline={props.hostOffline}
           task={resolved.task}
           {...(resolved.liveSummary !== undefined ? { liveSummary: resolved.liveSummary } : {})}
+          {...(activeTaskRef?.readOnly === true ? { readOnly: true } : {})}
           decisions={(props.board?.pendingDecisions ?? []).filter(
             d => d.chatId === resolved.task.chatId,
           )}
@@ -539,6 +568,7 @@ export function BotWorkspaceModals(props: BotWorkspaceModalsProps): ReactNode {
             ? { onBackToMission: () => setDrilldownStageRef(null) }
             : {})}
           {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+          {...(props.onReopenedTask !== undefined ? { onReopened: props.onReopenedTask } : {})}
           onOpenFile={(path, line, projectPath) => filePreview.openFile(path, line, projectPath)}
           onClose={() => {
             setDrilldownStageRef(null)

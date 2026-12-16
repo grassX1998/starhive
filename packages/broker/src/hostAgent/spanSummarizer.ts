@@ -1,7 +1,6 @@
 import type { HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
-import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { extractKeyToolArgs } from './historyRecall.js'
 import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import { safeSliceChars, type CompressionSpan } from './store.js'
@@ -310,7 +309,6 @@ export interface SummarizeSpanOptions {
   proxyEnv?: Readonly<Record<string, string | undefined>>
   fetchImpl?: HostLlmFetch
   streamImpl?: (route: ResolvedHostLlmRoute, req: LlmStreamRequest) => Promise<LlmStreamResponse>
-  diagBuffer?: BrokerDiagRingBuffer
 }
 
 export interface SummarizeSpanResult {
@@ -348,17 +346,11 @@ function classifySummarizeError(
 export async function summarizeSpanWithLlm(
   options: SummarizeSpanOptions,
 ): Promise<SummarizeSpanResult> {
-  const diagBuffer = options.diagBuffer ?? brokerDiagBuffer
-  const fallback = (fallbackReason: string, diagCode?: string): SummarizeSpanResult => {
-    if (diagCode !== undefined) {
-      diagBuffer.record('dcp_summary_failed', diagCode)
-    }
-    return {
-      summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
-      source: 'deterministic',
-      fallbackReason,
-    }
-  }
+  const fallback = (fallbackReason: string, _diagCode?: string): SummarizeSpanResult => ({
+    summary: buildDeterministicSpanSummary(options.entries, options.startSeq, options.endSeq),
+    source: 'deterministic',
+    fallbackReason,
+  })
 
   if (options.signal?.aborted) {
     return fallback('aborted')
@@ -432,7 +424,7 @@ export function replaceMergedSpanGroup(
   return mergeCompressionSpan(remaining, mergedSpan)
 }
 
-/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic 摘要段（优先最近的段）。 */
+/** 筛选空闲窗口可限量执行 LLM 重摘要升级的历史 deterministic（含无 source 字段存量）摘要段（优先最近的段）。 */
 export function selectDeterministicUpgradeSpans(
   existingSpans: readonly CompressionSpan[],
   entries: readonly HostAgentTranscriptEntry[],
@@ -446,7 +438,7 @@ export function selectDeterministicUpgradeSpans(
   const exclude = options?.excludeRanges ?? []
   const candidates = existingSpans
     .filter(span => {
-      if (span.source !== 'deterministic') return false
+      if (span.source !== 'deterministic' && span.source !== undefined) return false
       if (exclude.some(r => r.startSeq <= span.endSeq && r.endSeq >= span.startSeq)) return false
       return entries.some(entry => entry.seq >= span.startSeq && entry.seq <= span.endSeq)
     })

@@ -1,8 +1,11 @@
+import { resolve } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import type { BrokerEvtBody, HostAgentScope, HostAgentTranscriptEntry } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
+import { HierarchicalMemoryStore } from '../memory/index.js'
 import {
   HostIdleCompressor,
   replaceMergedSpanGroup,
@@ -48,6 +51,52 @@ function makeTurnEntries(userTurns: number, bodyLen = 200): HostAgentTranscriptE
     })
   }
   return entries
+}
+
+function makeIdleCompressorDeps(
+  store: HostAgentStore,
+  streamImpl: NonNullable<ConstructorParameters<typeof HostIdleCompressor>[0]['streamImpl']>,
+  extra?: Partial<ConstructorParameters<typeof HostIdleCompressor>[0]>,
+): ConstructorParameters<typeof HostIdleCompressor>[0] {
+  return {
+    store,
+    memoryStore: new HierarchicalMemoryStore(resolve(store.baseDir, '../..')),
+    proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
+    taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
+    buildStateBoard: async () => ({
+      scope: { kind: 'device' },
+      generatedAt: '2026-12-14T02:00:00.000Z',
+      activeTasks: [],
+      pendingDecisions: [],
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+    }),
+    listManagedProjects: () => [],
+    listCrons: () => [],
+    resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
+    now: () => new Date('2026-12-14T02:00:00.000Z'),
+    ensureMeta: () => store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z'),
+    emit: () => undefined,
+    buildSummary: async m => ({
+      hostId: m.hostId,
+      scope: { kind: 'device' },
+      title: m.title,
+      turnState: 'idle',
+      modelSelection: m.modelSelection,
+      activeTasksCount: 0,
+      pendingDecisionsCount: 0,
+      pendingProposalsCount: 0,
+      enabledCronsCount: 0,
+      compression: m.compression,
+      lastSeq: m.lastSeq,
+      updatedAt: m.updatedAt,
+    }),
+    isStopped: () => false,
+    isDraining: () => false,
+    isBusy: () => false,
+    streamImpl,
+    ...extra,
+  }
 }
 
 async function waitForCondition(predicate: () => boolean, timeoutMs = 1500): Promise<void> {
@@ -334,42 +383,6 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     }
   })
 
-  it('invokes wired onIdleReview callback on HostAgentManager when idle window elapses', async () => {
-    const root = makeRoot()
-    const scope: HostAgentScope = { kind: 'device' }
-    let idleReviewCalls = 0
-    const manager = new HostAgentManager({
-      brokerRoot: root,
-      getChat: () => null,
-      listManagedProjects: () => [],
-      listLlmModels: () => [],
-      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
-      publishEvent: () => true,
-      idleCompression: {
-        idleAfterMs: 60,
-        minEntries: 50,
-        minTokens: 99_999,
-      },
-      onIdleReview: () => {
-        idleReviewCalls += 1
-      },
-      streamImpl: async (): Promise<LlmStreamResponse> => ({
-        text: '已收到，记住了。',
-        toolCalls: [],
-        stopReason: 'end_turn',
-        usage: { inputTokens: 80, outputTokens: 10 },
-      }),
-    })
-
-    try {
-      await manager.sendUserMessageAndWait(scope, '记住以后发布前先跑 verify')
-      await waitForCondition(() => idleReviewCalls === 1)
-      expect(idleReviewCalls).toBe(1)
-    } finally {
-      manager.stop()
-    }
-  })
-
   it('never re-arms timer or re-invokes LLM after idle compression when no new interaction arrives (including after restart)', async () => {
     const root = makeRoot()
     const store = new HostAgentStore(root)
@@ -383,6 +396,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       new HostIdleCompressor(
         {
           store,
+          memoryStore: new HierarchicalMemoryStore(root),
           proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
           taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
           buildStateBoard: async () => ({
@@ -485,7 +499,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
       { startSeq: 1, endSeq: 4, summary: 'm1', createdAt: '2026-12-09T01:00:00.000Z' },
       { startSeq: 5, endSeq: 7, summary: 'm2', createdAt: '2026-12-09T01:01:00.000Z' },
       { startSeq: 8, endSeq: 10, summary: 'm3', createdAt: '2026-12-09T01:02:00.000Z' },
-      { startSeq: 11, endSeq: 16, summary: 'normal-span', createdAt: '2026-12-09T01:03:00.000Z' },
+      { startSeq: 11, endSeq: 16, summary: 'normal-span', createdAt: '2026-12-09T01:03:00.000Z', source: 'llm' as const },
     ]
     const groups = selectAdjacentMicroSpanGroups(mixedSpans, entries)
     expect(groups).toHaveLength(1)
@@ -516,6 +530,7 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     const compressor = new HostIdleCompressor(
       {
         store,
+        memoryStore: new HierarchicalMemoryStore(root),
         proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
         taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
         buildStateBoard: async () => ({
@@ -578,43 +593,6 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     }
   })
 
-  it('wires HostAgentManagerOptions.onIdleReview into HostIdleCompressor and invokes it after idle window', async () => {
-    const root = makeRoot()
-    const scope: HostAgentScope = { kind: 'project', projectPath: '/workspace/app-review' }
-    let idleReviewCalls = 0
-    const manager = new HostAgentManager({
-      brokerRoot: root,
-      getChat: () => null,
-      listManagedProjects: () => ['/workspace/app-review'],
-      listLlmModels: () => [],
-      resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
-      publishEvent: () => true,
-      idleCompression: {
-        idleAfterMs: 30,
-        minEntries: 10,
-        minTokens: 50_000,
-      },
-      onIdleReview: () => {
-        idleReviewCalls += 1
-      },
-      streamImpl: async (): Promise<LlmStreamResponse> => ({
-        text: '收到，已记录。',
-        toolCalls: [],
-        stopReason: 'end_turn',
-        usage: { inputTokens: 100, outputTokens: 10 },
-      }),
-    })
-
-    try {
-      const res = await manager.sendUserMessageAndWait(scope, '记住以后发布前先跑 verify')
-      expect(res.ok).toBe(true)
-      await waitForCondition(() => idleReviewCalls === 1)
-      expect(idleReviewCalls).toBe(1)
-    } finally {
-      manager.stop()
-    }
-  })
-
   it('absorbs isolated 2-seq micro-span into shorter adjacent span and upgrades historical deterministic spans with idle cap', async () => {
     const entries = makeTurnEntries(15, 60) // seq 1..30
     // 孤立 2-seq 微碎片 [17..18] 两侧分别为较长 [1..16]（16 seq）与较短 [19..24]（6 seq）
@@ -635,6 +613,18 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     })
     expect(upgrades.map(s => [s.startSeq, s.endSeq])).toEqual([[25, 30]])
 
+    // 存量无 source 字段的历史截断摘要也可被选中升级，而已有 source: 'llm' 的段被排除
+    const legacySpans = [
+      { startSeq: 1, endSeq: 10, summary: 'legacy-no-source-old', createdAt: '2026-12-10T01:00:00.000Z' },
+      { startSeq: 11, endSeq: 20, summary: 'already-llm', createdAt: '2026-12-10T02:00:00.000Z', source: 'llm' as const },
+      { startSeq: 21, endSeq: 30, summary: 'legacy-no-source-new', createdAt: '2026-12-10T03:00:00.000Z' },
+    ]
+    const legacyUpgrades = selectDeterministicUpgradeSpans(legacySpans, entries, { maxCount: 2 })
+    expect(legacyUpgrades.map(s => [s.startSeq, s.endSeq])).toEqual([
+      [1, 10],
+      [21, 30],
+    ])
+
     // 端到端验证：空闲窗口同时吸收孤立 2-seq 碎片并限量将 1 段 deterministic 摘要升级为 llm
     const root = makeRoot()
     const store = new HostAgentStore(root)
@@ -643,43 +633,12 @@ describe('HostAgentManager idle post-TTL context compression', () => {
     store.writeCompressions(DEVICE_HOST_ID, spansWithOrphan)
 
     let llmCalls = 0
+    let idleRounds = 0
+    let firstRoundSnapshot: Array<[number, number, string | undefined]> = []
     const compressor = new HostIdleCompressor(
-      {
+      makeIdleCompressorDeps(
         store,
-        proposals: { list: () => [] } as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['proposals'],
-        taskBridge: {} as unknown as ConstructorParameters<typeof HostIdleCompressor>[0]['taskBridge'],
-        buildStateBoard: async () => ({
-          scope: { kind: 'device' },
-          generatedAt: '2026-12-14T02:00:00.000Z',
-          activeTasks: [],
-          pendingDecisions: [],
-          pendingProposalsCount: 0,
-          enabledCronsCount: 0,
-        }),
-        listManagedProjects: () => [],
-        listCrons: () => [],
-        resolveLlmRoute: () => ({ ok: true, route: BASE_ROUTE }),
-        now: () => new Date('2026-12-14T02:00:00.000Z'),
-        ensureMeta: () => meta,
-        emit: () => undefined,
-        buildSummary: async m => ({
-          hostId: m.hostId,
-          scope: { kind: 'device' },
-          title: m.title,
-          turnState: 'idle',
-          modelSelection: m.modelSelection,
-          activeTasksCount: 0,
-          pendingDecisionsCount: 0,
-          pendingProposalsCount: 0,
-          enabledCronsCount: 0,
-          compression: m.compression,
-          lastSeq: m.lastSeq,
-          updatedAt: m.updatedAt,
-        }),
-        isStopped: () => false,
-        isDraining: () => false,
-        isBusy: () => false,
-        streamImpl: async () => {
+        async () => {
           llmCalls += 1
           return {
             text: `LLM 重摘要升级结果 #${llmCalls}：已完整保留关键任务与结论。`,
@@ -688,20 +647,249 @@ describe('HostAgentManager idle post-TTL context compression', () => {
             usage: { inputTokens: 100, outputTokens: 25 },
           }
         },
-      },
-      { idleAfterMs: 20, maxDeterministicUpgradesPerIdle: 1 },
+        {
+          emit: (_hostId, _scope, ev) => {
+            if (ev.type !== 'summary_updated') return
+            idleRounds += 1
+            if (idleRounds === 1) {
+              firstRoundSnapshot = store
+                .readCompressions(DEVICE_HOST_ID)
+                .map(s => [s.startSeq, s.endSeq, s.source])
+            }
+          },
+        },
+      ),
+      { idleAfterMs: 25, maxDeterministicUpgradesPerIdle: 1 },
+    )
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => idleRounds === 1)
+      expect(firstRoundSnapshot).toEqual([
+        [1, 16, 'deterministic'],
+        [17, 24, 'llm'],
+        [25, 30, 'llm'],
+      ])
+      // 剩余 [1..16] 会在下一个空闲周期自动续约升级完毕，随后停止调度
+      await waitForCondition(() => idleRounds === 2 && !compressor.hasPendingTimer())
+      expect(llmCalls).toBe(3)
+      expect(
+        store.readCompressions(DEVICE_HOST_ID).map(s => [s.startSeq, s.endSeq, s.source]),
+      ).toEqual([
+        [1, 16, 'llm'],
+        [17, 24, 'llm'],
+        [25, 30, 'llm'],
+      ])
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('auto-continues in idle batches (2 + 2 + 1) to upgrade all 5 deterministic spans without new messages, then stops', async () => {
+    const entries = makeTurnEntries(15, 60) // seq 1..30
+    const spans = Array.from({ length: 5 }, (_, idx) => ({
+      startSeq: idx * 6 + 1,
+      endSeq: idx * 6 + 6,
+      summary: `legacy-det-${idx + 1}`,
+      createdAt: `2026-12-14T01:0${idx}:00.000Z`,
+      source: 'deterministic' as const,
+    }))
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store.appendTranscriptEntry(meta, entry)
+    store.writeCompressions(DEVICE_HOST_ID, spans)
+
+    let llmCalls = 0
+    const upgradedCountsPerRound: number[] = []
+    const compressor = new HostIdleCompressor(
+      makeIdleCompressorDeps(
+        store,
+        async () => {
+          llmCalls += 1
+          return {
+            text: `LLM 续约升级摘要 #${llmCalls}：已保留关键结论与待办。`,
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 100, outputTokens: 25 },
+          }
+        },
+        {
+          emit: (_hostId, _scope, ev) => {
+            if (ev.type !== 'summary_updated') return
+            const llmCount = store
+              .readCompressions(DEVICE_HOST_ID)
+              .filter(s => s.source === 'llm').length
+            upgradedCountsPerRound.push(llmCount)
+          },
+        },
+      ),
+      { idleAfterMs: 15 },
+    )
+
+    try {
+      compressor.schedule()
+      await waitForCondition(() => upgradedCountsPerRound.length === 3)
+      // 默认每轮最多升级 2 个：累计进度应为 2 -> 4 -> 5
+      expect(upgradedCountsPerRound).toEqual([2, 4, 5])
+      expect(llmCalls).toBe(5)
+      expect(store.readCompressions(DEVICE_HOST_ID).every(s => s.source === 'llm')).toBe(true)
+      // 全部消化完毕后无残留定时器，且重复 schedule 不会空转
+      await waitForCondition(() => !compressor.hasPendingTimer())
+      expect(compressor.hasPendingTimer()).toBe(false)
+      compressor.schedule()
+      expect(compressor.hasPendingTimer()).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 60))
+      expect(llmCalls).toBe(5)
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('stops auto-continuation immediately when LLM summarization falls back to deterministic (anti-spin)', async () => {
+    const entries = makeTurnEntries(15, 60) // seq 1..30
+    const spans = Array.from({ length: 5 }, (_, idx) => ({
+      startSeq: idx * 6 + 1,
+      endSeq: idx * 6 + 6,
+      summary: `legacy-det-${idx + 1}`,
+      createdAt: `2026-12-14T01:0${idx}:00.000Z`,
+      source: 'deterministic' as const,
+    }))
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of entries) store.appendTranscriptEntry(meta, entry)
+    store.writeCompressions(DEVICE_HOST_ID, spans)
+
+    let llmCalls = 0
+    const compressor = new HostIdleCompressor(
+      makeIdleCompressorDeps(store, async () => {
+        llmCalls += 1
+        // 返回空文本使 summarizeSpanWithLlm 降级为 source: 'deterministic'
+        return {
+          text: '',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 80, outputTokens: 0 },
+        }
+      }),
+      { idleAfterMs: 15 },
     )
 
     try {
       compressor.schedule()
       await waitForCondition(() => llmCalls === 2)
-      await waitForCondition(() => store.readCompressions(DEVICE_HOST_ID).length === 3)
-      const after = store.readCompressions(DEVICE_HOST_ID)
-      expect(after.map(s => [s.startSeq, s.endSeq, s.source])).toEqual([
-        [1, 16, 'deterministic'],
-        [17, 24, 'llm'],
-        [25, 30, 'llm'],
-      ])
+      await new Promise(resolve => setTimeout(resolve, 80))
+      // 无进展时必须立即停止续约，绝不空转重调度
+      expect(llmCalls).toBe(2)
+      expect(compressor.hasPendingTimer()).toBe(false)
+      expect(store.readCompressions(DEVICE_HOST_ID).every(s => s.source === 'deterministic')).toBe(
+        true,
+      )
+    } finally {
+      compressor.stop()
+    }
+  })
+
+  it('coordinates DCP compression and Dreaming serially without concurrency and aborts Dreaming on cancel()', async () => {
+    const root = makeRoot()
+    const store = new HostAgentStore(root)
+    const meta = store.ensureMeta({ kind: 'device' }, '2026-12-14T01:00:00.000Z')
+    for (const entry of makeTurnEntries(6, 400)) {
+      store.appendTranscriptEntry(meta, entry)
+    }
+
+    const timeline: string[] = []
+    let activeCount = 0
+    let maxConcurrent = 0
+    let dreamRouteUsed = ''
+
+    const baseDeps = makeIdleCompressorDeps(store, async (route, req) => {
+      activeCount += 1
+      maxConcurrent = Math.max(maxConcurrent, activeCount)
+      const isDream = req.systemPrefix.includes('Dreaming')
+      timeline.push(isDream ? 'dream:start' : 'dcp:start')
+      if (isDream) dreamRouteUsed = route.model
+      await new Promise(resolve => setTimeout(resolve, 25))
+      timeline.push(isDream ? 'dream:end' : 'dcp:end')
+      activeCount -= 1
+      if (isDream) {
+        return {
+          text: JSON.stringify({
+            noop: false,
+            ops: [
+              {
+                op: 'upsert_topic',
+                scope: 'global',
+                slug: 'idle-dream-rule',
+                title: '空闲巩固规则',
+                summary: 'DCP 之后串行巩固',
+                origin: 'explicit',
+                confidence: 0.95,
+                body: '- 确认 DCP 与 Dreaming 严格互斥串行',
+              },
+            ],
+            dreamSummary: '串行巩固完成',
+          }),
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 120, outputTokens: 60 },
+        }
+      }
+      return {
+        text: '压缩摘要：保留关键结论。',
+        toolCalls: [],
+        stopReason: 'end_turn',
+        usage: { inputTokens: 100, outputTokens: 40 },
+      }
+    })
+
+    // 写入显式 inbox 触发快速轨，并配置独立的 Dream 低成本模型覆盖路由
+    baseDeps.memoryStore.appendInboxNote(
+      { kind: 'global' },
+      { content: '记住 DCP 与 Dreaming 必须互斥串行', explicit: true },
+    )
+
+    const compressor = new HostIdleCompressor(
+      {
+        ...baseDeps,
+        resolveDreamLlmRoute: () => ({
+          ok: true,
+          route: {
+            providerId: 'cheap',
+            providerName: 'Cheap',
+            model: 'cheap-dream-model',
+            protocol: 'openai-chat',
+            endpointUrl: 'https://cheap.example.com/v1/chat/completions',
+            apiKey: 'sk-cheap',
+            contextWindow: 32_000,
+          },
+        }),
+      },
+      {
+        idleAfterMs: 10,
+        minEntries: 4,
+        minTokens: 500,
+        dream: {
+          enabled: true,
+          thresholds: { idleExplicitMs: 15, idlePeriodicMs: 30, explicitCooldownMs: 0 },
+        },
+      },
+    )
+
+    try {
+      compressor.schedule()
+      expect(compressor.hasPendingDreamTimer()).toBe(true)
+      await waitForCondition(() => baseDeps.memoryStore.readTopic({ kind: 'global' }, 'idle-dream-rule') !== null)
+      expect(maxConcurrent).toBe(1)
+      expect(dreamRouteUsed).toBe('cheap-dream-model')
+      expect(timeline).toEqual(['dcp:start', 'dcp:end', 'dream:start', 'dream:end'])
+
+      // 再次验证 cancel() 能立即清理 Dream 定时器
+      compressor.schedule()
+      expect(compressor.hasPendingDreamTimer()).toBe(true)
+      compressor.cancel()
+      expect(compressor.hasPendingDreamTimer()).toBe(false)
     } finally {
       compressor.stop()
     }

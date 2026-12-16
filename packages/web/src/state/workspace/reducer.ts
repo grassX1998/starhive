@@ -1,4 +1,4 @@
-import type { Project } from '@starhive/protocol'
+import { isHiddenDeviceWorkspacePath, type Project } from '@starhive/protocol'
 
 import { parseProjectKey } from '../projects'
 import {
@@ -127,8 +127,9 @@ function markSessionsStale(
 }
 
 function withProjects(state: WorkspaceV2State, projects: Project[]): WorkspaceV2State {
+  const visible = projects.filter(project => !isHiddenDeviceWorkspacePath(project.path))
   return reconcile(
-    { ...state, projects, projectsSync: 'ready', load: null },
+    { ...state, projects: visible, projectsSync: 'ready', load: null },
     { authoritative: true },
   )
 }
@@ -203,6 +204,7 @@ export function workspaceV2Reducer(
       return withProjects({ ...state, pushSeq: state.pushSeq + 1 }, action.projects)
     case 'project-added': {
       if (action.pushSeq !== state.pushSeq) return state
+      if (isHiddenDeviceWorkspacePath(action.project.path)) return state
       const key = keyForProject(action.project)
       const exists = state.projects.some(project => keyForProject(project) === key)
       const projects = exists ? state.projects : [...state.projects, action.project]
@@ -342,6 +344,8 @@ export function workspaceV2Reducer(
         },
       }
     case 'activate-project': {
+      const ref = parseProjectKey(action.key)
+      if (ref !== undefined && isHiddenDeviceWorkspacePath(ref.path)) return state
       const known =
         state.projects.some(project => keyForProject(project) === action.key) ||
         state.workspaces[action.key] !== undefined
@@ -357,6 +361,7 @@ export function workspaceV2Reducer(
       return { ...state, active: { type: 'agent-config' } }
     case 'activate-network-policy':
       return { ...state, active: { type: 'network-policy' } }
+
     case 'activate-none':
       return { ...state, active: null }
     case 'workspace-patch': {

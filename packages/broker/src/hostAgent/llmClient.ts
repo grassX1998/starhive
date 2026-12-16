@@ -12,6 +12,11 @@ import {
   iterateSseLines,
   type StreamAbortGuard,
 } from './sseStream.js'
+import {
+  HostLlmError,
+  logToolContractAnomaly,
+  type HostLlmErrorOptions,
+} from './toolContractGuard.js'
 import type {
   LlmMessage,
   LlmStreamRequest,
@@ -23,15 +28,7 @@ import type {
 const DEFAULT_MAX_TOKENS = 4096
 const DEFAULT_TIMEOUT_MS = 120_000
 
-export class HostLlmError extends Error {
-  readonly status?: number
-
-  constructor(message: string, status?: number) {
-    super(message)
-    this.name = 'HostLlmError'
-    if (status !== undefined) this.status = status
-  }
-}
+export { HostLlmError, type HostLlmErrorOptions }
 
 export type HostLlmFetch = typeof fetch
 
@@ -634,6 +631,17 @@ export async function streamHostLlm(
       abortErr.name = 'AbortError'
       throw abortErr
     }
+    logToolContractAnomaly(req.logger, {
+      providerId: route.providerId,
+      model: route.model,
+      protocol: route.protocol,
+      origin: req.origin ?? 'unknown',
+      sentToolsCount: req.tools.length,
+      returnedToolCallsCount: 0,
+      cacheReadTokens: 0,
+      stopReason: 'unknown',
+      reason: 'llm_stream_error',
+    })
     if (error instanceof HostLlmError) throw error
     throw new HostLlmError(safeMsg)
   } finally {

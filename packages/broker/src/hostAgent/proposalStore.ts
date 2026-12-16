@@ -12,6 +12,8 @@ import {
   type ProposalApplyAction,
   type ProposalSeverity,
   type ProposalStatus,
+  type ScenarioFlowUpsertInput,
+  type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -52,8 +54,11 @@ export interface CreateProposalInput {
   occurrenceCount?: number
   evidenceRefs?: string[]
   applyAction?: ProposalApplyAction
+  draftFlow?: ScenarioFlowUpsertInput
+  targetBotId?: string
   trustTier?: FlowTrustTier
   taintSources?: string[]
+  triggerOrigin?: TaskTriggerOrigin
   stagingDrafts?: FlowStagingDraft[]
 }
 
@@ -133,7 +138,16 @@ export class ProposalStore {
     const out: HostProposal[] = []
     for (const item of raw) {
       const parsed = hostProposalSchema.safeParse(item)
-      if (parsed.success) out.push(parsed.data)
+      if (!parsed.success) continue
+      // 安全忽略存量已失效的 session-review:* / review:* 脏 pending 提案（旧 append_memory 已由 Schema 过滤）
+      if (
+        parsed.data.status === 'pending' &&
+        (parsed.data.fingerprint.startsWith('session-review:') ||
+          parsed.data.fingerprint.startsWith('review:'))
+      ) {
+        continue
+      }
+      out.push(parsed.data)
     }
     return out
   }
@@ -262,10 +276,13 @@ export class ProposalStore {
       occurrenceCount: initialCount,
       ...(initialRefs !== undefined ? { evidenceRefs: initialRefs } : {}),
       ...(input.applyAction !== undefined ? { applyAction: input.applyAction } : {}),
+      ...(input.draftFlow !== undefined ? { draftFlow: input.draftFlow } : {}),
+      ...(input.targetBotId !== undefined ? { targetBotId: input.targetBotId } : {}),
       ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0
         ? { taintSources: input.taintSources.slice(0, 50) }
         : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0
         ? { stagingDrafts: input.stagingDrafts.slice(0, 20) }
         : {}),
@@ -360,7 +377,7 @@ export class ProposalStore {
     return updated
   }
 
-  /** 将已预占的 append_memory 提案标记为已采纳生效，记录 adoptedAt 供下周期效果闭环对比。 */
+  /** 将已预占的 upsert_flow / staging draft 提案标记为已采纳生效。 */
   markAdopted(
     filterHostId: string,
     proposalId: string,
@@ -382,6 +399,28 @@ export class ProposalStore {
         : {}),
       updatedAt: nowIso,
     }
+    all[idx] = updated
+    this.writeAllRaw(all)
+    return updated
+  }
+
+  /** 更新提案关联的 Staging Draft 状态（例如人工确认外发后标记 `approved_sent`）。 */
+  updateStagingDrafts(
+    filterHostId: string,
+    proposalId: string,
+    stagingDrafts: readonly FlowStagingDraft[],
+    nowIso: string,
+  ): HostProposal | null {
+    const all = this.readAllRaw()
+    const idx = all.findIndex(
+      item => item.id === proposalId && matchesHostFilter(item, filterHostId),
+    )
+    if (idx === -1) return null
+    const updated = hostProposalSchema.parse({
+      ...all[idx]!,
+      stagingDrafts: stagingDrafts.slice(0, 20),
+      updatedAt: nowIso,
+    })
     all[idx] = updated
     this.writeAllRaw(all)
     return updated

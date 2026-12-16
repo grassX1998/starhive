@@ -1,30 +1,21 @@
 import { randomUUID } from 'node:crypto'
 
 import {
-  DEFAULT_ENGINE,
-  getAgentPlugin,
-  type BrokerEvtBody,
-  type ChatApprovalDecision,
-  type EngineName,
-  type HostAgentPendingDecision,
-  type HostAgentProjectOverview,
-  type HostAgentScope,
-  type HostAgentStateBoard,
-  type HostAgentTaskConfirmation,
-  type HostAgentTaskDigest,
-  type HostAgentTaskRef,
-  type HostProposal,
-  type TaskArchiveResponse,
-  type TaskRemoteStatus,
+  DEFAULT_ENGINE, deriveTaskDeliveryMode, getAgentPlugin,
+  type BrokerEvtBody, type ChatApprovalDecision, type EngineName, type HostAgentPendingDecision,
+  type HostAgentProjectOverview, type HostAgentScope, type HostAgentStateBoard,
+  type HostAgentTaskConfirmation, type HostAgentTaskDigest, type HostAgentTaskRef, type HostProposal,
+  type TaskArchiveResponse, type TaskDeliveryOverride, type TaskIntent, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
-import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { listChatMetas, loadChatState, readChatMeta, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
+import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
@@ -35,15 +26,19 @@ import {
   hostIdForScope,
   normalizeProjectPath,
   safeSliceChars,
+  type ArchiveDigestRecord,
 } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
+import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
+import { buildApprovedProposalTaskInput } from './proposalDispatch.js'
 import {
-  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, compactTaskDetailPayload, deriveProjectDeliveryMode, detectBaseRef,
-  evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
-  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
-  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult, type TaskDetailQueryOptions,
+  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  evaluateEventArchiveNonWorktreeGate, evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
+  isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, persistTaskNotifyPolicy, readTaskMissionProgress, resolveHostCreateTaskOptions, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
 } from './taskBridgeHelpers.js'
+import { reopenTaskImpl, type HostReopenTaskInput, type HostReopenTaskResult } from './taskReopenBridge.js'
 
 export { normalizeApprovalDecision }
 
@@ -57,11 +52,15 @@ export interface HostTaskBridgeDeps {
   proposals: ProposalStore
   confirmations?: TaskConfirmationStore
   countEnabledCrons: (scope?: HostAgentScope) => number
+  countActiveTriggers?: () => number
   isIgnoredChat?: (chatId: string) => boolean
   getExtraActiveChatIds?: () => ReadonlySet<string>
-  checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event') => { allowed: boolean; reason?: string }
+  checkArchiveOwnership?: (meta: ChatMeta, origin: 'user' | 'event', actorDeviceId?: string) => { allowed: boolean; reason?: string }
   botOwnership?: BotTaskOwnershipFilter & { botName: string; selfDeviceId: string; hostname?: string }
   sharedBoardCache?: SharedStateBoardCache
+  getAutoRecycleAt?: (chatId: string) => string | undefined
+  getRecycleBlockedReason?: (chatId: string) => string | undefined
+  readArchiveDigests?: () => readonly ArchiveDigestRecord[]
   now?: () => Date
 }
 
@@ -119,17 +118,18 @@ export class HostTaskBridge {
     return bg.runningSubagents > 0 || bg.runningBgTasks > 0
   }
 
-  async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
+  async buildStateBoard(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
     const filter = projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : scope.kind === 'project' ? normalizeProjectPath(scope.projectPath) : undefined
-    const key = `${this.deps.botOwnership?.botId ?? 'device'}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
-    const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter))
-    const pendingProposalsCount = filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter).length : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const key = `${opts?.includeAllBots ? 'all' : (this.deps.botOwnership?.botId ?? 'device')}|${scope.kind === 'project' ? `p:${normalizeProjectPath(scope.projectPath)}` : 'd'}|${projectPathFilter !== undefined ? normalizeProjectPath(projectPathFilter) : ''}`
+    const board = await this.sharedCache.getOrBuildBoard(key, () => this.buildStateBoardUncached(scope, projectPathFilter, opts))
+    const pendingProposalsCount = (filter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', filter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).length
     const enabledCronsCount = filter !== undefined ? this.deps.countEnabledCrons({ kind: 'project', projectPath: filter }) : this.deps.countEnabledCrons(DEVICE_HOST_SCOPE)
-    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount) return board
-    return { ...board, pendingProposalsCount, enabledCronsCount }
+    const activeTriggersCount = this.deps.countActiveTriggers?.()
+    if (board.pendingProposalsCount === pendingProposalsCount && board.enabledCronsCount === enabledCronsCount && board.activeTriggersCount === activeTriggersCount) return board
+    return { ...board, pendingProposalsCount, enabledCronsCount, ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}) }
   }
 
-  private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string): Promise<HostAgentStateBoard> {
+  private async buildStateBoardUncached(scope: HostAgentScope, projectPathFilter?: string, opts?: { includeAllBots?: boolean }): Promise<HostAgentStateBoard> {
     const nowIso = this.now().toISOString()
     const managedProjects = this.deps.listManagedProjects().map(normalizeProjectPath)
     const managedSet = new Set(managedProjects)
@@ -157,7 +157,7 @@ export class HostTaskBridge {
     for (const meta of metas) {
       if (meta.archived === true || meta.closedAt !== undefined) continue
       if (this.deps.isIgnoredChat?.(meta.chatId) === true) continue
-      if (this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
+      if (opts?.includeAllBots !== true && this.deps.botOwnership !== undefined && !isTaskOwnedByBot(meta.orchestrator, this.deps.botOwnership)) continue
       const proj = taskProjectOf(meta)
       if (managedSet.size > 0 && !managedSet.has(proj) && proj !== this.deviceWorkspacePath) continue
       allActiveChatIds.add(meta.chatId)
@@ -180,24 +180,12 @@ export class HostTaskBridge {
 
       pendingDecisions.push(...taskDecisions)
       const chatMgr = this.deps.getChat()
-      const hostAlive =
-        chatMgr !== null && chatMgr.isHostAlive !== undefined
-          ? chatMgr.isHostAlive(meta.chatId)
-          : true
-      const bgCounts =
-        state !== null && hostAlive && meta.closedAt === undefined
-          ? countRunningTasks(state.runningTools, state.turnState)
-          : { runningSubagents: 0, runningBgTasks: 0 }
+      const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
+      const bgCounts = state !== null && hostAlive && meta.closedAt === undefined ? countRunningTasks(state.runningTools, state.turnState) : { runningSubagents: 0, runningBgTasks: 0 }
       const pr = remote?.pr
       const effectiveDelivery = delivery ?? remote?.delivery ?? null
-      const autoMerge =
-        effectiveDelivery !== null
-          ? effectiveDelivery.policy.autoMerge
-          : pr?.autoMergeEnabled === true
-      const prCiState =
-        pr !== undefined && remote !== null && remote.ci.state !== 'none'
-          ? remote.ci.state
-          : undefined
+      const autoMerge = effectiveDelivery !== null ? effectiveDelivery.policy.autoMerge : pr?.autoMergeEnabled === true
+      const prCiState = pr !== undefined && remote !== null && remote.ci.state !== 'none' ? remote.ci.state : undefined
 
       const liveProjVcs = projectVcsMap.get(proj)
       let effectiveVcsKind = meta.workspace?.vcsKind
@@ -217,6 +205,10 @@ export class HostTaskBridge {
         })
       }
 
+      const isRunningNow = (state?.turnState ?? 'idle') === 'running' || bgCounts.runningSubagents > 0 || bgCounts.runningBgTasks > 0
+      const autoRecycleAt = this.deps.getAutoRecycleAt?.(meta.chatId)
+      const recycleBlockedReason = this.deps.getRecycleBlockedReason?.(meta.chatId)
+      const recycleStalled = pr === undefined && isRecycleStalledTaskMeta(meta, this.now().getTime(), isRunningNow)
       activeTasks.push({
         chatId: meta.chatId,
         title: safeSliceChars(meta.title ?? meta.chatId, 200),
@@ -242,6 +234,16 @@ export class HostTaskBridge {
         ...(blockedSummary !== undefined ? { blockedSummary } : {}),
         ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
         ...(meta.taskKind !== undefined ? { taskKind: meta.taskKind } : {}),
+        ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+        ...(meta.recyclePolicy !== undefined ? { recyclePolicy: meta.recyclePolicy } : {}),
+        ...(autoRecycleAt !== undefined ? { autoRecycleAt } : {}),
+        ...(recycleStalled ? { recycleStalled: true } : {}),
+        ...(recycleBlockedReason !== undefined ? { recycleBlockedReason: safeSliceChars(recycleBlockedReason, 200) } : {}),
+        deliveryMode: deriveTaskDeliveryMode({
+          ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+          workspaceMode: meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace'),
+          vcsKind: effectiveVcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git'),
+        }),
         ...(missionProgress !== undefined ? { missionProgress } : {}),
         updatedAt: meta.updatedAt,
       })
@@ -272,10 +274,7 @@ export class HostTaskBridge {
           )
         : allConfirmations
 
-    const pendingProposalsCount =
-      effectiveFilter !== undefined
-        ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter).length
-        : this.deps.proposals.list(DEVICE_HOST_ID, 'pending').length
+    const pendingProposalsCount = (effectiveFilter !== undefined ? this.deps.proposals.list(DEVICE_HOST_ID, 'pending', effectiveFilter) : this.deps.proposals.list(DEVICE_HOST_ID, 'pending')).length
 
     const enabledCronsCount =
       effectiveFilter !== undefined
@@ -310,19 +309,18 @@ export class HostTaskBridge {
         })
     }
 
+    const activeTriggersCount = this.deps.countActiveTriggers?.()
+      const recentAutoArchived = this.deps.readArchiveDigests !== undefined ? buildRecentAutoArchivedTasks({ digests: this.deps.readArchiveDigests(), metas, nowMs: this.now().getTime(), ...(effectiveFilter !== undefined ? { projectPathFilter: effectiveFilter } : {}) }) : []
     return {
-      generatedAt: nowIso,
-      scope,
-      activeTasks: activeTasks.slice(0, 200),
-      pendingDecisions: pendingDecisions.slice(0, 100),
-      pendingTaskConfirmations: filteredConfirmations.slice(0, 200),
-      pendingProposalsCount,
-      enabledCronsCount,
+      generatedAt: nowIso, scope, activeTasks: activeTasks.slice(0, 200), pendingDecisions: pendingDecisions.slice(0, 100),
+      pendingTaskConfirmations: filteredConfirmations.slice(0, 200), pendingProposalsCount, enabledCronsCount,
+      ...(activeTriggersCount !== undefined ? { activeTriggersCount } : {}),
       ...(projectOverviews !== undefined ? { projectOverviews: projectOverviews.slice(0, 200) } : {}),
+      ...(recentAutoArchived.length > 0 ? { recentAutoArchived } : {}),
     }
   }
 
-  async getTaskDetail(chatId: string, scope: HostAgentScope, options?: TaskDetailQueryOptions): Promise<Record<string, unknown>> {
+  async getTaskDetail(chatId: string, scope: HostAgentScope, options?: TaskDetailTextOptions): Promise<Record<string, unknown>> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
     if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或不属于当前设备已托管项目：${chatId}`)
@@ -331,15 +329,14 @@ export class HostTaskBridge {
     const state = loaded?.state ?? null
     const remote = await readTaskRemoteStatus(this.deps.brokerRoot, chatId).catch(() => null)
     const delivery = await readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null)
-    const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
+    const assistantText = formatTaskDetailAssistantText(extractLatestAssistantText(state) ?? '', options)
     const chatMgr = this.deps.getChat()
     const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
-    const bgCounts =
-      state !== null && hostAlive && meta.closedAt === undefined
-        ? countRunningTasks(state.runningTools, state.turnState)
-        : { runningSubagents: 0, runningBgTasks: 0 }
+    const bgCounts = state !== null && hostAlive && meta.closedAt === undefined
+      ? countRunningTasks(state.runningTools, state.turnState)
+      : { runningSubagents: 0, runningBgTasks: 0 }
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.())
-    return compactTaskDetailPayload({
+    return dedupeTaskDetailDelivery({
       chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
       projectPath: taskProjectOf(meta), worktree: meta.worktree,
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
@@ -349,12 +346,19 @@ export class HostTaskBridge {
       turnState: state?.turnState ?? 'idle',
       ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
       ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
-      lastAssistantText: lastAssistant?.text ?? '', plan: state?.plan,
+      lastAssistantText: assistantText.text, lastAssistantTextMeta: assistantText.meta, plan: state?.plan,
       remoteStatus: remote, delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
+      ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
+      ...(meta.taskIntent !== undefined ? { taskIntent: meta.taskIntent } : {}),
+      ...(meta.cronScout === true ? { cronScout: true } : {}),
+      ...(meta.missionId !== undefined ? { missionId: meta.missionId } : {}),
+      ...(meta.triggerOrigin !== undefined ? { triggerOrigin: meta.triggerOrigin } : {}),
+      ...(meta.recyclePolicy !== undefined ? { recyclePolicy: meta.recyclePolicy } : {}),
+      ...(this.deps.getAutoRecycleAt?.(meta.chatId) !== undefined ? { autoRecycleAt: this.deps.getAutoRecycleAt(meta.chatId) } : {}),
       archived: meta.archived === true, closedAt: meta.closedAt,
-    }, options)
+    })
   }
 
   async createTask(
@@ -378,10 +382,12 @@ export class HostTaskBridge {
       isRemoteRepo && scm !== null && scm !== undefined
         ? (await scm.projectGet(normalizedProj).catch(() => null))?.config.defaultBranch
         : undefined
-    const baseRef = isGitReady
+    const resolved = resolveHostCreateTaskOptions({ input, normalizedProj, deviceWorkspacePath: this.deviceWorkspacePath, isGitReady })
+    const useWorktreeHints = isGitReady && resolved.workspaceMode !== 'inplace' && resolved.workspaceMode !== 'none'
+    const baseRef = useWorktreeHints
       ? (input.baseRef ?? scmDefaultBranch ?? liveVcs?.defaultBranch ?? (await detectBaseRef(git, normalizedProj)))
       : undefined
-    const allowAutoMergeLocal = !isRemoteRepo && input.autoMergeLocal === true
+    const allowAutoMergeLocal = resolved.taskIntent === 'execute' && !isRemoteRepo && input.autoMergeLocal === true
     const engine: EngineName = input.engine ?? DEFAULT_ENGINE
     const trimmedModel = input.model?.trim()
     const questionToolName = getAgentPlugin(engine).builtinSkillAdapter.questionToolName
@@ -389,20 +395,23 @@ export class HostTaskBridge {
       questionToolName !== undefined ? `结构化提问工具（\`${questionToolName}\`）` : '引擎原生问题卡'
     const cardGuidance = /\b(ask_question|AskUserQuestion)\b|原生问题卡/i.test(input.prompt)
       ? ''
-      : `\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用${questionToolLabel}给出清晰选项卡片，避免仅用纯文本追问。`
+      : `\n\n## 与 Host Agent 协作确认约定\n如在实现过程中需要向用户确认方案分支、需求范围或破坏性变更，请优先调用${questionToolLabel}给出清晰选项卡片，避免仅用纯文本追问。`
     const initialText = `# ${input.title}\n\n${input.prompt}${cardGuidance}`
     const commonBody = {
       opId: `host-${randomUUID().slice(0, 12)}`,
       projectPath: normalizedProj,
       engine,
-      workspaceMode: input.workspaceMode ?? 'auto',
+      workspaceMode: resolved.workspaceMode,
       ...(baseRef !== undefined ? { baseRef } : {}),
-      ...(input.branch !== undefined && isGitReady ? { branch: input.branch } : {}),
-      ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
+      ...(input.branch !== undefined && useWorktreeHints ? { branch: input.branch } : {}),
+      ...(resolved.allowSharedInplace ? { allowSharedInplace: true } : {}),
+      ...(resolved.readonly ? { readonly: true } : {}),
       ...(allowAutoMergeLocal ? { autoMergeLocal: true } : {}),
-      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined
-        ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
-        : {}),
+      ...(allowAutoMergeLocal && input.autoMergeLocalStrategy !== undefined ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy } : {}),
+      ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
+      ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
+      taskIntent: resolved.taskIntent,
+      ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
       clientProto: 3 as const,
     }
     const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
@@ -415,6 +424,7 @@ export class HostTaskBridge {
       await bindTaskBotOrchestrator({ brokerRoot: this.deps.brokerRoot, chatId: res.chatId, selfDeviceId: bo.selfDeviceId, ...(bo.hostname !== undefined ? { hostname: bo.hostname } : {}), botId: bo.botId, botName: bo.botName, boundAt: this.now().toISOString() })
       chat.invalidateChatSummary?.(res.chatId)
     }
+    if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, res.chatId, input.notifyOn)
     if (hasModel) {
       await chat
         .dispatch('chat.setModel', { chatId: res.chatId, model: trimmedModel, clientProto: 3 })
@@ -426,7 +436,7 @@ export class HostTaskBridge {
         clientProto: 3,
       })
     }
-    const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode)
+    const deliveryMode = deriveProjectDeliveryMode(liveVcs?.vcsKind, liveVcs?.scmBound, res.workspace?.mode, resolved.taskIntent)
     this.invalidateStateBoardCache()
     return {
       chatId: res.chatId,
@@ -474,45 +484,39 @@ export class HostTaskBridge {
 
   async dispatchApprovedProposal(
     proposal: HostProposal,
-    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean } = {},
+    options: { userNote?: string; engine?: EngineName; model?: string; allowSharedInplace?: boolean; deliveryOverride?: TaskDeliveryOverride } = {},
   ): Promise<{ chatId: string; branch?: string; projectPath: string }> {
-    if (proposal.scope.kind !== 'project') {
-      throw new Error('仅项目级提案支持派发隔离 Worktree Task')
-    }
-    const promptParts = [
-      `## 背景与诊断上下文\n${proposal.context}`,
-      `## 已确认修改方案\n${proposal.proposedPlan}`,
-      proposal.affectedFiles.length > 0
-        ? `## 预计涉及文件\n${proposal.affectedFiles.map(f => `- ${f}`).join('\n')}`
-        : '',
-      proposal.verificationPlan ? `## 验证计划\n${proposal.verificationPlan}` : '',
-      options.userNote && options.userNote.trim().length > 0
-        ? `## 用户确认附言与补充约束\n${options.userNote.trim()}`
-        : '',
-      '## 交付要求\n请严格按上述已确认方案在当前独立 Worktree 中实现并完成本地测试验证。',
-    ].filter(Boolean)
-
-    return this.createTask({
-      projectPath: proposal.scope.projectPath,
-      title: proposal.title,
-      prompt: promptParts.join('\n\n'),
-      engine: options.engine ?? proposal.suggestedEngine ?? DEFAULT_ENGINE,
-      ...(options.model !== undefined ? { model: options.model } : {}),
-      ...(options.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
-    })
+    const taskInput = await buildApprovedProposalTaskInput(
+      {
+        brokerRoot: this.deps.brokerRoot,
+        deviceWorkspacePath: this.deviceWorkspacePath,
+        listManagedProjects: this.deps.listManagedProjects,
+        ...(this.deps.getGit !== undefined ? { getGit: this.deps.getGit } : {}),
+      },
+      proposal,
+      options,
+    )
+    return this.createTask(taskInput)
   }
 
-  async sendToTask(input: {
-    chatId: string
-    scope: HostAgentScope
-    text: string
-    delivery?: 'queue' | 'steer' | 'interrupt'
-  }): Promise<{ ok: boolean }> {
+  async sendToTask(input: { chatId: string; scope: HostAgentScope; text: string; delivery?: 'queue' | 'steer' | 'interrupt'; taskIntent?: TaskIntent; notifyOn?: TaskNotifyPolicy }): Promise<{ ok: boolean }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
     const meta = await readChatMeta(this.deps.brokerRoot, input.chatId)
     if (meta === null || !matchesScope(meta, input.scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${input.chatId}`)
+    }
+    if (input.notifyOn !== undefined) await persistTaskNotifyPolicy(this.deps.brokerRoot, input.chatId, input.notifyOn)
+    if (input.taskIntent !== undefined && meta.kind === 'task') {
+      await chat.dispatch('task.setIntent', {
+        chatId: input.chatId,
+        taskIntent: input.taskIntent,
+        message: input.text,
+        ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+        clientProto: 3,
+      })
+      this.invalidateStateBoardCache()
+      return { ok: true }
     }
     if (input.delivery === 'interrupt') {
       await chat.dispatch('chat.interrupt', { chatId: input.chatId }).catch(() => undefined)
@@ -543,10 +547,7 @@ export class HostTaskBridge {
   }
 
   async archiveTask(
-    chatId: string,
-    scope: HostAgentScope,
-    force: boolean,
-    origin: 'user' | 'event' = 'user',
+    chatId: string, scope: HostAgentScope, force: boolean, origin: 'user' | 'event' = 'user', actorDeviceId?: string,
   ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> {
     const chat = this.deps.getChat()
     if (chat === null) throw new Error('ChatManager 未初始化')
@@ -554,15 +555,13 @@ export class HostTaskBridge {
     if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或越界：${chatId}`)
     }
-    const ownerCheck = this.deps.checkArchiveOwnership?.(meta, origin)
+    const ownerCheck = force ? this.deps.checkArchiveOwnership?.(meta, origin, actorDeviceId) : undefined
     if (ownerCheck !== undefined && !ownerCheck.allowed) return { ok: false, ...(ownerCheck.reason !== undefined ? { reason: ownerCheck.reason } : {}) }
     const proj = taskProjectOf(meta)
     if (meta.kind === 'task') {
       if (origin === 'event' && meta.worktree === undefined) {
-        return {
-          ok: false,
-          reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档',
-        }
+        const gate = await evaluateEventArchiveNonWorktreeGate(this.deps.brokerRoot, meta, force)
+        if (!gate.allowed) return { ok: false, ...(gate.reason !== undefined ? { reason: gate.reason } : {}) }
       }
       const res = (await chat.dispatch('task.archive', {
         chatId,
@@ -626,6 +625,7 @@ export class HostTaskBridge {
   }
 
   resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) }, input) }
+  reopenTask(input: HostReopenTaskInput): Promise<HostReopenTaskResult> { return reopenTaskImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, getChat: this.deps.getChat, invalidateStateBoardCache: () => this.invalidateStateBoardCache() }, input) }
 
   /** 将 ChatManager 实时流事件翻译为单机 HostControlEvent（全量覆盖 task.completed）。 */
   translateChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<HostControlEvent | null> {

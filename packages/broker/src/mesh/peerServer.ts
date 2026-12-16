@@ -300,9 +300,7 @@ export class PeerServer {
           cert: this.tls.certPem,
           ...(this.verifyPeerCert === undefined && this.classifyPeerCert === undefined
             ? { ca: this.tls.caPem }
-            : this.tls.caPem !== this.tls.certPem
-              ? { ca: this.tls.caPem }
-              : {}),
+            : {}),
           requestCert: true,
           rejectUnauthorized: this.verifyPeerCert === undefined && this.classifyPeerCert === undefined,
           minVersion: 'TLSv1.2',
@@ -351,13 +349,11 @@ export class PeerServer {
       void this.handlePairingHttp(req, res, pathname)
       return
     }
-    const allowLegacyCa = this.tls.caPem !== this.tls.certPem
     const auth = classifyPeerFromSocket(
       req,
       this.classifyPeerCert,
       this.verifyPeerCert,
       this.isRevoked,
-      allowLegacyCa,
     )
     if (auth.status !== 'ok') {
       res.statusCode = auth.status === 'unknown_member' ? 503 : 403
@@ -468,13 +464,11 @@ export class PeerServer {
       rejectUpgrade(socket, 404, 'Not Found')
       return
     }
-    const allowLegacyCa = this.tls.caPem !== this.tls.certPem
     const auth = classifyPeerFromSocket(
       req,
       this.classifyPeerCert,
       this.verifyPeerCert,
       this.isRevoked,
-      allowLegacyCa,
     )
     if (auth.status !== 'ok') {
       const label = auth.status === 'invalid' ? 'unknown cert' : `${auth.deviceId} (${auth.status})`

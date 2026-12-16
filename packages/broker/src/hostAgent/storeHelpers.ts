@@ -7,12 +7,16 @@ import {
   readSync,
   writeSync,
 } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { resolve } from 'node:path'
 
 import {
   hostAgentCompressionStatsSchema,
   hostAgentModelSelectionSchema,
   hostAgentScopeSchema,
+  isAbsolutePath,
+  isWindowsPath,
+  normalizeCrossPlatformPath,
+  projectDisplayName,
   type HostAgentCacheDiagnosticsSummary,
   type HostAgentCompressionStats,
   type HostAgentModelSelection,
@@ -81,6 +85,8 @@ export interface ArchiveDigestRecord {
   refId: string
   line: string
   projectPath?: string
+  /** 标记该归档记录由 TaskAutoRecycler 0-Token 自动安全回收产生。 */
+  autoArchived?: boolean
 }
 
 export type TranscriptEntryDraft =
@@ -367,7 +373,7 @@ export function summarizeHostCacheDiagnostics(
 
 export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | null {
   if (!isPlainRecord(value)) return null
-  const { at, kind, refId, line, projectPath } = value
+  const { at, kind, refId, line, projectPath, autoArchived } = value
   if (
     typeof at !== 'string' ||
     at.length === 0 ||
@@ -386,6 +392,7 @@ export function parseArchiveDigestRecord(value: unknown): ArchiveDigestRecord | 
     ...(typeof projectPath === 'string' && projectPath.trim().length > 0
       ? { projectPath: normalizeProjectPath(projectPath) }
       : {}),
+    ...(autoArchived === true ? { autoArchived: true } : {}),
   }
 }
 
@@ -402,7 +409,11 @@ export function safeSliceChars(text: string, maxChars: number): string {
 }
 
 export function normalizeProjectPath(projectPath: string): string {
-  const resolved = resolve(projectPath)
+  const trimmed = projectPath.trim()
+  if (isAbsolutePath(trimmed)) {
+    return normalizeCrossPlatformPath(trimmed)
+  }
+  const resolved = resolve(trimmed)
   if (resolved === '/' || /^[a-zA-Z]:[\\/]?$/.test(resolved)) {
     return resolved
   }
@@ -411,7 +422,10 @@ export function normalizeProjectPath(projectPath: string): string {
 
 export function projectPathHash(projectPath: string): string {
   const normalized = normalizeProjectPath(projectPath)
-  const hashInput = process.platform === 'win32' ? normalized.toLowerCase() : normalized
+  const hashInput =
+    process.platform === 'win32' || isWindowsPath(normalized)
+      ? normalized.toLowerCase()
+      : normalized
   return createHash('sha256').update(hashInput, 'utf8').digest('hex').slice(0, 16)
 }
 
@@ -435,7 +449,7 @@ export function defaultTitleForScope(scope: HostAgentScope, hostname?: string): 
       ? `${hostname.trim()} · Host Agent`
       : 'Host Agent'
   }
-  const base = basename(normalizeProjectPath(scope.projectPath)) || scope.projectPath
+  const base = projectDisplayName(normalizeProjectPath(scope.projectPath))
   return `${base} · Host Agent`
 }
 
