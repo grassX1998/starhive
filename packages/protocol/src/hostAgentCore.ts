@@ -501,6 +501,22 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       discardChars: z.number().int().nonnegative(),
     })
     .strict(),
+  /** Bot 自定义多页 UI 变更通知（由 Broker BotUiWatcher 防抖扇出）。 */
+  z
+    .object({
+      type: z.literal('ui_pages_changed'),
+      rev: nonEmptyStringSchema.max(128),
+      changedPageIds: z.array(nonEmptyStringSchema.max(64)).max(12).optional(),
+    })
+    .strict(),
+  /** Bot L2a data/ 变更通知（由 Broker BotUiWatcher 防抖扇出）。 */
+  z
+    .object({
+      type: z.literal('ui_data_changed'),
+      keys: z.array(nonEmptyStringSchema.max(128)).max(64),
+      at: timestampSchema,
+    })
+    .strict(),
 ])
 
 export type HostAgentStreamEvent = z.infer<typeof hostAgentStreamEventSchema>

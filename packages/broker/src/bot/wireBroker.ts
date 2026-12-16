@@ -34,6 +34,10 @@ import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotManager } from './manager.js'
 import { WorkspaceBotRegistryService } from './registry.js'
 import { StarhiveOnboardingService } from './starhiveTools.js'
+import { BotUiProjectDataService } from './uiProjectData.js'
+import { BotUiRpcHandler } from './uiRpc.js'
+import { BotUiWatcher } from './uiWatcher.js'
+import { BotUiWorkspace } from './uiWorkspace.js'
 
 export interface CreateBrokerBotBundleInput {
   root: string
@@ -68,6 +72,8 @@ export interface BrokerBotBundle {
   flowEngine: ScenarioFlowEngine
   githubIssuePoller: GitHubIssuePoller
   onboarding: StarhiveOnboardingService
+  uiWorkspace: BotUiWorkspace
+  uiWatcher: BotUiWatcher
   /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
   deviceCronCompatBridge: HostCronBridge
 }
@@ -486,13 +492,41 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     flowStore,
   })
 
+  const uiWorkspace = new BotUiWorkspace({
+    brokerRoot: input.root,
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+  })
+  const uiProjectData = new BotUiProjectDataService({
+    brokerRoot: input.root,
+    selfDeviceId: input.selfDeviceId,
+    localProjects: input.localProjects ?? null,
+    getTags: () => registry.readTagsRecord(),
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
+  })
+  const uiRpc = new BotUiRpcHandler({
+    workspace: uiWorkspace,
+    projectData: uiProjectData,
+  })
+  const uiWatcher = new BotUiWatcher({
+    brokerRoot: input.root,
+    publishBotEvent: (botId, event) => input.onFanoutBotEvent?.({ botId, event }) ?? false,
+    logger: input.logger,
+  })
+  manager.attachUiRuntime(uiRpc, uiWatcher)
+  const syncWatchedBotIds = (): void => {
+    const ids = new Set<string>([selfHostBotId, ...manager.listHostedBots().map(b => b.id)])
+    uiWatcher.syncBots([...ids])
+  }
+  syncWatchedBotIds()
+
   input.workspace.addListeners({
     onStateChanged: () => {
       manager.reconcileRuntimes()
+      syncWatchedBotIds()
       input.sharedBoardCache?.invalidateBoard()
       void runLegacyHostFlowReconcile()
     },
   })
 
-  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, deviceCronCompatBridge }
+  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, uiWorkspace, uiWatcher, deviceCronCompatBridge }
 }
