@@ -205,7 +205,13 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 16px 20px 24px;
+    padding: 14px 16px 24px;
+  }
+
+  @container display-canvas (min-width: 1280px) {
+    .contentScroll {
+      padding: 16px 22px 26px;
+    }
   }
 
   .contentFlush {
@@ -392,28 +398,50 @@
     font-size: 13px;
   }
 
-  /* 概览页共享响应式布局（基于展示区容器宽度 860px 断点） */
+  /* 概览页共享响应式布局（三档容器断点：≥ 880px 三列就绪 / 620~879px 两列+跨栏 / < 620px 单列） */
   .overviewRoot {
-    max-width: 1280px;
+    max-width: 1920px;
     width: 100%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     min-width: 0;
   }
 
   .overviewColumns {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
+    gap: 12px;
     align-items: start;
     min-width: 0;
   }
 
-  @container display-canvas (min-width: 860px) {
+  @container display-canvas (min-width: 620px) and (max-width: 879px) {
     .overviewColumns {
-      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    }
+
+    .overviewColSpan {
+      grid-column: 1 / -1;
+    }
+  }
+
+  @container display-canvas (min-width: 880px) {
+    .overviewColumns {
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      gap: 12px;
+    }
+
+    .overviewColumnsThree,
+    .overviewColumns:has(> :nth-child(3)) {
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 0.95fr);
+    }
+  }
+
+  @container display-canvas (min-width: 1280px) {
+    .overviewColumns {
+      gap: 14px;
     }
   }
 
@@ -424,24 +452,28 @@
     min-width: 0;
   }
 
-  .heroBar {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px 14px;
+  /* 融合式紧凑 Hero + 一体化 4 格 KPI 态势筛选条 */
+  .heroShell {
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--card);
+    overflow: hidden;
     min-width: 0;
   }
 
   .heroTop {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
+    padding: 10px 14px;
     flex-wrap: wrap;
+    border-bottom: 1px solid var(--line);
     min-width: 0;
+  }
+
+  .heroTop:last-child {
+    border-bottom: 0;
   }
 
   .heroTitleWrap {
@@ -454,18 +486,41 @@
 
   .heroTitle {
     margin: 0;
-    font-size: 15px;
+    font-size: 14.5px;
     font-weight: 650;
     color: var(--text);
     line-height: 1.3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .heroStatusPill {
+    display: inline-flex;
+    align-items: center;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--okbg);
+    border: 1px solid var(--okbd);
+    color: var(--ok);
+    white-space: nowrap;
+  }
+
+  .heroStatusPillOffline {
+    background: var(--warnbg);
+    border-color: var(--warnbd);
+    color: var(--warn);
   }
 
   .heroSub {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--muted);
     display: flex;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 8px;
     line-height: 1.45;
   }
 
@@ -476,37 +531,194 @@
     flex-wrap: wrap;
   }
 
-  .summaryGrid {
+  .kpiStrip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 8px;
-  }
-
-  .summaryTile {
-    border: 1px solid var(--line);
-    border-radius: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     background: var(--sub);
-    padding: 8px 10px;
+  }
+
+  .kpiCell {
+    padding: 8px 12px;
+    border: 0;
+    border-right: 1px solid var(--line);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px;
     min-width: 0;
+    transition: background 0.12s ease;
   }
 
-  .summaryLabel {
-    font-size: 11px;
-    color: var(--faint);
-    margin-bottom: 2px;
+  .kpiCell:last-child {
+    border-right: 0;
   }
 
-  .summaryValue {
+  .kpiCell:hover {
+    background: var(--hover);
+  }
+
+  .kpiCellActive {
+    background: color-mix(in srgb, var(--run) 12%, transparent);
+    box-shadow: inset 0 -2px 0 var(--run);
+  }
+
+  .kpiLabel {
+    font-size: 11.5px;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .kpiVal {
     font-size: 16px;
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     color: var(--text);
+    line-height: 1.15;
+    flex: none;
   }
 
-  .summarySub {
-    font-size: 11px;
-    font-weight: 400;
+  .kpiDot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+  }
+
+  .kpiDotWarn {
+    background: var(--warn-dot);
+  }
+
+  .kpiDotRun {
+    background: var(--run);
+  }
+
+  .kpiDotOk {
+    background: var(--ok);
+  }
+
+  @container display-canvas (max-width: 540px) {
+    .kpiStrip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .kpiCell {
+      border-bottom: 1px solid var(--line);
+    }
+
+    .kpiCell:nth-child(2n) {
+      border-right: 0;
+    }
+
+    .kpiCell:nth-last-child(-n + 2) {
+      border-bottom: 0;
+    }
+  }
+
+  /* 底部通栏紧凑可折叠低频治理条 */
+  .govBar {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    overflow: hidden;
+    min-width: 0;
+  }
+
+  .govSummary {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    padding: 9px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    cursor: pointer;
+    transition: background 0.12s ease;
+  }
+
+  .govSummary:hover {
+    background: var(--hover);
+  }
+
+  .govItems {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 11.5px;
     color: var(--muted);
+    min-width: 0;
+  }
+
+  .govStrong {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .govMeter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .govMeterTrack {
+    width: 64px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    overflow: hidden;
+    flex: none;
+  }
+
+  .govMeterFill {
+    height: 100%;
+    background: var(--run);
+  }
+
+  .govDrawer {
+    border-top: 1px solid var(--line);
+    padding: 12px 14px;
+    background: var(--sub);
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
+  }
+
+  .govBox {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--muted);
+    min-width: 0;
+  }
+
+  .govBoxHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--text);
   }
 
   .kvList {

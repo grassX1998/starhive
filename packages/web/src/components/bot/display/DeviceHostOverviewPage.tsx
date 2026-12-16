@@ -14,7 +14,7 @@ import type {
   TaskTriggerRunRecord,
   TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import type { ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import { deviceStatusText, formatGigabytes } from '../../../copy'
 import { Icon } from '../../../icons'
@@ -22,6 +22,7 @@ import type { BatchArchiveProgress } from '../../hostAgent/batchArchiveMerged'
 import { HostControlPanel } from '../../hostAgent/HostControlPanel'
 import type { HostDeviceOperations } from '../../hostAgent/HostOverviewPanel'
 import hostStyles from '../../hostAgent/HostWorkspace.module.css'
+import { computeHostTaskOverviewCounts, type HostTaskFilter } from '../../hostAgent/taskDigestStatus'
 import { TaskTriggerPanelCard } from '../../hostAgent/TaskTriggerSection'
 import shellStyles from './BotDisplayShell.module.css'
 import { DeviceManagedProjectsCard } from './DeviceManagedProjectsCard'
@@ -90,6 +91,16 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
   const online = props.deviceOnline
   const canWrite = ops?.canWrite ?? true
   const metrics = online ? device?.metrics : undefined
+  const [taskFilter, setTaskFilter] = useState<HostTaskFilter>('all')
+  const [govOpen, setGovOpen] = useState(false)
+
+  const kpiCounts = useMemo(
+    () => computeHostTaskOverviewCounts(props.tasks, props.confirmations, props.focusedProjectPath),
+    [props.tasks, props.confirmations, props.focusedProjectPath],
+  )
+  const toggleKpiFilter = (id: HostTaskFilter): void =>
+    setTaskFilter(cur => (id === 'all' ? 'all' : cur === id ? 'all' : id))
+  const managedCount = props.managedProjects?.length ?? 0
 
   const enabledCrons = props.crons.filter(c => c.enabled)
   const latestRunByCron = new Map<string, CronRunRecord>()
@@ -108,11 +119,16 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
 
   return (
     <div className={shellStyles.overviewRoot} data-testid="host-canvas-overview">
-      <section className={shellStyles.heroBar} data-testid="device-overview-hero">
+      <section className={shellStyles.heroShell} data-testid="device-overview-hero">
         <div className={shellStyles.heroTop}>
           <div className={shellStyles.heroTitleWrap}>
             <h2 className={shellStyles.heroTitle}>
-              {props.projectName} · {isDeviceScope ? '设备态势总览' : '态势总览'}
+              <span>{props.projectName} · {isDeviceScope ? '设备态势总览' : '态势总览'}</span>
+              <span
+                className={`${shellStyles.heroStatusPill} ${!online ? shellStyles.heroStatusPillOffline : ''}`}
+              >
+                {online ? '设备在线' : '设备离线'}
+              </span>
             </h2>
             <div className={shellStyles.heroSub}>
               {device !== undefined && ops !== undefined ? (
@@ -181,6 +197,30 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
             </div>
           ) : null}
         </div>
+
+        <div className={shellStyles.kpiStrip} data-testid="device-overview-kpi-strip">
+          {([
+            { id: 'attention', label: '待确认', value: kpiCounts.attention, dot: shellStyles.kpiDotWarn },
+            { id: 'running', label: '运行中', value: kpiCounts.running, dot: shellStyles.kpiDotRun },
+            { id: 'merged', label: '最近回收', value: kpiCounts.merged, dot: shellStyles.kpiDotOk },
+            { id: 'all', label: '全部活跃', value: kpiCounts.total, dot: undefined },
+          ] as const).map(cell => (
+            <button
+              key={cell.id}
+              type="button"
+              data-testid={`device-kpi-${cell.id}`}
+              aria-pressed={taskFilter === cell.id}
+              className={`${shellStyles.kpiCell} ${taskFilter === cell.id ? shellStyles.kpiCellActive : ''}`}
+              onClick={() => toggleKpiFilter(cell.id)}
+            >
+              <span className={shellStyles.kpiLabel}>
+                {cell.dot ? <span className={`${shellStyles.kpiDot} ${cell.dot}`} aria-hidden="true" /> : null}
+                <span>{cell.label}</span>
+              </span>
+              <span className={shellStyles.kpiVal}>{cell.value}</span>
+            </button>
+          ))}
+        </div>
       </section>
 
       {isDeviceScope && !online ? (
@@ -208,6 +248,9 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
         <div className={shellStyles.colStack} data-testid="device-overview-primary-col">
           <HostControlPanel
             embedded
+            hideKpiGrid
+            taskFilter={taskFilter}
+            onTaskFilterChange={setTaskFilter}
             title={isDeviceScope ? '设备总控' : '项目总控'}
             {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
             {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
@@ -236,7 +279,10 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
           />
         </div>
 
-        <div className={shellStyles.colStack} data-testid="device-overview-secondary-col">
+        <div
+          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
+          data-testid="device-overview-secondary-col"
+        >
           <DeviceManagedProjectsCard
             deviceId={props.deviceId}
             {...(props.device !== undefined ? { device: props.device } : {})}
@@ -312,13 +358,48 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
               </div>
             )}
           </div>
+        </div>
+      </div>
 
-          <div className={hostStyles.card} data-testid="host-governance-panel">
-            <div className={hostStyles.cardHead}>
-              <span>上下文预算与分层记忆</span>
-              <span className={hostStyles.cardHint}>{pct !== undefined ? `${pct}%` : '只读'}</span>
-            </div>
-            <div className={shellStyles.kvList}>
+      <section className={shellStyles.govBar} data-testid="host-governance-panel">
+        <button
+          type="button"
+          className={shellStyles.govSummary}
+          aria-expanded={govOpen}
+          data-testid="device-governance-toggle"
+          onClick={() => setGovOpen(v => !v)}
+        >
+          <div className={shellStyles.govItems}>
+            <span>
+              🖥 设备：<strong className={shellStyles.govStrong}>{props.projectName}</strong> ({online ? '在线' : '离线'})
+            </span>
+            <span>· 📂 托管项目：{managedCount}</span>
+            <span className={shellStyles.govMeter}>
+              · 🧠 上下文 {pct !== undefined ? `${pct}%` : formatCompactTokens(used)}
+              {pct !== undefined ? (
+                <span className={shellStyles.govMeterTrack} aria-hidden="true">
+                  <span className={shellStyles.govMeterFill} style={{ width: `${pct}%` }} />
+                </span>
+              ) : null}
+              {budget !== undefined ? (
+                <span>
+                  {formatCompactTokens(used)}/{formatCompactTokens(budget)}
+                </span>
+              ) : null}
+            </span>
+          </div>
+          <span className={hostStyles.cardHint}>
+            {govOpen ? '收起 ▴' : '展开上下文预算 / 分层记忆 ▾'}
+          </span>
+        </button>
+
+        {govOpen ? (
+          <div className={shellStyles.govDrawer} data-testid="device-governance-drawer">
+            <div className={shellStyles.govBox}>
+              <div className={shellStyles.govBoxHead}>
+                <span>上下文预算与分层记忆</span>
+                <span className={hostStyles.cardHint}>{pct !== undefined ? `${pct}%` : '只读'}</span>
+              </div>
               <div className={shellStyles.kvRow}>
                 <span>估算占用</span>
                 <strong style={{ color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
@@ -332,13 +413,13 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
                   <div className={hostStyles.meterFill} style={{ width: `${pct}%` }} />
                 </div>
               ) : null}
-              <div className={hostStyles.cardHint} style={{ whiteSpace: 'normal' }}>
+              <div>
                 已归档 {archives} 条里程碑 · 分层记忆 {memoryBytes > 0 ? `${Math.max(1, Math.round(memoryBytes / 1024))} KB` : '自动维护'}（手动压缩请点击对话区底部上下文环）
               </div>
             </div>
           </div>
-        </div>
-      </div>
+        ) : null}
+      </section>
     </div>
   )
 }

@@ -558,3 +558,28 @@ export function groupMissionTasks(
   })
   return { topLevelTasks, childrenByMissionId: rollupMap, boundMissionByPlanId }
 }
+
+/** 计算与 HostControlPanel 完全一致的顶层任务 4 格 KPI 计数（含项目筛选与 Mission 合并规则）。 */
+export function computeHostTaskOverviewCounts(
+  tasks: readonly HostAgentTaskDigest[],
+  confirmations: readonly HostAgentTaskConfirmation[] | undefined,
+  focusedProjectPath?: string | null,
+): HostTaskCounts {
+  const normFocus = focusedProjectPath ? focusedProjectPath.replace(/[\\/]+$/, '') : null
+  const filtered =
+    normFocus === null
+      ? tasks
+      : tasks.filter(t => t.projectPath.replace(/[\\/]+$/, '') === normFocus)
+  const confByChat = new Map<string, HostAgentTaskConfirmation>()
+  for (const c of confirmations ?? []) {
+    if (c.state !== 'resolved') confByChat.set(c.taskRef.chatId, c)
+  }
+  const grouped = groupMissionTasks(filtered, chatId => confByChat.get(chatId)?.state === 'pending')
+  const hasPendingConfOf = (chatId: string): boolean => {
+    const direct = confByChat.get(chatId)
+    const bound = grouped.boundMissionByPlanId.get(chatId)
+    const boundConf = bound !== undefined ? confByChat.get(bound.chatId) : undefined
+    return direct?.state === 'pending' || boundConf?.state === 'pending'
+  }
+  return countHostTasks(grouped.topLevelTasks, hasPendingConfOf)
+}

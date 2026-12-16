@@ -15,13 +15,14 @@ import type {
   TaskTriggerRunRecord,
   TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 
 import { basename } from '../../../copy'
 import { Button } from '../../../ui'
 import type { BatchArchiveProgress } from '../../hostAgent/batchArchiveMerged'
 import { HostControlPanel } from '../../hostAgent/HostControlPanel'
 import hostStyles from '../../hostAgent/HostWorkspace.module.css'
+import { computeHostTaskOverviewCounts, type HostTaskFilter } from '../../hostAgent/taskDigestStatus'
 import { TaskTriggerPanelCard } from '../../hostAgent/TaskTriggerSection'
 import { computeOnboardingReadiness } from '../../onboarding/readiness'
 import type { BotOnboardingBridge } from '../BotRightCanvasOverview'
@@ -127,7 +128,16 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
   const scenarioBots = allBots.filter(b => b.kind === 'scenario' && b.archived !== true)
   const [localDismissed, setLocalDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [manualRecall, setManualRecall] = useState<OnboardingPanelMode | null>(null)
+  const [taskFilter, setTaskFilter] = useState<HostTaskFilter>('all')
+  const [govOpen, setGovOpen] = useState(false)
   const dismissed = props.onboardingDismissed ?? localDismissed
+
+  const kpiCounts = useMemo(
+    () => computeHostTaskOverviewCounts(subtasks.tasks, subtasks.confirmations),
+    [subtasks.tasks, subtasks.confirmations],
+  )
+  const toggleKpiFilter = (id: HostTaskFilter): void =>
+    setTaskFilter(cur => (id === 'all' ? 'all' : cur === id ? 'all' : id))
 
   const readiness = computeOnboardingReadiness({
     devices,
@@ -168,13 +178,8 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
 
   const overlapHintNode =
     overlappingBots.length > 0 ? (
-      <div className={hostStyles.card} data-testid="bot-overlap-hint">
-        <div className={hostStyles.cardHead}>
-          <span>同领地协作提示</span>
-        </div>
-        <div className={hostStyles.emptyCard}>
-          与 {overlappingBots.map(b => `「${b.name}」`).join('、')} 共享部分设备或项目；Git 项目默认独立 Worktree 并行，非 Git 原地任务由独占锁防冲突。
-        </div>
+      <div data-testid="bot-overlap-hint" style={{ color: 'var(--faint)' }}>
+        同领地协作提示：与 {overlappingBots.map(b => `「${b.name}」`).join('、')} 共享部分设备或项目；Git 项目默认独立 Worktree 并行，非 Git 原地任务由独占锁防冲突。
       </div>
     ) : null
 
@@ -205,11 +210,16 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
         />
       ) : null}
 
-      <section className={shellStyles.heroBar} data-testid="bot-overview-hero">
+      <section className={shellStyles.heroShell} data-testid="bot-overview-hero">
         <div className={shellStyles.heroTop}>
           <div className={shellStyles.heroTitleWrap}>
             <h2 className={shellStyles.heroTitle}>
-              {isStarhive ? '✦ Starhive 集群概览' : `${bot.avatar || '🧭'} ${bot.name} · 场景概览`}
+              <span>{isStarhive ? '✦ Starhive 集群概览' : `${bot.avatar || '🧭'} ${bot.name} · 场景概览`}</span>
+              <span
+                className={`${shellStyles.heroStatusPill} ${hostOffline ? shellStyles.heroStatusPillOffline : ''}`}
+              >
+                {hostOffline ? '宿主机离线' : '宿主机在线'}
+              </span>
             </h2>
             <div className={shellStyles.heroSub}>
               <span>
@@ -217,76 +227,72 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
               </span>
               <span>· {isStarhive ? '纳管项目' : '领地项目'} {scopedProjects.length}</span>
               {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
+              <span>· 活跃任务 {kpiCounts.total}</span>
               <span>· Flow {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
             </div>
           </div>
 
-          {hasOnboardingFlow && !showOnboarding ? (
-            <div className={shellStyles.quickActions} data-testid="overview-onboarding-recall">
+          <div className={shellStyles.quickActions} data-testid="bot-overview-quick-actions">
+            {isStarhive && props.onCreateBot !== undefined ? (
               <Button
                 size="sm"
-                onClick={() => reopenOnboarding('collapsed')}
-                data-testid="overview-reopen-onboarding-btn"
-              >
-                新手向导
-              </Button>
-              <Button
-                size="sm"
+                variant="primary"
                 disabled={!canWrite}
-                onClick={() => reopenOnboarding('ssh')}
-                data-testid="overview-open-ssh-btn"
+                onClick={props.onCreateBot}
+                data-testid="overview-create-bot-btn"
               >
-                SSH 纳管
+                + 新建场景 Bot
               </Button>
-            </div>
-          ) : null}
+            ) : null}
+            {hasOnboardingFlow && !showOnboarding ? (
+              <div className={shellStyles.quickActions} data-testid="overview-onboarding-recall">
+                <Button
+                  size="sm"
+                  onClick={() => reopenOnboarding('collapsed')}
+                  data-testid="overview-reopen-onboarding-btn"
+                >
+                  新手向导
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={!canWrite}
+                  onClick={() => reopenOnboarding('ssh')}
+                  data-testid="overview-open-ssh-btn"
+                >
+                  SSH 纳管
+                </Button>
+              </div>
+            ) : null}
+            {props.onOpenSettings !== undefined ? (
+              <Button size="sm" onClick={props.onOpenSettings} data-testid="overview-open-settings-btn">
+                ⚙ 配置引擎
+              </Button>
+            ) : null}
+          </div>
         </div>
 
-        <div className={shellStyles.quickActions} data-testid="bot-overview-quick-actions">
-          {isStarhive && props.onCreateBot !== undefined ? (
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={!canWrite}
-              onClick={props.onCreateBot}
-              data-testid="overview-create-bot-btn"
+        <div className={shellStyles.kpiStrip} data-testid="bot-overview-kpi-strip">
+          {([
+            { id: 'attention', label: '待确认', value: kpiCounts.attention, dot: shellStyles.kpiDotWarn },
+            { id: 'running', label: '运行中', value: kpiCounts.running, dot: shellStyles.kpiDotRun },
+            { id: 'merged', label: '最近回收', value: kpiCounts.merged, dot: shellStyles.kpiDotOk },
+            { id: 'all', label: '全部活跃', value: kpiCounts.total, dot: undefined },
+          ] as const).map(cell => (
+            <button
+              key={cell.id}
+              type="button"
+              data-testid={`overview-kpi-${cell.id}`}
+              aria-pressed={taskFilter === cell.id}
+              className={`${shellStyles.kpiCell} ${taskFilter === cell.id ? shellStyles.kpiCellActive : ''}`}
+              onClick={() => toggleKpiFilter(cell.id)}
             >
-              + 新建场景 Bot
-            </Button>
-          ) : null}
-          {!isStarhive && props.onEditBot !== undefined ? (
-            <Button
-              size="sm"
-              disabled={!canWrite}
-              onClick={props.onEditBot}
-              data-testid="overview-edit-bot-btn"
-            >
-              编辑领地
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            disabled={hostOffline || busyAction}
-            onClick={() => void props.onCompressNow()}
-            data-testid="overview-compress-btn"
-          >
-            压缩上下文
-          </Button>
-          {props.onOpenSettings !== undefined ? (
-            <Button size="sm" onClick={props.onOpenSettings} data-testid="overview-open-settings-btn">
-              配置引擎
-            </Button>
-          ) : null}
-          {props.onRequestNewPage !== undefined ? (
-            <Button
-              size="sm"
-              disabled={hostOffline || !canWrite}
-              onClick={props.onRequestNewPage}
-              data-testid="overview-new-page-btn"
-            >
-              + 让 Bot 自举新页
-            </Button>
-          ) : null}
+              <span className={shellStyles.kpiLabel}>
+                {cell.dot ? <span className={`${shellStyles.kpiDot} ${cell.dot}`} aria-hidden="true" /> : null}
+                <span>{cell.label}</span>
+              </span>
+              <span className={shellStyles.kpiVal}>{cell.value}</span>
+            </button>
+          ))}
         </div>
       </section>
 
@@ -294,6 +300,9 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
         <div className={shellStyles.colStack} data-testid="bot-overview-primary-col">
           <HostControlPanel
             embedded
+            hideKpiGrid
+            taskFilter={taskFilter}
+            onTaskFilterChange={setTaskFilter}
             title="子任务"
             viewerBotId={bot.id}
             tasks={subtasks.tasks}
@@ -317,7 +326,10 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           />
         </div>
 
-        <div className={shellStyles.colStack} data-testid="bot-overview-secondary-col">
+        <div
+          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
+          data-testid="bot-overview-secondary-col"
+        >
           <FlowPanel
             hostDeviceId={bot.hostDeviceId}
             managedProjects={hostManagedProjects}
@@ -341,29 +353,66 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             {...(props.onCancelTriggersBatch !== undefined ? { onCancelBatch: props.onCancelTriggersBatch } : {})}
             onOpenTask={props.onOpenTaskById}
           />
+        </div>
+      </div>
 
-          <div className={hostStyles.card} data-testid="bot-scope-panel">
-            <div className={hostStyles.cardHead}>
-              <span>宿主与领地</span>
-              {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
-                <button
-                  type="button"
-                  className={`${hostStyles.btn} ${hostStyles.btnXs}`}
-                  disabled={!canWrite}
-                  onClick={props.onEditBot}
-                  data-testid="bot-drawer-edit-btn"
-                >
-                  编辑 / 迁移
-                </button>
+      <section className={shellStyles.govBar} data-testid="bot-governance-bar">
+        <button
+          type="button"
+          className={shellStyles.govSummary}
+          aria-expanded={govOpen}
+          data-testid="bot-governance-toggle"
+          onClick={() => setGovOpen(v => !v)}
+        >
+          <div className={shellStyles.govItems}>
+            <span>
+              🖥 宿主：<strong className={shellStyles.govStrong}>{hostName}</strong> ({hostOffline ? '离线' : '在线'})
+            </span>
+            <span>
+              · 📂 领地：
+              {bot.scope.mode === 'cluster'
+                ? `全集群 ${devices.length} 台设备`
+                : `${scopedProjects.length} 项目`}
+              {overlappingBots.length > 0 ? ` (同领地协作：${overlappingBots.length} Bot)` : ''}
+            </span>
+            <span className={shellStyles.govMeter}>
+              · 🧠 上下文 {budgetPct !== undefined ? `${budgetPct}%` : `${formatCompactTokens(usedTokens)}`}
+              {budgetPct !== undefined ? (
+                <span className={shellStyles.govMeterTrack} aria-hidden="true">
+                  <span className={shellStyles.govMeterFill} style={{ width: `${budgetPct}%` }} />
+                </span>
               ) : null}
-            </div>
-            <div className={shellStyles.kvList}>
-              <div>
-                宿主设备：<strong>{hostName}</strong>{' '}
-                <span style={{ opacity: 0.72 }}>({hostOffline ? '离线' : '在线'})</span>
+              {hardBudget !== undefined ? (
+                <span>
+                  {formatCompactTokens(usedTokens)}/{formatCompactTokens(hardBudget)}
+                </span>
+              ) : null}
+            </span>
+          </div>
+          <span className={hostStyles.cardHint}>
+            {govOpen ? '收起 ▴' : '展开宿主 / 领地 / Dreaming ▾'}
+          </span>
+        </button>
+
+        {govOpen ? (
+          <div className={shellStyles.govDrawer} data-testid="bot-governance-drawer">
+            <div className={shellStyles.govBox} data-testid="bot-scope-panel">
+              <div className={shellStyles.govBoxHead}>
+                <span>宿主与领地</span>
+                {bot.kind === 'scenario' && props.onEditBot !== undefined ? (
+                  <button
+                    type="button"
+                    className={`${hostStyles.btn} ${hostStyles.btnXs}`}
+                    disabled={!canWrite}
+                    onClick={props.onEditBot}
+                    data-testid="bot-drawer-edit-btn"
+                  >
+                    编辑 / 迁移
+                  </button>
+                ) : null}
               </div>
               <div>
-                领地模式：
+                宿主设备：<strong className={shellStyles.govStrong}>{hostName}</strong> ({hostOffline ? '离线' : '在线'}) · 领地模式：
                 {bot.scope.mode === 'cluster'
                   ? `全集群设备与项目（${devices.length} 台设备）`
                   : `${scopedProjects.length} 个匹配项目`}
@@ -386,19 +435,16 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                   ))}
                 </div>
               ) : null}
+              {overlapHintNode}
             </div>
-          </div>
 
-          {overlapHintNode}
-
-          <div className={hostStyles.card} data-testid="bot-memory-dreaming-card">
-            <div className={hostStyles.cardHead}>
-              <span>分层记忆与 Dreaming</span>
-              <span className={hostStyles.cardHint}>
-                {budgetPct !== undefined ? `上下文 ${budgetPct}%` : '自动巩固'}
-              </span>
-            </div>
-            <div className={shellStyles.kvList}>
+            <div className={shellStyles.govBox} data-testid="bot-memory-dreaming-card">
+              <div className={shellStyles.govBoxHead}>
+                <span>分层记忆与 Dreaming</span>
+                <span className={hostStyles.cardHint}>
+                  {budgetPct !== undefined ? `上下文 ${budgetPct}%` : '4 阶段后台巩固'}
+                </span>
+              </div>
               <div className={shellStyles.kvRow}>
                 <span>上下文估算占用</span>
                 <strong style={{ color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
@@ -412,10 +458,10 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                   <div className={hostStyles.meterFill} style={{ width: `${budgetPct}%` }} />
                 </div>
               ) : null}
-              <div className={hostStyles.cardHint} style={{ whiteSpace: 'normal' }}>
+              <div>
                 已归档 {archiveDigestCount} 条里程碑 · 分层记忆 {memoryBytes > 0 ? `${Math.max(1, Math.round(memoryBytes / 1024))} KB` : '就绪'}（Dreaming 4 阶段后台自动巩固）
               </div>
-              <div className={shellStyles.quickActions} style={{ marginTop: 4 }}>
+              <div className={shellStyles.quickActions} style={{ marginTop: 2 }}>
                 {props.onRequestMemoryInspect !== undefined ? (
                   <button
                     type="button"
@@ -431,6 +477,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                   type="button"
                   className={`${hostStyles.btn} ${hostStyles.btnXs}`}
                   disabled={hostOffline || busyAction}
+                  data-testid="bot-compress-context-btn"
                   onClick={() => void props.onCompressNow()}
                 >
                   立即压缩上下文
@@ -438,8 +485,8 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
               </div>
             </div>
           </div>
-        </div>
-      </div>
+        ) : null}
+      </section>
     </div>
   )
 }

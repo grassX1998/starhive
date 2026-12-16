@@ -52,6 +52,9 @@ export interface HostControlPanelProps {
   emptyTasksText?: string
   footer?: ReactNode
   embedded?: boolean
+  taskFilter?: HostTaskFilter
+  onTaskFilterChange?: (next: HostTaskFilter) => void
+  hideKpiGrid?: boolean
 }
 
 function callTaskTarget(
@@ -88,7 +91,13 @@ function secondaryCiPillClass(tone: SecondaryCiTone): string {
 }
 
 export function HostControlPanel(props: HostControlPanelProps): ReactNode {
-  const [filter, setFilter] = useState<HostTaskFilter>('all')
+  const [localFilter, setLocalFilter] = useState<HostTaskFilter>('all')
+  const filter = props.taskFilter ?? localFilter
+  const selectFilter = (id: HostTaskFilter): void => {
+    const next: HostTaskFilter = id === 'all' ? 'all' : filter === id ? 'all' : id
+    if (props.onTaskFilterChange !== undefined) props.onTaskFilterChange(next)
+    else setLocalFilter(next)
+  }
   const [openMenuChatId, setOpenMenuChatId] = useState<string | null>(null)
   const [expandedMissions, setExpandedMissions] = useState<Record<string, boolean>>({})
   const [archiveProgress, setArchiveProgress] = useState<{ completed: number; total: number } | null>(null)
@@ -238,30 +247,21 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           </div>
         ) : null}
 
-        <div className={styles.kpiGrid}>
-          {(
-            [
+        {props.hideKpiGrid !== true ? (
+          <div className={styles.kpiGrid}>
+            {([
               { id: 'attention', label: '待确认', value: counts.attention, tone: styles.kpiWarn },
               { id: 'running', label: '运行', value: counts.running, tone: styles.kpiRun },
               { id: 'merged', label: '回收', value: counts.merged, tone: styles.kpiOk },
               { id: 'all', label: '全部', value: counts.total, tone: undefined },
-            ] as const
-          ).map(kpi => (
-            <button
-              key={kpi.id}
-              type="button"
-              className={`${styles.kpi} ${filter === kpi.id ? styles.kpiOn : ''}`}
-              onClick={() =>
-                setFilter(f => (kpi.id === 'all' ? 'all' : f === kpi.id ? 'all' : kpi.id))
-              }
-            >
-              <span className={`${styles.kpiNum} ${kpi.value > 0 && kpi.tone ? kpi.tone : ''}`}>
-                {kpi.value}
-              </span>
-              <span className={styles.kpiLbl}>{kpi.label}</span>
-            </button>
-          ))}
-        </div>
+            ] as const).map(kpi => (
+              <button key={kpi.id} type="button" className={`${styles.kpi} ${filter === kpi.id ? styles.kpiOn : ''}`} onClick={() => selectFilter(kpi.id)}>
+                <span className={`${styles.kpiNum} ${kpi.value > 0 && kpi.tone ? kpi.tone : ''}`}>{kpi.value}</span>
+                <span className={styles.kpiLbl}>{kpi.label}</span>
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         <div className={styles.card}>
           <div className={styles.cardHead}>
@@ -499,7 +499,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         actions.push({ id: 'decision', label: '去拍板', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnWarn}`, run: () => props.onFocusDecision(decKey) })
                       }
                       if (conf?.state === 'pending' && props.onQuickReplyTask !== undefined) {
-                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnPri}`, run: quickReply })
+                        actions.push({ id: 'reply', label: '引用回复', btnClass: `${styles.btn} ${styles.btnXs} ${styles.btnSoftPri}`, run: quickReply })
                       }
                       if (canArchive && props.onArchiveTask !== undefined) {
                         actions.push({ id: 'archive', label: '归档', btnClass: `${styles.btn} ${styles.btnXs} ${awaitingReview ? '' : styles.btnOk}`, disabled: props.disabled, run: archiveTask })
