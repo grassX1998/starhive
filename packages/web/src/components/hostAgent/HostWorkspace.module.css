@@ -592,6 +592,17 @@
     background: var(--pri-hover);
   }
 
+  .btnSoftPri {
+    background: color-mix(in srgb, var(--run) 14%, transparent);
+    border-color: color-mix(in srgb, var(--run) 38%, transparent);
+    color: var(--run);
+  }
+
+  .btnSoftPri:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--run) 22%, transparent);
+    border-color: color-mix(in srgb, var(--run) 55%, transparent);
+  }
+
   .btnWarn {
     background: var(--warnbg);
     border-color: var(--warnbd);

@@ -345,8 +345,8 @@ describe('HostWorkspaceRightPane', () => {
       'host-control-task-t-draft',
     ])
 
-    // 5) 点击「运行」KPI：包含运行中、子任务运行中与自动合并中（共 3 项）
-    fireEvent.click(screen.getByRole('button', { name: /3\s*运行/ }))
+    // 5) 点击「运行中」KPI：包含运行中、子任务运行中与自动合并中（共 3 项）
+    fireEvent.click(screen.getByRole('button', { name: /运行中\s*3/ }))
     const filteredRows = Array.from(
       screen.getByTestId('host-control-panel').querySelectorAll('[data-testid^="host-control-task-t-"]'),
     ).map(el => el.getAttribute('data-testid'))
@@ -456,10 +456,10 @@ describe('HostWorkspaceRightPane', () => {
     expect(screen.getByTestId('host-control-task-primary-t-merged-rec').textContent).toBe('待回收')
     expect(screen.queryByTestId('host-control-task-conf-t-merged-rec')).toBeNull()
 
-    const attentionBtn = screen.getByRole('button', { name: /3\s*待确认/ })
-    const runningBtn = screen.getByRole('button', { name: /3\s*运行/ })
-    const mergedBtn = screen.getByRole('button', { name: /1\s*回收/ })
-    expect(screen.getByRole('button', { name: /4\s*全部/ })).toBeTruthy()
+    const attentionBtn = screen.getByRole('button', { name: /待确认\s*3/ })
+    const runningBtn = screen.getByRole('button', { name: /运行中\s*3/ })
+    const mergedBtn = screen.getByRole('button', { name: /最近回收\s*1/ })
+    expect(screen.getByRole('button', { name: /全部活跃\s*4/ })).toBeTruthy()
 
     const listTaskIds = (): Array<string | null> =>
       Array.from(
@@ -543,11 +543,11 @@ describe('HostWorkspaceRightPane', () => {
     expect(countRendered()).toBe(25)
     expect(screen.getByTestId('host-control-task-t-bulk-25')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: /^15\s*运行$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^运行中\s*15$/ }))
     expect(countRendered()).toBe(15)
-    fireEvent.click(screen.getByRole('button', { name: /^5\s*回收$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^最近回收\s*5$/ }))
     expect(countRendered()).toBe(5)
-    fireEvent.click(screen.getByRole('button', { name: /^25\s*全部$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^全部活跃\s*25$/ }))
     expect(countRendered()).toBe(25)
   })
 
@@ -842,7 +842,7 @@ describe('HostWorkspaceRightPane', () => {
     expect(compositeCard.textContent).toContain('方案+监护')
 
     // 2) 挂在 mission-c1 上的待确认与待决策穿透到复合条目：KPI 待确认=1，主徽标=待验收，点击「去拍板」定位 mission-c1:q-m1
-    expect(screen.getByRole('button', { name: /1\s*待确认/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /待确认\s*1/ })).toBeTruthy()
     expect(screen.getByTestId('host-control-task-primary-plan-c1').textContent).toBe('待验收')
     fireEvent.click(screen.getByRole('button', { name: '去拍板' }))
     expect(onFocusDecision).toHaveBeenCalledWith('mission-c1:q-m1')

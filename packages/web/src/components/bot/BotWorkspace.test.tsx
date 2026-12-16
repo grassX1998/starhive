@@ -335,12 +335,23 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(screen.getByTestId('bot-display-overview-badge')).toHaveTextContent('1')
     expect(screen.getByTestId('bot-right-overview')).toHaveTextContent('Proxy Ops')
 
-    // 左主列子任务展示 PR / CI，右辅列展示同领地提示与宿主领地卡片
+    // Hero 单一职责去重：无重复的「编辑领地 / 压缩上下文 / + 让 Bot 自举新页」
+    expect(screen.queryByTestId('overview-edit-bot-btn')).toBeNull()
+    expect(screen.queryByTestId('overview-compress-btn')).toBeNull()
+    expect(screen.queryByTestId('overview-new-page-btn')).toBeNull()
+    expect(screen.getByTestId('bot-overview-kpi-strip')).toHaveTextContent('待确认')
+
+    // 左主列子任务展示 PR / CI，底部治理条默认折叠，点击展开后展示宿主/领地与同领地提示
     const taskCard = screen.getByTestId('host-control-task-t-cert')
     expect(taskCard).toHaveTextContent('检查 jp-gw TLS 证书')
     expect(taskCard).toHaveTextContent('#42')
     expect(screen.getByTestId('host-control-task-ci-t-cert')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-overlap-hint')).toBeNull()
+    expect(screen.getByTestId('bot-governance-toggle')).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByTestId('bot-governance-toggle'))
+    expect(screen.getByTestId('bot-governance-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('bot-overlap-hint')).toHaveTextContent('NAS 管家')
+    expect(screen.getByTestId('bot-compress-context-btn')).toBeInTheDocument()
 
     // 点击任务行跳转进入项目工作区
     fireEvent.click(taskCard)
