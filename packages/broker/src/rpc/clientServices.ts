@@ -23,6 +23,7 @@ import type { CronScheduler } from '../cron/scheduler.js'
 import { createGitManager, GitError, type GitManager } from '../git/runner.js'
 import { deviceWorkspacePathFor } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager, HostRemoteBridgeOptions } from '../hostAgent/manager.js'
+import { createGitHubTaskStagingDraftExecutor } from '../hostAgent/stagingDraftExecutor.js'
 import { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
 import { createSubtaskTriggerBackendFromHost, resolveNodeVersionFromRemote } from '../hostAgent/triggerWiring.js'
 import { createBrokerHostAgentAndCron } from '../hostAgent/wireBroker.js'
@@ -545,6 +546,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
                     .then(d => d.deliveryDefaults)
                     .catch(() => undefined),
                 isProjectScmBound: projectPath => scm.isProjectScmBound(projectPath),
+                executeStagingDraft: createGitHubTaskStagingDraftExecutor({ getScm: () => scm }),
               }
             : {}),
           worktreesDir: join(root, 'worktrees'),

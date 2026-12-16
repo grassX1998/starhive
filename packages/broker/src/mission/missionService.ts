@@ -26,6 +26,7 @@ import {
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
+import { isTaintedTaskSource } from '../chat/managerParts/taskGovernance.js'
 import type { ChatManager } from '../chat/manager.js'
 import {
   createInitialMissionLedger,
@@ -59,6 +60,10 @@ export interface CreateMissionInput {
   ownerPlanChatId?: string
   scopeProjects?: readonly string[]
   autoStart?: boolean
+  /** 是否来自人工显式操作；false 时禁止从带外部 Taint 的 Plan Task 创建 Mission。 */
+  humanConfirmed?: boolean
+  /** 是否来自后台事件轮次；true 时禁止从带外部 Taint 的 Plan Task 创建 Mission。 */
+  fromEventTurn?: boolean
 }
 
 export interface CreateMissionResult {
@@ -143,6 +148,15 @@ export class MissionService {
         })
         const planMeta = await readChatMeta(this.deps.brokerRoot, ownerPlanChatId)
         assertEligibleOwnerPlanMeta(planMeta, ownerPlanChatId)
+        if (
+          isTaintedTaskSource(planMeta) &&
+          (input.fromEventTurn === true || input.humanConfirmed === false)
+        ) {
+          throw new BrokerRequestError(
+            'UNAUTHORIZED',
+            `Plan Task ${ownerPlanChatId} 携带外部不可信来源污点（${planMeta.trustTier ?? 'tainted'}），禁止在后台事件轮次或未经人工确认时创建 Mission`,
+          )
+        }
         await assertNoActiveManagedMission(this.deps.brokerRoot, planMeta)
         effectiveOwnerBotId = effectiveOwnerBotId ?? planMeta.orchestrator?.botId
         effectiveOwnerBotName = effectiveOwnerBotName ?? planMeta.orchestrator?.botName

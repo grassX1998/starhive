@@ -159,6 +159,16 @@ export const flowStagingDraftSchema = z
   .strict()
 export type FlowStagingDraft = z.infer<typeof flowStagingDraftSchema>
 
+/** 人工编辑后的 Staging Draft 覆写项（仅允许修改正文与标签，禁止篡改目标与类型）。 */
+export const stagingDraftEditSchema = z
+  .object({
+    id: nonEmptyStringSchema.max(64),
+    body: z.string().max(8000).optional(),
+    labels: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
+  })
+  .strict()
+export type StagingDraftEdit = z.infer<typeof stagingDraftEditSchema>
+
 export const flowApprovalPolicySchema = z
   .object({
     mode: flowApprovalModeSchema.default('manual'),

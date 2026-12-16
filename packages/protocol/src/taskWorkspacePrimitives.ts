@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { filePathSchema, timestampSchema } from './common.js'
+import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
 
 /** 项目目录的版本控制画像（tasks.v2）。 */
 export const PROJECT_VCS_KINDS = ['git-remote', 'git-local', 'git-empty', 'non-git'] as const
@@ -180,3 +180,28 @@ export function humanizeInplaceLockedError(
   const parsed = parseInplaceLockedError(message)
   return parsed === null ? message : formatInplaceLockedMessage(parsed, options)
 }
+
+/** 巡检/遥测 Finding 的严重级别（对齐 ProposalSeverity）。 */
+export const TASK_FINDING_SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
+
+export const taskFindingSeveritySchema = z.enum(TASK_FINDING_SEVERITIES)
+
+export type TaskFindingSeverity = z.infer<typeof taskFindingSeveritySchema>
+
+/** 挂载于 Plan Task / ChatMeta 上的巡检/遥测 Finding 治理元数据。 */
+export const taskFindingMetaSchema = z
+  .object({
+    fingerprint: nonEmptyStringSchema.max(256),
+    category: nonEmptyStringSchema.max(64),
+    severity: taskFindingSeveritySchema,
+    occurrenceCount: z.number().int().positive().max(10_000).default(1),
+    evidenceRefs: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
+    affectedFiles: z.array(z.string().max(512)).max(100).optional(),
+    sourceFlowId: nonEmptyStringSchema.max(64).optional(),
+    sourceScoutChatId: nonEmptyStringSchema.max(64).optional(),
+    /** 升维为 execute 或创建 Mission 时写入，供遥测 Phase 2 复验采纳效果。 */
+    adoptedAt: timestampSchema.optional(),
+  })
+  .strict()
+
+export type TaskFindingMeta = z.infer<typeof taskFindingMetaSchema>

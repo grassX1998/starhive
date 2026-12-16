@@ -65,6 +65,8 @@ import {
   taskCancelSetupResponseSchema,
   taskCreateBodySchema,
   taskCreateResponseSchema,
+  taskExecuteStagingDraftsBodySchema,
+  taskExecuteStagingDraftsResponseSchema,
   taskPromoteWorkspaceBodySchema,
   taskPromoteWorkspaceResponseSchema,
   taskReopenBodySchema,
@@ -187,6 +189,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskPromoteWorkspaceBodySchema,
     response: taskPromoteWorkspaceResponseSchema,
+  },
+  'task.executeStagingDrafts': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskExecuteStagingDraftsBodySchema,
+    response: taskExecuteStagingDraftsResponseSchema,
   },
   'task.setupProgress': {
     kind: 'evt',

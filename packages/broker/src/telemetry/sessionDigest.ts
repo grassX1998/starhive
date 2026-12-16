@@ -100,7 +100,7 @@ export function emptyTelemetryMetrics(): SessionTelemetryMetrics {
 }
 
 export function digestsPath(brokerRoot: string): string {
-  return join(brokerRoot, 'state', 'session-review', 'digests.jsonl')
+  return join(brokerRoot, 'state', 'telemetry', 'digests.jsonl')
 }
 
 /** 物理白名单校验：仅允许只读采集 chats / host-agents 遥测文件，严禁触碰密钥/凭据目录或软链逃逸。 */
@@ -375,7 +375,7 @@ export function summarizeHostTranscriptEntries(
 
 export function appendSessionDigest(brokerRoot: string, digest: SessionTelemetryDigest): SessionTelemetryDigest {
   const capped = capDigestBytes<SessionTelemetryDigest>(digest)
-  const dir = join(brokerRoot, 'state', 'session-review')
+  const dir = join(brokerRoot, 'state', 'telemetry')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   const file = digestsPath(brokerRoot)
   appendFileSync(file, `${JSON.stringify(capped)}\n`, 'utf8')

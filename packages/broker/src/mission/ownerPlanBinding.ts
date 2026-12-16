@@ -11,6 +11,7 @@ import {
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
+import { markFindingAdopted } from '../chat/managerParts/taskGovernance.js'
 import { readMissionLedger } from '../chat/storage/missionStore.js'
 import { BrokerRequestError } from '../shared/errors.js'
 
@@ -111,9 +112,11 @@ export async function bindPlanTaskToMission(options: {
     const meta = await readChatMeta(options.brokerRoot, options.planChatId)
     assertEligibleOwnerPlanMeta(meta, options.planChatId)
     await assertNoActiveManagedMission(options.brokerRoot, meta)
+    const adoptedFindingMeta = markFindingAdopted(meta.findingMeta, options.nowIso)
     await patchChatMeta(options.brokerRoot, options.planChatId, {
       managedMissionId: options.missionChatId,
       recyclePolicy: 'manual',
+      ...(adoptedFindingMeta !== undefined ? { findingMeta: adoptedFindingMeta } : {}),
       updatedAt: options.nowIso,
     })
   })

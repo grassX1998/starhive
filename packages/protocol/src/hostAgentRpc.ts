@@ -9,6 +9,7 @@ import {
   cronRunRecordSchema,
 } from './cron.js'
 import { engineNameSchema } from './engines.js'
+import { stagingDraftEditSchema } from './flow.js'
 import {
   hostAgentCompressionStatsSchema,
   hostAgentIdSchema,
@@ -223,15 +224,6 @@ export const hostAgentProposalsListResponseSchema = z
   })
   .strict()
 export type HostAgentProposalsListResponse = z.infer<typeof hostAgentProposalsListResponseSchema>
-
-export const stagingDraftEditSchema = z
-  .object({
-    id: nonEmptyStringSchema.max(64),
-    body: z.string().max(8000).optional(),
-    labels: z.array(nonEmptyStringSchema.max(64)).max(20).optional(),
-  })
-  .strict()
-export type StagingDraftEdit = z.infer<typeof stagingDraftEditSchema>
 
 export const hostAgentProposalApproveBodySchema = z
   .object({

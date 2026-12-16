@@ -513,6 +513,7 @@ export class HostTaskBridge {
         taskIntent: input.taskIntent,
         message: input.text,
         ...(input.delivery !== undefined ? { delivery: input.delivery } : {}),
+        humanConfirmed: false,
         clientProto: 3,
       })
       this.invalidateStateBoardCache()
