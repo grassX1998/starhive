@@ -2,6 +2,7 @@ import type { BotUiPageDefinition } from '@starhive/protocol'
 import { useMemo, type ReactNode } from 'react'
 
 import { Icon } from '../../../icons'
+import { sortBotUiPages } from '../pages/useBotUiPages'
 import styles from './BotDisplayShell.module.css'
 
 export type BotDisplayTabId = 'overview' | (string & {})
@@ -15,12 +16,14 @@ export interface BotDisplayShellProps {
   overviewAttentionCount?: number
   /** 固定 Tab 1 标签文案，默认「概览」。 */
   overviewLabel?: string
-  /** 动态自举页列表（供 PR 4 接入，默认空）。 */
+  /** 动态自举页列表（按 pinned + order 排序）。 */
   pages?: readonly BotUiPageDefinition[]
-  /** 自举页角标（可选，供 PR 4 badgeDataKey 透传）。 */
+  /** 自举页角标（由 badgeDataKey 提取透传）。 */
   pageBadges?: Readonly<Record<string, string | number>>
-  /** 动态自举页渲染插槽（供 PR 4 接入）。 */
-  renderCustomPage?: (page: BotUiPageDefinition) => ReactNode
+  /** LRU 保活中的自举页 ID 列表（最多 3 页，非激活态以 display:none 保活）。 */
+  mountedPageIds?: readonly string[]
+  /** 动态自举页渲染插槽。 */
+  renderCustomPage?: (page: BotUiPageDefinition, options?: { hidden: boolean }) => ReactNode
   /** 固定 Tab 1「概览」内容。 */
   overviewContent: ReactNode
   /** 当概览内容需要全高无内边距展示（例如原地任务钻取）时置为 true。 */
@@ -38,7 +41,9 @@ export interface BotDisplayShellProps {
   onRequestNewPage?: () => void
   /** 是否允许点击「+ 新建页面」（离线或只读时禁用）。 */
   canRequestNewPage?: boolean
-  /** 顶栏右侧可选工作区操作槽。 */
+  /** 宿主离线且正在展示内存态只读自举页时提示徽标。 */
+  offlineReadOnly?: boolean
+  /** 顶栏右侧可选工作区操作槽（含 `[⋮]` 页面操作菜单）。 */
   headerActions?: ReactNode
   /** 根节点 testId。 */
   testId?: string
@@ -49,7 +54,8 @@ export interface BotDisplayShellProps {
 /**
  * 双工作区（BotWorkspace / DeviceHostWorkspace）共享 Top-Tab 展示壳：
  * - 最左侧 [◧] 一键折叠/展开左侧对话区（1A Focus Mode），并在侧栏也隐藏时自动补位「展开侧栏」防困死；
- * - 固定 Tab 1「📊 概览」+ 动态自举页 Tab 渲染槽 + 末尾「+ 新建页面」引导按钮；
+ * - 固定 Tab 1「📊 概览」+ 动态自举页 Tab（pinned 置顶 + order 排序 + badgeDataKey 角标）+ 末尾「+ 新建页面」；
+ * - 支持 LRU 最多 3 页隐藏保活（切回概览或切换自举页时不丢失筛选与滚动状态）；
  * - 窄屏（< 960px）自动隐藏 [◧] 按钮，保留横向可滚动 Tab 条。
  */
 export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
@@ -60,6 +66,7 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
     overviewLabel = '概览',
     pages = [],
     pageBadges,
+    mountedPageIds,
     renderCustomPage,
     overviewContent,
     overviewFlush = false,
@@ -70,23 +77,48 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
     narrow = false,
     onRequestNewPage,
     canRequestNewPage = true,
+    offlineReadOnly = false,
     headerActions,
     testId = 'bot-display-shell',
     ariaLabel = '工作区展示页签',
   } = props
 
-  const sortedPages = useMemo(
-    () => [...pages].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)),
-    [pages],
-  )
+  const sortedPages = useMemo(() => sortBotUiPages(pages), [pages])
+
+  const pageById = useMemo(() => {
+    const map = new Map<string, BotUiPageDefinition>()
+    for (const p of sortedPages) map.set(p.id, p)
+    return map
+  }, [sortedPages])
 
   const activeCustomPage = useMemo(
-    () => (activeTabId === 'overview' ? undefined : sortedPages.find(p => p.id === activeTabId)),
-    [activeTabId, sortedPages],
+    () => (activeTabId === 'overview' ? undefined : pageById.get(activeTabId)),
+    [activeTabId, pageById],
   )
+
+  const pagesToRender = useMemo<BotUiPageDefinition[]>(() => {
+    if (renderCustomPage === undefined) return []
+    if (mountedPageIds !== undefined) {
+      const list: BotUiPageDefinition[] = []
+      const seen = new Set<string>()
+      for (const id of mountedPageIds) {
+        const page = pageById.get(id)
+        if (page !== undefined && !seen.has(id)) {
+          seen.add(id)
+          list.push(page)
+        }
+      }
+      if (activeCustomPage !== undefined && !seen.has(activeCustomPage.id)) {
+        list.push(activeCustomPage)
+      }
+      return list
+    }
+    return activeCustomPage !== undefined ? [activeCustomPage] : []
+  }, [activeCustomPage, mountedPageIds, pageById, renderCustomPage])
 
   const showExpandSidebar = !narrow && chatCollapsed && !sidebarVisible && onShowSidebar !== undefined
   const showChatToggle = !narrow
+  const isOverviewActive = activeCustomPage === undefined
 
   return (
     <main className={styles.shell} data-testid={testId}>
@@ -124,8 +156,8 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
           <button
             type="button"
             role="tab"
-            aria-selected={activeCustomPage === undefined}
-            className={`${styles.tabBtn} ${activeCustomPage === undefined ? styles.tabBtnOn : ''}`}
+            aria-selected={isOverviewActive}
+            className={`${styles.tabBtn} ${isOverviewActive ? styles.tabBtnOn : ''}`}
             data-testid="bot-display-tab-overview"
             onClick={() => onSelectTab('overview')}
           >
@@ -159,7 +191,9 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
                 <span className={styles.tabIcon} aria-hidden="true">{page.icon || '📄'}</span>
                 <span>{page.title}</span>
                 {badge !== undefined && badge !== '' && badge !== 0 ? (
-                  <span className={styles.tabBadge}>{badge}</span>
+                  <span className={styles.tabBadge} data-testid={`bot-display-tab-badge-${page.id}`}>
+                    {badge}
+                  </span>
                 ) : null}
               </button>
             )
@@ -179,22 +213,43 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
           ) : null}
         </div>
 
-        {headerActions !== undefined ? <div className={styles.headerActions}>{headerActions}</div> : null}
+        {offlineReadOnly || headerActions !== undefined ? (
+          <div className={styles.headerActions}>
+            {offlineReadOnly ? (
+              <span className={styles.offlineBadge} data-testid="bot-display-offline-readonly">
+                宿主离线 · 只读缓存
+              </span>
+            ) : null}
+            {headerActions}
+          </div>
+        ) : null}
       </div>
 
       <div className={styles.contentHost} data-testid="bot-display-content">
-        {activeCustomPage !== undefined && renderCustomPage !== undefined ? (
-          <div className={styles.contentFlush} data-testid={`bot-display-page-${activeCustomPage.id}`}>
-            {renderCustomPage(activeCustomPage)}
-          </div>
-        ) : (
-          <div
-            className={overviewFlush ? styles.contentFlush : styles.contentScroll}
-            data-testid="bot-display-overview-pane"
-          >
-            {overviewContent}
-          </div>
-        )}
+        <div
+          className={`${overviewFlush ? styles.contentFlush : styles.contentScroll}${!isOverviewActive ? ` ${styles.contentHidden}` : ''}`}
+          data-testid="bot-display-overview-pane"
+          aria-hidden={!isOverviewActive}
+        >
+          {overviewContent}
+        </div>
+
+        {renderCustomPage !== undefined
+          ? pagesToRender.map(page => {
+              const hidden = activeCustomPage?.id !== page.id
+              return (
+                <div
+                  key={page.id}
+                  className={`${styles.contentFlush}${hidden ? ` ${styles.contentHidden}` : ''}`}
+                  data-testid={`bot-display-page-${page.id}`}
+                  data-page-hidden={hidden ? 'true' : 'false'}
+                  aria-hidden={hidden}
+                >
+                  {renderCustomPage(page, { hidden })}
+                </div>
+              )
+            })
+          : null}
       </div>
     </main>
   )

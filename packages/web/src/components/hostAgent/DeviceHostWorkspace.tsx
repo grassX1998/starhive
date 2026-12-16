@@ -14,6 +14,7 @@ import { Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import type { BotDisplayTabId } from '../bot/display/BotDisplayShell'
+import { buildNewCustomPagePrompt } from '../bot/display/useBotDisplayPages'
 import { loadChatImagePreview } from '../chat/chatImages'
 import {
   HostAgentFilePreviewModal,
@@ -237,8 +238,8 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   )
 
   const handleRequestNewPage = useCallback(() => {
-    triggerAskHostAdvice('帮我为当前设备工作区自举一个新的自定义展示页面，用于展示：')
-  }, [triggerAskHostAdvice])
+    triggerAskHostAdvice(buildNewCustomPagePrompt(device.hostname))
+  }, [device.hostname, triggerAskHostAdvice])
 
   return (
     <section

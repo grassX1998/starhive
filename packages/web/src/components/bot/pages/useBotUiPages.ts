@@ -1,8 +1,10 @@
 import type {
   BotUiDeletePageResponse,
+  BotUiHistoryResponse,
   BotUiPageBundle,
   BotUiPageDefinition,
   BotUiReadDataResponse,
+  BotUiRollbackPayload,
   BotUiRollbackResponse,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -22,6 +24,7 @@ export interface BotUiPagesConnection {
 
 export interface UseBotUiPagesResult {
   pages: BotUiPageDefinition[]
+  pageBadges: Record<string, string | number>
   rev: string
   lastKnownGoodCommit: string | null
   loadingPages: boolean
@@ -33,13 +36,45 @@ export interface UseBotUiPagesResult {
   refreshPages: () => Promise<BotUiPageDefinition[]>
   activatePage: (pageId: string) => void
   loadBundle: (pageId: string, options?: { force?: boolean }) => Promise<BotUiPageBundle | null>
+  loadHistory: (limit?: number) => Promise<BotUiHistoryResponse | null>
+  rollback: (input: BotUiRollbackPayload) => Promise<BotUiRollbackResponse | null>
   rollbackToLastKnownGood: () => Promise<BotUiRollbackResponse | null>
   deletePage: (pageId: string) => Promise<BotUiDeletePageResponse | null>
   subscribeDataPush: (listener: BotPageDataPushListener) => () => void
 }
 
-function sortPages(pages: readonly BotUiPageDefinition[]): BotUiPageDefinition[] {
-  return [...pages].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id))
+/** 按 pinned 置顶 + order 升序 + id 字典序稳定排列自举页。 */
+export function sortBotUiPages(pages: readonly BotUiPageDefinition[]): BotUiPageDefinition[] {
+  return [...pages].sort(
+    (a, b) =>
+      Number(b.pinned === true) - Number(a.pinned === true) ||
+      a.order - b.order ||
+      a.id.localeCompare(b.id),
+  )
+}
+
+/** 从 L2a 数据响应中提取轻量 Tab 角标值。 */
+export function extractPageBadgeValue(data: BotUiReadDataResponse): string | number | undefined {
+  const { json, content } = data
+  if (typeof json === 'number' && Number.isFinite(json)) return json
+  if (typeof json === 'string') {
+    const trimmed = json.trim()
+    return trimmed.length > 0 ? trimmed.slice(0, 16) : undefined
+  }
+  if (Array.isArray(json)) return json.length
+  if (typeof json === 'object' && json !== null) {
+    const rec = json as Record<string, unknown>
+    for (const field of ['badge', 'count', 'total', 'value']) {
+      const val = rec[field]
+      if (typeof val === 'number' && Number.isFinite(val)) return val
+      if (typeof val === 'string' && val.trim().length > 0) return val.trim().slice(0, 16)
+    }
+  }
+  const trimmed = content.trim()
+  if (trimmed.length > 0 && trimmed.length <= 16 && !trimmed.includes('\n')) {
+    return trimmed
+  }
+  return undefined
 }
 
 /** 将 `pageId` 移至 LRU 队尾，超出上限时淘汰最早未活跃页面。 */
@@ -58,13 +93,17 @@ export function touchMountedLru(
 
 /**
  * 统一管理任意 `botId`（`starhive` / `scenario` / `host`）的自举页清单、Bundle 缓存、
- * LRU 最多 3 页保活以及 `ui_pages_changed` / `ui_data_changed` 实时事件响应。
+ * `badgeDataKey` 轻量徽标、LRU 最多 3 页保活以及 `ui_pages_changed` / `ui_data_changed` 实时事件响应。
+ *
+ * 当 `ready` 为 `false`（如宿主离线）时，保留同一 `botId` 下已加载页面与 Bundle 供只读展示，仅切换 `botId` 时重置。
  */
 export function useBotUiPages(
   connection: BotUiPagesConnection | null | undefined,
   botId: string | null | undefined,
+  ready = true,
 ): UseBotUiPagesResult {
   const [pages, setPages] = useState<BotUiPageDefinition[]>([])
+  const [pageBadges, setPageBadges] = useState<Record<string, string | number>>({})
   const [rev, setRev] = useState('')
   const [lastKnownGoodCommit, setLastKnownGoodCommit] = useState<string | null>(null)
   const [loadingPages, setLoadingPages] = useState(false)
@@ -90,12 +129,60 @@ export function useBotUiPages(
     }
   }, [])
 
+  const applyBadgeForKey = useCallback((key: string, data: BotUiReadDataResponse): void => {
+    const targetPages = pagesRef.current.filter(p => p.badgeDataKey === key)
+    if (targetPages.length === 0) return
+    const value = extractPageBadgeValue(data)
+    setPageBadges(prev => {
+      const next = { ...prev }
+      for (const page of targetPages) {
+        if (value === undefined) delete next[page.id]
+        else next[page.id] = value
+      }
+      return next
+    })
+  }, [])
+
+  const refreshBadges = useCallback(
+    async (pageList: readonly BotUiPageDefinition[], gen: number): Promise<void> => {
+      if (connection == null || !botId || !ready) return
+      const keys = new Set<string>()
+      for (const page of pageList) {
+        if (page.badgeDataKey !== undefined) keys.add(page.badgeDataKey)
+      }
+      if (keys.size === 0) {
+        if (gen === genRef.current) setPageBadges({})
+        return
+      }
+      const keyValues = new Map<string, string | number | undefined>()
+      await Promise.all(
+        Array.from(keys).map(async key => {
+          try {
+            const data = await connection.bot.ui.readData(botId, key)
+            keyValues.set(key, extractPageBadgeValue(data))
+          } catch {
+            keyValues.set(key, undefined)
+          }
+        }),
+      )
+      if (gen !== genRef.current) return
+      const next: Record<string, string | number> = {}
+      for (const page of pageList) {
+        if (page.badgeDataKey === undefined) continue
+        const val = keyValues.get(page.badgeDataKey)
+        if (val !== undefined) next[page.id] = val
+      }
+      setPageBadges(next)
+    },
+    [botId, connection, ready],
+  )
+
   const loadBundle = useCallback(
     async (pageId: string, options?: { force?: boolean }): Promise<BotUiPageBundle | null> => {
-      if (connection == null || !botId) return null
       if (!options?.force && bundlesRef.current[pageId] !== undefined) {
         return bundlesRef.current[pageId] ?? null
       }
+      if (connection == null || !botId || !ready) return null
       const gen = genRef.current
       setBundleLoading(prev => ({ ...prev, [pageId]: true }))
       setBundleErrors(prev => {
@@ -120,18 +207,18 @@ export function useBotUiPages(
         }
       }
     },
-    [botId, connection],
+    [botId, connection, ready],
   )
 
   const refreshPages = useCallback(async (): Promise<BotUiPageDefinition[]> => {
-    if (connection == null || !botId) return []
+    if (connection == null || !botId || !ready) return pagesRef.current
     const gen = genRef.current
     setLoadingPages(true)
     setPagesError(null)
     try {
       const res = await connection.bot.ui.listPages(botId)
       if (gen !== genRef.current) return []
-      const sorted = sortPages(res.pages)
+      const sorted = sortBotUiPages(res.pages)
       const validIds = new Set(sorted.map(p => p.id))
       setPages(sorted)
       setRev(res.rev)
@@ -144,6 +231,7 @@ export function useBotUiPages(
         }
         return next
       })
+      void refreshBadges(sorted, gen)
       return sorted
     } catch (err) {
       if (gen !== genRef.current) return []
@@ -154,29 +242,48 @@ export function useBotUiPages(
         setLoadingPages(false)
       }
     }
-  }, [botId, connection])
+  }, [botId, connection, ready, refreshBadges])
 
   const activatePage = useCallback(
     (pageId: string): void => {
-      setMountedPageIds(prev => touchMountedLru(prev, pageId, BOT_UI_MAX_MOUNTED_PAGES))
+      setMountedPageIds(prev => {
+        if (prev.length > 0 && prev[prev.length - 1] === pageId) return prev
+        return touchMountedLru(prev, pageId, BOT_UI_MAX_MOUNTED_PAGES)
+      })
       void loadBundle(pageId)
     },
     [loadBundle],
   )
 
-  const rollbackToLastKnownGood = useCallback(async (): Promise<BotUiRollbackResponse | null> => {
-    if (connection == null || !botId) return null
-    const res = await connection.bot.ui.rollback(botId, { toLastKnownGood: true })
-    const latestPages = await refreshPages()
-    const validIds = new Set(latestPages.map(p => p.id))
-    const toReload = mountedRef.current.filter(id => validIds.has(id))
-    await Promise.all(toReload.map(id => loadBundle(id, { force: true })))
-    return res
-  }, [botId, connection, loadBundle, refreshPages])
+  const loadHistory = useCallback(
+    async (limit = 20): Promise<BotUiHistoryResponse | null> => {
+      if (connection == null || !botId || !ready) return null
+      return connection.bot.ui.history(botId, limit)
+    },
+    [botId, connection, ready],
+  )
+
+  const rollback = useCallback(
+    async (input: BotUiRollbackPayload): Promise<BotUiRollbackResponse | null> => {
+      if (connection == null || !botId || !ready) return null
+      const res = await connection.bot.ui.rollback(botId, input)
+      const latestPages = await refreshPages()
+      const validIds = new Set(latestPages.map(p => p.id))
+      const toReload = mountedRef.current.filter(id => validIds.has(id))
+      await Promise.all(toReload.map(id => loadBundle(id, { force: true })))
+      return res
+    },
+    [botId, connection, loadBundle, ready, refreshPages],
+  )
+
+  const rollbackToLastKnownGood = useCallback(
+    (): Promise<BotUiRollbackResponse | null> => rollback({ toLastKnownGood: true }),
+    [rollback],
+  )
 
   const deletePage = useCallback(
     async (pageId: string): Promise<BotUiDeletePageResponse | null> => {
-      if (connection == null || !botId) return null
+      if (connection == null || !botId || !ready) return null
       const res = await connection.bot.ui.deletePage(botId, pageId)
       setMountedPageIds(prev => prev.filter(id => id !== pageId))
       setBundles(prev => {
@@ -185,15 +292,23 @@ export function useBotUiPages(
         delete next[pageId]
         return next
       })
+      setPageBadges(prev => {
+        if (!(pageId in prev)) return prev
+        const next = { ...prev }
+        delete next[pageId]
+        return next
+      })
       await refreshPages()
       return res
     },
-    [botId, connection, refreshPages],
+    [botId, connection, ready, refreshPages],
   )
 
+  // 仅在切换 botId 时清空内存态，宿主离线（ready=false）时保留已加载页面只读态。
   useEffect(() => {
     genRef.current += 1
     setPages([])
+    setPageBadges({})
     setRev('')
     setLastKnownGoodCommit(null)
     setPagesError(null)
@@ -201,8 +316,10 @@ export function useBotUiPages(
     setBundles({})
     setBundleLoading({})
     setBundleErrors({})
+  }, [botId])
 
-    if (connection == null || !botId) return
+  useEffect(() => {
+    if (connection == null || !botId || !ready) return
 
     void refreshPages()
 
@@ -229,10 +346,17 @@ export function useBotUiPages(
         const gen = genRef.current
         const mountedSet = new Set(mountedRef.current)
         const mountedPages = pagesRef.current.filter(p => mountedSet.has(p.id))
-        if (mountedPages.length === 0 && dataListenersRef.current.size === 0) return
+        const badgeKeys = new Set(
+          pagesRef.current.map(p => p.badgeDataKey).filter((k): k is string => k !== undefined),
+        )
+        if (mountedPages.length === 0 && dataListenersRef.current.size === 0 && badgeKeys.size === 0) {
+          return
+        }
 
         for (const key of event.event.keys) {
+          const isBadgeKey = badgeKeys.has(key)
           const interested =
+            isBadgeKey ||
             mountedPages.length === 0 ||
             mountedPages.some(
               p =>
@@ -245,6 +369,7 @@ export function useBotUiPages(
             .readData(botId, key)
             .then(data => {
               if (gen !== genRef.current) return
+              if (isBadgeKey) applyBadgeForKey(key, data)
               for (const listener of dataListenersRef.current) {
                 listener(key, data)
               }
@@ -255,10 +380,11 @@ export function useBotUiPages(
         }
       }
     })
-  }, [botId, connection, loadBundle, refreshPages])
+  }, [applyBadgeForKey, botId, connection, loadBundle, ready, refreshPages])
 
   return {
     pages,
+    pageBadges,
     rev,
     lastKnownGoodCommit,
     loadingPages,
@@ -270,6 +396,8 @@ export function useBotUiPages(
     refreshPages,
     activatePage,
     loadBundle,
+    loadHistory,
+    rollback,
     rollbackToLastKnownGood,
     deletePage,
     subscribeDataPush,

@@ -27,6 +27,8 @@ export {
 } from './pageCompiler'
 export {
   BOT_UI_MAX_MOUNTED_PAGES,
+  extractPageBadgeValue,
+  sortBotUiPages,
   touchMountedLru,
   useBotUiPages,
   type BotPageDataPushListener,
