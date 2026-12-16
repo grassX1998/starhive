@@ -96,6 +96,9 @@ export class HostRemoteCoordinator {
       ...(r?.getSelfSummary !== undefined ? { getSelfSummary: r.getSelfSummary } : {}),
       ...(r?.getSelfRole !== undefined ? { getSelfRole: r.getSelfRole } : {}),
       ...(r?.getPeerRole !== undefined ? { getPeerRole: r.getPeerRole } : {}),
+      ...(deps.taskOwnershipFilter?.botId !== undefined
+        ? { getCallerBotId: () => deps.taskOwnershipFilter?.botId }
+        : {}),
       listLocalManagedProjects: deps.listManagedProjects,
       getLocalDeviceBoard: () =>
         deps.taskBridge.buildStateBoard({ kind: 'device' }, undefined, { includeAllBots: true }),

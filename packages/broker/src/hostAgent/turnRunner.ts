@@ -297,7 +297,7 @@ export async function executeHostTurn(
       onTaskConfirmationTouched: (chatId, st) => touchedConfirmations.set(chatId, st),
       onTaskArchived: chatId => archivedChats.add(chatId),
       onTaskSent: chatId => wokenChats.add(chatId),
-      ...(delegationContext !== undefined ? { delegationContext } : {}),
+      ...(isRemoteDelegatedTurn === true && delegationContext !== undefined ? { delegationContext } : {}),
       onTaskCreated: task => { createdTasks.push(task) },
     })
     const deviceWorkspace = toolsBackend.getDeviceWorkspaceView?.()

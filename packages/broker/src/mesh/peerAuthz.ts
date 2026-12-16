@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import {
   BOT_LATERAL_ALLOWED_OPS,
+  DELEGATION_GRANT_READONLY_OPS,
   STARHIVE_BOT_ID,
   WORKSPACE_BOTS_REGISTRY_KEY,
   WORKSPACE_BOTS_TAGS_KEY,
@@ -9,12 +10,15 @@ import {
   botTagsRecordSchema,
   chatIdSchema,
   createBuiltinHostBot,
+  delegationTaskGrantSchema,
   isBotScopeEnforced,
+  isDelegationTaskGrantValid,
   isTargetAllowedForBot,
   parseHostBotDeviceId,
   type BotDefinition,
   type BotTagsRecord,
   type BrokerRequestFrame,
+  type DelegationTaskGrant,
 } from '@starhive/protocol'
 
 import { chatPaths } from '../chat/storage/paths.js'
@@ -146,26 +150,109 @@ function extractTargetChatId(body: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-/** 构造本地 chat 元数据归属解析器（供入站 mTLS PeerSession 解析 chatId 对应的真实 projectPath/cwd）。 */
-export function createLocalChatProjectPathResolver(
+function extractTargetChatIds(body: unknown): string[] | undefined {
+  if (body === null || typeof body !== 'object') return undefined
+  const raw = (body as { chatIds?: unknown }).chatIds
+  if (!Array.isArray(raw)) return undefined
+  const ids = raw
+    .filter((item): item is string => typeof item === 'string')
+    .map(item => item.trim())
+    .filter(item => item.length > 0)
+  return ids.length > 0 ? ids : undefined
+}
+
+export interface LocalChatAuthMeta {
+  projectPath?: string
+  archived?: boolean
+  closedAt?: string
+  delegationGrant?: DelegationTaskGrant
+}
+
+/** 构造本地 chat 鉴权元数据解析器（供入站 mTLS PeerSession 读取 projectPath/archived/closedAt/delegationGrant）。 */
+export function createLocalChatMetaResolver(
   brokerRoot: string,
-): (chatId: string) => string | undefined {
-  return (chatId: string): string | undefined => {
+): (chatId: string) => LocalChatAuthMeta | undefined {
+  return (chatId: string): LocalChatAuthMeta | undefined => {
     if (!chatIdSchema.safeParse(chatId).success) return undefined
     try {
       const raw = readFileSync(chatPaths(brokerRoot, chatId).metaPath, 'utf8')
-      const parsed = JSON.parse(raw) as { projectPath?: unknown; cwd?: unknown }
-      if (typeof parsed.projectPath === 'string' && parsed.projectPath.trim().length > 0) {
-        return parsed.projectPath.trim()
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      const projectPath =
+        typeof parsed.projectPath === 'string' && parsed.projectPath.trim().length > 0
+          ? parsed.projectPath.trim()
+          : typeof parsed.cwd === 'string' && parsed.cwd.trim().length > 0
+            ? parsed.cwd.trim()
+            : undefined
+      const archived = typeof parsed.archived === 'boolean' ? parsed.archived : undefined
+      const closedAt =
+        typeof parsed.closedAt === 'string' && parsed.closedAt.trim().length > 0
+          ? parsed.closedAt.trim()
+          : undefined
+      const grantRes =
+        parsed.delegationGrant !== undefined
+          ? delegationTaskGrantSchema.safeParse(parsed.delegationGrant)
+          : undefined
+      return {
+        ...(projectPath !== undefined ? { projectPath } : {}),
+        ...(archived !== undefined ? { archived } : {}),
+        ...(closedAt !== undefined ? { closedAt } : {}),
+        ...(grantRes?.success === true ? { delegationGrant: grantRes.data } : {}),
       }
-      if (typeof parsed.cwd === 'string' && parsed.cwd.trim().length > 0) {
-        return parsed.cwd.trim()
-      }
-      return undefined
     } catch {
       return undefined
     }
   }
+}
+
+/** 构造本地 chat 元数据归属解析器（供入站 mTLS PeerSession 解析 chatId 对应的真实 projectPath/cwd）。 */
+export function createLocalChatProjectPathResolver(
+  brokerRoot: string,
+): (chatId: string) => string | undefined {
+  const resolveMeta = createLocalChatMetaResolver(brokerRoot)
+  return (chatId: string): string | undefined => resolveMeta(chatId)?.projectPath
+}
+
+function hasValidDelegationTaskGrantForFrame(input: {
+  op: string
+  body: unknown
+  peerDeviceId: string
+  callerBotId: string
+  resolveChatMeta?: (chatId: string) => LocalChatAuthMeta | undefined
+  nowMs: number
+}): boolean {
+  const { op, body, peerDeviceId, callerBotId, resolveChatMeta, nowMs } = input
+  if (resolveChatMeta === undefined || !DELEGATION_GRANT_READONLY_OPS.has(op)) return false
+  if (op === 'hostAgent.remote.board') {
+    if (extractTargetProjectPath(body) !== undefined) return false
+    const chatIds = extractTargetChatIds(body)
+    if (chatIds === undefined) return false
+    return chatIds.some(chatId => {
+      const meta = resolveChatMeta(chatId)
+      if (meta === undefined) return false
+      return isDelegationTaskGrantValid({
+        ...(meta.delegationGrant !== undefined ? { grant: meta.delegationGrant } : {}),
+        ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
+        ...(meta.closedAt !== undefined ? { closedAt: meta.closedAt } : {}),
+        peerDeviceId,
+        callerBotId,
+        op,
+        nowMs,
+      })
+    })
+  }
+  const targetChatId = extractTargetChatId(body)
+  if (targetChatId === undefined) return false
+  const meta = resolveChatMeta(targetChatId)
+  if (meta === undefined) return false
+  return isDelegationTaskGrantValid({
+    ...(meta.delegationGrant !== undefined ? { grant: meta.delegationGrant } : {}),
+    ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
+    ...(meta.closedAt !== undefined ? { closedAt: meta.closedAt } : {}),
+    peerDeviceId,
+    callerBotId,
+    op,
+    nowMs,
+  })
 }
 
 /**
@@ -302,12 +389,21 @@ export function assertPeerRequestAuthorized(input: {
   selfDeviceId: string
   workspace: WorkspaceRuntime | null
   resolveChatProjectPath?: (chatId: string) => string | undefined
+  resolveChatMeta?: (chatId: string) => LocalChatAuthMeta | undefined
+  nowMs?: () => number
 }): BotDefinition | undefined {
-  const { frame, peerDeviceId, selfDeviceId, workspace, resolveChatProjectPath } = input
+  const { frame, peerDeviceId, selfDeviceId, workspace, resolveChatProjectPath, resolveChatMeta } =
+    input
   let authorizedBot: BotDefinition | undefined
 
   if (workspace !== null) {
     const callerTrusted = workspace.isTrustedRole(peerDeviceId)
+    const peerRole =
+      typeof workspace.getRoleOf === 'function'
+        ? workspace.getRoleOf(peerDeviceId)
+        : callerTrusted
+          ? 'trusted'
+          : 'untrusted'
     if (ADMIN_ONLY_OPS.has(frame.op) && !callerTrusted) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
@@ -316,6 +412,12 @@ export function assertPeerRequestAuthorized(input: {
     }
 
     const isRemote = peerDeviceId !== selfDeviceId
+    if (isRemote && (peerRole === 'revoked' || peerRole === 'unknown')) {
+      throw new BrokerRequestError(
+        'UNAUTHORIZED',
+        `设备 ${peerDeviceId} 已吊销或未授权，禁止调用 ${frame.op}`,
+      )
+    }
     if (isRemote && !callerTrusted) {
       const callerBotId = extractCallerBotId(frame.body)
       if (callerBotId === undefined) {
@@ -323,6 +425,19 @@ export function assertPeerRequestAuthorized(input: {
           'UNAUTHORIZED',
           `非管理角色设备 ${peerDeviceId} 禁止无 Bot 归属的裸横向调用 ${frame.op}`,
         )
+      }
+      if (
+        peerRole === 'untrusted' &&
+        hasValidDelegationTaskGrantForFrame({
+          op: frame.op,
+          body: frame.body,
+          peerDeviceId,
+          callerBotId,
+          ...(resolveChatMeta !== undefined ? { resolveChatMeta } : {}),
+          nowMs: input.nowMs?.() ?? Date.now(),
+        })
+      ) {
+        return undefined
       }
       const botDelegationAction = extractBotDelegationAction(frame.op, frame.body)
       const targetBotId =
@@ -335,7 +450,7 @@ export function assertPeerRequestAuthorized(input: {
       // 携带 chatId 的请求必须以本地 chat 元数据的真实归属为准，禁止信任请求体伪造的 projectPath。
       const targetProjectPath =
         targetChatId !== undefined
-          ? resolveChatProjectPath?.(targetChatId)
+          ? (resolveChatMeta?.(targetChatId)?.projectPath ?? resolveChatProjectPath?.(targetChatId))
           : extractTargetProjectPath(frame.body)
       const callerBot = readSignedBotRegistry(workspace)?.[callerBotId]
       const scopeEnforced = callerBot !== undefined && isBotScopeEnforced(callerBot)
