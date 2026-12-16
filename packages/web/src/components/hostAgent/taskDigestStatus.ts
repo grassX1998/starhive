@@ -88,7 +88,7 @@ export function isMissionRunning(
   )
 }
 
-export type HostTaskGroupKey = 'attention' | 'running' | 'review' | 'completed'
+export type HostTaskGroupKey = 'attention' | 'running' | 'review' | 'idle' | 'completed'
 
 export interface HostTaskGroup {
   key: HostTaskGroupKey
@@ -100,7 +100,22 @@ export const HOST_TASK_GROUP_LABELS: Record<HostTaskGroupKey, string> = {
   attention: '待处理 / 待确认',
   running: '运行中',
   review: '待拍板 / 调研完成',
+  idle: '进行中 / 空闲',
   completed: '已完成未归档',
+}
+
+/** 判定任务是否存在需人工介入的异常/兜底态（开放 PR CI 失败、PR 已关闭未合并、回收滞留 >24h）。 */
+export function hasTaskAttentionIssue(t: HostAgentTaskDigest): boolean {
+  return hasActivePrCiFailure(t) || isTaskPrClosedUnmerged(t) || isTaskRecycleStalled(t)
+}
+
+/** 判定任务是否处于明确待回收终态（已合并 / Mission 已完成 / ops / 已进入自动回收倒计时）。 */
+export function isTaskCompletedForArchive(
+  t: HostAgentTaskDigest,
+  status: HostTaskPrimaryStatus,
+): boolean {
+  if (isTaskMerged(t)) return true
+  return status === 'idle' && (t.taskIntent === 'ops' || t.autoRecycleAt !== undefined)
 }
 
 /** 判定任务是否处于已完成但待人工审阅/拍板的只读调研或方案阶段（不计入运行态焦虑）。 */
@@ -110,10 +125,11 @@ export function isAwaitingReviewTask(
 ): boolean {
   const status = taskPrimaryStatus(t, hasPendingConf)
   if (status !== 'idle') return false
+  if (hasTaskAttentionIssue(t) || t.autoRecycleAt !== undefined) return false
   return t.taskIntent === 'explore' || t.taskIntent === 'plan'
 }
 
-/** 将已排序任务按轻量视觉分区聚合（仅返回非空分组）。 */
+/** 将已排序任务按 5 个严格语义分区聚合（仅返回非空分组）。 */
 export function partitionHostTasks(
   tasks: readonly HostAgentTaskDigest[],
   hasPendingConfOf: (chatId: string) => boolean,
@@ -122,6 +138,7 @@ export function partitionHostTasks(
     attention: [],
     running: [],
     review: [],
+    idle: [],
     completed: [],
   }
   for (const t of tasks) {
@@ -131,13 +148,17 @@ export function partitionHostTasks(
       buckets.attention.push(t)
     } else if (status === 'running' || status === 'subrunning' || status === 'auto_merging') {
       buckets.running.push(t)
-    } else if (isAwaitingReviewTask(t, hasPendingConf)) {
+    } else if (hasTaskAttentionIssue(t)) {
+      buckets.attention.push(t)
+    } else if (isTaskCompletedForArchive(t, status)) {
+      buckets.completed.push(t)
+    } else if (status === 'idle' && (t.taskIntent === 'explore' || t.taskIntent === 'plan')) {
       buckets.review.push(t)
     } else {
-      buckets.completed.push(t)
+      buckets.idle.push(t)
     }
   }
-  const order: readonly HostTaskGroupKey[] = ['attention', 'running', 'review', 'completed']
+  const order: readonly HostTaskGroupKey[] = ['attention', 'running', 'review', 'idle', 'completed']
   return order
     .filter(key => buckets[key].length > 0)
     .map(key => ({ key, label: HOST_TASK_GROUP_LABELS[key], tasks: buckets[key] }))
@@ -196,16 +217,17 @@ export function isTaskDeliveryActive(t: HostAgentTaskDigest): boolean {
   return isTaskAutoMerging(t)
 }
 
+/** 判定任务是否关联尚未合入/关闭的开放 PR。 */
+export function hasOpenPr(t: HostAgentTaskDigest): boolean {
+  return t.prNumber !== undefined && (t.prState === undefined || t.prState === 'open')
+}
+
 /**
  * 判定任务是否存在有效的「开放 PR CI 失败」：
  * 无 PR、已合并或已关闭的 PR 一律返回 false，防止刚切分支时基线历史 CI 误报。
  */
 export function hasActivePrCiFailure(t: HostAgentTaskDigest): boolean {
-  return (
-    t.prNumber !== undefined &&
-    (t.prState === undefined || t.prState === 'open') &&
-    t.ciState === 'failed'
-  )
+  return hasOpenPr(t) && t.ciState === 'failed'
 }
 
 /** 提取次级远端 CI 标签（仅在存在开放 PR 且 CI 状态有效时展示）。 */
@@ -272,6 +294,7 @@ export function primaryBadgeLabel(
       case 'merged':
         return '已完成'
       default:
+        if (t.turnState === 'offline') return '离线'
         return t.missionProgress?.phase === 'planning' ? '规划中' : '空闲'
     }
   }
@@ -289,6 +312,8 @@ export function primaryBadgeLabel(
     case 'merged':
       return '已合并'
     case 'idle':
+      if (t.turnState === 'offline') return '离线'
+      if (hasOpenPr(t)) return t.prDraft === true ? 'PR 草稿' : 'PR 待合并'
       if (t.taskIntent === 'plan') return '方案待拍板'
       if (t.taskIntent === 'explore') return '调研完成'
       return '空闲'
@@ -309,9 +334,11 @@ export function secondaryConfirmationBadgeOf(
   return CONF_LABEL[conf.category]
 }
 
-/** 判定任务是否需要关注（阻塞待决策、挂有未消解待确认，或 Mission 处于暂停/失败阶段）。 */
+/** 判定任务是否需要关注（阻塞待决策、挂有未消解待确认、Mission 暂停/失败，或非运行态下存在开放 PR CI 失败/PR 已关闭未合并/回收滞留）。 */
 export function taskNeedsAttention(t: HostAgentTaskDigest, hasPendingConf: boolean): boolean {
-  return t.blockedKind !== undefined || hasPendingConf || isMissionPausedOrFailed(t)
+  if (t.blockedKind !== undefined || hasPendingConf || isMissionPausedOrFailed(t)) return true
+  if (isTaskRunning(t)) return false
+  return hasTaskAttentionIssue(t)
 }
 
 /** 判定任务是否处于活跃执行态（主 Turn / 后台子任务 / PR 自动合并 / 运行中的 Mission；阻塞态除外）。 */

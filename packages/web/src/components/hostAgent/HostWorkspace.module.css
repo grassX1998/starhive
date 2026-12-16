@@ -308,6 +308,11 @@
     opacity: 0.85;
   }
 
+  .taskGroupDotIdle {
+    background: var(--muted);
+    opacity: 0.75;
+  }
+
   .taskGroupDotCompleted {
     background: var(--ok);
   }
@@ -538,6 +543,10 @@
     border-color: color-mix(in srgb, var(--automerge) 35%, var(--line));
     background: color-mix(in srgb, var(--automerge) 10%, var(--card));
     color: var(--automerge);
+  }
+
+  .pillOffline {
+    opacity: 0.72;
   }
 
   .btn {

@@ -408,9 +408,9 @@ describe('HostWorkspaceRightPane', () => {
     // 2) 主 Turn idle + 后台子任务：展示「子任务运行中 (3)」
     expect(screen.getByTestId('host-control-task-primary-t-sub').textContent).toBe('子任务运行中 (3)')
 
-    // 3) PR 自动合并中：展示「自动合并中」，且 Draft PR 降为「空闲」
+    // 3) PR 自动合并中：展示「自动合并中」，且 Draft PR 展示「PR 草稿」
     expect(screen.getByTestId('host-control-task-primary-t-automerge').textContent).toBe('自动合并中')
-    expect(screen.getByTestId('host-control-task-primary-t-draft').textContent).toBe('空闲')
+    expect(screen.getByTestId('host-control-task-primary-t-draft').textContent).toBe('PR 草稿')
 
     // 4) 无 PR 历史 CI 失败：主徽章为「空闲」，绝不展示 CI 失败标签，且排在运行/子任务/自动合并之后
     expect(screen.getByTestId('host-control-task-primary-t-nopr-ci').textContent).toBe('空闲')

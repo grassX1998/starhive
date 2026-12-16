@@ -202,7 +202,11 @@ export function SidebarAttentionInbox({
             ? '待审批'
             : item.attentionKind === 'ci_failed'
               ? 'CI✕'
-              : '子任务待处理'
+              : item.attentionKind === 'pr_closed_unmerged'
+                ? 'PR已关闭'
+                : item.attentionKind === 'recycle_stalled'
+                  ? '滞留>24h'
+                  : '子任务待处理'
       const activate = (): void => {
         if (item.chat.lastSeq > 0) writeChatSeenSeq(item.chat.chatId, item.chat.lastSeq)
         if (onActivateProjectChat !== undefined) {
