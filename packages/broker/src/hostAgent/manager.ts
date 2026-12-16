@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import {
-  areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp,
+  areProjectPathsEqual, ChatSummaryChangeTracker, hostBotIdForDevice, isHostAgentRemoteOp,
   type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
@@ -19,6 +19,7 @@ import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { matchesAutoRecycleOwner, TaskAutoRecycler } from './taskAutoRecycle.js'
 import { cancelDeviceWorkspaceWarmup, deviceWorkspacePathFor, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'
+import { createHostEventAutonomyBridge, EventAutonomyBudgetTracker } from './eventAutonomy.js'
 import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
 import type { HostLlmFetch } from './llmClient.js'
@@ -101,6 +102,7 @@ export class HostAgentManager {
   private readonly retryCancels = new HostTurnRetryCancels()
   private readonly failedTurns: FailedHostTurnStore
   private readonly pendingSeqs = new HostPendingSeqs()
+  private readonly eventAutonomyBudget: EventAutonomyBudgetTracker
   private readonly chatSummaryTracker = new ChatSummaryChangeTracker()
   private readonly stateBroadcaster: CoalescedBroadcaster
   private abortGeneration = 0
@@ -110,6 +112,7 @@ export class HostAgentManager {
 
   constructor(private readonly options: HostAgentManagerOptions) {
     this.now = options.now ?? (() => new Date())
+    this.eventAutonomyBudget = new EventAutonomyBudgetTracker(() => this.now().getTime())
     this.logger = options.logger ?? silentLogger
     const sd = options.stateDir
     this.store = new HostAgentStore(options.brokerRoot, sd ? join(sd, 'agent') : undefined)
@@ -508,6 +511,16 @@ export class HostAgentManager {
         ...(o.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: o.onBotMemoryMutated } : {}), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
+      eventAutonomy: createHostEventAutonomyBridge({
+        brokerRoot: o.brokerRoot,
+        deviceWorkspacePath: deviceWorkspacePathFor(o.brokerRoot),
+        listManagedProjects: o.listManagedProjects,
+        selfBotId: o.botContext?.id ?? o.hostBotId ?? hostBotIdForDevice(this.remote.selfDeviceId),
+        getBotAutonomy: () => o.botContext?.getEventAutonomy?.() ?? o.botContext?.eventAutonomy ?? 'l0',
+        ...(o.getScm !== undefined ? { getScm: o.getScm } : {}),
+        remote: this.remote,
+        budgetTracker: this.eventAutonomyBudget,
+      }),
     }
   }
 

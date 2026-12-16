@@ -308,6 +308,8 @@ export const hostAgentToolCallInfoSchema = z
     inputJson: z.string().max(16_000),
     outputText: z.string().max(16_000).optional(),
     isError: z.boolean().optional(),
+    /** 标记该工具调用为后台唤醒轮（event Turn）L0 自动处理动作。 */
+    autoHandled: z.boolean().optional(),
   })
   .strict()
 
@@ -416,6 +418,7 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       callId: nonEmptyStringSchema.max(128),
       name: nonEmptyStringSchema.max(64),
       inputJson: z.string().max(16_000),
+      autoHandled: z.boolean().optional(),
     })
     .strict(),
   z
@@ -425,6 +428,7 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       name: nonEmptyStringSchema.max(64),
       outputText: z.string().max(16_000),
       isError: z.boolean().optional(),
+      autoHandled: z.boolean().optional(),
     })
     .strict(),
   z

@@ -41,6 +41,10 @@ export interface DelegationToolCardProps {
   liveTask?: HostAgentTaskDigest | null
   /** 可选：已确认该派发目标任务不在活跃列表（已归档/已回收）。 */
   taskArchived?: boolean
+  /** 标记该动作为后台唤醒轮（event Turn）L0 自动处理。 */
+  autoHandled?: boolean
+  /** 一键停止正在运行的后台自动处理任务。 */
+  onStopTask?: (target: DelegationTaskTarget) => Promise<void> | void
   v3?: boolean
 }
 
@@ -145,9 +149,12 @@ export function DelegationToolCard({
   onOpenProject,
   liveTask,
   taskArchived,
+  autoHandled = false,
+  onStopTask,
   v3 = false,
 }: DelegationToolCardProps): ReactNode {
   const [open, setOpen] = useState(item.status === 'failed')
+  const [stopping, setStopping] = useState(false)
   const isActive = item.status === 'running' || item.status === 'started'
   const [nowMs, setNowMs] = useState(() => Date.now())
 
@@ -200,6 +207,11 @@ export function DelegationToolCard({
   const canOpenTask = payload.targetChatId !== undefined && onOpenTask !== undefined
   const canOpenProject =
     !canOpenTask && payload.projectPath !== undefined && onOpenProject !== undefined
+  const canStopAutoTask =
+    autoHandled &&
+    payload.targetChatId !== undefined &&
+    onStopTask !== undefined &&
+    (liveTask?.turnState === 'running' || (liveTask === undefined && isActive))
 
   const hasSubbar =
     payload.projectName !== undefined ||
@@ -208,7 +220,8 @@ export function DelegationToolCard({
     payload.engine !== undefined ||
     deliveryLabel !== undefined ||
     canOpenTask ||
-    canOpenProject
+    canOpenProject ||
+    canStopAutoTask
 
   const childFooterText = (() => {
     const steps = childStats?.stepCount ?? 0
@@ -269,6 +282,11 @@ export function DelegationToolCard({
           <Icon name={categoryIcon(category)} className="cdeleg-badge-ico" />
           <span>{badge}</span>
         </span>
+        {autoHandled ? (
+          <span className="cdeleg-auto-badge" data-testid="auto-handled-badge">
+            后台已自动处理
+          </span>
+        ) : null}
         <span className="cdeleg-title" title={displayTitle}>
           {displayTitle}
         </span>
@@ -305,31 +323,58 @@ export function DelegationToolCard({
               <span className="cdeleg-chip">{deliveryLabel}</span>
             ) : null}
           </div>
-          {canOpenTask ? (
-            <button
-              type="button"
-              className="btn sm cdeleg-jump"
-              onClick={() =>
-                onOpenTask({
-                  chatId: payload.targetChatId!,
-                  ...(payload.projectPath !== undefined ? { projectPath: payload.projectPath } : {}),
-                  ...(payload.nodeId !== undefined ? { nodeId: payload.nodeId } : {}),
-                  ...(payload.linkId !== undefined ? { linkId: payload.linkId } : {}),
-                })
-              }
-            >
-              <span>{DELEGATION_UI.openTask}</span>
-              <Icon name="external" />
-            </button>
-          ) : canOpenProject ? (
-            <button
-              type="button"
-              className="btn sm cdeleg-jump"
-              onClick={() => onOpenProject(payload.projectPath!, payload.nodeId)}
-            >
-              <span>{DELEGATION_UI.openProject}</span>
-              <Icon name="external" />
-            </button>
+          {canStopAutoTask || canOpenTask || canOpenProject ? (
+            <div className="cdeleg-actions">
+              {canStopAutoTask ? (
+                <button
+                  type="button"
+                  className="btn sm danger cdeleg-stop"
+                  data-testid="auto-handled-stop-btn"
+                  disabled={stopping}
+                  onClick={() => {
+                    if (stopping) return
+                    setStopping(true)
+                    void Promise.resolve(
+                      onStopTask!({
+                        chatId: payload.targetChatId!,
+                        ...(payload.projectPath !== undefined ? { projectPath: payload.projectPath } : {}),
+                        ...(payload.nodeId !== undefined ? { nodeId: payload.nodeId } : {}),
+                        ...(payload.linkId !== undefined ? { linkId: payload.linkId } : {}),
+                      }),
+                    ).finally(() => setStopping(false))
+                  }}
+                >
+                  <Icon name="stop" />
+                  <span>{stopping ? '停止中…' : '一键停止'}</span>
+                </button>
+              ) : null}
+              {canOpenTask ? (
+                <button
+                  type="button"
+                  className="btn sm cdeleg-jump"
+                  onClick={() =>
+                    onOpenTask({
+                      chatId: payload.targetChatId!,
+                      ...(payload.projectPath !== undefined ? { projectPath: payload.projectPath } : {}),
+                      ...(payload.nodeId !== undefined ? { nodeId: payload.nodeId } : {}),
+                      ...(payload.linkId !== undefined ? { linkId: payload.linkId } : {}),
+                    })
+                  }
+                >
+                  <span>{DELEGATION_UI.openTask}</span>
+                  <Icon name="external" />
+                </button>
+              ) : canOpenProject ? (
+                <button
+                  type="button"
+                  className="btn sm cdeleg-jump"
+                  onClick={() => onOpenProject(payload.projectPath!, payload.nodeId)}
+                >
+                  <span>{DELEGATION_UI.openProject}</span>
+                  <Icon name="external" />
+                </button>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : null}

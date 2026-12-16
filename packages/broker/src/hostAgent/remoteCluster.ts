@@ -142,6 +142,7 @@ export class HostRemoteCluster {
   get selfDeviceId(): string { return this.deps.selfDeviceId }
   get selfHostname(): string { return this.deps.getSelfHostname() }
   get selfRole(): PeerEffectiveRole { return this.deps.getSelfRole?.() ?? 'root' }
+  getPeerRole(deviceId: string): PeerEffectiveRole { return this.deps.getPeerRole?.(deviceId) ?? 'unknown' }
   canDispatchRemoteWrite(): boolean { return isTrustedRole(this.selfRole) }
   private canProbePeerOverview(): boolean { return isTrustedRole(this.selfRole) }
 

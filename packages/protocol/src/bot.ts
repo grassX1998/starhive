@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { filePathSchema, nonEmptyStringSchema } from './common.js'
+import { eventTurnAutonomyModeSchema, filePathSchema, nonEmptyStringSchema } from './common.js'
 import {
   botMemoryBundleV2Schema,
   botMemorySnapshotSchema,
@@ -97,6 +97,8 @@ export const botAttentionPolicySchema = z
     quietHours: botQuietHoursSchema.optional(),
     notifyMinSeverity: z.enum(BOT_NOTIFY_SEVERITIES).default('high'),
     autoHandleRoutine: z.boolean().default(true),
+    /** 后台唤醒轮（event Turn）L0 只读自主处理开关：缺省即 l0，设为 off 时禁用。 */
+    eventAutonomy: eventTurnAutonomyModeSchema.optional(),
   })
   .strict()
 export type BotAttentionPolicy = z.infer<typeof botAttentionPolicySchema>

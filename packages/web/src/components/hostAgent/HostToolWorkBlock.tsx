@@ -13,6 +13,7 @@ export interface NormalizedHostTool {
   outputText?: string
   status: 'running' | 'succeeded' | 'failed'
   durationMs?: number
+  autoHandled?: boolean
 }
 
 interface ToolPresentation {
@@ -252,6 +253,7 @@ export function fromRecordedTools(
     inputJson: tc.inputJson,
     ...(tc.outputText !== undefined ? { outputText: tc.outputText } : {}),
     status: tc.isError ? 'failed' : 'succeeded',
+    ...(tc.autoHandled === true ? { autoHandled: true } : {}),
   }))
 }
 
@@ -263,6 +265,7 @@ export function fromLiveTools(live: readonly ActiveToolStatus[]): NormalizedHost
     ...(t.outputText !== undefined ? { outputText: t.outputText } : {}),
     status: !t.done ? 'running' : t.isError ? 'failed' : 'succeeded',
     ...(t.durationMs !== undefined ? { durationMs: t.durationMs } : {}),
+    ...(t.autoHandled === true ? { autoHandled: true } : {}),
   }))
 }
 

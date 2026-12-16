@@ -156,6 +156,8 @@ export interface ChatMeta {
   taintSources?: string[]
   /** 外部公开写回草稿列表（需人工经 task.executeStagingDrafts 确认外发）。 */
   stagingDrafts?: FlowStagingDraft[]
+  /** 后台 event Turn L0 自动派发/追加事件链深度（上限 1 层，防无限乒乓）。 */
+  autoEventChainDepth?: number
 }
 
 export interface LoggedChatEvent {

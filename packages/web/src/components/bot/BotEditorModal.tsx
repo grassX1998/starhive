@@ -1,10 +1,12 @@
 import {
+  DEFAULT_BOT_ATTENTION_POLICY,
   isTargetInBotScope,
   type BotDefinition,
   type BotScope,
   type BotTagsRecord,
   type BotUpsertInput,
   type DeviceSummary,
+  type EventTurnAutonomyMode,
   type Project,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
@@ -55,6 +57,9 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
     (editing?.scope.projects ?? []).map(p => projectRefKey(p.deviceId, p.projectPath)),
   )
   const [tagsInput, setTagsInput] = useState(() => (editing?.scope.tags ?? []).join(', '))
+  const [eventAutonomy, setEventAutonomy] = useState<EventTurnAutonomyMode>(
+    editing?.attentionPolicy.eventAutonomy ?? 'l0',
+  )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -134,6 +139,10 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
         personaPrompt: personaPrompt.trim(),
         hostDeviceId,
         scope: draftScope,
+        attentionPolicy: {
+          ...(editing?.attentionPolicy ?? DEFAULT_BOT_ATTENTION_POLICY),
+          eventAutonomy,
+        },
       })
       onClose()
     } catch (err) {
@@ -319,6 +328,19 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
             领地重叠提示：所选范围与 {overlappingBots.map(n => `「${n}」`).join('、')} 重叠。允许重叠共存：代码仓库任务会自动隔离分支并行，普通目录任务会自动排队防冲突。
           </div>
         ) : null}
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
+          <span>后台事件自动核查（L0 只读）</span>
+          <select
+            value={eventAutonomy}
+            onChange={e => setEventAutonomy(e.target.value === 'off' ? 'off' : 'l0')}
+            style={{ padding: '6px 8px' }}
+            data-testid="bot-editor-event-autonomy"
+          >
+            <option value="l0">开启（仅 L0 只读核查与追问，默认）</option>
+            <option value="off">关闭（全部事件降级为待拍板）</option>
+          </select>
+        </label>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span>场景专属指令（可选）</span>

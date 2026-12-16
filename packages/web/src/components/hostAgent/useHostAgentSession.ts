@@ -309,6 +309,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
               inputJson: payload.inputJson,
               done: false,
               startedAt: Date.now(),
+              ...(payload.autoHandled === true ? { autoHandled: true } : {}),
             },
           ])
           setRetryStatus(null)
@@ -325,6 +326,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
                       ? { durationMs: Math.max(0, Date.now() - t.startedAt) }
                       : {}),
                     ...(payload.isError ? { isError: true } : {}),
+                    ...(payload.autoHandled === true ? { autoHandled: true } : {}),
                   }
                 : t,
             ),

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   emptyObjectSchema,
+  eventTurnAutonomyModeSchema,
   filePathSchema,
   nonEmptyStringSchema,
   opaqueIdSchema,
@@ -320,6 +321,8 @@ export const projectScmConfigSchema = z
     defaultTaskMode: taskWorkspaceModeSchema.optional(),
     ciMonitorEnabled: z.boolean(),
     deliveryDefaults: projectDeliveryDefaultsSchema.optional(),
+    /** 项目级后台唤醒轮（event Turn）L0 只读自主处理开关：缺省即 l0，高危项目可设为 off。 */
+    eventAutonomy: eventTurnAutonomyModeSchema.optional(),
   })
   .strict()
 

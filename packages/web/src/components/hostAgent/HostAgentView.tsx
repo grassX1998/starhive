@@ -470,6 +470,18 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
               onOpenFile={(path, line) => preview.openFile(path, line)}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+              {...(props.connection !== null
+                ? {
+                    onStopTask: async (chatId: string, targetDeviceId?: string) => {
+                      try {
+                        await props.connection!.interruptChat(targetDeviceId ?? props.deviceId, chatId)
+                        props.onToast('已发送停止指令')
+                      } catch (err) {
+                        props.onToast(err instanceof Error ? err.message : '停止任务失败')
+                      }
+                    },
+                  }
+                : {})}
               {...(props.onOpenProject !== undefined ? { onOpenProject: props.onOpenProject } : {})}
               {...(activeTaskIds !== undefined ? { activeTaskIds } : {})}
               {...(state.board !== null ? { activeTasks: state.board.activeTasks } : {})}

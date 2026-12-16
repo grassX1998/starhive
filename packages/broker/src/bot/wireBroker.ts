@@ -109,6 +109,10 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
           hostDeviceId: bot.hostDeviceId,
           scope: bot.scope,
           getBotTags: () => registry.readTagsRecord(),
+          getEventAutonomy: () =>
+            registry.getBot(bot.id)?.attentionPolicy.eventAutonomy ??
+            bot.attentionPolicy.eventAutonomy ??
+            'l0',
         },
         onBotMemoryMutated: async mutatedBotId => {
           if (!registry.canWrite()) return

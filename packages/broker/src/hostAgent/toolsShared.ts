@@ -5,6 +5,7 @@ import type {
   CronJob,
   CronRunRecord,
   EngineName,
+  EventTurnAutonomyMode,
   HostAgentDeviceOverview,
   HostAgentScope,
   HostAgentStateBoard,
@@ -123,8 +124,34 @@ export interface HostBotCollaborationBridge {
   ): Promise<BotDelegationResult>
 }
 
+export interface HostEventAutonomyBridge {
+  getBotAutonomy(): EventTurnAutonomyMode
+  getProjectAutonomy(projectPath: string, deviceId?: string): Promise<EventTurnAutonomyMode>
+  resolveTargetNode(deviceId?: string): {
+    isLocal: boolean
+    role: import('./types.js').PeerEffectiveRole
+    deviceId?: string
+  }
+  inspectTaskForEventSend(
+    chatId: string,
+    scope: HostAgentScope,
+    deviceId?: string,
+  ): Promise<{
+    exists: boolean
+    isOwnedBySelfBot: boolean
+    projectPath?: string
+    taskIntent?: TaskIntent
+    workspaceMode?: string
+    readonly?: boolean
+    isTainted?: boolean
+  }>
+  getHourlyUsedCount(): number
+  recordAutoAction(): void
+}
+
 export interface HostToolsBackend {
   listManagedProjects(): string[]
+  eventAutonomy?: HostEventAutonomyBridge
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
@@ -151,6 +178,7 @@ export interface HostToolsBackend {
     baseRef?: string
     workspaceMode?: TaskCreateWorkspaceMode
     allowSharedInplace?: boolean
+    readonly?: boolean
     autoMergeLocal?: boolean
     autoMergeLocalStrategy?: TaskLocalMergeStrategy
     deliveryOverride?: TaskDeliveryOverride
@@ -158,6 +186,7 @@ export interface HostToolsBackend {
     recyclePolicy?: TaskRecyclePolicy
     notifyOn?: TaskNotifyPolicy
     idempotencyKey?: string
+    autoEventChainDepth?: number
   }): Promise<{
     deviceId?: string
     deviceHostname?: string
@@ -183,6 +212,7 @@ export interface HostToolsBackend {
     notifyOn?: TaskNotifyPolicy
     authorizeMissionStart?: boolean
     origin?: 'user' | 'event'
+    autoEventChainDepth?: number
   }): Promise<{ ok: boolean }>
   promoteTaskWorkspace?(input: {
     deviceId?: string

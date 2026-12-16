@@ -83,6 +83,10 @@ export interface RunHostAgentLoopOptions {
   currentSeq?: number
   triggerChainId?: string
   triggerDepth?: number
+  /** 后台事件链 L0 自动派发深度（≥1 时禁止继续自动派发）。 */
+  autoChainDepth?: number
+  /** 当前轮次携带的外部不可信/CI 失败污点来源（透传至工具执行层）。 */
+  taintSources?: readonly string[]
   /** 单轮多步循环的硬水位预算保护（默认按 route.contextWindow 动态计算）。 */
   hardBudgetTokens?: number
   proxyEnv?: Readonly<Record<string, string | undefined>>
@@ -105,7 +109,8 @@ function isToolAllowed(
 ): boolean {
   if (disallowMutationTools && def.resultKind === 'mutation') return false
   if (origin === 'user') return true
-  return def.resultKind !== 'mutation' && def.allowInEventTurn
+  if (def.resultKind === 'mutation') return def.allowInEventTurn === 'l0_guarded'
+  return def.allowInEventTurn
 }
 
 /**
@@ -447,6 +452,7 @@ export async function runHostAgentLoop(
       const def = toolMap.get(call.name)
       let outputText: string
       let isError = false
+      let autoHandled = false
 
       if (repeatCheck.intercepted) {
         anyIntercepted = true
@@ -474,9 +480,14 @@ export async function runHostAgentLoop(
             ...(options.currentSeq !== undefined ? { currentSeq: options.currentSeq } : {}),
             ...(options.triggerChainId !== undefined ? { triggerChainId: options.triggerChainId } : {}),
             ...(options.triggerDepth !== undefined ? { triggerDepth: options.triggerDepth } : {}),
+            ...(options.autoChainDepth !== undefined ? { autoChainDepth: options.autoChainDepth } : {}),
+            ...(options.taintSources !== undefined && options.taintSources.length > 0
+              ? { taintSources: options.taintSources }
+              : {}),
           })
           outputText = truncateToolOutput(execRes.text)
           isError = execRes.isError === true
+          autoHandled = execRes.autoHandled === true
         } catch (error) {
           outputText = truncateToolOutput(
             `工具执行异常：${error instanceof Error ? error.message : String(error)}`,
@@ -486,13 +497,14 @@ export async function runHostAgentLoop(
       }
 
       if (!isError) allErrored = false
-      options.hooks?.onToolEnd?.(call.callId, call.name, outputText, isError)
+      options.hooks?.onToolEnd?.(call.callId, call.name, outputText, isError, autoHandled || undefined)
       recordedCalls.push({
         callId: call.callId,
         name: call.name,
         inputJson: safeInputJson,
         outputText: outputText.slice(0, MAX_TOOL_INPUT_HOOK_CHARS),
         ...(isError ? { isError: true } : {}),
+        ...(autoHandled ? { autoHandled: true } : {}),
       })
       emitSnapshot()
       resultBlocks.push({
