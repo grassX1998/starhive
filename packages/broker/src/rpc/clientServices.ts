@@ -480,34 +480,23 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             return clusterTransportRef.callNode(targetNodeId, op, body)
           },
           subtaskRuntimeFor: (chatId, meta) => {
-            if (meta.cronScout === true) {
-              return { env: { STARHIVE_CRON_SCOUT: '1' } }
+            if (meta.cronScout === true) return { env: { STARHIVE_CRON_SCOUT: '1' } }
+            const taskMetaEnv: Record<string, string> = meta.kind === 'task'
+              ? {
+                  STARHIVE_TASK_INTENT: meta.taskIntent ?? 'execute',
+                  ...(meta.taskKind !== undefined ? { STARHIVE_TASK_KIND: meta.taskKind } : {}),
+                  ...(meta.missionId !== undefined ? { STARHIVE_MISSION_ID: meta.missionId } : {}),
+                }
+              : {}
+            if (meta.parentTask !== undefined) {
+              return { env: { ...taskMetaEnv, STARHIVE_SUBTASK_PARENT: `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}` } }
             }
             if (subtaskIpcRef === null) return null
-            const token = subtaskIpcRef.issueToken(chatId)
-            const env: Record<string, string> = {
-              STARHIVE_TASK_IPC: subtaskIpcRef.socketPath,
-              STARHIVE_TASK_TOKEN: token,
-            }
-            if (meta.parentTask !== undefined) env.STARHIVE_SUBTASK_PARENT = `${meta.parentTask.parent.projectPath}:${meta.parentTask.parent.chatId}`
-            if (meta.kind === 'task') {
-              env.STARHIVE_TASK_INTENT = meta.taskIntent ?? 'execute'
-              if (meta.taskKind !== undefined) env.STARHIVE_TASK_KIND = meta.taskKind
-              if (meta.missionId !== undefined) env.STARHIVE_MISSION_ID = meta.missionId
-            }
-            return {
-              env,
-              ...(mcpEntryPath.length > 0
-                ? {
-                    acpMcpServer: {
-                      name: 'starhive-tasks',
-                      command: mcpNodePath,
-                      args: [mcpEntryPath, 'task-mcp'],
-                      env: Object.entries(env).map(([name, value]) => ({ name, value })),
-                    },
-                  }
-                : {}),
-            }
+            const env: Record<string, string> = { STARHIVE_TASK_IPC: subtaskIpcRef.socketPath, STARHIVE_TASK_TOKEN: subtaskIpcRef.issueToken(chatId), ...taskMetaEnv }
+            const acpMcpServer = mcpEntryPath.length > 0
+              ? { name: 'starhive-tasks', command: mcpNodePath, args: [mcpEntryPath, 'task-mcp'], env: Object.entries(env).map(([name, value]) => ({ name, value })) }
+              : undefined
+            return { env, ...(acpMcpServer !== undefined ? { acpMcpServer } : {}) }
           },
           runtimeProvider,
           launcher:

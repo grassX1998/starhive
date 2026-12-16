@@ -50,7 +50,7 @@ import { scanLocalConfigs } from './scan.js'
  * - secrets 只在内存持有，不落盘、不写日志、不进渲染文件（文件里只有变量名）。
  * - `resolve(engine)` 给 host 提供 binPath / 隔离配置目录 / 运行环境；缺引擎、缺配置、
  *   缺模型密钥分别返回对应的 unavailable。
- * - `agentConfig.scan` 只读扫描；大正文与附件经 scan blob 分块供 gateway 拉取。
+ * - `agentConfig.scan` 只读扫描；大正文与附件经 scan blob 分块供对端拉取。
  */
 
 export class AgentConfigError extends Error {
@@ -68,7 +68,7 @@ export interface AgentConfigManagerOptions {
   home?: string
   /** 引擎安装状态（同一安装器实例）。 */
   engines: Pick<EngineManager, 'statusOf' | 'installed'> & Partial<Pick<EngineManager, 'retain'>>
-  /** broker → gateway 的 `agentConfig.blobGet` 实现（由 client 注入）。 */
+  /** 对端或本地 blob store 的 `agentConfig.blobGet` 实现（由上层注入）。 */
   requestBlob: BlobGetter
   /** 系统引擎（agy）探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
   system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
