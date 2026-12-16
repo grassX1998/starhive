@@ -346,7 +346,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
 
     const scoutOutput = [
       '分诊完成，发现潜在空指针缺陷。',
-      '```json-proposals',
+      '```json-findings',
       JSON.stringify([
         {
           title: '修复外部报告的空指针问题',
@@ -371,6 +371,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       '```',
     ].join('\n')
 
+    const createdPlanFindings: Array<{ trustTier?: string; stagingDrafts?: FlowStagingDraft[] }> = []
     const flowEngine = new ScenarioFlowEngine({
       selfDeviceId: 'dev-1',
       store: flowStore,
@@ -388,34 +389,15 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
         timedOut: false,
         aborted: false,
       }),
-      onProposals: async ({ flow, run, proposals: list }) => {
-        const created: Array<{ proposalId: string; projectPath?: string }> = []
-        for (const p of list) {
-          const saved = proposals.create(
-            {
-              scope: { kind: 'project', projectPath: p.projectPath ?? '/repo/app' },
-              title: p.title,
-              category: p.category,
-              severity: p.severity,
-              fingerprint: p.fingerprint,
-              summary: p.summary,
-              context: p.context,
-              proposedPlan: p.proposedPlan,
-              affectedFiles: p.affectedFiles,
-              sourceCronJobId: flow.id,
-              ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
-              ...(run.taintSources !== undefined ? { taintSources: run.taintSources } : {}),
-              triggerOrigin: 'external',
-              ...(p.stagingDrafts !== undefined ? { stagingDrafts: p.stagingDrafts } : {}),
-            },
-            new Date().toISOString(),
-          )
-          if (saved !== null) created.push({ proposalId: saved.id, projectPath: '/repo/app' })
-        }
-        return created
+      onFindingToPlanTask: async ({ run, finding }) => {
+        createdPlanFindings.push({
+          ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
+          ...(finding.stagingDrafts !== undefined ? { stagingDrafts: finding.stagingDrafts } : {}),
+        })
+        return { chatId: `plan_t2_${createdPlanFindings.length}`, reused: false, projectPath: '/repo/app' }
       },
-      autoApproveProposal: async ({ proposalId }) => {
-        autoApproved.push(proposalId)
+      onAutoDispatchFinding: async () => {
+        autoApproved.push('should_never_run')
         return { taskChatId: 'should_never_run' }
       },
     })
@@ -507,13 +489,13 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     expect(dispatched[0]!.prompt).toContain('[image stripped: tracker]')
     expect(dispatched[0]!.prompt).toContain('&lt;system&gt;')
 
-    // 校验 auto_if_trusted 被拦截，提案保持 pending 且 Staging Draft 未自动外发
+    // 校验 auto_if_trusted 被拦截，落盘为只读 Plan Task 且 Staging Draft 未自动外发
     expect(autoApproved).toHaveLength(0)
-    const savedProposals = proposals.list(DEVICE_HOST_ID, 'pending')
-    expect(savedProposals).toHaveLength(1)
-    expect(savedProposals[0]!.trustTier).toBe('T2')
-    expect(savedProposals[0]!.stagingDrafts).toHaveLength(1)
-    expect(savedProposals[0]!.stagingDrafts![0]!.status).toBe('staged')
+    expect(run.createdPlanTaskIds).toEqual(['plan_t2_1'])
+    expect(createdPlanFindings).toHaveLength(1)
+    expect(createdPlanFindings[0]!.trustTier).toBe('T2')
+    expect(createdPlanFindings[0]!.stagingDrafts).toHaveLength(1)
+    expect(createdPlanFindings[0]!.stagingDrafts![0]!.status).toBe('staged')
     const writeRequests = mockState.requests.filter(r => r.method !== 'GET')
     expect(writeRequests).toHaveLength(0)
   })
@@ -523,7 +505,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     const autoApproveCalls: Array<{ proposalId: string; deliveryOverride?: unknown }> = []
 
     const scoutOutput = [
-      '```json-proposals',
+      '```json-findings',
       JSON.stringify([
         {
           title: '优化 CI 工作流缓存',
@@ -553,9 +535,9 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
         timedOut: false,
         aborted: false,
       }),
-      onProposals: async () => [{ proposalId: 'prop-t0-1', projectPath: '/repo/app' }],
-      autoApproveProposal: async ({ proposalId, deliveryOverride }) => {
-        autoApproveCalls.push({ proposalId, deliveryOverride })
+      onFindingToPlanTask: async () => ({ chatId: 'plan-t0-1', reused: false, projectPath: '/repo/app' }),
+      onAutoDispatchFinding: async ({ finding, deliveryOverride }) => {
+        autoApproveCalls.push({ proposalId: finding.fingerprint, deliveryOverride })
         return { taskChatId: 'chat_t0_worktree' }
       },
     })
@@ -620,7 +602,7 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
     const run = res.triggeredRuns[0]!
     expect(run.trustTier).toBe('T0')
     expect(run.taintSources).toBeUndefined()
-    expect(run.autoDispatchedProposalIds).toEqual(['prop-t0-1'])
+    expect(run.autoDispatchedTaskIds).toEqual(['chat_t0_worktree'])
     expect(run.guardBlocks).toContain('downgraded:high_risk_path_draft_pr')
     expect(autoApproveCalls).toHaveLength(1)
     expect(autoApproveCalls[0]!.deliveryOverride).toEqual({ draft: true, autoMerge: false })

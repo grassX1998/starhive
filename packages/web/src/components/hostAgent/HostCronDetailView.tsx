@@ -207,8 +207,8 @@ export function HostCronDetailView(props: HostCronDetailViewProps): ReactNode {
             <span className={styles.pill}>
               {job.action.mode === 'task'
                 ? '直接执行'
-                : job.action.mode === 'proposal'
-                  ? '提案先行'
+                : job.action.mode === 'plan'
+                  ? '方案先行'
                   : '仅汇报'}
             </span>
           </div>

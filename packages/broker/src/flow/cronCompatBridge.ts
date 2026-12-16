@@ -70,7 +70,7 @@ export function flowToLegacyCronJob(flow: ScenarioFlow): CronJob | null {
       ? 'report_only'
       : firstDispatch?.kind === 'dispatch_task' && firstDispatch.mode === 'worktree_task'
         ? 'task'
-        : 'proposal'
+        : 'plan'
 
   const updatedIso = new Date(flow.updatedAt).toISOString()
   const mappedStatus = mapFlowStatusToCronStatus(flow.lastStatus)
@@ -144,7 +144,7 @@ export function flowRunToLegacyCronRun(
     ...(run.finishedAt !== undefined ? { finishedAt: run.finishedAt } : {}),
     ...(run.durationMs !== undefined ? { durationMs: run.durationMs } : {}),
     ...(run.preflightReason !== undefined ? { gateReason: run.preflightReason } : {}),
-    ...(run.proposalIds !== undefined ? { proposalIds: run.proposalIds } : {}),
+    ...(run.createdPlanTaskIds !== undefined ? { createdPlanTaskIds: run.createdPlanTaskIds } : {}),
     ...(run.summary !== undefined ? { summary: run.summary } : {}),
     ...(run.error !== undefined ? { error: run.error } : {}),
   }

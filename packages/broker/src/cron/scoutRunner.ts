@@ -8,41 +8,54 @@ import {
   type ChatMode,
   type CronJob,
   type EngineName,
-  type ProposalSeverity,
 } from '@starhive/protocol'
 
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import {
+  buildFindingOutputProtocol,
+  extractFindingsFromText,
+  extractFindingsWithStatus,
+  filterActionableTelemetryFindings,
+  hasFindingOutputProtocol,
+  selectTopRoiFindings,
+  type FindingExtractionResult,
+  type FindingExtractionStatus,
+  type ParsedScoutFinding,
+} from '../flow/findingProtocol.js'
 import type { GitManager } from '../git/runner.js'
-import type { CreateProposalInput, DismissedFingerprintRecord } from '../hostAgent/proposalStore.js'
 import type { Logger } from '../log.js'
 import { fenceUntrustedContent } from '../shared/untrustedFence.js'
-import { normalizeThreePartFingerprint } from '../telemetry/clusterGate.js'
+import type { DismissedFindingRecord } from '../telemetry/findingDedupeStore.js'
 import type { GateCheckResult } from './gateRunner.js'
-import {
-  buildProposalOutputProtocol,
-  extractProposalsFromText,
-  extractProposalsWithStatus,
-  hasProposalOutputProtocol,
-  type ParsedScoutProposal,
-  type ProposalExtractionResult,
-  type ProposalExtractionStatus,
-} from './proposalProtocol.js'
 
 export {
-  buildProposalOutputProtocol,
-  extractProposalsFromText,
-  extractProposalsWithStatus,
-  hasProposalOutputProtocol,
-  type ParsedScoutProposal,
-  type ProposalExtractionResult,
-  type ProposalExtractionStatus,
-} from './proposalProtocol.js'
+  buildFindingOutputProtocol,
+  extractFindingsFromText,
+  extractFindingsWithStatus,
+  filterActionableTelemetryFindings,
+  hasFindingOutputProtocol,
+  selectTopRoiFindings,
+  type FindingExtractionResult,
+  type FindingExtractionStatus,
+  type ParsedScoutFinding,
+} from '../flow/findingProtocol.js'
+export {
+  buildFindingOutputProtocol as buildProposalOutputProtocol,
+  extractFindingsFromText as extractProposalsFromText,
+  extractFindingsWithStatus as extractProposalsWithStatus,
+  filterActionableTelemetryFindings as filterActionableTelemetryProposals,
+  hasFindingOutputProtocol as hasProposalOutputProtocol,
+  selectTopRoiFindings as selectTopRoiProposals,
+  type FindingExtractionResult as ProposalExtractionResult,
+  type FindingExtractionStatus as ProposalExtractionStatus,
+  type ParsedScoutFinding as ParsedScoutProposal,
+} from '../flow/findingProtocol.js'
 
 export interface ScoutExecutionResult {
   scoutChatId: string
   summary: string
-  proposals: ParsedScoutProposal[]
+  findings: ParsedScoutFinding[]
   timedOut: boolean
   aborted: boolean
 }
@@ -60,7 +73,7 @@ export interface RunScoutSubtaskInput {
   job: CronJob
   gate: GateCheckResult
   memory: string
-  dismissed: readonly DismissedFingerprintRecord[]
+  dismissed: readonly DismissedFindingRecord[]
   chat: ChatManager
   git?: GitManager
   homeDir?: string
@@ -73,51 +86,8 @@ export interface RunScoutSubtaskInput {
   onScoutCleaned?: (chatId: string, cleaned?: boolean) => void
 }
 
-/** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 ProposalStore 机械化兜底。 */
+/** Prompt 仅注入最近 15 条已忽略指纹作提示，全量永久去重由 FindingDedupeStore 机械化兜底。 */
 export const MAX_PROMPT_DISMISSED_FINGERPRINTS = 15
-const SEVERITY_RANK: Record<ProposalSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1 }
-
-/** 按三段式指纹聚重并按严重度/频次排序，按周期最多推送 Top N 高 ROI 决策卡（默认 Top 3）。 */
-export function selectTopRoiProposals(
-  proposals: readonly ParsedScoutProposal[],
-  maxCount = 3,
-): ParsedScoutProposal[] {
-  const byFp = new Map<string, ParsedScoutProposal>()
-  for (const p of proposals) {
-    const fp = normalizeThreePartFingerprint(p.fingerprint, p.category, p.affectedFiles[0] ?? 'general')
-    const cur = byFp.get(fp)
-    if (cur === undefined) {
-      byFp.set(fp, { ...p, fingerprint: fp })
-    } else {
-      const refs = [...new Set([...(cur.evidenceRefs ?? []), ...(p.evidenceRefs ?? [])])].slice(0, 50)
-      byFp.set(fp, {
-        ...cur,
-        severity: SEVERITY_RANK[p.severity] > SEVERITY_RANK[cur.severity] ? p.severity : cur.severity,
-        occurrenceCount: (cur.occurrenceCount ?? 1) + (p.occurrenceCount ?? 1),
-        affectedFiles: [...new Set([...cur.affectedFiles, ...p.affectedFiles])].slice(0, 100),
-        ...(refs.length > 0 ? { evidenceRefs: refs } : {}),
-      })
-    }
-  }
-  return [...byFp.values()]
-    .sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] || (b.occurrenceCount ?? 1) - (a.occurrenceCount ?? 1))
-    .slice(0, Math.max(0, Math.floor(maxCount)))
-}
-
-/** 遥测聚类提案准入门禁：拦截机械单会话模板（review:chat:*）与空 affectedFiles 缺陷提案，聚重并限流 Top 3。 */
-export function filterActionableTelemetryProposals(
-  proposals: readonly ParsedScoutProposal[],
-  maxCount = 3,
-): ParsedScoutProposal[] {
-  return selectTopRoiProposals(
-    proposals.filter(
-      p =>
-        !/^review:chat:/i.test(p.fingerprint.trim()) &&
-        (p.applyAction === 'upsert_flow' || p.affectedFiles.length > 0),
-    ),
-    maxCount,
-  )
-}
 
 export function defaultModeForEngine(engine: EngineName): ChatMode {
   const entry = CHAT_ENGINE_MODES[engine]
@@ -131,7 +101,7 @@ export function buildScoutPrompt(input: {
   job: CronJob
   gate: GateCheckResult
   memory: string
-  dismissed: readonly DismissedFingerprintRecord[]
+  dismissed: readonly DismissedFindingRecord[]
 }): string {
   const { job, gate, memory, dismissed } = input
   const questionToolName = getAgentPlugin(job.action.engine).builtinSkillAdapter.questionToolName
@@ -141,9 +111,9 @@ export function buildScoutPrompt(input: {
     `# Starhive 定时任务：${job.name}`,
     `## 执行约定`,
     `1. 本次任务以常规可读写任务权限在独立工作区运行；如在执行过程中需要向用户确认方案分支、需求范围、破坏性变更或提交/PR/合并策略，请优先调用${questionToolLabel}给出清晰选项卡片。`,
-    ...(job.action.mode === 'proposal'
+    ...(job.action.mode === 'plan'
       ? [
-          `2. 仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案；若当前无值得提出的问题，返回空数组 []，切勿凑数。`,
+          `2. 仅针对确凿的问题、架构缺陷或高价值改进提出可执行方案（将自动沉淀为只读 Plan Task 待审）；若当前无值得提出的问题，返回空数组 []，切勿凑数。`,
           `3. 严禁重复提出下方「已忽略指纹清单」中已被用户驳回的同类问题。`,
         ]
       : []),
@@ -177,12 +147,12 @@ export function buildScoutPrompt(input: {
     sections.push(`## 已忽略指纹清单（最近 ${Math.min(dismissed.length, MAX_PROMPT_DISMISSED_FINGERPRINTS)} 条，禁止重复提）\n${lines.join('\n')}`)
   }
 
-  if (job.action.mode === 'proposal') {
-    sections.push(buildProposalOutputProtocol(DEFAULT_ENGINE))
+  if (job.action.mode === 'plan') {
+    sections.push(buildFindingOutputProtocol(DEFAULT_ENGINE))
   } else if (job.action.mode === 'task') {
     sections.push(`## 输出要求\n请直接完成任务目标并给出精简清晰的执行摘要与验证结果。`)
   } else {
-    sections.push(`## 输出要求\n请给出精简清晰的执行结论摘要，无需输出提案 JSON。`)
+    sections.push(`## 输出要求\n请给出精简清晰的执行结论摘要，无需输出发现 JSON。`)
   }
   return sections.join('\n\n')
 }
@@ -412,7 +382,7 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
 
     if (signal?.aborted) {
       aborted = true
-      return { scoutChatId, summary: '', proposals: [], timedOut: false, aborted: true }
+      return { scoutChatId, summary: '', findings: [], timedOut: false, aborted: true }
     }
 
     if (job.action.model !== undefined && job.action.model.trim().length > 0) {
@@ -448,15 +418,15 @@ export async function runScoutSubtask(input: RunScoutSubtaskInput): Promise<Scou
     }
     const finalAssistantText = waited.finalAssistantText
 
-    const proposals =
-      !aborted && !timedOut && job.action.mode === 'proposal'
-        ? extractProposalsFromText(finalAssistantText)
+    const findings =
+      !aborted && !timedOut && job.action.mode === 'plan'
+        ? extractFindingsFromText(finalAssistantText)
         : []
 
     return {
       scoutChatId,
       summary: finalAssistantText.replace(/[\r\n]+/g, ' ').trim().slice(0, 600),
-      proposals,
+      findings,
       timedOut,
       aborted,
     }
@@ -526,11 +496,9 @@ export function normalizeStableFingerprint(input: {
   return `${catSlug}:${signalSlug}:${fallbackTarget}`
 }
 
-export function toCreateProposalInput(
-  job: CronJob,
-  scoutChatId: string,
-  parsed: ParsedScoutProposal,
-): CreateProposalInput {
+export function normalizeFindingForPlan(
+  parsed: ParsedScoutFinding,
+): ParsedScoutFinding {
   const fingerprint = normalizeStableFingerprint({
     fingerprint: parsed.fingerprint,
     category: parsed.category,
@@ -538,23 +506,7 @@ export function toCreateProposalInput(
     affectedFiles: parsed.affectedFiles,
   })
   return {
-    scope: job.scope,
-    title: parsed.title,
-    category: parsed.category,
-    severity: parsed.severity,
+    ...parsed,
     fingerprint,
-    summary: parsed.summary,
-    context: parsed.context,
-    proposedPlan: parsed.proposedPlan,
-    affectedFiles: parsed.affectedFiles,
-    ...(parsed.verificationPlan !== undefined ? { verificationPlan: parsed.verificationPlan } : {}),
-    suggestedEngine: parsed.suggestedEngine ?? job.action.engine,
-    sourceCronJobId: job.id,
-    sourceScoutChatId: scoutChatId,
-    ...(parsed.occurrenceCount !== undefined ? { occurrenceCount: parsed.occurrenceCount } : {}),
-    ...(parsed.evidenceRefs !== undefined && parsed.evidenceRefs.length > 0
-      ? { evidenceRefs: parsed.evidenceRefs }
-      : {}),
-    ...(parsed.applyAction !== undefined ? { applyAction: parsed.applyAction } : {}),
   }
 }

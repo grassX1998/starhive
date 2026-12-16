@@ -97,10 +97,10 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     ['plan explicit on_stage_done (Mission/Flow override)', { taskIntent: 'plan' as const, recyclePolicy: 'on_stage_done' as const }, 'on_stage_done'],
     ['explicit on_idle_grace', { taskIntent: 'execute' as const, recyclePolicy: 'on_idle_grace' as const }, 'on_idle_grace'],
     ['explicit on_stage_done', { taskIntent: 'execute' as const, recyclePolicy: 'on_stage_done' as const }, 'on_stage_done'],
-    ['cronScout proposal -> on_idle_grace', { cronScout: true, cronActionMode: 'proposal' as const }, 'on_idle_grace'],
+    ['cronScout proposal -> on_idle_grace', { cronScout: true, cronActionMode: 'plan' as const }, 'on_idle_grace'],
     ['cronScout task mode -> null', { cronScout: true, cronActionMode: 'task' as const }, null],
     ['manual policy locks ops task', { taskIntent: 'ops' as const, recyclePolicy: 'manual' as const }, null],
-    ['manual policy locks cronScout', { cronScout: true, cronActionMode: 'proposal' as const, recyclePolicy: 'manual' as const }, null],
+    ['manual policy locks cronScout', { cronScout: true, cronActionMode: 'plan' as const, recyclePolicy: 'manual' as const }, null],
     ['execute default -> null', { taskIntent: 'execute' as const }, null],
     ['orchestrator mission -> null', { taskKind: 'orchestrator' as const, recyclePolicy: 'on_stage_done' as const }, null],
   ])('resolves effective recycle policy (%s)', (_label, overrides, expected) => {

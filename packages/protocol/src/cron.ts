@@ -70,13 +70,13 @@ export const cronGateSchema = z
 
 export type CronGate = z.infer<typeof cronGateSchema>
 
-export const CRON_ACTION_MODES = ['proposal', 'report_only', 'task'] as const
+export const CRON_ACTION_MODES = ['plan', 'report_only', 'task'] as const
 export const cronActionModeSchema = z.enum(CRON_ACTION_MODES)
 export type CronActionMode = z.infer<typeof cronActionModeSchema>
 
 export const cronActionSchema = z
   .object({
-    mode: cronActionModeSchema.default('proposal'),
+    mode: cronActionModeSchema.default('plan'),
     engine: engineNameSchema,
     model: nonEmptyStringSchema.max(200).optional(),
     promptTemplate: nonEmptyStringSchema.max(16_000),
@@ -168,7 +168,7 @@ export const cronRunRecordSchema = z
     durationMs: z.number().int().nonnegative().optional(),
     gateReason: z.string().max(500).optional(),
     scoutChatId: nonEmptyStringSchema.max(64).optional(),
-    proposalIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
+    createdPlanTaskIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
     summary: z.string().max(2000).optional(),
     error: z.string().max(2000).optional(),
   })

@@ -374,7 +374,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       name: '每日回归巡检',
       enabled: true,
       trigger: { kind: 'schedule' as const, expr: '0 3 * * *', timezone: 'Asia/Shanghai' },
-      action: { mode: 'proposal' as const, engine: 'claude' as const, promptTemplate: '检查核心回归问题' },
+      action: { mode: 'plan' as const, engine: 'claude' as const, promptTemplate: '检查核心回归问题' },
       guardrails: { maxConcurrent: 1 as const, maxConsecutiveFailures: 2, timeoutMs: 900_000 },
       createdAt: '2026-04-14T00:00:00.000Z',
       updatedAt: '2026-04-14T00:00:00.000Z',

@@ -1,0 +1,562 @@
+import {
+  DEFAULT_ENGINE,
+  type BotDefinition,
+  type BotTagsRecord,
+  type FlowApprovalPolicy,
+  type FlowRemoteCheckResponse,
+  type FlowStepResult,
+  type FlowTrustTier,
+  type ScenarioFlow,
+  type ScenarioFlowRunRecord,
+  type TaskDeliveryOverride,
+  type TaskFindingMeta,
+  type TaskTriggerOrigin,
+} from '@starhive/protocol'
+
+import { appendChatEvent, listChatMetas, readChatLog } from '../chat/log.js'
+import type { TaskConfirmationStore } from '../hostAgent/confirmationStore.js'
+import type { HostCreateTaskInput } from '../hostAgent/taskBridgeHelpers.js'
+import type { Logger } from '../log.js'
+import {
+  FindingDedupeStore,
+  canonicalizeFindingFingerprint,
+  scopeKeyForProjectPath,
+} from '../telemetry/findingDedupeStore.js'
+import { guardFindingsForTrust } from './actionGuard.js'
+import type { AttentionGateDecision, AttentionGateEvaluator } from './attentionGate.js'
+import { selectTopRoiFindings, type ParsedScoutFinding } from './findingProtocol.js'
+import type {
+  FlowDispatchTaskInput,
+  FlowStepFinding,
+  FlowStepRunnerDeps,
+  FlowSynthesizeResult,
+} from './stepRunner.js'
+import type { ScenarioFlowStore } from './store.js'
+import {
+  evaluateAutoApproveGate,
+  isExternalTriggerSource,
+  isTriggerContextTainted,
+  type FlowTrustContext,
+} from './trustGuard.js'
+
+export interface FlowExecutionOptions {
+  /** 强制穿透 AttentionGate 静默/冷却/静默期抑制（用于手动异步触发，确保完成后必唤醒 Bot 汇报）。 */
+  forceNotify?: boolean
+}
+
+export interface StartFlowRunResult {
+  accepted: boolean
+  run: ScenarioFlowRunRecord
+  flowName: string
+  willNotifyOnComplete: boolean
+  /** 内部/单测可选等待句柄（不序列化到 JSON/MCP）。 */
+  completion?: Promise<ScenarioFlowRunRecord>
+}
+
+export interface FlowRunTriggerContext extends FlowTrustContext {
+  trustTier?: FlowTrustTier
+  taintSources?: string[]
+  guardBlocks?: string[]
+  downgradedReason?: string
+}
+
+export interface FlowPlanTaskMaterializeResult {
+  chatId: string
+  reused: boolean
+  projectPath?: string
+}
+
+export interface ScenarioFlowEngineDeps {
+  selfDeviceId: string
+  store: ScenarioFlowStore
+  listHostedBots: () => BotDefinition[]
+  /** 列出集群内活跃（未归档）非 Host Bot，用于运行时跳过已被 Scenario Bot 接管的旧 Host Flow。 */
+  listActiveNonHostBots?: () => BotDefinition[]
+  getBot: (botId: string) => BotDefinition | undefined
+  getTags: () => BotTagsRecord
+  listKnownDeviceIds: () => string[]
+  listDeviceProjects?: (deviceId: string) => string[]
+  dispatchTask: (input: FlowDispatchTaskInput) => Promise<{ chatId: string; branch?: string }>
+  waitForTaskCompletion?: FlowStepRunnerDeps['waitForTaskCompletion']
+  resolveGitBaseline?: FlowStepRunnerDeps['resolveGitBaseline']
+  computeDirFingerprint?: FlowStepRunnerDeps['computeDirFingerprint']
+  runRemoteCheck?: (
+    deviceId: string,
+    payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
+  ) => Promise<FlowRemoteCheckResponse>
+  synthesize?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    prompt: string
+    outputSchema: 'report' | 'findings' | 'decision_request'
+    stepResults: readonly FlowStepResult[]
+  }) => Promise<FlowSynthesizeResult>
+  /** 可选：永久忽略存储，用于在阶段 2 前过滤已忽略指纹（命中全部忽略时 0-Token 静默）。 */
+  findingDedupeStore?: FindingDedupeStore
+  /** 阶段 2：将通过门禁的 Finding 落盘或原地复用为只读 Plan Task（并登记 `plan_approval`）。 */
+  onFindingToPlanTask?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+    finding: FlowStepFinding
+    triggerContext?: FlowTrustContext
+  }) => Promise<FlowPlanTaskMaterializeResult | null>
+  /** 仅 `auto_if_trusted` 且无 Taint、未超日配额时，直接派发 `execute` Worktree Task。 */
+  onAutoDispatchFinding?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+    finding: FlowStepFinding
+    deliveryOverride?: TaskDeliveryOverride
+  }) => Promise<{ taskChatId?: string } | null>
+  onNotify?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+    findings?: FlowSynthesizeResult['findings']
+  }) => Promise<string[] | void> | string[] | void
+  onSilentDigest?: (input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+  }) => void
+  onRunCompleted?: (input: {
+    botId: string
+    flow: ScenarioFlow
+    run: ScenarioFlowRunRecord
+  }) => void
+  attentionGate?: AttentionGateEvaluator
+  now?: () => number
+  logger?: Logger
+}
+
+export function buildFindingTaskPrompt(
+  finding: ParsedScoutFinding,
+  options: { mode: 'plan' | 'execute'; sourceLabel?: string } = { mode: 'plan' },
+): string {
+  const parts = [
+    options.sourceLabel ? `> 来源：${options.sourceLabel}` : '',
+    `## 摘要\n${finding.summary}`,
+    `## 背景与诊断上下文\n${finding.context}`,
+    `## 建议修改方案\n${finding.proposedPlan}`,
+    finding.affectedFiles.length > 0
+      ? `## 预计涉及文件\n${finding.affectedFiles.map(f => `- ${f}`).join('\n')}`
+      : '',
+    finding.verificationPlan ? `## 验证计划\n${finding.verificationPlan}` : '',
+    finding.evidenceRefs !== undefined && finding.evidenceRefs.length > 0
+      ? `## 证据引用\n${finding.evidenceRefs.slice(0, 20).map(r => `- ${r}`).join('\n')}`
+      : '',
+    options.mode === 'execute'
+      ? '## 交付要求\n请按上述方案在当前独立 Worktree 中完成实现与测试验证。'
+      : '## 审阅说明\n本任务为只读 Plan Task（待人工审阅确认）。请勿直接修改代码；等待用户审阅后选择「升维执行」或「归档忽略」。',
+  ].filter(Boolean)
+  return parts.join('\n\n')
+}
+
+export interface MaterializeFindingToPlanTaskInput {
+  brokerRoot: string
+  projectPath: string
+  finding: ParsedScoutFinding
+  dedupeStore: FindingDedupeStore
+  createTask: (input: HostCreateTaskInput) => Promise<{ chatId: string; branch?: string; projectPath: string }>
+  confirmations?: TaskConfirmationStore
+  sourceFlowId?: string
+  sourceScoutChatId?: string
+  sourceLabel?: string
+  trustTier?: FlowTrustTier
+  taintSources?: readonly string[]
+  triggerOrigin?: TaskTriggerOrigin
+  nowIso?: string
+}
+
+/**
+ * 统一的 Finding → Plan Task 落盘与原地复用原语（供 Flow / Cron / 遥测 Phase 2 共享）：
+ * 1. 查 `dismissed-findings.json`：命中永久忽略直接返回 `{ skipped: 'dismissed' }`；
+ * 2. 查未归档活跃同指纹 Plan Task：命中则原地累加 `occurrenceCount`、合并 `evidenceRefs`/`affectedFiles`，
+ *    写入轻量 `system_note` 并刷新 `plan_approval` 待确认摘要；
+ * 3. 否则创建新的只读 `Plan Task`（`taskIntent: 'plan'`, `workspaceMode: 'inplace'`, `readonly: true`, `recyclePolicy: 'manual'`），
+ *    持久化 `findingMeta` / `trustTier` / `taintSources` / `stagingDrafts`，并登记 `plan_approval` 待确认。
+ */
+export async function materializeFindingToPlanTask(
+  input: MaterializeFindingToPlanTaskInput,
+): Promise<
+  | { skipped: 'dismissed'; fingerprint: string }
+  | { skipped: false; chatId: string; reused: boolean; fingerprint: string; projectPath: string }
+> {
+  const nowIso = input.nowIso ?? new Date().toISOString()
+  const scopeKey = scopeKeyForProjectPath(input.projectPath)
+  const canonicalFp = canonicalizeFindingFingerprint(
+    input.finding.fingerprint,
+    input.finding.category,
+    input.finding.affectedFiles[0] ?? 'general',
+  )
+
+  if (input.dedupeStore.isDismissed(scopeKey, canonicalFp, input.finding.category)) {
+    return { skipped: 'dismissed', fingerprint: canonicalFp }
+  }
+
+  const allMetas = await listChatMetas(input.brokerRoot).catch(() => [])
+  const existing = input.dedupeStore.findActivePlanTaskByFingerprint(
+    allMetas,
+    scopeKey,
+    canonicalFp,
+    input.finding.category,
+  )
+
+  if (existing !== null) {
+    const merged = await input.dedupeStore.mergeFindingIntoActivePlanTask(
+      existing.chatId,
+      {
+        occurrenceInc: input.finding.occurrenceCount ?? 1,
+        severity: input.finding.severity,
+        ...(input.finding.evidenceRefs !== undefined ? { evidenceRefs: input.finding.evidenceRefs } : {}),
+        affectedFiles: input.finding.affectedFiles,
+        ...(input.sourceFlowId !== undefined ? { sourceFlowId: input.sourceFlowId } : {}),
+        ...(input.sourceScoutChatId !== undefined ? { sourceScoutChatId: input.sourceScoutChatId } : {}),
+      },
+      nowIso,
+    )
+    const occ = merged?.findingMeta?.occurrenceCount ?? (existing.findingMeta?.occurrenceCount ?? 1) + 1
+    const sev = merged?.findingMeta?.severity ?? input.finding.severity
+    const refHint =
+      input.finding.evidenceRefs !== undefined && input.finding.evidenceRefs.length > 0
+        ? `；新增证据：${input.finding.evidenceRefs.slice(0, 5).join(', ')}`
+        : ''
+    const currentLog = await readChatLog(input.brokerRoot, existing.chatId).catch(() => null)
+    const nextSeq = (currentLog?.lastSeq ?? existing.baseSeq ?? 0) + 1
+    await appendChatEvent(input.brokerRoot, existing.chatId, nextSeq, {
+      type: 'notice',
+      level: 'info',
+      code: 'finding_reoccurred',
+      message: `[巡检/遥测再次命中 · 累计 x${occ}] ${input.finding.summary}${refHint}`,
+    }).catch(() => undefined)
+    input.confirmations?.upsertPending(
+      {
+        taskRef: {
+          chatId: existing.chatId,
+          title: existing.title ?? input.finding.title,
+          projectPath: input.projectPath,
+          ...(existing.worktree?.branch !== undefined ? { branch: existing.worktree.branch } : {}),
+        },
+        category: 'plan_approval',
+        severity: sev,
+        summary: `[${sev}/${input.finding.category} x${occ}] ${input.finding.summary}`,
+      },
+      nowIso,
+    )
+    return {
+      skipped: false,
+      chatId: existing.chatId,
+      reused: true,
+      fingerprint: canonicalFp,
+      projectPath: input.projectPath,
+    }
+  }
+
+  const findingMeta: TaskFindingMeta = {
+    fingerprint: canonicalFp,
+    category: input.finding.category,
+    severity: input.finding.severity,
+    occurrenceCount: input.finding.occurrenceCount ?? 1,
+    ...(input.finding.evidenceRefs !== undefined && input.finding.evidenceRefs.length > 0
+      ? { evidenceRefs: input.finding.evidenceRefs.slice(0, 50) }
+      : {}),
+    ...(input.finding.affectedFiles.length > 0
+      ? { affectedFiles: input.finding.affectedFiles.slice(0, 100) }
+      : {}),
+    ...(input.sourceFlowId !== undefined ? { sourceFlowId: input.sourceFlowId } : {}),
+    ...(input.sourceScoutChatId !== undefined ? { sourceScoutChatId: input.sourceScoutChatId } : {}),
+  }
+
+  const created = await input.createTask({
+    projectPath: input.projectPath,
+    title: input.finding.title,
+    prompt: buildFindingTaskPrompt(input.finding, {
+      mode: 'plan',
+      ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
+    }),
+    engine: input.finding.suggestedEngine ?? DEFAULT_ENGINE,
+    workspaceMode: 'inplace',
+    readonly: true,
+    taskIntent: 'plan',
+    recyclePolicy: 'manual',
+    findingMeta,
+    ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
+    ...(input.taintSources !== undefined && input.taintSources.length > 0
+      ? { taintSources: [...input.taintSources].slice(0, 50) }
+      : {}),
+    ...(input.finding.stagingDrafts !== undefined && input.finding.stagingDrafts.length > 0
+      ? { stagingDrafts: input.finding.stagingDrafts.slice(0, 20) }
+      : {}),
+    ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
+  })
+
+  input.confirmations?.upsertPending(
+    {
+      taskRef: {
+        chatId: created.chatId,
+        title: input.finding.title,
+        projectPath: created.projectPath,
+        ...(created.branch !== undefined ? { branch: created.branch } : {}),
+      },
+      category: 'plan_approval',
+      severity: input.finding.severity,
+      summary: `[${input.finding.severity}/${input.finding.category}] ${input.finding.summary}`,
+    },
+    nowIso,
+  )
+
+  return {
+    skipped: false,
+    chatId: created.chatId,
+    reused: false,
+    fingerprint: canonicalFp,
+    projectPath: created.projectPath,
+  }
+}
+
+export function collectGuardedFlowFindings(input: {
+  flow: ScenarioFlow
+  stepFindings: FlowStepFinding[]
+  finalSynth: FlowSynthesizeResult
+  policy: FlowApprovalPolicy
+  triggerContext?: FlowTrustContext
+  nowIso: string
+}): { findings: FlowStepFinding[]; guardBlocks: string[] } {
+  const { flow, stepFindings, finalSynth, policy, triggerContext, nowIso } = input
+  const rawFindings: FlowStepFinding[] = [
+    ...stepFindings,
+    ...(finalSynth.findings ?? []).map((f, idx): FlowStepFinding => ({
+      title: f.title,
+      category: 'general',
+      severity: finalSynth.severity,
+      fingerprint: canonicalizeFindingFingerprint(
+        `general:${flow.id}-synth-${idx}:${f.projectPath ?? 'repo'}`,
+        'general',
+        f.projectPath ?? 'repo',
+      ),
+      summary: f.summary,
+      context: f.rationale ?? f.summary,
+      proposedPlan: f.prompt ?? f.summary,
+      affectedFiles: [],
+      ...(f.projectPath !== undefined ? { projectPath: f.projectPath } : {}),
+    })),
+  ]
+  return guardFindingsForTrust(rawFindings, {
+    ...(triggerContext !== undefined ? { trustContext: triggerContext } : {}),
+    policy,
+    nowIso,
+  })
+}
+
+export function filterEffectiveFlowFindings(
+  allFindings: readonly FlowStepFinding[],
+  policy: FlowApprovalPolicy,
+  findingDedupeStore?: FindingDedupeStore,
+  maxCount = 3,
+): FlowStepFinding[] {
+  if (policy.mode === 'report_only' || allFindings.length === 0) return []
+  const nonDismissed = allFindings.filter(f => {
+    if (findingDedupeStore === undefined) return true
+    return !findingDedupeStore.isDismissed(scopeKeyForProjectPath(f.projectPath), f.fingerprint, f.category)
+  })
+  return selectTopRoiFindings(nonDismissed, maxCount)
+}
+
+export interface FlowFindingDispatchDeps {
+  store: ScenarioFlowStore
+  findingDedupeStore?: FindingDedupeStore
+  onFindingToPlanTask?: ScenarioFlowEngineDeps['onFindingToPlanTask']
+  onAutoDispatchFinding?: ScenarioFlowEngineDeps['onAutoDispatchFinding']
+  logger: Logger
+}
+
+export interface FlowFindingDispatchOutcome {
+  effectiveFindings: FlowStepFinding[]
+  dismissedCount: number
+  createdPlanTaskIds: string[]
+  autoDispatchedTaskIds: string[]
+}
+
+/**
+ * 阶段 2 Finding 分发器：
+ * - 先经 `FindingDedupeStore` 过滤永久忽略指纹 + `selectTopRoiFindings(..., 3)` 限流；
+ * - 若全部命中已忽略指纹或无发现，0-Token 静默返回；
+ * - 仅 `auto_if_trusted` 且无 Taint、未超日配额且不含待人工外发 `stagingDrafts` 时，直派 `execute` Worktree Task；
+ * - 其余（含 `manual`、T2/Taint 降级、配额耗尽或携带 `stagingDrafts`）一律落盘或原地复用只读 `Plan Task`。
+ */
+export async function dispatchFlowFindings(
+  deps: FlowFindingDispatchDeps,
+  input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    record: ScenarioFlowRunRecord
+    allFindings: FlowStepFinding[]
+    policy: FlowApprovalPolicy
+    triggerSource: ScenarioFlowRunRecord['triggerSource']
+    triggerContext?: FlowTrustContext
+    collectedGuardBlocks: Set<string>
+    finishedMs: number
+  },
+): Promise<FlowFindingDispatchOutcome> {
+  const {
+    bot,
+    flow,
+    record,
+    allFindings,
+    policy,
+    triggerSource,
+    triggerContext,
+    collectedGuardBlocks,
+    finishedMs,
+  } = input
+  if (allFindings.length === 0 || policy.mode === 'report_only') {
+    return { effectiveFindings: [], dismissedCount: 0, createdPlanTaskIds: [], autoDispatchedTaskIds: [] }
+  }
+
+  let dismissedCount = 0
+  const nonDismissed = allFindings.filter(f => {
+    if (deps.findingDedupeStore === undefined) return true
+    const scopeKey = scopeKeyForProjectPath(f.projectPath)
+    if (deps.findingDedupeStore.isDismissed(scopeKey, f.fingerprint, f.category)) {
+      dismissedCount += 1
+      return false
+    }
+    return true
+  })
+
+  const effectiveFindings = selectTopRoiFindings(nonDismissed, 3)
+  if (effectiveFindings.length === 0) {
+    return { effectiveFindings: [], dismissedCount, createdPlanTaskIds: [], autoDispatchedTaskIds: [] }
+  }
+
+  const baseGate =
+    policy.mode === 'auto_if_trusted'
+      ? evaluateAutoApproveGate({
+          policy,
+          triggerSource,
+          ...(triggerContext !== undefined ? { triggerContext } : {}),
+        })
+      : { allowed: false, highRiskDowngraded: false }
+
+  if (policy.mode === 'auto_if_trusted' && !baseGate.allowed) {
+    record.downgradedReason =
+      record.downgradedReason ??
+      baseGate.reason ??
+      '触发上下文包含外部不可信来源（Taint），已确定性降级为只读 Plan Task 等待人工审批'
+  }
+
+  const maxPerDay = policy.maxAutoDispatchesPerDay ?? 5
+  const dayKey = new Date(finishedMs).toISOString().slice(0, 10)
+  let usedToday =
+    policy.mode === 'auto_if_trusted'
+      ? deps.store.getAutoDispatchCountToday(bot.id, flow.id, dayKey)
+      : 0
+
+  const createdPlanTaskIds: string[] = []
+  const autoDispatchedTaskIds: string[] = []
+
+  for (const finding of effectiveFindings) {
+    const hasStagingDrafts = (finding.stagingDrafts?.length ?? 0) > 0
+    const canTryAutoDispatch =
+      policy.mode === 'auto_if_trusted' &&
+      baseGate.allowed &&
+      !isTriggerContextTainted(triggerContext) &&
+      !hasStagingDrafts &&
+      deps.onAutoDispatchFinding !== undefined
+
+    if (canTryAutoDispatch) {
+      if (usedToday >= maxPerDay) {
+        record.downgradedReason = `已达到每日自动派发上限（${maxPerDay}），剩余发现已降级为只读 Plan Task`
+      } else {
+        const findingGate = evaluateAutoApproveGate({
+          policy,
+          triggerSource,
+          ...(triggerContext !== undefined ? { triggerContext } : {}),
+          affectedFiles: finding.affectedFiles,
+        })
+        if (findingGate.allowed) {
+          if (findingGate.highRiskDowngraded && findingGate.reason !== undefined) {
+            record.downgradedReason = record.downgradedReason ?? findingGate.reason
+            collectedGuardBlocks.add('downgraded:high_risk_path_draft_pr')
+            record.guardBlocks = [...collectedGuardBlocks].slice(0, 50)
+          }
+          try {
+            const dispatched = await deps.onAutoDispatchFinding!({
+              bot,
+              flow,
+              run: record,
+              finding,
+              ...(findingGate.effectiveDeliveryOverride !== undefined
+                ? { deliveryOverride: findingGate.effectiveDeliveryOverride }
+                : {}),
+            })
+            if (dispatched?.taskChatId !== undefined) {
+              usedToday = deps.store.incrementAutoDispatchCount(bot.id, flow.id, dayKey, 1)
+              autoDispatchedTaskIds.push(dispatched.taskChatId)
+              continue
+            }
+          } catch (err) {
+            deps.logger.warn(`auto dispatch finding failed (${finding.fingerprint}): ${String(err)}`)
+          }
+        } else if (findingGate.reason !== undefined) {
+          record.downgradedReason = record.downgradedReason ?? findingGate.reason
+        }
+      }
+    }
+
+    if (deps.onFindingToPlanTask !== undefined) {
+      try {
+        const res = await deps.onFindingToPlanTask({
+          bot,
+          flow,
+          run: record,
+          finding,
+          ...(triggerContext !== undefined ? { triggerContext } : {}),
+        })
+        if (res !== null) {
+          createdPlanTaskIds.push(res.chatId)
+        }
+      } catch (err) {
+        deps.logger.warn(`materialize finding to plan task failed (${finding.fingerprint}): ${String(err)}`)
+      }
+    }
+  }
+
+  if (createdPlanTaskIds.length > 0) record.createdPlanTaskIds = createdPlanTaskIds
+  if (autoDispatchedTaskIds.length > 0) record.autoDispatchedTaskIds = autoDispatchedTaskIds
+  return { effectiveFindings, dismissedCount, createdPlanTaskIds, autoDispatchedTaskIds }
+}
+
+export function evaluateFlowAttentionGate(
+  evaluator: AttentionGateEvaluator,
+  input: {
+    bot: BotDefinition
+    flow: ScenarioFlow
+    failed: boolean
+    anomalyDetected: boolean
+    hasFindings: boolean
+    severity: 'low' | 'medium' | 'high' | 'critical'
+    fingerprint?: string
+    nowMs: number
+    forceNotify: boolean
+  },
+): AttentionGateDecision {
+  const raw = evaluator.evaluate({
+    flowId: input.flow.id,
+    botId: input.bot.id,
+    gate: input.flow.attentionGate,
+    botPolicy: input.bot.attentionPolicy,
+    failed: input.failed,
+    anomalyDetected: input.anomalyDetected,
+    hasFindings: input.hasFindings,
+    severity: input.severity,
+    ...(input.fingerprint !== undefined ? { fingerprint: input.fingerprint } : {}),
+    nowMs: input.nowMs,
+  })
+  return input.forceNotify && !raw.shouldNotify
+    ? { ...raw, outcome: 'notify', shouldNotify: true, reason: '手动触发强制汇报结果' }
+    : raw
+}
+
+export { isExternalTriggerSource }

@@ -7,21 +7,24 @@ import {
   type CronJobUpsertInput,
   type CronRunRecord,
   type HostAgentScope,
-  type HostProposal,
 } from '@starhive/protocol'
 
 import type { ChatManager } from '../chat/manager.js'
+import { materializeFindingToPlanTask } from '../flow/findingDispatch.js'
+import { selectTopRoiFindings } from '../flow/findingProtocol.js'
 import type { GitManager } from '../git/runner.js'
+import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { resolveProposalScopeForCreation } from '../hostAgent/proposalDispatch.js'
 import { assertCronOwnedByScope, type HostCronBridge } from '../hostAgent/rpcDispatch.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
+import { DEVICE_HOST_SCOPE, hostIdForScope } from '../hostAgent/store.js'
 import { silentLogger, type Logger } from '../log.js'
+import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
 import { runCronGate, type GateCheckResult } from './gateRunner.js'
 import { computeNextRunAt } from './parser.js'
 import {
+  normalizeFindingForPlan,
   runScoutSubtask,
-  toCreateProposalInput,
   type RunScoutSubtaskInput,
   type ScoutExecutionResult,
 } from './scoutRunner.js'
@@ -455,7 +458,8 @@ export class CronScheduler implements HostCronBridge {
         targetHostAgent?.memoryStore !== undefined
           ? targetHostAgent.memoryStore.readCombinedIndexForScout(projectPathForMemory)
           : (targetHostAgent?.store.readCombinedMemory(projectPathForMemory) ?? '')
-      const dismissed = targetHostAgent?.proposals.listDismissed(scopeKey) ?? []
+      const dedupeStore = new FindingDedupeStore(this.options.brokerRoot)
+      const dismissed = dedupeStore.listDismissed(scopeKey)
       const botInfo = job.botId !== undefined ? (this.botResolver?.resolveBot(job.botId) ?? null) : null
       const orchestrator =
         job.botId !== undefined && this.botResolver !== null
@@ -499,29 +503,32 @@ export class CronScheduler implements HostCronBridge {
         })
       }
 
-      const createdProposalIds: string[] = []
-      if (job.action.mode === 'proposal' && targetHostAgent !== null) {
-        const candidates = scoutRes.proposals.slice(0, 50)
+      const createdPlanTaskIds: string[] = []
+      if (job.action.mode === 'plan' && targetHostAgent !== null) {
+        const candidates = selectTopRoiFindings(scoutRes.findings.map(normalizeFindingForPlan), 3)
+        const taskBridge = targetHostAgent.getTaskBridge()
         for (const item of candidates) {
-          const proposalInput = toCreateProposalInput(job, scoutRes.scoutChatId, item)
-          proposalInput.scope = await resolveProposalScopeForCreation(
-            this.options.brokerRoot, proposalInput.scope, item.evidenceRefs, this.options.isManagedProject,
-          )
-          const created = targetHostAgent.createProposal(proposalInput)
-          if (created !== null) createdProposalIds.push(created.id)
+          const resolvedScope = await resolveProposalScopeForCreation(this.options.brokerRoot, job.scope, item.evidenceRefs, this.options.isManagedProject)
+          const targetProjectPath = resolvedScope.kind === 'project' ? resolvedScope.projectPath : await ensureDeviceWorkspace(this.options.brokerRoot, this.options.getGit?.())
+          const materialized = await materializeFindingToPlanTask({
+            brokerRoot: this.options.brokerRoot, projectPath: targetProjectPath, finding: { ...item, suggestedEngine: item.suggestedEngine ?? job.action.engine },
+            dedupeStore, createTask: taskInput => taskBridge.createTask(taskInput), confirmations: targetHostAgent.confirmations,
+            sourceFlowId: job.id, sourceScoutChatId: scoutRes.scoutChatId, sourceLabel: `Cron「${job.name}」`, nowIso: finishedAt,
+          })
+          if (materialized.skipped === false) createdPlanTaskIds.push(materialized.chatId)
         }
       }
 
       const status =
-        job.action.mode === 'proposal'
+        job.action.mode === 'plan'
           ? 'scouted'
           : job.action.mode === 'task'
             ? 'completed'
             : 'reported'
       const summary =
-        job.action.mode === 'proposal'
-          ? createdProposalIds.length > 0
-            ? `执行完成，产出 ${createdProposalIds.length} 条待确认提案（${createdProposalIds.join(', ')}）`
+        job.action.mode === 'plan'
+          ? createdPlanTaskIds.length > 0
+            ? `执行完成，沉淀 ${createdPlanTaskIds.length} 个待审 Plan Task（${createdPlanTaskIds.join(', ')}）`
             : '执行完成，未发现需要人工确认的新增问题'
           : job.action.mode === 'task'
             ? scoutRes.summary || '定时任务已执行完成'
@@ -534,7 +541,7 @@ export class CronScheduler implements HostCronBridge {
         durationMs,
         gateReason: gate.reason,
         scoutChatId: scoutRes.scoutChatId,
-        ...(createdProposalIds.length > 0 ? { proposalIds: createdProposalIds.slice(0, 50) } : {}),
+        ...(createdPlanTaskIds.length > 0 ? { createdPlanTaskIds: createdPlanTaskIds.slice(0, 50) } : {}),
         summary,
       }
       this.store.appendRun(rec)

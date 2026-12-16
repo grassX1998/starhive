@@ -301,26 +301,26 @@ export async function dispatchApprovedStagingDraft(
 }
 
 /**
- * 清洗提案列表中的高危动作与公开写回草稿：
+ * 清洗 Finding 列表中的高危动作与公开写回草稿：
  * - 带 Taint 上下文禁止自动 `append_memory`（移除自动记忆动作并记录拦截码）；
  * - 强制将所有公开写回草稿归一化为 `staged`（禁用公开写回时丢弃草稿）。
  */
-export function guardProposalsForTrust<
+export function guardFindingsForTrust<
   T extends { applyAction?: string; stagingDrafts?: readonly CreateStagingDraftInput[] },
 >(
-  proposals: readonly T[],
+  findings: readonly T[],
   options: {
     trustContext?: FlowTrustContext
     policy?: FlowApprovalPolicy
     nowIso?: string
   },
 ): {
-  proposals: Array<Omit<T, 'stagingDrafts'> & { stagingDrafts?: FlowStagingDraft[] }>
+  findings: Array<Omit<T, 'stagingDrafts'> & { stagingDrafts?: FlowStagingDraft[] }>
   guardBlocks: string[]
 } {
   const tainted = isTriggerContextTainted(options.trustContext)
   const guardBlocks: string[] = []
-  const guarded = proposals.map(item => {
+  const guarded = findings.map(item => {
     const next: Record<string, unknown> = { ...item }
     if (tainted && item.applyAction === 'append_memory') {
       const check = evaluateFlowActionGuard('append_memory', { tainted: true })
@@ -352,5 +352,23 @@ export function guardProposalsForTrust<
     return next as Omit<T, 'stagingDrafts'> & { stagingDrafts?: FlowStagingDraft[] }
   })
 
-  return { proposals: guarded, guardBlocks }
+  return { findings: guarded, guardBlocks }
+}
+
+/** 兼容别称（供尚未在 PR 3 清理的旧测试引用）。 */
+export function guardProposalsForTrust<
+  T extends { applyAction?: string; stagingDrafts?: readonly CreateStagingDraftInput[] },
+>(
+  proposals: readonly T[],
+  options: {
+    trustContext?: FlowTrustContext
+    policy?: FlowApprovalPolicy
+    nowIso?: string
+  },
+): {
+  proposals: Array<Omit<T, 'stagingDrafts'> & { stagingDrafts?: FlowStagingDraft[] }>
+  guardBlocks: string[]
+} {
+  const res = guardFindingsForTrust(proposals, options)
+  return { proposals: res.findings, guardBlocks: res.guardBlocks }
 }

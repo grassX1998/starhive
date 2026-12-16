@@ -298,8 +298,8 @@ function describeAutoArchivedTask(
   const carrier = meta.worktree !== undefined ? '回收 Worktree' : '归档记录'
   if (meta.cronScout === true && meta.cronActionMode !== 'task') {
     const modeLabel =
-      meta.cronActionMode === 'proposal'
-        ? '提案巡检'
+      meta.cronActionMode === 'plan'
+        ? '方案巡检'
         : meta.cronActionMode === 'report_only'
           ? '只读汇报'
           : '巡检侦察'

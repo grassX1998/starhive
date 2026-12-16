@@ -4,7 +4,10 @@ import {
   type BotDefinition,
   type BotKind,
 } from './bot.js'
-import type { HostAgentTaskConfirmation } from './hostAgentConfirmations.js'
+import {
+  isHighPriorityTaskConfirmation,
+  type HostAgentTaskConfirmation,
+} from './hostAgentConfirmations.js'
 import {
   countRunningHostAgentTasks,
   type HostAgentPendingDecision,
@@ -126,7 +129,8 @@ export function summarizeBotBoardCounts(slice: BotScopedSubtasks): BotBoardTaskC
   const unconfirmedTasksCount = slice.confirmations.filter(
     c =>
       c.state === 'pending' &&
-      !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)),
+      !(c.category === 'decision_needed' && decisionChatIds.has(c.taskRef.chatId)) &&
+      isHighPriorityTaskConfirmation(c),
   ).length
   const missionChatIds = new Set(
     slice.tasks

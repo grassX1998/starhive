@@ -307,7 +307,7 @@ export async function executeBotFlowTool(
       botId: target.targetBotId,
       flow: parsed,
       requiresConfirmation,
-      summary: `已起草 Flow「${parsed.name}」（${parsed.steps.length} 个步骤，打扰策略：${parsed.attentionGate?.notifyWhen ?? 'on_anomaly_or_proposal'}），请在预览卡中点击「确认启用」。`,
+      summary: `已起草 Flow「${parsed.name}」（${parsed.steps.length} 个步骤，打扰策略：${parsed.attentionGate?.notifyWhen ?? 'on_anomaly_or_finding'}），请在预览卡中点击「确认启用」。`,
     }
     return card
   }

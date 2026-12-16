@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ChatManager } from '../chat/manager.js'
 import type { HostControlEvent } from '../hostAgent/eventBus.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
-import type { CreateProposalInput } from '../hostAgent/proposalStore.js'
+import type { HostCreateTaskInput } from '../hostAgent/taskBridgeHelpers.js'
 import { CronScheduler } from './scheduler.js'
 import type { RunScoutSubtaskInput } from './scoutRunner.js'
 
@@ -25,25 +25,29 @@ afterEach(() => {
 })
 
 function makeFakeHostAgent() {
-  const proposals: CreateProposalInput[] = []
+  const createdPlanTasks: HostCreateTaskInput[] = []
+  const confirmations: unknown[] = []
   const events: HostControlEvent[] = []
   const broadcastCrons = vi.fn()
   const agent = {
     store: { readCombinedMemory: () => 'bot-memory' },
-    proposals: {
-      list: () => [],
-      listDismissed: () => [],
+    confirmations: {
+      upsertPending: vi.fn((input: unknown) => {
+        confirmations.push(input)
+      }),
     },
-    createProposal: vi.fn((input: CreateProposalInput) => {
-      proposals.push(input)
-      return { id: `prop-${proposals.length}`, ...input }
+    getTaskBridge: () => ({
+      createTask: vi.fn(async (input: HostCreateTaskInput) => {
+        createdPlanTasks.push(input)
+        return { chatId: `plan-${createdPlanTasks.length}`, projectPath: input.projectPath }
+      }),
     }),
     publishControlEvent: vi.fn((ev: HostControlEvent) => {
       events.push(ev)
     }),
     broadcastCronsChanged: broadcastCrons,
   } as unknown as HostAgentManager
-  return { agent, proposals, events, broadcastCrons }
+  return { agent, createdPlanTasks, confirmations, events, broadcastCrons }
 }
 
 describe('Scenario Bot Cron isolation and routing', () => {
@@ -102,14 +106,14 @@ describe('Scenario Bot Cron isolation and routing', () => {
           summary: '巡检完成摘要',
           timedOut: false,
           aborted: false,
-          proposals:
-            input.job.action.mode === 'proposal'
+          findings:
+            input.job.action.mode === 'plan'
               ? [
                   {
                     title: '优化并发锁',
                     category: 'architecture',
                     severity: 'high',
-                    fingerprint: 'arch:lock',
+                    fingerprint: 'arch:lock:src/lock.ts',
                     summary: '锁粒度过大',
                     context: 'lock.ts',
                     proposedPlan: '拆分锁',
@@ -135,10 +139,10 @@ describe('Scenario Bot Cron isolation and routing', () => {
     const botBridge = scheduler.forBot('bot:scn_alpha')
     const propJob = botBridge.upsert({
       scope: { kind: 'project', projectPath: '/repo/alpha' },
-      name: '提案巡检',
+      name: '方案巡检',
       enabled: true,
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
-      action: { mode: 'proposal', engine: 'claude', promptTemplate: 'inspect' },
+      action: { mode: 'plan', engine: 'claude', promptTemplate: 'inspect' },
     })
     const reportJob = botBridge.upsert({
       scope: { kind: 'device' },
@@ -161,9 +165,11 @@ describe('Scenario Bot Cron isolation and routing', () => {
       hostname: 'node-1',
     })
 
-    // 提案与汇报均路由至 Scenario Bot，而非 Host Device
-    expect(scenarioHost.proposals).toHaveLength(1)
-    expect(deviceHost.proposals).toHaveLength(0)
+    // Plan Task 与汇报均路由至 Scenario Bot，而非 Host Device
+    expect(scenarioHost.createdPlanTasks).toHaveLength(1)
+    expect(scenarioHost.createdPlanTasks[0]?.taskIntent).toBe('plan')
+    expect(scenarioHost.confirmations).toHaveLength(1)
+    expect(deviceHost.createdPlanTasks).toHaveLength(0)
     expect(scenarioHost.events.some(e => e.source === 'cron.reported')).toBe(true)
     expect(deviceHost.events).toHaveLength(0)
     expect(botBridge.list().recentRuns).toHaveLength(2)

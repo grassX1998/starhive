@@ -1,11 +1,14 @@
 import {
   buildMissionProgress,
   type ChatApprovalDecision,
+  type FlowStagingDraft,
+  type FlowTrustTier,
   type HostAgentPendingDecision,
   type HostAgentScope,
   type MissionProgress,
   type ProjectVcsKind,
   type TaskDeliveryOverride,
+  type TaskFindingMeta,
   type TaskIntent,
   type TaskLocalMergeStrategy,
   type TaskRecyclePolicy,
@@ -78,6 +81,10 @@ export interface HostCreateTaskInput {
   taskIntent?: TaskIntent
   recyclePolicy?: TaskRecyclePolicy
   notifyOn?: TaskNotifyPolicy
+  findingMeta?: TaskFindingMeta
+  trustTier?: FlowTrustTier
+  taintSources?: string[]
+  stagingDrafts?: FlowStagingDraft[]
 }
 
 /**

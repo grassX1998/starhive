@@ -489,6 +489,7 @@ export function formatClusteredTelemetryContext(
 export function evaluateTelemetryClusteringWakeup(options: {
   brokerRoot: string
   now?: Date
+  adoptedFindings?: readonly AdoptedFindingTarget[]
   adoptedProposals?: readonly HostProposal[]
   memoryStore?: HierarchicalMemoryStore
   dryRun?: boolean
@@ -497,6 +498,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   scannedCount: number
   clusters: TelemetrySignalCluster[]
   routedMemoryCount: number
+  convergenceReports: ProposalConvergenceReport[]
   context?: string
   watermark: TelemetryWatermark
 } {
@@ -529,15 +531,27 @@ export function evaluateTelemetryClusteringWakeup(options: {
     if (options.dryRun !== true) writeTelemetryWatermark(options.brokerRoot, wm)
   }
 
+  const effects =
+    options.adoptedFindings !== undefined
+      ? evaluateAdoptedFindingEffects(options.adoptedFindings, wm.signalHistory)
+      : evaluateAdoptedProposalEffects(options.adoptedProposals ?? [], wm.signalHistory)
+
   if (clusters.length === 0) {
-    return { shouldWake: false, scannedCount: digests.length, clusters: [], routedMemoryCount: 0, watermark: wm }
+    return {
+      shouldWake: false,
+      scannedCount: digests.length,
+      clusters: [],
+      routedMemoryCount: 0,
+      convergenceReports: effects,
+      watermark: wm,
+    }
   }
-  const effects = evaluateAdoptedProposalEffects(options.adoptedProposals ?? [], wm.signalHistory)
   return {
     shouldWake: true,
     scannedCount: digests.length,
     clusters,
     routedMemoryCount: routed,
+    convergenceReports: effects,
     context: formatClusteredTelemetryContext(clusters, effects),
     watermark: wm,
   }
