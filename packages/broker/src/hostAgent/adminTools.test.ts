@@ -589,11 +589,11 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       },
     })
 
-    // 读工具暴露，写工具不暴露
+    // 为稳住 Prompt Cache，event Turn 暴露与 user Turn 一致的工具列表；写操作由执行层门禁强制物理拦截
     expect(exposedToolNames).toContain('list_projects')
     expect(exposedToolNames).toContain('list_skill_sources')
-    expect(exposedToolNames).not.toContain('register_project')
-    expect(exposedToolNames).not.toContain('manage_skill_source')
+    expect(exposedToolNames).toContain('register_project')
+    expect(exposedToolNames).toContain('manage_skill_source')
 
     // 强行调用写工具时运行期拦截，后端零调用
     expect(registerSpy).not.toHaveBeenCalled()
@@ -639,12 +639,16 @@ describe('HostAgent admin control tools (projects & skill sources)', () => {
       syncSkillSource: vi.fn(),
       deleteSkillSource: vi.fn(),
     } as unknown as HostToolsBackend
-    const names = buildHostControlTools({ kind: 'device' }, store, backend, { includeCronTools }).map(t => t.name)
+    const built = buildHostControlTools({ kind: 'device' }, store, backend, { includeCronTools })
+    const names = built.map(t => t.name)
     for (const toolName of ['list_skill_sources', 'manage_skill_source']) {
       expect(names.includes(toolName)).toBe(expectedSkill)
     }
-    for (const cronTool of ['list_crons', 'upsert_cron', 'toggle_cron', 'delete_cron', 'run_cron_now']) {
+    for (const cronTool of ['upsert_cron', 'toggle_cron', 'delete_cron', 'run_cron_now']) {
       expect(names.includes(cronTool)).toBe(expectedCron)
     }
+    const snapshotTool = built.find(t => t.name === 'get_state_snapshot')
+    const sectionEnum = (snapshotTool?.inputSchema.properties as Record<string, { enum?: string[] }> | undefined)?.section?.enum ?? []
+    expect(sectionEnum.includes('crons')).toBe(expectedCron)
   })
 })

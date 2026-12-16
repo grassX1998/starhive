@@ -506,3 +506,60 @@ export async function readTaskMissionProgress(
   const active = (ledger.stages ?? []).filter(s => s.status === 'running' || s.status === 'pr_open').length
   return buildMissionProgress(ledger, active)
 }
+
+export const DEFAULT_TASK_DETAIL_ASSISTANT_CHARS = 800
+export const MAX_TASK_DETAIL_FULL_ASSISTANT_CHARS = 8_000
+
+export interface TaskDetailQueryOptions {
+  includeFullOutput?: boolean
+  maxAssistantChars?: number
+}
+
+function safeSliceTail(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const start = text.length - maxChars
+  const first = text.charCodeAt(start)
+  return first >= 0xdc00 && first <= 0xdfff ? text.slice(start + 1) : text.slice(start)
+}
+
+/**
+ * 精简 get_task_detail 载荷：
+ * 1. 合并并去重 `remoteStatus.delivery` 与顶层 `delivery`；
+ * 2. `lastAssistantText` 默认截取尾部 800 字摘要，支持 `includeFullOutput=true` 按需拉取全文（上限 8000 字）。
+ */
+export function compactTaskDetailPayload(
+  raw: Record<string, unknown>,
+  options?: TaskDetailQueryOptions,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...raw }
+  const remoteObj =
+    out.remoteStatus !== null && typeof out.remoteStatus === 'object' && !Array.isArray(out.remoteStatus)
+      ? (out.remoteStatus as Record<string, unknown>)
+      : null
+  if (remoteObj !== null && 'delivery' in remoteObj) {
+    const { delivery: remoteDelivery, ...restRemote } = remoteObj
+    out.remoteStatus = restRemote
+    if (out.delivery === undefined || out.delivery === null) {
+      out.delivery = remoteDelivery ?? null
+    }
+  }
+  if (typeof out.lastAssistantText === 'string') {
+    const fullText = out.lastAssistantText
+    const limit =
+      options?.includeFullOutput === true
+        ? Math.max(1, options.maxAssistantChars ?? MAX_TASK_DETAIL_FULL_ASSISTANT_CHARS)
+        : Math.max(1, options?.maxAssistantChars ?? DEFAULT_TASK_DETAIL_ASSISTANT_CHARS)
+    if (fullText.length > limit) {
+      const tail = safeSliceTail(fullText, limit)
+      const hint =
+        options?.includeFullOutput === true
+          ? `…[已截取尾部 ${tail.length}/${fullText.length} 字]\n`
+          : `…[已截取尾部 ${tail.length}/${fullText.length} 字；如需全文请传 includeFullOutput=true]\n`
+      out.lastAssistantText = `${hint}${tail}`
+      out.lastAssistantTextTruncated = true
+      out.lastAssistantTextTotalChars = fullText.length
+    }
+  }
+  return out
+}

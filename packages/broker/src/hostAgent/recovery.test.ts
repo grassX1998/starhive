@@ -283,7 +283,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
 
     // 1) 工具列表本身不再暴露 mutation 工具
     expect(resumedToolSchemas).not.toContain('create_task')
-    expect(resumedToolSchemas).toContain('list_tasks')
+    expect(resumedToolSchemas).toContain('get_state_snapshot')
     expect(resumedTail).toContain('系统恢复通知')
     expect(resumedTail).toContain('create_task')
     // 2) 即使 LLM 强行发出 create_task，task.create 仍严格只执行过 1 次
@@ -613,7 +613,7 @@ describe('HostAgent graceful drain, checkpointing, and restart recovery', () => 
     })
     expect(seenToolsByTurn[0]).not.toContain('create_task')
     expect(seenToolsByTurn[0]).not.toContain('register_project')
-    expect(seenToolsByTurn[0]).toContain('list_tasks')
+    expect(seenToolsByTurn[0]).toContain('get_state_snapshot')
 
     expect(seenPayloads[1]).toContain('帮我立刻触发巡检定时任务')
     expect(seenToolsByTurn[1]).toContain('create_task')

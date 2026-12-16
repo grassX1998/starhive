@@ -39,10 +39,10 @@ import {
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
 import {
-  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, deriveProjectDeliveryMode, detectBaseRef,
+  bindTaskBotOrchestrator, collectTaskChangedFiles, collectTaskPendingDecisions, compactTaskDetailPayload, deriveProjectDeliveryMode, detectBaseRef,
   evaluateEventTurnLocalMergeGate, formatDecisionAnswers, inspectProjectVcsStatus,
   isTaskOwnedByBot, matchesScope, normalizeApprovalDecision, readTaskMissionProgress, resumeTaskDeliveryImpl, taskProjectOf, upgradeLocalTaskToRemoteIfNeeded,
-  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult,
+  type BotTaskOwnershipFilter, type HostCreateTaskInput, type HostMergeTaskLocalInput, type HostResumeTaskDeliveryInput, type HostResumeTaskDeliveryResult, type TaskDetailQueryOptions,
 } from './taskBridgeHelpers.js'
 
 export { normalizeApprovalDecision }
@@ -322,7 +322,7 @@ export class HostTaskBridge {
     }
   }
 
-  async getTaskDetail(chatId: string, scope: HostAgentScope): Promise<Record<string, unknown>> {
+  async getTaskDetail(chatId: string, scope: HostAgentScope, options?: TaskDetailQueryOptions): Promise<Record<string, unknown>> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId)
     if (meta === null || !matchesScope(meta, scope, [...this.deps.listManagedProjects(), this.deviceWorkspacePath])) {
       throw new Error(`任务不存在或不属于当前设备已托管项目：${chatId}`)
@@ -333,16 +333,13 @@ export class HostTaskBridge {
     const delivery = await readTaskDeliveryState(this.deps.brokerRoot, chatId).catch(() => null)
     const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
     const chatMgr = this.deps.getChat()
-    const hostAlive =
-      chatMgr !== null && chatMgr.isHostAlive !== undefined
-        ? chatMgr.isHostAlive(meta.chatId)
-        : true
+    const hostAlive = chatMgr !== null && chatMgr.isHostAlive !== undefined ? chatMgr.isHostAlive(meta.chatId) : true
     const bgCounts =
       state !== null && hostAlive && meta.closedAt === undefined
         ? countRunningTasks(state.runningTools, state.turnState)
         : { runningSubagents: 0, runningBgTasks: 0 }
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.())
-    return {
+    return compactTaskDetailPayload({
       chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
       projectPath: taskProjectOf(meta), worktree: meta.worktree,
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
@@ -352,12 +349,12 @@ export class HostTaskBridge {
       turnState: state?.turnState ?? 'idle',
       ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
       ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
-      lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '', plan: state?.plan,
+      lastAssistantText: lastAssistant?.text ?? '', plan: state?.plan,
       remoteStatus: remote, delivery,
       pendingQuestions: state ? [...state.questions.values()] : [],
       pendingApprovals: state ? [...state.pending.values()] : [],
       archived: meta.archived === true, closedAt: meta.closedAt,
-    }
+    }, options)
   }
 
   async createTask(

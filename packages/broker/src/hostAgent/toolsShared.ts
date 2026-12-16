@@ -29,7 +29,7 @@ import type {
   UpsertSkillSourceInput,
   UpsertSkillSourceResult,
 } from './skillSourcesAdmin.js'
-import type { HostResumeTaskDeliveryResult } from './taskBridgeHelpers.js'
+import type { HostResumeTaskDeliveryResult, TaskDetailQueryOptions } from './taskBridgeHelpers.js'
 import type {
   UpsertTaskTriggerContext,
   UpsertTaskTriggerInput,
@@ -128,6 +128,7 @@ export interface HostToolsBackend {
     chatId: string,
     scope: HostAgentScope,
     deviceId?: string,
+    options?: TaskDetailQueryOptions,
   ): Promise<Record<string, unknown>>
   createTask(input: {
     deviceId?: string

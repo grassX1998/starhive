@@ -4,7 +4,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { brokerDiagBuffer, type BrokerDiagRingBuffer } from '../sessionReview/diagBuffer.js'
 import { extractKeyToolArgs } from './historyRecall.js'
 import { HostLlmError, streamHostLlm, type HostLlmFetch } from './llmClient.js'
-import type { CompressionSpan } from './store.js'
+import { safeSliceChars, type CompressionSpan } from './store.js'
 import type { LlmStreamRequest, LlmStreamResponse } from './types.js'
 
 export const MIN_COMPRESSION_SUMMARY_CHARS = 20
@@ -80,6 +80,24 @@ export function findOverlappingSpans(
   endSeq: number,
 ): CompressionSpan[] {
   return existingSpans.filter(span => span.startSeq <= endSeq && span.endSeq >= startSeq)
+}
+
+/** 保留开头完整前缀，优先在换行或句末标点边界收口并附加尾部省略号，避免从头部截断产出残句。 */
+function truncateSummaryTailCleanly(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  if (maxChars <= 1) return safeSliceChars(text, maxChars)
+  const cut = safeSliceChars(text, maxChars - 1)
+  const minBoundary = Math.floor(cut.length * 0.5)
+  let boundary = -1
+  for (let i = cut.length - 1; i >= minBoundary; i -= 1) {
+    const ch = cut[i]!
+    if (ch === '\n' || ch === '。' || ch === '；' || ch === '.' || ch === ';') {
+      boundary = i + 1
+      break
+    }
+  }
+  const prefix = (boundary > 0 ? cut.slice(0, boundary) : cut).trimEnd()
+  return `${prefix}…`
 }
 
 /**
@@ -159,12 +177,12 @@ export function mergeCompressionSpan(
         keptReversed.push(part)
         remaining -= part.length + sep
       } else if (keptReversed.length === 0) {
-        keptReversed.push(part.slice(0, remaining))
+        keptReversed.push(truncateSummaryTailCleanly(part, remaining))
         remaining = 0
       } else {
         const allow = remaining - sep
         if (allow > 40) {
-          keptReversed.push(`…${part.slice(part.length - (allow - 1))}`)
+          keptReversed.push(truncateSummaryTailCleanly(part, allow))
         }
         remaining = 0
       }

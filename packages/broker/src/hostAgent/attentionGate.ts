@@ -110,15 +110,28 @@ export function shouldSuppressEventByAttentionGate(
   }
   const task = findBoardTask(ev, board)
   if (task === undefined) {
-    // 建任务失败已回滚/已删除的本地孤儿 task.error 在最新状态板中无对应活跃任务，静默拦截免唤醒 LLM；
-    // 远端任务的状态板来自周期拉取快照，存在最终一致延迟，不以本地快照误杀远端 task.error。
-    if (ev.source === 'task.error' && ev.chatId !== undefined && ev.deviceId === undefined) {
+    // 已归档/关闭/回滚的本地任务在最新状态板中无对应活跃记录，其延迟/孤儿事件静默拦截免唤醒 LLM；
+    // 远端任务的状态板来自周期拉取快照，存在最终一致延迟，不以本地快照误杀远端事件。
+    if (
+      ev.chatId !== undefined &&
+      ev.deviceId === undefined &&
+      (ev.source === 'task.error' ||
+        ev.source === 'task.completed' ||
+        ev.source === 'task.pr_merged' ||
+        ev.source === 'task.ci_failed' ||
+        ev.source === 'task.delivery_paused')
+    ) {
       return true
     }
     return false
   }
   if (ev.source === 'task.completed') {
-    return task.turnState === 'running' || isBoardTaskAutoHandled(task)
+    const hasActiveBgWork = (task.runningSubagents ?? 0) + (task.runningBgTasks ?? 0) > 0
+    return task.turnState === 'running' || hasActiveBgWork || isBoardTaskAutoHandled(task)
+  }
+  if (ev.source === 'task.delivery_paused') {
+    if (task.prState === 'merged') return true
+    if (task.deliveryPhase !== undefined && task.deliveryPhase !== 'paused') return true
   }
   if (ev.source === 'task.ci_failed') {
     if (task.prState === 'merged') return true

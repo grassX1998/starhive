@@ -33,7 +33,12 @@ import {
   type HostAgentBotContext,
 } from './stateProjection.js'
 import type { HostAgentMetaRecord, HostAgentStore } from './store.js'
-import { DEVICE_HOST_ID, resolveAdaptiveSoftBudgetTokens, safeSliceChars } from './storeHelpers.js'
+import {
+  DEVICE_HOST_ID,
+  computeContiguousCompressedEndSeq,
+  resolveAdaptiveSoftBudgetTokens,
+  safeSliceChars,
+} from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import {
   HOST_TURN_RETRY_DELAYS_MS,
@@ -291,8 +296,9 @@ export async function executeHostTurn(
     const memory = deps.store.readMemory(hostId)
     const projectMemories = deps.store.listProjectMemories(deps.listManagedProjects())
     const digests = deps.store.readArchiveDigests(hostId)
-    const transcript = deps.store.readAllTranscript(hostId)
     const compressions = deps.store.readCompressions(hostId)
+    const skipCompressedSeq = computeContiguousCompressedEndSeq(compressions)
+    const transcript = deps.store.readTranscriptSinceSeq(hostId, skipCompressedSeq)
     const systemPrefix = buildLayer0SystemPrefix({
       scope,
       memory,
@@ -337,12 +343,9 @@ export async function executeHostTurn(
       ...(isRemoteDelegatedTurn === true ? { isRemoteDelegatedTurn: true } : {}),
       includeCronTools,
     })
+    // 保持 user/event 工具 Schema 列表一致以稳住 Prompt Cache 前缀，仅重启恢复只读收尾时过滤 mutation
     const exposedToolSchemas = tools
-      .filter(
-        tool =>
-          (!priorMutation || tool.resultKind !== 'mutation') &&
-          (origin === 'user' || (tool.resultKind !== 'mutation' && tool.allowInEventTurn)),
-      )
+      .filter(tool => !priorMutation || tool.resultKind !== 'mutation')
       .map(tool => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }))
     const baseBudgets = computeContextBudgets(routeRes.route.contextWindow)
     const hardBudgetTokens = baseBudgets.hardBudgetTokens
