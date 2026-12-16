@@ -413,6 +413,16 @@ export function safeSliceChars(text: string, maxChars: number): string {
   return cut
 }
 
+/** 判断某路径是否为 `<brokerRoot>/bot-workspaces/<safeBotId>` 下的单级受控 Bot UI 工作区目录。 */
+export function isBotUiWorkspaceDir(brokerRoot: string, projectPath: string): boolean {
+  const base = normalizeProjectPath(resolve(brokerRoot, 'bot-workspaces'))
+  const candidate = normalizeProjectPath(projectPath)
+  const prefix = `${base}/`
+  if (!candidate.startsWith(prefix)) return false
+  const rest = candidate.slice(prefix.length)
+  return rest.length > 0 && !rest.includes('/') && rest !== '.' && rest !== '..'
+}
+
 export function normalizeProjectPath(projectPath: string): string {
   const trimmed = projectPath.trim()
   if (isAbsolutePath(trimmed)) {

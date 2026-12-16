@@ -19,7 +19,7 @@ import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailA
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { deviceWorkspacePathFor } from './deviceWorkspace.js'
 import type { HostControlEvent } from './eventBus.js'
-import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, isBotUiWorkspaceDir, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
 import { TaskBridgeEventTranslator } from './taskBridgeEvents.js'
@@ -370,7 +370,8 @@ export class HostTaskBridge {
     const managed = this.deps.listManagedProjects().map(normalizeProjectPath)
     if (
       !managed.some(m => areProjectPathsEqual(m, normalizedProj)) &&
-      !areProjectPathsEqual(normalizedProj, this.deviceWorkspacePath)
+      !areProjectPathsEqual(normalizedProj, this.deviceWorkspacePath) &&
+      !isBotUiWorkspaceDir(this.deps.brokerRoot, normalizedProj)
     ) {
       throw new Error(
         `项目路径 "${input.projectPath}" 不在当前设备已托管项目白名单中（可用项目：${managed.join(', ') || '无'}）`,

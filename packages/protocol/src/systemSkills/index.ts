@@ -4,6 +4,7 @@ import {
   type AgentPluginDescriptor,
 } from '../agentPlugins/index.js'
 import type { EngineName } from '../engines.js'
+import { STARHIVE_BOT_UI_SKILL, STARHIVE_BOT_UI_SKILL_ID } from './botUiSkill.js'
 import {
   STARHIVE_AGENT_CRON_CONFIG_SKILL,
   STARHIVE_AGENT_CRON_CONFIG_SKILL_ID,
@@ -27,6 +28,7 @@ import {
 } from './workflowSkills.js'
 
 export type { SystemSkillDefinition } from './types.js'
+export { STARHIVE_BOT_UI_SKILL, STARHIVE_BOT_UI_SKILL_ID } from './botUiSkill.js'
 export {
   STARHIVE_CROSS_TASK_SKILL,
   STARHIVE_CROSS_TASK_SKILL_ID,
@@ -57,6 +59,7 @@ export const SYSTEM_SKILLS: readonly SystemSkillDefinition[] = [
   STARHIVE_NODE_GOVERNANCE_SKILL,
   STARHIVE_AGENT_CRON_CONFIG_SKILL,
   STARHIVE_SUDO_OPS_SKILL,
+  STARHIVE_BOT_UI_SKILL,
 ]
 
 export function getSystemSkill(id: string): SystemSkillDefinition | undefined {
