@@ -4,6 +4,7 @@ import { useState, type ReactNode } from 'react'
 import { CHAT_UI, KIND_LABEL, TASK_CI_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ActiveSelection, WorkspaceState } from '../../state/workspaceState'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
 import { formatMissionBadge } from '../chat/MissionBoard'
 import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
@@ -412,6 +413,7 @@ export function SidebarTaskQueue({
               )}
             </span>
           </span>
+          <CopyTaskIdButton taskId={chat.chatId} variant="icon" className="ib ses-arch" />
           {!item.offline && onArchiveProjectChat !== undefined ? (
             <button
               type="button"

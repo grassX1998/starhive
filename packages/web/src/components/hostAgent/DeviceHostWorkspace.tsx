@@ -132,8 +132,13 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
             props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
             ''
       if (resolvedPath !== '' && isHiddenSystemWorkspacePath(resolvedPath)) {
-        setCanvasTab(`task:${chatId}`)
-        if (narrow) setMobilePane('panel')
+        if (props.onOpenProjectChat !== undefined) {
+          const targetKey = keyForProject({ deviceId: resolvedDeviceId ?? device.deviceId, path: resolvedPath })
+          props.onOpenProjectChat(targetKey, chatId)
+        } else {
+          setCanvasTab(`task:${chatId}`)
+          if (narrow) setMobilePane('panel')
+        }
         return
       }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined

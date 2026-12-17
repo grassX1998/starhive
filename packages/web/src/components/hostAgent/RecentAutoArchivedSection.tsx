@@ -2,6 +2,7 @@ import { isBotUiWorkspacePath, type HostAgentAutoArchivedTask, type TaskIntent }
 import { useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import styles from './HostWorkspace.module.css'
 
 const INTENT_SHORT_LABEL: Record<TaskIntent, string> = {
@@ -111,6 +112,7 @@ export function RecentAutoArchivedSection({
                 {item.taskIntent !== undefined ? (
                   <span className={styles.pill}>{INTENT_SHORT_LABEL[item.taskIntent]}</span>
                 ) : null}
+                <CopyTaskIdButton taskId={item.chatId} />
                 <span style={{ opacity: 0.78 }} title={item.summary}>
                   只读查看详情 ↗
                 </span>

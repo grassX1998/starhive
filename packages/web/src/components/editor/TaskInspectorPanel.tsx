@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 
 import { KIND_LABEL, TASK_CI_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { SessionStatusIcon } from '../chat/SessionStatusIcon'
 import {
   resolveParentForSubtask,
@@ -167,6 +168,10 @@ export function TaskInspectorPanel({
             {activeChat.title ?? KIND_LABEL[activeChat.engine]}
           </b>
         </div>
+        <div className="ai-kv">
+          <span>ID</span>
+          <CopyTaskIdButton taskId={activeChat.chatId} />
+        </div>
         {wt !== undefined ? (
           <div className="ai-kv">
             <span>分支</span>
@@ -268,6 +273,7 @@ export function TaskInspectorPanel({
                     </div>
                     <div className="ai-item-meta" title={`${item.targetProjectPath} · ${item.goal}`}>
                       <span>{item.targetProjectName}</span>
+                      <CopyTaskIdButton taskId={item.targetChatId} />
                       {item.branch !== undefined ? <code>{item.branch}</code> : null}
                       <span>· {subtaskStatusLabel(item)}</span>
                       {item.pr !== undefined ? <span>· #{item.pr.number}</span> : null}

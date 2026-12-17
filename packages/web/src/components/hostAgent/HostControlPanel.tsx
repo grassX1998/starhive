@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename, KIND_LABEL } from '../../copy'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { formatMissionBadge } from '../chat/MissionBoard'
 import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
@@ -436,6 +437,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </span>
                       ) : null}
                       <span>{KIND_LABEL[task.engine] ?? task.engine}</span>
+                      <CopyTaskIdButton taskId={task.chatId} />
                       {workspaceModeBadgeLabel(task.workspaceMode) !== null ? (
                         <span data-testid={`host-control-task-ws-${task.chatId}`} className={styles.pill}>{workspaceModeBadgeLabel(task.workspaceMode)}</span>
                       ) : null}

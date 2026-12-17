@@ -301,7 +301,7 @@ export function buildChatSnapshot(
 export function deriveFallbackTitle(messages: readonly ChatMessage[]): string | undefined {
   for (const message of messages) {
     if (message.role !== 'user') continue
-    const line = message.text.split('\n')[0]?.trim() ?? ''
+    const line = (message.text.split('\n')[0]?.trim() ?? '').replace(/^#+\s*/, '').trim()
     if (line.length === 0) continue
     return line.length > 32 ? `${line.slice(0, 32)}…` : line
   }
