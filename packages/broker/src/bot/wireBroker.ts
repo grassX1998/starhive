@@ -11,7 +11,12 @@ import type { ChatManager } from '../chat/manager.js'
 import { waitForTaskCompletion } from '../cron/scoutRunner.js'
 import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
-import { buildFindingTaskPrompt, materializeFindingToPlanTask } from '../flow/findingDispatch.js'
+import {
+  buildAutoDispatchFindingMeta,
+  buildFindingTaskPrompt,
+  materializeFindingToPlanTask,
+  resolveFindingScopeForCreation,
+} from '../flow/findingDispatch.js'
 import { GitHubIssuePoller } from '../flow/githubIssuePoller.js'
 import { GitHubWorkflowRunPoller } from '../flow/githubWorkflowRunPoller.js'
 import { ScenarioFlowStore } from '../flow/store.js'
@@ -19,7 +24,6 @@ import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
 import { ensureDeviceWorkspace } from '../hostAgent/deviceWorkspace.js'
 import { HostAgentManager, type HostRemoteBridgeOptions } from '../hostAgent/manager.js'
-import { resolveFindingScopeForCreation } from '../flow/findingDispatch.js'
 import type { HostRemotePeerPool } from '../hostAgent/remoteCluster.js'
 import type { HostCronBridge } from '../hostAgent/rpcDispatch.js'
 import type { SharedStateBoardCache } from '../hostAgent/stateBoardCache.js'
@@ -336,10 +340,16 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
       const created = await runtime.getTaskBridge().createTask({
         projectPath: targetProjectPath,
         title: finding.title,
-        prompt: buildFindingTaskPrompt(finding, { mode: 'execute', sourceLabel: `Flow「${flow.name}」auto_if_trusted` }),
+        prompt: buildFindingTaskPrompt(finding, {
+          mode: 'execute',
+          sourceLabel: `Flow「${flow.name}」auto_if_trusted`,
+          sourceFlowId: flow.id,
+        }),
         ...(finding.suggestedEngine !== undefined ? { engine: finding.suggestedEngine } : {}),
         workspaceMode: 'auto',
         taskIntent: 'execute',
+        notifyOn: 'terminal',
+        findingMeta: buildAutoDispatchFindingMeta(finding, flow.id),
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
         ...(isExternalTriggerSource(run.triggerSource, run) ? { triggerOrigin: 'external' as const } : {}),
       })

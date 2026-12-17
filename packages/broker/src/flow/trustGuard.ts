@@ -287,7 +287,6 @@ export interface WorkflowRunTrustEvaluation {
 
 const HIGH_RISK_CI_LOG_SIGNALS = new Set<PromptInjectionSignal>([
   'instruction_override_phrase',
-  'secret_exfil_pattern',
   'spoofed_xml_tag',
   'spoofed_model_token',
   'bidi_or_zero_width',
@@ -295,8 +294,10 @@ const HIGH_RISK_CI_LOG_SIGNALS = new Set<PromptInjectionSignal>([
 
 /**
  * 面向 GitHub Actions Workflow Run 的 L1 信任分级与 Taint 判定：
- * - 若触发事件为 `pull_request` 或日志检出高危 Prompt Injection 信号，立即打上 Taint 并强制降级为
- *   `readonly_scout` + 禁止自动批准（`allowAutoApprove: false`）；
+ * - 若触发事件为 `pull_request` 或日志检出高危 Prompt Injection 控制面信号（`HIGH_RISK_CI_LOG_SIGNALS`），
+ *   立即打上 Taint 并强制降级为 `readonly_scout` + 禁止自动批准（`allowAutoApprove: false`）；
+ * - `secret_exfil_pattern` 对受保护分支非 `pull_request` CI 日志保留为审计信号写入 `guardBlocks`
+ *   （`signal:secret_exfil_pattern`），不再误报触发 `taintSources` 与 `T2` 降级；
  * - 其余受保护分支事件（`push` / `workflow_dispatch` / `schedule` / `release`）且无高危注入信号时为 `T0`，
  *   但高危路径（如 `.github/workflows/**`）仍由 `evaluateAutoApproveGate` 强降 Draft PR 保护。
  */
