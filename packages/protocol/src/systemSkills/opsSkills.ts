@@ -114,10 +114,10 @@ export const STARHIVE_AGENT_CRON_CONFIG_SKILL: SystemSkillDefinition = {
 
 ## 1. 引擎、AgentConfig 与渲染边界
 
-- **引擎分类**：4 个托管引擎 \`agy\`（系统默认，走 Manifest 自更新与订阅登录态）/ \`claude\` / \`codex\` / \`opencode\`（均由 Broker 统一托管版本与安装，支持 Provider 或订阅登录态）。
+- **引擎分类**：5 个引擎——系统引擎 \`agy\`（默认，走 Manifest 自更新与本机订阅登录态）与 4 个托管引擎 \`claude\` / \`codex\` / \`opencode\` / \`dsh\`（DeepSeek Harness，走 \`dsh --profile acp\` 标准 ACP over stdio；均支持 Provider 绑定或本机订阅登录态）。
 - **核心配置域**（NS2 \`agent.config\`，仅 \`root\`/\`trusted\` 可写）：\`providers\`（凭据仅存 \`SecretRef\`）、\`engineAuth\`（\`provider\` / \`subscription\`）、\`instructions\`、\`skills\`、\`skillSources\`、\`mcp\`、\`builtinSkills\`、\`opencode.permissionMode\`（\`auto\`/\`ask\`）、\`hostAgent.defaultModel\`、\`deviceOverrides\`。
 - **关键接口**：\`GET/PUT /api/agent-config\`、\`POST /api/agent-config/model-test\`（连通性测试）、\`POST /api/agent-config/skill-sources/:id/sync\`、\`/api/devices/:id/engines*\`；Host Agent 控制面 \`list_skill_sources\` / \`manage_skill_source\`。
-- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\` 或 \`<rev>/opencode/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`，重复写入会导致全局指令双份加载）。
+- **渲染目录与防双份注入**：渲染产物位于 \`<root>/state/agent-config/<rev>/<engine>/\`；**严禁**在 \`CODEX_HOME\`、\`<rev>/agy/\`、\`<rev>/opencode/\` 或 \`<rev>/dsh/\` 下手写 \`AGENTS.md\`（Codex 走 \`model_instructions_file\`、Agy 走 ACP \`systemPrompt.append\`、OpenCode 走 \`opencode.json.instructions -> instructions.md\`、DSH 走 \`instructions.md + starhive.patch.yml\`，重复写入会导致全局指令双份加载）。
 - **Skills 订阅源红线**：URL 仅允许 \`https://\`、\`ssh://\` 或 \`user@host:path\`（禁 \`file://\`、\`http://\`、\`ext::\`、内嵌密码）；拉取强制禁 symlinks/hooks/submodules；外部 Skill 名称禁止与内置 \`SYSTEM_SKILLS\` 冲突。
 
 ## 2. Unified Flow（定时 × 事件统一自动化）与执行策略

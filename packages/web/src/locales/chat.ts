@@ -507,6 +507,10 @@ export const CHAT_UI = {
   historyUnread: '有新回复',
 } as const
 
+const ACP_MODE_LABELS: Record<string, string> = {
+  default: '默认（逐项确认）', 'accept-edits': '自动接受编辑', plan: '规划', bypassPermissions: '全部放行',
+}
+
 /** 每个引擎原生权限模式的人话文案（值域来自 protocol `CHAT_ENGINE_MODES`）。 */
 export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
   claude: {
@@ -525,12 +529,13 @@ export const CHAT_MODE_LABELS: Record<string, Record<string, string>> = {
     build: '构建',
     plan: '规划',
   },
-  agy: {
-    default: '默认（逐项确认）',
-    'accept-edits': '自动接受编辑',
-    plan: '规划',
-    bypassPermissions: '全部放行',
-  },
+  agy: ACP_MODE_LABELS,
+  dsh: ACP_MODE_LABELS,
+}
+
+const ACP_MODE_DESCRIPTIONS: Record<string, string> = {
+  default: '敏感操作逐项确认', 'accept-edits': '自动接受编辑，命令仍需确认',
+  plan: '仅规划方案，不修改代码', bypassPermissions: '自动批准全部工具权限请求',
 }
 
 /** 每个引擎模式的简短说明（用于模式弹出菜单副文案）。 */
@@ -551,12 +556,8 @@ export const CHAT_MODE_DESCRIPTIONS: Record<string, Record<string, string>> = {
     build: '直接读写代码并执行命令',
     plan: '只规划与分析，不修改代码',
   },
-  agy: {
-    default: '敏感操作逐项确认',
-    'accept-edits': '自动接受编辑，命令仍需确认',
-    plan: '仅规划方案，不修改代码',
-    bypassPermissions: '自动批准全部工具权限请求',
-  },
+  agy: ACP_MODE_DESCRIPTIONS,
+  dsh: ACP_MODE_DESCRIPTIONS,
 }
 
 /** Task / Worktree 隔离与延迟创建文案。 */

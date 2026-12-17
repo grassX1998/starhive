@@ -476,7 +476,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
             const subCount = subagentsForPlugin(ctx.config, ctx.scope, id).length
             const autoEnabled = autoUpdate.effectiveFor(id)
             const descParts = [
-              `v${targetVersions[id].replace(/^v/i, '')}`,
+              targetVersions[id] === 'system'
+                ? '本机自管'
+                : `v${targetVersions[id].replace(/^v/i, '')}`,
               `${readyCount}/${devices.length} 就绪`,
               `${subCount} Subagents`,
             ]

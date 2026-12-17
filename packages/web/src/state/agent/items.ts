@@ -317,6 +317,7 @@ export function withNewItem(
     claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
+    dsh: { enabled: true },
     agy: { enabled: true },
   }
   let item: AgentItem

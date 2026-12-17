@@ -100,6 +100,7 @@ describe('withNewSkillSource & isDeviceExclusiveSkillSource', () => {
       claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
+      dsh: { enabled: true },
       agy: { enabled: true },
     })
     expect(isDeviceExclusiveSkillSource(exclusiveSource!, 'dev-a')).toBe(true)

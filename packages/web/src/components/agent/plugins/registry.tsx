@@ -11,6 +11,7 @@ import { OpencodePluginsCard } from '../panels/OpencodePluginsCard'
 import { AgySubagentsSection } from './subagents/AgySubagentsSection'
 import { ClaudeSubagentsSection } from './subagents/ClaudeSubagentsSection'
 import { CodexSubagentsSection } from './subagents/CodexSubagentsSection'
+import { DshSubagentsSection } from './subagents/DshSubagentsSection'
 import { OpencodeSubagentsSection } from './subagents/OpencodeSubagentsSection'
 import type { WebAgentPlugin } from './types'
 
@@ -44,6 +45,7 @@ export const AGY_WEB_PLUGIN: WebAgentPlugin<'agy'> = {
 export const DSH_WEB_PLUGIN: WebAgentPlugin<'dsh'> = {
   descriptor: DSH_AGENT_PLUGIN,
   icon: 'dsh',
+  SubagentsSection: DshSubagentsSection,
 }
 
 /**

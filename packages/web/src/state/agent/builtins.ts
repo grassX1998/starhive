@@ -320,6 +320,7 @@ export function withNewPluginSubagent(
     claude: { enabled: engine === 'claude' },
     codex: { enabled: engine === 'codex' },
     opencode: { enabled: engine === 'opencode' },
+    dsh: { enabled: engine === 'dsh' },
     ...(engine === 'agy' ? { agy: { enabled: true } } : {}),
   }
   const item: Subagent = {

@@ -256,6 +256,7 @@ export function CronPanel(props: CronPanelProps): ReactNode {
               <option value="claude">执行引擎: claude</option>
               <option value="codex">执行引擎: codex</option>
               <option value="opencode">执行引擎: opencode</option>
+              <option value="dsh">执行引擎: dsh</option>
             </select>
             <select
               aria-label="产出模式"

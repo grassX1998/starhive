@@ -46,7 +46,7 @@ export function defaultModelOptionsFor(input: {
   let hasCatalog: boolean
   if (input.mode === 'subscription') {
     options = [...SUBSCRIPTION_MODEL_PRESETS[input.engine]]
-    hasCatalog = true
+    hasCatalog = options.length > 0
   } else {
     const rawEntries = input.provider?.models?.[input.engine] ?? []
     const seen = new Set<string>()
@@ -441,7 +441,7 @@ export function hostAgentDefaultModelOptions(
   for (const provider of providers) {
     const seen = new Set<string>()
     const entries: ModelEntry[] = []
-    for (const engine of ['opencode', 'claude', 'codex'] as const) {
+    for (const engine of ['opencode', 'claude', 'codex', 'dsh'] as const) {
       for (const item of provider.models?.[engine] ?? []) {
         const id = item.id.trim()
         if (id === '' || seen.has(id)) continue
