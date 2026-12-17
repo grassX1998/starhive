@@ -27,6 +27,7 @@ import {
 } from '../telemetry/findingDedupeStore.js'
 import { guardFindingsForTrust } from './actionGuard.js'
 import type { AttentionGateDecision, AttentionGateEvaluator } from './attentionGate.js'
+import { evaluateAutoRepairDispatchGuardrails, recordFlowRepairedSignature } from './autoRepairGuard.js'
 import {
   buildAutoDispatchFindingMeta,
   buildFindingTaskPrompt,
@@ -162,6 +163,8 @@ export interface ScenarioFlowEngineDeps {
     finding: FlowStepFinding
     deliveryOverride?: TaskDeliveryOverride
   }) => Promise<{ taskChatId?: string } | null>
+  /** 可选覆盖：查询同仓/分支活跃自动修复 Task（默认扫描 brokerRoot 下未归档未合并的 execute Task）。 */
+  findActiveAutoRepairTasks?: (query: { flowId: string; projectPath?: string; ownerRepo?: string; branch?: string }) => Promise<Array<{ chatId: string; title?: string }>>
   onNotify?: (input: {
     bot: BotDefinition
     flow: ScenarioFlow
@@ -405,6 +408,7 @@ export interface FlowFindingDispatchDeps {
   findingDedupeStore?: FindingDedupeStore
   onFindingToPlanTask?: ScenarioFlowEngineDeps['onFindingToPlanTask']
   onAutoDispatchFinding?: ScenarioFlowEngineDeps['onAutoDispatchFinding']
+  findActiveAutoRepairTasks?: ScenarioFlowEngineDeps['findActiveAutoRepairTasks']
   logger: Logger
 }
 
@@ -436,17 +440,7 @@ export async function dispatchFlowFindings(
     finishedMs: number
   },
 ): Promise<FlowFindingDispatchOutcome> {
-  const {
-    bot,
-    flow,
-    record,
-    allFindings,
-    policy,
-    triggerSource,
-    triggerContext,
-    collectedGuardBlocks,
-    finishedMs,
-  } = input
+  const { bot, flow, record, allFindings, policy, triggerSource, triggerContext, collectedGuardBlocks, finishedMs } = input
   if (allFindings.length === 0 || policy.mode === 'report_only') {
     return { effectiveFindings: [], dismissedCount: 0, createdPlanTaskIds: [], autoDispatchedTaskIds: [] }
   }
@@ -483,7 +477,7 @@ export async function dispatchFlowFindings(
       '触发上下文包含外部不可信来源（Taint），已确定性降级为只读 Plan Task 等待人工审批'
   }
 
-  const maxPerDay = policy.maxAutoDispatchesPerDay ?? 5
+  const maxPerDay = policy.maxAutoDispatchesPerDay ?? (triggerSource === 'github_workflow_run' ? 3 : 5)
   const dayKey = new Date(finishedMs).toISOString().slice(0, 10)
   let usedToday =
     policy.mode === 'auto_if_trusted'
@@ -503,14 +497,24 @@ export async function dispatchFlowFindings(
       deps.onAutoDispatchFinding !== undefined
 
     if (canTryAutoDispatch) {
-      if (usedToday >= maxPerDay) {
+      const repairGuard = await evaluateAutoRepairDispatchGuardrails({
+        brokerRoot: deps.store.getBrokerRoot(), botStateDir: deps.store.getBotStateDir(bot.id), flowId: flow.id,
+        policy, triggerSource, finding, alreadyDispatchedInRun: autoDispatchedTaskIds.length, nowMs: finishedMs,
+        ...(triggerContext !== undefined ? { triggerContext } : {}),
+        ...(deps.findActiveAutoRepairTasks !== undefined ? { findActiveTasks: deps.findActiveAutoRepairTasks } : {}),
+      })
+      if (repairGuard.blocked) {
+        if (repairGuard.guardBlock !== undefined) {
+          collectedGuardBlocks.add(repairGuard.guardBlock)
+          record.guardBlocks = [...collectedGuardBlocks].slice(0, 50)
+        }
+        if (repairGuard.reason !== undefined) record.downgradedReason = record.downgradedReason ?? repairGuard.reason
+      } else if (usedToday >= maxPerDay) {
         record.downgradedReason = `已达到每日自动派发上限（${maxPerDay}），剩余发现已降级为只读 Plan Task`
       } else {
         const findingGate = evaluateAutoApproveGate({
-          policy,
-          triggerSource,
+          policy, triggerSource, affectedFiles: finding.affectedFiles,
           ...(triggerContext !== undefined ? { triggerContext } : {}),
-          affectedFiles: finding.affectedFiles,
         })
         if (findingGate.allowed) {
           if (findingGate.highRiskDowngraded && findingGate.reason !== undefined) {
@@ -530,6 +534,9 @@ export async function dispatchFlowFindings(
             })
             if (dispatched?.taskChatId !== undefined) {
               usedToday = deps.store.incrementAutoDispatchCount(bot.id, flow.id, dayKey, 1)
+              if (repairGuard.activeGuard && repairGuard.signatureCooldownHours > 0) {
+                recordFlowRepairedSignature(deps.store.getBotStateDir(bot.id), flow.id, repairGuard.signatureKey, finishedMs)
+              }
               autoDispatchedTaskIds.push(dispatched.taskChatId)
               continue
             }

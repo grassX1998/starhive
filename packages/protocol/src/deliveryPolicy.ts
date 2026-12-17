@@ -1,5 +1,5 @@
 import type { NodeDeliveryDefaults, ProjectDeliveryDefaults } from './scm.js'
-import type { ProjectDeliveryMode, TaskDeliveryOverride } from './scmStatus.js'
+import type { ProjectDeliveryMode, TaskDeliveryOverride, TaskTriggerOrigin } from './scmStatus.js'
 import type { TaskIntent } from './taskWorkspacePrimitives.js'
 
 /**
@@ -38,6 +38,10 @@ export const BUILTIN_HIGH_RISK_PATHS: readonly string[] = [
 
 export type DeliveryPolicySource = 'task' | 'project' | 'node' | 'global'
 
+/** 外部触发来源默认 Blast Radius 自动合并体量红线（显式设为 `0` 表示关闭对应限制）。 */
+export const DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES = 20
+export const DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES = 1000
+
 export interface EffectiveDeliveryPolicy {
   mode: ProjectDeliveryMode
   /** 有效 `mode` 的继承来源（四层优先级：`task > project > node > global`）。 */
@@ -48,6 +52,19 @@ export interface EffectiveDeliveryPolicy {
   draft: boolean
   /** 节点级与项目级合并去重后的自定义高危路径规则（评估时与 BUILTIN_HIGH_RISK_PATHS 合并）。 */
   highRiskPaths: string[]
+  /** 自动合并允许的最大变更文件数（`0` 表示显式关闭限制；外部触发缺省 `20`）。 */
+  maxAutoMergeFiles?: number
+  /** 自动合并允许的最大 Diff 总行数 `additions + deletions`（`0` 表示显式关闭限制；外部触发缺省 `1000`）。 */
+  maxAutoMergeDiffLines?: number
+}
+
+export interface BlastRadiusEvaluationResult {
+  exceeded: boolean
+  changedFilesCount: number
+  totalDiffLines: number
+  maxAutoMergeFiles?: number
+  maxAutoMergeDiffLines?: number
+  reason?: string
 }
 
 export interface HighRiskPathMatch {
@@ -74,6 +91,7 @@ export function resolveEffectiveDeliveryPolicy(
   projectDefaults?: ProjectDeliveryDefaults,
   override?: TaskDeliveryOverride,
   nodeDefaults?: NodeDeliveryDefaults,
+  options?: { triggerOrigin?: TaskTriggerOrigin },
 ): EffectiveDeliveryPolicy {
   let mode: ProjectDeliveryMode
   let modeSource: DeliveryPolicySource
@@ -103,6 +121,20 @@ export function resolveEffectiveDeliveryPolicy(
     modeDefaultToggle
   const draft = override?.draft ?? false
 
+  const configuredMaxFiles =
+    override?.maxAutoMergeFiles ??
+    projectDefaults?.maxAutoMergeFiles ??
+    nodeDefaults?.maxAutoMergeFiles
+  const configuredMaxDiffLines =
+    override?.maxAutoMergeDiffLines ??
+    projectDefaults?.maxAutoMergeDiffLines ??
+    nodeDefaults?.maxAutoMergeDiffLines
+  const isExternal = options?.triggerOrigin === 'external'
+  const maxAutoMergeFiles =
+    configuredMaxFiles ?? (isExternal ? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES : undefined)
+  const maxAutoMergeDiffLines =
+    configuredMaxDiffLines ?? (isExternal ? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES : undefined)
+
   const seen = new Set<string>()
   const highRiskPaths: string[] = []
   for (const raw of [...(nodeDefaults?.highRiskPaths ?? []), ...(projectDefaults?.highRiskPaths ?? [])]) {
@@ -120,6 +152,8 @@ export function resolveEffectiveDeliveryPolicy(
     autoFixConflict,
     draft,
     highRiskPaths,
+    ...(maxAutoMergeFiles !== undefined ? { maxAutoMergeFiles } : {}),
+    ...(maxAutoMergeDiffLines !== undefined ? { maxAutoMergeDiffLines } : {}),
   }
 }
 
@@ -243,5 +277,54 @@ export function evaluateHighRiskPaths(
     highRisk: true,
     matches,
     reason: formatHighRiskDowngradeReason(matches),
+  }
+}
+
+/**
+ * 评估 PR 变更体量是否超出 Blast Radius 自动合并红线（显式设为 `0` 或未设置时跳过对应维度）。
+ */
+export function evaluateBlastRadius(input: {
+  changedFilesCount: number
+  totalDiffLines: number
+  maxAutoMergeFiles?: number
+  maxAutoMergeDiffLines?: number
+}): BlastRadiusEvaluationResult {
+  const changedFilesCount = Math.max(0, Math.floor(input.changedFilesCount))
+  const totalDiffLines = Math.max(0, Math.floor(input.totalDiffLines))
+  const maxFiles =
+    input.maxAutoMergeFiles !== undefined && input.maxAutoMergeFiles > 0
+      ? Math.floor(input.maxAutoMergeFiles)
+      : undefined
+  const maxLines =
+    input.maxAutoMergeDiffLines !== undefined && input.maxAutoMergeDiffLines > 0
+      ? Math.floor(input.maxAutoMergeDiffLines)
+      : undefined
+
+  const violations: string[] = []
+  if (maxFiles !== undefined && changedFilesCount > maxFiles) {
+    violations.push(`变更文件数 ${changedFilesCount} 超过上限 ${maxFiles}`)
+  }
+  if (maxLines !== undefined && totalDiffLines > maxLines) {
+    violations.push(`变更总行数 ${totalDiffLines} 超过上限 ${maxLines}`)
+  }
+
+  if (violations.length === 0) {
+    return {
+      exceeded: false,
+      changedFilesCount,
+      totalDiffLines,
+      ...(maxFiles !== undefined ? { maxAutoMergeFiles: maxFiles } : {}),
+      ...(maxLines !== undefined ? { maxAutoMergeDiffLines: maxLines } : {}),
+    }
+  }
+
+  const full = `变更体量超出 Blast Radius 自动合并红线（${violations.join('，')}），已确定性降级为 Draft PR 并禁用自动合并`
+  return {
+    exceeded: true,
+    changedFilesCount,
+    totalDiffLines,
+    ...(maxFiles !== undefined ? { maxAutoMergeFiles: maxFiles } : {}),
+    ...(maxLines !== undefined ? { maxAutoMergeDiffLines: maxLines } : {}),
+    reason: full.length <= 512 ? full : `${full.slice(0, 509)}...`,
   }
 }

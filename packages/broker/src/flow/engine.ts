@@ -519,6 +519,7 @@ export class ScenarioFlowEngine {
           ...(this.deps.findingDedupeStore !== undefined ? { findingDedupeStore: this.deps.findingDedupeStore } : {}),
           ...(this.deps.onFindingToPlanTask !== undefined ? { onFindingToPlanTask: this.deps.onFindingToPlanTask } : {}),
           ...(this.deps.onAutoDispatchFinding !== undefined ? { onAutoDispatchFinding: this.deps.onAutoDispatchFinding } : {}),
+          ...(this.deps.findActiveAutoRepairTasks !== undefined ? { findActiveAutoRepairTasks: this.deps.findActiveAutoRepairTasks } : {}),
           logger: this.logger,
         },
         { bot, flow, record, allFindings: nonDismissedFindings, policy, triggerSource, ...(triggerContext !== undefined ? { triggerContext } : {}), collectedGuardBlocks, finishedMs },

@@ -25,6 +25,7 @@ import {
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
+import { resetWorkflowRunAutoRepairCircuit } from './autoRepairGuard.js'
 import {
   buildActiveBotFlowIndex,
   findSupersedingActiveBotForLegacyHostFlow,
@@ -98,6 +99,14 @@ export class ScenarioFlowStore {
     },
   ) {
     this.now = deps.now ?? (() => Date.now())
+  }
+
+  getBrokerRoot(): string {
+    return this.deps.brokerRoot
+  }
+
+  getBotStateDir(botId: string): string {
+    return this.deps.getBotStateDir(botId)
   }
 
   private localFlowsPath(botId: string): string {
@@ -280,6 +289,7 @@ export class ScenarioFlowStore {
         statsMap[flowId] = { ...st, consecutiveFailures: 0, pausedReason: undefined }
         this.writeLocalStatsMap(botId, statsMap)
       }
+      resetWorkflowRunAutoRepairCircuit(this.deps.getBotStateDir(botId), flowId, this.now())
     }
     return this.getFlow(botId, flowId) ?? next
   }

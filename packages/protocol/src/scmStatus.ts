@@ -78,6 +78,8 @@ export const taskDeliveryOverrideSchema = z
     autoFixCi: z.boolean().optional(),
     autoFixConflict: z.boolean().optional(),
     draft: z.boolean().optional(),
+    maxAutoMergeFiles: z.number().int().min(0).max(500).optional(),
+    maxAutoMergeDiffLines: z.number().int().min(0).max(50_000).optional(),
   })
   .strict()
 

@@ -1,5 +1,6 @@
 import {
   applyTaskIntentToDeliveryPolicy,
+  evaluateBlastRadius,
   evaluateHighRiskPaths,
   resolveEffectiveDeliveryPolicy,
   type EffectiveDeliveryPolicy,
@@ -65,7 +66,7 @@ export function assertWritableBridgeWriteAllowed(
 
 export async function resolveTaskEffectiveDeliveryPolicy(
   scm: ScmManager,
-  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride' | 'taskIntent'>,
+  meta: Pick<ChatMeta, 'projectPath' | 'deliveryOverride' | 'taskIntent' | 'triggerOrigin'>,
 ): Promise<EffectiveDeliveryPolicy> {
   const [projectDefaults, nodeDefaults] = await Promise.all([
     meta.projectPath !== undefined
@@ -82,7 +83,12 @@ export async function resolveTaskEffectiveDeliveryPolicy(
       : Promise.resolve(undefined),
   ])
   return applyTaskIntentToDeliveryPolicy(
-    resolveEffectiveDeliveryPolicy(projectDefaults, meta.deliveryOverride, nodeDefaults),
+    resolveEffectiveDeliveryPolicy(
+      projectDefaults,
+      meta.deliveryOverride,
+      nodeDefaults,
+      meta.triggerOrigin !== undefined ? { triggerOrigin: meta.triggerOrigin } : undefined,
+    ),
     meta.taskIntent,
   )
 }
@@ -117,34 +123,67 @@ export async function executeBridgePrCreate(args: {
   const wantAutoFixCi = payloadAutoFixCi ?? effective.autoFixCi
   const wantAutoResolveConflict = payloadAutoResolveConflict ?? effective.autoFixConflict
 
-  // 确定性高危路径检查：仅外部触发来源（triggerOrigin === 'external'）执行高危路径审批/Draft 降级；
-  // 本地触发任务（本地用户、本地 Host/Scenario Bot、本地 Mission、本地定时任务等）跳过高危路径降级。
+  // 确定性高危路径与 Blast Radius 体量门禁：
+  // - 高危路径检查仅对外部触发来源（triggerOrigin === 'external'）生效；
+  // - Blast Radius 体量门禁对外部触发默认 20 文件 / 1000 行（显式设 0 关闭），
+  //   或任意来源显式配置了非零 maxAutoMergeFiles / maxAutoMergeDiffLines 时生效。
   const enforceHighRiskGuard = meta.triggerOrigin === 'external'
+  const hasBlastRadiusLimit =
+    (effective.maxAutoMergeFiles !== undefined && effective.maxAutoMergeFiles > 0) ||
+    (effective.maxAutoMergeDiffLines !== undefined && effective.maxAutoMergeDiffLines > 0)
+  const shouldInspectDiff = enforceHighRiskGuard || hasBlastRadiusLimit
   const diffBaseRef = baseBranch ?? meta.worktree.baseBranch
   let downgradedToDraft = false
   let downgradeReason: string | undefined
   let highRiskMatchedPaths: string[] = []
 
-  if (enforceHighRiskGuard && typeof git.diffBranch === 'function') {
+  if (shouldInspectDiff && typeof git.diffBranch === 'function') {
     try {
       const diff = await git.diffBranch({ root: meta.worktree.path, baseRef: diffBaseRef })
-      const changedPaths: string[] = []
-      for (const file of diff.files) {
-        changedPaths.push(file.path)
-        if (file.origPath !== undefined) changedPaths.push(file.origPath)
+      const downgradeReasons: string[] = []
+      if (enforceHighRiskGuard) {
+        const changedPaths: string[] = []
+        for (const file of diff.files) {
+          changedPaths.push(file.path)
+          if (file.origPath !== undefined) changedPaths.push(file.origPath)
+        }
+        const riskEval = evaluateHighRiskPaths(changedPaths, effective.highRiskPaths)
+        if (riskEval.highRisk) {
+          downgradedToDraft = true
+          if (riskEval.reason !== undefined) downgradeReasons.push(riskEval.reason)
+          highRiskMatchedPaths = riskEval.matches.map(m => m.path)
+        }
       }
-      const riskEval = evaluateHighRiskPaths(changedPaths, effective.highRiskPaths)
-      if (riskEval.highRisk) {
-        downgradedToDraft = true
-        downgradeReason = riskEval.reason
-        highRiskMatchedPaths = riskEval.matches.map(m => m.path)
+      if (hasBlastRadiusLimit) {
+        const totalDiffLines = diff.files.reduce(
+          (sum, file) => sum + Math.max(0, file.additions) + Math.max(0, file.deletions),
+          0,
+        )
+        const blastEval = evaluateBlastRadius({
+          changedFilesCount: diff.files.length,
+          totalDiffLines,
+          ...(effective.maxAutoMergeFiles !== undefined
+            ? { maxAutoMergeFiles: effective.maxAutoMergeFiles }
+            : {}),
+          ...(effective.maxAutoMergeDiffLines !== undefined
+            ? { maxAutoMergeDiffLines: effective.maxAutoMergeDiffLines }
+            : {}),
+        })
+        if (blastEval.exceeded) {
+          downgradedToDraft = true
+          if (blastEval.reason !== undefined) downgradeReasons.push(blastEval.reason)
+        }
+      }
+      if (downgradeReasons.length > 0) {
+        const joined = downgradeReasons.join('；')
+        downgradeReason = joined.length <= 512 ? joined : `${joined.slice(0, 509)}...`
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
-      logger.warn(`taskBridge pr.create high-risk diff check failed for ${chatId}: ${msg}`)
+      logger.warn(`taskBridge pr.create guard diff check failed for ${chatId}: ${msg}`)
       if (wantAutoMerge || effective.mode === 'autopilot') {
         downgradedToDraft = true
-        downgradeReason = `无法检查变更文件高危路径（${msg.slice(0, 180)}），为安全起见已降级为 Draft PR 并禁用自动合并`
+        downgradeReason = `无法检查变更文件高危路径与体量红线（${msg.slice(0, 180)}），为安全起见已降级为 Draft PR 并禁用自动合并`
       }
     }
   }

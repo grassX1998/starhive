@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename } from 'node:path'
 
 import type {
   BotDefinition,
@@ -23,17 +22,29 @@ import {
   type GitHubWorkflowRunJob,
 } from '../scm/githubWorkflowRuns.js'
 import { scmHttpRequest, type ScmHttpClient } from '../scm/httpClient.js'
-import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { fenceWorkflowRunContent } from '../shared/untrustedFence.js'
+import {
+  emptyWorkflowRunCursor,
+  evaluateWorkflowRunAutoRepairCircuit,
+  mergeRepairedSignaturesFromDisk,
+  pruneAutoRerunLedger,
+  readWorkflowRunCursors,
+  resetAutoRepairCircuitOnGreenRun,
+  writeWorkflowRunCursors,
+  type AutoRepairCircuitState,
+  type AutoRerunLedgerEntry,
+  type WorkflowRunFlowCursor,
+} from './autoRepairGuard.js'
 import type { FlowRunTriggerContext, ScenarioFlowEngine } from './engine.js'
 import type { ScenarioFlowStore } from './store.js'
 import { evaluateWorkflowRunTrust } from './trustGuard.js'
+
+export type { AutoRepairCircuitState, AutoRerunLedgerEntry, WorkflowRunFlowCursor }
 
 const MAX_SEEN_RUN_ATTEMPTS = 500
 const DEFAULT_POLL_INTERVAL_SEC = 180
 const MIN_POLL_INTERVAL_SEC = 60
 const COLD_START_LOOKBACK_MS = 30 * 60_000
-const AUTO_RERUN_LEDGER_TTL_MS = 7 * 24 * 60 * 60_000
 
 const ABNORMAL_JOB_CONCLUSIONS = new Set([
   'failure',
@@ -42,25 +53,6 @@ const ABNORMAL_JOB_CONCLUSIONS = new Set([
   'startup_failure',
   'action_required',
 ])
-
-export interface AutoRerunLedgerEntry {
-  count: number
-  lastRerunAt: string
-}
-
-export interface WorkflowRunFlowCursor {
-  etag?: string
-  lastPolledAt?: string
-  rateLimitedUntil?: string
-  watermarkIso?: string
-  seenRunAttempts: string[]
-  autoRerunLedger: Record<string, AutoRerunLedgerEntry>
-}
-
-interface BotWorkflowRunCursorsFile {
-  version: 1
-  flows: Record<string, WorkflowRunFlowCursor>
-}
 
 export interface GitHubWorkflowRunPollFlowResult {
   botId: string
@@ -90,67 +82,6 @@ export interface GitHubWorkflowRunPollerDeps {
   httpClient?: ScmHttpClient
   now?: () => number
   logger?: Logger
-}
-
-function emptyCursor(): WorkflowRunFlowCursor {
-  return { seenRunAttempts: [], autoRerunLedger: {} }
-}
-
-function pruneAutoRerunLedger(
-  ledger: Record<string, AutoRerunLedgerEntry>,
-  nowMs: number,
-): Record<string, AutoRerunLedgerEntry> {
-  const out: Record<string, AutoRerunLedgerEntry> = {}
-  for (const [runKey, entry] of Object.entries(ledger)) {
-    const ts = Date.parse(entry.lastRerunAt)
-    if (!Number.isFinite(ts) || nowMs - ts > AUTO_RERUN_LEDGER_TTL_MS) continue
-    if (entry.count > 0) out[runKey] = entry
-  }
-  return out
-}
-
-function normalizeCursor(raw: unknown, nowMs: number): WorkflowRunFlowCursor {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return emptyCursor()
-  const obj = raw as Record<string, unknown>
-  const seen = Array.isArray(obj.seenRunAttempts)
-    ? obj.seenRunAttempts
-        .filter((s): s is string => typeof s === 'string' && s.length > 0)
-        .slice(-MAX_SEEN_RUN_ATTEMPTS)
-    : []
-  const rawLedger =
-    obj.autoRerunLedger !== null &&
-    typeof obj.autoRerunLedger === 'object' &&
-    !Array.isArray(obj.autoRerunLedger)
-      ? (obj.autoRerunLedger as Record<string, unknown>)
-      : {}
-  const parsedLedger: Record<string, AutoRerunLedgerEntry> = {}
-  for (const [key, val] of Object.entries(rawLedger)) {
-    if (val === null || typeof val !== 'object' || Array.isArray(val)) continue
-    const rec = val as Record<string, unknown>
-    if (
-      typeof rec.count === 'number' &&
-      Number.isInteger(rec.count) &&
-      rec.count > 0 &&
-      typeof rec.lastRerunAt === 'string' &&
-      rec.lastRerunAt.length > 0
-    ) {
-      parsedLedger[key] = { count: rec.count, lastRerunAt: rec.lastRerunAt }
-    }
-  }
-  return {
-    ...(typeof obj.etag === 'string' && obj.etag.length > 0 ? { etag: obj.etag } : {}),
-    ...(typeof obj.lastPolledAt === 'string' && obj.lastPolledAt.length > 0
-      ? { lastPolledAt: obj.lastPolledAt }
-      : {}),
-    ...(typeof obj.rateLimitedUntil === 'string' && obj.rateLimitedUntil.length > 0
-      ? { rateLimitedUntil: obj.rateLimitedUntil }
-      : {}),
-    ...(typeof obj.watermarkIso === 'string' && obj.watermarkIso.length > 0
-      ? { watermarkIso: obj.watermarkIso }
-      : {}),
-    seenRunAttempts: seen,
-    autoRerunLedger: pruneAutoRerunLedger(parsedLedger, nowMs),
-  }
 }
 
 function pushBoundedRunAttempt(cursor: WorkflowRunFlowCursor, key: string): void {
@@ -242,33 +173,24 @@ export class GitHubWorkflowRunPoller {
     }
   }
 
-  private cursorsPath(botId: string): string {
-    return join(this.deps.getBotStateDir(botId), 'workflow-run-cursors.json')
-  }
-
   readCursors(botId: string): Record<string, WorkflowRunFlowCursor> {
-    const file = this.cursorsPath(botId)
-    if (!existsSync(file)) return {}
-    const nowMs = this.now()
-    try {
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<BotWorkflowRunCursorsFile>
-      const rawFlows = parsed.flows
-      if (rawFlows === null || typeof rawFlows !== 'object' || Array.isArray(rawFlows)) return {}
-      const out: Record<string, WorkflowRunFlowCursor> = {}
-      for (const [flowId, cursor] of Object.entries(rawFlows)) {
-        out[flowId] = normalizeCursor(cursor, nowMs)
-      }
-      return out
-    } catch {
-      return {}
-    }
+    return readWorkflowRunCursors(this.deps.getBotStateDir(botId), this.now())
   }
 
   private writeCursors(botId: string, flows: Record<string, WorkflowRunFlowCursor>): void {
-    const file = this.cursorsPath(botId)
-    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
-    const doc: BotWorkflowRunCursorsFile = { version: 1, flows }
-    atomicWriteJsonSync(file, doc)
+    writeWorkflowRunCursors(this.deps.getBotStateDir(botId), flows)
+  }
+
+  resetAutoRepairCircuit(botId: string, flowId: string): boolean {
+    const cursors = this.readCursors(botId)
+    const cursor = cursors[flowId]
+    if (cursor === undefined) return false
+    const changed = resetAutoRepairCircuitOnGreenRun(cursor)
+    if (changed) {
+      cursors[flowId] = cursor
+      this.writeCursors(botId, cursors)
+    }
+    return changed
   }
 
   async pollOnce(opts: { force?: boolean } = {}): Promise<GitHubWorkflowRunPollFlowResult[]> {
@@ -331,7 +253,7 @@ export class GitHubWorkflowRunPoller {
     const nowMs = this.now()
     const nowIso = new Date(nowMs).toISOString()
     const cursors = this.readCursors(botId)
-    const cursor = cursors[flow.id] ?? emptyCursor()
+    const cursor = cursors[flow.id] ?? emptyWorkflowRunCursor()
     cursor.autoRerunLedger = pruneAutoRerunLedger(cursor.autoRerunLedger, nowMs)
 
     if (cursor.rateLimitedUntil !== undefined) {
@@ -455,6 +377,10 @@ export class GitHubWorkflowRunPoller {
       if (!matchesBranchPattern(run.headBranch, trigger.branches)) continue
       if (!matchesWorkflowFilter(run, trigger.workflows)) continue
       if (!allowedEvents.has(run.event)) continue
+      if (run.conclusion === 'success') {
+        resetAutoRepairCircuitOnGreenRun(cursor)
+        continue
+      }
       if (!allowedConclusions.has(run.conclusion)) continue
 
       const attemptKey = `${String(run.id)}:${String(run.runAttempt)}`
@@ -590,14 +516,35 @@ export class GitHubWorkflowRunPoller {
         riskSignals: fenced.signals,
       })
 
+      const circuitEval = evaluateWorkflowRunAutoRepairCircuit({
+        cursor,
+        headSha: run.headSha,
+        ...(run.headCommitMessage !== undefined ? { headCommitMessage: run.headCommitMessage } : {}),
+        ...(flow.approvalPolicy?.autoRepairGuardrails?.maxConsecutiveAutoRepairs !== undefined
+          ? {
+              maxConsecutiveAutoRepairs:
+                flow.approvalPolicy.autoRepairGuardrails.maxConsecutiveAutoRepairs,
+            }
+          : {}),
+        nowIso,
+      })
+      if (circuitEval.tripped && circuitEval.guardBlock !== undefined) {
+        extraGuardBlocks.push(circuitEval.guardBlock)
+      }
+
       const mergedGuardBlocks = [
         ...(trustEval.triggerContext.guardBlocks ?? []),
         ...extraGuardBlocks,
       ].slice(0, 50)
+      const effectiveDowngradedReason =
+        trustEval.triggerContext.downgradedReason ?? circuitEval.downgradedReason
 
       const triggerContext: FlowRunTriggerContext = {
         ...trustEval.triggerContext,
         ...(mergedGuardBlocks.length > 0 ? { guardBlocks: mergedGuardBlocks } : {}),
+        ...(effectiveDowngradedReason !== undefined
+          ? { downgradedReason: effectiveDowngradedReason }
+          : {}),
         triggerPayload: {
           kind: 'github_workflow_run',
           ownerRepo: target.ownerRepo,
@@ -631,6 +578,7 @@ export class GitHubWorkflowRunPoller {
       cursor.watermarkIso === undefined && listed.runs.length === 0
         ? nowIso
         : new Date(maxSeenTs).toISOString()
+    mergeRepairedSignaturesFromDisk(this.deps.getBotStateDir(botId), flow.id, cursor, this.now())
     cursors[flow.id] = cursor
     this.writeCursors(botId, cursors)
 
