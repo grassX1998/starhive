@@ -442,6 +442,8 @@ export class GitHubWorkflowRunPoller {
     const allowedConclusions = new Set<string>(trigger.conclusions)
     const allowedEvents = new Set<string>(trigger.events)
     const branchRunsCache = new Map<string, GitHubWorkflowRunItem[]>()
+    const isSuperseded = (r: GitHubWorkflowRunItem) =>
+      checkWorkflowRunSuperseded(target, r, listed.runs, branchRunsCache, { nowMs }, this.httpClient)
 
     for (const run of sortedRuns) {
       const runTsIso = run.updatedAt ?? run.createdAt
@@ -460,10 +462,7 @@ export class GitHubWorkflowRunPoller {
         dedupedCount += 1
         continue
       }
-      if (
-        run.conclusion === 'cancelled' &&
-        (await checkWorkflowRunSuperseded(target, run, listed.runs, branchRunsCache, { nowMs }, this.httpClient))
-      ) {
+      if (run.conclusion === 'cancelled' && (await isSuperseded(run))) {
         pushBoundedRunAttempt(cursor, attemptKey)
         continue
       }
@@ -491,9 +490,12 @@ export class GitHubWorkflowRunPoller {
       }
 
       const classification = classifyWorkflowRunFailure(run, jobs, jobLogs)
+      if (classification.failureClass === 'transient_infra' && (await isSuperseded(run))) {
+        pushBoundedRunAttempt(cursor, attemptKey)
+        continue
+      }
       const extraGuardBlocks: string[] = []
       const autoRerunCfg = trigger.autoRerunTransient
-
       if (classification.failureClass === 'transient_infra' && autoRerunCfg?.enabled === true) {
         const runKey = String(run.id)
         const ledgerEntry = cursor.autoRerunLedger[runKey]
@@ -508,12 +510,7 @@ export class GitHubWorkflowRunPoller {
         } else if (inCooldown) {
           extraGuardBlocks.push('auto_rerun:cooldown_active')
         } else {
-          const rerunRes = await rerunGitHubWorkflowFailedJobs(
-            target,
-            run.id,
-            { nowMs },
-            this.httpClient,
-          )
+          const rerunRes = await rerunGitHubWorkflowFailedJobs(target, run.id, { nowMs }, this.httpClient)
           if (rerunRes.ok) {
             const nextCount = prevCount + 1
             const rerunAt = new Date(this.now()).toISOString()
