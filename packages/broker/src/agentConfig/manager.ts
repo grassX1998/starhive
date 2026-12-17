@@ -459,16 +459,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const proxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     const extraPathDirs = options.system?.current?.(engine).extraPathDirs
     const env = config === null ? {} : buildEngineEnv(config, engine, secretValue).env
-    const mcpServers =
-      config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
+    const mcpServers = config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
     const instructions = config === null ? '' : await readSystemInstructions(rev, config)
     const candidateConfigDir = rev > 0 ? engineDir(rev, engine) : ''
     const hasConfigDir =
-      candidateConfigDir.length > 0 &&
-      (await stat(candidateConfigDir).then(
-        stats => stats.isDirectory(),
-        () => false,
-      ))
+      candidateConfigDir.length > 0 && (await stat(candidateConfigDir).then(s => s.isDirectory(), () => false))
     return {
       engine,
       version: installed.version,
@@ -520,17 +515,13 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
     const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
-    const systemPathDirs = options.system?.current?.(engine).extraPathDirs ?? []
-    const mergedPathDirs = [...(extraRuntime.extraPathDirs ?? []), ...systemPathDirs]
+    const mergedPathDirs = [...(extraRuntime.extraPathDirs ?? []), ...(options.system?.current?.(engine).extraPathDirs ?? [])]
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : undefined
     const provider = resolvedProvider.mode === 'provider' ? resolvedProvider.provider : undefined
     const liveProxy = provider !== undefined ? overlayLiveProviderProxy(provider, currentConfig) : undefined
     const mcpServers =
       plugin.descriptor.capabilities.mcp.delivery === 'acp-runtime'
-        ? buildAcpMcpServers(
-            config.mcp.filter(server => server.engines[engine]?.enabled === true),
-            secretValue,
-          )
+        ? buildAcpMcpServers(config.mcp.filter(server => server.engines[engine]?.enabled === true), secretValue)
         : undefined
     return {
       engine,
@@ -555,9 +546,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   }
 
   async function scan(): Promise<ImportScan> {
-    if (home === undefined) {
-      throw new AgentConfigError('INTERNAL', 'agent config scan requires a home directory')
-    }
+    if (home === undefined) throw new AgentConfigError('INTERNAL', 'agent config scan requires a home directory')
     const scanId = `scan-${randomBytes(12).toString('hex')}`
     const { scan: rawScan, blobs } = await scanLocalConfigs({ home })
     const result = buildImportScanResponse({
@@ -570,9 +559,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         return { blob: sha256, size: data.byteLength }
       },
     })
-    if (!result.ok) {
-      throw new AgentConfigError(result.error.code, result.error.message)
-    }
+    if (!result.ok) throw new AgentConfigError(result.error.code, result.error.message)
     const nowMs = now()
     for (const [id, session] of scans) {
       if (session.expiresAt <= nowMs) scans.delete(id)
@@ -599,10 +586,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
   }
 
-  async function modelTest(
-    providerId?: string,
-    protocol?: ModelProtocol,
-  ): Promise<AgentConfigModelTestResponse> {
+  async function modelTest(providerId?: string, protocol?: ModelProtocol): Promise<AgentConfigModelTestResponse> {
     await load()
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : {}
     return runModelConnectivityTest({
