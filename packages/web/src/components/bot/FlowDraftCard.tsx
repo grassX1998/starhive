@@ -1,4 +1,9 @@
-import type { ScenarioFlowUpsertInput } from '@starhive/protocol'
+import {
+  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
+  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
+  DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS,
+  type ScenarioFlowUpsertInput,
+} from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import { Button } from '../../ui'
@@ -50,6 +55,30 @@ function formatAttention(notifyWhen: string | undefined): string {
     default:
       return '正常静默 · 异常/提案提醒'
   }
+}
+
+function formatAutoRepairGuardrailsSummary(
+  policy: ScenarioFlowUpsertInput['approvalPolicy'],
+): string | null {
+  if (policy?.mode !== 'auto_if_trusted') return null
+  const maxFiles = policy.deliveryOverride?.maxAutoMergeFiles
+  const maxLines = policy.deliveryOverride?.maxAutoMergeDiffLines
+  const maxConsecutive =
+    policy.autoRepairGuardrails?.maxConsecutiveAutoRepairs ??
+    DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.maxConsecutiveAutoRepairs
+  const cooldownHours =
+    policy.autoRepairGuardrails?.signatureCooldownHours ??
+    DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.signatureCooldownHours
+  const daily = policy.maxAutoDispatchesPerDay ?? 3
+  const filesText =
+    maxFiles === 0
+      ? '不限文件'
+      : `≤${maxFiles ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES} 文件`
+  const linesText =
+    maxLines === 0
+      ? '不限行数'
+      : `≤${maxLines ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES} 行`
+  return `自动修复护栏：${filesText} / ${linesText} · 连续熔断 ${maxConsecutive} 次 · 冷却 ${cooldownHours}h · 每日上限 ${daily}`
 }
 
 /**
@@ -109,6 +138,22 @@ export function FlowDraftCard(props: FlowDraftCardProps): ReactNode {
         打扰门禁：{formatAttention(flow.attentionGate?.notifyWhen)}
         {requiresConfirmation ? ' · 含 Shell 命令需显式确认' : ''}
       </div>
+
+      {(() => {
+        const guardrailSummary = formatAutoRepairGuardrailsSummary(flow.approvalPolicy)
+        if (!guardrailSummary) return null
+        return (
+          <div
+            data-testid="flow-draft-auto-repair-guardrails"
+            style={{ fontSize: 11, opacity: 0.84, lineHeight: 1.45 }}
+          >
+            <div>{guardrailSummary}</div>
+            <div style={{ opacity: 0.78 }}>
+              命中高危路径（如 .github/workflows/**、安全鉴权/防注入护栏）或超体量红线将自动降级 Draft PR。
+            </div>
+          </div>
+        )
+      })()}
 
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
         {enabledDone ? (

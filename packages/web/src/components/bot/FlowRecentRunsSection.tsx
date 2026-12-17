@@ -20,7 +20,79 @@ function formatRunRelativeTime(iso?: string): string {
   return `${Math.floor(diffHour / 24)}d 前`
 }
 
+interface GuardBlockBadgeMeta {
+  code: string
+  badge: string
+  detail: string
+  tone: 'err' | 'warn'
+  testIdPrefix: string
+}
+
+const KNOWN_GUARD_BLOCKS: readonly GuardBlockBadgeMeta[] = [
+  {
+    code: 'circuit_breaker:consecutive_auto_repairs',
+    badge: '熔断拦截',
+    detail: '自迭代熔断：连续自动修复合入后主分支仍红灯，已降级为只读 Plan Task 等待人工拍板',
+    tone: 'err',
+    testIdPrefix: 'flow-run-circuit-breaker',
+  },
+  {
+    code: 'downgraded:high_risk_path_draft_pr',
+    badge: '高危路径→Draft',
+    detail: '高危路径降级：变更命中内置或自定义高危路径，已自动降级为 Draft PR 并禁用自动合并',
+    tone: 'warn',
+    testIdPrefix: 'flow-run-downgrade-high-risk',
+  },
+  {
+    code: 'downgraded:diff_budget_draft_pr',
+    badge: '超体量→Draft',
+    detail: 'Blast Radius 超限降级：变更文件数或 Diff 行数超出阈值，已自动降级为 Draft PR',
+    tone: 'warn',
+    testIdPrefix: 'flow-run-downgrade-diff-budget',
+  },
+  {
+    code: 'concurrency_lock:active_auto_repair_task',
+    badge: '并发锁拦截',
+    detail: '并发锁拦截：同仓库/分支已存在活跃自动修复 Task，已降级为只读 Plan Task',
+    tone: 'warn',
+    testIdPrefix: 'flow-run-concurrency-lock',
+  },
+  {
+    code: 'cooldown:failure_signature_active',
+    badge: '签名冷却中',
+    detail: '失败签名冷却：相同失败签名在冷却窗口内已自动派发过修复，已降级等待人工审阅',
+    tone: 'warn',
+    testIdPrefix: 'flow-run-signature-cooldown',
+  },
+  {
+    code: 'downgraded:worktree_task_to_readonly_scout',
+    badge: '降级只读',
+    detail: '反注入只读降级：已强制降级为只读巡检模式',
+    tone: 'warn',
+    testIdPrefix: 'flow-run-downgrade-readonly',
+  },
+]
+
+function resolveGuardBlockBadges(guardBlocks?: readonly string[]): GuardBlockBadgeMeta[] {
+  if (!guardBlocks || guardBlocks.length === 0) return []
+  const matched: GuardBlockBadgeMeta[] = []
+  for (const meta of KNOWN_GUARD_BLOCKS) {
+    if (guardBlocks.includes(meta.code)) matched.push(meta)
+  }
+  return matched
+}
+
 function runStatusMeta(run: ScenarioFlowRunRecord): { label: string; pillClass: string } {
+  const blocks = run.guardBlocks ?? []
+  if (blocks.some(b => b.startsWith('circuit_breaker:'))) {
+    return { label: '已熔断', pillClass: `${hostStyles.pill} ${hostStyles.pillErr}` }
+  }
+  if (
+    blocks.includes('downgraded:high_risk_path_draft_pr') ||
+    blocks.includes('downgraded:diff_budget_draft_pr')
+  ) {
+    return { label: '降级 Draft', pillClass: `${hostStyles.pill} ${hostStyles.pillWarn}` }
+  }
   if (run.downgradedReason) {
     return { label: '降级只读', pillClass: `${hostStyles.pill} ${hostStyles.pillWarn}` }
   }
@@ -64,7 +136,11 @@ export function FlowRecentRunsSection({
   const abnormalRunCount = useMemo(
     () =>
       recentRuns.filter(
-        r => r.status === 'failed' || r.status === 'timed_out' || Boolean(r.downgradedReason),
+        r =>
+          r.status === 'failed' ||
+          r.status === 'timed_out' ||
+          Boolean(r.downgradedReason) ||
+          (r.guardBlocks !== undefined && r.guardBlocks.length > 0),
       ).length,
     [recentRuns],
   )
@@ -136,6 +212,8 @@ export function FlowRecentRunsSection({
         >
           {recentRuns.slice(0, 6).map(run => {
             const meta = runStatusMeta(run)
+            const guardBadges = resolveGuardBlockBadges(run.guardBlocks)
+            const autoDispatchedCount = run.autoDispatchedTaskIds?.length ?? 0
             const isOpen = expandedRunIds[run.runId] === true
             const flowTitle = flowNameById.get(run.flowId) ?? run.triggerSource
             const relTime = formatRunRelativeTime(run.finishedAt ?? run.startedAt)
@@ -206,16 +284,47 @@ export function FlowRecentRunsSection({
                       >
                         {flowTitle}
                       </span>
-                      {run.guardBlocks && run.guardBlocks.length > 0 ? (
-                        <span className={`${hostStyles.pill} ${hostStyles.pillWarn}`}>
-                          安全拦截 {run.guardBlocks.length}
-                        </span>
-                      ) : null}
                     </span>
                     <span style={{ color: 'var(--faint)', flex: 'none', whiteSpace: 'nowrap' }}>
                       {relTime || (isOpen ? '▴' : '▾')}
                     </span>
                   </div>
+                  {autoDispatchedCount > 0 ||
+                  guardBadges.length > 0 ||
+                  (run.guardBlocks && run.guardBlocks.length > 0) ? (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        gap: 4,
+                        minWidth: 0,
+                      }}
+                    >
+                      {autoDispatchedCount > 0 ? (
+                        <span
+                          className={`${hostStyles.pill} ${hostStyles.pillAutoMerge}`}
+                          data-testid={`flow-run-auto-dispatched-${run.runId}`}
+                        >
+                          自动派发 {autoDispatchedCount}
+                        </span>
+                      ) : null}
+                      {guardBadges.map(gb => (
+                        <span
+                          key={gb.code}
+                          data-testid={`${gb.testIdPrefix}-${run.runId}`}
+                          className={`${hostStyles.pill} ${gb.tone === 'err' ? hostStyles.pillErr : hostStyles.pillWarn}`}
+                        >
+                          {gb.badge}
+                        </span>
+                      ))}
+                      {run.guardBlocks && run.guardBlocks.length > 0 ? (
+                        <span className={`${hostStyles.pill} ${hostStyles.pillWarn}`}>
+                          安全拦截 {run.guardBlocks.length}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <div
                     style={{
                       fontSize: 11,
@@ -252,6 +361,20 @@ export function FlowRecentRunsSection({
                       {run.trustTier ? ` · tier: ${run.trustTier}` : ''}
                       {run.attentionOutcome ? ` · attention: ${run.attentionOutcome}` : ''}
                     </div>
+                    {run.autoDispatchedTaskIds && run.autoDispatchedTaskIds.length > 0 ? (
+                      <div style={{ color: 'var(--text)' }}>
+                        自动派发任务（{run.autoDispatchedTaskIds.length}）：
+                        {run.autoDispatchedTaskIds.join(', ')}
+                      </div>
+                    ) : null}
+                    {guardBadges.map(gb => (
+                      <div
+                        key={gb.code}
+                        style={{ color: gb.tone === 'err' ? 'var(--err, #e05a5a)' : 'var(--warn)' }}
+                      >
+                        {gb.detail}
+                      </div>
+                    ))}
                     {run.downgradedReason ? (
                       <div style={{ color: 'var(--warn)' }}>
                         降级原因：{run.downgradedReason}

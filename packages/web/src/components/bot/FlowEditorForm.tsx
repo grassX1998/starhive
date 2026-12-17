@@ -9,6 +9,12 @@ import { useState, type CSSProperties, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { Button } from '../../ui'
+import {
+  buildFlowApprovalPolicy,
+  FlowAutoRepairGuardrailFields,
+  initialGuardrailFormState,
+  type AutoRepairGuardrailFormState,
+} from './FlowAutoRepairGuardrailFields'
 import { FlowWorkflowRunTriggerFields, type RepoSourceMode } from './FlowWorkflowRunTriggerFields'
 
 export interface FlowEditorFormProps {
@@ -143,6 +149,9 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
   const [approvalMode, setApprovalMode] = useState<FlowApprovalMode>(initialFlow?.approvalPolicy?.mode ?? 'manual')
   const [publicWriteMode, setPublicWriteMode] = useState<FlowPublicWriteMode>(
     initialFlow?.approvalPolicy?.publicWriteMode ?? 'draft_for_approval',
+  )
+  const [guardrails, setGuardrails] = useState<AutoRepairGuardrailFormState>(() =>
+    initialGuardrailFormState(initialFlow?.approvalPolicy),
   )
   const [saving, setSaving] = useState(false)
 
@@ -285,7 +294,13 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       trigger,
       ...(triggerKind === 'github_issue' ? { inputGuard: { minAuthorTier, allowAutoWriteOnUntrusted: false } } : {}),
       steps,
-      approvalPolicy: { mode: approvalMode, ...(triggerKind === 'github_issue' ? { publicWriteMode } : {}) },
+      approvalPolicy: buildFlowApprovalPolicy({
+        approvalMode,
+        isGithubIssue: triggerKind === 'github_issue',
+        publicWriteMode,
+        guardrails,
+        ...(initialFlow?.approvalPolicy !== undefined ? { previousPolicy: initialFlow.approvalPolicy } : {}),
+      }),
       attentionGate: initialFlow?.attentionGate ?? { ...DEFAULT_FLOW_ATTENTION_GATE },
       ...(initialFlow?.guardrails !== undefined ? { guardrails: initialFlow.guardrails } : {}),
       createdBy: initialFlow?.createdBy ?? 'user',
@@ -517,6 +532,24 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
               </select>
             </label>
           </div>
+          {approvalMode === 'auto_if_trusted' ? (
+            <FlowAutoRepairGuardrailFields
+              maxAutoMergeFiles={guardrails.maxAutoMergeFiles}
+              onMaxAutoMergeFilesChange={v => setGuardrails(prev => ({ ...prev, maxAutoMergeFiles: v }))}
+              maxAutoMergeDiffLines={guardrails.maxAutoMergeDiffLines}
+              onMaxAutoMergeDiffLinesChange={v => setGuardrails(prev => ({ ...prev, maxAutoMergeDiffLines: v }))}
+              maxConsecutiveAutoRepairs={guardrails.maxConsecutiveAutoRepairs}
+              onMaxConsecutiveAutoRepairsChange={v => setGuardrails(prev => ({ ...prev, maxConsecutiveAutoRepairs: v }))}
+              signatureCooldownHours={guardrails.signatureCooldownHours}
+              onSignatureCooldownHoursChange={v => setGuardrails(prev => ({ ...prev, signatureCooldownHours: v }))}
+              maxAutoDispatchesPerDay={guardrails.maxAutoDispatchesPerDay}
+              onMaxAutoDispatchesPerDayChange={v => setGuardrails(prev => ({ ...prev, maxAutoDispatchesPerDay: v }))}
+              isWorkflowRun={triggerKind === 'github_workflow_run'}
+              {...(disabled !== undefined ? { disabled } : {})}
+              inputStyle={INPUT_STYLE}
+              labelStyle={LABEL_STYLE}
+            />
+          ) : null}
           <label style={LABEL_STYLE}>
             <span>任务提示词模板</span>
             <textarea style={{ ...INPUT_STYLE, resize: 'vertical' }} rows={3} value={promptTemplate} onChange={e => setPromptTemplate(e.target.value)} data-testid="flow-prompt-input" />
