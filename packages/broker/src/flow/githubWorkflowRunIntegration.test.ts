@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { BotDefinition, ScenarioFlow } from '@starhive/protocol'
 
+import { classifyWorkflowRunFailure } from '../scm/githubWorkflowRuns.js'
 import { createScmManager } from '../scm/manager.js'
 import { ScenarioFlowEngine, type FlowDispatchTaskInput } from './engine.js'
 import {
@@ -73,7 +74,11 @@ async function startMockActionsServer(state: MockActionsState): Promise<{
           res.end()
           return
         }
-        sendJson(200, { total_count: state.runs.length, workflow_runs: state.runs }, { ETag: state.etag })
+        const statusFilter = urlObj.searchParams.get('status')
+        const runs = statusFilter
+          ? state.runs.filter(r => r.status === statusFilter)
+          : state.runs
+        sendJson(200, { total_count: runs.length, workflow_runs: runs }, { ETag: state.etag })
         return
       }
 
@@ -185,6 +190,7 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
     nowMs: number
     flowOverrides?: Partial<ScenarioFlow>
     scoutText?: string
+    autoRerunEnabled?: boolean
   }) {
     let currentNow = opts.nowMs
     const bot = makeBot()
@@ -250,7 +256,7 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
         pollIntervalSec: 180,
         includeFailedJobLogs: true,
         maxFailedJobs: 3,
-        autoRerunTransient: { enabled: true, maxRetriesPerRun: 1, cooldownSec: 300 },
+        autoRerunTransient: { enabled: opts.autoRerunEnabled ?? true, maxRetriesPerRun: 1, cooldownSec: 300 },
       },
       steps: [
         {
@@ -260,7 +266,7 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
           mode: 'readonly_scout',
           engine: 'claude',
           promptTemplate:
-            '诊断 {{trigger.ownerRepo}} Workflow={{trigger.workflowName}} branch={{trigger.branch}} class={{trigger.failureClass}} jobs={{trigger.failedJobs}}',
+            '诊断 {{trigger.ownerRepo}} Workflow={{trigger.workflowName}} run=#{{trigger.runNumber}} branch={{trigger.branch}} class={{trigger.failureClass}} jobs={{trigger.failedJobs}}',
           awaitCompletion: true,
           autoRecycleWorktree: true,
         },
@@ -362,7 +368,7 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
     expect(h.planTasks).toHaveLength(1)
     expect(res1.triggeredRuns[0]?.triggerSource).toBe('github_workflow_run')
     expect(res1.triggeredRuns[0]?.createdPlanTaskIds).toEqual(['plan_task_1'])
-    expect(h.dispatched[0]?.prompt).toContain('Workflow=CI branch=master class=code_regression')
+    expect(h.dispatched[0]?.prompt).toContain('Workflow=CI run=#42 branch=master class=code_regression')
 
     // Re-poll with changed ETag and same (2002, attempt 1) -> deduped
     mockState.etag = '"etag-wf-v2"'
@@ -537,5 +543,82 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
     expect(highRiskDecision.allowed).toBe(true)
     expect(highRiskDecision.highRiskDowngraded).toBe(true)
     expect(highRiskDecision.effectiveDeliveryOverride).toMatchObject({ draft: true, autoMerge: false })
+  })
+
+  it.each([
+    {
+      name: 'superseded by newer completed run',
+      newerRun: { id: 8002, run_number: 868, status: 'completed', conclusion: 'success', created_at: '2026-06-01T11:51:09.000Z', updated_at: '2026-06-01T11:56:00.000Z' },
+    },
+    {
+      name: 'superseded by newer in_progress run',
+      newerRun: { id: 8003, run_number: 868, status: 'in_progress', conclusion: null, created_at: '2026-06-01T11:51:09.000Z', updated_at: '2026-06-01T11:52:00.000Z' },
+    },
+  ])('skips cancelled run when $name on same workflow and branch', async ({ newerRun }) => {
+    const baseMs = Date.parse('2026-06-01T12:00:00.000Z')
+    mockState.runs = [
+      makeWorkflowRun({
+        id: 8001,
+        run_number: 867,
+        conclusion: 'cancelled',
+        created_at: '2026-06-01T11:50:00.000Z',
+        updated_at: '2026-06-01T11:51:15.000Z',
+      }),
+      makeWorkflowRun(newerRun),
+    ]
+    const h = await setupHarness({ nowMs: baseMs })
+    const res = await h.poller.pollFlow(h.bot.id, h.flow.id, { force: true })
+    expect(res.triggeredRuns).toHaveLength(0)
+    expect(res.autoRerunCount).toBe(0)
+    expect(h.dispatched).toHaveLength(0)
+    expect(h.poller.readCursors(h.bot.id)[h.flow.id]?.seenRunAttempts).toContain('8001:1')
+  })
+
+  it('classifies mid-run cancelled job without failedSteps as transient_infra and interpolates runNumber', async () => {
+    const baseMs = Date.parse('2026-06-01T12:00:00.000Z')
+    mockState.runs = [
+      makeWorkflowRun({
+        id: 8101,
+        run_number: 871,
+        conclusion: 'cancelled',
+        updated_at: '2026-06-01T11:58:00.000Z',
+      }),
+    ]
+    mockState.jobsByRunId[8101] = [
+      {
+        id: 9101,
+        name: 'verify',
+        status: 'completed',
+        conclusion: 'cancelled',
+        runner_name: 'GitHub Actions 4',
+        steps: [
+          { name: 'Checkout', status: 'completed', conclusion: 'success', started_at: '2026-06-01T11:55:00Z' },
+          { name: 'pnpm verify', status: 'completed', conclusion: 'cancelled', started_at: '2026-06-01T11:56:00Z' },
+        ],
+      },
+    ]
+    mockState.logsByJobId[9101] = '##[error]The operation was canceled.'
+
+    // Direct classifier check: mid-run cancel without failed steps -> transient_infra; with failed step -> code_regression
+    expect(
+      classifyWorkflowRunFailure(
+        { conclusion: 'cancelled' },
+        [{ id: 9101, name: 'verify', status: 'completed', conclusion: 'cancelled', runnerName: 'GitHub Actions 4', stepsCount: 2, executedStepsCount: 2, failedSteps: [] }],
+        [{ jobId: 9101, excerpt: '##[error]The operation was canceled.', truncated: false, hasLog: true }],
+      ).failureClass,
+    ).toBe('transient_infra')
+    expect(
+      classifyWorkflowRunFailure(
+        { conclusion: 'cancelled' },
+        [{ id: 9101, name: 'verify', status: 'completed', conclusion: 'cancelled', runnerName: 'GitHub Actions 4', stepsCount: 2, executedStepsCount: 2, failedSteps: ['pnpm verify'] }],
+        [{ jobId: 9101, excerpt: 'error TS2339: Property foo does not exist', truncated: false, hasLog: true }],
+      ).failureClass,
+    ).toBe('code_regression')
+
+    // Poller check (autoRerun disabled -> dispatches diagnosis with transient_infra and rendered runNumber)
+    const h = await setupHarness({ nowMs: baseMs, autoRerunEnabled: false })
+    const res = await h.poller.pollFlow(h.bot.id, h.flow.id, { force: true })
+    expect(res.triggeredRuns).toHaveLength(1)
+    expect(h.dispatched[0]?.prompt).toContain('Workflow=CI run=#871 branch=master class=transient_infra')
   })
 })

@@ -73,7 +73,7 @@ describe('Unified Flow protocol schemas', () => {
       },
       expected: {
         branches: ['master', 'main'],
-        conclusions: ['failure', 'cancelled', 'timed_out'],
+        conclusions: ['failure', 'timed_out'],
         events: ['push', 'workflow_dispatch', 'schedule'],
         pollIntervalSec: 180,
         includeFailedJobLogs: true,
@@ -81,13 +81,13 @@ describe('Unified Flow protocol schemas', () => {
       },
     },
     {
-      name: 'explicit accountId+owner+repo with custom filters and autoRerunTransient',
+      name: 'explicit accountId+owner+repo with custom filters including cancelled and autoRerunTransient',
       input: {
         kind: 'github_workflow_run',
         source: { accountId: 'acc_1', owner: 'acme', repo: 'app' },
         branches: ['master', 'release/*'],
         workflows: ['CI', '.github/workflows/release.yml'],
-        conclusions: ['failure', 'startup_failure'],
+        conclusions: ['failure', 'cancelled', 'startup_failure'],
         events: ['push', 'release'],
         pollIntervalSec: 120,
         includeFailedJobLogs: false,
@@ -96,7 +96,7 @@ describe('Unified Flow protocol schemas', () => {
       },
       expected: {
         branches: ['master', 'release/*'],
-        conclusions: ['failure', 'startup_failure'],
+        conclusions: ['failure', 'cancelled', 'startup_failure'],
         events: ['push', 'release'],
         pollIntervalSec: 120,
         includeFailedJobLogs: false,

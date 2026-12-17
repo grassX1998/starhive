@@ -229,13 +229,14 @@ function projectWorkflowRunJob(raw: unknown): GitHubWorkflowRunJob | null {
 }
 
 /**
- * 列出 GitHub Actions 已完成的 Workflow Runs（支持 `If-None-Match` 304 与 403/429 速率退避）。
+ * 列出 GitHub Actions Workflow Runs（默认 `status=completed`，传 `status: null` 可查全状态；支持 `If-None-Match` 304 与 403/429 速率退避）。
  * 严格白名单投影字段。
  */
 export async function listGitHubWorkflowRuns(
   target: GitHubIssueTarget,
   opts: {
     branch?: string
+    status?: string | null
     etag?: string
     perPage?: number
     nowMs?: number
@@ -243,9 +244,12 @@ export async function listGitHubWorkflowRuns(
   httpClient: ScmHttpClient = scmHttpRequest,
 ): Promise<GitHubWorkflowRunsListResult> {
   const params = new URLSearchParams({
-    status: 'completed',
     per_page: String(Math.max(1, Math.min(50, Math.floor(opts.perPage ?? 20)))),
   })
+  const status = opts.status === undefined ? 'completed' : opts.status
+  if (status !== null && status.trim().length > 0) {
+    params.set('status', status.trim())
+  }
   if (opts.branch !== undefined && opts.branch.trim().length > 0 && !opts.branch.includes('*')) {
     params.set('branch', opts.branch.trim())
   }
@@ -433,6 +437,16 @@ export function classifyWorkflowRunFailure(
     }
   }
 
+  const allCancelledWithoutFailedSteps =
+    run.conclusion === 'cancelled' &&
+    abnormalJobs.every(j => j.conclusion === 'cancelled' && j.failedSteps.length === 0)
+  if (allCancelledWithoutFailedSteps) {
+    return {
+      failureClass: 'transient_infra',
+      reason: 'Workflow Run 及全部异常 Job 均在运行中被取消且无失败步骤与代码回归日志特征，判定为非代码回归取消',
+    }
+  }
+
   const allInitTimedOut = abnormalJobs.every(
     j =>
       (j.conclusion === 'timed_out' || j.conclusion === 'startup_failure') &&
@@ -464,4 +478,63 @@ export function classifyWorkflowRunFailure(
     failureClass: 'code_regression',
     reason: '检测到常规业务步骤失败或无法确认纯基础设施异常，归类为代码回归',
   }
+}
+
+function isSameWorkflowAndBranch(
+  a: Pick<GitHubWorkflowRunItem, 'workflowId' | 'workflowPath' | 'workflowName' | 'headBranch'>,
+  b: Pick<GitHubWorkflowRunItem, 'workflowId' | 'workflowPath' | 'workflowName' | 'headBranch'>,
+): boolean {
+  if (a.headBranch.trim() !== b.headBranch.trim()) return false
+  if (a.workflowId !== undefined && b.workflowId !== undefined) {
+    return a.workflowId === b.workflowId
+  }
+  const pathA = (a.workflowPath ?? '').trim().toLowerCase()
+  const pathB = (b.workflowPath ?? '').trim().toLowerCase()
+  if (pathA.length > 0 && pathB.length > 0) return pathA === pathB
+  return a.workflowName.trim().toLowerCase() === b.workflowName.trim().toLowerCase()
+}
+
+/** 判断指定 Workflow Run 是否已被同 workflow + 同分支上更新的 Run（含 in_progress / queued / completed）取代。 */
+export function isWorkflowRunSuperseded(
+  run: Pick<
+    GitHubWorkflowRunItem,
+    'id' | 'runNumber' | 'workflowId' | 'workflowPath' | 'workflowName' | 'headBranch' | 'createdAt'
+  >,
+  candidates: readonly GitHubWorkflowRunItem[],
+): boolean {
+  const runCreatedMs = run.createdAt !== undefined ? Date.parse(run.createdAt) : Number.NaN
+  return candidates.some(other => {
+    if (other.id === run.id) return false
+    if (!isSameWorkflowAndBranch(run, other)) return false
+    if (other.runNumber > run.runNumber) return true
+    const otherCreatedMs = other.createdAt !== undefined ? Date.parse(other.createdAt) : Number.NaN
+    return Number.isFinite(runCreatedMs) && Number.isFinite(otherCreatedMs) && otherCreatedMs > runCreatedMs
+  })
+}
+
+/** 检查 cancelled Run 是否已被同 workflow + 同分支上更新的 Run 取代（先查已完成列表，再按需轻量查询全状态列表）。 */
+export async function checkWorkflowRunSuperseded(
+  target: GitHubIssueTarget,
+  run: GitHubWorkflowRunItem,
+  completedRuns: readonly GitHubWorkflowRunItem[],
+  branchRunsCache: Map<string, GitHubWorkflowRunItem[]>,
+  opts: { nowMs?: number } = {},
+  httpClient: ScmHttpClient = scmHttpRequest,
+): Promise<boolean> {
+  if (isWorkflowRunSuperseded(run, completedRuns)) return true
+  let branchRuns = branchRunsCache.get(run.headBranch)
+  if (branchRuns === undefined) {
+    branchRuns = await listGitHubWorkflowRuns(
+      target,
+      {
+        branch: run.headBranch,
+        status: null,
+        perPage: 10,
+        ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
+      },
+      httpClient,
+    ).then(r => r.runs, () => [] as GitHubWorkflowRunItem[])
+    branchRunsCache.set(run.headBranch, branchRuns)
+  }
+  return isWorkflowRunSuperseded(run, branchRuns)
 }

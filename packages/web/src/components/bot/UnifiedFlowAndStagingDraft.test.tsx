@@ -435,6 +435,9 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       'CI, Release',
     )
     expect(
+      (screen.getByTestId('flow-workflow-conclusion-cancelled') as HTMLInputElement).checked,
+    ).toBe(false)
+    expect(
       (screen.getByTestId('flow-workflow-event-pull_request') as HTMLInputElement).checked,
     ).toBe(false)
     const promptVal = (screen.getByTestId('flow-prompt-input') as HTMLTextAreaElement).value
@@ -462,7 +465,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
             source: { accountId: 'gh-ops', owner: 'acme', repo: 'infra' },
             branches: ['master', 'main'],
             workflows: ['CI', 'Release'],
-            conclusions: ['failure', 'cancelled', 'timed_out'],
+            conclusions: ['failure', 'timed_out'],
             events: ['push', 'workflow_dispatch', 'schedule', 'release'],
             pollIntervalSec: 180,
             autoRerunTransient: { enabled: true, maxRetriesPerRun: 2, cooldownSec: 300 },

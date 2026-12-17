@@ -128,7 +128,7 @@ export const flowTriggerSchema = z.discriminatedUnion('kind', [
         .array(githubWorkflowRunConclusionSchema)
         .min(1)
         .max(5)
-        .default(['failure', 'cancelled', 'timed_out']),
+        .default(['failure', 'timed_out']),
       events: z
         .array(githubWorkflowRunEventSchema)
         .min(1)
