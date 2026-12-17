@@ -727,6 +727,8 @@ describe('GitManager worktree lifecycle & guards', () => {
 
     // Push a newer commit from another clone while main repo sits on a stale branch
     await git(other, ['clone', bare, '.'])
+    await git(other, ['config', 'user.email', 'test@example.com'])
+    await git(other, ['config', 'user.name', 'Test'])
     await writeFile(join(other, 'README.md'), '# latest-on-origin\n', 'utf8')
     await git(other, ['add', 'README.md'])
     await git(other, ['commit', '-m', 'remote advance'])
