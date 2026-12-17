@@ -20,6 +20,7 @@ import {
   type MissionStageInput,
   type MissionUpdateStagesBody,
   type MissionUpdateStagesResponse,
+  type MissionVerificationPolicy,
   type TaskDeliveryOverride,
   type TaskRecyclePolicy,
   type TaskTriggerRecord,
@@ -46,6 +47,7 @@ import {
   bindPlanTaskToMission,
 } from './ownerPlanBinding.js'
 import { buildPlanEscalationSummary } from './ownerPlanNotify.js'
+import { ensureVerificationStage } from './verifyStageBuilder.js'
 
 export interface CreateMissionInput {
   goal: string
@@ -54,6 +56,7 @@ export interface CreateMissionInput {
   stages: readonly MissionStageInput[]
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
+  verificationPolicy?: MissionVerificationPolicy
   maxStageFailures?: number
   budget?: MissionBudgetInput
   ownerBotId?: string
@@ -128,8 +131,16 @@ export class MissionService {
         `Mission 阶段数量超出上限（最多 ${MAX_MISSION_STAGES} 个，当前 ${input.stages.length} 个）`,
       )
     }
+    const primaryProjectPath = input.projectPath ?? input.stages[0]!.projectPath
+    const effectiveStages = ensureVerificationStage({
+      stages: input.stages,
+      ...(input.verificationPolicy !== undefined
+        ? { verificationPolicy: input.verificationPolicy }
+        : {}),
+      primaryProjectPath,
+    })
     const dag = validateMissionStagesDag(
-      input.stages.map(s => ({ id: s.id, dependsOn: s.dependsOn ?? [] })),
+      effectiveStages.map(s => ({ id: s.id, dependsOn: s.dependsOn ?? [] })),
     )
     if (!dag.ok) {
       throw new BrokerRequestError('BAD_REQUEST', dag.error)
@@ -148,7 +159,7 @@ export class MissionService {
       let effectiveOwnerBotName = input.ownerBotName
       if (ownerPlanChatId !== undefined) {
         assertPlanMissionBudgetGuard({
-          stages: input.stages,
+          stages: effectiveStages,
           ...(input.budget !== undefined ? { budget: input.budget } : {}),
           ...(input.maxStageFailures !== undefined
             ? { maxStageFailures: input.maxStageFailures }
@@ -171,19 +182,18 @@ export class MissionService {
       }
 
       const selfDeviceId = this.deps.selfDeviceId ?? 'local'
-      this.assertStagesTargetsAllowed(input.stages, effectiveOwnerBotId, selfDeviceId)
+      this.assertStagesTargetsAllowed(effectiveStages, effectiveOwnerBotId, selfDeviceId)
 
       const chat = this.deps.getChat()
       if (chat === null) {
         throw new BrokerRequestError('INTERNAL', 'ChatManager 未初始化，无法创建 Mission')
       }
 
-      const primaryProjectPath = input.projectPath ?? input.stages[0]!.projectPath
       const title = input.title?.trim() || goal.slice(0, 80)
       const scopeProjects =
         input.scopeProjects !== undefined && input.scopeProjects.length > 0
           ? [...input.scopeProjects]
-          : [...new Set(input.stages.map(s => s.projectPath))]
+          : [...new Set(effectiveStages.map(s => s.projectPath))]
 
       const created = (await chat.dispatch('task.create', {
         opId: `mission-create-${randomUUID().slice(0, 12)}`,
@@ -200,13 +210,16 @@ export class MissionService {
       const nowIso = this.now().toISOString()
       const initialLedger = createInitialMissionLedger({
         goal,
-        stages: input.stages,
+        stages: effectiveStages,
         scopeProjects,
         ...(input.budget !== undefined ? { budget: input.budget } : {}),
         ...(input.deliveryOverride !== undefined
           ? { deliveryOverride: input.deliveryOverride }
           : {}),
         ...(input.autoApplyCopy !== undefined ? { autoApplyCopy: input.autoApplyCopy } : {}),
+        ...(input.verificationPolicy !== undefined
+          ? { verificationPolicy: input.verificationPolicy }
+          : {}),
         ...(input.maxStageFailures !== undefined
           ? { maxStageFailures: input.maxStageFailures }
           : {}),
@@ -537,6 +550,9 @@ export async function dispatchMissionRpc(
       ...(req.projectPath !== undefined ? { projectPath: req.projectPath } : {}),
       ...(req.deliveryOverride !== undefined ? { deliveryOverride: req.deliveryOverride } : {}),
       ...(req.autoApplyCopy !== undefined ? { autoApplyCopy: req.autoApplyCopy } : {}),
+      ...(req.verificationPolicy !== undefined
+        ? { verificationPolicy: req.verificationPolicy }
+        : {}),
       ...(req.maxStageFailures !== undefined ? { maxStageFailures: req.maxStageFailures } : {}),
       ...(req.budget !== undefined ? { budget: req.budget } : {}),
       ...(req.ownerPlanChatId !== undefined ? { ownerPlanChatId: req.ownerPlanChatId } : {}),

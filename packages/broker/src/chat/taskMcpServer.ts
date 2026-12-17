@@ -216,6 +216,11 @@ const PLAN_MISSION_TOOLS = [
             required: ['id', 'title', 'prompt', 'projectPath'],
             properties: {
               id: { type: 'string' },
+              kind: {
+                type: 'string',
+                enum: ['execute', 'verify'],
+                description: '阶段类型：execute（默认实施阶段）或 verify（终态只读验收阶段）',
+              },
               title: { type: 'string' },
               description: { type: 'string', description: '简洁的一句话阶段目标说明（≤300字）' },
               prompt: { type: 'string' },
@@ -233,6 +238,19 @@ const PLAN_MISSION_TOOLS = [
           },
         },
         deliveryOverride: { type: 'object', description: 'Mission 级默认 PR 交付策略覆盖' },
+        verificationPolicy: {
+          type: 'object',
+          description:
+            '可选：自动测试验收策略 {mode?: "auto"|"skip", skipReason?: string, depth?: "auto"|"standard"|"e2e", onFail?: "pause"|"auto_fix", maxFixRounds?: number}（mode="skip" 时必须提供非空 skipReason，且跳过验收的 Mission 禁止短宽限期自动归档）',
+          properties: {
+            mode: { type: 'string', enum: ['auto', 'skip'] },
+            skipReason: { type: 'string' },
+            depth: { type: 'string', enum: ['auto', 'standard', 'e2e'] },
+            onFail: { type: 'string', enum: ['pause', 'auto_fix'] },
+            maxFixRounds: { type: 'number' },
+          },
+          additionalProperties: false,
+        },
         maxStageFailures: { type: 'number', description: '单阶段连续失败熔断阈值（1-2，默认 2）' },
         budget: { type: 'object', description: '预算护栏 {maxChildTasks<=12, maxAutoTurns<=10, autoAdvanceEnabled?, expiresAt?}' },
       },
@@ -266,6 +284,7 @@ const PLAN_MISSION_TOOLS = [
             required: ['id', 'title', 'prompt', 'projectPath'],
             properties: {
               id: { type: 'string' },
+              kind: { type: 'string', enum: ['execute', 'verify'] },
               title: { type: 'string' },
               description: { type: 'string' },
               prompt: { type: 'string' },

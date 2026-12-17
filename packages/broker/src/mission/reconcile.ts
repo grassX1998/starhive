@@ -9,6 +9,7 @@ import { extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from 
 import { resetStageToPending } from './ledgerTransitions.js'
 import { isDetailCopyApplied, isDetailCopyWorkspace } from './nonGitHandoff.js'
 import type { MissionTaskSignal } from './types.js'
+import { evaluateVerifyStageOutcome, mergeVerifyOutcomeIntoArtifacts } from './verifyVerdict.js'
 
 /** 将 `task.remoteStatus` 确定性映射为有序 MissionTaskSignal 列表（merged 优先于降级/暂停）。 */
 export function extractSignalsFromRemoteStatus(
@@ -120,7 +121,7 @@ export function decideStageAfterReconcile(args: {
     return { stage: merged, unbindChatId: stage.chatId }
   }
 
-  // 2) advanceOn=completed 且原任务已空闲完成、无暂停/失败阻断（copy 模式须已完成回写）-> 直接收口 completed
+  // 2) advanceOn=completed 且原任务已空闲完成、无暂停/失败阻断（copy 模式须已完成回写）-> 直接收口 completed（verify 阶段须过 Fail-Closed Verdict 门禁）
   const isCopyStage = isDetailCopyWorkspace(detail, stage)
   const copySatisfied = !isCopyStage || isDetailCopyApplied(detail)
   if (
@@ -132,6 +133,37 @@ export function decideStageAfterReconcile(args: {
     !alert.paused &&
     !alert.downgradedToDraft
   ) {
+    if (stage.kind === 'verify') {
+      const assistantText = typeof detail.lastAssistantText === 'string' ? detail.lastAssistantText : ''
+      const evaluation = evaluateVerifyStageOutcome({ text: assistantText, stageTitle: stage.title })
+      const mergedVerify = mergeVerifyOutcomeIntoArtifacts(extracted.artifacts, evaluation)
+      if (!evaluation.passed) {
+        const failedVerify: MissionStage = {
+          ...stage,
+          status: 'failed',
+          failureCount: stage.failureCount + 1,
+          errorReason: evaluation.reason.slice(0, 1000),
+          ...(mergedVerify.artifacts !== undefined ? { artifacts: mergedVerify.artifacts } : {}),
+          summary: mergedVerify.summary,
+          updatedAt: nowIso,
+        }
+        return {
+          stage: failedVerify,
+          blockingPauseReason: evaluation.reason,
+          unbindChatId: stage.chatId,
+        }
+      }
+      const doneVerify: MissionStage = {
+        ...stage,
+        status: 'completed',
+        ...(mergedVerify.artifacts !== undefined ? { artifacts: mergedVerify.artifacts } : {}),
+        summary: mergedVerify.summary,
+        completedAt: stage.completedAt ?? nowIso,
+        updatedAt: nowIso,
+      }
+      delete doneVerify.errorReason
+      return { stage: doneVerify, unbindChatId: stage.chatId }
+    }
     const done: MissionStage = {
       ...stage,
       status: 'completed',

@@ -9,13 +9,15 @@ import {
 import { patchChatMeta, readChatMeta } from '../chat/log.js'
 import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionStore.js'
 import { silentLogger, type Logger } from '../log.js'
-import { areStageArtifactsEqual, buildCreateStageTaskInput, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
+import { areStageArtifactsEqual, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart, applyStageDispatched, applyStageDone, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage } from './ledgerTransitions.js'
 import { downgradeCompletedInplaceStageIfNeeded, evaluateCopyStageHandoff, prepareNonGitMissionStages, resolveStageEffectiveAutoApplyCopy } from './nonGitHandoff.js'
 import { buildStalledMissionPauseReason, decideStageAfterReconcile, extractReconcileSignal, extractSignalsFromRemoteStatus } from './reconcile.js'
 import { releasePlanTaskMissionLock } from './ownerPlanBinding.js'
 import { planMissionStageUpdates } from './stageUpdateGuard.js'
 import type { MissionRunnerDeps, MissionRunnerNotification, MissionTaskSignal } from './types.js'
+import { prepareStageDispatchInput } from './verifyStageBuilder.js'
+import { resolveVerifyStageCompletion } from './verifyVerdict.js'
 
 interface StageBinding {
   missionChatId: string
@@ -245,9 +247,7 @@ export class MissionRunner {
         }
       }
       const nowIso = this.now().toISOString()
-      const updated = await this.updateLedger(missionChatId, prev =>
-        applyMissionCancelled(prev, reason, nowIso),
-      )
+      const updated = await this.updateLedger(missionChatId, prev => applyMissionCancelled(prev, reason, nowIso))
       this.clearMissionBindings(missionChatId)
       this.emitNotification({
         kind: 'mission_cancelled', missionChatId, reason, progress: computeMissionProgress(updated), ledger: updated, at: nowIso,
@@ -260,11 +260,7 @@ export class MissionRunner {
   }
 
   /** 跳过指定阶段；若 Mission 正在运行，立即评估并推进后续就绪阶段或收口 Mission。 */
-  async skipStage(
-    missionChatId: string,
-    stageId: string,
-    reason = '手动跳过阶段',
-  ): Promise<MissionLedger> {
+  async skipStage(missionChatId: string, stageId: string, reason = '手动跳过阶段'): Promise<MissionLedger> {
     return this.withMissionLock(missionChatId, async () => {
       const current = await readMissionLedger(this.deps.brokerRoot, missionChatId)
       if (current === null) throw new Error(`Mission 账本不存在：${missionChatId}`)
@@ -272,24 +268,13 @@ export class MissionRunner {
       if (target === undefined) throw new Error(`未找到阶段：${stageId}`)
       if (isMissionStageSatisfied(target)) return current
       const nowIso = this.now().toISOString()
-      const latestDetail =
-        target.chatId !== undefined ? await this.safeGetTaskDetail(target.chatId, target.deviceId) : null
+      const latestDetail = target.chatId !== undefined ? await this.safeGetTaskDetail(target.chatId, target.deviceId) : null
       const latestExtracted = extractStageArtifactsFromDetail(latestDetail, target.artifacts)
       const updated = await this.updateLedger(missionChatId, prev =>
-        mapMissionStage(
-          prev,
-          stageId,
-          s => ({
-            ...s,
-            status: 'skipped' as const,
-            ...(latestExtracted.artifacts !== undefined ? { artifacts: latestExtracted.artifacts } : {}),
-            summary: reason.slice(0, 2000),
-            errorReason: reason.slice(0, 1000),
-            completedAt: nowIso,
-            updatedAt: nowIso,
-          }),
-          nowIso,
-        ),
+        mapMissionStage(prev, stageId, s => ({
+          ...s, status: 'skipped' as const, ...(latestExtracted.artifacts !== undefined ? { artifacts: latestExtracted.artifacts } : {}),
+          summary: reason.slice(0, 2000), errorReason: reason.slice(0, 1000), completedAt: nowIso, updatedAt: nowIso,
+        }), nowIso),
       )
       if (target.chatId !== undefined) this.taskToStage.delete(target.chatId)
       return updated.phase === 'running' ? await this.dispatchReadyStagesLocked(missionChatId) : updated
@@ -406,6 +391,12 @@ export class MissionRunner {
 
     if (signal.event === 'completed' || signal.event === 'archived') {
       if (signal.event === 'completed' && stage.advanceOn === 'completed') {
+        if (stage.kind === 'verify') {
+          const verdict = resolveVerifyStageCompletion({ stageTitle: stage.title, detail: mergedDetail, existingArtifacts: extracted.artifacts })
+          if (verdict.passed) await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', verdict.extracted, nowIso)
+          else await this.pauseMissionLocked(missionChatId, verdict.reason!, { stageId, status: 'failed', failureCount: stage.failureCount + 1, ...verdict.extracted }, nowIso)
+          return true
+        }
         const decision = await evaluateCopyStageHandoff({
           ledger: current, stage, detail: mergedDetail,
           ...(this.deps.inspectProject !== undefined ? { inspectProject: this.deps.inspectProject } : {}),
@@ -547,12 +538,11 @@ export class MissionRunner {
         const info = await this.deps.inspectProject?.(stage.projectPath).catch(() => null)
         const fetchRemote = info?.vcsKind !== 'non-git'
         const autoApplyCopy = resolveStageEffectiveAutoApplyCopy(stage, ledger, info)
-        const created = await this.deps.createStageTask(
-          buildCreateStageTaskInput(missionChatId, ledger, stage, {
-            fetchRemote,
-            autoApplyCopy,
-          }),
-        )
+        const dispatchInput = await prepareStageDispatchInput({
+          brokerRoot: this.deps.brokerRoot, missionChatId, ledger, stage, fetchRemote, autoApplyCopy,
+          ...(info?.vcsKind !== undefined ? { vcsKind: info.vcsKind } : {}),
+        })
+        const created = await this.deps.createStageTask(dispatchInput)
         ledger = await this.updateLedger(missionChatId, prev =>
           applyStageDispatched(prev, stage.id, created, nowIso),
         )

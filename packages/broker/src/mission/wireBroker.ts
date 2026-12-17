@@ -64,14 +64,18 @@ function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
   )
   const prSummary =
     prTags.length > 0 ? `（已合并 ${prTags.join(', ')}）` : `（共 ${info.stageCount} 阶段）`
+  const verifySuffix =
+    info.verifyTier !== undefined
+      ? `，验收 ${info.verifyTier} PASS${info.verifySummary ? `（${info.verifySummary.slice(0, 80)}）` : ''}`
+      : ''
   const planSuffix =
     info.ownerPlanArchived === true && info.ownerPlanChatId !== undefined
       ? `，并联动归档监护方案 ${info.ownerPlanChatId}`
       : ''
   const label = `Mission「${info.title}」(${info.chatId})`
   return {
-    digestLine: `全阶段完成，自动安全归档${label}${prSummary}${planSuffix}`,
-    eventSummary: `${label} 全部阶段已完成${prSummary}，宽限期满已由 0-Token 规则自动安全归档${planSuffix}`,
+    digestLine: `全阶段完成，自动安全归档${label}${prSummary}${verifySuffix}${planSuffix}`,
+    eventSummary: `${label} 全部阶段已完成${prSummary}${verifySuffix}，宽限期满已由 0-Token 规则自动安全归档${planSuffix}`,
   }
 }
 
@@ -224,21 +228,29 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         defaults?.defaultTaskMode === 'copy' || defaults?.defaultTaskMode === 'inplace'
           ? defaults.defaultTaskMode
           : 'inplace'
-      const effectiveWorkspaceMode =
-        stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree')
-      const effectiveFetchRemote = isNonGit ? false : stageInput.fetchRemote
+      const isVerifyStage = stageInput.stageKind === 'verify'
+      const effectiveWorkspaceMode = isVerifyStage
+        ? 'auto'
+        : (stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree'))
+      const effectiveFetchRemote = isNonGit ? false : (isVerifyStage ? true : stageInput.fetchRemote)
       const baseBody = {
         opId: `mission-${randomUUID().slice(0, 12)}`,
         projectPath: stageInput.projectPath,
         engine,
         workspaceMode: effectiveWorkspaceMode,
         fetchRemote: effectiveFetchRemote,
-        ...(stageInput.autoApplyCopy !== undefined ? { autoApplyCopy: stageInput.autoApplyCopy } : {}),
-        ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
-        ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
-        ...(stageInput.deliveryOverride !== undefined
-          ? { deliveryOverride: stageInput.deliveryOverride }
-          : {}),
+        ...(isVerifyStage
+          ? { taskIntent: 'explore' as const, recyclePolicy: 'on_stage_done' as const }
+          : {
+              ...(stageInput.autoApplyCopy !== undefined
+                ? { autoApplyCopy: stageInput.autoApplyCopy }
+                : {}),
+              ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
+              ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
+              ...(stageInput.deliveryOverride !== undefined
+                ? { deliveryOverride: stageInput.deliveryOverride }
+                : {}),
+            }),
         triggerOrigin: 'local' as const,
         clientProto: 3 as const,
       }
@@ -326,7 +338,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         ...(state !== null ? { lastSeq: state.lastSeq } : {}),
         ...(changedFiles !== undefined ? { changedFiles } : {}),
         turnState: state?.turnState ?? 'idle',
-        lastAssistantText: lastAssistant?.text?.slice(-2000) ?? '',
+        lastAssistantText: lastAssistant?.text?.slice(-8000) ?? '',
         remoteStatus,
         delivery,
         archived: meta.archived === true,

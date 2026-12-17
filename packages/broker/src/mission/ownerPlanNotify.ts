@@ -28,6 +28,17 @@ function formatStageLine(stage: MissionStage, verbose: boolean): string {
     const more = art.changedFiles.length > maxShow ? ` 等共 ${art.changedFiles.length} 个文件` : ''
     lines.push(`  已产出文件：${preview}${more}`)
   }
+  if (art?.verifyResult !== undefined) {
+    const vr = art.verifyResult
+    lines.push(`  验收裁决：[${vr.tier}] ${vr.verdict.toUpperCase()} — ${vr.summary.slice(0, 300)}`)
+    const blocking = vr.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
+    if (blocking.length > 0) {
+      lines.push(`  阻断性缺陷清单（共 ${blocking.length} 项）：`)
+      for (const f of blocking.slice(0, 8)) {
+        lines.push(`    - [${f.severity}] ${f.title}${f.file ? ` (${f.file})` : ''}：${f.detail.slice(0, 200)}`)
+      }
+    }
+  }
   const summaryText = stage.summary ?? art?.summary
   if (summaryText !== undefined && summaryText.trim().length > 0) {
     lines.push(`  阶段摘要：${summaryText.slice(0, verbose ? 800 : 300)}`)

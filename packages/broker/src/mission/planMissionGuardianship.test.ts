@@ -240,6 +240,27 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
       },
     })
     await runner.onTaskSignal({ chatId: s2ChatId, event: 'pr_merged' })
+    const verifyStage = (await readMissionLedger(root, created.chatId))!.stages!.find(
+      s => s.id === '__verify__',
+    )!
+    expect(verifyStage.chatId).toBeDefined()
+    stageDetails.set(verifyStage.chatId!, {
+      chatId: verifyStage.chatId!,
+      turnState: 'idle',
+      lastAssistantText: [
+        '验收通过。',
+        '```starhive-verify-verdict',
+        JSON.stringify({
+          verdict: 'pass',
+          tier: 'L2',
+          summary: '全量构建与契约核验通过',
+          checks: [{ name: 'pnpm verify', status: 'pass', evidence: 'ok' }],
+          findings: [],
+        }),
+        '```',
+      ].join('\n'),
+    })
+    await runner.onTaskSignal({ chatId: verifyStage.chatId!, event: 'completed' })
     const completedEv = notifications.find(n => n.kind === 'mission_completed')
     expect(completedEv).toBeDefined()
 
@@ -321,10 +342,16 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
         makeStage('s2', { dependsOn: ['s1'] }),
         makeStage('s4', { dependsOn: ['s2'], title: '新增阶段 s4' }),
       ],
-    })) as { updatedStageIds: string[]; addedStageIds: string[]; removedStageIds: string[] }
-    expect(planningEdit.updatedStageIds).toEqual(['s1'])
+    })) as {
+      updatedStageIds: string[]
+      addedStageIds: string[]
+      removedStageIds: string[]
+      ledger: { stages?: Array<{ id: string; dependsOn: string[] }> }
+    }
+    expect(planningEdit.updatedStageIds).toEqual(['s1', '__verify__'])
     expect(planningEdit.addedStageIds).toEqual(['s4'])
     expect(planningEdit.removedStageIds).toEqual(['s3'])
+    expect(planningEdit.ledger.stages?.find(s => s.id === '__verify__')?.dependsOn).toEqual(['s4'])
 
     // 2. 启动后处于 running 态：严禁调用 update_mission_stages
     await runner.startMission(created.chatId)
@@ -541,6 +568,26 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     await runner.onTaskSignal({ chatId: s1ChatId, event: 'pr_merged' })
     const s2ChatId = (await readMissionLedger(root, created.chatId))!.stages![1]!.chatId!
     await runner.onTaskSignal({ chatId: s2ChatId, event: 'pr_merged' })
+    const verifyChatId = (await readMissionLedger(root, created.chatId))!.stages!.find(
+      s => s.id === '__verify__',
+    )!.chatId!
+    stageDetails.set(verifyChatId, {
+      chatId: verifyChatId,
+      turnState: 'idle',
+      lastAssistantText: [
+        '验收通过。',
+        '```starhive-verify-verdict',
+        JSON.stringify({
+          verdict: 'pass',
+          tier: 'L1',
+          summary: 'L1 基线测试全绿',
+          checks: [{ name: 'test', status: 'pass', evidence: 'ok' }],
+          findings: [],
+        }),
+        '```',
+      ].join('\n'),
+    })
+    await runner.onTaskSignal({ chatId: verifyChatId, event: 'completed' })
 
     const completedEv = notifications.find(
       n => n.missionChatId === created.chatId && n.kind === 'mission_completed',

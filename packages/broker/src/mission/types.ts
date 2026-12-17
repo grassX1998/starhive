@@ -2,6 +2,7 @@ import type {
   BrokerEvtBody,
   MissionLedger,
   MissionProgress,
+  MissionStageKind,
   TaskApplyCopyResponse,
   TaskDeliveryOverride,
   TaskRecyclePolicy,
@@ -35,6 +36,7 @@ export interface MissionTaskSignal {
 export interface CreateMissionStageTaskInput {
   missionChatId: string
   stageId: string
+  stageKind?: MissionStageKind
   projectPath: string
   title: string
   prompt: string

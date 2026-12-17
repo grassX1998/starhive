@@ -60,11 +60,100 @@ export const missionStageStatusSchema = z.enum(MISSION_STAGE_STATUSES)
 
 export type MissionStageStatus = z.infer<typeof missionStageStatusSchema>
 
+export const MISSION_STAGE_KINDS = ['execute', 'verify'] as const
+
+export const missionStageKindSchema = z.enum(MISSION_STAGE_KINDS)
+
+export type MissionStageKind = z.infer<typeof missionStageKindSchema>
+
+/** Broker 自动兜底追加的终态验收阶段默认 ID。 */
+export const MISSION_VERIFY_STAGE_ID = '__verify__'
+
 export const MISSION_STAGE_ADVANCE_ON = ['pr_merged', 'completed'] as const
 
 export const missionStageAdvanceOnSchema = z.enum(MISSION_STAGE_ADVANCE_ON)
 
 export type MissionStageAdvanceOn = z.infer<typeof missionStageAdvanceOnSchema>
+
+export const MISSION_VERIFICATION_MODES = ['auto', 'skip'] as const
+
+export const missionVerificationModeSchema = z.enum(MISSION_VERIFICATION_MODES)
+
+export type MissionVerificationMode = z.infer<typeof missionVerificationModeSchema>
+
+export const MISSION_VERIFICATION_DEPTHS = ['auto', 'standard', 'e2e'] as const
+
+export const missionVerificationDepthSchema = z.enum(MISSION_VERIFICATION_DEPTHS)
+
+export type MissionVerificationDepth = z.infer<typeof missionVerificationDepthSchema>
+
+export const MISSION_VERIFICATION_ON_FAIL = ['pause', 'auto_fix'] as const
+
+export const missionVerificationOnFailSchema = z.enum(MISSION_VERIFICATION_ON_FAIL)
+
+export type MissionVerificationOnFail = z.infer<typeof missionVerificationOnFailSchema>
+
+export const missionVerificationPolicySchema = z
+  .object({
+    mode: missionVerificationModeSchema.default('auto'),
+    skipReason: nonEmptyStringSchema.max(500).optional(),
+    depth: missionVerificationDepthSchema.optional(),
+    onFail: missionVerificationOnFailSchema.optional(),
+    maxFixRounds: z.number().int().min(0).max(5).optional(),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.mode === 'skip' && (val.skipReason === undefined || val.skipReason.trim().length === 0)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['skipReason'],
+        message: '当 verificationPolicy.mode 为 skip 时，必须提供非空的 skipReason',
+      })
+    }
+  })
+
+export type MissionVerificationPolicy = z.infer<typeof missionVerificationPolicySchema>
+
+export const MISSION_VERIFY_TIERS = ['L1', 'L2', 'L3'] as const
+
+export const missionVerifyTierSchema = z.enum(MISSION_VERIFY_TIERS)
+
+export type MissionVerifyTier = z.infer<typeof missionVerifyTierSchema>
+
+export const missionVerifyCheckSchema = z
+  .object({
+    name: nonEmptyStringSchema.max(200),
+    command: z.string().max(1000).optional(),
+    status: z.enum(['pass', 'fail', 'skipped']),
+    evidence: z.string().max(2000).optional(),
+  })
+  .strict()
+
+export type MissionVerifyCheck = z.infer<typeof missionVerifyCheckSchema>
+
+export const missionVerifyFindingSchema = z
+  .object({
+    severity: z.enum(['P0', 'P1', 'P2']),
+    title: nonEmptyStringSchema.max(300),
+    detail: z.string().min(1).max(2000),
+    file: z.string().max(512).optional(),
+  })
+  .strict()
+
+export type MissionVerifyFinding = z.infer<typeof missionVerifyFindingSchema>
+
+export const missionVerifyResultSchema = z
+  .object({
+    verdict: z.enum(['pass', 'fail']),
+    tier: missionVerifyTierSchema,
+    summary: z.string().min(1).max(2000),
+    checks: z.array(missionVerifyCheckSchema).max(50),
+    findings: z.array(missionVerifyFindingSchema).max(100),
+    reportPath: z.string().max(512).optional(),
+  })
+  .strict()
+
+export type MissionVerifyResult = z.infer<typeof missionVerifyResultSchema>
 
 export const missionStageArtifactsSchema = z
   .object({
@@ -75,6 +164,7 @@ export const missionStageArtifactsSchema = z
     prDraft: z.boolean().optional(),
     changedFiles: z.array(nonEmptyStringSchema.max(512)).max(100).optional(),
     summary: z.string().max(2000).optional(),
+    verifyResult: missionVerifyResultSchema.optional(),
   })
   .strict()
 
@@ -83,6 +173,8 @@ export type MissionStageArtifacts = z.infer<typeof missionStageArtifactsSchema>
 export const missionStageSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
+    /** 阶段类型：execute（默认实施阶段）或 verify（终态只读自动验收阶段）。 */
+    kind: missionStageKindSchema.optional(),
     title: nonEmptyStringSchema.max(200),
     /** 简洁的一句话阶段目标说明（用于纵向推进图节点直接展示）。 */
     description: z.string().max(300).optional(),
@@ -124,6 +216,7 @@ export type MissionStage = z.infer<typeof missionStageSchema>
 export const missionStageInputSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
+    kind: missionStageKindSchema.optional(),
     title: nonEmptyStringSchema.max(200),
     description: z.string().max(300).optional(),
     prompt: z.string().min(1).max(8000),
@@ -227,6 +320,8 @@ export const missionLedgerSchema = z
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     /** Mission 级默认非 Git copy 自动受控回写开关（单阶段可覆盖；未设置时继承项目默认）。 */
     autoApplyCopy: z.boolean().optional(),
+    /** Mission 级自动测试验收策略（默认 auto，支持 skip/depth/onFail/maxFixRounds）。 */
+    verificationPolicy: missionVerificationPolicySchema.optional(),
     /** 单阶段连续失败熔断阈值（默认 2，达到后自动暂停 Mission）。 */
     maxStageFailures: z.number().int().min(1).max(10).optional(),
     /** 熔断暂停或人工暂停的详细原因。 */

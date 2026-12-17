@@ -8,6 +8,7 @@ import {
 } from '@starhive/protocol'
 
 import { BrokerRequestError } from '../shared/errors.js'
+import { syncVerifyStageOnUpdate } from './verifyStageBuilder.js'
 
 /** 判断阶段是否允许在 planning/paused 态被动态改图（仅 pending / failed 允许修改或移除）。 */
 export function isMutableMissionStage(stage: Pick<MissionStage, 'status'>): boolean {
@@ -45,6 +46,7 @@ export function isStageDefinitionEqual(
   incoming: MissionStageInput,
 ): boolean {
   return (
+    (existing.kind ?? 'execute') === (incoming.kind ?? 'execute') &&
     existing.title === incoming.title &&
     existing.description === incoming.description &&
     existing.prompt === incoming.prompt &&
@@ -65,6 +67,7 @@ export function isStageDefinitionEqual(
 function buildPendingStage(input: MissionStageInput, nowIso: string): MissionStage {
   return {
     id: input.id,
+    ...(input.kind !== undefined ? { kind: input.kind } : {}),
     title: input.title,
     ...(input.description !== undefined ? { description: input.description } : {}),
     prompt: input.prompt,
@@ -115,15 +118,22 @@ export function planMissionStageUpdates(
   if (incomingStages.length === 0) {
     throw new BrokerRequestError('BAD_REQUEST', 'Mission 至少需要保留一个阶段 (stages)')
   }
-  if (incomingStages.length > MAX_MISSION_STAGES) {
+  const syncedIncoming = syncVerifyStageOnUpdate({
+    existingStages: current.stages ?? [],
+    incomingStages,
+    ...(current.verificationPolicy !== undefined
+      ? { verificationPolicy: current.verificationPolicy }
+      : {}),
+  })
+  if (syncedIncoming.length > MAX_MISSION_STAGES) {
     throw new BrokerRequestError(
       'BAD_REQUEST',
-      `Mission 阶段数量超出上限（最多 ${MAX_MISSION_STAGES} 个，当前 ${incomingStages.length} 个）`,
+      `Mission 阶段数量超出上限（最多 ${MAX_MISSION_STAGES} 个，当前 ${syncedIncoming.length} 个）`,
     )
   }
 
   const dag = validateMissionStagesDag(
-    incomingStages.map(stage => ({ id: stage.id, dependsOn: stage.dependsOn ?? [] })),
+    syncedIncoming.map(stage => ({ id: stage.id, dependsOn: stage.dependsOn ?? [] })),
   )
   if (!dag.ok) {
     throw new BrokerRequestError('BAD_REQUEST', dag.error)
@@ -132,7 +142,7 @@ export function planMissionStageUpdates(
   const existingStages = current.stages ?? []
   const existingById = new Map<string, MissionStage>(existingStages.map(stage => [stage.id, stage]))
   const incomingById = new Map<string, MissionStageInput>(
-    incomingStages.map(stage => [stage.id, stage]),
+    syncedIncoming.map(stage => [stage.id, stage]),
   )
 
   for (const existing of existingStages) {
@@ -159,7 +169,7 @@ export function planMissionStageUpdates(
   const unbindChatIds: string[] = []
   const changedStagesForAuth: MissionStageInput[] = []
 
-  for (const incoming of incomingStages) {
+  for (const incoming of syncedIncoming) {
     const existing = existingById.get(incoming.id)
     if (existing === undefined) {
       addedStageIds.push(incoming.id)

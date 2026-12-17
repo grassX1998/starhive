@@ -72,6 +72,7 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
   let seq = 0
   let missionSeq = 0
   let createdStageTasks: Array<{ missionChatId: string; stageId: string; chatId: string }>
+  let stageDetails: Map<string, Record<string, unknown>>
   let recyclePolicyEvents: Array<{ chatId: string; policy: TaskRecyclePolicy }>
   let emittedEvents: Array<{ chatId: string; event: ChatStreamEvent }>
   let runner: MissionRunner
@@ -83,6 +84,7 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
     seq = 0
     missionSeq = 0
     createdStageTasks = []
+    stageDetails = new Map()
     recyclePolicyEvents = []
     emittedEvents = []
 
@@ -126,7 +128,7 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
         )
         return { chatId, branch: `task/${input.stageId}` }
       },
-      getTaskDetail: async () => null,
+      getTaskDetail: async chatId => stageDetails.get(chatId) ?? null,
       onOwnerPlanRecycleReleased: (chatId, policy) => {
         recyclePolicyEvents.push({ chatId, policy })
       },
@@ -199,6 +201,27 @@ describe('PR 2 · Plan Task 提议与绑定 Mission（双向绑定 / Draft-First
     expect(stageMeta?.missionId).toBe(created.chatId)
 
     await runner.onTaskSignal({ chatId: stageChatId, event: 'pr_merged' })
+    // 实施阶段合并后自动派发终态 __verify__ 验收阶段
+    expect(createdStageTasks).toHaveLength(2)
+    expect(createdStageTasks[1]?.stageId).toBe('__verify__')
+    const verifyChatId = createdStageTasks[1]!.chatId
+    stageDetails.set(verifyChatId, {
+      chatId: verifyChatId,
+      turnState: 'idle',
+      lastAssistantText: [
+        '验收通过。',
+        '```starhive-verify-verdict',
+        JSON.stringify({
+          verdict: 'pass',
+          tier: 'L2',
+          summary: 'L1/L2 验收通过',
+          checks: [{ name: 'pnpm verify', command: 'pnpm verify', status: 'pass', evidence: 'all passed' }],
+          findings: [],
+        }),
+        '```',
+      ].join('\n'),
+    })
+    await runner.onTaskSignal({ chatId: verifyChatId, event: 'completed' })
     const doneLedger = await readMissionLedger(root, created.chatId)
     expect(doneLedger?.phase).toBe('completed')
 

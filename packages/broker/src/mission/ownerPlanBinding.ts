@@ -327,6 +327,7 @@ export async function isCompletedMissionOwnerPlan(
   if (missionId === undefined || missionId.length === 0) return false
   const ledger = await readMissionLedger(brokerRoot, missionId).catch(() => null)
   if (ledger === null || ledger.ownerPlanChatId !== meta.chatId) return false
+  if (ledger.verificationPolicy?.mode === 'skip') return false
   if (!isFullyCompletedMissionLedger(ledger)) return false
   if (await hasUnappliedCopyWorkspaceChanges(brokerRoot, meta)) return false
   return true

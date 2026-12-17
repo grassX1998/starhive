@@ -3,10 +3,12 @@ import { randomUUID } from 'node:crypto'
 import {
   missionBudgetInputSchema,
   missionStageInputSchema,
+  missionVerificationPolicySchema,
   taskDeliveryOverrideSchema,
   type ChatWorkspacePromotionRequestEvent,
   type MissionBudgetInput,
   type MissionStageInput,
+  type MissionVerificationPolicy,
   type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
@@ -87,6 +89,18 @@ export async function handleProposeMission(
     budget = parsed.data
   }
 
+  let verificationPolicy: MissionVerificationPolicy | undefined
+  if (args.verificationPolicy !== undefined) {
+    const parsed = missionVerificationPolicySchema.safeParse(args.verificationPolicy)
+    if (!parsed.success) {
+      throw new ChatOpError(
+        'BAD_REQUEST',
+        `verificationPolicy 不合法：${parsed.error.message}`,
+      )
+    }
+    verificationPolicy = parsed.data
+  }
+
   const title = asOptionalString(args.title)
   const projectPath = asOptionalString(args.projectPath) ?? parentMeta.projectPath
   const maxStageFailures = asOptionalNumber(args.maxStageFailures)
@@ -113,6 +127,7 @@ export async function handleProposeMission(
     ...(title !== undefined ? { title } : {}),
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+    ...(verificationPolicy !== undefined ? { verificationPolicy } : {}),
     ...(maxStageFailures !== undefined ? { maxStageFailures } : {}),
     ...(budget !== undefined ? { budget } : {}),
     ...(parentMeta.orchestrator?.botId !== undefined
