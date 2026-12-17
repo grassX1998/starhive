@@ -89,6 +89,7 @@ export function TaskNonGitChangesPopover({
         chatId,
         overwriteConflicts,
         autoArchive,
+        autoApply: false,
       })
       setApplyRes(res)
       if (res.applied) {
@@ -115,7 +116,7 @@ export function TaskNonGitChangesPopover({
       role="dialog"
       aria-label="非 Git 任务变更"
       data-testid="nongit-changes-popover"
-      style={{ minWidth: 380, maxWidth: 560 }}
+      style={{ width: '100%', maxWidth: 'min(560px, 100%)', boxSizing: 'border-box', overflow: 'hidden' }}
     >
       <div className="task-delivery-head">
         <strong>
@@ -169,6 +170,7 @@ export function TaskNonGitChangesPopover({
                   alignItems: 'center',
                   justifyContent: 'space-between',
                   gap: 8,
+                  minWidth: 0,
                   fontSize: 12,
                   padding: '4px 6px',
                   borderRadius: 4,
@@ -181,7 +183,14 @@ export function TaskNonGitChangesPopover({
                     className="linkbtn mono"
                     data-testid={`nongit-open-diff-${file.path}`}
                     title="在右侧编辑器打开并排 Diff"
-                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left', flex: 1 }}
+                    style={{
+                      minWidth: 0,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      textAlign: 'left',
+                      flex: 1,
+                    }}
                     onClick={() => {
                       onOpenFileDiff(file.path, {
                         patch: diff.patch,
@@ -194,7 +203,16 @@ export function TaskNonGitChangesPopover({
                     [{file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}] {file.path}
                   </button>
                 ) : (
-                  <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <span
+                    className="mono"
+                    style={{
+                      minWidth: 0,
+                      flex: 1,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
                     [{file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}] {file.path}
                   </span>
                 )}
@@ -248,13 +266,13 @@ export function TaskNonGitChangesPopover({
         ) : null}
 
         {applyRes !== null && !applyRes.applied && applyRes.conflicts.length > 0 ? (
-          <div className="cnotice warn" role="alert" data-testid="copy-apply-conflicts">
+          <div className="cnotice warn" role="alert" data-testid="copy-apply-conflicts" style={{ minWidth: 0, wordBreak: 'break-word' }}>
             <Icon name="warn" />
-            <div>
+            <div style={{ minWidth: 0, flex: 1 }}>
               <div>以下 {applyRes.conflicts.length} 个文件在主目录被外部修改，已中止回写：</div>
               <ul style={{ margin: '4px 0 6px 16px', padding: 0, fontSize: 12 }}>
                 {applyRes.conflicts.map(c => (
-                  <li key={c} className="mono">
+                  <li key={c} className="mono" style={{ overflowWrap: 'anywhere' }}>
                     {c}
                   </li>
                 ))}
@@ -268,6 +286,33 @@ export function TaskNonGitChangesPopover({
               >
                 确认覆盖主目录冲突文件
               </button>
+            </div>
+          </div>
+        ) : null}
+
+        {applyRes !== null && !applyRes.applied && applyRes.conflicts.length === 0 ? (
+          <div
+            className="cnotice warn"
+            role="alert"
+            data-testid={
+              applyRes.blockedReason === 'high_risk_paths'
+                ? 'copy-apply-high-risk'
+                : 'copy-apply-blocked'
+            }
+            style={{ minWidth: 0, wordBreak: 'break-word' }}
+          >
+            <Icon name="warn" />
+            <div style={{ minWidth: 0, flex: 1 }}>
+              <div>{applyRes.message ?? '副本回写被安全门禁拦截，请确认后重试。'}</div>
+              {(applyRes.highRiskMatchedPaths?.length ?? 0) > 0 ? (
+                <ul style={{ margin: '4px 0 6px 16px', padding: 0, fontSize: 12 }}>
+                  {applyRes.highRiskMatchedPaths!.map(p => (
+                    <li key={p} className="mono" style={{ overflowWrap: 'anywhere' }}>
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
           </div>
         ) : null}

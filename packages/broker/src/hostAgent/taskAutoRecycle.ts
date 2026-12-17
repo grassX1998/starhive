@@ -575,7 +575,9 @@ export class TaskAutoRecycler {
       if (delivery !== null && delivery.phase !== 'off') return { archived: false, reason: 'has_pr_or_delivery' }
       if (meta.workspace?.mode === 'copy' && meta.workspace.readonly !== true) {
         const copyDiff = await computeCopyWorkspaceDiff(this.deps.brokerRoot, chatId, meta.workspace.rootPath, { maxFiles: 1 }).catch(() => null)
-        if (copyDiff !== null && copyDiff.files.length > 0) return { archived: false, reason: 'archive_blocked' }
+        if (copyDiff === null || copyDiff.files.length > 0 || copyDiff.truncated === true) {
+          return { archived: false, reason: 'archive_blocked' }
+        }
       }
 
       // 严格复用现有安全归档门禁（force=false，严禁 force=true）：存在脏文件或未合并提交时由底层直接拦截。

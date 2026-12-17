@@ -22,6 +22,7 @@ import { TaskTriggerStore } from '../hostAgent/triggerStore.js'
 import { executeDirectTriggerAction, isIsolatedWorkspaceMode, notifyTriggerCopyApplied } from '../hostAgent/triggerWiring.js'
 import { MissionAutoRecycler, isAutoRecyclableMissionLedger } from './missionAutoRecycle.js'
 import { MissionRunner } from './missionRunner.js'
+import { decideStageAfterReconcile } from './reconcile.js'
 import type { CreateMissionStageTaskInput } from './types.js'
 
 let tmpRoot = ''
@@ -411,8 +412,34 @@ describe('Phase 3: 非 Git Mission / TaskTrigger / Flow 编排打通', () => {
       '',
       { triggerId: 't1', triggerName: '回写', createdOrigin: 'user', snapshots: [] },
     )
-    expect(applyTaskCopy).toHaveBeenCalledWith(expect.objectContaining({ chatId: 'copy-1', autoArchive: true }))
+    expect(applyTaskCopy).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: 'copy-1', autoArchive: true, autoApply: true, origin: 'event' }),
+    )
     expect(applyRes.affectedChatId).toBe('copy-1')
+
+    // P0-5: decideStageAfterReconcile 恢复未回写的 paused copy 阶段时绝不重置解绑丢弃副本
+    const pausedCopyOutcome = decideStageAfterReconcile({
+      stage: {
+        id: 's-copy',
+        title: '副本阶段',
+        projectPath: '/tmp/ng',
+        prompt: 'p',
+        dependsOn: [],
+        advanceOn: 'completed',
+        workspaceMode: 'copy',
+        status: 'paused',
+        chatId: 'copy-1',
+        failureCount: 0,
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+      detail: { chatId: 'copy-1', turnState: 'idle', archived: false, workspace: { mode: 'copy' } },
+      retryFailed: false,
+      nowIso: '2026-01-01T00:05:00.000Z',
+    })
+    expect(pausedCopyOutcome.stage.chatId).toBe('copy-1')
+    expect(pausedCopyOutcome.stage.status).toBe('paused')
+    expect(pausedCopyOutcome.unbindChatId).toBeUndefined()
+    expect(pausedCopyOutcome.blockingPauseReason).toContain('尚未回写')
 
     // 2. promote_task 对 copy 跳过重复晋升；对 non-git inplace 默认 fetchRemote=false
     const promoteCopy = await executeDirectTriggerAction(

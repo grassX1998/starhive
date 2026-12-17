@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -1125,5 +1125,111 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
 
     const inplaceDiff = await computeInplaceNonGitDiff(brokerRoot, inplaceChatId, inplaceDir)
     expect(inplaceDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:note.txt'])
+  })
+
+  it('blocks ancestor symlink escape in copy apply & inplace rollback, preserves partial racy window, and guards reopen/intent/readonly send', async () => {
+    const base = await makeDir('sh-nongit-hardening-')
+    const outside = await makeDir('sh-outside-secret-')
+    const proj = await makeDir('sh-proj-hardening-')
+    await writeFile(join(proj, 'a.txt'), 'alpha\n')
+    await writeFile(join(proj, 'racy.txt'), 'hello\n')
+    await writeFile(join(outside, 'victim.txt'), 'keep\n')
+
+    const wtDir = join(base, 'worktrees')
+    const h = createHarness(base, wtDir)
+    try {
+      await h.scmMgr.projectPut(proj, {
+        remoteName: 'origin',
+        ciMonitorEnabled: false,
+        defaultTaskMode: 'copy',
+        symlinkIgnoredDeps: true,
+        autoApplyCopy: true,
+      })
+      // P0-1: project.inspect respects project defaultTaskMode='copy'
+      const inspected = (await h.chat.dispatch('project.inspect', {
+        projectPath: proj,
+      })) as ProjectInspectResponse
+      expect(inspected.defaultTaskMode).toBe('copy')
+
+      // P0-3 + P1-5 + E2E #4: copy workspace ancestor symlink block, partial apply does not set appliedCopyAt or drop racy window
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-hardening-copy',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const copyRoot = copyTask.workspace!.rootPath
+      const baseManifest = (await readCopyBaseManifest(base, copyTask.chatId))!
+
+      // Equal-length same-mtime overwrite inside racy window on racy.txt + edit on a.txt
+      const racyMtime = new Date(baseManifest.files['racy.txt']!.mtimeMs!)
+      await writeFile(join(copyRoot, 'racy.txt'), 'dirty\n')
+      await utimes(join(copyRoot, 'racy.txt'), racyMtime, racyMtime)
+      await writeFile(join(copyRoot, 'a.txt'), 'alpha-v2\n')
+
+      // Partial apply on a.txt only -> must NOT set appliedCopyAt and must keep racy.txt detectable
+      const partialRes = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['a.txt'],
+      })) as TaskApplyCopyResponse
+      expect(partialRes.applied).toBe(true)
+      const metaAfterPartial = (await readChatMeta(base, copyTask.chatId))!
+      expect(metaAfterPartial.workspace?.appliedCopyAt).toBeUndefined()
+      const diffAfterPartial = await computeCopyWorkspaceDiff(base, copyTask.chatId, copyRoot)
+      expect(diffAfterPartial.files.map(f => f.path)).toContain('racy.txt')
+
+      // Ancestor symlink in main project: link -> outside; copy writes link/victim.txt
+      await symlink(outside, join(proj, 'link'), 'dir')
+      await mkdir(join(copyRoot, 'link'), { recursive: true })
+      await writeFile(join(copyRoot, 'link', 'victim.txt'), 'pwned\n')
+      const escapeRes = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['link/victim.txt'],
+        overwriteConflicts: true,
+        autoApply: false,
+      })) as TaskApplyCopyResponse
+      expect(escapeRes.applied).toBe(false)
+      expect(escapeRes.conflicts).toContain('link/victim.txt')
+      expect(await readFile(join(outside, 'victim.txt'), 'utf8')).toBe('keep\n')
+
+      // P1-4 + P0-5 + P1-3: inplace setIntent('explore') downgrades lease, readonly execute blocks chat.send, archived rollback checks write lock
+      const inplaceTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-hardening-inplace',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      await h.chat.dispatch('task.setIntent', {
+        chatId: inplaceTask.chatId,
+        taskIntent: 'explore',
+      })
+      // After downgrading to explore(readonly), a second inplace writer can acquire the exclusive lock
+      const writer2 = (await h.chat.dispatch('task.create', {
+        opId: 'op-hardening-writer2',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(writer2.workspace?.mode).toBe('inplace')
+
+      // Simulate downgraded execute inplace task -> chat.send must be rejected with CONFLICT
+      await patchChatMeta(base, inplaceTask.chatId, {
+        taskIntent: 'execute',
+        workspace: { ...(await readChatMeta(base, inplaceTask.chatId))!.workspace!, readonly: true },
+      })
+      await expect(
+        h.chat.dispatch('chat.send', { chatId: inplaceTask.chatId, text: 'try write' }),
+      ).rejects.toThrow(/只读状态/)
+
+      // Archived rollback while writer2 holds exclusive lock -> rejected with INPLACE_LOCKED
+      await expect(
+        h.chat.dispatch('task.rollback', { chatId: inplaceTask.chatId }),
+      ).rejects.toThrow(/INPLACE_LOCKED/)
+    } finally {
+      await h.cleanup()
+    }
   })
 })

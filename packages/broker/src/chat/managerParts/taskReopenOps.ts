@@ -15,7 +15,11 @@ import {
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
-import { captureNonGitBaseline, readNonGitManifest } from '../storage/nonGitSnapshot.js'
+import {
+  resolveNonGitSnapshotPaths,
+  restoreArchivedNonGitSnapshot,
+} from '../storage/archivedBackup.js'
+import { captureNonGitBaseline } from '../storage/nonGitSnapshot.js'
 import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLease.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -205,8 +209,21 @@ export async function handleTaskReopenOp(
     }
 
     if (needsInplaceLease && !isReadonly) {
-      const existingManifest = await readNonGitManifest(ctx.root, input.chatId)
-      if (existingManifest === null) {
+      const snapLoc = await resolveNonGitSnapshotPaths(ctx.root, input.chatId, ctx.now().getTime())
+      let hasActiveSnapshot = snapLoc !== null && !snapLoc.fromArchivedBackup
+      if (snapLoc?.fromArchivedBackup === true) {
+        hasActiveSnapshot = await restoreArchivedNonGitSnapshot(
+          ctx.root,
+          input.chatId,
+          ctx.now().getTime(),
+        ).catch(err => {
+          ctx.logger.warn(
+            `failed to restore archived non-git snapshot on task.reopen for ${input.chatId}: ${(err as Error).message}`,
+          )
+          return false
+        })
+      }
+      if (!hasActiveSnapshot) {
         await captureNonGitBaseline(ctx.root, input.chatId, projectPath).catch(err => {
           ctx.logger.warn(
             `failed to recapture non-git baseline on task.reopen for ${input.chatId}: ${(err as Error).message}`,

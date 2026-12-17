@@ -19,6 +19,7 @@ import {
   resolveNonGitSnapshotPaths,
   type ArchivedBackupMeta,
 } from './archivedBackup.js'
+import { isSafeTargetPath } from './nonGitPathSafety.js'
 import { writeJsonAtomic } from './paths.js'
 
 export {
@@ -73,14 +74,6 @@ function backupsDir(root: string, chatId: string): string {
 
 function backupBlobPath(root: string, chatId: string, sha256: string): string {
   return join(backupsDir(root, chatId), `${sha256}.blob`)
-}
-
-function isWithinDir(target: string, rootDir: string): boolean {
-  const rRoot = resolve(rootDir)
-  const rTarget = resolve(target)
-  const normRoot = process.platform === 'win32' ? rRoot.toLowerCase() : rRoot
-  const normTarget = process.platform === 'win32' ? rTarget.toLowerCase() : rTarget
-  return normTarget === normRoot || normTarget.startsWith(normRoot + sep)
 }
 
 function toPosixRel(rootDir: string, absPath: string): string {
@@ -433,10 +426,12 @@ export async function computeInplaceNonGitDiff(
   let totalRemoved = 0
   const seenPaths = new Set<string>()
 
+  let scanTruncated = false
   if (manifest !== null && !manifest.skipped) {
     const resolvedProject = resolve(projectPath)
-    const { entries } = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
-    const currentMap = new Map(entries.map(e => [e.relPath, e]))
+    const scanned = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
+    scanTruncated = scanned.truncated
+    const currentMap = new Map(scanned.entries.map(e => [e.relPath, e]))
     const baselineTimeMs = Date.parse(manifest.capturedAt)
 
     // 1. 新增与修改
@@ -505,31 +500,33 @@ export async function computeInplaceNonGitDiff(
       totalRemoved += removed
     }
 
-    // 2. 删除的文件
-    for (const [relPath, base] of Object.entries(manifest.files)) {
-      if (currentMap.has(relPath)) continue
-      let removed = 0
-      let patch = ''
-      const hasBackup = base.backedUp === true && base.sha256 !== undefined
-      if (hasBackup) {
-        const oldBuf = await readFile(resolveBlob(base.sha256!)).catch(() => null)
-        if (oldBuf !== null && !looksBinary(oldBuf)) {
-          const diff = buildSimpleUnifiedDiff(relPath, oldBuf.toString('utf8'), null)
-          patch = diff.patch
-          removed = diff.removed
+    // 2. 删除的文件（扫描截断时禁止把未扫到的基线文件误判为 deleted）
+    if (!scanTruncated) {
+      for (const [relPath, base] of Object.entries(manifest.files)) {
+        if (currentMap.has(relPath)) continue
+        let removed = 0
+        let patch = ''
+        const hasBackup = base.backedUp === true && base.sha256 !== undefined
+        if (hasBackup) {
+          const oldBuf = await readFile(resolveBlob(base.sha256!)).catch(() => null)
+          if (oldBuf !== null && !looksBinary(oldBuf)) {
+            const diff = buildSimpleUnifiedDiff(relPath, oldBuf.toString('utf8'), null)
+            patch = diff.patch
+            removed = diff.removed
+          }
         }
+        seenPaths.add(relPath)
+        files.push({
+          path: relPath,
+          status: 'deleted',
+          added: 0,
+          removed,
+          hasBackup,
+          source: 'manifest',
+        })
+        if (patch.length > 0) patches.push(patch)
+        totalRemoved += removed
       }
-      seenPaths.add(relPath)
-      files.push({
-        path: relPath,
-        status: 'deleted',
-        added: 0,
-        removed,
-        hasBackup,
-        source: 'manifest',
-      })
-      if (patch.length > 0) patches.push(patch)
-      totalRemoved += removed
     }
   }
 
@@ -548,7 +545,7 @@ export async function computeInplaceNonGitDiff(
 
   files.sort((a, b) => a.path.localeCompare(b.path))
   const joined = patches.join('\n')
-  const truncated = joined.length > MAX_CHAT_TEXT_CHARS
+  const truncated = scanTruncated || joined.length > MAX_CHAT_TEXT_CHARS || files.length > 500
   return {
     mode: 'inplace',
     files: files.slice(0, 500),
@@ -622,7 +619,7 @@ export async function rollbackNonGitInplaceChanges(
   for (const file of diff.files) {
     if (filterSet !== null && !filterSet.has(file.path)) continue
     const abs = resolve(resolvedProject, file.path)
-    if (!isWithinDir(abs, resolvedProject)) { skippedConflicts.push(file.path); continue }
+    if (!(await isSafeTargetPath(resolvedProject, file.path))) { skippedConflicts.push(file.path); continue }
     if (file.status === 'added') {
       try { await unlink(abs); removed.push(file.path) } catch { skippedConflicts.push(file.path) }
       continue

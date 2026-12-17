@@ -458,6 +458,8 @@ export function ScmView(props: ScmViewProps): ReactNode {
           connection={props.connection} deviceId={props.deviceId}
           {...(props.chatId !== undefined ? { chatId: props.chatId } : {})}
           {...(props.baseRootPath !== undefined ? { baseRootPath: props.baseRootPath } : {})}
+          {...(props.refreshToken !== undefined ? { refreshToken: props.refreshToken } : {})}
+          {...(props.onChangeCount !== undefined ? { onChangeCount: props.onChangeCount } : {})}
           {...(props.onOpenNonGitDiff !== undefined ? { onOpenDiff: props.onOpenNonGitDiff } : {})}
         />
       </div>

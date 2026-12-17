@@ -72,6 +72,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
   const [setupCommand, setSetupCommand] = useState('')
   const [emptyRepoStrategy, setEmptyRepoStrategy] = useState<TaskEmptyRepoStrategy>('init-commit')
   const [nonGitMode, setNonGitMode] = useState<TaskWorkspaceMode>('inplace')
+  const [nonGitModeManual, setNonGitModeManual] = useState(false)
   const [allowSharedInplace, setAllowSharedInplace] = useState(false)
   const [projectDeliveryMode, setProjectDeliveryMode] = useState<ProjectDeliveryMode>('prompt')
   const [deliveryModeOverride, setDeliveryModeOverride] = useState<TaskDeliveryModeChoice>('inherit')
@@ -142,9 +143,8 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         setFetchRemote(inspected.vcsKind === 'git-remote')
         if (inspected.vcsKind === 'non-git') {
           const preferredMode = projectInfo?.config.defaultTaskMode ?? inspected.defaultTaskMode
-          setNonGitMode(
-            preferredMode === 'copy' && inspected.copyEligible === true ? 'copy' : 'inplace',
-          )
+          setNonGitMode(preferredMode === 'copy' && inspected.copyEligible === true ? 'copy' : 'inplace')
+          setNonGitModeManual(false)
           setBranches([])
           return
         }
@@ -293,8 +293,10 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
       const customSetup = setupCommand.trim()
       const isNonGit = vcsKind === 'non-git'
       const isGitEmpty = vcsKind === 'git-empty'
+      const effectiveNonGitMode: TaskWorkspaceMode =
+        !nonGitModeManual && (taskIntent === 'explore' || taskIntent === 'plan') ? 'inplace' : nonGitMode
       const effectiveWsMode = isNonGit
-        ? nonGitMode
+        ? effectiveNonGitMode
         : isGitEmpty
           ? emptyRepoStrategy === 'init-commit'
             ? 'worktree'
@@ -401,7 +403,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
       : ''
   const advancedSummary =
     inspect?.vcsKind === 'non-git'
-      ? nonGitMode === 'copy'
+      ? ((!nonGitModeManual && (taskIntent === 'explore' || taskIntent === 'plan')) ? 'inplace' : nonGitMode) === 'copy'
         ? '副本隔离'
         : '主目录执行'
       : `基于 ${baseRef}${branchName.trim() !== '' ? ` · ${branchName.trim()}` : ''}${setupCommand.trim() !== '' ? ' · 含初始化脚本' : ''}${deliveryOverrideHint}`
@@ -468,7 +470,7 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
                 onClick={() => setMode('task')}
               >
                 <Icon name="worktree" />
-                {inspect?.vcsKind === 'non-git' ? (nonGitMode === 'copy' ? 'Task · 副本隔离' : 'Task · 主目录任务') : TASK_UI.modeTask}
+                {inspect?.vcsKind === 'non-git' ? (((!nonGitModeManual && (taskIntent === 'explore' || taskIntent === 'plan')) ? 'inplace' : nonGitMode) === 'copy' ? 'Task · 副本隔离' : 'Task · 主目录任务') : TASK_UI.modeTask}
               </button>
               <button
                 type="button"
@@ -576,8 +578,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
               onSetupCommandChange={setSetupCommand}
               emptyRepoStrategy={emptyRepoStrategy}
               onEmptyRepoStrategyChange={setEmptyRepoStrategy}
-              nonGitMode={nonGitMode}
-              onNonGitModeChange={setNonGitMode}
+              nonGitMode={!nonGitModeManual && (taskIntent === 'explore' || taskIntent === 'plan') ? 'inplace' : nonGitMode}
+              onNonGitModeChange={m => { setNonGitMode(m); setNonGitModeManual(true) }}
+              taskIntent={taskIntent}
               allowSharedInplace={allowSharedInplace}
               onAllowSharedInplaceChange={setAllowSharedInplace}
               projectDeliveryMode={projectDeliveryMode}
@@ -613,11 +616,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
             progress={progress}
             workspaceMode={
               inspect?.vcsKind === 'non-git'
-                ? nonGitMode
+                ? (!nonGitModeManual && (taskIntent === 'explore' || taskIntent === 'plan') ? 'inplace' : nonGitMode)
                 : inspect?.vcsKind === 'git-empty'
-                  ? emptyRepoStrategy === 'init-commit'
-                    ? 'worktree'
-                    : 'inplace'
+                  ? emptyRepoStrategy === 'init-commit' ? 'worktree' : 'inplace'
                   : 'worktree'
             }
             {...(inspect?.vcsKind !== 'non-git' && branchName.trim() !== '' ? { branchHint: branchName.trim() } : {})}

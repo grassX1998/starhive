@@ -13,7 +13,10 @@ import {
 import { ChatOpError } from '../errors.js'
 import { patchChatMeta, readChatMeta } from '../log.js'
 import { captureNonGitBaseline, readNonGitManifest } from '../storage/nonGitSnapshot.js'
-import { upgradeInplaceLeaseToWrite } from '../storage/workspaceLease.js'
+import {
+  downgradeInplaceLeaseToReadonly,
+  upgradeInplaceLeaseToWrite,
+} from '../storage/workspaceLease.js'
 import {
   assertTaintedTaskHumanConfirmed,
   isTaintedTaskSource,
@@ -126,15 +129,17 @@ export async function handleTaskSetIntentOp(
   }
 
   // 非 Git 只读 inplace 任务热切为 execute：先原子升级独占写锁，再补采非 Git 基线快照
+  const projectPath = meta.projectPath ?? meta.cwd
+  let upgradedInplaceLease = false
   if (
     nextIntent === 'execute' &&
     currentWorkspaceMode === 'inplace' &&
     meta.workspace?.readonly === true
   ) {
-    const projectPath = meta.projectPath ?? meta.cwd
     await upgradeInplaceLeaseToWrite(ctx.root, projectPath, input.chatId, {
       ...(meta.workspace.sharedInplace === true ? { allowShared: true } : {}),
     })
+    upgradedInplaceLease = true
     const existingManifest = await readNonGitManifest(ctx.root, input.chatId)
     if (existingManifest === null) {
       await captureNonGitBaseline(ctx.root, input.chatId, projectPath).catch(err => {
@@ -143,6 +148,16 @@ export async function handleTaskSetIntentOp(
         )
       })
     }
+  } else if (
+    nextIntent === 'explore' &&
+    currentWorkspaceMode === 'inplace' &&
+    meta.workspace?.readonly !== true
+  ) {
+    await downgradeInplaceLeaseToReadonly(ctx.root, projectPath, input.chatId).catch(err => {
+      ctx.logger.warn(
+        `failed to downgrade inplace lease on task.setIntent('explore') for ${input.chatId}: ${(err as Error).message}`,
+      )
+    })
   }
 
   // 同步更新 meta.taskIntent 与 workspace.readonly（explore 自动只读，切出 explore 自动解除只读）
@@ -165,14 +180,21 @@ export async function handleTaskSetIntentOp(
   const nowIso = ctx.now().toISOString()
   const adoptedFindingMeta =
     nextIntent === 'execute' ? markFindingAdopted(meta.findingMeta, nowIso) : undefined
-  await patchChatMeta(ctx.root, input.chatId, {
-    taskIntent: nextIntent,
-    recyclePolicy: nextRecyclePolicy,
-    ...(nextWorkspace !== undefined ? { workspace: nextWorkspace } : {}),
-    ...(adoptedFindingMeta !== undefined ? { findingMeta: adoptedFindingMeta } : {}),
-    ...(isTaintedTaskSource(meta) ? { triggerOrigin: 'external' } : {}),
-    updatedAt: nowIso,
-  })
+  try {
+    await patchChatMeta(ctx.root, input.chatId, {
+      taskIntent: nextIntent,
+      recyclePolicy: nextRecyclePolicy,
+      ...(nextWorkspace !== undefined ? { workspace: nextWorkspace } : {}),
+      ...(adoptedFindingMeta !== undefined ? { findingMeta: adoptedFindingMeta } : {}),
+      ...(isTaintedTaskSource(meta) ? { triggerOrigin: 'external' } : {}),
+      updatedAt: nowIso,
+    })
+  } catch (err) {
+    if (upgradedInplaceLease) {
+      await downgradeInplaceLeaseToReadonly(ctx.root, projectPath, input.chatId).catch(() => {})
+    }
+    throw err
+  }
   ctx.listSummaryCache.delete(input.chatId)
   ctx.notifyChatsChanged()
   ctx.onTaskRecyclePolicyChanged?.(input.chatId, nextRecyclePolicy)

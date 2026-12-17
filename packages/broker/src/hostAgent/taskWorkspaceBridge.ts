@@ -27,11 +27,13 @@ export interface HostGetTaskDiffInput {
 }
 
 export interface HostApplyTaskCopyInput {
+  deviceId?: string
   chatId: string
   scope: HostAgentScope
   overwriteConflicts?: boolean
   paths?: string[]
   autoArchive?: boolean
+  autoApply?: boolean
   origin?: 'user' | 'event'
 }
 
@@ -151,9 +153,10 @@ export async function applyTaskCopyImpl(
       message: gate.reason,
     }
   }
+  const isGuarded = origin === 'event' || input.autoApply === true
   const res = (await chat.dispatch('task.applyCopy', {
     chatId: input.chatId,
-    ...(origin === 'event'
+    ...(isGuarded
       ? { autoApply: true }
       : input.overwriteConflicts !== undefined
         ? { overwriteConflicts: input.overwriteConflicts }

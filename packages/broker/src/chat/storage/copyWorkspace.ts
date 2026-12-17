@@ -11,7 +11,7 @@ import {
   unlink,
   utimes,
 } from 'node:fs/promises'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import {
   MAX_CHAT_TEXT_CHARS,
@@ -21,6 +21,7 @@ import {
 } from '@starhive/protocol'
 
 import { chatStateDir } from '../socket-path.js'
+import { isSafeTargetPath, isWithinDir } from './nonGitPathSafety.js'
 import {
   BACKUP_MAX_SINGLE_FILE_BYTES,
   buildSimpleUnifiedDiff,
@@ -57,20 +58,12 @@ export interface CopyBaseManifest {
   copyPath: string
   createdAt: string
   updatedAt?: string
-  files: Record<string, { size: number; mtimeMs?: number; sha256: string }>
+  files: Record<string, { size: number; mtimeMs?: number; checkedAtMs?: number; sha256: string }>
   symlinkedDeps?: string[]
 }
 
 function copyManifestPath(root: string, chatId: string): string {
   return join(chatStateDir(root, chatId), 'copy-base-manifest.json')
-}
-
-function isWithinDir(target: string, rootDir: string): boolean {
-  const rRoot = resolve(rootDir)
-  const rTarget = resolve(target)
-  const normRoot = process.platform === 'win32' ? rRoot.toLowerCase() : rRoot
-  const normTarget = process.platform === 'win32' ? rTarget.toLowerCase() : rTarget
-  return normTarget === normRoot || normTarget.startsWith(normRoot + sep)
 }
 
 function slugifyName(name: string): string {
@@ -89,15 +82,6 @@ async function unlinkTopLevelSymlinks(copyPath: string): Promise<void> {
   for (const item of items) {
     if (!item.isSymbolicLink()) continue
     await unlink(join(copyPath, item.name)).catch(() => {})
-  }
-}
-
-async function isSymlinkPath(filePath: string): Promise<boolean> {
-  try {
-    const st = await lstat(filePath)
-    return st.isSymbolicLink()
-  } catch {
-    return false
   }
 }
 
@@ -164,7 +148,7 @@ export async function createCopyWorkspace(
 
   await mkdir(copyPath, { recursive: true })
   const { entries } = await scanNonGitDirectory(resolvedProject, COPY_WORKSPACE_MAX_FILES)
-  const files: Record<string, { size: number; mtimeMs?: number; sha256: string }> = {}
+  const files: Record<string, { size: number; mtimeMs?: number; checkedAtMs?: number; sha256: string }> = {}
   const symlinkedDeps: string[] = []
 
   try {
@@ -176,11 +160,11 @@ export async function createCopyWorkspace(
       const srcMtime = new Date(item.mtimeMs)
       await utimes(dest, srcMtime, srcMtime).catch(() => {})
       const [sha256, destStat] = await Promise.all([
-        sha256File(item.absPath),
+        sha256File(dest),
         lstat(dest).catch(() => null),
       ])
       files[item.relPath] = {
-        size: item.size,
+        size: destStat?.size ?? item.size,
         ...(destStat !== null ? { mtimeMs: Math.trunc(destStat.mtimeMs) } : {}),
         sha256,
       }
@@ -194,8 +178,14 @@ export async function createCopyWorkspace(
         const targetAbs = resolve(resolvedProject, item.name)
         const linkAbs = resolve(copyPath, item.name)
         if (!isWithinDir(linkAbs, copyPath)) continue
-        await symlink(targetAbs, linkAbs, process.platform === 'win32' ? 'junction' : 'dir')
-        symlinkedDeps.push(item.name)
+        try {
+          await symlink(targetAbs, linkAbs, process.platform === 'win32' ? 'junction' : 'dir')
+          symlinkedDeps.push(item.name)
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code
+          if (code === 'EPERM' || code === 'EXDEV' || code === 'EACCES') continue
+          throw err
+        }
       }
     }
   } catch (err) {
@@ -259,7 +249,10 @@ export async function computeCopyWorkspaceDiff(
   }
   const resolvedCopy = resolve(copyPath)
   const resolvedProject = resolve(manifest.projectPath)
-  const { entries } = await scanNonGitDirectory(resolvedCopy, COPY_WORKSPACE_MAX_FILES + 500)
+  const { entries, truncated: scanTruncated } = await scanNonGitDirectory(
+    resolvedCopy,
+    COPY_WORKSPACE_MAX_FILES + 500,
+  )
   const currentMap = new Map(entries.map(e => [e.relPath, e]))
 
   const files: TaskNonGitChangedFile[] = []
@@ -267,10 +260,11 @@ export async function computeCopyWorkspaceDiff(
   let totalAdded = 0
   let totalRemoved = 0
 
-  const baselineTimeMs = Date.parse(manifest.updatedAt ?? manifest.createdAt)
+  const manifestBaselineMs = Date.parse(manifest.createdAt)
   for (const [relPath, cur] of currentMap.entries()) {
     const base = manifest.files[relPath]
-    if (base !== undefined && canSkipHashByMtime(cur, base, baselineTimeMs)) {
+    const entryBaselineMs = base?.checkedAtMs ?? manifestBaselineMs
+    if (base !== undefined && canSkipHashByMtime(cur, base, entryBaselineMs)) {
       continue
     }
     const curSha = await sha256File(cur.absPath).catch(() => null)
@@ -304,7 +298,7 @@ export async function computeCopyWorkspaceDiff(
     if (cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES && !(await isBinaryFile(cur.absPath))) {
       const curBuf = await readFile(cur.absPath).catch(() => null)
       const origAbs = resolve(resolvedProject, relPath)
-      const origBuf = isWithinDir(origAbs, resolvedProject)
+      const origBuf = (await isSafeTargetPath(resolvedProject, relPath))
         ? await readFile(origAbs).catch(() => null)
         : null
       if (curBuf !== null && origBuf !== null && !looksBinary(origBuf)) {
@@ -326,34 +320,36 @@ export async function computeCopyWorkspaceDiff(
     totalRemoved += removed
   }
 
-  for (const relPath of Object.keys(manifest.files)) {
-    if (currentMap.has(relPath)) continue
-    let removed = 0
-    const origAbs = resolve(resolvedProject, relPath)
-    const origBuf = isWithinDir(origAbs, resolvedProject)
-      ? await readFile(origAbs).catch(() => null)
-      : null
-    if (origBuf !== null && origBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(origBuf)) {
-      const d = buildSimpleUnifiedDiff(relPath, origBuf.toString('utf8'), null)
-      if (d.patch.length > 0) patches.push(d.patch)
-      removed = d.removed
+  if (!scanTruncated) {
+    for (const relPath of Object.keys(manifest.files)) {
+      if (currentMap.has(relPath)) continue
+      let removed = 0
+      const origAbs = resolve(resolvedProject, relPath)
+      const origBuf = (await isSafeTargetPath(resolvedProject, relPath))
+        ? await readFile(origAbs).catch(() => null)
+        : null
+      if (origBuf !== null && origBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(origBuf)) {
+        const d = buildSimpleUnifiedDiff(relPath, origBuf.toString('utf8'), null)
+        if (d.patch.length > 0) patches.push(d.patch)
+        removed = d.removed
+      }
+      files.push({
+        path: relPath,
+        status: 'deleted',
+        added: 0,
+        removed,
+        hasBackup: false,
+        source: 'copy',
+      })
+      totalRemoved += removed
     }
-    files.push({
-      path: relPath,
-      status: 'deleted',
-      added: 0,
-      removed,
-      hasBackup: false,
-      source: 'copy',
-    })
-    totalRemoved += removed
   }
 
   files.sort((a, b) => a.path.localeCompare(b.path))
   const maxFiles = options.maxFiles ?? 500
   const limitedFiles = Number.isFinite(maxFiles) ? files.slice(0, maxFiles) : files
   const joined = patches.join('\n')
-  const truncated = joined.length > MAX_CHAT_TEXT_CHARS || limitedFiles.length < files.length
+  const truncated = scanTruncated || joined.length > MAX_CHAT_TEXT_CHARS || limitedFiles.length < files.length
   return {
     mode: 'copy',
     files: limitedFiles,
@@ -385,7 +381,8 @@ export async function applyCopyWorkspaceToProject(
   const resolvedProject = resolve(manifest.projectPath)
   const resolvedCopy = resolve(copyPath)
 
-  const conflicts: string[] = []
+  const unsafePaths: string[] = []
+  const externalConflicts: string[] = []
   const toApply: TaskNonGitChangedFile[] = []
 
   const symlinkedDepSet = new Set(manifest.symlinkedDeps ?? [])
@@ -394,14 +391,18 @@ export async function applyCopyWorkspaceToProject(
     if (filterSet !== null && !filterSet.has(file.path)) continue
     const topSegment = file.path.split('/')[0] ?? ''
     if (symlinkedDepSet.has(topSegment)) {
-      conflicts.push(file.path)
+      unsafePaths.push(file.path)
+      continue
+    }
+    if (!(await isSafeTargetPath(resolvedProject, file.path))) {
+      unsafePaths.push(file.path)
+      continue
+    }
+    if (file.status !== 'deleted' && !(await isSafeTargetPath(resolvedCopy, file.path))) {
+      unsafePaths.push(file.path)
       continue
     }
     const projAbs = resolve(resolvedProject, file.path)
-    if (!isWithinDir(projAbs, resolvedProject) || (await isSymlinkPath(projAbs))) {
-      conflicts.push(file.path)
-      continue
-    }
     const base = manifest.files[file.path]
     const projSha = await sha256File(projAbs).catch(() => null)
 
@@ -410,30 +411,49 @@ export async function applyCopyWorkspaceToProject(
         ? projSha !== null // 主目录外部也新建了同名文件
         : projSha !== base.sha256 // 主目录外部已修改或删除
     if (externalChanged && options.overwriteConflicts !== true) {
-      conflicts.push(file.path)
+      externalConflicts.push(file.path)
       continue
     }
     toApply.push(file)
   }
 
-  if (conflicts.length > 0 && options.overwriteConflicts !== true) {
-    return { applied: false, written: [], deleted: [], conflicts }
+  if (externalConflicts.length > 0 && options.overwriteConflicts !== true) {
+    return {
+      applied: false,
+      written: [],
+      deleted: [],
+      conflicts: [...unsafePaths, ...externalConflicts],
+    }
+  }
+  if (unsafePaths.length > 0 && toApply.length === 0) {
+    return { applied: false, written: [], deleted: [], conflicts: unsafePaths }
   }
 
   const written: string[] = []
   const deleted: string[] = []
+  const skippedUnsafe: string[] = [...unsafePaths]
   const nextFiles = { ...manifest.files }
+  const appliedAtMs = Date.now()
 
   for (const file of toApply) {
     const projAbs = resolve(resolvedProject, file.path)
     const copyAbs = resolve(resolvedCopy, file.path)
     if (file.status === 'deleted') {
-      if (await isSymlinkPath(projAbs)) continue
+      if (!(await isSafeTargetPath(resolvedProject, file.path))) {
+        skippedUnsafe.push(file.path)
+        continue
+      }
       await unlink(projAbs).catch(() => {})
       delete nextFiles[file.path]
       deleted.push(file.path)
     } else {
-      if (await isSymlinkPath(copyAbs)) continue
+      if (
+        !(await isSafeTargetPath(resolvedCopy, file.path)) ||
+        !(await isSafeTargetPath(resolvedProject, file.path))
+      ) {
+        skippedUnsafe.push(file.path)
+        continue
+      }
       await mkdir(dirname(projAbs), { recursive: true })
       await copyFile(copyAbs, projAbs)
       const [sha256, copyStat] = await Promise.all([
@@ -443,6 +463,7 @@ export async function applyCopyWorkspaceToProject(
       nextFiles[file.path] = {
         size: copyStat?.size ?? 0,
         ...(copyStat !== null ? { mtimeMs: Math.trunc(copyStat.mtimeMs) } : {}),
+        checkedAtMs: appliedAtMs,
         sha256,
       }
       written.push(file.path)
@@ -451,10 +472,15 @@ export async function applyCopyWorkspaceToProject(
 
   await saveCopyBaseManifest(root, chatId, {
     ...manifest,
-    updatedAt: new Date().toISOString(),
+    updatedAt: new Date(appliedAtMs).toISOString(),
     files: nextFiles,
   })
-  return { applied: true, written, deleted, conflicts: [] }
+  return {
+    applied: skippedUnsafe.length === 0 || written.length > 0 || deleted.length > 0,
+    written,
+    deleted,
+    conflicts: skippedUnsafe,
+  }
 }
 
 /** 安全删除托管的副本隔离目录（先显式断开顶层符号链接，严禁穿透删除软链目标；严格校验位于 `worktreesDir` 内）。 */
