@@ -498,7 +498,7 @@ describe('task.promoteWorkspace', () => {
     if (!res.promoted) throw new Error('expected promoted')
     expect(res.workspace.mode).toBe('copy')
     expect(res.workspace.readonly).toBeUndefined()
-    expect(res.deliveryMode).toBe('none')
+    expect(res.deliveryMode).toBe('apply-copy')
     expect(await readFile(join(res.workspace.rootPath, 'notes.txt'), 'utf8')).toBe('hello non-git\n')
     expect(fxReadonly.emitted[0]?.event).toMatchObject({
       type: 'workspace_promoted',

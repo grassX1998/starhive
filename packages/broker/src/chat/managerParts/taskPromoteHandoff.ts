@@ -5,6 +5,7 @@ import {
   hasInplaceBranchDrift,
   type ChatMessage,
   type InplaceBranchHealth,
+  type TaskDeliveryMode,
   type TaskIntent,
   type TaskPromoteTargetMode,
   type TaskWorkspaceMode,
@@ -28,7 +29,7 @@ async function readTextExcerpt(filePath: string, maxChars: number): Promise<stri
 }
 
 function describeDeliveryModeForHandoff(
-  deliveryMode: 'pr' | 'local-merge' | 'none',
+  deliveryMode: TaskDeliveryMode,
   effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none',
   targetMode: TaskPromoteTargetMode,
 ): string {
@@ -47,10 +48,10 @@ function describeDeliveryModeForHandoff(
   if (deliveryMode === 'local-merge') {
     return '纯本地 Git Worktree 交付（local-merge：完成开发与本地验证后直接汇报，由用户决定是否合并回基准分支）'
   }
-  if (targetMode === 'inplace-write') {
-    return '原地可写交付（none：已升级独占写锁并采集非 Git 基线快照，完成开发与验证后汇报，支持审阅 Diff 或按快照回滚）'
+  if (deliveryMode === 'inplace-direct' || targetMode === 'inplace-write') {
+    return '原地可写交付（inplace-direct：已升级独占写锁并采集非 Git 基线快照，完成开发与验证后汇报，支持审阅 Diff 或按快照回滚）'
   }
-  return '副本隔离交付（none：完成开发与验证后汇报，由用户决定是否回写主目录）'
+  return '副本隔离交付（apply-copy：完成开发与验证后汇报，由用户或受控策略决定是否回写主目录）'
 }
 
 function truncateText(text: string, maxChars: number): string {
@@ -185,7 +186,7 @@ export interface BuildHandoffPromptArgs {
   targetMode: TaskPromoteTargetMode
   branch?: string
   baseBranch?: string
-  deliveryMode: 'pr' | 'local-merge' | 'none'
+  deliveryMode: TaskDeliveryMode
   effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none'
   carriedUncommitted: boolean
   handoffNotes?: string

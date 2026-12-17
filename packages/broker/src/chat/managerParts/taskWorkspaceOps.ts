@@ -2,8 +2,10 @@ import { stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 import {
+  evaluateHighRiskPaths,
   projectGitInitBodySchema,
   projectInspectBodySchema,
+  resolveEffectiveDeliveryPolicy,
   taskApplyCopyBodySchema,
   taskDiffBodySchema,
   taskMergeLocalBodySchema,
@@ -278,14 +280,64 @@ export function createTaskWorkspaceOpHandlers(
     }
     const projectPath = meta.projectPath ?? meta.cwd
     const copyPath = meta.workspace.rootPath
-    const res = await ctx.withCwdLock(projectPath, () =>
-      applyCopyWorkspaceToProject(root, meta.chatId, copyPath, {
-        ...(parsed.data.overwriteConflicts !== undefined
-          ? { overwriteConflicts: parsed.data.overwriteConflicts }
-          : {}),
+    const isExternalTrigger = meta.triggerOrigin === 'external'
+    const isGuardedAutoApply =
+      isExternalTrigger ||
+      parsed.data.autoApply === true ||
+      (meta.workspace.autoApplyCopy === true && parsed.data.autoApply !== false)
+
+    const res = await ctx.withCwdLock(projectPath, async (): Promise<TaskApplyCopyResponse> => {
+      if (isGuardedAutoApply) {
+        const diff = await computeCopyWorkspaceDiff(root, meta.chatId, copyPath, {
+          maxFiles: Infinity,
+        })
+        const filterSet = parsed.data.paths !== undefined ? new Set(parsed.data.paths) : null
+        const candidatePaths = diff.files
+          .filter(file => filterSet === null || filterSet.has(file.path))
+          .map(file => file.path)
+        const [projectDefaults, nodeDefaults] = await Promise.all([
+          ctx.getProjectTaskDefaults?.(projectPath).then(d => d?.deliveryDefaults).catch(() => undefined) ??
+            Promise.resolve(undefined),
+          ctx.getNodeDeliveryDefaults?.().catch(() => undefined) ?? Promise.resolve(undefined),
+        ])
+        const effectivePolicy = resolveEffectiveDeliveryPolicy(
+          projectDefaults,
+          meta.deliveryOverride,
+          nodeDefaults,
+        )
+        const riskEval = evaluateHighRiskPaths(candidatePaths, effectivePolicy.highRiskPaths)
+        if (riskEval.highRisk) {
+          const matchedPaths = riskEval.matches.map(m => m.path)
+          return {
+            applied: false,
+            written: [],
+            deleted: [],
+            conflicts: [],
+            blockedReason: 'high_risk_paths',
+            highRiskMatchedPaths: matchedPaths,
+            message: `命中高危路径（${matchedPaths.slice(0, 5).join('、')}${matchedPaths.length > 5 ? ` 等 ${matchedPaths.length} 个文件` : ''}），禁止自动覆盖主目录，请由用户确认后再回写。`,
+          }
+        }
+      }
+      const applyRes = await applyCopyWorkspaceToProject(root, meta.chatId, copyPath, {
+        ...(isGuardedAutoApply
+          ? { overwriteConflicts: false }
+          : parsed.data.overwriteConflicts !== undefined
+            ? { overwriteConflicts: parsed.data.overwriteConflicts }
+            : {}),
         ...(parsed.data.paths !== undefined ? { paths: parsed.data.paths } : {}),
-      }),
-    )
+      })
+      if (!applyRes.applied && applyRes.conflicts.length > 0) {
+        return {
+          ...applyRes,
+          blockedReason: 'conflicts',
+          message: isGuardedAutoApply
+            ? `主目录存在 ${applyRes.conflicts.length} 处三方冲突，已阻止自动覆盖，请由用户确认处理。`
+            : `主目录存在 ${applyRes.conflicts.length} 处三方冲突，请检查冲突文件后决定是否覆盖。`,
+        }
+      }
+      return applyRes
+    })
     if (!res.applied) return res
 
     const stamp = now().toISOString()
@@ -300,6 +352,9 @@ export function createTaskWorkspaceOpHandlers(
     })
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
+    if (parsed.data.autoArchive !== true) {
+      ctx.onTaskRecyclePolicyChanged?.(meta.chatId, meta.recyclePolicy ?? 'on_merged')
+    }
 
     if (parsed.data.autoArchive === true) {
       const archivedRes = await archiveTask({

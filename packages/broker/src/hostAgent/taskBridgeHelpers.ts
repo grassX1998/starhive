@@ -19,6 +19,7 @@ import {
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
+import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
 import { computeUnifiedTaskDiff } from '../chat/workspace/driver.js'
 import type { GitManager } from '../git/runner.js'
@@ -617,31 +618,28 @@ function isPipelineTaskMeta(meta: ChatMeta): boolean {
 
 /** 评估 `origin='event'` 对非 Worktree Task 的归档门禁。 */
 export async function evaluateEventArchiveNonWorktreeGate(
-  brokerRoot: string,
-  meta: ChatMeta,
-  force = false,
+  brokerRoot: string, meta: ChatMeta, force = false,
 ): Promise<{ allowed: boolean; reason?: string }> {
   if (meta.taskKind === 'orchestrator') {
     const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
-    if (ledger !== null && ledger.phase === 'completed') return { allowed: true }
-    return { allowed: false, reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档' }
+    return ledger?.phase === 'completed' ? { allowed: true } : { allowed: false, reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档' }
   }
-  if (force) {
-    return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档' }
-  }
-  if (meta.recyclePolicy === 'manual') {
-    return { allowed: false, reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档' }
+  if (force) return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档' }
+  if (meta.recyclePolicy === 'manual') return { allowed: false, reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档' }
+  const isExplicitAutoPolicy = meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
+  if (meta.workspace?.mode === 'copy' && meta.workspace.readonly !== true) {
+    const diff = await computeCopyWorkspaceDiff(brokerRoot, meta.chatId, meta.workspace.rootPath, { maxFiles: 1 }).catch(() => null)
+    if (diff !== null && diff.files.length > 0) {
+      return { allowed: false, reason: '副本工作区存在未回写改动，不允许后台事件自动回收，请先回写或由用户显式确认归档' }
+    }
+    if (meta.workspace.appliedCopyAt !== undefined) return { allowed: true }
   }
   if (meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
-    const allowedAutoPolicy = meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
-    if (allowedAutoPolicy || isPipelineTaskMeta(meta)) return { allowed: true }
+    if (isExplicitAutoPolicy || isPipelineTaskMeta(meta)) return { allowed: true }
     return { allowed: false, reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行' }
   }
   if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) return { allowed: true }
-  if (
-    (meta.recyclePolicy === 'on_idle_grace' || meta.recyclePolicy === 'on_stage_done') &&
-    isOwnedBotUiTask(brokerRoot, meta, meta.orchestrator?.botId)
-  ) {
+  if (isExplicitAutoPolicy && (meta.workspace?.vcsKind === 'non-git' || isOwnedBotUiTask(brokerRoot, meta, meta.orchestrator?.botId))) {
     return { allowed: true }
   }
   return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档' }

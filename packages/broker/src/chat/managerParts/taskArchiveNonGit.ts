@@ -15,6 +15,7 @@ import {
 } from '../log.js'
 import { computeCopyWorkspaceDiff, removeCopyWorkspace } from '../storage/copyWorkspace.js'
 import {
+  archiveNonGitSnapshotFor24h,
   cleanupNonGitSnapshot,
   rollbackNonGitInplaceChanges,
 } from '../storage/nonGitSnapshot.js'
@@ -31,6 +32,8 @@ export interface TaskArchiveNonGitInput {
   rollbackChanges?: boolean
   dismissFindingPermanently?: boolean
   dismissFindingReason?: string
+  origin?: 'user' | 'event'
+  archiveReason?: ChatArchiveReason
 }
 
 export interface TaskArchiveNonGitDeps {
@@ -185,6 +188,9 @@ export async function archiveNonWorktreeTask(
     let copyRemoved = false
     let rolledBackFiles: number | undefined
 
+    const isAutoRecycled =
+      input.origin === 'event' || input.archiveReason === 'auto_recycled'
+
     if (wsMode === 'copy') {
       const normCopyPath = resolve(lockPath)
       const sharedByOthers = allMetas.some(
@@ -214,18 +220,36 @@ export async function archiveNonWorktreeTask(
         copyRemoved = await removeCopyWorkspace(root, latest.chatId, worktreesDir, normCopyPath)
       }
     } else {
-      // inplace 模式：绝不删主目录；可选回滚本次改动；释放写租约并清理临时备份
+      // inplace 模式：绝不删主目录；可选回滚本次改动；释放写租约；
+      // 自动回收的 inplace 写任务将备份快照原子转移至 archived-backups 保留 24h，手动归档立即清理。
       if (input.rollbackChanges === true) {
         const rb = await rollbackNonGitInplaceChanges(root, latest.chatId, projectPath)
         rolledBackFiles = rb.restored.length + rb.removed.length
       }
       leaseReleased = await releaseInplaceLease(root, projectPath, latest.chatId)
-      await cleanupNonGitSnapshot(root, latest.chatId)
+      if (
+        isAutoRecycled &&
+        input.rollbackChanges !== true &&
+        latest.workspace?.readonly !== true
+      ) {
+        await archiveNonGitSnapshotFor24h(root, latest.chatId, {
+          now: now(),
+          projectPath,
+        }).catch(err => {
+          logger.warn(`archiveNonGitSnapshotFor24h failed for ${latest.chatId}: ${(err as Error).message}`)
+        })
+      } else {
+        await cleanupNonGitSnapshot(root, latest.chatId)
+      }
     }
 
     const stamp = now().toISOString()
     const reason: ChatArchiveReason =
-      input.rollbackChanges === true || input.force === true ? 'abandoned' : 'completed'
+      input.rollbackChanges === true || input.force === true
+        ? 'abandoned'
+        : isAutoRecycled
+          ? 'auto_recycled'
+          : 'completed'
 
     const afterClose = await withChatMetaLock(root, latest.chatId, async () => {
       const current = (await readChatMeta(root, latest.chatId)) ?? latest

@@ -197,6 +197,8 @@ export const taskApplyCopyBodySchema = z
     overwriteConflicts: z.boolean().optional(),
     paths: z.array(filePathSchema).min(1).max(500).optional(),
     autoArchive: z.boolean().optional(),
+    /** 是否按受控自动回写门禁执行（命中高危路径或三方冲突时禁止自动覆盖并返回结构化阻断原因）。 */
+    autoApply: z.boolean().optional(),
   })
   .strict()
 
@@ -209,6 +211,9 @@ export const taskApplyCopyResponseSchema = z
     deleted: z.array(filePathSchema).max(2000),
     conflicts: z.array(filePathSchema).max(500),
     archived: z.boolean().optional(),
+    blockedReason: z.enum(['high_risk_paths', 'conflicts', 'policy_denied']).optional(),
+    highRiskMatchedPaths: z.array(filePathSchema).max(200).optional(),
+    message: z.string().max(2000).optional(),
   })
   .strict()
 

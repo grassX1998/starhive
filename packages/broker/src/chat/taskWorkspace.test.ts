@@ -36,8 +36,11 @@ import {
   saveCopyBaseManifest,
 } from './storage/copyWorkspace.js'
 import {
+  ARCHIVED_BACKUP_TTL_MS,
   MANIFEST_MAX_FILES,
   computeDirFingerprint,
+  pruneExpiredArchivedBackups,
+  readArchivedBackupMeta,
   scanNonGitDirectory,
   sha256File,
 } from './storage/nonGitSnapshot.js'
@@ -923,6 +926,136 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const meta = (await readChatMeta(base, copyTask.chatId))!
       const changedFiles = await collectTaskChangedFiles(meta, null, base)
       expect(changedFiles).toEqual(['src/added.ts', 'src/main.ts'])
+    } finally {
+      await h.cleanup()
+      await rm(base, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+
+  it('guards apply-copy high-risk paths & conflicts, retains 24h archived backup on auto-recycle, and injects unified non-Git prompts', async () => {
+    const base = await makeDir('starhive-phase2-')
+    const wtDir = join(base, 'worktrees')
+    const h = createHarness(base, wtDir)
+    try {
+      const proj = join(base, 'non-git-phase2')
+      await mkdir(join(proj, '.github', 'workflows'), { recursive: true })
+      await writeFile(join(proj, 'app.txt'), 'v1\n')
+      await writeFile(join(proj, '.github', 'workflows', 'ci.yml'), 'name: ci\n')
+
+      // 1. autoApplyCopy=true + high-risk path -> blocked with structured reason
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-p2-copy-risk',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        autoApplyCopy: true,
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(copyTask.workspace?.autoApplyCopy).toBe(true)
+      await writeFile(join(copyTask.workspace!.rootPath, '.github', 'workflows', 'ci.yml'), 'name: hacked\n')
+      await writeFile(join(copyTask.workspace!.rootPath, 'app.txt'), 'v2\n')
+
+      const blockedRisk = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+      })) as TaskApplyCopyResponse
+      expect(blockedRisk.applied).toBe(false)
+      expect(blockedRisk.blockedReason).toBe('high_risk_paths')
+      expect(blockedRisk.highRiskMatchedPaths).toEqual(['.github/workflows/ci.yml'])
+      expect(await readFile(join(proj, '.github', 'workflows', 'ci.yml'), 'utf8')).toBe('name: ci\n')
+
+      // 2. Non-high-risk path with 3-way conflict -> autoApply blocks overwrite even if overwriteConflicts=true
+      await writeFile(join(proj, 'app.txt'), 'external-edit\n')
+      const blockedConflict = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['app.txt'],
+        overwriteConflicts: true,
+        autoApply: true,
+      })) as TaskApplyCopyResponse
+      expect(blockedConflict.applied).toBe(false)
+      expect(blockedConflict.blockedReason).toBe('conflicts')
+      expect(blockedConflict.conflicts).toEqual(['app.txt'])
+      expect(await readFile(join(proj, 'app.txt'), 'utf8')).toBe('external-edit\n')
+
+      // Manual explicit override (autoApply=false) succeeds
+      const manualOk = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['app.txt'],
+        overwriteConflicts: true,
+        autoApply: false,
+      })) as TaskApplyCopyResponse
+      expect(manualOk.applied).toBe(true)
+      expect(await readFile(join(proj, 'app.txt'), 'utf8')).toBe('v2\n')
+
+      // 3. Unified non-Git runtime patch & prompt injection (all engines)
+      const patchResolver = createTaskRuntimePatchResolver({ scm: null, taskBridge: null })
+      const copyMeta = (await readChatMeta(base, copyTask.chatId))!
+      const copyPatch = await patchResolver(copyMeta)
+      expect(copyPatch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('apply-copy')
+      const copyPrompt = resolveTaskAppendPrompt({ env: copyPatch!.env, taskDeliveryBrief: 'PR BRIEF' })
+      expect(copyPrompt).toContain('非 Git 隔离副本工作区')
+      expect(copyPrompt).not.toContain('PR BRIEF')
+      const agyCopyPrompt = composeAgyInstructions('base', undefined, copyPatch!.env, 'PR BRIEF')
+      expect(agyCopyPrompt).toContain('非 Git 隔离副本工作区')
+      expect(agyCopyPrompt).not.toContain('PR BRIEF')
+
+      // 4. Auto-recycled inplace write task retains 24h archived backup, supports rollback, and prunes after 24h
+      const projInplace = join(base, 'non-git-inplace-24h')
+      await mkdir(projInplace, { recursive: true })
+      await writeFile(join(projInplace, 'note.txt'), 'before\n')
+      const inplaceTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-p2-inplace-24h',
+        projectPath: projInplace,
+        engine: 'codex',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const inplaceMeta = (await readChatMeta(base, inplaceTask.chatId))!
+      const inplacePatch = await patchResolver(inplaceMeta)
+      expect(inplacePatch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('inplace-direct')
+      expect(resolveTaskAppendPrompt({ env: inplacePatch!.env })).toContain('非 Git 项目主目录工作区')
+
+      await writeFile(join(projInplace, 'note.txt'), 'after\n')
+      const autoArchived = (await h.chat.dispatch('task.archive', {
+        chatId: inplaceTask.chatId,
+        origin: 'event',
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(autoArchived.archived).toBe(true)
+      if (autoArchived.archived) expect(autoArchived.reason).toBe('auto_recycled')
+
+      const backupMeta = await readArchivedBackupMeta(base, inplaceTask.chatId)
+      expect(backupMeta).not.toBeNull()
+      expect(Date.parse(backupMeta!.expiresAt) - Date.parse(backupMeta!.archivedAt)).toBe(ARCHIVED_BACKUP_TTL_MS)
+
+      // Rollback still works within 24h by reading from archived-backups
+      const rolled = (await h.chat.dispatch('task.rollback', {
+        chatId: inplaceTask.chatId,
+      })) as TaskRollbackResponse
+      expect(rolled.restored).toEqual(['note.txt'])
+      expect(await readFile(join(projInplace, 'note.txt'), 'utf8')).toBe('before\n')
+
+      // Prune keeps unexpired, removes expired (>24h)
+      const keepRes = await pruneExpiredArchivedBackups(base, Date.parse(backupMeta!.archivedAt) + 1000)
+      expect(keepRes.kept).toContain(inplaceTask.chatId)
+      const pruneRes = await pruneExpiredArchivedBackups(base, Date.parse(backupMeta!.expiresAt) + 1000)
+      expect(pruneRes.pruned).toContain(inplaceTask.chatId)
+      expect(await readArchivedBackupMeta(base, inplaceTask.chatId)).toBeNull()
+
+      // Manual archive cleans up snapshot immediately without writing archived-backups
+      const manualTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-p2-inplace-manual',
+        projectPath: projInplace,
+        engine: 'codex',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const manualArchived = (await h.chat.dispatch('task.archive', {
+        chatId: manualTask.chatId,
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(manualArchived.archived).toBe(true)
+      if (manualArchived.archived) expect(manualArchived.reason).toBe('completed')
+      expect(await readArchivedBackupMeta(base, manualTask.chatId)).toBeNull()
     } finally {
       await h.cleanup()
       await rm(base, { recursive: true, force: true }).catch(() => undefined)

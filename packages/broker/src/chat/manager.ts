@@ -17,6 +17,7 @@ import {
 import { createChatHostPool } from './managerParts/hostPool.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
 import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
+import { pruneExpiredArchivedBackups } from './storage/archivedBackup.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
@@ -244,14 +245,18 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
   let orphanPruneTimer: NodeJS.Timeout | undefined
 
   const runOrphanReadonlyPrune = (): void => {
+    const nowMs = now().getTime()
     void pruneOrphanReadonlyWorktrees({
       root,
       worktreesDir,
       ...(options.git !== undefined ? { git: options.git } : {}),
-      nowMs: now().getTime(),
+      nowMs,
       logger,
     }).catch(error => {
       logger.warn(`orphan readonly worktree prune failed: ${(error as Error).message}`)
+    })
+    void pruneExpiredArchivedBackups(root, nowMs).catch(error => {
+      logger.warn(`expired archived backups prune failed: ${(error as Error).message}`)
     })
   }
 

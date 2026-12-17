@@ -10,15 +10,18 @@ import {
   type HostAgentDeviceOverview,
   type HostAgentScope,
   type HostAgentStateBoard,
+  type TaskApplyCopyResponse,
   type TaskConfirmationCategory,
   type TaskCreateWorkspaceMode,
   type TaskDeliveryOverride,
+  type TaskDiffResponse,
   type TaskIntent,
   type TaskLocalMergeStrategy,
   type TaskPromoteTargetMode,
   type TaskPromoteUncommittedStrategy,
   type TaskRecyclePolicy,
   type TaskReopenRecyclePolicy,
+  type TaskRollbackResponse,
 } from '@starhive/protocol'
 
 import type {
@@ -206,6 +209,26 @@ export interface HostToolsBackend {
     autoArchive?: boolean
     origin?: 'user' | 'event'
   }): Promise<Record<string, unknown>>
+  getTaskDiff?(input: {
+    chatId: string
+    scope: HostAgentScope
+    baseRef?: string
+    maxChars?: number
+  }): Promise<TaskDiffResponse>
+  applyTaskCopy?(input: {
+    chatId: string
+    scope: HostAgentScope
+    overwriteConflicts?: boolean
+    paths?: string[]
+    autoArchive?: boolean
+    origin?: 'user' | 'event'
+  }): Promise<TaskApplyCopyResponse>
+  rollbackTaskChanges?(input: {
+    chatId: string
+    scope: HostAgentScope
+    paths?: string[]
+    origin?: 'user' | 'event'
+  }): Promise<TaskRollbackResponse | { ok: false; reason: 'policy_denied'; message: string }>
   sendToTask(input: {
     deviceId?: string
     chatId: string

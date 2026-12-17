@@ -21,6 +21,7 @@ import {
   readImageBlocks,
   resolveTaskDeliveryBrief,
   resolveTaskInplaceBranchWarning,
+  resolveTaskNonGitWorkspaceNote,
   resolveTaskProjectMemoryBrief,
 } from '../shared/prompt.js'
 export { parseAgyTranscriptEntries, readAgyChildHistory } from './childHistory.js'
@@ -290,10 +291,15 @@ export function composeAgyInstructions(
         `当前为 Starhive 方案设计 Task 会话（STARHIVE_TASK_MODE=1，STARHIVE_TASK_INTENT=plan，无 PR 或本地合并流程；请完成调研与方案设计，禁止执行 push 或创建 PR；方案定稿后单阶段可调用 request_workspace_promotion 申请隔离工作区晋升，多阶段可调用 propose_mission 提议 Mission 并使用 get_managed_mission / update_mission_stages / control_mission 持续监护）。`,
       )
     } else if (wsMode !== 'worktree' || deliveryMode === 'none') {
-      const modeLabel = wsMode === 'copy' ? '受控副本隔离 Task' : '非 Git 主目录 Task'
-      parts.push(
-        `当前为 Starhive ${modeLabel} 会话（STARHIVE_TASK_MODE=1，无 Git 远端与 PR 流程；请专注完成任务与本地验证，切勿执行 git push 或创建 PR）。`,
-      )
+      const nonGitNote = resolveTaskNonGitWorkspaceNote(taskEnv)
+      if (nonGitNote !== undefined) {
+        parts.push(nonGitNote)
+      } else {
+        const modeLabel = wsMode === 'copy' ? '受控副本隔离 Task' : '非 Git 主目录 Task'
+        parts.push(
+          `当前为 Starhive ${modeLabel} 会话（STARHIVE_TASK_MODE=1，无 Git 远端与 PR 流程；请专注完成任务与本地验证，切勿执行 git push 或创建 PR）。`,
+        )
+      }
     } else if (deliveryMode === 'local-merge') {
       parts.push(
         `当前为 Starhive 纯本地 Git Worktree 会话（STARHIVE_TASK_MODE=1，分支：${branch} → ${baseBranch}，无远端仓库；请完成本地提交与验证，由用户或控制面本地合并交付，切勿执行 push 或创建 PR）。`,

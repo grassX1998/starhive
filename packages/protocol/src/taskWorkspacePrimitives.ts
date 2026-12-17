@@ -56,8 +56,14 @@ export const taskRecyclePolicySchema = z.enum(TASK_RECYCLE_POLICIES)
 
 export type TaskRecyclePolicy = z.infer<typeof taskRecyclePolicySchema>
 
-/** 任务交付模式（与工作区载体、任务意图正交推导）：pr | local-merge | none。 */
-export const TASK_DELIVERY_MODES = ['pr', 'local-merge', 'none'] as const
+/** 任务交付模式（与工作区载体、任务意图正交推导）：pr | local-merge | apply-copy | inplace-direct | none。 */
+export const TASK_DELIVERY_MODES = [
+  'pr',
+  'local-merge',
+  'apply-copy',
+  'inplace-direct',
+  'none',
+] as const
 
 export const taskDeliveryModeSchema = z.enum(TASK_DELIVERY_MODES)
 
@@ -82,10 +88,10 @@ export function deriveDefaultRecyclePolicy(taskIntent?: TaskIntent): TaskRecycle
 }
 
 /**
- * 显式推导任务交付模式（`pr` | `local-merge` | `none`）：
- * - 凡 `taskIntent !== 'execute'`（即 `ops` / `explore` / `plan`），无论目录 `vcsKind` 为 `git-remote` 还是 `git-local`，均强制返回 `none`；
- * - 非 worktree 工作区（`inplace` / `copy` / `none`）返回 `none`；
- * - `execute` + `worktree`：`git-remote` → `pr`，`git-local` → `local-merge`，其余 → `none`。
+ * 显式推导任务交付模式（`pr` | `local-merge` | `apply-copy` | `inplace-direct` | `none`）：
+ * - 凡 `taskIntent !== 'execute'`（即 `ops` / `explore` / `plan`），无论目录 `vcsKind` 为何，均强制返回 `none`；
+ * - `execute` + `copy` → `apply-copy`；`execute` + `inplace` → `inplace-direct`；`workspaceMode === 'none'` → `none`；
+ * - `execute` + `worktree`（或省略 `workspaceMode`）：`git-remote` → `pr`，`git-local` → `local-merge`，其余 → `none`。
  */
 export function deriveTaskDeliveryMode(input: {
   taskIntent?: TaskIntent
@@ -94,7 +100,9 @@ export function deriveTaskDeliveryMode(input: {
 }): TaskDeliveryMode {
   const intent = input.taskIntent ?? 'execute'
   if (intent !== 'execute') return 'none'
-  if (input.workspaceMode !== undefined && input.workspaceMode !== 'worktree') return 'none'
+  if (input.workspaceMode === 'copy') return 'apply-copy'
+  if (input.workspaceMode === 'inplace') return 'inplace-direct'
+  if (input.workspaceMode === 'none') return 'none'
   if (input.vcsKind === 'git-remote') return 'pr'
   if (input.vcsKind === 'git-local') return 'local-merge'
   return 'none'
@@ -240,6 +248,8 @@ export const chatTaskWorkspaceSchema = z
     autoMergeLocal: z.boolean().optional(),
     /** 受控自动本地合并的策略（默认 ff-only）。 */
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
+    /** copy 隔离模式是否开启受控自动回写主目录（默认 false，即人工确认）。 */
+    autoApplyCopy: z.boolean().optional(),
     /** copy 隔离模式回写主目录的时间戳。 */
     appliedCopyAt: timestampSchema.optional(),
     /** 归档清理完成时间戳。 */

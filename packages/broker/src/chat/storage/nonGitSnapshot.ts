@@ -11,7 +11,23 @@ import {
 } from '@starhive/protocol'
 
 import { chatStateDir } from '../socket-path.js'
+import {
+  ARCHIVED_BACKUP_TTL_MS,
+  archiveNonGitSnapshotFor24h,
+  pruneExpiredArchivedBackups,
+  readArchivedBackupMeta,
+  resolveNonGitSnapshotPaths,
+  type ArchivedBackupMeta,
+} from './archivedBackup.js'
 import { writeJsonAtomic } from './paths.js'
+
+export {
+  ARCHIVED_BACKUP_TTL_MS,
+  archiveNonGitSnapshotFor24h,
+  pruneExpiredArchivedBackups,
+  readArchivedBackupMeta,
+  type ArchivedBackupMeta,
+}
 
 /** 非 Git 目录启动基线扫描硬上限（防大目录扫爆 I/O）。 */
 export const MANIFEST_MAX_FILES = 20_000
@@ -21,21 +37,8 @@ export const BACKUP_MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
 export const BACKUP_MAX_TOTAL_BYTES = 32 * 1024 * 1024
 
 export const NON_GIT_IGNORED_DIRS = new Set([
-  '.git',
-  '.svn',
-  '.hg',
-  'node_modules',
-  '.venv',
-  'venv',
-  '__pycache__',
-  '.next',
-  '.nuxt',
-  'dist',
-  'build',
-  'target',
-  '.cache',
-  '.turbo',
-  '.parcel-cache',
+  '.git', '.svn', '.hg', 'node_modules', '.venv', 'venv', '__pycache__',
+  '.next', '.nuxt', 'dist', 'build', 'target', '.cache', '.turbo', '.parcel-cache',
 ])
 
 export interface DirManifestEntry {
@@ -327,11 +330,11 @@ export async function readNonGitManifest(
   chatId: string,
 ): Promise<DirManifestFile | null> {
   try {
-    const raw = await readFile(manifestPath(root, chatId), 'utf8')
+    const loc = await resolveNonGitSnapshotPaths(root, chatId)
+    if (loc === null) return null
+    const raw = await readFile(loc.manifestFile, 'utf8')
     const parsed = JSON.parse(raw) as Partial<DirManifestFile>
-    if (parsed.version !== 1 || typeof parsed.files !== 'object' || parsed.files === null) {
-      return null
-    }
+    if (parsed.version !== 1 || typeof parsed.files !== 'object' || parsed.files === null) return null
     return parsed as DirManifestFile
   } catch {
     return null
@@ -415,7 +418,10 @@ export async function computeInplaceNonGitDiff(
   projectPath: string,
   chatLogPatch?: string,
 ): Promise<TaskNonGitDiffResponse> {
+  const snapshotLoc = await resolveNonGitSnapshotPaths(root, chatId)
   const manifest = await readNonGitManifest(root, chatId)
+  const resolveBlob = (sha: string): string =>
+    snapshotLoc !== null ? join(snapshotLoc.backupsDir, `${sha}.blob`) : backupBlobPath(root, chatId, sha)
   const files: TaskNonGitChangedFile[] = []
   const patches: string[] = []
   let totalAdded = 0
@@ -466,7 +472,7 @@ export async function computeInplaceNonGitDiff(
       if (hasBackup && cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
         const buf = await readFile(cur.absPath).catch(() => null)
         if (buf !== null && !looksBinary(buf)) {
-          const oldBuf = await readFile(backupBlobPath(root, chatId, base.sha256!)).catch(() => null)
+          const oldBuf = await readFile(resolveBlob(base.sha256!)).catch(() => null)
           if (oldBuf !== null) {
             const diff = buildSimpleUnifiedDiff(
               relPath,
@@ -500,7 +506,7 @@ export async function computeInplaceNonGitDiff(
       let patch = ''
       const hasBackup = base.backedUp === true && base.sha256 !== undefined
       if (hasBackup) {
-        const oldBuf = await readFile(backupBlobPath(root, chatId, base.sha256!)).catch(() => null)
+        const oldBuf = await readFile(resolveBlob(base.sha256!)).catch(() => null)
         if (oldBuf !== null && !looksBinary(oldBuf)) {
           const diff = buildSimpleUnifiedDiff(relPath, oldBuf.toString('utf8'), null)
           patch = diff.patch
@@ -595,14 +601,14 @@ export async function rollbackNonGitInplaceChanges(
   projectPath: string,
   targetPaths?: string[],
 ): Promise<TaskRollbackResponse> {
+  const snapshotLoc = await resolveNonGitSnapshotPaths(root, chatId)
   const manifest = await readNonGitManifest(root, chatId)
-  if (manifest === null || manifest.skipped) {
+  if (manifest === null || manifest.skipped || snapshotLoc === null) {
     return { restored: [], removed: [], skippedConflicts: targetPaths ?? [] }
   }
   const resolvedProject = resolve(projectPath)
   const diff = await computeInplaceNonGitDiff(root, chatId, resolvedProject)
   const filterSet = targetPaths !== undefined ? new Set(targetPaths) : null
-
   const restored: string[] = []
   const removed: string[] = []
   const skippedConflicts: string[] = []
@@ -610,34 +616,21 @@ export async function rollbackNonGitInplaceChanges(
   for (const file of diff.files) {
     if (filterSet !== null && !filterSet.has(file.path)) continue
     const abs = resolve(resolvedProject, file.path)
-    if (!isWithinDir(abs, resolvedProject)) {
-      skippedConflicts.push(file.path)
-      continue
-    }
+    if (!isWithinDir(abs, resolvedProject)) { skippedConflicts.push(file.path); continue }
     if (file.status === 'added') {
-      try {
-        await unlink(abs)
-        removed.push(file.path)
-      } catch {
-        skippedConflicts.push(file.path)
-      }
+      try { await unlink(abs); removed.push(file.path) } catch { skippedConflicts.push(file.path) }
       continue
     }
     const base = manifest.files[file.path]
     if (base?.backedUp === true && base.sha256 !== undefined) {
       try {
-        const blob = await readFile(backupBlobPath(root, chatId, base.sha256))
+        const blob = await readFile(join(snapshotLoc.backupsDir, `${base.sha256}.blob`))
         await mkdir(dirname(abs), { recursive: true })
         await writeFile(abs, blob)
         restored.push(file.path)
-      } catch {
-        skippedConflicts.push(file.path)
-      }
-    } else {
-      skippedConflicts.push(file.path)
-    }
+      } catch { skippedConflicts.push(file.path) }
+    } else { skippedConflicts.push(file.path) }
   }
-
   return { restored, removed, skippedConflicts }
 }
 
