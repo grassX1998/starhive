@@ -234,7 +234,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
         data-testid="host-control-panel"
       >
         {props.onFocusedProjectChange !== undefined && projectOptions.length > 0 ? (
-          <div style={{ padding: '0 0 8px' }}>
+          <div style={{ padding: '0 0 8px', minWidth: 0, maxWidth: '100%' }}>
             <select
               aria-label="按项目筛选"
               data-testid="host-project-filter"

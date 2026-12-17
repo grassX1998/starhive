@@ -55,7 +55,7 @@ export interface BotIdeaListCardProps {
 type IdeaFilterTab = 'inbox' | 'history'
 
 /**
- * 原生内置 Idea List 卡片（挂载于 BotDefaultOverviewPage 与 DeviceHostOverviewPage 三列布局最右列）：
+ * 原生内置 Idea List 卡片（挂载于 BotDefaultOverviewPage 三列布局最右列）：
  * - 一体化多行自适应 Composer：Enter 换行、Cmd/Ctrl+Enter 提交、备注按需折叠展开、80% 轻量计数与超限拦截；
  * - 默认「待调研」视图仅展示 `backlog` 与短暂 `promoting`，转化成功后立即移出进入「已转 / 归档」；
  * - 支持多行保留、窄列防溢出折行、长条目 4 行折起展开、多行行内编辑、一键直发「🚀 转调研」与关联 Task 回跳。

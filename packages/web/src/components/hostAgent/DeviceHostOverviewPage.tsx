@@ -14,20 +14,17 @@ import type {
   TaskTriggerRunRecord,
   TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
-import { basename, deviceStatusText, formatGigabytes } from '../../../copy'
-import { Icon } from '../../../icons'
-import type { BatchArchiveProgress } from '../../hostAgent/batchArchiveMerged'
-import { HostControlPanel } from '../../hostAgent/HostControlPanel'
-import type { HostDeviceOperations } from '../../hostAgent/HostOverviewPanel'
-import hostStyles from '../../hostAgent/HostWorkspace.module.css'
-import { TaskTriggerPanelCard } from '../../hostAgent/TaskTriggerSection'
-import shellStyles from './BotDisplayShell.module.css'
-import { BotIdeaListCard, type BotIdeaProjectOption } from './BotIdeaListCard'
+import { deviceStatusText, formatGigabytes } from '../../copy'
+import { Icon } from '../../icons'
+import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { DeviceManagedProjectsCard } from './DeviceManagedProjectsCard'
-import type { UseBotIdeasResult } from './useBotIdeas'
-import type { IdeaImageBridge } from './useIdeaImages'
+import styles from './DeviceOverview.module.css'
+import { HostControlPanel } from './HostControlPanel'
+import type { HostDeviceOperations } from './hostDeviceTypes'
+import hostStyles from './HostWorkspace.module.css'
+import { TaskTriggerPanelCard } from './TaskTriggerSection'
 
 export interface DeviceHostOverviewPageProps {
   projectName: string
@@ -73,8 +70,6 @@ export interface DeviceHostOverviewPageProps {
   onCancelTrigger?: (triggerId: string) => Promise<boolean>
   onCancelTriggersBatch?: (triggerIds: readonly string[], reason?: string) => Promise<boolean>
   onOpenTriggerTask: (chatId: string, targetDeviceId?: string) => void
-  ideasState?: UseBotIdeasResult
-  ideaImageBridge?: IdeaImageBridge
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -83,10 +78,11 @@ function formatCompactTokens(tokens: number): string {
 }
 
 /**
- * DeviceHostWorkspace 固定 Tab 1「概览」默认状态页：
- * - 顶部：设备状态/版本/CPU/内存、deviceOps（更新/运行命令/新建终端/设备信息）与离线/旧版本提示条；
- * - 左主列（1.35fr）：项目筛选下拉 + HostControlPanel(embedded)（活跃任务、Plan↔Mission、批量归档/暂停、自动归档回溯）；
- * - 右辅列（1fr）：DeviceManagedProjectsCard + TaskTriggerPanelCard + 定时/Flow 摘要 + 上下文预算与分层记忆卡片。
+ * Device Host Agent 独立设备态势总览页：
+ * - 顶部紧凑设备运维条：在线状态、版本、CPU/内存、deviceOps（更新/运行命令/新建终端/设备信息）与上下文抽屉；
+ * - 两列清爽概览：
+ *   - 左列：本机活跃任务、项目筛选、Plan↔Mission、批量归档/暂停与最近自动回收；
+ *   - 右列：托管项目工作台、联动触发器与定时/自动化摘要。
  */
 export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): ReactNode {
   const ops = props.deviceOps
@@ -98,23 +94,6 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
   const [govOpen, setGovOpen] = useState(false)
 
   const managedCount = props.managedProjects?.length ?? 0
-  const ideaProjectOptions = useMemo<BotIdeaProjectOption[]>(
-    () =>
-      (props.managedProjects ?? []).map(projectPath => ({
-        projectPath,
-        deviceId: props.deviceId,
-        label: basename(projectPath),
-      })),
-    [props.deviceId, props.managedProjects],
-  )
-  const backlogIdeaCount = useMemo(
-    () =>
-      (props.ideasState?.ideas ?? []).filter(
-        i => i.status === 'backlog' || i.status === 'promoting',
-      ).length,
-    [props.ideasState?.ideas],
-  )
-
   const enabledCrons = props.crons.filter(c => c.enabled)
   const latestRunByCron = new Map<string, CronRunRecord>()
   for (const run of props.recentRuns) {
@@ -131,14 +110,14 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
   const memoryBytes = props.compression?.memoryBytes ?? 0
 
   return (
-    <div className={shellStyles.overviewRoot} data-testid="host-canvas-overview">
-      <section className={shellStyles.heroShell} data-testid="device-overview-hero">
-        <div className={shellStyles.heroTop}>
-          <div className={shellStyles.heroTitleWrap}>
-            <h2 className={shellStyles.heroTitle}>
+    <div className={styles.deviceOverviewRoot} data-testid="host-canvas-overview">
+      <section className={styles.deviceOverviewHero} data-testid="device-overview-hero">
+        <div className={styles.deviceOverviewHeroTop}>
+          <div className={styles.deviceOverviewTitleWrap}>
+            <h2 className={styles.deviceOverviewTitle}>
               <span>{props.projectName} · {isDeviceScope ? '设备态势总览' : '态势总览'}</span>
               <span
-                className={`${shellStyles.heroStatusPill} ${!online ? shellStyles.heroStatusPillOffline : ''}`}
+                className={`${styles.deviceOverviewStatusPill} ${!online ? styles.deviceOverviewStatusPillOffline : ''}`}
               >
                 {online ? '设备在线' : '设备离线'}
               </span>
@@ -195,8 +174,8 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
           ) : null}
         </div>
 
-        <div className={shellStyles.heroGovRow} data-testid="host-governance-panel">
-          <div className={shellStyles.govItems}>
+        <div className={styles.deviceOverviewGovRow} data-testid="host-governance-panel">
+          <div className={styles.deviceOverviewGovItems}>
             {device !== undefined && ops !== undefined ? (
               <>
                 <span>{deviceStatusText(device, ops.connectionPhase, ops.now)}</span>
@@ -210,12 +189,11 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
               </>
             ) : null}
             <span>{device !== undefined && ops !== undefined ? '· ' : ''}托管项目 {managedCount}</span>
-            <span>· 待调研 Idea {backlogIdeaCount}</span>
-            <span className={shellStyles.govMeter}>
+            <span className={styles.deviceOverviewGovMeter}>
               · 🧠 上下文 {pct !== undefined ? `${pct}%` : formatCompactTokens(used)}
               {pct !== undefined ? (
-                <span className={shellStyles.govMeterTrack} aria-hidden="true">
-                  <span className={shellStyles.govMeterFill} style={{ width: `${pct}%` }} />
+                <span className={styles.deviceOverviewGovMeterTrack} aria-hidden="true">
+                  <span className={styles.deviceOverviewGovMeterFill} style={{ width: `${pct}%` }} />
                 </span>
               ) : null}
               {budget !== undefined ? (
@@ -227,7 +205,7 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
           </div>
           <button
             type="button"
-            className={`${shellStyles.heroGovToggle} ${govOpen ? shellStyles.heroGovToggleOpen : ''}`}
+            className={`${styles.deviceOverviewGovToggle} ${govOpen ? styles.deviceOverviewGovToggleOpen : ''}`}
             aria-expanded={govOpen}
             data-testid="device-governance-toggle"
             onClick={() => setGovOpen(v => !v)}
@@ -237,13 +215,13 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
         </div>
 
         {govOpen ? (
-          <div className={shellStyles.govDrawer} data-testid="device-governance-drawer">
-            <div className={shellStyles.govBox}>
-              <div className={shellStyles.govBoxHead}>
+          <div className={styles.deviceOverviewGovDrawer} data-testid="device-governance-drawer">
+            <div className={styles.deviceOverviewGovBox}>
+              <div className={styles.deviceOverviewGovBoxHead}>
                 <span>上下文预算与分层记忆</span>
                 <span className={hostStyles.cardHint}>{pct !== undefined ? `${pct}%` : '只读'}</span>
               </div>
-              <div className={shellStyles.kvRow}>
+              <div className={styles.deviceOverviewKvRow}>
                 <span>估算占用</span>
                 <strong style={{ color: 'var(--text)', fontVariantNumeric: 'tabular-nums' }}>
                   {budget !== undefined
@@ -285,18 +263,12 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
         </div>
       ) : null}
 
-      <div
-        className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
-        data-testid="device-overview-columns"
-      >
-        <div className={shellStyles.colStack} data-testid="device-overview-primary-col">
+      <div className={styles.deviceOverviewColumns} data-testid="device-overview-columns">
+        <div className={styles.deviceOverviewColStack} data-testid="device-overview-primary-col">
           <HostControlPanel
             key={props.deviceId}
             embedded
             kpiTestIdPrefix="device-kpi"
-            {...(props.ideasState !== undefined
-              ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
-              : {})}
             title={isDeviceScope ? '设备总控' : '项目总控'}
             {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
             {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
@@ -325,7 +297,7 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
           />
         </div>
 
-        <div className={shellStyles.colStack} data-testid="device-overview-secondary-col">
+        <div className={styles.deviceOverviewColStack} data-testid="device-overview-secondary-col">
           <DeviceManagedProjectsCard
             deviceId={props.deviceId}
             {...(props.device !== undefined ? { device: props.device } : {})}
@@ -367,12 +339,12 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
                 当前设备暂无定时任务。可在场景 Bot 或对话中配置周期巡检与自动化 Flow。
               </div>
             ) : (
-              <div className={shellStyles.cronList}>
+              <div className={styles.deviceOverviewCronList}>
                 {props.crons.slice(0, 5).map(job => {
                   const lastRun = latestRunByCron.get(job.id)
                   return (
-                    <div key={job.id} className={shellStyles.cronRow}>
-                      <span className={shellStyles.cronName} title={job.name}>
+                    <div key={job.id} className={styles.deviceOverviewCronRow}>
+                      <span className={styles.deviceOverviewCronName} title={job.name}>
                         {job.name}
                       </span>
                       <span
@@ -402,31 +374,6 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
               </div>
             )}
           </div>
-        </div>
-
-        <div
-          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
-          data-testid="device-overview-ideas-col"
-        >
-          <BotIdeaListCard
-            ideas={props.ideasState?.ideas ?? []}
-            loading={props.ideasState?.loading ?? false}
-            error={props.ideasState?.error ?? null}
-            {...(props.ideasState !== undefined
-              ? {
-                  onClearError: props.ideasState.clearError,
-                  promotingIds: props.ideasState.promotingIds,
-                }
-              : {})}
-            projectOptions={ideaProjectOptions}
-            canWrite={canWrite}
-            offline={!online}
-            {...(props.ideaImageBridge !== undefined ? { imageBridge: props.ideaImageBridge } : {})}
-            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
-            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
-            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
-            onOpenTask={props.onOpenTriggerTask}
-          />
         </div>
       </div>
     </div>

@@ -505,7 +505,7 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
     expect(screen.getByTestId('bot-display-tab-overview')).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('DeviceHostWorkspace 接入 hostBotIdForDevice、原地任务钻取、Cron 执行确认与宿主离线只读降级', async () => {
+  it('DeviceHostWorkspace 彻底解耦：不挂载 BotDisplayShell / 自举页 Tab / Idea List，且不调用 ui.listPages', async () => {
     const onlineDevice: DeviceSummary = makeDevice({
       deviceId: 'dev-edge',
       hostname: 'edge-box',
@@ -543,47 +543,17 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
       />,
     )
 
-    const monitorTab = await screen.findByTestId('bot-display-tab-monitor')
-    expect(harness.ui.listPages).toHaveBeenCalledWith(hostBotId)
-    fireEvent.click(monitorTab)
-    await waitFor(() => expect(screen.getByTestId('bot-page-sandbox-monitor')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByTestId('host-canvas-overview')).toBeInTheDocument())
+    expect(harness.ui.listPages).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('bot-display-tab-bar')).toBeNull()
+    expect(screen.queryByTestId('bot-display-tab-monitor')).toBeNull()
+    expect(screen.queryByTestId('bot-display-new-page-btn')).toBeNull()
+    expect(screen.queryByTestId('device-overview-ideas-col')).toBeNull()
+    expect(screen.getByTestId('device-display-top-bar')).toBeInTheDocument()
+    expect(screen.getByTestId('device-overview-primary-col')).toBeInTheDocument()
+    expect(screen.getByTestId('device-overview-secondary-col')).toBeInTheDocument()
 
-    // Bridge prefillChat → externalPrefill（仅预填不发）与 requestRunFlow → BotPageConfirmDialog → runCronNow
-    const iframe = screen.getByTitle('主机监控') as HTMLIFrameElement
-    act(() => {
-      dispatchIframeMessage(iframe, {
-        type: 'starhive:rpc',
-        reqId: 'req-host-prefill',
-        method: 'ui.prefillChat',
-        params: { text: '请巡检当前节点磁盘占用' },
-      })
-    })
-    await waitFor(() => {
-      const box = within(screen.getByTestId('device-chat-pane')).getByRole('textbox') as HTMLTextAreaElement
-      expect(box.value).toBe('请巡检当前节点磁盘占用')
-    })
-    expect(harness.hostAgent.send).not.toHaveBeenCalled()
-
-    act(() => {
-      dispatchIframeMessage(iframe, {
-        type: 'starhive:rpc',
-        reqId: 'req-cron',
-        method: 'ui.requestRunFlow',
-        params: { flowId: 'cron-health' },
-      })
-    })
-    const cronDialog = await waitFor(() => {
-      const el = document.querySelector<HTMLElement>('[role="dialog"][aria-label="确认执行 Flow"]')
-      expect(el).not.toBeNull()
-      return el!
-    })
-    expect(within(cronDialog).getByText('设备健康巡检')).toBeInTheDocument()
-    fireEvent.click(within(cronDialog).getByText('确认执行'))
-    await waitFor(() =>
-      expect(harness.hostAgent.runCronNow).toHaveBeenCalledWith('dev-edge', 'cron-health'),
-    )
-
-    // 宿主离线降级：保留内存态自举页只读展示，展示离线徽标，并禁用新建/删除/回滚写操作
+    // 宿主离线降级：展示离线提示条，仍保持独立设备展示壳
     const offlineDevice: DeviceSummary = { ...onlineDevice, status: 'offline' }
     rerender(
       <DeviceHostWorkspace
@@ -598,12 +568,7 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
       />,
     )
 
-    expect(screen.getByTestId('bot-page-sandbox-monitor')).toBeInTheDocument()
-    expect(screen.getByTestId('bot-display-offline-readonly')).toBeInTheDocument()
-    expect(screen.getByTestId('bot-display-new-page-btn')).toBeDisabled()
-
-    fireEvent.click(screen.getByTestId('bot-display-more-menu-btn'))
-    expect(screen.getByTestId('bot-display-menu-delete')).toBeDisabled()
-    expect(screen.getByTestId('bot-display-menu-edit')).toBeDisabled()
+    expect(screen.getByTestId('host-overview-offline-notice')).toBeInTheDocument()
+    expect(screen.queryByTestId('bot-display-offline-readonly')).toBeNull()
   })
 })

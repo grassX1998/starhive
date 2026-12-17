@@ -123,7 +123,7 @@ function makeSession(): HostAgentSessionState {
 afterEach(() => cleanup())
 
 describe('HostWorkspaceRightPane', () => {
-  it('默认在共享 Top-Tab 展示壳的 Tab 1 展示总控任务、上下文预算卡片，支持去拍板联动与顶部警示计数', () => {
+  it('默认在独立设备展示壳展示两列总控任务与上下文预算卡片，支持去拍板联动与顶部警示计数', () => {
     const onFocusDecision = vi.fn()
     const onEnterTask = vi.fn()
     let canvasTab: HostCanvasTabId = 'overview'
@@ -146,8 +146,12 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    expect(screen.getByTestId('bot-display-tab-overview')).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByTestId('bot-display-overview-badge')).toHaveTextContent('1')
+    expect(screen.getByTestId('device-display-title')).toHaveTextContent('项目概览')
+    expect(screen.getByTestId('device-display-overview-badge')).toHaveTextContent('1')
+    expect(screen.queryByTestId('bot-display-tab-bar')).toBeNull()
+    expect(screen.queryByTestId('device-overview-ideas-col')).toBeNull()
+    expect(screen.getByTestId('device-overview-primary-col')).toBeTruthy()
+    expect(screen.getByTestId('device-overview-secondary-col')).toBeTruthy()
     expect(screen.getByTestId('host-control-panel')).toBeTruthy()
     expect(screen.getByTestId('host-canvas-overview')).toBeTruthy()
     expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
@@ -206,8 +210,8 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    // 顶部 Tab 栏只保留固定 Tab 1「概览」，不污染顶栏；Tab 1 内出现「← 返回概览」与任务预览
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    // 独立设备展示壳不渲染自举页 Tab；任务预览内出现「← 返回概览」与任务预览
+    expect(screen.queryByRole('tab')).toBeNull()
     expect(screen.getByTestId('host-canvas-back-overview').textContent).toContain('返回概览')
     expect(screen.getByTestId('host-canvas-task-task-blocked')).toBeTruthy()
     expect(screen.queryByRole('tab', { name: /进展 ·/ })).toBeNull()
