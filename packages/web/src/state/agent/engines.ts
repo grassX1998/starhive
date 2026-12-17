@@ -327,6 +327,7 @@ export function emptyAgentConfig(now: string): AgentConfig {
       claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
+      dsh: { enabled: true },
     },
     deviceOverrides: {},
   }

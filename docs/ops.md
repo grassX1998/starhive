@@ -84,3 +84,19 @@
   - 物理路径：`<brokerRoot>/bot-workspaces/<safeBotId>/`（与 `<brokerRoot>/state/` 平级隔离，`<safeBotId>` 由 `botId` 清洗并附 8 位 SHA-256 哈希，统一覆盖 `starhive`、`scenario` 与单机 `bot:host:<deviceId>`）。目录内含独立本地 Git 仓库、`ui/pages.json`、`ui/<pageId>/`（单页 `≤ 32` 文件 / 单文件 `≤ 2 MiB` / 总计 `≤ 8 MiB`）、`data/*.{json,md,csv,txt}`（单文件 `≤ 1 MiB`）与 `.bot-ui-meta.json`（记录 `lastKnownGoodCommit`）。
   - 权限与安全门禁：Bot 控制面统一挂载 3 个只读工具（`bot_ui_list` / `bot_ui_read` / `bot_ui_history`）与 6 个写工具（`bot_ui_write_page` / `bot_ui_manage_tabs` / `bot_ui_delete_page` / `bot_ui_write_data` / `bot_ui_rollback` / `create_bot_ui_task`）；全部写工具严格 `allowInEventTurn: false` 且在执行入口二次拦截非 `user` 轮次或含外部污点轮次，严禁修改或删除保留页 `'overview'`。
   - 排障与回滚：每次写操作自动生成 Git 快照 commit 并推送 `ui_pages_changed` / `ui_data_changed`；页面白屏或脚本报错时，可在前端「版本历史」一键回滚、让 Bot 调用 `bot_ui_rollback({ toLastKnownGood: true })`，或在本机直接进入 `<brokerRoot>/bot-workspaces/<safeBotId>/` 使用 `git log` / `git checkout` 排障。
+
+## Agent 引擎支持清单与接入说明
+
+- **已接入引擎（5 个）**：
+  - `agy`（Antigravity，系统引擎，默认）：设备侧自管安装与自更新（`engines.v2`），本机订阅登录态，经 ACP over stdio 对话。
+  - `claude`（Claude Code，托管引擎）：Broker 统一托管版本，支持 Provider（`anthropic-messages`）或本机订阅登录态。
+  - `codex`（Codex，托管引擎）：Broker 统一托管版本，支持 Provider（`openai-responses`）或本机订阅登录态。
+  - `opencode`（OpenCode，托管引擎）：Broker 统一托管版本，支持多协议 Provider、扩展插件（`oh-my-opencode-slim` / `opencode-dcp`）或本机订阅登录态。
+  - `dsh`（DeepSeek Harness，托管引擎）：通过 `dsh --profile acp` 标准 ACP over stdio 接入，支持多协议 Provider（`openai-chat` / `anthropic-messages`）、自定义模型目录、Skills、Subagents（`agents/<name>.md`）与运行时 MCP（`stdio` / `http`，不支持旧式 `sse`）。
+- **DeepSeek Harness (`dsh`) 接入与配置**：
+  - **二进制探活**：Broker 优先检测已安装的 `dsh` 可执行文件（`PATH` 或用户本机安装目录）并通过 `dsh --version` 上报状态（`ready` / `missing` / `failed`）与版本号，支持通过 `dsh update` 执行原地升级。
+  - **Provider 与模型绑定**：在 Web「Agent 配置 → 模型渠道（Providers）」中维护网关地址、密钥（`SecretRef`）及 `DeepSeek Harness` 模型目录（可同步或手动添加自定义模型 ID），再在「Agent 配置 → DeepSeek Harness」中按全局或单设备选择目标 Provider 与默认模型；渲染产物落盘在 `<root>/state/agent-config/<rev>/dsh/`（`instructions.md`、`starhive.patch.yml`、`skills/`、`agents/`），密钥不以明文入库。
+  - **Windows 节点（含 `untrusted` 节点）配置与代理注意事项**：
+    - 在 Windows 节点上需确保 `dsh.exe` 位于系统或用户 `PATH` 中，Broker 服务重启或心跳刷新后即可上报 `ready` 状态。
+    - `untrusted` 节点不可修改全局 NS2 配置；需从 `root`/`trusted` 管理节点在 Web 设置页切换到对应设备的单设备覆盖（`deviceOverrides`）启用 `dsh` 并绑定 Provider。
+    - 若 Windows 宿主机配置了系统代理或环境变量（`HTTP_PROXY` / `HTTPS_PROXY`），访问内网模型网关时须正确配置 `NO_PROXY`（避免网关流量被误送往外部代理导致建连超时或 TLS 失败），且排查本地/Tailnet 连通性时务必使用 `curl --noproxy '*'`。

@@ -173,8 +173,12 @@ export const EFFORT_LABEL: Record<string, string> = {
   max: CHAT_UI.effortMax,
 }
 
-/** 运行中切换权限模式即时生效的引擎（Claude 的 setPermissionMode、Antigravity 的 session/set_mode）。 */
-export const IMMEDIATE_MODE_ENGINES: ReadonlySet<ChatEngine> = new Set<ChatEngine>(['claude', 'agy'])
+/** 运行中切换权限模式即时生效的引擎（Claude 的 setPermissionMode、Antigravity / DSH 的 session/set_mode）。 */
+export const IMMEDIATE_MODE_ENGINES: ReadonlySet<ChatEngine> = new Set<ChatEngine>([
+  'claude',
+  'agy',
+  'dsh',
+])
 
 export const MOD = isMac() ? '⌘' : 'Ctrl+'
 
