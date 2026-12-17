@@ -6,9 +6,12 @@ import type { ScenarioFlowRunRecord } from '@starhive/protocol'
 
 import { sanitizeMemoryText } from '../memory/sanitize.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
+import { countPollutionRedactedMarkers, countRedactedMarkers } from './redactionFilter.js'
+
+export { countPollutionRedactedMarkers, countRedactedMarkers } from './redactionFilter.js'
 
 export const MAX_DIGEST_BYTES = 1536
-export const DIGEST_COLLECTOR_VERSION = 2
+export const DIGEST_COLLECTOR_VERSION = 3
 const MAX_DIGEST_LINES = 500
 const MAX_READ_BYTES = 2 * 1024 * 1024
 
@@ -140,7 +143,6 @@ export function sanitizeTelemetryText(input: string, homeDir?: string): string {
   return out.replace(POSIX_HOME_RE, '~').replace(WIN_HOME_RE, '~')
 }
 
-const LITERAL_REDACTED_REF_RE = /(?:`\[REDACTED\]`|'\[REDACTED\]'|"\[REDACTED\]")/g
 const READ_ONLY_INSPECTION_KINDS = new Set(['read', 'search', 'list'])
 const READ_ONLY_PROBE_TOOL_NAMES = new Set([
   'read_file',
@@ -157,25 +159,6 @@ const BENIGN_TERMINATION_RE =
   /\b(?:command was terminated by signal or cancel(?:l)?ed|terminated by signal|killed by signal|signal:\s*sig(?:term|kill|int)|process (?:was )?cancel(?:l)?ed)\b/i
 const PROBE_NOT_FOUND_RE =
   /(?:file does not exist|no such file or directory|\benoent\b|path does not exist|directory does not exist|cannot find (?:the )?(?:file|path|directory)|does not exist)/i
-
-export function countRedactedMarkers(text: string): number {
-  if (!text.includes('[REDACTED]')) return 0
-  let count = 0
-  let idx = 0
-  while (true) {
-    const found = text.indexOf('[REDACTED]', idx)
-    if (found === -1) break
-    count += 1
-    idx = found + '[REDACTED]'.length
-  }
-  return count
-}
-
-/** 统计真实脱敏污染标记：先剥离源码/文档中反引号或引号包裹的字面量讨论引用。 */
-export function countPollutionRedactedMarkers(text: string): number {
-  if (!text.includes('[REDACTED]')) return 0
-  return countRedactedMarkers(text.replace(LITERAL_REDACTED_REF_RE, ''))
-}
 
 function extractRedactedSnippet(text: string, homeDir?: string, rawMatch = false): string | undefined {
   for (const line of text.split('\n')) {
@@ -203,7 +186,7 @@ function countToolMetadataRedactions(ev: Record<string, unknown>): { count: numb
   let sample: string | undefined
   let rawMatch = false
   if (detail !== undefined) {
-    for (const key of ['path', 'cwd', 'url'] as const) {
+    for (const key of ['path', 'cwd'] as const) {
       const val = detail[key]
       if (typeof val !== 'string' || val.length === 0) continue
       const c = countRedactedMarkers(val)
@@ -213,6 +196,14 @@ function countToolMetadataRedactions(ev: Record<string, unknown>): { count: numb
           sample = val
           rawMatch = true
         }
+      }
+    }
+    const urlVal = detail.url
+    if (typeof urlVal === 'string' && urlVal.length > 0) {
+      const c = countPollutionRedactedMarkers(urlVal)
+      if (c > 0) {
+        detailCount += c
+        if (sample === undefined) sample = urlVal
       }
     }
     if (!readOnlyInspection) {
