@@ -203,8 +203,9 @@ export function buildScopedControlTools(
         })
         if (isL0Auto) { turnL0Actions += 1; backend.eventAutonomy?.recordAutoAction() }
         const ideaId = asString(input.ideaId)
-        if (ideaId !== undefined && backend.markIdeaPromoted !== undefined) {
-          await backend.markIdeaPromoted(ideaId, { chatId: res.chatId, ...(res.deviceId !== undefined ? { deviceId: res.deviceId } : {}) }).catch(() => undefined)
+        if (ideaId !== undefined) {
+          const link = { chatId: res.chatId, ...(res.deviceId !== undefined ? { deviceId: res.deviceId } : {}) }
+          await (backend.ideas?.markPromoted(ideaId, link) ?? backend.markIdeaPromoted?.(ideaId, link))?.catch(() => undefined)
         }
         return { text: JSON.stringify(res, null, 2), ...(isL0Auto ? { autoHandled: true } : {}) }
       },
