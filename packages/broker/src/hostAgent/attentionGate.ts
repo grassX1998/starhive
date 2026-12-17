@@ -219,11 +219,18 @@ export async function evaluateEventBatchAttentionGate(
     ) {
       const res = await archiveMergedTask(ev).catch(() => ({ archived: false as const }))
       if (res.archived) {
+        const isAutoRepair =
+          ev.autoRepairFlowId !== undefined && ev.autoRepairFlowId.trim().length > 0
+        const prPart = ev.prNumber !== undefined ? ` PR#${String(ev.prNumber)}` : ''
         const archiveSummary =
-          res.summary ?? `已自动安全归档合并任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
+          res.summary ??
+          (isAutoRepair
+            ? `[自愈完成] 任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})${prPart} 已自动合并并完成安全归档（flow: ${ev.autoRepairFlowId}）`
+            : `已自动安全归档合并任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`)
         autoArchivedSummaries.push(archiveSummary)
-        const isSilent =
-          ev.notifyOn === 'silent' || ev.silentAutoArchive === true || res.silent === true
+        const isSilent = isAutoRepair
+          ? ev.notifyOn === 'silent'
+          : ev.notifyOn === 'silent' || ev.silentAutoArchive === true || res.silent === true
         if (isSilent) {
           suppressedCount += 1
           continue

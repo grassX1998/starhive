@@ -108,6 +108,8 @@ export class TaskBridgeEventTranslator {
     const branch = meta.worktree?.branch
     const at = this.deps.now().toISOString()
     const metaTaints = extractMetaTaintSources(meta)
+    const autoRepairFlowId =
+      (meta.taskIntent ?? 'execute') === 'execute' ? meta.findingMeta?.sourceFlowId : undefined
     const base = {
       scope: DEVICE_HOST_SCOPE,
       projectPath,
@@ -116,7 +118,10 @@ export class TaskBridgeEventTranslator {
       ...(branch !== undefined ? { branch } : {}),
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
-      ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
+      ...(autoRepairFlowId !== undefined ? { autoRepairFlowId } : {}),
+      ...(autoRepairFlowId === undefined && isCronInspectTaskMeta(meta)
+        ? { silentAutoArchive: true }
+        : {}),
       ...(metaTaints.length > 0 ? { taintSources: metaTaints } : {}),
       ...(meta.autoEventChainDepth !== undefined && meta.autoEventChainDepth > 0
         ? { autoChainDepth: meta.autoEventChainDepth }
@@ -269,6 +274,8 @@ export class TaskBridgeEventTranslator {
     const branch = meta.worktree?.branch
     const at = this.deps.now().toISOString()
     const metaTaints = extractMetaTaintSources(meta)
+    const autoRepairFlowId =
+      (meta.taskIntent ?? 'execute') === 'execute' ? meta.findingMeta?.sourceFlowId : undefined
     const base = {
       scope: DEVICE_HOST_SCOPE,
       projectPath,
@@ -277,7 +284,10 @@ export class TaskBridgeEventTranslator {
       ...(branch !== undefined ? { branch } : {}),
       ...(meta.orchestrator !== undefined ? { orchestrator: meta.orchestrator } : {}),
       ...(meta.notifyOn !== undefined ? { notifyOn: meta.notifyOn } : {}),
-      ...(isCronInspectTaskMeta(meta) ? { silentAutoArchive: true } : {}),
+      ...(autoRepairFlowId !== undefined ? { autoRepairFlowId } : {}),
+      ...(autoRepairFlowId === undefined && isCronInspectTaskMeta(meta)
+        ? { silentAutoArchive: true }
+        : {}),
       ...(metaTaints.length > 0 ? { taintSources: metaTaints } : {}),
       ...(meta.autoEventChainDepth !== undefined && meta.autoEventChainDepth > 0
         ? { autoChainDepth: meta.autoEventChainDepth }
@@ -286,11 +296,16 @@ export class TaskBridgeEventTranslator {
     }
 
     if (prState === 'merged') {
+      const prLabel = `PR#${status.pr?.number ?? '?'}`
       return {
         event: {
           ...base,
           source: 'task.pr_merged',
-          summary: `任务「${title}」(${chatId}) PR#${status.pr?.number ?? '?'} 已合并，可按规则安全归档回收 Worktree`,
+          ...(status.pr?.number !== undefined ? { prNumber: status.pr.number } : {}),
+          summary:
+            autoRepairFlowId !== undefined
+              ? `[自愈完成] 任务「${title}」(${chatId}) ${prLabel} 已自动合并（flow: ${autoRepairFlowId}），可按规则安全归档回收 Worktree`
+              : `任务「${title}」(${chatId}) ${prLabel} 已合并，可按规则安全归档回收 Worktree`,
           dedupeKey: `merged:${chatId}`,
         },
         boardChanged,

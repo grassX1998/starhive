@@ -57,6 +57,10 @@ export interface HostControlEvent {
   notifyOn?: TaskNotifyPolicy
   /** 标记该任务属于 Cron 巡检 / Mission 阶段等后台静默任务，PR 自动归档后免唤醒 Bot。 */
   silentAutoArchive?: boolean
+  /** 若该任务由 Flow `auto_if_trusted` 自动派发自愈，记录来源 Flow ID（PR 合并归档后保留轻量摘要通知，不被 silentAutoArchive 吞掉）。 */
+  autoRepairFlowId?: string
+  /** 关联的 PR/MR 编号（用于合并归档后的轻量摘要通知）。 */
+  prNumber?: number
   /** 翻译时已处于 PR 自动合并 / CI 运行中 / DeliveryAutopilot 自动处理中（仅由 AttentionGate 决定是否静默，不截断 Trigger）。 */
   autoHandledByDeliveryOrCi?: boolean
   /** 标记该 task.pr_merged 事件已由 0-Token 规则自动安全归档回收，唤醒 Bot 仅用于汇报结果。 */

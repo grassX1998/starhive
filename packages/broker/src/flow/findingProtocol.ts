@@ -7,8 +7,10 @@ import {
   type FlowSeverity,
   type FlowStagingDraft,
   type StagingDraftKind,
+  type TaskFindingMeta,
 } from '@starhive/protocol'
 
+import { sanitizeUntrustedText } from '../shared/untrustedFence.js'
 import { normalizeThreePartFingerprint } from '../telemetry/clusterGate.js'
 
 export interface ParsedScoutFinding {
@@ -20,6 +22,8 @@ export interface ParsedScoutFinding {
   context: string
   proposedPlan: string
   affectedFiles: string[]
+  failureSignature?: string
+  reproCommand?: string
   verificationPlan?: string
   suggestedEngine?: EngineName
   occurrenceCount?: number
@@ -64,6 +68,8 @@ export function buildFindingOutputProtocol(suggestedEngine: EngineName = DEFAULT
     '    "context": "完整的问题定位、代码路径、行号与根因分析（供后续 Plan Task / 执行 Agent 直接上手）",',
     '    "proposedPlan": "分步骤的具体修改方案",',
     '    "affectedFiles": ["relative/path/a.ts"],',
+    '    "failureSignature": "可选：稳定失败特征签名（报错类型/测试名/错误码，用于同因去重与熔断）",',
+    '    "reproCommand": "可选：可在本地隔离 Worktree 直接复现该失败的命令（如 pnpm --filter ... test ...）",',
     '    "verificationPlan": "如何通过单测/集成测试验证修复",',
     `    "suggestedEngine": "${suggestedEngine}"`,
     '  }',
@@ -104,6 +110,14 @@ function normalizeFindingItem(raw: unknown): ParsedScoutFinding | null {
     affectedFiles[0] ?? 'general',
   )
 
+  const failureSignature = sanitizeUntrustedText(str(obj.failureSignature), {
+    singleLine: true,
+    maxChars: 240,
+  })
+  const reproCommand = sanitizeUntrustedText(str(obj.reproCommand), {
+    singleLine: true,
+    maxChars: 512,
+  })
   const verificationPlan = str(obj.verificationPlan)
   const rawEngine = str(obj.suggestedEngine) as EngineName
   const evidenceRefs = Array.isArray(obj.evidenceRefs)
@@ -157,6 +171,8 @@ function normalizeFindingItem(raw: unknown): ParsedScoutFinding | null {
     context: context.slice(0, 12_000),
     proposedPlan: proposedPlan.slice(0, 12_000),
     affectedFiles,
+    ...(failureSignature.length > 0 ? { failureSignature } : {}),
+    ...(reproCommand.length > 0 ? { reproCommand } : {}),
     ...(verificationPlan.length > 0 ? { verificationPlan: verificationPlan.slice(0, 4000) } : {}),
     ...(VALID_ENGINES.has(rawEngine) ? { suggestedEngine: rawEngine } : {}),
     ...(rawOcc !== undefined ? { occurrenceCount: rawOcc } : {}),
@@ -260,6 +276,12 @@ export function selectTopRoiFindings<T extends ParsedScoutFinding>(
           SEVERITY_RANK[item.severity] > SEVERITY_RANK[cur.severity] ? item.severity : cur.severity,
         occurrenceCount: (cur.occurrenceCount ?? 1) + (item.occurrenceCount ?? 1),
         affectedFiles: [...new Set([...cur.affectedFiles, ...item.affectedFiles])].slice(0, 100),
+        ...((cur.failureSignature ?? item.failureSignature) !== undefined
+          ? { failureSignature: cur.failureSignature ?? item.failureSignature }
+          : {}),
+        ...((cur.reproCommand ?? item.reproCommand) !== undefined
+          ? { reproCommand: cur.reproCommand ?? item.reproCommand }
+          : {}),
         ...(refs.length > 0 ? { evidenceRefs: refs } : {}),
         ...(drafts.length > 0 ? { stagingDrafts: drafts } : {}),
       })
@@ -285,4 +307,127 @@ export function filterActionableTelemetryFindings<T extends ParsedScoutFinding>(
     ),
     maxCount,
   )
+}
+
+const FENCED_UNTRUSTED_BLOCK_RE =
+  /<untrusted-data-[a-z0-9_-]+\b[^>]*>[\s\S]*?<\/untrusted-data-[a-z0-9_-]+>/gi
+const STRAY_UNTRUSTED_TAG_RE = /<\/?untrusted-data-[a-z0-9_-]+\b[^>]*>/gi
+const UNTRUSTED_NOTICE_LINE_RE = /\[UNTRUSTED EXTERNAL DATA:[^\n]*\]/gi
+
+function stripUntrustedFencedLogs(raw: string): string {
+  return raw
+    .replace(FENCED_UNTRUSTED_BLOCK_RE, '[原始外部日志已按隔离策略省略]')
+    .replace(STRAY_UNTRUSTED_TAG_RE, '')
+    .replace(UNTRUSTED_NOTICE_LINE_RE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+export interface BuildFindingTaskPromptOptions {
+  mode: 'plan' | 'execute'
+  sourceLabel?: string
+  /** Flow ID，传入时在 execute 模式交付要求中注入 `Starhive-Auto-Repair: <flowId>` Trailer 规范。 */
+  sourceFlowId?: string
+}
+
+/**
+ * 构建阶段 2 Finding 任务 Prompt：
+ * - `execute` 模式实行日志物理隔离：严禁拼接或透传原始围栏 CI 日志，仅注入结构化诊断字段，
+ *   并强约束修复 Agent 先本地复现、通过定向测试与全量 `pnpm verify` 后再提 PR，且附带 `Starhive-Auto-Repair` Trailer。
+ */
+export function buildFindingTaskPrompt(
+  finding: ParsedScoutFinding,
+  options: BuildFindingTaskPromptOptions = { mode: 'plan' },
+): string {
+  const title = sanitizeUntrustedText(finding.title, { singleLine: true, maxChars: 200 })
+  const summary = stripUntrustedFencedLogs(finding.summary)
+  const context = stripUntrustedFencedLogs(finding.context)
+  const proposedPlan = stripUntrustedFencedLogs(finding.proposedPlan)
+  const failureSignature =
+    finding.failureSignature !== undefined
+      ? sanitizeUntrustedText(finding.failureSignature, { singleLine: true, maxChars: 240 })
+      : ''
+  const reproCommand =
+    finding.reproCommand !== undefined
+      ? sanitizeUntrustedText(finding.reproCommand, { singleLine: true, maxChars: 512 })
+      : ''
+  const verificationPlan =
+    finding.verificationPlan !== undefined ? stripUntrustedFencedLogs(finding.verificationPlan) : ''
+
+  if (options.mode === 'execute') {
+    const safeFlowId =
+      options.sourceFlowId !== undefined
+        ? sanitizeUntrustedText(options.sourceFlowId, { singleLine: true, maxChars: 128 }).replace(
+            /\s+/g,
+            '',
+          )
+        : ''
+    const deliveryRules = [
+      '1. **必须先本地复现**：先在当前独立 Worktree 中执行上述复现命令（若未提供则执行对应定向测试/检查），确认能够稳定复现失败后再开始修改代码；如果本地已经通过或无法复现，**严禁修改代码与创建 PR**，请直接汇报复现结果并退出。',
+      '2. **修复后全量验证**：完成最小化修复后，必须先通过对应定向测试，再运行全量 `pnpm verify` 全部通过后才可提交与创建 PR。',
+      ...(safeFlowId.length > 0
+        ? [
+            `3. **Commit Trailer**：提交的 Commit Message 末尾必须附带 Trailer \`Starhive-Auto-Repair: ${safeFlowId}\`（供自迭代熔断器识别）。`,
+          ]
+        : [
+            '3. **Commit Trailer**：若为自动修复 Flow 触发，请在 Commit Message 末尾附带 `Starhive-Auto-Repair: <flowId>` Trailer。',
+          ]),
+    ]
+    return [
+      options.sourceLabel ? `> 来源：${options.sourceLabel}` : '',
+      title.length > 0 ? `## 问题标题\n${title}` : '',
+      `## 摘要\n${summary}`,
+      `## 背景与诊断上下文\n${context}`,
+      `## 建议修改方案\n${proposedPlan}`,
+      failureSignature.length > 0 ? `## 失败特征签名\n\`${failureSignature}\`` : '',
+      reproCommand.length > 0 ? `## 本地复现命令\n\`\`\`bash\n${reproCommand}\n\`\`\`` : '',
+      finding.affectedFiles.length > 0
+        ? `## 预计涉及文件\n${finding.affectedFiles.map(f => `- ${f}`).join('\n')}`
+        : '',
+      verificationPlan.length > 0 ? `## 验证计划\n${verificationPlan}` : '',
+      `## 交付要求（强制约束）\n${deliveryRules.join('\n')}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+  }
+
+  return [
+    options.sourceLabel ? `> 来源：${options.sourceLabel}` : '',
+    `## 摘要\n${summary}`,
+    `## 背景与诊断上下文\n${context}`,
+    `## 建议修改方案\n${proposedPlan}`,
+    failureSignature.length > 0 ? `## 失败特征签名\n\`${failureSignature}\`` : '',
+    reproCommand.length > 0 ? `## 本地复现命令\n\`\`\`bash\n${reproCommand}\n\`\`\`` : '',
+    finding.affectedFiles.length > 0
+      ? `## 预计涉及文件\n${finding.affectedFiles.map(f => `- ${f}`).join('\n')}`
+      : '',
+    verificationPlan.length > 0 ? `## 验证计划\n${verificationPlan}` : '',
+    finding.evidenceRefs !== undefined && finding.evidenceRefs.length > 0
+      ? `## 证据引用\n${finding.evidenceRefs.slice(0, 20).map(r => `- ${r}`).join('\n')}`
+      : '',
+    '## 审阅说明\n本任务为只读 Plan Task（待人工审阅确认）。请勿直接修改代码；等待用户审阅后选择「升维执行」或「归档忽略」。',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+}
+
+/** 构造自动派发自愈任务的 `TaskFindingMeta`（用于透传 `sourceFlowId` 并在合并归档时识别自愈摘要通知）。 */
+export function buildAutoDispatchFindingMeta(
+  finding: ParsedScoutFinding & { sourceChatId?: string },
+  sourceFlowId: string,
+): TaskFindingMeta {
+  return {
+    fingerprint: finding.fingerprint,
+    category: finding.category,
+    severity: finding.severity,
+    occurrenceCount: finding.occurrenceCount ?? 1,
+    ...(finding.evidenceRefs !== undefined && finding.evidenceRefs.length > 0
+      ? { evidenceRefs: finding.evidenceRefs.slice(0, 50) }
+      : {}),
+    ...(finding.affectedFiles.length > 0
+      ? { affectedFiles: finding.affectedFiles.slice(0, 100) }
+      : {}),
+    sourceFlowId,
+    ...(finding.sourceChatId !== undefined ? { sourceScoutChatId: finding.sourceChatId } : {}),
+  }
 }

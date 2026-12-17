@@ -27,7 +27,13 @@ import {
 } from '../telemetry/findingDedupeStore.js'
 import { guardFindingsForTrust } from './actionGuard.js'
 import type { AttentionGateDecision, AttentionGateEvaluator } from './attentionGate.js'
-import { selectTopRoiFindings, type ParsedScoutFinding } from './findingProtocol.js'
+import {
+  buildAutoDispatchFindingMeta,
+  buildFindingTaskPrompt,
+  selectTopRoiFindings,
+  type BuildFindingTaskPromptOptions,
+  type ParsedScoutFinding,
+} from './findingProtocol.js'
 import type {
   FlowDispatchTaskInput,
   FlowStepFinding,
@@ -177,27 +183,10 @@ export interface ScenarioFlowEngineDeps {
   logger?: Logger
 }
 
-export function buildFindingTaskPrompt(
-  finding: ParsedScoutFinding,
-  options: { mode: 'plan' | 'execute'; sourceLabel?: string } = { mode: 'plan' },
-): string {
-  const parts = [
-    options.sourceLabel ? `> 来源：${options.sourceLabel}` : '',
-    `## 摘要\n${finding.summary}`,
-    `## 背景与诊断上下文\n${finding.context}`,
-    `## 建议修改方案\n${finding.proposedPlan}`,
-    finding.affectedFiles.length > 0
-      ? `## 预计涉及文件\n${finding.affectedFiles.map(f => `- ${f}`).join('\n')}`
-      : '',
-    finding.verificationPlan ? `## 验证计划\n${finding.verificationPlan}` : '',
-    finding.evidenceRefs !== undefined && finding.evidenceRefs.length > 0
-      ? `## 证据引用\n${finding.evidenceRefs.slice(0, 20).map(r => `- ${r}`).join('\n')}`
-      : '',
-    options.mode === 'execute'
-      ? '## 交付要求\n请按上述方案在当前独立 Worktree 中完成实现与测试验证。'
-      : '## 审阅说明\n本任务为只读 Plan Task（待人工审阅确认）。请勿直接修改代码；等待用户审阅后选择「升维执行」或「归档忽略」。',
-  ].filter(Boolean)
-  return parts.join('\n\n')
+export {
+  buildAutoDispatchFindingMeta,
+  buildFindingTaskPrompt,
+  type BuildFindingTaskPromptOptions,
 }
 
 export interface MaterializeFindingToPlanTaskInput {

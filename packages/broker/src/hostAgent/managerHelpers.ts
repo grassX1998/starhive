@@ -203,17 +203,29 @@ export async function processDeviceEventBatch(
         const at = deps.now().toISOString()
         deps.confirmations.resolve(ev.chatId, at)
         const label = `任务「${ev.taskTitle ?? ev.chatId}」(${ev.chatId})`
+        const isAutoRepair =
+          ev.autoRepairFlowId !== undefined && ev.autoRepairFlowId.trim().length > 0
+        const prPart = ev.prNumber !== undefined ? ` PR#${String(ev.prNumber)}` : ''
         deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-          at, kind: 'task', refId: ev.chatId, line: `PR 已合并，自动安全归档${label}`,
+          at,
+          kind: 'task',
+          refId: ev.chatId,
+          line: isAutoRepair
+            ? `[自愈完成] ${label}${prPart} 已自动合并并安全归档（flow: ${ev.autoRepairFlowId}）`
+            : `PR 已合并，自动安全归档${label}`,
           ...(res.projectPath !== undefined ? { projectPath: res.projectPath } : {}),
         })
-        const silent = ev.notifyOn === 'silent' || ev.silentAutoArchive === true || deps.isMissionStageTask?.(ev.chatId) === true
+        const silent = isAutoRepair
+          ? ev.notifyOn === 'silent'
+          : ev.notifyOn === 'silent' || ev.silentAutoArchive === true || deps.isMissionStageTask?.(ev.chatId) === true
         return {
           archived: true,
           silent,
-          summary: silent
-            ? `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree`
-            : `${label} PR 已合并，已由系统自动安全归档回收 Worktree（无需再次调用 archive_task）`,
+          summary: isAutoRepair
+            ? `[自愈完成] ${label}${prPart} 已自动合并并由系统安全归档回收 Worktree（flow: ${ev.autoRepairFlowId}，无需再次调用 archive_task）`
+            : silent
+              ? `${label} PR 已合并，已由 0-Token 规则自动安全归档回收 Worktree`
+              : `${label} PR 已合并，已由系统自动安全归档回收 Worktree（无需再次调用 archive_task）`,
         }
       },
       {
