@@ -161,7 +161,7 @@ export type WorkspaceV2Action =
   | { type: 'sessions-stale'; deviceId?: string }
   | { type: 'activate-bot'; botId: string }
   | { type: 'activate-device'; deviceId: string; focusProjectPath?: string }
-  | { type: 'activate-project'; key: string }
+  | { type: 'activate-project'; key: string; allowHiddenTaskChat?: boolean }
   | { type: 'activate-loose'; deviceId: string; session: string }
   | { type: 'activate-agent-config' }
   | { type: 'activate-network-policy' }

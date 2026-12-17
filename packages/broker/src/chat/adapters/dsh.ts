@@ -50,6 +50,7 @@ import {
   initializeDshSession,
   type DshSessionHost,
 } from './dsh/sessionOps.js'
+import { DshTitleGenerator } from './dsh/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { truncate } from './shared/parse.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
@@ -67,6 +68,8 @@ export { resolveDshSpawnSpec, stripSocksProxyEnv }
 export interface DshAdapterOptions {
   requestTimeoutMs?: number
   sessionInitTimeoutMs?: number
+  titleFallbackDelayMs?: number
+  titleGenerateTimeoutMs?: number
   platform?: NodeJS.Platform
 }
 
@@ -94,8 +97,11 @@ class DshEngineAdapter implements EngineAdapter {
     engineLabel: 'dsh',
     previewLimit: DSH_QUEUE_PREVIEW_LIMIT,
   })
+  private readonly titleGenerator: DshTitleGenerator
 
   private child: ChildProcessWithoutNullStreams | null = null
+  private cwd = ''
+  private firstUserPrompt: string | undefined
   private useWindowsTreeKill = false
   private stderrTail = ''
   private secretValues: string[] = []
@@ -124,6 +130,15 @@ class DshEngineAdapter implements EngineAdapter {
   constructor(options: DshAdapterOptions = {}) {
     this.platform = options.platform ?? process.platform
     this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? DSH_SESSION_INIT_TIMEOUT_MS
+    this.titleGenerator = new DshTitleGenerator({
+      getMainSessionId: () => this.sessionId,
+      getCwd: () => this.cwd,
+      isActive: () => !this.closed && !this.exitEmitted,
+      request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
+      emitEvent: event => this.emit(event),
+      ...(options.titleFallbackDelayMs !== undefined ? { fallbackDelayMs: options.titleFallbackDelayMs } : {}),
+      ...(options.titleGenerateTimeoutMs !== undefined ? { generateTimeoutMs: options.titleGenerateTimeoutMs } : {}),
+    })
     this.rpc = new NdjsonRpcTransport(
       {
         onServerRequest: (id, method, params) =>
@@ -149,6 +164,10 @@ class DshEngineAdapter implements EngineAdapter {
     options.signal.addEventListener('abort', onAbort, { once: true })
     this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
 
+    this.cwd = options.cwd
+    this.firstUserPrompt = undefined
+    this.titleGenerator.reset()
+    if (options.initialTitle !== undefined) this.titleGenerator.markPreNamed(options.initialTitle)
     this.mode = options.mode
     this.secretValues = collectSecretValues(options.runtime.env, [], {
       proxyUrls: [options.runtime.providerProxyUrl],
@@ -299,6 +318,7 @@ class DshEngineAdapter implements EngineAdapter {
     if (this.closePromise !== null) return this.closePromise
     this.closed = true
     this.closing = true
+    this.titleGenerator.cancel()
     this.abortCleanup?.()
     this.abortCleanup = null
     const child = this.child
@@ -338,6 +358,10 @@ class DshEngineAdapter implements EngineAdapter {
     const prompt = await buildDshPromptBlocks(payload)
     if (this.closed) throw new Error('dsh adapter is closed')
     if (this.active !== null) throw new Error('dsh adapter already has an active turn')
+    if (this.firstUserPrompt === undefined) {
+      const sendText = buildDshSendText(payload).trim()
+      if (sendText.length > 0) this.firstUserPrompt = sendText
+    }
     const turnId = `turn-${++this.turnCounter}`
     const turn: DshActiveTurn = { turnId, text: '', promptGen: 1 }
     this.active = turn
@@ -486,6 +510,7 @@ class DshEngineAdapter implements EngineAdapter {
   private emitExit(code: number | null): void {
     if (this.exitEmitted) return
     this.exitEmitted = true
+    this.titleGenerator.cancel()
     this.rpc.markClosed()
     const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
     const tail = detail.slice(-2000)
@@ -533,9 +558,11 @@ class DshEngineAdapter implements EngineAdapter {
       tools: this.tools,
       interactions: this.interactions,
       pendingQueue: this.pendingQueue,
+      titleGenerator: this.titleGenerator,
       sessionInitTimeoutMs: this.sessionInitTimeoutMs,
       getSessionId: () => this.sessionId,
       setSessionId: id => { this.sessionId = id },
+      getFirstUserPrompt: () => this.firstUserPrompt,
       getMode: () => this.mode,
       setModeValue: mode => { this.mode = mode },
       getEngineMode: () => this.engineMode,

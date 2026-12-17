@@ -2,6 +2,7 @@ import type { HostAgentTaskConfirmation, HostAgentTaskDigest } from '@starhive/p
 import type { ReactNode } from 'react'
 
 import { basename } from '../../copy'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import styles from './HostWorkspace.module.css'
 import {
   primaryBadgeLabel,
@@ -110,6 +111,7 @@ export function HostMissionChildrenList(props: HostMissionChildrenListProps): Re
             </div>
             <div className={styles.rowMeta}>
               <span className={styles.pill}>{basename(child.projectPath)}</span>
+              <CopyTaskIdButton taskId={child.chatId} />
               {child.branch ? (
                 <span className={styles.branchTag} title={child.branch}>
                   {child.branch}
