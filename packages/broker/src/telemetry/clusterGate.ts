@@ -253,13 +253,61 @@ export function normalizeThreePartFingerprint(
   return `${normCategory}:${sanitizeFpPart(parts[0] ?? 'signal', 'signal')}:general`
 }
 
-function deriveTargetKey(digest: SessionTelemetryDigest): string {
-  if (digest.projectPath && digest.projectPath.trim().length > 0) {
-    const base = basename(digest.projectPath.replace(/\/+$/, ''))
+const DEVICE_WORKSPACE_DIR_NAME = 'device-workspace'
+
+function isDeviceWorkspaceProjectPath(projectPath: string): boolean {
+  const base = basename(projectPath.replace(/[\\/]+$/, '')).toLowerCase()
+  return base === DEVICE_WORKSPACE_DIR_NAME
+}
+
+function isPlatformScopedCategory(category: TelemetryCategory): boolean {
+  return category === 'engine_adapter'
+}
+
+/**
+ * 按 evidenceRef 折叠同一会话的重复快照（例如 onChatClosed + onChatArchived 双写），
+ * 仅保留 updatedAt 最新的一条（同时间戳以靠后写入者为准），避免计数翻倍与过期 open 快照绕过自愈抑制。
+ */
+export function deduplicateLatestDigests(
+  digests: readonly SessionTelemetryDigest[],
+): SessionTelemetryDigest[] {
+  const latestByRef = new Map<string, SessionTelemetryDigest>()
+  for (const d of digests) {
+    const prev = latestByRef.get(d.evidenceRef)
+    if (prev === undefined || d.updatedAt >= prev.updatedAt) {
+      latestByRef.set(d.evidenceRef, d)
+    }
+  }
+  return [...latestByRef.values()]
+}
+
+function deriveTargetKey(digest: SessionTelemetryDigest, category: TelemetryCategory): string {
+  if (isPlatformScopedCategory(category)) {
+    if (digest.engine && digest.engine.trim().length > 0) return sanitizeFpPart(digest.engine, 'adapter')
+    return digest.sourceKind === 'chat' ? 'adapter' : sanitizeFpPart(digest.sourceKind, 'adapter')
+  }
+  if (digest.projectPath && digest.projectPath.trim().length > 0 && !isDeviceWorkspaceProjectPath(digest.projectPath)) {
+    const base = basename(digest.projectPath.replace(/[\\/]+$/, ''))
     if (base.length > 0) return sanitizeFpPart(base, 'project')
   }
   if (digest.engine && digest.engine.trim().length > 0) return sanitizeFpPart(digest.engine, 'engine')
-  return sanitizeFpPart(digest.sourceKind, 'device')
+  return digest.sourceKind === 'chat' ? 'device' : sanitizeFpPart(digest.sourceKind, 'device')
+}
+
+function resolveConvergedScope(
+  category: TelemetryCategory,
+  projectPaths: readonly string[],
+  evidenceRefs: readonly string[],
+): HostAgentScope {
+  if (isPlatformScopedCategory(category)) return { kind: 'device' }
+  if (
+    projectPaths.length === 1 &&
+    !isDeviceWorkspaceProjectPath(projectPaths[0]!) &&
+    evidenceRefs.every(r => !r.startsWith('host:'))
+  ) {
+    return { kind: 'project', projectPath: projectPaths[0]! }
+  }
+  return { kind: 'device' }
 }
 
 /** 阶段 2 批量聚类：按三段式指纹聚合多会话高信号摘要并自动收敛 project 作用域。 */
@@ -268,12 +316,16 @@ export function clusterHighSignalDigests(
 ): TelemetrySignalCluster[] {
   const byFp = new Map<string, TelemetrySignalCluster>()
   for (const item of evaluated) {
-    const targetKey = deriveTargetKey(item.digest)
     for (const sig of item.gate.signals) {
+      const targetKey = deriveTargetKey(item.digest, sig.category)
       const fp = `${sig.category}:${sig.kind}:${targetKey}`
       const cur = byFp.get(fp)
       if (cur === undefined) {
-        const projectPaths = item.digest.projectPath ? [item.digest.projectPath] : []
+        const projectPaths =
+          item.digest.projectPath && !isDeviceWorkspaceProjectPath(item.digest.projectPath)
+            ? [item.digest.projectPath]
+            : []
+        const evidenceRefs = [item.digest.evidenceRef]
         byFp.set(fp, {
           fingerprint: fp,
           category: sig.category,
@@ -282,12 +334,9 @@ export function clusterHighSignalDigests(
           severity: sig.severity,
           score: sig.score,
           occurrenceCount: 1,
-          evidenceRefs: [item.digest.evidenceRef],
+          evidenceRefs,
           projectPaths,
-          convergedScope:
-            projectPaths.length === 1 && !item.digest.evidenceRef.startsWith('host:')
-              ? { kind: 'project', projectPath: projectPaths[0]! }
-              : { kind: 'device' },
+          convergedScope: resolveConvergedScope(sig.category, projectPaths, evidenceRefs),
           details: [sig.detail],
           snippets: item.digest.snippets.slice(0, 3),
         })
@@ -298,7 +347,11 @@ export function clusterHighSignalDigests(
         if (!cur.evidenceRefs.includes(item.digest.evidenceRef) && cur.evidenceRefs.length < 50) {
           cur.evidenceRefs.push(item.digest.evidenceRef)
         }
-        if (item.digest.projectPath && !cur.projectPaths.includes(item.digest.projectPath)) {
+        if (
+          item.digest.projectPath &&
+          !isDeviceWorkspaceProjectPath(item.digest.projectPath) &&
+          !cur.projectPaths.includes(item.digest.projectPath)
+        ) {
           cur.projectPaths.push(item.digest.projectPath)
         }
         if (cur.details.length < 4 && !cur.details.includes(sig.detail)) cur.details.push(sig.detail)
@@ -306,10 +359,7 @@ export function clusterHighSignalDigests(
           if (cur.snippets.length >= 4) break
           if (!cur.snippets.includes(s)) cur.snippets.push(s)
         }
-        cur.convergedScope =
-          cur.projectPaths.length === 1 && cur.evidenceRefs.every(r => !r.startsWith('host:'))
-            ? { kind: 'project', projectPath: cur.projectPaths[0]! }
-            : { kind: 'device' }
+        cur.convergedScope = resolveConvergedScope(sig.category, cur.projectPaths, cur.evidenceRefs)
       }
     }
   }
@@ -453,13 +503,16 @@ export function evaluateTelemetryClusteringWakeup(options: {
 } {
   const nowIso = (options.now ?? new Date()).toISOString()
   const wm = readTelemetryWatermark(options.brokerRoot)
-  const digests = readSessionDigests(options.brokerRoot, wm.lastDigestUpdatedAt)
+  const rawDigests = readSessionDigests(options.brokerRoot, wm.lastDigestUpdatedAt)
   let maxUpdatedAt = wm.lastDigestUpdatedAt ?? ''
+  for (const d of rawDigests) {
+    if (d.updatedAt > maxUpdatedAt) maxUpdatedAt = d.updatedAt
+  }
+  const digests = deduplicateLatestDigests(rawDigests)
   const evaluated: EvaluatedTelemetryDigest[] = []
   const signalCounts: Partial<Record<TelemetrySignalKind, number>> = {}
 
   for (const d of digests) {
-    if (d.updatedAt > maxUpdatedAt) maxUpdatedAt = d.updatedAt
     const gate = evaluateSignalGate(d)
     if (gate.passed) {
       evaluated.push({ digest: d, gate })
@@ -473,10 +526,10 @@ export function evaluateTelemetryClusteringWakeup(options: {
       ? routeClusteredInsightsToMemoryInbox(options.memoryStore, clusters).routedCount
       : 0
 
-  if (digests.length > 0) {
+  if (rawDigests.length > 0) {
     wm.lastClusterAt = nowIso
     if (maxUpdatedAt.length > 0) wm.lastDigestUpdatedAt = maxUpdatedAt
-    wm.signalHistory.push({ at: nowIso, counts: signalCounts, scannedCount: digests.length })
+    wm.signalHistory.push({ at: nowIso, counts: signalCounts, scannedCount: rawDigests.length })
     if (options.dryRun !== true) writeTelemetryWatermark(options.brokerRoot, wm)
   }
 
@@ -485,7 +538,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   if (clusters.length === 0) {
     return {
       shouldWake: false,
-      scannedCount: digests.length,
+      scannedCount: rawDigests.length,
       clusters: [],
       routedMemoryCount: 0,
       convergenceReports: effects,
@@ -494,7 +547,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   }
   return {
     shouldWake: true,
-    scannedCount: digests.length,
+    scannedCount: rawDigests.length,
     clusters,
     routedMemoryCount: routed,
     convergenceReports: effects,
