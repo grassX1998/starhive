@@ -36,7 +36,9 @@ describe('workspace crypto primitives', () => {
     expect(decoded.rootKey.privKey).toBe(rootKey.privKey)
 
     const tampered = [...words]
-    tampered[0] = tampered[0] === 'bakan' ? 'baker' : 'bakan'
+    const lastWord = tampered[23]!
+    // 仅翻转末词最后 1 个字符（落在 8-bit 校验和低 3 位，不改 256-bit 熵），100% 确定性触发校验和不匹配，避免篡改熵位时 1/256 概率碰撞
+    tampered[23] = lastWord.endsWith('n') ? `${lastWord.slice(0, -1)}r` : `${lastWord.slice(0, -1)}n`
     expect(() => decodeRecoveryPhrase(tampered.join(' '))).toThrow(/checksum mismatch/)
   })
 
