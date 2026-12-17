@@ -14,9 +14,6 @@ import type { Logger } from '../../log.js'
 import { ChatOpError } from '../errors.js'
 import {
   listChatMetas,
-  loadChatState,
-  readChatLog,
-  readChatMeta,
   unsupportedEventGap,
   type ChatMeta,
 } from '../log.js'
@@ -42,6 +39,7 @@ import {
   type ChatHostOp,
 } from '../wire.js'
 import {
+  deliverHelloHandshake,
   populateHostRuntime,
   recoverAfterHostDeathInternal,
   recycleHostOnProxyConfigChange,
@@ -230,7 +228,11 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   }
 
   function waitForConnection(runtime: ChatRuntime): Promise<void> {
-    if (runtime.connected) return Promise.resolve()
+    if (runtime.connected) {
+      return runtime.runtimeSending !== null
+        ? runtime.runtimeSending.catch(() => undefined)
+        : Promise.resolve()
+    }
     return new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         runtime.connectWaiters = runtime.connectWaiters.filter(item => item.timer !== timer)
@@ -320,23 +322,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     runtime.socket = socket
     runtime.connected = true
     runtime.unoperable = false
-    void (async () => {
-      let lastSeq = 0
-      try {
-        const meta = await readChatMeta(root, runtime.chatId)
-        lastSeq =
-          meta === null
-            ? (await readChatLog(root, runtime.chatId)).lastSeq
-            : (await loadChatState(root, meta)).state.lastSeq
-      } catch {
-        lastSeq = 0
-      }
-      sendHostMessage(runtime, { t: 'welcome', hostProto: HOST_PROTO, lastSeq })
-    })()
-    void sendHostRuntime(deliveryDeps, runtime).catch(error => {
-      logger.warn(`failed to send runtime: ${(error as Error).message}`)
-    })
-    resolveConnectWaiters(runtime)
+    void deliverHelloHandshake(deliveryDeps, runtime, socket, resolveConnectWaiters)
     listSummaryCache.delete(runtime.chatId)
     notifyChatsChanged()
     if (

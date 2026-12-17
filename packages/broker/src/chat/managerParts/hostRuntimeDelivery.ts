@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
+import type { Socket } from 'node:net'
 import { join } from 'node:path'
 
-import { isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhive/protocol'
+import { HOST_PROTO, isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
 import { planRecoveryExpirations } from '../approvals.js'
@@ -11,6 +12,7 @@ import {
   appendChatEvents,
   loadChatState,
   patchChatMeta,
+  readChatLog,
   readChatMeta,
   withChatMetaLock,
   type ChatMeta,
@@ -144,6 +146,44 @@ export async function sendHostRuntime(
     await run
   } finally {
     if (runtime.runtimeSending === run) runtime.runtimeSending = null
+  }
+}
+
+/**
+ * 编排 agent-host hello 握手后的 welcome 与 runtime 下发，并在二者均落定且连接仍存活时才放行 connectWaiters，
+ * 避免 `op: 'send'` 在异步重算 runtime 期间抢先到达 host 导致误报「引擎运行时不可用」。
+ */
+export async function deliverHelloHandshake(
+  deps: HostRuntimeDeliveryDeps,
+  runtime: ChatRuntime,
+  socket: Socket,
+  resolveWaiters: (runtime: ChatRuntime) => void,
+): Promise<void> {
+  const sendWelcome = async (): Promise<void> => {
+    let lastSeq = 0
+    try {
+      const meta = await readChatMeta(deps.options.root, runtime.chatId)
+      lastSeq =
+        meta === null
+          ? (await readChatLog(deps.options.root, runtime.chatId)).lastSeq
+          : (await loadChatState(deps.options.root, meta)).state.lastSeq
+    } catch {
+      lastSeq = 0
+    }
+    if (runtime.socket === socket && runtime.connected) {
+      deps.sendHostMessage(runtime, { t: 'welcome', hostProto: HOST_PROTO, lastSeq })
+    }
+  }
+  const welcomePromise = sendWelcome()
+  const runtimePromise = sendHostRuntime(deps, runtime).catch(error => {
+    deps.logger.warn(`failed to send runtime: ${(error as Error).message}`)
+  })
+  try {
+    await Promise.all([welcomePromise, runtimePromise])
+  } finally {
+    if (runtime.socket === socket && runtime.connected) {
+      resolveWaiters(runtime)
+    }
   }
 }
 

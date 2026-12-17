@@ -34,7 +34,7 @@ import {
 } from '../log.js'
 import { isRecord } from '../wire.js'
 import type { HostAdapterEventHandler } from './adapterEvents.js'
-import { nowIso, withoutEmpty } from './helpers.js'
+import { nowIso, runtimeUnavailableError, withoutEmpty } from './helpers.js'
 import { CHAT_TYPED_OP_COMMANDS } from './types.js'
 
 export interface HostSendAndControlContext {
@@ -45,6 +45,7 @@ export interface HostSendAndControlContext {
   getMeta: () => ChatMeta | null
   getState: () => ReconstructedChat | null
   getAdapter: () => EngineAdapter | null
+  getUnavailableReason?: () => string | null
   persistMetaInBarrier: () => Promise<void>
   record: (event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)) => Promise<void>
 }
@@ -117,7 +118,7 @@ export class HostSendAndControlOps {
 
     const adapter = this.ctx.getAdapter()
     if (adapter === null) {
-      throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+      throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     }
     // 无 delivery（普通发送）仍要求空闲；排队/插话/立即发送允许运行中提交。
     if (payload.delivery === undefined && state !== null && state.turnState === 'running') {
@@ -339,7 +340,7 @@ export class HostSendAndControlOps {
       throw new ChatOpError('BAD_REQUEST', `mode ${mode} is not supported by ${meta.engine}`)
     }
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     await adapter.setMode(mode)
     meta.mode = mode
     meta.updatedAt = nowIso()
@@ -356,7 +357,7 @@ export class HostSendAndControlOps {
     const parsed = chatSetModelBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.setModel body')
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (adapter.setModel === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持切换模型')
     }
@@ -406,7 +407,7 @@ export class HostSendAndControlOps {
     const parsed = chatQueueEditBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.queueEdit body')
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (adapter.queueEdit === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持编辑排队项')
     }
@@ -461,7 +462,7 @@ export class HostSendAndControlOps {
     const parsed = chatStopTaskBodySchema.safeParse({ chatId: meta.chatId, ...body })
     if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.stopTask body')
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (adapter.stopTask === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持单独停止后台任务')
     }

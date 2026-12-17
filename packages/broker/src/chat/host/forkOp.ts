@@ -26,7 +26,7 @@ import {
 } from '../log.js'
 import { isRecord } from '../wire.js'
 import type { HostAdapterEventHandler } from './adapterEvents.js'
-import { nowIso } from './helpers.js'
+import { nowIso, runtimeUnavailableError } from './helpers.js'
 
 export interface HostForkOpContext {
   root: string
@@ -34,6 +34,7 @@ export interface HostForkOpContext {
   getMeta: () => ChatMeta | null
   getState: () => ReconstructedChat | null
   getAdapter: () => EngineAdapter | null
+  getUnavailableReason?: () => string | null
   persistMetaInBarrier: () => Promise<void>
   requireDestructiveIdle: () => void
   requireValidUserAnchor: (messageId: string) => {
@@ -68,7 +69,7 @@ export async function executeHostForkOp(
   await ctx.events.ensureAdapterCatalog()
   const features = ctx.events.currentFeatures()
   const adapter = ctx.getAdapter()
-  if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+  if (adapter === null) throw runtimeUnavailableError(ctx.getUnavailableReason)
   if (!features.has('fork') || adapter.fork === undefined) {
     throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持分叉对话')
   }

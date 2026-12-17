@@ -117,7 +117,25 @@ export async function isDirectoryExisting(dirPath: string): Promise<boolean> {
 export interface AdapterStartFailureState {
   runtimeFingerprint: string
   errorSignature: string
+  message: string
   nonRetryable: boolean
+}
+
+const RUNTIME_UNAVAILABLE_PREFIX = '引擎运行时不可用'
+const MAX_RUNTIME_UNAVAILABLE_CHARS = 500
+
+/** 格式化引擎运行时不可用文案；保留「引擎运行时不可用」前缀并截断脱敏后的详细原因。 */
+export function formatRuntimeUnavailableMessage(detail?: string | null): string {
+  if (typeof detail !== 'string') return RUNTIME_UNAVAILABLE_PREFIX
+  const normalized = detail.replace(/\s+/g, ' ').trim()
+  if (normalized.length === 0) return RUNTIME_UNAVAILABLE_PREFIX
+  const full = `${RUNTIME_UNAVAILABLE_PREFIX}：${normalized}`
+  if (full.length <= MAX_RUNTIME_UNAVAILABLE_CHARS) return full
+  return `${full.slice(0, MAX_RUNTIME_UNAVAILABLE_CHARS - 1)}…`
+}
+
+export function runtimeUnavailableError(getReason?: () => string | null): ChatOpError {
+  return new ChatOpError('SERVICE_UNAVAILABLE', formatRuntimeUnavailableMessage(getReason?.()))
 }
 
 /** 计算与引擎启动相关的 runtime 特征指纹，用于判断被动重连推送是否重复同一配置。 */
@@ -165,6 +183,7 @@ export function evaluateAdapterStartFailure(
     next: {
       runtimeFingerprint: runtimeStartFingerprint(runtime),
       errorSignature,
+      message,
       nonRetryable: isNonRetryableStartError(error),
     },
     kind,

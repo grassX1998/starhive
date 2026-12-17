@@ -30,9 +30,11 @@ import {
   writeChatMeta,
 } from '../log.js'
 import { ADAPTER_INIT_OP_TIMEOUT_MS, resolveHostOpTimeoutMs } from '../wire.js'
-import { delayWithAbort, startErrorKind } from './helpers.js'
+import { delayWithAbort, formatRuntimeUnavailableMessage, startErrorKind } from './helpers.js'
 import { connectHostSocketOnce } from './ipcDispatch.js'
 import { buildOpSnapshot } from './snapshotAndLog.js'
+import { deliverHelloHandshake } from '../managerParts/hostRuntimeDelivery.js'
+import { createChatRuntime } from '../managerParts/replay.js'
 
 const runtimeProvider: AgentRuntimeProvider = {
   async resolve(engine) {
@@ -515,5 +517,236 @@ describe('agent-host 启动超时归类、非阻塞快照/关闭与自愈重启'
     releaseCatalog()
     const result = await snapPromise
     expect(result.replayTo).toBe(0)
+  })
+
+  it('formatRuntimeUnavailableMessage 保留前缀、折叠空白并在 500 字符处安全截断', () => {
+    expect(formatRuntimeUnavailableMessage(null)).toBe('引擎运行时不可用')
+    expect(formatRuntimeUnavailableMessage('   \n\t ')).toBe('引擎运行时不可用')
+    expect(formatRuntimeUnavailableMessage('缺少密钥\n请检查   配置')).toBe('引擎运行时不可用：缺少密钥 请检查 配置')
+    const longDetail = 'x'.repeat(600)
+    const clipped = formatRuntimeUnavailableMessage(longDetail)
+    expect(clipped.startsWith('引擎运行时不可用：')).toBe(true)
+    expect(clipped.length).toBe(500)
+    expect(clipped.endsWith('…')).toBe(true)
+  })
+
+  it('adapter === null 时按优先级透出 adapter.start 失败与 runtime_unavailable 的真实原因', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-unavail-reason-'))
+    dirs.push(root)
+    const unavailableProvider: AgentRuntimeProvider = {
+      async resolve() {
+        return { unavailable: { reason: 'missing-secret', message: '缺少模型服务密钥' } }
+      },
+    }
+    const launcher = new CustomLauncher(() => {
+      const queue = new AsyncQueue<AdapterEvent>()
+      return {
+        engine: 'claude',
+        async start() {},
+        async send() {},
+        async interrupt() {},
+        async setMode() {},
+        async answer() {},
+        async close() {
+          queue.close()
+        },
+        events: () => queue.iterator(),
+      }
+    })
+    launchers.push(launcher)
+    const manager1 = createChatManager({
+      root,
+      home: root,
+      runtimeProvider: unavailableProvider,
+      launcher,
+      sink: { sendEvent: () => true, onChatsChanged: () => undefined },
+      logger: silentLogger,
+    })
+    try {
+      const created = (await manager1.dispatch('chat.create', {
+        engine: 'claude',
+        cwd: root,
+        mode: 'default',
+      })) as { chatId: string }
+      await expect(
+        manager1.dispatch('chat.send', { chatId: created.chatId, text: 'hi' }),
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: '引擎运行时不可用：缺少模型服务密钥',
+      })
+    } finally {
+      await manager1.stop()
+    }
+
+    const startFailLauncher = new CustomLauncher(() => {
+      const queue = new AsyncQueue<AdapterEvent>()
+      return {
+        engine: 'claude',
+        async start() {
+          throw new Error('dsh engine exited (code 1): invalid patch')
+        },
+        async send() {},
+        async interrupt() {},
+        async setMode() {},
+        async answer() {},
+        async close() {
+          queue.close()
+        },
+        events: () => queue.iterator(),
+      }
+    })
+    launchers.push(startFailLauncher)
+    const manager2 = createChatManager({
+      root,
+      home: root,
+      runtimeProvider,
+      launcher: startFailLauncher,
+      sink: { sendEvent: () => true, onChatsChanged: () => undefined },
+      logger: silentLogger,
+    })
+    try {
+      const created = (await manager2.dispatch('chat.create', {
+        engine: 'claude',
+        cwd: root,
+        mode: 'default',
+      })) as { chatId: string }
+      await expect(
+        manager2.dispatch('chat.send', { chatId: created.chatId, text: 'hi' }),
+      ).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: '引擎运行时不可用：引擎启动失败：dsh engine exited (code 1): invalid patch',
+      })
+    } finally {
+      await manager2.stop()
+    }
+  })
+
+  it('hello 握手等待异步 sendHostRuntime 落定后再放行发送，且断连时不误 resolve waiters', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'starhive-hello-race-'))
+    dirs.push(root)
+    let resolveCalls = 0
+    const delayedProvider: AgentRuntimeProvider = {
+      async resolve(engine) {
+        resolveCalls += 1
+        if (resolveCalls === 1) {
+          return { unavailable: { reason: 'not-installed', message: '首次探活中' } }
+        }
+        await new Promise(resolve => setTimeout(resolve, 60))
+        return {
+          engine,
+          version: 'test-1',
+          binPath: '/bin/true',
+          configDir: '/tmp',
+          configRev: 1,
+          env: {},
+        }
+      },
+    }
+    const sentTexts: string[] = []
+    const launcher = new CustomLauncher(() => {
+      const queue = new AsyncQueue<AdapterEvent>()
+      return {
+        engine: 'claude',
+        async start() {},
+        async send(payload: SendPayload) {
+          sentTexts.push(payload.text)
+        },
+        async interrupt() {},
+        async setMode() {},
+        async answer() {},
+        async close() {
+          queue.close()
+        },
+        events: () => queue.iterator(),
+      }
+    })
+    launchers.push(launcher)
+    const manager = createChatManager({
+      root,
+      home: root,
+      runtimeProvider: delayedProvider,
+      launcher,
+      sink: { sendEvent: () => true, onChatsChanged: () => undefined },
+      logger: silentLogger,
+    })
+    try {
+      const created = (await manager.dispatch('chat.create', {
+        engine: 'claude',
+        cwd: root,
+        mode: 'default',
+      })) as { chatId: string }
+      await expect(
+        manager.dispatch('chat.send', { chatId: created.chatId, text: 'hello-race-ok' }),
+      ).resolves.toBeDefined()
+      expect(sentTexts).toEqual(['hello-race-ok'])
+    } finally {
+      await manager.stop()
+    }
+
+    // 验证 sendHostRuntime 挂起期间若 socket 提前断开，deliverHelloHandshake 不会误调用 resolveWaiters
+    await writeChatMeta(root, {
+      chatId: 'race00000001',
+      engine: 'claude',
+      cwd: root,
+      mode: 'default',
+      createdAt: '2026-12-03T00:00:00.000Z',
+      updatedAt: '2026-12-03T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    let resolveStarted!: () => void
+    const resolveStartedPromise = new Promise<void>(resolve => {
+      resolveStarted = resolve
+    })
+    let releaseRuntime!: () => void
+    const runtime = createChatRuntime('race00000001')
+    const fakeSocket = {} as import('node:net').Socket
+    runtime.socket = fakeSocket
+    runtime.connected = true
+    let resolvedCount = 0
+    const handshakePromise = deliverHelloHandshake(
+      {
+        options: {
+          root,
+          home: root,
+          runtimeProvider: {
+            async resolve(engine) {
+              resolveStarted()
+              await new Promise<void>(resolve => {
+                releaseRuntime = resolve
+              })
+              return {
+                engine,
+                version: 'test-1',
+                binPath: '/bin/true',
+                configDir: '/tmp',
+                configRev: 1,
+                env: {},
+              }
+            },
+          },
+          launcher,
+          sink: { sendEvent: () => true, onChatsChanged: () => undefined },
+        },
+        logger: silentLogger,
+        now: () => new Date(),
+        sendHostMessage: () => true,
+        emit: () => undefined,
+      },
+      runtime,
+      fakeSocket,
+      () => {
+        resolvedCount += 1
+      },
+    )
+    await resolveStartedPromise
+    // 模拟 socket 断开
+    runtime.socket = null
+    runtime.connected = false
+    releaseRuntime()
+    await handshakePromise
+    expect(resolvedCount).toBe(0)
   })
 })

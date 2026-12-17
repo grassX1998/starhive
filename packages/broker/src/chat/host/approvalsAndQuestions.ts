@@ -39,7 +39,7 @@ import {
   reproposeAfterBaseChange,
   type HostProposalHelperContext,
 } from './editProposal.js'
-import { nowIso } from './helpers.js'
+import { formatRuntimeUnavailableMessage, nowIso } from './helpers.js'
 import { HostQuestionStore } from './questions.js'
 import { evaluateSafeReadAutoApprove, evaluateShellPreCheck } from './shellPreCheck.js'
 import {
@@ -55,6 +55,7 @@ export interface HostInteractionContext {
   getMeta: () => ChatMeta | null
   getState: () => ReconstructedChat | null
   getAdapter: () => EngineAdapter | null
+  getUnavailableReason?: () => string | null
   persistMetaInBarrier: () => Promise<void>
   record: (event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)) => Promise<void>
   putBlobToChat: (
@@ -504,7 +505,9 @@ export class HostInteractionController {
     extra?: { editedText?: string; message?: string },
   ): Promise<void> {
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new Error('引擎运行时不可用')
+    if (adapter === null) {
+      throw new Error(formatRuntimeUnavailableMessage(this.ctx.getUnavailableReason?.()))
+    }
     await adapter.answer(nativeRef, decision, extra)
   }
 

@@ -50,6 +50,13 @@ export {
  * 本文件保留对外统一入口与向后兼容导出。
  */
 
+/**
+ * Agent 配置渲染产物格式版本。
+ * 凡任意引擎渲染产物结构发生变更（如 v2 DSH overlay patch 数组格式），须递增此常量，
+ * 使节点升级后对同 `rev` 自动失效旧 `.fingerprint` 并触发重渲染。
+ */
+export const AGENT_CONFIG_RENDER_SCHEMA_VERSION = 2
+
 export function buildEngineEnv(
   config: EffectiveAgentConfig,
   engine: ChatEngine,
