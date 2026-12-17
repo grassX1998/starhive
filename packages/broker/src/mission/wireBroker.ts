@@ -18,11 +18,12 @@ import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
 import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
+import { isActiveTriggerStatus, triggerInvolvesChatId } from '../hostAgent/triggerStore.js'
 import type { Logger } from '../log.js'
 import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import type { TaskMonitor } from '../scm/taskMonitor.js'
-import { MissionAutoRecycler } from './missionAutoRecycle.js'
+import { MissionAutoRecycler, type MissionAutoArchivedInfo } from './missionAutoRecycle.js'
 import { MissionRunner } from './missionRunner.js'
 import { MissionService } from './missionService.js'
 import { routeMissionNotification } from './ownerPlanNotify.js'
@@ -54,32 +55,110 @@ function resolveEngine(raw?: string): EngineName {
   return DEFAULT_ENGINE
 }
 
+function formatMissionAutoArchiveRecord(info: MissionAutoArchivedInfo): {
+  digestLine: string
+  eventSummary: string
+} {
+  const prTags = info.mergedPrs.map(pr =>
+    pr.prNumber !== undefined ? `PR#${pr.prNumber}` : pr.stageId,
+  )
+  const prSummary =
+    prTags.length > 0 ? `（已合并 ${prTags.join(', ')}）` : `（共 ${info.stageCount} 阶段）`
+  const planSuffix =
+    info.ownerPlanArchived === true && info.ownerPlanChatId !== undefined
+      ? `，并联动归档监护方案 ${info.ownerPlanChatId}`
+      : ''
+  const label = `Mission「${info.title}」(${info.chatId})`
+  return {
+    digestLine: `全阶段完成，自动安全归档${label}${prSummary}${planSuffix}`,
+    eventSummary: `${label} 全部阶段已完成${prSummary}，宽限期满已由 0-Token 规则自动安全归档${planSuffix}`,
+  }
+}
+
 /** 装配 Broker 确定性 MissionRunner（严守 Origin Gate，0-Token 驱动多阶段任务与自动安全回收）。 */
 export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput): MissionRunner {
+  const resolveOwnerHost = (ownerBotId?: string): HostAgentManager | null => {
+    const botMgr = input.getBotManager()
+    if (ownerBotId !== undefined && botMgr !== null) {
+      try {
+        return botMgr.getOrCreateRuntime(ownerBotId)
+      } catch {
+        return input.getHostAgent()
+      }
+    }
+    return input.getHostAgent()
+  }
+
+  const archiveTaskViaBroker = async (
+    chatId: string,
+  ): Promise<{ ok: boolean; reason?: string; projectPath?: string }> => {
+    const host = input.getHostAgent()
+    if (host !== null) {
+      return host.getTaskBridge().archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
+    }
+    const chat = input.getChat()
+    if (chat === null) return { ok: false, reason: 'ChatManager 未初始化' }
+    const res = (await chat.dispatch('task.archive', {
+      chatId,
+      force: false,
+      clientProto: 3,
+    })) as TaskArchiveResponse | undefined
+    if (res !== undefined && res.archived === false) {
+      return { ok: false, reason: res.blocked?.reason ?? 'archive_blocked' }
+    }
+    return { ok: true }
+  }
+
   const autoRecycler = new MissionAutoRecycler(
     {
       brokerRoot: input.brokerRoot,
-      archiveMissionTask: async chatId => {
+      archiveMissionTask: archiveTaskViaBroker,
+      archiveOwnerPlanTask: archiveTaskViaBroker,
+      isTaskActivelyRunning: async chatId => {
         const host = input.getHostAgent()
-        if (host !== null) {
-          return host.getTaskBridge().archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')
-        }
-        const chat = input.getChat()
-        if (chat === null) return { ok: false, reason: 'ChatManager 未初始化' }
-        const res = (await chat.dispatch('task.archive', {
-          chatId,
-          force: false,
-          clientProto: 3,
-        })) as TaskArchiveResponse | undefined
-        if (res !== undefined && res.archived === false) {
-          return { ok: false, reason: res.blocked?.reason ?? 'archive_blocked' }
-        }
-        return { ok: true }
+        if (host !== null) return host.getTaskBridge().isTaskActivelyRunning(chatId)
+        return false
       },
-      onAutoArchived: info => {
-        input.getChat()?.invalidateChatSummary?.(info.chatId)
+      hasActiveTriggers: chatId => {
+        const host = input.getHostAgent()
+        if (
+          host?.triggers.store
+            .listAll()
+            .some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, chatId)) === true
+        ) {
+          return true
+        }
+        return false
+      },
+      onAutoArchived: async info => {
+        const chat = input.getChat()
+        chat?.invalidateChatSummary?.(info.chatId)
+        if (info.ownerPlanArchived === true && info.ownerPlanChatId !== undefined) {
+          chat?.invalidateChatSummary?.(info.ownerPlanChatId)
+        }
+        const host = resolveOwnerHost(info.ownerBotId)
+        if (host !== null) {
+          const { digestLine, eventSummary } = formatMissionAutoArchiveRecord(info)
+          await host
+            .recordAutoArchivedTask({
+              chatId: info.chatId,
+              taskTitle: info.title,
+              projectPath: info.projectPath,
+              at: info.at,
+              digestLine,
+              eventSummary,
+              ...(info.ownerPlanArchived === true && info.ownerPlanChatId !== undefined
+                ? { alsoResolveChatIds: [info.ownerPlanChatId] }
+                : {}),
+            })
+            .catch(err => {
+              input.logger.warn(
+                `mission auto-recycle recordAutoArchivedTask failed for ${info.chatId}: ${err instanceof Error ? err.message : String(err)}`,
+              )
+            })
+        }
         input.logger.info(
-          `mission auto-recycled (${info.chatId}, stages=${info.stageCount}): ${info.title}`,
+          `mission auto-recycled (${info.chatId}, stages=${info.stageCount}, ownerPlanArchived=${String(info.ownerPlanArchived ?? false)}): ${info.title}`,
         )
       },
       logger: input.logger,
@@ -265,17 +344,6 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       await chat.dispatch('chat.interrupt', { chatId, clientProto: 3 }).catch(() => undefined)
     },
     notifyMissionEvent: ev => {
-      const resolveHost = (ownerBotId?: string): HostAgentManager | null => {
-        const botMgr = input.getBotManager()
-        if (ownerBotId !== undefined && botMgr !== null) {
-          try {
-            return botMgr.getOrCreateRuntime(ownerBotId)
-          } catch {
-            return input.getHostAgent()
-          }
-        }
-        return input.getHostAgent()
-      }
       void routeMissionNotification(ev, {
         brokerRoot: input.brokerRoot,
         deliverToOwnerPlan: async (planChatId, text) => {
@@ -291,7 +359,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
           return true
         },
         deliverToHostAgent: payload => {
-          resolveHost(payload.ownerBotId)?.publishControlEvent({
+          resolveOwnerHost(payload.ownerBotId)?.publishControlEvent({
             scope: DEVICE_HOST_SCOPE,
             source: 'trigger.fired',
             summary: payload.summary,

@@ -1,4 +1,5 @@
 import type {
+  BrokerEvtBody,
   MissionLedger,
   MissionProgress,
   TaskApplyCopyResponse,
@@ -86,6 +87,7 @@ export interface MissionRunnerDeps {
     scanPendingOnStart: () => Promise<number>
     onMissionUpdated: (chatId: string, ledger: MissionLedger) => void
     onTaskArchived: (chatId: string) => Promise<void>
+    onChatEvent?: (body: BrokerEvtBody<'chat.event'>) => void
     stop: () => void
   }
   /** 可选：探测项目 VCS 类型、默认任务模式、autoApplyCopy 与副本资格（用于非 Git 自适应派发与校验）。 */

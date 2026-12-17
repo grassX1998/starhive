@@ -524,4 +524,42 @@ describe('PR 3 · Plan Task 监护闭环、通知去重与动态改图', () => {
     expect(resumed.ok).toBe(true)
     expect(resumed.phase).toBe('running')
   })
+
+  it('skips waking ownerPlanChatId on fully-completed auto-recyclable mission (0-Token) while still notifying HostAgent', async () => {
+    const planChatId = 'plan00000109'
+    await writeChatMeta(root, makeMeta(planChatId))
+    const created = await service.createMission({
+      goal: '全阶段合入免唤醒 Plan',
+      ownerPlanChatId: planChatId,
+      ownerBotId: 'bot-main',
+      stages: [makeStage('s1'), makeStage('s2', { dependsOn: ['s1'] })],
+      autoStart: false,
+    })
+    await runner.startMission(created.chatId)
+
+    const s1ChatId = (await readMissionLedger(root, created.chatId))!.stages![0]!.chatId!
+    await runner.onTaskSignal({ chatId: s1ChatId, event: 'pr_merged' })
+    const s2ChatId = (await readMissionLedger(root, created.chatId))!.stages![1]!.chatId!
+    await runner.onTaskSignal({ chatId: s2ChatId, event: 'pr_merged' })
+
+    const completedEv = notifications.find(
+      n => n.missionChatId === created.chatId && n.kind === 'mission_completed',
+    )
+    expect(completedEv).toBeDefined()
+
+    const deliverToOwnerPlan = vi.fn(async () => true)
+    const deliverToHostAgent = vi.fn()
+    const route = await routeMissionNotification(completedEv!, {
+      brokerRoot: root,
+      deliverToOwnerPlan,
+      deliverToHostAgent,
+    })
+    expect(route).toEqual({
+      notifiedOwnerPlan: false,
+      notifiedHostAgent: true,
+      fallbackToHostAgent: false,
+    })
+    expect(deliverToOwnerPlan).not.toHaveBeenCalled()
+    expect(deliverToHostAgent).toHaveBeenCalledTimes(1)
+  })
 })
