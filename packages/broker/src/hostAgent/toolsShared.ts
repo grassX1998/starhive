@@ -218,11 +218,13 @@ export interface HostToolsBackend {
     maxChars?: number
   }): Promise<TaskDiffResponse>
   applyTaskCopy?(input: {
+    deviceId?: string
     chatId: string
     scope: HostAgentScope
     overwriteConflicts?: boolean
     paths?: string[]
     autoArchive?: boolean
+    autoApply?: boolean
     origin?: 'user' | 'event'
   }): Promise<TaskApplyCopyResponse>
   rollbackTaskChanges?(input: {

@@ -584,6 +584,7 @@ export function useTaskArchiveFlow({
           chatId: chat.chatId,
           overwriteConflicts: false,
           autoArchive: true,
+          autoApply: false,
         }),
         ARCHIVE_SUBMIT_TIMEOUT_MS,
         '回写主目录并归档超时',
@@ -593,7 +594,7 @@ export function useTaskArchiveFlow({
         setError(
           res.conflicts.length > 0
             ? `回写存在 ${res.conflicts.length} 个主目录冲突文件（${res.conflicts.slice(0, 3).join(', ')}），请先在任务栏处理冲突。`
-            : '回写主目录未完成',
+            : (res.message ?? '回写主目录未完成'),
         )
         return
       }

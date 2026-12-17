@@ -149,6 +149,29 @@ export async function resolveNonGitSnapshotPaths(
   }
 }
 
+/**
+ * 将未过期的 24h 归档备份原子恢复回活跃会话目录（供 `task.reopen` 续聊复用原基线，避免被定时清理）。
+ */
+export async function restoreArchivedNonGitSnapshot(
+  root: string,
+  chatId: string,
+  nowMs = Date.now(),
+): Promise<boolean> {
+  const loc = await resolveNonGitSnapshotPaths(root, chatId, nowMs)
+  if (loc === null || !loc.fromArchivedBackup) return false
+  const activeDir = chatStateDir(root, chatId)
+  await mkdir(activeDir, { recursive: true })
+  const destManifest = join(activeDir, 'manifest.json')
+  const destBackups = join(activeDir, 'backups')
+  await movePathAtomic(loc.manifestFile, destManifest)
+  if (await pathExists(loc.backupsDir)) {
+    await rm(destBackups, { recursive: true, force: true }).catch(() => {})
+    await movePathAtomic(loc.backupsDir, destBackups)
+  }
+  await rm(archivedBackupDir(root, chatId), { recursive: true, force: true }).catch(() => {})
+  return true
+}
+
 /** 定期清理已超过 24h 保留期的归档快照目录（含遗留临时目录）。 */
 export async function pruneExpiredArchivedBackups(
   root: string,

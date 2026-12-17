@@ -188,6 +188,20 @@ export function createChatOpDispatcher(
   })
 
   async function handleSend(body: unknown): Promise<Record<string, never>> {
+    if (isRecord(body) && typeof body.chatId === 'string') {
+      const meta = await ctx.requireMeta(body.chatId).catch(() => null)
+      if (
+        meta?.kind === 'task' &&
+        meta.workspace?.mode === 'inplace' &&
+        meta.workspace.readonly === true &&
+        (meta.taskIntent === undefined || meta.taskIntent === 'execute')
+      ) {
+        throw new ChatOpError(
+          'CONFLICT',
+          '该原地写入任务已降级为只读状态（写锁已移交或释放），禁止继续发送写指令；如需继续修改请恢复写权限或新建任务',
+        )
+      }
+    }
     const res = await forwardSend(body)
     if (isRecord(body) && typeof body.chatId === 'string') {
       const cid = typeof body.clientMessageId === 'string' ? body.clientMessageId : ''

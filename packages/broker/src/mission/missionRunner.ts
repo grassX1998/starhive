@@ -73,6 +73,13 @@ export class MissionRunner {
       if (ledger.phase === 'running' || ledger.phase === 'waiting_trigger') {
         await this.withMissionLock(missionChatId, async () => {
           await this.reconcileRunningStagesLocked(missionChatId)
+          const latest = await readMissionLedger(this.deps.brokerRoot, missionChatId)
+          if (latest !== null) {
+            const stamp = this.now().toISOString()
+            for (const s of latest.stages ?? []) {
+              if (s.status === 'completed') await downgradeCompletedInplaceStageIfNeeded({ brokerRoot: this.deps.brokerRoot, ledger: latest, stage: s, nowIso: stamp })
+            }
+          }
           await this.dispatchReadyStagesLocked(missionChatId)
         })
       }
@@ -215,6 +222,9 @@ export class MissionRunner {
       )
       for (const id of unbindChatIds) this.taskToStage.delete(id)
       this.reindexMissionStages(missionChatId, updated)
+      for (const s of updated.stages ?? []) {
+        if (s.status === 'completed') await downgradeCompletedInplaceStageIfNeeded({ brokerRoot: this.deps.brokerRoot, ledger: updated, stage: s, nowIso })
+      }
       return await this.dispatchReadyStagesLocked(missionChatId)
     })
   }
@@ -540,7 +550,7 @@ export class MissionRunner {
         const created = await this.deps.createStageTask(
           buildCreateStageTaskInput(missionChatId, ledger, stage, {
             fetchRemote,
-            ...(autoApplyCopy ? { autoApplyCopy: true } : {}),
+            autoApplyCopy,
           }),
         )
         ledger = await this.updateLedger(missionChatId, prev =>

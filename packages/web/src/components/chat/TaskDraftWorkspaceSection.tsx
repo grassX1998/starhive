@@ -2,6 +2,7 @@ import type {
   ProjectDeliveryMode,
   ProjectInspectResponse,
   TaskEmptyRepoStrategy,
+  TaskIntent,
   TaskWorkspaceMode,
 } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
@@ -27,6 +28,7 @@ export interface TaskDraftWorkspaceSectionProps {
   onEmptyRepoStrategyChange: (value: TaskEmptyRepoStrategy) => void
   nonGitMode: TaskWorkspaceMode
   onNonGitModeChange: (value: TaskWorkspaceMode) => void
+  taskIntent?: TaskIntent
   allowSharedInplace: boolean
   onAllowSharedInplaceChange: (value: boolean) => void
   projectDeliveryMode?: ProjectDeliveryMode
@@ -57,6 +59,7 @@ export function TaskDraftWorkspaceSection({
   onEmptyRepoStrategyChange,
   nonGitMode,
   onNonGitModeChange,
+  taskIntent,
   allowSharedInplace,
   onAllowSharedInplaceChange,
   projectDeliveryMode = 'prompt',
@@ -140,7 +143,9 @@ export function TaskDraftWorkspaceSection({
           <Icon name="folder" />
           <div className="grow">
             <div>
-              当前目录不是 Git 仓库：默认在主目录直接执行 Task（带独占写锁与变更快照）。
+              {(taskIntent === 'explore' || taskIntent === 'plan') && nonGitMode === 'inplace'
+                ? '调研/方案任务默认原地只读，无需拷贝副本。'
+                : '当前目录不是 Git 仓库：默认在主目录直接执行 Task（带独占写锁与变更快照）。'}
             </div>
             <div className="task-engine-chips" style={{ marginTop: 8 }}>
               <button

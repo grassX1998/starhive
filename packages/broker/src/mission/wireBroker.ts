@@ -154,7 +154,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         engine,
         workspaceMode: effectiveWorkspaceMode,
         fetchRemote: effectiveFetchRemote,
-        ...(stageInput.autoApplyCopy === true ? { autoApplyCopy: true } : {}),
+        ...(stageInput.autoApplyCopy !== undefined ? { autoApplyCopy: stageInput.autoApplyCopy } : {}),
         ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
         ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
         ...(stageInput.deliveryOverride !== undefined

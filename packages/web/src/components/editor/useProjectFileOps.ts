@@ -314,7 +314,7 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
       const path = joinRemotePath(rootPath, relativePath)
       const id = `diff:NONGIT:${path}`
       try {
-        const filePatch = opts?.patch ? extractFileUnifiedPatch(opts.patch, relativePath) || opts.patch : ''
+        const filePatch = opts?.patch ? extractFileUnifiedPatch(opts.patch, relativePath) : ''
         const status = opts?.status
         const open = docsRef.current.find(item => item.kind === 'file' && item.path === path)
         let modified = open?.kind === 'file' ? open.content : ''

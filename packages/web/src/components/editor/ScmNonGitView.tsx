@@ -12,6 +12,8 @@ export interface ScmNonGitViewProps {
   deviceId?: string
   chatId?: string
   baseRootPath?: string
+  refreshToken?: number
+  onChangeCount?: (count: number) => void
   onOpenDiff?: (path: string, opts?: { patch?: string; status?: string; baseRootPath?: string }) => void
 }
 
@@ -23,6 +25,8 @@ export function ScmNonGitView({
   deviceId,
   chatId,
   baseRootPath,
+  refreshToken,
+  onChangeCount,
   onOpenDiff,
 }: ScmNonGitViewProps): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -40,16 +44,17 @@ export function ScmNonGitView({
     try {
       const res = await connection.taskNonGitDiff(deviceId, chatId)
       setDiff(res)
+      onChangeCount?.(res.files.length)
     } catch {
       // 静默降级，仍展示基础初始化入口
     } finally {
       setDiffLoading(false)
     }
-  }, [chatId, connection, deviceId])
+  }, [chatId, connection, deviceId, onChangeCount])
 
   useEffect(() => {
     void loadDiff()
-  }, [loadDiff])
+  }, [loadDiff, refreshToken])
 
   const handleInit = async (): Promise<void> => {
     setBusy(true)

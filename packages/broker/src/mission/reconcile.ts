@@ -144,6 +144,22 @@ export function decideStageAfterReconcile(args: {
     return { stage: done, unbindChatId: stage.chatId }
   }
 
+  // 2b) 非 Git copy 阶段尚未回写且副本会话仍存活（未归档/非失败）-> 保留原 chatId 与副本成果，绝不重置解绑丢弃副本
+  if (isCopyStage && !copySatisfied && detail !== null && !isArchived && stage.status !== 'failed') {
+    const reason =
+      stage.errorReason ??
+      `阶段「${stage.title}」的副本改动尚未回写主目录，请先确认回写后再继续推进`
+    const keptCopy: MissionStage = {
+      ...stage,
+      status: 'paused',
+      errorReason: reason.slice(0, 1000),
+      ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
+      ...(extracted.summary !== undefined ? { summary: extracted.summary } : {}),
+      updatedAt: nowIso,
+    }
+    return { stage: keptCopy, blockingPauseReason: reason }
+  }
+
   // 3) 存在活跃未合并 PR（prState === 'open'）-> 绝不盲目重派重复 PR
   if (prState === 'open') {
     const stillBlocked = alert.downgradedToDraft || alert.paused || prDraft

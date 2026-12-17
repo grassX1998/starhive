@@ -356,6 +356,11 @@ export function createScmStore(root: string, now: () => Date = () => new Date())
         ...(config.defaultTaskMode !== undefined
           ? { defaultTaskMode: config.defaultTaskMode }
           : {}),
+        ...(config.symlinkIgnoredDeps !== undefined
+          ? { symlinkIgnoredDeps: config.symlinkIgnoredDeps }
+          : {}),
+        ...(config.autoApplyCopy !== undefined ? { autoApplyCopy: config.autoApplyCopy } : {}),
+        ...(config.eventAutonomy !== undefined ? { eventAutonomy: config.eventAutonomy } : {}),
         ciMonitorEnabled,
         ciMonitorExplicit,
         ...(config.deliveryDefaults !== undefined

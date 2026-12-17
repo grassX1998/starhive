@@ -290,21 +290,19 @@ async function executePromoteTaskAction(
 async function executeApplyCopyAction(
   backend: HostToolsBackend,
   action: Extract<TaskTriggerAction, { kind: 'apply_copy' }>,
-  meta?: TaskTriggerDirectActionMeta,
 ): Promise<TaskTriggerDirectActionResult> {
   if (backend.applyTaskCopy === undefined) {
     throw new Error('当前 Host 后端未启用 applyTaskCopy 能力')
   }
-  const { chatId } = action.target
+  const { chatId, deviceId } = action.target
   const res = await backend.applyTaskCopy({
+    ...(deviceId !== undefined ? { deviceId } : {}),
     chatId,
     scope: DEVICE_HOST_SCOPE,
-    ...(action.overwriteConflicts !== undefined
-      ? { overwriteConflicts: action.overwriteConflicts }
-      : {}),
+    autoApply: true,
     ...(action.paths !== undefined && action.paths.length > 0 ? { paths: action.paths } : {}),
     ...(action.autoArchive !== undefined ? { autoArchive: action.autoArchive } : {}),
-    origin: meta?.createdOrigin ?? 'event',
+    origin: 'event',
   })
   if (!res.applied) {
     const reason =
@@ -330,7 +328,7 @@ export async function executeDirectTriggerAction(
     return executePromoteTaskAction(backend, action, meta)
   }
   if (action.kind === 'apply_copy') {
-    return executeApplyCopyAction(backend, action, meta)
+    return executeApplyCopyAction(backend, action)
   }
   if (action.kind === 'send_to_task') {
     await backend.sendToTask({

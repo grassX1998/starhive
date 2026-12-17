@@ -80,7 +80,7 @@ export function createTaskWorkspaceOpHandlers(
             remotes: [],
           }
 
-    const [activeInplaceTasks, scmBound, copyEval] = await Promise.all([
+    const [activeInplaceTasks, scmBound, copyEval, projectDefaults] = await Promise.all([
       exists ? listActiveInplaceHolders(root, projectPath) : Promise.resolve([]),
       gitInspect.hasRemotes && ctx.isProjectScmBound !== undefined
         ? ctx.isProjectScmBound(projectPath).catch(() => false)
@@ -92,6 +92,9 @@ export function createTaskWorkspaceOpHandlers(
             fileCount: 0,
             totalBytes: 0,
           }))
+        : Promise.resolve(null),
+      exists && gitInspect.vcsKind === 'non-git' && ctx.getProjectTaskDefaults !== undefined
+        ? ctx.getProjectTaskDefaults(projectPath).catch(() => null)
         : Promise.resolve(null),
     ])
 
@@ -105,7 +108,10 @@ export function createTaskWorkspaceOpHandlers(
       defaultTaskMode = 'inplace'
     } else {
       supportedTaskModes = copyEval?.eligible === true ? ['inplace', 'copy'] : ['inplace']
-      defaultTaskMode = 'inplace'
+      defaultTaskMode =
+        projectDefaults?.defaultTaskMode === 'copy' && copyEval?.eligible === true
+          ? 'copy'
+          : 'inplace'
     }
 
     return {
@@ -264,9 +270,20 @@ export function createTaskWorkspaceOpHandlers(
       throw new ChatOpError('BAD_REQUEST', '仅非 Git 原地模式 Task 支持快照回滚')
     }
     const projectPath = meta.projectPath ?? meta.cwd
-    return ctx.withCwdLock(projectPath, () =>
-      rollbackNonGitInplaceChanges(root, meta.chatId, projectPath, parsed.data.paths),
-    )
+    return ctx.withCwdLock(projectPath, async () => {
+      const holders = await listActiveInplaceHolders(root, projectPath)
+      const conflicting = holders.filter(h => h.chatId !== meta.chatId && h.readonly !== true)
+      if (conflicting.length > 0) {
+        const holderHint = conflicting
+          .map(h => (h.title ? `${h.title} (${h.chatId})` : h.chatId))
+          .join('、')
+        throw new ChatOpError(
+          'CONFLICT',
+          `INPLACE_LOCKED：项目目录正被其他写入任务占用（${holderHint}），无法回滚快照`,
+        )
+      }
+      return rollbackNonGitInplaceChanges(root, meta.chatId, projectPath, parsed.data.paths)
+    })
   }
 
   async function handleTaskApplyCopy(body: unknown): Promise<TaskApplyCopyResponse> {
@@ -282,9 +299,11 @@ export function createTaskWorkspaceOpHandlers(
     const copyPath = meta.workspace.rootPath
     const isExternalTrigger = meta.triggerOrigin === 'external'
     const isGuardedAutoApply =
-      isExternalTrigger ||
       parsed.data.autoApply === true ||
-      (meta.workspace.autoApplyCopy === true && parsed.data.autoApply !== false)
+      (isExternalTrigger && parsed.data.autoApply !== false) ||
+      (meta.workspace.autoApplyCopy === true &&
+        parsed.data.autoApply !== false &&
+        parsed.data.overwriteConflicts !== true)
 
     const res = await ctx.withCwdLock(projectPath, async (): Promise<TaskApplyCopyResponse> => {
       if (isGuardedAutoApply) {
@@ -340,24 +359,37 @@ export function createTaskWorkspaceOpHandlers(
     })
     if (!res.applied) return res
 
+    const isPartialRequest = parsed.data.paths !== undefined && parsed.data.paths.length > 0
+    let allChangesApplied = res.conflicts.length === 0
+    if (allChangesApplied && isPartialRequest) {
+      const remaining = await computeCopyWorkspaceDiff(root, meta.chatId, copyPath, {
+        maxFiles: 1,
+      }).catch(() => null)
+      allChangesApplied = remaining !== null && remaining.files.length === 0 && remaining.truncated !== true
+    }
+
     const stamp = now().toISOString()
     await withChatMetaLock(root, meta.chatId, async () => {
       const current = (await readChatMeta(root, meta.chatId)) ?? meta
       if (current.workspace !== undefined) {
         await patchChatMeta(root, meta.chatId, {
-          workspace: { ...current.workspace, appliedCopyAt: stamp },
+          ...(allChangesApplied
+            ? { workspace: { ...current.workspace, appliedCopyAt: stamp } }
+            : {}),
           updatedAt: stamp,
         })
       }
     })
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
-    ctx.onTaskCopyApplied?.(meta.chatId)
-    if (parsed.data.autoArchive !== true) {
-      ctx.onTaskRecyclePolicyChanged?.(meta.chatId, meta.recyclePolicy ?? 'on_merged')
+    if (allChangesApplied) {
+      ctx.onTaskCopyApplied?.(meta.chatId)
+      if (parsed.data.autoArchive !== true) {
+        ctx.onTaskRecyclePolicyChanged?.(meta.chatId, meta.recyclePolicy ?? 'on_merged')
+      }
     }
 
-    if (parsed.data.autoArchive === true) {
+    if (parsed.data.autoArchive === true && allChangesApplied) {
       const archivedRes = await archiveTask({
         chatId: meta.chatId,
         force: false,

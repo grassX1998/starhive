@@ -267,9 +267,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       if (props.connection === null) return
       try {
         const res = await props.connection.taskApplyCopy(targetDeviceId ?? props.deviceId, {
-          chatId,
-          overwriteConflicts: false,
-          autoArchive: true,
+          chatId, overwriteConflicts: false, autoArchive: true, autoApply: false,
         })
         if (!res.applied) {
           props.onToast(

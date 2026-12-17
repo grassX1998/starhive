@@ -174,6 +174,7 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
           ...(autoApplyCopy ? { autoApplyCopy: true } : {}),
           ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
           ...(eventAutonomy === 'off' ? { eventAutonomy: 'off' as const } : {}),
+          ...(highRiskPaths.length > 0 ? { deliveryDefaults: { highRiskPaths } } : {}),
         }
       : {
           remoteName: remoteName.trim() || 'origin',

@@ -355,7 +355,7 @@ export class HostTaskBridge {
     const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.(), this.deps.brokerRoot)
     return dedupeTaskDetailDelivery({
       chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
-      projectPath: taskProjectOf(meta), worktree: meta.worktree,
+      projectPath: taskProjectOf(meta), worktree: meta.worktree, ...(meta.workspace !== undefined ? { workspace: meta.workspace } : {}),
       ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
       ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
       ...(state !== null ? { lastSeq: state.lastSeq } : {}),

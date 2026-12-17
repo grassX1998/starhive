@@ -142,12 +142,20 @@ describe('broker scm.v1 模块', () => {
       defaultBranch: 'main',
       worktreeInclude: ['.env.local'],
       setupCommand: 'pnpm install',
+      defaultTaskMode: 'copy',
+      symlinkIgnoredDeps: true,
+      autoApplyCopy: true,
+      eventAutonomy: 'off',
       ciMonitorEnabled: true,
     })
     expect(await store.getProjectConfig('/tmp/my-repo')).toMatchObject({
       remoteName: 'origin',
       accountId: created.accountId,
       setupCommand: 'pnpm install',
+      defaultTaskMode: 'copy',
+      symlinkIgnoredDeps: true,
+      autoApplyCopy: true,
+      eventAutonomy: 'off',
     })
 
     await store.deleteAccount(created.accountId)
