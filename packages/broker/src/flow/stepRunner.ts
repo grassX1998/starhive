@@ -15,10 +15,12 @@ import {
 import {
   buildFindingOutputProtocol, extractFindingsWithStatus, hasFindingOutputProtocol, type ParsedScoutFinding,
 } from './findingProtocol.js'
-import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import { enforceFlowStepGuard } from './actionGuard.js'
 import { computeFlowFingerprint, type FlowFindingParseFailure } from './attentionGate.js'
+import { interpolateFlowTemplate } from './template.js'
 import type { FlowTrustContext } from './trustGuard.js'
+
+export { interpolateFlowTemplate }
 
 export interface FlowDispatchTaskInput {
   botId: string
@@ -92,44 +94,6 @@ export interface FlowStepRunnerDeps {
     stepResults: readonly FlowStepResult[]
   }) => Promise<FlowSynthesizeResult>
   now: () => number
-}
-
-export function interpolateFlowTemplate(
-  template: string,
-  prevById: ReadonlyMap<string, FlowStepResult>,
-  triggerContext?: FlowTrustContext,
-): string {
-  let out = template.replace(/\{\{\s*prev\.([a-zA-Z0-9_-]+)\.summary\s*\}\}/g, (_m, stepId: string) => {
-    const found = prevById.get(stepId)
-    if (found === undefined) return `(missing step ${stepId})`
-    return fenceUntrustedContent(found.summary, {
-      source: 'flow_output',
-      label: stepId,
-      maxChars: 4000,
-    })
-  })
-  const payload = triggerContext?.triggerPayload
-  if (payload !== undefined) {
-    let embeddedFenced = false
-    out = out.replace(
-      /\{\{\s*trigger\.(fencedText|issue|issueNumber|ownerRepo|issueUrl|eventKind)\s*\}\}/g,
-      (_m, key: string) => {
-        if (key === 'fencedText' || key === 'issue') {
-          embeddedFenced = true
-          return payload.fencedText
-        }
-        if (key === 'issueNumber') return `#${String(payload.issueNumber)}`
-        if (key === 'ownerRepo') return payload.ownerRepo
-        if (key === 'issueUrl') return payload.issueUrl ?? ''
-        if (key === 'eventKind') return payload.eventKind ?? ''
-        return ''
-      },
-    )
-    if (!embeddedFenced && payload.fencedText.length > 0) {
-      out = `${out}\n\n${payload.fencedText}`
-    }
-  }
-  return out
 }
 
 export function defaultSynthesizeFlow(

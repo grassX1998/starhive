@@ -21,6 +21,10 @@ function formatTrigger(trigger: ScenarioFlowUpsertInput['trigger']): string {
     const src = 'owner' in trigger.source ? `${trigger.source.owner}/${trigger.source.repo}` : trigger.source.projectPath
     return `GitHub Issue ${src} (${trigger.events.join('/')})`
   }
+  if (trigger.kind === 'github_workflow_run') {
+    const src = 'owner' in trigger.source ? `${trigger.source.owner}/${trigger.source.repo}` : trigger.source.projectPath
+    return `GitHub CI ${src} (${trigger.branches.join(', ')})`
+  }
   return `指标 ${trigger.metric} ${trigger.op} ${trigger.value}% (${trigger.durationSec}s)`
 }
 
