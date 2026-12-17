@@ -467,6 +467,7 @@ export class TelemetryClusterAggregator {
         createTask: localTarget.createTask,
         confirmations: localTarget.confirmations,
         sourceLabel: '跨节点遥测汇聚',
+        deferConfirmation: true,
         trustTier: item.trustTier,
         ...(item.taintSources !== undefined && item.taintSources.length > 0
           ? { taintSources: item.taintSources }
