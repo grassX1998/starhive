@@ -100,6 +100,85 @@ export function deriveTaskDeliveryMode(input: {
   return 'none'
 }
 
+/** 工作区载体能力位（统一驱动 Broker 路由、工具门禁与 UI 展示）。 */
+export interface WorkspaceCapabilities {
+  /** 是否与主目录物理隔离（`worktree` / `copy`）。 */
+  isolated: boolean
+  /** 是否受 Git 版本控制（`worktree` 或 Git 仓库下的 `inplace`）。 */
+  vcsTracked: boolean
+  /** 是否支持变更 Diff 审计。 */
+  supportsDiff: boolean
+  /** 是否支持非 Git 原地快照回滚。 */
+  supportsRollback: boolean
+  /** 是否需要原地独占写锁保护。 */
+  requiresWriteLease: boolean
+  /** 是否支持 Git PR / 本地分支合并交付。 */
+  supportsGitDelivery: boolean
+  /** 是否支持副本改动回写主目录（仅可写 `copy`）。 */
+  supportsApplyCopy: boolean
+  /** 是否支持动态工作区晋升。 */
+  supportsPromote: boolean
+}
+
+/** 按工作区载体模式与可选元数据推导统一能力位。 */
+export function deriveWorkspaceCapabilities(
+  mode: TaskWorkspaceMode,
+  options: {
+    vcsKind?: ProjectVcsKind
+    readonly?: boolean
+    detachedWorktree?: boolean
+  } = {},
+): WorkspaceCapabilities {
+  const isGit = options.vcsKind === 'git-remote' || options.vcsKind === 'git-local'
+  const isReadonly = options.readonly === true
+  switch (mode) {
+    case 'worktree':
+      return {
+        isolated: true,
+        vcsTracked: true,
+        supportsDiff: true,
+        supportsRollback: false,
+        requiresWriteLease: false,
+        supportsGitDelivery: !isReadonly && options.detachedWorktree !== true,
+        supportsApplyCopy: false,
+        supportsPromote: options.detachedWorktree === true,
+      }
+    case 'copy':
+      return {
+        isolated: true,
+        vcsTracked: false,
+        supportsDiff: true,
+        supportsRollback: false,
+        requiresWriteLease: false,
+        supportsGitDelivery: false,
+        supportsApplyCopy: !isReadonly,
+        supportsPromote: false,
+      }
+    case 'inplace':
+      return {
+        isolated: false,
+        vcsTracked: isGit,
+        supportsDiff: true,
+        supportsRollback: !isGit && !isReadonly,
+        requiresWriteLease: true,
+        supportsGitDelivery: false,
+        supportsApplyCopy: false,
+        supportsPromote: true,
+      }
+    case 'none':
+      return {
+        isolated: false,
+        vcsTracked: false,
+        supportsDiff: false,
+        supportsRollback: false,
+        requiresWriteLease: false,
+        supportsGitDelivery: false,
+        supportsApplyCopy: false,
+        supportsPromote: false,
+      }
+  }
+}
+
 /**
  * `inplace` Git 任务创建时的主目录分支健康快照（仅轻量本地探测，不做网络 fetch）。
  * 用于识别主目录偏离默认分支、detached HEAD 或落后默认分支，支撑提示词/UI/状态板告警。

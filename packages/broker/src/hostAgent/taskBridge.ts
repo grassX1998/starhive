@@ -345,7 +345,7 @@ export class HostTaskBridge {
     const bgCounts = state !== null && hostAlive && meta.closedAt === undefined
       ? countRunningTasks(state.runningTools, state.turnState)
       : { runningSubagents: 0, runningBgTasks: 0 }
-    const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.())
+    const changedFiles = await collectTaskChangedFiles(meta, this.deps.getGit?.(), this.deps.brokerRoot)
     return dedupeTaskDetailDelivery({
       chatId: meta.chatId, title: meta.title ?? meta.chatId, engine: meta.engine,
       projectPath: taskProjectOf(meta), worktree: meta.worktree,

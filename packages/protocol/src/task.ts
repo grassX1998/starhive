@@ -384,7 +384,7 @@ export const taskSetRecyclePolicyResponseSchema = z
 
 export type TaskSetRecyclePolicyResponse = z.infer<typeof taskSetRecyclePolicyResponseSchema>
 
-export const TASK_PROMOTE_TARGET_MODES = ['worktree', 'copy'] as const
+export const TASK_PROMOTE_TARGET_MODES = ['worktree', 'copy', 'inplace-write'] as const
 
 export const taskPromoteTargetModeSchema = z.enum(TASK_PROMOTE_TARGET_MODES)
 

@@ -17,6 +17,7 @@ import type {
   EngineRuntime,
 } from '../chat/contracts.js'
 import { readChatMeta } from '../chat/log.js'
+import { computeUnifiedTaskDiff } from '../chat/workspace/driver.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger, type Logger } from '../log.js'
 import { KeyedLock } from '../shared/keyedLock.js'
@@ -289,7 +290,10 @@ export function createCodeReviewService(deps: CodeReviewServiceDeps): CodeReview
         throw new ScmError('NOT_FOUND', `对话不存在：${input.chatId}`)
       }
       const git = deps.getGit()
-      if (git === undefined) {
+      const wsMode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
+      const vcsKind = meta.workspace?.vcsKind ?? (meta.worktree !== undefined ? 'git-remote' : 'non-git')
+      const requiresGit = wsMode === 'worktree' || vcsKind === 'git-remote' || vcsKind === 'git-local'
+      if (requiresGit && git === undefined) {
         throw new ScmError('SERVICE_UNAVAILABLE', 'Git 服务未就绪')
       }
 
@@ -297,41 +301,30 @@ export function createCodeReviewService(deps: CodeReviewServiceDeps): CodeReview
       const baseRef = input.baseRef?.trim() || meta.worktree?.baseBranch
       const branch = meta.worktree?.branch
 
-      const [diffPatchRes, branchDiff, remoteStatus] = await Promise.all([
-        git.diffPatch !== undefined
-          ? git.diffPatch({
-              root: workRoot,
-              ...(baseRef !== undefined ? { baseRef } : {}),
-              maxChars: DEFAULT_DIFF_MAX_CHARS,
-            })
-          : Promise.resolve({ patch: '', truncated: false }),
-        baseRef !== undefined
-          ? git.diffBranch({ root: workRoot, baseRef }).catch(() => null)
-          : Promise.resolve(null),
+      const [unifiedDiff, remoteStatus] = await Promise.all([
+        computeUnifiedTaskDiff({
+          brokerRoot: deps.brokerRoot,
+          meta,
+          git,
+          ...(baseRef !== undefined ? { baseRef } : {}),
+          maxChars: DEFAULT_DIFF_MAX_CHARS,
+        }),
         readTaskRemoteStatus(deps.brokerRoot, input.chatId),
       ])
 
-      const diffPatch = diffPatchRes.patch.trim()
+      const diffPatch = unifiedDiff.patch.trim()
       if (diffPatch.length === 0) {
         throw new ScmError('BAD_REQUEST', '当前工作区相对基线无代码改动，无需执行评审')
       }
 
-      const patchStats = summarizeDiffStatsFromPatch(diffPatch, diffPatchRes.truncated)
-      const diffStats: CodeReviewDiffStats =
-        branchDiff !== null && branchDiff.files.length > 0
-          ? {
-              filesChanged: Math.max(branchDiff.files.length, patchStats.filesChanged),
-              additions: Math.max(
-                branchDiff.files.reduce((sum, f) => sum + f.additions, 0),
-                patchStats.additions,
-              ),
-              deletions: Math.max(
-                branchDiff.files.reduce((sum, f) => sum + f.deletions, 0),
-                patchStats.deletions,
-              ),
-              truncated: diffPatchRes.truncated,
-            }
-          : patchStats
+      const diffTruncated = unifiedDiff.truncated === true
+      const patchStats = summarizeDiffStatsFromPatch(diffPatch, diffTruncated)
+      const diffStats: CodeReviewDiffStats = {
+        filesChanged: Math.max(unifiedDiff.files.length, patchStats.filesChanged),
+        additions: Math.max(unifiedDiff.totalAdded, patchStats.additions),
+        deletions: Math.max(unifiedDiff.totalRemoved, patchStats.deletions),
+        truncated: diffTruncated,
+      }
 
       const selected = await selectReviewerEngine(
         meta.engine,
@@ -344,14 +337,14 @@ export function createCodeReviewService(deps: CodeReviewServiceDeps): CodeReview
         ...(baseRef !== undefined ? { baseBranch: baseRef } : {}),
         ...(remoteStatus?.headSha !== undefined ? { headSha: remoteStatus.headSha } : {}),
         ...(remoteStatus?.pr?.title !== undefined ? { prTitle: remoteStatus.pr.title } : {}),
-        ...(branchDiff !== null
-          ? {
-              commitSubjects: branchDiff.aheadCommits.map(c => `${c.sha.slice(0, 7)} ${c.subject}`),
-              changedFiles: branchDiff.files.map(f => `${f.status}: ${f.path}`),
-            }
+        ...(unifiedDiff.aheadCommits !== undefined && unifiedDiff.aheadCommits.length > 0
+          ? { commitSubjects: unifiedDiff.aheadCommits }
+          : {}),
+        ...(unifiedDiff.files.length > 0
+          ? { changedFiles: unifiedDiff.files.map(f => `${f.status}: ${f.path}`) }
           : {}),
         diffPatch,
-        diffTruncated: diffPatchRes.truncated,
+        diffTruncated,
         ...(input.focus !== undefined ? { focus: input.focus } : {}),
       })
 

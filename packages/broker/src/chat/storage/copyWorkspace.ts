@@ -1,5 +1,15 @@
-import { createHash, randomBytes } from 'node:crypto'
-import { constants, copyFile, mkdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import {
+  constants,
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  unlink,
+} from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
 import {
@@ -13,13 +23,19 @@ import { chatStateDir } from '../socket-path.js'
 import {
   BACKUP_MAX_SINGLE_FILE_BYTES,
   buildSimpleUnifiedDiff,
+  isBinaryFile,
+  looksBinary,
   scanNonGitDirectory,
+  sha256File,
 } from './nonGitSnapshot.js'
 import { writeJsonAtomic } from './paths.js'
 
 /** Phase 3 受控副本隔离硬阈值：最多 2,000 个文件、总大小 200 MiB。 */
 export const COPY_WORKSPACE_MAX_FILES = 2_000
 export const COPY_WORKSPACE_MAX_BYTES = 200 * 1024 * 1024
+
+/** 开启 `symlinkIgnoredDeps` 时，允许在副本根目录软链回主目录的顶层依赖目录白名单。 */
+export const COPY_SYMLINKABLE_DEP_DIRS = new Set(['node_modules', '.venv', 'venv'])
 
 export interface CopyEligibilityResult {
   eligible: boolean
@@ -28,12 +44,18 @@ export interface CopyEligibilityResult {
   totalBytes: number
 }
 
+export interface CopyWorkspaceCreateOptions {
+  /** 是否在副本根目录为被忽略的顶层依赖目录（如 `node_modules`/`.venv`/`venv`）创建指向主目录的符号链接（默认 false）。 */
+  symlinkIgnoredDeps?: boolean
+}
+
 export interface CopyBaseManifest {
   version: 1
   projectPath: string
   copyPath: string
   createdAt: string
-  files: Record<string, { size: number; sha256: string }>
+  files: Record<string, { size: number; mtimeMs?: number; sha256: string }>
+  symlinkedDeps?: string[]
 }
 
 function copyManifestPath(root: string, chatId: string): string {
@@ -48,21 +70,32 @@ function isWithinDir(target: string, rootDir: string): boolean {
   return normTarget === normRoot || normTarget.startsWith(normRoot + sep)
 }
 
-function sha256Buf(buf: Buffer): string {
-  return createHash('sha256').update(buf).digest('hex')
-}
-
-function looksBinary(buf: Buffer): boolean {
-  const probeLen = Math.min(buf.length, 4096)
-  for (let i = 0; i < probeLen; i += 1) {
-    if (buf[i] === 0) return true
-  }
-  return false
-}
-
 function slugifyName(name: string): string {
   const cleaned = name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
   return cleaned.slice(0, 40) || 'dir'
+}
+
+/** 安全解除副本根目录下的所有符号链接（绝不穿透删除符号链接指向的主目录目标）。 */
+async function unlinkTopLevelSymlinks(copyPath: string): Promise<void> {
+  let items
+  try {
+    items = await readdir(copyPath, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const item of items) {
+    if (!item.isSymbolicLink()) continue
+    await unlink(join(copyPath, item.name)).catch(() => {})
+  }
+}
+
+async function isSymlinkPath(filePath: string): Promise<boolean> {
+  try {
+    const st = await lstat(filePath)
+    return st.isSymbolicLink()
+  } catch {
+    return false
+  }
 }
 
 /** 评估非 Git 目录是否满足受控 `copy` 隔离模式阈值。 */
@@ -111,6 +144,7 @@ async function copyFilePreferCow(src: string, dest: string): Promise<void> {
 export async function createCopyWorkspace(
   worktreesDir: string,
   projectPath: string,
+  options: CopyWorkspaceCreateOptions = {},
 ): Promise<{ copyPath: string; manifest: CopyBaseManifest }> {
   const resolvedProject = resolve(projectPath)
   const eligibility = await evaluateCopyEligibility(resolvedProject)
@@ -127,7 +161,8 @@ export async function createCopyWorkspace(
 
   await mkdir(copyPath, { recursive: true })
   const { entries } = await scanNonGitDirectory(resolvedProject, COPY_WORKSPACE_MAX_FILES)
-  const files: Record<string, { size: number; sha256: string }> = {}
+  const files: Record<string, { size: number; mtimeMs?: number; sha256: string }> = {}
+  const symlinkedDeps: string[] = []
 
   try {
     for (const item of entries) {
@@ -135,10 +170,31 @@ export async function createCopyWorkspace(
       if (!isWithinDir(dest, copyPath)) continue
       await mkdir(dirname(dest), { recursive: true })
       await copyFilePreferCow(item.absPath, dest)
-      const buf = await readFile(item.absPath)
-      files[item.relPath] = { size: buf.length, sha256: sha256Buf(buf) }
+      const [sha256, destStat] = await Promise.all([
+        sha256File(item.absPath),
+        lstat(dest).catch(() => null),
+      ])
+      files[item.relPath] = {
+        size: item.size,
+        ...(destStat !== null ? { mtimeMs: Math.trunc(destStat.mtimeMs) } : {}),
+        sha256,
+      }
+    }
+
+    if (options.symlinkIgnoredDeps === true) {
+      const topEntries = await readdir(resolvedProject, { withFileTypes: true }).catch(() => [])
+      for (const item of topEntries) {
+        if (!COPY_SYMLINKABLE_DEP_DIRS.has(item.name)) continue
+        if (!item.isDirectory() || item.isSymbolicLink()) continue
+        const targetAbs = resolve(resolvedProject, item.name)
+        const linkAbs = resolve(copyPath, item.name)
+        if (!isWithinDir(linkAbs, copyPath)) continue
+        await symlink(targetAbs, linkAbs, process.platform === 'win32' ? 'junction' : 'dir')
+        symlinkedDeps.push(item.name)
+      }
     }
   } catch (err) {
+    await unlinkTopLevelSymlinks(copyPath)
     await rm(copyPath, { recursive: true, force: true }).catch(() => {})
     throw err
   }
@@ -149,6 +205,7 @@ export async function createCopyWorkspace(
     copyPath,
     createdAt: new Date().toISOString(),
     files,
+    ...(symlinkedDeps.length > 0 ? { symlinkedDeps } : {}),
   }
   return { copyPath, manifest }
 }
@@ -207,16 +264,26 @@ export async function computeCopyWorkspaceDiff(
 
   for (const [relPath, cur] of currentMap.entries()) {
     const base = manifest.files[relPath]
-    const curBuf = await readFile(cur.absPath).catch(() => null)
-    if (curBuf === null) continue
-    const curSha = sha256Buf(curBuf)
+    if (
+      base !== undefined &&
+      base.mtimeMs !== undefined &&
+      cur.size === base.size &&
+      cur.mtimeMs === base.mtimeMs
+    ) {
+      continue
+    }
+    const curSha = await sha256File(cur.absPath).catch(() => null)
+    if (curSha === null) continue
 
     if (base === undefined) {
       let added = 0
-      if (curBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(curBuf)) {
-        const d = buildSimpleUnifiedDiff(relPath, null, curBuf.toString('utf8'))
-        if (d.patch.length > 0) patches.push(d.patch)
-        added = d.added
+      if (cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES && !(await isBinaryFile(cur.absPath))) {
+        const curBuf = await readFile(cur.absPath).catch(() => null)
+        if (curBuf !== null) {
+          const d = buildSimpleUnifiedDiff(relPath, null, curBuf.toString('utf8'))
+          if (d.patch.length > 0) patches.push(d.patch)
+          added = d.added
+        }
       }
       files.push({
         path: relPath,
@@ -233,12 +300,13 @@ export async function computeCopyWorkspaceDiff(
     if (curSha === base.sha256) continue
     let added = 0
     let removed = 0
-    if (curBuf.length <= BACKUP_MAX_SINGLE_FILE_BYTES && !looksBinary(curBuf)) {
+    if (cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES && !(await isBinaryFile(cur.absPath))) {
+      const curBuf = await readFile(cur.absPath).catch(() => null)
       const origAbs = resolve(resolvedProject, relPath)
       const origBuf = isWithinDir(origAbs, resolvedProject)
         ? await readFile(origAbs).catch(() => null)
         : null
-      if (origBuf !== null && !looksBinary(origBuf)) {
+      if (curBuf !== null && origBuf !== null && !looksBinary(origBuf)) {
         const d = buildSimpleUnifiedDiff(relPath, origBuf.toString('utf8'), curBuf.toString('utf8'))
         if (d.patch.length > 0) patches.push(d.patch)
         added = d.added
@@ -319,16 +387,22 @@ export async function applyCopyWorkspaceToProject(
   const conflicts: string[] = []
   const toApply: TaskNonGitChangedFile[] = []
 
+  const symlinkedDepSet = new Set(manifest.symlinkedDeps ?? [])
+
   for (const file of diff.files) {
     if (filterSet !== null && !filterSet.has(file.path)) continue
+    const topSegment = file.path.split('/')[0] ?? ''
+    if (symlinkedDepSet.has(topSegment)) {
+      conflicts.push(file.path)
+      continue
+    }
     const projAbs = resolve(resolvedProject, file.path)
-    if (!isWithinDir(projAbs, resolvedProject)) {
+    if (!isWithinDir(projAbs, resolvedProject) || (await isSymlinkPath(projAbs))) {
       conflicts.push(file.path)
       continue
     }
     const base = manifest.files[file.path]
-    const projBuf = await readFile(projAbs).catch(() => null)
-    const projSha = projBuf !== null ? sha256Buf(projBuf) : null
+    const projSha = await sha256File(projAbs).catch(() => null)
 
     const externalChanged =
       base === undefined
@@ -353,14 +427,23 @@ export async function applyCopyWorkspaceToProject(
     const projAbs = resolve(resolvedProject, file.path)
     const copyAbs = resolve(resolvedCopy, file.path)
     if (file.status === 'deleted') {
+      if (await isSymlinkPath(projAbs)) continue
       await unlink(projAbs).catch(() => {})
       delete nextFiles[file.path]
       deleted.push(file.path)
     } else {
-      const buf = await readFile(copyAbs)
+      if (await isSymlinkPath(copyAbs)) continue
       await mkdir(dirname(projAbs), { recursive: true })
-      await writeFile(projAbs, buf)
-      nextFiles[file.path] = { size: buf.length, sha256: sha256Buf(buf) }
+      await copyFile(copyAbs, projAbs)
+      const [sha256, copyStat] = await Promise.all([
+        sha256File(copyAbs),
+        lstat(copyAbs).catch(() => null),
+      ])
+      nextFiles[file.path] = {
+        size: copyStat?.size ?? 0,
+        ...(copyStat !== null ? { mtimeMs: Math.trunc(copyStat.mtimeMs) } : {}),
+        sha256,
+      }
       written.push(file.path)
     }
   }
@@ -369,7 +452,7 @@ export async function applyCopyWorkspaceToProject(
   return { applied: true, written, deleted, conflicts: [] }
 }
 
-/** 安全删除托管的副本隔离目录（严格校验必须位于 `worktreesDir` 内部）。 */
+/** 安全删除托管的副本隔离目录（先显式断开顶层符号链接，严禁穿透删除软链目标；严格校验位于 `worktreesDir` 内）。 */
 export async function removeCopyWorkspace(
   root: string,
   chatId: string | null,
@@ -378,6 +461,7 @@ export async function removeCopyWorkspace(
 ): Promise<boolean> {
   let removed = false
   if (isWithinDir(copyPath, worktreesDir) && resolve(copyPath) !== resolve(worktreesDir)) {
+    await unlinkTopLevelSymlinks(copyPath)
     await rm(copyPath, { recursive: true, force: true })
     removed = true
   }

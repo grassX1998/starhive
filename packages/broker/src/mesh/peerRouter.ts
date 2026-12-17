@@ -74,6 +74,7 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
       return Math.max(base, 35_000)
     case 'project.inspect':
     case 'project.gitInit':
+    case 'task.diff':
     case 'task.nonGitDiff':
     case 'git.mergeCheck':
     case 'git.status':

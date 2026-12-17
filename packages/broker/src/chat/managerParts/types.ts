@@ -86,6 +86,7 @@ export interface ChatManagerOptions {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    symlinkIgnoredDeps?: boolean
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
   /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
@@ -259,6 +260,7 @@ export interface ChatManagerOpsContext {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    symlinkIgnoredDeps?: boolean
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
   /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */

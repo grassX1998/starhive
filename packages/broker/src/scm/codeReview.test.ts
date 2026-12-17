@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -14,7 +14,8 @@ import type {
   EngineAdapter,
   EngineRuntime,
 } from '../chat/contracts.js'
-import { writeChatMeta } from '../chat/log.js'
+import { ensureChatDir, writeChatMeta } from '../chat/log.js'
+import { createCopyWorkspace, saveCopyBaseManifest } from '../chat/storage/copyWorkspace.js'
 import type { GitManager } from '../git/runner.js'
 import { silentLogger } from '../log.js'
 import { UNTRUSTED_DATA_NOTICE } from '../shared/untrustedFence.js'
@@ -452,6 +453,71 @@ describe('CodeReviewService + TaskBridge CLI + Broker RPC integration', () => {
       expect(latestParsed.history).toHaveLength(1)
     } finally {
       await bridge.stop()
+    }
+  })
+
+  it('runs cross-engine code review on non-git copy task without GitManager via unified WorkspaceDriver diff', async () => {
+    const brokerRoot = await mkdtemp(join(tmpdir(), 'starhive-review-nongit-'))
+    const projDir = join(brokerRoot, 'project')
+    const wtDir = join(brokerRoot, 'worktrees')
+    await mkdir(projDir, { recursive: true })
+    await writeFile(join(projDir, 'app.txt'), 'line1\nline2\n', 'utf8')
+
+    const chatId = 'revnongit001'
+    const { copyPath, manifest } = await createCopyWorkspace(wtDir, projDir)
+    await ensureChatDir(brokerRoot, chatId)
+    await saveCopyBaseManifest(brokerRoot, chatId, manifest)
+    await writeFile(join(copyPath, 'app.txt'), 'line1\nline2-updated\nline3\n', 'utf8')
+
+    const now = '2026-12-17T00:00:00.000Z'
+    await writeChatMeta(brokerRoot, {
+      chatId,
+      engine: 'claude',
+      cwd: copyPath,
+      projectPath: projDir,
+      mode: 'bypassPermissions',
+      kind: 'task',
+      workspace: {
+        mode: 'copy',
+        rootPath: copyPath,
+        vcsKind: 'non-git',
+      },
+      createdAt: now,
+      updatedAt: now,
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+
+    const capturedPrompts: string[] = []
+    const reviewService = createCodeReviewService({
+      brokerRoot,
+      getGit: () => undefined,
+      runtimeProvider: makeRuntimeProvider(new Set(['claude', 'codex'])),
+      executor: async input => {
+        capturedPrompts.push(input.prompt)
+        return {
+          rawText: JSON.stringify({
+            verdict: 'approve',
+            summary: '非 Git 副本改动简洁清晰',
+            findings: [],
+          }),
+          model: 'gpt-5-codex',
+        }
+      },
+      now: () => new Date('2026-12-17T00:01:00.000Z'),
+    })
+
+    try {
+      const res = await reviewService.runReview({ chatId })
+      expect(res.report.verdict).toBe('approve')
+      expect(res.report.diffStats.filesChanged).toBe(1)
+      expect(res.report.diffStats.additions).toBeGreaterThanOrEqual(2)
+      expect(capturedPrompts[0]).toContain('modified: app.txt')
+      expect(capturedPrompts[0]).toContain('+line2-updated')
+    } finally {
+      await rm(brokerRoot, { recursive: true, force: true }).catch(() => undefined)
     }
   })
 })

@@ -9,6 +9,7 @@ import type {
   TaskApplyCopyResponse,
   TaskArchiveResponse,
   TaskCreateResponse,
+  TaskDiffResponse,
   TaskMergeLocalResponse,
   TaskNonGitDiffResponse,
   TaskPromoteWorkspaceResponse,
@@ -31,9 +32,16 @@ import {
   applyCopyWorkspaceToProject,
   computeCopyWorkspaceDiff,
   createCopyWorkspace,
+  removeCopyWorkspace,
   saveCopyBaseManifest,
 } from './storage/copyWorkspace.js'
-import { computeDirFingerprint } from './storage/nonGitSnapshot.js'
+import {
+  MANIFEST_MAX_FILES,
+  computeDirFingerprint,
+  scanNonGitDirectory,
+  sha256File,
+} from './storage/nonGitSnapshot.js'
+import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
 import { readChatMeta, patchChatMeta } from './storage/meta-store.js'
 import { checkInplaceWriteConflict } from './storage/workspaceLease.js'
 import { StubEngineAdapter } from './stub-adapter.js'
@@ -843,6 +851,81 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       expect(await readFile(join(proj, 'a.txt'), 'utf8')).toBe('a2\n')
     } finally {
       await h.cleanup()
+    }
+  })
+
+  it('supports streaming sha256File, .starhiveignore, .svn/.hg ignore, symlinkIgnoredDeps safe cleanup, and unified task.diff', async () => {
+    const base = await makeDir('starhive-phase1-')
+    const wtDir = join(base, 'worktrees')
+    const h = createHarness(base, wtDir)
+    try {
+      expect(MANIFEST_MAX_FILES).toBe(20_000)
+
+      const proj = join(base, 'non-git-phase1')
+      await mkdir(join(proj, 'src'), { recursive: true })
+      await mkdir(join(proj, '.svn'), { recursive: true })
+      await mkdir(join(proj, '.hg'), { recursive: true })
+      await mkdir(join(proj, 'ignored-dir'), { recursive: true })
+      await mkdir(join(proj, 'node_modules', 'pkg-a'), { recursive: true })
+      await writeFile(join(proj, '.starhiveignore'), '# comment\n*.log\nignored-dir/\nsrc/skip-*.txt\n')
+      await writeFile(join(proj, 'src', 'main.ts'), 'export const x = 1\n')
+      await writeFile(join(proj, 'src', 'skip-secret.txt'), 'ignored\n')
+      await writeFile(join(proj, 'debug.log'), 'noisy\n')
+      await writeFile(join(proj, '.svn', 'entries'), 'svn-meta\n')
+      await writeFile(join(proj, '.hg', 'dirstate'), 'hg-meta\n')
+      await writeFile(join(proj, 'ignored-dir', 'a.txt'), 'ignored\n')
+      await writeFile(join(proj, 'node_modules', 'pkg-a', 'index.js'), 'module.exports = 42\n')
+
+      // 1. Streaming sha256File + .starhiveignore + .svn/.hg exclusion
+      const scanned = await scanNonGitDirectory(proj)
+      const relPaths = scanned.entries.map(e => e.relPath).sort()
+      expect(relPaths).toEqual(['.starhiveignore', 'src/main.ts'])
+      const hash1 = await sha256File(join(proj, 'src', 'main.ts'))
+      expect(hash1).toMatch(/^[a-f0-9]{64}$/)
+
+      // 2. symlinkIgnoredDeps creates top-level symlink and removeCopyWorkspace never deletes main node_modules
+      const { copyPath, manifest } = await createCopyWorkspace(wtDir, proj, {
+        symlinkIgnoredDeps: true,
+      })
+      expect(manifest.symlinkedDeps).toEqual(['node_modules'])
+      const linkStat = await lstat(join(copyPath, 'node_modules'))
+      expect(linkStat.isSymbolicLink()).toBe(true)
+      expect(await readFile(join(copyPath, 'node_modules', 'pkg-a', 'index.js'), 'utf8')).toBe(
+        'module.exports = 42\n',
+      )
+
+      const removed = await removeCopyWorkspace(base, null, wtDir, copyPath)
+      expect(removed).toBe(true)
+      // Main project's node_modules MUST remain intact
+      expect(await readFile(join(proj, 'node_modules', 'pkg-a', 'index.js'), 'utf8')).toBe(
+        'module.exports = 42\n',
+      )
+
+      // 3. Unified task.diff + collectTaskChangedFiles work on non-git copy Task
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-unified-diff-copy',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      await writeFile(join(copyTask.workspace!.rootPath, 'src', 'main.ts'), 'export const x = 2\n')
+      await writeFile(join(copyTask.workspace!.rootPath, 'src', 'added.ts'), 'export const y = 3\n')
+
+      const unifiedDiff = (await h.chat.dispatch('task.diff', {
+        chatId: copyTask.chatId,
+      })) as TaskDiffResponse
+      expect(unifiedDiff.mode).toBe('copy')
+      expect(unifiedDiff.vcsKind).toBe('non-git')
+      expect(unifiedDiff.files.map(f => f.path)).toEqual(['src/added.ts', 'src/main.ts'])
+      expect(unifiedDiff.patch).toContain('+export const x = 2')
+
+      const meta = (await readChatMeta(base, copyTask.chatId))!
+      const changedFiles = await collectTaskChangedFiles(meta, null, base)
+      expect(changedFiles).toEqual(['src/added.ts', 'src/main.ts'])
+    } finally {
+      await h.cleanup()
+      await rm(base, { recursive: true, force: true }).catch(() => undefined)
     }
   })
 })

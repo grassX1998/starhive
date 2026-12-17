@@ -70,6 +70,8 @@ import {
   projectInspectResponseSchema,
   taskApplyCopyBodySchema,
   taskApplyCopyResponseSchema,
+  taskDiffBodySchema,
+  taskDiffResponseSchema,
   taskMergeLocalBodySchema,
   taskMergeLocalResponseSchema,
   taskNonGitDiffBodySchema,
@@ -109,6 +111,7 @@ export const uiTaskRemoteStatusBodySchema = withDeviceId(taskRemoteStatusEventSc
 export const uiProjectInspectBodySchema = withDeviceId(projectInspectBodySchema)
 export const uiProjectGitInitBodySchema = withDeviceId(projectGitInitBodySchema)
 export const uiTaskMergeLocalBodySchema = withDeviceId(taskMergeLocalBodySchema)
+export const uiTaskDiffBodySchema = withDeviceId(taskDiffBodySchema)
 export const uiTaskNonGitDiffBodySchema = withDeviceId(taskNonGitDiffBodySchema)
 export const uiTaskRollbackBodySchema = withDeviceId(taskRollbackBodySchema)
 export const uiTaskApplyCopyBodySchema = withDeviceId(taskApplyCopyBodySchema)
@@ -269,6 +272,12 @@ export const uiTasksScmOps = {
     direction: 'browser->gateway',
     body: uiTaskMergeLocalBodySchema,
     response: taskMergeLocalResponseSchema,
+  },
+  'task.diff': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiTaskDiffBodySchema,
+    response: taskDiffResponseSchema,
   },
   'task.nonGitDiff': {
     kind: 'req',

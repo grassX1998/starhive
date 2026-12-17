@@ -5,6 +5,7 @@ import {
   projectGitInitBodySchema,
   projectInspectBodySchema,
   taskApplyCopyBodySchema,
+  taskDiffBodySchema,
   taskMergeLocalBodySchema,
   taskNonGitDiffBodySchema,
   taskRollbackBodySchema,
@@ -12,6 +13,7 @@ import {
   type ProjectInspectResponse,
   type TaskApplyCopyResponse,
   type TaskArchiveResponse,
+  type TaskDiffResponse,
   type TaskMergeLocalResponse,
   type TaskNonGitDiffResponse,
   type TaskRollbackResponse,
@@ -30,6 +32,7 @@ import {
   rollbackNonGitInplaceChanges,
 } from '../storage/nonGitSnapshot.js'
 import { listActiveInplaceHolders } from '../storage/workspaceLease.js'
+import { computeUnifiedTaskDiff } from '../workspace/driver.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -37,6 +40,7 @@ export interface TaskWorkspaceOpHandlers {
   handleProjectInspect(body: unknown): Promise<ProjectInspectResponse>
   handleProjectGitInit(body: unknown): Promise<ProjectGitInitResponse>
   handleTaskMergeLocal(body: unknown): Promise<TaskMergeLocalResponse>
+  handleTaskDiff(body: unknown): Promise<TaskDiffResponse>
   handleTaskNonGitDiff(body: unknown): Promise<TaskNonGitDiffResponse>
   handleTaskRollback(body: unknown): Promise<TaskRollbackResponse>
   handleTaskApplyCopy(body: unknown): Promise<TaskApplyCopyResponse>
@@ -201,6 +205,21 @@ export function createTaskWorkspaceOpHandlers(
     return res
   }
 
+  async function handleTaskDiff(body: unknown): Promise<TaskDiffResponse> {
+    const parsed = taskDiffBodySchema.safeParse(body)
+    if (!parsed.success) {
+      throw new ChatOpError('BAD_REQUEST', 'invalid task.diff body')
+    }
+    const meta = await ctx.requireMeta(parsed.data.chatId)
+    return computeUnifiedTaskDiff({
+      brokerRoot: root,
+      meta,
+      git: ctx.git,
+      ...(parsed.data.baseRef !== undefined ? { baseRef: parsed.data.baseRef } : {}),
+      ...(parsed.data.maxChars !== undefined ? { maxChars: parsed.data.maxChars } : {}),
+    })
+  }
+
   async function handleTaskNonGitDiff(body: unknown): Promise<TaskNonGitDiffResponse> {
     const parsed = taskNonGitDiffBodySchema.safeParse(body)
     if (!parsed.success) {
@@ -299,6 +318,7 @@ export function createTaskWorkspaceOpHandlers(
     handleProjectInspect,
     handleProjectGitInit,
     handleTaskMergeLocal,
+    handleTaskDiff,
     handleTaskNonGitDiff,
     handleTaskRollback,
     handleTaskApplyCopy,

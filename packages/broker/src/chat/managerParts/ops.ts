@@ -593,6 +593,7 @@ export function createChatOpDispatcher(
     'project.inspect': body => taskWorkspaceHandlers.handleProjectInspect(body),
     'project.gitInit': body => taskWorkspaceHandlers.handleProjectGitInit(body),
     'task.mergeLocal': body => taskWorkspaceHandlers.handleTaskMergeLocal(body),
+    'task.diff': body => taskWorkspaceHandlers.handleTaskDiff(body),
     'task.nonGitDiff': body => taskWorkspaceHandlers.handleTaskNonGitDiff(body),
     'task.rollback': body => taskWorkspaceHandlers.handleTaskRollback(body),
     'task.applyCopy': body => taskWorkspaceHandlers.handleTaskApplyCopy(body),

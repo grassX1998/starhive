@@ -45,6 +45,7 @@ import {
   enrichRuntimeWithSubtaskIpc,
   resolveDefaultSubtaskBaseRef,
 } from './subtaskHelpers.js'
+import { computeUnifiedTaskDiff } from '../workspace/driver.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 const MAX_LAST_ASSISTANT_CHARS = 8_000
@@ -525,15 +526,17 @@ export function createSubtaskOpHandlers(
 
     const planTasks = (state.plan?.tasks ?? state.todo?.items)?.slice(0, 50)
     let changedFiles: string[] | undefined
-    if (ctx.git !== undefined) {
-      try {
-        const gitStatus = await ctx.git.status({ root: meta.cwd })
-        if (gitStatus.changes.length > 0) {
-          changedFiles = gitStatus.changes.slice(0, 200).map(item => item.path)
-        }
-      } catch {
-        // 忽略目录已清理等情况
+    try {
+      const unifiedDiff = await computeUnifiedTaskDiff({
+        brokerRoot: root,
+        meta,
+        git: ctx.git,
+      })
+      if (unifiedDiff.files.length > 0) {
+        changedFiles = unifiedDiff.files.slice(0, 200).map(item => item.path)
       }
+    } catch {
+      // 忽略目录已清理等情况
     }
     const failedChecks = remoteStatus?.ci.checks
       .filter(check => check.conclusion === 'failure')

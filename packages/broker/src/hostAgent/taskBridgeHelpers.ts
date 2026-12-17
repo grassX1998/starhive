@@ -20,6 +20,7 @@ import {
 
 import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
+import { computeUnifiedTaskDiff } from '../chat/workspace/driver.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
@@ -562,16 +563,24 @@ export async function resumeTaskDeliveryImpl(
   }
 }
 
-/** 采集任务 Worktree 相对基准分支的变更文件列表（最多 100 项，失败安全降级）。 */
+/** 采集任务相对基线的变更文件列表（通过统一 WorkspaceDriver 覆盖 Git 与非 Git 工作区，最多 100 项，失败安全降级）。 */
 export async function collectTaskChangedFiles(
   meta: ChatMeta,
   git: GitManager | null | undefined,
+  brokerRoot?: string,
 ): Promise<string[] | undefined> {
-  const wt = meta.worktree
-  if (wt === undefined || wt.cleanedAt !== undefined) return undefined
-  if (git === null || git === undefined || typeof git.diffBranch !== 'function') return undefined
+  if (meta.worktree?.cleanedAt !== undefined || meta.workspace?.cleanedAt !== undefined) {
+    return undefined
+  }
+  const mode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
+  if (mode === 'none') return undefined
+  if (brokerRoot === undefined && mode !== 'worktree') return undefined
   try {
-    const diff = await git.diffBranch({ root: wt.path, baseRef: wt.baseBranch })
+    const diff = await computeUnifiedTaskDiff({
+      brokerRoot: brokerRoot ?? '',
+      meta,
+      git,
+    })
     const paths: string[] = []
     const seen = new Set<string>()
     for (const file of diff.files) {

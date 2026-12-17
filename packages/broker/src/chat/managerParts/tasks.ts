@@ -288,7 +288,9 @@ export function createTaskOpHandlers(
           stages = updateStageList(stages, 'checkout', 'skipped', { detail: '副本隔离模式' })
           stages = updateStageList(stages, 'files', 'running', { detail: '正在创建受控目录副本' })
           pushProgress('running')
-          const created = await createCopyWorkspace(worktreesDir, projectPath)
+          const created = await createCopyWorkspace(worktreesDir, projectPath, {
+            ...(projectDefaults?.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
+          })
           createdCopyPath = created.copyPath
           copyManifestToSave = created.manifest
           currentWorktreePath = created.copyPath

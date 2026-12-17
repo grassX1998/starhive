@@ -6,6 +6,8 @@ import {
   type ChatMessage,
   type InplaceBranchHealth,
   type TaskIntent,
+  type TaskPromoteTargetMode,
+  type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import { chatPaths, type ChatMeta } from '../log.js'
@@ -28,6 +30,7 @@ async function readTextExcerpt(filePath: string, maxChars: number): Promise<stri
 function describeDeliveryModeForHandoff(
   deliveryMode: 'pr' | 'local-merge' | 'none',
   effectiveDeliveryMode: 'autopilot' | 'prompt' | 'manual' | 'none',
+  targetMode: TaskPromoteTargetMode,
 ): string {
   if (deliveryMode === 'pr') {
     switch (effectiveDeliveryMode) {
@@ -43,6 +46,9 @@ function describeDeliveryModeForHandoff(
   }
   if (deliveryMode === 'local-merge') {
     return '纯本地 Git Worktree 交付（local-merge：完成开发与本地验证后直接汇报，由用户决定是否合并回基准分支）'
+  }
+  if (targetMode === 'inplace-write') {
+    return '原地可写交付（none：已升级独占写锁并采集非 Git 基线快照，完成开发与验证后汇报，支持审阅 Diff 或按快照回滚）'
   }
   return '副本隔离交付（none：完成开发与验证后汇报，由用户决定是否回写主目录）'
 }
@@ -173,8 +179,10 @@ export interface BuildHandoffPromptArgs {
   root: string
   meta: ChatMeta
   previousIntent: TaskIntent
+  fromMode?: TaskWorkspaceMode
+  isDetachedReadonly?: boolean
   nextCwd: string
-  targetMode: 'worktree' | 'copy'
+  targetMode: TaskPromoteTargetMode
   branch?: string
   baseBranch?: string
   deliveryMode: 'pr' | 'local-merge' | 'none'
@@ -191,6 +199,8 @@ export async function buildHandoffPrompt(args: BuildHandoffPromptArgs): Promise<
     root,
     meta,
     previousIntent,
+    fromMode,
+    isDetachedReadonly,
     nextCwd,
     targetMode,
     branch,
@@ -223,8 +233,9 @@ export async function buildHandoffPrompt(args: BuildHandoffPromptArgs): Promise<
     }
   }
 
+  const fromLabel = isDetachedReadonly === true ? 'worktree (readonly)' : (fromMode ?? 'inplace')
   const lines: string[] = [
-    `[Starhive 工作区已晋升：inplace → ${targetMode}，意图 ${previousIntent} → execute]`,
+    `[Starhive 工作区已晋升：${fromLabel} → ${targetMode}，意图 ${previousIntent} → execute]`,
   ]
 
   const trimmedHandoffNotes = handoffNotes?.trim() ?? ''
@@ -244,12 +255,16 @@ export async function buildHandoffPrompt(args: BuildHandoffPromptArgs): Promise<
 
   lines.push(
     '',
-    '当前会话已在新隔离工作区重启并承接此前的方案设计上下文（底层会话已刷新以加载新工作目录与交付工具链）：',
-    `- 新工作目录（cwd）：${nextCwd}`,
+    targetMode === 'inplace-write'
+      ? '当前会话已在主目录原地升级为可写模式并承接此前的方案设计上下文（底层会话已刷新以解除只读限制）：'
+      : '当前会话已在新隔离工作区重启并承接此前的方案设计上下文（底层会话已刷新以加载新工作目录与交付工具链）：',
+    `- ${targetMode === 'inplace-write' ? '工作目录' : '新工作目录'}（cwd）：${nextCwd}`,
   )
   if (branch !== undefined) lines.push(`- 隔离分支：${branch}`)
   if (baseBranch !== undefined) lines.push(`- 基准分支：${baseBranch}`)
-  lines.push(`- 交付模式：${describeDeliveryModeForHandoff(deliveryMode, effectiveDeliveryMode)}`)
+  lines.push(
+    `- 交付模式：${describeDeliveryModeForHandoff(deliveryMode, effectiveDeliveryMode, targetMode)}`,
+  )
   if (carriedUncommitted) {
     lines.push('- 未提交改动迁移：已通过 patch 将主目录未提交改动完整迁移至当前新 Worktree（主目录已恢复干净 HEAD）。')
   }
@@ -279,7 +294,12 @@ export async function buildHandoffPrompt(args: BuildHandoffPromptArgs): Promise<
   if (trimmedUser.length > 0) {
     lines.push('', '### 用户补充指令', trimmedUser)
   } else {
-    lines.push('', '请基于上述已确认方案在当前隔离工作区中直接开始实施，完成后执行本地验证并按交付策略收口。')
+    lines.push(
+      '',
+      targetMode === 'inplace-write'
+        ? '请基于上述已确认方案在当前主目录可写工作区中直接开始实施，完成后执行本地验证并汇报结果。'
+        : '请基于上述已确认方案在当前隔离工作区中直接开始实施，完成后执行本地验证并按交付策略收口。',
+    )
   }
 
   return lines.join('\n')
