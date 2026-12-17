@@ -37,25 +37,30 @@ import type {
 
 export { DSH_PATCH_FILENAME }
 
-type DshApiKind = 'openai-completions' | 'anthropic-messages'
+type DshApiKind = 'openai-completions' | 'openai-responses' | 'anthropic-messages'
+
+const DSH_NATIVE_PROVIDER = 'deepseek-official'
 
 function resolveDshApiKind(provider: ProviderConfig): DshApiKind {
   const protocols = provider.protocols
-  if (
-    protocols !== undefined &&
-    protocols.length > 0 &&
-    !protocols.includes('openai-chat') &&
-    !protocols.includes('openai-responses') &&
-    protocols.includes('anthropic-messages')
-  ) {
-    return 'anthropic-messages'
+  if (protocols !== undefined && protocols.length > 0) {
+    if (
+      !protocols.includes('openai-chat') &&
+      !protocols.includes('openai-responses') &&
+      protocols.includes('anthropic-messages')
+    ) {
+      return 'anthropic-messages'
+    }
+    if (!protocols.includes('openai-chat') && protocols.includes('openai-responses')) {
+      return 'openai-responses'
+    }
   }
   return 'openai-completions'
 }
 
 function resolveDshBaseUrl(provider: ProviderConfig, api: DshApiKind): string {
   const raw = resolveProviderBaseUrl(provider, 'dsh')
-  return api === 'openai-completions' ? normalizeOpenAiV1BaseUrl(raw) : raw
+  return api === 'anthropic-messages' ? raw : normalizeOpenAiV1BaseUrl(raw)
 }
 
 interface DshPatchModel {
@@ -101,12 +106,20 @@ function renderDshPatchYaml(options: {
     options.api !== undefined &&
     options.apiKeyEnv !== undefined &&
     options.baseURL !== undefined
-  const hasDefaultModel = options.defaultModel !== undefined && options.defaultModel.length > 0
-  if (!hasProvider && !hasDefaultModel) return undefined
+  const trimmedDefault = options.defaultModel?.trim()
+  const effectiveModel =
+    trimmedDefault !== undefined && trimmedDefault.length > 0
+      ? trimmedDefault
+      : hasProvider
+        ? options.models?.[0]?.id
+        : undefined
+  const hasEffectiveModel = effectiveModel !== undefined && effectiveModel.length > 0
+  if (!hasProvider && !hasEffectiveModel) return undefined
 
-  lines.push('plugins:')
   if (hasProvider) {
-    lines.push('  "@deepseek-ai/dsh-llm-pi-ai":')
+    lines.push('- id: llm-pi-ai')
+    lines.push('  name: "@deepseek-ai/dsh-llm-pi-ai"')
+    lines.push('  config:')
     lines.push('    providers:')
     lines.push(`      ${yamlQuotedString(options.providerId!)}:`)
     lines.push(`        api: ${yamlQuotedString(options.api!)}`)
@@ -124,12 +137,18 @@ function renderDshPatchYaml(options: {
       }
     }
   }
-  if (hasDefaultModel) {
-    lines.push('  "@deepseek-ai/dsh-agent-default-model":')
-    if (options.providerId !== undefined) {
-      lines.push(`    provider: ${yamlQuotedString(options.providerId)}`)
-    }
-    lines.push(`    model: ${yamlQuotedString(options.defaultModel!)}`)
+  if (hasEffectiveModel) {
+    const targetProvider = options.providerId ?? DSH_NATIVE_PROVIDER
+    lines.push('- id: agent-default-model')
+    lines.push('  name: "@deepseek-ai/dsh-agent-default-model"')
+    lines.push('  config:')
+    lines.push(`    provider: ${yamlQuotedString(targetProvider)}`)
+    lines.push(`    model: ${yamlQuotedString(effectiveModel)}`)
+    lines.push('- id: acp')
+    lines.push('  name: "@deepseek-ai/dsh-acp"')
+    lines.push('  config:')
+    lines.push(`    provider: ${yamlQuotedString(targetProvider)}`)
+    lines.push(`    model: ${yamlQuotedString(effectiveModel)}`)
   }
   return `${lines.join('\n')}\n`
 }

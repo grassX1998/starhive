@@ -203,7 +203,7 @@ describe('DshEngineAdapter ACP flow', () => {
     temps.push(dir)
     const binPath = await writeFakeDshScript(dir)
     const patchPath = join(dir, DSH_PATCH_FILENAME)
-    await writeFile(patchPath, 'plugins: {}\n', 'utf8')
+    await writeFile(patchPath, '- id: llm-pi-ai\n', 'utf8')
 
     const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
     const collected: AdapterEvent[] = []
@@ -315,5 +315,44 @@ describe('DshEngineAdapter ACP flow', () => {
     expect(msg).toBeDefined()
     const payload = JSON.parse(msg!.text) as { argv: string[] }
     expect(payload.argv).toEqual(['--profile', 'acp'])
+  })
+
+  it('includes exit code and redacted stderrTail when dsh exits during startup', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-fail-'))
+    temps.push(dir)
+    const secretKey = 'sk-test-dsh-startup-secret'
+    const binPath = join(dir, 'failing-dsh.mjs')
+    await writeFile(
+      binPath,
+      `#!/usr/bin/env node\nprocess.stderr.write('Error: invalid overlay using key ${secretKey}\\n')\nprocess.exit(1)\n`,
+      'utf8',
+    )
+    await chmod(binPath, 0o755)
+
+    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const ac = new AbortController()
+    let caught: Error | undefined
+    try {
+      await adapter.start({
+        chatId: 'chat-dsh-fail',
+        cwd: dir,
+        mode: 'bypassPermissions',
+        signal: ac.signal,
+        runtime: {
+          engine: 'dsh',
+          version: '0.1.0',
+          binPath,
+          configDir: dir,
+          configRev: 1,
+          env: { MAGPIE_API_KEY: secretKey },
+        },
+      })
+    } catch (error) {
+      caught = error as Error
+    }
+    expect(caught).toBeDefined()
+    expect(caught!.message).toContain('dsh engine exited (code 1)')
+    expect(caught!.message).toContain('Error: invalid overlay using key [REDACTED]')
+    expect(caught!.message).not.toContain(secretKey)
   })
 })

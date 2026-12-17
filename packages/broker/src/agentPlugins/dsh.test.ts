@@ -104,15 +104,20 @@ describe('dshBrokerPlugin', () => {
     const patchFile = rendered.files.find(file => file.path === DSH_PATCH_FILENAME)
     expect(patchFile).toBeDefined()
     const yaml = patchFile!.data.toString('utf8')
-    expect(yaml).toContain('"@deepseek-ai/dsh-llm-pi-ai":')
+    expect(yaml.startsWith('- id: llm-pi-ai\n')).toBe(true)
+    expect(yaml).not.toContain('plugins:')
+    expect(yaml).toContain('  name: "@deepseek-ai/dsh-llm-pi-ai"\n')
     expect(yaml).toContain('api: "openai-completions"')
     expect(yaml).toContain('apiKeyEnv: "MAGPIE_API_KEY"')
     expect(yaml).toContain('baseURL: "https://magpie.example/v1"')
     expect(yaml).toContain('id: "group/ds"')
     expect(yaml).toContain('contextWindow: 128000')
-    expect(yaml).toContain('"@deepseek-ai/dsh-agent-default-model":')
-    expect(yaml).toContain('provider: "magpie"')
-    expect(yaml).toContain('model: "group/ds"')
+    expect(yaml).toContain(
+      '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: "magpie"\n    model: "group/ds"',
+    )
+    expect(yaml).toContain(
+      '- id: acp\n  name: "@deepseek-ai/dsh-acp"\n  config:\n    provider: "magpie"\n    model: "group/ds"',
+    )
 
     for (const file of rendered.files) {
       const content = file.data.toString('utf8')
@@ -126,37 +131,85 @@ describe('dshBrokerPlugin', () => {
     expect(rendered.files.some(file => file.path === 'skills/my-skill/SKILL.md')).toBe(true)
   })
 
-  it('uses anthropic-messages protocol and STARHIVE_PROVIDER_KEY_<ID> for anthropic-only custom provider', () => {
-    const provider = {
-      id: 'acme-claude',
-      name: 'Acme',
-      baseUrl: 'https://acme.example',
-      anthropicBaseUrl: 'https://acme.example/anthropic',
-      keySecret: { secretId: 'sec-acme' },
+  it.each([
+    {
+      name: 'anthropic-only custom provider',
       protocols: ['anthropic-messages' as const],
-      models: { dsh: [{ id: 'claude-sonnet' }] },
-    }
-    expect(providerEnvKey('acme-claude', 'dsh')).toBe('STARHIVE_PROVIDER_KEY_ACME_CLAUDE')
-    expect(resolveProviderBaseUrl(provider, 'dsh')).toBe('https://acme.example/anthropic')
+      anthropicBaseUrl: 'https://acme.example/anthropic',
+      expectedApi: 'anthropic-messages',
+      expectedBaseUrl: 'https://acme.example/anthropic',
+    },
+    {
+      name: 'openai-responses-only custom provider',
+      protocols: ['openai-responses' as const],
+      anthropicBaseUrl: undefined,
+      expectedApi: 'openai-responses',
+      expectedBaseUrl: 'https://acme.example/v1',
+    },
+  ])(
+    'uses $expectedApi protocol and STARHIVE_PROVIDER_KEY_<ID> for $name',
+    ({ protocols, anthropicBaseUrl, expectedApi, expectedBaseUrl }) => {
+      const provider = {
+        id: 'acme-custom',
+        name: 'Acme',
+        baseUrl: 'https://acme.example',
+        ...(anthropicBaseUrl !== undefined ? { anthropicBaseUrl } : {}),
+        keySecret: { secretId: 'sec-acme' },
+        protocols,
+        models: { dsh: [{ id: 'custom-model' }] },
+      }
+      expect(providerEnvKey('acme-custom', 'dsh')).toBe('STARHIVE_PROVIDER_KEY_ACME_CUSTOM')
+      expect(resolveProviderBaseUrl(provider, 'dsh')).toBe(
+        anthropicBaseUrl ?? 'https://acme.example',
+      )
 
+      const rendered = dshBrokerPlugin.renderConfig!({
+        config: makeConfig({
+          providers: [provider],
+          engineAuth: {
+            dsh: { mode: 'provider', providerId: 'acme-custom' },
+          },
+        }),
+        blobs: new Map(),
+        secrets: id => (id === 'sec-acme' ? 'sk-test-acme-key' : undefined),
+        configDir: '/tmp/rev-1/dsh',
+      })
+
+      expect(rendered.env.STARHIVE_PROVIDER_KEY_ACME_CUSTOM).toBe('sk-test-acme-key')
+      const yaml = rendered.files.find(file => file.path === DSH_PATCH_FILENAME)!.data.toString('utf8')
+      expect(yaml.startsWith('- id: llm-pi-ai\n')).toBe(true)
+      expect(yaml).toContain(`api: "${expectedApi}"`)
+      expect(yaml).toContain('apiKeyEnv: "STARHIVE_PROVIDER_KEY_ACME_CUSTOM"')
+      expect(yaml).toContain(`baseURL: "${expectedBaseUrl}"`)
+      expect(yaml).toContain(
+        '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: "acme-custom"\n    model: "custom-model"',
+      )
+      expect(yaml).toContain(
+        '- id: acp\n  name: "@deepseek-ai/dsh-acp"\n  config:\n    provider: "acme-custom"\n    model: "custom-model"',
+      )
+      expect(yaml).not.toContain('sk-test-acme-key')
+    },
+  )
+
+  it('sets deepseek-official provider for both agent-default-model and acp in subscription mode with defaultModel', () => {
     const rendered = dshBrokerPlugin.renderConfig!({
       config: makeConfig({
-        providers: [provider],
-        engineAuth: {
-          dsh: { mode: 'provider', providerId: 'acme-claude', defaultModel: 'claude-sonnet' },
-        },
+        engineAuth: { dsh: { mode: 'subscription', defaultModel: 'deepseek-reasoner' } },
       }),
       blobs: new Map(),
-      secrets: id => (id === 'sec-acme' ? 'sk-test-acme-key' : undefined),
+      secrets: () => undefined,
       configDir: '/tmp/rev-1/dsh',
     })
 
-    expect(rendered.env.STARHIVE_PROVIDER_KEY_ACME_CLAUDE).toBe('sk-test-acme-key')
     const yaml = rendered.files.find(file => file.path === DSH_PATCH_FILENAME)!.data.toString('utf8')
-    expect(yaml).toContain('api: "anthropic-messages"')
-    expect(yaml).toContain('apiKeyEnv: "STARHIVE_PROVIDER_KEY_ACME_CLAUDE"')
-    expect(yaml).toContain('baseURL: "https://acme.example/anthropic"')
-    expect(yaml).not.toContain('sk-test-acme-key')
+    expect(yaml.startsWith('- id: agent-default-model\n')).toBe(true)
+    expect(yaml).not.toContain('llm-pi-ai')
+    expect(yaml).toContain(
+      '- id: agent-default-model\n  name: "@deepseek-ai/dsh-agent-default-model"\n  config:\n    provider: "deepseek-official"\n    model: "deepseek-reasoner"',
+    )
+    expect(yaml).toContain(
+      '- id: acp\n  name: "@deepseek-ai/dsh-acp"\n  config:\n    provider: "deepseek-official"\n    model: "deepseek-reasoner"',
+    )
   })
 
   it('omits starhive.patch.yml in subscription mode when no defaultModel is set', () => {
