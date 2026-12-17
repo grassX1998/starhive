@@ -14,6 +14,7 @@ import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import { HostMissionChildrenList } from './HostMissionChildrenList'
+import { HostTaskFilterBar } from './HostTaskFilterBar'
 import styles from './HostWorkspace.module.css'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
@@ -54,7 +55,7 @@ export interface HostControlPanelProps {
   embedded?: boolean
   taskFilter?: HostTaskFilter
   onTaskFilterChange?: (next: HostTaskFilter) => void
-  hideKpiGrid?: boolean
+  kpiTestIdPrefix?: string
   highlightedChatIds?: ReadonlySet<string>
 }
 
@@ -248,22 +249,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
           </div>
         ) : null}
 
-        {props.hideKpiGrid !== true ? (
-          <div className={styles.kpiGrid}>
-            {([
-              { id: 'attention', label: '待确认', value: counts.attention, tone: styles.kpiWarn },
-              { id: 'running', label: '运行', value: counts.running, tone: styles.kpiRun },
-              { id: 'merged', label: '回收', value: counts.merged, tone: styles.kpiOk },
-              { id: 'all', label: '全部', value: counts.total, tone: undefined },
-            ] as const).map(kpi => (
-              <button key={kpi.id} type="button" className={`${styles.kpi} ${filter === kpi.id ? styles.kpiOn : ''}`} onClick={() => selectFilter(kpi.id)}>
-                <span className={`${styles.kpiNum} ${kpi.value > 0 && kpi.tone ? kpi.tone : ''}`}>{kpi.value}</span>
-                <span className={styles.kpiLbl}>{kpi.label}</span>
-              </button>
-            ))}
-          </div>
-        ) : null}
-
         <div className={styles.card}>
           <div className={styles.cardHead}>
             <span>活跃任务（{shownTasks.length}）</span>
@@ -299,6 +284,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
               <span className={styles.cardHint}>按紧迫度</span>
             )}
           </div>
+          <HostTaskFilterBar
+            counts={counts}
+            filter={filter}
+            onSelect={selectFilter}
+            {...(props.kpiTestIdPrefix !== undefined ? { testIdPrefix: props.kpiTestIdPrefix } : {})}
+          />
           {props.onBatchPauseDelivery !== undefined ? (
             <HostBatchPauseBar
               activeDeliveryTasks={activeDeliveryTasks}

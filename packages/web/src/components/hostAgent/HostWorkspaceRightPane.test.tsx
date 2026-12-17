@@ -459,7 +459,7 @@ describe('HostWorkspaceRightPane', () => {
     const attentionBtn = screen.getByRole('button', { name: /待确认\s*3/ })
     const runningBtn = screen.getByRole('button', { name: /运行中\s*3/ })
     const mergedBtn = screen.getByRole('button', { name: /最近回收\s*1/ })
-    expect(screen.getByRole('button', { name: /全部活跃\s*4/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /全部\s*4/ })).toBeTruthy()
 
     const listTaskIds = (): Array<string | null> =>
       Array.from(
@@ -547,7 +547,7 @@ describe('HostWorkspaceRightPane', () => {
     expect(countRendered()).toBe(15)
     fireEvent.click(screen.getByRole('button', { name: /^最近回收\s*5$/ }))
     expect(countRendered()).toBe(5)
-    fireEvent.click(screen.getByRole('button', { name: /^全部活跃\s*25$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^全部\s*25$/ }))
     expect(countRendered()).toBe(25)
   })
 

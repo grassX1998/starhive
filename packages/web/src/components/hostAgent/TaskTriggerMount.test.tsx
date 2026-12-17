@@ -184,7 +184,8 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
       />,
     )
 
-    expect(screen.getByTestId('host-triggers-section').textContent).toContain('联动触发器（2/2）')
+    expect(screen.getByTestId('host-triggers-section').textContent).toContain('联动触发器')
+    expect(screen.getByTestId('trigger-active-badge').textContent).toBe('2 生效中')
     fireEvent.click(screen.getByTestId('trigger-task-link-chat-active'))
     expect(onCanvasTabChange).toHaveBeenCalledWith('task:chat-active')
 
@@ -221,7 +222,8 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
       <BotWorkspaceRightPane {...baseProps} triggers={[activeTrg, firedTrg]} />,
     )
     expect(screen.getByTestId('bot-flow-panel')).toBeTruthy()
-    expect(screen.getByTestId('bot-triggers-card').textContent).toContain('联动触发器（1/2）')
+    expect(screen.getByTestId('bot-triggers-card').textContent).toContain('联动触发器')
+    expect(screen.getByTestId('trigger-active-badge').textContent).toBe('1 生效中')
     expect(screen.getByTestId('task-trigger-card-trg_bot_1')).toBeTruthy()
   })
 })
