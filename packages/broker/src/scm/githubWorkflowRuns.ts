@@ -512,7 +512,7 @@ export function isWorkflowRunSuperseded(
   })
 }
 
-/** 检查 cancelled Run 是否已被同 workflow + 同分支上更新的 Run 取代（先查已完成列表，再按需轻量查询全状态列表）。 */
+/** 检查 Workflow Run（如 cancelled 或 transient_infra）是否已被同 workflow + 同分支上更新的 Run 取代（先查已完成列表，再按需轻量查询全状态列表）。 */
 export async function checkWorkflowRunSuperseded(
   target: GitHubIssueTarget,
   run: GitHubWorkflowRunItem,

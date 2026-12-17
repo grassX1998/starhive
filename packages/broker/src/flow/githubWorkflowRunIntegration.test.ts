@@ -621,4 +621,64 @@ describe('GitHub Workflow Run Poller & Self-Feedback Engine', () => {
     expect(res.triggeredRuns).toHaveLength(1)
     expect(h.dispatched[0]?.prompt).toContain('Workflow=CI run=#871 branch=master class=transient_infra')
   })
+
+  it.each([
+    {
+      name: 'timed_out superseded by newer in_progress run (autoRerun=true)',
+      autoRerunEnabled: true,
+      conclusion: 'timed_out',
+      jobs: [],
+      log: undefined,
+      newerRun: { id: 8202, run_number: 881, status: 'in_progress', conclusion: null, created_at: '2026-06-01T11:51:09.000Z', updated_at: '2026-06-01T11:52:00.000Z' },
+    },
+    {
+      name: 'timed_out superseded by newer completed run (autoRerun=true)',
+      autoRerunEnabled: true,
+      conclusion: 'timed_out',
+      jobs: [],
+      log: undefined,
+      newerRun: { id: 8203, run_number: 881, status: 'completed', conclusion: 'success', created_at: '2026-06-01T11:51:09.000Z', updated_at: '2026-06-01T11:56:00.000Z' },
+    },
+    {
+      name: 'runner transient failure superseded by newer in_progress run (autoRerun=true)',
+      autoRerunEnabled: true,
+      conclusion: 'failure',
+      jobs: [{ id: 9201, name: 'verify', status: 'completed', conclusion: 'failure', runner_name: 'ubuntu-22', steps: [{ name: 'pnpm verify', status: 'completed', conclusion: 'failure', started_at: '2026-06-01T11:50:30Z' }] }],
+      log: 'The runner has received a shutdown signal',
+      newerRun: { id: 8204, run_number: 881, status: 'in_progress', conclusion: null, created_at: '2026-06-01T11:51:09.000Z', updated_at: '2026-06-01T11:52:00.000Z' },
+    },
+    {
+      name: 'timed_out superseded by newer in_progress run (autoRerun=false)',
+      autoRerunEnabled: false,
+      conclusion: 'timed_out',
+      jobs: [],
+      log: undefined,
+      newerRun: { id: 8205, run_number: 881, status: 'in_progress', conclusion: null, created_at: '2026-06-01T11:51:09.000Z', updated_at: '2026-06-01T11:52:00.000Z' },
+    },
+  ])('skips superseded transient_infra run: $name', async ({ autoRerunEnabled, conclusion, jobs, log, newerRun }) => {
+    const baseMs = Date.parse('2026-06-01T12:00:00.000Z')
+    mockState.runs = [
+      makeWorkflowRun({
+        id: 8201,
+        run_number: 880,
+        conclusion,
+        created_at: '2026-06-01T11:50:00.000Z',
+        updated_at: '2026-06-01T11:51:15.000Z',
+      }),
+      makeWorkflowRun(newerRun),
+    ]
+    if (jobs.length > 0) mockState.jobsByRunId[8201] = jobs
+    if (log !== undefined) mockState.logsByJobId[9201] = log
+
+    const h = await setupHarness({ nowMs: baseMs, autoRerunEnabled })
+    const res = await h.poller.pollFlow(h.bot.id, h.flow.id, { force: true })
+    expect(res.triggeredRuns).toHaveLength(0)
+    expect(res.autoRerunCount).toBe(0)
+    expect(h.dispatched).toHaveLength(0)
+    expect(h.auditNotices).toHaveLength(0)
+    expect(mockState.requests.some(r => r.method === 'POST' && r.path.includes('/rerun-failed-jobs'))).toBe(false)
+    const cursor = h.poller.readCursors(h.bot.id)[h.flow.id]
+    expect(cursor?.seenRunAttempts).toContain('8201:1')
+    expect(cursor?.autoRerunLedger['8201']).toBeUndefined()
+  })
 })
