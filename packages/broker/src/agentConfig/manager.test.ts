@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import {
   MAX_AGENT_INLINE_CONTENT_BYTES,
   MAX_TEXT_FRAME_BYTES,
+  systemSkillsFingerprintData,
   utf8ByteLength,
   type EffectiveAgentConfig,
 } from '@starhive/protocol'
@@ -17,6 +18,7 @@ import { createEngineManager, type EngineManager } from '../engines/installer.js
 import type { SystemEngineProbe, SystemProbeResult } from '../engines/system.js'
 import { silentLogger } from '../log.js'
 import { createAgentConfigManager, sha256Of, type AgentConfigManager } from './manager.js'
+import { AGENT_CONFIG_RENDER_SCHEMA_VERSION } from './render.js'
 
 const temps: string[] = []
 const servers: Server[] = []
@@ -1135,5 +1137,74 @@ describe('agent config model test', () => {
       expect(runtime.configDir).toBe(manager.configDirFor(1, 'dsh'))
       expect(await readFile(join(runtime.configDir, 'starhive.patch.yml'), 'utf8')).toContain('magpie')
     }
+  })
+
+  it('渲染 schema 版本变更使同 rev 旧 .fingerprint 失效并自动重渲染，二次应用命中新缓存', async () => {
+    const root = await tempDir()
+    const blobContent = Buffer.from('# extra instructions\n', 'utf8')
+    const blobSha = sha256(blobContent)
+    const blobs = new Map([[blobSha, blobContent]])
+    const config = makeConfig(76, {
+      instructions: { text: { blob: blobSha, size: blobContent.byteLength } },
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+        dsh: { enabled: true },
+      },
+      engineAuth: {
+        dsh: { mode: 'provider', defaultModel: 'deepseek-chat' },
+      },
+    })
+
+    const revDir = join(root, 'state', 'agent-config', '76')
+    await mkdir(join(revDir, 'dsh'), { recursive: true })
+    await writeFile(join(root, 'state', 'agent-config', 'current'), '76\n')
+    await writeFile(join(revDir, 'meta.json'), `${JSON.stringify({ config }, null, 2)}\n`)
+    // 模拟升级前按旧载荷（无 renderSchemaVersion）写入的 .fingerprint 与旧对象格式 dsh patch
+    const legacyFingerprint = sha256(
+      Buffer.from(JSON.stringify({ config, systemSkills: systemSkillsFingerprintData() }), 'utf8'),
+    )
+    await writeFile(join(revDir, '.fingerprint'), `${legacyFingerprint}\n`)
+    await writeFile(join(revDir, 'dsh', 'starhive.patch.yml'), 'providers:\n  magpie:\n    base_url: https://magpie.example\n')
+
+    const { getter, calls } = blobGetterFrom(blobs)
+    const manager = createAgentConfigManager({
+      root,
+      engines: readyEngines(),
+      requestBlob: getter,
+      logger: silentLogger,
+    })
+
+    const first = await manager.apply({
+      deliveryId: 'd-upgrade-1',
+      config,
+      secrets: { 'magpie-key': 'KEY-DSH' },
+    })
+    expect(first.ok).toBe(true)
+    expect(calls.length).toBeGreaterThan(0)
+
+    const renderedPatch = await readFile(join(revDir, 'dsh', 'starhive.patch.yml'), 'utf8')
+    expect(renderedPatch).toContain('- id: llm-pi-ai')
+    const expectedNewFingerprint = sha256(
+      Buffer.from(
+        JSON.stringify({
+          renderSchemaVersion: AGENT_CONFIG_RENDER_SCHEMA_VERSION,
+          config,
+          systemSkills: systemSkillsFingerprintData(),
+        }),
+        'utf8',
+      ),
+    )
+    expect((await readFile(join(revDir, '.fingerprint'), 'utf8')).trim()).toBe(expectedNewFingerprint)
+
+    const callsAfterFirst = calls.length
+    const second = await manager.apply({
+      deliveryId: 'd-upgrade-2',
+      config,
+      secrets: { 'magpie-key': 'KEY-DSH' },
+    })
+    expect(second.ok).toBe(true)
+    expect(calls.length).toBe(callsAfterFirst)
   })
 })

@@ -39,7 +39,7 @@ import { isAgyGlobalSkillsOptInEnabled, syncAgyGlobalSkills } from './agyGlobalS
 import { BlobError, collectBlobRefs, fetchBlobs, sha256Hex, type BlobChunk, type BlobGetter } from './blobs.js'
 import { listHostLlmModels, resolveDreamLlmRoute, resolveHostLlmRoute, type ResolvedHostLlmRoute } from './hostLlmRoute.js'
 import { describeError, redact, runModelConnectivityTest, sanitizeMessage } from './modelTest.js'
-import { buildAcpMcpServers, buildEngineEnv, renderEngine, renderSystemInstructions, renderTaskScopedSkillBriefs, resolveEngineProvider, writeRenderedFiles } from './render.js'
+import { AGENT_CONFIG_RENDER_SCHEMA_VERSION, buildAcpMcpServers, buildEngineEnv, renderEngine, renderSystemInstructions, renderTaskScopedSkillBriefs, resolveEngineProvider, writeRenderedFiles } from './render.js'
 import { scanLocalConfigs } from './scan.js'
 
 /**
@@ -175,7 +175,14 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
 
   function fingerprintOf(config: EffectiveAgentConfig): string {
     return sha256Hex(
-      Buffer.from(JSON.stringify({ config, systemSkills: systemSkillsFingerprintData() }), 'utf8'),
+      Buffer.from(
+        JSON.stringify({
+          renderSchemaVersion: AGENT_CONFIG_RENDER_SCHEMA_VERSION,
+          config,
+          systemSkills: systemSkillsFingerprintData(),
+        }),
+        'utf8',
+      ),
     )
   }
 

@@ -31,7 +31,7 @@ import { isValidAgyConversationId } from '../shared/planEnv.js'
 import { isRecord } from '../wire.js'
 import type { HostAdapterEventHandler } from './adapterEvents.js'
 import { executeHostForkOp } from './forkOp.js'
-import { collectChatLogDiff, renderFallbackExport } from './helpers.js'
+import { collectChatLogDiff, renderFallbackExport, runtimeUnavailableError } from './helpers.js'
 
 export interface HostSessionOpsContext {
   root: string
@@ -40,6 +40,7 @@ export interface HostSessionOpsContext {
   getMeta: () => ChatMeta | null
   getState: () => ReconstructedChat | null
   getAdapter: () => EngineAdapter | null
+  getUnavailableReason?: () => string | null
   touchMeta: () => void
   persistMetaInBarrier: (options?: PersistHostMetaOptions) => Promise<void>
   record: (event: ChatStreamEvent | ((seq: number) => ChatStreamEvent)) => Promise<void>
@@ -109,6 +110,9 @@ export class HostSessionOps {
         getMeta: this.ctx.getMeta,
         getState: this.ctx.getState,
         getAdapter: this.ctx.getAdapter,
+        ...(this.ctx.getUnavailableReason !== undefined
+          ? { getUnavailableReason: this.ctx.getUnavailableReason }
+          : {}),
         persistMetaInBarrier: this.ctx.persistMetaInBarrier,
         requireDestructiveIdle: () => this.requireDestructiveIdle(),
         requireValidUserAnchor: messageId => this.requireValidUserAnchor(messageId),
@@ -134,7 +138,7 @@ export class HostSessionOps {
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (!features.has('rewindFiles') || adapter.rewindFiles === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持回退文件')
     }
@@ -168,7 +172,7 @@ export class HostSessionOps {
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (!features.has('revert') || adapter.revert === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持暂存回退')
     }
@@ -239,7 +243,7 @@ export class HostSessionOps {
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (!features.has('compact') || adapter.compact === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持手动压缩上下文')
     }
@@ -272,7 +276,7 @@ export class HostSessionOps {
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
 
     if (parsed.data.op === 'status') {
       if (adapter.mcp !== undefined) {
@@ -414,7 +418,7 @@ export class HostSessionOps {
     await this.ctx.events.ensureAdapterCatalog()
     const features = this.ctx.events.currentFeatures()
     const adapter = this.ctx.getAdapter()
-    if (adapter === null) throw new ChatOpError('SERVICE_UNAVAILABLE', '引擎运行时不可用')
+    if (adapter === null) throw runtimeUnavailableError(this.ctx.getUnavailableReason)
     if (!features.has('childHistory') || adapter.childHistory === undefined) {
       throw new ChatOpError('UNSUPPORTED_BY_DEVICE', '该引擎不支持查看子会话历史')
     }

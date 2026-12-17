@@ -79,6 +79,7 @@ class AgentHostRuntime {
   private adapterStarted = false
   private adapterReady: Promise<void> | null = null
   private runtimeUnavailableReported = false
+  private lastRuntimeUnavailable: EngineRuntimeUnavailable | null = null
   private lastStartFailure: AdapterStartFailureState | null = null
   private runtime: EngineRuntime | null = null
   private planWatcher: SessionPlanWatcher | null = null
@@ -94,12 +95,16 @@ class AgentHostRuntime {
     this.logger = options.logger ?? silentLogger
     this.socketPath = options.socketPath ?? chatSocketPath(options.root, options.chatId)
 
+    const getUnavailableReason = (): string | null =>
+      this.lastStartFailure?.message ?? this.lastRuntimeUnavailable?.message ?? null
+
     this.interactions = new HostInteractionController({
       logger: this.logger,
       getInstance: () => this.instance,
       getMeta: () => this.meta,
       getState: () => this.state,
       getAdapter: () => this.adapter,
+      getUnavailableReason,
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
       record: event => this.record(event),
       putBlobToChat: (bytes, mime, source) => this.putBlobToChat(bytes, mime, source),
@@ -139,6 +144,7 @@ class AgentHostRuntime {
       getMeta: () => this.meta,
       getState: () => this.state,
       getAdapter: () => this.adapter,
+      getUnavailableReason,
       persistMetaInBarrier: () => this.persistMetaInBarrier(),
       record: event => this.record(event),
     })
@@ -150,6 +156,7 @@ class AgentHostRuntime {
       getMeta: () => this.meta,
       getState: () => this.state,
       getAdapter: () => this.adapter,
+      getUnavailableReason,
       touchMeta: () => this.touchMeta(),
       persistMetaInBarrier: opts => this.persistMetaInBarrier(opts),
       record: event => this.record(event),
@@ -394,6 +401,7 @@ class AgentHostRuntime {
     if (value.t === 'runtime') {
       const runtime = value.runtime as EngineRuntime
       this.runtime = runtime
+      this.lastRuntimeUnavailable = null
       if (
         this.adapter === null &&
         !this.adapterStarted &&
@@ -404,7 +412,9 @@ class AgentHostRuntime {
       return
     }
     if (value.t === 'runtime_unavailable') {
-      void this.reportRuntimeUnavailable(value.unavailable as EngineRuntimeUnavailable)
+      const unavailable = value.unavailable as EngineRuntimeUnavailable
+      this.lastRuntimeUnavailable = unavailable
+      void this.reportRuntimeUnavailable(unavailable)
       return
     }
     if (value.t === 'cancel_op' && typeof value.id === 'string' && value.id.length > 0) {
@@ -442,10 +452,7 @@ class AgentHostRuntime {
     if (this.adapter !== null || this.adapterStarted) return
     if (this.runtimeUnavailableReported) return
     this.runtimeUnavailableReported = true
-    const kind =
-      unavailable.reason === 'no-config' || unavailable.reason === 'missing-secret'
-        ? 'auth'
-        : 'unsupported'
+    const kind = unavailable.reason === 'no-config' || unavailable.reason === 'missing-secret' ? 'auth' : 'unsupported'
     await this.record({ type: 'error', kind, message: unavailable.message })
   }
 
@@ -514,6 +521,7 @@ class AgentHostRuntime {
     }
     this.adapter = adapter
     this.runtimeUnavailableReported = false
+    this.lastRuntimeUnavailable = null
     this.lastStartFailure = null
     void this.consume(adapter)
   }
