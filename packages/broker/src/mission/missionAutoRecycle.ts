@@ -1,4 +1,4 @@
-import type { BrokerEvtBody, MissionLedger } from '@starhive/protocol'
+import type { BrokerEvtBody, MissionLedger, MissionVerifyTier } from '@starhive/protocol'
 
 import { listChatMetas, readChatMeta } from '../chat/log.js'
 import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
@@ -15,10 +15,12 @@ export const DEFAULT_MISSION_AUTO_RECYCLE_GRACE_MS = 60 * 1000
 /**
  * 判定 Mission 账本是否满足 0-Token 自动安全回收前提：
  * - `phase === 'completed'`；
+ * - 未显式跳过验收（`verificationPolicy?.mode !== 'skip'`，防绕过质量门禁静默归档）；
  * - 至少包含 1 个阶段，且**全部阶段状态均为 `merged` 或 `completed`**；
  * - 包含 `skipped` 阶段（或任意非 `merged`/`completed` 阶段）的已完成 Mission 严格保留人工验收、不自动回收。
  */
 export function isAutoRecyclableMissionLedger(ledger: MissionLedger): boolean {
+  if (ledger.verificationPolicy?.mode === 'skip') return false
   return isFullyCompletedMissionLedger(ledger)
 }
 
@@ -27,6 +29,7 @@ export type MissionAutoRecycleSkipReason =
   | 'in_flight'
   | 'user_retained'
   | 'not_eligible'
+  | 'verification_skipped'
   | 'has_skipped_stage'
   | 'not_all_merged'
   | 'unapplied_copy_changes'
@@ -54,6 +57,8 @@ export interface MissionAutoArchivedInfo {
   stageCount: number
   ownerBotId?: string
   mergedPrs: MissionAutoArchivedPrSummary[]
+  verifyTier?: MissionVerifyTier
+  verifySummary?: string
   ownerPlanChatId?: string
   ownerPlanArchived?: boolean
   ownerPlanTitle?: string
@@ -236,6 +241,9 @@ export class MissionAutoRecycler {
       if (ledger === null || ledger.phase !== 'completed') {
         return { archived: false, reason: 'not_eligible' }
       }
+      if (ledger.verificationPolicy?.mode === 'skip') {
+        return { archived: false, reason: 'verification_skipped' }
+      }
       const stages = ledger.stages ?? []
       if (stages.length === 0) {
         return { archived: false, reason: 'not_eligible' }
@@ -346,6 +354,8 @@ export class MissionAutoRecycler {
           })
         }
       }
+      const verifyStage = stages.find(s => s.kind === 'verify' && s.artifacts?.verifyResult !== undefined)
+      const verifyResult = verifyStage?.artifacts?.verifyResult
       const at = this.now().toISOString()
       const projectPath = res.projectPath ?? meta.projectPath ?? meta.cwd
       const title = meta.title ?? ledger.goal.slice(0, 80)
@@ -359,6 +369,9 @@ export class MissionAutoRecycler {
           stageCount: stages.length,
           ...(ownerBotId !== undefined ? { ownerBotId } : {}),
           mergedPrs,
+          ...(verifyResult !== undefined
+            ? { verifyTier: verifyResult.tier, verifySummary: verifyResult.summary }
+            : {}),
           ...(ownerPlanChatId !== undefined ? { ownerPlanChatId } : {}),
           ...(ownerPlanChatId !== undefined ? { ownerPlanArchived } : {}),
           ...(ownerPlanTitle !== undefined ? { ownerPlanTitle } : {}),

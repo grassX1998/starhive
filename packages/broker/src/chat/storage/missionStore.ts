@@ -6,6 +6,7 @@ import {
   type MissionBudgetInput,
   type MissionLedger,
   type MissionStageInput,
+  type MissionVerificationPolicy,
   type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
@@ -19,6 +20,7 @@ export interface CreateInitialMissionOptions {
   stages?: readonly MissionStageInput[]
   deliveryOverride?: TaskDeliveryOverride
   autoApplyCopy?: boolean
+  verificationPolicy?: MissionVerificationPolicy
   maxStageFailures?: number
   ownerBotId?: string
   ownerPlanChatId?: string
@@ -34,6 +36,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
           const desc = s.description?.trim()
           return {
             id: s.id,
+            ...(s.kind !== undefined ? { kind: s.kind } : {}),
             title: s.title,
             ...(desc !== undefined && desc.length > 0 ? { description: desc } : {}),
             prompt: s.prompt,
@@ -66,6 +69,9 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     ...(stages !== undefined ? { stages } : {}),
     ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
     ...(options.autoApplyCopy !== undefined ? { autoApplyCopy: options.autoApplyCopy } : {}),
+    ...(options.verificationPolicy !== undefined
+      ? { verificationPolicy: options.verificationPolicy }
+      : {}),
     ...(options.maxStageFailures !== undefined ? { maxStageFailures: options.maxStageFailures } : {}),
     ...(options.ownerBotId !== undefined ? { ownerBotId: options.ownerBotId } : {}),
     ...(options.ownerPlanChatId !== undefined ? { ownerPlanChatId: options.ownerPlanChatId } : {}),

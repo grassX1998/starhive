@@ -70,6 +70,7 @@ export function extractStageArtifactsFromDetail(
   const changedFiles =
     rawChanged !== undefined && rawChanged.length > 0 ? rawChanged : existing?.changedFiles
   const summary = asStr(detail.lastAssistantText)?.slice(0, 2000) ?? existing?.summary
+  const verifyResult = existing?.verifyResult
 
   const artifacts: MissionStageArtifacts = {
     ...(branch !== undefined ? { branch } : {}),
@@ -79,6 +80,7 @@ export function extractStageArtifactsFromDetail(
     ...(prDraft !== undefined ? { prDraft } : {}),
     ...(changedFiles !== undefined && changedFiles.length > 0 ? { changedFiles } : {}),
     ...(summary !== undefined ? { summary } : {}),
+    ...(verifyResult !== undefined ? { verifyResult } : {}),
   }
   const hasArtifacts = Object.keys(artifacts).length > 0
   return {
@@ -109,6 +111,10 @@ export function areStageArtifactsEqual(
   if (filesA.length !== filesB.length) return false
   for (let i = 0; i < filesA.length; i += 1) {
     if (filesA[i] !== filesB[i]) return false
+  }
+  if (a.verifyResult !== b.verifyResult) {
+    if (a.verifyResult === undefined || b.verifyResult === undefined) return false
+    if (JSON.stringify(a.verifyResult) !== JSON.stringify(b.verifyResult)) return false
   }
   return true
 }
@@ -203,23 +209,32 @@ export function buildCreateStageTaskInput(
     fetchRemote?: boolean
     workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
     autoApplyCopy?: boolean
+    overridePrompt?: string
   },
 ): CreateMissionStageTaskInput {
-  const promptWithCtx = buildStagePromptWithUpstreamContext(ledger, stage)
-  const deliveryOverride = mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
-  const effectiveWorkspaceMode = options?.workspaceMode ?? stage.workspaceMode
-  const effectiveAutoApplyCopy = options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy
+  const isVerify = stage.kind === 'verify'
+  const promptWithCtx = options?.overridePrompt ?? buildStagePromptWithUpstreamContext(ledger, stage)
+  const deliveryOverride = isVerify
+    ? undefined
+    : mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
+  const effectiveWorkspaceMode = isVerify
+    ? 'auto'
+    : (options?.workspaceMode ?? stage.workspaceMode)
+  const effectiveAutoApplyCopy = isVerify
+    ? undefined
+    : (options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy)
   return {
     missionChatId,
     stageId: stage.id,
+    ...(stage.kind !== undefined ? { stageKind: stage.kind } : {}),
     projectPath: stage.projectPath,
     title: stage.title,
     prompt: promptWithCtx,
     fetchRemote: options?.fetchRemote ?? true,
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
     ...(effectiveAutoApplyCopy !== undefined ? { autoApplyCopy: effectiveAutoApplyCopy } : {}),
-    ...(stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
-    ...(stage.branch !== undefined ? { branch: stage.branch } : {}),
+    ...(!isVerify && stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
+    ...(!isVerify && stage.branch !== undefined ? { branch: stage.branch } : {}),
     ...(stage.engine !== undefined ? { engine: stage.engine } : {}),
     ...(stage.model !== undefined ? { model: stage.model } : {}),
     ...(effectiveWorkspaceMode !== undefined ? { workspaceMode: effectiveWorkspaceMode } : {}),
@@ -239,16 +254,30 @@ export function buildMissionFinalSummary(
   const deliverables: string[] = []
   const lines: string[] = []
   for (const s of stages) {
+    const verifyRes = s.artifacts?.verifyResult
     const prRef =
       s.artifacts?.prNumber !== undefined
         ? `PR #${s.artifacts.prNumber}${s.artifacts.prUrl ? ` (${s.artifacts.prUrl})` : ''}`
         : undefined
     if (prRef !== undefined) {
       deliverables.push(`${s.title}: ${prRef}`.slice(0, 512))
+    } else if (verifyRes !== undefined) {
+      const p2Count = verifyRes.findings.filter(f => f.severity === 'P2').length
+      const p2Tag = p2Count > 0 ? `，P2 建议 ${p2Count} 条` : ''
+      deliverables.push(
+        `${s.title}: [${verifyRes.tier} ${verifyRes.verdict.toUpperCase()}${p2Tag}] ${verifyRes.summary}`.slice(
+          0,
+          512,
+        ),
+      )
     } else if (s.status === 'completed' || s.status === 'merged') {
       deliverables.push(`${s.title} (${s.status})`.slice(0, 512))
     }
-    lines.push(`- [${s.status}] ${s.title}${prRef !== undefined ? ` · ${prRef}` : ''}`)
+    const verifyNote =
+      verifyRes !== undefined
+        ? ` · 验收 ${verifyRes.tier} ${verifyRes.verdict.toUpperCase()}（${verifyRes.summary.slice(0, 160)}）`
+        : ''
+    lines.push(`- [${s.status}] ${s.title}${prRef !== undefined ? ` · ${prRef}` : ''}${verifyNote}`)
   }
   const heading =
     outcome === 'succeeded'

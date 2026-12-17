@@ -656,4 +656,39 @@ describe('MissionAutoRecycler & event archive gate', () => {
       host.stop()
     }
   })
+
+  it('blocks short-grace auto-recycle when verificationPolicy.mode === skip (anti-bypass 3A)', async () => {
+    const root = await makeRoot()
+    const missionId = 'mission-skip-verify-3a'
+    await seedChatMeta(root, makeMissionMeta(missionId, '/repo/demo'))
+    const skippedVerifyLedger = makeLedger(
+      'completed',
+      [{ id: 's1', status: 'merged', prNumber: 601 }],
+      '2026-12-14T12:00:00.000Z',
+      {
+        verificationPolicy: { mode: 'skip', skipReason: '纯文档修订' },
+      },
+    )
+    await writeMissionLedger(root, missionId, skippedVerifyLedger)
+
+    expect(isAutoRecyclableMissionLedger(skippedVerifyLedger)).toBe(false)
+
+    const archiveMissionTask = vi.fn(async () => ({ ok: true }))
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask,
+        now: () => new Date('2026-12-14T12:05:00.000Z'),
+      },
+      60_000,
+    )
+    recycler.onMissionUpdated(missionId, skippedVerifyLedger)
+    expect(recycler.hasPending(missionId)).toBe(false)
+    expect(await recycler.scanPendingOnStart()).toBe(0)
+
+    const outcome = await recycler.tryRecycle(missionId)
+    expect(outcome).toEqual({ archived: false, reason: 'verification_skipped' })
+    expect(archiveMissionTask).not.toHaveBeenCalled()
+    recycler.stop()
+  })
 })

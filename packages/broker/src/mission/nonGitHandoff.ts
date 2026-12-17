@@ -85,6 +85,10 @@ export async function prepareNonGitMissionStages(
   const nextStages: MissionStage[] = []
 
   for (const stage of stages) {
+    if (stage.kind === 'verify') {
+      nextStages.push(stage)
+      continue
+    }
     const info = inspections.get(stage.projectPath) ?? null
     if (info === null || info.vcsKind !== 'non-git') {
       nextStages.push(stage)

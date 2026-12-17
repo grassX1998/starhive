@@ -13,6 +13,7 @@ import {
   missionPhaseSchema,
   missionProgressSchema,
   missionStageInputSchema,
+  missionVerificationPolicySchema,
 } from './mission.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
 import { taskTriggerRecordSchema } from './taskTrigger.js'
@@ -118,6 +119,7 @@ export const missionCreateBodySchema = z
     stages: z.array(missionStageInputSchema).min(1).max(MAX_MISSION_STAGES),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     autoApplyCopy: z.boolean().optional(),
+    verificationPolicy: missionVerificationPolicySchema.optional(),
     maxStageFailures: z.number().int().min(1).max(10).optional(),
     budget: missionBudgetInputSchema.optional(),
     ownerPlanChatId: opaqueIdSchema.optional(),

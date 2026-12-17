@@ -655,4 +655,144 @@ describe('MissionRunner deterministic DAG engine', () => {
     const implMeta = await readChatMeta(root, 'stage-impl')
     expect(implMeta?.recyclePolicy).toBe('on_merged')
   })
+
+  it('enforces Fail-Closed verify stage gate: pauses on FAIL with P0/P1 findings and completes + schedules recycle on PASS', async () => {
+    const root = makeTempRoot()
+    const nowIso = '2026-12-17T10:00:00.000Z'
+    const missionId = 'mission-verify-gate-1'
+
+    await writeMissionLedger(
+      root,
+      missionId,
+      createInitialMissionLedger({
+        goal: '验收门禁闭环测试',
+        ownerBotId: 'bot:qa',
+        stages: [
+          {
+            id: 's1',
+            title: '实施阶段',
+            prompt: '完成编码',
+            projectPath: '/repo/starhive',
+          },
+          {
+            id: '__verify__',
+            kind: 'verify',
+            title: '自动测试与方案验收',
+            prompt: '执行验收',
+            projectPath: '/repo/starhive',
+            dependsOn: ['s1'],
+            advanceOn: 'completed',
+            workspaceMode: 'auto',
+          },
+        ],
+        nowIso,
+      }),
+    )
+
+    const createdInputs: CreateMissionStageTaskInput[] = []
+    const notifications: MissionRunnerNotification[] = []
+    const scheduledRecycles: string[] = []
+    const details = new Map<string, Record<string, unknown>>()
+    let seq = 0
+
+    const runner = new MissionRunner({
+      brokerRoot: root,
+      createStageTask: async input => {
+        createdInputs.push(input)
+        seq += 1
+        const chatId = `vtask-${seq}`
+        await ensureChatDir(root, chatId)
+        await writeChatMeta(root, {
+          chatId,
+          engine: 'claude',
+          mode: 'bypassPermissions',
+          kind: 'task',
+          cwd: '/repo/starhive',
+          projectPath: '/repo/starhive',
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          configRev: 0,
+          baseSeq: 0,
+          hostInstances: [],
+          pendingNativeConfirms: [],
+        })
+        return { chatId }
+      },
+      getTaskDetail: async chatId => details.get(chatId) ?? null,
+      notifyMissionEvent: ev => notifications.push(ev),
+      scheduleStageTaskRecycle: ({ chatId }) => {
+        scheduledRecycles.push(chatId)
+      },
+      now: () => new Date('2026-12-17T10:05:00.000Z'),
+    })
+
+    await runner.startMission(missionId)
+    // s1 合并 -> 自动派发 __verify__（携带 stageKind: 'verify', workspaceMode: 'auto', fetchRemote: true）
+    details.set('vtask-1', {
+      chatId: 'vtask-1',
+      changedFiles: ['packages/web/src/App.tsx'],
+      remoteStatus: { pr: { number: 410, state: 'merged', url: 'https://github.com/org/repo/pull/410' } },
+    })
+    await runner.onTaskSignal({ chatId: 'vtask-1', event: 'pr_merged' })
+
+    expect(createdInputs).toHaveLength(2)
+    expect(createdInputs[1]?.stageKind).toBe('verify')
+    expect(createdInputs[1]?.workspaceMode).toBe('auto')
+    expect(createdInputs[1]?.fetchRemote).toBe(true)
+    expect(createdInputs[1]?.prompt).toContain('等级：L3')
+
+    // 首次验收发现 P1 缺陷 -> 判 FAIL，stage 标为 failed，Mission 暂停
+    details.set('vtask-2', {
+      chatId: 'vtask-2',
+      turnState: 'idle',
+      lastAssistantText: [
+        '发现回归缺陷。',
+        '```starhive-verify-verdict',
+        JSON.stringify({
+          verdict: 'fail',
+          tier: 'L3',
+          summary: 'E2E 交互回归失败',
+          checks: [{ name: 'playwright', status: 'fail', evidence: 'button click timeout' }],
+          findings: [{ severity: 'P1', title: '按钮无响应', detail: '点击提交未触发请求', file: 'packages/web/src/App.tsx' }],
+        }),
+        '```',
+      ].join('\n'),
+    })
+    await runner.onTaskSignal({ chatId: 'vtask-2', event: 'completed' })
+
+    const pausedLedger = await readMissionLedger(root, missionId)
+    expect(pausedLedger?.phase).toBe('paused')
+    const failedVerify = pausedLedger?.stages?.find(s => s.id === '__verify__')
+    expect(failedVerify?.status).toBe('failed')
+    expect(failedVerify?.artifacts?.verifyResult?.verdict).toBe('fail')
+    expect(failedVerify?.artifacts?.verifyResult?.findings[0]?.severity).toBe('P1')
+    expect(notifications.some(n => n.kind === 'mission_paused')).toBe(true)
+
+    // 人工/Plan 修复后 resume -> 重跑 __verify__，本次 PASS -> Mission completed + 调度回收验收子任务
+    await runner.resumeMission(missionId, { retryFailedStages: true })
+    expect(createdInputs).toHaveLength(3)
+    details.set('vtask-3', {
+      chatId: 'vtask-3',
+      turnState: 'idle',
+      lastAssistantText: [
+        '复验全部通过。',
+        '```starhive-verify-verdict',
+        JSON.stringify({
+          verdict: 'pass',
+          tier: 'L3',
+          summary: 'L1/L2/L3 验收全部通过',
+          checks: [{ name: 'playwright', status: 'pass', evidence: 'all passed' }],
+          findings: [{ severity: 'P2', title: '文案微调', detail: '建议优化提示文案' }],
+        }),
+        '```',
+      ].join('\n'),
+    })
+    await runner.onTaskSignal({ chatId: 'vtask-3', event: 'completed' })
+
+    const doneLedger = await readMissionLedger(root, missionId)
+    expect(doneLedger?.phase).toBe('completed')
+    expect(doneLedger?.finalSummary?.summary).toContain('验收 L3 PASS')
+    expect(doneLedger?.finalSummary?.deliverables.some(d => d.includes('PR #410'))).toBe(true)
+    expect(scheduledRecycles).toContain('vtask-3')
+  })
 })
