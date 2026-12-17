@@ -15,9 +15,23 @@ import { atomicWriteFileSync, atomicWriteJsonSync } from '../shared/atomicFs.js'
 
 const MAX_TERMINAL_TRIGGERS = 200
 const MAX_RUN_RECORDS = 500
+export const TERMINAL_TRIGGER_RETENTION_MS = 3 * 24 * 60 * 60 * 1000
 
 export function isActiveTriggerStatus(status: TaskTriggerStatus): boolean {
   return status === 'pending' || status === 'delayed' || status === 'firing'
+}
+
+export function isExpiredTerminalTrigger(
+  record: TaskTriggerRecord,
+  nowMs: number,
+  retentionMs = TERMINAL_TRIGGER_RETENTION_MS,
+): boolean {
+  if (isActiveTriggerStatus(record.status)) return false
+  if (retentionMs <= 0) return false
+  const primaryMs = Date.parse(record.firedAt ?? record.updatedAt)
+  const refMs = Number.isNaN(primaryMs) ? Date.parse(record.createdAt) : primaryMs
+  if (Number.isNaN(refMs)) return false
+  return nowMs - refMs > retentionMs
 }
 
 export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string): boolean {
@@ -40,14 +54,27 @@ export function triggerInvolvesChatId(record: TaskTriggerRecord, chatId: string)
   return false
 }
 
+export interface TaskTriggerStoreOptions {
+  terminalRetentionMs?: number
+  now?: () => Date
+}
+
 export class TaskTriggerStore {
   private readonly triggersPath: string
   private readonly runsPath: string
+  private readonly terminalRetentionMs: number
+  private now: () => Date
   private approxRunLines = 0
 
-  constructor(private readonly dir: string) {
+  constructor(private readonly dir: string, options?: TaskTriggerStoreOptions) {
     this.triggersPath = join(dir, 'triggers.json')
     this.runsPath = join(dir, 'trigger-runs.jsonl')
+    this.terminalRetentionMs = options?.terminalRetentionMs ?? TERMINAL_TRIGGER_RETENTION_MS
+    this.now = options?.now ?? (() => new Date())
+  }
+
+  bindClock(now: () => Date): void {
+    this.now = now
   }
 
   private ensureDir(): void {
@@ -154,7 +181,7 @@ export class TaskTriggerStore {
     })
   }
 
-  save(record: TaskTriggerRecord): TaskTriggerRecord {
+  save(record: TaskTriggerRecord, nowMs?: number): TaskTriggerRecord {
     const parsed = taskTriggerRecordSchema.parse(record)
     const all = this.listAll()
     const idx = all.findIndex(item => item.id === parsed.id)
@@ -163,28 +190,46 @@ export class TaskTriggerStore {
     } else {
       all.push(parsed)
     }
-    this.writeAll(all)
+    this.writeAll(all, nowMs)
     return parsed
   }
 
   update(
     triggerId: string,
     updater: (prev: TaskTriggerRecord) => TaskTriggerRecord,
+    nowMs?: number,
   ): TaskTriggerRecord | null {
     const all = this.listAll()
     const idx = all.findIndex(item => item.id === triggerId)
     if (idx < 0) return null
     const updated = taskTriggerRecordSchema.parse(updater(all[idx]!))
     all[idx] = updated
-    this.writeAll(all)
+    this.writeAll(all, nowMs)
     return updated
   }
 
-  private writeAll(items: TaskTriggerRecord[]): void {
+  pruneExpiredTerminals(nowMs = this.now().getTime()): number {
+    const all = this.listAll()
+    if (all.length === 0) return 0
+    const kept = all.filter(
+      t => !isExpiredTerminalTrigger(t, nowMs, this.terminalRetentionMs),
+    )
+    const pruned = all.length - kept.length
+    if (pruned > 0) {
+      this.writeAll(kept, nowMs)
+    }
+    return pruned
+  }
+
+  private writeAll(items: TaskTriggerRecord[], nowMs = this.now().getTime()): void {
     this.ensureDir()
     const active = items.filter(t => isActiveTriggerStatus(t.status))
     const terminal = items
-      .filter(t => !isActiveTriggerStatus(t.status))
+      .filter(
+        t =>
+          !isActiveTriggerStatus(t.status) &&
+          !isExpiredTerminalTrigger(t, nowMs, this.terminalRetentionMs),
+      )
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .slice(0, MAX_TERMINAL_TRIGGERS)
     atomicWriteJsonSync(this.triggersPath, [...active, ...terminal], 0o600)

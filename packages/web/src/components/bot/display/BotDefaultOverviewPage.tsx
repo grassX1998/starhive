@@ -22,7 +22,6 @@ import { Button } from '../../../ui'
 import type { BatchArchiveProgress } from '../../hostAgent/batchArchiveMerged'
 import { HostControlPanel } from '../../hostAgent/HostControlPanel'
 import hostStyles from '../../hostAgent/HostWorkspace.module.css'
-import { computeHostTaskOverviewCounts, type HostTaskFilter } from '../../hostAgent/taskDigestStatus'
 import { TaskTriggerPanelCard } from '../../hostAgent/TaskTriggerSection'
 import { computeOnboardingReadiness } from '../../onboarding/readiness'
 import type { BotOnboardingBridge } from '../BotRightCanvasOverview'
@@ -131,14 +130,9 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
   const scenarioBots = allBots.filter(b => b.kind === 'scenario' && b.archived !== true)
   const [localDismissed, setLocalDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [manualRecall, setManualRecall] = useState<OnboardingPanelMode | null>(null)
-  const [taskFilter, setTaskFilter] = useState<HostTaskFilter>('all')
   const [govOpen, setGovOpen] = useState(false)
   const dismissed = props.onboardingDismissed ?? localDismissed
 
-  const kpiCounts = useMemo(
-    () => computeHostTaskOverviewCounts(subtasks.tasks, subtasks.confirmations),
-    [subtasks.tasks, subtasks.confirmations],
-  )
   const ideaProjectOptions = useMemo<BotIdeaProjectOption[]>(
     () =>
       scopedProjects.map(p => ({
@@ -155,8 +149,6 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
       ).length,
     [props.ideasState?.ideas],
   )
-  const toggleKpiFilter = (id: HostTaskFilter): void =>
-    setTaskFilter(cur => (id === 'all' ? 'all' : cur === id ? 'all' : id))
 
   const readiness = computeOnboardingReadiness({
     devices,
@@ -237,19 +229,9 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
               <span
                 className={`${shellStyles.heroStatusPill} ${hostOffline ? shellStyles.heroStatusPillOffline : ''}`}
               >
-                {hostOffline ? '宿主机离线' : '宿主机在线'}
+                {hostOffline ? `宿主机离线 · ${hostName}` : `宿主机在线 · ${hostName}`}
               </span>
             </h2>
-            <div className={shellStyles.heroSub}>
-              <span>
-                在线设备 {onlineDevices.length}/{devices.length}
-              </span>
-              <span>· {isStarhive ? '纳管项目' : '领地项目'} {scopedProjects.length}</span>
-              {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
-              <span>· 活跃任务 {kpiCounts.total}</span>
-              <span>· 待调研 Idea {backlogIdeaCount}</span>
-              <span>· Flow {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
-            </div>
           </div>
 
           <div className={shellStyles.quickActions} data-testid="bot-overview-quick-actions">
@@ -291,136 +273,22 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           </div>
         </div>
 
-        <div className={shellStyles.kpiStrip} data-testid="bot-overview-kpi-strip">
-          {([
-            { id: 'attention', label: '待确认', value: kpiCounts.attention, dot: shellStyles.kpiDotWarn },
-            { id: 'running', label: '运行中', value: kpiCounts.running, dot: shellStyles.kpiDotRun },
-            { id: 'merged', label: '最近回收', value: kpiCounts.merged, dot: shellStyles.kpiDotOk },
-            { id: 'all', label: '全部活跃', value: kpiCounts.total, dot: undefined },
-          ] as const).map(cell => (
-            <button
-              key={cell.id}
-              type="button"
-              data-testid={`overview-kpi-${cell.id}`}
-              aria-pressed={taskFilter === cell.id}
-              className={`${shellStyles.kpiCell} ${taskFilter === cell.id ? shellStyles.kpiCellActive : ''}`}
-              onClick={() => toggleKpiFilter(cell.id)}
-            >
-              <span className={shellStyles.kpiLabel}>
-                {cell.dot ? <span className={`${shellStyles.kpiDot} ${cell.dot}`} aria-hidden="true" /> : null}
-                <span>{cell.label}</span>
-              </span>
-              <span className={shellStyles.kpiVal}>{cell.value}</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
-      <div
-        className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
-        data-testid="bot-overview-columns"
-      >
-        <div className={shellStyles.colStack} data-testid="bot-overview-primary-col">
-          <HostControlPanel
-            embedded
-            hideKpiGrid
-            taskFilter={taskFilter}
-            onTaskFilterChange={setTaskFilter}
-            {...(props.ideasState !== undefined
-              ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
-              : {})}
-            title="子任务"
-            viewerBotId={bot.id}
-            tasks={subtasks.tasks}
-            decisions={subtasks.decisions}
-            confirmations={subtasks.confirmations}
-            activeCanvasId=""
-            disabled={hostOffline || busyAction}
-            emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按领地派发并追踪子任务。"
-            onFocusDecision={props.onFocusDecision}
-            {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
-            {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
-            onPreviewTask={props.onOpenTaskById}
-            onEnterTask={props.onEnterTask}
-            {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
-            {...(props.onInspectArchivedTask !== undefined ? { onInspectArchivedTask: props.onInspectArchivedTask } : {})}
-            {...(props.onReopenArchivedTask !== undefined ? { onReopenArchivedTask: props.onReopenArchivedTask } : {})}
-            {...(props.reopeningArchivedChatId !== undefined ? { reopeningArchivedChatId: props.reopeningArchivedChatId } : {})}
-            {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
-            {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
-            {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
-          />
-        </div>
-
-        <div className={shellStyles.colStack} data-testid="bot-overview-ideas-col">
-          <BotIdeaListCard
-            ideas={props.ideasState?.ideas ?? []}
-            loading={props.ideasState?.loading ?? false}
-            error={props.ideasState?.error ?? null}
-            {...(props.ideasState !== undefined
-              ? { promotingIds: props.ideasState.promotingIds }
-              : {})}
-            projectOptions={ideaProjectOptions}
-            canWrite={canWrite}
-            offline={hostOffline}
-            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
-            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
-            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
-            onOpenTask={props.onOpenTaskById}
-          />
-        </div>
-
-        <div
-          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
-          data-testid="bot-overview-secondary-col"
-        >
-          <FlowPanel
-            hostDeviceId={bot.hostDeviceId}
-            managedProjects={hostManagedProjects}
-            flows={unifiedFlows}
-            recentRuns={flowRuns}
-            disabled={hostOffline || busyAction}
-            onUpsertFlow={props.onUpsertFlow}
-            onToggleFlow={props.onToggleFlow}
-            onDeleteFlow={props.onDeleteFlow}
-            onRunFlowNow={props.onRunFlowNow}
-          />
-
-          <TaskTriggerPanelCard
-            triggers={triggers}
-            {...(props.triggerRecentRuns !== undefined ? { recentRuns: props.triggerRecentRuns } : {})}
-            taskTitles={triggerTaskTitles}
-            {...(props.triggerTaskMeta !== undefined ? { taskMeta: props.triggerTaskMeta } : {})}
-            disabled={hostOffline || busyAction}
-            testId="bot-triggers-card"
-            {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
-            {...(props.onCancelTriggersBatch !== undefined ? { onCancelBatch: props.onCancelTriggersBatch } : {})}
-            onOpenTask={props.onOpenTaskById}
-          />
-        </div>
-      </div>
-
-      <section className={shellStyles.govBar} data-testid="bot-governance-bar">
-        <button
-          type="button"
-          className={shellStyles.govSummary}
-          aria-expanded={govOpen}
-          data-testid="bot-governance-toggle"
-          onClick={() => setGovOpen(v => !v)}
-        >
+        <div className={shellStyles.heroGovRow} data-testid="bot-governance-row">
           <div className={shellStyles.govItems}>
             <span>
-              🖥 宿主：<strong className={shellStyles.govStrong}>{hostName}</strong> ({hostOffline ? '离线' : '在线'})
-            </span>
-            <span>
-              · 📂 领地：
               {bot.scope.mode === 'cluster'
-                ? `全集群 ${devices.length} 台设备`
-                : `${scopedProjects.length} 项目`}
-              {overlappingBots.length > 0 ? ` (同领地协作：${overlappingBots.length} Bot)` : ''}
+                ? `全集群 ${onlineDevices.length}/${devices.length} 在线`
+                : `领地项目 ${scopedProjects.length}`}
             </span>
+            {bot.scope.mode === 'cluster' ? (
+              <span>· {isStarhive ? '纳管项目' : '领地项目'} {scopedProjects.length}</span>
+            ) : null}
+            {isStarhive ? <span>· 场景 Bot {scenarioBots.length}</span> : null}
+            {overlappingBots.length > 0 ? <span>· 同领地协作 {overlappingBots.length} Bot</span> : null}
+            <span>· 待调研 Idea {backlogIdeaCount}</span>
+            <span>· Flow {unifiedFlows.filter(f => f.enabled).length}/{unifiedFlows.length}</span>
             <span className={shellStyles.govMeter}>
-              · 🧠 上下文 {budgetPct !== undefined ? `${budgetPct}%` : `${formatCompactTokens(usedTokens)}`}
+              · 🧠 上下文 {budgetPct !== undefined ? `${budgetPct}%` : formatCompactTokens(usedTokens)}
               {budgetPct !== undefined ? (
                 <span className={shellStyles.govMeterTrack} aria-hidden="true">
                   <span className={shellStyles.govMeterFill} style={{ width: `${budgetPct}%` }} />
@@ -433,10 +301,16 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
               ) : null}
             </span>
           </div>
-          <span className={hostStyles.cardHint}>
-            {govOpen ? '收起 ▴' : '展开宿主 / 领地 / Dreaming ▾'}
-          </span>
-        </button>
+          <button
+            type="button"
+            className={`${shellStyles.heroGovToggle} ${govOpen ? shellStyles.heroGovToggleOpen : ''}`}
+            aria-expanded={govOpen}
+            data-testid="bot-governance-toggle"
+            onClick={() => setGovOpen(v => !v)}
+          >
+            {govOpen ? '收起 ▴' : '宿主 / 领地 / Dreaming ▾'}
+          </button>
+        </div>
 
         {govOpen ? (
           <div className={shellStyles.govDrawer} data-testid="bot-governance-drawer">
@@ -531,6 +405,91 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           </div>
         ) : null}
       </section>
+
+      <div
+        className={`${shellStyles.overviewColumns} ${shellStyles.overviewColumnsThree}`}
+        data-testid="bot-overview-columns"
+      >
+        <div className={shellStyles.colStack} data-testid="bot-overview-primary-col">
+          <HostControlPanel
+            key={bot.id}
+            embedded
+            kpiTestIdPrefix="overview-kpi"
+            {...(props.ideasState !== undefined
+              ? { highlightedChatIds: props.ideasState.recentlyPromotedTaskIds }
+              : {})}
+            title="子任务"
+            viewerBotId={bot.id}
+            tasks={subtasks.tasks}
+            decisions={subtasks.decisions}
+            confirmations={subtasks.confirmations}
+            activeCanvasId=""
+            disabled={hostOffline || busyAction}
+            emptyTasksText="暂无本 Bot 派发的子任务。可在左侧对话中下达指令，Bot 会按领地派发并追踪子任务。"
+            onFocusDecision={props.onFocusDecision}
+            {...(props.onLocateReport !== undefined ? { onLocateReport: props.onLocateReport } : {})}
+            {...(props.onQuickReplyTask !== undefined ? { onQuickReplyTask: props.onQuickReplyTask } : {})}
+            onPreviewTask={props.onOpenTaskById}
+            onEnterTask={props.onEnterTask}
+            {...(props.recentAutoArchived !== undefined ? { recentAutoArchived: props.recentAutoArchived } : {})}
+            {...(props.onInspectArchivedTask !== undefined ? { onInspectArchivedTask: props.onInspectArchivedTask } : {})}
+            {...(props.onReopenArchivedTask !== undefined ? { onReopenArchivedTask: props.onReopenArchivedTask } : {})}
+            {...(props.reopeningArchivedChatId !== undefined ? { reopeningArchivedChatId: props.reopeningArchivedChatId } : {})}
+            {...(props.onArchiveTask !== undefined ? { onArchiveTask: props.onArchiveTask } : {})}
+            {...(props.onArchiveMergedTasks !== undefined ? { onArchiveMergedTasks: props.onArchiveMergedTasks } : {})}
+            {...(props.onBatchPauseDelivery !== undefined ? { onBatchPauseDelivery: props.onBatchPauseDelivery } : {})}
+          />
+        </div>
+
+        <div className={shellStyles.colStack} data-testid="bot-overview-ideas-col">
+          <BotIdeaListCard
+            ideas={props.ideasState?.ideas ?? []}
+            loading={props.ideasState?.loading ?? false}
+            error={props.ideasState?.error ?? null}
+            {...(props.ideasState !== undefined
+              ? { promotingIds: props.ideasState.promotingIds }
+              : {})}
+            projectOptions={ideaProjectOptions}
+            canWrite={canWrite}
+            offline={hostOffline}
+            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
+            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
+            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
+            onOpenTask={props.onOpenTaskById}
+          />
+        </div>
+
+        <div
+          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
+          data-testid="bot-overview-secondary-col"
+        >
+          <FlowPanel
+            key={`flow:${bot.id}`}
+            hostDeviceId={bot.hostDeviceId}
+            managedProjects={hostManagedProjects}
+            flows={unifiedFlows}
+            recentRuns={flowRuns}
+            disabled={hostOffline || busyAction}
+            onUpsertFlow={props.onUpsertFlow}
+            onToggleFlow={props.onToggleFlow}
+            onDeleteFlow={props.onDeleteFlow}
+            onRunFlowNow={props.onRunFlowNow}
+          />
+
+          <TaskTriggerPanelCard
+            key={`triggers:${bot.id}`}
+            triggers={triggers}
+            {...(props.triggerRecentRuns !== undefined ? { recentRuns: props.triggerRecentRuns } : {})}
+            taskTitles={triggerTaskTitles}
+            {...(props.triggerTaskMeta !== undefined ? { taskMeta: props.triggerTaskMeta } : {})}
+            disabled={hostOffline || busyAction}
+            testId="bot-triggers-card"
+            {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
+            {...(props.onCancelTriggersBatch !== undefined ? { onCancelBatch: props.onCancelTriggersBatch } : {})}
+            onOpenTask={props.onOpenTaskById}
+          />
+        </div>
+      </div>
     </div>
   )
 }

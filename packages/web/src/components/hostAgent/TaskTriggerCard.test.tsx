@@ -421,4 +421,21 @@ describe('TaskTriggerCard 与 TaskTriggerList', () => {
     fireEvent.click(link)
     expect(onOpenTask).toHaveBeenCalledWith('rem-9gd60', 'dev-ivo-win')
   })
+
+  it('无生效中触发器时仍默认聚焦「生效中」并展示极简空态与近 3 天已触发跳转入口', () => {
+    const fired1 = makeTrigger({ id: 't-hist-1', name: '已触发记录 1', status: 'fired' })
+    const fired2 = makeTrigger({ id: 't-hist-2', name: '已触发记录 2', status: 'fired' })
+    render(<TaskTriggerList triggers={[fired1, fired2]} nowMs={NOW_MS} />)
+
+    expect(screen.getByTestId('trigger-filter-active')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('task-trigger-empty')).toHaveTextContent('暂无生效中触发器')
+    const jumpBtn = screen.getByTestId('trigger-empty-jump-fired')
+    expect(jumpBtn).toHaveTextContent('近 3 天已触发 (2) →')
+    expect(screen.queryByTestId('task-trigger-card-t-hist-1')).not.toBeInTheDocument()
+
+    fireEvent.click(jumpBtn)
+    expect(screen.getByTestId('trigger-filter-fired')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByTestId('task-trigger-card-t-hist-1')).toBeInTheDocument()
+    expect(screen.getByTestId('trigger-retention-note')).toHaveTextContent('仅保留近 3 天内记录')
+  })
 })
