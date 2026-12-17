@@ -286,6 +286,7 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: ProjectScmConfig['defaultTaskMode']
+    symlinkIgnoredDeps?: boolean
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null> {
     const saved = await store.getProjectConfig(projectPath)
@@ -294,6 +295,9 @@ export function createScmManager(deps: ScmManagerDeps): ScmManager {
       ...(saved.worktreeInclude !== undefined ? { copyPatterns: saved.worktreeInclude } : {}),
       ...(saved.setupCommand !== undefined ? { setupCommand: saved.setupCommand } : {}),
       ...(saved.defaultTaskMode !== undefined ? { defaultTaskMode: saved.defaultTaskMode } : {}),
+      ...(saved.symlinkIgnoredDeps !== undefined
+        ? { symlinkIgnoredDeps: saved.symlinkIgnoredDeps }
+        : {}),
       ...(saved.deliveryDefaults !== undefined
         ? { deliveryDefaults: saved.deliveryDefaults }
         : {}),

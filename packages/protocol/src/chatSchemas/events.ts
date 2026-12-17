@@ -446,7 +446,7 @@ export const chatWorkspacePromotionRequestEventSchema = z
   .object({
     type: z.literal('workspace_promotion_req'),
     requestId: opaqueIdSchema,
-    targetMode: z.enum(['worktree', 'copy']),
+    targetMode: z.enum(['worktree', 'copy', 'inplace-write']),
     reason: z.string().min(1).max(2000),
     baseRef: nonEmptyStringSchema.max(200).optional(),
     branch: nonEmptyStringSchema.max(200).optional(),

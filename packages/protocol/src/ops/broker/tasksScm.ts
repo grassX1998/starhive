@@ -84,6 +84,8 @@ import {
   projectInspectResponseSchema,
   taskApplyCopyBodySchema,
   taskApplyCopyResponseSchema,
+  taskDiffBodySchema,
+  taskDiffResponseSchema,
   taskMergeLocalBodySchema,
   taskMergeLocalResponseSchema,
   taskNonGitDiffBodySchema,
@@ -283,6 +285,12 @@ export const brokerTasksScmOps = {
     direction: 'gateway->broker',
     body: taskMergeLocalBodySchema,
     response: taskMergeLocalResponseSchema,
+  },
+  'task.diff': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: taskDiffBodySchema,
+    response: taskDiffResponseSchema,
   },
   'task.nonGitDiff': {
     kind: 'req',

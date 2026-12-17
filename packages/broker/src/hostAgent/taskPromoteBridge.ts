@@ -13,6 +13,7 @@ import { ChatOpError } from '../chat/errors.js'
 import { readChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { assertTaintedTaskHumanConfirmed } from '../chat/managerParts/taskGovernance.js'
+import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
 import type { GitManager } from '../git/runner.js'
 import {
   assertEligibleOwnerPlanMeta,
@@ -92,15 +93,25 @@ export async function promoteTaskWorkspaceImpl(
 
   let targetMode: TaskPromoteTargetMode | undefined = input.targetMode
   if (targetMode === undefined) {
+    const projectPath = meta.projectPath ?? meta.cwd
     let vcsKind = meta.workspace?.vcsKind
     if (vcsKind === undefined && deps.getGit?.()?.inspectDirectory !== undefined) {
       const inspected = await deps
         .getGit()!
-        .inspectDirectory!(meta.projectPath ?? meta.cwd)
+        .inspectDirectory!(projectPath)
         .catch(() => null)
       vcsKind = inspected?.vcsKind
     }
-    targetMode = vcsKind === 'non-git' ? 'copy' : 'worktree'
+    if (vcsKind === 'non-git') {
+      const eligibility = await evaluateCopyEligibility(projectPath).catch(() => ({
+        eligible: false,
+        fileCount: 0,
+        totalBytes: 0,
+      }))
+      targetMode = eligibility.eligible ? 'copy' : 'inplace-write'
+    } else {
+      targetMode = 'worktree'
+    }
   }
 
   const normalizedCarry: TaskPromoteUncommittedStrategy | undefined =

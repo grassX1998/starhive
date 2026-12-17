@@ -2,19 +2,24 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BROKER_FEATURES,
+  deriveWorkspaceCapabilities,
   hasTasksV2,
   humanizeInplaceLockedError,
   isTasksV2OnlyOp,
   parseInplaceLockedError,
   projectGitInitBodySchema,
   projectInspectResponseSchema,
+  projectScmConfigSchema,
   taskApplyCopyResponseSchema,
   taskArchiveBodySchema,
   taskArchiveResponseSchema,
   taskCreateBodySchema,
   taskCreateResponseSchema,
+  taskDiffBodySchema,
+  taskDiffResponseSchema,
   taskMergeLocalResponseSchema,
   taskNonGitDiffResponseSchema,
+  taskPromoteWorkspaceBodySchema,
   taskRollbackResponseSchema,
 } from './index.js'
 
@@ -27,6 +32,7 @@ describe('tasks.v2 protocol schemas & projections', () => {
     expect(isTasksV2OnlyOp('project.inspect')).toBe(true)
     expect(isTasksV2OnlyOp('project.gitInit')).toBe(true)
     expect(isTasksV2OnlyOp('task.mergeLocal')).toBe(true)
+    expect(isTasksV2OnlyOp('task.diff')).toBe(true)
     expect(isTasksV2OnlyOp('task.nonGitDiff')).toBe(true)
     expect(isTasksV2OnlyOp('task.rollback')).toBe(true)
     expect(isTasksV2OnlyOp('task.applyCopy')).toBe(true)
@@ -186,5 +192,59 @@ describe('tasks.v2 protocol schemas & projections', () => {
     expect(humanizeInplaceLockedError(raw)).toContain('初始化 Git')
     expect(humanizeInplaceLockedError(raw, { concise: true })).toContain('非 Git 原地工作区被任务「Starhive 周五影视动漫推荐任务」占用')
     expect(humanizeInplaceLockedError('网络连接失败')).toBe('网络连接失败')
+  })
+
+  it('derives WorkspaceCapabilities and validates task.diff, inplace-write promote and symlinkIgnoredDeps', () => {
+    expect(deriveWorkspaceCapabilities('worktree', { vcsKind: 'git-remote' })).toMatchObject({
+      isolated: true,
+      vcsTracked: true,
+      supportsDiff: true,
+      supportsGitDelivery: true,
+      supportsPromote: false,
+    })
+    expect(
+      deriveWorkspaceCapabilities('worktree', { vcsKind: 'git-remote', readonly: true, detachedWorktree: true }),
+    ).toMatchObject({
+      supportsGitDelivery: false,
+      supportsPromote: true,
+    })
+    expect(deriveWorkspaceCapabilities('copy', { vcsKind: 'non-git' })).toMatchObject({
+      isolated: true,
+      supportsApplyCopy: true,
+      requiresWriteLease: false,
+    })
+    expect(deriveWorkspaceCapabilities('inplace', { vcsKind: 'non-git' })).toMatchObject({
+      isolated: false,
+      supportsRollback: true,
+      requiresWriteLease: true,
+      supportsPromote: true,
+    })
+    expect(deriveWorkspaceCapabilities('none')).toMatchObject({
+      supportsDiff: false,
+      supportsPromote: false,
+    })
+
+    expect(
+      taskPromoteWorkspaceBodySchema.parse({ chatId: 'abc123def456', targetMode: 'inplace-write' })
+        .targetMode,
+    ).toBe('inplace-write')
+    expect(
+      projectScmConfigSchema.parse({
+        remoteName: 'origin',
+        ciMonitorEnabled: false,
+        symlinkIgnoredDeps: true,
+      }).symlinkIgnoredDeps,
+    ).toBe(true)
+    expect(taskDiffBodySchema.parse({ chatId: 'abc123def456', maxChars: 4096 }).maxChars).toBe(4096)
+    expect(
+      taskDiffResponseSchema.parse({
+        mode: 'copy',
+        vcsKind: 'non-git',
+        files: [{ path: 'a.txt', status: 'modified', added: 1, removed: 0, source: 'copy' }],
+        patch: '--- a/a.txt\n+++ b/a.txt',
+        totalAdded: 1,
+        totalRemoved: 0,
+      }).mode,
+    ).toBe('copy')
   })
 })

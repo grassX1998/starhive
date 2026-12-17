@@ -175,7 +175,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const state = loaded?.state ?? null
       const remoteStatus = await readTaskRemoteStatus(input.brokerRoot, chatId).catch(() => null)
       const delivery = await readTaskDeliveryState(input.brokerRoot, chatId).catch(() => null)
-      const changedFiles = await collectTaskChangedFiles(meta, input.getGit())
+      const changedFiles = await collectTaskChangedFiles(meta, input.getGit(), input.brokerRoot)
       const lastAssistant = state?.messages.filter(m => m.role === 'assistant').slice(-1)[0]
       return {
         chatId: meta.chatId,

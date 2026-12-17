@@ -20,6 +20,7 @@ import type { MissionService } from '../mission/missionService.js'
 import { ChatOpError } from './errors.js'
 import type { ChatMeta } from './log.js'
 import { isReadonlyDetachedWorktree } from './managerParts/readonlyWorktree.js'
+import { evaluateCopyEligibility } from './storage/copyWorkspace.js'
 
 function asNonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
@@ -430,10 +431,26 @@ export async function handleRequestWorkspacePromotion(options: {
     )
   }
 
-  const defaultTargetMode = parentMeta.workspace?.vcsKind === 'non-git' ? 'copy' : 'worktree'
+  let defaultTargetMode: 'worktree' | 'copy' | 'inplace-write' = 'worktree'
+  if (parentMeta.workspace?.vcsKind === 'non-git') {
+    const projectPath = parentMeta.projectPath ?? parentMeta.cwd
+    const eligibility = await evaluateCopyEligibility(projectPath).catch(() => ({
+      eligible: false,
+      fileCount: 0,
+      totalBytes: 0,
+    }))
+    defaultTargetMode = eligibility.eligible ? 'copy' : 'inplace-write'
+  }
   const rawTargetMode = asOptionalString(args.targetMode) ?? defaultTargetMode
-  if (rawTargetMode !== 'worktree' && rawTargetMode !== 'copy') {
-    throw new ChatOpError('BAD_REQUEST', `无效的 targetMode：${rawTargetMode}（可选 worktree | copy）`)
+  if (
+    rawTargetMode !== 'worktree' &&
+    rawTargetMode !== 'copy' &&
+    rawTargetMode !== 'inplace-write'
+  ) {
+    throw new ChatOpError(
+      'BAD_REQUEST',
+      `无效的 targetMode：${rawTargetMode}（可选 worktree | copy | inplace-write）`,
+    )
   }
   const reason = asNonEmptyString(args.reason, 'reason').slice(0, 2000)
   const baseRef = asOptionalString(args.baseRef)?.slice(0, 200)

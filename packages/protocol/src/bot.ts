@@ -213,6 +213,7 @@ export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
   'task.cancelSetup',
   'task.mergeLocal',
   'task.applyCopy',
+  'task.diff',
   'task.nonGitDiff',
   'task.rollback',
   'task.refreshRemote',

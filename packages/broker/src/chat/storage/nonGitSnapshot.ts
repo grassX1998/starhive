@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { lstat, mkdir, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { lstat, mkdir, open, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 
 import {
@@ -13,7 +14,7 @@ import { chatStateDir } from '../socket-path.js'
 import { writeJsonAtomic } from './paths.js'
 
 /** 非 Git 目录启动基线扫描硬上限（防大目录扫爆 I/O）。 */
-export const MANIFEST_MAX_FILES = 5_000
+export const MANIFEST_MAX_FILES = 20_000
 /** 单文件参与基线哈希/备份的最大体积（2 MiB）。 */
 export const BACKUP_MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
 /** 单 Task Pre-edit Backup 总体积上限（32 MiB）。 */
@@ -21,6 +22,8 @@ export const BACKUP_MAX_TOTAL_BYTES = 32 * 1024 * 1024
 
 export const NON_GIT_IGNORED_DIRS = new Set([
   '.git',
+  '.svn',
+  '.hg',
   'node_modules',
   '.venv',
   'venv',
@@ -76,14 +79,112 @@ function toPosixRel(rootDir: string, absPath: string): string {
   return relative(rootDir, absPath).split(sep).join('/')
 }
 
-function sha256Buf(buf: Buffer): string {
-  return createHash('sha256').update(buf).digest('hex')
+/** 流式计算文件 SHA-256（避免大文件整块读入内存导致 OOM）。 */
+export async function sha256File(filePath: string): Promise<string> {
+  return new Promise((resolveHash, rejectHash) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(filePath)
+    stream.on('data', chunk => hash.update(chunk))
+    stream.on('end', () => resolveHash(hash.digest('hex')))
+    stream.on('error', rejectHash)
+  })
 }
 
-function looksBinary(buf: Buffer): boolean {
+export function looksBinary(buf: Buffer): boolean {
   const probeLen = Math.min(buf.length, 4096)
   for (let i = 0; i < probeLen; i += 1) {
     if (buf[i] === 0) return true
+  }
+  return false
+}
+
+/** 仅读取前 4 KiB 判断文件是否为二进制（避免大文件全量读盘）。 */
+export async function isBinaryFile(filePath: string): Promise<boolean> {
+  let fh
+  try {
+    fh = await open(filePath, 'r')
+    const buf = Buffer.allocUnsafe(4096)
+    const { bytesRead } = await fh.read(buf, 0, 4096, 0)
+    return looksBinary(buf.subarray(0, bytesRead))
+  } catch {
+    return true
+  } finally {
+    await fh?.close().catch(() => undefined)
+  }
+}
+
+interface IgnoreRule {
+  regex: RegExp
+  dirOnly: boolean
+  matchPath: boolean
+}
+
+function globPatternToRegex(pattern: string): RegExp {
+  let out = '^'
+  for (let i = 0; i < pattern.length; i += 1) {
+    const ch = pattern[i]!
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        if (pattern[i + 2] === '/') {
+          out += '(?:.*/)?'
+          i += 2
+        } else {
+          out += '.*'
+          i += 1
+        }
+      } else {
+        out += '[^/]*'
+      }
+    } else if (ch === '?') {
+      out += '[^/]'
+    } else if ('\\^$.|+()[]{}'.includes(ch)) {
+      out += `\\${ch}`
+    } else {
+      out += ch
+    }
+  }
+  out += '$'
+  return new RegExp(out)
+}
+
+function parseStarhiveIgnore(raw: string): IgnoreRule[] {
+  const rules: IgnoreRule[] = []
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (trimmed.length === 0 || trimmed.startsWith('#')) continue
+    const dirOnly = trimmed.endsWith('/')
+    const withoutTrail = dirOnly ? trimmed.replace(/\/+$/, '') : trimmed
+    const normalized = withoutTrail.replace(/^\/+/, '')
+    if (normalized.length === 0) continue
+    const matchPath = normalized.includes('/')
+    rules.push({
+      regex: globPatternToRegex(normalized),
+      dirOnly,
+      matchPath,
+    })
+  }
+  return rules
+}
+
+async function loadStarhiveIgnoreRules(rootDir: string): Promise<IgnoreRule[]> {
+  try {
+    const raw = await readFile(join(rootDir, '.starhiveignore'), 'utf8')
+    return parseStarhiveIgnore(raw)
+  } catch {
+    return []
+  }
+}
+
+function matchesIgnoreRules(
+  rules: readonly IgnoreRule[],
+  relPath: string,
+  name: string,
+  isDir: boolean,
+): boolean {
+  for (const rule of rules) {
+    if (rule.dirOnly && !isDir) continue
+    const target = rule.matchPath ? relPath : name
+    if (rule.regex.test(target)) return true
   }
   return false
 }
@@ -95,12 +196,13 @@ export interface ScannedDirEntry {
   mtimeMs: number
 }
 
-/** 扫描目录（跳过软链与常见巨型忽略目录），超过 maxFiles 返回 truncated=true。 */
+/** 扫描目录（跳过软链、常见巨型忽略目录与 `.starhiveignore` 规则），超过 maxFiles 返回 truncated=true。 */
 export async function scanNonGitDirectory(
   rootDir: string,
   maxFiles: number = MANIFEST_MAX_FILES,
 ): Promise<{ entries: ScannedDirEntry[]; truncated: boolean }> {
   const resolvedRoot = resolve(rootDir)
+  const ignoreRules = await loadStarhiveIgnoreRules(resolvedRoot)
   const entries: ScannedDirEntry[] = []
   let truncated = false
   const stack: string[] = [resolvedRoot]
@@ -117,10 +219,17 @@ export async function scanNonGitDirectory(
     for (const item of items) {
       if (item.isSymbolicLink()) continue
       const abs = join(dir, item.name)
+      const relPath = toPosixRel(resolvedRoot, abs)
       if (item.isDirectory()) {
         if (NON_GIT_IGNORED_DIRS.has(item.name)) continue
+        if (ignoreRules.length > 0 && matchesIgnoreRules(ignoreRules, relPath, item.name, true)) {
+          continue
+        }
         stack.push(abs)
       } else if (item.isFile()) {
+        if (ignoreRules.length > 0 && matchesIgnoreRules(ignoreRules, relPath, item.name, false)) {
+          continue
+        }
         if (entries.length >= maxFiles) {
           truncated = true
           return { entries, truncated }
@@ -129,7 +238,7 @@ export async function scanNonGitDirectory(
           const st = await lstat(abs)
           if (st.isSymbolicLink() || !st.isFile()) continue
           entries.push({
-            relPath: toPosixRel(resolvedRoot, abs),
+            relPath,
             absPath: abs,
             size: st.size,
             mtimeMs: Math.trunc(st.mtimeMs),
@@ -175,11 +284,11 @@ export async function captureNonGitBaseline(
     const sortedForBackup = [...entries].sort((a, b) => a.size - b.size)
     for (const item of sortedForBackup) {
       const entry: DirManifestEntry = { size: item.size, mtimeMs: item.mtimeMs }
-      if (item.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
-        try {
+      try {
+        const hash = await sha256File(item.absPath)
+        entry.sha256 = hash
+        if (item.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
           const buf = await readFile(item.absPath)
-          const hash = sha256Buf(buf)
-          entry.sha256 = hash
           if (!looksBinary(buf)) {
             if (writtenShas.has(hash)) {
               entry.backedUp = true
@@ -192,9 +301,9 @@ export async function captureNonGitBaseline(
               backupLimitExceeded = true
             }
           }
-        } catch {
-          // ignore unreadable file
         }
+      } catch {
+        // ignore unreadable file
       }
       files[item.relPath] = entry
     }
@@ -347,28 +456,27 @@ export async function computeInplaceNonGitDiff(
       }
 
       if (cur.size === base.size && cur.mtimeMs === base.mtimeMs) continue
-      const buf =
-        cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES
-          ? await readFile(cur.absPath).catch(() => null)
-          : null
-      const curSha = buf !== null ? sha256Buf(buf) : undefined
+      const curSha = await sha256File(cur.absPath).catch(() => undefined)
       if (curSha !== undefined && base.sha256 !== undefined && curSha === base.sha256) continue
 
       let added = 0
       let removed = 0
       let patch = ''
       const hasBackup = base.backedUp === true && base.sha256 !== undefined
-      if (hasBackup && buf !== null && !looksBinary(buf)) {
-        const oldBuf = await readFile(backupBlobPath(root, chatId, base.sha256!)).catch(() => null)
-        if (oldBuf !== null) {
-          const diff = buildSimpleUnifiedDiff(
-            relPath,
-            oldBuf.toString('utf8'),
-            buf.toString('utf8'),
-          )
-          patch = diff.patch
-          added = diff.added
-          removed = diff.removed
+      if (hasBackup && cur.size <= BACKUP_MAX_SINGLE_FILE_BYTES) {
+        const buf = await readFile(cur.absPath).catch(() => null)
+        if (buf !== null && !looksBinary(buf)) {
+          const oldBuf = await readFile(backupBlobPath(root, chatId, base.sha256!)).catch(() => null)
+          if (oldBuf !== null) {
+            const diff = buildSimpleUnifiedDiff(
+              relPath,
+              oldBuf.toString('utf8'),
+              buf.toString('utf8'),
+            )
+            patch = diff.patch
+            added = diff.added
+            removed = diff.removed
+          }
         }
       }
       seenPaths.add(relPath)

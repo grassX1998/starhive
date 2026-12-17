@@ -214,11 +214,59 @@ export const taskApplyCopyResponseSchema = z
 
 export type TaskApplyCopyResponse = z.infer<typeof taskApplyCopyResponseSchema>
 
+// ---------------------------------------------------------------------------
+// task.diff：统一工作区变更 Diff 门面（按 WorkspaceDriver 路由 Git / 非 Git）
+// ---------------------------------------------------------------------------
+
+export const taskDiffBodySchema = z
+  .object({
+    chatId: chatIdSchema,
+    baseRef: nonEmptyStringSchema.max(255).optional(),
+    maxChars: z.number().int().min(1024).max(MAX_CHAT_TEXT_CHARS).optional(),
+  })
+  .strict()
+
+export type TaskDiffBody = z.infer<typeof taskDiffBodySchema>
+
+export const taskDiffChangedFileSchema = z
+  .object({
+    path: filePathSchema,
+    status: z.enum(['added', 'modified', 'deleted', 'renamed', 'untracked', 'other']),
+    added: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    hasBackup: z.boolean().optional(),
+    source: z.enum(['git', 'chat', 'manifest', 'copy']),
+  })
+  .strict()
+
+export type TaskDiffChangedFile = z.infer<typeof taskDiffChangedFileSchema>
+
+export const taskDiffResponseSchema = z
+  .object({
+    mode: taskWorkspaceModeSchema,
+    vcsKind: projectVcsKindSchema,
+    files: z.array(taskDiffChangedFileSchema).max(500),
+    patch: z.string().max(MAX_CHAT_TEXT_CHARS),
+    totalAdded: z.number().int().nonnegative(),
+    totalRemoved: z.number().int().nonnegative(),
+    truncated: z.boolean().optional(),
+    baseRef: nonEmptyStringSchema.max(255).optional(),
+    aheadCommits: z.array(z.string().max(512)).max(200).optional(),
+    hasBackup: z.boolean().optional(),
+    backupBytes: z.number().int().nonnegative().optional(),
+    backupLimitExceeded: z.boolean().optional(),
+    manifestSkipped: z.boolean().optional(),
+  })
+  .strict()
+
+export type TaskDiffResponse = z.infer<typeof taskDiffResponseSchema>
+
 /** 仅在协商 tasks.v2 后才可收发的 op 集合。 */
 export const TASKS_V2_ONLY_OPS = [
   'project.inspect',
   'project.gitInit',
   'task.mergeLocal',
+  'task.diff',
   'task.nonGitDiff',
   'task.rollback',
   'task.applyCopy',
