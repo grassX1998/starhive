@@ -22,6 +22,12 @@ import {
   type TelemetrySignalCluster,
 } from './clusterGate.js'
 import { FindingDedupeStore, scopeKeyForProjectPath } from './findingDedupeStore.js'
+import {
+  TelemetryFindingInboxStore,
+  inboxItemToFinding,
+  shouldPromoteInboxItemToTier2,
+  untrustedPeerTaintSource,
+} from './findingInboxStore.js'
 
 export interface TelemetryLocalBotTarget {
   botId: string
@@ -32,9 +38,11 @@ export interface TelemetryLocalBotTarget {
 
 export interface TelemetryPhase2RoutingContext {
   selfDeviceId: string
+  isSelfUntrusted?: boolean
   listBots: () => BotDefinition[]
   getTags: () => BotTagsRecord
   resolveLocalBotTarget: (botId: string) => TelemetryLocalBotTarget | null
+  inboxStore?: TelemetryFindingInboxStore
 }
 
 export interface TelemetryPhase2RunInput {
@@ -209,10 +217,6 @@ export async function runTelemetryPhase2Cycle(
   for (const cluster of wakeup.clusters) {
     const tier = classifyClusterDispatchTier(cluster)
     if (tier === 'tier3_memory') continue
-    if (tier === 'tier1_observe') {
-      observedOnlyCount += 1
-      continue
-    }
 
     const projectPath =
       cluster.convergedScope.kind === 'project' ? cluster.convergedScope.projectPath : undefined
@@ -237,6 +241,50 @@ export async function runTelemetryPhase2Cycle(
         })
         continue
       }
+      const isUntrustedSelf = routing.isSelfUntrusted === true
+      const inboxStore = routing.inboxStore
+      if (tier === 'tier1_observe' || isUntrustedSelf) {
+        if (inboxStore !== undefined) {
+          const item = inboxStore.upsert(
+            localTarget.botId,
+            {
+              fingerprint: cluster.fingerprint,
+              domain: decision.domain,
+              category: cluster.category,
+              signalKind: cluster.signalKind,
+              targetKey: cluster.targetKey,
+              severity: cluster.severity,
+              score: cluster.score,
+              occurrenceCount: cluster.occurrenceCount,
+              sourceDevices: cluster.deviceIds ?? [routing.selfDeviceId],
+              evidenceRefs: cluster.evidenceRefs,
+              projectPaths: cluster.projectPaths,
+              details: cluster.details,
+              snippets: cluster.snippets,
+              trustTier: isUntrustedSelf ? 'T2' : 'T0',
+              ...(isUntrustedSelf
+                ? { taintSources: [untrustedPeerTaintSource(routing.selfDeviceId)] }
+                : {}),
+            },
+            nowIso,
+          )
+          if (shouldPromoteInboxItemToTier2(item)) {
+            candidates.push({
+              cluster,
+              finding: inboxItemToFinding(item),
+              ...(projectPath !== undefined ? { projectPath } : {}),
+              createTask: localTarget.createTask,
+              confirmations: localTarget.confirmations,
+              ...(localTarget.onPlanTaskMutated !== undefined
+                ? { onPlanTaskMutated: localTarget.onPlanTaskMutated }
+                : {}),
+            })
+            continue
+          }
+        }
+        observedOnlyCount += 1
+        continue
+      }
       candidates.push({
         cluster,
         finding: telemetryClusterToFinding(cluster, wakeup.convergenceReports),
@@ -248,6 +296,10 @@ export async function runTelemetryPhase2Cycle(
       continue
     }
 
+    if (tier === 'tier1_observe') {
+      observedOnlyCount += 1
+      continue
+    }
     if (input.createTask === undefined) continue
     candidates.push({
       cluster,

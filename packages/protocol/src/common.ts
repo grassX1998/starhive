@@ -48,6 +48,34 @@ export function isHiddenDeviceWorkspacePath(rawPath: string, brokerRoot?: string
   }
   return /(?:^|\/)state\/device-workspace(?:\/|$)/.test(lower)
 }
+
+/**
+ * 判断路径是否为受控 Bot 自定义 UI 工作区（`<brokerRoot>/bot-workspaces/<safeBotId>` 及其子路径）。
+ * 拒绝 NUL 字符与 `.` / `..` 路径段，避免路径穿越误判。
+ */
+export function isBotUiWorkspacePath(rawPath: string, brokerRoot?: string): boolean {
+  const norm = rawPath.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+  if (norm === '' || norm.includes('\0')) return false
+  if (norm.split('/').some(segment => segment === '.' || segment === '..')) return false
+  const lower = norm.toLowerCase()
+  if (brokerRoot !== undefined && brokerRoot.trim() !== '') {
+    const normRoot = brokerRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+    const base = `${normRoot}/bot-workspaces`.toLowerCase()
+    if (lower.startsWith(`${base}/`)) {
+      const rest = lower.slice(base.length + 1)
+      if (rest.length > 0 && !rest.startsWith('/')) return true
+    }
+  }
+  return /(?:^|\/)bot-workspaces\/[^/]+(?:\/|$)/.test(lower)
+}
+
+/**
+ * 判断路径是否为 Starhive 内部隐藏系统工作区（设备隐藏工作区或 Bot UI 工作区）。
+ * 用于前后端统一防污染（托管项目列表、项目筛选、L2 文件读拦截与点击路由）。
+ */
+export function isHiddenSystemWorkspacePath(rawPath: string, brokerRoot?: string): boolean {
+  return isHiddenDeviceWorkspacePath(rawPath, brokerRoot) || isBotUiWorkspacePath(rawPath, brokerRoot)
+}
 /** 文件系统路径：非空、长度受限（不在此处判断绝对/相对，由 broker 结合 root 解析）。 */
 export const filePathSchema = z.string().min(1).max(MAX_PATH_CHARS)
 

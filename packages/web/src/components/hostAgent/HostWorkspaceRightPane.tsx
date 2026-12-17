@@ -18,6 +18,7 @@ import { BotDisplayShell, type BotDisplayTabId } from '../bot/display/BotDisplay
 import { DeviceHostOverviewPage } from '../bot/display/DeviceHostOverviewPage'
 import { useBotDisplayPages } from '../bot/display/useBotDisplayPages'
 import { useBotIdeas } from '../bot/display/useBotIdeas'
+import { createIdeaImageBridge } from '../bot/display/useIdeaImages'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
 import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
@@ -257,6 +258,17 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   const canRequestNewPage = online && canWrite
   const hostBotId = useMemo(() => hostBotIdForDevice(props.deviceId), [props.deviceId])
   const ideasState = useBotIdeas(conn, hostBotId, online, props.onToast)
+  const hostHome = props.deviceHome ?? props.device?.home
+  const ideaImageBridge = useMemo(
+    () =>
+      createIdeaImageBridge({
+        connection: conn,
+        hostDeviceId: props.deviceId,
+        botId: hostBotId,
+        ...(hostHome !== undefined ? { hostHome } : {}),
+      }),
+    [conn, hostBotId, hostHome, props.deviceId],
+  )
 
   const hostMeta = useMemo(
     () => ({
@@ -467,6 +479,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       onCancelTriggersBatch={state.cancelTriggersBatch}
       onOpenTriggerTask={handleOpenTriggerTask}
       ideasState={ideasState}
+      {...(ideaImageBridge !== undefined ? { ideaImageBridge } : {})}
     />
   )
 

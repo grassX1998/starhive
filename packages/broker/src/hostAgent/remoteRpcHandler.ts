@@ -2,6 +2,7 @@ import {
   areProjectPathsEqual,
   DELEGATION_GRANT_READONLY_OPS,
   hasHostAgentRemoteV1,
+  isBotUiWorkspacePath,
   isDelegationTaskGrantValid,
   isHostAgentRemoteWriteOp,
   TASK_CONFIRMATION_CATEGORIES,
@@ -292,6 +293,7 @@ export class HostRemoteRpcHandler {
         })
       : new Set<string>()
     const isEntryAllowed = (chatId: string, projPath: string): boolean => {
+      if (isBotUiWorkspacePath(projPath, this.deps.brokerRoot)) return false
       if (chatIds !== undefined && !chatIds.has(chatId)) return false
       if (isUntrusted && matchSafeDeviceWorkspacePath(this.deps.brokerRoot, projPath) !== null) return grantedIds.has(chatId)
       return isProjectAllowed(projPath) || (isUntrusted && grantedIds.has(chatId))
@@ -305,7 +307,10 @@ export class HostRemoteRpcHandler {
         ? { pendingTaskConfirmations: rawBoard.pendingTaskConfirmations.filter(c => isEntryAllowed(c.taskRef.chatId, c.taskRef.projectPath)) }
         : {}),
       ...(rawBoard.projectOverviews !== undefined
-        ? { projectOverviews: rawBoard.projectOverviews.filter(p => !(isUntrusted && matchSafeDeviceWorkspacePath(this.deps.brokerRoot, p.projectPath) !== null) && isProjectAllowed(p.projectPath)) }
+        ? { projectOverviews: rawBoard.projectOverviews.filter(p => !isBotUiWorkspacePath(p.projectPath, this.deps.brokerRoot) && !(isUntrusted && matchSafeDeviceWorkspacePath(this.deps.brokerRoot, p.projectPath) !== null) && isProjectAllowed(p.projectPath)) }
+        : {}),
+      ...(rawBoard.recentAutoArchived !== undefined
+        ? { recentAutoArchived: rawBoard.recentAutoArchived.filter(item => !isBotUiWorkspacePath(item.projectPath, this.deps.brokerRoot)) }
         : {}),
     }
     return { deviceId: this.deps.selfDeviceId, hostname: this.deps.hostname, board, managedProjects }

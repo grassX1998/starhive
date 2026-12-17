@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   type ChatEngine,
   type DeviceSummary,
   type SessionInfo,
@@ -112,7 +112,7 @@ export function useAppShellActions({
       }
       if (selection.type === 'project') {
         const ref = parseProjectKey(selection.key)
-        if (ref !== undefined && isHiddenDeviceWorkspacePath(ref.path)) return false
+        if (ref !== undefined && isHiddenSystemWorkspacePath(ref.path)) return false
         const known =
           wsRef.current.projects.some(project => keyForProject(project) === selection.key) ||
           wsRef.current.workspaces[selection.key] !== undefined
@@ -169,7 +169,7 @@ export function useAppShellActions({
     (key: string, options?: { keepActiveChat?: boolean }): void => {
       if (!confirmLeaveAgentConfig()) return
       const ref = parseProjectKey(key)
-      if (ref !== undefined && isHiddenDeviceWorkspacePath(ref.path)) return
+      if (ref !== undefined && isHiddenSystemWorkspacePath(ref.path)) return
       const known =
         wsRef.current.projects.some(project => keyForProject(project) === key) ||
         wsRef.current.workspaces[key] !== undefined

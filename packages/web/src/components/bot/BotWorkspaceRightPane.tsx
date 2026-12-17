@@ -36,6 +36,7 @@ import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
 import { useBotDisplayPages } from './display/useBotDisplayPages'
 import { useBotIdeas } from './display/useBotIdeas'
+import { createIdeaImageBridge } from './display/useIdeaImages'
 
 export type { BotScopedSubtasks }
 
@@ -198,6 +199,17 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   const canWrite = props.canWrite ?? true
   const online = !hostOffline && (props.connectionOpen ?? true)
   const ideasState = useBotIdeas(props.connection, bot.id, online, props.onToast)
+  const hostDeviceHome = devices.find(d => d.deviceId === bot.hostDeviceId)?.home
+  const ideaImageBridge = useMemo(
+    () =>
+      createIdeaImageBridge({
+        connection: props.connection,
+        hostDeviceId: bot.hostDeviceId,
+        botId: bot.id,
+        ...(hostDeviceHome !== undefined ? { hostHome: hostDeviceHome } : {}),
+      }),
+    [bot.hostDeviceId, bot.id, hostDeviceHome, props.connection],
+  )
 
   const hostMeta = useMemo(
     () => ({
@@ -366,6 +378,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
               ? { onRequestMemoryInspect: props.onRequestMemoryInspect }
               : {})}
             ideasState={ideasState}
+            {...(ideaImageBridge !== undefined ? { ideaImageBridge } : {})}
           />
         }
       />

@@ -255,6 +255,9 @@ export class PeerSession {
         ...(isProjectAllowed !== undefined ? { isProjectAllowed } : {}),
         updater: this.runtime.deps.updater,
         sudoService: this.runtime.deps.sudoService ?? null,
+        brokerRoot,
+        selfDeviceId: this.runtime.deps.deviceId,
+        homeDir: this.runtime.deps.home,
       })
     }
 

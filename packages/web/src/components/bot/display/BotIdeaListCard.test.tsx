@@ -7,9 +7,11 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../../conn/types'
+import { PreviewOverlayScopeProvider } from '../../../layout/OverlayPortal'
 import { BotDefaultOverviewPage } from './BotDefaultOverviewPage'
 import { BotIdeaListCard } from './BotIdeaListCard'
 import { formatIdeaErrorMessage, useBotIdeas, type BotIdeasConnection } from './useBotIdeas'
+import { defaultTitleForIdeaImages, type IdeaImageBridge } from './useIdeaImages'
 
 function createMockIdeasConn(initial: BotIdeaItem[]) {
   let ideas = [...initial]
@@ -39,6 +41,11 @@ function createMockIdeasConn(initial: BotIdeaItem[]) {
                     ...(input.title !== undefined ? { title: input.title } : {}),
                     ...(input.priority !== undefined ? { priority: input.priority } : {}),
                     ...(input.status !== undefined ? { status: input.status } : {}),
+                    ...(input.images === null
+                      ? { images: undefined }
+                      : input.images !== undefined
+                        ? { images: input.images }
+                        : {}),
                     updatedAt: now,
                   }
                 : item,
@@ -50,6 +57,7 @@ function createMockIdeasConn(initial: BotIdeaItem[]) {
             id: `idea_${ideas.length + 1}`,
             title: input.title!,
             ...(typeof input.notes === 'string' ? { notes: input.notes } : {}),
+            ...(Array.isArray(input.images) && input.images.length > 0 ? { images: input.images } : {}),
             priority: input.priority ?? 'p1',
             status: input.status ?? 'backlog',
             ...(typeof input.projectPath === 'string' ? { projectPath: input.projectPath } : {}),
@@ -302,5 +310,128 @@ describe('BotIdeaListCard + useBotIdeas', () => {
       'bot-overview-secondary-col',
       'bot-overview-ideas-col',
     ])
+  })
+
+  it('supports pure-image submission with default title, scoped OverlayPortal Lightbox, and edit image removal', async () => {
+    expect(defaultTitleForIdeaImages([{ path: '/a.png', mimeType: 'image/png' }])).toBe(
+      '图片想法（1 张截图）',
+    )
+
+    const mock = createMockIdeasConn([])
+    let seq = 0
+    const imageBridge: IdeaImageBridge = {
+      uploadImage: vi.fn(async (file: File) => {
+        seq += 1
+        return {
+          path: `/home/u/.cache/starhive/bot-ideas/bot_starhive-12345678/img-${seq}.png`,
+          mimeType: 'image/png' as const,
+          name: file.name || `shot-${seq}.png`,
+        }
+      }),
+      loadImage: vi.fn(async path => `blob:mock-${path}`),
+    }
+
+    const scopedHost = document.createElement('div')
+    scopedHost.setAttribute('data-testid', 'mock-right-pane-overlay-host')
+    document.body.appendChild(scopedHost)
+
+    try {
+      function ImageHarness() {
+        const state = useBotIdeas(mock.conn, 'bot:starhive', true)
+        return (
+          <PreviewOverlayScopeProvider container={scopedHost}>
+            <BotIdeaListCard
+              ideas={state.ideas}
+              loading={state.loading}
+              error={state.error}
+              onClearError={state.clearError}
+              promotingIds={state.promotingIds}
+              projectOptions={[]}
+              canWrite
+              imageBridge={imageBridge}
+              onUpsertIdea={state.upsertIdea}
+              onDeleteIdea={state.deleteIdea}
+              onPromoteIdea={state.promoteIdea}
+            />
+          </PreviewOverlayScopeProvider>
+        )
+      }
+
+      render(<ImageHarness />)
+
+      // Upload 2 images via hidden file input without entering any text
+      const fileInput = screen.getByTestId('idea-image-file-input') as HTMLInputElement
+      const file1 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'first.png', {
+        type: 'image/png',
+      })
+      const file2 = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'second.png', {
+        type: 'image/png',
+      })
+      fireEvent.change(fileInput, { target: { files: [file1, file2] } })
+
+      await waitFor(() => {
+        const drafts = screen.getAllByTestId('idea-draft-image')
+        expect(drafts).toHaveLength(2)
+        expect(drafts.every(d => d.getAttribute('data-image-status') === 'ready')).toBe(true)
+      })
+
+      // Submit button enabled even when title is empty
+      const addBtn = screen.getByTestId('idea-add-btn') as HTMLButtonElement
+      expect(addBtn.disabled).toBe(false)
+      fireEvent.click(addBtn)
+
+      await waitFor(() => {
+        expect(mock.conn.bot.ideas.upsert).toHaveBeenCalledWith(
+          'bot:starhive',
+          expect.objectContaining({
+            title: '图片想法（2 张截图）',
+            images: [
+              expect.objectContaining({ name: 'first.png', mimeType: 'image/png' }),
+              expect.objectContaining({ name: 'second.png', mimeType: 'image/png' }),
+            ],
+          }),
+        )
+      })
+
+      // Display mode renders 2 thumbnails; clicking opens scoped Lightbox inside scopedHost
+      const thumbs = await screen.findAllByTestId('idea-image-thumb')
+      expect(thumbs).toHaveLength(2)
+      fireEvent.click(thumbs[0]!)
+
+      const lightbox = await screen.findByTestId('idea-image-lightbox')
+      expect(lightbox.getAttribute('data-scoped')).toBe('true')
+      expect(scopedHost.contains(lightbox)).toBe(true)
+      expect(lightbox.textContent).toContain('1/2 · first.png')
+
+      // ArrowRight switches to second image
+      fireEvent.keyDown(window, { key: 'ArrowRight' })
+      expect(lightbox.textContent).toContain('2/2 · second.png')
+
+      // Escape closes Lightbox
+      fireEvent.keyDown(window, { key: 'Escape' })
+      await waitFor(() => {
+        expect(screen.queryByTestId('idea-image-lightbox')).toBeNull()
+      })
+
+      // Inline edit: remove both images and save -> sends images: null
+      fireEvent.click(screen.getByTestId('idea-edit-btn-idea_1'))
+      const removeBtns = await screen.findAllByTestId('idea-draft-image-remove')
+      expect(removeBtns).toHaveLength(2)
+      fireEvent.click(removeBtns[0]!)
+      fireEvent.click(screen.getByTestId('idea-draft-image-remove'))
+      fireEvent.click(screen.getByTestId('idea-edit-save-idea_1'))
+
+      await waitFor(() => {
+        expect(mock.conn.bot.ideas.upsert).toHaveBeenLastCalledWith(
+          'bot:starhive',
+          expect.objectContaining({
+            id: 'idea_1',
+            images: null,
+          }),
+        )
+      })
+    } finally {
+      scopedHost.remove()
+    }
   })
 })

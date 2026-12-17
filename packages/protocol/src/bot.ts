@@ -464,6 +464,9 @@ export const BOT_RPC_ACTIONS = [
   'ideas.upsert',
   'ideas.delete',
   'ideas.promoteToTask',
+  'telemetry.list',
+  'telemetry.promoteToPlan',
+  'telemetry.dismiss',
 ] as const
 export type BotRpcAction = (typeof BOT_RPC_ACTIONS)[number]
 export const botRpcActionSchema = z.enum(BOT_RPC_ACTIONS)

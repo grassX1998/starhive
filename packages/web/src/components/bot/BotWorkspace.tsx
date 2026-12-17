@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
@@ -188,7 +188,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.board?.activeTasks.find(t => t.chatId === chatId)
       const resolvedDeviceId = targetDeviceId ?? digest?.deviceId ?? bot.hostDeviceId
       const resolvedPath = projectPath.trim() !== '' ? projectPath : (digest?.projectPath ?? '')
-      if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
+      if (resolvedPath !== '' && isHiddenSystemWorkspacePath(resolvedPath)) {
         handleInspectTask(chatId, resolvedPath, resolvedDeviceId)
         return
       }
@@ -217,6 +217,15 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {
       const effectiveDeviceId = targetDeviceId ?? bot.hostDeviceId
+      if (isHiddenSystemWorkspacePath(projectPath)) {
+        if (connection === null) { onToast('当前未连接到节点，无法归档任务'); return }
+        void session.runAction(async () => {
+          const res = await connection.archiveTask(effectiveDeviceId, chatId, false)
+          if (res.archived === false) onToast(res.blocked?.reason ?? '归档被门禁拦截')
+          else onToast('已安全归档任务（保留工作区目录）')
+        })
+        return
+      }
       const key = findProjectKey(projectPath, effectiveDeviceId)
       const chat = props.chatsByDevice?.[effectiveDeviceId]?.find(c => c.chatId === chatId)
       if (key !== undefined && chat !== undefined && props.onArchiveProjectChat !== undefined) {
@@ -225,7 +234,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onToast('未找到可归档的任务上下文，请进入项目工作区操作')
       }
     },
-    [bot.hostDeviceId, findProjectKey, onToast, props],
+    [bot.hostDeviceId, connection, findProjectKey, onToast, props, session],
   )
 
   const handleArchiveMergedTasks = useCallback(

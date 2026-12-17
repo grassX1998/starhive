@@ -3,7 +3,7 @@ import { join } from 'node:path'
 
 import {
   isAbsolutePath,
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   normalizeCrossPlatformPath,
   peerProjectItemSchema,
   type PeerProjectItem,
@@ -48,7 +48,7 @@ export class LocalProjectsStore {
   }
 
   private isReservedPath(path: string): boolean {
-    return isHiddenDeviceWorkspacePath(path, this.root)
+    return isHiddenSystemWorkspacePath(path, this.root)
   }
 
   onChange(listener: (projects: PeerProjectItem[]) => void): () => void {
