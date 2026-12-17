@@ -607,6 +607,25 @@
     padding: 20px;
   }
 
+  .lightboxOverlay[data-scoped='true'] {
+    position: absolute;
+    inset: 0;
+    z-index: calc(var(--z-modal, 50) + 4);
+    pointer-events: auto;
+    padding: 14px;
+    overscroll-behavior: contain;
+  }
+
+  .lightboxOverlay[data-scoped='true'] .lightboxBox {
+    max-width: 100%;
+    max-height: 100%;
+  }
+
+  .lightboxOverlay[data-scoped='true'] .lightboxImg {
+    max-width: 100%;
+    max-height: calc(100% - 46px);
+  }
+
   .lightboxBox {
     max-width: 92vw;
     max-height: 90vh;

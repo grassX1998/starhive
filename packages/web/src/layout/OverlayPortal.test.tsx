@@ -6,7 +6,13 @@ import { ContextRing } from '../components/chat/ContextRing'
 import { UserMessage } from '../components/chat/UserMessage'
 import { CHAT_UI } from '../copy'
 import { FloatingMenu } from './FloatingMenu'
-import { OVERLAY_ROOT_ID, OverlayPortal } from './OverlayPortal'
+import {
+  OVERLAY_ROOT_ID,
+  OverlayPortal,
+  PreviewOverlayScopeProvider,
+  isTopOverlayLayer,
+  usePreviewOverlayContainer,
+} from './OverlayPortal'
 
 describe('OverlayPortal 与 FloatingMenu', () => {
   it('OverlayPortal 将子节点挂载到 document.body 顶层容器而非局部容器中', () => {
@@ -111,5 +117,44 @@ describe('OverlayPortal 与 FloatingMenu', () => {
     const msgMenu = await screen.findByRole('menu', { name: CHAT_UI.msgActions })
     expect(root).toContainElement(msgMenu)
     expect(container).not.toContainElement(msgMenu)
+  })
+
+  it('PreviewOverlayScopeProvider 将局部预览传送至右侧宿主容器，为 null 时回退全局浮层根并支持顶层叠层判定', () => {
+    function ScopedOverlay({ testId }: { testId: string }) {
+      const target = usePreviewOverlayContainer()
+      return (
+        <OverlayPortal container={target}>
+          <div data-testid={testId} data-overlay-layer="true" data-scoped={target !== null ? 'true' : 'false'}>
+            {testId}
+          </div>
+        </OverlayPortal>
+      )
+    }
+
+    function Harness({ mounted }: { mounted: boolean }) {
+      const [host, setHost] = useState<HTMLDivElement | null>(null)
+      return (
+        <PreviewOverlayScopeProvider container={host}>
+          {mounted ? <div ref={setHost} data-testid="right-host" /> : null}
+          <ScopedOverlay testId="layer-1" />
+          <ScopedOverlay testId="layer-2" />
+        </PreviewOverlayScopeProvider>
+      )
+    }
+
+    const { rerender } = render(<Harness mounted />)
+    const rightHost = screen.getByTestId('right-host')
+    const layer1 = screen.getByTestId('layer-1')
+    const layer2 = screen.getByTestId('layer-2')
+    expect(rightHost).toContainElement(layer1)
+    expect(rightHost).toContainElement(layer2)
+    expect(layer1).toHaveAttribute('data-scoped', 'true')
+    expect(isTopOverlayLayer(layer1)).toBe(false)
+    expect(isTopOverlayLayer(layer2)).toBe(true)
+
+    rerender(<Harness mounted={false} />)
+    const globalRoot = document.getElementById(OVERLAY_ROOT_ID)
+    expect(globalRoot).toContainElement(screen.getByTestId('layer-1'))
+    expect(screen.getByTestId('layer-1')).toHaveAttribute('data-scoped', 'false')
   })
 })

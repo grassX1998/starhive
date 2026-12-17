@@ -48,6 +48,7 @@ export interface HtmlPreviewProps {
   deviceId?: string
   refreshSeq: number
   fullscreen: boolean
+  scopedFullscreen?: boolean
   exportingPdf?: boolean
   onRefresh: () => void
   onToggleFullscreen: () => void
@@ -73,6 +74,7 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
     deviceId,
     refreshSeq,
     fullscreen,
+    scopedFullscreen = false,
     exportingPdf = false,
     onRefresh,
     onToggleFullscreen,
@@ -135,7 +137,7 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
   useEffect(() => {
     if (!fullscreen) return
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented) {
         event.preventDefault()
         onToggleFullscreen()
       }
@@ -165,6 +167,7 @@ export const HtmlPreview = forwardRef<HtmlPreviewHandle, HtmlPreviewProps>(funct
   return (
     <div
       className={`ed-html-preview${fullscreen ? ' fullscreen' : ''}`}
+      data-scoped={scopedFullscreen ? 'true' : 'false'}
       role={fullscreen ? 'dialog' : undefined}
       aria-label={fullscreen ? `${name} · ${EDITOR_UI.preview}` : undefined}
     >

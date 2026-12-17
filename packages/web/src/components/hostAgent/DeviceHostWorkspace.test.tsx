@@ -257,15 +257,16 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
         />,
       )
 
-      // 1. 点击用户上传的图片缩略图 -> 弹出居中模态弹窗（不嵌入右侧画布），绝不调用 onOpenProjectFile
+      // 1. 点击用户上传的图片缩略图 -> 弹出限定在右侧主视窗的居中模态弹窗，不锁 body 滚动且绝不调用 onOpenProjectFile
       const userImg = await waitFor(() => screen.getByRole('img', { name: 'user-shot.png' }))
       fireEvent.click(userImg.closest('button')!)
-      const canvas = screen.getByTestId('host-canvas-view')
+      const overlayHost = screen.getByTestId('bot-preview-overlay-host')
       const userImgModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
-      expect(within(canvas).queryByTestId('host-agent-file-preview-modal')).toBeNull()
+      expect(overlayHost).toContainElement(userImgModal)
       expect(userImgModal).toHaveAttribute('role', 'dialog')
       expect(userImgModal).toHaveAttribute('aria-modal', 'true')
-      expect(document.body.style.overflow).toBe('hidden')
+      expect(userImgModal).toHaveAttribute('data-scoped', 'true')
+      expect(document.body.style.overflow).toBe('')
       expect(within(userImgModal).getByRole('img', { name: 'user-shot.png' })).toHaveAttribute(
         'src',
         'blob:device-host-preview',

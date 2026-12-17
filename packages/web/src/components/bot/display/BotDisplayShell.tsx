@@ -1,5 +1,5 @@
 import type { BotUiPageDefinition } from '@starhive/protocol'
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, type ReactNode, type Ref } from 'react'
 
 import { Icon } from '../../../icons'
 import { sortBotUiPages } from '../pages/useBotUiPages'
@@ -49,6 +49,8 @@ export interface BotDisplayShellProps {
   testId?: string
   /** 顶部 tablist 的无障碍标签。 */
   ariaLabel?: string
+  /** 右侧主视窗局部预览遮罩 Portal 宿主节点 ref。 */
+  overlayHostRef?: Ref<HTMLDivElement>
 }
 
 /**
@@ -81,6 +83,7 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
     headerActions,
     testId = 'bot-display-shell',
     ariaLabel = '工作区展示页签',
+    overlayHostRef,
   } = props
 
   const sortedPages = useMemo(() => sortBotUiPages(pages), [pages])
@@ -251,6 +254,12 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
             })
           : null}
       </div>
+
+      <div
+        ref={overlayHostRef}
+        className={styles.previewOverlayHost}
+        data-testid="bot-preview-overlay-host"
+      />
     </main>
   )
 }
