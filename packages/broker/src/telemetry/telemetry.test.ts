@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
 import {
+  clusterHighSignalDigests,
+  deduplicateLatestDigests,
   evaluateAdoptedFindingEffects,
   evaluateSignalGate,
   evaluateTelemetryClusteringWakeup,
@@ -14,10 +16,12 @@ import {
 } from './clusterGate.js'
 import {
   MAX_DIGEST_BYTES,
+  appendSessionDigest,
   capDigestBytes,
   captureChatSessionDigest,
   captureFlowRunDigest,
   digestsPath,
+  emptyTelemetryMetrics,
   isAllowedTelemetryPath,
   summarizeHostTranscriptEntries,
 } from './sessionDigest.js'
@@ -296,5 +300,219 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       ],
     )
     expect(reports[0]).toMatchObject({ beforeCount: 5, afterCount: 1, delta: -4, status: 'improved' })
+  })
+
+  it.each([
+    {
+      label: 'kind=read 读源码含 [REDACTED] 字面量',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'read', detail: { path: 'packages/broker/src/telemetry/telemetry.test.ts' }, output: "expect(x).toContain('[REDACTED]')\n// `[REDACTED]`" } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'kind=shell 执行 git grep 检索源码',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'git grep -n REDACTED packages/broker' }, output: 'sessionDigest.ts:140: if (!text.includes("[REDACTED]")) return 0' } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'user/assistant 自然语言讨论 [REDACTED]',
+      events: [
+        { seq: 1, event: { type: 'user_message', text: '排查 `[REDACTED]` 误报问题' } },
+        { seq: 2, event: { type: 'message', role: 'assistant', text: '本次并非真实 [REDACTED] 脱敏污染' } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'tool_call detail.path 被误脱敏',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'read', summary: '读取文件 /[REDACTED]/repo/a.ts', detail: { path: '/[REDACTED]/repo/a.ts' }, output: 'ok' } },
+      ],
+      expectCount: 1,
+    },
+    {
+      label: 'tool_call detail.command 被误脱敏',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', summary: '运行命令 ls -la [REDACTED]', detail: { command: 'ls -la [REDACTED]' }, output: 'ok' } },
+      ],
+      expectCount: 1,
+    },
+    {
+      label: '普通命令输出与 error 含真实脱敏污染',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'node script.mjs' }, output: 'cwd=/[REDACTED]/repo\nconst s = "[REDACTED]"' } },
+        { seq: 2, event: { type: 'error', message: 'auth failed: token=[REDACTED]' } },
+      ],
+      expectCount: 2,
+    },
+  ])('redacted_pollution 口径回归：$label -> count=$expectCount', ({ events, expectCount }) => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'red01', 'meta.json'), {
+      chatId: 'red01',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'red01', 'events.jsonl'), events)
+    const digest = captureChatSessionDigest(root, 'red01')
+    expect(digest?.metrics.redactedCount).toBe(expectCount)
+    if (expectCount > 0) {
+      expect(digest?.snippets.some(s => s.startsWith('redacted:'))).toBe(true)
+    }
+  })
+
+  it.each([
+    {
+      label: 'manage_task(kill) 清理守护进程 exitCode=-1',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'd1', kind: 'shell', status: 'failed', detail: { command: 'pnpm dev', exitCode: -1 }, output: 'Command was terminated by signal or canceled.' } },
+        { seq: 2, event: { type: 'tool_call', id: 'd2', kind: 'shell', status: 'failed', detail: { command: 'vite', exitCode: -1 }, output: 'Command was terminated by signal or canceled.' } },
+      ],
+      expectMaxConsecutive: 0,
+    },
+    {
+      label: 'read_file 只读探测不存在路径',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'r1', kind: 'read', status: 'failed', detail: { path: '/repo/a.json' }, output: 'Error: file does not exist' } },
+        { seq: 2, event: { type: 'tool_call', id: 'r2', kind: 'read', status: 'failed', detail: { path: '/repo/b.json' }, output: 'ENOENT: no such file or directory' } },
+        { seq: 3, event: { type: 'tool_call', id: 'r3', name: 'read_file', status: 'failed', output: 'path does not exist' } },
+      ],
+      expectMaxConsecutive: 0,
+    },
+    {
+      label: '同一 tool_call id 重复推送失败仅计 1 次',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'dup-fail', kind: 'shell', status: 'failed', detail: { command: 'pnpm test', exitCode: 1 }, output: 'test failed' } },
+        { seq: 2, event: { type: 'tool_call', id: 'dup-fail', kind: 'shell', status: 'failed', detail: { command: 'pnpm test', exitCode: 1 }, output: 'test failed' } },
+      ],
+      expectMaxConsecutive: 1,
+    },
+    {
+      label: '真实不同工具连续失败仍命中',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'f1', kind: 'shell', status: 'failed', detail: { command: 'pnpm build', exitCode: 2 }, output: 'compile error' } },
+        { seq: 2, event: { type: 'tool_call', id: 'f2', kind: 'read', status: 'failed', detail: { path: '/etc/shadow' }, output: 'EACCES: permission denied' } },
+      ],
+      expectMaxConsecutive: 2,
+    },
+  ])('连续失败噪声过滤：$label -> maxConsecutiveFailures=$expectMaxConsecutive', ({ events, expectMaxConsecutive }) => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'cf01', 'meta.json'), {
+      chatId: 'cf01',
+      engine: 'agy',
+      projectPath: '/workspace/spservice',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'cf01', 'events.jsonl'), events)
+    const digest = captureChatSessionDigest(root, 'cf01')
+    expect(digest?.metrics.maxConsecutiveFailures).toBe(expectMaxConsecutive)
+  })
+
+  it('evidenceRef 折叠去重：onChatClosed + onChatArchived 双写仅取最新终态快照，不翻倍且不绕过自愈抑制', () => {
+    const root = makeTempRoot()
+    const baseMetrics = { ...emptyTelemetryMetrics(), maxConsecutiveFailures: 3 }
+    // 同一会话先写 open/selfHealed=false，55ms 后写 completed/selfHealed=true
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-heal',
+      evidenceRef: 'chat:dual-heal',
+      engine: 'agy',
+      projectPath: '/workspace/spservice',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      closed: true,
+      terminalOutcome: 'open',
+      selfHealed: false,
+      metrics: baseMetrics,
+      snippets: [],
+    })
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-heal',
+      evidenceRef: 'chat:dual-heal',
+      engine: 'agy',
+      projectPath: '/workspace/spservice',
+      updatedAt: '2026-12-16T10:00:00.055Z',
+      closed: true,
+      terminalOutcome: 'completed',
+      selfHealed: true,
+      metrics: baseMetrics,
+      snippets: [],
+    })
+    // 另一会话双写同一 redacted_pollution 信号，仅应计 1 次
+    const redMetrics = { ...emptyTelemetryMetrics(), redactedCount: 2 }
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-red',
+      evidenceRef: 'chat:dual-red',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:01:00.000Z',
+      closed: true,
+      terminalOutcome: 'open',
+      selfHealed: false,
+      metrics: redMetrics,
+      snippets: ['redacted:cwd=/[REDACTED]/repo'],
+    })
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-red',
+      evidenceRef: 'chat:dual-red',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:01:00.055Z',
+      closed: true,
+      terminalOutcome: 'completed',
+      selfHealed: true,
+      metrics: redMetrics,
+      snippets: ['redacted:cwd=/[REDACTED]/repo'],
+    })
+
+    const wake = evaluateTelemetryClusteringWakeup({ brokerRoot: root, now: new Date('2026-12-16T10:05:00.000Z') })
+    expect(wake.scannedCount).toBe(4)
+    expect(wake.clusters).toHaveLength(1)
+    expect(wake.clusters[0]?.signalKind).toBe('redacted_pollution')
+    expect(wake.clusters[0]?.occurrenceCount).toBe(1)
+    expect(wake.clusters[0]?.evidenceRefs).toEqual(['chat:dual-red'])
+    expect(deduplicateLatestDigests([
+      { sourceKind: 'chat', refId: 'a', evidenceRef: 'chat:a', updatedAt: '2026-12-16T10:00:00.000Z', closed: true, terminalOutcome: 'open', selfHealed: false, metrics: emptyTelemetryMetrics(), snippets: [] },
+      { sourceKind: 'chat', refId: 'a', evidenceRef: 'chat:a', updatedAt: '2026-12-16T10:00:00.000Z', closed: true, terminalOutcome: 'merged', selfHealed: true, metrics: emptyTelemetryMetrics(), snippets: [] },
+    ])[0]?.terminalOutcome).toBe('merged')
+  })
+
+  it('作用域归因：engine_adapter 平台级信号按引擎聚合至 device 作用域，不归因到业务仓或 device-workspace', () => {
+    const mkEval = (id: string, projectPath: string, engine: string, metricsPatch: Partial<ReturnType<typeof emptyTelemetryMetrics>>) => {
+      const digest = {
+        sourceKind: 'chat' as const,
+        refId: id,
+        evidenceRef: `chat:${id}`,
+        projectPath,
+        engine,
+        updatedAt: '2026-12-16T10:00:00.000Z',
+        closed: true,
+        terminalOutcome: 'open' as const,
+        selfHealed: false,
+        metrics: { ...emptyTelemetryMetrics(), ...metricsPatch },
+        snippets: [],
+      }
+      return { digest, gate: evaluateSignalGate(digest) }
+    }
+
+    const clusters = clusterHighSignalDigests([
+      mkEval('c1', '/workspace/spservice', 'agy', { maxConsecutiveFailures: 3 }),
+      mkEval('c2', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { maxConsecutiveFailures: 2 }),
+      mkEval('c3', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { correctionCount: 3, userTurnCount: 4 }),
+    ])
+    const adapterCluster = clusters.find(c => c.category === 'engine_adapter')
+    expect(adapterCluster).toMatchObject({
+      fingerprint: 'engine_adapter:consecutive_failures:agy',
+      targetKey: 'agy',
+      occurrenceCount: 2,
+      convergedScope: { kind: 'device' },
+    })
+    const dwPrefCluster = clusters.find(c => c.category === 'prompt_skill')
+    expect(dwPrefCluster?.convergedScope).toEqual({ kind: 'device' })
+    expect(dwPrefCluster?.targetKey).not.toBe('device-workspace')
   })
 })

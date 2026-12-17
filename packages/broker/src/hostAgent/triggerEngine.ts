@@ -22,8 +22,7 @@ import { TaskTriggerStore, triggerInvolvesChatId } from './triggerStore.js'
 
 export {
   renderTriggerText, type TaskTriggerDirectActionMeta, type TaskTriggerDirectActionResult,
-  type TaskTriggerEngineDeps, type TaskTriggerSignal, type TaskTriggerWakeEvent,
-  type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
+  type TaskTriggerEngineDeps, type TaskTriggerSignal, type TaskTriggerWakeEvent, type UpsertTaskTriggerContext, type UpsertTaskTriggerInput,
 }
 
 const DEFAULT_TICK_INTERVAL_MS = 15_000
@@ -47,6 +46,7 @@ export class TaskTriggerEngine {
 
   constructor(private readonly deps: TaskTriggerEngineDeps) {
     this.now = deps.now ?? (() => new Date())
+    if (deps.now !== undefined) deps.store.bindClock(deps.now)
     this.tickIntervalMs = Math.max(1_000, deps.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS)
     this.reconcileIntervalMs = Math.max(5_000, deps.reconcileIntervalMs ?? DEFAULT_RECONCILE_INTERVAL_MS)
     this.maxFiresPerMinute = Math.max(1, deps.maxFiresPerMinute ?? DEFAULT_MAX_FIRES_PER_MINUTE)
@@ -167,12 +167,7 @@ export class TaskTriggerEngine {
     reason?: string
   }): string[] {
     const nowIso = this.now().toISOString()
-    if (
-      input.triggerId === undefined &&
-      input.chatId === undefined &&
-      input.ownerChatId === undefined &&
-      input.subtaskLinkId === undefined
-    ) return []
+    if (!input.triggerId && !input.chatId && !input.ownerChatId && !input.subtaskLinkId) return []
     const targets = this.deps.store.listPending().filter(t => {
       if (input.triggerId !== undefined && t.id !== input.triggerId) return false
       if (input.chatId !== undefined && !triggerInvolvesChatId(t, input.chatId)) return false
@@ -267,6 +262,7 @@ export class TaskTriggerEngine {
         chainDepth: failed.chainDepth,
       })
     }
+    if (this.deps.store.pruneExpiredTerminals(this.now().getTime()) > 0) changed = true
     if (changed) this.notifyChanged()
     await this.tick(true)
   }
@@ -336,6 +332,7 @@ export class TaskTriggerEngine {
 
     if (forceReconcile || nowMs - this.lastReconcileMs >= this.reconcileIntervalMs) {
       this.lastReconcileMs = nowMs
+      if (this.deps.store.pruneExpiredTerminals(nowMs) > 0) this.notifyChanged()
       firedCount += await this.reconcilePendingEventTriggers()
     }
     return firedCount

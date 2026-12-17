@@ -52,6 +52,9 @@ export function telemetryClusterToFinding(
     .map(r => `- ${r.taskChatId}「${r.title}」: ${r.beforeCount} -> ${r.afterCount} (${r.status})`)
   const contextLines = [
     `遥测聚类指纹：\`${cluster.fingerprint}\`（累计命中 ${cluster.occurrenceCount} 次，作用域：${scopeLabel}）`,
+    cluster.category === 'engine_adapter'
+      ? '归因说明：该信号属于 Starhive 平台级 engine_adapter 遥测（设备作用域），请勿归因或修改无关业务仓。'
+      : '',
     cluster.details.length > 0 ? `信号详情：${cluster.details.join('；')}` : '',
     cluster.snippets.length > 0 ? `脱敏片段：\n${cluster.snippets.map(s => `- ${s}`).join('\n')}` : '',
     convergenceLines.length > 0

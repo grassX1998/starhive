@@ -15,7 +15,7 @@ import {
   renderTriggerText,
   type TaskTriggerWakeEvent,
 } from './triggerEngine.js'
-import { TaskTriggerStore } from './triggerStore.js'
+import { TERMINAL_TRIGGER_RETENTION_MS, TaskTriggerStore, isExpiredTerminalTrigger } from './triggerStore.js'
 import { createTriggerToolsBridge, notifyTriggersFromControlEvent } from './triggerWiring.js'
 import type { HostToolsBackend } from './toolsShared.js'
 
@@ -767,5 +767,85 @@ describe('TaskTriggerEngine', () => {
     await engine.reconcilePendingEventTriggers()
     expect(store.get(trigger.id)?.status).toBe('fired')
     expect(wakes).toHaveLength(1)
+  })
+
+  it('prunes all terminal triggers older than 72h on save, reconcileOnStart and 60s tick while preserving active and recent ones', async () => {
+    const baseMs = Date.parse('2026-12-17T00:00:00.000Z')
+    let nowMs = baseMs
+    const store = makeStore()
+    const snapshots: Array<Array<{ id: string; status: string }>> = []
+
+    const makeRecord = (
+      id: string,
+      status: 'pending' | 'delayed' | 'firing' | 'fired' | 'cancelled' | 'expired' | 'failed',
+      ageMs: number,
+      extra?: { firedAt?: string },
+    ) => {
+      const ts = new Date(baseMs - ageMs).toISOString()
+      return {
+        id,
+        name: id,
+        status,
+        when: { kind: 'timer' as const, fireAt: new Date(baseMs + 3_600_000).toISOString(), misfirePolicy: 'fire_immediately' as const, graceSeconds: 600 },
+        then: { kind: 'wake_bot' as const, severity: 'low' as const, instruction: 'hi', includeSourceContext: false },
+        createdAt: ts,
+        updatedAt: ts,
+        ...(extra?.firedAt !== undefined ? { firedAt: extra.firedAt } : {}),
+        onExpire: 'wake_bot' as const,
+        category: 'host' as const,
+        chainId: 'chn_test',
+        chainDepth: 0,
+        createdOrigin: 'user' as const,
+      }
+    }
+
+    const oldAge = TERMINAL_TRIGGER_RETENTION_MS + 60_000
+    const recentAge = TERMINAL_TRIGGER_RETENTION_MS - 60_000
+
+    // 1. 写入早期历史数据时使用当时时间，确保先完整落盘
+    const seedMs = baseMs - oldAge
+    store.save(makeRecord('trg_old_fired', 'fired', oldAge, { firedAt: new Date(baseMs - oldAge).toISOString() }), seedMs)
+    store.save(makeRecord('trg_old_cancelled', 'cancelled', oldAge), seedMs)
+    store.save(makeRecord('trg_old_expired', 'expired', oldAge), seedMs)
+    store.save(makeRecord('trg_old_failed', 'failed', oldAge), seedMs)
+    store.save(makeRecord('trg_recent_fired', 'fired', recentAge, { firedAt: new Date(baseMs - recentAge).toISOString() }), seedMs)
+    store.save(makeRecord('trg_old_pending', 'pending', oldAge * 2), seedMs)
+    store.save(makeRecord('trg_old_delayed', 'delayed', oldAge * 2), seedMs)
+
+    expect(isExpiredTerminalTrigger(store.get('trg_old_fired')!, baseMs)).toBe(true)
+    expect(isExpiredTerminalTrigger(store.get('trg_old_cancelled')!, baseMs)).toBe(true)
+    expect(isExpiredTerminalTrigger(store.get('trg_recent_fired')!, baseMs)).toBe(false)
+    expect(isExpiredTerminalTrigger(store.get('trg_old_pending')!, baseMs)).toBe(false)
+    expect(isExpiredTerminalTrigger(store.get('trg_old_delayed')!, baseMs)).toBe(false)
+
+    // 2. reconcileOnStart 自动清理超期终态并触发 onChanged
+    const engine = new TaskTriggerEngine({
+      store,
+      now: () => new Date(nowMs),
+      getTaskDetail: async () => ({}),
+      executeDirectAction: async () => ({ summary: 'ok' }),
+      publishWakeEvent: () => undefined,
+      onChanged: items => { snapshots.push(items.map(i => ({ id: i.id, status: i.status }))) },
+    })
+
+    await engine.reconcileOnStart()
+    const afterStartIds = store.listAll().map(t => t.id).sort()
+    expect(afterStartIds).toEqual(['trg_old_delayed', 'trg_old_pending', 'trg_recent_fired'])
+    expect(snapshots.length).toBeGreaterThanOrEqual(1)
+
+    // 3. 推进时间超过 72h，60s 巡检窗口在 tick() 中自动清理 trg_recent_fired 并通知客户端
+    const prevSnapshotCount = snapshots.length
+    nowMs = baseMs + 120_000
+    await engine.tick()
+    expect(store.listAll().map(t => t.id).sort()).toEqual(['trg_old_delayed', 'trg_old_pending'])
+    expect(snapshots.length).toBeGreaterThan(prevSnapshotCount)
+
+    // 4. save() 写入新记录时顺带剔除已过期的终态（firedAt 缺失时回落 updatedAt）
+    store.save(makeRecord('trg_stale_no_firedAt', 'fired', 0), baseMs)
+    expect(store.get('trg_stale_no_firedAt')).not.toBeNull()
+    nowMs = baseMs + TERMINAL_TRIGGER_RETENTION_MS + 10_000
+    store.save(makeRecord('trg_fresh_pending', 'pending', 0), nowMs)
+    expect(store.get('trg_stale_no_firedAt')).toBeNull()
+    expect(store.get('trg_fresh_pending')).not.toBeNull()
   })
 })

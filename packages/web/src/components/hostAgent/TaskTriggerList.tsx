@@ -80,8 +80,8 @@ export function TaskTriggerList(props: TaskTriggerListProps): ReactNode {
     onOpenTask,
   } = props
 
-  const [selectedFilter, setSelectedFilter] = useState<TaskTriggerFilter | null>(
-    defaultFilter ?? null,
+  const [selectedFilter, setSelectedFilter] = useState<TaskTriggerFilter>(
+    defaultFilter ?? 'active',
   )
   const [showSystem, setShowSystem] = useState(defaultShowSystem)
   const [confirmingBatch, setConfirmingBatch] = useState(false)
@@ -109,9 +109,8 @@ export function TaskTriggerList(props: TaskTriggerListProps): ReactNode {
     return { all: pool.length, active, fired, ended }
   }, [pool])
 
-  // 未手动选过筛选时：有生效中默认聚焦「生效中」，否则自动回落「全部」避免空态割裂
-  const effectiveFilter: TaskTriggerFilter =
-    selectedFilter ?? (counts.active > 0 ? 'active' : 'all')
+  // 默认固定聚焦「生效中」，避免历史已触发记录占满右列首屏
+  const effectiveFilter: TaskTriggerFilter = selectedFilter
 
   const visibleTriggers = useMemo(
     () => sortTriggers(pool.filter(item => matchesFilter(item, effectiveFilter))),
@@ -154,6 +153,7 @@ export function TaskTriggerList(props: TaskTriggerListProps): ReactNode {
         <div className={styles.filterBar} role="tablist" aria-label="触发器状态筛选">
           {FILTER_OPTIONS.map(opt => {
             const active = effectiveFilter === opt.id
+            const count = counts[opt.id]
             return (
               <button
                 key={opt.id}
@@ -161,14 +161,14 @@ export function TaskTriggerList(props: TaskTriggerListProps): ReactNode {
                 role="tab"
                 aria-selected={active}
                 data-testid={`trigger-filter-${opt.id}`}
-                className={`${styles.filterPill}${active ? ` ${styles.filterPillActive}` : ''}`}
+                className={`${styles.filterPill}${active ? ` ${styles.filterPillActive}` : count === 0 ? ` ${styles.filterPillZero}` : ''}`}
                 onClick={() => {
                   setSelectedFilter(opt.id)
                   setConfirmingBatch(false)
                 }}
               >
                 <span>{opt.label}</span>
-                <span className={styles.filterCount}>{counts[opt.id]}</span>
+                <span className={styles.filterCount}>{count}</span>
               </button>
             )
           })}
@@ -230,21 +230,46 @@ export function TaskTriggerList(props: TaskTriggerListProps): ReactNode {
       </div>
 
       {visibleTriggers.length === 0 ? (
-        <div className={styles.emptyState} data-testid="task-trigger-empty">
-          <strong>
-            {pool.length === 0
-              ? systemCount > 0 && !showSystem
-                ? '暂无业务联动触发器'
-                : '暂无联动触发器'
-              : '当前筛选下无触发器'}
-          </strong>
-          <span className={styles.emptyHint}>
-            {pool.length === 0
-              ? systemCount > 0 && !showSystem
-                ? `已收纳 ${systemCount} 条系统内部触发器，勾选上方开关可展开查看。`
-                : '可在对话中让助手创建任务事件联动、多任务汇聚或一次性定时触发器。'
-              : '切换上方状态筛选可查看其他触发器记录。'}
+        <div className={styles.emptyCompact} data-testid="task-trigger-empty">
+          <span className={styles.emptyCompactText}>
+            <span aria-hidden="true">○</span>
+            <span>
+              {effectiveFilter === 'active'
+                ? '暂无生效中触发器'
+                : pool.length === 0
+                  ? systemCount > 0 && !showSystem
+                    ? '暂无业务联动触发器'
+                    : '暂无联动触发器'
+                  : '当前筛选下无触发器'}
+            </span>
           </span>
+          {effectiveFilter === 'active' && counts.fired > 0 ? (
+            <button
+              type="button"
+              className={styles.emptyJumpBtn}
+              data-testid="trigger-empty-jump-fired"
+              onClick={() => setSelectedFilter('fired')}
+            >
+              近 3 天已触发 ({counts.fired}) →
+            </button>
+          ) : effectiveFilter === 'active' && counts.ended > 0 ? (
+            <button
+              type="button"
+              className={styles.emptyJumpBtn}
+              data-testid="trigger-empty-jump-ended"
+              onClick={() => setSelectedFilter('ended')}
+            >
+              异常/终止 ({counts.ended}) →
+            </button>
+          ) : pool.length === 0 && systemCount > 0 && !showSystem ? (
+            <button
+              type="button"
+              className={styles.emptyJumpBtn}
+              onClick={() => setShowSystem(true)}
+            >
+              查看系统内部 ({systemCount}) →
+            </button>
+          ) : null}
         </div>
       ) : (
         <div className={styles.flatList}>
@@ -265,6 +290,11 @@ export function TaskTriggerList(props: TaskTriggerListProps): ReactNode {
               />
             )
           })}
+          {effectiveFilter === 'fired' ? (
+            <div className={styles.retentionNote} data-testid="trigger-retention-note">
+              仅保留近 3 天内记录，超期自动清理
+            </div>
+          ) : null}
         </div>
       )}
     </div>

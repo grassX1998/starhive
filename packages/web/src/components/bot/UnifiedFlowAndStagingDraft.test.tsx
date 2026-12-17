@@ -175,9 +175,15 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
 
     expect(screen.getByTestId('bot-flow-panel')).toHaveTextContent('Unified Flows (2/2)')
     expect(screen.getByTestId('flow-security-badge-flow_issue_1')).toHaveTextContent('外部仅分诊')
-    expect(screen.getByTestId('flow-recent-runs')).toHaveTextContent('安全拦截 1')
-    expect(screen.getByTestId('flow-recent-runs')).toHaveTextContent('降级只读')
-    // 默认收起紧凑时间线不裸吐 runId / 降级原因明细，点击单条就地展开
+    // 最近执行轨迹默认折叠，并在折叠态给出异常高亮提示
+    expect(screen.getByTestId('flow-recent-runs-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByTestId('flow-recent-runs-alert')).toHaveTextContent('1 异常')
+    expect(screen.queryByTestId('flow-recent-runs-list')).toBeNull()
+    fireEvent.click(screen.getByTestId('flow-recent-runs-toggle'))
+    expect(screen.getByTestId('flow-recent-runs-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('flow-recent-runs-list')).toHaveTextContent('安全拦截 1')
+    expect(screen.getByTestId('flow-recent-runs-list')).toHaveTextContent('降级只读')
+    // 展开轨迹列表后默认仍不裸吐 runId / 降级原因明细，点击单条就地展开
     expect(screen.queryByTestId('flow-run-detail-run-1')).toBeNull()
     fireEvent.click(screen.getByTestId('flow-run-toggle-run-1'))
     expect(screen.getByTestId('flow-run-detail-run-1')).toHaveTextContent('runId: run-1')
