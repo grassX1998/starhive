@@ -10,6 +10,10 @@ import { useMemo, useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
+import {
+  buildConfirmationReplyContext,
+  classifyConfirmationQuickAction,
+} from './HostAgentConfirmationActions'
 import styles from './HostAgentView.module.css'
 
 const CATEGORY_LABELS: Record<TaskConfirmationCategory, string> = {
@@ -36,6 +40,7 @@ export interface PendingConfirmationsStripProps {
   onFocusDecision?: (decisionKey: string) => void
   onLocateReport: (seq: number) => void
   onQuickReply: (replyTo: HostAgentReplyContext) => void
+  onPrefillReply?: (prompt: string, replyTo: HostAgentReplyContext) => void
   onDismiss: (chatId: string, targetDeviceId?: string) => void
   onMergeLocalAndArchive?: (
     chatId: string,
@@ -104,13 +109,12 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
 
   const triggerQuickReply = (item: HostAgentTaskConfirmation): void => {
     setExpanded(false)
-    props.onQuickReply({
-      replyToSeq: item.reportSeq ?? 1,
-      quotedExcerpt: item.summary.slice(0, 240),
-      quotedRole: 'assistant',
-      taskRef: item.taskRef,
-      confirmationId: item.id,
-    })
+    props.onQuickReply(buildConfirmationReplyContext(item))
+  }
+
+  const triggerPrefillReply = (item: HostAgentTaskConfirmation, prompt: string): void => {
+    setExpanded(false)
+    props.onPrefillReply?.(prompt, buildConfirmationReplyContext(item))
   }
 
   const headerTitle =
@@ -197,6 +201,7 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
             const copyApplyTask = copyApplyableByChat.get(item.taskRef.chatId)
             const isMerging = mergingChatId === item.taskRef.chatId
             const isApplying = applyingChatId === item.taskRef.chatId
+            const quickAction = classifyConfirmationQuickAction(item)
             const hasPrimaryQuickAction =
               (mergeableTask !== undefined && props.onMergeLocalAndArchive !== undefined) ||
               (copyApplyTask !== undefined && props.onApplyCopyAndArchive !== undefined)
@@ -257,6 +262,18 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                       }}
                     >
                       {isApplying ? '回写中…' : '回写并归档'}
+                    </button>
+                  ) : null}
+                  {quickAction.kind === 'explicit' && props.onPrefillReply !== undefined ? (
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      data-testid={`host-pending-prefill-${item.taskRef.chatId}`}
+                      disabled={props.disabled}
+                      title={`预填到输入框：${quickAction.prompt}`}
+                      onClick={() => triggerPrefillReply(item, quickAction.prompt)}
+                    >
+                      预填：{quickAction.label}
                     </button>
                   ) : null}
                   <button

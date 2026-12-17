@@ -12,20 +12,12 @@ import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
 import { MessageTime } from '../chat/UserMessage'
 import { ActivityStrip, type SystemEventEntry } from './ActivityStrip'
+import { HostAgentConfirmationActions, type HostAgentConfirmationActionsBundle } from './HostAgentConfirmationActions'
 import { HostAgentRetryNotice } from './HostAgentRetryNotice'
 import { formatUsageBadge, HostAgentStopBanner } from './HostAgentStopBanner'
-import {
-  extractArchivedTaskIds,
-  HostAgentDelegationCards,
-  partitionHostTools,
-  type HostAgentTriggerContext,
-} from './HostAgentToolCalls'
+import { extractArchivedTaskIds, HostAgentDelegationCards, partitionHostTools, type HostAgentTriggerContext } from './HostAgentToolCalls'
 import styles from './HostAgentView.module.css'
-import {
-  fromLiveTools,
-  fromRecordedTools,
-  HostToolWorkBlock,
-} from './HostToolWorkBlock'
+import { fromLiveTools, fromRecordedTools, HostToolWorkBlock } from './HostToolWorkBlock'
 import type { ActiveToolStatus, HostAgentRetryStatus } from './useHostAgentSession'
 
 type GroupedTranscriptBlock =
@@ -166,6 +158,7 @@ export interface HostAgentMessageListProps {
   onReplyToEntry?: (entry: HostAgentTranscriptEntry, taskRef?: HostAgentTaskRef) => void
   onJumpToSeq?: (seq: number) => void
   onContinueTurn?: (stopKind: HostAgentStopKind) => void
+  confirmationActions?: HostAgentConfirmationActionsBundle
 }
 
 export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNode {
@@ -495,6 +488,13 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
                 showContinue={isLatestAssistant}
                 disabled={props.ready === false}
                 {...(props.onContinueTurn !== undefined ? { onContinue: props.onContinueTurn } : {})}
+              />
+            ) : null}
+            {props.confirmationActions !== undefined ? (
+              <HostAgentConfirmationActions
+                entry={entry}
+                bundle={props.confirmationActions}
+                disabled={props.isRunning || props.ready === false}
               />
             ) : null}
             {relatedTasks.length > 0 ? (

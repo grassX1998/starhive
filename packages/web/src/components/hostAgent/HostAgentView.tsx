@@ -346,13 +346,19 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     void sendPayload(prompt, [], false)
   }
 
+  const handlePrefillReply = (prompt: string, replyTo: HostAgentReplyContext): void => {
+    reply.startReply(replyTo); setDraftText(prompt)
+  }
+  const confirmationActions = {
+    items: pendingConfirmations,
+    onSend: (prompt: string, replyTo: HostAgentReplyContext) => sendPayload(prompt, [], false, replyTo),
+    onPrefill: handlePrefillReply,
+  }
+
   const handleSelectModel = (modelSelection: HostAgentModelSelection): void => {
     if (!conn) return
     void state.runAction(async isStillCurrent => {
-      const res = await conn.hostAgent.configure(props.deviceId, {
-        scope: props.scope,
-        modelSelection,
-      })
+      const res = await conn.hostAgent.configure(props.deviceId, { scope: props.scope, modelSelection })
       if (isStillCurrent()) state.setSummary(res.summary)
     }, '已更新模型')
   }
@@ -363,9 +369,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
       const res = await conn.hostAgent.compress(props.deviceId, props.scope)
       if (isStillCurrent()) {
         state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
-        props.onToast(
-          `已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`,
-        )
+        props.onToast(`已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`)
       }
     })
   }
@@ -442,6 +446,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             disabled={decisionDisabled}
             onLocateReport={seq => void reply.jumpToSeq(seq)}
             onQuickReply={reply.startReply}
+            onPrefillReply={handlePrefillReply}
             onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
             onMergeLocalAndArchive={handleMergeLocalAndArchive}
             onApplyCopyAndArchive={handleApplyCopyAndArchive}
@@ -518,12 +523,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               highlightedSeq={reply.highlightedSeq}
               onReplyToEntry={reply.replyToEntry}
               onJumpToSeq={seq => void reply.jumpToSeq(seq)}
-              {...(!isRunning && ready
-                ? {
-                    onContinueTurn: stopKind =>
-                      void sendPayload(continuePromptForStopKind(stopKind), [], false),
-                  }
-                : {})}
+              confirmationActions={confirmationActions}
+              {...(!isRunning && ready ? { onContinueTurn: stopKind => void sendPayload(continuePromptForStopKind(stopKind), [], false) } : {})}
             />
           </div>
 

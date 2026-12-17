@@ -5,7 +5,9 @@ import {
   TASK_CONFIRMATION_CATEGORIES,
   TASK_INTENTS,
   TASK_RECYCLE_POLICIES,
+  hostAgentConfirmationRecommendedActionSchema,
   taskDeliveryOverrideSchema,
+  type HostAgentConfirmationRecommendedAction,
   type HostAgentScope,
   type TaskConfirmationCategory,
   type TaskDeliveryOverride,
@@ -570,6 +572,16 @@ export function buildScopedControlTools(
             ],
           },
           summary: { type: 'string', description: '一句话待确认摘要' },
+          recommendedAction: {
+            type: 'object',
+            description: '可选：明确推荐结论时附带的快捷确认按钮文案与发送指令（ci_or_error/decision_needed 或污点任务将被自动剥离）',
+            required: ['label', 'prompt'],
+            properties: {
+              label: { type: 'string', description: '按钮文案（1..24 字，如“全部按推荐确认”）' },
+              prompt: { type: 'string', description: '点击后发送给 Bot 的确认指令（1..400 字）' },
+            },
+            additionalProperties: false,
+          },
         },
         additionalProperties: false,
       },
@@ -593,12 +605,32 @@ export function buildScopedControlTools(
             ? (rawCat as TaskConfirmationCategory)
             : undefined
         const summary = asString(input.summary)
+        let recommendedAction: HostAgentConfirmationRecommendedAction | undefined
+        if (input.recommendedAction !== undefined) {
+          const rawRec =
+            typeof input.recommendedAction === 'object' && input.recommendedAction !== null
+              ? (input.recommendedAction as Record<string, unknown>)
+              : null
+          const parsedRec = hostAgentConfirmationRecommendedActionSchema.safeParse(
+            rawRec !== null
+              ? {
+                  label: typeof rawRec.label === 'string' ? rawRec.label.trim() : rawRec.label,
+                  prompt: typeof rawRec.prompt === 'string' ? rawRec.prompt.trim() : rawRec.prompt,
+                }
+              : input.recommendedAction,
+          )
+          if (!parsedRec.success) {
+            return { text: 'recommendedAction 需包含非空 label(≤24) 与 prompt(≤400)', isError: true }
+          }
+          recommendedAction = parsedRec.data
+        }
         const res = await backend.setTaskConfirmationState({
           ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           state,
           ...(category !== undefined ? { category } : {}),
           ...(summary !== undefined ? { summary } : {}),
+          ...(recommendedAction !== undefined ? { recommendedAction } : {}),
         })
         return { text: JSON.stringify(res) }
       },

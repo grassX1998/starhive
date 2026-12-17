@@ -8,6 +8,7 @@ import {
   type EngineName,
   type EventTurnAutonomyMode,
   type HostAgentDeviceOverview,
+  type HostAgentConfirmationRecommendedAction,
   type HostAgentScope,
   type HostAgentStateBoard,
   type TaskApplyCopyResponse,
@@ -301,6 +302,7 @@ export interface HostToolsBackend {
     state: 'awaiting_confirmation' | 'resolved'
     category?: TaskConfirmationCategory
     summary?: string
+    recommendedAction?: HostAgentConfirmationRecommendedAction
   }): Promise<{ ok: boolean; state: string }>
   delegateToRemoteHost?(
     input: { deviceId: string; projectPath?: string; instruction: string },
