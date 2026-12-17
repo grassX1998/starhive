@@ -9,6 +9,7 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
 } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 
@@ -23,6 +24,7 @@ import { chatStateDir } from '../socket-path.js'
 import {
   BACKUP_MAX_SINGLE_FILE_BYTES,
   buildSimpleUnifiedDiff,
+  canSkipHashByMtime,
   isBinaryFile,
   looksBinary,
   scanNonGitDirectory,
@@ -54,6 +56,7 @@ export interface CopyBaseManifest {
   projectPath: string
   copyPath: string
   createdAt: string
+  updatedAt?: string
   files: Record<string, { size: number; mtimeMs?: number; sha256: string }>
   symlinkedDeps?: string[]
 }
@@ -170,6 +173,8 @@ export async function createCopyWorkspace(
       if (!isWithinDir(dest, copyPath)) continue
       await mkdir(dirname(dest), { recursive: true })
       await copyFilePreferCow(item.absPath, dest)
+      const srcMtime = new Date(item.mtimeMs)
+      await utimes(dest, srcMtime, srcMtime).catch(() => {})
       const [sha256, destStat] = await Promise.all([
         sha256File(item.absPath),
         lstat(dest).catch(() => null),
@@ -262,14 +267,10 @@ export async function computeCopyWorkspaceDiff(
   let totalAdded = 0
   let totalRemoved = 0
 
+  const baselineTimeMs = Date.parse(manifest.updatedAt ?? manifest.createdAt)
   for (const [relPath, cur] of currentMap.entries()) {
     const base = manifest.files[relPath]
-    if (
-      base !== undefined &&
-      base.mtimeMs !== undefined &&
-      cur.size === base.size &&
-      cur.mtimeMs === base.mtimeMs
-    ) {
+    if (base !== undefined && canSkipHashByMtime(cur, base, baselineTimeMs)) {
       continue
     }
     const curSha = await sha256File(cur.absPath).catch(() => null)
@@ -448,7 +449,11 @@ export async function applyCopyWorkspaceToProject(
     }
   }
 
-  await saveCopyBaseManifest(root, chatId, { ...manifest, files: nextFiles })
+  await saveCopyBaseManifest(root, chatId, {
+    ...manifest,
+    updatedAt: new Date().toISOString(),
+    files: nextFiles,
+  })
   return { applied: true, written, deleted, conflicts: [] }
 }
 
