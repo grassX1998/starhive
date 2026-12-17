@@ -2,13 +2,19 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createGenesisStarhiveBot, type BotIdeaItem } from '@starhive/protocol'
+import {
+  BOT_IDEA_NOTES_MAX_CHARS,
+  BOT_IDEA_TITLE_MAX_CHARS,
+  createGenesisStarhiveBot,
+  type BotIdeaItem,
+} from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { buildScopedControlTools } from '../hostAgent/toolsScoped.js'
 import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
+import { BrokerRequestError } from '../shared/errors.js'
 import { BotIdeaRpcHandler, buildPromoteIdeaPrompt } from './ideaRpc.js'
-import { BotIdeaStore } from './ideaStore.js'
+import { BOT_IDEAS_MAX_SERIALIZED_BYTES, BotIdeaStore } from './ideaStore.js'
 
 const tempDirs: string[] = []
 
@@ -226,5 +232,84 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
     expect(updated?.linkedTaskDeviceId).toBe('dev-root')
     expect(updated?.promotingAt).toBeUndefined()
     expect(updated?.promotedAt).toBeTypeOf('number')
+  })
+
+  it('maps Zod validation errors to friendly Chinese BAD_REQUEST errors and blocks whitespace edit', async () => {
+    const root = makeTempRoot()
+    const store = new BotIdeaStore({ brokerRoot: root })
+    const bot = createGenesisStarhiveBot('dev-root')
+    const rpc = new BotIdeaRpcHandler({
+      store,
+      getRuntime: () => ({ sendUserMessage: vi.fn() }),
+    })
+
+    await expect(
+      rpc.dispatch(bot, 'ideas.upsert', { title: 'a'.repeat(BOT_IDEA_TITLE_MAX_CHARS + 1) }),
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Idea 内容最多支持 4,000 字，请精简后重试',
+    })
+
+    await expect(rpc.dispatch(bot, 'ideas.upsert', { title: '' })).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Idea 内容不能为空',
+    })
+
+    await expect(
+      rpc.dispatch(bot, 'ideas.upsert', {
+        title: 'ok',
+        notes: 'n'.repeat(BOT_IDEA_NOTES_MAX_CHARS + 1),
+      }),
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: '备注最多支持 8,000 字，请精简后重试',
+    })
+
+    const created = await store.upsert(bot.id, { title: '原始想法' })
+    await expect(
+      store.upsert(bot.id, { id: created.idea.id, title: '   \n\t  ' }),
+    ).rejects.toBeInstanceOf(BrokerRequestError)
+    await expect(
+      store.upsert(bot.id, { id: created.idea.id, title: '   ' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST', message: 'Idea 内容不能为空' })
+  })
+
+  it('enforces 768 KiB per-bot serialized storage soft limit', async () => {
+    expect(BOT_IDEAS_MAX_SERIALIZED_BYTES).toBe(768 * 1024)
+    const root = makeTempRoot()
+    const store = new BotIdeaStore({ brokerRoot: root })
+    const botId = 'bot:size_limit'
+    // Each entry ~11.8 KB ASCII (title 3900 + notes 7900), ~65 entries exceed 768 KiB
+    const bigTitle = 't'.repeat(3900)
+    const bigNotes = 'n'.repeat(7900)
+    let hitLimit = false
+    for (let i = 0; i < 80; i += 1) {
+      try {
+        await store.upsert(botId, { title: bigTitle, notes: bigNotes })
+      } catch (err) {
+        expect(err).toBeInstanceOf(BrokerRequestError)
+        expect((err as BrokerRequestError).code).toBe('BAD_REQUEST')
+        expect((err as BrokerRequestError).message).toBe(
+          'Idea List 存储空间接近上限，请先清理部分已转或归档条目',
+        )
+        hitLimit = true
+        break
+      }
+    }
+    expect(hitLimit).toBe(true)
+  })
+
+  it('formats multiline title and notes as indented markdown blockquotes in promote prompt', () => {
+    const prompt = buildPromoteIdeaPrompt({
+      id: 'idea_multiline',
+      title: '第一行核心问题\n第二行补充细节',
+      notes: '备注行 1\n备注行 2',
+      priority: 'p0',
+      status: 'promoting',
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    expect(prompt).toContain('- **标题**：\n  > 第一行核心问题\n  > 第二行补充细节')
+    expect(prompt).toContain('- **备注 / 关注点**：\n  > 备注行 1\n  > 备注行 2')
   })
 })

@@ -4,21 +4,28 @@ import type {
   BotIdeasPromoteToTaskResponse,
   BotIdeasUpsertPayload,
 } from '@starhive/protocol'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { basename } from '../../../copy'
+import {
+  BotIdeaItemRow,
+  getIdeaLimitInfo,
+  IDEA_NOTES_MAX_HEIGHT,
+  IDEA_TITLE_MAX_HEIGHT,
+  parseProjectOptionValue,
+  projectOptionValue,
+  syncTextareaHeight,
+  type BotIdeaProjectOption,
+} from './BotIdeaItemRow'
 import styles from './BotIdeaListCard.module.css'
 
-export interface BotIdeaProjectOption {
-  projectPath: string
-  deviceId?: string
-  label?: string
-}
+export type { BotIdeaProjectOption }
 
 export interface BotIdeaListCardProps {
   ideas: readonly BotIdeaItem[]
   loading?: boolean
   error?: string | null
+  onClearError?: () => void
   promotingIds?: ReadonlySet<string>
   projectOptions: readonly BotIdeaProjectOption[]
   canWrite: boolean
@@ -31,35 +38,11 @@ export interface BotIdeaListCardProps {
 
 type IdeaFilterTab = 'inbox' | 'history'
 
-function projectOptionValue(opt: BotIdeaProjectOption): string {
-  return opt.deviceId !== undefined ? `${opt.deviceId}\u0000${opt.projectPath}` : opt.projectPath
-}
-
-function parseProjectOptionValue(
-  raw: string,
-  options: readonly BotIdeaProjectOption[],
-): { projectPath?: string; deviceId?: string } {
-  if (raw === '') return {}
-  const matched = options.find(opt => projectOptionValue(opt) === raw)
-  if (matched !== undefined) {
-    return {
-      projectPath: matched.projectPath,
-      ...(matched.deviceId !== undefined ? { deviceId: matched.deviceId } : {}),
-    }
-  }
-  return { projectPath: raw }
-}
-
-const PRIORITY_TEXT: Record<BotIdeaPriority, string> = {
-  p0: 'P0',
-  p1: 'P1',
-  p2: 'P2',
-}
-
 /**
- * 原生内置 Idea List 卡片（挂载于 BotDefaultOverviewPage 与 DeviceHostOverviewPage 三列布局中间列）：
+ * 原生内置 Idea List 卡片（挂载于 BotDefaultOverviewPage 与 DeviceHostOverviewPage 三列布局最右列）：
+ * - 一体化多行自适应 Composer：Enter 换行、Cmd/Ctrl+Enter 提交、备注按需折叠展开、80% 轻量计数与超限拦截；
  * - 默认「待调研」视图仅展示 `backlog` 与短暂 `promoting`，转化成功后立即移出进入「已转 / 归档」；
- * - 支持快速录入、项目/优先级选择、行内编辑、一键直发「🚀 转调研」、`promoting` 退回兜底与关联 Task 回跳。
+ * - 支持多行保留、窄列防溢出折行、长条目 4 行折起展开、多行行内编辑、一键直发「🚀 转调研」与关联 Task 回跳。
  */
 export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
   const { ideas, projectOptions, canWrite, offline = false } = props
@@ -68,17 +51,36 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
   const [tab, setTab] = useState<IdeaFilterTab>('inbox')
   const [newTitle, setNewTitle] = useState('')
   const [newNotes, setNewNotes] = useState('')
+  const [notesOpen, setNotesOpen] = useState(false)
   const [newPriority, setNewPriority] = useState<BotIdeaPriority>('p1')
   const [newProjectVal, setNewProjectVal] = useState<string>(() =>
     projectOptions.length === 1 ? projectOptionValue(projectOptions[0]!) : '',
   )
   const [submitting, setSubmitting] = useState(false)
-
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [editTitle, setEditTitle] = useState('')
-  const [editNotes, setEditNotes] = useState('')
-  const [editPriority, setEditPriority] = useState<BotIdeaPriority>('p1')
-  const [editProjectVal, setEditProjectVal] = useState('')
+  const [dismissedRemoteError, setDismissedRemoteError] = useState<string | null>(null)
+
+  const titleRef = useRef<HTMLTextAreaElement | null>(null)
+  const notesRef = useRef<HTMLTextAreaElement | null>(null)
+
+  useLayoutEffect(() => {
+    const el = titleRef.current
+    syncTextareaHeight(el, IDEA_TITLE_MAX_HEIGHT)
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => syncTextareaHeight(el, IDEA_TITLE_MAX_HEIGHT))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [newTitle])
+
+  useLayoutEffect(() => {
+    if (!notesOpen) return
+    const el = notesRef.current
+    syncTextareaHeight(el, IDEA_NOTES_MAX_HEIGHT)
+    if (el === null || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => syncTextareaHeight(el, IDEA_NOTES_MAX_HEIGHT))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [notesOpen, newNotes])
 
   const inboxIdeas = useMemo(
     () => ideas.filter(i => i.status === 'backlog' || i.status === 'promoting'),
@@ -90,9 +92,24 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
   )
   const visibleIdeas = tab === 'inbox' ? inboxIdeas : historyIdeas
 
+  const limits = getIdeaLimitInfo(newTitle, newNotes)
+  const remoteError =
+    props.error !== null && props.error !== undefined && props.error !== dismissedRemoteError
+      ? props.error
+      : null
+  const activeError = limits.errorMessage ?? remoteError
+  const isLocalError = limits.errorMessage !== null
+
+  const clearRemoteError = (): void => {
+    if (props.error) {
+      setDismissedRemoteError(props.error)
+      props.onClearError?.()
+    }
+  }
+
   const handleAdd = async (): Promise<void> => {
     const title = newTitle.trim()
-    if (!title || disabled || submitting) return
+    if (!title || disabled || submitting || limits.isOver) return
     setSubmitting(true)
     try {
       const target = parseProjectOptionValue(newProjectVal, projectOptions)
@@ -106,6 +123,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
       if (created !== null) {
         setNewTitle('')
         setNewNotes('')
+        setNotesOpen(false)
         setTab('inbox')
       }
     } finally {
@@ -113,33 +131,18 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
     }
   }
 
-  const startEdit = (idea: BotIdeaItem): void => {
-    setEditingId(idea.id)
-    setEditTitle(idea.title)
-    setEditNotes(idea.notes ?? '')
-    setEditPriority(idea.priority)
-    const matched = projectOptions.find(
-      opt =>
-        opt.projectPath === idea.projectPath &&
-        (idea.deviceId === undefined || opt.deviceId === idea.deviceId),
-    )
-    setEditProjectVal(matched !== undefined ? projectOptionValue(matched) : idea.projectPath ?? '')
+  const handleSaveEdit = async (input: BotIdeasUpsertPayload): Promise<BotIdeaItem | null> => {
+    const updated = await props.onUpsertIdea(input)
+    if (updated !== null) setEditingId(null)
+    return updated
   }
 
-  const saveEdit = async (ideaId: string): Promise<void> => {
-    const title = editTitle.trim()
-    if (!title || disabled) return
-    const target = parseProjectOptionValue(editProjectVal, projectOptions)
-    const updated = await props.onUpsertIdea({
-      id: ideaId,
-      title,
-      priority: editPriority,
-      notes: editNotes.trim().length > 0 ? editNotes.trim() : null,
-      projectPath: target.projectPath ?? null,
-      deviceId: target.deviceId ?? null,
-    })
-    if (updated !== null) setEditingId(null)
+  const handleTabChange = (nextTab: IdeaFilterTab): void => {
+    setTab(nextTab)
+    clearRemoteError()
   }
+
+  const hasNotes = newNotes.trim().length > 0
 
   return (
     <section className={styles.card} data-testid="bot-idea-list-card">
@@ -153,82 +156,146 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
         </span>
       </div>
 
-      {props.error ? (
-        <div className={styles.errorBar} role="alert" data-testid="idea-error-bar">
-          {props.error}
+      {activeError !== null ? (
+        <div className={styles.errorBanner} role="alert" data-testid="idea-error-bar">
+          <span className={styles.errorIcon} aria-hidden="true">⚠</span>
+          <span className={styles.errorText}>{activeError}</span>
+          {!isLocalError ? (
+            <button
+              type="button"
+              className={styles.errorClose}
+              data-testid="idea-error-close"
+              aria-label="关闭错误提示"
+              onClick={clearRemoteError}
+            >
+              ×
+            </button>
+          ) : null}
         </div>
       ) : null}
 
       <div className={styles.quickAdd}>
-        <div className={styles.inputRow}>
-          <input
-            type="text"
-            className={styles.input}
+        <div className={`${styles.composer} ${limits.isOver ? styles.composerInvalid : ''}`}>
+          <textarea
+            ref={titleRef}
+            rows={1}
+            className={styles.textarea}
             data-testid="idea-new-title-input"
-            placeholder={offline ? '宿主机离线，暂不可录入新 Idea' : '记一条新 Idea（回车添加）...'}
+            aria-label="新 Idea 内容"
+            placeholder={
+              offline
+                ? '宿主机离线，暂不可录入新 Idea'
+                : '记一条新 Idea（Enter 换行，⌘/Ctrl+Enter 添加）...'
+            }
             value={newTitle}
             disabled={disabled || submitting}
-            onChange={e => setNewTitle(e.target.value)}
+            onChange={e => {
+              setNewTitle(e.target.value)
+              clearRemoteError()
+            }}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+              if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault()
                 void handleAdd()
               }
             }}
           />
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnPrimary}`}
-            data-testid="idea-add-btn"
-            disabled={disabled || submitting || newTitle.trim().length === 0}
-            onClick={() => void handleAdd()}
-          >
-            + 添加
-          </button>
-        </div>
 
-        <div className={styles.extraRow}>
-          <select
-            className={styles.select}
-            data-testid="idea-new-project-select"
-            aria-label="目标项目"
-            value={newProjectVal}
-            disabled={disabled || submitting}
-            onChange={e => setNewProjectVal(e.target.value)}
-          >
-            <option value="">自动匹配项目</option>
-            {projectOptions.map(opt => {
-              const val = projectOptionValue(opt)
-              return (
-                <option key={val} value={val}>
-                  项目：{opt.label ?? basename(opt.projectPath)}
-                </option>
-              )
-            })}
-          </select>
+          {notesOpen ? (
+            <div className={styles.notesWrap}>
+              <textarea
+                ref={notesRef}
+                rows={1}
+                className={styles.notesTextarea}
+                data-testid="idea-new-notes-input"
+                aria-label="备注 / 调研关注点"
+                placeholder="补充备注、调研关注点或背景上下文（可选）..."
+                value={newNotes}
+                disabled={disabled || submitting}
+                onChange={e => {
+                  setNewNotes(e.target.value)
+                  clearRemoteError()
+                }}
+                onKeyDown={e => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void handleAdd()
+                  }
+                }}
+              />
+            </div>
+          ) : null}
 
-          <select
-            className={styles.select}
-            data-testid="idea-new-priority-select"
-            aria-label="优先级"
-            value={newPriority}
-            disabled={disabled || submitting}
-            onChange={e => setNewPriority(e.target.value as BotIdeaPriority)}
-          >
-            <option value="p1">P1</option>
-            <option value="p0">P0 高优</option>
-            <option value="p2">P2 备选</option>
-          </select>
+          <div className={styles.composerBar}>
+            <div className={styles.composerControls}>
+              <select
+                className={`${styles.select} ${styles.selectProject}`}
+                data-testid="idea-new-project-select"
+                aria-label="目标项目"
+                value={newProjectVal}
+                disabled={disabled || submitting}
+                onChange={e => setNewProjectVal(e.target.value)}
+              >
+                <option value="">自动匹配项目</option>
+                {projectOptions.map(opt => {
+                  const val = projectOptionValue(opt)
+                  return (
+                    <option key={val} value={val}>
+                      项目：{opt.label ?? basename(opt.projectPath)}
+                    </option>
+                  )
+                })}
+              </select>
 
-          <input
-            type="text"
-            className={`${styles.input} ${styles.inputCompact}`}
-            data-testid="idea-new-notes-input"
-            placeholder="备注 / 调研关注点（可选）"
-            value={newNotes}
-            disabled={disabled || submitting}
-            onChange={e => setNewNotes(e.target.value)}
-          />
+              <select
+                className={styles.select}
+                data-testid="idea-new-priority-select"
+                aria-label="优先级"
+                value={newPriority}
+                disabled={disabled || submitting}
+                onChange={e => setNewPriority(e.target.value as BotIdeaPriority)}
+              >
+                <option value="p1">P1</option>
+                <option value="p0">P0 高优</option>
+                <option value="p2">P2 备选</option>
+              </select>
+
+              <button
+                type="button"
+                className={`${styles.toolChip} ${notesOpen || hasNotes ? styles.toolChipOn : ''}`}
+                data-testid="idea-toggle-notes-btn"
+                aria-expanded={notesOpen}
+                disabled={disabled || submitting}
+                onClick={() => setNotesOpen(v => !v)}
+              >
+                {hasNotes ? '备注 ✓' : notesOpen ? '收起备注' : '+ 备注'}
+              </button>
+            </div>
+
+            <div className={styles.composerRight}>
+              {limits.counterText !== null ? (
+                <span
+                  className={`${styles.charCount} ${
+                    limits.counterTone === 'over' ? styles.charCountOver : styles.charCountWarn
+                  }`}
+                  data-testid="idea-char-count"
+                >
+                  {limits.counterText}
+                </span>
+              ) : null}
+
+              <button
+                type="button"
+                className={styles.submitBtn}
+                data-testid="idea-add-btn"
+                disabled={disabled || submitting || newTitle.trim().length === 0 || limits.isOver}
+                onClick={() => void handleAdd()}
+              >
+                <span>+ 添加</span>
+                <span className={styles.kbdHint} aria-hidden="true">⌘↵</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -239,7 +306,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
           aria-selected={tab === 'inbox'}
           data-testid="idea-tab-inbox"
           className={`${styles.filterChip} ${tab === 'inbox' ? styles.filterChipOn : ''}`}
-          onClick={() => setTab('inbox')}
+          onClick={() => handleTabChange('inbox')}
         >
           待调研
         </button>
@@ -249,7 +316,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
           aria-selected={tab === 'history'}
           data-testid="idea-tab-history"
           className={`${styles.filterChip} ${tab === 'history' ? styles.filterChipOn : ''}`}
-          onClick={() => setTab('history')}
+          onClick={() => handleTabChange('history')}
         >
           已转 / 归档 ({historyIdeas.length})
         </button>
@@ -265,214 +332,29 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
               : '暂无已转调研或归档条目。'}
           </div>
         ) : (
-          visibleIdeas.map(idea => {
-            const isPromoting =
-              idea.status === 'promoting' || props.promotingIds?.has(idea.id) === true
-            const isEditing = editingId === idea.id
-
-            if (isEditing) {
-              return (
-                <div key={idea.id} className={styles.item} data-testid={`idea-item-${idea.id}`}>
-                  <div className={styles.editForm}>
-                    <input
-                      type="text"
-                      className={styles.input}
-                      data-testid={`idea-edit-title-${idea.id}`}
-                      value={editTitle}
-                      onChange={e => setEditTitle(e.target.value)}
-                    />
-                    <input
-                      type="text"
-                      className={`${styles.input} ${styles.inputCompact}`}
-                      data-testid={`idea-edit-notes-${idea.id}`}
-                      placeholder="备注（可选）"
-                      value={editNotes}
-                      onChange={e => setEditNotes(e.target.value)}
-                    />
-                    <div className={styles.extraRow}>
-                      <select
-                        className={styles.select}
-                        value={editProjectVal}
-                        onChange={e => setEditProjectVal(e.target.value)}
-                      >
-                        <option value="">自动匹配项目</option>
-                        {projectOptions.map(opt => {
-                          const val = projectOptionValue(opt)
-                          return (
-                            <option key={val} value={val}>
-                              项目：{opt.label ?? basename(opt.projectPath)}
-                            </option>
-                          )
-                        })}
-                      </select>
-                      <select
-                        className={styles.select}
-                        value={editPriority}
-                        onChange={e => setEditPriority(e.target.value as BotIdeaPriority)}
-                      >
-                        <option value="p0">P0 高优</option>
-                        <option value="p1">P1</option>
-                        <option value="p2">P2 备选</option>
-                      </select>
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnSoftPri}`}
-                        data-testid={`idea-edit-save-${idea.id}`}
-                        disabled={disabled || editTitle.trim().length === 0}
-                        onClick={() => void saveEdit(idea.id)}
-                      >
-                        保存
-                      </button>
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnGhost}`}
-                        onClick={() => setEditingId(null)}
-                      >
-                        取消
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )
-            }
-
-            return (
-              <div
-                key={idea.id}
-                className={`${styles.item} ${isPromoting ? styles.itemPromoting : ''}`}
-                data-testid={`idea-item-${idea.id}`}
-                data-idea-status={idea.status}
-              >
-                <div className={styles.titleLine}>
-                  <span
-                    className={`${styles.prio} ${
-                      idea.priority === 'p0'
-                        ? styles.prioP0
-                        : idea.priority === 'p1'
-                          ? styles.prioP1
-                          : styles.prioP2
-                    }`}
-                  >
-                    {PRIORITY_TEXT[idea.priority]}
-                  </span>
-                  <span className={styles.title}>{idea.title}</span>
-                </div>
-
-                {idea.notes ? <div className={styles.notes}>{idea.notes}</div> : null}
-
-                <div className={styles.footer}>
-                  <div className={styles.meta}>
-                    {idea.projectPath ? (
-                      <span className={styles.metaPill} title={idea.projectPath}>
-                        {basename(idea.projectPath)}
-                      </span>
-                    ) : (
-                      <span className={styles.metaPill}>自动匹配项目</span>
-                    )}
-                    {isPromoting ? (
-                      <span className={styles.promotingPill} data-testid={`idea-promoting-${idea.id}`}>
-                        派发中 · 等待 Bot 创建 Task...
-                      </span>
-                    ) : null}
-                    {idea.status === 'promoted' && idea.linkedTaskChatId ? (
-                      <button
-                        type="button"
-                        className={styles.taskLinkChip}
-                        data-testid={`idea-linked-task-${idea.id}`}
-                        onClick={() =>
-                          props.onOpenTask?.(idea.linkedTaskChatId!, idea.linkedTaskDeviceId)
-                        }
-                      >
-                        🔗 已转 Task ({idea.linkedTaskChatId.slice(0, 8)}) ↗
-                      </button>
-                    ) : null}
-                    {idea.status === 'archived' ? (
-                      <span className={styles.metaPill}>已归档</span>
-                    ) : null}
-                  </div>
-
-                  <div className={styles.actions}>
-                    {idea.status === 'backlog' ? (
-                      <>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnSoftPri}`}
-                          data-testid={`idea-promote-btn-${idea.id}`}
-                          disabled={disabled || isPromoting}
-                          onClick={() => void props.onPromoteIdea(idea.id)}
-                        >
-                          🚀 转调研
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnGhost}`}
-                          data-testid={`idea-edit-btn-${idea.id}`}
-                          disabled={disabled}
-                          onClick={() => startEdit(idea)}
-                        >
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnGhost}`}
-                          data-testid={`idea-archive-btn-${idea.id}`}
-                          disabled={disabled}
-                          onClick={() =>
-                            void props.onUpsertIdea({ id: idea.id, status: 'archived' })
-                          }
-                        >
-                          归档
-                        </button>
-                      </>
-                    ) : idea.status === 'promoting' ? (
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        data-testid={`idea-revert-btn-${idea.id}`}
-                        disabled={disabled}
-                        onClick={() => void props.onUpsertIdea({ id: idea.id, status: 'backlog' })}
-                      >
-                        退回待调研
-                      </button>
-                    ) : idea.status === 'archived' ? (
-                      <>
-                        <button
-                          type="button"
-                          className={styles.btn}
-                          data-testid={`idea-restore-btn-${idea.id}`}
-                          disabled={disabled}
-                          onClick={() =>
-                            void props.onUpsertIdea({ id: idea.id, status: 'backlog' })
-                          }
-                        >
-                          恢复
-                        </button>
-                        <button
-                          type="button"
-                          className={`${styles.btn} ${styles.btnGhost}`}
-                          data-testid={`idea-delete-btn-${idea.id}`}
-                          disabled={disabled}
-                          onClick={() => void props.onDeleteIdea(idea.id)}
-                        >
-                          删除
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`${styles.btn} ${styles.btnGhost}`}
-                        data-testid={`idea-delete-btn-${idea.id}`}
-                        disabled={disabled}
-                        onClick={() => void props.onDeleteIdea(idea.id)}
-                      >
-                        删除
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            )
-          })
+          visibleIdeas.map(idea => (
+            <BotIdeaItemRow
+              key={idea.id}
+              idea={idea}
+              isPromoting={
+                idea.status === 'promoting' || props.promotingIds?.has(idea.id) === true
+              }
+              isEditing={editingId === idea.id}
+              disabled={disabled}
+              projectOptions={projectOptions}
+              onStartEdit={target => {
+                setEditingId(target.id)
+                clearRemoteError()
+              }}
+              onCancelEdit={() => setEditingId(null)}
+              onSaveEdit={handleSaveEdit}
+              onUpsertIdea={props.onUpsertIdea}
+              onDeleteIdea={props.onDeleteIdea}
+              onPromoteIdea={props.onPromoteIdea}
+              {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
+              onClearError={clearRemoteError}
+            />
+          ))
         )}
       </div>
     </section>

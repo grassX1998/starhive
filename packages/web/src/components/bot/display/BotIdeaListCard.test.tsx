@@ -1,10 +1,15 @@
-import type { BotIdeaItem } from '@starhive/protocol'
+import {
+  BOT_IDEA_TITLE_MAX_CHARS,
+  createGenesisStarhiveBot,
+  type BotIdeaItem,
+} from '@starhive/protocol'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { ConnectionEvent } from '../../../conn/types'
+import { BotDefaultOverviewPage } from './BotDefaultOverviewPage'
 import { BotIdeaListCard } from './BotIdeaListCard'
-import { useBotIdeas, type BotIdeasConnection } from './useBotIdeas'
+import { formatIdeaErrorMessage, useBotIdeas, type BotIdeasConnection } from './useBotIdeas'
 
 function createMockIdeasConn(initial: BotIdeaItem[]) {
   let ideas = [...initial]
@@ -107,6 +112,7 @@ function Harness(props: {
         ideas={state.ideas}
         loading={state.loading}
         error={state.error}
+        onClearError={state.clearError}
         promotingIds={state.promotingIds}
         projectOptions={[{ projectPath: '/workspace/starhive', deviceId: 'dev-local' }]}
         canWrite
@@ -189,5 +195,112 @@ describe('BotIdeaListCard + useBotIdeas', () => {
     await waitFor(() => {
       expect(screen.getByTestId('idea-promote-btn-idea_stuck')).toBeTruthy()
     })
+  })
+
+  it('supports multiline composer, Cmd/Ctrl+Enter submit, notes fold, over-limit guard, and expand/collapse', async () => {
+    const longTitle = '第一行需求说明\n第二行上下文\n第三行风险点\n第四行验收标准\n第五行补充说明'
+    const mock = createMockIdeasConn([
+      {
+        id: 'idea_long',
+        title: longTitle,
+        notes: '多行备注内容',
+        priority: 'p1',
+        status: 'backlog',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      },
+    ])
+
+    render(<Harness conn={mock.conn} botId="bot:starhive" />)
+
+    // Long item shows expand/collapse toggle
+    const expandBtn = await screen.findByTestId('idea-expand-btn-idea_long')
+    expect(expandBtn.textContent).toBe('展开全部')
+    fireEvent.click(expandBtn)
+    expect(expandBtn.textContent).toBe('收起')
+
+    // Notes input is collapsed by default; toggle chip expands it
+    expect(screen.queryByTestId('idea-new-notes-input')).toBeNull()
+    fireEvent.click(screen.getByTestId('idea-toggle-notes-btn'))
+    const notesInput = screen.getByTestId('idea-new-notes-input')
+    fireEvent.change(notesInput, { target: { value: '关注点 A\n关注点 B' } })
+    expect(screen.getByTestId('idea-toggle-notes-btn').textContent).toBe('备注 ✓')
+
+    // Plain Enter does not submit; Ctrl+Enter submits
+    const titleInput = screen.getByTestId('idea-new-title-input')
+    fireEvent.change(titleInput, { target: { value: '多行 Idea\n第二行' } })
+    fireEvent.keyDown(titleInput, { key: 'Enter' })
+    expect(mock.conn.bot.ideas.upsert).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(titleInput, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => {
+      expect(mock.conn.bot.ideas.upsert).toHaveBeenCalledWith(
+        'bot:starhive',
+        expect.objectContaining({
+          title: '多行 Idea\n第二行',
+          notes: '关注点 A\n关注点 B',
+        }),
+      )
+    })
+
+    // Over-limit blocks submit and displays friendly Chinese error + char counter
+    fireEvent.change(titleInput, {
+      target: { value: '超'.repeat(BOT_IDEA_TITLE_MAX_CHARS + 1) },
+    })
+    expect((screen.getByTestId('idea-add-btn') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('idea-char-count').textContent).toBe(
+      `${BOT_IDEA_TITLE_MAX_CHARS + 1}/${BOT_IDEA_TITLE_MAX_CHARS}`,
+    )
+    expect(screen.getByTestId('idea-error-bar').textContent).toContain('4,000')
+  })
+
+  it('sanitizes raw Zod JSON errors and clears error on close or input', () => {
+    const rawZod = JSON.stringify([
+      { code: 'too_big', path: ['title'], message: 'String must contain at most 4000 character(s)' },
+    ])
+    expect(formatIdeaErrorMessage(new Error(rawZod))).toBe(
+      'Idea 内容最多支持 4,000 字，请精简后重试',
+    )
+  })
+
+  it('renders Idea List as the rightmost column in BotDefaultOverviewPage', () => {
+    const bot = createGenesisStarhiveBot('dev-local')
+    render(
+      <BotDefaultOverviewPage
+        bot={bot}
+        allBots={[bot]}
+        devices={[]}
+        scopedProjects={[]}
+        allProjects={[]}
+        hostManagedProjects={[]}
+        hostName="local"
+        hostOffline={false}
+        overlappingBots={[]}
+        subtasks={{ tasks: [], decisions: [], confirmations: [] }}
+        unifiedFlows={[]}
+        flowRuns={[]}
+        crons={[]}
+        triggers={[]}
+        triggerTaskTitles={{}}
+        canWrite
+        busyAction={false}
+        onCompressNow={async () => undefined}
+        onFocusDecision={() => undefined}
+        onOpenTaskById={() => undefined}
+        onEnterTask={() => undefined}
+        onUpsertFlow={async () => true}
+        onToggleFlow={async () => true}
+        onDeleteFlow={async () => true}
+        onRunFlowNow={async () => true}
+      />,
+    )
+
+    const cols = screen.getByTestId('bot-overview-columns')
+    const childTestIds = Array.from(cols.children).map(el => el.getAttribute('data-testid'))
+    expect(childTestIds).toEqual([
+      'bot-overview-primary-col',
+      'bot-overview-secondary-col',
+      'bot-overview-ideas-col',
+    ])
   })
 })

@@ -13,12 +13,14 @@ export type BotIdeaPriority = (typeof BOT_IDEA_PRIORITIES)[number]
 export const botIdeaPrioritySchema = z.enum(BOT_IDEA_PRIORITIES)
 
 export const BOT_IDEAS_MAX_ITEMS = 500
+export const BOT_IDEA_TITLE_MAX_CHARS = 4000
+export const BOT_IDEA_NOTES_MAX_CHARS = 8000
 
 export const botIdeaItemSchema = z
   .object({
     id: nonEmptyStringSchema.max(128),
-    title: nonEmptyStringSchema.max(200),
-    notes: z.string().max(4000).optional(),
+    title: nonEmptyStringSchema.max(BOT_IDEA_TITLE_MAX_CHARS),
+    notes: z.string().max(BOT_IDEA_NOTES_MAX_CHARS).optional(),
     priority: botIdeaPrioritySchema.default('p1'),
     status: botIdeaStatusSchema.default('backlog'),
     /** 可选目标项目（从当前 Bot scopedProjects 下拉选择；空表示由 Bot 自动匹配）。 */
@@ -58,8 +60,8 @@ export type BotIdeasListResponse = z.infer<typeof botIdeasListResponseSchema>
 export const botIdeasUpsertPayloadSchema = z
   .object({
     id: nonEmptyStringSchema.max(128).optional(),
-    title: nonEmptyStringSchema.max(200).optional(),
-    notes: z.string().max(4000).nullable().optional(),
+    title: nonEmptyStringSchema.max(BOT_IDEA_TITLE_MAX_CHARS).optional(),
+    notes: z.string().max(BOT_IDEA_NOTES_MAX_CHARS).nullable().optional(),
     priority: botIdeaPrioritySchema.optional(),
     status: botIdeaStatusSchema.optional(),
     projectPath: filePathSchema.nullable().optional(),

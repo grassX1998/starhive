@@ -352,28 +352,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
           />
         </div>
 
-        <div className={shellStyles.colStack} data-testid="bot-overview-ideas-col">
-          <BotIdeaListCard
-            ideas={props.ideasState?.ideas ?? []}
-            loading={props.ideasState?.loading ?? false}
-            error={props.ideasState?.error ?? null}
-            {...(props.ideasState !== undefined
-              ? { promotingIds: props.ideasState.promotingIds }
-              : {})}
-            projectOptions={ideaProjectOptions}
-            canWrite={canWrite}
-            offline={hostOffline}
-            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
-            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
-            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
-            onOpenTask={props.onOpenTaskById}
-          />
-        </div>
-
-        <div
-          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
-          data-testid="bot-overview-secondary-col"
-        >
+        <div className={shellStyles.colStack} data-testid="bot-overview-secondary-col">
           <FlowPanel
             hostDeviceId={bot.hostDeviceId}
             managedProjects={hostManagedProjects}
@@ -395,6 +374,30 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             testId="bot-triggers-card"
             {...(props.onCancelTrigger !== undefined ? { onCancel: props.onCancelTrigger } : {})}
             {...(props.onCancelTriggersBatch !== undefined ? { onCancelBatch: props.onCancelTriggersBatch } : {})}
+            onOpenTask={props.onOpenTaskById}
+          />
+        </div>
+
+        <div
+          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
+          data-testid="bot-overview-ideas-col"
+        >
+          <BotIdeaListCard
+            ideas={props.ideasState?.ideas ?? []}
+            loading={props.ideasState?.loading ?? false}
+            error={props.ideasState?.error ?? null}
+            {...(props.ideasState !== undefined
+              ? {
+                  onClearError: props.ideasState.clearError,
+                  promotingIds: props.ideasState.promotingIds,
+                }
+              : {})}
+            projectOptions={ideaProjectOptions}
+            canWrite={canWrite}
+            offline={hostOffline}
+            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
+            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
+            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
             onOpenTask={props.onOpenTaskById}
           />
         </div>
