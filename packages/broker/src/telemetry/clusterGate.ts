@@ -75,6 +75,7 @@ export interface FindingConvergenceReport {
   taskChatId: string
   title: string
   category: string
+  signalKind?: TelemetrySignalKind
   adoptedAt: string
   beforeCount: number
   afterCount: number
@@ -129,15 +130,25 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
     digest.terminalOutcome === 'merged' ||
     digest.terminalOutcome === 'completed'
 
-  const totalErrs = m.errorCount + m.flowFailedCount + m.flowTimedOutCount
-  if (totalErrs >= 1) {
-    const severity: TaskFindingSeverity = totalErrs >= 3 ? 'high' : 'medium'
+  if (m.errorCount >= 1) {
+    const severity: TaskFindingSeverity = m.errorCount >= 3 ? 'high' : 'medium'
     signals.push({
       kind: 'error_or_crash',
       category: 'engine_adapter',
       severity,
-      score: SEVERITY_SCORE[severity] + Math.min(20, totalErrs * 4),
-      detail: `异常/失败累计 ${totalErrs} 次`,
+      score: SEVERITY_SCORE[severity] + Math.min(20, m.errorCount * 4),
+      detail: `异常/失败累计 ${m.errorCount} 次`,
+    })
+  }
+  const flowErrs = m.flowFailedCount + m.flowTimedOutCount
+  if (flowErrs >= 1) {
+    const severity: TaskFindingSeverity = flowErrs >= 3 ? 'high' : 'medium'
+    signals.push({
+      kind: 'error_or_crash',
+      category: 'ux_attention',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, flowErrs * 4),
+      detail: `Flow 执行失败/超时累计 ${flowErrs} 次`,
     })
   }
   if (m.hostRestartCount >= 1) {
@@ -436,6 +447,22 @@ export function routeClusteredInsightsToMemoryInbox(
   return { routedCount: fingerprints.length, fingerprints }
 }
 
+const VALID_SIGNAL_KINDS: ReadonlySet<TelemetrySignalKind> = new Set([
+  'error_or_crash',
+  'retry_storm',
+  'host_restart',
+  'consecutive_failures',
+  'high_correction',
+  'zero_cache_hit',
+  'redacted_pollution',
+])
+
+function parseSignalKindFromFingerprint(fingerprint: string): TelemetrySignalKind | undefined {
+  const parts = fingerprint.trim().toLowerCase().split(':').map(p => p.trim()).filter(Boolean)
+  const candidate = parts[1] as TelemetrySignalKind | undefined
+  return candidate !== undefined && VALID_SIGNAL_KINDS.has(candidate) ? candidate : undefined
+}
+
 function signalKindsForCategory(category: string): readonly TelemetrySignalKind[] {
   if (category === 'prompt_skill') return ['high_correction']
   if (category === 'dcp_memory') return ['zero_cache_hit', 'high_correction']
@@ -462,7 +489,8 @@ export function evaluateAdoptedFindingEffects(
     if (fm?.adoptedAt === undefined) continue
     const adoptedMs = Date.parse(fm.adoptedAt)
     if (!Number.isFinite(adoptedMs)) continue
-    const kinds = signalKindsForCategory(fm.category)
+    const parsedSignalKind = parseSignalKindFromFingerprint(fm.fingerprint)
+    const kinds = parsedSignalKind !== undefined ? [parsedSignalKind] : signalKindsForCategory(fm.category)
     let beforePts = 0
     let afterPts = 0
     let beforeCount = 0
@@ -492,6 +520,7 @@ export function evaluateAdoptedFindingEffects(
       taskChatId: t.chatId,
       title: t.title ?? fm.fingerprint,
       category: fm.category,
+      ...(parsedSignalKind !== undefined ? { signalKind: parsedSignalKind } : {}),
       adoptedAt: fm.adoptedAt,
       beforeCount,
       afterCount,

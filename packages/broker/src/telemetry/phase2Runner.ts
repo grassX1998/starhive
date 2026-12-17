@@ -77,7 +77,7 @@ export function telemetryClusterToFinding(
       ? cluster.convergedScope.projectPath
       : 'device'
   const convergenceLines = convergenceReports
-    .filter(r => r.category === cluster.category)
+    .filter(r => r.category === cluster.category && (r.signalKind === undefined || r.signalKind === cluster.signalKind))
     .slice(0, 5)
     .map(r => `- ${r.taskChatId}「${r.title}」: ${r.beforeCount} -> ${r.afterCount} (${r.status})`)
   const contextLines = [
