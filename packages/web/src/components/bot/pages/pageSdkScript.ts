@@ -53,6 +53,12 @@ export function buildSdkBootstrapScript(channelToken: string, scheme: ResolvedSc
   }
 
   window.addEventListener('error', (event) => {
+    const target = event && event.target;
+    if (target && target !== window && target.tagName === 'SCRIPT') {
+      const src = target.getAttribute('data-source') || target.getAttribute('src') || 'inline module';
+      reportError('Failed to load script: ' + src, undefined, { filename: String(src) });
+      return;
+    }
     const err = event && event.error;
     reportError(
       (err && err.message) || (event && event.message) || 'Script error',
@@ -63,7 +69,7 @@ export function buildSdkBootstrapScript(channelToken: string, scheme: ResolvedSc
         colno: event && typeof event.colno === 'number' ? event.colno : undefined,
       },
     );
-  });
+  }, true);
 
   window.addEventListener('unhandledrejection', (event) => {
     const reason = event && event.reason;
