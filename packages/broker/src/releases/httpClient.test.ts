@@ -469,4 +469,71 @@ describe('fetchBrokerReleaseHttp timeout, proxy, retry & diagnosis', () => {
     expect(retried.status).toBe(200)
     expect(retried.body.toString('utf8')).toBe('recovered-after-retry')
   })
+
+  it('falls back from stalled/prematurely-closed primary proxy to fallbackProxyUrls and direct', async () => {
+    const originServer = http.createServer((_req, res) => {
+      res.statusCode = 200
+      res.end('via-direct-origin')
+    })
+    await new Promise<void>(resolve => originServer.listen(0, '127.0.0.1', resolve))
+    servers.push(originServer)
+    const originPort = (originServer.address() as AddressInfo).port
+
+    let primaryHits = 0
+    const stalledPrimaryProxy = http.createServer((_req, res) => {
+      primaryHits += 1
+      // 已建连并回传响应头与部分字节，但中途停滞超时
+      res.writeHead(200, { 'content-type': 'application/octet-stream' })
+      res.write('partial-')
+    })
+    await new Promise<void>(resolve => stalledPrimaryProxy.listen(0, '127.0.0.1', resolve))
+    servers.push(stalledPrimaryProxy)
+    const primaryPort = (stalledPrimaryProxy.address() as AddressInfo).port
+
+    let fallbackHits = 0
+    const healthyFallbackProxy = http.createServer((_req, res) => {
+      fallbackHits += 1
+      res.writeHead(200, { 'content-type': 'application/octet-stream' })
+      res.end('via-fallback-proxy')
+    })
+    await new Promise<void>(resolve => healthyFallbackProxy.listen(0, '127.0.0.1', resolve))
+    servers.push(healthyFallbackProxy)
+    const fallbackPort = (healthyFallbackProxy.address() as AddressInfo).port
+
+    // 1. 主代理流空闲超时 → 自动切到 fallbackProxyUrls 成功下载
+    const res1 = await fetchBrokerReleaseHttp({
+      url: `http://127.0.0.1:${originPort}/asset.tgz`,
+      proxyUrl: `http://127.0.0.1:${primaryPort}`,
+      fallbackProxyUrls: [`http://127.0.0.1:${fallbackPort}`],
+      timeoutMs: 2_000,
+      idleTimeoutMs: 90,
+      proxyEnv: {},
+      useSystemProxy: false,
+    })
+    expect(primaryHits).toBe(1)
+    expect(fallbackHits).toBe(1)
+    expect(res1.status).toBe(200)
+    expect(res1.body.toString('utf8')).toBe('via-fallback-proxy')
+    expect(res1.route.proxyUrl).toBe(`http://127.0.0.1:${fallbackPort}`)
+
+    // 2. 主代理返回 502 且无其他可用代理 → 自动降级直连
+    const badGatewayProxy = http.createServer((_req, res) => {
+      res.writeHead(502)
+      res.end('bad gateway')
+    })
+    await new Promise<void>(resolve => badGatewayProxy.listen(0, '127.0.0.1', resolve))
+    servers.push(badGatewayProxy)
+    const badGwPort = (badGatewayProxy.address() as AddressInfo).port
+
+    const res2 = await fetchBrokerReleaseHttp({
+      url: `http://127.0.0.1:${originPort}/asset.tgz`,
+      proxyUrl: `http://127.0.0.1:${badGwPort}`,
+      timeoutMs: 2_000,
+      proxyEnv: {},
+      useSystemProxy: false,
+    })
+    expect(res2.status).toBe(200)
+    expect(res2.body.toString('utf8')).toBe('via-direct-origin')
+    expect(res2.route.source).toBe('direct')
+  })
 })

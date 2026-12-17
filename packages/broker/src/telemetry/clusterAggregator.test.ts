@@ -97,13 +97,13 @@ function makeMockPeerPool(input: {
     status: 'online',
     lastSeenAt: '2026-12-17T03:00:00.000Z',
     linkMode: 'direct',
-    features: ['mesh.v1'],
+    features: ['mesh.v1', 'telemetry.pull.v1'],
   }))
   const pool: HostRemotePeerPool = {
     listSummaries: () => summaries,
     getSummary: id => summaries.find(s => s.deviceId === id),
     isOnline: id => onlineSet.has(id),
-    hasFeature: (_id, feature) => feature === 'mesh.v1',
+    hasFeature: (_id, feature) => feature === 'mesh.v1' || feature === 'telemetry.pull.v1',
     ensureConnected: async id => onlineSet.has(id),
     request: async (deviceId, op, body) => {
       if (op !== 'telemetry.pullClusters') throw new Error(`unexpected op: ${op}`)
@@ -239,7 +239,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     ).not.toThrow()
 
     const okRes = (await dispatchMeshRequest(pullFrame, {
-      negotiated: ['mesh.v1'],
+      negotiated: ['mesh.v1', 'telemetry.pull.v1'],
       projects: null,
       localUsage: null,
       peerDeviceId: 'dev-root',
@@ -278,7 +278,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
 
     await expect(
       dispatchMeshRequest(pullFrame, {
-        negotiated: ['mesh.v1'],
+        negotiated: ['mesh.v1', 'telemetry.pull.v1'],
         projects: null,
         localUsage: null,
         peerDeviceId: 'dev-untrusted',
@@ -701,5 +701,84 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     expect(pullRes?.promotedPlanTaskIds).toEqual([])
     expect(createdInputs).toHaveLength(1)
     expect(inboxStore.list(platformBot.id).items).toEqual([])
+  })
+
+  it('跨版本兼容守卫：对端无 telemetry.pull.v1 不发起 Pull；收到 UNSUPPORTED_BY_DEVICE 在当前连接缓存跳过，重连后重置', async () => {
+    const root = makeTempRoot('starhive-telemetry-feat-guard-')
+    const inboxStore = new TelemetryFindingInboxStore(root)
+    const dedupeStore = new FindingDedupeStore(root)
+    const memoryStore = new HierarchicalMemoryStore(root)
+    const hub = new PeerPoolEventHub()
+    let requestCount = 0
+    const peerFeatures = new Map<string, Set<string>>([
+      ['legacy-peer', new Set(['mesh.v1'])],
+      ['flaky-peer', new Set(['mesh.v1', 'telemetry.pull.v1'])],
+    ])
+
+    const summaries: DeviceSummary[] = ['legacy-peer', 'flaky-peer'].map(deviceId => ({
+      deviceId,
+      hostname: deviceId,
+      os: 'linux',
+      arch: 'x64',
+      version: '0.133.1',
+      status: 'online',
+      lastSeenAt: '2026-12-17T03:00:00.000Z',
+      linkMode: 'direct',
+      features: ['mesh.v1'],
+    }))
+
+    const pool: HostRemotePeerPool = {
+      listSummaries: () => summaries,
+      getSummary: id => summaries.find(s => s.deviceId === id),
+      isOnline: () => true,
+      hasFeature: (id, feature) => peerFeatures.get(id)?.has(feature) === true,
+      ensureConnected: async () => true,
+      request: async deviceId => {
+        requestCount += 1
+        if (deviceId === 'flaky-peer') {
+          const err = new Error('unsupported') as Error & { code: string }
+          err.code = 'UNSUPPORTED_BY_DEVICE'
+          throw err
+        }
+        return { clusters: [], hasMore: false } as never
+      },
+      addEventListener: listener => hub.add(listener),
+    }
+
+    const aggregator = new TelemetryClusterAggregator({
+      brokerRoot: root,
+      selfDeviceId: 'dev-root',
+      isTrustedNode: () => true,
+      getPeerRole: () => 'trusted',
+      getPeerPool: () => pool,
+      listBots: () => [],
+      getTags: () => emptyTags,
+      resolveLocalBotTarget: () => null,
+      inboxStore,
+      dedupeStore,
+      memoryStore,
+      pollIntervalMs: 0,
+    })
+    aggregator.attachPeerPool()
+
+    // 1. legacy-peer 仅有 mesh.v1，onPeerConnected 与 pullAllOnlinePeers 均不得发送 telemetry.pullClusters
+    hub.emit('onPeerConnected', 'legacy-peer')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(requestCount).toBe(0)
+    expect(await aggregator.pullFromPeer('legacy-peer')).toBeNull()
+    expect(requestCount).toBe(0)
+
+    // 2. flaky-peer 返回 UNSUPPORTED_BY_DEVICE 后在当前连接内静默缓存跳过，避免重复请求
+    expect(await aggregator.pullFromPeer('flaky-peer')).toBeNull()
+    expect(requestCount).toBe(1)
+    expect(await aggregator.pullFromPeer('flaky-peer')).toBeNull()
+    expect(requestCount).toBe(1)
+
+    // 3. 重连后清除缓存标记，允许重新探测
+    hub.emit('onPeerConnected', 'flaky-peer')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(requestCount).toBe(2)
+
+    aggregator.stop()
   })
 })

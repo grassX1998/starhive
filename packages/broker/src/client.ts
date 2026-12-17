@@ -204,6 +204,7 @@ export class BrokerClient {
       },
       getDirectReleaseToken: () => this.zh.directReleases?.getDirectToken(),
       getDirectReleaseApiBaseUrl: () => this.zh.directReleases?.getDirectApiBaseUrl(),
+      getDirectReleaseFallbackProxyUrls: () => this.zh.directReleases?.getDirectFallbackProxyUrls(),
       onLocalUsageRecord: record => this.localUsage?.record(record),
       totalActiveExecs: () => runtimeRef?.totalActiveExecs() ?? 0,
       killAllSessionExecs: reason => runtimeRef?.killAllSessionExecs(reason),

@@ -23,6 +23,8 @@ export interface BrokerAutoUpdateControllerOptions {
   now?: () => Date
   /** 对端返回 CONFLICT（正在更新）后的派发冷却时间（默认 30s），防止反复重连触发派发风暴。 */
   conflictCooldownMs?: number
+  /** 对端持续返回 CONFLICT 超过该阈值（默认 10 分钟）后由 info 升级为 warn 告警。 */
+  conflictWarnAfterMs?: number
   /** 对端断连/超时后的派发冷却时间（默认 10s），防止闪断时持续刷出失败记录。 */
   disconnectCooldownMs?: number
   /** 本机事务尚在 confirming 未落盘 committed 时的延迟重试间隔（默认 1.5s）。 */
@@ -72,6 +74,7 @@ export class BrokerAutoUpdateController {
   private readonly getPeerTransport: () => PeerAutoUpdateTransport | null
   private readonly now: () => Date
   private readonly conflictCooldownMs: number
+  private readonly conflictWarnAfterMs: number
   private readonly disconnectCooldownMs: number
   private readonly confirmRetryDelayMs: number
   private readonly maxConfirmRetries: number
@@ -83,9 +86,12 @@ export class BrokerAutoUpdateController {
   private readonly logger: Logger
   private readonly unsubscribers: Array<() => void> = []
   private readonly peerCooldownUntil = new Map<string, number>()
+  private readonly peerConflictSince = new Map<string, number>()
   private confirmRetryTimer: ReturnType<typeof setTimeout> | null = null
   private batchRetryTimer: ReturnType<typeof setTimeout> | null = null
   private busyRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryBackoffTimer: ReturnType<typeof setTimeout> | null = null
+  private retryBackoffAtMs: number | null = null
   private confirmRetryCount = 0
   private closing = false
   private inflight: Promise<void> | null = null
@@ -101,6 +107,7 @@ export class BrokerAutoUpdateController {
     this.getPeerTransport = options.getPeerTransport ?? (() => null)
     this.now = options.now ?? (() => new Date())
     this.conflictCooldownMs = options.conflictCooldownMs ?? 30_000
+    this.conflictWarnAfterMs = options.conflictWarnAfterMs ?? 10 * 60_000
     this.disconnectCooldownMs = options.disconnectCooldownMs ?? 10_000
     this.confirmRetryDelayMs = options.confirmRetryDelayMs ?? 1_500
     this.maxConfirmRetries = options.maxConfirmRetries ?? 5
@@ -252,6 +259,7 @@ export class BrokerAutoUpdateController {
     } else if (!this.isSelfBusy()) {
       this.clearBusyRetryTimer()
     }
+    this.syncRetryBackoffTimer()
   }
 
   private collectActiveUpdateTargets(): Set<string> {
@@ -274,9 +282,11 @@ export class BrokerAutoUpdateController {
     const available = this.directReleases.getUpdateAvailable(peer.os, peer.arch, peer.version)
     if (available === undefined || !isNewerVersion(available.version, peer.version)) {
       this.peerCooldownUntil.delete(peer.deviceId)
+      this.peerConflictSince.delete(peer.deviceId)
       return false
     }
     if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return false
+    if (this.directReleases.isRetryCoolingDown(peer.deviceId, available.version)) return false
     const nowMs = this.now().getTime()
     const cooldownUntil = this.peerCooldownUntil.get(peer.deviceId)
     if (cooldownUntil !== undefined && nowMs < cooldownUntil) return false
@@ -291,6 +301,7 @@ export class BrokerAutoUpdateController {
     const available = this.directReleases.getUpdateAvailable(self.os, self.arch, self.version)
     if (available === undefined || !isNewerVersion(available.version, self.version)) return false
     if (this.directReleases.isVersionSkipped(this.selfDeviceId, available.version)) return false
+    if (this.directReleases.isRetryCoolingDown(this.selfDeviceId, available.version)) return false
     return this.directReleases.resolveBrokerDirectUpdate(available.version, self.os, self.arch) !== undefined
   }
 
@@ -307,9 +318,11 @@ export class BrokerAutoUpdateController {
     const available = this.directReleases.getUpdateAvailable(peer.os, peer.arch, peer.version)
     if (available === undefined || !isNewerVersion(available.version, peer.version)) {
       this.peerCooldownUntil.delete(peer.deviceId)
+      this.peerConflictSince.delete(peer.deviceId)
       return false
     }
     if (this.directReleases.isVersionSkipped(peer.deviceId, available.version)) return false
+    if (this.directReleases.isRetryCoolingDown(peer.deviceId, available.version)) return false
 
     const nowMs = this.now().getTime()
     const cooldownUntil = this.peerCooldownUntil.get(peer.deviceId)
@@ -338,16 +351,28 @@ export class BrokerAutoUpdateController {
         updateId: record.updateId,
         ...resolved,
       })
+      this.peerConflictSince.delete(peer.deviceId)
       return true
     } catch (error) {
       const code = errorCodeOf(error)
       if (code === 'CONFLICT') {
-        // 对端已自主启动更新：静默丢弃本次重复记录并进入短冷却，不标记失败也不加入跳过表。
+        // 对端已自主启动更新：静默丢弃本次重复记录并进入短冷却，不标记失败也不加入跳过表；
+        // 若连续 CONFLICT 超过阈值（默认 10 分钟），升级为 warn 告警以暴露旧版节点卡死。
         this.directReleases.discardUpdate(record.updateId)
-        this.peerCooldownUntil.set(peer.deviceId, this.now().getTime() + this.conflictCooldownMs)
-        this.logger.info(
-          `auto-update (${reason}): peer ${peer.deviceId} already updating; skipping duplicate dispatch`,
-        )
+        const conflictNowMs = this.now().getTime()
+        this.peerCooldownUntil.set(peer.deviceId, conflictNowMs + this.conflictCooldownMs)
+        const firstConflictMs = this.peerConflictSince.get(peer.deviceId) ?? conflictNowMs
+        this.peerConflictSince.set(peer.deviceId, firstConflictMs)
+        const elapsedMs = conflictNowMs - firstConflictMs
+        if (elapsedMs >= this.conflictWarnAfterMs) {
+          this.logger.warn(
+            `auto-update (${reason}): peer ${peer.deviceId} stuck in CONFLICT for ${Math.round(elapsedMs / 60_000)}m; remote updater may be wedged`,
+          )
+        } else {
+          this.logger.info(
+            `auto-update (${reason}): peer ${peer.deviceId} already updating; skipping duplicate dispatch`,
+          )
+        }
         return false
       }
       const msg = errorMessageOf(error)
@@ -381,6 +406,7 @@ export class BrokerAutoUpdateController {
     if (available === undefined) return false
     if (!isNewerVersion(available.version, self.version)) return false
     if (this.directReleases.isVersionSkipped(this.selfDeviceId, available.version)) return false
+    if (this.directReleases.isRetryCoolingDown(this.selfDeviceId, available.version)) return false
 
     const resolved = this.directReleases.resolveBrokerDirectUpdate(
       available.version,
@@ -500,11 +526,39 @@ export class BrokerAutoUpdateController {
     this.confirmRetryTimer.unref?.()
   }
 
+  private clearRetryBackoffTimer(): void {
+    if (this.retryBackoffTimer !== null) {
+      clearTimeout(this.retryBackoffTimer)
+      this.retryBackoffTimer = null
+    }
+    this.retryBackoffAtMs = null
+  }
+
+  private syncRetryBackoffTimer(): void {
+    if (this.closing) return
+    const nextRetryAtMs = this.directReleases.getNextRetryAtMs()
+    if (nextRetryAtMs === undefined) {
+      this.clearRetryBackoffTimer()
+      return
+    }
+    if (this.retryBackoffTimer !== null && this.retryBackoffAtMs === nextRetryAtMs) return
+    this.clearRetryBackoffTimer()
+    const delayMs = Math.max(10, nextRetryAtMs - this.now().getTime())
+    this.retryBackoffAtMs = nextRetryAtMs
+    this.retryBackoffTimer = setTimeout(() => {
+      this.retryBackoffTimer = null
+      this.retryBackoffAtMs = null
+      this.scheduleEvaluate('retry_backoff')
+    }, delayMs)
+    this.retryBackoffTimer.unref?.()
+  }
+
   close(): void {
     this.closing = true
     this.clearConfirmRetryTimer()
     this.clearBatchRetryTimer()
     this.clearBusyRetryTimer()
+    this.clearRetryBackoffTimer()
     while (this.unsubscribers.length > 0) {
       this.unsubscribers.pop()?.()
     }

@@ -16,6 +16,11 @@ import { createUpdater, UpdateInProgressError } from '../updater.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerAutoUpdateController, type PeerAutoUpdateTransport } from './autoUpdater.js'
+import {
+  AutoUpdateGuardStore,
+  TRANSIENT_RETRY_BACKOFF_MS,
+  TRANSIENT_RETRY_COOLDOWN_MS,
+} from './autoUpdateState.js'
 import { BrokerDirectReleaseService } from './directReleaseService.js'
 
 const cleanups: Array<() => Promise<void> | void> = []
@@ -1291,5 +1296,151 @@ describe('Zero-Hub multi-node Workspace NS2 auto-check & auto-update e2e', () =>
     svc.reconcileDeviceVersion('peer-1', '0.69.3')
     await waitFor(() => dispatched.length === 3, 2_000)
     expect(dispatched.map(d => d.deviceId)).toEqual(['peer-1', 'peer-2', 'peer-3'])
+  })
+
+  const makeReleasePayload = (version: string, platform = 'linux-x64') => [
+    {
+      tag_name: `v${version}`,
+      name: `v${version}`,
+      body: 'release',
+      html_url: `https://github.com/org/starhive/releases/tag/v${version}`,
+      published_at: '2026-12-17T06:00:00Z',
+      draft: false,
+      prerelease: false,
+      assets: [
+        {
+          name: `starhive-broker-${version}-${platform}.tgz`,
+          size: 1024,
+          browser_download_url: `https://example.com/starhive-broker-${version}-${platform}.tgz`,
+        },
+        {
+          name: `starhive-broker-${version}-${platform}.manifest.json`,
+          size: 128,
+          browser_download_url: `https://example.com/starhive-broker-${version}-${platform}.manifest.json`,
+        },
+        {
+          name: `starhive-broker-${version}-${platform}.manifest.sig`,
+          size: 96,
+          browser_download_url: `https://example.com/starhive-broker-${version}-${platform}.manifest.sig`,
+        },
+      ],
+    },
+  ]
+
+  it.each([
+    { phase: 'downloading' as const, transient: true },
+    { phase: 'verifying' as const, transient: false },
+    { phase: 'draining' as const, transient: false },
+    { phase: 'switching' as const, transient: false },
+  ])(
+    'separates transient ($phase -> backoff retry) vs deterministic failure (permanent skip)',
+    async ({ phase, transient }) => {
+      const root = mkdtempSync(join(tmpdir(), `starhive-auto-class-${phase}-`))
+      cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+      let nowMs = Date.parse('2026-12-17T06:00:00.000Z')
+      const svc = new BrokerDirectReleaseService({
+        root,
+        now: () => new Date(nowMs),
+        fetchImpl: async () =>
+          new Response(JSON.stringify(makeReleasePayload('0.135.0', 'linux-x64')), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      })
+      await svc.sync()
+      const rec = svc.recordUpdate({ target: 'dev-a', from: '0.134.0', to: '0.135.0' })
+      svc.handleUpdateFailed('dev-a', { updateId: rec.updateId, phase, detail: `${phase} err` })
+
+      if (transient) {
+        expect(svc.isVersionSkipped('dev-a', '0.135.0')).toBe(false)
+        expect(svc.isRetryCoolingDown('dev-a', '0.135.0')).toBe(true)
+        // 退避期满后自动放行
+        nowMs += TRANSIENT_RETRY_BACKOFF_MS[0]! + 1_000
+        expect(svc.isRetryCoolingDown('dev-a', '0.135.0')).toBe(false)
+      } else {
+        expect(svc.isVersionSkipped('dev-a', '0.135.0')).toBe(true)
+        expect(svc.isRetryCoolingDown('dev-a', '0.135.0')).toBe(false)
+      }
+    },
+  )
+
+  it('backs off transient downloading/timeout failures across 2m->10m->30m->2h->6h without permanent skip and escalates prolonged CONFLICT to warn', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-auto-backoff-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    let nowMs = Date.parse('2026-12-17T07:00:00.000Z')
+
+    // 1. 验证 AutoUpdateGuardStore 指数退避序列与持久化，绝不写入 skipped
+    const guard = new AutoUpdateGuardStore({ root, now: () => new Date(nowMs) })
+    const expectedDelays = [...TRANSIENT_RETRY_BACKOFF_MS, TRANSIENT_RETRY_COOLDOWN_MS]
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      const entry = guard.recordTransientFailure('dev-g', '0.135.0', 'failed:downloading')
+      expect(entry?.attempts).toBe(i + 1)
+      expect(Date.parse(entry!.nextRetryAt) - nowMs).toBe(expectedDelays[i])
+      expect(guard.isVersionSkipped('dev-g', '0.135.0')).toBe(false)
+      expect(guard.isRetryCoolingDown('dev-g', '0.135.0')).toBe(true)
+      nowMs += expectedDelays[i]! + 1_000
+      expect(guard.isRetryCoolingDown('dev-g', '0.135.0')).toBe(false)
+    }
+    // 发现更高版本时立即放行；达到目标版本后自动清理重试记录
+    guard.recordTransientFailure('dev-g', '0.135.0', 'timeout')
+    expect(guard.isRetryCoolingDown('dev-g', '0.136.0')).toBe(false)
+    guard.clearIfReached('dev-g', '0.135.0')
+    expect(guard.getRetryEntry('dev-g')).toBeUndefined()
+
+    // 2. 验证 reapStaleUpdates 超时走瞬态退避，且持续 CONFLICT 超过阈值后升级为 warn 日志
+    const svc = new BrokerDirectReleaseService({
+      root,
+      now: () => new Date(nowMs),
+      fetchImpl: async () =>
+        new Response(JSON.stringify(makeReleasePayload('0.135.0', 'linux-x64')), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    })
+    await svc.sync()
+    await svc.setAutoUpdate('dev-stuck', true)
+
+    const staleRec = svc.recordUpdate({ target: 'dev-timeout', from: '0.134.0', to: '0.135.0' })
+    expect(staleRec.status).toBe('running')
+    nowMs += 11 * 60_000
+    expect(svc.reapStaleUpdates()).toHaveLength(1)
+    expect(svc.isVersionSkipped('dev-timeout', '0.135.0')).toBe(false)
+    expect(svc.isRetryCoolingDown('dev-timeout', '0.135.0')).toBe(true)
+
+    const warnLogs: string[] = []
+    const infoLogs: string[] = []
+    const ctrl = new BrokerAutoUpdateController({
+      selfDeviceId: 'dev-admin',
+      getSelfSummary: () => makeSummary({ deviceId: 'dev-admin', version: '0.135.0' }),
+      directReleases: svc,
+      updater: null,
+      now: () => new Date(nowMs),
+      conflictCooldownMs: 30_000,
+      conflictWarnAfterMs: 10 * 60_000,
+      getPeerTransport: () => ({
+        listRemoteOnlineSummaries: () => [
+          makeSummary({ deviceId: 'dev-stuck', os: 'linux', arch: 'x64', version: '0.134.0' }),
+        ],
+        dispatchDirectUpdate: async () => {
+          throw new UpdateInProgressError('old-txn')
+        },
+        notifyUpdateStatus: () => {},
+      }),
+      logger: {
+        debug: () => {},
+        info: msg => infoLogs.push(msg),
+        warn: msg => warnLogs.push(msg),
+        error: () => {},
+      },
+    })
+    cleanups.push(() => ctrl.close())
+
+    await ctrl.evaluate('conflict-1')
+    expect(infoLogs.some(m => m.includes('already updating'))).toBe(true)
+    expect(warnLogs.some(m => m.includes('stuck in CONFLICT'))).toBe(false)
+
+    nowMs += 11 * 60_000
+    await ctrl.evaluate('conflict-2')
+    expect(warnLogs.some(m => m.includes('stuck in CONFLICT'))).toBe(true)
   })
 })

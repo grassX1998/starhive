@@ -3,10 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { DeviceSummary, PeerDirectoryDocument } from '@starhive/protocol'
+import { FEATURE_HEADER, type DeviceSummary, type PeerDirectoryDocument } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 
+import { HierarchicalMemoryStore } from '../memory/store.js'
+import { TelemetryClusterAggregator } from '../telemetry/clusterAggregator.js'
+import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { TelemetryFindingInboxStore } from '../telemetry/findingInboxStore.js'
 import { generateDeviceIdentity } from '../workspace/crypto.js'
 import { ensureWorkspaceSelfSignedTls, REVOKE_PROOF_HEADER } from '../workspace/tls.js'
 import { MtlsPeerPool } from './peerPool.js'
@@ -469,5 +473,241 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
     const attemptsAfterRevoke = attempts
     await new Promise(r => setTimeout(r, 220))
     expect(attempts).toBe(attemptsAfterRevoke)
+  })
+
+  it('PeerServer replies UNSUPPORTED_BY_DEVICE on unknown req op and ignores unknown evt op without closing WS, while closing 1002 on malformed JSON', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-peer-unknown-op-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const selfId = generateDeviceIdentity('cli-self')
+    const peerId = generateDeviceIdentity('srv-peer')
+    const selfTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'self'), identity: selfId, persistKey: false })
+    const peerTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'peer'), identity: peerId, persistKey: false })
+
+    const fakeRuntime: DeviceRuntime = {
+      createSession: () =>
+        ({
+          sessionId: 'sess-compat-1',
+          negotiated: ['mesh.v1'],
+          dispatch: async (frame: { op: string }) => {
+            if (frame.op === 'projects.list') return { projects: [] }
+            return {}
+          },
+          writeTerminal: () => undefined,
+          close: async () => undefined,
+        }) as unknown as PeerSession,
+    } as unknown as DeviceRuntime
+
+    const peerServer = new PeerServer({
+      runtime: fakeRuntime,
+      tls: peerTls,
+      isRevoked: () => false,
+      verifyPeerCert: () => selfId.deviceId,
+      getSummary: () => ({
+        deviceId: peerId.deviceId,
+        hostname: 'peer-compat',
+        os: 'linux',
+        arch: 'x64',
+        version: '0.135.0',
+        status: 'online',
+        lastSeenAt: new Date().toISOString(),
+        caps: [],
+      }),
+      pingIntervalMs: 0,
+    })
+    cleanups.push(() => peerServer.close())
+    const { port } = await peerServer.listen(['127.0.0.1'], 0)
+
+    const ws = new WebSocket(`wss://127.0.0.1:${port}/ws/peer`, {
+      key: selfTls.keyPem,
+      cert: selfTls.certPem,
+      rejectUnauthorized: false,
+      headers: { [FEATURE_HEADER]: 'mesh.v1' },
+    })
+    cleanups.push(() => { ws.terminate() })
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve())
+      ws.once('error', reject)
+    })
+
+    const received: Array<Record<string, unknown>> = []
+    ws.on('message', data => {
+      received.push(JSON.parse(data.toString('utf8')) as Record<string, unknown>)
+    })
+
+    // 1. 未知 req op：回复 UNSUPPORTED_BY_DEVICE 且保持 WS OPEN
+    ws.send(JSON.stringify({ t: 'req', id: 'u-1', op: 'future.unknownRpc', body: {} }))
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 2_000 })
+    expect(received[0]).toMatchObject({
+      t: 'res',
+      id: 'u-1',
+      ok: false,
+      error: { code: 'UNSUPPORTED_BY_DEVICE' },
+    })
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+
+    // 2. 未知 evt op：静默忽略且保持 WS OPEN
+    ws.send(JSON.stringify({ t: 'evt', op: 'future.unknownEvt', body: { k: 1 } }))
+    // 3. 同一连接上继续发合法请求仍正常响应
+    ws.send(JSON.stringify({ t: 'req', id: 'p-1', op: 'projects.list', body: {} }))
+    await vi.waitFor(() => expect(received).toHaveLength(2), { timeout: 2_000 })
+    expect(received[1]).toEqual({ t: 'res', id: 'p-1', ok: true, body: { projects: [] } })
+    expect(ws.readyState).toBe(WebSocket.OPEN)
+
+    // 4. 非法 JSON 仍触发 1002 BAD_REQUEST 断开连接
+    const closed = new Promise<{ code: number; reason: string }>(resolve => {
+      ws.once('close', (code, reason) => resolve({ code, reason: reason.toString('utf8') }))
+    })
+    ws.send('{invalid-json')
+    expect(await closed).toEqual({ code: 1002, reason: 'BAD_REQUEST' })
+  })
+
+  it('cross-version regression: new node with TelemetryClusterAggregator stays connected to legacy 0.133.1 peer (mesh.v1 only, 1002 on unknown op) and dispatches broker.directUpdate', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'starhive-legacy-compat-'))
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
+    const newId = generateDeviceIdentity('new-root')
+    const legacyId = generateDeviceIdentity('legacy-0133')
+    const newTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'new'), identity: newId, persistKey: false })
+    const legacyTls = ensureWorkspaceSelfSignedTls({ stateDir: join(dir, 'legacy'), identity: legacyId, persistKey: false })
+
+    let legacy1002Count = 0
+    const receivedOps: string[] = []
+    const legacyWss = new WebSocketServer({ noServer: true })
+    legacyWss.on('headers', headers => {
+      // 模拟旧版 0.133.1 节点：握手只回传 mesh.v1（无 telemetry.pull.v1）
+      headers.push(`${FEATURE_HEADER}: mesh.v1`)
+    })
+    const legacyServer = createHttpsServer(
+      { key: legacyTls.keyPem, cert: legacyTls.certPem, requestCert: true, rejectUnauthorized: false },
+      (req, res) => {
+        if (req.url === '/peer/info') {
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json')
+          res.end(
+            JSON.stringify({
+              protocol: 1,
+              features: ['mesh.v1'],
+              device: {
+                deviceId: legacyId.deviceId,
+                hostname: 'legacy-node',
+                os: 'linux',
+                arch: 'x64',
+                version: '0.133.1',
+                status: 'online',
+                lastSeenAt: new Date().toISOString(),
+                caps: [],
+              },
+            }),
+          )
+          return
+        }
+        res.statusCode = 404
+        res.end()
+      },
+    )
+    legacyServer.on('upgrade', (req, socket, head) => {
+      legacyWss.handleUpgrade(req, socket, head, ws => {
+        ws.on('message', data => {
+          const msg = JSON.parse(data.toString('utf8')) as { t?: string; id?: string; op?: string }
+          if (typeof msg.op === 'string') receivedOps.push(msg.op)
+          if (msg.t === 'req' && msg.op === 'broker.directUpdate') {
+            ws.send(JSON.stringify({ t: 'res', id: msg.id, ok: true, body: {} }))
+            return
+          }
+          // 模拟旧版 0.133.1：遇到不认识的 op（如 telemetry.pullClusters）立即 1002 断开
+          legacy1002Count += 1
+          ws.close(1002, 'BAD_REQUEST')
+        })
+      })
+    })
+    cleanups.push(async () => {
+      for (const client of legacyWss.clients) client.terminate()
+      legacyWss.close()
+      await new Promise<void>(resolve => legacyServer.close(() => resolve()))
+    })
+    await new Promise<void>(resolve => legacyServer.listen(0, '127.0.0.1', () => resolve()))
+    const legacyPort = (legacyServer.address() as { port: number }).port
+
+    const pool = new MtlsPeerPool({
+      selfDeviceId: newId.deviceId,
+      getTls: () => newTls,
+      isRevoked: () => false,
+      verifyServerCert: () => true,
+      resolveEndpoint: () => ({ host: '127.0.0.1', port: legacyPort }),
+      pingIntervalMs: 0,
+      callbacks: {
+        onDeviceChanged: () => undefined,
+        onPeerDisconnected: () => undefined,
+        onExecOutput: () => undefined,
+        onExecExit: () => undefined,
+        onFsChanged: () => undefined,
+        onChatEvent: () => undefined,
+        onTaskSetupProgress: () => undefined,
+        onTaskRemoteStatus: () => undefined,
+        onEnginesStatus: () => undefined,
+        onProjectsChanged: () => undefined,
+        onTerminalData: () => undefined,
+        onTermClosed: () => undefined,
+      },
+    })
+    cleanups.push(() => pool.close())
+
+    const aggregator = new TelemetryClusterAggregator({
+      brokerRoot: join(dir, 'agg'),
+      selfDeviceId: newId.deviceId,
+      isTrustedNode: () => true,
+      getPeerRole: () => 'trusted',
+      getPeerPool: () => pool,
+      listBots: () => [],
+      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
+      resolveLocalBotTarget: () => null,
+      inboxStore: new TelemetryFindingInboxStore(join(dir, 'agg')),
+      dedupeStore: new FindingDedupeStore(join(dir, 'agg')),
+      memoryStore: new HierarchicalMemoryStore(join(dir, 'agg')),
+      pollIntervalMs: 0,
+    })
+    cleanups.push(() => aggregator.stop())
+    aggregator.attachPeerPool()
+
+    pool.setActive(true)
+    pool.syncDirectory({
+      version: 1,
+      epoch: 1,
+      generatedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      adminAuth: { scheme: 'scrypt-v1', salt: 's', hash: 'h', rev: 1 },
+      revoked: [],
+      devices: [
+        {
+          deviceId: legacyId.deviceId,
+          hostname: 'legacy-node',
+          os: 'linux',
+          arch: 'x64',
+          version: '0.133.1',
+          peerPort: legacyPort,
+          webEnabled: false,
+          features: ['mesh.v1'],
+          caps: [],
+          lastSeenAt: null,
+        },
+      ],
+    })
+
+    expect(await pool.ensureConnected(legacyId.deviceId, 3_000)).toBe(true)
+    await new Promise(r => setTimeout(r, 80))
+    expect(legacy1002Count).toBe(0)
+    expect(receivedOps).not.toContain('telemetry.pullClusters')
+    expect(pool.isOnline(legacyId.deviceId)).toBe(true)
+
+    // 远程更新通道畅通，可顺利向旧版 0.133.1 节点下发 broker.directUpdate
+    const res = await pool.request(legacyId.deviceId, 'broker.directUpdate', {
+      updateId: 'upd-legacy-1',
+      version: '0.135.0',
+      tgzUrl: 'https://example.com/broker.tgz',
+      manifestUrl: 'https://example.com/broker.manifest.json',
+      sigUrl: 'https://example.com/broker.manifest.sig',
+    })
+    expect(res).toEqual({})
+    expect(receivedOps).toEqual(['broker.directUpdate'])
+    expect(legacy1002Count).toBe(0)
   })
 })

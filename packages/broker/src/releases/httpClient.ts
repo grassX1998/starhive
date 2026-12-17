@@ -10,6 +10,7 @@ import {
 } from '../shared/httpProxy.js'
 import {
   BrokerReleaseHttpError,
+  buildCandidateProxyRoutes,
   redactProxyPassword,
   redactSecretText,
   resolveBrokerReleaseProxy,
@@ -404,12 +405,25 @@ function isRetryableError(error: unknown): boolean {
   if (error instanceof BrokerReleaseHttpError) {
     if (error.timedOut) return true
     if (error.code !== undefined && RETRYABLE_ERROR_CODES.has(error.code)) return true
+    if (/closed prematurely|socket hang up/i.test(error.message)) return true
   }
   if (error instanceof ProxyTransportError) {
     return /timeout/i.test(error.message)
   }
   const code = (error as NodeJS.ErrnoException | undefined)?.code
   if (typeof code === 'string' && RETRYABLE_ERROR_CODES.has(code)) return true
+  return false
+}
+
+function isProxyFallbackTrigger(error: unknown): boolean {
+  if (error instanceof ProxyTransportError) return true
+  if (error instanceof BrokerReleaseHttpError) {
+    if (error.timedOut) return true
+    if (error.code !== undefined && RETRYABLE_ERROR_CODES.has(error.code)) return true
+    if (/closed prematurely|socket hang up|ECONNRESET|EPIPE|ETIMEDOUT/i.test(error.message)) {
+      return true
+    }
+  }
   return false
 }
 
@@ -425,80 +439,115 @@ async function fetchBrokerReleaseHttpOnce(
 ): Promise<BrokerReleaseHttpResponse> {
   let currentUrl = req.url
   let currentHeaders = { ...(req.headers ?? {}) }
-  let explicitProxy =
+  const explicitProxy =
     req.proxyUrl !== undefined && req.proxyUrl.trim() !== '' ? req.proxyUrl.trim() : undefined
   const allowProxyFallback = req.fallbackOnProxyError !== false
   const timeoutMs = Math.max(1, req.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const failedProxyUrls = new Set<string>()
+  let firstFailedProxyUrl: string | undefined
+  let firstProxyErrorMessage: string | undefined
 
   for (let redirects = 0; redirects <= MAX_REDIRECTS; redirects += 1) {
-    const route = await resolveBrokerReleaseProxyRoute(currentUrl, explicitProxy, {
-      ...(req.proxyEnv !== undefined ? { proxyEnv: req.proxyEnv } : {}),
-      ...(req.useSystemProxy !== undefined ? { useSystemProxy: req.useSystemProxy } : {}),
-    })
-    const connectOverrideMs =
-      allowProxyFallback && explicitProxy !== undefined ? Math.min(timeoutMs, 10_000) : undefined
+    const allRoutes = await buildCandidateProxyRoutes(
+      currentUrl,
+      explicitProxy,
+      req.fallbackProxyUrls,
+      {
+        ...(req.proxyEnv !== undefined ? { proxyEnv: req.proxyEnv } : {}),
+        ...(req.useSystemProxy !== undefined ? { useSystemProxy: req.useSystemProxy } : {}),
+        ...(failedProxyUrls.size > 0 ? { excludeProxyUrls: failedProxyUrls } : {}),
+      },
+    )
+    const routes = allowProxyFallback ? allRoutes : allRoutes.slice(0, 1)
 
-    let response: BrokerReleaseHttpResponse
-    try {
-      response = await performSingleGet(
-        {
-          ...req,
-          url: currentUrl,
-          headers: currentHeaders,
-        },
-        route,
-        connectOverrideMs,
-      )
-    } catch (error) {
-      if (allowProxyFallback && explicitProxy !== undefined && error instanceof ProxyTransportError) {
-        const failedProxyUrl = explicitProxy
-        const proxyErrMsg = error.message
-        explicitProxy = undefined
-        const fallbackRoute = await resolveBrokerReleaseProxyRoute(currentUrl, undefined, {
-          ...(req.proxyEnv !== undefined ? { proxyEnv: req.proxyEnv } : {}),
-          ...(req.useSystemProxy !== undefined ? { useSystemProxy: req.useSystemProxy } : {}),
-        })
-        try {
-          response = await performSingleGet(
-            {
-              ...req,
-              url: currentUrl,
-              headers: currentHeaders,
-            },
-            fallbackRoute,
-          )
-        } catch (fallbackError) {
-          if (fallbackError instanceof BrokerReleaseHttpError) {
-            throw new BrokerReleaseHttpError(fallbackError.message, {
-              route: fallbackError.route,
-              timedOut: fallbackError.timedOut,
-              ...(fallbackError.timeoutMs !== undefined ? { timeoutMs: fallbackError.timeoutMs } : {}),
-              ...(fallbackError.code !== undefined ? { code: fallbackError.code } : {}),
-              proxyErrorMessage: proxyErrMsg,
-              failedProxyUrl,
-              cause: fallbackError,
+    let response: BrokerReleaseHttpResponse | undefined
+    for (let i = 0; i < routes.length; i += 1) {
+      const route = routes[i]!
+      const hasNextRoute = i < routes.length - 1
+      const connectOverrideMs =
+        allowProxyFallback && route.source === 'source_config' && hasNextRoute
+          ? Math.min(timeoutMs, 10_000)
+          : undefined
+
+      try {
+        const res = await performSingleGet(
+          {
+            ...req,
+            url: currentUrl,
+            headers: currentHeaders,
+          },
+          route,
+          connectOverrideMs,
+        )
+        if (
+          route.proxyUrl !== undefined &&
+          allowProxyFallback &&
+          hasNextRoute &&
+          RETRYABLE_STATUS_CODES.has(res.status)
+        ) {
+          failedProxyUrls.add(route.proxyUrl)
+          firstFailedProxyUrl ??= route.proxyUrl
+          firstProxyErrorMessage ??= `proxy returned HTTP ${res.status}`
+          continue
+        }
+        response = res
+        break
+      } catch (error) {
+        if (
+          route.proxyUrl !== undefined &&
+          allowProxyFallback &&
+          hasNextRoute &&
+          isProxyFallbackTrigger(error)
+        ) {
+          failedProxyUrls.add(route.proxyUrl)
+          firstFailedProxyUrl ??= route.proxyUrl
+          firstProxyErrorMessage ??= error instanceof Error ? error.message : String(error)
+          continue
+        }
+        const attachFailedProxy =
+          firstFailedProxyUrl !== undefined
+            ? {
+                proxyErrorMessage: firstProxyErrorMessage ?? '',
+                failedProxyUrl: firstFailedProxyUrl,
+              }
+            : {}
+        if (error instanceof BrokerReleaseHttpError) {
+          if (firstFailedProxyUrl !== undefined) {
+            throw new BrokerReleaseHttpError(error.message, {
+              route: error.route,
+              timedOut: error.timedOut,
+              ...(error.timeoutMs !== undefined ? { timeoutMs: error.timeoutMs } : {}),
+              ...(error.code !== undefined ? { code: error.code } : {}),
+              ...attachFailedProxy,
+              cause: error,
             })
           }
-          const msg = fallbackError instanceof Error ? fallbackError.message : String(fallbackError)
-          throw new BrokerReleaseHttpError(msg, {
-            route: fallbackRoute,
-            timedOut: /timed out/i.test(msg),
+          throw error
+        }
+        if (error instanceof ProxyTransportError) {
+          throw new BrokerReleaseHttpError(error.message, {
+            route,
+            timedOut: /timeout|timed out/i.test(error.message),
             timeoutMs,
-            proxyErrorMessage: proxyErrMsg,
-            failedProxyUrl,
-            cause: fallbackError,
+            ...attachFailedProxy,
+            cause: error,
           })
         }
-      } else if (error instanceof ProxyTransportError) {
-        throw new BrokerReleaseHttpError(error.message, {
-          route,
-          timedOut: /timeout|timed out/i.test(error.message),
-          timeoutMs,
-          cause: error,
-        })
-      } else {
+        if (firstFailedProxyUrl !== undefined) {
+          const msg = error instanceof Error ? error.message : String(error)
+          throw new BrokerReleaseHttpError(msg, {
+            route,
+            timedOut: /timed out/i.test(msg),
+            timeoutMs,
+            ...attachFailedProxy,
+            cause: error,
+          })
+        }
         throw error
       }
+    }
+    if (response === undefined) {
+      throw new Error(`no available proxy route while fetching ${req.url}`)
     }
 
     const location = response.headers.location

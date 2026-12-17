@@ -27,6 +27,8 @@ export interface BrokerReleaseHttpRequest {
   maxBytes?: number
   /** 显式出口代理地址（支持 http/https/socks5/socks5h）；省略时回退 env → 登录 shell → OS 系统代理。 */
   proxyUrl?: string
+  /** 可选备用出口代理列表（按顺序在主代理失败/流超时/断流时回退，最后回退本机环境/系统代理与直连）。 */
+  fallbackProxyUrls?: readonly string[]
   proxyEnv?: Readonly<Record<string, string | undefined>>
   /**
    * 显式 proxyUrl 建连失败（例如集群共享出口代理仅放行部分节点 ACL）时，
@@ -213,6 +215,57 @@ export function resolveNextReleaseProxyUrl(
   return { nextProxyUrl: patchProxyUrl, changed: patchProxyUrl !== currentProxyUrl }
 }
 
+export function hasAnyProxyCredentials(proxyUrls: readonly string[] | undefined): boolean {
+  if (proxyUrls === undefined || proxyUrls.length === 0) return false
+  return proxyUrls.some(url => hasProxyCredentials(url))
+}
+
+export function redactProxyUrls(proxyUrls: readonly string[] | undefined): string[] | undefined {
+  if (proxyUrls === undefined || proxyUrls.length === 0) return undefined
+  const out: string[] = []
+  for (const url of proxyUrls) {
+    const redacted = redactProxyUrl(url)
+    if (redacted !== undefined && !out.includes(redacted)) out.push(redacted)
+  }
+  return out.length > 0 ? out : undefined
+}
+
+export function resolveNextReleaseFallbackProxyUrls(
+  patchUrls: readonly string[] | undefined,
+  currentUrls: readonly string[] | undefined,
+): { nextFallbackProxyUrls?: string[]; changed: boolean } {
+  if (patchUrls === undefined) {
+    return {
+      ...(currentUrls !== undefined && currentUrls.length > 0
+        ? { nextFallbackProxyUrls: [...currentUrls] }
+        : {}),
+      changed: false,
+    }
+  }
+  const currentRedactedMap = new Map<string, string>()
+  for (const cur of currentUrls ?? []) {
+    if (hasProxyCredentials(cur)) {
+      const redacted = redactProxyUrl(cur)
+      if (redacted !== undefined) currentRedactedMap.set(redacted, cur)
+    }
+  }
+  const resolved: string[] = []
+  for (const raw of patchUrls) {
+    const trimmed = raw.trim()
+    if (trimmed === '') continue
+    const effective = currentRedactedMap.get(trimmed) ?? trimmed
+    if (!resolved.includes(effective)) resolved.push(effective)
+    if (resolved.length >= 4) break
+  }
+  const prev = currentUrls ?? []
+  const changed =
+    resolved.length !== prev.length || resolved.some((item, idx) => item !== prev[idx])
+  return {
+    ...(resolved.length > 0 ? { nextFallbackProxyUrls: resolved } : {}),
+    changed,
+  }
+}
+
 function readProxyFromEnvMap(
   parsedTarget: URL,
   proxyEnv: Readonly<Record<string, string | undefined>> | undefined,
@@ -301,4 +354,56 @@ export async function resolveBrokerReleaseProxyRoute(
   }
 
   return { source: 'direct' }
+}
+
+/**
+ * 构建有序、去重的代理候选路由链：
+ * `[主 proxyUrl, ...fallbackProxyUrls, 本机 env/system/shell 代理, direct]`。
+ * 忽略已标记失败的代理地址。
+ */
+export async function buildCandidateProxyRoutes(
+  targetUrl: string,
+  explicitProxyUrl: string | undefined,
+  fallbackProxyUrls: readonly string[] | undefined,
+  options?: {
+    proxyEnv?: Readonly<Record<string, string | undefined>>
+    useSystemProxy?: boolean
+    excludeProxyUrls?: ReadonlySet<string>
+  },
+): Promise<ResolvedProxyRoute[]> {
+  const routes: ResolvedProxyRoute[] = []
+  const seenProxyUrls = new Set<string>()
+  const excluded = options?.excludeProxyUrls
+
+  const pushExplicit = (raw: string | undefined): void => {
+    if (raw === undefined) return
+    const trimmed = raw.trim()
+    if (trimmed === '' || seenProxyUrls.has(trimmed) || excluded?.has(trimmed)) return
+    const parsedProxy = new URL(trimmed)
+    if (!isSupportedProxyProtocol(parsedProxy.protocol)) {
+      throw new Error(`unsupported proxy protocol: ${parsedProxy.protocol}`)
+    }
+    seenProxyUrls.add(trimmed)
+    routes.push({ source: 'source_config', proxyUrl: trimmed })
+  }
+
+  pushExplicit(explicitProxyUrl)
+  for (const candidate of fallbackProxyUrls ?? []) {
+    pushExplicit(candidate)
+  }
+
+  const autoRoute = await resolveBrokerReleaseProxyRoute(targetUrl, undefined, {
+    ...(options?.proxyEnv !== undefined ? { proxyEnv: options.proxyEnv } : {}),
+    ...(options?.useSystemProxy !== undefined ? { useSystemProxy: options.useSystemProxy } : {}),
+  })
+  if (autoRoute.proxyUrl !== undefined) {
+    if (!seenProxyUrls.has(autoRoute.proxyUrl) && !excluded?.has(autoRoute.proxyUrl)) {
+      seenProxyUrls.add(autoRoute.proxyUrl)
+      routes.push(autoRoute)
+    }
+    routes.push({ source: 'direct' })
+  } else {
+    routes.push(autoRoute)
+  }
+  return routes
 }
