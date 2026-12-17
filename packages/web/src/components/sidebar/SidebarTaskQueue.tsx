@@ -361,9 +361,18 @@ export function SidebarTaskQueue({
                   </span>
                 )
               ) : chat.worktree !== undefined ? (
-                <code className="tq-branch">{chat.worktree.branch}</code>
+                <>
+                  <span className="tq-pill session">Worktree</span>
+                  <code className="tq-branch">{chat.worktree.branch}</code>
+                </>
+              ) : chat.workspace?.mode === 'copy' ? (
+                <span className="tq-pill session" data-testid={`sidebar-ws-badge-${chat.chatId}`}>
+                  副本隔离
+                </span>
               ) : (
-                <span className="tq-pill session">主目录</span>
+                <span className="tq-pill session" data-testid={`sidebar-ws-badge-${chat.chatId}`}>
+                  主目录
+                </span>
               )}
               {item.bucket === 'attention' && item.attentionKind === 'waiting' ? (
                 <span className="tq-pill wait">待处理</span>
@@ -385,7 +394,11 @@ export function SidebarTaskQueue({
                   {chat.taskIntent === 'plan' ? '方案待拍板' : '调研待确认'}
                 </span>
               ) : item.merged ? (
-                <span className="prj-task-pill merged">{TASK_CI_UI.sidebarRecyclable}</span>
+                <span className="prj-task-pill merged">
+                  {chat.workspace?.mode === 'copy' && chat.workspace.appliedCopyAt !== undefined
+                    ? '已回写 · 可回收'
+                    : TASK_CI_UI.sidebarRecyclable}
+                </span>
               ) : (
                 <>
                   {pr !== undefined ? <span className="prj-task-pill">#{pr.number}</span> : null}

@@ -41,6 +41,7 @@ export interface PendingConfirmationsStripProps {
     strategy?: TaskLocalMergeStrategy,
     targetDeviceId?: string,
   ) => Promise<void>
+  onApplyCopyAndArchive?: (chatId: string, targetDeviceId?: string) => Promise<void>
   onEnterTask?: (chatId: string, projectPath: string, targetDeviceId?: string) => void
 }
 
@@ -52,6 +53,7 @@ export interface PendingConfirmationsStripProps {
 export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps): ReactNode {
   const [expanded, setExpanded] = useState(false)
   const [mergingChatId, setMergingChatId] = useState<string | null>(null)
+  const [applyingChatId, setApplyingChatId] = useState<string | null>(null)
 
   const localMergeableByChat = useMemo(() => {
     const map = new Map<string, HostAgentTaskDigest>()
@@ -63,6 +65,22 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
         t.vcsKind === 'git-local' &&
         t.mergedLocally !== true &&
         (t.workspaceMode === undefined || t.workspaceMode === 'worktree')
+      ) {
+        map.set(t.chatId, t)
+      }
+    }
+    return map
+  }, [props.tasks])
+
+  const copyApplyableByChat = useMemo(() => {
+    const map = new Map<string, HostAgentTaskDigest>()
+    for (const t of props.tasks ?? []) {
+      const intent = t.taskIntent ?? 'execute'
+      if (intent !== 'execute') continue
+      if (
+        t.workspaceMode === 'copy' &&
+        (t.appliedCopyAt === undefined || t.hasUnappliedCopyChanges === true) &&
+        t.hasUnappliedCopyChanges !== false
       ) {
         map.set(t.chatId, t)
       }
@@ -175,7 +193,12 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
           {items.map(item => {
             const projName = basename(item.taskRef.projectPath)
             const mergeableTask = localMergeableByChat.get(item.taskRef.chatId)
+            const copyApplyTask = copyApplyableByChat.get(item.taskRef.chatId)
             const isMerging = mergingChatId === item.taskRef.chatId
+            const isApplying = applyingChatId === item.taskRef.chatId
+            const hasPrimaryQuickAction =
+              (mergeableTask !== undefined && props.onMergeLocalAndArchive !== undefined) ||
+              (copyApplyTask !== undefined && props.onApplyCopyAndArchive !== undefined)
             return (
               <div
                 key={item.id}
@@ -218,10 +241,26 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                       {isMerging ? '合并中…' : '合并并归档'}
                     </button>
                   ) : null}
+                  {copyApplyTask !== undefined && props.onApplyCopyAndArchive !== undefined ? (
+                    <button
+                      type="button"
+                      className={`${styles.btn} ${styles.btnPrimary}`}
+                      data-testid={`host-pending-apply-copy-${item.taskRef.chatId}`}
+                      disabled={props.disabled === true || applyingChatId !== null || mergingChatId !== null}
+                      onClick={() => {
+                        setApplyingChatId(item.taskRef.chatId)
+                        void props
+                          .onApplyCopyAndArchive!(item.taskRef.chatId, item.taskRef.deviceId)
+                          .finally(() => setApplyingChatId(prev => (prev === item.taskRef.chatId ? null : prev)))
+                      }}
+                    >
+                      {isApplying ? '回写中…' : '回写并归档'}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className={
-                      mergeableTask !== undefined && props.onMergeLocalAndArchive !== undefined
+                      hasPrimaryQuickAction
                         ? styles.btn
                         : `${styles.btn} ${styles.btnPrimary}`
                     }

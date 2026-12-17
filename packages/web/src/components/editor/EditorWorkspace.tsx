@@ -53,6 +53,7 @@ export interface EditorWorkspaceHandle {
   openFile: (path: string, options?: OpenFileOptions) => void
   /** 打开某文件的 Diff 子标签（对话 Diff 卡「在编辑器打开」）。 */
   openDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void
+  openNonGitDiff: (path: string, opts?: { patch?: string; status?: string; baseRootPath?: string }) => void
   /** 在右侧展示区打开只读子会话查看视图（不复用左侧主对话列）。 */
   openChildSession: (options: OpenChildSessionOptions) => void
   /** 展开并切到右侧第 4 个「Task 状态」面板。 */
@@ -140,6 +141,9 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
         },
         openDiff: (path, diffRef, baseRef) => {
           void files.openDiff(path, diffRef, baseRef)
+        },
+        openNonGitDiff: (path, opts) => {
+          void files.openNonGitDiff(path, opts)
         },
         openChildSession: options => {
           files.openChildSession(options)
@@ -452,6 +456,8 @@ export const EditorWorkspace = forwardRef<EditorWorkspaceHandle, EditorWorkspace
                       onToast={onToast}
                       activeDiff={activeScmDiff}
                       onOpenDiff={(path, ref, baseRef) => void files.openDiff(path, ref, baseRef)}
+                      onOpenNonGitDiff={(path, opts) => void files.openNonGitDiff(path, opts)}
+                      {...(props.activeChat?.projectPath !== undefined ? { baseRootPath: props.activeChat.projectPath } : {})}
                       onChangeCount={files.setGitCount}
                       onStatus={files.onGitStatus}
                     />

@@ -3,10 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UiConnection } from '../../conn/UiConnection'
+import { extractFileUnifiedPatch, reconstructBaseFromUnifiedPatch } from '../../lib/unifiedDiff'
 import { makeDevice as makeFixtureDevice } from '../../test/fixtures'
 import { ScmView } from '../editor/ScmView'
+import { ProjectScmDrawer } from '../project/ProjectScmDrawer'
 import { TaskContextBar } from './TaskContextBar'
 import { TaskDraftView } from './TaskDraftView'
+import { TaskNonGitChangesPopover } from './TaskNonGitChangesPopover'
+import { TaskPlanDualTrackControls } from './TaskPlanDualTrackControls'
+import { isRiskySubtask, subtaskArchiveBadge } from './useTaskArchiveFlow'
+import { WorktreeSetupCard } from './WorktreeSetupCard'
 
 const makeDevice = () => makeFixtureDevice({ deviceId: 'd-1', hostname: 'devbox' })
 
@@ -255,5 +261,179 @@ describe('tasks.v2 Web UI adaptation (git-local / git-empty / non-git)', () => {
 
     await waitFor(() => expect(screen.getByTestId('scm-nongit-view')).toBeInTheDocument())
     expect(screen.getByTestId('scm-git-init-open')).toBeInTheDocument()
+  })
+
+  it.each([
+    { mode: 'worktree' as const, title: '正在准备隔离 Worktree', checkout: '创建 Worktree 与分支' },
+    { mode: 'copy' as const, title: '正在准备隔离副本', checkout: '创建受控隔离副本' },
+    { mode: 'inplace' as const, title: '正在准备主目录工作区', checkout: '获取主目录写租约' },
+  ])('WorktreeSetupCard adapts title and stage labels for workspaceMode=$mode', ({ mode, title, checkout }) => {
+    render(
+      <WorktreeSetupCard
+        progress={null}
+        workspaceMode={mode}
+        branchHint="task/demo"
+        cancelling={false}
+        onCancel={vi.fn()}
+        onRetry={vi.fn()}
+        onFallbackSession={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('worktree-setup-card')).toHaveTextContent(title)
+    expect(screen.getByTestId('worktree-setup-card')).toHaveTextContent(checkout)
+    if (mode === 'worktree') expect(screen.getByText('task/demo')).toBeInTheDocument()
+    else expect(screen.queryByText('task/demo')).toBeNull()
+  })
+
+  it('TaskPlanDualTrackControls supports non-Git copy and inplace-write options with copyEligible precheck', async () => {
+    const promoteTaskWorkspace = vi.fn(async () => ({
+      promoted: true as const,
+      effectiveDeliveryMode: 'none' as const,
+      carriedUncommitted: false,
+    }))
+    const projectInspect = vi.fn(async () => ({
+      projectPath: '/tmp/plain',
+      exists: true,
+      vcsKind: 'non-git' as const,
+      gitInstalled: true,
+      isGitRepo: false,
+      hasCommits: false,
+      hasRemotes: false,
+      remotes: [],
+      scmBound: false,
+      supportedTaskModes: ['inplace' as const],
+      defaultTaskMode: 'inplace' as const,
+      copyEligible: false,
+      activeInplaceTasks: [],
+    }))
+    const conn = { promoteTaskWorkspace, projectInspect } as unknown as UiConnection
+    const nonGitPlan: ChatSummary = {
+      chatId: 't-plan-ng',
+      engine: 'claude',
+      cwd: '/tmp/plain',
+      mode: 'plan',
+      turnState: 'idle',
+      pendingApprovals: 0,
+      kind: 'task',
+      taskIntent: 'plan',
+      projectPath: '/tmp/plain',
+      workspace: { mode: 'inplace', rootPath: '/tmp/plain', vcsKind: 'non-git' },
+      createdAt: '2026-12-16T00:00:00Z',
+      updatedAt: '2026-12-16T00:00:00Z',
+      lastSeq: 1,
+    }
+
+    render(
+      <TaskPlanDualTrackControls
+        connection={conn}
+        connectionOpen
+        deviceOnline
+        deviceId="d-1"
+        chat={nonGitPlan}
+        effectiveIntent="plan"
+        cleaned={false}
+        switchingIntent={false}
+        onFallbackPromoteInplace={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(projectInspect).toHaveBeenCalledWith('d-1', '/tmp/plain'))
+    fireEvent.click(screen.getByTestId('plan-promote-options-btn'))
+    expect(screen.getByTestId('promote-nongit-mode-group')).toBeInTheDocument()
+    expect(screen.getByTestId('promote-opt-mode-copy')).toBeDisabled()
+    expect(screen.getByTestId('promote-opt-mode-inplace-write')).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(screen.getByTestId('promote-opt-submit-btn'))
+    await waitFor(() =>
+      expect(promoteTaskWorkspace).toHaveBeenCalledWith('d-1', expect.objectContaining({
+        chatId: 't-plan-ng',
+        targetMode: 'inplace-write',
+      })),
+    )
+  })
+
+  it('ProjectScmDrawer renders symlinkIgnoredDeps & autoApplyCopy for non-Git and omits Git deliveryDefaults on save', async () => {
+    const projectPut = vi.fn(async (_deviceId: string, _projectPath: string, _config: Record<string, unknown>) => ({ ok: true }))
+    const conn = {
+      scm: {
+        projectGet: vi.fn(async () => ({
+          detected: { remotes: [] },
+          isGitRepo: false,
+          vcsKind: 'non-git' as const,
+          config: { remoteName: 'origin', ciMonitorEnabled: false, defaultTaskMode: 'copy' as const, symlinkIgnoredDeps: false, autoApplyCopy: false },
+        })),
+        accountList: vi.fn(async () => ({ accounts: [] })),
+        projectPut,
+      },
+    } as unknown as UiConnection
+
+    render(
+      <ProjectScmDrawer
+        deviceId="d-1"
+        projectPath="/tmp/plain"
+        projectName="plain"
+        online
+        canWrite
+        uiConnection={conn}
+        onClose={vi.fn()}
+        onOpenScmSettings={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('nongit-symlink-ignored-deps')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('nongit-symlink-ignored-deps'))
+    fireEvent.click(screen.getByTestId('nongit-auto-apply-copy'))
+    fireEvent.click(screen.getByRole('button', { name: '保存项目配置' }))
+
+    await waitFor(() => expect(projectPut).toHaveBeenCalled())
+    const savedCfg = projectPut.mock.calls[0]?.[2]
+    expect(savedCfg?.symlinkIgnoredDeps).toBe(true)
+    expect(savedCfg?.autoApplyCopy).toBe(true)
+    expect(savedCfg?.deliveryDefaults).toBeUndefined()
+  })
+
+  it('TaskNonGitChangesPopover supports refresh and opening side-by-side diff; non-Git subtask archive badge avoids false unmerged', async () => {
+    const patch = '--- a/notes.txt\n+++ b/notes.txt\n@@ -1,2 +1,2 @@\n hello\n-old\n+new'
+    const taskNonGitDiff = vi.fn(async () => ({
+      mode: 'copy' as const,
+      files: [{ path: 'notes.txt', status: 'modified' as const, added: 1, removed: 1, hasBackup: true, source: 'copy' as const }],
+      patch,
+      totalAdded: 1,
+      totalRemoved: 1,
+      hasBackup: true,
+    }))
+    const onOpenFileDiff = vi.fn()
+    render(
+      <TaskNonGitChangesPopover
+        connection={{ taskNonGitDiff } as unknown as UiConnection}
+        deviceId="d-1"
+        chatId="t-copy-1"
+        workspaceMode="copy"
+        baseRootPath="/tmp/plain"
+        onOpenFileDiff={onOpenFileDiff}
+        onClose={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId('nongit-open-diff-notes.txt')).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId('nongit-changes-refresh-btn'))
+    await waitFor(() => expect(taskNonGitDiff).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByTestId('nongit-open-diff-notes.txt'))
+    expect(onOpenFileDiff).toHaveBeenCalledWith('notes.txt', { patch, status: 'modified', baseRootPath: '/tmp/plain' })
+
+    expect(extractFileUnifiedPatch(patch, 'notes.txt')).toContain('+new')
+    expect(reconstructBaseFromUnifiedPatch('hello\nnew', patch, 'modified')).toBe('hello\nold')
+
+    const nonGitInplaceSubtask = {
+      linkId: 'l1', targetNodeId: 'd-1', targetChatId: 'sub1', targetProjectKey: 'k', targetProjectPath: '/tmp/p',
+      targetProjectName: 'p', hostname: 'h', online: true, relation: 'subtask' as const, goal: 'g', title: 'sub',
+      createdAt: '', updatedAt: '', status: 'finished' as const, merged: false, archived: false, pendingApprovals: 0,
+      liveSummary: {
+        chatId: 'sub1', engine: 'claude' as const, cwd: '/tmp/p', mode: 'default', turnState: 'idle' as const,
+        pendingApprovals: 0, createdAt: '', updatedAt: '', lastSeq: 1,
+        workspace: { mode: 'inplace' as const, rootPath: '/tmp/p', vcsKind: 'non-git' as const },
+      },
+    }
+    expect(isRiskySubtask(nonGitInplaceSubtask)).toBe(false)
+    expect(subtaskArchiveBadge(nonGitInplaceSubtask)).toEqual({ label: '已完成', tone: 'ok' })
   })
 })

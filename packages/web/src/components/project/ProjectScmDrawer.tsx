@@ -68,6 +68,8 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
     'git-remote',
   )
   const [defaultTaskMode, setDefaultTaskMode] = useState<'inplace' | 'copy'>('inplace')
+  const [symlinkIgnoredDeps, setSymlinkIgnoredDeps] = useState(false)
+  const [autoApplyCopy, setAutoApplyCopy] = useState(false)
   const [gitInitBusy, setGitInitBusy] = useState(false)
   const [reloadRev, setReloadRev] = useState(0)
 
@@ -105,6 +107,8 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
         setWorktreeIncludeText((projRes.config.worktreeInclude ?? []).join('\n'))
         setSetupCommand(projRes.config.setupCommand ?? '')
         setDefaultTaskMode(projRes.config.defaultTaskMode === 'copy' ? 'copy' : 'inplace')
+        setSymlinkIgnoredDeps(projRes.config.symlinkIgnoredDeps === true)
+        setAutoApplyCopy(projRes.config.autoApplyCopy === true)
         setCiMonitorEnabled(projRes.config.ciMonitorEnabled)
         setEventAutonomy(projRes.config.eventAutonomy === 'off' ? 'off' : 'l0')
         const dd = projRes.config.deliveryDefaults
@@ -161,33 +165,36 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
     ]
     const trimmedBranch = defaultBranch.trim()
     const trimmedSetup = setupCommand.trim()
-    const config: ProjectScmConfig = {
-      remoteName: remoteName.trim() || 'origin',
-      ...(accountId !== '' ? { accountId } : {}),
-      ...(preferHttpsWithToken ? { preferHttpsWithToken: true } : {}),
-      ...(trimmedBranch !== '' ? { defaultBranch: trimmedBranch } : {}),
-      ...(patterns.length > 0 ? { worktreeInclude: patterns } : {}),
-      ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
-      ...(!isGitRepo ? { defaultTaskMode } : {}),
-      ciMonitorEnabled: isGitRepo && detected.remotes.length > 0 ? ciMonitorEnabled : true,
-      ...(eventAutonomy === 'off' ? { eventAutonomy: 'off' as const } : {}),
-      deliveryDefaults: {
-        ...(deliveryMode !== 'inherit' ? { mode: deliveryMode } : {}),
-        ...(effectiveDelivery.mode === 'autopilot'
-          ? {
-              autoMerge,
-              autoFixCi,
-              autoFixConflict,
-            }
-          : {}),
-        ...(highRiskPaths.length > 0 ? { highRiskPaths } : {}),
-        defaultMergeMethod,
-        allowBrokerFallbackMerge,
-        conflictStrategy,
-        maxCiFixRounds: Math.max(0, Math.min(10, Math.trunc(maxCiFixRounds))),
-        maxConflictRounds: Math.max(0, Math.min(10, Math.trunc(maxConflictRounds))),
-      },
-    }
+    const config: ProjectScmConfig = !isGitRepo
+      ? {
+          remoteName: 'origin',
+          ciMonitorEnabled: false,
+          defaultTaskMode,
+          ...(symlinkIgnoredDeps ? { symlinkIgnoredDeps: true } : {}),
+          ...(autoApplyCopy ? { autoApplyCopy: true } : {}),
+          ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
+          ...(eventAutonomy === 'off' ? { eventAutonomy: 'off' as const } : {}),
+        }
+      : {
+          remoteName: remoteName.trim() || 'origin',
+          ...(accountId !== '' ? { accountId } : {}),
+          ...(preferHttpsWithToken ? { preferHttpsWithToken: true } : {}),
+          ...(trimmedBranch !== '' ? { defaultBranch: trimmedBranch } : {}),
+          ...(patterns.length > 0 ? { worktreeInclude: patterns } : {}),
+          ...(trimmedSetup !== '' ? { setupCommand: trimmedSetup } : {}),
+          ciMonitorEnabled: detected.remotes.length > 0 ? ciMonitorEnabled : true,
+          ...(eventAutonomy === 'off' ? { eventAutonomy: 'off' as const } : {}),
+          deliveryDefaults: {
+            ...(deliveryMode !== 'inherit' ? { mode: deliveryMode } : {}),
+            ...(effectiveDelivery.mode === 'autopilot' ? { autoMerge, autoFixCi, autoFixConflict } : {}),
+            ...(highRiskPaths.length > 0 ? { highRiskPaths } : {}),
+            defaultMergeMethod,
+            allowBrokerFallbackMerge,
+            conflictStrategy,
+            maxCiFixRounds: Math.max(0, Math.min(10, Math.trunc(maxCiFixRounds))),
+            maxConflictRounds: Math.max(0, Math.min(10, Math.trunc(maxConflictRounds))),
+          },
+        }
     setSaving(true)
     setError(null)
     try {
@@ -284,17 +291,23 @@ export function ProjectScmDrawer(props: ProjectScmDrawerProps): ReactNode {
               </div>
 
               {!isGitRepo ? (
-                <label className="scm-field">
-                  <span>非 Git 默认 Task 隔离模式</span>
-                  <select
-                    className="input"
-                    value={defaultTaskMode}
-                    onChange={e => setDefaultTaskMode(e.target.value === 'copy' ? 'copy' : 'inplace')}
-                  >
-                    <option value="inplace">原地主目录执行（默认，带独占写锁与快照回滚）</option>
-                    <option value="copy">受控副本隔离（小中型目录 ≤ 2000 文件 / 200 MiB）</option>
-                  </select>
-                </label>
+                <>
+                  <label className="scm-field">
+                    <span>非 Git 默认 Task 隔离模式</span>
+                    <select className="input" value={defaultTaskMode} onChange={e => setDefaultTaskMode(e.target.value === 'copy' ? 'copy' : 'inplace')}>
+                      <option value="inplace">原地主目录执行（默认，带独占写锁与快照回滚）</option>
+                      <option value="copy">受控副本隔离（小中型目录 ≤ 2000 文件 / 200 MiB）</option>
+                    </select>
+                  </label>
+                  <label className="scm-check">
+                    <input type="checkbox" checked={symlinkIgnoredDeps} data-testid="nongit-symlink-ignored-deps" onChange={e => setSymlinkIgnoredDeps(e.target.checked)} />
+                    <span className="small">副本软链忽略依赖（为 node_modules / .venv 等顶层忽略目录建只读软链，加速副本准备）</span>
+                  </label>
+                  <label className="scm-check">
+                    <input type="checkbox" checked={autoApplyCopy} data-testid="nongit-auto-apply-copy" onChange={e => setAutoApplyCopy(e.target.checked)} />
+                    <span className="small">无冲突自动回写主目录（副本任务完成后若主目录无外部修改冲突，自动回写）</span>
+                  </label>
+                </>
               ) : null}
 
               {isGitRepo && detected.remotes.length > 0 ? (

@@ -21,10 +21,10 @@ import styles from './HostWorkspace.module.css'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
   compareTaskUrgency, countHostTasks, groupMissionTasks, hasActivePrCiFailure, hasOpenPr,
-  isAwaitingReviewTask, isTaskCompletedForArchive, isTaskDeliveryActive, isTaskMerged,
+  isAwaitingReviewTask, isTaskCompletedForArchive, isTaskCopyApplied, isTaskDeliveryActive, isTaskMerged,
   isTaskPrClosedUnmerged, isTaskRecycleStalled, matchesTaskFilter, partitionHostTasks,
   primaryBadgeLabel, secondaryCiBadgeOf, secondaryConfirmationBadgeOf, taskBackgroundCount,
-  taskBackgroundDetail, taskPrimaryStatus, type HostTaskFilter, type HostTaskGroupKey,
+  taskBackgroundDetail, taskPrimaryStatus, workspaceModeBadgeLabel, type HostTaskFilter, type HostTaskGroupKey,
   type HostTaskPrimaryStatus, type SecondaryCiTone,
 } from './taskDigestStatus'
 
@@ -436,19 +436,14 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                         </span>
                       ) : null}
                       <span>{KIND_LABEL[task.engine] ?? task.engine}</span>
-                      {task.branch ? (
-                        <span className={styles.branchTag} title={task.branch}>
-                          {task.branch}
-                        </span>
+                      {workspaceModeBadgeLabel(task.workspaceMode) !== null ? (
+                        <span data-testid={`host-control-task-ws-${task.chatId}`} className={styles.pill}>{workspaceModeBadgeLabel(task.workspaceMode)}</span>
                       ) : null}
-                      {status === 'running' && bgCount > 0 ? (
-                        <span
-                          className={`${styles.pill} ${styles.pillSubRun}`}
-                          title={bgDetail}
-                        >
-                          子任务 ({bgCount})
-                        </span>
+                      {isTaskCopyApplied(task) && status !== 'merged' ? (
+                        <span data-testid={`host-control-task-copy-applied-${task.chatId}`} className={`${styles.pill} ${styles.pillOk}`}>已回写</span>
                       ) : null}
+                      {task.branch ? <span className={styles.branchTag} title={task.branch}>{task.branch}</span> : null}
+                      {status === 'running' && bgCount > 0 ? <span className={`${styles.pill} ${styles.pillSubRun}`} title={bgDetail}>子任务 ({bgCount})</span> : null}
                       {task.prNumber !== undefined ? (
                         <span>
                           #{task.prNumber}

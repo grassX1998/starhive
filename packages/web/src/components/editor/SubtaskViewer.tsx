@@ -7,7 +7,7 @@ import type { GitDiffBranchResult } from '../../conn/types'
 import type { UiConnection } from '../../conn/UiConnection'
 import { Icon } from '../../icons'
 import { ScrollPane } from '../../layout'
-import { parseUnifiedDiff } from '../../lib/unifiedDiff'
+import { extractFileUnifiedPatch, parseUnifiedDiff } from '../../lib/unifiedDiff'
 import { Button, EmptyState, Notice, Spinner } from '../../ui'
 import { createSessionBlobLoader } from '../chat/chatBlobCache'
 import { StandardChatTimeline, UnifiedChatSurface } from '../chatSurface'
@@ -170,6 +170,7 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
   const [diffError, setDiffError] = useState<string | null>(null)
   const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([])
   const [fallbackPatch, setFallbackPatch] = useState<string | null>(null)
+  const [unifiedPatchCache, setUnifiedPatchCache] = useState<string>('')
   const [selectedFile, setSelectedFile] = useState<SelectedDiffState | null>(null)
   const mountedRef = useRef(true)
   const overviewReqGenRef = useRef(0)
@@ -185,9 +186,15 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
   }, [])
 
   const loadFileDiff = useCallback(
-    async (file: DiffFileEntry): Promise<void> => {
+    async (file: DiffFileEntry, cachedPatch?: string): Promise<void> => {
       const reqGen = ++fileReqGenRef.current
-      if (connection === null || !connectionOpen || !online || worktreePath === undefined) return
+      const patchSource = cachedPatch ?? unifiedPatchCache
+      if (worktreePath === undefined) {
+        const extracted = extractFileUnifiedPatch(patchSource, file.path)
+        setSelectedFile({ path: file.path, loading: false, patch: extracted, error: null })
+        return
+      }
+      if (connection === null || !connectionOpen || !online) return
       setSelectedFile({ path: file.path, loading: true, patch: null, error: null })
       try {
         const ref = file.source === 'branch' && baseBranch !== undefined ? 'MERGE_BASE' : 'HEAD'
@@ -223,7 +230,7 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
         })
       }
     },
-    [baseBranch, connection, connectionOpen, doc.targetNodeId, online, worktreePath],
+    [baseBranch, connection, connectionOpen, doc.targetNodeId, online, unifiedPatchCache, worktreePath],
   )
 
   const loadDiffOverview = useCallback(async (): Promise<void> => {
@@ -237,7 +244,36 @@ export function SubtaskViewer(props: SubtaskViewerProps): ReactNode {
     setDiffLoading(true)
     setDiffError(null)
     setFallbackPatch(null)
+    setUnifiedPatchCache('')
     try {
+      if (typeof connection.taskDiff === 'function') {
+        const taskDiffRes = await connection
+          .taskDiff(doc.targetNodeId, doc.targetChatId)
+          .catch(() => null)
+        if (!mountedRef.current || overviewReqGenRef.current !== reqGen) return
+        if (taskDiffRes !== null && (taskDiffRes.files.length > 0 || worktreePath === undefined)) {
+          const list: DiffFileEntry[] = taskDiffRes.files
+            .map(file => ({
+              path: file.path,
+              status: file.status,
+              additions: file.added,
+              deletions: file.removed,
+              source: (file.source === 'git' ? 'branch' : 'workspace') as 'branch' | 'workspace',
+            }))
+            .sort((left, right) => left.path.localeCompare(right.path))
+          setUnifiedPatchCache(taskDiffRes.patch)
+          setDiffFiles(list)
+          if (list.length > 0) {
+            setDiffLoading(false)
+            void loadFileDiff(list[0]!, taskDiffRes.patch)
+            return
+          }
+          if (taskDiffRes.patch.trim().length > 0) setFallbackPatch(taskDiffRes.patch)
+          setSelectedFile(null)
+          setDiffLoading(false)
+          return
+        }
+      }
       const mergedByPath = new Map<string, DiffFileEntry>()
       if (
         worktreePath !== undefined &&

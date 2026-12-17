@@ -6,7 +6,7 @@ import type { AgentRuntimeSnapshot } from '../../state/chat/types'
 import type { ChatToolItem } from '../../state/chatStore'
 import { AgentInspectorPanel } from '../editor/AgentInspectorPanel'
 import styles from './HostTaskPreview.module.css'
-import { isTaskMerged, secondaryCiBadgeOf } from './taskDigestStatus'
+import { isTaskCopyApplied, isTaskMerged, secondaryCiBadgeOf } from './taskDigestStatus'
 import type { TaskPreviewDiffSummary } from './useTaskPreviewSession'
 
 export interface HostTaskStatusSidebarProps {
@@ -89,6 +89,7 @@ export function HostTaskStatusSidebar({
   const pr = remote?.pr
   const ci = remote?.ci
   const delivery = remote?.delivery
+  const copyApplied = isTaskCopyApplied(task) && task.prState !== 'merged' && task.mergedLocally !== true
   const merged = isTaskMerged(task) || remote?.mergedIntoBase === true || pr?.state === 'merged'
   const branchText =
     wt !== undefined
@@ -110,7 +111,10 @@ export function HostTaskStatusSidebar({
   const sortedChecks = ci !== undefined && ci.checks.length > 0 ? sortCiChecks(ci.checks) : []
   const shownChecks = sortedChecks.slice(0, 6)
   const visibleFiles = showAllFiles ? diffSummary.files : diffSummary.files.slice(0, 6)
-  const diffBaseDir = wt?.path ?? task.projectPath
+  const diffBaseDir =
+    wt?.path ??
+    (summary.workspace?.mode === 'copy' ? summary.workspace.rootPath : undefined) ??
+    task.projectPath
 
   return (
     <div className={styles.statusRailScroll} data-testid="host-task-status-sidebar">
@@ -160,7 +164,7 @@ export function HostTaskStatusSidebar({
           <div className="ai-card-h">
             <span>交付与托管状态</span>
             {merged ? (
-              <span className="ai-state done">已合并</span>
+              <span className="ai-state done">{copyApplied ? '已回写' : '已合并'}</span>
             ) : deliveryLabel !== undefined ? (
               <span className={`ai-state ${deliveryPhaseKey === 'paused' ? 'waiting' : 'automerge'}`}>
                 {deliveryLabel}
@@ -272,7 +276,11 @@ export function HostTaskStatusSidebar({
 
           {merged ? (
             <div className="ai-banner done">
-              <span className="lbl">已合并入基准分支，可在顶部快捷归档回收</span>
+              <span className="lbl">
+                {copyApplied
+                  ? '已回写主目录，可在顶部快捷归档回收'
+                  : '已合并入基准分支，可在顶部快捷归档回收'}
+              </span>
             </div>
           ) : null}
         </div>

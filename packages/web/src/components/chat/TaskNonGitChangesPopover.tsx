@@ -9,6 +9,11 @@ export interface TaskNonGitChangesPopoverProps {
   deviceId: string
   chatId: string
   workspaceMode: 'inplace' | 'copy'
+  baseRootPath?: string
+  onOpenFileDiff?: (
+    path: string,
+    opts?: { patch?: string; status?: string; baseRootPath?: string },
+  ) => void
   onClose: () => void
   onChanged?: () => void
   onNotice?: (message: string) => void
@@ -19,6 +24,8 @@ export function TaskNonGitChangesPopover({
   deviceId,
   chatId,
   workspaceMode,
+  baseRootPath,
+  onOpenFileDiff,
   onClose,
   onChanged,
   onNotice,
@@ -115,9 +122,20 @@ export function TaskNonGitChangesPopover({
           {workspaceMode === 'copy' ? '副本隔离变更' : '任务变更摘要'}
           {diff !== null ? `（${diff.files.length} 文件，+${diff.totalAdded} / -${diff.totalRemoved}）` : ''}
         </strong>
-        <button type="button" className="ib" aria-label="关闭" onClick={onClose}>
-          <Icon name="x" />
-        </button>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            type="button"
+            className="btn sm"
+            disabled={loading || busy}
+            data-testid="nongit-changes-refresh-btn"
+            onClick={() => void load()}
+          >
+            {loading ? '刷新中…' : '刷新'}
+          </button>
+          <button type="button" className="ib" aria-label="关闭" onClick={onClose}>
+            <Icon name="x" />
+          </button>
+        </span>
       </div>
 
       <div className="task-delivery-body">
@@ -157,9 +175,29 @@ export function TaskNonGitChangesPopover({
                   background: 'var(--bg-subtle, rgba(127,127,127,0.06))',
                 }}
               >
-                <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  [{file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}] {file.path}
-                </span>
+                {onOpenFileDiff !== undefined ? (
+                  <button
+                    type="button"
+                    className="linkbtn mono"
+                    data-testid={`nongit-open-diff-${file.path}`}
+                    title="在右侧编辑器打开并排 Diff"
+                    style={{ overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left', flex: 1 }}
+                    onClick={() => {
+                      onOpenFileDiff(file.path, {
+                        patch: diff.patch,
+                        status: file.status,
+                        ...(baseRootPath !== undefined ? { baseRootPath } : {}),
+                      })
+                      onClose()
+                    }}
+                  >
+                    [{file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}] {file.path}
+                  </button>
+                ) : (
+                  <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    [{file.status === 'added' ? 'A' : file.status === 'deleted' ? 'D' : 'M'}] {file.path}
+                  </span>
+                )}
                 <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                   <span style={{ color: 'var(--ok, #16a34a)' }}>+{file.added}</span>
                   <span style={{ color: 'var(--err, #dc2626)' }}>-{file.removed}</span>
