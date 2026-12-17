@@ -21,6 +21,7 @@ import {
   asTaskNotifyPolicy,
   type HostToolsBackend,
 } from './toolsShared.js'
+import { buildWorkspaceControlTools } from './toolsWorkspace.js'
 import type { HostToolDefinition } from './types.js'
 
 const DELIVERY_OVERRIDE_SCHEMA = {
@@ -474,47 +475,7 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
-    ...(backend.mergeTaskLocal !== undefined
-      ? ([
-          {
-            name: 'merge_task_local',
-            description: '将纯本地 Git Task 分支本地合并回基准分支（默认 ff-only）。',
-            inputSchema: {
-              type: 'object',
-              required: ['chatId'],
-              properties: {
-                chatId: { type: 'string' },
-                strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
-                autoArchive: { type: 'boolean' },
-              },
-              additionalProperties: false,
-            },
-            resultKind: 'safe_mutation',
-            allowInEventTurn: true,
-            execute: async (input, ctx) => {
-              const chatId = asString(input.chatId)
-              if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
-              const strategy =
-                input.strategy === 'ff-only' ||
-                input.strategy === 'merge' ||
-                input.strategy === 'squash'
-                  ? input.strategy
-                  : undefined
-              const res = await backend.mergeTaskLocal!({
-                chatId,
-                scope,
-                origin: ctx.origin,
-                ...(strategy !== undefined ? { strategy } : {}),
-                ...(input.autoArchive === true ? { autoArchive: true } : {}),
-              })
-              return {
-                text: JSON.stringify(res, null, 2),
-                ...(res.merged === false && res.reason === 'policy_denied' ? { isError: true } : {}),
-              }
-            },
-          },
-        ] satisfies HostToolDefinition[])
-      : []),
+    ...buildWorkspaceControlTools(scope, backend),
     {
       name: 'answer_task_decision',
       description: '代提交用户对阻塞任务的回答或审批（once/session/reject）。',

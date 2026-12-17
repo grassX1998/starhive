@@ -113,7 +113,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     '在 Starhive 并行 Task（独立 Worktree 分支）接近收尾时使用；规范收尾确认提问、提交与创建 PR/MR、开启自动合并，以及 CI 失败与代码冲突的自动闭环修复。',
   body: `# starhive-task-delivery — Task 交付与 CI/冲突闭环规范
 
-本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_MODE=pr\`（或未设置 \`STARHIVE_TASK_DELIVERY_MODE\` 时的独立 Worktree Task）时生效**。普通主目录 Session、非 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=none\`）以及纯本地无远端 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=local-merge\`）绝不执行 push 或创建 PR；纯本地 Git 仅需完成本地提交与验证，由用户或控制面通过本地合并交付。
+本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_MODE=pr\`（或未设置 \`STARHIVE_TASK_DELIVERY_MODE\` 时的独立 Worktree Task）时生效**。普通主目录 Session、非 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=none\` / \`apply-copy\` / \`inplace-direct\`）以及纯本地无远端 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=local-merge\`）绝不执行 \`git push\` 或创建 PR；非 Git 任务完成后直接汇报改动与验证摘要（\`copy\` 模式由用户或受控 \`autoApplyCopy\` 回写主目录），纯本地 Git 仅需完成本地提交与验证。
 
 ## 1. 按有效交付模式决定收尾动作（精准触发，避免打扰）
 

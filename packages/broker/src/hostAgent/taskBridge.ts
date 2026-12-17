@@ -11,6 +11,7 @@ import {
 
 import { listChatMetas, loadChatState, patchChatMeta, readChatMeta, withChatMetaLock, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import type { GitManager } from '../git/runner.js'; import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
@@ -39,6 +40,7 @@ import {
   type HostSendToTaskInput,
 } from './taskPromoteBridge.js'
 import { reopenTaskImpl, type HostReopenTaskInput, type HostReopenTaskResult } from './taskReopenBridge.js'
+import { applyTaskCopyImpl, getTaskDiffImpl, rollbackTaskChangesImpl, type HostApplyTaskCopyInput, type HostGetTaskDiffInput, type HostRollbackTaskChangesInput } from './taskWorkspaceBridge.js'
 
 export { normalizeApprovalDecision }
 
@@ -226,6 +228,9 @@ export class HostTaskBridge {
       const autoRecycleAt = this.deps.getAutoRecycleAt?.(meta.chatId)
       const recycleBlockedReason = this.deps.getRecycleBlockedReason?.(meta.chatId)
       const recycleStalled = pr === undefined && isRecycleStalledTaskMeta(meta, this.now().getTime(), isRunningNow)
+      const copyUnapplied = meta.workspace?.mode === 'copy' && meta.workspace.cleanedAt === undefined
+        ? await computeCopyWorkspaceDiff(this.deps.brokerRoot, meta.chatId, meta.workspace.rootPath, { maxFiles: 1 }).then(d => d.files.length > 0).catch(() => undefined)
+        : undefined
       activeTasks.push({
         chatId: meta.chatId,
         title: safeSliceChars(meta.title ?? meta.chatId, 200),
@@ -241,6 +246,8 @@ export class HostTaskBridge {
           : {}),
         ...(effectiveVcsKind !== undefined ? { vcsKind: effectiveVcsKind } : {}),
         ...(meta.workspace?.mergedLocallyAt !== undefined ? { mergedLocally: true } : {}),
+        ...(meta.workspace?.appliedCopyAt !== undefined ? { appliedCopyAt: meta.workspace.appliedCopyAt } : {}),
+        ...(copyUnapplied !== undefined ? { hasUnappliedCopyChanges: copyUnapplied } : {}),
         ...(effectiveAutoMergeLocal ? { autoMergeLocal: true } : {}),
         ...(effectiveAutoMergeLocal && meta.workspace?.autoMergeLocalStrategy !== undefined
           ? { autoMergeLocalStrategy: meta.workspace.autoMergeLocalStrategy }
@@ -553,6 +560,7 @@ export class HostTaskBridge {
       const res = (await chat.dispatch('task.archive', {
         chatId,
         force,
+        origin,
         clientProto: 3,
       })) as TaskArchiveResponse | undefined
       if (res !== undefined && res.archived === false) {
@@ -613,6 +621,10 @@ export class HostTaskBridge {
 
   resumeTaskDelivery(input: HostResumeTaskDeliveryInput): Promise<HostResumeTaskDeliveryResult> { return resumeTaskDeliveryImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), ...(this.deps.getDeliveryAutopilot ? { getDeliveryAutopilot: this.deps.getDeliveryAutopilot } : {}), ...(this.deps.onTriggerTaskMonitorChat ? { onTriggerTaskMonitorChat: this.deps.onTriggerTaskMonitorChat } : {}), invalidateStateBoardCache: () => this.invalidateStateBoardCache(), ...(this.deps.logger ? { logger: this.deps.logger } : {}) }, input) }
   reopenTask(input: HostReopenTaskInput): Promise<HostReopenTaskResult> { return reopenTaskImpl({ brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), getChat: this.deps.getChat, invalidateStateBoardCache: () => this.invalidateStateBoardCache() }, input) }
+  private workspaceBridgeDeps() { return { brokerRoot: this.deps.brokerRoot, deviceWorkspacePath: this.deviceWorkspacePath, listManagedProjects: this.deps.listManagedProjects, ...(this.deps.botOwnership?.botId !== undefined ? { selfBotId: this.deps.botOwnership.botId } : {}), getChat: this.deps.getChat, ...(this.deps.checkArchiveOwnership !== undefined ? { checkArchiveOwnership: this.deps.checkArchiveOwnership } : {}), clearTaskEvents: (id: string) => this.events.clearTask(id), invalidateStateBoardCache: () => this.invalidateStateBoardCache() } }
+  getTaskDiff(input: HostGetTaskDiffInput) { return getTaskDiffImpl(this.workspaceBridgeDeps(), input) }
+  applyTaskCopy(input: HostApplyTaskCopyInput) { return applyTaskCopyImpl(this.workspaceBridgeDeps(), input) }
+  rollbackTaskChanges(input: HostRollbackTaskChangesInput) { return rollbackTaskChangesImpl(this.workspaceBridgeDeps(), input) }
 
   /** 将 ChatManager 实时流事件翻译为单机 HostControlEvent（全量覆盖 task.completed）。 */
   translateChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<HostControlEvent | null> {

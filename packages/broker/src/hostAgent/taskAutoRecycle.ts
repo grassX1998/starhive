@@ -12,6 +12,7 @@ import {
 } from '@starhive/protocol'
 
 import { listChatMetas, loadChatState, readChatMeta, type ChatMeta } from '../chat/log.js'
+import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import { countRunningTasks, type ReconstructedChat } from '../chat/storage/state-reducer.js'
 import type { LoggedChatEvent } from '../chat/storage/paths.js'
 import type { Logger } from '../log.js'
@@ -72,14 +73,12 @@ export function isCronInspectTaskMeta(meta: ChatMeta): boolean {
  * - 其余（`execute` / `on_merged` / 交互型 `explore` 与 `plan` / `orchestrator` / 普通对话）返回 `null`。
  */
 export function resolveTaskAutoRecyclePolicy(meta: ChatMeta): EffectiveAutoRecyclePolicy | null {
-  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator') return null
-  if (meta.recyclePolicy === 'manual') return null
+  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator' || meta.recyclePolicy === 'manual') return null
   if (meta.recyclePolicy === 'on_stage_done') return 'on_stage_done'
   if (meta.recyclePolicy === 'on_idle_grace') return 'on_idle_grace'
   if (meta.cronScout === true && meta.cronActionMode !== 'task') return 'on_idle_grace'
-  if (meta.taskIntent === 'ops') {
-    return 'on_idle_grace'
-  }
+  if (meta.taskIntent === 'ops') return 'on_idle_grace'
+  if (meta.workspace?.mode === 'copy' && meta.workspace.appliedCopyAt !== undefined && (meta.taskIntent ?? 'execute') === 'execute') return 'on_stage_done'
   return null
 }
 
@@ -358,21 +357,10 @@ export class TaskAutoRecycler {
     }
   }
 
-  pendingCount(): number {
-    return this.timers.size
-  }
-
-  hasPending(chatId: string): boolean {
-    return this.timers.has(chatId)
-  }
-
-  getAutoRecycleAt(chatId: string): string | undefined {
-    return this.scheduledAt.get(chatId)
-  }
-
-  getBlockedReason(chatId: string): string | undefined {
-    return this.blockedReasons.get(chatId)
-  }
+  pendingCount(): number { return this.timers.size }
+  hasPending(chatId: string): boolean { return this.timers.has(chatId) }
+  getAutoRecycleAt(chatId: string): string | undefined { return this.scheduledAt.get(chatId) }
+  getBlockedReason(chatId: string): string | undefined { return this.blockedReasons.get(chatId) }
 
   cancel(chatId: string): void {
     this.bumpGeneration(chatId)
@@ -585,6 +573,10 @@ export class TaskAutoRecycler {
         return { archived: false, reason: remote.pr.state === 'closed' && remote.mergedIntoBase !== true ? 'pr_closed_unmerged' : 'has_pr_or_delivery' }
       }
       if (delivery !== null && delivery.phase !== 'off') return { archived: false, reason: 'has_pr_or_delivery' }
+      if (meta.workspace?.mode === 'copy' && meta.workspace.readonly !== true) {
+        const copyDiff = await computeCopyWorkspaceDiff(this.deps.brokerRoot, chatId, meta.workspace.rootPath, { maxFiles: 1 }).catch(() => null)
+        if (copyDiff !== null && copyDiff.files.length > 0) return { archived: false, reason: 'archive_blocked' }
+      }
 
       // 严格复用现有安全归档门禁（force=false，严禁 force=true）：存在脏文件或未合并提交时由底层直接拦截。
       const res = await this.deps.archiveTask(chatId, DEVICE_HOST_SCOPE, false, 'event')

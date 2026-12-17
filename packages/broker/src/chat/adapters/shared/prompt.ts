@@ -95,10 +95,10 @@ export function formatPrompt(
 export function resolveTaskDeliveryBrief(
   runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief'>,
 ): string | undefined {
+  const deliveryMode = runtime.env.STARHIVE_TASK_DELIVERY_MODE
   if (
     runtime.env.STARHIVE_TASK_MODE !== '1' ||
-    runtime.env.STARHIVE_TASK_DELIVERY_MODE === 'none' ||
-    runtime.env.STARHIVE_TASK_DELIVERY_MODE === 'local-merge' ||
+    (deliveryMode !== undefined && deliveryMode !== 'pr') ||
     runtime.env.STARHIVE_TASK_SCM_BOUND === '0'
   ) {
     return undefined
@@ -182,13 +182,32 @@ export function resolveTaskDetachedReadonlyNote(
   return `📌 只读快照工作区：当前目录为基于 \`${refLabel}\` 检出的隔离只读 detached worktree，请勿修改代码；任务归档时将自动清理该临时工作区。`
 }
 
-/** 合并 Task 会话条件注入块（只读快照说明 / 主目录分支偏差告警 + 交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
+/** 仅在非 Git 工作区（copy 隔离副本或 inplace 主目录）模式下返回统一工作区指引。 */
+export function resolveTaskNonGitWorkspaceNote(
+  env: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (env?.STARHIVE_TASK_MODE !== '1' || env.STARHIVE_TASK_VCS !== 'non-git') {
+    return undefined
+  }
+  const wsMode = env.STARHIVE_TASK_WORKSPACE_MODE
+  if (wsMode === 'copy') {
+    return '📌 非 Git 隔离副本工作区（copy 模式）：当前目录为受控隔离副本，修改不会直接覆盖主目录；严禁执行 `git commit` / `git push` 或创建 PR；完成开发与验证后请直接汇报改动文件与验证摘要，交由用户或控制面决定回写主目录。'
+  }
+  if (wsMode === 'inplace') {
+    return '📌 非 Git 项目主目录工作区（inplace 模式）：当前直接在项目主目录中工作（Starhive 已采集启动前基线快照支持回滚）；严禁执行 `git commit` / `git push` 或创建 PR；完成开发与验证后请直接汇报改动文件与验证摘要。'
+  }
+  return undefined
+}
+
+/** 合并 Task 会话条件注入块（只读快照说明 / 非 Git 工作区指引 / 主目录分支偏差告警 + 交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
 export function resolveTaskAppendPrompt(
   runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief' | 'taskProjectMemoryIndex'>,
 ): string | undefined {
   const parts: string[] = []
   const detachedNote = resolveTaskDetachedReadonlyNote(runtime.env)
   if (detachedNote !== undefined) parts.push(detachedNote)
+  const nonGitNote = resolveTaskNonGitWorkspaceNote(runtime.env)
+  if (nonGitNote !== undefined) parts.push(nonGitNote)
   const branchWarning = resolveTaskInplaceBranchWarning(runtime.env)
   if (branchWarning !== undefined) parts.push(branchWarning)
   const delivery = resolveTaskDeliveryBrief(runtime)

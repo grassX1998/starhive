@@ -31,6 +31,8 @@ export interface TaskArchiveInternalInput {
   rollbackChanges?: boolean
   dismissFindingPermanently?: boolean
   dismissFindingReason?: string
+  origin?: 'user' | 'event'
+  archiveReason?: ChatArchiveReason
 }
 
 export interface TaskArchiveDeps {

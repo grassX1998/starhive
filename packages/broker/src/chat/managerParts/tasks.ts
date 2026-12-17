@@ -299,11 +299,16 @@ export function createTaskOpHandlers(
             detail: `已复制 ${Object.keys(created.manifest.files).length} 个文件`,
           })
           pushProgress('running')
+          const allowAutoApplyCopy =
+            effectiveIntent === 'execute' &&
+            !effectiveReadonly &&
+            (input.autoApplyCopy ?? projectDefaults?.autoApplyCopy ?? false) === true
           workspace = {
             mode: 'copy',
             rootPath: created.copyPath,
             vcsKind,
             ...(effectiveReadonly ? { readonly: true } : {}),
+            ...(allowAutoApplyCopy ? { autoApplyCopy: true } : {}),
           }
         } else {
           // inplace 原地主目录执行（带目录写租约冲突防护）
@@ -581,6 +586,7 @@ export function createTaskOpHandlers(
       ...(parsed.data.rollbackChanges !== undefined ? { rollbackChanges: parsed.data.rollbackChanges } : {}),
       ...(parsed.data.dismissFindingPermanently !== undefined ? { dismissFindingPermanently: parsed.data.dismissFindingPermanently } : {}),
       ...(parsed.data.dismissFindingReason !== undefined ? { dismissFindingReason: parsed.data.dismissFindingReason } : {}),
+      ...(parsed.data.origin !== undefined ? { origin: parsed.data.origin } : {}),
     })
   }
 

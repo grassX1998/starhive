@@ -430,7 +430,7 @@ export const chatKindSchema = z.enum(CHAT_KINDS)
 
 export type ChatKind = z.infer<typeof chatKindSchema>
 
-export const CHAT_ARCHIVE_REASONS = ['merged', 'completed', 'abandoned'] as const
+export const CHAT_ARCHIVE_REASONS = ['merged', 'completed', 'abandoned', 'auto_recycled'] as const
 
 export const chatArchiveReasonSchema = z.enum(CHAT_ARCHIVE_REASONS)
 

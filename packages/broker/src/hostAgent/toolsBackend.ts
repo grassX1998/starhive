@@ -282,15 +282,20 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       if (res.archived === true) {
         deps.confirmations.resolve(input.chatId, deps.now().toISOString())
         deps.onTaskArchived?.(input.chatId)
-        deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
-          at: deps.now().toISOString(),
-          kind: 'task',
-          refId: input.chatId,
-          line: `已本地合并并归档任务 ${input.chatId}`,
-        })
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, { at: deps.now().toISOString(), kind: 'task', refId: input.chatId, line: `已本地合并并归档任务 ${input.chatId}` })
       }
       return res
     },
+    getTaskDiff: input => deps.taskBridge.getTaskDiff(input),
+    applyTaskCopy: async input => {
+      const res = await deps.taskBridge.applyTaskCopy(input)
+      if (res.archived === true) {
+        deps.confirmations.resolve(input.chatId, deps.now().toISOString()); deps.onTaskArchived?.(input.chatId)
+        deps.store.appendArchiveDigest(DEVICE_HOST_ID, { at: deps.now().toISOString(), kind: 'task', refId: input.chatId, line: `已回写副本并归档任务 ${input.chatId}` })
+      }
+      return res
+    },
+    rollbackTaskChanges: input => deps.taskBridge.rollbackTaskChanges(input),
     sendToTask: async input => {
       if (input.authorizeMissionStart === true && isRemoteDevice(input.deviceId)) {
         throw new Error('暂不支持跨设备签发 authorizeMissionStart 授权令牌')
