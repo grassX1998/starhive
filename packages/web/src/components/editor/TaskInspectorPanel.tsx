@@ -108,6 +108,8 @@ export function TaskInspectorPanel({
 
   const isWorktreeTask = activeChat.kind === 'task'
   const wt = activeChat.worktree
+  const ws = activeChat.workspace
+  const cleanedAt = wt?.cleanedAt ?? ws?.cleanedAt
   const pr = activeChat.remoteStatus?.pr
   const ci = activeChat.remoteStatus?.ci
   const merged =
@@ -173,6 +175,15 @@ export function TaskInspectorPanel({
             </b>
           </div>
         ) : null}
+        {ws?.mode === 'copy' || ws?.mode === 'inplace' ? (
+          <div className="ai-kv">
+            <span>工作区</span>
+            <b>
+              {ws.mode === 'copy' ? '副本隔离' : '主目录'}
+              {ws.readonly === true ? ' · 只读' : ''}
+            </b>
+          </div>
+        ) : null}
         {pr !== undefined ? (
           <div className="ai-kv">
             <span>PR / MR</span>
@@ -197,7 +208,10 @@ export function TaskInspectorPanel({
             <span className="lbl">已合并入基准分支，可归档回收 Worktree</span>
           </div>
         ) : null}
-        {onRequestArchive !== undefined && wt !== undefined && wt.cleanedAt === undefined ? (
+        {onRequestArchive !== undefined &&
+        activeChat.kind === 'task' &&
+        activeChat.archived !== true &&
+        cleanedAt === undefined ? (
           <div className="ti-acts">
             <button
               type="button"
@@ -306,8 +320,9 @@ export function TaskInspectorPanel({
                       {onRequestArchiveSubtask !== undefined &&
                       item.online &&
                       !item.archived &&
-                      item.liveSummary?.worktree !== undefined &&
-                      item.liveSummary.worktree.cleanedAt === undefined ? (
+                      item.liveSummary?.kind === 'task' &&
+                      item.liveSummary.archived !== true &&
+                      (item.liveSummary.worktree?.cleanedAt ?? item.liveSummary.workspace?.cleanedAt) === undefined ? (
                         <button
                           type="button"
                           className="ai-act"

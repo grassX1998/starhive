@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import type { ProjectActiveInplaceTask } from '@starhive/protocol'
 
 import { KeyedLock } from '../../shared/keyedLock.js'
+import { ChatOpError } from '../errors.js'
 import { readChatMeta } from './meta-store.js'
 import { writeJsonAtomic } from './paths.js'
 
@@ -242,6 +243,66 @@ export async function acquireInplaceLease(
     ]
     await writeJsonAtomic(filePath, { projectPath, holders: next })
     return { acquired: true, holders: activeDetails }
+  })
+}
+
+/**
+ * 将已持有（或缺失）租约的 `inplace` Task 原子升级为独占写租约（`readonly: false`）。
+ * 若存在其他活跃写者且未显式允许共享，抛出 `ChatOpError('CONFLICT', 'INPLACE_LOCKED:...')`。
+ */
+export async function upgradeInplaceLeaseToWrite(
+  root: string,
+  projectPath: string,
+  chatId: string,
+  options: { allowShared?: boolean } = {},
+): Promise<void> {
+  const filePath = leaseFilePath(root, projectPath)
+  const allowShared = options.allowShared === true
+
+  await withLeaseFileLock(filePath, async () => {
+    const existing = await readLeaseFile(filePath)
+    const { alive, activeDetails, changed } = await pruneDeadHolders(root, existing?.holders ?? [])
+
+    const alreadyIdx = alive.findIndex(h => h.chatId === chatId)
+    if (alreadyIdx >= 0 && !alive[alreadyIdx]!.readonly) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath, holders: alive })
+      }
+      return
+    }
+
+    const otherWriters = alive.filter(h => h.chatId !== chatId && !h.readonly)
+    if (!allowShared && otherWriters.length > 0) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath, holders: alive })
+      }
+      const writerDetail = activeDetails.find(d => d.chatId === otherWriters[0]!.chatId)
+      const holderId = writerDetail?.chatId ?? otherWriters[0]!.chatId
+      const holderTitle = writerDetail?.title ?? holderId
+      throw new ChatOpError('CONFLICT', `INPLACE_LOCKED:${holderId}:${holderTitle}`)
+    }
+
+    const next: WorkspaceLeaseHolder[] =
+      alreadyIdx >= 0
+        ? alive.map((h, idx) =>
+            idx === alreadyIdx
+              ? {
+                  ...h,
+                  readonly: false,
+                  ...(allowShared ? { shared: true } : {}),
+                }
+              : h,
+          )
+        : [
+            ...alive,
+            {
+              chatId,
+              readonly: false,
+              ...(allowShared ? { shared: true } : {}),
+              acquiredAt: new Date().toISOString(),
+            },
+          ]
+    await writeJsonAtomic(filePath, { projectPath, holders: next })
   })
 }
 
