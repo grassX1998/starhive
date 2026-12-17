@@ -1,18 +1,21 @@
 import type {
   MissionLedger,
   MissionProgress,
+  TaskApplyCopyResponse,
   TaskDeliveryOverride,
   TaskRecyclePolicy,
   TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { Logger } from '../log.js'
+import type { MissionProjectInspection } from './nonGitHandoff.js'
 
 export type MissionTaskEventKind =
   | 'pr_open'
   | 'pr_merged'
   | 'pr_closed'
   | 'completed'
+  | 'copy_applied'
   | 'delivery_paused'
   | 'draft_downgraded'
   | 'ci_failed'
@@ -34,9 +37,10 @@ export interface CreateMissionStageTaskInput {
   projectPath: string
   title: string
   prompt: string
-  /** 确定性强制同步远端最新基线，避免上游刚合入而下游使用陈旧本地 ref。 */
-  fetchRemote: true
+  /** Git 项目确定性同步远端最新基线；非 Git 项目为 false。 */
+  fetchRemote: boolean
   deliveryOverride?: TaskDeliveryOverride
+  autoApplyCopy?: boolean
   baseRef?: string
   branch?: string
   engine?: string
@@ -84,6 +88,13 @@ export interface MissionRunnerDeps {
     onTaskArchived: (chatId: string) => Promise<void>
     stop: () => void
   }
+  /** 可选：探测项目 VCS 类型、默认任务模式、autoApplyCopy 与副本资格（用于非 Git 自适应派发与校验）。 */
+  inspectProject?: (projectPath: string) => Promise<MissionProjectInspection | null>
+  /** 可选：受控回写 `copy` 阶段副本至主目录（决策 5A 串行交接）。 */
+  applyCopyStage?: (
+    chatId: string,
+    options?: { autoApply?: boolean; deviceId?: string },
+  ) => Promise<TaskApplyCopyResponse>
   /** 可选：无 PR 阶段产出提取落盘后，将阶段子任务调度为 `on_stage_done` 自动安全回收（严禁 force=true）。 */
   scheduleStageTaskRecycle?: (input: {
     chatId: string

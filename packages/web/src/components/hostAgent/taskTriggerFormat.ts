@@ -62,6 +62,7 @@ export const TRIGGER_EVENT_LABELS: Readonly<Record<TaskTriggerEvent, string>> = 
   error: '执行异常',
   decision_needed: '待拍板',
   delivery_paused: '交付暂停',
+  copy_applied: '副本已回写',
   archived: '已归档',
 }
 
@@ -294,6 +295,14 @@ export function describeTriggerAction(
       return {
         kindLabel: '归档任务',
         verbLabel: '归档任务',
+        targetLabel: resolveTriggerTaskLabel(action.target.chatId, taskTitles, taskMeta),
+        targetChatId: action.target.chatId,
+        ...(action.target.deviceId !== undefined ? { targetDeviceId: action.target.deviceId } : {}),
+      }
+    case 'apply_copy':
+      return {
+        kindLabel: '回写副本',
+        verbLabel: '回写副本',
         targetLabel: resolveTriggerTaskLabel(action.target.chatId, taskTitles, taskMeta),
         targetChatId: action.target.chatId,
         ...(action.target.deviceId !== undefined ? { targetDeviceId: action.target.deviceId } : {}),

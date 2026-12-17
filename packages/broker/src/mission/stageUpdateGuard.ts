@@ -57,6 +57,7 @@ export function isStageDefinitionEqual(
     existing.engine === incoming.engine &&
     existing.model === incoming.model &&
     existing.workspaceMode === incoming.workspaceMode &&
+    existing.autoApplyCopy === incoming.autoApplyCopy &&
     existing.deviceId === incoming.deviceId
   )
 }
@@ -77,6 +78,7 @@ function buildPendingStage(input: MissionStageInput, nowIso: string): MissionSta
     ...(input.engine !== undefined ? { engine: input.engine } : {}),
     ...(input.model !== undefined ? { model: input.model } : {}),
     ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}),
+    ...(input.autoApplyCopy !== undefined ? { autoApplyCopy: input.autoApplyCopy } : {}),
     ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
     failureCount: 0,
     updatedAt: nowIso,

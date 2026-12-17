@@ -11,6 +11,7 @@ import { patchMissionLedger, readMissionLedger } from '../chat/storage/missionSt
 import { silentLogger, type Logger } from '../log.js'
 import { areStageArtifactsEqual, buildCreateStageTaskInput, extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { applyMissionCancelled, applyMissionCompleted, applyMissionPaused, applyMissionResumed, applyMissionStart, applyStageDispatched, applyStageDone, applyStageSnapshot, computeMissionProgress, countActiveMissionStages, mapMissionStage } from './ledgerTransitions.js'
+import { downgradeCompletedInplaceStageIfNeeded, evaluateCopyStageHandoff, prepareNonGitMissionStages, resolveStageEffectiveAutoApplyCopy } from './nonGitHandoff.js'
 import { buildStalledMissionPauseReason, decideStageAfterReconcile, extractReconcileSignal, extractSignalsFromRemoteStatus } from './reconcile.js'
 import { releasePlanTaskMissionLock } from './ownerPlanBinding.js'
 import { planMissionStageUpdates } from './stageUpdateGuard.js'
@@ -91,8 +92,10 @@ export class MissionRunner {
       if (current.phase === 'completed' || current.phase === 'cancelled') {
         throw new Error(`Mission ${missionChatId} 已处于终态 (${current.phase})，无法启动`)
       }
+      const nowIso = this.now().toISOString()
+      const prepared = await prepareNonGitMissionStages(stages, this.deps.inspectProject, nowIso)
       const updated = await this.updateLedger(missionChatId, prev =>
-        applyMissionStart(prev, this.now().toISOString()),
+        applyMissionStart(prepared.changed ? { ...prev, stages: prepared.stages } : prev, nowIso),
       )
       this.reindexMissionStages(missionChatId, updated)
       return await this.dispatchReadyStagesLocked(missionChatId)
@@ -137,6 +140,12 @@ export class MissionRunner {
     void this.deps.autoRecycler?.onTaskArchived(chatId).catch(() => undefined)
     if (!this.taskToStage.has(chatId)) return
     await this.onTaskSignal({ chatId, event: 'archived' })
+  }
+
+  /** 适配器：非 Git `copy` 任务回写主目录完成通知（决策 5A）。 */
+  async onTaskCopyApplied(chatId: string): Promise<void> {
+    if (this.stopped || !this.taskToStage.has(chatId)) return
+    await this.onTaskSignal({ chatId, event: 'copy_applied' })
   }
 
   /** 人工或控制面暂停 Mission。 */
@@ -330,11 +339,11 @@ export class MissionRunner {
     const deliveryAlert = extractDeliveryAlertFromDetail(mergedDetail)
     const isMerged = signal.event === 'pr_merged' || extracted.artifacts?.prState === 'merged'
 
-    // Paused 期间持续观测并同步子任务 PR 合并与 artifacts，但不自动派发下游阶段
+    // Paused 期间持续观测并同步子任务 PR 合并 / 副本回写与 artifacts，但不自动派发下游阶段
     if (current.phase === 'paused') {
-      if (isMerged) {
+      if (isMerged || signal.event === 'copy_applied') {
         await this.updateLedger(missionChatId, prev =>
-          applyStageDone(prev, stageId, 'merged', extracted, nowIso),
+          applyStageDone(prev, stageId, isMerged ? 'merged' : 'completed', extracted, nowIso),
         )
         this.taskToStage.delete(signal.chatId)
         return true
@@ -348,9 +357,13 @@ export class MissionRunner {
       return false
     }
 
-    // pr_merged 优先级严格高于 draft_downgraded / delivery_paused，避免已合并 PR 被残留降级标记截胡
+    // pr_merged / copy_applied 优先级高于降级/暂停残留标记
     if (isMerged) {
       await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'merged', extracted, nowIso)
+      return true
+    }
+    if (signal.event === 'copy_applied') {
+      await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', extracted, nowIso)
       return true
     }
 
@@ -383,6 +396,22 @@ export class MissionRunner {
 
     if (signal.event === 'completed' || signal.event === 'archived') {
       if (signal.event === 'completed' && stage.advanceOn === 'completed') {
+        const decision = await evaluateCopyStageHandoff({
+          ledger: current, stage, detail: mergedDetail,
+          ...(this.deps.inspectProject !== undefined ? { inspectProject: this.deps.inspectProject } : {}),
+          ...(this.deps.applyCopyStage !== undefined ? { applyCopyStage: this.deps.applyCopyStage } : {}),
+        })
+        if (decision.action === 'pause') {
+          await this.pauseMissionLocked(missionChatId, decision.reason, { stageId, status: 'paused', ...extracted }, nowIso)
+          return true
+        }
+        if (decision.action === 'wait_user') {
+          await this.updateLedger(missionChatId, prev => ({
+            ...applyStageSnapshot(prev, stageId, extracted, nowIso),
+            waitingReason: decision.waitingReason.slice(0, 300),
+          }))
+          return true
+        }
         await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', extracted, nowIso)
         return true
       }
@@ -402,46 +431,21 @@ export class MissionRunner {
       const baseReason = signal.reason ?? (signal.event === 'ci_failed' ? 'CI 检查失败' : '任务执行异常')
       if (nextCount >= maxFailures) {
         const pauseReason = `阶段「${stage.title}」连续失败 ${nextCount} 次（${baseReason}），已触发熔断暂停`
-        await this.pauseMissionLocked(missionChatId, pauseReason, {
-          stageId,
-          status: 'failed',
-          failureCount: nextCount,
-          ...extracted,
-        }, nowIso)
+        await this.pauseMissionLocked(missionChatId, pauseReason, { stageId, status: 'failed', failureCount: nextCount, ...extracted }, nowIso)
       } else {
-        await this.updateLedger(missionChatId, prev =>
-          mapMissionStage(
-            prev,
-            stageId,
-            s => ({
-              ...s,
-              failureCount: nextCount,
-              errorReason: baseReason.slice(0, 1000),
-              ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}),
-              updatedAt: nowIso,
-            }),
-            nowIso,
-          ),
-        )
+        await this.updateLedger(missionChatId, prev => mapMissionStage(prev, stageId, s => ({ ...s, failureCount: nextCount, errorReason: baseReason.slice(0, 1000), ...(extracted.artifacts !== undefined ? { artifacts: extracted.artifacts } : {}), updatedAt: nowIso }), nowIso))
       }
       return true
     }
     return false
   }
 
-  private async completeStageAndAdvanceLocked(
-    missionChatId: string,
-    stageId: string,
-    finalStatus: 'merged' | 'completed',
-    extracted: { artifacts?: MissionStage['artifacts']; summary?: string },
-    nowIso: string,
-  ): Promise<void> {
-    const updated = await this.updateLedger(missionChatId, prev =>
-      applyStageDone(prev, stageId, finalStatus, extracted, nowIso),
-    )
+  private async completeStageAndAdvanceLocked(missionChatId: string, stageId: string, finalStatus: 'merged' | 'completed', extracted: { artifacts?: MissionStage['artifacts']; summary?: string }, nowIso: string): Promise<void> {
+    const updated = await this.updateLedger(missionChatId, prev => { const done = applyStageDone(prev, stageId, finalStatus, extracted, nowIso); delete done.waitingReason; return done })
     const doneStage = (updated.stages ?? []).find(s => s.id === stageId)
     if (doneStage?.chatId !== undefined) {
       this.taskToStage.delete(doneStage.chatId)
+      if (finalStatus === 'completed') await downgradeCompletedInplaceStageIfNeeded({ brokerRoot: this.deps.brokerRoot, ledger: updated, stage: doneStage, nowIso })
       if (finalStatus === 'completed' && doneStage.advanceOn === 'completed' && doneStage.artifacts?.prNumber === undefined) {
         await this.markNonPrStageForRecycleLocked(doneStage.chatId, doneStage.deviceId, updated.ownerBotId, nowIso)
       }
@@ -456,28 +460,16 @@ export class MissionRunner {
         await patchChatMeta(this.deps.brokerRoot, chatId, { recyclePolicy: 'on_stage_done', updatedAt: nowIso }).catch(() => undefined)
       }
     }
-    await Promise.resolve(this.deps.scheduleStageTaskRecycle?.({
-      chatId,
-      ...(deviceId !== undefined ? { deviceId } : {}),
-      ...(ownerBotId !== undefined ? { ownerBotId } : {}),
-    })).catch(() => undefined)
+    await Promise.resolve(this.deps.scheduleStageTaskRecycle?.({ chatId, ...(deviceId !== undefined ? { deviceId } : {}), ...(ownerBotId !== undefined ? { ownerBotId } : {}) })).catch(() => undefined)
   }
 
   private async pauseMissionLocked(
     missionChatId: string,
     reason: string,
-    stageUpdate?: {
-      stageId: string
-      status: 'paused' | 'failed'
-      failureCount?: number
-      artifacts?: MissionStage['artifacts']
-      summary?: string
-    },
+    stageUpdate?: { stageId: string; status: 'paused' | 'failed'; failureCount?: number; artifacts?: MissionStage['artifacts']; summary?: string },
     nowIso = this.now().toISOString(),
   ): Promise<MissionLedger> {
-    const updated = await this.updateLedger(missionChatId, prev =>
-      applyMissionPaused(prev, reason, nowIso, stageUpdate),
-    )
+    const updated = await this.updateLedger(missionChatId, prev => applyMissionPaused(prev, reason, nowIso, stageUpdate))
     const pausedStageChatId = stageUpdate !== undefined ? (updated.stages ?? []).find(s => s.id === stageUpdate.stageId)?.chatId : undefined
     this.emitNotification({
       kind: 'mission_paused', missionChatId, reason, progress: computeMissionProgress(updated), ledger: updated, at: nowIso,
@@ -542,8 +534,14 @@ export class MissionRunner {
       }
       const nowIso = this.now().toISOString()
       try {
+        const info = await this.deps.inspectProject?.(stage.projectPath).catch(() => null)
+        const fetchRemote = info?.vcsKind !== 'non-git'
+        const autoApplyCopy = resolveStageEffectiveAutoApplyCopy(stage, ledger, info)
         const created = await this.deps.createStageTask(
-          buildCreateStageTaskInput(missionChatId, ledger, stage),
+          buildCreateStageTaskInput(missionChatId, ledger, stage, {
+            fetchRemote,
+            ...(autoApplyCopy ? { autoApplyCopy: true } : {}),
+          }),
         )
         ledger = await this.updateLedger(missionChatId, prev =>
           applyStageDispatched(prev, stage.id, created, nowIso),

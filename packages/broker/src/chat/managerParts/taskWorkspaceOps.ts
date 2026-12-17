@@ -352,6 +352,7 @@ export function createTaskWorkspaceOpHandlers(
     })
     listSummaryCache.delete(meta.chatId)
     notifyChatsChanged()
+    ctx.onTaskCopyApplied?.(meta.chatId)
     if (parsed.data.autoArchive !== true) {
       ctx.onTaskRecyclePolicyChanged?.(meta.chatId, meta.recyclePolicy ?? 'on_merged')
     }

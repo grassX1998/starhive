@@ -1,6 +1,7 @@
 import type { MissionLedger } from '@starhive/protocol'
 
 import { listChatMetas, readChatMeta } from '../chat/log.js'
+import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import { readMissionLedger } from '../chat/storage/missionStore.js'
 import { silentLogger, type Logger } from '../log.js'
 
@@ -10,14 +11,14 @@ export const DEFAULT_MISSION_AUTO_RECYCLE_GRACE_MS = 24 * 60 * 60 * 1000
 /**
  * 判定 Mission 账本是否满足 0-Token 自动安全回收前提：
  * - `phase === 'completed'`；
- * - 至少包含 1 个阶段，且**全部阶段状态均为 `merged`**；
- * - 包含 `skipped` 阶段（或任意非 `merged` 阶段）的已完成 Mission 严格保留人工验收、不自动回收。
+ * - 至少包含 1 个阶段，且**全部阶段状态均为 `merged` 或 `completed`**；
+ * - 包含 `skipped` 阶段（或任意非 `merged`/`completed` 阶段）的已完成 Mission 严格保留人工验收、不自动回收。
  */
 export function isAutoRecyclableMissionLedger(ledger: MissionLedger): boolean {
   if (ledger.phase !== 'completed') return false
   const stages = ledger.stages
   if (stages === undefined || stages.length === 0) return false
-  return stages.every(stage => stage.status === 'merged')
+  return stages.every(stage => stage.status === 'merged' || stage.status === 'completed')
 }
 
 export type MissionAutoRecycleSkipReason =
@@ -26,6 +27,7 @@ export type MissionAutoRecycleSkipReason =
   | 'not_eligible'
   | 'has_skipped_stage'
   | 'not_all_merged'
+  | 'unapplied_copy_changes'
   | 'active_children'
   | 'archive_blocked'
 
@@ -182,11 +184,33 @@ export class MissionAutoRecycler {
       if (stages.some(stage => stage.status === 'skipped')) {
         return { archived: false, reason: 'has_skipped_stage' }
       }
-      if (!stages.every(stage => stage.status === 'merged')) {
+      if (!stages.every(stage => stage.status === 'merged' || stage.status === 'completed')) {
         return { archived: false, reason: 'not_all_merged' }
       }
 
       const allMetas = await listChatMetas(this.deps.brokerRoot).catch(() => [])
+      const metaById = new Map(allMetas.map(m => [m.chatId, m]))
+      for (const stage of stages) {
+        if (stage.chatId === undefined) continue
+        const stageMeta = metaById.get(stage.chatId)
+        if (
+          stageMeta?.workspace?.mode === 'copy' &&
+          stageMeta.workspace.cleanedAt === undefined
+        ) {
+          const copyDiff = await computeCopyWorkspaceDiff(
+            this.deps.brokerRoot,
+            stageMeta.chatId,
+            stageMeta.workspace.rootPath,
+            { maxFiles: 1 },
+          ).catch(() => null)
+          if (copyDiff !== null && copyDiff.files.length > 0) {
+            this.logger.info(
+              `mission auto-recycle skipped for ${chatId}: unapplied_copy_changes (${stageMeta.chatId})`,
+            )
+            return { archived: false, reason: 'unapplied_copy_changes' }
+          }
+        }
+      }
       const stageChatIds = new Set<string>()
       for (const stage of stages) {
         if (stage.chatId !== undefined) stageChatIds.add(stage.chatId)
