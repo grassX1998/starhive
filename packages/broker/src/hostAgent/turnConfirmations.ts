@@ -1,13 +1,18 @@
-import type {
-  HostAgentReplyContext,
-  HostAgentStateBoard,
-  HostAgentTaskRef,
-  HostAgentToolCallInfo,
-  TaskConfirmationCategory,
+import {
+  NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES,
+  type HostAgentConfirmationRecommendedAction,
+  type HostAgentReplyContext,
+  type HostAgentStateBoard,
+  type HostAgentTaskRef,
+  type HostAgentToolCallInfo,
+  type TaskConfirmationCategory,
 } from '@starhive/protocol'
 
+import { readChatMeta } from '../chat/log.js'
+import { isTaintedTaskSource } from '../chat/managerParts/taskGovernance.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent } from './eventBus.js'
+import type { HostRemoteCoordinator } from './remoteCoordinator.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostTurnOrigin } from './types.js'
 
@@ -250,4 +255,91 @@ export async function collectTurnRelatedTasks(input: {
     await tryAddRelated(cid)
   }
   return [...relatedById.values()].slice(0, 16)
+}
+
+/**
+ * 统一执行 `set_task_confirmation_state` 写操作（含外部污点与高危类别 Fail-Closed 校验）：
+ * - 本地任务写入前读取 ChatMeta，若 `isTaintedTaskSource(meta)`（T1/T2 或非空 taintSources）
+ *   或 `category` 属于 `ci_or_error` / `decision_needed`，强制剥离 `recommendedAction`；
+ * - 带污点任务落盘 `tainted: true`，防止前端渲染一键/预填确认按钮。
+ */
+export async function applyTaskConfirmationState(
+  deps: {
+    brokerRoot: string
+    confirmations: TaskConfirmationStore
+    taskBridge: HostTaskBridge
+    remote?: HostRemoteCoordinator
+    isRemoteDevice: (deviceId?: string) => deviceId is string
+    now: () => Date
+    onTaskConfirmationTouched?: (chatId: string, state: 'awaiting_confirmation' | 'resolved') => void
+  },
+  input: {
+    deviceId?: string
+    chatId: string
+    state: 'awaiting_confirmation' | 'resolved'
+    category?: TaskConfirmationCategory
+    summary?: string
+    recommendedAction?: HostAgentConfirmationRecommendedAction
+  },
+): Promise<{ ok: boolean; state: string }> {
+  const nowIso = deps.now().toISOString()
+  if (deps.isRemoteDevice(input.deviceId)) {
+    const res = await deps.remote!.cluster.setRemoteConfirmationState(input.deviceId, {
+      chatId: input.chatId,
+      state: input.state,
+      ...(input.category !== undefined ? { category: input.category } : {}),
+      ...(input.summary !== undefined ? { summary: input.summary } : {}),
+    })
+    if (input.state === 'resolved') {
+      deps.confirmations.resolve(input.chatId, nowIso)
+    } else {
+      const ref = deps.remote!.resolveTrackedTaskRef(input.chatId, input.deviceId) ?? {
+        chatId: input.chatId,
+        title: input.chatId,
+        projectPath: '/',
+        deviceId: input.deviceId,
+        deviceHostname: deps.remote!.cluster.resolveHostname(input.deviceId),
+      }
+      deps.confirmations.upsertPending(
+        {
+          taskRef: ref,
+          category: input.category ?? 'review_result',
+          summary: input.summary ?? `远端任务「${ref.title}」等待你确认`,
+        },
+        nowIso,
+      )
+    }
+    deps.onTaskConfirmationTouched?.(input.chatId, input.state)
+    return { ok: res.ok, state: res.state }
+  }
+  if (input.state === 'resolved') {
+    deps.confirmations.resolve(input.chatId, nowIso)
+    deps.onTaskConfirmationTouched?.(input.chatId, 'resolved')
+    return { ok: true, state: 'resolved' }
+  }
+  const ref =
+    (await deps.taskBridge.resolveTaskRef(input.chatId)) ??
+    deps.remote?.resolveTrackedTaskRef(input.chatId) ??
+    null
+  if (ref === null) {
+    throw new Error(`未找到任务 ${input.chatId}，无法登记待确认状态`)
+  }
+  const category: TaskConfirmationCategory = input.category ?? 'review_result'
+  const meta = await readChatMeta(deps.brokerRoot, input.chatId).catch(() => null)
+  const tainted = isTaintedTaskSource(meta)
+  const stripRecommended = tainted || NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES.has(category)
+  deps.confirmations.upsertPending(
+    {
+      taskRef: ref,
+      category,
+      summary: input.summary ?? `任务「${ref.title}」等待你确认`,
+      ...(tainted ? { tainted: true } : {}),
+      ...(!stripRecommended && input.recommendedAction !== undefined
+        ? { recommendedAction: input.recommendedAction }
+        : {}),
+    },
+    nowIso,
+  )
+  deps.onTaskConfirmationTouched?.(input.chatId, 'awaiting_confirmation')
+  return { ok: true, state: 'pending' }
 }

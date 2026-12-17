@@ -63,6 +63,21 @@ export const TASK_CONFIRMATION_SEVERITIES = ['low', 'medium', 'high', 'critical'
 export const taskConfirmationSeveritySchema = z.enum(TASK_CONFIRMATION_SEVERITIES)
 export type TaskConfirmationSeverity = z.infer<typeof taskConfirmationSeveritySchema>
 
+/** 严禁附带一键推荐确认动作的高危/阻塞类别（Fail-Closed）。 */
+export const NON_RECOMMENDABLE_CONFIRMATION_CATEGORIES: ReadonlySet<TaskConfirmationCategory> =
+  new Set(['ci_or_error', 'decision_needed'])
+
+export const hostAgentConfirmationRecommendedActionSchema = z
+  .object({
+    label: nonEmptyStringSchema.max(24),
+    prompt: nonEmptyStringSchema.max(400),
+  })
+  .strict()
+
+export type HostAgentConfirmationRecommendedAction = z.infer<
+  typeof hostAgentConfirmationRecommendedActionSchema
+>
+
 export const hostAgentTaskConfirmationSchema = z
   .object({
     id: nonEmptyStringSchema.max(128),
@@ -78,6 +93,10 @@ export const hostAgentTaskConfirmationSchema = z
     repliedBySeq: z.number().int().positive().optional(),
     /** 若为 true，即使任务已离开活跃列表（如远端异常终止并归档），仍在对账时保留该待处理项直至用户确认/消解。 */
     retainAfterArchive: z.boolean().optional(),
+    /** 可选：Bot 显式声明的推荐快捷确认动作（非污点、非高危/阻塞类才允许落盘）。 */
+    recommendedAction: hostAgentConfirmationRecommendedActionSchema.optional(),
+    /** 仅由 Broker 写入：标记该任务携带外部不可信污点，前端禁止展示一键/预填确认。 */
+    tainted: z.boolean().optional(),
     createdAt: timestampSchema,
     updatedAt: timestampSchema,
   })
