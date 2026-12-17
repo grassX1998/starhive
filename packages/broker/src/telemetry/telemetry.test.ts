@@ -16,6 +16,7 @@ import {
   normalizeThreePartFingerprint,
 } from './clusterGate.js'
 import {
+  DIGEST_COLLECTOR_VERSION,
   MAX_DIGEST_BYTES,
   appendSessionDigest,
   capDigestBytes,
@@ -584,5 +585,92 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(singleMedium.severity).toBe('medium')
     expect(classifyClusterDispatchTier(singleMedium)).toBe('tier1_observe')
     expect(classifyClusterDispatchTier({ ...singleMedium, occurrenceCount: 2 })).toBe('tier2_plan_task')
+  })
+
+  it('残余缺陷回归：tool_call 引号字面量不误报、同 id 双推送不双计、engineExt 归因与旧版无版本号 Digest 防回魂', () => {
+    const root = makeTempRoot()
+
+    // 1. detail.command / summary 引号字面量 + running/succeeded 双推送 -> 0；真实 path 污染同 id 双推送 -> 1
+    writeJson(join(root, 'state', 'chats', 'meta-dedup', 'meta.json'), {
+      chatId: 'meta-dedup',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T03:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'meta-dedup', 'events.jsonl'), [
+      { seq: 1, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'running', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' } } },
+      { seq: 2, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'succeeded', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
+      { seq: 3, event: { type: 'tool_call', id: 'cmd-py', kind: 'shell', status: 'running', summary: 'python3 -c \'if "[REDACTED]" in s:\'', detail: { command: 'python3 -c \'if "[REDACTED]" in s: pass\'' } } },
+      { seq: 4, event: { type: 'tool_call', id: 'cmd-py', kind: 'shell', status: 'succeeded', summary: 'python3 -c \'if "[REDACTED]" in s:\'', detail: { command: 'python3 -c \'if "[REDACTED]" in s: pass\'' }, output: 'ok' } },
+      { seq: 5, event: { type: 'tool_call', id: 'path-real', kind: 'read', status: 'running', summary: '读取 /home/[REDACTED]/app', detail: { path: '/home/[REDACTED]/app' } } },
+      { seq: 6, event: { type: 'tool_call', id: 'path-real', kind: 'read', status: 'succeeded', summary: '读取 /home/[REDACTED]/app', detail: { path: '/home/[REDACTED]/app' }, output: 'ok' } },
+    ])
+    const metaDedup = captureChatSessionDigest(root, 'meta-dedup')
+    expect(metaDedup).not.toBeNull()
+    expect(metaDedup?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
+    expect(metaDedup?.engine).toBe('agy')
+    expect(metaDedup?.metrics.redactedCount).toBe(1)
+    expect(metaDedup?.snippets.some(s => s.startsWith('redacted:'))).toBe(true)
+
+    const agyClusters = clusterHighSignalDigests([{ digest: metaDedup!, gate: evaluateSignalGate(metaDedup!) }])
+    expect(agyClusters[0]).toMatchObject({
+      fingerprint: 'engine_adapter:redacted_pollution:agy',
+      targetKey: 'agy',
+      convergedScope: { kind: 'device' },
+    })
+
+    // 2. findingMeta.fingerprint 含 redacted_pollution 的治理任务即使含裸 [REDACTED] 也完全跳过采集
+    writeJson(join(root, 'state', 'chats', 'gov-red', 'meta.json'), {
+      chatId: 'gov-red',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T03:05:00.000Z',
+      findingMeta: {
+        fingerprint: 'engine_adapter:redacted_pollution:agy',
+        category: 'engine_adapter',
+        severity: 'high',
+        occurrenceCount: 1,
+      },
+    })
+    writeJsonl(join(root, 'state', 'chats', 'gov-red', 'events.jsonl'), [
+      { seq: 1, event: { type: 'tool_call', id: 't1', kind: 'shell', detail: { command: 'ls [REDACTED]' }, output: 'cwd=/[REDACTED]/repo' } },
+    ])
+    expect(captureChatSessionDigest(root, 'gov-red')).toBeNull()
+
+    // 3. 完整回放 q5aav7c3nyjr 形态（user 消息 2 处 [REDACTED] + git grep + engineExt=agy）-> redactedCount=0
+    writeJson(join(root, 'state', 'chats', 'replay-q5', 'meta.json'), {
+      chatId: 'replay-q5',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T03:10:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'replay-q5', 'events.jsonl'), [
+      { seq: 1, event: { type: 'message', role: 'user', text: '排查 [REDACTED] 告警：历史记录出现 [REDACTED] 2 处' } },
+      { seq: 2, event: { type: 'tool_call', id: 'gg1', kind: 'shell', status: 'running', detail: { command: 'git grep "[REDACTED]" packages/broker' } } },
+      { seq: 3, event: { type: 'tool_call', id: 'gg1', kind: 'shell', status: 'succeeded', detail: { command: 'git grep "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
+    ])
+    const replay = captureChatSessionDigest(root, 'replay-q5')
+    expect(replay?.engine).toBe('agy')
+    expect(replay?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
+    expect(replay?.metrics.redactedCount).toBe(0)
+    expect(evaluateSignalGate(replay!).passed).toBe(false)
+
+    // 4. 旧版无 collectorVersion 且无 redacted: snippet 的历史误报 Digest 不回魂；新版或带 snippet 仍命中
+    const legacyFalsePositive = {
+      sourceKind: 'chat' as const,
+      refId: 'legacy-q5',
+      evidenceRef: 'chat:legacy-q5',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T02:36:53.000Z',
+      closed: true,
+      terminalOutcome: 'completed' as const,
+      selfHealed: true,
+      metrics: { ...emptyTelemetryMetrics(), redactedCount: 2 },
+      snippets: [],
+    }
+    expect(evaluateSignalGate(legacyFalsePositive).passed).toBe(false)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: 1 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, snippets: ['redacted:cwd=/[REDACTED]/repo'] }).passed).toBe(true)
   })
 })

@@ -6,7 +6,7 @@ import type { HostAgentScope, TaskFindingMeta, TaskFindingSeverity } from '@star
 import type { MemoryScopeRef } from '../memory/paths.js'
 import type { HierarchicalMemoryStore } from '../memory/store.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import { readSessionDigests, type SessionTelemetryDigest } from './sessionDigest.js'
+import { DIGEST_COLLECTOR_VERSION, readSessionDigests, type SessionTelemetryDigest } from './sessionDigest.js'
 
 export type TelemetrySignalKind =
   | 'error_or_crash'
@@ -190,7 +190,9 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
       detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens）`,
     })
   }
-  if (m.redactedCount >= 1) {
+  const hasRedactedSnippet = digest.snippets.some(s => s.startsWith('redacted:'))
+  const isLegacyRedactedSnapshot = (digest.collectorVersion ?? 0) < DIGEST_COLLECTOR_VERSION && !hasRedactedSnippet
+  if (m.redactedCount >= 1 && !isLegacyRedactedSnapshot) {
     const severity: TaskFindingSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
     signals.push({
       kind: 'redacted_pollution',
