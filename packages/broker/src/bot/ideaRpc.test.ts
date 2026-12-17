@@ -1,11 +1,14 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
+  BOT_IDEA_IMAGE_DIR,
+  BOT_IDEA_MAX_IMAGES,
   BOT_IDEA_NOTES_MAX_CHARS,
   BOT_IDEA_TITLE_MAX_CHARS,
   createGenesisStarhiveBot,
+  safeBotIdeaDirName,
   type BotIdeaItem,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -311,5 +314,120 @@ describe('BotIdeaStore & BotIdeaRpcHandler', () => {
     })
     expect(prompt).toContain('- **标题**：\n  > 第一行核心问题\n  > 第二行补充细节')
     expect(prompt).toContain('- **备注 / 关注点**：\n  > 备注行 1\n  > 备注行 2')
+  })
+
+  it('cleans up orphan images on edit/delete while protecting shared refs and blocking path traversal', async () => {
+    const root = makeTempRoot()
+    const fakeHome = makeTempRoot()
+    const bot = createGenesisStarhiveBot('dev-root')
+    const store = new BotIdeaStore({ brokerRoot: root, homeDir: fakeHome })
+    const imgDir = join(fakeHome, BOT_IDEA_IMAGE_DIR, safeBotIdeaDirName(bot.id))
+    mkdirSync(imgDir, { recursive: true })
+
+    const imgA = join(imgDir, 'a.png')
+    const imgB = join(imgDir, 'b.png')
+    const imgShared = join(imgDir, 'shared.png')
+    const outsideFile = join(fakeHome, 'outside.png')
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    writeFileSync(imgA, pngHeader)
+    writeFileSync(imgB, pngHeader)
+    writeFileSync(imgShared, pngHeader)
+    writeFileSync(outsideFile, pngHeader)
+
+    const traversalPath = join(imgDir, '..', '..', '..', '..', 'outside.png')
+    const idea1 = await store.upsert(bot.id, {
+      title: '带图想法 1',
+      images: [
+        { path: imgA, mimeType: 'image/png', name: 'a.png' },
+        { path: imgShared, mimeType: 'image/png', name: 'shared.png' },
+        { path: traversalPath, mimeType: 'image/png' },
+      ],
+    })
+    const idea2 = await store.upsert(bot.id, {
+      title: '带图想法 2',
+      images: [
+        { path: imgShared, mimeType: 'image/png' },
+        { path: imgB, mimeType: 'image/png' },
+      ],
+    })
+
+    // Edit idea1: remove imgA & traversalPath, keep imgShared
+    await store.upsert(bot.id, {
+      id: idea1.idea.id,
+      images: [{ path: imgShared, mimeType: 'image/png' }],
+    })
+    await vi.waitFor(() => {
+      expect(existsSync(imgA)).toBe(false)
+    })
+    expect(existsSync(imgShared)).toBe(true)
+    expect(existsSync(outsideFile)).toBe(true)
+
+    // Delete idea2: imgB becomes orphan and is unlinked; imgShared still referenced by idea1
+    await store.delete(bot.id, idea2.idea.id)
+    await vi.waitFor(() => {
+      expect(existsSync(imgB)).toBe(false)
+    })
+    expect(existsSync(imgShared)).toBe(true)
+
+    // Delete idea1: imgShared is now unreferenced and unlinked
+    await store.delete(bot.id, idea1.idea.id)
+    await vi.waitFor(() => {
+      expect(existsSync(imgShared)).toBe(false)
+    })
+    expect(existsSync(outsideFile)).toBe(true)
+  })
+
+  it('forwards valid image attachments in promoteToTask and degrades gracefully when a cached image is missing', async () => {
+    const root = makeTempRoot()
+    const fakeHome = makeTempRoot()
+    const bot = createGenesisStarhiveBot('dev-root')
+    const store = new BotIdeaStore({ brokerRoot: root, homeDir: fakeHome })
+    const imgDir = join(fakeHome, BOT_IDEA_IMAGE_DIR, safeBotIdeaDirName(bot.id))
+    mkdirSync(imgDir, { recursive: true })
+
+    const existingImg = join(imgDir, 'ok.png')
+    const missingImg = join(imgDir, 'gone.png')
+    writeFileSync(existingImg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]))
+
+    const sendUserMessage = vi.fn().mockResolvedValue({ hostId: 'device:self', acceptedSeq: 7 })
+    const rpc = new BotIdeaRpcHandler({
+      store,
+      homeDir: fakeHome,
+      getRuntime: () => ({ sendUserMessage }),
+    })
+
+    const { idea } = (await rpc.dispatch(bot, 'ideas.upsert', {
+      title: '图片想法（2 张截图）',
+      projectPath: '/workspace/starhive',
+      images: [
+        { path: `~/${BOT_IDEA_IMAGE_DIR}/${safeBotIdeaDirName(bot.id)}/ok.png`, mimeType: 'image/png' },
+        { path: missingImg, mimeType: 'image/png' },
+      ],
+    })) as { idea: BotIdeaItem }
+
+    const res = (await rpc.dispatch(bot, 'ideas.promoteToTask', {
+      ideaId: idea.id,
+    })) as { accepted: boolean }
+    expect(res.accepted).toBe(true)
+    expect(sendUserMessage).toHaveBeenCalledTimes(1)
+
+    const [, prompt, attachments] = sendUserMessage.mock.calls[0]!
+    expect(attachments).toEqual([{ kind: 'image', path: existingImg, mimeType: 'image/png' }])
+    expect(prompt).toContain(existingImg)
+    expect(prompt).toContain(missingImg)
+    expect(prompt).toContain('缺失附图')
+    expect(prompt).toContain('结合你直接看到的截图视觉内容提炼关键信息')
+
+    // Exceeding max image count yields friendly Chinese error
+    const tooMany = Array.from({ length: BOT_IDEA_MAX_IMAGES + 1 }, (_, i) => ({
+      path: join(imgDir, `${i}.png`),
+      mimeType: 'image/png',
+    }))
+    await expect(
+      rpc.dispatch(bot, 'ideas.upsert', { title: 'too many', images: tooMany }),
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: `单条 Idea 最多支持 ${BOT_IDEA_MAX_IMAGES} 张图片，请删减后重试`,
+    })
   })
 })

@@ -27,6 +27,7 @@ import shellStyles from './BotDisplayShell.module.css'
 import { BotIdeaListCard, type BotIdeaProjectOption } from './BotIdeaListCard'
 import { DeviceManagedProjectsCard } from './DeviceManagedProjectsCard'
 import type { UseBotIdeasResult } from './useBotIdeas'
+import type { IdeaImageBridge } from './useIdeaImages'
 
 export interface DeviceHostOverviewPageProps {
   projectName: string
@@ -73,6 +74,7 @@ export interface DeviceHostOverviewPageProps {
   onCancelTriggersBatch?: (triggerIds: readonly string[], reason?: string) => Promise<boolean>
   onOpenTriggerTask: (chatId: string, targetDeviceId?: string) => void
   ideasState?: UseBotIdeasResult
+  ideaImageBridge?: IdeaImageBridge
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -419,6 +421,7 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
             projectOptions={ideaProjectOptions}
             canWrite={canWrite}
             offline={!online}
+            {...(props.ideaImageBridge !== undefined ? { imageBridge: props.ideaImageBridge } : {})}
             onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
             onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
             onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}

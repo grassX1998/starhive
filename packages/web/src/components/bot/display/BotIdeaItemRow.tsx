@@ -1,15 +1,26 @@
 import {
+  BOT_IDEA_MAX_IMAGES,
   BOT_IDEA_NOTES_MAX_CHARS,
   BOT_IDEA_TITLE_MAX_CHARS,
+  CHAT_IMAGE_MIME_TYPES,
   type BotIdeaItem,
   type BotIdeaPriority,
   type BotIdeasPromoteToTaskResponse,
   type BotIdeasUpsertPayload,
 } from '@starhive/protocol'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react'
 
 import { basename } from '../../../copy'
+import { imagesFromClipboard } from '../../chat/chatImages'
+import {
+  BotIdeaDraftImageStrip,
+  BotIdeaImageStrip,
+  type IdeaLightboxItem,
+} from './BotIdeaImageLightbox'
 import styles from './BotIdeaListCard.module.css'
+import { useIdeaImageDraft, type IdeaImageBridge } from './useIdeaImages'
+
+const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface BotIdeaProjectOption {
   projectPath: string
@@ -118,6 +129,8 @@ export interface BotIdeaItemRowProps {
   onUpsertIdea: (input: BotIdeasUpsertPayload) => Promise<BotIdeaItem | null>
   onDeleteIdea: (ideaId: string) => Promise<boolean>
   onPromoteIdea: (ideaId: string) => Promise<BotIdeasPromoteToTaskResponse | null>
+  imageBridge?: IdeaImageBridge
+  onOpenLightbox?: (items: readonly IdeaLightboxItem[], index: number) => void
   onOpenTask?: (chatId: string, deviceId?: string) => void
   onClearError?: () => void
 }
@@ -134,21 +147,29 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
   const [editPriority, setEditPriority] = useState<BotIdeaPriority>(idea.priority)
   const [editProjectVal, setEditProjectVal] = useState('')
   const [saving, setSaving] = useState(false)
+  const [editDragOver, setEditDragOver] = useState(false)
   const editTitleRef = useRef<HTMLTextAreaElement | null>(null)
   const editNotesRef = useRef<HTMLTextAreaElement | null>(null)
+  const editFileInputRef = useRef<HTMLInputElement | null>(null)
+  const editImages = useIdeaImageDraft({
+    ...(props.imageBridge !== undefined ? { imageBridge: props.imageBridge } : {}),
+    ...(idea.images !== undefined ? { initialImages: idea.images } : {}),
+  })
+  const resetEditImages = editImages.reset
 
   useEffect(() => {
     if (!isEditing) return
     setEditTitle(idea.title)
     setEditNotes(idea.notes ?? '')
     setEditPriority(idea.priority)
+    resetEditImages(idea.images)
     const matched = projectOptions.find(
       opt =>
         opt.projectPath === idea.projectPath &&
         (idea.deviceId === undefined || opt.deviceId === idea.deviceId),
     )
     setEditProjectVal(matched !== undefined ? projectOptionValue(matched) : idea.projectPath ?? '')
-  }, [isEditing, idea, projectOptions])
+  }, [isEditing, idea, projectOptions, resetEditImages])
 
   useLayoutEffect(() => {
     if (!isEditing) return
@@ -186,7 +207,40 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
 
   if (isEditing) {
     const editLimits = getIdeaLimitInfo(editTitle, editNotes)
-    const canSave = !disabled && !saving && editTitle.trim().length > 0 && !editLimits.isOver
+    const canUploadInEdit = props.imageBridge !== undefined && !disabled && !saving
+    const canSave =
+      !disabled &&
+      !saving &&
+      !editImages.uploading &&
+      editTitle.trim().length > 0 &&
+      !editLimits.isOver
+
+    const handleEditPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
+      if (!canUploadInEdit) return
+      const files = imagesFromClipboard(e.clipboardData)
+      if (files.length === 0) return
+      e.preventDefault()
+      props.onClearError?.()
+      editImages.addFiles(files)
+    }
+
+    const handleEditDragOver = (e: DragEvent<HTMLDivElement>): void => {
+      if (!canUploadInEdit) return
+      if (!Array.from(e.dataTransfer.types).includes('Files')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+      if (!editDragOver) setEditDragOver(true)
+    }
+
+    const handleEditDrop = (e: DragEvent<HTMLDivElement>): void => {
+      if (editDragOver) setEditDragOver(false)
+      if (!canUploadInEdit) return
+      const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))
+      if (files.length === 0) return
+      e.preventDefault()
+      props.onClearError?.()
+      editImages.addFiles(files)
+    }
 
     const handleSave = async (): Promise<void> => {
       if (!canSave) return
@@ -198,6 +252,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
           title: editTitle.trim(),
           priority: editPriority,
           notes: editNotes.trim().length > 0 ? editNotes.trim() : null,
+          images: editImages.readyImages.length > 0 ? editImages.readyImages : null,
           projectPath: target.projectPath ?? null,
           deviceId: target.deviceId ?? null,
         })
@@ -206,10 +261,19 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
       }
     }
 
+    const editErrorMsg = editLimits.errorMessage ?? editImages.notice
+
     return (
       <div className={styles.item} data-testid={`idea-item-${idea.id}`}>
         <div
-          className={`${styles.editBox} ${editLimits.isOver ? styles.composerInvalid : ''}`}
+          className={`${styles.editBox} ${editLimits.isOver ? styles.composerInvalid : ''} ${
+            editDragOver ? styles.composerDragOver : ''
+          }`}
+          onDragOver={handleEditDragOver}
+          onDragLeave={e => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEditDragOver(false)
+          }}
+          onDrop={handleEditDrop}
         >
           <textarea
             ref={editTitleRef}
@@ -223,6 +287,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
               setEditTitle(e.target.value)
               props.onClearError?.()
             }}
+            onPaste={handleEditPaste}
             onKeyDown={e => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault()
@@ -233,6 +298,15 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
               }
             }}
           />
+          {editImages.items.length > 0 ? (
+            <BotIdeaDraftImageStrip
+              items={editImages.items}
+              disabled={disabled || saving}
+              {...(props.imageBridge !== undefined ? { loadImage: props.imageBridge.loadImage } : {})}
+              onRemove={editImages.remove}
+              onOpenLightbox={(items, idx) => props.onOpenLightbox?.(items, idx)}
+            />
+          ) : null}
           <div className={styles.notesWrap}>
             <textarea
               ref={editNotesRef}
@@ -247,6 +321,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
                 setEditNotes(e.target.value)
                 props.onClearError?.()
               }}
+              onPaste={handleEditPaste}
               onKeyDown={e => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                   e.preventDefault()
@@ -258,10 +333,10 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
               }}
             />
           </div>
-          {editLimits.errorMessage !== null ? (
+          {editErrorMsg !== null ? (
             <div className={styles.errorBanner} role="alert" style={{ margin: '6px 8px 0' }}>
               <span className={styles.errorIcon} aria-hidden="true">⚠</span>
-              <span className={styles.errorText}>{editLimits.errorMessage}</span>
+              <span className={styles.errorText}>{editErrorMsg}</span>
             </div>
           ) : null}
           <div className={styles.composerBar}>
@@ -294,6 +369,34 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
                 <option value="p1">P1</option>
                 <option value="p2">P2 备选</option>
               </select>
+              {props.imageBridge !== undefined ? (
+                <>
+                  <input
+                    ref={editFileInputRef}
+                    type="file"
+                    accept={IMAGE_ACCEPT}
+                    multiple
+                    className={styles.hiddenFileInput}
+                    data-testid={`idea-edit-image-input-${idea.id}`}
+                    onChange={e => {
+                      const files = e.target.files ? Array.from(e.target.files) : []
+                      e.target.value = ''
+                      if (files.length > 0) editImages.addFiles(files)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={`${styles.toolChip} ${editImages.items.length > 0 ? styles.toolChipOn : ''}`}
+                    data-testid={`idea-edit-image-btn-${idea.id}`}
+                    aria-label="编辑态添加图片"
+                    disabled={disabled || saving || editImages.items.length >= BOT_IDEA_MAX_IMAGES}
+                    onClick={() => editFileInputRef.current?.click()}
+                  >
+                    <span aria-hidden="true">🖼</span>
+                    {editImages.items.length > 0 ? <span>{editImages.items.length}</span> : null}
+                  </button>
+                </>
+              ) : null}
             </div>
             <div className={styles.composerRight}>
               {editLimits.counterText !== null ? (
@@ -312,7 +415,7 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
                 disabled={!canSave}
                 onClick={() => void handleSave()}
               >
-                保存
+                {editImages.uploading ? '上传中…' : '保存'}
               </button>
               <button
                 type="button"
@@ -373,6 +476,13 @@ export function BotIdeaItemRow(props: BotIdeaItemRowProps): ReactNode {
             >
               {expanded ? '收起' : '展开全部'}
             </button>
+          ) : null}
+          {idea.images !== undefined && idea.images.length > 0 ? (
+            <BotIdeaImageStrip
+              images={idea.images}
+              {...(props.imageBridge !== undefined ? { loadImage: props.imageBridge.loadImage } : {})}
+              onOpenLightbox={(items, idx) => props.onOpenLightbox?.(items, idx)}
+            />
           ) : null}
         </div>
       </div>
