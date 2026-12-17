@@ -192,6 +192,8 @@ export const taskCreateWorktreeSchema = z
     path: filePathSchema,
     branch: nonEmptyStringSchema,
     baseBranch: nonEmptyStringSchema,
+    detached: z.boolean().optional(),
+    headSha: nonEmptyStringSchema.optional(),
   })
   .strict()
 
@@ -202,6 +204,8 @@ export const taskCreateResponseSchema = z
     worktree: taskCreateWorktreeSchema.optional(),
     /** tasks.v2：Task 统一工作区信息。 */
     workspace: chatTaskWorkspaceSchema.optional(),
+    /** 实际审查/创建的基点 commit SHA（透出给 Flow / Bot 调用方）。 */
+    baseCommitSha: nonEmptyStringSchema.optional(),
   })
   .strict()
 

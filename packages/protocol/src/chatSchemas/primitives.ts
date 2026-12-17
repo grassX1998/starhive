@@ -438,6 +438,10 @@ export const chatWorktreeSchema = z
     branch: nonEmptyStringSchema,
     baseBranch: nonEmptyStringSchema,
     managed: z.boolean(),
+    /** 是否为只读 detached HEAD worktree（归档跳过 mergeCheck 与 branchDelete）。 */
+    detached: z.boolean().optional(),
+    /** 检出的完整 40 位 commit SHA。 */
+    headSha: nonEmptyStringSchema.optional(),
     cleanedAt: timestampSchema.optional(),
   })
   .strict()

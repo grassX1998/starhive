@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -11,6 +11,7 @@ import type {
   TaskCreateResponse,
   TaskMergeLocalResponse,
   TaskNonGitDiffResponse,
+  TaskPromoteWorkspaceResponse,
   TaskRollbackResponse,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -25,6 +26,7 @@ import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentRuntimeProvider } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { createChatManager } from './manager.js'
+import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
 import {
   applyCopyWorkspaceToProject,
   computeCopyWorkspaceDiff,
@@ -599,7 +601,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         projectPath: repo,
         engine: 'claude',
         taskIntent: 'explore',
-        workspaceMode: 'auto',
+        workspaceMode: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
 
@@ -626,6 +628,136 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       const agyInstr = composeAgyInstructions(undefined, undefined, patch?.env)
       expect(agyInstr).toContain('主目录分支偏差告警')
       expect(agyInstr).toContain('git show origin/main:<path>')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('auto-mounts readonly detached worktree at origin/master when main dir drifts, archives cleanly, supports promotion, and prunes orphans', async () => {
+    const brokerRoot = await makeDir('sh-broker-ro-wt-')
+    const wtRoot = await makeDir('sh-wt-ro-wt-')
+    const repo = await makeDir('sh-repo-ro-wt-')
+    const bare = await makeDir('sh-bare-ro-wt-')
+    await git(bare, ['init', '--bare', '-b', 'master'])
+    await git(repo, ['init', '-b', 'master'])
+    await writeFile(join(repo, 'version.txt'), 'v0\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'v0'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'master'])
+    await git(repo, ['remote', 'set-head', 'origin', 'master'])
+
+    // Create stale branch and advance origin/master by 10 commits
+    await git(repo, ['checkout', '-b', 'feat/old-branch'])
+    await git(repo, ['checkout', 'master'])
+    for (let i = 1; i <= 10; i += 1) {
+      await writeFile(join(repo, 'version.txt'), `v${i}\n`)
+      await git(repo, ['add', 'version.txt'])
+      await git(repo, ['commit', '-m', `commit ${i}`])
+    }
+    await git(repo, ['push', 'origin', 'master'])
+    const latestOriginSha = (await git(repo, ['rev-parse', 'origin/master'])).trim()
+    await git(repo, ['checkout', 'feat/old-branch'])
+    expect(await readFile(join(repo, 'version.txt'), 'utf8')).toBe('v0\n')
+    const branchesBefore = (await git(repo, ['branch', '--format=%(refname:short)'])).trim().split('\n').sort()
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      // 1. Unattended readonly explore task -> detached worktree at latest origin/master
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-ro-detached-1',
+        projectPath: repo,
+        engine: 'claude',
+        taskIntent: 'explore',
+        workspaceMode: 'auto',
+        recyclePolicy: 'on_stage_done',
+        clientProto: 3,
+      })) as TaskCreateResponse
+
+      expect(created.workspace?.mode).toBe('worktree')
+      expect(created.workspace?.readonly).toBe(true)
+      expect(created.workspace?.detachedWorktree).toBe(true)
+      expect(created.workspace?.baseCommitSha).toBe(latestOriginSha)
+      expect(created.baseCommitSha).toBe(latestOriginSha)
+      expect(created.worktree?.detached).toBe(true)
+      expect(created.worktree?.headSha).toBe(latestOriginSha)
+
+      const roPath = created.worktree!.path
+      expect(await readFile(join(roPath, 'version.txt'), 'utf8')).toBe('v10\n')
+      // Main directory remains untouched on feat/old-branch and no new local branches exist
+      expect(await readFile(join(repo, 'version.txt'), 'utf8')).toBe('v0\n')
+      expect((await git(repo, ['branch', '--format=%(refname:short)'])).trim().split('\n').sort()).toEqual(branchesBefore)
+
+      // Runtime patch skips taskBridge/sudoBridge and injects detached readonly env + prompt note
+      const meta = (await readChatMeta(brokerRoot, created.chatId))!
+      const patch = await createTaskRuntimePatchResolver({ scm: h.scmMgr, taskBridge: null })(meta)
+      expect(patch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('none')
+      expect(patch?.env.STARHIVE_TASK_DETACHED_READONLY).toBe('1')
+      expect(patch?.env.STARHIVE_TASK_BASE_COMMIT).toBe(latestOriginSha)
+      expect(patch?.env.STARHIVE_TASK_BRIDGE_SOCKET).toBeUndefined()
+      expect(resolveTaskAppendPrompt({ env: patch!.env })).toContain('只读快照工作区')
+
+      // Archive without force succeeds (no not_merged block), removes worktree, skips branchDelete
+      const archived = (await h.chat.dispatch('task.archive', {
+        chatId: created.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(archived.archived).toBe(true)
+      if (archived.archived) {
+        expect(archived.reason).toBe('completed')
+        expect(archived.cleanup.worktreeRemoved).toBe(true)
+        expect(archived.cleanup.branchDeleted).toBe(false)
+      }
+      await expect(lstat(roPath)).rejects.toThrow()
+
+      // 2. Tainted Plan Task on drifted repo -> detached readonly worktree, then human-confirmed promote to writable branch worktree
+      const tainted = (await h.chat.dispatch('task.create', {
+        opId: 'op-taint-detached-1',
+        projectPath: repo,
+        engine: 'claude',
+        taskIntent: 'plan',
+        workspaceMode: 'auto',
+        trustTier: 'T2',
+        taintSources: ['issue:#99'],
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(tainted.workspace?.mode).toBe('worktree')
+      expect(tainted.workspace?.readonly).toBe(true)
+      expect(tainted.worktree?.detached).toBe(true)
+      const taintedRoPath = tainted.worktree!.path
+      expect(await readFile(join(taintedRoPath, 'version.txt'), 'utf8')).toBe('v10\n')
+
+      const promoted = (await h.chat.dispatch('task.promoteWorkspace', {
+        chatId: tainted.chatId,
+        targetMode: 'worktree',
+        humanConfirmed: true,
+      })) as TaskPromoteWorkspaceResponse
+      expect(promoted.promoted).toBe(true)
+      if (promoted.promoted) {
+        expect(promoted.worktree?.branch).toMatch(/^task\//)
+        expect(promoted.worktree?.path).not.toBe(taintedRoPath)
+        expect(promoted.taskIntent).toBe('execute')
+      }
+      // Old readonly detached worktree is cleaned up after promotion
+      await expect(lstat(taintedRoPath)).rejects.toThrow()
+
+      // 3. Orphan ro-* cleanup removes stale unreferenced ro-* directories
+      const orphanRo = await h.gitMgr.worktreeCreate({
+        root: repo,
+        baseRef: 'master',
+        detached: true,
+        fetchRemote: false,
+      })
+      const pastDate = new Date(Date.now() - 20 * 60 * 1000)
+      await utimes(orphanRo.path, pastDate, pastDate)
+      const pruned = await pruneOrphanReadonlyWorktrees({
+        root: brokerRoot,
+        worktreesDir: wtRoot,
+        git: h.gitMgr,
+        nowMs: Date.now(),
+      })
+      expect(pruned.prunedPaths).toContain(orphanRo.path)
+      await expect(lstat(orphanRo.path)).rejects.toThrow()
     } finally {
       await h.cleanup()
     }

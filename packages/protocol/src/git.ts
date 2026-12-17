@@ -163,6 +163,8 @@ export const gitWorktreeCreateBodySchema = z
     branch: nonEmptyStringSchema.optional(),
     fetchRemote: z.boolean().optional(),
     copyPatterns: z.array(nonEmptyStringSchema).max(128).optional(),
+    /** 创建只读 detached HEAD worktree（不建本地分支）。 */
+    detached: z.boolean().optional(),
   })
   .strict()
 
@@ -172,6 +174,10 @@ export const gitWorktreeCreateResponseSchema = z
     branch: nonEmptyStringSchema,
     baseBranch: nonEmptyStringSchema,
     copiedFiles: z.array(filePathSchema),
+    /** 是否为 detached HEAD worktree。 */
+    detached: z.boolean().optional(),
+    /** 检出的完整 commit SHA。 */
+    headSha: nonEmptyStringSchema.optional(),
   })
   .strict()
 

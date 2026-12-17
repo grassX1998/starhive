@@ -151,6 +151,10 @@ export const chatTaskWorkspaceSchema = z
     sharedInplace: z.boolean().optional(),
     /** inplace Git 任务创建时采集的主目录分支健康诊断快照。 */
     inplaceBranchHealth: inplaceBranchHealthSchema.optional(),
+    /** 实际审查/创建基点 commit SHA（供增量变更判定与审计）。 */
+    baseCommitSha: nonEmptyStringSchema.optional(),
+    /** 标识该只读工作区为受控只读 detached worktree。 */
+    detachedWorktree: z.boolean().optional(),
     /** 纯本地 Git 通过 `task.mergeLocal` 合入基准分支的时间戳。 */
     mergedLocallyAt: timestampSchema.optional(),
     /** 纯本地 Git Worktree 任务是否开启受控自动本地合并（由后台 event Turn 执行）。 */

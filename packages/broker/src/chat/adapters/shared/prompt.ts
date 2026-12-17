@@ -169,11 +169,26 @@ export function resolveTaskInplaceBranchWarning(
   return `⚠️ 主目录分支偏差告警：当前主目录位于 ${location}（${reasons.join(' / ')}），当前只读工作区文件可能非最新代码；核查最新源码请优先使用 \`${checkCmd}\` 或提醒用户确认基准版本。`
 }
 
-/** 合并 Task 会话条件注入块（主目录分支偏差告警 + 交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
+/** 仅在只读 detached worktree 模式下返回只读快照说明。 */
+export function resolveTaskDetachedReadonlyNote(
+  env: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (env?.STARHIVE_TASK_MODE !== '1' || env.STARHIVE_TASK_DETACHED_READONLY !== '1') {
+    return undefined
+  }
+  const baseBranch = env.STARHIVE_TASK_BASE_BRANCH?.trim() || 'HEAD'
+  const baseCommit = env.STARHIVE_TASK_BASE_COMMIT?.trim()
+  const refLabel = baseCommit ? `${baseBranch}@${baseCommit.slice(0, 8)}` : baseBranch
+  return `📌 只读快照工作区：当前目录为基于 \`${refLabel}\` 检出的隔离只读 detached worktree，请勿修改代码；任务归档时将自动清理该临时工作区。`
+}
+
+/** 合并 Task 会话条件注入块（只读快照说明 / 主目录分支偏差告警 + 交付引导 + 项目只读记忆索引）；无内容时返回 undefined。 */
 export function resolveTaskAppendPrompt(
   runtime: Pick<EngineRuntime, 'env' | 'taskDeliveryBrief' | 'taskProjectMemoryIndex'>,
 ): string | undefined {
   const parts: string[] = []
+  const detachedNote = resolveTaskDetachedReadonlyNote(runtime.env)
+  if (detachedNote !== undefined) parts.push(detachedNote)
   const branchWarning = resolveTaskInplaceBranchWarning(runtime.env)
   if (branchWarning !== undefined) parts.push(branchWarning)
   const delivery = resolveTaskDeliveryBrief(runtime)

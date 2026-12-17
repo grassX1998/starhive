@@ -127,6 +127,27 @@ export function createTaskRuntimePatchResolver(deps: {
         ...projectMemoryField,
       }
     }
+
+    if (meta.worktree.detached === true && meta.workspace?.readonly === true) {
+      const baseCommitSha = meta.worktree.headSha ?? meta.workspace.baseCommitSha
+      return {
+        env: {
+          ...baseEnv,
+          STARHIVE_TASK_MODE: '1',
+          STARHIVE_TASK_INTENT: taskIntent,
+          STARHIVE_TASK_WORKSPACE_MODE: 'worktree',
+          STARHIVE_TASK_VCS: vcsKind,
+          STARHIVE_TASK_BRANCH: meta.worktree.branch,
+          STARHIVE_TASK_BASE_BRANCH: meta.worktree.baseBranch,
+          STARHIVE_TASK_DELIVERY_MODE: 'none',
+          STARHIVE_TASK_DELIVERY_PROMPT: '0',
+          STARHIVE_TASK_DETACHED_READONLY: '1',
+          ...(baseCommitSha !== undefined ? { STARHIVE_TASK_BASE_COMMIT: baseCommitSha } : {}),
+        },
+        ...(basePathDirs.length > 0 ? { extraPathDirs: basePathDirs } : {}),
+        ...projectMemoryField,
+      }
+    }
     const remoteCtx =
       deps.scm !== null ? await deps.scm.resolveTaskRemote(meta).catch(() => null) : null
     const projectInfo =
