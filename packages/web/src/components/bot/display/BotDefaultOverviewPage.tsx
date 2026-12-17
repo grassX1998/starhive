@@ -34,7 +34,12 @@ import {
 } from '../OnboardingCards'
 import shellStyles from './BotDisplayShell.module.css'
 import { BotIdeaListCard, type BotIdeaProjectOption } from './BotIdeaListCard'
+import {
+  BotTelemetryObservationsCard,
+  TELEMETRY_DOMAIN_LABELS,
+} from './BotTelemetryObservationsCard'
 import type { UseBotIdeasResult } from './useBotIdeas'
+import type { UseBotTelemetryResult } from './useBotTelemetry'
 import type { IdeaImageBridge } from './useIdeaImages'
 
 export interface BotDefaultOverviewPageProps {
@@ -91,6 +96,7 @@ export interface BotDefaultOverviewPageProps {
   onRequestMemoryInspect?: () => void
   ideasState?: UseBotIdeasResult
   ideaImageBridge?: IdeaImageBridge
+  telemetryState?: UseBotTelemetryResult
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -355,6 +361,16 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
                   ))}
                 </div>
               ) : null}
+              {(bot.telemetrySubscriptions ?? []).length > 0 ? (
+                <div className={shellStyles.tagWrap} data-testid="bot-drawer-telemetry-subscriptions">
+                  <span>遥测订阅：</span>
+                  {(bot.telemetrySubscriptions ?? []).map(domain => (
+                    <span key={domain} className={hostStyles.pill}>
+                      {TELEMETRY_DOMAIN_LABELS[domain]}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
               {overlapHintNode}
             </div>
 
@@ -444,6 +460,22 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
         </div>
 
         <div className={shellStyles.colStack} data-testid="bot-overview-secondary-col">
+          {props.telemetryState !== undefined ? (
+            <BotTelemetryObservationsCard
+              items={props.telemetryState.items}
+              devices={devices}
+              loading={props.telemetryState.loading}
+              error={props.telemetryState.error}
+              busyFingerprints={props.telemetryState.busyFingerprints}
+              canWrite={canWrite}
+              offline={hostOffline}
+              onClearError={props.telemetryState.clearError}
+              onRefresh={() => void props.telemetryState?.refresh()}
+              onPromoteToPlan={props.telemetryState.promoteToPlan}
+              onDismiss={props.telemetryState.dismiss}
+            />
+          ) : null}
+
           <FlowPanel
             key={`flow:${bot.id}`}
             hostDeviceId={bot.hostDeviceId}

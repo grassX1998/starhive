@@ -609,6 +609,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onRunFlowNow={handleRunFlowNow}
               onboardingDismissed={onboardingDismissed}
               onReopenOnboarding={() => handleOnboardingDismissChange(false)}
+              onReloadBoard={session.reloadAll}
               busyAction={session.busyAction}
               previewOverlayHostRef={setPreviewOverlayHost}
             />
