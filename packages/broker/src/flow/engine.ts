@@ -95,6 +95,7 @@ export class ScenarioFlowEngine {
       ...(d.waitForTaskCompletion !== undefined ? { waitForTaskCompletion: d.waitForTaskCompletion } : {}),
       ...(d.resolveGitBaseline !== undefined ? { resolveGitBaseline: d.resolveGitBaseline } : {}),
       ...(d.computeDirFingerprint !== undefined ? { computeDirFingerprint: d.computeDirFingerprint } : {}),
+      ...(d.inspectProjectVcsKind !== undefined ? { inspectProjectVcsKind: d.inspectProjectVcsKind } : {}),
       ...(d.runRemoteCheck !== undefined ? { runRemoteCheck: d.runRemoteCheck } : {}),
       ...(d.synthesize !== undefined ? { synthesize: d.synthesize } : {}),
       now: this.now,

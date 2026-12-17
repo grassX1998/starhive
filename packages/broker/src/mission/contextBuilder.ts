@@ -199,22 +199,30 @@ export function buildCreateStageTaskInput(
   missionChatId: string,
   ledger: MissionLedger,
   stage: MissionStage,
+  options?: {
+    fetchRemote?: boolean
+    workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
+    autoApplyCopy?: boolean
+  },
 ): CreateMissionStageTaskInput {
   const promptWithCtx = buildStagePromptWithUpstreamContext(ledger, stage)
   const deliveryOverride = mergeDeliveryOverrides(ledger.deliveryOverride, stage.deliveryOverride)
+  const effectiveWorkspaceMode = options?.workspaceMode ?? stage.workspaceMode
+  const effectiveAutoApplyCopy = options?.autoApplyCopy ?? stage.autoApplyCopy ?? ledger.autoApplyCopy
   return {
     missionChatId,
     stageId: stage.id,
     projectPath: stage.projectPath,
     title: stage.title,
     prompt: promptWithCtx,
-    fetchRemote: true,
+    fetchRemote: options?.fetchRemote ?? true,
     ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+    ...(effectiveAutoApplyCopy !== undefined ? { autoApplyCopy: effectiveAutoApplyCopy } : {}),
     ...(stage.baseRef !== undefined ? { baseRef: stage.baseRef } : {}),
     ...(stage.branch !== undefined ? { branch: stage.branch } : {}),
     ...(stage.engine !== undefined ? { engine: stage.engine } : {}),
     ...(stage.model !== undefined ? { model: stage.model } : {}),
-    ...(stage.workspaceMode !== undefined ? { workspaceMode: stage.workspaceMode } : {}),
+    ...(effectiveWorkspaceMode !== undefined ? { workspaceMode: effectiveWorkspaceMode } : {}),
     ...(stage.deviceId !== undefined ? { deviceId: stage.deviceId } : {}),
     ...(ledger.ownerBotId !== undefined ? { ownerBotId: ledger.ownerBotId } : {}),
   }

@@ -336,6 +336,7 @@ export class BotManager {
     }
   }
   async onTaskArchived(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskArchived(chatId) }
+  async onTaskCopyApplied(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskCopyApplied(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskCopyApplied(chatId) }
   getTaskAutoRecycleAt(chatId: string): string | undefined { for (const rt of this.runtimes.values()) { const at = rt.getTaskAutoRecycleAt(chatId); if (at !== undefined) return at }; return this.deps.getDeviceHostAgent?.()?.getTaskAutoRecycleAt(chatId) }
   async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskRecyclePolicyChanged(chatId, policy) }
 

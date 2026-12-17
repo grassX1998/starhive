@@ -18,6 +18,7 @@ export interface CreateInitialMissionOptions {
   budget?: MissionBudgetInput
   stages?: readonly MissionStageInput[]
   deliveryOverride?: TaskDeliveryOverride
+  autoApplyCopy?: boolean
   maxStageFailures?: number
   ownerBotId?: string
   ownerPlanChatId?: string
@@ -46,6 +47,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
             ...(s.engine !== undefined ? { engine: s.engine } : {}),
             ...(s.model !== undefined ? { model: s.model } : {}),
             ...(s.workspaceMode !== undefined ? { workspaceMode: s.workspaceMode } : {}),
+            ...(s.autoApplyCopy !== undefined ? { autoApplyCopy: s.autoApplyCopy } : {}),
             ...(s.deviceId !== undefined ? { deviceId: s.deviceId } : {}),
             failureCount: 0,
             updatedAt: options.nowIso,
@@ -63,6 +65,7 @@ export function createInitialMissionLedger(options: CreateInitialMissionOptions)
     milestones: [],
     ...(stages !== undefined ? { stages } : {}),
     ...(options.deliveryOverride !== undefined ? { deliveryOverride: options.deliveryOverride } : {}),
+    ...(options.autoApplyCopy !== undefined ? { autoApplyCopy: options.autoApplyCopy } : {}),
     ...(options.maxStageFailures !== undefined ? { maxStageFailures: options.maxStageFailures } : {}),
     ...(options.ownerBotId !== undefined ? { ownerBotId: options.ownerBotId } : {}),
     ...(options.ownerPlanChatId !== undefined ? { ownerPlanChatId: options.ownerPlanChatId } : {}),

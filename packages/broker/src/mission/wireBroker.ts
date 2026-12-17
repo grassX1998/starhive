@@ -4,13 +4,16 @@ import {
   DEFAULT_ENGINE,
   ENGINE_NAMES,
   type EngineName,
+  type TaskApplyCopyResponse,
   type TaskArchiveResponse,
   type TaskRecyclePolicy,
+  type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 import type { BotManager } from '../bot/manager.js'
 import { loadChatState, patchChatMeta, readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
 import type { GitManager } from '../git/runner.js'
 import type { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
@@ -33,6 +36,10 @@ export interface CreateBrokerMissionRunnerInput {
   getHostAgent: () => HostAgentManager | null
   getBotManager: () => BotManager | null
   getTaskMonitor?: () => TaskMonitor | null
+  getProjectTaskDefaults?: (projectPath: string) => Promise<{
+    defaultTaskMode?: TaskWorkspaceMode
+    autoApplyCopy?: boolean
+  } | null>
   listManagedProjects?: () => string[]
   assertBotTargetAllowed?: (botId: string, targetDeviceId: string, projectPath: string) => void
   onPlanRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
@@ -83,6 +90,45 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
   return new MissionRunner({
     brokerRoot: input.brokerRoot,
     autoRecycler,
+    inspectProject: async projectPath => {
+      const inspected = await input.getGit()?.inspectDirectory?.(projectPath).catch(() => null)
+      if (inspected === null || inspected === undefined) return null
+      const defaults = await input.getProjectTaskDefaults?.(projectPath).catch(() => null)
+      const copyEval =
+        inspected.vcsKind === 'non-git'
+          ? await evaluateCopyEligibility(projectPath).catch(() => ({
+              eligible: false,
+              reason: '无法评估目录副本隔离条件',
+              fileCount: 0,
+              totalBytes: 0,
+            }))
+          : null
+      return {
+        vcsKind: inspected.vcsKind,
+        ...(defaults?.defaultTaskMode !== undefined ? { defaultTaskMode: defaults.defaultTaskMode } : {}),
+        ...(defaults?.autoApplyCopy !== undefined ? { autoApplyCopy: defaults.autoApplyCopy } : {}),
+        ...(copyEval !== null ? { copyEligible: copyEval.eligible } : {}),
+        ...(copyEval?.reason !== undefined ? { copyIneligibleReason: copyEval.reason } : {}),
+      }
+    },
+    applyCopyStage: async (chatId, options) => {
+      const chat = input.getChat()
+      if (chat === null) {
+        return {
+          applied: false,
+          written: [],
+          deleted: [],
+          conflicts: [],
+          blockedReason: 'policy_denied',
+          message: 'ChatManager 未初始化，无法执行副本回写',
+        }
+      }
+      return (await chat.dispatch('task.applyCopy', {
+        chatId,
+        autoApply: options?.autoApply ?? true,
+        clientProto: 3,
+      })) as TaskApplyCopyResponse
+    },
     createStageTask: async stageInput => {
       const chat = input.getChat()
       if (chat === null) throw new Error('ChatManager 未初始化，无法派发 Mission 阶段任务')
@@ -90,12 +136,25 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
       const initialText = `# ${stageInput.title}\n\n${stageInput.prompt}`
       const trimmedModel = stageInput.model?.trim()
       const hasModel = trimmedModel !== undefined && trimmedModel.length > 0
+      const inspected = await input.getGit()?.inspectDirectory?.(stageInput.projectPath).catch(() => null)
+      const isNonGit = inspected?.vcsKind === 'non-git'
+      const defaults = isNonGit
+        ? await input.getProjectTaskDefaults?.(stageInput.projectPath).catch(() => null)
+        : null
+      const nonGitDefaultMode =
+        defaults?.defaultTaskMode === 'copy' || defaults?.defaultTaskMode === 'inplace'
+          ? defaults.defaultTaskMode
+          : 'inplace'
+      const effectiveWorkspaceMode =
+        stageInput.workspaceMode ?? (isNonGit ? nonGitDefaultMode : 'worktree')
+      const effectiveFetchRemote = isNonGit ? false : stageInput.fetchRemote
       const baseBody = {
         opId: `mission-${randomUUID().slice(0, 12)}`,
         projectPath: stageInput.projectPath,
         engine,
-        workspaceMode: stageInput.workspaceMode ?? 'worktree',
-        fetchRemote: true as const,
+        workspaceMode: effectiveWorkspaceMode,
+        fetchRemote: effectiveFetchRemote,
+        ...(stageInput.autoApplyCopy === true ? { autoApplyCopy: true } : {}),
         ...(stageInput.baseRef !== undefined ? { baseRef: stageInput.baseRef } : {}),
         ...(stageInput.branch !== undefined ? { branch: stageInput.branch } : {}),
         ...(stageInput.deliveryOverride !== undefined
@@ -182,6 +241,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         title: meta.title ?? meta.chatId,
         projectPath: meta.projectPath ?? meta.cwd,
         worktree: meta.worktree,
+        ...(meta.workspace !== undefined ? { workspace: meta.workspace } : {}),
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
         ...(meta.worktree?.baseBranch !== undefined ? { baseRef: meta.worktree.baseBranch } : {}),
         ...(state !== null ? { lastSeq: state.lastSeq } : {}),

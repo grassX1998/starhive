@@ -40,7 +40,7 @@ import { buildHostControlTools, type HostToolsBackend } from './tools.js'; impor
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
-import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
+import { createTriggerEngineForManager, createTriggerToolsBridge, notifyTriggerArchived, notifyTriggerCopyApplied, notifyTriggersFromControlEvent, notifyTriggersFromRemoteStatus, resolveNodeVersionFromRemote } from './triggerWiring.js'
 import { cancelScopedTriggers, countActiveTriggers, listScopedTriggers } from './triggerRpc.js'; import type { TaskTriggerEngine } from './triggerEngine.js'; import { isActiveTriggerStatus, triggerInvolvesChatId } from './triggerStore.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext, HostAgentRpcCallerContext, HostTurnOrigin, LlmStreamRequest, LlmStreamResponse } from './types.js'
 
@@ -466,7 +466,7 @@ export class HostAgentManager {
     }, chatId, status)
   }
   onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskRecycler.cancel(chatId); this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId); this.idleCompressor.notifySilentDreamActivity('task_terminal') }
-
+  onTaskCopyApplied(chatId: string): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); notifyTriggerCopyApplied(this.triggers, chatId) }
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }
   getTaskBridge(): HostTaskBridge { return this.taskBridge }; scheduleTaskAutoRecycle(chatId: string, delayOverrideMs?: number): void { this.taskRecycler.schedule(chatId, delayOverrideMs) }; getTaskAutoRecycleAt(chatId: string): string | undefined { return this.taskRecycler.getAutoRecycleAt(chatId) }; onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): void { if (this.stopped) return; if (policy === 'manual') this.taskRecycler.cancel(chatId); else this.taskRecycler.schedule(chatId); this.taskBridge.invalidateStateBoardCache(); this.broadcastDeviceState() }

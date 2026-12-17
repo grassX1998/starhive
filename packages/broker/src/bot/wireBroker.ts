@@ -265,6 +265,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ? listManaged()
         : input.getDeviceHostAgent()?.remote.cluster.getCachedDeviceProjects(deviceId) ?? [],
     dispatchTask: taskInput => manager.dispatchTask(taskInput),
+    inspectProjectVcsKind: async projectPath =>
+      (await input.git.inspectDirectory?.(projectPath).catch(() => null))?.vcsKind ?? null,
     waitForTaskCompletion: async ({ deviceId, chatId, timeoutMs, signal }) => {
       if (deviceId !== input.selfDeviceId) {
         return { finalAssistantText: '', timedOut: false, aborted: false }
@@ -336,7 +338,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         title: finding.title,
         prompt: buildFindingTaskPrompt(finding, { mode: 'execute', sourceLabel: `Flow「${flow.name}」auto_if_trusted` }),
         ...(finding.suggestedEngine !== undefined ? { engine: finding.suggestedEngine } : {}),
-        workspaceMode: 'worktree',
+        workspaceMode: 'auto',
         taskIntent: 'execute',
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
         ...(isExternalTriggerSource(run.triggerSource, run) ? { triggerOrigin: 'external' as const } : {}),

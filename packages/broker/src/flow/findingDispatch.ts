@@ -126,6 +126,7 @@ export interface ScenarioFlowEngineDeps {
   waitForTaskCompletion?: FlowStepRunnerDeps['waitForTaskCompletion']
   resolveGitBaseline?: FlowStepRunnerDeps['resolveGitBaseline']
   computeDirFingerprint?: FlowStepRunnerDeps['computeDirFingerprint']
+  inspectProjectVcsKind?: FlowStepRunnerDeps['inspectProjectVcsKind']
   runRemoteCheck?: (
     deviceId: string,
     payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },

@@ -317,6 +317,46 @@ export async function checkInplaceWriteConflict(
   return holders.filter(h => !h.readonly)
 }
 
+/**
+ * 将已持有独占写租约的 `inplace` Task 原子降级为只读租约（`readonly: true`）。
+ * 用于 Mission 串行非 Git `inplace` 阶段交接：Stage A 完成后释锁给 Stage B，同时保留 Stage A 只读待回收态。
+ */
+export async function downgradeInplaceLeaseToReadonly(
+  root: string,
+  projectPath: string,
+  chatId: string,
+): Promise<boolean> {
+  const filePath = leaseFilePath(root, projectPath)
+  return withLeaseFileLock(filePath, async () => {
+    const existing = await readLeaseFile(filePath)
+    if (existing === null) return false
+    const { alive, changed } = await pruneDeadHolders(root, existing.holders)
+    const idx = alive.findIndex(h => h.chatId === chatId)
+    if (idx < 0) {
+      if (changed) {
+        if (alive.length === 0) {
+          await rm(filePath, { force: true }).catch(() => {})
+        } else {
+          await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: alive })
+        }
+      }
+      return false
+    }
+    const target = alive[idx]!
+    if (target.readonly) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: alive })
+      }
+      return true
+    }
+    const next: WorkspaceLeaseHolder[] = alive.map((h, i) =>
+      i === idx ? { chatId: h.chatId, readonly: true, acquiredAt: h.acquiredAt } : h,
+    )
+    await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: next })
+    return true
+  })
+}
+
 /** 释放指定 `chatId` 持有的目录租约。 */
 export async function releaseInplaceLease(
   root: string,
