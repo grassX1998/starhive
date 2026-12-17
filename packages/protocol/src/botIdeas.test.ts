@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BOT_IDEA_NOTES_MAX_CHARS,
+  BOT_IDEA_TITLE_MAX_CHARS,
+  BOT_IDEAS_MAX_ITEMS,
   BOT_RPC_ACTIONS,
   botIdeaItemSchema,
   botIdeasDeletePayloadSchema,
@@ -82,5 +85,19 @@ describe('botIdeas protocol schemas', () => {
       updatedAt: 1730000000000,
     })
     expect(ev.type).toBe('ideas_changed')
+  })
+
+  it('enforces 4000-char title and 8000-char notes limits', () => {
+    expect(BOT_IDEAS_MAX_ITEMS).toBe(500)
+    expect(BOT_IDEA_TITLE_MAX_CHARS).toBe(4000)
+    expect(BOT_IDEA_NOTES_MAX_CHARS).toBe(8000)
+
+    const maxTitle = '字'.repeat(BOT_IDEA_TITLE_MAX_CHARS)
+    const maxNotes = '注'.repeat(BOT_IDEA_NOTES_MAX_CHARS)
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: maxTitle, notes: maxNotes }).success).toBe(true)
+    expect(botIdeaItemSchema.safeParse({ ...sampleIdea, title: maxTitle, notes: maxNotes }).success).toBe(true)
+
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: `${maxTitle}x` }).success).toBe(false)
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: 'ok', notes: `${maxNotes}x` }).success).toBe(false)
   })
 })

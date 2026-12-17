@@ -323,28 +323,7 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
           />
         </div>
 
-        <div className={shellStyles.colStack} data-testid="device-overview-ideas-col">
-          <BotIdeaListCard
-            ideas={props.ideasState?.ideas ?? []}
-            loading={props.ideasState?.loading ?? false}
-            error={props.ideasState?.error ?? null}
-            {...(props.ideasState !== undefined
-              ? { promotingIds: props.ideasState.promotingIds }
-              : {})}
-            projectOptions={ideaProjectOptions}
-            canWrite={canWrite}
-            offline={!online}
-            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
-            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
-            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
-            onOpenTask={props.onOpenTriggerTask}
-          />
-        </div>
-
-        <div
-          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
-          data-testid="device-overview-secondary-col"
-        >
+        <div className={shellStyles.colStack} data-testid="device-overview-secondary-col">
           <DeviceManagedProjectsCard
             deviceId={props.deviceId}
             {...(props.device !== undefined ? { device: props.device } : {})}
@@ -421,6 +400,30 @@ export function DeviceHostOverviewPage(props: DeviceHostOverviewPageProps): Reac
               </div>
             )}
           </div>
+        </div>
+
+        <div
+          className={`${shellStyles.colStack} ${shellStyles.overviewColSpan}`}
+          data-testid="device-overview-ideas-col"
+        >
+          <BotIdeaListCard
+            ideas={props.ideasState?.ideas ?? []}
+            loading={props.ideasState?.loading ?? false}
+            error={props.ideasState?.error ?? null}
+            {...(props.ideasState !== undefined
+              ? {
+                  onClearError: props.ideasState.clearError,
+                  promotingIds: props.ideasState.promotingIds,
+                }
+              : {})}
+            projectOptions={ideaProjectOptions}
+            canWrite={canWrite}
+            offline={!online}
+            onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
+            onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
+            onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}
+            onOpenTask={props.onOpenTriggerTask}
+          />
         </div>
       </div>
     </div>

@@ -1,4 +1,6 @@
 import {
+  BOT_IDEA_NOTES_MAX_CHARS,
+  BOT_IDEA_TITLE_MAX_CHARS,
   botIdeasDeletePayloadSchema,
   botIdeasPromoteToTaskPayloadSchema,
   botIdeasUpsertPayloadSchema,
@@ -35,16 +37,72 @@ const PRIORITY_LABELS: Record<BotIdeaItem['priority'], string> = {
   p2: 'P2（备选）',
 }
 
+interface IdeaZodIssue {
+  readonly code: string
+  readonly path: readonly PropertyKey[]
+  readonly message: string
+}
+
+interface IdeaZodError {
+  readonly issues: readonly IdeaZodIssue[]
+}
+
+interface IdeaSchema<T> {
+  safeParse(input: unknown): { success: true; data: T } | { success: false; error: IdeaZodError }
+}
+
+function formatIdeaZodError(error: IdeaZodError): string {
+  const first = error.issues[0]
+  if (first === undefined) return 'Idea 请求参数无效，请检查后重试'
+  const field = first.path[0]
+  if (field === 'title') {
+    if (first.code === 'too_big') {
+      return `Idea 内容最多支持 ${BOT_IDEA_TITLE_MAX_CHARS.toLocaleString('en-US')} 字，请精简后重试`
+    }
+    if (first.code === 'too_small' || first.code === 'custom' || first.code === 'invalid_type') {
+      return 'Idea 内容不能为空'
+    }
+  }
+  if (field === 'notes' && first.code === 'too_big') {
+    return `备注最多支持 ${BOT_IDEA_NOTES_MAX_CHARS.toLocaleString('en-US')} 字，请精简后重试`
+  }
+  const pathText = first.path.length > 0 ? first.path.map(String).join('.') : ''
+  const cleanMsg = first.message.replace(/\s+/g, ' ').trim()
+  return pathText.length > 0
+    ? `请求参数字段「${pathText}」无效：${cleanMsg}`
+    : `Idea 请求参数无效：${cleanMsg}`
+}
+
+function parseIdeaPayload<T>(schema: IdeaSchema<T>, payload: Record<string, unknown>): T {
+  const parsed = schema.safeParse(payload)
+  if (!parsed.success) {
+    throw new BrokerRequestError('BAD_REQUEST', formatIdeaZodError(parsed.error))
+  }
+  return parsed.data
+}
+
+function appendPromptField(lines: string[], label: string, raw: string): void {
+  const normalized = raw.replace(/\r\n/g, '\n').trim()
+  if (normalized.includes('\n')) {
+    lines.push(`- **${label}**：`)
+    for (const line of normalized.split('\n')) {
+      lines.push(line.length > 0 ? `  > ${line}` : '  >')
+    }
+  } else {
+    lines.push(`- **${label}**：${normalized}`)
+  }
+}
+
 /** 构造一步直发转调研的结构化用户指令（严格以 origin='user' 发送唤醒 Bot）。 */
 export function buildPromoteIdeaPrompt(idea: BotIdeaItem): string {
   const lines: string[] = [
     `请将以下 Idea List 条目转为只读调研 Task（\`taskIntent: "explore"\`）：`,
     `- **ideaId**：\`${idea.id}\``,
-    `- **标题**：${idea.title}`,
-    `- **优先级**：${PRIORITY_LABELS[idea.priority]}`,
   ]
+  appendPromptField(lines, '标题', idea.title)
+  lines.push(`- **优先级**：${PRIORITY_LABELS[idea.priority]}`)
   if (idea.notes !== undefined && idea.notes.trim().length > 0) {
-    lines.push(`- **备注 / 关注点**：${idea.notes.trim()}`)
+    appendPromptField(lines, '备注 / 关注点', idea.notes)
   }
   if (idea.projectPath !== undefined && idea.projectPath.trim().length > 0) {
     lines.push(`- **目标项目**：\`${idea.projectPath}\`${idea.deviceId ? `（设备 \`${idea.deviceId}\`）` : ''}`)
@@ -76,12 +134,12 @@ export class BotIdeaRpcHandler {
         return res
       }
       case 'ideas.upsert': {
-        const parsed = botIdeasUpsertPayloadSchema.parse(payload)
+        const parsed = parseIdeaPayload(botIdeasUpsertPayloadSchema, payload)
         const res: BotIdeasUpsertResponse = await this.deps.store.upsert(bot.id, parsed)
         return res
       }
       case 'ideas.delete': {
-        const parsed = botIdeasDeletePayloadSchema.parse(payload)
+        const parsed = parseIdeaPayload(botIdeasDeletePayloadSchema, payload)
         const res: BotIdeasDeleteResponse = await this.deps.store.delete(bot.id, parsed.ideaId)
         return res
       }
@@ -97,7 +155,7 @@ export class BotIdeaRpcHandler {
     bot: BotDefinition,
     payload: Record<string, unknown>,
   ): Promise<BotIdeasPromoteToTaskResponse> {
-    const parsed = botIdeasPromoteToTaskPayloadSchema.parse(payload)
+    const parsed = parseIdeaPayload(botIdeasPromoteToTaskPayloadSchema, payload)
     const begun = await this.deps.store.beginPromote(bot.id, parsed.ideaId)
     if (begun.outcome === 'already_linked') {
       return { idea: begun.idea, accepted: false, alreadyLinked: true }

@@ -14,6 +14,9 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { safeBotDirName } from './uiWorkspace.js'
 
+/** 单 Bot ideas.json 序列化总字节软上限（预留 256 KiB 给 MAX_TEXT_FRAME_BYTES = 1 MiB WS 信封）。 */
+export const BOT_IDEAS_MAX_SERIALIZED_BYTES = 768 * 1024
+
 export interface BotIdeaStoreDeps {
   brokerRoot: string
   onIdeasChanged?: (botId: string, ideas: BotIdeaItem[], updatedAt: number) => void
@@ -69,10 +72,17 @@ export class BotIdeaStore {
           throw new BrokerRequestError('NOT_FOUND', `未找到 Idea "${input.id}"`)
         }
         const cur = ideas[idx]!
+        let nextTitle = cur.title
+        if (input.title !== undefined) {
+          nextTitle = input.title.trim()
+          if (nextTitle.length === 0) {
+            throw new BrokerRequestError('BAD_REQUEST', 'Idea 内容不能为空')
+          }
+        }
         const nextStatus = input.status ?? cur.status
         const next: BotIdeaItem = {
           id: cur.id,
-          title: input.title !== undefined ? input.title.trim() : cur.title,
+          title: nextTitle,
           priority: input.priority ?? cur.priority,
           status: nextStatus,
           createdAt: cur.createdAt,
@@ -121,7 +131,7 @@ export class BotIdeaStore {
           next.promotedAt = cur.promotedAt
         }
         ideas[idx] = next
-        this.writeFile(botId, ideas, nowMs)
+        this.writeFile(botId, ideas, nowMs, { enforceSizeLimit: true })
         return { idea: next, ideas }
       }
 
@@ -133,7 +143,7 @@ export class BotIdeaStore {
       }
       const title = input.title?.trim() ?? ''
       if (title.length === 0) {
-        throw new BrokerRequestError('BAD_REQUEST', 'Idea 标题不能为空')
+        throw new BrokerRequestError('BAD_REQUEST', 'Idea 内容不能为空')
       }
       const created: BotIdeaItem = {
         id: `idea_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
@@ -155,7 +165,7 @@ export class BotIdeaStore {
       if (created.status === 'promoting') created.promotingAt = nowMs
       if (created.status === 'promoted') created.promotedAt = nowMs
       ideas.unshift(created)
-      this.writeFile(botId, ideas, nowMs)
+      this.writeFile(botId, ideas, nowMs, { enforceSizeLimit: true })
       return { idea: created, ideas }
     })
   }
@@ -277,10 +287,24 @@ export class BotIdeaStore {
     return { version: 1, ideas: [], updatedAt: 0 }
   }
 
-  private writeFile(botId: string, ideas: BotIdeaItem[], updatedAt: number): void {
+  private writeFile(
+    botId: string,
+    ideas: BotIdeaItem[],
+    updatedAt: number,
+    options?: { enforceSizeLimit?: boolean },
+  ): void {
+    const payload: BotIdeasFile = { version: 1, ideas, updatedAt }
+    if (options?.enforceSizeLimit === true) {
+      const serializedBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8')
+      if (serializedBytes > BOT_IDEAS_MAX_SERIALIZED_BYTES) {
+        throw new BrokerRequestError(
+          'BAD_REQUEST',
+          'Idea List 存储空间接近上限，请先清理部分已转或归档条目',
+        )
+      }
+    }
     const dir = join(this.baseDir, safeBotDirName(botId))
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const payload: BotIdeasFile = { version: 1, ideas, updatedAt }
     atomicWriteJsonSync(join(dir, 'ideas.json'), payload)
     this.deps.onIdeasChanged?.(botId, ideas, updatedAt)
   }
