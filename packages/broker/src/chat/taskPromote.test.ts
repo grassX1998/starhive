@@ -558,6 +558,33 @@ describe('task.promoteWorkspace', () => {
         emitEvent,
       }),
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' })
+
+    // Allows readonly detachedWorktree to request promotion
+    const detachedRes = await handleRequestWorkspacePromotion({
+      root: fx.root,
+      parentChatId: fx.chatId,
+      parentMeta: {
+        ...meta,
+        worktree: { path: join(fx.root, 'ro-wt'), branch: 'HEAD', baseBranch: 'main', managed: true, detached: true },
+        workspace: { mode: 'worktree', rootPath: join(fx.root, 'ro-wt'), vcsKind: 'git-remote', readonly: true, detachedWorktree: true },
+      },
+      args: { reason: '从只读 detached worktree 晋升' },
+      emitEvent,
+    })
+    expect(detachedRes).toMatchObject({ ok: true, targetMode: 'worktree' })
+
+    // Defaults targetMode to 'copy' for non-git tasks when omitted
+    const nonGitRes = await handleRequestWorkspacePromotion({
+      root: fx.root,
+      parentChatId: fx.chatId,
+      parentMeta: {
+        ...meta,
+        workspace: { mode: 'inplace', rootPath: repo, vcsKind: 'non-git', readonly: true },
+      },
+      args: { reason: '非 Git 调研转副本隔离执行' },
+      emitEvent,
+    })
+    expect(nonGitRes).toMatchObject({ ok: true, targetMode: 'copy' })
   })
 
   it('builds high-fidelity handoff with 4000-char multi-turn summary, top handoffNotes, log traceback, and branch drift warning', async () => {

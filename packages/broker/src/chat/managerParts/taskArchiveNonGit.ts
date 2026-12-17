@@ -72,7 +72,6 @@ export async function archiveNonWorktreeTask(
 
   return ctx.withCwdLock(lockPath, async (): Promise<TaskArchiveResponse> => {
     const latest = await ctx.requireMeta(input.chatId)
-    const ws = latest.workspace
     const projectPath = latest.projectPath ?? latest.cwd
 
     if (latest.archived === true) {
@@ -103,7 +102,7 @@ export async function archiveNonWorktreeTask(
           },
         }
       }
-      if (wsMode === 'copy' && ws?.appliedCopyAt === undefined) {
+      if (wsMode === 'copy') {
         const diff = await computeCopyWorkspaceDiff(root, latest.chatId, lockPath)
         if (diff.files.length > 0) {
           return {

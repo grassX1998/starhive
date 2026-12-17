@@ -141,8 +141,9 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         setGitHint(null)
         setFetchRemote(inspected.vcsKind === 'git-remote')
         if (inspected.vcsKind === 'non-git') {
-          setNonGitMode(prev =>
-            prev === 'copy' && inspected.copyEligible === true ? 'copy' : 'inplace',
+          const preferredMode = projectInfo?.config.defaultTaskMode ?? inspected.defaultTaskMode
+          setNonGitMode(
+            preferredMode === 'copy' && inspected.copyEligible === true ? 'copy' : 'inplace',
           )
           setBranches([])
           return

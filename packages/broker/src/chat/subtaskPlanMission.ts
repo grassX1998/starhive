@@ -19,6 +19,7 @@ import {
 import type { MissionService } from '../mission/missionService.js'
 import { ChatOpError } from './errors.js'
 import type { ChatMeta } from './log.js'
+import { isReadonlyDetachedWorktree } from './managerParts/readonlyWorktree.js'
 
 function asNonEmptyString(value: unknown, field: string): string {
   if (typeof value !== 'string' || value.trim().length === 0) {
@@ -420,14 +421,17 @@ export async function handleRequestWorkspacePromotion(options: {
 
   const currentMode =
     parentMeta.workspace?.mode ?? (parentMeta.worktree !== undefined ? 'worktree' : 'inplace')
-  if (currentMode !== 'inplace') {
+  const isDetachedReadonly =
+    parentMeta.workspace?.detachedWorktree === true || isReadonlyDetachedWorktree(parentMeta)
+  if (currentMode !== 'inplace' && !isDetachedReadonly) {
     throw new ChatOpError(
       'BAD_REQUEST',
-      `当前工作区模式为 ${currentMode}，仅 inplace 态 explore / plan Task 可申请晋升工作区`,
+      `当前工作区模式为 ${currentMode}，仅 inplace 态或只读 detached worktree 的 explore / plan Task 可申请晋升工作区`,
     )
   }
 
-  const rawTargetMode = asOptionalString(args.targetMode) ?? 'worktree'
+  const defaultTargetMode = parentMeta.workspace?.vcsKind === 'non-git' ? 'copy' : 'worktree'
+  const rawTargetMode = asOptionalString(args.targetMode) ?? defaultTargetMode
   if (rawTargetMode !== 'worktree' && rawTargetMode !== 'copy') {
     throw new ChatOpError('BAD_REQUEST', `无效的 targetMode：${rawTargetMode}（可选 worktree | copy）`)
   }

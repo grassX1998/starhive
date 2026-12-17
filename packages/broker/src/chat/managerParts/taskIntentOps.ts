@@ -12,6 +12,8 @@ import {
 
 import { ChatOpError } from '../errors.js'
 import { patchChatMeta, readChatMeta } from '../log.js'
+import { captureNonGitBaseline, readNonGitManifest } from '../storage/nonGitSnapshot.js'
+import { upgradeInplaceLeaseToWrite } from '../storage/workspaceLease.js'
 import {
   assertTaintedTaskHumanConfirmed,
   isTaintedTaskSource,
@@ -120,6 +122,26 @@ export async function handleTaskSetIntentOp(
         'BAD_REQUEST',
         'Git 仓库的 inplace 任务不可直接热切为 execute（会解除主目录只读锁并丢失隔离 Worktree 与 PR 闭环），请改用 promote_task_workspace（或 task.promoteWorkspace）晋升至隔离 Worktree',
       )
+    }
+  }
+
+  // 非 Git 只读 inplace 任务热切为 execute：先原子升级独占写锁，再补采非 Git 基线快照
+  if (
+    nextIntent === 'execute' &&
+    currentWorkspaceMode === 'inplace' &&
+    meta.workspace?.readonly === true
+  ) {
+    const projectPath = meta.projectPath ?? meta.cwd
+    await upgradeInplaceLeaseToWrite(ctx.root, projectPath, input.chatId, {
+      ...(meta.workspace.sharedInplace === true ? { allowShared: true } : {}),
+    })
+    const existingManifest = await readNonGitManifest(ctx.root, input.chatId)
+    if (existingManifest === null) {
+      await captureNonGitBaseline(ctx.root, input.chatId, projectPath).catch(err => {
+        ctx.logger.warn(
+          `failed to capture non-git baseline on task.setIntent for ${input.chatId}: ${(err as Error).message}`,
+        )
+      })
     }
   }
 

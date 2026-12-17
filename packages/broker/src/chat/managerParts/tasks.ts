@@ -196,7 +196,9 @@ export function createTaskOpHandlers(
         }
         const preferred =
           requestedMode === 'copy' ||
-          (requestedMode === 'auto' && projectDefaults?.defaultTaskMode === 'copy')
+          (!autoInplaceForIntent &&
+            requestedMode === 'auto' &&
+            projectDefaults?.defaultTaskMode === 'copy')
         resolvedMode = preferred ? 'copy' : 'inplace'
       }
 

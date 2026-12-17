@@ -762,4 +762,87 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       await h.cleanup()
     }
   })
+
+  it('blocks copy-mode archive after partial apply or post-apply edits, and keeps non-git auto explore/plan in readonly inplace despite defaultTaskMode=copy', async () => {
+    const brokerRoot = await makeDir('sh-broker-p0-')
+    const wtRoot = await makeDir('sh-wt-p0-')
+    const proj = await makeDir('sh-proj-p0-')
+    await writeFile(join(proj, 'a.txt'), 'a0\n')
+    await writeFile(join(proj, 'b.txt'), 'b0\n')
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      await h.scmMgr.projectPut(proj, {
+        remoteName: 'origin',
+        ciMonitorEnabled: false,
+        defaultTaskMode: 'copy',
+      })
+
+      // 1. explore / plan on non-git + auto should stay in inplace(readonly), not copy
+      for (const intent of ['explore', 'plan'] as const) {
+        const ro = (await h.chat.dispatch('task.create', {
+          opId: `op-ro-${intent}`,
+          projectPath: proj,
+          engine: 'claude',
+          taskIntent: intent,
+          workspaceMode: 'auto',
+          clientProto: 3,
+        })) as TaskCreateResponse
+        expect(ro.workspace?.mode).toBe('inplace')
+        expect(ro.workspace?.readonly).toBe(true)
+        await h.chat.dispatch('task.archive', { chatId: ro.chatId, force: true })
+      }
+
+      // 2. execute on non-git + auto respects defaultTaskMode='copy'
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-exec-copy',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'auto',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(copyTask.workspace?.mode).toBe('copy')
+      const copyDir = copyTask.workspace!.rootPath
+
+      // Edit a.txt & b.txt, apply only a.txt -> archive must still block on b.txt
+      await writeFile(join(copyDir, 'a.txt'), 'a1\n')
+      await writeFile(join(copyDir, 'b.txt'), 'b1\n')
+      const partialApply = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['a.txt'],
+      })) as TaskApplyCopyResponse
+      expect(partialApply.applied).toBe(true)
+      const blockedPartial = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(blockedPartial.archived).toBe(false)
+      if (!blockedPartial.archived) {
+        expect(blockedPartial.blocked).toEqual({ reason: 'unapplied_copy', changedFiles: 1 })
+      }
+
+      // Apply b.txt, then edit a.txt again -> archive must still block
+      await h.chat.dispatch('task.applyCopy', { chatId: copyTask.chatId })
+      await writeFile(join(copyDir, 'a.txt'), 'a2\n')
+      const blockedPostEdit = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(blockedPostEdit.archived).toBe(false)
+      if (!blockedPostEdit.archived) {
+        expect(blockedPostEdit.blocked).toEqual({ reason: 'unapplied_copy', changedFiles: 1 })
+      }
+
+      // Apply again -> archive succeeds
+      await h.chat.dispatch('task.applyCopy', { chatId: copyTask.chatId })
+      const archived = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(archived.archived).toBe(true)
+      expect(await readFile(join(proj, 'a.txt'), 'utf8')).toBe('a2\n')
+    } finally {
+      await h.cleanup()
+    }
+  })
 })
