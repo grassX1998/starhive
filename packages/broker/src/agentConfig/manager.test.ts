@@ -123,7 +123,7 @@ function makeManager(options: {
   root: string
   home?: string
   engines?: Pick<EngineManager, 'statusOf' | 'installed'>
-  system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
+  system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'> & Partial<Pick<SystemEngineProbe, 'current'>>
   pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   blobs?: Map<string, Buffer>
   syncAgyGlobalSkills?: boolean
@@ -577,6 +577,25 @@ describe('system engine runtime (agy, A5)', () => {
     expect(await manager.resolve('agy', { configRev: 5 })).toEqual({
       unavailable: { reason: 'no-config', message: 'Antigravity 已被 Agent 配置停用' },
     })
+  })
+
+  it('resolve 透传 system probe 刷新到的 extraPathDirs 给引擎子进程启动', async () => {
+    const root = await tempDir()
+    const extraDirs = ['C:\\Users\\demo\\AppData\\Roaming\\npm', 'C:\\Program Files\\nodejs']
+    const { manager } = makeManager({
+      root,
+      system: {
+        ...fakeSystem(),
+        current: () => ({
+          status: { status: 'ready', activeVersion: '1.5.14' },
+          binPath: 'C:\\Users\\demo\\AppData\\Roaming\\npm\\agy.cmd',
+          extraPathDirs: extraDirs,
+        }),
+      },
+    })
+    const runtime = await manager.resolve('agy')
+    if ('unavailable' in runtime) throw new Error(runtime.unavailable.message)
+    expect(runtime.extraPathDirs).toEqual(extraDirs)
   })
 
   it('agy 全局 Skills 同步默认关闭且不影响 --add-dir 隔离目录，同 rev 重启可清理旧版残留', async () => {

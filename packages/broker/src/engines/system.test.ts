@@ -514,4 +514,90 @@ describe('系统引擎探测（A1）', () => {
       binPath: agyExe,
     })
   })
+
+  it('win32 平台未命中时动态刷新注册表 PATH 并透传 extraPathDirs，不缓存失败结果', async () => {
+    const root = await newDir('starhive-sys-win-reg-')
+    const nodeDir = join(root, 'nodejs')
+    const npmBinDir = join(root, 'AppData', 'Roaming', 'npm')
+    await mkdir(nodeDir, { recursive: true })
+    await mkdir(npmBinDir, { recursive: true })
+    const cliCmd = join(npmBinDir, 'agy.cmd')
+
+    let registryDirs: string[] = []
+    let readRegistryCalls = 0
+    const seenVersionEnvs: NodeJS.ProcessEnv[] = []
+
+    const probe = createSystemEngineProbe({
+      platform: 'win32',
+      env: { Path: join(root, 'stale-path'), PATHEXT: '.EXE;.CMD' },
+      readWindowsRegistryPath: async () => {
+        readRegistryCalls += 1
+        return registryDirs
+      },
+      exec: async (file, args, options) => {
+        if (file === 'where.exe') return { code: 1, stdout: '' }
+        if (file === cliCmd && args[0] === '--version') {
+          seenVersionEnvs.push(options.env)
+          return { code: 0, stdout: 'agy 2.3.4\r\n' }
+        }
+        return { code: 1, stdout: '' }
+      },
+    })
+
+    // 1. 安装前探测失败，不缓存负结果
+    expect(await probe.probe('agy')).toEqual({ status: { status: 'missing' } })
+    expect(readRegistryCalls).toBe(1)
+
+    // 2. 模拟运行期间新装 Node.js + CLI 并写入 HKCU/HKLM 注册表 PATH
+    await writeFile(cliCmd, '@echo off\r\n', 'utf8')
+    registryDirs = [nodeDir, npmBinDir]
+
+    // 3. 免重启再次探测即命中，--version 与 current() 均包含刷新后的 PATH 目录
+    const ready = await probe.probe('agy')
+    expect(readRegistryCalls).toBe(2)
+    expect(ready).toEqual({
+      status: { status: 'ready', activeVersion: '2.3.4' },
+      binPath: cliCmd,
+      extraPathDirs: [npmBinDir, nodeDir],
+    })
+    expect(probe.current('agy').extraPathDirs).toEqual([npmBinDir, nodeDir])
+    expect(seenVersionEnvs[0]?.PATH).toContain(npmBinDir)
+    expect(seenVersionEnvs[0]?.PATH).toContain(nodeDir)
+    expect(seenVersionEnvs[0]?.Path).toBeUndefined()
+  })
+
+  it('win32 平台 CLI 在旧 PATH 命中但 --version 缺依赖时，刷新注册表 PATH 重试成功', async () => {
+    const cliDir = 'C:\\Users\\demo\\AppData\\Roaming\\npm'
+    const nodeDir = 'C:\\Program Files\\nodejs'
+    const cliCmd = `${cliDir}\\codex.cmd`
+    let versionAttempts = 0
+
+    const probe = createSystemEngineProbe({
+      platform: 'win32',
+      env: { Path: cliDir, PATHEXT: '.CMD;.EXE' },
+      readWindowsRegistryPath: async () => [nodeDir],
+      exec: async (file, args, options) => {
+        if (file === 'where.exe' && args[0] === 'codex') {
+          return { code: 0, stdout: `${cliCmd}\r\n` }
+        }
+        if (file === cliCmd && args[0] === '--version') {
+          versionAttempts += 1
+          const pathVal = options.env.PATH ?? options.env.Path ?? ''
+          if (!pathVal.includes(nodeDir)) {
+            return { code: 9009, stdout: '', error: "'node' is not recognized" }
+          }
+          return { code: 0, stdout: 'codex-cli 0.200.0\r\n' }
+        }
+        return { code: 1, stdout: '' }
+      },
+    })
+
+    const res = await probe.probe('codex')
+    expect(versionAttempts).toBe(2)
+    expect(res).toEqual({
+      status: { status: 'ready', activeVersion: '0.200.0' },
+      binPath: cliCmd,
+      extraPathDirs: [cliDir, nodeDir],
+    })
+  })
 })

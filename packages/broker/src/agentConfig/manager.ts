@@ -70,8 +70,8 @@ export interface AgentConfigManagerOptions {
   engines: Pick<EngineManager, 'statusOf' | 'installed'> & Partial<Pick<EngineManager, 'retain'>>
   /** 对端或本地 blob store 的 `agentConfig.blobGet` 实现（由上层注入）。 */
   requestBlob: BlobGetter
-  /** 系统引擎（agy）探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
-  system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'>
+  /** 系统引擎探测：路径/版本与代理变量（A1/A2）；缺省时系统引擎一律 not-installed。 */
+  system?: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'> & Partial<Pick<SystemEngineProbe, 'current'>>
   /** 返回仍被未关闭对话引用的 configRev 集合；GC 不会删除这些 rev（跨 broker 重启生效）。 */
   pinnedRevs?: () => Promise<Iterable<number>> | Iterable<number>
   onApplied?: () => void
@@ -457,6 +457,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     }
     pinRevAndEngine(rev, engine, installed.version)
     const proxy = options.system !== undefined ? await options.system.proxyEnv() : {}
+    const extraPathDirs = options.system?.current?.(engine).extraPathDirs
     const env = config === null ? {} : buildEngineEnv(config, engine, secretValue).env
     const mcpServers =
       config === null ? [] : buildAcpMcpServers(resolveAgyMcpServers(config), secretValue)
@@ -475,6 +476,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       configDir: hasConfigDir ? candidateConfigDir : '',
       configRev: rev,
       env: { ...proxy, ...env },
+      ...(extraPathDirs !== undefined && extraPathDirs.length > 0 ? { extraPathDirs } : {}),
       authMode: 'subscription',
       mcpServers,
       ...(instructions.length > 0 ? { instructions } : {}),
@@ -518,6 +520,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
         ? (resolvedProvider.provider?.models?.[engine] ?? config.model?.models?.[engine])
         : undefined
     const extraRuntime = plugin.resolveExtraRuntime?.({ root, config, resolvedProvider }) ?? {}
+    const systemPathDirs = options.system?.current?.(engine).extraPathDirs ?? []
+    const mergedPathDirs = [...(extraRuntime.extraPathDirs ?? []), ...systemPathDirs]
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : undefined
     const provider = resolvedProvider.mode === 'provider' ? resolvedProvider.provider : undefined
     const liveProxy = provider !== undefined ? overlayLiveProviderProxy(provider, currentConfig) : undefined
@@ -535,6 +539,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       ...(liveProxy?.proxyUrl !== undefined ? { providerProxyUrl: liveProxy.proxyUrl } : {}),
       ...(shellProxy !== undefined && Object.keys(shellProxy).length > 0 ? { fallbackProxyEnv: shellProxy } : {}),
       ...extraRuntime,
+      ...(mergedPathDirs.length > 0 ? { extraPathDirs: mergedPathDirs } : {}),
       ...(base.model !== undefined ? { model: base.model } : {}),
       ...(models !== undefined ? { models } : {}),
       taskDeliveryBrief: renderTaskScopedSkillBriefs(engine, config),

@@ -4,6 +4,13 @@ import { join } from 'node:path'
 
 import type { DeviceTools } from '@starhive/protocol'
 
+import {
+  getEnvCaseInsensitive,
+  readWindowsRegistryPathDirs,
+  splitWindowsPathEntries,
+  type WindowsRegistryPathReader,
+} from './shared/windowsPath.js'
+
 export interface DetectToolsOptions {
   /** 检测用环境；默认 process.env。PATH/SHELL 取自这里。 */
   env?: NodeJS.ProcessEnv
@@ -11,6 +18,8 @@ export interface DetectToolsOptions {
   timeoutMs?: number
   /** 运行平台；默认 process.platform（测试可注入）。 */
   platform?: NodeJS.Platform
+  /** 可选：自定义读取 Windows 注册表最新 PATH（测试可注入以隔离宿主机）。 */
+  readWindowsRegistryPath?: WindowsRegistryPathReader
 }
 
 const TOOL_NAMES = ['codex', 'claude', 'opencode', 'agy'] as const
@@ -19,12 +28,8 @@ type ToolName = (typeof TOOL_NAMES)[number]
 
 const DEFAULT_WIN_PATHEXT = ['.COM', '.EXE', '.BAT', '.CMD']
 
-function windowsPathValue(env: NodeJS.ProcessEnv): string | undefined {
-  return env.PATH ?? env.Path
-}
-
 function windowsPathExts(env: NodeJS.ProcessEnv): string[] {
-  const raw = env.PATHEXT ?? env.Pathext
+  const raw = getEnvCaseInsensitive(env, 'PATHEXT')
   if (raw === undefined || raw.trim().length === 0) return DEFAULT_WIN_PATHEXT
   const exts = raw
     .split(';')
@@ -34,12 +39,15 @@ function windowsPathExts(env: NodeJS.ProcessEnv): string[] {
   return exts.length > 0 ? exts : DEFAULT_WIN_PATHEXT
 }
 
-async function existsWindowsToolInPath(name: ToolName, env: NodeJS.ProcessEnv): Promise<boolean> {
-  const pathValue = windowsPathValue(env)
-  if (pathValue === undefined || pathValue.length === 0) return false
+async function existsWindowsToolInDirs(
+  name: ToolName,
+  dirs: readonly string[],
+  env: NodeJS.ProcessEnv,
+): Promise<boolean> {
+  if (dirs.length === 0) return false
   const exts = windowsPathExts(env)
   const seen = new Set<string>()
-  for (const dir of pathValue.split(';')) {
+  for (const dir of dirs) {
     const trimmed = dir.trim()
     if (trimmed.length === 0) continue
     const key = trimmed.toLowerCase()
@@ -60,26 +68,22 @@ async function existsWindowsToolInPath(name: ToolName, env: NodeJS.ProcessEnv): 
   return false
 }
 
-function commandExistsWindows(
+async function commandExistsWindows(
   name: ToolName,
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
+  getRegistryDirs: () => Promise<string[]>,
 ): Promise<boolean> {
-  return new Promise(resolve => {
-    execFile(
-      'where.exe',
-      [name],
-      { env, timeout: timeoutMs, windowsHide: true },
-      error => {
-        if (error === null) {
-          resolve(true)
-          return
-        }
-        // where.exe 不可用（例如受控 PATH 未含 System32 或非 Windows 宿主单测）时回退直接扫描 PATH/PATHEXT。
-        void existsWindowsToolInPath(name, env).then(resolve, () => resolve(false))
-      },
+  const fromWhere = await new Promise<boolean>(resolve => {
+    execFile('where.exe', [name], { env, timeout: timeoutMs, windowsHide: true }, error =>
+      resolve(error === null),
     )
   })
+  if (fromWhere) return true
+  const processDirs = splitWindowsPathEntries(getEnvCaseInsensitive(env, 'PATH'))
+  if (await existsWindowsToolInDirs(name, processDirs, env)) return true
+  const registryDirs = await getRegistryDirs()
+  return existsWindowsToolInDirs(name, registryDirs, env)
 }
 
 function commandExists(
@@ -87,9 +91,10 @@ function commandExists(
   env: NodeJS.ProcessEnv,
   timeoutMs: number,
   platform: NodeJS.Platform,
+  getRegistryDirs: () => Promise<string[]>,
 ): Promise<boolean> {
   if (platform === 'win32') {
-    return commandExistsWindows(name, env, timeoutMs)
+    return commandExistsWindows(name, env, timeoutMs, getRegistryDirs)
   }
   // 用登录 shell 的 PATH（~/.bash_profile 等可能补充用户级 bin），与用户手工执行一致。
   const shell = env.SHELL !== undefined && env.SHELL.length > 0 ? env.SHELL : '/bin/sh'
@@ -111,8 +116,14 @@ export async function detectTools(options: DetectToolsOptions = {}): Promise<Dev
   const env = options.env ?? process.env
   const timeoutMs = options.timeoutMs ?? 3_000
   const platform = options.platform ?? process.platform
+  const readRegistry = options.readWindowsRegistryPath ?? readWindowsRegistryPathDirs
+  let registryPromise: Promise<string[]> | null = null
+  const getRegistryDirs = (): Promise<string[]> => {
+    registryPromise ??= readRegistry(env, timeoutMs).catch(() => [])
+    return registryPromise
+  }
   const [codex = false, claude = false, opencode = false, agy = false] = await Promise.all(
-    TOOL_NAMES.map(name => commandExists(name, env, timeoutMs, platform)),
+    TOOL_NAMES.map(name => commandExists(name, env, timeoutMs, platform, getRegistryDirs)),
   )
   return { codex, claude, opencode, agy }
 }

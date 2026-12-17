@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  applyExtraPathDirs,
   collectSecretValues,
+  prependPathDirs,
   redactAdapterEvent,
   redactSecrets,
   redactToolDetail,
@@ -127,5 +129,19 @@ describe('redactor: proxy credential extraction & tool event redaction', () => {
     expect(redacted).not.toContain('prov-key-abcdef1234')
     expect(redacted).not.toContain('sk-ant-real-key-9999')
     expect(redacted).not.toContain('DbP4ssw0rd99')
+  })
+
+  it('applyExtraPathDirs 与 prependPathDirs 在 win32 下归一化 Path/PATH 并大小写不敏感去重', () => {
+    const env: NodeJS.ProcessEnv = {
+      Path: '"C:\\Windows\\System32";C:\\Tools',
+      OTHER: 'ok',
+    }
+    applyExtraPathDirs(env, ['C:\\Users\\demo\\AppData\\Roaming\\npm', 'c:\\windows\\system32\\'], 'win32')
+    expect(env.Path).toBeUndefined()
+    expect(env.PATH).toBe('C:\\Users\\demo\\AppData\\Roaming\\npm;c:\\windows\\system32\\;C:\\Tools')
+    expect(env.OTHER).toBe('ok')
+    expect(
+      prependPathDirs('C:\\Windows\\System32', ['C:\\Program Files\\nodejs', 'c:\\windows\\system32'], 'win32'),
+    ).toBe('C:\\Program Files\\nodejs;c:\\windows\\system32')
   })
 })
