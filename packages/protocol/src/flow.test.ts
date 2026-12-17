@@ -7,6 +7,8 @@ import {
   flowApprovalPolicySchema,
   flowInputGuardSchema,
   flowTriggerSchema,
+  githubIssueTriggerSourceSchema,
+  githubRepoTriggerSourceSchema,
   scenarioFlowRunRecordSchema,
   scenarioFlowSchema,
   scenarioFlowUpsertInputSchema,
@@ -56,6 +58,111 @@ describe('Unified Flow protocol schemas', () => {
         events: [],
       }).success,
     ).toBe(false)
+  })
+
+  it('keeps githubIssueTriggerSourceSchema as alias of githubRepoTriggerSourceSchema', () => {
+    expect(githubIssueTriggerSourceSchema).toBe(githubRepoTriggerSourceSchema)
+  })
+
+  it.each([
+    {
+      name: 'minimal projectPath source with defaults',
+      input: {
+        kind: 'github_workflow_run',
+        source: { projectPath: '/srv/repo', deviceId: 'dev-1' },
+      },
+      expected: {
+        branches: ['master', 'main'],
+        conclusions: ['failure', 'cancelled', 'timed_out'],
+        events: ['push', 'workflow_dispatch', 'schedule'],
+        pollIntervalSec: 180,
+        includeFailedJobLogs: true,
+        maxFailedJobs: 3,
+      },
+    },
+    {
+      name: 'explicit accountId+owner+repo with custom filters and autoRerunTransient',
+      input: {
+        kind: 'github_workflow_run',
+        source: { accountId: 'acc_1', owner: 'acme', repo: 'app' },
+        branches: ['master', 'release/*'],
+        workflows: ['CI', '.github/workflows/release.yml'],
+        conclusions: ['failure', 'startup_failure'],
+        events: ['push', 'release'],
+        pollIntervalSec: 120,
+        includeFailedJobLogs: false,
+        maxFailedJobs: 5,
+        autoRerunTransient: { enabled: true },
+      },
+      expected: {
+        branches: ['master', 'release/*'],
+        conclusions: ['failure', 'startup_failure'],
+        events: ['push', 'release'],
+        pollIntervalSec: 120,
+        includeFailedJobLogs: false,
+        maxFailedJobs: 5,
+        autoRerunTransient: { enabled: true, maxRetriesPerRun: 1, cooldownSec: 300 },
+      },
+    },
+  ])('parses valid github_workflow_run trigger ($name)', ({ input, expected }) => {
+    const parsed = flowTriggerSchema.parse(input)
+    expect(parsed.kind).toBe('github_workflow_run')
+    if (parsed.kind === 'github_workflow_run') {
+      expect(parsed.branches).toEqual(expected.branches)
+      expect(parsed.conclusions).toEqual(expected.conclusions)
+      expect(parsed.events).toEqual(expected.events)
+      expect(parsed.pollIntervalSec).toBe(expected.pollIntervalSec)
+      expect(parsed.includeFailedJobLogs).toBe(expected.includeFailedJobLogs)
+      expect(parsed.maxFailedJobs).toBe(expected.maxFailedJobs)
+      if (expected.autoRerunTransient !== undefined) {
+        expect(parsed.autoRerunTransient).toEqual(expected.autoRerunTransient)
+      }
+    }
+  })
+
+  it.each([
+    {
+      name: 'pollIntervalSec below 60',
+      input: { kind: 'github_workflow_run', source: { projectPath: '/srv/repo' }, pollIntervalSec: 30 },
+    },
+    {
+      name: 'empty branches',
+      input: { kind: 'github_workflow_run', source: { projectPath: '/srv/repo' }, branches: [] },
+    },
+    {
+      name: 'maxFailedJobs > 5',
+      input: { kind: 'github_workflow_run', source: { projectPath: '/srv/repo' }, maxFailedJobs: 6 },
+    },
+    {
+      name: 'autoRerunTransient maxRetriesPerRun > 2',
+      input: {
+        kind: 'github_workflow_run',
+        source: { projectPath: '/srv/repo' },
+        autoRerunTransient: { enabled: true, maxRetriesPerRun: 3 },
+      },
+    },
+    {
+      name: 'invalid conclusion enum',
+      input: {
+        kind: 'github_workflow_run',
+        source: { projectPath: '/srv/repo' },
+        conclusions: ['success'],
+      },
+    },
+  ])('rejects invalid github_workflow_run trigger ($name)', ({ input }) => {
+    expect(flowTriggerSchema.safeParse(input).success).toBe(false)
+  })
+
+  it('accepts github_workflow_run as scenarioFlowRunRecordSchema.triggerSource', () => {
+    const run = scenarioFlowRunRecordSchema.parse({
+      runId: 'run_ci_1',
+      flowId: 'flow_ci',
+      botId: 'bot:scn_ci',
+      triggerSource: 'github_workflow_run',
+      status: 'completed',
+      startedAt: '2026-01-01T00:00:00.000Z',
+    })
+    expect(run.triggerSource).toBe('github_workflow_run')
   })
 
   it('enforces FlowInputGuard allowAutoWriteOnUntrusted=false hard guardrail', () => {

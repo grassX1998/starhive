@@ -13,6 +13,7 @@ import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { buildFindingTaskPrompt, materializeFindingToPlanTask } from '../flow/findingDispatch.js'
 import { GitHubIssuePoller } from '../flow/githubIssuePoller.js'
+import { GitHubWorkflowRunPoller } from '../flow/githubWorkflowRunPoller.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
@@ -73,6 +74,7 @@ export interface BrokerBotBundle {
   flowStore: ScenarioFlowStore
   flowEngine: ScenarioFlowEngine
   githubIssuePoller: GitHubIssuePoller
+  githubWorkflowRunPoller: GitHubWorkflowRunPoller
   onboarding: StarhiveOnboardingService
   uiWorkspace: BotUiWorkspace
   uiWatcher: BotUiWatcher
@@ -394,7 +396,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   })
   flowStoreRef = flowStore
   flowEngineRef = flowEngine
-  manager.attachFlowRuntime(flowStore, flowEngine)
   const selfHostBotId = hostBotIdForDevice(input.selfDeviceId)
   let reconcileInFlight = false
   let reconcilePending = false
@@ -483,6 +484,36 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     logger: input.logger,
   })
   githubIssuePoller.start()
+  const githubWorkflowRunPoller = new GitHubWorkflowRunPoller({
+    store: flowStore,
+    engine: flowEngine,
+    listHostedBots: () => manager.listHostedBots(),
+    getBotStateDir: botId => manager.store.dirFor(botId),
+    resolveTarget: async source => {
+      const scm = input.getScm?.()
+      if (scm === null || scm === undefined || scm.resolveGitHubIssueTarget === undefined) {
+        return null
+      }
+      return scm.resolveGitHubIssueTarget(source)
+    },
+    onAuditNotify: ({ botId, flow, run, summary }) => {
+      try {
+        const runtime = manager.getOrCreateRuntime(botId)
+        runtime.publishControlEvent({
+          scope: DEVICE_HOST_SCOPE,
+          source: 'cron.reported',
+          summary,
+          dedupeKey: `flow:${flow.id}:${run.runId}`,
+          at: run.finishedAt ?? new Date().toISOString(),
+        })
+      } catch {
+        // 忽略暂未就绪的 Bot 运行时
+      }
+    },
+    logger: input.logger,
+  })
+  githubWorkflowRunPoller.start()
+  manager.attachFlowRuntime(flowStore, flowEngine, [githubIssuePoller, githubWorkflowRunPoller])
 
   const deviceCronCompatBridge = createFlowCronCompatBridge({
     botId: selfHostBotId,
@@ -552,5 +583,17 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
-  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, uiWorkspace, uiWatcher, ideaStore, deviceCronCompatBridge }
+  return {
+    registry,
+    manager,
+    flowStore,
+    flowEngine,
+    githubIssuePoller,
+    githubWorkflowRunPoller,
+    onboarding,
+    uiWorkspace,
+    uiWatcher,
+    ideaStore,
+    deviceCronCompatBridge,
+  }
 }

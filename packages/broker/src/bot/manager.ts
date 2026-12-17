@@ -157,6 +157,7 @@ export class BotManager {
   private readonly runtimes = new Map<string, HostAgentManager>()
   private flowStore: ScenarioFlowStore | undefined
   private flowEngine: ScenarioFlowEngine | undefined
+  private flowPollers: Array<{ stop: () => void }> = []
   private uiRpc: BotUiRpcHandler | undefined
   private uiWatcher: BotUiWatcher | undefined
   private ideaRpc: BotIdeaRpcHandler | undefined
@@ -173,9 +174,14 @@ export class BotManager {
     this.ideaRpc = deps.ideaRpc
   }
 
-  attachFlowRuntime(flowStore: ScenarioFlowStore, flowEngine: ScenarioFlowEngine): void {
+  attachFlowRuntime(
+    flowStore: ScenarioFlowStore,
+    flowEngine: ScenarioFlowEngine,
+    pollers: Array<{ stop: () => void }> = [],
+  ): void {
     this.flowStore = flowStore
     this.flowEngine = flowEngine
+    this.flowPollers = pollers
   }
 
   attachUiRuntime(uiRpc: BotUiRpcHandler, uiWatcher?: BotUiWatcher): void {
@@ -479,10 +485,10 @@ export class BotManager {
   onAgentConfigApplied(): void { for (const rt of this.runtimes.values()) rt.onAgentConfigApplied?.() }
   isBusy(): boolean { for (const rt of this.runtimes.values()) { if (rt.isBusy?.() === true) return true } return false }
   activeTurnCount(): number { let total = 0; for (const rt of this.runtimes.values()) total += rt.activeTurnCount?.() ?? 0; return total }
-  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.drainingReason = reason; this.flowEngine?.stop(); for (const rt of this.runtimes.values()) rt.beginDrain?.(reason) }
-  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
+  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.drainingReason = reason; this.flowEngine?.stop(); for (const p of this.flowPollers) p.stop(); for (const rt of this.runtimes.values()) rt.beginDrain?.(reason) }
+  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
-  dispose(): void { this.flowEngine?.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
+  dispose(): void { this.flowEngine?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeBuiltinHosts: true, includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }

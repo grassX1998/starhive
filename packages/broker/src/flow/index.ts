@@ -24,6 +24,8 @@ export {
 export {
   evaluateAutoApproveGate,
   evaluateExternalInputTrust,
+  evaluateWorkflowRunTrust,
+  isExternalTriggerSource,
   isTriggerContextTainted,
   lowestTrustTier,
   resolveAuthorTrustTier,
@@ -34,6 +36,10 @@ export {
   type ExternalTrustEvaluation,
   type FlowTriggerPayload,
   type FlowTrustContext,
+  type GitHubIssueTriggerPayload,
+  type GitHubWorkflowRunTriggerPayload,
+  type WorkflowRunTrustEvaluation,
+  type WorkflowRunTrustRequest,
 } from './trustGuard.js'
 export {
   GitHubIssuePoller,
@@ -41,6 +47,17 @@ export {
   type GitHubIssuePollerDeps,
   type IssueFlowCursor,
 } from './githubIssuePoller.js'
+export {
+  GitHubWorkflowRunPoller,
+  matchesBranchPattern,
+  matchesWorkflowFilter,
+  type AutoRerunLedgerEntry,
+  type GitHubWorkflowRunAuditNotice,
+  type GitHubWorkflowRunPollFlowResult,
+  type GitHubWorkflowRunPollerDeps,
+  type WorkflowRunFlowCursor,
+} from './githubWorkflowRunPoller.js'
+export { interpolateFlowTemplate } from './template.js'
 export {
   BOT_FLOW_TOOL_NAMES,
   canManageCrossBotFlows,

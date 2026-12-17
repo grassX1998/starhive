@@ -35,6 +35,13 @@ function triggerLabel(flow: ScenarioFlow): string {
         : basename(flow.trigger.source.projectPath)
     return `Issue · ${src}`
   }
+  if (flow.trigger.kind === 'github_workflow_run') {
+    const src =
+      'owner' in flow.trigger.source
+        ? `${flow.trigger.source.owner}/${flow.trigger.source.repo}`
+        : basename(flow.trigger.source.projectPath)
+    return `CI · ${src}`
+  }
   return `指标 ${flow.trigger.metric}${flow.trigger.op}${flow.trigger.value}%`
 }
 
