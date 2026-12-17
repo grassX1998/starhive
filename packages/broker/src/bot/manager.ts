@@ -287,78 +287,57 @@ export class BotManager {
   }
 
   /** 解析本地任务事件的目标运行时：归属本机活跃 Scenario/Starhive Bot 时路由至该 Bot，否则兜底设备级 Host Agent。 */
-  private async resolveLocalEventTarget(chatId: string): Promise<HostAgentManager | null> {
+  private async resolveLocalEventContext(chatId: string): Promise<{ target: HostAgentManager | null; projectPath: string | undefined }> {
     const meta = await readChatMeta(this.deps.brokerRoot, chatId).catch(() => null)
     const botId = meta?.orchestrator?.botId?.trim()
-    if (
-      botId !== undefined &&
-      botId.length > 0 &&
-      botId !== hostBotIdForDevice(this.deps.selfDeviceId)
-    ) {
+    if (botId !== undefined && botId.length > 0 && botId !== hostBotIdForDevice(this.deps.selfDeviceId)) {
       const bot = this.deps.registry.getBot(botId)
       if (bot !== undefined && bot.archived !== true && bot.hostDeviceId === this.deps.selfDeviceId) {
-        try {
-          return this.getOrCreateRuntime(bot.id)
-        } catch {
-          // 未配置独立 Bot 运行时工厂时兜底回退到设备级 Host Agent
-        }
+        try { return { target: this.getOrCreateRuntime(bot.id), projectPath: meta?.projectPath } } catch { /* fallback */ }
       }
     }
-    return this.deps.getDeviceHostAgent?.() ?? null
+    return { target: this.deps.getDeviceHostAgent?.() ?? null, projectPath: meta?.projectPath }
   }
 
   /** 路由本地 Task 实时流事件到发起方 Bot（或兜底设备级 Host Agent）。 */
   async onChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<void> {
     if (body.subscriptionId !== undefined) return
     const evType = body.event.type
-    if (
-      evType === 'text_delta' ||
-      evType === 'reasoning_delta' ||
-      evType === 'usage' ||
-      evType === 'tool_output'
-    ) {
-      return
-    }
-    const target = await this.resolveLocalEventTarget(body.chatId)
+    if (evType === 'text_delta' || evType === 'reasoning_delta' || evType === 'usage' || evType === 'tool_output') return
+    const { target, projectPath } = await this.resolveLocalEventContext(body.chatId)
     target?.onChatEvent(body)
+    const isTurnDone = evType === 'turn_state' && (body.event.state === 'idle' || body.event.state === 'interrupted')
+    if (isTurnDone && projectPath !== undefined && this.uiWatcher !== undefined) {
+      const uiBotId = this.uiWatcher.resolveBotIdByWorkspacePath(projectPath)
+      if (uiBotId !== null) void this.uiWatcher.reconcileBotWorkspace(uiBotId).catch(() => undefined)
+    }
     const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
     if (deviceHost !== null && target !== deviceHost) {
       const mapped =
-        evType === 'error'
-          ? ('error' as const)
-          : evType === 'question_req' || evType === 'approval_req'
-            ? ('decision_needed' as const)
-            : evType === 'turn_state' &&
-                (body.event.state === 'idle' || body.event.state === 'interrupted')
-              ? ('completed' as const)
-              : null
-      if (mapped !== null) {
-        void deviceHost.triggers
-          .onTaskSignal({ chatId: body.chatId, event: mapped })
-          .catch(() => undefined)
-      }
+        evType === 'error' ? ('error' as const)
+          : evType === 'question_req' || evType === 'approval_req' ? ('decision_needed' as const)
+            : isTurnDone ? ('completed' as const) : null
+      if (mapped !== null) void deviceHost.triggers.onTaskSignal({ chatId: body.chatId, event: mapped }).catch(() => undefined)
     }
   }
 
   /** 路由本地 Task PR/CI/Delivery 远端状态变化到发起方 Bot（或兜底设备级 Host Agent）。 */
   async onTaskRemoteStatus(chatId: string, status: TaskRemoteStatus): Promise<void> {
-    const target = await this.resolveLocalEventTarget(chatId)
+    const { target } = await this.resolveLocalEventContext(chatId)
     target?.onTaskRemoteStatus(chatId, status)
     const deviceHost = this.deps.getDeviceHostAgent?.() ?? null
     if (deviceHost !== null && target !== deviceHost) {
       notifyTriggersFromRemoteStatus(deviceHost.triggers, chatId, status)
       if (status.delivery?.phase === 'paused') {
-        void deviceHost.triggers
-          .onTaskSignal({ chatId, event: 'delivery_paused' })
-          .catch(() => undefined)
+        void deviceHost.triggers.onTaskSignal({ chatId, event: 'delivery_paused' }).catch(() => undefined)
       } else if (status.pr?.state === 'open' && status.ci?.state === 'failed') {
         void deviceHost.triggers.onTaskSignal({ chatId, event: 'ci_failed' }).catch(() => undefined)
       }
     }
   }
-  async onTaskArchived(chatId: string): Promise<void> { const t = await this.resolveLocalEventTarget(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskArchived(chatId) }
+  async onTaskArchived(chatId: string): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskArchived(chatId); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskArchived(chatId) }
   getTaskAutoRecycleAt(chatId: string): string | undefined { for (const rt of this.runtimes.values()) { const at = rt.getTaskAutoRecycleAt(chatId); if (at !== undefined) return at }; return this.deps.getDeviceHostAgent?.()?.getTaskAutoRecycleAt(chatId) }
-  async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const t = await this.resolveLocalEventTarget(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskRecyclePolicyChanged(chatId, policy) }
+  async onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): Promise<void> { const { target: t } = await this.resolveLocalEventContext(chatId); t?.onTaskRecyclePolicyChanged(chatId, policy); const d = this.deps.getDeviceHostAgent?.() ?? null; if (d !== null && t !== d) d.onTaskRecyclePolicyChanged(chatId, policy) }
 
   /** 执行发往指定托管 Bot 的控制面 RPC（复刻并隔离 HostAgentManager 全套能力）。 */
   async dispatchBotRpc(
