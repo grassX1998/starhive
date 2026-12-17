@@ -52,7 +52,7 @@ import {
   type SpawnLike,
 } from './claude/types.js'
 import { appendTail, cleanupExitedProcessGroup, killChildOrGroup, waitForExit } from './shared/process.js'
-import { collectSecretValues, redactAdapterEvent, redactSecrets } from './shared/redactor.js'
+import { collectSecretValues, createRedactedEventEmitter, redactSecrets } from './shared/redactor.js'
 
 export type { ClaudeAdapterOptions }
 
@@ -225,10 +225,9 @@ class ClaudeEngineAdapter implements EngineAdapter {
     this.cwd = options.cwd
     this.configDir = options.runtime.configDir
     this.abortSignal = options.signal
-    this.redactValues = collectSecretValues(options.runtime.env, [], {
-      skipProxyEnv: false,
-      proxyUrls: [options.runtime.providerProxyUrl],
-    })
+    this.redactValues = collectSecretValues(options.runtime.env, [], { skipProxyEnv: false, proxyUrls: [options.runtime.providerProxyUrl] })
+    this.redactionGuard.reset()
+    this.redactionGuard.checkSecrets(this.redactValues, this.cwd)
     if (this.closed || this.closing || options.signal.aborted) {
       this.closed = true
       this.queue.close()
@@ -621,9 +620,8 @@ class ClaudeEngineAdapter implements EngineAdapter {
     })
   }
 
-  private emit(event: AdapterEvent): void {
-    this.queue.push(redactAdapterEvent(event, text => this.redact(text)))
-  }
+  private readonly redactionGuard = createRedactedEventEmitter(e => this.queue.push(e), t => this.redact(t))
+  private emit(event: AdapterEvent): void { this.redactionGuard.emit(event) }
 
   private redact(text: string): string {
     return redactSecrets(text, this.redactValues)

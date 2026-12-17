@@ -69,7 +69,7 @@ import { appendTail, terminateChildProcess, waitForExit } from './shared/process
 import {
   applyExtraPathDirs,
   collectSecretValues,
-  redactAdapterEvent,
+  createRedactedEventEmitter,
   redactSecrets,
   redactToolDetail,
 } from './shared/redactor.js'
@@ -141,6 +141,7 @@ class AgyEngineAdapter implements EngineAdapter {
   private exitEmitted = false
   private spawnError: Error | null = null
   private abortCleanup: (() => void) | null = null
+  private readonly redactionGuard = createRedactedEventEmitter(e => this.queue.push(e), t => this.redact(t))
 
   constructor(private readonly options: AgyAdapterOptions = {}) {
     this.rpc = new NdjsonRpcTransport(
@@ -172,6 +173,8 @@ class AgyEngineAdapter implements EngineAdapter {
 
     this.mode = options.mode
     this.secretValues = collectSecretValues(options.runtime.env, [], { proxyUrls: [options.runtime.providerProxyUrl] })
+    this.redactionGuard.reset()
+    this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
     this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
     this.skills = await scanAgyDirectorySkills(options.runtime.configDir)
 
@@ -538,7 +541,7 @@ class AgyEngineAdapter implements EngineAdapter {
     this.tools.failAllRunning(
       text => this.redact(text),
       detail => redactToolDetail(detail, text => this.redact(text)),
-      event => this.queue.push(redactAdapterEvent(event, text => this.redact(text))),
+      event => this.redactionGuard.emit(event),
     )
     if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
@@ -604,7 +607,7 @@ class AgyEngineAdapter implements EngineAdapter {
       flushReasoning: () => this.flushReasoning(),
       emitTodo: items => this.emitTodo(items),
       emitQueue: () => this.emitQueue(),
-      emitEvent: event => this.queue.push(redactAdapterEvent(event, text => this.redact(text))),
+      emitEvent: event => this.redactionGuard.emit(event),
       redact: text => this.redact(text),
       redactDetail: detail => redactToolDetail(detail, text => this.redact(text)),
     }

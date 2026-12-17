@@ -221,7 +221,7 @@ export async function runTelemetryPhase2Cycle(
     const projectPath =
       cluster.convergedScope.kind === 'project' ? cluster.convergedScope.projectPath : undefined
     const scopeKey = scopeKeyForProjectPath(projectPath)
-    if (dedupeStore.isDismissed(scopeKey, cluster.fingerprint, cluster.category)) {
+    if (dedupeStore.isSuppressed(scopeKey, cluster.fingerprint, cluster.category, nowMs)) {
       skippedDismissedCount += 1
       continue
     }
@@ -268,7 +268,7 @@ export async function runTelemetryPhase2Cycle(
             },
             nowIso,
           )
-          if (shouldPromoteInboxItemToTier2(item)) {
+          if (shouldPromoteInboxItemToTier2(item, nowMs)) {
             candidates.push({
               cluster,
               finding: inboxItemToFinding(item),

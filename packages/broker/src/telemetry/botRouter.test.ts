@@ -19,6 +19,7 @@ import {
   routeTelemetryCluster,
 } from './botRouter.js'
 import type { TelemetrySignalCluster } from './clusterGate.js'
+import { FindingDedupeStore, scopeKeyForProjectPath } from './findingDedupeStore.js'
 import { runTelemetryPhase2Cycle } from './phase2Runner.js'
 import { appendSessionDigest, emptyTelemetryMetrics } from './sessionDigest.js'
 
@@ -244,20 +245,22 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
       scope: { mode: 'cluster' },
     })
 
-    // 1. 高危平台缺陷（应直达本机 bot:scn_platform）
-    appendSessionDigest(root, {
-      sourceKind: 'chat',
-      refId: 'p1',
-      evidenceRef: 'chat:p1',
-      engine: 'agy',
-      deviceId: 'dev-root',
-      projectPath: '/workspace/biz-app',
-      updatedAt: '2026-12-17T01:00:00.000Z',
-      closed: true,
-      metrics: { ...emptyTelemetryMetrics(), errorCount: 3 },
-      snippets: ['err:adapter crash'],
-    })
-    // 2. 单次中危缺陷（应仅保留观测，不建 Plan Task）
+    // 1. 跨 3 个独立会话的高危平台缺陷（应直达本机 bot:scn_platform 建 Plan Task）
+    for (const [idx, id] of ['p1', 'p2', 'p3'].entries()) {
+      appendSessionDigest(root, {
+        sourceKind: 'chat',
+        refId: id,
+        evidenceRef: `chat:${id}`,
+        engine: 'agy',
+        deviceId: 'dev-root',
+        projectPath: '/workspace/biz-app',
+        updatedAt: `2026-12-17T01:00:0${idx}.000Z`,
+        closed: true,
+        metrics: { ...emptyTelemetryMetrics(), errorCount: 3 },
+        snippets: ['err:adapter crash'],
+      })
+    }
+    // 2. 单会话高危缺陷（取消单会话 high 直通 Tier 2 特权，应仅保留 Tier 1 观测）
     appendSessionDigest(root, {
       sourceKind: 'chat',
       refId: 'm1',
@@ -266,9 +269,32 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
       deviceId: 'dev-root',
       updatedAt: '2026-12-17T01:01:00.000Z',
       closed: true,
-      metrics: { ...emptyTelemetryMetrics(), errorCount: 1 },
-      snippets: ['err:single hiccup'],
+      metrics: { ...emptyTelemetryMetrics(), errorCount: 3 },
+      snippets: ['err:single session high'],
     })
+    // 2b. 处于 TTL 冷却期内的跨 3 会话平台缺陷（应被跳过，不建 Plan Task）
+    const dedupeStore = new FindingDedupeStore(root)
+    dedupeStore.recordCooldown({
+      scopeKey: scopeKeyForProjectPath(undefined),
+      fingerprint: 'engine_adapter:error_or_crash:claude',
+      category: 'engine_adapter',
+      title: '冷却期跳过验证',
+      cooldownDays: 7,
+      nowIso: '2026-12-17T00:00:00.000Z',
+    })
+    for (const [idx, id] of ['cd1', 'cd2', 'cd3'].entries()) {
+      appendSessionDigest(root, {
+        sourceKind: 'chat',
+        refId: id,
+        evidenceRef: `chat:${id}`,
+        engine: 'claude',
+        deviceId: 'dev-root',
+        updatedAt: `2026-12-17T01:01:1${idx}.000Z`,
+        closed: true,
+        metrics: { ...emptyTelemetryMetrics(), errorCount: 3 },
+        snippets: ['err:cooled down'],
+      })
+    }
     // 3. 远端宿主的 infra_ops（应暂存 outbox.jsonl，不建 Task）
     appendSessionDigest(root, {
       sourceKind: 'chat',
@@ -328,6 +354,7 @@ describe('Telemetry 0-Token 四层确定性 Bot 路由器与 Phase 2 归属收�
     expect(platformCreateCalls).toHaveLength(1)
     expect(res.createdPlanTaskIds).toEqual(['plan-1'])
     expect(res.observedOnlyCount).toBe(1)
+    expect(res.skippedDismissedCount).toBe(1)
     expect(res.deferredOutboxCount).toBe(1)
     expect(platformConfirmations.list().some(c => c.category === 'plan_approval')).toBe(true)
 

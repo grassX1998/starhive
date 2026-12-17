@@ -33,7 +33,11 @@ import { BotTelemetryRpcHandler } from './botTelemetryRpc.js'
 import { TelemetryClusterAggregator, untrustedPeerTaintSource } from './clusterAggregator.js'
 import type { TelemetrySignalCluster } from './clusterGate.js'
 import { FindingDedupeStore } from './findingDedupeStore.js'
-import { TelemetryFindingInboxStore } from './findingInboxStore.js'
+import {
+  TELEMETRY_WINDOW_MS,
+  TelemetryFindingInboxStore,
+  shouldPromoteInboxItemToTier2,
+} from './findingInboxStore.js'
 import { handleTelemetryPullClusters } from './pullServer.js'
 
 const tempDirs: string[] = []
@@ -296,12 +300,14 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     const devADir = makeTempRoot('starhive-deva-')
     const devBDir = makeTempRoot('starhive-devb-')
     const devCDir = makeTempRoot('starhive-devc-')
+    const devDDir = makeTempRoot('starhive-devd-')
     const nowMs = Date.parse('2026-12-17T03:00:00.000Z')
 
     for (const [dir, devId, ref] of [
       [devADir, 'dev-a', 'chat:a1'],
       [devBDir, 'dev-b', 'chat:b1'],
       [devCDir, 'dev-c', 'chat:c1'],
+      [devDDir, 'dev-d', 'chat:d1'],
     ] as const) {
       enqueueTelemetryOutbox(
         dir,
@@ -335,11 +341,12 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     const createdInputs: HostCreateTaskInput[] = []
 
     const { pool, hub } = makeMockPeerPool({
-      onlinePeers: ['dev-a', 'dev-b', 'dev-c'],
+      onlinePeers: ['dev-a', 'dev-b', 'dev-c', 'dev-d'],
       handlers: {
         'dev-a': body => handleTelemetryPullClusters({ brokerRoot: devADir, selfDeviceId: 'dev-a', body, nowMs }),
         'dev-b': body => handleTelemetryPullClusters({ brokerRoot: devBDir, selfDeviceId: 'dev-b', body, nowMs }),
         'dev-c': body => handleTelemetryPullClusters({ brokerRoot: devCDir, selfDeviceId: 'dev-c', body, nowMs }),
+        'dev-d': body => handleTelemetryPullClusters({ brokerRoot: devDDir, selfDeviceId: 'dev-d', body, nowMs }),
       },
     })
 
@@ -398,19 +405,67 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     expect(afterA).toHaveLength(1)
     expect(afterA[0]).toMatchObject({ occurrenceCount: 1, sourceDevices: ['dev-a'], trustTier: 'T0' })
 
-    // 2. 拉取 dev-b 同指纹 → occurrenceCount 累加至 2 → 自动晋升 Tier 2 建唯一 Plan Task
+    // 2. 拉取 dev-b 同指纹 → 2 个独立会话仍在 Tier 1 观测，不建 Plan Task
     const resB = await aggregator.pullFromPeer('dev-b')
-    expect(resB?.promotedPlanTaskIds).toEqual(['plan-1'])
+    expect(resB?.promotedPlanTaskIds).toEqual([])
+    expect(createdInputs).toHaveLength(0)
+
+    // 3. 拉取 dev-c 同指纹 → 72h 滑窗内累计 3 个独立会话 → 自动晋升 Tier 2 建唯一 Plan Task
+    const resC = await aggregator.pullFromPeer('dev-c')
+    expect(resC?.promotedPlanTaskIds).toEqual(['plan-1'])
     expect(createdInputs).toHaveLength(1)
     expect(confirmations.list().some(c => c.category === 'plan_approval')).toBe(true)
 
-    // 3. 拉取 dev-c 同指纹 → 命中已有活跃 Plan Task，原地复用不重复新建
-    const resC = await aggregator.pullFromPeer('dev-c')
-    expect(resC?.promotedPlanTaskIds).toEqual([])
-    expect(resC?.reusedPlanTaskIds).toEqual(['plan-1'])
+    // 4. 拉取 dev-d 同指纹 → 命中已有活跃 Plan Task，原地复用不重复新建
+    const resD = await aggregator.pullFromPeer('dev-d')
+    expect(resD?.promotedPlanTaskIds).toEqual([])
+    expect(resD?.reusedPlanTaskIds).toEqual(['plan-1'])
     expect(createdInputs).toHaveLength(1)
 
     aggregator.stop()
+  })
+
+  it('72h 滑窗过期衰减与同 ref 去重：超时旧会话自动衰减，须在 72h 内集齐 3 个独立会话才晋升 Tier 2', () => {
+    const rootDir = makeTempRoot('starhive-inbox-window-')
+    const store = new TelemetryFindingInboxStore(rootDir)
+    const t0 = Date.parse('2026-12-17T00:00:00.000Z')
+    const baseInput = {
+      fingerprint: 'engine_adapter:error_or_crash:agy',
+      domain: 'platform_engine' as const,
+      category: 'engine_adapter' as const,
+      signalKind: 'error_or_crash' as const,
+      targetKey: 'agy',
+      severity: 'high' as const,
+      score: 50,
+      occurrenceCount: 1,
+      sourceDevices: ['dev-a'],
+      projectPaths: [],
+      details: ['异常 3 次'],
+      snippets: ['err:boom'],
+      trustTier: 'T0' as const,
+    }
+
+    // 单会话 high 不晋升，同 ref 重复上报不重复计数
+    const item1 = store.upsert('bot:scn_platform', { ...baseInput, evidenceRefs: ['chat:s1'] }, new Date(t0).toISOString())
+    expect(shouldPromoteInboxItemToTier2(item1, t0)).toBe(false)
+    const item1Dup = store.upsert('bot:scn_platform', { ...baseInput, evidenceRefs: ['chat:s1'] }, new Date(t0 + 1000).toISOString())
+    expect(item1Dup.occurrenceCount).toBe(1)
+    expect(shouldPromoteInboxItemToTier2(item1Dup, t0 + 1000)).toBe(false)
+
+    // 73h 后新会话到来，s1 已滑出 72h 窗口并衰减
+    const tExpired = t0 + TELEMETRY_WINDOW_MS + 3_600_000
+    const item2 = store.upsert('bot:scn_platform', { ...baseInput, evidenceRefs: ['chat:s2'] }, new Date(tExpired).toISOString())
+    expect(item2.evidenceRefs).toEqual(['chat:s2'])
+    expect(item2.occurrenceCount).toBe(1)
+    expect(shouldPromoteInboxItemToTier2(item2, tExpired)).toBe(false)
+
+    // 72h 内集齐 s2 / s3 / s4 三个独立会话后晋升 Tier 2
+    store.upsert('bot:scn_platform', { ...baseInput, evidenceRefs: ['chat:s3'] }, new Date(tExpired + 1000).toISOString())
+    const item4 = store.upsert('bot:scn_platform', { ...baseInput, evidenceRefs: ['chat:s4'] }, new Date(tExpired + 2000).toISOString())
+    expect(item4.occurrenceCount).toBe(3)
+    expect(shouldPromoteInboxItemToTier2(item4, tExpired + 2000)).toBe(true)
+    // 再次超过 72h 后全部衰减，不再满足晋升条件
+    expect(shouldPromoteInboxItemToTier2(item4, tExpired + TELEMETRY_WINDOW_MS + 10_000)).toBe(false)
   })
 
   it('untrusted 节点强制 T2 污点、fenceUntrustedContent 围栏隔离、禁自动建 Plan/禁 L0/禁写 Dreaming 长期记忆', async () => {

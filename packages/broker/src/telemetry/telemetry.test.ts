@@ -24,7 +24,6 @@ import {
   capDigestBytes,
   captureChatSessionDigest,
   captureFlowRunDigest,
-  countPollutionRedactedMarkers,
   digestsPath,
   emptyTelemetryMetrics,
   isAllowedTelemetryPath,
@@ -112,7 +111,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(gate.passed).toBe(expectRestart)
   })
 
-  it('噪音 2 过滤：Host 自省工具读旧 [REDACTED] 不触发自指递归，非自省工具仍命中', () => {
+  it('噪音 2 过滤：Host transcript 中任意工具输出含 [REDACTED] 均不触发文本扫描误报', () => {
     const safe = summarizeHostTranscriptEntries([
       {
         seq: 1,
@@ -121,21 +120,12 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
         toolCalls: [
           { name: 'list_flows', outputText: 'context: path=/[REDACTED]/worktrees' },
           { name: 'read_history', outputText: 'err: [REDACTED]' },
-          { name: 'explore_memory', outputText: '[REDACTED] note' },
+          { name: 'dispatch_task', outputText: 'cwd=/[REDACTED]/repo' },
         ],
       },
+      { seq: 2, kind: 'error', message: 'auth failed: token=[REDACTED]' },
     ])
     expect(safe.metrics.redactedCount).toBe(0)
-
-    const polluted = summarizeHostTranscriptEntries([
-      {
-        seq: 2,
-        kind: 'assistant',
-        text: '派发完成',
-        toolCalls: [{ name: 'dispatch_task', outputText: 'cwd=/[REDACTED]/repo' }],
-      },
-    ])
-    expect(polluted.metrics.redactedCount).toBe(1)
   })
 
   it.each([
@@ -316,9 +306,17 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       expectCount: 0,
     },
     {
-      label: 'kind=shell 执行 git grep 检索源码',
+      label: 'kind=shell 执行 run_command 输出含 [REDACTED]',
       events: [
-        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'git grep -n REDACTED packages/broker' }, output: 'sessionDigest.ts:140: if (!text.includes("[REDACTED]")) return 0' } },
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'node script.mjs' }, output: 'cwd=/[REDACTED]/repo\nconst s = "[REDACTED]"' } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'tool_output 与 error 含合法脱敏 [REDACTED]',
+      events: [
+        { seq: 1, event: { type: 'tool_output', id: 't1', cursor: 10, text: 'token=[REDACTED]' } },
+        { seq: 2, event: { type: 'error', message: 'auth failed: token=[REDACTED]' } },
       ],
       expectCount: 0,
     },
@@ -331,42 +329,15 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       expectCount: 0,
     },
     {
-      label: 'tool_call detail.path 被误脱敏',
+      label: '源头结构化 notice(code=redaction_anomaly) 精确计数',
       events: [
-        { seq: 1, event: { type: 'tool_call', kind: 'read', summary: '读取文件 /[REDACTED]/repo/a.ts', detail: { path: '/[REDACTED]/repo/a.ts' }, output: 'ok' } },
-      ],
-      expectCount: 1,
-    },
-    {
-      label: 'tool_call detail.command 被误脱敏',
-      events: [
-        { seq: 1, event: { type: 'tool_call', kind: 'shell', summary: '运行命令 ls -la [REDACTED]', detail: { command: 'ls -la [REDACTED]' }, output: 'ok' } },
-      ],
-      expectCount: 1,
-    },
-    {
-      label: '普通命令输出与 error 含真实脱敏污染',
-      events: [
-        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'node script.mjs' }, output: 'cwd=/[REDACTED]/repo\nconst s = "[REDACTED]"' } },
-        { seq: 2, event: { type: 'error', message: 'failed to open workspace=[REDACTED]' } },
+        { seq: 1, event: { type: 'notice', level: 'warn', code: 'redaction_anomaly', message: '脱敏异常告警（path_field_redacted）：tool_call.detail.path redacted' } },
+        { seq: 2, event: { type: 'notice', level: 'warn', code: 'other_notice', message: 'ignored notice' } },
+        { seq: 3, event: { type: 'notice', level: 'warn', code: 'redaction_anomaly', message: '脱敏异常告警（suspicious_secret_value）：suspicious_secret_value:common_path_word' } },
       ],
       expectCount: 2,
     },
-    {
-      label: 'detail.url 合法查询密钥脱敏不误报',
-      events: [
-        { seq: 1, event: { type: 'tool_call', kind: 'web', detail: { url: 'https://example.com?token=[REDACTED]' }, output: 'ok' } },
-      ],
-      expectCount: 0,
-    },
-    {
-      label: 'detail.url 域名被误脱敏仍命中',
-      events: [
-        { seq: 1, event: { type: 'tool_call', kind: 'web', detail: { url: 'https://[REDACTED].corp/api' }, output: 'ok' } },
-      ],
-      expectCount: 1,
-    },
-  ])('redacted_pollution 口径回归：$label -> count=$expectCount', ({ events, expectCount }) => {
+  ])('redacted_pollution 源头化口径：$label -> count=$expectCount', ({ events, expectCount }) => {
     const root = makeTempRoot()
     writeJson(join(root, 'state', 'chats', 'red01', 'meta.json'), {
       chatId: 'red01',
@@ -376,6 +347,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     })
     writeJsonl(join(root, 'state', 'chats', 'red01', 'events.jsonl'), events)
     const digest = captureChatSessionDigest(root, 'red01')
+    expect(digest?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
     expect(digest?.metrics.redactedCount).toBe(expectCount)
     if (expectCount > 0) {
       expect(digest?.snippets.some(s => s.startsWith('redacted:'))).toBe(true)
@@ -462,6 +434,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     // 另一会话双写同一 redacted_pollution 信号，仅应计 1 次
     const redMetrics = { ...emptyTelemetryMetrics(), redactedCount: 2 }
     appendSessionDigest(root, {
+      collectorVersion: DIGEST_COLLECTOR_VERSION,
       sourceKind: 'chat',
       refId: 'dual-red',
       evidenceRef: 'chat:dual-red',
@@ -472,9 +445,10 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       terminalOutcome: 'open',
       selfHealed: false,
       metrics: redMetrics,
-      snippets: ['redacted:cwd=/[REDACTED]/repo'],
+      snippets: ['redacted:tool_call.detail.path redacted'],
     })
     appendSessionDigest(root, {
+      collectorVersion: DIGEST_COLLECTOR_VERSION,
       sourceKind: 'chat',
       refId: 'dual-red',
       evidenceRef: 'chat:dual-red',
@@ -485,7 +459,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       terminalOutcome: 'completed',
       selfHealed: true,
       metrics: redMetrics,
-      snippets: ['redacted:cwd=/[REDACTED]/repo'],
+      snippets: ['redacted:tool_call.detail.path redacted'],
     })
 
     const wake = evaluateTelemetryClusteringWakeup({ brokerRoot: root, now: new Date('2026-12-16T10:05:00.000Z') })
@@ -519,8 +493,8 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     }
 
     const clusters = clusterHighSignalDigests([
-      mkEval('c1', '/workspace/spservice', 'agy', { maxConsecutiveFailures: 3 }),
-      mkEval('c2', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { maxConsecutiveFailures: 2 }),
+      mkEval('c1', '/workspace/spservice', 'agy', { maxConsecutiveFailures: 4 }),
+      mkEval('c2', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { maxConsecutiveFailures: 6 }),
       mkEval('c3', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { correctionCount: 3, userTurnCount: 4 }),
     ])
     const adapterCluster = clusters.find(c => c.category === 'engine_adapter')
@@ -566,9 +540,10 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(readFileSync(digestsPath(root), 'utf8').trim().split('\n')).toHaveLength(1)
   })
 
-  it('dcp_memory 指纹按 engine/category 归一化至 device 作用域，且中低危单次工程缺陷仅保留 Tier 1 观测', () => {
+  it('dcp_memory 引擎白名单与降级、consecutive_failures 新阈值及分层门禁（取消单会话 high 直通 Tier 2）', () => {
     const mkEval = (id: string, projectPath: string, engine: string | undefined, metricsPatch: Partial<ReturnType<typeof emptyTelemetryMetrics>>) => {
       const digest = {
+        collectorVersion: DIGEST_COLLECTOR_VERSION,
         sourceKind: 'chat' as const,
         refId: id,
         evidenceRef: `chat:${id}`,
@@ -584,30 +559,42 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       return { digest, gate: evaluateSignalGate(digest) }
     }
 
+    // 1. zero_cache_hit 仅白名单引擎（claude/agy/codex）命中且降级为 medium；非白名单或空 engine 不误报
     const clusters = clusterHighSignalDigests([
       mkEval('d1', '/workspace/proj-a', 'claude', { cacheEligibleTurns: 3, totalInputTokens: 9000, totalCacheReadTokens: 0 }),
       mkEval('d2', '/workspace/proj-b', 'claude', { cacheEligibleTurns: 2, totalInputTokens: 6000, totalCacheReadTokens: 0 }),
       mkEval('d3', '/workspace/proj-c', undefined, { cacheEligibleTurns: 2, totalInputTokens: 5000, totalCacheReadTokens: 0 }),
-      mkEval('m1', '/workspace/proj-a', 'agy', { errorCount: 1 }),
+      mkEval('d4', '/workspace/proj-d', 'opencode', { cacheEligibleTurns: 3, totalInputTokens: 8000, totalCacheReadTokens: 0 }),
+      mkEval('m1', '/workspace/proj-a', 'agy', { errorCount: 3 }),
     ])
     expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:claude')).toMatchObject({
       occurrenceCount: 2,
+      severity: 'medium',
       convergedScope: { kind: 'device' },
     })
-    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:dcp_memory')).toMatchObject({
-      occurrenceCount: 1,
-      convergedScope: { kind: 'device' },
-    })
-    const singleMedium = clusters.find(c => c.fingerprint === 'engine_adapter:error_or_crash:agy')!
-    expect(singleMedium.severity).toBe('medium')
-    expect(classifyClusterDispatchTier(singleMedium)).toBe('tier1_observe')
-    expect(classifyClusterDispatchTier({ ...singleMedium, occurrenceCount: 2 })).toBe('tier2_plan_task')
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:dcp_memory')).toBeUndefined()
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:opencode')).toBeUndefined()
+
+    // 2. consecutive_failures 新阈值：<4 静默、4~5 medium、>=6 high
+    expect(mkEval('cf3', '/workspace/p', 'agy', { maxConsecutiveFailures: 3 }).gate.passed).toBe(false)
+    expect(mkEval('cf4', '/workspace/p', 'agy', { maxConsecutiveFailures: 4 }).gate.signals[0]?.severity).toBe('medium')
+    expect(mkEval('cf6', '/workspace/p', 'agy', { maxConsecutiveFailures: 6 }).gate.signals[0]?.severity).toBe('high')
+
+    // 3. 分层门禁：单会话 high 进 Tier 1 不直通 Tier 2；high/medium 需 >=3 独立会话；critical 需 >=2 独立会话
+    const singleHigh = clusters.find(c => c.fingerprint === 'engine_adapter:error_or_crash:agy')!
+    expect(singleHigh.severity).toBe('high')
+    expect(classifyClusterDispatchTier(singleHigh)).toBe('tier1_observe')
+    expect(classifyClusterDispatchTier({ ...singleHigh, occurrenceCount: 2, evidenceRefs: ['chat:m1', 'chat:m2'] })).toBe('tier1_observe')
+    expect(classifyClusterDispatchTier({ ...singleHigh, occurrenceCount: 3, evidenceRefs: ['chat:m1'] })).toBe('tier1_observe')
+    expect(classifyClusterDispatchTier({ ...singleHigh, occurrenceCount: 3, evidenceRefs: ['chat:m1', 'chat:m2', 'chat:m3'] })).toBe('tier2_plan_task')
+    expect(classifyClusterDispatchTier({ ...singleHigh, severity: 'critical', occurrenceCount: 1, evidenceRefs: ['chat:c1'] })).toBe('tier1_observe')
+    expect(classifyClusterDispatchTier({ ...singleHigh, severity: 'critical', occurrenceCount: 2, evidenceRefs: ['chat:c1', 'chat:c2'] })).toBe('tier2_plan_task')
   })
 
-  it('残余缺陷回归：tool_call 引号字面量不误报、同 id 双推送不双计、engineExt 归因与旧版无版本号 Digest 防回魂', () => {
+  it('残余缺陷回归：结构化 redaction_anomaly 归因 engineExt、旧版 collectorVersion<3 即使带 snippet 也彻底失效', () => {
     const root = makeTempRoot()
 
-    // 1. detail.command / summary 引号字面量 + running/succeeded 双推送 -> 0；真实 path 污染同 id 双推送 -> 1
+    // 1. 仅源头结构化 redaction_anomaly 计数，合法 [REDACTED] 文本均不计入
     writeJson(join(root, 'state', 'chats', 'meta-dedup', 'meta.json'), {
       chatId: 'meta-dedup',
       engineExt: 'agy',
@@ -615,12 +602,8 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       updatedAt: '2026-12-17T03:00:00.000Z',
     })
     writeJsonl(join(root, 'state', 'chats', 'meta-dedup', 'events.jsonl'), [
-      { seq: 1, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'running', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' } } },
-      { seq: 2, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'succeeded', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
-      { seq: 3, event: { type: 'tool_call', id: 'cmd-py', kind: 'shell', status: 'running', summary: 'python3 -c \'if "[REDACTED]" in s:\'', detail: { command: 'python3 -c \'if "[REDACTED]" in s: pass\'' } } },
-      { seq: 4, event: { type: 'tool_call', id: 'cmd-py', kind: 'shell', status: 'succeeded', summary: 'python3 -c \'if "[REDACTED]" in s:\'', detail: { command: 'python3 -c \'if "[REDACTED]" in s: pass\'' }, output: 'ok' } },
-      { seq: 5, event: { type: 'tool_call', id: 'path-real', kind: 'read', status: 'running', summary: '读取 /home/[REDACTED]/app', detail: { path: '/home/[REDACTED]/app' } } },
-      { seq: 6, event: { type: 'tool_call', id: 'path-real', kind: 'read', status: 'succeeded', summary: '读取 /home/[REDACTED]/app', detail: { path: '/home/[REDACTED]/app' }, output: 'ok' } },
+      { seq: 1, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'succeeded', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
+      { seq: 2, event: { type: 'notice', level: 'warn', code: 'redaction_anomaly', message: '脱敏异常告警（path_field_redacted）：tool_call.detail.path redacted' } },
     ])
     const metaDedup = captureChatSessionDigest(root, 'meta-dedup')
     expect(metaDedup).not.toBeNull()
@@ -636,7 +619,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       convergedScope: { kind: 'device' },
     })
 
-    // 2. findingMeta.fingerprint 含 redacted_pollution 的治理任务即使含裸 [REDACTED] 也完全跳过采集
+    // 2. findingMeta.fingerprint 含 redacted_pollution 的治理任务完全跳过采集
     writeJson(join(root, 'state', 'chats', 'gov-red', 'meta.json'), {
       chatId: 'gov-red',
       engineExt: 'agy',
@@ -650,29 +633,11 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       },
     })
     writeJsonl(join(root, 'state', 'chats', 'gov-red', 'events.jsonl'), [
-      { seq: 1, event: { type: 'tool_call', id: 't1', kind: 'shell', detail: { command: 'ls [REDACTED]' }, output: 'cwd=/[REDACTED]/repo' } },
+      { seq: 1, event: { type: 'notice', level: 'warn', code: 'redaction_anomaly', message: 'path redacted' } },
     ])
     expect(captureChatSessionDigest(root, 'gov-red')).toBeNull()
 
-    // 3. 完整回放 q5aav7c3nyjr 形态（user 消息 2 处 [REDACTED] + git grep + engineExt=agy）-> redactedCount=0
-    writeJson(join(root, 'state', 'chats', 'replay-q5', 'meta.json'), {
-      chatId: 'replay-q5',
-      engineExt: 'agy',
-      projectPath: '/workspace/starhive',
-      updatedAt: '2026-12-17T03:10:00.000Z',
-    })
-    writeJsonl(join(root, 'state', 'chats', 'replay-q5', 'events.jsonl'), [
-      { seq: 1, event: { type: 'message', role: 'user', text: '排查 [REDACTED] 告警：历史记录出现 [REDACTED] 2 处' } },
-      { seq: 2, event: { type: 'tool_call', id: 'gg1', kind: 'shell', status: 'running', detail: { command: 'git grep "[REDACTED]" packages/broker' } } },
-      { seq: 3, event: { type: 'tool_call', id: 'gg1', kind: 'shell', status: 'succeeded', detail: { command: 'git grep "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
-    ])
-    const replay = captureChatSessionDigest(root, 'replay-q5')
-    expect(replay?.engine).toBe('agy')
-    expect(replay?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
-    expect(replay?.metrics.redactedCount).toBe(0)
-    expect(evaluateSignalGate(replay!).passed).toBe(false)
-
-    // 4. 旧版无 collectorVersion 且无 redacted: snippet 的历史误报 Digest 不回魂；新版或带 snippet 仍命中
+    // 3. 旧版 collectorVersion < 3 的历史 redacted_pollution 快照（无论是否含 redacted: snippet）均彻底失效
     const legacyFalsePositive = {
       sourceKind: 'chat' as const,
       refId: 'legacy-q5',
@@ -683,12 +648,11 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       terminalOutcome: 'completed' as const,
       selfHealed: true,
       metrics: { ...emptyTelemetryMetrics(), redactedCount: 2 },
-      snippets: [],
+      snippets: ['redacted:cwd=/[REDACTED]/repo'],
     }
     expect(evaluateSignalGate(legacyFalsePositive).passed).toBe(false)
-    expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: 1 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: 2 }).passed).toBe(false)
     expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
-    expect(evaluateSignalGate({ ...legacyFalsePositive, snippets: ['redacted:cwd=/[REDACTED]/repo'] }).passed).toBe(true)
   })
 
   it('flow_run 归因与 skipped 静默：skipped 不触发信号；真实 flow_run 失败归因至 ux_attention/project_domain 而非 engine_adapter', () => {
@@ -805,30 +769,7 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(errFinding.context).toContain('legacy-no-kind')
   })
 
-  it.each([
-    { label: 'STARHIVE_SUDO_BRIDGE_TOKEN', text: 'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]', expectCount: 0 },
-    { label: 'STARHIVE_TASK_TOKEN', text: 'STARHIVE_TASK_TOKEN=[REDACTED]', expectCount: 0 },
-    { label: 'STARHIVE_TASK_BRIDGE_TOKEN', text: 'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]', expectCount: 0 },
-    { label: 'OPENAI_API_KEY 引号赋值', text: 'OPENAI_API_KEY="[REDACTED]"', expectCount: 0 },
-    { label: 'HTTPS_PROXY 凭据 URL', text: 'HTTPS_PROXY=[REDACTED]', expectCount: 0 },
-    { label: 'DATABASE_URL 连接串', text: 'DATABASE_URL=[REDACTED]', expectCount: 0 },
-    { label: 'JSON 密钥字段', text: '{"accessToken": "[REDACTED]", "x-api-key": "[REDACTED]"}', expectCount: 0 },
-    { label: 'HTTP Bearer 鉴权头', text: 'Authorization: Bearer [REDACTED]', expectCount: 0 },
-    { label: 'URL 内嵌凭据与 query token', text: 'https://alice:[REDACTED]@proxy.corp:8080/api?token=[REDACTED]&ok=1', expectCount: 0 },
-    { label: 'tmux -e 环境变量脱敏', text: 'tmux new-session -e STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]', expectCount: 0 },
-    { label: '自指告警文案', text: '检测到 [REDACTED] 输出污染 2 处', expectCount: 0 },
-    { label: '自指信号名同行引用', text: '排查 redacted_pollution 误报，示例 [REDACTED]', expectCount: 0 },
-    { label: '中文引号字面量', text: '「[REDACTED]」', expectCount: 0 },
-    { label: '真实路径污染', text: 'path=/[REDACTED]/worktrees/task-1', expectCount: 1 },
-    { label: '真实 output 污染', text: 'output=[REDACTED]', expectCount: 1 },
-    { label: '非敏感 Starhive 环境变量污染', text: 'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]', expectCount: 1 },
-    { label: '非密钥 _path 后缀污染', text: 'token_path=[REDACTED]', expectCount: 1 },
-    { label: '普通词 worktree 污染', text: 'worktree=[REDACTED]', expectCount: 1 },
-  ])('countPollutionRedactedMarkers 矩阵：$label -> $expectCount', ({ text, expectCount }) => {
-    expect(countPollutionRedactedMarkers(text)).toBe(expectCount)
-  })
-
-  it('chat:nte8w81czx8n 端到端回归与 v2->v3 历史 Digest 兼容过滤', () => {
+  it('chat:nte8w81czx8n 端到端回归与旧版 Digest(v2/v3) 彻底失效', () => {
     const root = makeTempRoot()
     writeJson(join(root, 'state', 'chats', 'nte8w81czx8n', 'meta.json'), {
       chatId: 'nte8w81czx8n',
@@ -850,16 +791,15 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       },
     ])
     const digest = captureChatSessionDigest(root, 'nte8w81czx8n')
-    expect(digest?.collectorVersion).toBe(3)
+    expect(digest?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
     expect(digest?.metrics.redactedCount).toBe(0)
     expect(evaluateSignalGate(digest!).passed).toBe(false)
 
-    // v2 历史 Digest 仅含合法密钥脱敏 snippet 时被静默抑制；含真实污染 snippet 时仍正常告警
-    const baseV2 = {
-      collectorVersion: 2,
+    // 旧版 v2/v3（文本扫描器产出）历史 Digest 即使含 redacted: snippet 也彻底失效
+    const baseLegacy = {
       sourceKind: 'chat' as const,
-      refId: 'v2-compat',
-      evidenceRef: 'chat:v2-compat',
+      refId: 'v3-legacy',
+      evidenceRef: 'chat:v3-legacy',
       engine: 'agy',
       projectPath: '/workspace/starhive',
       updatedAt: '2026-12-17T08:00:00.000Z',
@@ -867,12 +807,10 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       terminalOutcome: 'completed' as const,
       selfHealed: true,
       metrics: { ...emptyTelemetryMetrics(), redactedCount: 2 },
+      snippets: ['redacted:path=/[REDACTED]/worktrees/task-1'],
     }
-    expect(
-      evaluateSignalGate({ ...baseV2, snippets: ['redacted:STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]'] }).passed,
-    ).toBe(false)
-    expect(
-      evaluateSignalGate({ ...baseV2, snippets: ['redacted:path=/[REDACTED]/worktrees/task-1'] }).passed,
-    ).toBe(true)
+    expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: 2 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: 3 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
   })
 })

@@ -224,6 +224,8 @@ export async function materializeFindingToPlanTask(
   | { skipped: false; chatId: string; reused: boolean; fingerprint: string; projectPath: string }
 > {
   const nowIso = input.nowIso ?? new Date().toISOString()
+  const parsedNow = Date.parse(nowIso)
+  const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now()
   const scopeKey = scopeKeyForProjectPath(input.projectPath)
   const canonicalFp = canonicalizeFindingFingerprint(
     input.finding.fingerprint,
@@ -231,7 +233,7 @@ export async function materializeFindingToPlanTask(
     input.finding.affectedFiles[0] ?? 'general',
   )
 
-  if (input.dedupeStore.isDismissed(scopeKey, canonicalFp, input.finding.category)) {
+  if (input.dedupeStore.isSuppressed(scopeKey, canonicalFp, input.finding.category, nowMs)) {
     return { skipped: 'dismissed', fingerprint: canonicalFp }
   }
 
@@ -394,11 +396,12 @@ export function filterEffectiveFlowFindings(
   policy: FlowApprovalPolicy,
   findingDedupeStore?: FindingDedupeStore,
   maxCount = 3,
+  nowMs?: number,
 ): FlowStepFinding[] {
   if (policy.mode === 'report_only' || allFindings.length === 0) return []
   const nonDismissed = allFindings.filter(f => {
     if (findingDedupeStore === undefined) return true
-    return !findingDedupeStore.isDismissed(scopeKeyForProjectPath(f.projectPath), f.fingerprint, f.category)
+    return !findingDedupeStore.isSuppressed(scopeKeyForProjectPath(f.projectPath), f.fingerprint, f.category, nowMs)
   })
   return selectTopRoiFindings(nonDismissed, maxCount)
 }
@@ -449,7 +452,7 @@ export async function dispatchFlowFindings(
   const nonDismissed = allFindings.filter(f => {
     if (deps.findingDedupeStore === undefined) return true
     const scopeKey = scopeKeyForProjectPath(f.projectPath)
-    if (deps.findingDedupeStore.isDismissed(scopeKey, f.fingerprint, f.category)) {
+    if (deps.findingDedupeStore.isSuppressed(scopeKey, f.fingerprint, f.category, finishedMs)) {
       dismissedCount += 1
       return false
     }

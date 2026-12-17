@@ -56,7 +56,7 @@ import {
   type OpencodeTurnControlHost,
 } from './opencode/turnControl.js'
 import { CATALOG_REFRESH_DEBOUNCE_MS, describe, type ActiveTurn } from './opencode/types.js'
-import { collectSecretValues, redactAdapterEvent } from './shared/redactor.js'
+import { collectSecretValues, createRedactedEventEmitter } from './shared/redactor.js'
 
 export { OpencodeStartError } from './opencode/types.js'
 
@@ -105,11 +105,11 @@ class OpencodeEngineAdapter implements EngineAdapter {
   private catalogTimer: NodeJS.Timeout | null = null
   private catalogBusy = false
   private catalogDirty = false
+  private readonly redactionGuard = createRedactedEventEmitter(e => this.queue.push(e), t => this.http.redactText(t))
 
   constructor() {
     this.abortListener = () => void this.close()
-    const emit = (event: AdapterEvent): void =>
-      this.queue.push(redactAdapterEvent(event, text => this.http.redactText(text)))
+    const emit = (event: AdapterEvent): void => this.redactionGuard.emit(event)
     const setCurrentAgent = (agent: string): void => {
       this.currentAgent = agent
     }
@@ -253,6 +253,8 @@ class OpencodeEngineAdapter implements EngineAdapter {
       proxyUrls: [options.runtime.providerProxyUrl],
     })
     this.http.configure({ serverPassword: this.serverPassword, cwd: this.cwd, secrets })
+    this.redactionGuard.reset()
+    this.redactionGuard.checkSecrets(secrets, this.cwd)
 
     options.signal.addEventListener('abort', this.abortListener, { once: true })
     this.signal = options.signal

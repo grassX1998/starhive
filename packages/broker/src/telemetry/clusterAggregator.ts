@@ -344,7 +344,9 @@ export class TelemetryClusterAggregator {
     isUntrustedPeer: boolean,
     summary: TelemetryPeerPullSummary,
   ): Promise<void> {
-    const nowIso = this.now().toISOString()
+    const now = this.now()
+    const nowMs = now.getTime()
+    const nowIso = now.toISOString()
     const { cluster, trustTier, taintSources } = reportToCluster(report, peerDeviceId, isUntrustedPeer)
     const decision = routeTelemetryCluster(cluster, {
       selfDeviceId: this.deps.selfDeviceId,
@@ -414,9 +416,9 @@ export class TelemetryClusterAggregator {
         ? scopeKeyForProjectPath(deviceWorkspacePathFor(this.deps.brokerRoot))
         : undefined
     if (
-      this.deps.dedupeStore.isDismissed(scopeKey, cluster.fingerprint, cluster.category) ||
+      this.deps.dedupeStore.isSuppressed(scopeKey, cluster.fingerprint, cluster.category, nowMs) ||
       (deviceWsScopeKey !== undefined &&
-        this.deps.dedupeStore.isDismissed(deviceWsScopeKey, cluster.fingerprint, cluster.category))
+        this.deps.dedupeStore.isSuppressed(deviceWsScopeKey, cluster.fingerprint, cluster.category, nowMs))
     ) {
       summary.skippedDismissedCount += 1
       return
@@ -445,7 +447,7 @@ export class TelemetryClusterAggregator {
     )
     summary.inboxUpdatedCount += 1
 
-    if (!shouldPromoteInboxItemToTier2(item)) {
+    if (!shouldPromoteInboxItemToTier2(item, nowMs)) {
       return
     }
 

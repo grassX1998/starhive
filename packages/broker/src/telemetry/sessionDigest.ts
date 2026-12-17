@@ -6,12 +6,9 @@ import type { ScenarioFlowRunRecord } from '@starhive/protocol'
 
 import { sanitizeMemoryText } from '../memory/sanitize.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
-import { countPollutionRedactedMarkers, countRedactedMarkers } from './redactionFilter.js'
-
-export { countPollutionRedactedMarkers, countRedactedMarkers } from './redactionFilter.js'
 
 export const MAX_DIGEST_BYTES = 1536
-export const DIGEST_COLLECTOR_VERSION = 3
+export const DIGEST_COLLECTOR_VERSION = 4
 const MAX_DIGEST_LINES = 500
 const MAX_READ_BYTES = 2 * 1024 * 1024
 
@@ -60,19 +57,6 @@ export const BENIGN_HOST_EXIT_REASONS = new Set([
   'workspace_promote',
   'hot_update',
   'broker_updating',
-])
-
-/** Host 自省/治理工具集合：其输入输出可能引用历史记忆中的 `[REDACTED]`，跳过计数防自指递归。 */
-export const HOST_INTROSPECTION_TOOLS = new Set([
-  'read_history',
-  'search_history',
-  'get_memory',
-  'update_memory',
-  'explore_memory',
-  'list_memory_topics',
-  'read_memory_topic',
-  'list_flows',
-  'get_flow',
 ])
 
 const ALLOWED_CHAT_FILES = new Set(['meta.json', 'events.jsonl', 'snapshot.json', 'remote-status.json'])
@@ -153,76 +137,10 @@ const READ_ONLY_PROBE_TOOL_NAMES = new Set([
   'glob',
   'read',
 ])
-const READ_ONLY_SHELL_INSPECTION_RE =
-  /^(?:(?:cd\s+[^;&|]+&&\s*)?)(?:git\s+(?:grep|diff|show|log)\b|rg\b|grep\b|egrep\b|fgrep\b)/i
 const BENIGN_TERMINATION_RE =
   /\b(?:command was terminated by signal or cancel(?:l)?ed|terminated by signal|killed by signal|signal:\s*sig(?:term|kill|int)|process (?:was )?cancel(?:l)?ed)\b/i
 const PROBE_NOT_FOUND_RE =
   /(?:file does not exist|no such file or directory|\benoent\b|path does not exist|directory does not exist|cannot find (?:the )?(?:file|path|directory)|does not exist)/i
-
-function extractRedactedSnippet(text: string, homeDir?: string, rawMatch = false): string | undefined {
-  for (const line of text.split('\n')) {
-    const hit = rawMatch ? countRedactedMarkers(line) : countPollutionRedactedMarkers(line)
-    if (hit > 0) return `redacted:${sanitizeTelemetryText(line.trim(), homeDir).slice(0, 120)}`
-  }
-  return undefined
-}
-
-function isReadOnlyCodeInspectionTool(ev: Record<string, unknown>): boolean {
-  const kind = typeof ev.kind === 'string' ? ev.kind.trim().toLowerCase() : ''
-  if (READ_ONLY_INSPECTION_KINDS.has(kind)) return true
-  if (kind === 'shell') {
-    const detail = ev.detail && typeof ev.detail === 'object' ? (ev.detail as Record<string, unknown>) : undefined
-    const cmd = typeof detail?.command === 'string' ? detail.command.trim() : ''
-    if (cmd.length > 0 && READ_ONLY_SHELL_INSPECTION_RE.test(cmd)) return true
-  }
-  return false
-}
-
-function countToolMetadataRedactions(ev: Record<string, unknown>): { count: number; sample?: string; rawMatch?: boolean } {
-  const readOnlyInspection = isReadOnlyCodeInspectionTool(ev)
-  const detail = ev.detail && typeof ev.detail === 'object' ? (ev.detail as Record<string, unknown>) : undefined
-  let detailCount = 0
-  let sample: string | undefined
-  let rawMatch = false
-  if (detail !== undefined) {
-    for (const key of ['path', 'cwd'] as const) {
-      const val = detail[key]
-      if (typeof val !== 'string' || val.length === 0) continue
-      const c = countRedactedMarkers(val)
-      if (c > 0) {
-        detailCount += c
-        if (sample === undefined) {
-          sample = val
-          rawMatch = true
-        }
-      }
-    }
-    const urlVal = detail.url
-    if (typeof urlVal === 'string' && urlVal.length > 0) {
-      const c = countPollutionRedactedMarkers(urlVal)
-      if (c > 0) {
-        detailCount += c
-        if (sample === undefined) sample = urlVal
-      }
-    }
-    if (!readOnlyInspection) {
-      const cmd = detail.command
-      if (typeof cmd === 'string' && cmd.length > 0) {
-        const c = countPollutionRedactedMarkers(cmd)
-        if (c > 0) {
-          detailCount += c
-          if (sample === undefined) sample = cmd
-        }
-      }
-    }
-  }
-  if (detailCount > 0) return { count: detailCount, ...(sample !== undefined ? { sample } : {}), rawMatch }
-  if (readOnlyInspection) return { count: 0 }
-  const summary = typeof ev.summary === 'string' ? ev.summary : ''
-  const summaryCount = countPollutionRedactedMarkers(summary)
-  return summaryCount > 0 ? { count: summaryCount, sample: summary, rawMatch: false } : { count: 0 }
-}
 
 /** 识别主动终止/取消（如 manage_task(kill) 清理 IsDaemon 守护进程上报 exitCode=-1），不计入连续失败。 */
 function isBenignToolTermination(ev: Record<string, unknown>, text: string): boolean {
@@ -329,7 +247,6 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
   const snippets: string[] = []
   const errSigCounts = new Map<string, number>()
   const countedFailedToolIds = new Set<string>()
-  const countedMetaRedactedToolIds = new Set<string>()
   let consecutiveFail = 0
 
   for (const line of eventsRaw.split('\n')) {
@@ -376,15 +293,15 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
           metrics.totalCacheReadTokens += cr
         }
       }
+    } else if (type === 'notice' && ev.code === 'redaction_anomaly') {
+      metrics.redactedCount += 1
+      const msg = typeof ev.message === 'string' ? ev.message.trim() : ''
+      if (snippets.length < 4 && msg.length > 0) {
+        snippets.push(`redacted:${sanitizeTelemetryText(msg, homeDir).slice(0, 120)}`)
+      }
     } else if (type === 'error') {
       metrics.errorCount += 1
       const msg = typeof ev.message === 'string' ? ev.message : ''
-      const redHits = countPollutionRedactedMarkers(msg)
-      if (redHits > 0) {
-        metrics.redactedCount += redHits
-        const snip = extractRedactedSnippet(msg, homeDir)
-        if (snip !== undefined && snippets.length < 4) snippets.push(snip)
-      }
       const sig = normalizeErrSig(msg, homeDir)
       const next = (errSigCounts.get(sig) ?? 0) + 1
       errSigCounts.set(sig, next)
@@ -393,32 +310,6 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
     } else if (type === 'tool_output' || type === 'tool_call') {
       const text = typeof ev.text === 'string' ? ev.text : typeof ev.output === 'string' ? ev.output : ''
       const toolId = typeof ev.id === 'string' && ev.id.length > 0 ? ev.id : undefined
-      if (type === 'tool_call') {
-        if (toolId === undefined || !countedMetaRedactedToolIds.has(toolId)) {
-          const metaRed = countToolMetadataRedactions(ev)
-          if (metaRed.count > 0) {
-            if (toolId !== undefined) countedMetaRedactedToolIds.add(toolId)
-            metrics.redactedCount += metaRed.count
-            const snip = metaRed.sample !== undefined ? extractRedactedSnippet(metaRed.sample, homeDir, metaRed.rawMatch === true) : undefined
-            if (snip !== undefined && snippets.length < 4) snippets.push(snip)
-          }
-        }
-        if (!isReadOnlyCodeInspectionTool(ev)) {
-          const outHits = countPollutionRedactedMarkers(text)
-          if (outHits > 0) {
-            metrics.redactedCount += outHits
-            const snip = extractRedactedSnippet(text, homeDir)
-            if (snip !== undefined && snippets.length < 4) snippets.push(snip)
-          }
-        }
-      } else {
-        const outHits = countPollutionRedactedMarkers(text)
-        if (outHits > 0) {
-          metrics.redactedCount += outHits
-          const snip = extractRedactedSnippet(text, homeDir)
-          if (snip !== undefined && snippets.length < 4) snippets.push(snip)
-        }
-      }
       if (ev.isError === true || ev.status === 'failed' || ev.status === 'error') {
         if (!isBenignToolTermination(ev, text) && !isReadOnlyProbeNotFound(ev, text)) {
           if (toolId === undefined || !countedFailedToolIds.has(toolId)) {
@@ -435,7 +326,7 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
   return { metrics, snippets }
 }
 
-/** 从 Host Agent transcript 提取脱敏指标，严格过滤自省工具中的 `[REDACTED]` 以防自指递归。 */
+/** 从 Host Agent transcript 提取脱敏指标。 */
 export function summarizeHostTranscriptEntries(
   entries: ReadonlyArray<Record<string, unknown>>,
   homeDir?: string,
@@ -456,17 +347,6 @@ export function summarizeHostTranscriptEntries(
       metrics.turnCount += 1
       const toolCalls = Array.isArray(entry.toolCalls) ? (entry.toolCalls as Array<Record<string, unknown>>) : []
       for (const tc of toolCalls) {
-        const name = typeof tc.name === 'string' ? tc.name.trim() : ''
-        const isIntro = HOST_INTROSPECTION_TOOLS.has(name)
-        if (!isIntro) {
-          const outText = typeof tc.outputText === 'string' ? tc.outputText : ''
-          const inText = typeof tc.inputJson === 'string' ? tc.inputJson : ''
-          const reds = countPollutionRedactedMarkers(outText) + countPollutionRedactedMarkers(inText)
-          if (reds > 0) {
-            metrics.redactedCount += reds
-            if (snippets.length < 4) snippets.push(`redacted:${sanitizeTelemetryText(outText || inText, homeDir).slice(0, 120)}`)
-          }
-        }
         if (tc.isError === true) {
           consecutiveFail += 1
           if (consecutiveFail > metrics.maxConsecutiveFailures) metrics.maxConsecutiveFailures = consecutiveFail
@@ -487,7 +367,6 @@ export function summarizeHostTranscriptEntries(
     } else if (kind === 'error') {
       metrics.errorCount += 1
       const msg = typeof entry.message === 'string' ? entry.message : ''
-      metrics.redactedCount += countPollutionRedactedMarkers(msg)
       if (snippets.length < 4 && msg.length > 0) snippets.push(`err:${sanitizeTelemetryText(msg, homeDir).slice(0, 140)}`)
     }
   }
