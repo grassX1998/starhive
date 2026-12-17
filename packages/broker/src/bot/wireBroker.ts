@@ -554,6 +554,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   manager.attachUiRuntime(uiRpc, uiWatcher)
   const ideaStore = new BotIdeaStore({
     brokerRoot: input.root,
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
     onIdeasChanged: (botId, ideas, updatedAt) => {
       input.onFanoutBotEvent?.({
         botId,
@@ -568,6 +569,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     touchInteraction: botId => {
       manager.store.touchInteraction(botId)
     },
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
   })
   manager.attachIdeaRuntime(ideaRpc)
   const syncWatchedBotIds = (): void => {
