@@ -44,7 +44,7 @@ OpenCode、Codex，以及未处于原生 Plan 模式的对话，在需要定方�
 当处于顶层 \`explore\` 或 \`plan\` Task 且结论/方案定稿后，按改动规模选择对应落地路径（均通过内置 \`starhive-tasks\` MCP 工具推进，禁止直接 \`push\` 或建 PR）：
 
 - **单阶段落地（\`explore\` / \`plan\` 均支持）**：调用 \`request_workspace_promotion\` 向用户发送隔离工作区（\`worktree\` / \`copy\`）晋升确认卡，由用户确认晋升并切入执行后再实施交付。
-- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准；Broker 默认自动追加终态只读 \`__verify__\` 验收阶段，支持可选 \`verificationPolicy\` 配置 \`depth\` 或 \`mode: "skip"\` + \`skipReason\`，跳过验收将禁用短宽限期自动归档）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`escalate\`）执行受控监护。
+- **多阶段编排与监护（仅 \`plan\`）**：调用 \`propose_mission\` 提议多阶段 DAG Mission（有用户授权令牌时直接启动，否则 Draft-First 等待用户审阅批准；Broker 默认自动追加终态只读 \`__verify__\` 验收阶段，支持可选 \`verificationPolicy\` 配置 \`depth\`、\`onFail: "auto_fix"\`（可选 \`maxFixRounds\`，硬上限 2 轮，超限或高危熔断回落暂停）或 \`mode: "skip"\` + \`skipReason\`，跳过验收将禁用短宽限期自动归档）；推进期间通过 \`get_managed_mission\` 查进度、\`update_mission_stages\` 修订未完成阶段、\`control_mission\`（\`pause\` / \`resume\` / \`skip_stage\` / \`escalate\`）执行受控监护。
 `,
   renderBrief(plugin: AgentPluginDescriptor): string {
     const adapter = plugin.builtinSkillAdapter

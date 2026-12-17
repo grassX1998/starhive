@@ -13,6 +13,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import { basename, TASK_CI_UI, TASK_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ParentSubtaskRollup } from '../../state/subtaskGraph'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { isAutoMergeWaitingCi } from './SessionStatusIcon'
 import { TaskChecksPopover } from './TaskChecksPopover'
 import { TaskDeliveryPopover, type TaskDeliveryUpdatePayload } from './TaskDeliveryPopover'
@@ -187,6 +188,7 @@ export function TaskContextBar({
             <span className="task-ctx-badge">
               {isNonGitTask ? (wsMode === 'copy' ? '副本隔离 Task' : '主目录 Task') : '主目录'}
             </span>
+            <CopyTaskIdButton taskId={chat.chatId} />
             {isNonGitTask ? <TaskIntentBadge intent={effectiveIntent} /> : null}
             {isNonGitTask && wsMode === 'inplace' && !wsCleaned && ws?.inplaceBranchHealth !== undefined ? (
               <TaskInplaceBranchBadge health={ws.inplaceBranchHealth} />
@@ -361,6 +363,7 @@ export function TaskContextBar({
             <code>{worktree.branch}</code>
             <span className="task-ctx-arrow">→ {worktree.baseBranch}</span>
           </span>
+          <CopyTaskIdButton taskId={chat.chatId} />
           <TaskIntentBadge intent={effectiveIntent} />
           {isLocalGitOnly ? (
             <span className="task-ctx-badge" data-testid="task-local-git-badge">

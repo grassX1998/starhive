@@ -154,6 +154,15 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
     const scene = ws.workspaces[key] ?? createWorkspaceState()
     const group = selectDeviceGroups(ws, ref.deviceId).groups.find(item => item.key === key)
     const sessions = group?.sessions ?? []
+    const resolvedProjectChats =
+      props.projectChatsByKey?.[key] ??
+      (isHiddenSystemWorkspacePath(path)
+        ? (props.chatsByDevice?.[ref.deviceId] ?? []).filter(
+            chat =>
+              chat.archived !== true &&
+              (chat.projectPath === path || chat.cwd === path || chat.chatId === scene.activeChatId),
+          )
+        : undefined)
     const writable =
       props.canWrite && device?.status === 'online' && scene.localReason !== 'device-deleted'
     return (
@@ -172,9 +181,9 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         scene={scene}
         sessions={sessions}
         deviceSessions={props.sessionsMap[ref.deviceId] ?? []}
-        {...(props.projectChatsByKey?.[key] === undefined
+        {...(resolvedProjectChats === undefined
           ? {}
-          : { projectChats: props.projectChatsByKey[key] })}
+          : { projectChats: resolvedProjectChats })}
         allDevices={ws.devices}
         {...(props.projectChatsByKey === undefined
           ? {}

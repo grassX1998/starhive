@@ -9,6 +9,7 @@ import type {
 import { useMemo, useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
+import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import {
   buildConfirmationReplyContext,
   classifyConfirmationQuickAction,
@@ -220,6 +221,7 @@ export function PendingConfirmationsStrip(props: PendingConfirmationsStripProps)
                   <strong className={styles.pendingRowTitle} title={item.taskRef.title}>
                     {item.taskRef.title}
                   </strong>
+                  <CopyTaskIdButton taskId={item.taskRef.chatId} />
                   <span className={styles.pendingChipCat}>
                     {item.state === 'replied' ? '处理中' : CATEGORY_LABELS[item.category]}
                   </span>

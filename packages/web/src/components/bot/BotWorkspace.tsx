@@ -188,31 +188,18 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.board?.activeTasks.find(t => t.chatId === chatId)
       const resolvedDeviceId = targetDeviceId ?? digest?.deviceId ?? bot.hostDeviceId
       const resolvedPath = projectPath.trim() !== '' ? projectPath : (digest?.projectPath ?? '')
+      const fromBot = { botId: bot.id, botName: bot.name }
       if (resolvedPath !== '' && isHiddenSystemWorkspacePath(resolvedPath)) {
-        handleInspectTask(chatId, resolvedPath, resolvedDeviceId)
+        if (props.onOpenProjectChat !== undefined) props.onOpenProjectChat(keyForProject({ deviceId: resolvedDeviceId, path: resolvedPath }), chatId, fromBot)
+        else handleInspectTask(chatId, resolvedPath, resolvedDeviceId)
         return
       }
       const key = resolvedPath !== '' ? findProjectKey(resolvedPath, resolvedDeviceId) : undefined
-      const fromBot = { botId: bot.id, botName: bot.name }
-      if (key !== undefined && props.onOpenProjectChat !== undefined) {
-        props.onOpenProjectChat(key, chatId, fromBot)
-      } else if (resolvedPath !== '' && props.onOpenProject !== undefined) {
-        props.onOpenProject(resolvedPath, resolvedDeviceId, fromBot)
-      } else {
-        onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
-      }
+      if (key !== undefined && props.onOpenProjectChat !== undefined) props.onOpenProjectChat(key, chatId, fromBot)
+      else if (resolvedPath !== '' && props.onOpenProject !== undefined) props.onOpenProject(resolvedPath, resolvedDeviceId, fromBot)
+      else onToast(`未找到对应的托管项目：${resolvedPath || chatId}`)
     },
-    [
-      bot.hostDeviceId,
-      bot.id,
-      bot.name,
-      findProjectKey,
-      handleInspectTask,
-      onToast,
-      props,
-      session.board?.activeTasks,
-      subtasks.tasks,
-    ],
+    [bot.hostDeviceId, bot.id, bot.name, findProjectKey, handleInspectTask, onToast, props, session.board?.activeTasks, subtasks.tasks],
   )
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {

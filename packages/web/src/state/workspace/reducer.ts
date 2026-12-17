@@ -44,6 +44,19 @@ interface ReconcileOptions {
  * - 干净工作区在项目消失后直接清理；有草稿的保留为游离工作区（不自动加回 hub）。
  * - 项目移除后归属不在状态里缓存，selectors 会用剩余项目重算（父项目自然接管）。
  */
+function isActiveHiddenTaskWorkspace(
+  state: WorkspaceV2State,
+  key: string,
+  workspaces: Record<string, WorkspaceState>,
+  removedDevices: ReadonlySet<string>,
+): boolean {
+  const ref = parseProjectKey(key)
+  if (ref === undefined || !isHiddenSystemWorkspacePath(ref.path)) return false
+  if (removedDevices.has(ref.deviceId)) return false
+  if (!state.devices.some(device => device.deviceId === ref.deviceId)) return false
+  return typeof workspaces[key]?.activeChatId === 'string' && workspaces[key].activeChatId.length > 0
+}
+
 function reconcile(state: WorkspaceV2State, options: ReconcileOptions): WorkspaceV2State {
   const projectKeys = projectKeysOf(state.projects)
   const removedDevices = options.removedDevices ?? new Set<string>()
@@ -62,6 +75,13 @@ function reconcile(state: WorkspaceV2State, options: ReconcileOptions): Workspac
   if (options.authoritative) {
     for (const [key, workspace] of Object.entries(workspaces)) {
       if (projectKeys.has(key)) continue
+      if (
+        state.active?.type === 'project' &&
+        state.active.key === key &&
+        isActiveHiddenTaskWorkspace(state, key, workspaces, removedDevices)
+      ) {
+        continue
+      }
       if (!workspace.dirty) {
         delete workspaces[key]
         continue
@@ -83,7 +103,10 @@ function reconcile(state: WorkspaceV2State, options: ReconcileOptions): Workspac
     }
   } else if (active !== null && active.type === 'project') {
     const projectActive = active
-    if (!projectKeys.has(projectActive.key)) {
+    if (
+      !projectKeys.has(projectActive.key) &&
+      !isActiveHiddenTaskWorkspace(state, projectActive.key, workspaces, removedDevices)
+    ) {
       const fallback = firstProjectKey(state.projects)
       active = fallback === undefined ? null : { type: 'project', key: fallback }
     }
@@ -345,7 +368,11 @@ export function workspaceV2Reducer(
       }
     case 'activate-project': {
       const ref = parseProjectKey(action.key)
-      if (ref !== undefined && isHiddenSystemWorkspacePath(ref.path)) return state
+      if (ref !== undefined && isHiddenSystemWorkspacePath(ref.path)) {
+        if (action.allowHiddenTaskChat !== true) return state
+        if (!state.devices.some(device => device.deviceId === ref.deviceId)) return state
+        return { ...state, active: { type: 'project', key: action.key } }
+      }
       const known =
         state.projects.some(project => keyForProject(project) === action.key) ||
         state.workspaces[action.key] !== undefined
