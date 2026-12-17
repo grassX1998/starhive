@@ -35,6 +35,11 @@ export const MANIFEST_MAX_FILES = 20_000
 export const BACKUP_MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024
 /** 单 Task Pre-edit Backup 总体积上限（32 MiB）。 */
 export const BACKUP_MAX_TOTAL_BYTES = 32 * 1024 * 1024
+/** Racy-clean 保护窗口（2s）：基线附近等长同 tick 覆写不跳过 SHA-256。 */
+export const RACY_MTIME_WINDOW_MS = 2_000
+export function canSkipHashByMtime(cur: { size: number; mtimeMs: number }, base: { size: number; mtimeMs?: number }, baselineTimeMs: number): boolean {
+  return base.mtimeMs !== undefined && Number.isFinite(baselineTimeMs) && cur.size === base.size && cur.mtimeMs === base.mtimeMs && base.mtimeMs <= baselineTimeMs - RACY_MTIME_WINDOW_MS
+}
 
 export const NON_GIT_IGNORED_DIRS = new Set([
   '.git', '.svn', '.hg', 'node_modules', '.venv', 'venv', '__pycache__',
@@ -432,6 +437,7 @@ export async function computeInplaceNonGitDiff(
     const resolvedProject = resolve(projectPath)
     const { entries } = await scanNonGitDirectory(resolvedProject, MANIFEST_MAX_FILES)
     const currentMap = new Map(entries.map(e => [e.relPath, e]))
+    const baselineTimeMs = Date.parse(manifest.capturedAt)
 
     // 1. 新增与修改
     for (const [relPath, cur] of currentMap.entries()) {
@@ -461,7 +467,7 @@ export async function computeInplaceNonGitDiff(
         continue
       }
 
-      if (cur.size === base.size && cur.mtimeMs === base.mtimeMs) continue
+      if (canSkipHashByMtime(cur, base, baselineTimeMs)) continue
       const curSha = await sha256File(cur.absPath).catch(() => undefined)
       if (curSha !== undefined && base.sha256 !== undefined && curSha === base.sha256) continue
 

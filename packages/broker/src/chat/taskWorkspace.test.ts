@@ -32,13 +32,18 @@ import {
   applyCopyWorkspaceToProject,
   computeCopyWorkspaceDiff,
   createCopyWorkspace,
+  readCopyBaseManifest,
   removeCopyWorkspace,
   saveCopyBaseManifest,
 } from './storage/copyWorkspace.js'
 import {
   ARCHIVED_BACKUP_TTL_MS,
   MANIFEST_MAX_FILES,
+  RACY_MTIME_WINDOW_MS,
+  canSkipHashByMtime,
+  captureNonGitBaseline,
   computeDirFingerprint,
+  computeInplaceNonGitDiff,
   pruneExpiredArchivedBackups,
   readArchivedBackupMeta,
   scanNonGitDirectory,
@@ -1060,5 +1065,65 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
       await h.cleanup()
       await rm(base, { recursive: true, force: true }).catch(() => undefined)
     }
+  })
+
+  it('detects same-size same-mtimeMs (racy-clean) overwrites in copy and inplace non-Git diffs while preserving fast path for older files', async () => {
+    const brokerRoot = await makeDir('sh-broker-racy-')
+    const wtRoot = await makeDir('sh-wt-racy-')
+    const projDir = await makeDir('sh-proj-racy-')
+
+    const oldFile = join(projDir, 'old.txt')
+    const freshFile = join(projDir, 'fresh.txt')
+    await writeFile(oldFile, 'older\n')
+    await writeFile(freshFile, 'hello\n')
+    const oldDate = new Date(Date.now() - 60_000)
+    await utimes(oldFile, oldDate, oldDate)
+
+    // 1. Copy workspace: fresh same-size overwrite with locked mtimeMs must be detected
+    const { copyPath, manifest } = await createCopyWorkspace(wtRoot, projDir)
+    const copyChatId = 'chat-racy-copy'
+    await mkdir(join(brokerRoot, 'state', 'chats', copyChatId), { recursive: true })
+    await saveCopyBaseManifest(brokerRoot, copyChatId, manifest)
+
+    // Older source mtime is preserved so unchanged old file still hits fast path
+    const copyOldEntry = manifest.files['old.txt']!
+    const createdMs = Date.parse(manifest.createdAt)
+    expect(copyOldEntry.mtimeMs).toBeLessThanOrEqual(createdMs - RACY_MTIME_WINDOW_MS)
+    expect(canSkipHashByMtime({ size: copyOldEntry.size, mtimeMs: copyOldEntry.mtimeMs! }, copyOldEntry, createdMs)).toBe(true)
+
+    const copyFreshPath = join(copyPath, 'fresh.txt')
+    const baseCopyMtime = new Date(manifest.files['fresh.txt']!.mtimeMs!)
+    await writeFile(copyFreshPath, 'dirty\n')
+    await utimes(copyFreshPath, baseCopyMtime, baseCopyMtime)
+
+    const copyDiff = await computeCopyWorkspaceDiff(brokerRoot, copyChatId, copyPath)
+    expect(copyDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:fresh.txt'])
+
+    // After applyCopyWorkspaceToProject, updatedAt refreshes baseline and protects immediate same-mtimeMs re-edits
+    const applied = await applyCopyWorkspaceToProject(brokerRoot, copyChatId, copyPath)
+    expect(applied.applied).toBe(true)
+    const updatedManifest = (await readCopyBaseManifest(brokerRoot, copyChatId))!
+    expect(updatedManifest.updatedAt).toBeTruthy()
+    const appliedMtime = new Date(updatedManifest.files['fresh.txt']!.mtimeMs!)
+    await writeFile(copyFreshPath, 'final\n')
+    await utimes(copyFreshPath, appliedMtime, appliedMtime)
+
+    const postApplyDiff = await computeCopyWorkspaceDiff(brokerRoot, copyChatId, copyPath)
+    expect(postApplyDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:fresh.txt'])
+
+    // 2. Inplace non-Git snapshot: fresh same-size overwrite with locked mtimeMs must be detected
+    const inplaceDir = await makeDir('sh-inplace-racy-')
+    const inplaceFile = join(inplaceDir, 'note.txt')
+    await writeFile(inplaceFile, 'hello\n')
+    const inplaceChatId = 'chat-racy-inplace'
+    await mkdir(join(brokerRoot, 'state', 'chats', inplaceChatId), { recursive: true })
+    const inplaceManifest = await captureNonGitBaseline(brokerRoot, inplaceChatId, inplaceDir)
+
+    const baseInplaceMtime = new Date(inplaceManifest.files['note.txt']!.mtimeMs)
+    await writeFile(inplaceFile, 'dirty\n')
+    await utimes(inplaceFile, baseInplaceMtime, baseInplaceMtime)
+
+    const inplaceDiff = await computeInplaceNonGitDiff(brokerRoot, inplaceChatId, inplaceDir)
+    expect(inplaceDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:note.txt'])
   })
 })
