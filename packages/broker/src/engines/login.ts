@@ -355,6 +355,8 @@ export function createEngineLoginManager(options: EngineLoginManagerOptions): En
     const pathParts = [shimDir]
     const managedBin = options.engines?.managedBinDir()
     if (managedBin !== undefined) pathParts.push(managedBin)
+    const systemExtraDirs = options.systemEngines?.current(engine).extraPathDirs
+    if (systemExtraDirs !== undefined && systemExtraDirs.length > 0) pathParts.push(...systemExtraDirs)
     const toolsPath = options.toolsEnv?.PATH ?? options.toolsEnv?.Path
     const existingPath =
       platform === 'win32'

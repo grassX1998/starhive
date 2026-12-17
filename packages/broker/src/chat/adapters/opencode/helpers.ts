@@ -15,6 +15,7 @@ import {
   truncateText,
 } from '../shared/parse.js'
 import { formatPrompt, resolveTaskAppendPrompt } from '../shared/prompt.js'
+import { getEnvCaseInsensitive } from '../../../shared/windowsPath.js'
 import { prependPathDirs } from '../shared/redactor.js'
 import { dataArrayOf, type OpencodeModelRef } from './protocol.js'
 import type { QueueDelivery } from './types.js'
@@ -333,7 +334,7 @@ export function buildOpencodeSpawnEnv(params: {
     const value = process.env[name]
     if (value !== undefined && value.length > 0) proxyEnv[name] = value
   }
-  const basePath = process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin'
+  const basePath = getEnvCaseInsensitive(process.env, 'PATH') ?? '/usr/local/bin:/usr/bin:/bin'
   const mergedPath = prependPathDirs(basePath, runtime.extraPathDirs) ?? basePath
   const env: NodeJS.ProcessEnv = {
     PATH: mergedPath,

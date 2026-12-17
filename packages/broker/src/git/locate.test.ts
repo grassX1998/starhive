@@ -56,16 +56,17 @@ describe('Windows PATH 解析与合并辅助函数', () => {
     expect(parseWindowsRegPathOutput('ERROR: The system was unable to find the specified registry key')).toBeNull()
   })
 
-  it('expandWindowsEnvVars 大小写不敏感展开 %VAR%', () => {
+  it('expandWindowsEnvVars 大小写不敏感展开 %LOCALAPPDATA% / %APPDATA% / %USERPROFILE% 等占位符', () => {
     const expanded = expandWindowsEnvVars(
-      '%LOCALAPPDATA%\\Programs\\Git\\cmd;%ProgramFiles%\\Git\\cmd;%UNKNOWN%\\bin',
+      '%LOCALAPPDATA%\\Programs\\Git\\cmd;%APPDATA%\\npm;%USERPROFILE%\\.local\\bin;%UNKNOWN%\\bin',
       {
-        LocalAppData: 'C:\\Users\\alice\\AppData\\Local',
-        PROGRAMFILES: 'C:\\Program Files',
+        LocalAppData: 'C:\\Users\\demo\\AppData\\Local',
+        AppData: 'C:\\Users\\demo\\AppData\\Roaming',
+        userprofile: 'C:\\Users\\demo',
       },
     )
     expect(expanded).toBe(
-      'C:\\Users\\alice\\AppData\\Local\\Programs\\Git\\cmd;C:\\Program Files\\Git\\cmd;%UNKNOWN%\\bin',
+      'C:\\Users\\demo\\AppData\\Local\\Programs\\Git\\cmd;C:\\Users\\demo\\AppData\\Roaming\\npm;C:\\Users\\demo\\.local\\bin;%UNKNOWN%\\bin',
     )
   })
 

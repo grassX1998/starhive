@@ -162,7 +162,7 @@ class DshEngineAdapter implements EngineAdapter {
     }
     applyProviderProxyEnv(dshEnv, options.runtime)
     stripSocksProxyEnv(dshEnv)
-    applyExtraPathDirs(dshEnv, options.runtime.extraPathDirs)
+    applyExtraPathDirs(dshEnv, options.runtime.extraPathDirs, this.platform)
 
     const rawArgs = await buildDshArgs(options.runtime.configDir)
     if (this.closed || this.closing || options.signal.aborted) {
