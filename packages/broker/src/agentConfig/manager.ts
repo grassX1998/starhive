@@ -141,13 +141,8 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
   const pinnedInProcess = new Set<number>()
   const scans = new Map<string, ScanSession>()
 
-  function revDir(rev: number): string {
-    return join(stateDir, String(rev))
-  }
-
-  function engineDir(rev: number, engine: EngineName): string {
-    return join(revDir(rev), engine)
-  }
+  const revDir = (rev: number): string => join(stateDir, String(rev))
+  const engineDir = (rev: number, engine: EngineName): string => join(revDir(rev), engine)
 
   async function load(): Promise<void> {
     if (loaded) return
@@ -184,9 +179,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     )
   }
 
-  function secretValue(secretId: string): string | undefined {
-    return secrets.get(secretId)
-  }
+  const secretValue = (secretId: string): string | undefined => secrets.get(secretId)
 
   async function publishPointer(rev: number): Promise<void> {
     await mkdir(stateDir, { recursive: true, mode: 0o700 })
@@ -484,7 +477,11 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     pin?: EngineRuntimePin,
   ): Promise<EngineRuntime | { unavailable: EngineRuntimeUnavailable }> {
     await load()
-    const installed = resolveInstalledEngine(engine)
+    let installed = resolveInstalledEngine(engine)
+    if ('unavailable' in installed && installed.unavailable.reason === 'not-installed' && options.system !== undefined) {
+      await options.system.probe(engine).catch(() => undefined)
+      installed = resolveInstalledEngine(engine)
+    }
     if ('unavailable' in installed) return installed
     if (isSystemEngine(engine)) return resolveSystemRuntime(engine, installed, pin)
 

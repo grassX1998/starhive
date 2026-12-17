@@ -118,9 +118,11 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
     states.set(engine, { status: 'missing' })
   }
   const activeBins = new Map<EngineName, { version: string; binPath: string }>()
+  const activeSources = new Map<EngineName, 'managed' | 'system'>()
   const authMap = new Map<EngineName, EngineAuthStatus>()
   const retained = new Map<string, number>()
   const inflight = new Map<string, Promise<void>>()
+  const hasManagedInflight = (engine: EngineName): boolean => [...inflight.keys()].some(key => key.startsWith(`${engine}\u0000`))
   const inflightTmpNames = new Set<string>()
   const listeners = new Set<EngineStatusListener>()
   let scanned = false
@@ -182,18 +184,18 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
   }
 
   function setSystemStatus(engine: EngineName, status: EngineStatus, binPath?: string): void {
+    if (activeSources.get(engine) === 'managed' || hasManagedInflight(engine)) return
     const previous = states.get(engine)
     const prevBin = activeBins.get(engine)
-    if (status.status === 'ready' && binPath !== undefined && status.activeVersion !== undefined) {
-      activeBins.set(engine, { version: status.activeVersion, binPath })
-    } else if (status.status === 'missing') {
+    if (status.status === 'missing') {
       activeBins.delete(engine)
+      activeSources.delete(engine)
     } else if (binPath !== undefined && status.activeVersion !== undefined) {
       activeBins.set(engine, { version: status.activeVersion, binPath })
+      activeSources.set(engine, 'system')
     }
     const nextBin = activeBins.get(engine)
-    const statusChanged =
-      previous === undefined || JSON.stringify(previous) !== JSON.stringify(status)
+    const statusChanged = previous === undefined || JSON.stringify(previous) !== JSON.stringify(status)
     const binChanged = JSON.stringify(prevBin) !== JSON.stringify(nextBin)
     states.set(engine, { ...status })
     if (statusChanged || binChanged) notify()
@@ -333,12 +335,15 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
       (locked !== undefined ? versions.find(v => v.version === locked) : undefined) ??
       versions[0]
     if (active === undefined) {
+      if (activeSources.get(engine) === 'system') return
       activeBins.delete(engine)
+      activeSources.delete(engine)
       await syncManagedBinSymlink(engine, null)
       setStatus(engine, { status: 'missing' })
       return
     }
     activeBins.set(engine, active)
+    activeSources.set(engine, 'managed')
     await syncManagedBinSymlink(engine, active.binPath)
     setStatus(engine, { status: 'ready', activeVersion: active.version })
   }
@@ -453,6 +458,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         await rm(join(dir, ACTIVE_TARGET_FILE), { force: true }).catch(() => undefined)
       }
       activeBins.set(engine, { version, binPath: finalBinPath })
+      activeSources.set(engine, 'managed')
       await syncManagedBinSymlink(engine, finalBinPath)
       setStatus(engine, { status: 'ready', activeVersion: version })
       logger.info(`engine ${engine} ${version} installed (${finalBinPath})`)
@@ -518,6 +524,7 @@ export function createEngineManager(options: EngineManagerOptions): EngineManage
         await rm(join(dir, ACTIVE_TARGET_FILE), { force: true }).catch(() => undefined)
       }
       activeBins.set(engine, { version, binPath: existingBin })
+      activeSources.set(engine, 'managed')
       await syncManagedBinSymlink(engine, existingBin)
       setStatus(engine, { status: 'ready', activeVersion: version })
       return 'accepted'
