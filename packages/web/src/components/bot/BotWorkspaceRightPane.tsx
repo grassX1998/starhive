@@ -25,7 +25,7 @@ import {
   type TaskTriggerRunRecord,
   type TaskTriggerTaskMeta,
 } from '@starhive/protocol'
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
@@ -124,6 +124,7 @@ export interface BotWorkspaceRightPaneProps {
   onboardingDismissed?: boolean
   onReopenOnboarding?: () => void
   busyAction: boolean
+  previewOverlayHostRef?: Ref<HTMLDivElement>
 }
 
 /**
@@ -298,6 +299,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
         {...(effectiveHeaderActions !== undefined ? { headerActions: effectiveHeaderActions } : {})}
         testId="bot-right-canvas"
         ariaLabel="Bot 展示区页签"
+        {...(props.previewOverlayHostRef !== undefined ? { overlayHostRef: props.previewOverlayHostRef } : {})}
         overviewContent={
           <BotDefaultOverviewPage
             bot={bot}

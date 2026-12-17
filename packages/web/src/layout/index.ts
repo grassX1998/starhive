@@ -3,7 +3,10 @@ export { FloatingMenu, type FloatingMenuProps } from './FloatingMenu'
 export {
   OVERLAY_ROOT_ID,
   OverlayPortal,
+  PreviewOverlayScopeProvider,
   getOverlayRoot,
+  isTopOverlayLayer,
+  usePreviewOverlayContainer,
 } from './OverlayPortal'
 export {
   ScrollPane,

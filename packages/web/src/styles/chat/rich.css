@@ -245,6 +245,22 @@
   background: var(--scrim);
   backdrop-filter: blur(2px);
 }
+.cmermaid-scrim[data-scoped='true'] {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-modal, 50) + 4);
+  pointer-events: auto;
+  padding: 14px;
+  overscroll-behavior: contain;
+}
+.cmermaid-scrim[data-scoped='true'] .cmermaid-modal {
+  width: min(1280px, 100%);
+  height: min(860px, 100%);
+}
+.cmermaid-scrim[data-scoped='true'] .cmermaid-modal-stage svg {
+  max-width: calc(100% - 48px);
+  max-height: calc(100% - 84px);
+}
 .cmermaid-modal {
   display: flex;
   flex-direction: column;

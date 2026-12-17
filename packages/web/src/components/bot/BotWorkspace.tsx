@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
-import { Splitter } from '../../layout'
+import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
@@ -87,6 +87,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
+  const [previewOverlayHost, setPreviewOverlayHost] = useState<HTMLDivElement | null>(null)
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -438,12 +439,13 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
 
   return (
-    <section
-      className={`proj-ws${narrow ? ' narrow' : ''}`}
-      data-testid="bot-workspace"
-      data-bot-id={bot.id}
-      style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
-    >
+    <PreviewOverlayScopeProvider container={previewOverlayHost}>
+      <section
+        className={`proj-ws${narrow ? ' narrow' : ''}`}
+        data-testid="bot-workspace"
+        data-bot-id={bot.id}
+        style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+      >
       <BotWorkspaceHeader
         bot={bot}
         hostLabel={hostLabel}
@@ -599,6 +601,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onboardingDismissed={onboardingDismissed}
               onReopenOnboarding={() => handleOnboardingDismissChange(false)}
               busyAction={session.busyAction}
+              previewOverlayHostRef={setPreviewOverlayHost}
             />
           </div>
         ) : null}
@@ -629,6 +632,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onCloseTask={() => setInspectedTaskRef(null)}
         onToast={onToast}
       />
-    </section>
+      </section>
+    </PreviewOverlayScopeProvider>
   )
 }

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
-import { Splitter } from '../../layout'
+import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import type { BotDisplayTabId } from '../bot/display/BotDisplayShell'
@@ -76,6 +76,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     typeof window !== 'undefined' ? window.innerWidth < 960 : false,
   )
   const [mobilePane, setMobilePane] = useState<'chat' | 'panel'>('chat')
+  const [previewOverlayHost, setPreviewOverlayHost] = useState<HTMLDivElement | null>(null)
 
   const [focusedDecisionKey, setFocusedDecisionKey] = useState<{ key: string; seq: number } | null>(
     null,
@@ -242,11 +243,12 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   }, [device.hostname, triggerAskHostAdvice])
 
   return (
-    <section
-      className={`proj-ws${narrow ? ' narrow' : ''}`}
-      data-testid="device-host-workspace"
-      style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
-    >
+    <PreviewOverlayScopeProvider container={previewOverlayHost}>
+      <section
+        className={`proj-ws${narrow ? ' narrow' : ''}`}
+        data-testid="device-host-workspace"
+        style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+      >
       {narrow ? (
         <div className="seg" role="tablist" aria-label="设备 Host 工作区视图">
           <button
@@ -386,6 +388,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
                 : {})}
               onOpenFile={handleOpenFile}
               onToast={onToast}
+              previewOverlayHostRef={setPreviewOverlayHost}
             />
           </div>
         ) : null}
@@ -405,6 +408,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
           onToast={onToast}
         />
       ) : null}
-    </section>
+      </section>
+    </PreviewOverlayScopeProvider>
   )
 }

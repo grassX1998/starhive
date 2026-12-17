@@ -9,7 +9,7 @@ import {
   type HostAgentScope,
   type HostAgentTaskDigest,
 } from '@starhive/protocol'
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
@@ -67,6 +67,7 @@ export interface HostWorkspaceRightPaneProps {
   onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
+  previewOverlayHostRef?: Ref<HTMLDivElement>
 }
 
 /**
@@ -492,6 +493,7 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
         overviewContent={overviewContent}
         testId={isTaskDrilldown ? 'host-display-shell' : 'host-canvas-view'}
         ariaLabel="设备展示区页签"
+        {...(props.previewOverlayHostRef !== undefined ? { overlayHostRef: props.previewOverlayHostRef } : {})}
       />
       {displayPages.modalsNode}
     </div>
