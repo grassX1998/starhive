@@ -118,7 +118,7 @@ export function engineState(device: DeviceSummary | undefined, engine: ChatEngin
     if (status.status === 'failed' && status.activeVersion !== undefined) return 'ready'
     return status.status
   }
-  if (engine === 'agy') return 'missing'
+  if (engine === 'agy' || engine === 'dsh') return 'missing'
   return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
 }
 

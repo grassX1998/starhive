@@ -53,8 +53,8 @@ function asNumber(value: unknown): number | undefined {
 }
 
 function asEngine(value: unknown): EngineName | undefined {
-  return value === 'claude' || value === 'codex' || value === 'agy' || value === 'opencode'
-    ? value
+  return typeof value === 'string' && (ENGINE_NAMES as readonly string[]).includes(value)
+    ? (value as EngineName)
     : undefined
 }
 

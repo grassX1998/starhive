@@ -84,7 +84,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
     if (!hasSubagents && subtab === 'subagents') setSubtab('config')
   }, [hasSubagents, subtab])
 
-  const builtinLockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
+  const builtinLockedVersion = ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
   const hasCustomTarget = ctx.config.engineVersions?.[engine] !== undefined
   const latestVersion = props.versionCheckItem?.latestVersion
   const hasNewerVersion =

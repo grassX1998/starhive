@@ -14,7 +14,7 @@ import { DEVICE_PLATFORMS, type DevicePlatform } from './platform.js'
  * 引擎集合（唯一来源）。agy 是系统引擎（A1）：二进制与凭据都由设备自管，
  * 只在协商了 `engines.v2` 的连接上出现。
  */
-export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode'] as const
+export const ENGINE_NAMES = ['agy', 'claude', 'codex', 'opencode', 'dsh'] as const
 
 export const engineNameSchema = z.enum(ENGINE_NAMES)
 
@@ -24,7 +24,7 @@ export type EngineName = z.infer<typeof engineNameSchema>
 export const DEFAULT_ENGINE: EngineName = 'agy'
 
 /** 托管引擎：锁表、安装器与 Agent 配置按引擎 map 的键集合（A1/A3）。 */
-export const MANAGED_ENGINES = ['claude', 'codex', 'opencode'] as const satisfies readonly EngineName[]
+export const MANAGED_ENGINES = ['claude', 'codex', 'opencode', 'dsh'] as const satisfies readonly EngineName[]
 
 export const managedEngineNameSchema = z.enum(MANAGED_ENGINES)
 
@@ -51,6 +51,7 @@ export const engineModelMapSchema = z
     claude: z.string().min(1).max(128).optional(),
     codex: z.string().min(1).max(128).optional(),
     opencode: z.string().min(1).max(128).optional(),
+    dsh: z.string().min(1).max(128).optional(),
   })
   .strict()
 
@@ -117,15 +118,16 @@ export const engineStatusMapSchema = z
     codex: engineStatusSchema,
     opencode: engineStatusSchema,
     agy: engineStatusSchema.optional(),
+    dsh: engineStatusSchema.optional(),
   })
   .strict()
 
 export type EngineStatusMap = z.infer<typeof engineStatusMapSchema>
 
-/** 系统引擎的状态；缺失按 missing 处理（A4）。 */
+/** 引擎状态；agy / dsh 等可选键缺失时按 missing 处理（保证滚动升级兼容）。 */
 export function engineStatusOf(map: EngineStatusMap | undefined, engine: EngineName): EngineStatus | undefined {
   if (map === undefined) return undefined
-  return map[engine] ?? (isSystemEngine(engine) ? { status: 'missing' } : undefined)
+  return map[engine] ?? (isSystemEngine(engine) || engine === 'dsh' ? { status: 'missing' } : undefined)
 }
 
 /** 按设备的引擎安装策略；默认 auto。 */
@@ -146,12 +148,12 @@ export const integritySchema = z
   })
 
 /** 各引擎允许的官方 tarball 下载 URL 前缀（安全白名单）。 */
-export const ENGINE_TARBALL_URL_PREFIXES = {
+export const ENGINE_TARBALL_URL_PREFIXES: Readonly<Partial<Record<EngineName, string>>> = {
   claude: 'https://registry.npmjs.org/',
   codex: 'https://registry.npmjs.org/',
   opencode: 'https://registry.npmjs.org/',
   agy: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/',
-} as const satisfies Record<EngineName, string>
+}
 
 export const ALLOWED_ENGINE_TARBALL_PREFIXES: readonly string[] = [
   'https://registry.npmjs.org/',
@@ -159,7 +161,8 @@ export const ALLOWED_ENGINE_TARBALL_PREFIXES: readonly string[] = [
 ]
 
 export function isAllowedEngineTarballUrl(engine: EngineName, url: string): boolean {
-  return url.startsWith(ENGINE_TARBALL_URL_PREFIXES[engine])
+  const prefix = ENGINE_TARBALL_URL_PREFIXES[engine]
+  return prefix !== undefined && url.startsWith(prefix)
 }
 
 /** 锁定清单条目。bin 为归档解包后的相对可执行文件路径。 */
@@ -205,12 +208,18 @@ export type EngineLock = EngineLockEntry
 export type EngineLockByPlatform = Record<BaseEnginePlatform, EngineLockEntry> &
   Partial<Record<EnginePlatform, EngineLockEntry>>
 
+export type EngineLockMap = Readonly<
+  Record<'agy' | 'claude' | 'codex' | 'opencode', EngineLockByPlatform> &
+    Partial<Record<EngineName, EngineLockByPlatform>>
+>
+
 /**
- * 引擎锁定清单：四个引擎 × 对应平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）。
+ * 引擎锁定清单：四个内置锁表引擎 × 对应平台（claude / codex / opencode 来自 npm registry，agy 来自官方 manifest）；
+ * dsh 等系统自管 CLI 无内置 tarball 锁表。
  * 数值现场核对（2026-11-27；agy win32-x64 核对 2026-12-09）。本常量编进已签名的 broker 制品；gateway 下发
  * `engines.ensure{engine, version, lockEntry?}`，broker 严格校验白名单与 sha512 后原子安装。
  */
-export const ENGINE_LOCK = {
+export const ENGINE_LOCK: EngineLockMap = {
   agy: {
     'linux-x64': {
       version: '1.5.18',
@@ -331,16 +340,16 @@ export const ENGINE_LOCK = {
       unpackedSize: 242912717,
     },
   },
-} as const satisfies Record<EngineName, EngineLockByPlatform>
+}
 
-/** 查询指定引擎在指定平台上的内置锁定条目；不支持该平台时返回 undefined。 */
+/** 查询指定引擎在指定平台上的内置锁定条目；不支持该平台或无内置锁表时返回 undefined。 */
 export function getEngineLockEntry(
   engine: EngineName,
   platform: DevicePlatform | undefined,
 ): EngineLockEntry | undefined {
   if (!isEnginePlatform(platform)) return undefined
-  const table: EngineLockByPlatform = ENGINE_LOCK[engine]
-  return table[platform]
+  const table: EngineLockByPlatform | undefined = ENGINE_LOCK[engine]
+  return table?.[platform]
 }
 
 /**

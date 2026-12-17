@@ -34,6 +34,7 @@ export const ENGINE_LABEL: Record<ChatEngine, string> = {
   claude: AGENT_PLUGIN_BY_ID.claude.label,
   codex: AGENT_PLUGIN_BY_ID.codex.label,
   opencode: AGENT_PLUGIN_BY_ID.opencode.label,
+  dsh: AGENT_PLUGIN_BY_ID.dsh.label,
 }
 
 /** 默认模型别名（与三个引擎文档里的通用叫法一致）。 */

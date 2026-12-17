@@ -36,6 +36,12 @@ const PATHS = {
       <path d="M5 9.2c1.9-.9 4.1-.9 6 0" />
     </>
   ),
+  dsh: (
+    <>
+      <path d="M3.2 4.2h5.2a4 4 0 010 8H3.2z" />
+      <path d="M6.2 7.2h2.2a1 1 0 010 2H6.2z" />
+    </>
+  ),
   agent: (
     <>
       <rect x="3" y="4.5" width="10" height="8" rx="2.2" />

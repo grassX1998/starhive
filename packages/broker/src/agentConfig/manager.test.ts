@@ -86,7 +86,7 @@ function readyEngines(
 function fakeEngines(
   overrides: Partial<
     Record<
-      'claude' | 'codex' | 'opencode' | 'agy',
+      'claude' | 'codex' | 'opencode' | 'agy' | 'dsh',
       { status: 'ready' | 'missing' | 'installing' | 'failed'; activeVersion?: string; error?: string }
     >
   >,

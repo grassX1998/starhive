@@ -50,28 +50,42 @@ const expectedBins: Record<string, Partial<Record<EnginePlatform, string>>> = {
 }
 
 describe('ENGINE_LOCK（随签名 broker 制品发布）', () => {
-  it('覆盖全部四个引擎 × 对应平台（agy 含 win32-x64）', () => {
-    expect(ENGINE_NAMES).toEqual(['agy', 'claude', 'codex', 'opencode'])
+  it('覆盖全部内置锁表引擎 × 对应平台（agy 含 win32-x64，dsh 走系统 CLI 无内置锁表）', () => {
+    expect(ENGINE_NAMES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh'])
     expect(DEFAULT_ENGINE).toBe('agy')
-    expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode'])
+    expect(MANAGED_ENGINES).toEqual(['claude', 'codex', 'opencode', 'dsh'])
     expect(SYSTEM_ENGINES).toEqual(['agy'])
     expect(ENGINE_PLATFORMS).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64', 'win32-x64'])
-    expect(Object.keys(ENGINE_LOCK)).toEqual([...ENGINE_NAMES])
+    expect(Object.keys(ENGINE_LOCK)).toEqual(['agy', 'claude', 'codex', 'opencode'])
     expect(Object.keys(ENGINE_LOCK.agy)).toEqual([...ENGINE_PLATFORMS])
-    for (const engine of MANAGED_ENGINES) {
+    for (const engine of ['claude', 'codex', 'opencode'] as const) {
       expect(Object.keys(ENGINE_LOCK[engine])).toEqual(['linux-x64', 'darwin-arm64', 'darwin-x64'])
       expect(getEngineLockEntry(engine, 'win32-x64')).toBeUndefined()
     }
+    expect(getEngineLockEntry('dsh', 'linux-x64')).toBeUndefined()
     expect(getEngineLockEntry('agy', 'win32-x64')).toEqual(ENGINE_LOCK.agy['win32-x64'])
   })
 
   it('托管/系统引擎判定与 schema', () => {
     expect(isManagedEngine('claude')).toBe(true)
+    expect(isManagedEngine('dsh')).toBe(true)
     expect(isManagedEngine('agy')).toBe(false)
     expect(isSystemEngine('agy')).toBe(true)
     expect(isSystemEngine('codex')).toBe(false)
+    expect(isSystemEngine('dsh')).toBe(false)
     expect(managedEngineNameSchema.safeParse('agy').success).toBe(false)
     expect(managedEngineNameSchema.safeParse('opencode').success).toBe(true)
+    expect(managedEngineNameSchema.safeParse('dsh').success).toBe(true)
+    expect(
+      engineStatusOf(
+        {
+          claude: { status: 'ready' },
+          codex: { status: 'missing' },
+          opencode: { status: 'missing' },
+        },
+        'dsh',
+      ),
+    ).toEqual({ status: 'missing' })
   })
 
   it.each(

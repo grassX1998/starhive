@@ -1,0 +1,408 @@
+import type {
+  ChatCatalogCommand,
+  ChatCatalogModel,
+  ChatMode,
+  ChatToolDetail,
+} from '@starhive/protocol'
+
+import type {
+  AdapterCatalog,
+  AdapterEvent,
+  EngineStartOptions,
+  QueueEditRequest,
+  SendPayload,
+} from '../../contracts.js'
+import type { ToolState } from '../agy/helpers.js'
+import type { AgyInteractionStore } from '../agy/interactions.js'
+import {
+  buildAgyQuestions,
+  buildAgyToolState,
+  contentText,
+  currentModelFromOptions,
+  diffOf,
+  parseAgyPlanEntries,
+  parseAvailableCommands,
+  toolOutput,
+  toolPresentation,
+  toolStatus,
+  usageFromResult,
+} from '../agy/protocol.js'
+import { classifyAdapterError } from '../shared/errors.js'
+import { isRecord, nonNegativeInt, positiveInt, truncate } from '../shared/parse.js'
+import type { AdapterPendingQueue } from '../shared/pendingQueue.js'
+import {
+  DSH_CLIENT_INFO,
+  DSH_PROTOCOL_VERSION,
+  formatDshSessionParams,
+  isDshAuthError,
+  isDshNativeMode,
+  parseDshMode,
+  parseDshSessionModels,
+  type DshActiveTurn,
+} from './helpers.js'
+
+export interface DshSessionHost {
+  readonly tools: Map<string, ToolState>
+  readonly interactions: AgyInteractionStore
+  readonly pendingQueue: AdapterPendingQueue
+  readonly sessionInitTimeoutMs: number
+
+  getSessionId(): string | undefined
+  setSessionId(id: string): void
+  getMode(): ChatMode
+  setModeValue(mode: ChatMode): void
+  getEngineMode(): ChatMode
+  setEngineMode(mode: ChatMode): void
+  getModels(): ChatCatalogModel[]
+  setModels(models: ChatCatalogModel[]): void
+  getCurrentModel(): string | undefined
+  setCurrentModelValue(model: string): void
+  updateCurrentModel(model: string, publish?: boolean): void
+  getCommands(): ChatCatalogCommand[]
+  setCommands(commands: ChatCatalogCommand[]): void
+  isReady(): boolean
+  setReady(ready: boolean): void
+  isClosed(): boolean
+  isExitEmitted(): boolean
+  getActiveTurn(): DshActiveTurn | null
+  setActiveTurn(turn: DshActiveTurn | null): void
+  getAutoDrainPaused(): boolean
+  setAutoDrainPaused(paused: boolean): void
+  getInterruptingForSend(): boolean
+  setInterruptingForSend(value: boolean): void
+
+  request(method: string, params: unknown, timeoutMs?: number): Promise<unknown>
+  startTurn(payload: SendPayload): Promise<void>
+  steerActiveTurn(payload: SendPayload): Promise<void>
+  drainNextQueued(): Promise<void>
+  catalogSnapshot(): AdapterCatalog
+  pushReasoningDelta(text: string): void
+  flushReasoning(): void
+  emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void
+  emitQueue(): void
+  emitCatalog(): void
+  emitEvent(event: AdapterEvent): void
+  redact(text: string): string
+  redactDetail(detail: ChatToolDetail): ChatToolDetail
+}
+
+export async function initializeDshSession(
+  host: DshSessionHost,
+  options: EngineStartOptions,
+): Promise<void> {
+  await host.request('initialize', {
+    protocolVersion: DSH_PROTOCOL_VERSION,
+    clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+    clientInfo: DSH_CLIENT_INFO,
+  })
+
+  let result: unknown
+  let sessionId: string | undefined
+  if (options.resumeId !== undefined) {
+    try {
+      result = await host.request(
+        'session/resume',
+        formatDshSessionParams(options, options.resumeId),
+        host.sessionInitTimeoutMs,
+      )
+      sessionId = options.resumeId
+    } catch (error) {
+      if (isDshAuthError(error)) throw error
+      host.emitEvent({
+        type: 'notice',
+        level: 'warn',
+        code: 'dsh_resume_failed',
+        message: host
+          .redact(`无法恢复 DSH 会话，已新建会话：${(error as Error).message}`)
+          .slice(0, 2000),
+      })
+    }
+  }
+  if (sessionId === undefined) {
+    result = await host.request(
+      'session/new',
+      formatDshSessionParams(options),
+      host.sessionInitTimeoutMs,
+    )
+    const record = isRecord(result) ? result : {}
+    if (typeof record.sessionId !== 'string' || record.sessionId.length === 0) {
+      throw new Error('dsh session/new response missing sessionId')
+    }
+    sessionId = record.sessionId
+  }
+  host.setSessionId(sessionId)
+
+  const defaultModel = options.model ?? options.runtime.model
+  const parsedModels = parseDshSessionModels(result, options.runtime.models, defaultModel)
+  host.setModels(parsedModels.models)
+  if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
+  host.emitEvent({ type: 'engine_session', resumeId: sessionId })
+
+  const engineMode = parseDshMode(result) ?? 'default'
+  host.setEngineMode(engineMode)
+  const mode = host.getMode()
+  if (isDshNativeMode(mode) && mode !== engineMode) {
+    await host.request('session/set_mode', { sessionId, modeId: mode }).then(
+      () => host.setEngineMode(mode),
+      (error: Error) => {
+        host.emitEvent({
+          type: 'notice',
+          level: 'warn',
+          code: 'dsh_mode_restore_failed',
+          message: host.redact(`恢复模式 ${mode} 失败：${error.message}`).slice(0, 2000),
+        })
+      },
+    )
+  }
+
+  if (defaultModel !== undefined && defaultModel !== host.getCurrentModel()) {
+    await host.request('session/set_model', { sessionId, modelId: defaultModel }).then(
+      () => host.updateCurrentModel(defaultModel, false),
+      (error: Error) => {
+        host.emitEvent({
+          type: 'notice',
+          level: 'warn',
+          code: 'dsh_model_restore_failed',
+          message: host.redact(`恢复模型 ${defaultModel} 失败：${error.message}`).slice(0, 2000),
+        })
+      },
+    )
+  }
+
+  host.setReady(true)
+  host.emitCatalog()
+}
+
+export async function editDshQueue(host: DshSessionHost, req: QueueEditRequest): Promise<void> {
+  if (host.isClosed()) throw new Error('dsh adapter is closed')
+  if (req.op === 'cancel') {
+    host.pendingQueue.cancel(req.clientMessageId)
+    if (!host.pendingQueue.hasInterrupt()) host.setInterruptingForSend(false)
+    host.emitQueue()
+    return
+  }
+  if (req.op === 'replace') {
+    host.pendingQueue.replace(req.clientMessageId, req.text ?? '')
+    host.emitQueue()
+    return
+  }
+  if (req.op === 'steer') {
+    const { item } = host.pendingQueue.requireQueued(req.clientMessageId)
+    host.pendingQueue.markSending(item)
+    host.emitQueue()
+    const steerPayload: SendPayload = {
+      ...item.payload,
+      clientMessageId: item.clientMessageId,
+      delivery: 'steer',
+    }
+    try {
+      if (host.getActiveTurn() !== null) {
+        await host.steerActiveTurn(steerPayload)
+      } else {
+        host.setAutoDrainPaused(false)
+        await host.startTurn(steerPayload)
+      }
+    } catch (error) {
+      if (!host.isClosed() && !host.isExitEmitted() && host.pendingQueue.restoreQueued(item)) {
+        host.emitQueue()
+      }
+      throw error
+    }
+    host.pendingQueue.remove(item)
+    if (!host.pendingQueue.hasInterrupt()) host.setInterruptingForSend(false)
+    host.emitQueue()
+    return
+  }
+  throw new Error(`dsh adapter does not support queueEdit ${req.op}`)
+}
+
+export function handleDshNotification(
+  host: DshSessionHost,
+  method: string,
+  params: unknown,
+): void {
+  if (method !== 'session/update' || !isRecord(params)) return
+  const sessionId = host.getSessionId()
+  if (sessionId !== undefined && params.sessionId !== sessionId) return
+  const update = isRecord(params.update) ? params.update : null
+  if (update === null) return
+
+  switch (update.sessionUpdate) {
+    case 'agent_message_chunk': {
+      host.flushReasoning()
+      const text = contentText(update.content)
+      if (text.length === 0) return
+      const active = host.getActiveTurn()
+      if (active !== null) active.text += text
+      host.emitEvent({ type: 'text_delta', text })
+      return
+    }
+    case 'agent_thought_chunk': {
+      const text = contentText(update.content)
+      if (text.length > 0) host.pushReasoningDelta(text)
+      return
+    }
+    case 'tool_call':
+    case 'tool_call_update':
+      handleDshToolUpdate(host, update)
+      return
+    case 'usage_update': {
+      const used = nonNegativeInt(update.used)
+      if (used === undefined) return
+      const size = positiveInt(update.size)
+      const currentModel = host.getCurrentModel()
+      host.emitEvent({
+        type: 'usage',
+        context: { usedTokens: used, ...(size !== undefined ? { limitTokens: size } : {}) },
+        ...(currentModel !== undefined ? { model: currentModel } : {}),
+      })
+      return
+    }
+    case 'session_info_update': {
+      const title = typeof update.title === 'string' ? update.title.trim().slice(0, 200) : ''
+      if (title.length > 0) host.emitEvent({ type: 'title', title })
+      return
+    }
+    case 'current_mode_update': {
+      const modeId = update.currentModeId
+      if (typeof modeId !== 'string' || !isDshNativeMode(modeId) || modeId === host.getEngineMode()) {
+        return
+      }
+      host.setEngineMode(modeId)
+      if (host.getMode() !== modeId && isDshNativeMode(host.getMode())) {
+        host.setModeValue(modeId)
+        if (host.isReady()) host.emitCatalog()
+      }
+      return
+    }
+    case 'config_option_update': {
+      const model = currentModelFromOptions(update.configOptions, host.getModels())
+      if (model !== undefined) host.updateCurrentModel(model)
+      return
+    }
+    case 'available_commands_update': {
+      const next = parseAvailableCommands(update.availableCommands)
+      if (JSON.stringify(next) === JSON.stringify(host.getCommands())) return
+      host.setCommands(next)
+      if (host.isReady()) host.emitCatalog()
+      return
+    }
+    case 'plan':
+      if (Array.isArray(update.entries)) host.emitTodo(parseAgyPlanEntries(update.entries))
+      return
+    default:
+      return
+  }
+}
+
+function handleDshToolUpdate(host: DshSessionHost, update: Record<string, unknown>): void {
+  const id = typeof update.toolCallId === 'string' ? update.toolCallId : ''
+  if (id.length === 0) return
+  const previous = host.tools.get(id)
+  if (previous === undefined) host.flushReasoning()
+  const state = buildAgyToolState(update, previous)
+  host.tools.set(id, state)
+
+  if (state.name.toLowerCase() === 'ask_question') {
+    const questions = buildAgyQuestions(state.rawInput)
+    if (questions !== null) host.interactions.registerQuestion(id, questions)
+  }
+
+  const content = Array.isArray(update.content) ? update.content.filter(isRecord) : []
+  const diffItem = content.find(
+    item => item.type === 'diff' && typeof item.path === 'string' && typeof item.newText === 'string',
+  )
+  const diff = diffItem !== undefined ? diffOf(diffItem) : undefined
+  const status = toolStatus(update.status)
+  const presentation = toolPresentation(state, update.rawOutput, diff)
+  const output = status !== 'running' ? toolOutput(update.rawOutput, content) : undefined
+
+  if (state.reported !== status) {
+    state.reported = status
+    const durationMs = status !== 'running' ? Math.max(0, Date.now() - state.startedAt) : undefined
+    host.emitEvent({
+      type: 'tool_call',
+      id: truncate(id, 128),
+      name: truncate(state.name, 128),
+      summary: host.redact(truncate(presentation.summary, 200)),
+      status,
+      ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+      ...(presentation.detail !== undefined ? { detail: host.redactDetail(presentation.detail) } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(output !== undefined ? { output: host.redact(output) } : {}),
+      ...(diff !== undefined ? { diff: host.redact(diff.patch) } : {}),
+    })
+  }
+}
+
+export function finishDshTurn(
+  host: DshSessionHost,
+  turn: DshActiveTurn,
+  promptGen: number,
+  result: unknown,
+  error: Error | undefined,
+): void {
+  if (host.getActiveTurn() !== turn || promptGen !== turn.promptGen) return
+  host.setActiveTurn(null)
+  host.flushReasoning()
+  host.interactions.cancelPermissions()
+  if (host.isExitEmitted()) return
+
+  const record = isRecord(result) ? result : {}
+  const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
+  const usage = isRecord(record.usage) ? usageFromResult(record.usage) : undefined
+  if (usage !== undefined) {
+    const currentModel = host.getCurrentModel()
+    host.emitEvent({
+      type: 'usage',
+      ...usage,
+      ...(currentModel !== undefined ? { model: currentModel } : {}),
+    })
+  }
+  if (turn.text.length > 0) host.emitEvent({ type: 'assistant_message', text: turn.text })
+
+  let state: 'completed' | 'interrupted' | 'failed' = 'completed'
+  if (error !== undefined) {
+    if (host.getInterruptingForSend()) {
+      state = 'interrupted'
+    } else {
+      host.emitEvent({
+        type: 'error',
+        kind: classifyAdapterError(error.message),
+        message: host.redact(error.message),
+      })
+      state = 'failed'
+    }
+  } else if (stopReason === 'cancelled') {
+    state = 'interrupted'
+  } else if (stopReason === 'refusal') {
+    host.emitEvent({ type: 'error', kind: 'engine', message: 'dsh 拒绝了本轮请求' })
+    state = 'failed'
+  }
+
+  host.emitEvent({
+    type: 'turn_finished',
+    turnId: turn.turnId,
+    state,
+    ...(state === 'interrupted' ? { reason: 'user_interrupt' as const } : {}),
+  })
+
+  if (host.isClosed() || host.isExitEmitted() || host.pendingQueue.isEmpty()) {
+    host.setInterruptingForSend(false)
+    return
+  }
+  if (state === 'completed' && !host.getAutoDrainPaused()) {
+    host.setInterruptingForSend(false)
+    void host.drainNextQueued()
+    return
+  }
+  if (state === 'interrupted' && host.getInterruptingForSend()) {
+    host.setInterruptingForSend(false)
+    if (host.pendingQueue.peek()?.delivery === 'interrupt') void host.drainNextQueued()
+    return
+  }
+  if (state === 'failed') {
+    host.setInterruptingForSend(false)
+    host.setAutoDrainPaused(true)
+  }
+}

@@ -1287,7 +1287,7 @@ describe('AgentConfigView', () => {
     const pluginNames = Array.from(pluginList.querySelectorAll('.it .n'))
       .map(el => el.textContent?.trim())
       .filter(name => name !== '全部 Agent 与运行状态')
-    expect(pluginNames).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode'])
+    expect(pluginNames).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode', 'DeepSeek Harness'])
 
     // 切到「按设备」并展开 alpha，单独停用 Claude 与 Antigravity
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })

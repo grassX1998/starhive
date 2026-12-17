@@ -98,7 +98,7 @@ function baseConfig(): AgentConfig {
 describe('agentPlugins registry', () => {
   it('registers all known engines with consistent lifecycle metadata', () => {
     expect(AGENT_PLUGINS.map(p => p.id)).toEqual([...ENGINE_NAMES])
-    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['claude', 'codex', 'opencode'])
+    expect(MANAGED_AGENT_PLUGINS.map(p => p.id)).toEqual(['claude', 'codex', 'opencode', 'dsh'])
     expect(SYSTEM_AGENT_PLUGINS.map(p => p.id)).toEqual(['agy'])
 
     for (const id of ENGINE_NAMES) {
@@ -107,11 +107,16 @@ describe('agentPlugins registry', () => {
       expect(plugin.label.length).toBeGreaterThan(0)
       expect(plugin.lifecycle.kind).toBe('managed')
       expect(plugin.lifecycle.binary.length).toBeGreaterThan(0)
-      expect(plugin.lifecycle.defaultLock['linux-x64'].version.length).toBeGreaterThan(0)
+      if (id !== 'dsh') {
+        expect(plugin.lifecycle.defaultLock?.['linux-x64'].version.length).toBeGreaterThan(0)
+      }
       expect(plugin.capabilities.instructions.supportsPerAgentAppend).toBe(true)
     }
 
     expect(getAgentPlugin('opencode').capabilities.extensions).toContain('opencode-plugins')
+    expect(getAgentPlugin('dsh').protocols).toEqual(['openai-chat', 'anthropic-messages'])
+    expect(getAgentPlugin('dsh').auth.modes).toEqual(['provider', 'subscription'])
+    expect(getAgentPlugin('dsh').capabilities.mcp.delivery).toBe('acp-runtime')
     expect(getAgentPlugin('agy').capabilities.skills.supportsUserSkills).toBe(true)
     expect(getAgentPlugin('agy').capabilities.subagents.supported).toBe(true)
     expect(getAgentPlugin('claude').capabilities.subagents.supportsToolRestriction).toBe(true)
@@ -141,6 +146,12 @@ describe('agentPlugins registry', () => {
     expect(
       pluginCompat('mcp', { transport: { type: 'sse' } }, 'agy').level,
     ).toBe('off')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'sse' } }, 'dsh').level,
+    ).toBe('off')
+    expect(
+      pluginCompat('mcp', { transport: { type: 'http' } }, 'dsh').level,
+    ).toBe('full')
   })
 })
 
@@ -222,5 +233,61 @@ describe('agentConfig.v4 resolution & backward compatibility', () => {
 
     expect(isEngineAutoUpdateEnabled(cfg, 'claude')).toBe(true)
     expect(isEngineAutoUpdateEnabled(cfg, 'agy')).toBe(false)
+  })
+
+  it('supports dsh config fields while staying backward-compatible with configs omitting dsh', () => {
+    const withDsh = agentConfigSchema.parse({
+      ...baseConfig(),
+      model: {
+        ...baseConfig().model,
+        defaultModels: { claude: 'group/main', dsh: 'group/ds' },
+      },
+      providers: [
+        {
+          id: 'magpie',
+          name: 'Magpie',
+          baseUrl: 'https://magpie.example',
+          openaiBaseUrl: 'https://magpie.example/v1',
+          keySecret: { secretId: 'provider.magpie' },
+          protocols: ['openai-chat', 'anthropic-messages'],
+          models: { dsh: [{ id: 'group/ds', label: 'DeepSeek' }] },
+        },
+      ],
+      engineAuth: {
+        dsh: { mode: 'provider', providerId: 'magpie', defaultModel: 'group/ds' },
+      },
+      instructions: {
+        text: 'Global rules',
+        byEngine: { dsh: { append: 'DSH rules' } },
+      },
+      mcp: [
+        {
+          id: 'sse-mcp',
+          name: 'sse-mcp',
+          transport: { type: 'sse', url: 'https://mcp.example/sse' },
+          engines: {
+            claude: { enabled: true },
+            codex: { enabled: false },
+            opencode: { enabled: false },
+            dsh: { enabled: true },
+          },
+        },
+      ],
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+        dsh: { enabled: true },
+      },
+    })
+    expect(validateAgentConfig(withDsh)).toEqual({ ok: true })
+    const eff = resolveAgentConfig(withDsh, '__global__')
+    expect(eff.engineAuth?.dsh).toEqual({
+      mode: 'provider',
+      providerId: 'magpie',
+      defaultModel: 'group/ds',
+    })
+    // SSE MCP is incompatible with dsh -> disabled in effective config
+    expect(eff.mcp[0]?.engines.dsh?.enabled).toBe(false)
   })
 })

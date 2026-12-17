@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { connect } from 'node:net'
 import { createInterface } from 'node:readline'
 
+import { ENGINE_NAMES } from '@starhive/protocol'
+
 import type { SubtaskIpcRequest, SubtaskIpcResponse } from './subtaskIpc.js'
 
 const PROTOCOL_VERSION = '2024-11-05'
@@ -32,7 +34,7 @@ const TOOLS = [
         branch: { type: 'string', description: '目标分支' },
         engine: {
           type: 'string',
-          enum: ['agy', 'claude', 'codex', 'opencode'],
+          enum: [...ENGINE_NAMES],
           description: '执行引擎（默认继承）',
         },
         relation: {

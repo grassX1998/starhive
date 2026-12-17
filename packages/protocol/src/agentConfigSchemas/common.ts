@@ -66,6 +66,7 @@ export const RESERVED_SKILL_ENV_PREFIXES = [
   'OPENCODE_',
   'GEMINI_',
   'AGY_',
+  'DSH_',
   'STARHIVE_',
   'NODE_',
 ] as const
@@ -158,6 +159,7 @@ const engineUseMapObjectSchema = z
     codex: engineUseSchema,
     opencode: engineUseSchema,
     agy: engineUseSchema.optional(),
+    dsh: engineUseSchema.optional(),
   })
   .strict()
 
@@ -174,6 +176,7 @@ export const engineUseMapPatchSchema = z
     codex: engineUsePatchSchema.optional(),
     opencode: engineUsePatchSchema.optional(),
     agy: engineUsePatchSchema.optional(),
+    dsh: engineUsePatchSchema.optional(),
   })
   .strict()
 

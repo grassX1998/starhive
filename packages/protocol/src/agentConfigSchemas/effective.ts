@@ -281,18 +281,18 @@ function resolveEffectiveItems<T extends Skill | McpServer | Subagent>(
     const engines = { ...merged.engines } as Record<string, EngineUse | undefined>
     let anyEnabled = false
     for (const engine of MANAGED_ENGINES) {
+      const itemUse = merged.engines[engine]
+      if (itemUse === undefined) continue
       const compat = engineCompat(kind, merged, engine)
       const enabled =
-        globalEngines[engine].enabled &&
-        merged.engines[engine].enabled &&
+        (globalEngines[engine]?.enabled ?? true) &&
+        itemUse.enabled &&
         compat.level !== 'off' &&
-        !(compat.level === 'confirm' && merged.engines[engine].confirmed !== true)
+        !(compat.level === 'confirm' && itemUse.confirmed !== true)
       if (enabled) anyEnabled = true
       engines[engine] = {
         enabled,
-        ...(merged.engines[engine].confirmed !== undefined
-          ? { confirmed: merged.engines[engine].confirmed }
-          : {}),
+        ...(itemUse.confirmed !== undefined ? { confirmed: itemUse.confirmed } : {}),
       }
     }
     if (merged.engines.agy !== undefined) {
@@ -475,7 +475,7 @@ function resolveEngineAuthForDevice(
   config: AgentConfig,
   overrides: Record<string, DeviceOverride>,
 ): { engines: EngineUseMap; engineAuth?: EngineAuthMap } {
-  const engines = { ...config.engines } as Record<ManagedEngine, EngineUse>
+  const engines = { ...config.engines } as Record<ManagedEngine, EngineUse | undefined>
   const hasAnyOverride = MANAGED_ENGINES.some(
     engine => overrides[`engineAuth:${engine}`] !== undefined,
   )
@@ -485,13 +485,13 @@ function resolveEngineAuthForDevice(
   for (const engine of MANAGED_ENGINES) {
     const override = overrides[`engineAuth:${engine}`]
     if (override?.mode === 'off') {
-      engines[engine] = { ...engines[engine], enabled: false }
+      engines[engine] = { ...(engines[engine] ?? { enabled: true }), enabled: false }
     } else if (
       override?.mode === 'custom' &&
       override.fields !== undefined &&
       typeof override.fields.enabled === 'boolean'
     ) {
-      engines[engine] = { ...engines[engine], enabled: override.fields.enabled }
+      engines[engine] = { ...(engines[engine] ?? { enabled: true }), enabled: override.fields.enabled }
     }
 
     if (!hasAuthConfig) continue
@@ -573,7 +573,7 @@ export function resolveAgyMcpServers(config: Pick<EffectiveAgentConfig, 'mcp'>):
   return config.mcp.filter(item => {
     if (engineCompat('mcp', item, 'agy').level === 'off') return false
     if (item.engines.agy !== undefined) return item.engines.agy.enabled
-    return MANAGED_ENGINES.some(engine => item.engines[engine].enabled)
+    return MANAGED_ENGINES.some(engine => item.engines[engine]?.enabled === true)
   })
 }
 

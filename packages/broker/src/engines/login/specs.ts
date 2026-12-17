@@ -92,6 +92,16 @@ export function resolveLoginSpec(
         preferPtyUrl: false,
         completeViaAuthProbe: true,
       }
+    case 'dsh':
+      return {
+        method: requestedMethod ?? 'browser',
+        args: [],
+        needsInput: false,
+        initialMessage: '正在启动 DeepSeek Harness (dsh) 登录…',
+        awaitingMessage: '请在打开的页面完成授权，完成后此处会自动检测登录成功',
+        preferPtyUrl: false,
+        completeViaAuthProbe: true,
+      }
   }
 }
 

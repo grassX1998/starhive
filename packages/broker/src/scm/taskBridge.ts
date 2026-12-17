@@ -2,7 +2,7 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import { join } from 'node:path'
 
-import type { ChatEngine, TaskMergeMethod } from '@starhive/protocol'
+import { ENGINE_NAMES, type ChatEngine, type TaskMergeMethod } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import { isNamedPipePath, windowsNamedPipePath } from '../chat/socket-path.js'
@@ -281,7 +281,7 @@ function isValidMergeMethod(value: unknown): value is TaskMergeMethod {
 }
 
 function isValidReviewEngine(value: unknown): value is ChatEngine {
-  return value === 'claude' || value === 'codex' || value === 'opencode' || value === 'agy'
+  return typeof value === 'string' && (ENGINE_NAMES as readonly string[]).includes(value)
 }
 
 export function taskBridgeSocketPath(

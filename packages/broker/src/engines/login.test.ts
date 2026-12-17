@@ -142,6 +142,7 @@ describe('EngineLoginManager', () => {
           : { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
+        dsh: { loggedIn: false },
       }),
     })
 
@@ -195,6 +196,7 @@ describe('EngineLoginManager', () => {
         codex: loggedIn ? { loggedIn: true, account: 'ChatGPT 订阅' } : { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
+        dsh: { loggedIn: false },
       }),
     })
 
@@ -246,6 +248,7 @@ describe('EngineLoginManager', () => {
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: loggedIn ? { loggedIn: true, account: 'Google 订阅', source: 'host-oauth' } : { loggedIn: false },
+        dsh: { loggedIn: false },
       }),
     })
 
@@ -305,6 +308,7 @@ describe('EngineLoginManager', () => {
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
+        dsh: { loggedIn: false },
       }),
     })
 
@@ -353,6 +357,7 @@ describe('EngineLoginManager', () => {
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
+        dsh: { loggedIn: false },
       }),
     })
 
@@ -411,6 +416,7 @@ describe('EngineLoginManager', () => {
         codex: { loggedIn: false },
         opencode: { loggedIn: false },
         agy: { loggedIn: false },
+        dsh: { loggedIn: false },
       }),
     })
     try {

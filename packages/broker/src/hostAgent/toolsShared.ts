@@ -1,23 +1,24 @@
-import type {
-  AgentConfigSkillSourceSyncResponse,
-  BotKind,
-  BotScope,
-  CronJob,
-  CronRunRecord,
-  EngineName,
-  EventTurnAutonomyMode,
-  HostAgentDeviceOverview,
-  HostAgentScope,
-  HostAgentStateBoard,
-  TaskConfirmationCategory,
-  TaskCreateWorkspaceMode,
-  TaskDeliveryOverride,
-  TaskIntent,
-  TaskLocalMergeStrategy,
-  TaskPromoteTargetMode,
-  TaskPromoteUncommittedStrategy,
-  TaskRecyclePolicy,
-  TaskReopenRecyclePolicy,
+import {
+  ENGINE_NAMES,
+  type AgentConfigSkillSourceSyncResponse,
+  type BotKind,
+  type BotScope,
+  type CronJob,
+  type CronRunRecord,
+  type EngineName,
+  type EventTurnAutonomyMode,
+  type HostAgentDeviceOverview,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type TaskConfirmationCategory,
+  type TaskCreateWorkspaceMode,
+  type TaskDeliveryOverride,
+  type TaskIntent,
+  type TaskLocalMergeStrategy,
+  type TaskPromoteTargetMode,
+  type TaskPromoteUncommittedStrategy,
+  type TaskRecyclePolicy,
+  type TaskReopenRecyclePolicy,
 } from '@starhive/protocol'
 
 import type {
@@ -328,8 +329,8 @@ export function asNumber(value: unknown): number | undefined {
 }
 
 export function asEngine(value: unknown): EngineName | undefined {
-  return value === 'claude' || value === 'codex' || value === 'agy' || value === 'opencode'
-    ? value
+  return typeof value === 'string' && (ENGINE_NAMES as readonly string[]).includes(value)
+    ? (value as EngineName)
     : undefined
 }
 
