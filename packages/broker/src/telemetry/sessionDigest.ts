@@ -34,6 +34,8 @@ export interface SessionTelemetryDigest {
   sourceKind: TelemetrySourceKind
   refId: string
   evidenceRef: string
+  ownerBotId?: string
+  deviceId?: string
   projectPath?: string
   engine?: string
   title?: string
@@ -523,7 +525,7 @@ export function readSessionDigests(brokerRoot: string, afterUpdatedAt?: string):
 export function captureChatSessionDigest(
   brokerRoot: string,
   chatId: string,
-  options: { now?: Date; homeDir?: string } = {},
+  options: { now?: Date; homeDir?: string; deviceId?: string } = {},
 ): SessionTelemetryDigest | null {
   const metaRaw = readAllowedFileLimited(brokerRoot, join(brokerRoot, 'state', 'chats', chatId, 'meta.json'))
   if (metaRaw === null) return null
@@ -533,6 +535,8 @@ export function captureChatSessionDigest(
   } catch {
     return null
   }
+  // 硬防自指：跳过遥测/巡检产出的 Finding Plan Task 与 Cron Scout 会话，阻断失败后二次喂回遥测的递归循环
+  if (meta.findingMeta !== undefined || meta.cronScout === true) return null
   const eventsRaw = readAllowedFileLimited(brokerRoot, join(brokerRoot, 'state', 'chats', chatId, 'events.jsonl'))
   const { metrics, snippets } =
     eventsRaw !== null
@@ -542,6 +546,14 @@ export function captureChatSessionDigest(
   const { terminalOutcome, selfHealed } = detectChatTerminalOutcome(brokerRoot, chatId, meta)
   const rawProj = typeof meta.projectPath === 'string' && meta.projectPath.trim().length > 0 ? meta.projectPath.trim() : undefined
   const engine = typeof meta.engine === 'string' && meta.engine.length > 0 ? meta.engine : undefined
+  const orch = meta.orchestrator && typeof meta.orchestrator === 'object' ? (meta.orchestrator as Record<string, unknown>) : undefined
+  const ownerBotId = typeof orch?.botId === 'string' && orch.botId.trim().length > 0 ? orch.botId.trim() : undefined
+  const deviceId =
+    typeof options.deviceId === 'string' && options.deviceId.trim().length > 0
+      ? options.deviceId.trim()
+      : typeof orch?.deviceId === 'string' && orch.deviceId.trim().length > 0
+        ? orch.deviceId.trim()
+        : undefined
   const title =
     typeof meta.title === 'string' && meta.title.trim().length > 0
       ? sanitizeTelemetryText(meta.title.trim(), options.homeDir).slice(0, 120)
@@ -552,6 +564,8 @@ export function captureChatSessionDigest(
     sourceKind: 'chat',
     refId: chatId,
     evidenceRef: `chat:${chatId}`,
+    ...(ownerBotId !== undefined ? { ownerBotId } : {}),
+    ...(deviceId !== undefined ? { deviceId } : {}),
     ...(rawProj !== undefined ? { projectPath: rawProj } : {}),
     ...(engine !== undefined ? { engine } : {}),
     ...(title !== undefined ? { title } : {}),
@@ -568,7 +582,7 @@ export function captureChatSessionDigest(
 export function captureFlowRunDigest(
   brokerRoot: string,
   run: ScenarioFlowRunRecord,
-  options: { projectPath?: string; homeDir?: string } = {},
+  options: { projectPath?: string; homeDir?: string; deviceId?: string } = {},
 ): SessionTelemetryDigest {
   const metrics = emptyTelemetryMetrics()
   metrics.turnCount = Math.max(1, run.stepResults.length)
@@ -584,10 +598,14 @@ export function captureFlowRunDigest(
     snippets.push(`flowErr:${sanitizeTelemetryText(run.error, options.homeDir).slice(0, 140)}`)
   }
   const succeeded = run.status === 'silent' || run.status === 'notified'
+  const ownerBotId = run.botId.trim().length > 0 ? run.botId.trim() : undefined
+  const deviceId = typeof options.deviceId === 'string' && options.deviceId.trim().length > 0 ? options.deviceId.trim() : undefined
   return appendSessionDigest(brokerRoot, {
     sourceKind: 'flow_run',
     refId: `${run.flowId}:${run.runId}`,
     evidenceRef: `flow:${run.flowId}:${run.runId}`,
+    ...(ownerBotId !== undefined ? { ownerBotId } : {}),
+    ...(deviceId !== undefined ? { deviceId } : {}),
     ...(options.projectPath !== undefined ? { projectPath: options.projectPath } : {}),
     title: `Flow ${run.flowId} (${run.status})`,
     updatedAt: run.finishedAt ?? run.startedAt,

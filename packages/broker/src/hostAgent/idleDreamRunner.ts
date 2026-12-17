@@ -13,7 +13,10 @@ import {
   appendDreamScheduleTelemetry, hasUnconsumedTelemetryDigests,
   type DreamScheduleOutcome, type DreamScheduleTrigger,
 } from '../telemetry/dreamTelemetry.js'
-import { runTelemetryPhase2Cycle } from '../telemetry/phase2Runner.js'
+import {
+  runTelemetryPhase2Cycle,
+  type TelemetryPhase2RoutingContext,
+} from '../telemetry/phase2Runner.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import { streamHostLlm, type HostLlmFetch } from './llmClient.js'
 import { buildMemoryActor } from './memoryBridge.js'
@@ -50,6 +53,7 @@ export interface HostIdleDreamRunnerDeps {
   confirmations?: TaskConfirmationStore
   taskBridge?: Pick<HostTaskBridge, 'createTask'>
   createTelemetryPlanTask?: (input: HostCreateTaskInput) => Promise<{ chatId: string; branch?: string; projectPath: string }>
+  getTelemetryRoutingContext?: () => TelemetryPhase2RoutingContext | null
   listManagedProjects: () => string[]
   botContext?: HostAgentBotContext
   onBotMemoryMutated?: (botId: string) => void | Promise<void>
@@ -465,19 +469,23 @@ export class HostIdleDreamRunner {
     const abortCtrl = new AbortController()
     this.activeAbort = abortCtrl
     try {
-      // 遥测 Phase 2 双出口（0-Token 聚类门控）：偏好/纠偏类直写 Dreaming Inbox，工程缺陷类沉淀/复用只读 Plan Task
+      // 遥测 Phase 2 双出口（0-Token 聚类门控 + 归属 Bot 路由收口）
       if (this.isHostScope() && this.deps.brokerRoot !== undefined && !this.isInterrupted(abortCtrl.signal)) {
+        const routing = this.deps.getTelemetryRoutingContext?.() ?? null
         const createTask =
-          this.deps.createTelemetryPlanTask ??
-          (this.deps.taskBridge !== undefined
-            ? (taskInput: HostCreateTaskInput) => this.deps.taskBridge!.createTask(taskInput)
-            : undefined)
+          routing !== null
+            ? undefined
+            : this.deps.createTelemetryPlanTask ??
+              (this.deps.taskBridge !== undefined
+                ? (taskInput: HostCreateTaskInput) => this.deps.taskBridge!.createTask(taskInput)
+                : undefined)
         await runTelemetryPhase2Cycle({
           brokerRoot: this.deps.brokerRoot,
           memoryStore: this.deps.memoryStore,
           now: this.deps.now(),
+          ...(routing !== null ? { routing } : {}),
           ...(createTask !== undefined ? { createTask } : {}),
-          ...(this.deps.confirmations !== undefined ? { confirmations: this.deps.confirmations } : {}),
+          ...(routing === null && this.deps.confirmations !== undefined ? { confirmations: this.deps.confirmations } : {}),
           logger: this.logger,
         }).catch(err => {
           this.logger.warn(`hostAgent idle telemetry phase 2 failed: ${String(err)}`)

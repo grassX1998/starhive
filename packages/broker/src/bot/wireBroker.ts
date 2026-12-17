@@ -30,6 +30,7 @@ import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import type { TelemetryPhase2RoutingContext } from '../telemetry/phase2Runner.js'
 import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotIdeaRpcHandler } from './ideaRpc.js'
@@ -79,6 +80,7 @@ export interface BrokerBotBundle {
   uiWorkspace: BotUiWorkspace
   uiWatcher: BotUiWatcher
   ideaStore: BotIdeaStore
+  telemetryRoutingContext: TelemetryPhase2RoutingContext
   /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
   deviceCronCompatBridge: HostCronBridge
 }
@@ -380,7 +382,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     onRunCompleted: ({ run }) => {
       queueMicrotask(() => {
         try {
-          captureFlowRunDigest(input.root, run)
+          captureFlowRunDigest(input.root, run, { deviceId: input.selfDeviceId })
         } catch {
           // best-effort telemetry capture
         }
@@ -583,6 +585,34 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
+  const telemetryRoutingContext: TelemetryPhase2RoutingContext = {
+    selfDeviceId: input.selfDeviceId,
+    listBots: () => registry.listBots({ includeBuiltinHosts: false, includeArchived: true }),
+    getTags: () => registry.readTagsRecord(),
+    resolveLocalBotTarget: botId => {
+      const targetBot = registry.getBot(botId)
+      if (
+        targetBot === undefined ||
+        targetBot.archived === true ||
+        targetBot.kind === 'host' ||
+        targetBot.hostDeviceId !== input.selfDeviceId
+      ) {
+        return null
+      }
+      try {
+        const runtime = manager.getOrCreateRuntime(targetBot.id)
+        return {
+          botId: targetBot.id,
+          createTask: taskInput => runtime.getTaskBridge().createTask(taskInput),
+          confirmations: runtime.confirmations,
+          onPlanTaskMutated: () => runtime.invalidateStateBoardCache(),
+        }
+      } catch {
+        return null
+      }
+    },
+  }
+
   return {
     registry,
     manager,
@@ -594,6 +624,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     uiWorkspace,
     uiWatcher,
     ideaStore,
+    telemetryRoutingContext,
     deviceCronCompatBridge,
   }
 }

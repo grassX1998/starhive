@@ -202,6 +202,11 @@ export class WorkspaceBotRegistryService {
         notifyMinSeverity: 'high',
         autoHandleRoutine: true,
       },
+      ...(input.telemetrySubscriptions !== undefined
+        ? { telemetrySubscriptions: [...new Set(input.telemetrySubscriptions)] }
+        : prev?.telemetrySubscriptions !== undefined
+          ? { telemetrySubscriptions: prev.telemetrySubscriptions }
+          : {}),
       ...(input.pinned !== undefined
         ? { pinned: input.pinned }
         : prev?.pinned !== undefined

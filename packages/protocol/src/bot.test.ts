@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest'
 import {
   BOT_LATERAL_ALLOWED_OPS,
   STARHIVE_BOT_ID,
+  TELEMETRY_DOMAINS,
   botDefinitionSchema,
   botRegistryRecordSchema,
+  botUpsertInputSchema,
   createBuiltinHostBot,
   createGenesisStarhiveBot,
   filterBotOwnedSubtasks,
@@ -19,6 +21,7 @@ import {
   parseHostBotDeviceId,
   summarizeBotBoardCounts,
   taskOrchestratorRefSchema,
+  telemetryDomainSchema,
   type BotDefinition,
   type BotTagsRecord,
   type HostAgentStateBoard,
@@ -40,6 +43,26 @@ describe('bot domain schemas and scope matching', () => {
     expect(parseHostBotDeviceId(hostBot.id)).toBe('dev-wsl')
     expect(parseHostBotDeviceId(STARHIVE_BOT_ID)).toBeNull()
     expect(botRegistryRecordSchema.parse({ version: 1, bots: { [genesis.id]: genesis, [hostBot.id]: hostBot } }).version).toBe(1)
+
+    expect(TELEMETRY_DOMAINS).toEqual(['platform_engine', 'infra_ops', 'project_domain'])
+    expect(telemetryDomainSchema.parse('platform_engine')).toBe('platform_engine')
+    expect(telemetryDomainSchema.safeParse('invalid_domain').success).toBe(false)
+    expect(
+      botUpsertInputSchema.parse({
+        name: 'Platform Dev',
+        scope: { mode: 'scoped', tags: ['starhive'] },
+        hostDeviceId: 'dev-root',
+        telemetrySubscriptions: ['platform_engine', 'infra_ops'],
+      }).telemetrySubscriptions,
+    ).toEqual(['platform_engine', 'infra_ops'])
+    expect(
+      botUpsertInputSchema.safeParse({
+        name: 'Too Many',
+        scope: { mode: 'cluster' },
+        hostDeviceId: 'dev-root',
+        telemetrySubscriptions: Array.from({ length: 9 }, () => 'platform_engine'),
+      }).success,
+    ).toBe(false)
   })
 
   const scopedBot: BotDefinition = {

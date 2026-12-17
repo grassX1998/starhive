@@ -22,6 +22,10 @@ export const BOT_KINDS = ['starhive', 'scenario', 'host'] as const
 export type BotKind = (typeof BOT_KINDS)[number]
 export const botKindSchema = z.enum(BOT_KINDS)
 
+export const TELEMETRY_DOMAINS = ['platform_engine', 'infra_ops', 'project_domain'] as const
+export type TelemetryDomain = (typeof TELEMETRY_DOMAINS)[number]
+export const telemetryDomainSchema = z.enum(TELEMETRY_DOMAINS)
+
 export const STARHIVE_BOT_ID = 'bot:starhive'
 export const HOST_BOT_ID_PREFIX = 'bot:host:'
 export const SCENARIO_BOT_ID_PREFIX = 'bot:scn_'
@@ -129,6 +133,7 @@ export const botDefinitionSchema = z
     hostDeviceId: nonEmptyStringSchema.max(128),
     modelSelection: botModelSelectionSchema.optional(),
     attentionPolicy: botAttentionPolicySchema.default(DEFAULT_BOT_ATTENTION_POLICY),
+    telemetrySubscriptions: z.array(telemetryDomainSchema).max(8).optional(),
     pinned: z.boolean().optional(),
     archived: z.boolean().optional(),
     createdAt: z.number().int().nonnegative(),
@@ -149,6 +154,7 @@ export const botUpsertInputSchema = z
     hostDeviceId: nonEmptyStringSchema.max(128),
     modelSelection: botModelSelectionSchema.nullable().optional(),
     attentionPolicy: botAttentionPolicySchema.optional(),
+    telemetrySubscriptions: z.array(telemetryDomainSchema).max(8).optional(),
     pinned: z.boolean().optional(),
     archived: z.boolean().optional(),
   })
