@@ -24,6 +24,7 @@ import {
   capDigestBytes,
   captureChatSessionDigest,
   captureFlowRunDigest,
+  countPollutionRedactedMarkers,
   digestsPath,
   emptyTelemetryMetrics,
   isAllowedTelemetryPath,
@@ -347,9 +348,23 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       label: '普通命令输出与 error 含真实脱敏污染',
       events: [
         { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'node script.mjs' }, output: 'cwd=/[REDACTED]/repo\nconst s = "[REDACTED]"' } },
-        { seq: 2, event: { type: 'error', message: 'auth failed: token=[REDACTED]' } },
+        { seq: 2, event: { type: 'error', message: 'failed to open workspace=[REDACTED]' } },
       ],
       expectCount: 2,
+    },
+    {
+      label: 'detail.url 合法查询密钥脱敏不误报',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'web', detail: { url: 'https://example.com?token=[REDACTED]' }, output: 'ok' } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'detail.url 域名被误脱敏仍命中',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'web', detail: { url: 'https://[REDACTED].corp/api' }, output: 'ok' } },
+      ],
+      expectCount: 1,
     },
   ])('redacted_pollution 口径回归：$label -> count=$expectCount', ({ events, expectCount }) => {
     const root = makeTempRoot()
@@ -788,5 +803,76 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     )
     expect(errFinding.context).not.toContain('tjof6eo1qp83')
     expect(errFinding.context).toContain('legacy-no-kind')
+  })
+
+  it.each([
+    { label: 'STARHIVE_SUDO_BRIDGE_TOKEN', text: 'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]', expectCount: 0 },
+    { label: 'STARHIVE_TASK_TOKEN', text: 'STARHIVE_TASK_TOKEN=[REDACTED]', expectCount: 0 },
+    { label: 'STARHIVE_TASK_BRIDGE_TOKEN', text: 'STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]', expectCount: 0 },
+    { label: 'OPENAI_API_KEY 引号赋值', text: 'OPENAI_API_KEY="[REDACTED]"', expectCount: 0 },
+    { label: 'HTTPS_PROXY 凭据 URL', text: 'HTTPS_PROXY=[REDACTED]', expectCount: 0 },
+    { label: 'DATABASE_URL 连接串', text: 'DATABASE_URL=[REDACTED]', expectCount: 0 },
+    { label: 'JSON 密钥字段', text: '{"accessToken": "[REDACTED]", "x-api-key": "[REDACTED]"}', expectCount: 0 },
+    { label: 'HTTP Bearer 鉴权头', text: 'Authorization: Bearer [REDACTED]', expectCount: 0 },
+    { label: 'URL 内嵌凭据与 query token', text: 'https://alice:[REDACTED]@proxy.corp:8080/api?token=[REDACTED]&ok=1', expectCount: 0 },
+    { label: 'tmux -e 环境变量脱敏', text: 'tmux new-session -e STARHIVE_TASK_BRIDGE_TOKEN=[REDACTED]', expectCount: 0 },
+    { label: '自指告警文案', text: '检测到 [REDACTED] 输出污染 2 处', expectCount: 0 },
+    { label: '自指信号名同行引用', text: '排查 redacted_pollution 误报，示例 [REDACTED]', expectCount: 0 },
+    { label: '中文引号字面量', text: '「[REDACTED]」', expectCount: 0 },
+    { label: '真实路径污染', text: 'path=/[REDACTED]/worktrees/task-1', expectCount: 1 },
+    { label: '真实 output 污染', text: 'output=[REDACTED]', expectCount: 1 },
+    { label: '非敏感 Starhive 环境变量污染', text: 'STARHIVE_TASK_WORKSPACE_MODE=[REDACTED]', expectCount: 1 },
+    { label: '非密钥 _path 后缀污染', text: 'token_path=[REDACTED]', expectCount: 1 },
+    { label: '普通词 worktree 污染', text: 'worktree=[REDACTED]', expectCount: 1 },
+  ])('countPollutionRedactedMarkers 矩阵：$label -> $expectCount', ({ text, expectCount }) => {
+    expect(countPollutionRedactedMarkers(text)).toBe(expectCount)
+  })
+
+  it('chat:nte8w81czx8n 端到端回归与 v2->v3 历史 Digest 兼容过滤', () => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'nte8w81czx8n', 'meta.json'), {
+      chatId: 'nte8w81czx8n',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T08:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'nte8w81czx8n', 'events.jsonl'), [
+      {
+        seq: 14,
+        event: {
+          type: 'tool_call',
+          id: 'cmd-env',
+          kind: 'shell',
+          status: 'succeeded',
+          detail: { command: 'env | grep -iE "STARHIVE|BROKER|DEVICE"' },
+          output: 'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]\nSTARHIVE_TASK_TOKEN=[REDACTED]\nSTARHIVE_TASK_MODE=1',
+        },
+      },
+    ])
+    const digest = captureChatSessionDigest(root, 'nte8w81czx8n')
+    expect(digest?.collectorVersion).toBe(3)
+    expect(digest?.metrics.redactedCount).toBe(0)
+    expect(evaluateSignalGate(digest!).passed).toBe(false)
+
+    // v2 历史 Digest 仅含合法密钥脱敏 snippet 时被静默抑制；含真实污染 snippet 时仍正常告警
+    const baseV2 = {
+      collectorVersion: 2,
+      sourceKind: 'chat' as const,
+      refId: 'v2-compat',
+      evidenceRef: 'chat:v2-compat',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T08:00:00.000Z',
+      closed: true,
+      terminalOutcome: 'completed' as const,
+      selfHealed: true,
+      metrics: { ...emptyTelemetryMetrics(), redactedCount: 2 },
+    }
+    expect(
+      evaluateSignalGate({ ...baseV2, snippets: ['redacted:STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]'] }).passed,
+    ).toBe(false)
+    expect(
+      evaluateSignalGate({ ...baseV2, snippets: ['redacted:path=/[REDACTED]/worktrees/task-1'] }).passed,
+    ).toBe(true)
   })
 })
