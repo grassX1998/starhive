@@ -264,7 +264,7 @@ export function RuntimeStatusTable(props: RuntimeStatusTableProps): ReactNode {
           const targetVersion =
             props.targetVersions?.[engine] ??
             ctx.config.engineVersions?.[engine]?.version ??
-            ENGINE_LOCK[engine]['linux-x64'].version
+            ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
           const devicePolicy = props.devicePolicies?.[device.deviceId]
           const loginCmd = plugin.descriptor.auth.loginCommand
           const pendingKey = `${device.deviceId}:${engine}`

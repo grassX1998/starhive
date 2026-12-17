@@ -85,6 +85,10 @@ export const CHAT_ENGINE_MODES = {
     modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
     default: 'bypassPermissions',
   },
+  dsh: {
+    modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
+    default: 'bypassPermissions',
+  },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>
 
 /**

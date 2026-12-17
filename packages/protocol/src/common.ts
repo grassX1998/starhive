@@ -374,6 +374,7 @@ export const deviceToolsSchema = z
     claude: z.boolean(),
     opencode: z.boolean().optional(),
     agy: z.boolean().optional(),
+    dsh: z.boolean().optional(),
   })
   .strict()
 

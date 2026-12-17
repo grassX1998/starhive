@@ -291,10 +291,15 @@ describe('HostAgentManager integration (Round 3)', () => {
       at: '2026-12-03T08:00:00.000Z',
     })
 
-    await new Promise(resolve => setTimeout(resolve, 60))
-    const hist = await manager.getHistory(scope)
-    const ev = hist.entries.find(e => e.kind === 'system_event')
-    expect(ev?.kind).toBe('system_event')
+    const ev = await vi.waitFor(
+      async () => {
+        const hist = await manager.getHistory(scope)
+        const found = hist.entries.find(e => e.kind === 'system_event')
+        expect(found?.kind).toBe('system_event')
+        return found
+      },
+      { timeout: 2_000, interval: 15 },
+    )
     if (ev?.kind === 'system_event') {
       expect(ev.source).toBe('task.completed')
       expect(ev.summary).toBe('任务「Demo」(c1) 已完成本轮执行')

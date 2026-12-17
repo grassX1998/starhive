@@ -145,7 +145,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
     const map = {} as Record<EngineName, string>
     for (const engine of ENGINE_NAMES) {
       map[engine] =
-        ctx.config.engineVersions?.[engine]?.version ?? ENGINE_LOCK[engine]['linux-x64'].version
+        ctx.config.engineVersions?.[engine]?.version ??
+        ENGINE_LOCK[engine]?.['linux-x64'].version ??
+        'system'
     }
     return map
   }, [ctx.config.engineVersions])
@@ -201,7 +203,9 @@ export function EnginesPanel(ctx: AgentPanelContext): ReactNode {
       })
       if (!ctx.dirty) await ctx.onReloadConfig()
       const finalVersion =
-        res.engineVersions?.[engine]?.version ?? ENGINE_LOCK[engine]['linux-x64'].version
+        res.engineVersions?.[engine]?.version ??
+        ENGINE_LOCK[engine]?.['linux-x64'].version ??
+        'system'
       ctx.onToast(
         version === null
           ? AGENT_UI.enginesV2.resetDone(plugin.label, finalVersion)

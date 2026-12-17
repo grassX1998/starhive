@@ -496,7 +496,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     if (resolvedRev === null || config === null) {
       return { unavailable: { reason: 'no-config', message: '尚未下发 Agent 配置' } }
     }
-    if (!config.engines[engine].enabled) {
+    if (config.engines[engine]?.enabled === false) {
       return { unavailable: { reason: 'no-config', message: `${label} 已被 Agent 配置停用` } }
     }
     const resolvedProvider = resolveEngineProvider(config, engine)
@@ -521,6 +521,13 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
     const shellProxy = options.system !== undefined ? await options.system.proxyEnv() : undefined
     const provider = resolvedProvider.mode === 'provider' ? resolvedProvider.provider : undefined
     const liveProxy = provider !== undefined ? overlayLiveProviderProxy(provider, currentConfig) : undefined
+    const mcpServers =
+      plugin.descriptor.capabilities.mcp.delivery === 'acp-runtime'
+        ? buildAcpMcpServers(
+            config.mcp.filter(server => server.engines[engine]?.enabled === true),
+            secretValue,
+          )
+        : undefined
     return {
       engine,
       version: installed.version,
@@ -529,6 +536,7 @@ export function createAgentConfigManager(options: AgentConfigManagerOptions): Ag
       configRev: resolvedRev,
       env: base.env,
       authMode: resolvedProvider.mode,
+      ...(mcpServers !== undefined ? { mcpServers } : {}),
       ...(resolvedProvider.mode === 'provider' && resolvedProvider.providerId !== undefined ? { providerId: resolvedProvider.providerId } : {}),
       ...(provider !== undefined ? { providerBaseUrl: resolveProviderBaseUrl(provider, engine) } : {}),
       ...(liveProxy?.proxyMode !== undefined ? { providerProxyMode: liveProxy.proxyMode } : {}),

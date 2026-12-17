@@ -19,7 +19,7 @@ export function isEngineEnabledInMap(
   const entry = engines[engine]
   if (entry !== undefined) return entry.enabled
   if (engine === 'agy' && kind === 'mcp') {
-    return MANAGED_ENGINES.some(managed => engines[managed].enabled)
+    return MANAGED_ENGINES.some(managed => engines[managed]?.enabled === true)
   }
   return false
 }

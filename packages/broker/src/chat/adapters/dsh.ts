@@ -1,0 +1,577 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+
+import type {
+  ChatApprovalDecision,
+  ChatCatalogCommand,
+  ChatCatalogMcp,
+  ChatCatalogModel,
+  ChatEngine,
+  ChatMode,
+} from '@starhive/protocol'
+
+import { applyProviderProxyEnv } from '../../shared/providerProxy.js'
+import { AsyncQueue } from '../async-queue.js'
+import type {
+  AdapterCatalog,
+  AdapterEvent,
+  AdapterQuestionAnswer,
+  EngineAdapter,
+  EngineStartOptions,
+  QueueEditRequest,
+  SendPayload,
+  SetModelRequest,
+} from '../contracts.js'
+import { buildPlanEnv } from '../shared/planEnv.js'
+import { buildAgyMcpCatalog, type ToolState } from './agy/helpers.js'
+import { AgyInteractionStore } from './agy/interactions.js'
+import { parseAgyPlanEntries, toolPresentation } from './agy/protocol.js'
+import {
+  DSH_CLOSE_GRACE_MS,
+  DSH_QUEUE_PREVIEW_LIMIT,
+  DSH_REQUEST_TIMEOUT_MS,
+  DSH_SESSION_INIT_TIMEOUT_MS,
+  DSH_SIGTERM_GRACE_MS,
+  DSH_STDERR_TAIL_CHARS,
+  buildDshArgs,
+  buildDshCatalogSnapshot,
+  buildDshPromptBlocks,
+  buildDshSendText,
+  isDshMode,
+  isDshNativeMode,
+  resolveDshSpawnSpec,
+  stripSocksProxyEnv,
+  terminateWindowsProcessTree,
+  type DshActiveTurn,
+} from './dsh/helpers.js'
+import {
+  editDshQueue,
+  finishDshTurn,
+  handleDshNotification,
+  initializeDshSession,
+  type DshSessionHost,
+} from './dsh/sessionOps.js'
+import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
+import { truncate } from './shared/parse.js'
+import { AdapterPendingQueue } from './shared/pendingQueue.js'
+import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
+import {
+  applyExtraPathDirs,
+  collectSecretValues,
+  redactAdapterEvent,
+  redactSecrets,
+  redactToolDetail,
+} from './shared/redactor.js'
+
+export { resolveDshSpawnSpec, stripSocksProxyEnv }
+
+export interface DshAdapterOptions {
+  requestTimeoutMs?: number
+  sessionInitTimeoutMs?: number
+  platform?: NodeJS.Platform
+}
+
+class DshEngineAdapter implements EngineAdapter {
+  readonly engine: ChatEngine = 'dsh'
+
+  private readonly queue = new AsyncQueue<AdapterEvent>()
+  private readonly rpc: NdjsonRpcTransport
+  private readonly sessionInitTimeoutMs: number
+  private readonly platform: NodeJS.Platform
+  private readonly tools = new Map<string, ToolState>()
+  private readonly interactions = new AgyInteractionStore({
+    getMode: () => this.mode,
+    getSessionId: () => this.sessionId,
+    isActive: () => !this.closed && !this.exitEmitted,
+    hasActiveTurn: () => this.active !== null,
+    toolPathOf: toolCallId => this.tools.get(toolCallId)?.path,
+    redact: text => this.redact(text),
+    writeLine: message => this.rpc.writeLine(message),
+    writeLineAwait: message => this.rpc.writeLineAwait(message),
+    dispatchSend: payload => this.dispatchSend(payload),
+    emitEvent: event => this.emit(event),
+  })
+  private readonly pendingQueue = new AdapterPendingQueue({
+    engineLabel: 'dsh',
+    previewLimit: DSH_QUEUE_PREVIEW_LIMIT,
+  })
+
+  private child: ChildProcessWithoutNullStreams | null = null
+  private useWindowsTreeKill = false
+  private stderrTail = ''
+  private secretValues: string[] = []
+  private turnCounter = 0
+  private sessionId: string | undefined
+  private mode: ChatMode = 'bypassPermissions'
+  private engineMode: ChatMode = 'default'
+  private models: ChatCatalogModel[] = []
+  private commands: ChatCatalogCommand[] = []
+  private mcpServers: ChatCatalogMcp[] = []
+  private currentModel: string | undefined
+  private active: DshActiveTurn | null = null
+  private reasoningCounter = 0
+  private activeReasoning: { blockId: string; startedAt: number } | null = null
+  private lastTodoSig = ''
+  private interruptingForSend = false
+  private autoDrainPaused = false
+  private ready = false
+  private closing = false
+  private closed = false
+  private closePromise: Promise<void> | null = null
+  private exitEmitted = false
+  private spawnError: Error | null = null
+  private abortCleanup: (() => void) | null = null
+
+  constructor(options: DshAdapterOptions = {}) {
+    this.platform = options.platform ?? process.platform
+    this.sessionInitTimeoutMs = options.sessionInitTimeoutMs ?? DSH_SESSION_INIT_TIMEOUT_MS
+    this.rpc = new NdjsonRpcTransport(
+      {
+        onServerRequest: (id, method, params) =>
+          this.interactions.handleServerRequest(id, method, params),
+        onNotification: (method, params) => handleDshNotification(this.sessionHost(), method, params),
+        redact: text => this.redact(text),
+      },
+      {
+        engineLabel: 'dsh',
+        defaultTimeoutMs: options.requestTimeoutMs ?? DSH_REQUEST_TIMEOUT_MS,
+        jsonRpcVersion: '2.0',
+      },
+    )
+  }
+
+  async start(options: EngineStartOptions): Promise<void> {
+    if (this.child !== null) throw new Error('dsh adapter already started')
+    if (this.closed || this.closing || options.signal.aborted) {
+      throw new Error('dsh adapter aborted before start')
+    }
+
+    const onAbort = (): void => { void this.close() }
+    options.signal.addEventListener('abort', onAbort, { once: true })
+    this.abortCleanup = () => options.signal.removeEventListener('abort', onAbort)
+
+    this.mode = options.mode
+    this.secretValues = collectSecretValues(options.runtime.env, [], {
+      proxyUrls: [options.runtime.providerProxyUrl],
+    })
+    this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
+
+    const dshEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...options.runtime.env,
+      ...buildPlanEnv(options.chatId, options.planDir),
+    }
+    applyProviderProxyEnv(dshEnv, options.runtime)
+    stripSocksProxyEnv(dshEnv)
+    applyExtraPathDirs(dshEnv, options.runtime.extraPathDirs)
+
+    const rawArgs = await buildDshArgs(options.runtime.configDir)
+    if (this.closed || this.closing || options.signal.aborted) {
+      this.abortCleanup?.()
+      this.abortCleanup = null
+      throw new Error('dsh adapter closed before spawn')
+    }
+
+    const spec = resolveDshSpawnSpec(
+      options.runtime.binPath,
+      rawArgs,
+      this.platform,
+      dshEnv.ComSpec ?? dshEnv.COMSPEC,
+    )
+    this.useWindowsTreeKill = spec.useWindowsTreeKill
+
+    const child = spawn(spec.command, spec.args, {
+      cwd: options.cwd,
+      env: dshEnv,
+      stdio: 'pipe',
+      windowsHide: true,
+      ...(spec.windowsVerbatimArguments === true ? { windowsVerbatimArguments: true } : {}),
+      ...(spec.detached ? { detached: true } : {}),
+    })
+    this.child = child
+    this.rpc.attach(child.stdin)
+    child.stdout.on('data', (chunk: Buffer) => this.rpc.onStdout(chunk))
+    child.stderr.on('data', (chunk: Buffer) => {
+      this.stderrTail = appendTail(this.stderrTail, chunk.toString('utf8'), DSH_STDERR_TAIL_CHARS)
+    })
+    child.stdin.on('error', () => undefined)
+    child.on('error', (error: Error) => this.onProcessError(error))
+    child.on('close', (code: number | null) => this.onProcessClose(code))
+
+    try {
+      await initializeDshSession(this.sessionHost(), options)
+    } catch (error) {
+      await this.close().catch(() => undefined)
+      throw error
+    }
+  }
+
+  events(): AsyncIterable<AdapterEvent> { return this.queue.iterator() }
+
+  async send(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('dsh adapter is closed')
+    if (this.sessionId === undefined) throw new Error('dsh adapter is not started')
+    if (payload.shell !== undefined) throw new Error('dsh adapter does not accept shell input')
+    if (payload.delivery === 'next') {
+      throw new Error(`dsh adapter does not support delivery ${payload.delivery}`)
+    }
+    const attachments = payload.attachments ?? []
+    const text = buildDshSendText(payload)
+    const hasImages = attachments.some(item => item.kind === 'image' && item.mimeType !== undefined)
+    if (text.length === 0 && !hasImages) throw new Error('dsh prompt is empty')
+    this.interactions.cancelQuestions()
+    await this.dispatchSend(payload)
+  }
+
+  private async dispatchSend(payload: SendPayload): Promise<void> {
+    if (this.active !== null) {
+      if (payload.delivery === undefined) throw new Error('dsh adapter already has an active turn')
+      if (payload.delivery === 'steer') {
+        await this.steerActiveTurn(payload)
+        return
+      }
+      this.pendingQueue.enqueue(payload)
+      this.autoDrainPaused = false
+      if (payload.delivery === 'interrupt') {
+        this.interruptingForSend = true
+        this.emitQueue()
+        this.cancelActiveTurn()
+        return
+      }
+      this.emitQueue()
+      return
+    }
+    this.autoDrainPaused = false
+    await this.startTurn(payload)
+  }
+
+  async answerQuestion(nativeRef: string, response: AdapterQuestionAnswer): Promise<void> {
+    return this.interactions.answerQuestion(nativeRef, response)
+  }
+
+  async interrupt(): Promise<void> {
+    this.interruptingForSend = false
+    if (!this.pendingQueue.isEmpty()) this.autoDrainPaused = true
+    if (this.sessionId === undefined || this.active === null) return
+    this.cancelActiveTurn()
+  }
+
+  async queueEdit(req: QueueEditRequest): Promise<void> {
+    return editDshQueue(this.sessionHost(), req)
+  }
+
+  async setMode(mode: ChatMode): Promise<void> {
+    if (!isDshMode(mode)) throw new Error(`mode ${mode} is not supported by dsh`)
+    if (mode === this.mode) return
+    if (this.sessionId !== undefined && isDshNativeMode(mode) && mode !== this.engineMode) {
+      await this.request('session/set_mode', { sessionId: this.sessionId, modeId: mode })
+      this.engineMode = mode
+      this.mode = mode
+      return
+    }
+    this.mode = mode
+    if (this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
+  }
+
+  async setModel(req: SetModelRequest): Promise<void> {
+    if (this.sessionId === undefined) throw new Error('dsh adapter is not started')
+    await this.request('session/set_model', { sessionId: this.sessionId, modelId: req.model })
+    this.updateCurrentModel(req.model)
+  }
+
+  async answer(nativeRef: string, decision: ChatApprovalDecision): Promise<void> {
+    return this.interactions.answer(nativeRef, decision)
+  }
+
+  async catalog(): Promise<AdapterCatalog> { return this.catalogSnapshot() }
+
+  async mcp(req: {
+    op: 'status' | 'toggle' | 'reconnect'
+    name?: string
+    enabled?: boolean
+  }): Promise<ChatCatalogMcp[]> {
+    if (req.op !== 'status') throw new Error(`dsh adapter does not support mcp op ${req.op}`)
+    return this.mcpServers.map(item => ({ ...item }))
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise !== null) return this.closePromise
+    this.closed = true
+    this.closing = true
+    this.abortCleanup?.()
+    this.abortCleanup = null
+    const child = this.child
+    this.closePromise = (async () => {
+      if (child !== null && !this.exitEmitted) {
+        if (this.useWindowsTreeKill && child.pid !== undefined) {
+          try { child.stdin.end() } catch { /* ignore */ }
+          if (!(await waitForExit(child, DSH_CLOSE_GRACE_MS))) {
+            await terminateWindowsProcessTree(child.pid)
+            await waitForExit(child, DSH_SIGTERM_GRACE_MS)
+          }
+        } else {
+          await terminateChildProcess(child, {
+            waitForExit: ms => (this.exitEmitted ? Promise.resolve(true) : waitForExit(child, ms)),
+            graceMs: DSH_CLOSE_GRACE_MS,
+            sigtermMs: DSH_SIGTERM_GRACE_MS,
+          })
+        }
+      }
+      this.emitExit(child?.exitCode ?? null)
+    })()
+    return this.closePromise
+  }
+
+  private cancelActiveTurn(): void {
+    if (this.sessionId === undefined || this.active === null) return
+    this.interactions.cancelPermissions()
+    if (!this.rpc.writeLine({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: this.sessionId } })) {
+      throw new Error('dsh session/cancel 写入失败')
+    }
+  }
+
+  private async startTurn(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('dsh adapter is closed')
+    if (this.sessionId === undefined) throw new Error('dsh adapter is not started')
+    if (this.active !== null) throw new Error('dsh adapter already has an active turn')
+    const prompt = await buildDshPromptBlocks(payload)
+    if (this.closed) throw new Error('dsh adapter is closed')
+    if (this.active !== null) throw new Error('dsh adapter already has an active turn')
+    const turnId = `turn-${++this.turnCounter}`
+    const turn: DshActiveTurn = { turnId, text: '', promptGen: 1 }
+    this.active = turn
+    let finished: Promise<unknown>
+    try {
+      ;({ result: finished } = await this.rpc.requestDelivered(
+        'session/prompt',
+        { sessionId: this.sessionId, prompt },
+        { running: !this.closed && !this.exitEmitted },
+      ))
+    } catch (error) {
+      if (this.active === turn) this.active = null
+      throw error
+    }
+    if (payload.delivery !== undefined && payload.clientMessageId !== undefined) {
+      this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    }
+    this.emit({ type: 'turn_started', turnId })
+    finished.then(
+      result => finishDshTurn(this.sessionHost(), turn, 1, result, undefined),
+      (error: Error) => finishDshTurn(this.sessionHost(), turn, 1, undefined, error),
+    )
+  }
+
+  private async steerActiveTurn(payload: SendPayload): Promise<void> {
+    if (this.closed) throw new Error('dsh adapter is closed')
+    if (this.sessionId === undefined) throw new Error('dsh adapter is not started')
+    const prompt = await buildDshPromptBlocks(payload)
+    if (this.closed) throw new Error('dsh adapter is closed')
+    if (this.active === null) {
+      this.autoDrainPaused = false
+      await this.startTurn(payload)
+      return
+    }
+    const turn = this.active
+    const nextGen = ++turn.promptGen
+    const { result: finished } = await this.rpc.requestDelivered(
+      'session/prompt',
+      { sessionId: this.sessionId, prompt },
+      { running: !this.closed && !this.exitEmitted },
+    )
+    this.autoDrainPaused = false
+    this.interruptingForSend = false
+    this.flushReasoning()
+    if (turn.text.length > 0) {
+      this.emit({ type: 'assistant_message', text: turn.text })
+      turn.text = ''
+    }
+    if (payload.clientMessageId !== undefined) {
+      this.emit({ type: 'user_message_delivered', clientMessageId: payload.clientMessageId })
+    }
+    finished.then(
+      result => finishDshTurn(this.sessionHost(), turn, nextGen, result, undefined),
+      (error: Error) => finishDshTurn(this.sessionHost(), turn, nextGen, undefined, error),
+    )
+  }
+
+  private async drainNextQueued(): Promise<void> {
+    if (this.closed || this.exitEmitted || this.active !== null) return
+    const next = this.pendingQueue.peek()
+    if (next === undefined) return
+    this.pendingQueue.markSending(next)
+    this.emitQueue()
+    try {
+      await this.startTurn(next.payload)
+    } catch (error) {
+      this.pendingQueue.remove(next)
+      this.emitQueue()
+      if (!this.closed && !this.exitEmitted) {
+        this.emit({
+          type: 'error',
+          kind: 'engine',
+          message: this.redact(`排队消息发送失败：${(error as Error).message}`),
+        })
+      }
+      return
+    }
+    this.pendingQueue.remove(next)
+    this.emitQueue()
+  }
+
+  private catalogSnapshot(): AdapterCatalog {
+    return buildDshCatalogSnapshot({
+      commands: this.commands,
+      models: this.models,
+      mcpServers: this.mcpServers,
+      currentModel: this.currentModel,
+      mode: this.mode,
+    })
+  }
+
+  private updateCurrentModel(model: string, publish = true): void {
+    if (model === this.currentModel) return
+    this.currentModel = model
+    if (!this.models.some(entry => entry.id === model) && this.models.length < 256) {
+      this.models.push({ id: model })
+    }
+    if (publish && this.ready) this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() })
+  }
+
+  private emitQueue(): void { this.queue.push({ type: 'queue', items: this.pendingQueue.toProtocolItems() }) }
+
+  private emitTodo(items: ReturnType<typeof parseAgyPlanEntries>): void {
+    const sig = JSON.stringify(items)
+    if (sig === this.lastTodoSig) return
+    this.lastTodoSig = sig
+    this.queue.push({ type: 'todo', items })
+  }
+
+  private flushReasoning(): void {
+    const active = this.activeReasoning
+    if (active === null) return
+    this.activeReasoning = null
+    this.queue.push({
+      type: 'reasoning_end',
+      blockId: active.blockId,
+      durationMs: Math.max(0, Date.now() - active.startedAt),
+    })
+  }
+
+  private emit(event: AdapterEvent): void {
+    this.queue.push(redactAdapterEvent(event, text => this.redact(text)))
+  }
+
+  private request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
+    return this.rpc.request(method, params, {
+      running: !this.closed && !this.exitEmitted,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    })
+  }
+
+  private onProcessError(error: Error): void {
+    this.spawnError = error
+    const message = this.redact(`dsh 引擎进程错误：${error.message}`)
+    this.rpc.rejectAll(new Error(message))
+    if (!this.exitEmitted) this.queue.push({ type: 'error', kind: 'engine', message })
+  }
+
+  private onProcessClose(code: number | null): void {
+    this.rpc.flushStdout()
+    this.emitExit(code)
+  }
+
+  private emitExit(code: number | null): void {
+    if (this.exitEmitted) return
+    this.exitEmitted = true
+    this.rpc.markClosed()
+    this.rpc.rejectAll(new Error('dsh engine exited'))
+    this.interactions.clear()
+    this.interruptingForSend = false
+    this.flushReasoning()
+    for (const [id, state] of this.tools) {
+      if (state.reported !== 'running') continue
+      state.reported = 'failed'
+      const presentation = toolPresentation(state, undefined, undefined)
+      this.emit({
+        type: 'tool_call',
+        id: truncate(id, 128),
+        name: truncate(state.name, 128),
+        summary: this.redact(truncate(presentation.summary, 200)),
+        status: 'failed',
+        ...(presentation.kind !== undefined ? { kind: presentation.kind } : {}),
+        ...(presentation.detail !== undefined
+          ? { detail: redactToolDetail(presentation.detail, text => this.redact(text)) }
+          : {}),
+        durationMs: Math.max(0, Date.now() - state.startedAt),
+      })
+    }
+    if (this.pendingQueue.clear()) this.emitQueue()
+    if (!this.closing && (code === null || code !== 0)) {
+      const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
+      const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
+      const label = code === null ? '未知' : String(code)
+      this.queue.push({
+        type: 'error',
+        kind: 'engine',
+        message: this.redact(`dsh 引擎异常退出（code ${label}）${suffix}`),
+      })
+    }
+    this.queue.push({ type: 'exited', code })
+    this.queue.close()
+  }
+
+  private sessionHost(): DshSessionHost {
+    return {
+      tools: this.tools,
+      interactions: this.interactions,
+      pendingQueue: this.pendingQueue,
+      sessionInitTimeoutMs: this.sessionInitTimeoutMs,
+      getSessionId: () => this.sessionId,
+      setSessionId: id => { this.sessionId = id },
+      getMode: () => this.mode,
+      setModeValue: mode => { this.mode = mode },
+      getEngineMode: () => this.engineMode,
+      setEngineMode: mode => { this.engineMode = mode },
+      getModels: () => this.models,
+      setModels: models => { this.models = models },
+      getCurrentModel: () => this.currentModel,
+      setCurrentModelValue: model => { this.currentModel = model },
+      updateCurrentModel: (model, publish) => this.updateCurrentModel(model, publish),
+      getCommands: () => this.commands,
+      setCommands: commands => { this.commands = commands },
+      isReady: () => this.ready,
+      setReady: ready => { this.ready = ready },
+      isClosed: () => this.closed,
+      isExitEmitted: () => this.exitEmitted,
+      getActiveTurn: () => this.active,
+      setActiveTurn: turn => { this.active = turn },
+      getAutoDrainPaused: () => this.autoDrainPaused,
+      setAutoDrainPaused: paused => { this.autoDrainPaused = paused },
+      getInterruptingForSend: () => this.interruptingForSend,
+      setInterruptingForSend: value => { this.interruptingForSend = value },
+      request: (method, params, timeoutMs) => this.request(method, params, timeoutMs),
+      startTurn: payload => this.startTurn(payload),
+      steerActiveTurn: payload => this.steerActiveTurn(payload),
+      drainNextQueued: () => this.drainNextQueued(),
+      catalogSnapshot: () => this.catalogSnapshot(),
+      pushReasoningDelta: text => {
+        if (this.activeReasoning === null) {
+          this.activeReasoning = { blockId: `think-${++this.reasoningCounter}`, startedAt: Date.now() }
+        }
+        this.emit({ type: 'reasoning_delta', text, blockId: this.activeReasoning.blockId })
+      },
+      flushReasoning: () => this.flushReasoning(),
+      emitTodo: items => this.emitTodo(items),
+      emitQueue: () => this.emitQueue(),
+      emitCatalog: () => { this.queue.push({ type: 'catalog', catalog: this.catalogSnapshot() }) },
+      emitEvent: event => this.emit(event),
+      redact: text => this.redact(text),
+      redactDetail: detail => redactToolDetail(detail, text => this.redact(text)),
+    }
+  }
+
+  private redact(text: string): string { return redactSecrets(text, this.secretValues) }
+}
+
+export function createDshAdapter(options?: DshAdapterOptions): EngineAdapter {
+  return new DshEngineAdapter(options)
+}

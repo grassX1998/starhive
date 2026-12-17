@@ -24,6 +24,7 @@ export const KIND_LABEL: Record<SessionKind | ChatEngine, string> = {
   claude: 'Claude',
   opencode: 'OpenCode',
   agy: 'Antigravity',
+  dsh: 'DeepSeek Harness',
 }
 
 export const KIND_DESCRIPTION: Record<SessionKind, string> = {
@@ -40,6 +41,7 @@ export const CHAT_ENGINE_DESCRIPTION: Record<ChatEngine, string> = {
   codex: '在项目里和 Codex 对话',
   opencode: '在项目里和 OpenCode 对话',
   agy: 'Google Antigravity，使用设备上的 agy 登录',
+  dsh: 'DeepSeek Harness，基于 ACP 协议对话',
 }
 
 export const SESSION_KIND_ORDER: readonly SessionKind[] = ['shell', 'claude', 'opencode', 'agy', 'codex']

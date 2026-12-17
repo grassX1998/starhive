@@ -137,7 +137,7 @@ export function withDeviceEngineEnabled(
     )
   }
 
-  const globalEnabled = config.engines[engine].enabled
+  const globalEnabled = config.engines[engine]?.enabled ?? true
   const key = `engineAuth:${engine}`
   const deviceMap = { ...(config.deviceOverrides[deviceId] ?? {}) }
   const prev = deviceMap[key]

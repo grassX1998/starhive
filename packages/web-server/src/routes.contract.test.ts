@@ -318,7 +318,7 @@ describe('web-server REST 路由契约测试', () => {
       },
       ensureDeviceEngine: async (_deviceId, engine) => ({
         engine,
-        version: ENGINE_LOCK[engine]['linux-x64'].version,
+        version: ENGINE_LOCK[engine]?.['linux-x64'].version ?? '1.0.0',
       }),
       updateDeviceSystemEngine: async (_deviceId, engine) => ({ engine, accepted: true }),
       getAgentConfig: () => ({

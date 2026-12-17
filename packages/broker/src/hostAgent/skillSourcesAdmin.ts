@@ -100,6 +100,7 @@ function makeAllEngines(enabled: boolean): EngineUseMap {
     codex: { enabled },
     opencode: { enabled },
     agy: { enabled },
+    dsh: { enabled },
   }
 }
 
@@ -116,6 +117,7 @@ function mergeDefaultEngines(
           codex: { ...base.codex },
           opencode: { ...base.opencode },
           agy: base.agy !== undefined ? { ...base.agy } : { enabled: true },
+          dsh: base.dsh !== undefined ? { ...base.dsh } : { enabled: true },
         }
   if (overrides === undefined) return seed
   const next: EngineUseMap = {

@@ -24,8 +24,11 @@ const UNCONFIGURED_FALLBACK_MODEL = {
 } as const
 
 /** 为多 Provider（除 legacy magpie 保持旧名外）生成环境变量名。 */
-export function providerEnvKey(providerId: string, engine: 'codex' | 'opencode'): string {
-  if (providerId === 'magpie') return engine === 'codex' ? 'MAGPIE_API_KEY' : 'MAGPIE_KEY'
+export function providerEnvKey(
+  providerId: string,
+  engine: 'codex' | 'opencode' | 'dsh',
+): string {
+  if (providerId === 'magpie') return engine === 'opencode' ? 'MAGPIE_KEY' : 'MAGPIE_API_KEY'
   const safe = providerId
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, '_')
@@ -211,6 +214,19 @@ export function extractJwtEmail(idToken: unknown): string | undefined {
 /** 按目标引擎返回 Provider 的有效协议入口地址（优先引擎专属入口，缺省回退通用 baseUrl）。 */
 export function resolveProviderBaseUrl(provider: ProviderConfig, engine: ManagedEngine): string {
   if (engine === 'codex') {
+    return provider.openaiBaseUrl ?? provider.baseUrl
+  }
+  if (engine === 'dsh') {
+    const protocols = provider.protocols
+    if (
+      protocols !== undefined &&
+      protocols.length > 0 &&
+      !protocols.includes('openai-chat') &&
+      !protocols.includes('openai-responses') &&
+      protocols.includes('anthropic-messages')
+    ) {
+      return provider.anthropicBaseUrl ?? provider.baseUrl
+    }
     return provider.openaiBaseUrl ?? provider.baseUrl
   }
   return provider.anthropicBaseUrl ?? provider.baseUrl

@@ -28,6 +28,7 @@ export const SUBSCRIPTION_MODEL_PRESETS: Record<ManagedEngine, readonly DefaultM
   claude: getManagedAgentPlugin('claude').auth.subscriptionModelPresets ?? [],
   codex: getManagedAgentPlugin('codex').auth.subscriptionModelPresets ?? [],
   opencode: getManagedAgentPlugin('opencode').auth.subscriptionModelPresets ?? [],
+  dsh: getManagedAgentPlugin('dsh').auth.subscriptionModelPresets ?? [],
 }
 
 /** 按鉴权通道与当前配置计算「默认模型」下拉候选项，以及当前已选值是否在列表外。 */
@@ -230,7 +231,7 @@ export function engineAuthInScope(
   ownDefaultModel?: string
 } {
   const base = effectiveEngineAuthOf(config)[engine]
-  const baseEnabled = config.engines[engine].enabled
+  const baseEnabled = config.engines[engine]?.enabled ?? true
   if (scope === 'global') {
     return {
       overrideMode: 'inherit',
@@ -390,7 +391,7 @@ export function withEngineAuthDeviceMode(
         mode: base.mode,
         ...(base.providerId !== undefined ? { providerId: base.providerId } : {}),
         ...(base.defaultModel !== undefined ? { defaultModel: base.defaultModel } : {}),
-        ...(!config.engines[engine].enabled ? { enabled: true } : {}),
+        ...(config.engines[engine]?.enabled === false ? { enabled: true } : {}),
       },
     }
   }

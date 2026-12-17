@@ -2,6 +2,7 @@ export * from './types.js'
 export { CLAUDE_AGENT_PLUGIN } from './claude.js'
 export { CODEX_AGENT_PLUGIN } from './codex.js'
 export { OPENCODE_AGENT_PLUGIN } from './opencode.js'
+export { DSH_AGENT_PLUGIN } from './dsh.js'
 export {
   AGY_AGENT_PLUGIN,
   DEFAULT_AGY_BASE_MODEL,

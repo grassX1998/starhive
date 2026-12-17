@@ -1,0 +1,319 @@
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { DSH_PATCH_FILENAME } from '../../agentPlugins/dsh.js'
+import type { AdapterEvent, EngineStartOptions } from '../contracts.js'
+import {
+  createDshAdapter,
+  resolveDshSpawnSpec,
+  stripSocksProxyEnv,
+} from './dsh.js'
+
+const temps: string[] = []
+
+afterEach(async () => {
+  while (temps.length > 0) {
+    const dir = temps.pop()!
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+async function writeFakeDshScript(dir: string): Promise<string> {
+  const scriptPath = join(dir, 'fake-dsh.mjs')
+  const code = `#!/usr/bin/env node
+import { createInterface } from 'node:readline'
+
+const rl = createInterface({ input: process.stdin })
+const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+let currentModel = 'group/ds'
+let lastSessionId = 'dsh-sess-1'
+
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } })
+    return
+  }
+  if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: lastSessionId,
+        models: {
+          currentModelId: currentModel,
+          availableModels: [
+            { modelId: 'group/ds', name: 'DeepSeek' },
+            { modelId: 'group/ds-r1', name: 'DeepSeek R1' },
+          ],
+        },
+        modes: { currentModeId: 'default' },
+      },
+    })
+    return
+  }
+  if (msg.method === 'session/set_model') {
+    currentModel = msg.params.modelId
+    send({ jsonrpc: '2.0', id: msg.id, result: {} })
+    return
+  }
+  if (msg.method === 'session/prompt') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: lastSessionId,
+        update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking...' } },
+      },
+    })
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: lastSessionId,
+        update: {
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-1',
+          name: 'read_file',
+          kind: 'read',
+          status: 'in_progress',
+          rawInput: { Path: '/tmp/demo.txt' },
+        },
+      },
+    })
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: lastSessionId,
+        update: {
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-1',
+          status: 'completed',
+          rawOutput: { output: 'file-contents' },
+        },
+      },
+    })
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: lastSessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: JSON.stringify({
+              argv: process.argv.slice(2),
+              allProxy: process.env.all_proxy ?? null,
+              ALL_PROXY: process.env.ALL_PROXY ?? null,
+              httpsProxy: process.env.HTTPS_PROXY ?? null,
+              noProxy: process.env.NO_PROXY ?? null,
+            }),
+          },
+        },
+      },
+    })
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 20 } },
+    })
+    return
+  }
+  if (msg.method === 'session/cancel') {
+    return
+  }
+})
+`
+  await writeFile(scriptPath, code, 'utf8')
+  await chmod(scriptPath, 0o755)
+  return scriptPath
+}
+
+describe('DshEngineAdapter helpers', () => {
+  it.each([
+    {
+      name: 'strips socks:// and socks5:// from proxy env while preserving HTTP(S) and NO_PROXY',
+      input: {
+        all_proxy: 'socks5://127.0.0.1:1080',
+        ALL_PROXY: 'socks://127.0.0.1:1080',
+        http_proxy: 'socks5h://127.0.0.1:1080',
+        HTTPS_PROXY: 'http://proxy.example:8080',
+        NO_PROXY: 'localhost,magpie.example',
+      },
+      expected: {
+        HTTPS_PROXY: 'http://proxy.example:8080',
+        NO_PROXY: 'localhost,magpie.example',
+      },
+    },
+    {
+      name: 'keeps http:// all_proxy untouched',
+      input: {
+        all_proxy: 'http://proxy.example:8080',
+        ALL_PROXY: 'https://proxy.example:8443',
+      },
+      expected: {
+        all_proxy: 'http://proxy.example:8080',
+        ALL_PROXY: 'https://proxy.example:8443',
+      },
+    },
+  ])('$name', ({ input, expected }) => {
+    const env: NodeJS.ProcessEnv = { ...input }
+    stripSocksProxyEnv(env)
+    expect(env).toEqual(expected)
+  })
+
+  it('resolves Windows .cmd/.bat spawn spec safely via cmd.exe without shell injection', () => {
+    const spec = resolveDshSpawnSpec(
+      'C:\\Users\\dev\\AppData\\Roaming\\npm\\dsh.cmd',
+      ['--profile', 'acp', '--patch', 'C:\\Program Files\\starhive\\starhive.patch.yml'],
+      'win32',
+      'C:\\Windows\\System32\\cmd.exe',
+    )
+    expect(spec.command).toBe('C:\\Windows\\System32\\cmd.exe')
+    expect(spec.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+    expect(spec.windowsVerbatimArguments).toBe(true)
+    expect(spec.detached).toBe(false)
+    expect(spec.useWindowsTreeKill).toBe(true)
+    expect(spec.args[3]).toContain('dsh.cmd')
+    expect(spec.args[3]).toContain('starhive.patch.yml')
+
+    expect(() =>
+      resolveDshSpawnSpec('C:\\bin\\dsh.cmd', ['--patch', 'bad\nwhoami'], 'win32'),
+    ).toThrow(/forbidden control characters/)
+
+    const posixSpec = resolveDshSpawnSpec('/usr/local/bin/dsh', ['--profile', 'acp'], 'linux')
+    expect(posixSpec).toEqual({
+      command: '/usr/local/bin/dsh',
+      args: ['--profile', 'acp'],
+      detached: true,
+      useWindowsTreeKill: false,
+    })
+  })
+})
+
+describe('DshEngineAdapter ACP flow', () => {
+  it('passes --patch when starhive.patch.yml exists, filters socks proxy, and streams ACP events', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-adapter-'))
+    temps.push(dir)
+    const binPath = await writeFakeDshScript(dir)
+    const patchPath = join(dir, DSH_PATCH_FILENAME)
+    await writeFile(patchPath, 'plugins: {}\n', 'utf8')
+
+    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const collected: AdapterEvent[] = []
+    const reader = (async () => {
+      for await (const event of adapter.events()) {
+        collected.push(event)
+      }
+    })()
+
+    const ac = new AbortController()
+    const startOpts: EngineStartOptions = {
+      chatId: 'chat-dsh-1',
+      cwd: dir,
+      mode: 'bypassPermissions',
+      signal: ac.signal,
+      runtime: {
+        engine: 'dsh',
+        version: '0.1.0',
+        binPath,
+        configDir: dir,
+        configRev: 1,
+        env: {
+          MAGPIE_API_KEY: 'sk-test-secret',
+          all_proxy: 'socks5://127.0.0.1:1080',
+          ALL_PROXY: 'socks://127.0.0.1:1080',
+        },
+        providerBaseUrl: 'https://magpie.example/v1',
+        providerProxyMode: 'proxy',
+        providerProxyUrl: 'http://proxy.example:8080',
+        mcpServers: [{ type: 'http', name: 'demo', url: 'https://mcp.example/http', headers: [] }],
+      },
+    }
+
+    await adapter.start(startOpts)
+    await adapter.setModel!({ model: 'group/ds-r1' })
+    await adapter.send({ text: 'hello dsh' })
+
+    const waitUntil = async (pred: () => boolean): Promise<void> => {
+      const deadline = Date.now() + 5_000
+      while (!pred() && Date.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+    }
+    await waitUntil(() => collected.some(e => e.type === 'turn_finished'))
+    await adapter.close()
+    await reader
+
+    expect(collected.some(e => e.type === 'engine_session' && e.resumeId === 'dsh-sess-1')).toBe(true)
+    expect(collected.some(e => e.type === 'reasoning_delta')).toBe(true)
+    expect(collected.some(e => e.type === 'reasoning_end')).toBe(true)
+    expect(collected.some(e => e.type === 'tool_call' && e.status === 'running')).toBe(true)
+    expect(collected.some(e => e.type === 'tool_call' && e.status === 'succeeded')).toBe(true)
+    expect(collected.some(e => e.type === 'usage')).toBe(true)
+
+    const msg = collected.find(e => e.type === 'assistant_message')
+    expect(msg).toBeDefined()
+    const payload = JSON.parse((msg as Extract<AdapterEvent, { type: 'assistant_message' }>).text) as {
+      argv: string[]
+      allProxy: string | null
+      ALL_PROXY: string | null
+      httpsProxy: string | null
+    }
+    expect(payload.argv).toEqual(['--profile', 'acp', '--patch', patchPath])
+    expect(payload.allProxy).toBeNull()
+    expect(payload.ALL_PROXY).toBeNull()
+    expect(payload.httpsProxy).toBe('http://proxy.example:8080')
+  })
+
+  it('omits --patch when starhive.patch.yml is absent', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-nopatch-'))
+    temps.push(dir)
+    const binPath = await writeFakeDshScript(dir)
+
+    const adapter = createDshAdapter({ requestTimeoutMs: 5_000, sessionInitTimeoutMs: 5_000 })
+    const collected: AdapterEvent[] = []
+    const reader = (async () => {
+      for await (const event of adapter.events()) {
+        collected.push(event)
+      }
+    })()
+
+    const ac = new AbortController()
+    await adapter.start({
+      chatId: 'chat-dsh-2',
+      cwd: dir,
+      mode: 'bypassPermissions',
+      signal: ac.signal,
+      runtime: {
+        engine: 'dsh',
+        version: '0.1.0',
+        binPath,
+        configDir: dir,
+        configRev: 1,
+        env: {},
+      },
+    })
+    await adapter.send({ text: 'ping' })
+
+    const deadline = Date.now() + 5_000
+    while (!collected.some(e => e.type === 'turn_finished') && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    await adapter.close()
+    await reader
+
+    const msg = collected.find(e => e.type === 'assistant_message') as
+      | Extract<AdapterEvent, { type: 'assistant_message' }>
+      | undefined
+    expect(msg).toBeDefined()
+    const payload = JSON.parse(msg!.text) as { argv: string[] }
+    expect(payload.argv).toEqual(['--profile', 'acp'])
+  })
+})

@@ -42,6 +42,8 @@ export const ENGINE_COMPAT_REASONS = {
   opencodeMcpSse: 'opencode.mcp.sse-unsupported',
   /** agy（ACP）不支持旧式 SSE 远程 MCP。 */
   agyMcpSse: 'agy.mcp.sse-unsupported',
+  /** dsh（ACP）不支持旧式 SSE 远程 MCP。 */
+  dshMcpSse: 'dsh.mcp.sse-unsupported',
   /** 历史保留兼容码（agy 现已通过 agentConfig.v4 原生支持 Skills / Subagents）。 */
   agyUnsupported: 'agy.unsupported',
 } as const
@@ -100,8 +102,8 @@ export interface AgentPluginManagedLifecycle {
     Partial<Record<EnginePlatform, NpmPackageSpec>>
   /** 官方 JSON manifest 分发规格（agy）。 */
   manifest?: OfficialManifestSpec
-  /** 内置默认锁定清单。 */
-  defaultLock: EngineLockByPlatform
+  /** 内置默认锁定清单（系统自管 CLI 如 dsh 可省略）。 */
+  defaultLock?: EngineLockByPlatform
   /** 是否支持用户输入任意历史版本号（manifest 源仅提供当前官方最新版）。 */
   supportsArbitraryVersion: boolean
 }
@@ -145,7 +147,7 @@ export interface AgentPluginMcpCapability {
   targetDisplay: string
 }
 
-export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md'
+export type AgentSubagentSchemaKind = 'claude-md' | 'codex-toml' | 'opencode-orchestrated' | 'agy-md' | 'dsh-md'
 
 export interface AgentPluginSubagentsCapability {
   supported: boolean

@@ -149,7 +149,7 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
           authType: { type: 'string', enum: ['ssh', 'token'], description: '默认 ssh' },
           tokenSecretId: { type: 'string' },
           enabled: { type: 'boolean' },
-          defaultEngines: { type: 'object', description: 'claude/codex/opencode/agy 布尔映射' },
+          defaultEngines: { type: 'object', description: '按引擎名（claude/codex/opencode/agy/dsh）的布尔映射' },
           autoSyncIntervalMin: { type: ['number', 'null'], description: '5..10080，null/0 关闭' },
           syncNow: { type: 'boolean' },
         },
@@ -206,7 +206,7 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
         const defaultEngines = asBooleanEngineMap(input.defaultEngines)
         if (defaultEngines === 'invalid') {
           return {
-            text: '参数无效：defaultEngines 仅允许 claude/codex/opencode/agy 布尔键值',
+            text: `参数无效：defaultEngines 仅允许 ${ENGINE_NAMES.join('/')} 布尔键值`,
             isError: true,
           }
         }
