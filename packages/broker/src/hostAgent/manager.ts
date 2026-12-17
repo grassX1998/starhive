@@ -198,7 +198,7 @@ export class HostAgentManager {
     })
     this.checkpoints = this.lifecycle.checkpoints
     this.idleCompressor = new HostIdleCompressor({ ...this.helperDeps(), brokerRoot: options.brokerRoot, ...(options.resolveDreamLlmRoute !== undefined ? { resolveDreamLlmRoute: options.resolveDreamLlmRoute } : {}), ...(options.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: options.onBotMemoryMutated } : {}), isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isBusy: () => this.isHostBusy(), logger: this.logger }, options.idleCompression)
-    this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), hasActiveTriggers: cid => triggersRef?.store.listAll().some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, cid)) ?? false, isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), onScheduleChanged: cid => { this.taskBridge.invalidateStateBoardCache(); this.options.getChat()?.invalidateChatSummary?.(cid); this.broadcastDeviceState() }, logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
+    this.taskRecycler = new TaskAutoRecycler({ ...this.helperDeps(), brokerRoot: options.brokerRoot, isManagedProject: p => this.isManagedTaskProject(p), ...(botOwnership !== undefined ? { isOwnedTask: meta => matchesAutoRecycleOwner(meta, botOwnership) } : {}), ...(options.isIgnoredChat ? { isIgnoredChat: options.isIgnoredChat } : {}), hasActiveTriggers: cid => triggersRef?.store.listAll().some(t => isActiveTriggerStatus(t.status) && triggerInvolvesChatId(t, cid)) ?? false, isStopped: () => this.stopped, isDraining: () => this.lifecycle.draining, isTaskActivelyRunning: cid => this.taskBridge.isTaskActivelyRunning(cid), archiveTask: (cid, sc, f, o) => this.taskBridge.archiveTask(cid, sc, f, o), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), onScheduleChanged: cid => { this.taskBridge.invalidateStateBoardCache(); this.options.getChat()?.invalidateChatSummary?.(cid); this.broadcastDeviceState() }, onAutoArchived: () => this.idleCompressor.notifySilentDreamActivity('auto_archive'), logger: this.logger }, { ...(options.cronAutoRecycleGraceMs !== undefined ? { idleGraceMs: options.cronAutoRecycleGraceMs } : {}), ...(options.taskAutoRecycleStageDoneGraceMs !== undefined ? { stageDoneGraceMs: options.taskAutoRecycleStageDoneGraceMs } : {}) })
     this.triggers = createTriggerEngineForManager({
       brokerRoot: options.brokerRoot, ...(sd !== undefined ? { stateDir: sd } : {}),
       getBackend: () => this.buildToolsBackend(),
@@ -219,7 +219,7 @@ export class HostAgentManager {
   isBusy(): boolean { return this.isHostBusy() }
   activeTurnCount(): number { return this.activeRunPromises.size + this.inflightSends.size }
   isDraining(): boolean { return this.lifecycle.draining }
-  start(): void { this.lifecycle.start(); this.triggers.start(); void this.taskRecycler.scanPendingOnStart().catch(() => undefined) }
+  start(): void { this.lifecycle.start(); this.triggers.start(); void this.taskRecycler.scanPendingOnStart().catch(() => undefined); this.idleCompressor.scheduleStartupReconcile() }
   attachRemotePool(): void { this.remote.tracker.ensureAttached() }
   onAgentConfigApplied(): void { this.lifecycle.onAgentConfigApplied() }
   recoverPending(): Promise<number> { return this.lifecycle.recoverPending() }
@@ -464,7 +464,7 @@ export class HostAgentManager {
       ...(this.options.onCronEventTrigger !== undefined ? { onCronEventTrigger: this.options.onCronEventTrigger } : {}),
     }, chatId, status)
   }
-  onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskRecycler.cancel(chatId); this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId) }
+  onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskRecycler.cancel(chatId); this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId); this.idleCompressor.notifySilentDreamActivity('task_terminal') }
 
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }
@@ -482,13 +482,13 @@ export class HostAgentManager {
     if (this.stopped) return
     if (this.lifecycle.draining) { this.lifecycle.deferEvents(batch.hostId, batch.scope, batch.events); return }
     const { wakeEvents, suppressedOnly } = this.remote.filterBatchForLocalWakeup(batch)
-    if (!suppressedOnly && batch.circuitBrokenOnly !== true) this.idleCompressor.cancel()
     const effectiveBatch = suppressedOnly ? batch : { ...batch, events: wakeEvents }
-    await processDeviceEventBatch({
+    const outcome = await processDeviceEventBatch({
       ...this.helperDeps(), logger: this.logger,
       addPendingSeq: (id, seq) => this.pendingSeqs.add(id, seq),
       runEventTurn: async turnInput => { await this.runTurn({ origin: 'event', ...turnInput }) },
     }, effectiveBatch, suppressedOnly)
+    if (!outcome.wokeTurn) this.idleCompressor.notifySilentDreamActivity(outcome.autoArchivedCount > 0 ? 'auto_archive' : 'silent_event')
   }
 
   private buildToolsBackend(hooks?: {

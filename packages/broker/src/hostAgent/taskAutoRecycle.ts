@@ -241,7 +241,7 @@ export interface TaskAutoRecycleDeps {
   buildSummary: (meta: HostAgentMetaRecord, board: HostAgentStateBoard) => Promise<HostAgentSummary>
   emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
   /** 定时器挂起、取消或熔断跳过时触发，便于刷新状态板与 ChatSummary 中的 `autoRecycleAt`。 */
-  onScheduleChanged?: (chatId: string) => void
+  onScheduleChanged?: (chatId: string) => void; onAutoArchived?: (chatId: string) => void
   now: () => Date
   logger: Logger
 }
@@ -628,7 +628,7 @@ export class TaskAutoRecycler {
         type: 'summary_updated',
         summary: await this.deps.buildSummary(hostMeta, board),
       })
-      return { archived: true }
+      this.deps.onAutoArchived?.(chatId); return { archived: true }
     } finally {
       this.inFlight.delete(chatId)
     }
