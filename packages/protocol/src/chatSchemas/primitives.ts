@@ -85,6 +85,10 @@ export const CHAT_ENGINE_MODES = {
     modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
     default: 'bypassPermissions',
   },
+  dsh: {
+    modes: ['default', 'accept-edits', 'plan', 'bypassPermissions'],
+    default: 'bypassPermissions',
+  },
 } as const satisfies Record<ChatEngine, { modes: readonly ChatMode[]; default: ChatMode }>
 
 /**
@@ -426,7 +430,7 @@ export const chatKindSchema = z.enum(CHAT_KINDS)
 
 export type ChatKind = z.infer<typeof chatKindSchema>
 
-export const CHAT_ARCHIVE_REASONS = ['merged', 'completed', 'abandoned'] as const
+export const CHAT_ARCHIVE_REASONS = ['merged', 'completed', 'abandoned', 'auto_recycled'] as const
 
 export const chatArchiveReasonSchema = z.enum(CHAT_ARCHIVE_REASONS)
 
@@ -438,6 +442,10 @@ export const chatWorktreeSchema = z
     branch: nonEmptyStringSchema,
     baseBranch: nonEmptyStringSchema,
     managed: z.boolean(),
+    /** 是否为只读 detached HEAD worktree（归档跳过 mergeCheck 与 branchDelete）。 */
+    detached: z.boolean().optional(),
+    /** 检出的完整 40 位 commit SHA。 */
+    headSha: nonEmptyStringSchema.optional(),
     cleanedAt: timestampSchema.optional(),
   })
   .strict()

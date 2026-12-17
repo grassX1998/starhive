@@ -33,11 +33,16 @@ import {
   fetchBrokerReleaseHttp,
   redactProxyPassword,
   redactSecretText,
-  stripAuthHeaders,
 } from './releases/httpClient.js'
 import { isTrustedDirectReleaseTokenUrl } from './releases/httpClientTypes.js'
 import type { TerminalManager } from './terminal.js'
 import { readTrustKeys } from './trust.js'
+import {
+  DEFAULT_STALE_PREPARED_TXN_MS,
+  downloadDirectWithFetchImpl,
+  parseCurrentLaunchGen,
+  reclaimStalePreparedTxn,
+} from './updaterTxnRecovery.js'
 import { brokerArtifactUrls } from './url.js'
 
 export interface UpdaterTimeouts {
@@ -53,6 +58,10 @@ export interface UpdaterTimeouts {
   killWaitMs: number
   /** switch 后留一点时间让 update.progress{switching} 发出再 exit(75)。 */
   flushMs: number
+  /** 单次更新总耗时看门狗上限（默认 downloadMs * 2 + drainMs + 60s），防状态机永久卡死。 */
+  watchdogMs?: number
+  /** 陈旧 prepared 事务自动回收阈值（默认 15 分钟）。 */
+  stalePreparedTxnMs?: number
 }
 
 export const DEFAULT_UPDATER_TIMEOUTS: UpdaterTimeouts = {
@@ -118,8 +127,10 @@ export interface UpdaterOptions {
   platform?: string
   getDirectReleaseToken?: () => string | undefined
   getDirectReleaseApiBaseUrl?: () => string | undefined
+  getDirectReleaseFallbackProxyUrls?: () => readonly string[] | undefined
   allowInsecureLoopbackDirectToken?: boolean
   timeouts?: Partial<UpdaterTimeouts>
+  now?: () => Date
   logger?: Logger
   fetchImpl?: typeof fetch
   /** 可选：exit(75) 前释放 PeerServer / LocalWeb / ControlServer 监听端口（防 Windows 热切换 EADDRINUSE）。 */
@@ -180,6 +191,8 @@ async function exists(path: string): Promise<boolean> {
 export function createUpdater(options: UpdaterOptions): Updater {
   const logger = options.logger ?? silentLogger
   const timeouts: UpdaterTimeouts = { ...DEFAULT_UPDATER_TIMEOUTS, ...options.timeouts }
+  const now = options.now ?? (() => new Date())
+  const stalePreparedTxnMs = timeouts.stalePreparedTxnMs ?? DEFAULT_STALE_PREPARED_TXN_MS
   const fetchImpl = options.fetchImpl
   const exit = options.exit ?? ((code: number) => process.exit(code))
   const authHeader = `Bearer ${options.credentials.deviceId}.${options.credentials.deviceSecret}`
@@ -189,6 +202,15 @@ export function createUpdater(options: UpdaterOptions): Updater {
     DEFAULT_ARTIFACT_PLATFORM
 
   let current: UpdateState | null = null
+  const tryReclaimStalePrepared = (): boolean =>
+    reclaimStalePreparedTxn({
+      root: options.root,
+      staleMs: stalePreparedTxnMs,
+      ...(parseCurrentLaunchGen() !== undefined ? { currentLaunchGen: parseCurrentLaunchGen()! } : {}),
+      nowMs: now().getTime(),
+      logger,
+    })
+  tryReclaimStalePrepared()
 
   function progress(state: UpdateState, phase: UpdatePhase, detail?: string): void {
     try {
@@ -266,73 +288,34 @@ export function createUpdater(options: UpdaterOptions): Updater {
         headers.authorization = `Bearer ${token}`
       }
       const proxyUrl = opts.direct.proxyUrl
+      const fallbackProxyUrls = options.getDirectReleaseFallbackProxyUrls?.()
       const redact = (msg: string): string =>
         redactSecretText(msg, [
           token,
           redactProxyPassword(proxyUrl),
-          redactProxyPassword(process.env.https_proxy),
-          redactProxyPassword(process.env.HTTPS_PROXY),
-          redactProxyPassword(process.env.http_proxy),
-          redactProxyPassword(process.env.HTTP_PROXY),
-          redactProxyPassword(process.env.all_proxy),
-          redactProxyPassword(process.env.ALL_PROXY),
+          ...(fallbackProxyUrls?.map(u => redactProxyPassword(u)) ?? []),
+          ...(['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'] as const).map(
+            k => redactProxyPassword(process.env[k]),
+          ),
         ])
       try {
         if (fetchImpl !== undefined) {
-          let currentUrl = url
-          let currentHeaders = { ...headers }
-          let response: Response | undefined
-          for (let redirects = 0; redirects <= 5; redirects += 1) {
-            const res = await fetchImpl(currentUrl, {
-              headers: currentHeaders,
-              redirect: 'manual',
-              signal: AbortSignal.timeout(timeouts.downloadMs),
-            })
-            const loc = res.headers.get('location')
-            if (
-              loc !== null &&
-              (res.status === 301 ||
-                res.status === 302 ||
-                res.status === 303 ||
-                res.status === 307 ||
-                res.status === 308)
-            ) {
-              if (redirects >= 5) {
-                throw new Error(`too many redirects while fetching ${url}`)
-              }
-              const prevOrigin = new URL(currentUrl).origin
-              const nextUrl = new URL(loc, currentUrl).toString()
-              if (new URL(nextUrl).origin !== prevOrigin) {
-                currentHeaders = stripAuthHeaders(currentHeaders)
-              }
-              currentUrl = nextUrl
-              continue
-            }
-            response = res
-            break
-          }
-          if (response === undefined) {
-            throw new Error(`redirect loop while fetching ${url}`)
-          }
-          if (!response.ok) {
-            throw new Error(`GET ${url} returned HTTP ${response.status}`)
-          }
-          const declared = Number.parseInt(response.headers.get('content-length') ?? '', 10)
-          if (Number.isSafeInteger(declared) && declared > MAX_DOWNLOAD_BYTES) {
-            throw new Error(`artifact too large: ${declared} bytes`)
-          }
-          const body = Buffer.from(await response.arrayBuffer())
-          if (body.byteLength > MAX_DOWNLOAD_BYTES) {
-            throw new Error(`artifact too large: ${body.byteLength} bytes`)
-          }
-          await writeFile(dest, body, { mode: 0o600 })
+          await downloadDirectWithFetchImpl({
+            fetchImpl,
+            url,
+            dest,
+            headers,
+            timeoutMs: timeouts.downloadMs,
+            maxBytes: MAX_DOWNLOAD_BYTES,
+          })
           return
         }
       const res = await fetchBrokerReleaseHttp({
         url, headers, timeoutMs: timeouts.downloadMs,
         idleTimeoutMs: Math.min(timeouts.downloadIdleMs, timeouts.downloadMs),
-        maxRetries: 2, maxBytes: MAX_DOWNLOAD_BYTES,
+        maxRetries: 2, retryDelayMs: 2_000, maxBytes: MAX_DOWNLOAD_BYTES,
         ...(proxyUrl !== undefined && proxyUrl !== '' ? { proxyUrl } : {}),
+        ...(fallbackProxyUrls !== undefined && fallbackProxyUrls.length > 0 ? { fallbackProxyUrls } : {}),
       })
       if (res.status < 200 || res.status >= 300) throw new Error(`GET ${url} returned HTTP ${res.status}`)
       await writeFile(dest, res.body, { mode: 0o600 })
@@ -381,7 +364,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
         },
       }
       try {
-        await Promise.all([downloadOne(state.direct.manifestUrl, manifestPath, directOpts), downloadOne(state.direct.tgzUrl, tgzPath, directOpts), downloadOne(state.direct.sigUrl, sigPath, directOpts)])
+        // 先顺序下载极小的 manifest 与 sig，再下载大体积 tgz，避免三路并发打满低速 DERP 代理。
+        await downloadOne(state.direct.manifestUrl, manifestPath, directOpts)
+        await downloadOne(state.direct.sigUrl, sigPath, directOpts)
+        await downloadOne(state.direct.tgzUrl, tgzPath, directOpts)
       } catch (error) {
         throw new UpdateStepError('downloading', `direct download failed: ${describeError(error)}`)
       }
@@ -547,13 +533,20 @@ export function createUpdater(options: UpdaterOptions): Updater {
   }
 
   async function run(state: UpdateState): Promise<void> {
+    const watchdogMs = timeouts.watchdogMs ?? timeouts.downloadMs * 2 + timeouts.drainMs + 60_000
+    const watchdogTimer = setTimeout(() => {
+      void fail(state, state.phase, 'update watchdog timeout')
+    }, Math.max(10, watchdogMs))
+    watchdogTimer.unref?.()
     try {
       state.phase = 'downloading'
       progress(state, 'downloading')
       const downloaded = await downloadArtifacts(state)
+      if (state.finished) return
 
       state.phase = 'verifying'
       await verifyAndExtract(state, downloaded)
+      if (state.finished) return
       progress(state, 'verifying')
 
       if (state.deferIfHostBusy === true && isHostAgentBusy()) {
@@ -562,6 +555,7 @@ export function createUpdater(options: UpdaterOptions): Updater {
       }
 
       await drain(state)
+      if (state.finished) return
 
       state.phase = 'switching'
       // pty 发 term.closed{broker_updating}；tmux session 保留。
@@ -590,6 +584,8 @@ export function createUpdater(options: UpdaterOptions): Updater {
     } catch (error) {
       const phase = error instanceof UpdateStepError ? error.phase : state.phase
       await fail(state, phase, describeError(error))
+    } finally {
+      clearTimeout(watchdogTimer)
     }
   }
 
@@ -600,7 +596,10 @@ export function createUpdater(options: UpdaterOptions): Updater {
     }
     if (!VERSION_PATTERN.test(input.version)) throw new UpdateInvalidError(`invalid update version: ${input.version}`)
     try {
-      const existingTxn = readTxn(options.root)
+      let existingTxn = readTxn(options.root)
+      if (existingTxn !== null && existingTxn.phase === 'prepared' && tryReclaimStalePrepared()) {
+        existingTxn = readTxn(options.root)
+      }
       if (existingTxn !== null && isInFlightTxnPhase(existingTxn.phase)) throw new UpdateInProgressError(existingTxn.txnId)
     } catch (error) {
       if (error instanceof UpdateInProgressError) throw error

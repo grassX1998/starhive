@@ -86,6 +86,8 @@ export interface ChatManagerOptions {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    symlinkIgnoredDeps?: boolean
+    autoApplyCopy?: boolean
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
   /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
@@ -135,6 +137,8 @@ export interface ChatManagerOptions {
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   /** 任务工作区晋升完成回调（用于注册 TaskMonitor 远端 PR/CI 监控）。 */
   onTaskWorkspacePromoted?: (chatId: string) => void
+  /** 非 Git copy 任务副本回写主目录完成回调（用于驱动 copy_applied 触发器与 MissionRunner）。 */
+  onTaskCopyApplied?: (chatId: string) => void
   /** 查询指定任务当前挂起的自动归档预计时间（ISO8601），供 ChatSummary 透出倒计时。 */
   getTaskAutoRecycleAt?: (chatId: string) => string | undefined
   /** 确定性执行 Plan Task 挂载的外部 StagingDraft 写回（如 GitHub Issue 评论/标签）。 */
@@ -259,6 +263,8 @@ export interface ChatManagerOpsContext {
     copyPatterns?: string[]
     setupCommand?: string
     defaultTaskMode?: TaskWorkspaceMode
+    symlinkIgnoredDeps?: boolean
+    autoApplyCopy?: boolean
     deliveryDefaults?: ProjectDeliveryDefaults
   } | null>
   /** scm.v1：读取节点级默认交付策略（用于任务意图热切时实时重算有效策略）。 */
@@ -271,6 +277,7 @@ export interface ChatManagerOpsContext {
   onChatArchived?: (chatId: string) => void
   onTaskRecyclePolicyChanged?: (chatId: string, policy: TaskRecyclePolicy) => void
   onTaskWorkspacePromoted?: (chatId: string) => void
+  onTaskCopyApplied?: (chatId: string) => void
   getTaskAutoRecycleAt?: (chatId: string) => string | undefined
   executeStagingDraft?: (
     context: { chatId: string; projectPath?: string },

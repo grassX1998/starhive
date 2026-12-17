@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { connect } from 'node:net'
 import { createInterface } from 'node:readline'
 
+import { ENGINE_NAMES } from '@starhive/protocol'
+
 import type { SubtaskIpcRequest, SubtaskIpcResponse } from './subtaskIpc.js'
 
 const PROTOCOL_VERSION = '2024-11-05'
@@ -32,7 +34,7 @@ const TOOLS = [
         branch: { type: 'string', description: '目标分支' },
         engine: {
           type: 'string',
-          enum: ['agy', 'claude', 'codex', 'opencode'],
+          enum: [...ENGINE_NAMES],
           description: '执行引擎（默认继承）',
         },
         relation: {
@@ -315,15 +317,15 @@ const PLAN_MISSION_TOOLS = [
   {
     name: 'request_workspace_promotion',
     description:
-      '向用户发送工作区晋升确认卡（仅当任务当前意图为 explore 或 plan 时可调用；申请 inplace → worktree/copy；仅弹确认卡，不经用户确认绝不创建分支或解除只读）。',
+      '向用户发送工作区晋升确认卡（仅当任务当前意图为 explore 或 plan 时可调用；申请 inplace → worktree/copy/inplace-write；仅弹确认卡，不经用户确认绝不创建分支或解除只读）。',
     inputSchema: {
       type: 'object',
       required: ['reason'],
       properties: {
         targetMode: {
           type: 'string',
-          enum: ['worktree', 'copy'],
-          description: '目标隔离工作区模式（默认 worktree）',
+          enum: ['worktree', 'copy', 'inplace-write'],
+          description: '目标工作区模式（缺省按项目 VCS 与副本阈值自动推导）',
         },
         reason: { type: 'string', description: '向用户说明为何需要晋升为可写隔离工作区' },
         baseRef: { type: 'string', description: '建议的基准分支' },

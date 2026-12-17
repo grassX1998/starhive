@@ -1,5 +1,7 @@
 @layer features {
   .shell {
+    position: relative;
+    isolation: isolate;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -8,6 +10,16 @@
     height: 100%;
     background: var(--panel);
     color: var(--text);
+  }
+
+  .previewOverlayHost {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: var(--z-modal, 50);
+    overflow: hidden;
+    container-type: inline-size;
+    container-name: preview-overlay-host;
   }
 
   .tabBar {
@@ -202,6 +214,7 @@
 
   .contentScroll {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
@@ -435,7 +448,7 @@
 
     .overviewColumnsThree,
     .overviewColumns:has(> :nth-child(3)) {
-      grid-template-columns: minmax(0, 1.15fr) minmax(0, 1.05fr) minmax(0, 0.95fr);
+      grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr) minmax(0, 1.05fr);
     }
   }
 
@@ -452,7 +465,7 @@
     min-width: 0;
   }
 
-  /* 融合式紧凑 Hero + 一体化 4 格 KPI 态势筛选条 */
+  /* 融合式紧凑 Hero + 单行元信息治理条 + 顶部下拉抽屉 */
   .heroShell {
     border: 1px solid var(--line);
     border-radius: 10px;
@@ -466,7 +479,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 10px 14px;
+    padding: 9px 14px;
     flex-wrap: wrap;
     border-bottom: 1px solid var(--line);
     min-width: 0;
@@ -479,9 +492,9 @@
   .heroTitleWrap {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
     min-width: 0;
-    flex: 1 1 240px;
+    flex: 1 1 220px;
   }
 
   .heroTitle {
@@ -531,136 +544,64 @@
     flex-wrap: wrap;
   }
 
-  .kpiStrip {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    background: var(--sub);
-  }
-
-  .kpiCell {
-    padding: 8px 12px;
-    border: 0;
-    border-right: 1px solid var(--line);
-    background: transparent;
-    color: var(--text);
-    text-align: left;
-    cursor: pointer;
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 6px;
-    min-width: 0;
-    transition: background 0.12s ease;
-  }
-
-  .kpiCell:last-child {
-    border-right: 0;
-  }
-
-  .kpiCell:hover {
-    background: var(--hover);
-  }
-
-  .kpiCellActive {
-    background: color-mix(in srgb, var(--run) 12%, transparent);
-    box-shadow: inset 0 -2px 0 var(--run);
-  }
-
-  .kpiLabel {
-    font-size: 11.5px;
-    color: var(--muted);
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .kpiVal {
-    font-size: 16px;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    color: var(--text);
-    line-height: 1.15;
-    flex: none;
-  }
-
-  .kpiDot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    flex: none;
-  }
-
-  .kpiDotWarn {
-    background: var(--warn-dot);
-  }
-
-  .kpiDotRun {
-    background: var(--run);
-  }
-
-  .kpiDotOk {
-    background: var(--ok);
-  }
-
-  @container display-canvas (max-width: 540px) {
-    .kpiStrip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .kpiCell {
-      border-bottom: 1px solid var(--line);
-    }
-
-    .kpiCell:nth-child(2n) {
-      border-right: 0;
-    }
-
-    .kpiCell:nth-last-child(-n + 2) {
-      border-bottom: 0;
-    }
-  }
-
-  /* 底部通栏紧凑可折叠低频治理条 */
-  .govBar {
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--card);
-    overflow: hidden;
-    min-width: 0;
-  }
-
-  .govSummary {
+  /* 顶部整合元信息治理条（替代原底部独立 govBar 与通栏 kpiStrip） */
+  .heroGovRow {
     width: 100%;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    text-align: left;
-    padding: 9px 14px;
+    padding: 7px 14px;
+    background: var(--sub);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
     flex-wrap: wrap;
-    cursor: pointer;
-    transition: background 0.12s ease;
+    min-width: 0;
   }
 
-  .govSummary:hover {
+  .heroGovToggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--card);
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    flex: none;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+
+  .heroGovToggle:hover {
     background: var(--hover);
+    border-color: var(--line-strong);
+    color: var(--text);
+  }
+
+  .heroGovToggleOpen {
+    border-color: var(--pri);
+    color: var(--pri);
+    background: color-mix(in srgb, var(--pri) 10%, var(--card));
+  }
+
+  @container display-canvas (max-width: 620px) {
+    .heroGovRow {
+      padding: 7px 11px;
+      gap: 7px;
+    }
   }
 
   .govItems {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     flex-wrap: wrap;
     font-size: 11.5px;
     color: var(--muted);
     min-width: 0;
+    flex: 1 1 260px;
   }
 
   .govStrong {

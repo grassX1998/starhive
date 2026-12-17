@@ -5,6 +5,11 @@ import type {
   BotIdeasUpsertPayload,
   BotIdeasUpsertResponse,
   BotRpcAction,
+  BotTelemetryDismissPayload,
+  BotTelemetryDismissResponse,
+  BotTelemetryListResponse,
+  BotTelemetryPromoteToPlanPayload,
+  BotTelemetryPromoteToPlanResponse,
   BotUiDeletePageResponse,
   BotUiHistoryResponse,
   BotUiListPagesResponse,
@@ -74,6 +79,22 @@ export class BotRpcClient {
     promoteToTask: (botId: string, ideaId: string) => Promise<BotIdeasPromoteToTaskResponse>
   }
 
+  /** `telemetry.*` 归属 Bot Tier 1 遥测聚合观测 RPC 子客户端。 */
+  readonly telemetry: {
+    list: (
+      botId: string,
+      options?: { includePromoted?: boolean },
+    ) => Promise<BotTelemetryListResponse>
+    promoteToPlan: (
+      botId: string,
+      input: BotTelemetryPromoteToPlanPayload,
+    ) => Promise<BotTelemetryPromoteToPlanResponse>
+    dismiss: (
+      botId: string,
+      input: BotTelemetryDismissPayload,
+    ) => Promise<BotTelemetryDismissResponse>
+  }
+
   constructor(private readonly host: ConnChannelHost) {
     this.ui = {
       listPages: botId => this.rpc<BotUiListPagesResponse>(botId, 'ui.listPages'),
@@ -110,6 +131,28 @@ export class BotRpcClient {
         this.rpc<BotIdeasDeleteResponse>(botId, 'ideas.delete', { ideaId }),
       promoteToTask: (botId, ideaId) =>
         this.rpc<BotIdeasPromoteToTaskResponse>(botId, 'ideas.promoteToTask', { ideaId }),
+    }
+    this.telemetry = {
+      list: (botId, options) =>
+        this.rpc<BotTelemetryListResponse>(
+          botId,
+          'telemetry.list',
+          options?.includePromoted !== undefined
+            ? { includePromoted: options.includePromoted }
+            : undefined,
+        ),
+      promoteToPlan: (botId, input) =>
+        this.rpc<BotTelemetryPromoteToPlanResponse>(
+          botId,
+          'telemetry.promoteToPlan',
+          input as Record<string, unknown>,
+        ),
+      dismiss: (botId, input) =>
+        this.rpc<BotTelemetryDismissResponse>(
+          botId,
+          'telemetry.dismiss',
+          input as Record<string, unknown>,
+        ),
     }
   }
 

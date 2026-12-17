@@ -42,6 +42,49 @@ import {
   type FlowTrustContext,
 } from './trustGuard.js'
 
+export type FlowEngineStopReason = 'broker_updating' | 'broker_restarting' | 'manual'
+
+export class FlowEngineStoppedError extends Error {
+  readonly stopReason: FlowEngineStopReason
+
+  constructor(stopReason: FlowEngineStopReason) {
+    super(`ScenarioFlowEngine stopped (${stopReason})`)
+    this.name = 'FlowEngineStoppedError'
+    this.stopReason = stopReason
+  }
+}
+
+export function isGracefulDrainAbort(signal: AbortSignal, timedOut: boolean): boolean {
+  if (timedOut || !signal.aborted) return false
+  const reason: unknown = signal.reason
+  return (
+    reason instanceof FlowEngineStoppedError &&
+    (reason.stopReason === 'broker_updating' || reason.stopReason === 'broker_restarting')
+  )
+}
+
+export function buildSkippedFlowRunRecord(input: {
+  runId: string
+  flowId: string
+  botId: string
+  triggerSource: ScenarioFlowRunRecord['triggerSource']
+  startedMs: number
+  finishedMs: number
+  reason: string
+  stepResults: FlowStepResult[]
+  triggerContext?: FlowRunTriggerContext
+}): ScenarioFlowRunRecord {
+  const { runId, flowId, botId, triggerSource, startedMs, finishedMs, reason, stepResults, triggerContext } = input
+  return {
+    runId, flowId, botId, triggerSource, status: 'skipped',
+    startedAt: new Date(startedMs).toISOString(), finishedAt: new Date(finishedMs).toISOString(),
+    durationMs: Math.max(0, finishedMs - startedMs), preflightReason: reason, stepResults,
+    anomalyDetected: false, attentionOutcome: 'silent', summary: reason,
+    ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
+    ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0 ? { taintSources: triggerContext.taintSources } : {}),
+  }
+}
+
 export interface FlowExecutionOptions {
   /** 强制穿透 AttentionGate 静默/冷却/静默期抑制（用于手动异步触发，确保完成后必唤醒 Bot 汇报）。 */
   forceNotify?: boolean
@@ -83,6 +126,7 @@ export interface ScenarioFlowEngineDeps {
   waitForTaskCompletion?: FlowStepRunnerDeps['waitForTaskCompletion']
   resolveGitBaseline?: FlowStepRunnerDeps['resolveGitBaseline']
   computeDirFingerprint?: FlowStepRunnerDeps['computeDirFingerprint']
+  inspectProjectVcsKind?: FlowStepRunnerDeps['inspectProjectVcsKind']
   runRemoteCheck?: (
     deviceId: string,
     payload: { command: string; cwd?: string; timeoutMs?: number; callerBotId: string },
@@ -177,7 +221,8 @@ export interface MaterializeFindingToPlanTaskInput {
  * 1. 查 `dismissed-findings.json`：命中永久忽略直接返回 `{ skipped: 'dismissed' }`；
  * 2. 查未归档活跃同指纹 Plan Task：命中则原地累加 `occurrenceCount`、合并 `evidenceRefs`/`affectedFiles`，
  *    写入轻量 `system_note` 并刷新 `plan_approval` 待确认摘要；
- * 3. 否则创建新的只读 `Plan Task`（`taskIntent: 'plan'`, `workspaceMode: 'inplace'`, `readonly: true`, `recyclePolicy: 'manual'`），
+ * 3. 否则创建新的只读 `Plan Task`（`taskIntent: 'plan'`, `workspaceMode: 'auto'`, `readonly: true`, `recyclePolicy: 'manual'`），
+ *    在主目录分支漂移时自动挂载基于 `origin/<defaultBranch>` 的只读 detached worktree，
  *    持久化 `findingMeta` / `trustTier` / `taintSources` / `stagingDrafts`，并登记 `plan_approval` 待确认。
  */
 export async function materializeFindingToPlanTask(
@@ -279,7 +324,7 @@ export async function materializeFindingToPlanTask(
       ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
     }),
     engine: input.finding.suggestedEngine ?? DEFAULT_ENGINE,
-    workspaceMode: 'inplace',
+    workspaceMode: 'auto',
     readonly: true,
     taskIntent: 'plan',
     recyclePolicy: 'manual',

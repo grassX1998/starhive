@@ -77,6 +77,7 @@ export const modelCatalogSchema = z
     claude: z.array(modelEntrySchema).max(256).optional(),
     codex: z.array(modelEntrySchema).max(256).optional(),
     opencode: z.array(modelEntrySchema).max(256).optional(),
+    dsh: z.array(modelEntrySchema).max(256).optional(),
   })
   .strict()
 
@@ -131,6 +132,7 @@ export const engineAuthMapSchema = z
     claude: engineAuthConfigSchema.optional(),
     codex: engineAuthConfigSchema.optional(),
     opencode: engineAuthConfigSchema.optional(),
+    dsh: engineAuthConfigSchema.optional(),
   })
   .strict()
 
@@ -159,6 +161,7 @@ export const engineVersionTargetMapSchema = z
     codex: engineVersionTargetSchema.optional(),
     opencode: engineVersionTargetSchema.optional(),
     agy: engineVersionTargetSchema.optional(),
+    dsh: engineVersionTargetSchema.optional(),
   })
   .strict()
 
@@ -194,8 +197,8 @@ export const instructionsObjectSchema = z
         claude: engineAppendSchema.optional(),
         codex: engineAppendSchema.optional(),
         opencode: engineAppendSchema.optional(),
-        /** agentConfig.v4：系统引擎（如 agy）同样支持按插件追加统一指令。 */
         agy: engineAppendSchema.optional(),
+        dsh: engineAppendSchema.optional(),
       })
       .strict()
       .optional(),
@@ -344,22 +347,17 @@ export const builtinSkillEnginesMapSchema = z
     codex: builtinSkillEngineSettingSchema.optional(),
     opencode: builtinSkillEngineSettingSchema.optional(),
     agy: builtinSkillEngineSettingSchema.optional(),
+    dsh: builtinSkillEngineSettingSchema.optional(),
   })
   .strict()
 
 export const builtinSkillSettingSchema = z
-  .object({
-    enabled: z.boolean().optional(),
-    engines: builtinSkillEnginesMapSchema.optional(),
-  })
+  .object({ enabled: z.boolean().optional(), engines: builtinSkillEnginesMapSchema.optional() })
   .strict()
 
 export type BuiltinSkillSetting = z.infer<typeof builtinSkillSettingSchema>
 
-export const builtinSkillsConfigSchema = z.record(
-  nonEmptyStringSchema.max(128),
-  builtinSkillSettingSchema,
-)
+export const builtinSkillsConfigSchema = z.record(nonEmptyStringSchema.max(128), builtinSkillSettingSchema)
 
 export type BuiltinSkillsConfig = z.infer<typeof builtinSkillsConfigSchema>
 
@@ -372,6 +370,7 @@ export const effectiveBuiltinSkillSchema = z
         codex: z.boolean().optional(),
         opencode: z.boolean().optional(),
         agy: z.boolean().optional(),
+        dsh: z.boolean().optional(),
       })
       .strict(),
   })
@@ -379,10 +378,7 @@ export const effectiveBuiltinSkillSchema = z
 
 export type EffectiveBuiltinSkill = z.infer<typeof effectiveBuiltinSkillSchema>
 
-export const effectiveBuiltinSkillsSchema = z.record(
-  nonEmptyStringSchema.max(128),
-  effectiveBuiltinSkillSchema,
-)
+export const effectiveBuiltinSkillsSchema = z.record(nonEmptyStringSchema.max(128), effectiveBuiltinSkillSchema)
 
 export type EffectiveBuiltinSkills = z.infer<typeof effectiveBuiltinSkillsSchema>
 
@@ -400,6 +396,7 @@ export const engineAutoUpdateConfigSchema = z
         codex: engineAutoUpdateEngineSchema.optional(),
         opencode: engineAutoUpdateEngineSchema.optional(),
         agy: engineAutoUpdateEngineSchema.optional(),
+        dsh: engineAutoUpdateEngineSchema.optional(),
       })
       .strict()
       .optional(),

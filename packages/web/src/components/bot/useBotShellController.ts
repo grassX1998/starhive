@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   STARHIVE_BOT_ID,
   type BotDefinition,
   type BotUpsertInput,
@@ -101,7 +101,7 @@ export function useBotShellController(params: {
 
   const openBotProject = useCallback(
     (projectPath: string, deviceId: string, fromBot: BotReturnTarget) => {
-      if (isHiddenDeviceWorkspacePath(projectPath)) {
+      if (isHiddenSystemWorkspacePath(projectPath)) {
         params.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
         return
       }

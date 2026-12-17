@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import {
@@ -30,10 +29,14 @@ import {
 import {
   createCopyWorkspace,
   evaluateCopyEligibility,
+  removeCopyWorkspace,
   saveCopyBaseManifest,
 } from '../storage/copyWorkspace.js'
+import { captureNonGitBaseline, cleanupNonGitSnapshot } from '../storage/nonGitSnapshot.js'
 import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLease.js'
+import { InplaceWorkspaceDriver } from '../workspace/driver.js'
 import { markHostInstancesEnded, waitForHostLockCleared } from './hostRuntimeDelivery.js'
+import { isReadonlyDetachedWorktree } from './readonlyWorktree.js'
 import {
   assertTaintedTaskHumanConfirmed,
   buildInplaceBranchHealth,
@@ -112,12 +115,17 @@ export async function handleTaskPromoteWorkspaceOp(
     }
 
     const currentMode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
-    if (currentMode === 'worktree') {
+    const isDetachedReadonly = isReadonlyDetachedWorktree(meta)
+    if (currentMode === 'worktree' && !isDetachedReadonly) {
       throw new ChatOpError('BAD_REQUEST', '当前任务已在隔离 Worktree 中运行，禁止降级或重复晋升')
     }
-    if (currentMode !== 'inplace') {
+    if (isDetachedReadonly && input.targetMode !== 'worktree') {
+      throw new ChatOpError('BAD_REQUEST', '只读 detached Worktree 仅支持晋升为正式可写 Worktree')
+    }
+    if (currentMode !== 'inplace' && !isDetachedReadonly) {
       throw new ChatOpError('BAD_REQUEST', `当前工作区模式（${currentMode}）不支持晋升为 ${input.targetMode}`)
     }
+    const oldReadonlyWorktreePath = isDetachedReadonly ? meta.worktree?.path : undefined
 
     const projectPath = meta.projectPath ?? meta.cwd
     const isReadonly = meta.workspace?.readonly === true
@@ -142,7 +150,7 @@ export async function handleTaskPromoteWorkspaceOp(
       if (ctx.git === undefined) {
         throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
       }
-    } else {
+    } else if (input.targetMode === 'copy') {
       if (!isReadonly) {
         throw new ChatOpError('BAD_REQUEST', '仅只读原地任务支持晋升为副本隔离工作区')
       }
@@ -152,6 +160,14 @@ export async function handleTaskPromoteWorkspaceOp(
       const eligibility = await evaluateCopyEligibility(projectPath)
       if (!eligibility.eligible) {
         throw new ChatOpError('BAD_REQUEST', eligibility.reason ?? '当前目录不满足副本隔离条件')
+      }
+    } else {
+      // targetMode === 'inplace-write'
+      if (!isReadonly) {
+        throw new ChatOpError('BAD_REQUEST', '当前任务已处于原地可写模式，无需重复晋升')
+      }
+      if (vcsKind === 'git-remote' || vcsKind === 'git-local') {
+        throw new ChatOpError('BAD_REQUEST', 'Git 仓库请晋升为隔离 Worktree，不支持原地可写晋升')
       }
     }
 
@@ -202,6 +218,8 @@ export async function handleTaskPromoteWorkspaceOp(
 
     let createdWorktree: { path: string; branch: string; baseBranch: string } | null = null
     let createdCopyPath: string | null = null
+    let upgradedInplaceLease = false
+    let capturedInplaceBaseline = false
     let carriedUncommitted = false
 
     const rollbackCreatedWorkspace = async (): Promise<void> => {
@@ -214,7 +232,19 @@ export async function handleTaskPromoteWorkspaceOp(
           .catch(() => undefined)
       }
       if (createdCopyPath !== null) {
-        await rm(createdCopyPath, { recursive: true, force: true }).catch(() => undefined)
+        await removeCopyWorkspace(ctx.root, input.chatId, worktreesDir, createdCopyPath).catch(
+          () => undefined,
+        )
+      }
+      if (capturedInplaceBaseline) {
+        await cleanupNonGitSnapshot(ctx.root, input.chatId).catch(() => undefined)
+      }
+      if (upgradedInplaceLease) {
+        await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(() => undefined)
+        await acquireInplaceLease(ctx.root, projectPath, input.chatId, {
+          readonly: true,
+          ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
+        }).catch(() => undefined)
       }
     }
 
@@ -239,6 +269,7 @@ export async function handleTaskPromoteWorkspaceOp(
           mode: 'worktree',
           rootPath: wt.path,
           vcsKind,
+          ...(wt.headSha !== undefined ? { baseCommitSha: wt.headSha } : {}),
         }
 
         if (setupCommand.length > 0) {
@@ -268,8 +299,10 @@ export async function handleTaskPromoteWorkspaceOp(
           })
           carriedUncommitted = migrated.migratedFiles > 0
         }
-      } else {
-        const created = await createCopyWorkspace(worktreesDir, projectPath)
+      } else if (input.targetMode === 'copy') {
+        const created = await createCopyWorkspace(worktreesDir, projectPath, {
+          ...(projectDefaults?.symlinkIgnoredDeps === true ? { symlinkIgnoredDeps: true } : {}),
+        })
         createdCopyPath = created.copyPath
         await saveCopyBaseManifest(ctx.root, input.chatId, created.manifest)
         nextCwd = created.copyPath
@@ -293,6 +326,27 @@ export async function handleTaskPromoteWorkspaceOp(
               `setup script warning during copy promote (${input.chatId}): code=${String(scriptResult.code)}`,
             )
           }
+        }
+      } else {
+        // targetMode === 'inplace-write'：原地升级独占写锁并补采非 Git 基线快照
+        await InplaceWorkspaceDriver.upgradeLease!({
+          brokerRoot: ctx.root,
+          chatId: input.chatId,
+          projectPath,
+          ...(meta.workspace?.sharedInplace === true ? { allowShared: true } : {}),
+        })
+        upgradedInplaceLease = true
+        if (vcsKind === 'non-git') {
+          await captureNonGitBaseline(ctx.root, input.chatId, projectPath)
+          capturedInplaceBaseline = true
+        }
+        nextCwd = projectPath
+        nextWorkspace = {
+          ...(meta.workspace ?? {}),
+          mode: 'inplace',
+          rootPath: projectPath,
+          vcsKind,
+          readonly: false,
         }
       }
     } catch (error) {
@@ -358,6 +412,8 @@ export async function handleTaskPromoteWorkspaceOp(
       root: ctx.root,
       meta,
       previousIntent,
+      fromMode: isDetachedReadonly ? 'worktree' : currentMode,
+      isDetachedReadonly,
       nextCwd,
       targetMode: input.targetMode,
       ...(createdWorktree !== null
@@ -377,7 +433,7 @@ export async function handleTaskPromoteWorkspaceOp(
     const nextSeq = loadedBefore.state.lastSeq + 1
     const promotedEvent: ChatWorkspacePromotedEvent = {
       type: 'workspace_promoted',
-      fromMode: 'inplace',
+      fromMode: isDetachedReadonly ? 'worktree' : 'inplace',
       toMode: nextWorkspace.mode,
       previousIntent,
       taskIntent: 'execute',
@@ -392,9 +448,10 @@ export async function handleTaskPromoteWorkspaceOp(
     }
 
     await withChatMetaLock(ctx.root, input.chatId, async () => {
-      const leaseReleased = await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(
-        () => false,
-      )
+      const shouldReleaseLease = !isDetachedReadonly && input.targetMode !== 'inplace-write'
+      const leaseReleased = shouldReleaseLease
+        ? await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(() => false)
+        : false
       try {
         const updated = await patchChatMeta(
           ctx.root,
@@ -449,6 +506,17 @@ export async function handleTaskPromoteWorkspaceOp(
 
     runtime.runtime = null
     await ctx.ensureHost(input.chatId)
+
+    // 清理晋升前的只读 detached worktree（已切换至新可写分支 Worktree）
+    if (oldReadonlyWorktreePath !== undefined && ctx.git !== undefined) {
+      await ctx.git
+        .worktreeRemove({ root: projectPath, path: oldReadonlyWorktreePath, force: true })
+        .catch(error => {
+          ctx.logger.warn(
+            `failed to remove old readonly detached worktree ${oldReadonlyWorktreePath}: ${(error as Error).message}`,
+          )
+        })
+    }
 
     // Step 7: 无缝衔接 TaskBridge / DeliveryAutopilot / TaskMonitor / TaskAutoRecycler
     ctx.listSummaryCache.delete(input.chatId)

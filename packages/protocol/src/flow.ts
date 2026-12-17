@@ -35,7 +35,36 @@ export const GITHUB_ISSUE_EVENTS = ['opened', 'labeled', 'commented', 'assigned'
 export type GitHubIssueEvent = (typeof GITHUB_ISSUE_EVENTS)[number]
 export const githubIssueEventSchema = z.enum(GITHUB_ISSUE_EVENTS)
 
-export const githubIssueTriggerSourceSchema = z.union([
+export const GITHUB_WORKFLOW_RUN_CONCLUSIONS = [
+  'failure',
+  'cancelled',
+  'timed_out',
+  'startup_failure',
+  'action_required',
+] as const
+export type GitHubWorkflowRunConclusion = (typeof GITHUB_WORKFLOW_RUN_CONCLUSIONS)[number]
+export const githubWorkflowRunConclusionSchema = z.enum(GITHUB_WORKFLOW_RUN_CONCLUSIONS)
+
+export const GITHUB_WORKFLOW_RUN_EVENTS = [
+  'push',
+  'workflow_dispatch',
+  'schedule',
+  'release',
+  'pull_request',
+] as const
+export type GitHubWorkflowRunEvent = (typeof GITHUB_WORKFLOW_RUN_EVENTS)[number]
+export const githubWorkflowRunEventSchema = z.enum(GITHUB_WORKFLOW_RUN_EVENTS)
+
+export const githubWorkflowRunAutoRerunSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    maxRetriesPerRun: z.number().int().min(1).max(2).default(1),
+    cooldownSec: z.number().int().min(60).max(3600).default(300),
+  })
+  .strict()
+export type GitHubWorkflowRunAutoRerun = z.infer<typeof githubWorkflowRunAutoRerunSchema>
+
+export const githubRepoTriggerSourceSchema = z.union([
   z
     .object({
       projectPath: filePathSchema,
@@ -50,7 +79,9 @@ export const githubIssueTriggerSourceSchema = z.union([
     })
     .strict(),
 ])
-export type GitHubIssueTriggerSource = z.infer<typeof githubIssueTriggerSourceSchema>
+export type GitHubRepoTriggerSource = z.infer<typeof githubRepoTriggerSourceSchema>
+export const githubIssueTriggerSourceSchema = githubRepoTriggerSourceSchema
+export type GitHubIssueTriggerSource = GitHubRepoTriggerSource
 
 export const flowTriggerSchema = z.discriminatedUnion('kind', [
   z
@@ -79,12 +110,34 @@ export const flowTriggerSchema = z.discriminatedUnion('kind', [
   z
     .object({
       kind: z.literal('github_issue'),
-      source: githubIssueTriggerSourceSchema,
+      source: githubRepoTriggerSourceSchema,
       events: z.array(githubIssueEventSchema).min(1).max(4),
       labelFilter: z.array(nonEmptyStringSchema.max(64)).max(32).optional(),
       requireMaintainerLabel: z.boolean().optional(),
       includeComments: z.boolean().optional(),
       pollIntervalSec: z.number().int().min(60).max(3600).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('github_workflow_run'),
+      source: githubRepoTriggerSourceSchema,
+      branches: z.array(nonEmptyStringSchema.max(128)).min(1).max(16).default(['master', 'main']),
+      workflows: z.array(nonEmptyStringSchema.max(256)).max(32).optional(),
+      conclusions: z
+        .array(githubWorkflowRunConclusionSchema)
+        .min(1)
+        .max(5)
+        .default(['failure', 'timed_out']),
+      events: z
+        .array(githubWorkflowRunEventSchema)
+        .min(1)
+        .max(5)
+        .default(['push', 'workflow_dispatch', 'schedule']),
+      pollIntervalSec: z.number().int().min(60).max(3600).default(180),
+      includeFailedJobLogs: z.boolean().default(true),
+      maxFailedJobs: z.number().int().min(1).max(5).default(3),
+      autoRerunTransient: githubWorkflowRunAutoRerunSchema.optional(),
     })
     .strict(),
 ])
@@ -383,7 +436,7 @@ export const scenarioFlowRunRecordSchema = z
     runId: nonEmptyStringSchema.max(64),
     flowId: nonEmptyStringSchema.max(64),
     botId: botIdSchema,
-    triggerSource: z.enum(['schedule', 'event', 'metric', 'manual', 'github_issue']),
+    triggerSource: z.enum(['schedule', 'event', 'metric', 'manual', 'github_issue', 'github_workflow_run']),
     status: z.enum(['running', 'completed', 'silent', 'skipped', 'notified', 'failed', 'timed_out']),
     startedAt: timestampSchema,
     finishedAt: timestampSchema.optional(),

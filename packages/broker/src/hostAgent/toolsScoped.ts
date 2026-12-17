@@ -21,6 +21,7 @@ import {
   asTaskNotifyPolicy,
   type HostToolsBackend,
 } from './toolsShared.js'
+import { buildWorkspaceControlTools } from './toolsWorkspace.js'
 import type { HostToolDefinition } from './types.js'
 
 const DELIVERY_OVERRIDE_SCHEMA = {
@@ -331,7 +332,7 @@ export function buildScopedControlTools(
               properties: {
                 deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
                 chatId: { type: 'string', description: '待晋升的 explore / plan 任务 ID' },
-                targetMode: { type: 'string', enum: ['worktree', 'copy'], description: '目标隔离模式（缺省按项目 VCS 自动推导）' },
+                targetMode: { type: 'string', enum: ['worktree', 'copy', 'inplace-write'], description: '目标工作区模式（缺省按项目 VCS 与副本阈值自动推导）' },
                 baseRef: { type: 'string', description: '基准分支/Ref（留空取项目默认分支）' },
                 branch: { type: 'string', description: '新分支名（留空自动生成 task/<id>）' },
                 fetchRemote: { type: 'boolean', description: 'Git 远端仓是否先 fetch 最新提交（默认 true）' },
@@ -350,7 +351,12 @@ export function buildScopedControlTools(
               if (denied !== null) return denied
               const chatId = asString(input.chatId)
               if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
-              const targetMode = input.targetMode === 'worktree' || input.targetMode === 'copy' ? input.targetMode : undefined
+              const targetMode =
+                input.targetMode === 'worktree' ||
+                input.targetMode === 'copy' ||
+                input.targetMode === 'inplace-write'
+                  ? input.targetMode
+                  : undefined
               const carryUncommitted =
                 input.carryUncommitted === 'patch' || input.carryUncommitted === 'drop' || input.carryUncommitted === 'none'
                   ? input.carryUncommitted
@@ -469,47 +475,7 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
-    ...(backend.mergeTaskLocal !== undefined
-      ? ([
-          {
-            name: 'merge_task_local',
-            description: '将纯本地 Git Task 分支本地合并回基准分支（默认 ff-only）。',
-            inputSchema: {
-              type: 'object',
-              required: ['chatId'],
-              properties: {
-                chatId: { type: 'string' },
-                strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
-                autoArchive: { type: 'boolean' },
-              },
-              additionalProperties: false,
-            },
-            resultKind: 'safe_mutation',
-            allowInEventTurn: true,
-            execute: async (input, ctx) => {
-              const chatId = asString(input.chatId)
-              if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
-              const strategy =
-                input.strategy === 'ff-only' ||
-                input.strategy === 'merge' ||
-                input.strategy === 'squash'
-                  ? input.strategy
-                  : undefined
-              const res = await backend.mergeTaskLocal!({
-                chatId,
-                scope,
-                origin: ctx.origin,
-                ...(strategy !== undefined ? { strategy } : {}),
-                ...(input.autoArchive === true ? { autoArchive: true } : {}),
-              })
-              return {
-                text: JSON.stringify(res, null, 2),
-                ...(res.merged === false && res.reason === 'policy_denied' ? { isError: true } : {}),
-              }
-            },
-          },
-        ] satisfies HostToolDefinition[])
-      : []),
+    ...buildWorkspaceControlTools(scope, backend),
     {
       name: 'answer_task_decision',
       description: '代提交用户对阻塞任务的回答或审批（once/session/reject）。',

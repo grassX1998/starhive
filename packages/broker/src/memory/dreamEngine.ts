@@ -68,6 +68,7 @@ export interface DreamRunResult {
   purgedInbox: number
   filteredTaintedCount: number
   reason: string
+  nextEligibleAt?: string
   error?: string
 }
 
@@ -204,6 +205,7 @@ export class MemoryDreamEngine {
         purgedInbox: 0,
         filteredTaintedCount: 0,
         reason: gate.reason,
+        ...(gate.nextEligibleAt !== undefined ? { nextEligibleAt: gate.nextEligibleAt } : {}),
       }
     }
 

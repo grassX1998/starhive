@@ -53,6 +53,7 @@ export interface CreateMissionInput {
   projectPath?: string
   stages: readonly MissionStageInput[]
   deliveryOverride?: TaskDeliveryOverride
+  autoApplyCopy?: boolean
   maxStageFailures?: number
   budget?: MissionBudgetInput
   ownerBotId?: string
@@ -205,6 +206,7 @@ export class MissionService {
         ...(input.deliveryOverride !== undefined
           ? { deliveryOverride: input.deliveryOverride }
           : {}),
+        ...(input.autoApplyCopy !== undefined ? { autoApplyCopy: input.autoApplyCopy } : {}),
         ...(input.maxStageFailures !== undefined
           ? { maxStageFailures: input.maxStageFailures }
           : {}),
@@ -534,6 +536,7 @@ export async function dispatchMissionRpc(
       ...(req.title !== undefined ? { title: req.title } : {}),
       ...(req.projectPath !== undefined ? { projectPath: req.projectPath } : {}),
       ...(req.deliveryOverride !== undefined ? { deliveryOverride: req.deliveryOverride } : {}),
+      ...(req.autoApplyCopy !== undefined ? { autoApplyCopy: req.autoApplyCopy } : {}),
       ...(req.maxStageFailures !== undefined ? { maxStageFailures: req.maxStageFailures } : {}),
       ...(req.budget !== undefined ? { budget: req.budget } : {}),
       ...(req.ownerPlanChatId !== undefined ? { ownerPlanChatId: req.ownerPlanChatId } : {}),

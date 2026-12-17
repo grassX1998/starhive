@@ -7,6 +7,7 @@ import {
 
 import { extractDeliveryAlertFromDetail, extractStageArtifactsFromDetail } from './contextBuilder.js'
 import { resetStageToPending } from './ledgerTransitions.js'
+import { isDetailCopyApplied, isDetailCopyWorkspace } from './nonGitHandoff.js'
 import type { MissionTaskSignal } from './types.js'
 
 /** 将 `task.remoteStatus` 确定性映射为有序 MissionTaskSignal 列表（merged 优先于降级/暂停）。 */
@@ -119,11 +120,14 @@ export function decideStageAfterReconcile(args: {
     return { stage: merged, unbindChatId: stage.chatId }
   }
 
-  // 2) advanceOn=completed 且原任务已空闲完成、无暂停/失败阻断 -> 直接收口 completed
+  // 2) advanceOn=completed 且原任务已空闲完成、无暂停/失败阻断（copy 模式须已完成回写）-> 直接收口 completed
+  const isCopyStage = isDetailCopyWorkspace(detail, stage)
+  const copySatisfied = !isCopyStage || isDetailCopyApplied(detail)
   if (
     stage.advanceOn === 'completed' &&
     detail !== null &&
     detail.turnState === 'idle' &&
+    copySatisfied &&
     stage.status !== 'failed' &&
     !alert.paused &&
     !alert.downgradedToDraft
@@ -255,6 +259,9 @@ export function extractReconcileSignal(
   }
   if (extracted.artifacts?.prState === 'closed') {
     return { chatId: stage.chatId, event: 'pr_closed' }
+  }
+  if (isDetailCopyWorkspace(detail, stage) && isDetailCopyApplied(detail)) {
+    return { chatId: stage.chatId, event: 'copy_applied' }
   }
   if (stage.advanceOn === 'completed' && detail.turnState === 'idle') {
     return { chatId: stage.chatId, event: 'completed' }

@@ -28,7 +28,6 @@ import { resolveReleaseAuth, type ResolvedReleaseAuth } from './scmTokenFallback
 import {
   DEFAULT_GITHUB_RELEASES_TIMEOUT_MS,
   collectReleaseAssetKeys,
-  defaultReleaseSource,
   fetchGitHubReleasesRaw,
   findBrokerDirectUpdateAsset,
   findLatestBrokerUpdate,
@@ -41,16 +40,25 @@ import {
   type StoredReleaseSource,
 } from './githubApi.js'
 import {
-  hasProxyCredentials,
-  redactProxyUrl,
-  resolveNextReleaseProxyUrl,
-} from './httpClientTypes.js'
+  WORKSPACE_AUTO_UPDATE_KEY,
+  WORKSPACE_RELEASE_FALLBACK_PROXIES_SECRET,
+  WORKSPACE_RELEASE_PROXY_SECRET,
+  WORKSPACE_RELEASE_SOURCE_KEY,
+  WORKSPACE_RELEASE_TOKEN_SECRET,
+  applyReleaseSourcePatch,
+  persistReleaseSourceToWorkspace,
+  resolveEffectiveReleaseSource,
+  toPublicReleaseSource,
+} from './releaseSourceStore.js'
 import { DirectUpdateTracker } from './updateTracker.js'
 
-export const WORKSPACE_RELEASE_SOURCE_KEY = 'release.source'
-export const WORKSPACE_RELEASE_TOKEN_SECRET = 'release.github_token'
-export const WORKSPACE_RELEASE_PROXY_SECRET = 'release.proxy_url'
-export const WORKSPACE_AUTO_UPDATE_KEY = 'release.auto_update'
+export {
+  WORKSPACE_AUTO_UPDATE_KEY,
+  WORKSPACE_RELEASE_FALLBACK_PROXIES_SECRET,
+  WORKSPACE_RELEASE_PROXY_SECRET,
+  WORKSPACE_RELEASE_SOURCE_KEY,
+  WORKSPACE_RELEASE_TOKEN_SECRET,
+}
 
 const SOURCE_FILE = 'release-source.json'
 const CACHE_FILE = 'github-releases.json'
@@ -199,6 +207,11 @@ export class BrokerDirectReleaseService {
     return apiBaseUrl !== '' ? apiBaseUrl : undefined
   }
 
+  getDirectFallbackProxyUrls(): readonly string[] | undefined {
+    const urls = this.getEffectiveSource().fallbackProxyUrls
+    return urls !== undefined && urls.length > 0 ? [...urls] : undefined
+  }
+
   private clearPollTimer(): void {
     if (this.pollTimer !== null) {
       clearTimeout(this.pollTimer)
@@ -271,30 +284,11 @@ export class BrokerDirectReleaseService {
   }
 
   private getEffectiveSource(): StoredReleaseSource {
-    const fromNs2 = this.workspace?.getConfig<Partial<StoredReleaseSource>>(WORKSPACE_RELEASE_SOURCE_KEY)
-    const tokenFromNs2 = this.workspace?.store.readSecret(WORKSPACE_RELEASE_TOKEN_SECRET)
-    const proxyFromNs2 = this.workspace?.store.readSecret(WORKSPACE_RELEASE_PROXY_SECRET)
-    const merged: StoredReleaseSource =
-      fromNs2 !== undefined
-        ? { ...defaultReleaseSource(), ...fromNs2 }
-        : { ...defaultReleaseSource(), ...this.localSource }
-    if (proxyFromNs2 !== undefined && proxyFromNs2.trim() !== '') merged.proxyUrl = proxyFromNs2.trim()
-    if (tokenFromNs2 !== undefined && tokenFromNs2 !== '') merged.token = tokenFromNs2
-    else if (fromNs2 !== undefined) delete merged.token
-    return merged
+    return resolveEffectiveReleaseSource(this.workspace, this.localSource)
   }
 
   private toPublicSource(src: StoredReleaseSource): ReleaseSourceConfig {
-    const publicProxy = redactProxyUrl(src.proxyUrl)
-    return {
-      enabled: src.enabled,
-      repo: src.repo,
-      apiBaseUrl: src.apiBaseUrl,
-      pollIntervalMs: src.pollIntervalMs,
-      includePrerelease: src.includePrerelease,
-      ...(publicProxy !== undefined ? { proxyUrl: publicProxy } : {}),
-      hasToken: src.token !== undefined && src.token.trim() !== '',
-    }
+    return toPublicReleaseSource(src)
   }
 
   private assertCanWrite(): void {
@@ -373,22 +367,7 @@ export class BrokerDirectReleaseService {
   async updateSource(patch: ReleaseSourceUpdateRequest): Promise<ReleaseSourceConfig> {
     this.assertCanWrite()
     const cur = this.getEffectiveSource()
-    const resolvedProxy = resolveNextReleaseProxyUrl(patch.proxyUrl, cur.proxyUrl)
-    const next: StoredReleaseSource = {
-      enabled: patch.enabled ?? cur.enabled,
-      repo: patch.repo ?? cur.repo,
-      apiBaseUrl: patch.apiBaseUrl ?? cur.apiBaseUrl,
-      pollIntervalMs: patch.pollIntervalMs ?? cur.pollIntervalMs,
-      includePrerelease: patch.includePrerelease ?? cur.includePrerelease,
-      ...(resolvedProxy.nextProxyUrl !== undefined ? { proxyUrl: resolvedProxy.nextProxyUrl } : {}),
-      ...(patch.token === ''
-        ? {}
-        : patch.token !== undefined
-          ? { token: patch.token }
-          : cur.token !== undefined
-            ? { token: cur.token }
-            : {}),
-    }
+    const { next, proxyChanged, fallbackProxiesChanged } = applyReleaseSourcePatch(cur, patch)
     const invalidateEtag = sourceCacheFingerprint(next) !== sourceCacheFingerprint(cur)
     const enabledTurnedOn = !cur.enabled && next.enabled
     this.localSource = next
@@ -400,25 +379,10 @@ export class BrokerDirectReleaseService {
     }
 
     if (this.workspace !== null && this.workspace.isTrusted) {
-      const { token: _secret, proxyUrl: _rawProxy, ...publicBase } = next
-      const publicProxy = redactProxyUrl(next.proxyUrl)
-      await this.workspace.putConfig(WORKSPACE_RELEASE_SOURCE_KEY, {
-        ...publicBase,
-        ...(publicProxy !== undefined ? { proxyUrl: publicProxy } : {}),
+      await persistReleaseSourceToWorkspace(this.workspace, next, patch, {
+        proxyChanged,
+        fallbackProxiesChanged,
       })
-      if (resolvedProxy.changed || hasProxyCredentials(next.proxyUrl)) {
-        const { delta } = hasProxyCredentials(next.proxyUrl)
-          ? this.workspace.store.putSecret(WORKSPACE_RELEASE_PROXY_SECRET, next.proxyUrl!)
-          : this.workspace.store.deleteConfig(`secret:${WORKSPACE_RELEASE_PROXY_SECRET}`)
-        await this.workspace.syncEngine.broadcastLocalDelta(delta)
-      }
-      if (patch.token !== undefined) {
-        const { delta } =
-          patch.token === ''
-            ? this.workspace.store.deleteConfig(`secret:${WORKSPACE_RELEASE_TOKEN_SECRET}`)
-            : this.workspace.store.putSecret(WORKSPACE_RELEASE_TOKEN_SECRET, patch.token)
-        await this.workspace.syncEngine.broadcastLocalDelta(delta)
-      }
     }
 
     this.lastSourceFingerprint = sourceCacheFingerprint(next)
@@ -567,6 +531,18 @@ export class BrokerDirectReleaseService {
 
   isVersionSkipped(target: string, candidateVersion: string): boolean {
     return this.guard.isVersionSkipped(target, candidateVersion)
+  }
+
+  isRetryCoolingDown(target: string, candidateVersion: string): boolean {
+    return this.guard.isRetryCoolingDown(target, candidateVersion)
+  }
+
+  getNextRetryAtMs(target?: string): number | undefined {
+    return this.guard.getNextRetryAtMs(target)
+  }
+
+  recordTransientFailure(target: string, version: string, reason: string): void {
+    this.guard.recordTransientFailure(target, version, reason)
   }
 
   markVersionSkipped(target: string, version: string, reason: string): void {

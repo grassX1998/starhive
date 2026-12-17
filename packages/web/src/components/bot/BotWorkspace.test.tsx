@@ -335,13 +335,15 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(screen.getByTestId('bot-display-overview-badge')).toHaveTextContent('1')
     expect(screen.getByTestId('bot-right-overview')).toHaveTextContent('Proxy Ops')
 
-    // Hero 单一职责去重：无重复的「编辑领地 / 压缩上下文 / + 让 Bot 自举新页」
+    // Hero 单一职责去重：无底部独立治理条与通栏 KPI，治理条已上移合并进顶部 Hero，KPI 归位左列「活跃任务」卡片内
     expect(screen.queryByTestId('overview-edit-bot-btn')).toBeNull()
     expect(screen.queryByTestId('overview-compress-btn')).toBeNull()
     expect(screen.queryByTestId('overview-new-page-btn')).toBeNull()
-    expect(screen.getByTestId('bot-overview-kpi-strip')).toHaveTextContent('待确认')
+    expect(screen.queryByTestId('bot-overview-kpi-strip')).toBeNull()
+    expect(screen.queryByTestId('bot-governance-bar')).toBeNull()
+    expect(screen.getByTestId('host-task-filter-bar')).toHaveTextContent('待确认')
 
-    // 左主列子任务展示 PR / CI，底部治理条默认折叠，点击展开后展示宿主/领地与同领地提示
+    // 左主列子任务展示 PR / CI，顶部治理抽屉默认折叠，点击展开后展示宿主/领地与同领地提示
     const taskCard = screen.getByTestId('host-control-task-t-cert')
     expect(taskCard).toHaveTextContent('检查 jp-gw TLS 证书')
     expect(taskCard).toHaveTextContent('#42')
@@ -350,6 +352,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     expect(screen.getByTestId('bot-governance-toggle')).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(screen.getByTestId('bot-governance-toggle'))
     expect(screen.getByTestId('bot-governance-toggle')).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('bot-governance-drawer')).toBeInTheDocument()
     expect(screen.getByTestId('bot-overlap-hint')).toHaveTextContent('NAS 管家')
     expect(screen.getByTestId('bot-compress-context-btn')).toBeInTheDocument()
 
@@ -837,13 +840,16 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         />,
       )
 
-    // 1. 点击右侧子任务卡片 -> 弹出居中子 Task 弹窗，不整页跳转
+    // 1. 点击右侧子任务卡片 -> 弹出限定在右侧主视窗的居中子 Task 弹窗，不整页跳转也不锁 body 滚动
     const taskCard = await screen.findByTestId('host-control-task-t-cert')
     fireEvent.click(taskCard)
+    const overlayHost = screen.getByTestId('bot-preview-overlay-host')
     const taskModal = await screen.findByTestId('bot-subtask-modal')
+    expect(overlayHost).toContainElement(taskModal)
     expect(taskModal).toHaveAttribute('role', 'dialog')
     expect(taskModal).toHaveAttribute('aria-modal', 'true')
-    expect(document.body.style.overflow).toBe('hidden')
+    expect(taskModal).toHaveAttribute('data-scoped', 'true')
+    expect(document.body.style.overflow).toBe('')
     expect(onOpenProjectChat).not.toHaveBeenCalled()
     expect(onOpenProject).not.toHaveBeenCalled()
 
@@ -863,22 +869,33 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     fireEvent.click(within(taskModal).getByTestId('bot-subtask-stop-btn'))
     await waitFor(() => expect(interruptChat).toHaveBeenCalledWith('root-node', 't-cert'))
 
-    // 3. 在子 Task 弹窗消息中点击文档链接 -> 叠开文档预览居中弹窗；按一次 Esc 仅关闭顶层文档弹窗
+    // 3. 在子 Task 弹窗消息中点击文档链接 -> 叠开文档预览居中弹窗；IME isComposing 不误关；按一次 Esc 仅关闭顶层文档弹窗且不抢走左栏焦点
     const docLink = await waitFor(() => within(taskModal).getByRole('link', { name: '证书说明' }))
     fireEvent.click(docLink)
     const docModal = await screen.findByTestId('host-agent-file-preview-modal')
+    expect(overlayHost).toContainElement(docModal)
+    expect(docModal).toHaveAttribute('data-scoped', 'true')
     await waitFor(() =>
       expect(within(docModal).getByRole('heading', { name: '证书续签指南' })).toBeTruthy(),
     )
 
+    // 聚焦左侧 ChatUI 输入框并输入，确认 IME 组合键 Esc 不误关，普通 Esc 关闭顶层弹窗且不抢左栏焦点
+    const chatInput = screen.getByRole('textbox', { name: '向 Host Agent 发送消息' })
+    chatInput.focus()
+    expect(document.activeElement).toBe(chatInput)
+    fireEvent.keyDown(window, { key: 'Escape', isComposing: true })
+    expect(screen.getByTestId('host-agent-file-preview-modal')).toBeTruthy()
+
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('host-agent-file-preview-modal')).toBeNull()
     expect(screen.getByTestId('bot-subtask-modal')).toBeTruthy()
-    expect(document.body.style.overflow).toBe('hidden')
+    expect(document.activeElement).toBe(chatInput)
+    expect(document.body.style.overflow).toBe('')
 
-    // 4. 再按一次 Esc 关闭底层子 Task 弹窗，body 滚动锁释放
+    // 4. 再按一次 Esc 关闭底层子 Task 弹窗
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(screen.queryByTestId('bot-subtask-modal')).toBeNull()
+    expect(document.activeElement).toBe(chatInput)
     expect(document.body.style.overflow).toBe('')
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })

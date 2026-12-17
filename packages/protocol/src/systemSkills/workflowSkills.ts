@@ -113,7 +113,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
     '在 Starhive 并行 Task（独立 Worktree 分支）接近收尾时使用；规范收尾确认提问、提交与创建 PR/MR、开启自动合并，以及 CI 失败与代码冲突的自动闭环修复。',
   body: `# starhive-task-delivery — Task 交付与 CI/冲突闭环规范
 
-本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_MODE=pr\`（或未设置 \`STARHIVE_TASK_DELIVERY_MODE\` 时的独立 Worktree Task）时生效**。普通主目录 Session、非 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=none\`）以及纯本地无远端 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=local-merge\`）绝不执行 push 或创建 PR；纯本地 Git 仅需完成本地提交与验证，由用户或控制面通过本地合并交付。
+本规范**仅在环境变量 \`STARHIVE_TASK_MODE=1\` 且 \`STARHIVE_TASK_DELIVERY_MODE=pr\`（或未设置 \`STARHIVE_TASK_DELIVERY_MODE\` 时的独立 Worktree Task）时生效**。普通主目录 Session、非 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=none\` / \`apply-copy\` / \`inplace-direct\`）以及纯本地无远端 Git Task（\`STARHIVE_TASK_DELIVERY_MODE=local-merge\`）绝不执行 \`git push\` 或创建 PR；非 Git 任务完成后直接汇报改动与验证摘要（\`copy\` 模式由用户或受控 \`autoApplyCopy\` 回写主目录），纯本地 Git 仅需完成本地提交与验证。
 
 ## 1. 按有效交付模式决定收尾动作（精准触发，避免打扰）
 
@@ -136,7 +136,7 @@ export const STARHIVE_TASK_DELIVERY_SKILL: SystemSkillDefinition = {
 ## 2. 安全交付步骤（禁止索要令牌，禁止轮询等待 CI）
 
 \`autopilot\` 模式下直接执行，\`prompt\` 模式下待用户确认后按顺序执行：
-1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <claude|codex|opencode|agy>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
+1. 本地检查 \`git status\` / \`git diff\`，使用清晰的提交信息执行 \`git add\` 与 \`git commit\`；若本次净变更较大（\`> 200\` 行），可在提交或创建 PR 前按需建议并运行 \`starhive-task review\`（支持 \`--engine <claude|codex|opencode|agy|dsh>\`、\`--focus "<关注点>"\`、\`--latest\`）执行跨引擎异构对抗评审，默认不强制且不阻塞 \`--auto-merge\`；
 2. 使用 Starhive 受限桥接命令推送当前分支（自动复用 Broker 托管的凭据与代理，切勿索要 PAT，禁止强推保护分支）：
    - \`starhive-task push\`
 3. 创建 PR 并写入托管策略（\`autopilot\` 模式下 Broker 自动继承托管策略，仅外部触发来源命中高危路径时确定性降级为 Draft；多行 Markdown 描述推荐使用 \`--body-file <path>\` 或 \`--body-file -\` 从 stdin 读取，避免 shell 转义问题）：

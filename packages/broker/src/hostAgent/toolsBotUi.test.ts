@@ -47,7 +47,7 @@ function makeCtx(overrides: Partial<HostToolExecutionContext> = {}): HostToolExe
 }
 
 function makeFakeTaskBridge() {
-  const createTask = vi.fn(async (input: { projectPath: string; title: string; prompt: string; workspaceMode?: string }) => ({
+  const createTask = vi.fn(async (input: { projectPath: string; title: string; prompt: string; workspaceMode?: string; recyclePolicy?: string }) => ({
     chatId: 'chat-ui-1',
     projectPath: input.projectPath,
     workspaceMode: input.workspaceMode ?? 'inplace',
@@ -241,6 +241,7 @@ describe('toolsBotUi — 9 tools full lifecycle (including bot:host:<deviceId>)'
     expect(fakeTask.createTask).toHaveBeenCalledTimes(1)
     const expectedWsDir = join(root, 'bot-workspaces', safeBotDirName(botId))
     expect(fakeTask.createTask.mock.calls[0]?.[0]?.projectPath).toBe(expectedWsDir)
+    expect(fakeTask.createTask.mock.calls[0]?.[0]?.recyclePolicy).toBe('on_idle_grace')
     expect(isBotUiWorkspaceDir(root, expectedWsDir)).toBe(true)
     expect(botUi.workspaceDir).toBe(expectedWsDir)
 

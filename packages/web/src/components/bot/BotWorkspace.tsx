@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ApiClient } from '../../api/client'
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
-import { Splitter } from '../../layout'
+import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
 import { batchArchiveMerged, type BatchArchiveProgress } from '../hostAgent/batchArchiveMerged'
 import { useHostAgentFilePreview } from '../hostAgent/HostAgentFilePreviewModal'
@@ -87,6 +87,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const [flowRuns, setFlowRuns] = useState<ScenarioFlowRunRecord[]>([])
   const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => readOnboardingDismissed())
   const [inspectedTaskRef, setInspectedTaskRef] = useState<BotInspectedTaskRef | null>(null)
+  const [previewOverlayHost, setPreviewOverlayHost] = useState<HTMLDivElement | null>(null)
 
   const preview = useHostAgentFilePreview({
     resetKey: bot.id,
@@ -187,7 +188,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         session.board?.activeTasks.find(t => t.chatId === chatId)
       const resolvedDeviceId = targetDeviceId ?? digest?.deviceId ?? bot.hostDeviceId
       const resolvedPath = projectPath.trim() !== '' ? projectPath : (digest?.projectPath ?? '')
-      if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
+      if (resolvedPath !== '' && isHiddenSystemWorkspacePath(resolvedPath)) {
         handleInspectTask(chatId, resolvedPath, resolvedDeviceId)
         return
       }
@@ -216,6 +217,15 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {
       const effectiveDeviceId = targetDeviceId ?? bot.hostDeviceId
+      if (isHiddenSystemWorkspacePath(projectPath)) {
+        if (connection === null) { onToast('当前未连接到节点，无法归档任务'); return }
+        void session.runAction(async () => {
+          const res = await connection.archiveTask(effectiveDeviceId, chatId, false)
+          if (res.archived === false) onToast(res.blocked?.reason ?? '归档被门禁拦截')
+          else onToast('已安全归档任务（保留工作区目录）')
+        })
+        return
+      }
       const key = findProjectKey(projectPath, effectiveDeviceId)
       const chat = props.chatsByDevice?.[effectiveDeviceId]?.find(c => c.chatId === chatId)
       if (key !== undefined && chat !== undefined && props.onArchiveProjectChat !== undefined) {
@@ -224,7 +234,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onToast('未找到可归档的任务上下文，请进入项目工作区操作')
       }
     },
-    [bot.hostDeviceId, findProjectKey, onToast, props],
+    [bot.hostDeviceId, connection, findProjectKey, onToast, props, session],
   )
 
   const handleArchiveMergedTasks = useCallback(
@@ -438,12 +448,13 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
   const hostLabel = hostDevice?.hostname ?? bot.hostDeviceId
 
   return (
-    <section
-      className={`proj-ws${narrow ? ' narrow' : ''}`}
-      data-testid="bot-workspace"
-      data-bot-id={bot.id}
-      style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
-    >
+    <PreviewOverlayScopeProvider container={previewOverlayHost}>
+      <section
+        className={`proj-ws${narrow ? ' narrow' : ''}`}
+        data-testid="bot-workspace"
+        data-bot-id={bot.id}
+        style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+      >
       <BotWorkspaceHeader
         bot={bot}
         hostLabel={hostLabel}
@@ -598,7 +609,9 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
               onRunFlowNow={handleRunFlowNow}
               onboardingDismissed={onboardingDismissed}
               onReopenOnboarding={() => handleOnboardingDismissChange(false)}
+              onReloadBoard={session.reloadAll}
               busyAction={session.busyAction}
+              previewOverlayHostRef={setPreviewOverlayHost}
             />
           </div>
         ) : null}
@@ -629,6 +642,7 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
         onCloseTask={() => setInspectedTaskRef(null)}
         onToast={onToast}
       />
-    </section>
+      </section>
+    </PreviewOverlayScopeProvider>
   )
 }

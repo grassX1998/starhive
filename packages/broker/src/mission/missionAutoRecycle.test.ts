@@ -347,6 +347,7 @@ describe('MissionAutoRecycler & event archive gate', () => {
     expect(dispatch).toHaveBeenCalledWith('task.archive', {
       chatId: 'missiondone1',
       force: false,
+      origin: 'event',
       clientProto: 3,
     })
   })

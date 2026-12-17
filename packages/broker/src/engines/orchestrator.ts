@@ -47,6 +47,7 @@ function missingEngines(): EngineStatusMap {
     codex: { status: 'missing' },
     opencode: { status: 'missing' },
     agy: { status: 'missing' },
+    dsh: { status: 'missing' },
   }
 }
 
@@ -121,7 +122,7 @@ export class ZeroHubEngineOrchestrator {
     if (config === undefined) return true
     const effective = resolveAgentConfig(config, deviceId)
     if (isManagedEngine(engine)) {
-      return effective.engines[engine].enabled
+      return effective.engines[engine]?.enabled ?? true
     }
     return isSystemEngineEnabled(effective, engine)
   }

@@ -2,12 +2,14 @@ import {
   DEFAULT_ENGINE, DEFAULT_FLOW_ATTENTION_GATE, ENGINE_NAMES, FLOW_EVENT_TRIGGERS, GITHUB_ISSUE_EVENTS,
   type EngineName, type FlowApprovalMode, type FlowEventTrigger, type FlowMinAuthorTier,
   type FlowPublicWriteMode, type FlowStep, type FlowTrigger, type GitHubIssueEvent,
+  type GitHubWorkflowRunConclusion, type GitHubWorkflowRunEvent,
   type ScenarioFlow, type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 import { useState, type CSSProperties, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
 import { Button } from '../../ui'
+import { FlowWorkflowRunTriggerFields, type RepoSourceMode } from './FlowWorkflowRunTriggerFields'
 
 export interface FlowEditorFormProps {
   hostDeviceId: string
@@ -18,9 +20,9 @@ export interface FlowEditorFormProps {
   onCancel: () => void
 }
 
-type EditorTriggerKind = 'schedule' | 'github_issue' | 'event'
+type EditorTriggerKind = 'schedule' | 'github_issue' | 'github_workflow_run' | 'event'
 type EditorStepKind = 'dispatch_task' | 'remote_check'
-type IssueSourceMode = 'project' | 'explicit'
+type IssueSourceMode = RepoSourceMode
 
 const INPUT_STYLE: CSSProperties = {
   width: '100%', boxSizing: 'border-box', fontSize: 12, padding: '6px 8px', borderRadius: 6,
@@ -29,6 +31,15 @@ const INPUT_STYLE: CSSProperties = {
 const LABEL_STYLE: CSSProperties = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, minWidth: 0 }
 const DEFAULT_SCOUT_PROMPT = '只读巡检目标项目近期变更、测试状态与潜在缺陷，仅在发现明确问题时输出 json-findings。'
 const DEFAULT_ISSUE_PROMPT = '只读分诊 GitHub Issue：核验复现线索、定位受影响代码并输出结构化 json-findings；如需回复评论或贴标，仅生成 Staging Draft 供人工确认。'
+const DEFAULT_WORKFLOW_RUN_PROMPT =
+  '只读诊断主分支 CI/CD 失败：分析 Workflow「{{trigger.workflowName}}」(Run #{{trigger.runId}}) 的失败任务（{{trigger.failedJobs}}），定位根因并输出结构化 json-findings 与修复建议，不要直接修改代码。\n\n{{trigger.fencedText}}'
+const DEFAULT_WORKFLOW_RUN_CONCLUSIONS: GitHubWorkflowRunConclusion[] = ['failure', 'timed_out']
+const DEFAULT_WORKFLOW_RUN_EVENTS: GitHubWorkflowRunEvent[] = [
+  'push',
+  'workflow_dispatch',
+  'schedule',
+  'release',
+]
 
 function extractInitialStep(flow?: ScenarioFlow) {
   const first = flow?.steps[0]
@@ -49,11 +60,18 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
   const initStep = extractInitialStep(initialFlow)
   const initTrigger = initialFlow?.trigger
   const initIssueSrc = initTrigger?.kind === 'github_issue' ? initTrigger.source : undefined
+  const initWfSrc = initTrigger?.kind === 'github_workflow_run' ? initTrigger.source : undefined
 
   const [name, setName] = useState(initialFlow?.name ?? '')
   const [description, setDescription] = useState(initialFlow?.description ?? '')
   const [triggerKind, setTriggerKind] = useState<EditorTriggerKind>(
-    initTrigger?.kind === 'github_issue' ? 'github_issue' : initTrigger?.kind === 'event' ? 'event' : 'schedule',
+    initTrigger?.kind === 'github_issue'
+      ? 'github_issue'
+      : initTrigger?.kind === 'github_workflow_run'
+        ? 'github_workflow_run'
+        : initTrigger?.kind === 'event'
+          ? 'event'
+          : 'schedule',
   )
   const [cronExpr, setCronExpr] = useState(initTrigger?.kind === 'schedule' ? initTrigger.expr : '0 3 * * *')
   const [eventOn, setEventOn] = useState<FlowEventTrigger>(initTrigger?.kind === 'event' ? initTrigger.on : 'ci_failed')
@@ -83,6 +101,38 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
   const [pollIntervalSec, setPollIntervalSec] = useState(
     initTrigger?.kind === 'github_issue' ? String(initTrigger.pollIntervalSec ?? 120) : '120',
   )
+  const [wfSourceMode, setWfSourceMode] = useState<RepoSourceMode>(
+    initWfSrc !== undefined && 'owner' in initWfSrc
+      ? 'explicit'
+      : managedProjects.length > 0 || (initWfSrc !== undefined && 'projectPath' in initWfSrc) ? 'project' : 'explicit',
+  )
+  const [wfProjectPath, setWfProjectPath] = useState(
+    initWfSrc !== undefined && 'projectPath' in initWfSrc ? initWfSrc.projectPath : (managedProjects[0] ?? ''),
+  )
+  const [wfAccountId, setWfAccountId] = useState(initWfSrc !== undefined && 'accountId' in initWfSrc ? initWfSrc.accountId : '')
+  const [wfOwner, setWfOwner] = useState(initWfSrc !== undefined && 'owner' in initWfSrc ? initWfSrc.owner : '')
+  const [wfRepo, setWfRepo] = useState(initWfSrc !== undefined && 'repo' in initWfSrc ? initWfSrc.repo : '')
+  const [wfBranches, setWfBranches] = useState(
+    initTrigger?.kind === 'github_workflow_run' ? initTrigger.branches.join(', ') : 'master, main',
+  )
+  const [wfWorkflows, setWfWorkflows] = useState(
+    initTrigger?.kind === 'github_workflow_run' ? (initTrigger.workflows ?? []).join(', ') : '',
+  )
+  const [wfConclusions, setWfConclusions] = useState<GitHubWorkflowRunConclusion[]>(
+    initTrigger?.kind === 'github_workflow_run' ? [...initTrigger.conclusions] : [...DEFAULT_WORKFLOW_RUN_CONCLUSIONS],
+  )
+  const [wfEvents, setWfEvents] = useState<GitHubWorkflowRunEvent[]>(
+    initTrigger?.kind === 'github_workflow_run' ? [...initTrigger.events] : [...DEFAULT_WORKFLOW_RUN_EVENTS],
+  )
+  const [wfPollIntervalSec, setWfPollIntervalSec] = useState(
+    initTrigger?.kind === 'github_workflow_run' ? String(initTrigger.pollIntervalSec) : '180',
+  )
+  const [wfAutoRerunEnabled, setWfAutoRerunEnabled] = useState(
+    initTrigger?.kind === 'github_workflow_run' ? initTrigger.autoRerunTransient?.enabled === true : false,
+  )
+  const [wfMaxRetriesPerRun, setWfMaxRetriesPerRun] = useState(
+    initTrigger?.kind === 'github_workflow_run' ? String(initTrigger.autoRerunTransient?.maxRetriesPerRun ?? 1) : '1',
+  )
   const [stepKind, setStepKind] = useState<EditorStepKind>(initStep.stepKind)
   const [projectPath, setProjectPath] = useState(initStep.projectPath || (managedProjects[0] ?? ''))
   const [taskMode, setTaskMode] = useState<'readonly_scout' | 'worktree_task'>(initStep.taskMode)
@@ -96,7 +146,9 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
   )
   const [saving, setSaving] = useState(false)
 
-  const applyPreset = (preset: 'daily_scout' | 'github_issue' | 'shell_check'): void => {
+  const applyPreset = (
+    preset: 'daily_scout' | 'github_issue' | 'github_workflow_run' | 'shell_check',
+  ): void => {
     if (preset === 'daily_scout') {
       setName('每日代码巡检'); setTriggerKind('schedule'); setCronExpr('0 3 * * *')
       setStepKind('dispatch_task'); setTaskMode('readonly_scout'); setPromptTemplate(DEFAULT_SCOUT_PROMPT); setApprovalMode('manual')
@@ -109,12 +161,30 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       setMinAuthorTier('any_with_taint'); setApprovalMode('manual'); setPublicWriteMode('draft_for_approval')
       return
     }
+    if (preset === 'github_workflow_run') {
+      setName('主分支 CI/CD 监控'); setTriggerKind('github_workflow_run')
+      setWfBranches('master, main'); setWfWorkflows('CI, Release')
+      setWfConclusions([...DEFAULT_WORKFLOW_RUN_CONCLUSIONS])
+      setWfEvents([...DEFAULT_WORKFLOW_RUN_EVENTS])
+      setWfPollIntervalSec('180'); setWfAutoRerunEnabled(false); setWfMaxRetriesPerRun('1')
+      setStepKind('dispatch_task'); setTaskMode('readonly_scout')
+      setPromptTemplate(DEFAULT_WORKFLOW_RUN_PROMPT); setApprovalMode('manual')
+      return
+    }
     setName('节点健康巡检'); setTriggerKind('schedule'); setCronExpr('*/15 * * * *')
     setStepKind('remote_check'); setCommand('df -h'); setApprovalMode('report_only')
   }
 
   const toggleIssueEvent = (ev: GitHubIssueEvent): void => {
     setIssueEvents(prev => (prev.includes(ev) ? (prev.length > 1 ? prev.filter(i => i !== ev) : prev) : [...prev, ev]))
+  }
+
+  const toggleWfConclusion = (c: GitHubWorkflowRunConclusion): void => {
+    setWfConclusions(prev => (prev.includes(c) ? (prev.length > 1 ? prev.filter(i => i !== c) : prev) : [...prev, c]))
+  }
+
+  const toggleWfEvent = (ev: GitHubWorkflowRunEvent): void => {
+    setWfEvents(prev => (prev.includes(ev) ? (prev.length > 1 ? prev.filter(i => i !== ev) : prev) : [...prev, ev]))
   }
 
   const canSubmit = (() => {
@@ -124,6 +194,12 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       if (issueEvents.length === 0) return false
       if (issueSourceMode === 'project' && !issueProjectPath.trim()) return false
       if (issueSourceMode === 'explicit' && (!issueAccountId.trim() || !issueOwner.trim() || !issueRepo.trim())) return false
+    }
+    if (triggerKind === 'github_workflow_run') {
+      const parsedBranches = wfBranches.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+      if (parsedBranches.length === 0 || wfConclusions.length === 0 || wfEvents.length === 0) return false
+      if (wfSourceMode === 'project' && !wfProjectPath.trim()) return false
+      if (wfSourceMode === 'explicit' && (!wfAccountId.trim() || !wfOwner.trim() || !wfRepo.trim())) return false
     }
     return stepKind === 'remote_check' ? command.trim().length > 0 : promptTemplate.trim().length > 0
   })()
@@ -147,13 +223,47 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
         includeComments,
         pollIntervalSec: pollSec,
       }
+    } else if (triggerKind === 'github_workflow_run') {
+      const parsedBranches = wfBranches.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+      const parsedWorkflows = wfWorkflows.split(/[,，]/).map(s => s.trim()).filter(Boolean)
+      const pollSec = Math.max(60, Math.min(3600, Number.parseInt(wfPollIntervalSec, 10) || 180))
+      const maxRetries = Math.max(1, Math.min(2, Number.parseInt(wfMaxRetriesPerRun, 10) || 1))
+      const initWf = initialFlow?.trigger.kind === 'github_workflow_run' ? initialFlow.trigger : undefined
+      trigger = {
+        kind: 'github_workflow_run',
+        source: wfSourceMode === 'project'
+          ? { projectPath: wfProjectPath.trim(), deviceId: hostDeviceId }
+          : { accountId: wfAccountId.trim(), owner: wfOwner.trim(), repo: wfRepo.trim() },
+        branches: parsedBranches.length > 0 ? parsedBranches : ['master', 'main'],
+        ...(parsedWorkflows.length > 0 ? { workflows: parsedWorkflows } : {}),
+        conclusions: wfConclusions,
+        events: wfEvents,
+        pollIntervalSec: pollSec,
+        includeFailedJobLogs: initWf?.includeFailedJobLogs ?? true,
+        maxFailedJobs: initWf?.maxFailedJobs ?? 3,
+        ...(wfAutoRerunEnabled
+          ? {
+              autoRerunTransient: {
+                enabled: true,
+                maxRetriesPerRun: maxRetries,
+                cooldownSec: initWf?.autoRerunTransient?.cooldownSec ?? 300,
+              },
+            }
+          : {}),
+      }
     } else if (triggerKind === 'event') {
       trigger = { kind: 'event', on: eventOn }
     } else {
       trigger = { kind: 'schedule', expr: cronExpr.trim() || '0 3 * * *' }
     }
 
-    const effectiveProject = triggerKind === 'github_issue' && issueSourceMode === 'project' ? issueProjectPath.trim() : projectPath.trim()
+    const effectiveProject =
+      triggerKind === 'github_issue' && issueSourceMode === 'project'
+        ? issueProjectPath.trim()
+        : triggerKind === 'github_workflow_run' && wfSourceMode === 'project'
+          ? wfProjectPath.trim()
+          : projectPath.trim()
+    const isReadonlyTrigger = triggerKind === 'github_issue' || triggerKind === 'github_workflow_run'
     const steps: FlowStep[] = stepKind === 'remote_check'
       ? [
           { id: 'check-1', kind: 'remote_check', target: { deviceId: hostDeviceId }, command: command.trim() },
@@ -162,9 +272,9 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
       : [{
           id: 'step-1', kind: 'dispatch_task',
           target: { deviceId: hostDeviceId, ...(effectiveProject ? { projectPath: effectiveProject } : {}) },
-          mode: triggerKind === 'github_issue' ? 'readonly_scout' : taskMode,
+          mode: isReadonlyTrigger ? 'readonly_scout' : taskMode,
           engine, promptTemplate: promptTemplate.trim(), awaitCompletion: true,
-          autoRecycleWorktree: triggerKind === 'github_issue' || taskMode === 'readonly_scout',
+          autoRecycleWorktree: isReadonlyTrigger || taskMode === 'readonly_scout',
         }]
 
     const input: ScenarioFlowUpsertInput = {
@@ -198,13 +308,14 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }} data-testid="flow-presets">
           <Button disabled={disabled} data-testid="flow-preset-daily-scout" onClick={() => applyPreset('daily_scout')}>每日巡检</Button>
           <Button disabled={disabled} data-testid="flow-preset-github-issue" onClick={() => applyPreset('github_issue')}>GitHub Issue 分诊</Button>
+          <Button disabled={disabled} data-testid="flow-preset-github-workflow-run" onClick={() => applyPreset('github_workflow_run')}>主分支 CI/CD 监控</Button>
           <Button disabled={disabled} data-testid="flow-preset-shell-check" onClick={() => applyPreset('shell_check')}>Shell 检查</Button>
         </div>
       ) : null}
 
       <label style={LABEL_STYLE}>
         <span>Flow 名称</span>
-        <input type="text" style={INPUT_STYLE} placeholder="如：每日代码巡检 / GitHub Issue 分诊" value={name} onChange={e => setName(e.target.value)} data-testid="flow-name-input" />
+        <input type="text" style={INPUT_STYLE} placeholder="如：每日代码巡检 / GitHub Issue 分诊 / 主分支 CI/CD 监控" value={name} onChange={e => setName(e.target.value)} data-testid="flow-name-input" />
       </label>
 
       <label style={LABEL_STYLE}>
@@ -216,12 +327,20 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
             setTriggerKind(next)
             if (next === 'github_issue') {
               setStepKind('dispatch_task'); setTaskMode('readonly_scout')
-              if (promptTemplate === DEFAULT_SCOUT_PROMPT) setPromptTemplate(DEFAULT_ISSUE_PROMPT)
+              if (promptTemplate === DEFAULT_SCOUT_PROMPT || promptTemplate === DEFAULT_WORKFLOW_RUN_PROMPT) {
+                setPromptTemplate(DEFAULT_ISSUE_PROMPT)
+              }
+            } else if (next === 'github_workflow_run') {
+              setStepKind('dispatch_task'); setTaskMode('readonly_scout')
+              if (promptTemplate === DEFAULT_SCOUT_PROMPT || promptTemplate === DEFAULT_ISSUE_PROMPT) {
+                setPromptTemplate(DEFAULT_WORKFLOW_RUN_PROMPT)
+              }
             }
           }}
         >
           <option value="schedule">定时调度 (Cron)</option>
           <option value="github_issue">GitHub Issue 轮询 (ETag)</option>
+          <option value="github_workflow_run">GitHub Actions CI/CD 轮询 (ETag)</option>
           <option value="event">系统事件触发</option>
         </select>
       </label>
@@ -324,7 +443,39 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
         </div>
       ) : null}
 
-      {triggerKind !== 'github_issue' ? (
+      {triggerKind === 'github_workflow_run' ? (
+        <FlowWorkflowRunTriggerFields
+          managedProjects={managedProjects}
+          sourceMode={wfSourceMode}
+          onSourceModeChange={setWfSourceMode}
+          projectPath={wfProjectPath}
+          onProjectPathChange={setWfProjectPath}
+          accountId={wfAccountId}
+          onAccountIdChange={setWfAccountId}
+          owner={wfOwner}
+          onOwnerChange={setWfOwner}
+          repo={wfRepo}
+          onRepoChange={setWfRepo}
+          branches={wfBranches}
+          onBranchesChange={setWfBranches}
+          workflows={wfWorkflows}
+          onWorkflowsChange={setWfWorkflows}
+          conclusions={wfConclusions}
+          onToggleConclusion={toggleWfConclusion}
+          events={wfEvents}
+          onToggleEvent={toggleWfEvent}
+          pollIntervalSec={wfPollIntervalSec}
+          onPollIntervalSecChange={setWfPollIntervalSec}
+          autoRerunEnabled={wfAutoRerunEnabled}
+          onAutoRerunEnabledChange={setWfAutoRerunEnabled}
+          maxRetriesPerRun={wfMaxRetriesPerRun}
+          onMaxRetriesPerRunChange={setWfMaxRetriesPerRun}
+          inputStyle={INPUT_STYLE}
+          labelStyle={LABEL_STYLE}
+        />
+      ) : null}
+
+      {triggerKind !== 'github_issue' && triggerKind !== 'github_workflow_run' ? (
         <label style={LABEL_STYLE}>
           <span>执行方式</span>
           <select style={INPUT_STYLE} value={stepKind} onChange={e => setStepKind(e.target.value as EditorStepKind)} data-testid="flow-step-kind-select">
@@ -341,7 +492,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
         </label>
       ) : (
         <>
-          {triggerKind !== 'github_issue' && managedProjects.length > 0 ? (
+          {triggerKind !== 'github_issue' && triggerKind !== 'github_workflow_run' && managedProjects.length > 0 ? (
             <label style={LABEL_STYLE}>
               <span>目标项目（可选）</span>
               <select style={INPUT_STYLE} value={projectPath} onChange={e => setProjectPath(e.target.value)} data-testid="flow-project-select">

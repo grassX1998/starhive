@@ -1,6 +1,10 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
-import { OverlayPortal } from '../../layout'
+import {
+  OverlayPortal,
+  isTopOverlayLayer,
+  usePreviewOverlayContainer,
+} from '../../layout'
 import styles from './CenteredModal.module.css'
 
 /**
@@ -34,6 +38,7 @@ export interface CenteredModalProps {
   label: string
   size: 'doc' | 'task'
   layer?: 'base' | 'top'
+  expanded?: boolean
   testId?: string
   disableEscapeClose?: boolean
   onClose: () => void
@@ -52,12 +57,15 @@ export function CenteredModal(props: CenteredModalProps): ReactNode {
     label,
     size,
     layer = 'base',
+    expanded = false,
     testId,
     disableEscapeClose = false,
     onClose,
     children,
   } = props
 
+  const scopedContainer = usePreviewOverlayContainer()
+  const isScoped = scopedContainer !== null
   const overlayRef = useRef<HTMLDivElement>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const ignoreBackdropClickRef = useRef(false)
@@ -65,22 +73,37 @@ export function CenteredModal(props: CenteredModalProps): ReactNode {
   onCloseRef.current = onClose
 
   useEffect(() => {
-    const releaseScroll = lockBodyScroll()
+    const releaseScroll = isScoped ? () => undefined : lockBodyScroll()
+    const overlayEl = overlayRef.current
     const previousFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
-    dialogRef.current?.focus({ preventScroll: true })
+    if (!isScoped) {
+      dialogRef.current?.focus({ preventScroll: true })
+    }
     return () => {
       releaseScroll()
-      previousFocused?.focus?.({ preventScroll: true })
+      const active = document.activeElement
+      const shouldRestoreFocus =
+        active === null ||
+        active === document.body ||
+        (overlayEl !== null && overlayEl.contains(active))
+      if (shouldRestoreFocus && previousFocused !== null && previousFocused.isConnected) {
+        previousFocused.focus({ preventScroll: true })
+      }
     }
-  }, [])
+  }, [isScoped])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || event.defaultPrevented || disableEscapeClose) return
-      const modals = document.querySelectorAll('[aria-modal="true"]')
-      const topModal = modals[modals.length - 1]
-      if (topModal !== undefined && topModal !== overlayRef.current) return
+      if (
+        event.key !== 'Escape' ||
+        event.isComposing ||
+        event.defaultPrevented ||
+        disableEscapeClose
+      ) {
+        return
+      }
+      if (!isTopOverlayLayer(overlayRef.current)) return
       event.preventDefault()
       onCloseRef.current()
     }
@@ -90,15 +113,28 @@ export function CenteredModal(props: CenteredModalProps): ReactNode {
 
   const layerClass = layer === 'top' ? styles.layerTop : styles.layerBase
   const sizeClass = size === 'task' ? styles.sizeTask : styles.sizeDoc
+  const overlayClass = [
+    styles.overlay,
+    isScoped ? styles.overlayScoped : '',
+    expanded ? styles.overlayExpanded : '',
+    layerClass,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const dialogClass = [styles.dialog, sizeClass, expanded ? styles.dialogExpanded : '']
+    .filter(Boolean)
+    .join(' ')
 
   return (
-    <OverlayPortal>
+    <OverlayPortal container={scopedContainer}>
       <div
         ref={overlayRef}
-        className={`${styles.overlay} ${layerClass}`}
+        className={overlayClass}
         role="dialog"
         aria-modal="true"
         aria-label={label}
+        data-scoped={isScoped ? 'true' : 'false'}
+        data-overlay-layer="true"
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
         onMouseDown={event => {
           ignoreBackdropClickRef.current = event.target !== event.currentTarget
@@ -111,7 +147,7 @@ export function CenteredModal(props: CenteredModalProps): ReactNode {
           }
         }}
       >
-        <div ref={dialogRef} className={`${styles.dialog} ${sizeClass}`} tabIndex={-1}>
+        <div ref={dialogRef} className={dialogClass} tabIndex={-1}>
           {children}
         </div>
       </div>

@@ -474,6 +474,10 @@ svg.i.ft-icon {
   z-index: var(--z-modal);
   background: var(--ed-bg);
 }
+.ed-html-preview.fullscreen[data-scoped='true'] {
+  position: absolute;
+  inset: 0;
+}
 .ed-html-fs-bar {
   display: flex;
   align-items: center;

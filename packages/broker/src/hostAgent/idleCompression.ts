@@ -20,7 +20,7 @@ export {
   replaceMergedSpanGroup,
   selectDeterministicUpgradeSpans,
 }
-import { HostIdleDreamRunner, type HostIdleDreamOptions } from './idleDreamRunner.js'
+import { HostIdleDreamRunner, type HostIdleDreamOptions, type SilentDreamActivityKind } from './idleDreamRunner.js'
 import { buildActorLayer0MemoryProjection, buildMemoryActor } from './memoryBridge.js'
 import { buildLayer0SystemPrefix, renderLayer2LiveStateBoard } from './stateProjection.js'
 import type { CompressionSpan } from './store.js'
@@ -294,7 +294,7 @@ export function selectAdjacentMicroSpanGroups(
 export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
   brokerRoot?: string; isStopped: () => boolean; isDraining: () => boolean; isBusy: () => boolean
   resolveDreamLlmRoute?: CompressDeviceHostDeps['resolveLlmRoute']
-  onBotMemoryMutated?: (botId: string) => void | Promise<void>
+  onBotMemoryMutated?: (botId: string) => void | Promise<void>; getTelemetryRoutingContext?: () => import('../telemetry/phase2Runner.js').TelemetryPhase2RoutingContext | null
   logger?: Logger
 }
 
@@ -358,6 +358,8 @@ export class HostIdleCompressor {
   /** 当前是否挂载了待触发的空闲压缩定时器（便于测试断言防空转）。 */
   hasPendingTimer(): boolean { return this.timer !== null }
   hasPendingDreamTimer(): boolean { return this.dreamRunner.hasPendingTimer() }
+  scheduleStartupReconcile(): void { this.dreamRunner.scheduleStartupReconcile() }
+  notifySilentDreamActivity(kind: SilentDreamActivityKind): void { this.dreamRunner.notifySilentActivity(kind) }
 
   /** 记录当前最大 seq 已评估（如手动 compressNow 后），无新消息前不再重复调度。 */
   markEvaluated(maxSeq?: number): void {

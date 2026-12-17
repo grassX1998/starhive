@@ -162,6 +162,8 @@ export const taskCreateBodyObjectSchema = z
     autoMergeLocal: z.boolean().optional(),
     /** 受控自动本地合并策略（默认 ff-only）。 */
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
+    /** 非 Git copy 隔离模式是否开启受控自动回写主目录（默认 false，即人工确认）。 */
+    autoApplyCopy: z.boolean().optional(),
     /** 单任务级 PR 交付策略覆写（优先于项目级 ProjectDeliveryDefaults）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     /** 任务触发来源（缺省 local；仅 external 来源在 PR 创建时触发高危路径审批/Draft 降级）。 */
@@ -192,6 +194,8 @@ export const taskCreateWorktreeSchema = z
     path: filePathSchema,
     branch: nonEmptyStringSchema,
     baseBranch: nonEmptyStringSchema,
+    detached: z.boolean().optional(),
+    headSha: nonEmptyStringSchema.optional(),
   })
   .strict()
 
@@ -202,6 +206,8 @@ export const taskCreateResponseSchema = z
     worktree: taskCreateWorktreeSchema.optional(),
     /** tasks.v2：Task 统一工作区信息。 */
     workspace: chatTaskWorkspaceSchema.optional(),
+    /** 实际审查/创建的基点 commit SHA（透出给 Flow / Bot 调用方）。 */
+    baseCommitSha: nonEmptyStringSchema.optional(),
   })
   .strict()
 
@@ -243,6 +249,8 @@ export const taskArchiveBodySchema = z
     dismissFindingPermanently: z.boolean().optional(),
     /** 可选：永久忽略 Finding 的驳回理由。 */
     dismissFindingReason: z.string().max(2000).optional(),
+    /** 归档触发来源（user 手动归档 / event 自动回收；inplace 自动回收时触发 24h 快照保留）。 */
+    origin: z.enum(['user', 'event']).optional(),
     clientProto: chatClientProtoSchema.optional(),
   })
   .strict()
@@ -380,7 +388,7 @@ export const taskSetRecyclePolicyResponseSchema = z
 
 export type TaskSetRecyclePolicyResponse = z.infer<typeof taskSetRecyclePolicyResponseSchema>
 
-export const TASK_PROMOTE_TARGET_MODES = ['worktree', 'copy'] as const
+export const TASK_PROMOTE_TARGET_MODES = ['worktree', 'copy', 'inplace-write'] as const
 
 export const taskPromoteTargetModeSchema = z.enum(TASK_PROMOTE_TARGET_MODES)
 

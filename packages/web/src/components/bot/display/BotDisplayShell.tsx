@@ -1,5 +1,5 @@
 import type { BotUiPageDefinition } from '@starhive/protocol'
-import { useMemo, type ReactNode } from 'react'
+import { useMemo, type ReactNode, type Ref } from 'react'
 
 import { Icon } from '../../../icons'
 import { sortBotUiPages } from '../pages/useBotUiPages'
@@ -49,10 +49,12 @@ export interface BotDisplayShellProps {
   testId?: string
   /** 顶部 tablist 的无障碍标签。 */
   ariaLabel?: string
+  /** 右侧主视窗局部预览遮罩 Portal 宿主节点 ref。 */
+  overlayHostRef?: Ref<HTMLDivElement>
 }
 
 /**
- * 双工作区（BotWorkspace / DeviceHostWorkspace）共享 Top-Tab 展示壳：
+ * BotWorkspace Top-Tab 展示壳：
  * - 最左侧 [◧] 一键折叠/展开左侧对话区（1A Focus Mode），并在侧栏也隐藏时自动补位「展开侧栏」防困死；
  * - 固定 Tab 1「📊 概览」+ 动态自举页 Tab（pinned 置顶 + order 排序 + badgeDataKey 角标）+ 末尾「+ 新建页面」；
  * - 支持 LRU 最多 3 页隐藏保活（切回概览或切换自举页时不丢失筛选与滚动状态）；
@@ -81,6 +83,7 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
     headerActions,
     testId = 'bot-display-shell',
     ariaLabel = '工作区展示页签',
+    overlayHostRef,
   } = props
 
   const sortedPages = useMemo(() => sortBotUiPages(pages), [pages])
@@ -251,6 +254,12 @@ export function BotDisplayShell(props: BotDisplayShellProps): ReactNode {
             })
           : null}
       </div>
+
+      <div
+        ref={overlayHostRef}
+        className={styles.previewOverlayHost}
+        data-testid="bot-preview-overlay-host"
+      />
     </main>
   )
 }

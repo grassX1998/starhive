@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstat, unlink } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 
 import {
+  BOT_IDEA_IMAGE_DIR,
   BOT_IDEAS_MAX_ITEMS,
   botIdeasFileSchema,
+  safeBotIdeaDirName,
+  type BotIdeaImage,
   type BotIdeaItem,
   type BotIdeasFile,
   type BotIdeasUpsertPayload,
@@ -14,10 +19,29 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import { safeBotDirName } from './uiWorkspace.js'
 
+/** 单 Bot ideas.json 序列化总字节软上限（预留 256 KiB 给 MAX_TEXT_FRAME_BYTES = 1 MiB WS 信封）。 */
+export const BOT_IDEAS_MAX_SERIALIZED_BYTES = 768 * 1024
+
 export interface BotIdeaStoreDeps {
   brokerRoot: string
+  homeDir?: string
   onIdeasChanged?: (botId: string, ideas: BotIdeaItem[], updatedAt: number) => void
   now?: () => Date
+}
+
+function normalizeIdeaImages(images: readonly BotIdeaImage[]): BotIdeaImage[] | undefined {
+  const out: BotIdeaImage[] = []
+  for (const img of images) {
+    const path = img.path.trim()
+    if (path.length === 0) continue
+    const name = img.name?.trim()
+    out.push({
+      path,
+      mimeType: img.mimeType,
+      ...(name !== undefined && name.length > 0 ? { name } : {}),
+    })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 export type BotIdeaBeginPromoteOutcome =
@@ -33,16 +57,22 @@ export type BotIdeaBeginPromoteOutcome =
  */
 export class BotIdeaStore {
   private readonly baseDir: string
+  private readonly homeDir: string
   private readonly now: () => Date
   private readonly locks = new Map<string, Promise<unknown>>()
 
   constructor(private readonly deps: BotIdeaStoreDeps) {
     this.baseDir = join(deps.brokerRoot, 'state', 'bots')
+    this.homeDir = deps.homeDir ?? homedir()
     this.now = deps.now ?? (() => new Date())
   }
 
   filePathFor(botId: string): string {
     return join(this.baseDir, safeBotDirName(botId), 'ideas.json')
+  }
+
+  imageDirFor(botId: string): string {
+    return resolve(this.homeDir, BOT_IDEA_IMAGE_DIR, safeBotIdeaDirName(botId))
   }
 
   list(botId: string): { ideas: BotIdeaItem[]; updatedAt: number } {
@@ -69,10 +99,17 @@ export class BotIdeaStore {
           throw new BrokerRequestError('NOT_FOUND', `未找到 Idea "${input.id}"`)
         }
         const cur = ideas[idx]!
+        let nextTitle = cur.title
+        if (input.title !== undefined) {
+          nextTitle = input.title.trim()
+          if (nextTitle.length === 0) {
+            throw new BrokerRequestError('BAD_REQUEST', 'Idea 内容不能为空')
+          }
+        }
         const nextStatus = input.status ?? cur.status
         const next: BotIdeaItem = {
           id: cur.id,
-          title: input.title !== undefined ? input.title.trim() : cur.title,
+          title: nextTitle,
           priority: input.priority ?? cur.priority,
           status: nextStatus,
           createdAt: cur.createdAt,
@@ -80,6 +117,15 @@ export class BotIdeaStore {
         }
         const notes = input.notes === undefined ? cur.notes : input.notes === null ? undefined : input.notes.trim()
         if (notes !== undefined && notes.length > 0) next.notes = notes
+        const nextImages =
+          input.images === undefined
+            ? cur.images
+            : input.images === null
+              ? undefined
+              : normalizeIdeaImages(input.images)
+        if (nextImages !== undefined && nextImages.length > 0) {
+          next.images = nextImages
+        }
         const projectPath =
           input.projectPath === undefined
             ? cur.projectPath
@@ -121,7 +167,14 @@ export class BotIdeaStore {
           next.promotedAt = cur.promotedAt
         }
         ideas[idx] = next
-        this.writeFile(botId, ideas, nowMs)
+        this.writeFile(botId, ideas, nowMs, { enforceSizeLimit: true })
+        if (cur.images !== undefined && cur.images.length > 0) {
+          this.scheduleOrphanImageCleanup(
+            botId,
+            cur.images.map(img => img.path),
+            ideas,
+          )
+        }
         return { idea: next, ideas }
       }
 
@@ -133,7 +186,7 @@ export class BotIdeaStore {
       }
       const title = input.title?.trim() ?? ''
       if (title.length === 0) {
-        throw new BrokerRequestError('BAD_REQUEST', 'Idea 标题不能为空')
+        throw new BrokerRequestError('BAD_REQUEST', 'Idea 内容不能为空')
       }
       const created: BotIdeaItem = {
         id: `idea_${randomUUID().replaceAll('-', '').slice(0, 12)}`,
@@ -146,6 +199,10 @@ export class BotIdeaStore {
       if (typeof input.notes === 'string' && input.notes.trim().length > 0) {
         created.notes = input.notes.trim()
       }
+      if (Array.isArray(input.images)) {
+        const normalizedImages = normalizeIdeaImages(input.images)
+        if (normalizedImages !== undefined) created.images = normalizedImages
+      }
       if (typeof input.projectPath === 'string' && input.projectPath.trim().length > 0) {
         created.projectPath = input.projectPath.trim()
       }
@@ -155,7 +212,7 @@ export class BotIdeaStore {
       if (created.status === 'promoting') created.promotingAt = nowMs
       if (created.status === 'promoted') created.promotedAt = nowMs
       ideas.unshift(created)
-      this.writeFile(botId, ideas, nowMs)
+      this.writeFile(botId, ideas, nowMs, { enforceSizeLimit: true })
       return { idea: created, ideas }
     })
   }
@@ -163,12 +220,20 @@ export class BotIdeaStore {
   delete(botId: string, ideaId: string): Promise<{ deleted: boolean; ideas: BotIdeaItem[] }> {
     return this.withLock(botId, () => {
       const file = this.readFile(botId)
-      const next = file.ideas.filter(item => item.id !== ideaId)
-      if (next.length === file.ideas.length) {
+      const target = file.ideas.find(item => item.id === ideaId)
+      if (target === undefined) {
         return { deleted: false, ideas: file.ideas }
       }
+      const next = file.ideas.filter(item => item.id !== ideaId)
       const nowMs = this.now().getTime()
       this.writeFile(botId, next, nowMs)
+      if (target.images !== undefined && target.images.length > 0) {
+        this.scheduleOrphanImageCleanup(
+          botId,
+          target.images.map(img => img.path),
+          next,
+        )
+      }
       return { deleted: true, ideas: next }
     })
   }
@@ -277,12 +342,75 @@ export class BotIdeaStore {
     return { version: 1, ideas: [], updatedAt: 0 }
   }
 
-  private writeFile(botId: string, ideas: BotIdeaItem[], updatedAt: number): void {
+  private writeFile(
+    botId: string,
+    ideas: BotIdeaItem[],
+    updatedAt: number,
+    options?: { enforceSizeLimit?: boolean },
+  ): void {
+    const payload: BotIdeasFile = { version: 1, ideas, updatedAt }
+    if (options?.enforceSizeLimit === true) {
+      const serializedBytes = Buffer.byteLength(JSON.stringify(payload), 'utf8')
+      if (serializedBytes > BOT_IDEAS_MAX_SERIALIZED_BYTES) {
+        throw new BrokerRequestError(
+          'BAD_REQUEST',
+          'Idea List 存储空间接近上限，请先清理部分已转或归档条目',
+        )
+      }
+    }
     const dir = join(this.baseDir, safeBotDirName(botId))
     mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const payload: BotIdeasFile = { version: 1, ideas, updatedAt }
     atomicWriteJsonSync(join(dir, 'ideas.json'), payload)
     this.deps.onIdeasChanged?.(botId, ideas, updatedAt)
+  }
+
+  /** 仅允许解析并命中 `~/.cache/starhive/bot-ideas/<safeBotId>/` 内部的常规文件路径，杜绝路径穿越误删。 */
+  private resolveManagedImagePath(botId: string, rawPath: string): string | null {
+    const trimmed = rawPath.trim()
+    if (trimmed.length === 0) return null
+    let expanded: string
+    if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+      expanded = resolve(this.homeDir, trimmed.slice(2))
+    } else if (isAbsolute(trimmed)) {
+      expanded = resolve(trimmed)
+    } else {
+      return null
+    }
+    const allowedDir = this.imageDirFor(botId)
+    const rel = relative(allowedDir, expanded)
+    if (rel === '' || rel === '.' || rel.startsWith('..') || isAbsolute(rel)) {
+      return null
+    }
+    return expanded
+  }
+
+  private scheduleOrphanImageCleanup(
+    botId: string,
+    candidatePaths: readonly string[],
+    remainingIdeas: readonly BotIdeaItem[],
+  ): void {
+    const stillReferenced = new Set<string>()
+    for (const item of remainingIdeas) {
+      for (const img of item.images ?? []) {
+        const resolved = this.resolveManagedImagePath(botId, img.path)
+        if (resolved !== null) stillReferenced.add(resolved)
+      }
+    }
+    const toDelete = new Set<string>()
+    for (const rawPath of candidatePaths) {
+      const resolved = this.resolveManagedImagePath(botId, rawPath)
+      if (resolved !== null && !stillReferenced.has(resolved)) {
+        toDelete.add(resolved)
+      }
+    }
+    for (const targetPath of toDelete) {
+      void lstat(targetPath)
+        .then(stats => {
+          if (stats.isFile()) return unlink(targetPath)
+          return undefined
+        })
+        .catch(() => undefined)
+    }
   }
 
   private withLock<T>(botId: string, fn: () => T | Promise<T>): Promise<T> {

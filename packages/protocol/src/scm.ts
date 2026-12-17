@@ -319,6 +319,10 @@ export const projectScmConfigSchema = z
     worktreeInclude: z.array(nonEmptyStringSchema.max(256)).max(64).optional(),
     setupCommand: z.string().max(1024).optional(),
     defaultTaskMode: taskWorkspaceModeSchema.optional(),
+    /** 非 Git 副本隔离模式（copy）是否在副本根目录为被忽略的顶层依赖目录创建符号链接（默认 false）。 */
+    symlinkIgnoredDeps: z.boolean().optional(),
+    /** 非 Git 副本隔离模式（copy）是否允许受控自动回写主目录（默认 false，即人工确认）。 */
+    autoApplyCopy: z.boolean().optional(),
     ciMonitorEnabled: z.boolean(),
     deliveryDefaults: projectDeliveryDefaultsSchema.optional(),
     /** 项目级后台唤醒轮（event Turn）L0 只读自主处理开关：缺省即 l0，高危项目可设为 off。 */

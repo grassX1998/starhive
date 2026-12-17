@@ -1,6 +1,8 @@
 import {
   CHAT_ENGINE_MODES,
   DEFAULT_ENGINE,
+  ENGINE_NAMES,
+  MANAGED_ENGINES,
   getAgentPlugin,
   type ChatEngine,
   type ChatMode,
@@ -21,7 +23,7 @@ import type { ChatState } from '../../state/chatStore'
 export { CHILD_LIVE_REFRESH_MS, describeChildHistoryError, loadChildItems }
 
 /** 新建对话的托管引擎（由 starhive 安装，缺失时去「引擎版本」处理）。 */
-export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = ['claude', 'codex', 'opencode']
+export const MANAGED_CHAT_ENGINES: readonly ChatEngine[] = MANAGED_ENGINES
 const LAST_ENGINE_KEY = 'starhive.chat.lastEngine'
 const READ_SEQ_KEY_PREFIX = 'starhive.chat.readSeq.'
 
@@ -118,7 +120,7 @@ export function engineState(device: DeviceSummary | undefined, engine: ChatEngin
     if (status.status === 'failed' && status.activeVersion !== undefined) return 'ready'
     return status.status
   }
-  if (engine === 'agy') return 'missing'
+  if (engine === 'agy' || engine === 'dsh') return 'missing'
   return sessionKindAvailable(device, engine) ? 'ready' : 'missing'
 }
 
@@ -132,8 +134,8 @@ export function engineStateHint(state: EngineState, engine: ChatEngine): string 
 export function readLastEngine(): ChatEngine {
   try {
     const value = window.localStorage.getItem(LAST_ENGINE_KEY)
-    if (value === 'agy' || value === 'claude' || value === 'codex' || value === 'opencode') {
-      return value
+    if (value !== null && (ENGINE_NAMES as readonly string[]).includes(value)) {
+      return value as ChatEngine
     }
   } catch {
     // 隐私模式下 localStorage 可能不可用。

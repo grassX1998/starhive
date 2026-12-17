@@ -19,11 +19,14 @@ import {
 } from '@starhive/protocol'
 
 import { patchChatMeta, readChatMeta, readMissionLedger, withChatMetaLock, type ChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
+import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import type { ReconstructedChat } from '../chat/storage/state-reducer.js'
+import { computeUnifiedTaskDiff } from '../chat/workspace/driver.js'
 import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask } from './botUiWorkspaceAuth.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 import type { DelegatedTurnContext } from './types.js'
 
@@ -479,6 +482,7 @@ export async function resumeTaskDeliveryImpl(
     brokerRoot: string
     deviceWorkspacePath: string
     listManagedProjects: () => string[]
+    selfBotId?: string
     getDeliveryAutopilot?: () => DeliveryAutopilot | null
     onTriggerTaskMonitorChat?: (chatId: string) => void
     invalidateStateBoardCache: () => void
@@ -487,17 +491,11 @@ export async function resumeTaskDeliveryImpl(
   input: HostResumeTaskDeliveryInput,
 ): Promise<HostResumeTaskDeliveryResult> {
   const meta = await readChatMeta(deps.brokerRoot, input.chatId).catch(() => null)
-  if (
-    meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
-  ) {
-    return {
-      ok: false,
-      resumed: false,
-      chatId: input.chatId,
-      code: 'not_found',
-      message: `任务不存在或不属于当前托管范围：${input.chatId}`,
-    }
+  if (meta === null || !canAccessHostTask({ brokerRoot: deps.brokerRoot, deviceWorkspacePath: deps.deviceWorkspacePath, listManagedProjects: deps.listManagedProjects, ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}), meta, scope: input.scope })) {
+    return { ok: false, resumed: false, chatId: input.chatId, code: 'not_found', message: `任务不存在或不属于当前托管范围：${input.chatId}` }
+  }
+  if (isBotUiWorkspaceTask(deps.brokerRoot, meta)) {
+    return { ok: false, resumed: false, chatId: input.chatId, code: 'no_delivery', projectPath: taskProjectOf(meta), message: 'Bot UI 工作区采用原地本地提交模式，不支持 PR 交付托管恢复' }
   }
   if (meta.kind !== 'task') {
     return {
@@ -566,16 +564,24 @@ export async function resumeTaskDeliveryImpl(
   }
 }
 
-/** 采集任务 Worktree 相对基准分支的变更文件列表（最多 100 项，失败安全降级）。 */
+/** 采集任务相对基线的变更文件列表（通过统一 WorkspaceDriver 覆盖 Git 与非 Git 工作区，最多 100 项，失败安全降级）。 */
 export async function collectTaskChangedFiles(
   meta: ChatMeta,
   git: GitManager | null | undefined,
+  brokerRoot?: string,
 ): Promise<string[] | undefined> {
-  const wt = meta.worktree
-  if (wt === undefined || wt.cleanedAt !== undefined) return undefined
-  if (git === null || git === undefined || typeof git.diffBranch !== 'function') return undefined
+  if (meta.worktree?.cleanedAt !== undefined || meta.workspace?.cleanedAt !== undefined) {
+    return undefined
+  }
+  const mode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
+  if (mode === 'none') return undefined
+  if (brokerRoot === undefined && mode !== 'worktree') return undefined
   try {
-    const diff = await git.diffBranch({ root: wt.path, baseRef: wt.baseBranch })
+    const diff = await computeUnifiedTaskDiff({
+      brokerRoot: brokerRoot ?? '',
+      meta,
+      git,
+    })
     const paths: string[] = []
     const seen = new Set<string>()
     for (const file of diff.files) {
@@ -612,26 +618,29 @@ function isPipelineTaskMeta(meta: ChatMeta): boolean {
 
 /** 评估 `origin='event'` 对非 Worktree Task 的归档门禁。 */
 export async function evaluateEventArchiveNonWorktreeGate(
-  brokerRoot: string,
-  meta: ChatMeta,
-  force = false,
+  brokerRoot: string, meta: ChatMeta, force = false,
 ): Promise<{ allowed: boolean; reason?: string }> {
   if (meta.taskKind === 'orchestrator') {
     const ledger = await readMissionLedger(brokerRoot, meta.chatId).catch(() => null)
-    if (ledger !== null && ledger.phase === 'completed') return { allowed: true }
-    return { allowed: false, reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档' }
+    return ledger?.phase === 'completed' ? { allowed: true } : { allowed: false, reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档' }
   }
-  if (force) {
-    return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档' }
-  }
-  if (meta.recyclePolicy === 'manual') {
-    return { allowed: false, reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档' }
+  if (force) return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档' }
+  if (meta.recyclePolicy === 'manual') return { allowed: false, reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档' }
+  const isExplicitAutoPolicy = meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
+  if (meta.workspace?.mode === 'copy' && meta.workspace.readonly !== true) {
+    const diff = await computeCopyWorkspaceDiff(brokerRoot, meta.chatId, meta.workspace.rootPath, { maxFiles: 1 }).catch(() => null)
+    if (diff !== null && diff.files.length > 0) {
+      return { allowed: false, reason: '副本工作区存在未回写改动，不允许后台事件自动回收，请先回写或由用户显式确认归档' }
+    }
+    if (meta.workspace.appliedCopyAt !== undefined) return { allowed: true }
   }
   if (meta.taskIntent === 'explore' || meta.taskIntent === 'plan') {
-    const allowedAutoPolicy = meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
-    if (allowedAutoPolicy || isPipelineTaskMeta(meta)) return { allowed: true }
+    if (isExplicitAutoPolicy || isPipelineTaskMeta(meta)) return { allowed: true }
     return { allowed: false, reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行' }
   }
   if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) return { allowed: true }
+  if (isExplicitAutoPolicy && (meta.workspace?.vcsKind === 'non-git' || isOwnedBotUiTask(brokerRoot, meta, meta.orchestrator?.botId))) {
+    return { allowed: true }
+  }
   return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档' }
 }

@@ -1,27 +1,23 @@
-import {
-  hostBotIdForDevice,
-  type BotUiPageDefinition,
-  type ChatApprovalDecision,
-  type ChatSummary,
-  type DeviceSummary,
-  type HostAgentAutoArchivedTask,
-  type HostAgentReplyContext,
-  type HostAgentScope,
-  type HostAgentTaskDigest,
+import type {
+  ChatApprovalDecision,
+  ChatSummary,
+  DeviceSummary,
+  HostAgentAutoArchivedTask,
+  HostAgentReplyContext,
+  HostAgentScope,
+  HostAgentTaskDigest,
 } from '@starhive/protocol'
-import { useCallback, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useMemo, useState, type ReactNode, type Ref } from 'react'
 
 import type { UiConnection } from '../../conn/UiConnection'
 import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
-import { BotDisplayShell, type BotDisplayTabId } from '../bot/display/BotDisplayShell'
-import { DeviceHostOverviewPage } from '../bot/display/DeviceHostOverviewPage'
-import { useBotDisplayPages } from '../bot/display/useBotDisplayPages'
-import { useBotIdeas } from '../bot/display/useBotIdeas'
 import { loadChatImagePreview } from '../chat/chatImages'
 import { batchArchiveMerged, type BatchArchiveProgress } from './batchArchiveMerged'
-import { HostCanvasView, type HostCanvasTabId } from './HostCanvasView'
-import type { HostDeviceOperations } from './HostOverviewPanel'
+import { DeviceDisplayShell } from './DeviceDisplayShell'
+import { DeviceHostOverviewPage } from './DeviceHostOverviewPage'
+import { HostCanvasView } from './HostCanvasView'
+import type { HostCanvasTabId, HostDeviceOperations } from './hostDeviceTypes'
 import styles from './HostWorkspace.module.css'
 import { buildTriggerTaskTitleMap } from './taskTriggerFormat'
 import type { HostAgentSessionState } from './useHostAgentSession'
@@ -51,12 +47,6 @@ export interface HostWorkspaceRightPaneProps {
   sidebarVisible?: boolean
   onShowSidebar?: () => void
   narrow?: boolean
-  activeTabId?: BotDisplayTabId
-  onSelectTab?: (tabId: BotDisplayTabId) => void
-  pages?: readonly BotUiPageDefinition[]
-  pageBadges?: Readonly<Record<string, string | number>>
-  renderCustomPage?: (page: BotUiPageDefinition) => ReactNode
-  onRequestNewPage?: () => void
   headerActions?: ReactNode
   onFocusDecision: (decisionKey: string) => void
   onLocateReport?: (seq: number) => void
@@ -67,29 +57,18 @@ export interface HostWorkspaceRightPaneProps {
   onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenFile?: (path: string, line?: number, projectPath?: string) => void
   onToast: (message: string) => void
+  previewOverlayHostRef?: Ref<HTMLDivElement>
 }
 
 /**
- * DeviceHostWorkspace 右侧展示区（共享 Top-Tab 展示壳 + 默认状态概览页 + Tab 1 内原地任务钻取）。
+ * DeviceHostWorkspace 右侧展示区（独立设备展示壳 + 两列态势概览页 + 原地任务钻取）。
  */
 export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): ReactNode {
   const state = props.session
   const conn = props.connection
-  const [localTabId, setLocalTabId] = useState<BotDisplayTabId>('overview')
   const [reopeningArchivedChatId, setReopeningArchivedChatId] = useState<string | null>(null)
 
-  const activeTabId = props.activeTabId ?? localTabId
-  const { onSelectTab: propsOnSelectTab, canvasTab: propsCanvasTab, onCanvasTabChange: propsOnCanvasTabChange } = props
-  const handleSelectDisplayTab = useCallback(
-    (tabId: BotDisplayTabId): void => {
-      if (propsOnSelectTab !== undefined) propsOnSelectTab(tabId)
-      else setLocalTabId(tabId)
-      if (tabId === 'overview' && propsCanvasTab !== 'overview') {
-        propsOnCanvasTabChange('overview')
-      }
-    },
-    [propsCanvasTab, propsOnCanvasTabChange, propsOnSelectTab],
-  )
+  const { onCanvasTabChange: propsOnCanvasTabChange } = props
 
   const actionDisabled = !props.ready || state.loading || state.busyAction || state.unsupported
   const tasks = useMemo(() => state.board?.activeTasks ?? [], [state.board?.activeTasks])
@@ -103,11 +82,9 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
 
   const openCanvasView = useCallback(
     (tab: HostCanvasTabId): void => {
-      if (propsOnSelectTab !== undefined) propsOnSelectTab('overview')
-      else setLocalTabId('overview')
       propsOnCanvasTabChange(tab)
     },
-    [propsOnCanvasTabChange, propsOnSelectTab],
+    [propsOnCanvasTabChange],
   )
 
   const handleAnswerApproval = (
@@ -251,121 +228,8 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
   }
 
   const isTaskDrilldown = props.canvasTab !== 'overview'
-  const canWrite = props.deviceOps?.canWrite ?? true
-  const online = (props.deviceOnline ?? props.ready) && (props.connectionOpen ?? props.ready)
-  const canRequestNewPage = online && canWrite
-  const hostBotId = useMemo(() => hostBotIdForDevice(props.deviceId), [props.deviceId])
-  const ideasState = useBotIdeas(conn, hostBotId, online, props.onToast)
 
-  const hostMeta = useMemo(
-    () => ({
-      tasks,
-      decisions,
-      confirmations,
-      crons: state.crons,
-      triggers: state.triggers,
-      managedProjects: props.managedProjects ?? [],
-      device:
-        props.device !== undefined
-          ? {
-              deviceId: props.device.deviceId,
-              hostname: props.device.hostname,
-              status: props.device.status,
-              os: props.device.os,
-              arch: props.device.arch,
-              version: props.device.version,
-              ...(props.device.home !== undefined ? { home: props.device.home } : {}),
-            }
-          : { deviceId: props.deviceId, hostname: props.projectName, status: online ? 'online' : 'offline' },
-      memorySummary: state.memoryDraft,
-    }),
-    [
-      confirmations,
-      decisions,
-      online,
-      props.device,
-      props.deviceId,
-      props.managedProjects,
-      props.projectName,
-      state.crons,
-      state.memoryDraft,
-      state.triggers,
-      tasks,
-    ],
-  )
-
-  const resolveHostFlowName = useCallback(
-    (flowId: string): string | undefined => {
-      const cron = state.crons.find(c => c.id === flowId || `cron_${c.id}` === flowId)
-      return cron?.name
-    },
-    [state.crons],
-  )
-
-  const handleSandboxRunHostFlow = useCallback(
-    async (flowId: string): Promise<unknown> => {
-      if (conn === null || !online) return false
-      const matchedCron = state.crons.find(c => c.id === flowId || `cron_${c.id}` === flowId)
-      if (matchedCron !== undefined && conn.hostAgent?.runCronNow !== undefined) {
-        return state.runAction(async () => {
-          const res = await conn.hostAgent.runCronNow(props.deviceId, matchedCron.id)
-          await state.reloadAll({ fetchMeta: true })
-          props.onToast(
-            res.run.status === 'running'
-              ? '已在后台启动定时任务，完成后将自动汇报'
-              : res.run.status === 'skipped'
-                ? res.run.gateReason ?? '定时任务已在运行中，已跳过本次触发'
-                : `定时任务执行完成：${res.run.status}`,
-          )
-        })
-      }
-      if (conn.bot?.runFlowNow !== undefined) {
-        return state.runAction(async () => {
-          const res = await conn.bot.runFlowNow(hostBotId, flowId)
-          await state.reloadAll({ fetchMeta: true })
-          props.onToast(
-            res.accepted === false || res.run.status === 'skipped'
-              ? res.run.preflightReason ?? 'Flow 正在运行中，已跳过本次触发'
-              : '已在后台启动 Flow，完成后将自动汇报',
-          )
-        })
-      }
-      return false
-    },
-    [conn, hostBotId, online, props, state],
-  )
-
-  const displayPages = useBotDisplayPages({
-    connection: conn,
-    botId: hostBotId,
-    botKind: 'host',
-    botName: props.projectName,
-    hostDeviceId: props.deviceId,
-    online,
-    canWrite,
-    activeTabId,
-    onSelectTab: handleSelectDisplayTab,
-    hostMeta,
-    onPrefillChat: props.onAskHostAdvice ?? (() => undefined),
-    onOpenTask: chatId => openCanvasView(`task:${chatId}`),
-    onRunFlow: handleSandboxRunHostFlow,
-    resolveFlowName: resolveHostFlowName,
-    onToast: props.onToast,
-  })
-
-  const effectivePages = props.pages ?? displayPages.pages
-  const effectiveBadges = props.pageBadges ?? displayPages.pageBadges
-  const effectiveMountedIds = props.pages !== undefined ? undefined : displayPages.mountedPageIds
-  const effectiveRenderCustomPage = props.renderCustomPage ?? displayPages.renderCustomPage
-  const effectiveHeaderActions =
-    props.headerActions !== undefined || displayPages.menuNode !== null ? (
-      <>
-        {props.headerActions}
-        {displayPages.menuNode}
-      </>
-    ) : undefined
-
-  const overviewContent = isTaskDrilldown ? (
+  const content = isTaskDrilldown ? (
     <HostCanvasView
       projectName={props.projectName}
       deviceId={props.deviceId}
@@ -465,35 +329,26 @@ export function HostWorkspaceRightPane(props: HostWorkspaceRightPaneProps): Reac
       onCancelTrigger={state.cancelTrigger}
       onCancelTriggersBatch={state.cancelTriggersBatch}
       onOpenTriggerTask={handleOpenTriggerTask}
-      ideasState={ideasState}
     />
   )
 
   return (
     <div className={styles.hostPane} data-testid="host-workspace-right-pane">
-      <BotDisplayShell
-        activeTabId={activeTabId}
-        onSelectTab={handleSelectDisplayTab}
-        overviewAttentionCount={attentionCount}
-        pages={effectivePages}
-        pageBadges={effectiveBadges}
-        {...(effectiveMountedIds !== undefined ? { mountedPageIds: effectiveMountedIds } : {})}
-        renderCustomPage={effectiveRenderCustomPage}
-        offlineReadOnly={displayPages.offlineReadOnly}
+      <DeviceDisplayShell
+        title={props.scope.kind === 'device' ? '设备概览' : '项目概览'}
+        attentionCount={attentionCount}
         chatCollapsed={props.chatCollapsed ?? false}
         onToggleChatCollapsed={props.onToggleChatCollapsed ?? (() => undefined)}
         {...(props.sidebarVisible !== undefined ? { sidebarVisible: props.sidebarVisible } : {})}
         {...(props.onShowSidebar !== undefined ? { onShowSidebar: props.onShowSidebar } : {})}
         {...(props.narrow !== undefined ? { narrow: props.narrow } : {})}
-        {...(props.onRequestNewPage !== undefined ? { onRequestNewPage: props.onRequestNewPage } : {})}
-        canRequestNewPage={canRequestNewPage}
-        {...(effectiveHeaderActions !== undefined ? { headerActions: effectiveHeaderActions } : {})}
-        overviewFlush={isTaskDrilldown}
-        overviewContent={overviewContent}
+        {...(props.headerActions !== undefined ? { headerActions: props.headerActions } : {})}
+        flush={isTaskDrilldown}
         testId={isTaskDrilldown ? 'host-display-shell' : 'host-canvas-view'}
-        ariaLabel="设备展示区页签"
-      />
-      {displayPages.modalsNode}
+        {...(props.previewOverlayHostRef !== undefined ? { overlayHostRef: props.previewOverlayHostRef } : {})}
+      >
+        {content}
+      </DeviceDisplayShell>
     </div>
   )
 }

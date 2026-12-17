@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -13,6 +13,8 @@ import type { HostToolsBackend } from '../hostAgent/toolsShared.js'
 import { ensureChatDir, readChatMeta, writeChatMeta, type ChatMeta } from './log.js'
 import { handleTaskSetIntentOp, handleTaskSetRecyclePolicyOp } from './managerParts/taskIntentOps.js'
 import type { ChatManagerOpsContext } from './managerParts/types.js'
+import { readNonGitManifest } from './storage/nonGitSnapshot.js'
+import { acquireInplaceLease, listActiveInplaceHolders } from './storage/workspaceLease.js'
 
 const tempDirs: string[] = []
 afterEach(async () => {
@@ -289,10 +291,53 @@ describe('task.setIntent hot-switch & host tools', () => {
     },
   )
 
-  it('allows non-git inplace -> execute without allowInplaceExecute', async () => {
+  it('allows non-git inplace -> execute, upgrades write lease atomically, blocks on writer conflict, and captures baseline', async () => {
     const fx = await makeOpsCtx({ taskIntent: 'explore', workspaceMode: 'inplace', vcsKind: 'non-git' })
+    const projectPath = join(fx.root, 'repo')
+    await mkdir(projectPath, { recursive: true })
+    await writeFile(join(projectPath, 'notes.txt'), 'hello\n')
+    await acquireInplaceLease(fx.root, projectPath, fx.chatId, { readonly: true })
+
+    // Conflict when another active writer holds the directory write lease
+    const writerId = 'writer000001'
+    await ensureChatDir(fx.root, writerId)
+    await writeChatMeta(fx.root, {
+      chatId: writerId,
+      engine: 'agy',
+      cwd: projectPath,
+      mode: 'agent',
+      kind: 'task',
+      title: '占用写锁任务',
+      projectPath,
+      workspace: { mode: 'inplace', rootPath: projectPath, vcsKind: 'non-git' },
+      createdAt: '2026-12-10T00:00:00.000Z',
+      updatedAt: '2026-12-10T00:00:00.000Z',
+      configRev: 0,
+      baseSeq: 0,
+      hostInstances: [],
+      pendingNativeConfirms: [],
+    })
+    await acquireInplaceLease(fx.root, projectPath, writerId, { readonly: false })
+
+    await expect(
+      handleTaskSetIntentOp(fx.ctx, { chatId: fx.chatId, taskIntent: 'execute' }),
+    ).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: expect.stringContaining(`INPLACE_LOCKED:${writerId}`),
+    })
+    expect((await readChatMeta(fx.root, fx.chatId))?.taskIntent).toBe('explore')
+
+    // Archive writer -> upgrade succeeds, lease becomes writable, baseline manifest captured
+    await writeChatMeta(fx.root, {
+      ...(await readChatMeta(fx.root, writerId))!,
+      archived: true,
+    })
     const res = await handleTaskSetIntentOp(fx.ctx, { chatId: fx.chatId, taskIntent: 'execute' })
     expect(res.taskIntent).toBe('execute')
     expect(res.effectiveDeliveryMode).toBe('none')
+    const holders = await listActiveInplaceHolders(fx.root, projectPath)
+    expect(holders).toEqual([expect.objectContaining({ chatId: fx.chatId, readonly: false })])
+    const manifest = await readNonGitManifest(fx.root, fx.chatId)
+    expect(manifest?.files['notes.txt']).toBeDefined()
   })
 })

@@ -606,6 +606,7 @@ export const AGENT_UI = {
       'claude.mcp.cwd-ignored': 'Claude 不支持单独的工作目录，Claude 对话里会忽略这一项',
       'codex.mcp.sse-unsupported': 'Codex 不支持旧式 SSE 连接，这个服务在 Codex 对话里不可用',
       'opencode.mcp.sse-unsupported': 'OpenCode 不支持旧式 SSE 连接，这个服务在 OpenCode 对话里不可用',
+      'dsh.mcp.sse-unsupported': 'DeepSeek Harness 不支持旧式 SSE 连接，这个服务在 DeepSeek Harness 对话里不可用',
       'agy.mcp.sse-unsupported': 'Antigravity 不支持旧式 SSE 连接，这个服务在 Antigravity 对话里不可用',
       'agy.unsupported': 'Antigravity 对话暂不使用这一项',
     } as Record<string, string>,

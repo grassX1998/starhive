@@ -2,10 +2,11 @@ import type {
   ChatAttachment, HostAgentStopKind, HostAgentTaskDigest, HostAgentTaskRef,
   HostAgentTranscriptEntry,
 } from '@starhive/protocol'
-import { useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 
 import { basename, CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
+import { OverlayPortal, isTopOverlayLayer, usePreviewOverlayContainer } from '../../layout'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import { MarkdownView } from '../chat/MarkdownView'
 import { ReasoningBlock } from '../chat/ReasoningBlock'
@@ -82,16 +83,10 @@ function HostUserImage({
     let alive = true
     setFailed(false)
     loadImage(attachment.path, attachment.mimeType ?? 'image/png').then(
-      next => {
-        if (alive) setUrl(next)
-      },
-      () => {
-        if (alive) setFailed(true)
-      },
+      next => { if (alive) setUrl(next) },
+      () => { if (alive) setFailed(true) },
     )
-    return () => {
-      alive = false
-    }
+    return () => { alive = false }
   }, [attachment.path, attachment.mimeType, loadImage])
 
   if (url === null) {
@@ -182,11 +177,14 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
   const now = useRelativeClock(props.entries)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [lightbox, setLightbox] = useState<{ url: string; path: string } | null>(null)
+  const scopedOverlayContainer = usePreviewOverlayContainer()
+  const lightboxRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (lightbox === null) return
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setLightbox(null)
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || !isTopOverlayLayer(lightboxRef.current)) return
+      e.preventDefault(); setLightbox(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -625,23 +623,24 @@ export function HostAgentMessageList(props: HostAgentMessageListProps): ReactNod
       ) : null}
 
       {lightbox !== null ? (
-        <div
-          className={styles.lightboxOverlay}
-          role="dialog"
-          aria-modal="true"
-          aria-label="图片预览"
-          onClick={() => setLightbox(null)}
-        >
-          <div className={styles.lightboxBox} onClick={e => e.stopPropagation()}>
-            <div className={styles.lightboxBar}>
-              <span className={styles.lightboxPath}>{lightbox.path}</span>
-              <button type="button" className="btn sm" onClick={() => setLightbox(null)}>
-                关闭
-              </button>
+        <OverlayPortal container={scopedOverlayContainer}>
+          <div
+            ref={lightboxRef}
+            className={styles.lightboxOverlay}
+            role="dialog" aria-modal="true" aria-label="图片预览"
+            data-scoped={scopedOverlayContainer !== null ? 'true' : 'false'}
+            data-overlay-layer="true"
+            onClick={() => setLightbox(null)}
+          >
+            <div className={styles.lightboxBox} onClick={e => e.stopPropagation()}>
+              <div className={styles.lightboxBar}>
+                <span className={styles.lightboxPath}>{lightbox.path}</span>
+                <button type="button" className="btn sm" onClick={() => setLightbox(null)}>关闭</button>
+              </div>
+              <img src={lightbox.url} alt={lightbox.path} className={styles.lightboxImg} />
             </div>
-            <img src={lightbox.url} alt={lightbox.path} className={styles.lightboxImg} />
           </div>
-        </div>
+        </OverlayPortal>
       ) : null}
     </div>
   )

@@ -72,6 +72,9 @@ describe('BotUiWorkspace', () => {
     const bundleAfter = await workspace.readPageBundle(botId, 'dashboard')
     expect(bundleAfter.bundle.files.find(f => f.path === 'index.html')?.content).toBe('<h1>v1</h1>')
     expect(bundleAfter.bundle.files.some(f => f.path === 'extra.css')).toBe(false)
+    for (const file of bundleAfter.bundle.files) {
+      expect(file.mimeType).not.toMatch(/;\s+/)
+    }
 
     const histAfter = await workspace.history(botId, 20)
     expect(histAfter.entries.length).toBe(histBefore.entries.length + 1)

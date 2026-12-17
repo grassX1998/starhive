@@ -707,4 +707,78 @@ describe('TaskInspectorPanel 与跨项目 Subtask 去中心化追踪', () => {
     expect(closeChat).toHaveBeenCalledWith('dev-a', 's-main')
     expect(chatArchive).toHaveBeenCalledWith('dev-a', 's-main', true)
   })
+
+  it('非 Git Task 与 Subtask（无 worktree）均展示工作区模式与归档按钮，已归档或已清理时隐藏', () => {
+    const onRequestArchive = vi.fn()
+    const onRequestArchiveSubtask = vi.fn()
+    const nonGitSubtask: ChatSummary = {
+      ...childSubtask,
+      chatId: 't-nongit-sub',
+      cwd: '/work/notes',
+      projectPath: '/work/notes',
+      workspace: { mode: 'inplace', rootPath: '/work/notes', vcsKind: 'non-git' },
+    }
+    delete nonGitSubtask.worktree
+
+    const nonGitParent: ChatSummary = {
+      ...parentTask,
+      chatId: 't-nongit-parent',
+      cwd: '/wt/copy/t-nongit-parent',
+      projectPath: '/work/docs',
+      workspace: { mode: 'copy', rootPath: '/wt/copy/t-nongit-parent', vcsKind: 'non-git' },
+      subtasks: [
+        {
+          linkId: 'sub_ng',
+          target: { nodeId: 'dev-b', chatId: 't-nongit-sub', projectPath: '/work/notes' },
+          relation: 'subtask',
+          goal: '同步非 Git 文档',
+          idempotencyKey: 'idem-ng',
+          createdAt: '2026-11-25T00:00:00.000Z',
+          snapshot: { title: '同步文档' },
+        },
+      ],
+    }
+    delete nonGitParent.worktree
+
+    const keyNotes = projectKey('dev-b', '/work/notes')
+    const { rerender } = render(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={nonGitParent}
+        allDevices={[devA, devB]}
+        allProjectChats={{ [keyA]: [nonGitParent], [keyNotes]: [nonGitSubtask] }}
+        onRequestArchive={onRequestArchive}
+        onRequestArchiveSubtask={onRequestArchiveSubtask}
+      />,
+    )
+
+    expect(screen.getByText('副本隔离')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '归档 Task' }))
+    expect(onRequestArchive).toHaveBeenCalledWith(nonGitParent)
+
+    fireEvent.click(screen.getByRole('button', { name: '归档' }))
+    expect(onRequestArchiveSubtask).toHaveBeenCalledWith(keyNotes, nonGitSubtask)
+
+    // 已清理（workspace.cleanedAt 存在）时隐藏归档按钮，同时验证 inplace 显示「主目录」
+    const cleanedInplace: ChatSummary = {
+      ...nonGitParent,
+      subtasks: [],
+      workspace: {
+        mode: 'inplace',
+        rootPath: '/work/docs',
+        vcsKind: 'non-git',
+        cleanedAt: '2026-11-26T00:00:00.000Z',
+      },
+    }
+    rerender(
+      <TaskInspectorPanel
+        deviceId="dev-a"
+        activeChat={cleanedInplace}
+        allDevices={[devA, devB]}
+        onRequestArchive={onRequestArchive}
+      />,
+    )
+    expect(screen.getByText('主目录')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '归档 Task' })).toBeNull()
+  })
 })

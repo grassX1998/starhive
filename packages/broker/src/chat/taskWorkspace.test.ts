@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { lstat, mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, rm, unlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -9,8 +9,10 @@ import type {
   TaskApplyCopyResponse,
   TaskArchiveResponse,
   TaskCreateResponse,
+  TaskDiffResponse,
   TaskMergeLocalResponse,
   TaskNonGitDiffResponse,
+  TaskPromoteWorkspaceResponse,
   TaskRollbackResponse,
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -25,13 +27,29 @@ import { startAgentHost, type AgentHostHandle } from './agent-host.js'
 import type { AgentRuntimeProvider } from './contracts.js'
 import type { AgentHostLaunchInput, AgentHostLauncher } from './launcher.js'
 import { createChatManager } from './manager.js'
+import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
 import {
   applyCopyWorkspaceToProject,
   computeCopyWorkspaceDiff,
   createCopyWorkspace,
+  readCopyBaseManifest,
+  removeCopyWorkspace,
   saveCopyBaseManifest,
 } from './storage/copyWorkspace.js'
-import { computeDirFingerprint } from './storage/nonGitSnapshot.js'
+import {
+  ARCHIVED_BACKUP_TTL_MS,
+  MANIFEST_MAX_FILES,
+  RACY_MTIME_WINDOW_MS,
+  canSkipHashByMtime,
+  captureNonGitBaseline,
+  computeDirFingerprint,
+  computeInplaceNonGitDiff,
+  pruneExpiredArchivedBackups,
+  readArchivedBackupMeta,
+  scanNonGitDirectory,
+  sha256File,
+} from './storage/nonGitSnapshot.js'
+import { collectTaskChangedFiles } from '../hostAgent/taskBridgeHelpers.js'
 import { readChatMeta, patchChatMeta } from './storage/meta-store.js'
 import { checkInplaceWriteConflict } from './storage/workspaceLease.js'
 import { StubEngineAdapter } from './stub-adapter.js'
@@ -599,7 +617,7 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
         projectPath: repo,
         engine: 'claude',
         taskIntent: 'explore',
-        workspaceMode: 'auto',
+        workspaceMode: 'inplace',
         clientProto: 3,
       })) as TaskCreateResponse
 
@@ -629,5 +647,483 @@ describe('Phase 1-3: non-Git & pure-local Git task workspace lifecycle', () => {
     } finally {
       await h.cleanup()
     }
+  })
+
+  it('auto-mounts readonly detached worktree at origin/master when main dir drifts, archives cleanly, supports promotion, and prunes orphans', async () => {
+    const brokerRoot = await makeDir('sh-broker-ro-wt-')
+    const wtRoot = await makeDir('sh-wt-ro-wt-')
+    const repo = await makeDir('sh-repo-ro-wt-')
+    const bare = await makeDir('sh-bare-ro-wt-')
+    await git(bare, ['init', '--bare', '-b', 'master'])
+    await git(repo, ['init', '-b', 'master'])
+    await writeFile(join(repo, 'version.txt'), 'v0\n')
+    await git(repo, ['add', '.'])
+    await git(repo, ['commit', '-m', 'v0'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'master'])
+    await git(repo, ['remote', 'set-head', 'origin', 'master'])
+
+    // Create stale branch and advance origin/master by 10 commits
+    await git(repo, ['checkout', '-b', 'feat/old-branch'])
+    await git(repo, ['checkout', 'master'])
+    for (let i = 1; i <= 10; i += 1) {
+      await writeFile(join(repo, 'version.txt'), `v${i}\n`)
+      await git(repo, ['add', 'version.txt'])
+      await git(repo, ['commit', '-m', `commit ${i}`])
+    }
+    await git(repo, ['push', 'origin', 'master'])
+    const latestOriginSha = (await git(repo, ['rev-parse', 'origin/master'])).trim()
+    await git(repo, ['checkout', 'feat/old-branch'])
+    expect(await readFile(join(repo, 'version.txt'), 'utf8')).toBe('v0\n')
+    const branchesBefore = (await git(repo, ['branch', '--format=%(refname:short)'])).trim().split('\n').sort()
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      // 1. Unattended readonly explore task -> detached worktree at latest origin/master
+      const created = (await h.chat.dispatch('task.create', {
+        opId: 'op-ro-detached-1',
+        projectPath: repo,
+        engine: 'claude',
+        taskIntent: 'explore',
+        workspaceMode: 'auto',
+        recyclePolicy: 'on_stage_done',
+        clientProto: 3,
+      })) as TaskCreateResponse
+
+      expect(created.workspace?.mode).toBe('worktree')
+      expect(created.workspace?.readonly).toBe(true)
+      expect(created.workspace?.detachedWorktree).toBe(true)
+      expect(created.workspace?.baseCommitSha).toBe(latestOriginSha)
+      expect(created.baseCommitSha).toBe(latestOriginSha)
+      expect(created.worktree?.detached).toBe(true)
+      expect(created.worktree?.headSha).toBe(latestOriginSha)
+
+      const roPath = created.worktree!.path
+      expect(await readFile(join(roPath, 'version.txt'), 'utf8')).toBe('v10\n')
+      // Main directory remains untouched on feat/old-branch and no new local branches exist
+      expect(await readFile(join(repo, 'version.txt'), 'utf8')).toBe('v0\n')
+      expect((await git(repo, ['branch', '--format=%(refname:short)'])).trim().split('\n').sort()).toEqual(branchesBefore)
+
+      // Runtime patch skips taskBridge/sudoBridge and injects detached readonly env + prompt note
+      const meta = (await readChatMeta(brokerRoot, created.chatId))!
+      const patch = await createTaskRuntimePatchResolver({ scm: h.scmMgr, taskBridge: null })(meta)
+      expect(patch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('none')
+      expect(patch?.env.STARHIVE_TASK_DETACHED_READONLY).toBe('1')
+      expect(patch?.env.STARHIVE_TASK_BASE_COMMIT).toBe(latestOriginSha)
+      expect(patch?.env.STARHIVE_TASK_BRIDGE_SOCKET).toBeUndefined()
+      expect(resolveTaskAppendPrompt({ env: patch!.env })).toContain('只读快照工作区')
+
+      // Archive without force succeeds (no not_merged block), removes worktree, skips branchDelete
+      const archived = (await h.chat.dispatch('task.archive', {
+        chatId: created.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(archived.archived).toBe(true)
+      if (archived.archived) {
+        expect(archived.reason).toBe('completed')
+        expect(archived.cleanup.worktreeRemoved).toBe(true)
+        expect(archived.cleanup.branchDeleted).toBe(false)
+      }
+      await expect(lstat(roPath)).rejects.toThrow()
+
+      // 2. Tainted Plan Task on drifted repo -> detached readonly worktree, then human-confirmed promote to writable branch worktree
+      const tainted = (await h.chat.dispatch('task.create', {
+        opId: 'op-taint-detached-1',
+        projectPath: repo,
+        engine: 'claude',
+        taskIntent: 'plan',
+        workspaceMode: 'auto',
+        trustTier: 'T2',
+        taintSources: ['issue:#99'],
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(tainted.workspace?.mode).toBe('worktree')
+      expect(tainted.workspace?.readonly).toBe(true)
+      expect(tainted.worktree?.detached).toBe(true)
+      const taintedRoPath = tainted.worktree!.path
+      expect(await readFile(join(taintedRoPath, 'version.txt'), 'utf8')).toBe('v10\n')
+
+      const promoted = (await h.chat.dispatch('task.promoteWorkspace', {
+        chatId: tainted.chatId,
+        targetMode: 'worktree',
+        humanConfirmed: true,
+      })) as TaskPromoteWorkspaceResponse
+      expect(promoted.promoted).toBe(true)
+      if (promoted.promoted) {
+        expect(promoted.worktree?.branch).toMatch(/^task\//)
+        expect(promoted.worktree?.path).not.toBe(taintedRoPath)
+        expect(promoted.taskIntent).toBe('execute')
+      }
+      // Old readonly detached worktree is cleaned up after promotion
+      await expect(lstat(taintedRoPath)).rejects.toThrow()
+
+      // 3. Orphan ro-* cleanup removes stale unreferenced ro-* directories
+      const orphanRo = await h.gitMgr.worktreeCreate({
+        root: repo,
+        baseRef: 'master',
+        detached: true,
+        fetchRemote: false,
+      })
+      const pastDate = new Date(Date.now() - 20 * 60 * 1000)
+      await utimes(orphanRo.path, pastDate, pastDate)
+      const pruned = await pruneOrphanReadonlyWorktrees({
+        root: brokerRoot,
+        worktreesDir: wtRoot,
+        git: h.gitMgr,
+        nowMs: Date.now(),
+      })
+      expect(pruned.prunedPaths).toContain(orphanRo.path)
+      await expect(lstat(orphanRo.path)).rejects.toThrow()
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('blocks copy-mode archive after partial apply or post-apply edits, and keeps non-git auto explore/plan in readonly inplace despite defaultTaskMode=copy', async () => {
+    const brokerRoot = await makeDir('sh-broker-p0-')
+    const wtRoot = await makeDir('sh-wt-p0-')
+    const proj = await makeDir('sh-proj-p0-')
+    await writeFile(join(proj, 'a.txt'), 'a0\n')
+    await writeFile(join(proj, 'b.txt'), 'b0\n')
+
+    const h = createHarness(brokerRoot, wtRoot)
+    try {
+      await h.scmMgr.projectPut(proj, {
+        remoteName: 'origin',
+        ciMonitorEnabled: false,
+        defaultTaskMode: 'copy',
+      })
+
+      // 1. explore / plan on non-git + auto should stay in inplace(readonly), not copy
+      for (const intent of ['explore', 'plan'] as const) {
+        const ro = (await h.chat.dispatch('task.create', {
+          opId: `op-ro-${intent}`,
+          projectPath: proj,
+          engine: 'claude',
+          taskIntent: intent,
+          workspaceMode: 'auto',
+          clientProto: 3,
+        })) as TaskCreateResponse
+        expect(ro.workspace?.mode).toBe('inplace')
+        expect(ro.workspace?.readonly).toBe(true)
+        await h.chat.dispatch('task.archive', { chatId: ro.chatId, force: true })
+      }
+
+      // 2. execute on non-git + auto respects defaultTaskMode='copy'
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-exec-copy',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'auto',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(copyTask.workspace?.mode).toBe('copy')
+      const copyDir = copyTask.workspace!.rootPath
+
+      // Edit a.txt & b.txt, apply only a.txt -> archive must still block on b.txt
+      await writeFile(join(copyDir, 'a.txt'), 'a1\n')
+      await writeFile(join(copyDir, 'b.txt'), 'b1\n')
+      const partialApply = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['a.txt'],
+      })) as TaskApplyCopyResponse
+      expect(partialApply.applied).toBe(true)
+      const blockedPartial = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(blockedPartial.archived).toBe(false)
+      if (!blockedPartial.archived) {
+        expect(blockedPartial.blocked).toEqual({ reason: 'unapplied_copy', changedFiles: 1 })
+      }
+
+      // Apply b.txt, then edit a.txt again -> archive must still block
+      await h.chat.dispatch('task.applyCopy', { chatId: copyTask.chatId })
+      await writeFile(join(copyDir, 'a.txt'), 'a2\n')
+      const blockedPostEdit = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(blockedPostEdit.archived).toBe(false)
+      if (!blockedPostEdit.archived) {
+        expect(blockedPostEdit.blocked).toEqual({ reason: 'unapplied_copy', changedFiles: 1 })
+      }
+
+      // Apply again -> archive succeeds
+      await h.chat.dispatch('task.applyCopy', { chatId: copyTask.chatId })
+      const archived = (await h.chat.dispatch('task.archive', {
+        chatId: copyTask.chatId,
+        force: false,
+      })) as TaskArchiveResponse
+      expect(archived.archived).toBe(true)
+      expect(await readFile(join(proj, 'a.txt'), 'utf8')).toBe('a2\n')
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('supports streaming sha256File, .starhiveignore, .svn/.hg ignore, symlinkIgnoredDeps safe cleanup, and unified task.diff', async () => {
+    const base = await makeDir('starhive-phase1-')
+    const wtDir = join(base, 'worktrees')
+    const h = createHarness(base, wtDir)
+    try {
+      expect(MANIFEST_MAX_FILES).toBe(20_000)
+
+      const proj = join(base, 'non-git-phase1')
+      await mkdir(join(proj, 'src'), { recursive: true })
+      await mkdir(join(proj, '.svn'), { recursive: true })
+      await mkdir(join(proj, '.hg'), { recursive: true })
+      await mkdir(join(proj, 'ignored-dir'), { recursive: true })
+      await mkdir(join(proj, 'node_modules', 'pkg-a'), { recursive: true })
+      await writeFile(join(proj, '.starhiveignore'), '# comment\n*.log\nignored-dir/\nsrc/skip-*.txt\n')
+      await writeFile(join(proj, 'src', 'main.ts'), 'export const x = 1\n')
+      await writeFile(join(proj, 'src', 'skip-secret.txt'), 'ignored\n')
+      await writeFile(join(proj, 'debug.log'), 'noisy\n')
+      await writeFile(join(proj, '.svn', 'entries'), 'svn-meta\n')
+      await writeFile(join(proj, '.hg', 'dirstate'), 'hg-meta\n')
+      await writeFile(join(proj, 'ignored-dir', 'a.txt'), 'ignored\n')
+      await writeFile(join(proj, 'node_modules', 'pkg-a', 'index.js'), 'module.exports = 42\n')
+
+      // 1. Streaming sha256File + .starhiveignore + .svn/.hg exclusion
+      const scanned = await scanNonGitDirectory(proj)
+      const relPaths = scanned.entries.map(e => e.relPath).sort()
+      expect(relPaths).toEqual(['.starhiveignore', 'src/main.ts'])
+      const hash1 = await sha256File(join(proj, 'src', 'main.ts'))
+      expect(hash1).toMatch(/^[a-f0-9]{64}$/)
+
+      // 2. symlinkIgnoredDeps creates top-level symlink and removeCopyWorkspace never deletes main node_modules
+      const { copyPath, manifest } = await createCopyWorkspace(wtDir, proj, {
+        symlinkIgnoredDeps: true,
+      })
+      expect(manifest.symlinkedDeps).toEqual(['node_modules'])
+      const linkStat = await lstat(join(copyPath, 'node_modules'))
+      expect(linkStat.isSymbolicLink()).toBe(true)
+      expect(await readFile(join(copyPath, 'node_modules', 'pkg-a', 'index.js'), 'utf8')).toBe(
+        'module.exports = 42\n',
+      )
+
+      const removed = await removeCopyWorkspace(base, null, wtDir, copyPath)
+      expect(removed).toBe(true)
+      // Main project's node_modules MUST remain intact
+      expect(await readFile(join(proj, 'node_modules', 'pkg-a', 'index.js'), 'utf8')).toBe(
+        'module.exports = 42\n',
+      )
+
+      // 3. Unified task.diff + collectTaskChangedFiles work on non-git copy Task
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-unified-diff-copy',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      await writeFile(join(copyTask.workspace!.rootPath, 'src', 'main.ts'), 'export const x = 2\n')
+      await writeFile(join(copyTask.workspace!.rootPath, 'src', 'added.ts'), 'export const y = 3\n')
+
+      const unifiedDiff = (await h.chat.dispatch('task.diff', {
+        chatId: copyTask.chatId,
+      })) as TaskDiffResponse
+      expect(unifiedDiff.mode).toBe('copy')
+      expect(unifiedDiff.vcsKind).toBe('non-git')
+      expect(unifiedDiff.files.map(f => f.path)).toEqual(['src/added.ts', 'src/main.ts'])
+      expect(unifiedDiff.patch).toContain('+export const x = 2')
+
+      const meta = (await readChatMeta(base, copyTask.chatId))!
+      const changedFiles = await collectTaskChangedFiles(meta, null, base)
+      expect(changedFiles).toEqual(['src/added.ts', 'src/main.ts'])
+    } finally {
+      await h.cleanup()
+      await rm(base, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+
+  it('guards apply-copy high-risk paths & conflicts, retains 24h archived backup on auto-recycle, and injects unified non-Git prompts', async () => {
+    const base = await makeDir('starhive-phase2-')
+    const wtDir = join(base, 'worktrees')
+    const h = createHarness(base, wtDir)
+    try {
+      const proj = join(base, 'non-git-phase2')
+      await mkdir(join(proj, '.github', 'workflows'), { recursive: true })
+      await writeFile(join(proj, 'app.txt'), 'v1\n')
+      await writeFile(join(proj, '.github', 'workflows', 'ci.yml'), 'name: ci\n')
+
+      // 1. autoApplyCopy=true + high-risk path -> blocked with structured reason
+      const copyTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-p2-copy-risk',
+        projectPath: proj,
+        engine: 'claude',
+        workspaceMode: 'copy',
+        autoApplyCopy: true,
+        clientProto: 3,
+      })) as TaskCreateResponse
+      expect(copyTask.workspace?.autoApplyCopy).toBe(true)
+      await writeFile(join(copyTask.workspace!.rootPath, '.github', 'workflows', 'ci.yml'), 'name: hacked\n')
+      await writeFile(join(copyTask.workspace!.rootPath, 'app.txt'), 'v2\n')
+
+      const blockedRisk = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+      })) as TaskApplyCopyResponse
+      expect(blockedRisk.applied).toBe(false)
+      expect(blockedRisk.blockedReason).toBe('high_risk_paths')
+      expect(blockedRisk.highRiskMatchedPaths).toEqual(['.github/workflows/ci.yml'])
+      expect(await readFile(join(proj, '.github', 'workflows', 'ci.yml'), 'utf8')).toBe('name: ci\n')
+
+      // 2. Non-high-risk path with 3-way conflict -> autoApply blocks overwrite even if overwriteConflicts=true
+      await writeFile(join(proj, 'app.txt'), 'external-edit\n')
+      const blockedConflict = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['app.txt'],
+        overwriteConflicts: true,
+        autoApply: true,
+      })) as TaskApplyCopyResponse
+      expect(blockedConflict.applied).toBe(false)
+      expect(blockedConflict.blockedReason).toBe('conflicts')
+      expect(blockedConflict.conflicts).toEqual(['app.txt'])
+      expect(await readFile(join(proj, 'app.txt'), 'utf8')).toBe('external-edit\n')
+
+      // Manual explicit override (autoApply=false) succeeds
+      const manualOk = (await h.chat.dispatch('task.applyCopy', {
+        chatId: copyTask.chatId,
+        paths: ['app.txt'],
+        overwriteConflicts: true,
+        autoApply: false,
+      })) as TaskApplyCopyResponse
+      expect(manualOk.applied).toBe(true)
+      expect(await readFile(join(proj, 'app.txt'), 'utf8')).toBe('v2\n')
+
+      // 3. Unified non-Git runtime patch & prompt injection (all engines)
+      const patchResolver = createTaskRuntimePatchResolver({ scm: null, taskBridge: null })
+      const copyMeta = (await readChatMeta(base, copyTask.chatId))!
+      const copyPatch = await patchResolver(copyMeta)
+      expect(copyPatch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('apply-copy')
+      const copyPrompt = resolveTaskAppendPrompt({ env: copyPatch!.env, taskDeliveryBrief: 'PR BRIEF' })
+      expect(copyPrompt).toContain('非 Git 隔离副本工作区')
+      expect(copyPrompt).not.toContain('PR BRIEF')
+      const agyCopyPrompt = composeAgyInstructions('base', undefined, copyPatch!.env, 'PR BRIEF')
+      expect(agyCopyPrompt).toContain('非 Git 隔离副本工作区')
+      expect(agyCopyPrompt).not.toContain('PR BRIEF')
+
+      // 4. Auto-recycled inplace write task retains 24h archived backup, supports rollback, and prunes after 24h
+      const projInplace = join(base, 'non-git-inplace-24h')
+      await mkdir(projInplace, { recursive: true })
+      await writeFile(join(projInplace, 'note.txt'), 'before\n')
+      const inplaceTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-p2-inplace-24h',
+        projectPath: projInplace,
+        engine: 'codex',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const inplaceMeta = (await readChatMeta(base, inplaceTask.chatId))!
+      const inplacePatch = await patchResolver(inplaceMeta)
+      expect(inplacePatch?.env.STARHIVE_TASK_DELIVERY_MODE).toBe('inplace-direct')
+      expect(resolveTaskAppendPrompt({ env: inplacePatch!.env })).toContain('非 Git 项目主目录工作区')
+
+      await writeFile(join(projInplace, 'note.txt'), 'after\n')
+      const autoArchived = (await h.chat.dispatch('task.archive', {
+        chatId: inplaceTask.chatId,
+        origin: 'event',
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(autoArchived.archived).toBe(true)
+      if (autoArchived.archived) expect(autoArchived.reason).toBe('auto_recycled')
+
+      const backupMeta = await readArchivedBackupMeta(base, inplaceTask.chatId)
+      expect(backupMeta).not.toBeNull()
+      expect(Date.parse(backupMeta!.expiresAt) - Date.parse(backupMeta!.archivedAt)).toBe(ARCHIVED_BACKUP_TTL_MS)
+
+      // Rollback still works within 24h by reading from archived-backups
+      const rolled = (await h.chat.dispatch('task.rollback', {
+        chatId: inplaceTask.chatId,
+      })) as TaskRollbackResponse
+      expect(rolled.restored).toEqual(['note.txt'])
+      expect(await readFile(join(projInplace, 'note.txt'), 'utf8')).toBe('before\n')
+
+      // Prune keeps unexpired, removes expired (>24h)
+      const keepRes = await pruneExpiredArchivedBackups(base, Date.parse(backupMeta!.archivedAt) + 1000)
+      expect(keepRes.kept).toContain(inplaceTask.chatId)
+      const pruneRes = await pruneExpiredArchivedBackups(base, Date.parse(backupMeta!.expiresAt) + 1000)
+      expect(pruneRes.pruned).toContain(inplaceTask.chatId)
+      expect(await readArchivedBackupMeta(base, inplaceTask.chatId)).toBeNull()
+
+      // Manual archive cleans up snapshot immediately without writing archived-backups
+      const manualTask = (await h.chat.dispatch('task.create', {
+        opId: 'op-p2-inplace-manual',
+        projectPath: projInplace,
+        engine: 'codex',
+        workspaceMode: 'inplace',
+        clientProto: 3,
+      })) as TaskCreateResponse
+      const manualArchived = (await h.chat.dispatch('task.archive', {
+        chatId: manualTask.chatId,
+        clientProto: 3,
+      })) as TaskArchiveResponse
+      expect(manualArchived.archived).toBe(true)
+      if (manualArchived.archived) expect(manualArchived.reason).toBe('completed')
+      expect(await readArchivedBackupMeta(base, manualTask.chatId)).toBeNull()
+    } finally {
+      await h.cleanup()
+      await rm(base, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
+
+  it('detects same-size same-mtimeMs (racy-clean) overwrites in copy and inplace non-Git diffs while preserving fast path for older files', async () => {
+    const brokerRoot = await makeDir('sh-broker-racy-')
+    const wtRoot = await makeDir('sh-wt-racy-')
+    const projDir = await makeDir('sh-proj-racy-')
+
+    const oldFile = join(projDir, 'old.txt')
+    const freshFile = join(projDir, 'fresh.txt')
+    await writeFile(oldFile, 'older\n')
+    await writeFile(freshFile, 'hello\n')
+    const oldDate = new Date(Date.now() - 60_000)
+    await utimes(oldFile, oldDate, oldDate)
+
+    // 1. Copy workspace: fresh same-size overwrite with locked mtimeMs must be detected
+    const { copyPath, manifest } = await createCopyWorkspace(wtRoot, projDir)
+    const copyChatId = 'chat-racy-copy'
+    await mkdir(join(brokerRoot, 'state', 'chats', copyChatId), { recursive: true })
+    await saveCopyBaseManifest(brokerRoot, copyChatId, manifest)
+
+    // Older source mtime is preserved so unchanged old file still hits fast path
+    const copyOldEntry = manifest.files['old.txt']!
+    const createdMs = Date.parse(manifest.createdAt)
+    expect(copyOldEntry.mtimeMs).toBeLessThanOrEqual(createdMs - RACY_MTIME_WINDOW_MS)
+    expect(canSkipHashByMtime({ size: copyOldEntry.size, mtimeMs: copyOldEntry.mtimeMs! }, copyOldEntry, createdMs)).toBe(true)
+
+    const copyFreshPath = join(copyPath, 'fresh.txt')
+    const baseCopyMtime = new Date(manifest.files['fresh.txt']!.mtimeMs!)
+    await writeFile(copyFreshPath, 'dirty\n')
+    await utimes(copyFreshPath, baseCopyMtime, baseCopyMtime)
+
+    const copyDiff = await computeCopyWorkspaceDiff(brokerRoot, copyChatId, copyPath)
+    expect(copyDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:fresh.txt'])
+
+    // After applyCopyWorkspaceToProject, updatedAt refreshes baseline and protects immediate same-mtimeMs re-edits
+    const applied = await applyCopyWorkspaceToProject(brokerRoot, copyChatId, copyPath)
+    expect(applied.applied).toBe(true)
+    const updatedManifest = (await readCopyBaseManifest(brokerRoot, copyChatId))!
+    expect(updatedManifest.updatedAt).toBeTruthy()
+    const appliedMtime = new Date(updatedManifest.files['fresh.txt']!.mtimeMs!)
+    await writeFile(copyFreshPath, 'final\n')
+    await utimes(copyFreshPath, appliedMtime, appliedMtime)
+
+    const postApplyDiff = await computeCopyWorkspaceDiff(brokerRoot, copyChatId, copyPath)
+    expect(postApplyDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:fresh.txt'])
+
+    // 2. Inplace non-Git snapshot: fresh same-size overwrite with locked mtimeMs must be detected
+    const inplaceDir = await makeDir('sh-inplace-racy-')
+    const inplaceFile = join(inplaceDir, 'note.txt')
+    await writeFile(inplaceFile, 'hello\n')
+    const inplaceChatId = 'chat-racy-inplace'
+    await mkdir(join(brokerRoot, 'state', 'chats', inplaceChatId), { recursive: true })
+    const inplaceManifest = await captureNonGitBaseline(brokerRoot, inplaceChatId, inplaceDir)
+
+    const baseInplaceMtime = new Date(inplaceManifest.files['note.txt']!.mtimeMs)
+    await writeFile(inplaceFile, 'dirty\n')
+    await utimes(inplaceFile, baseInplaceMtime, baseInplaceMtime)
+
+    const inplaceDiff = await computeInplaceNonGitDiff(brokerRoot, inplaceChatId, inplaceDir)
+    expect(inplaceDiff.files.map(f => `${f.status}:${f.path}`)).toEqual(['modified:note.txt'])
   })
 })

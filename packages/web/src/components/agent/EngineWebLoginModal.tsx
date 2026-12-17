@@ -48,6 +48,7 @@ function methodOptionsFor(engine: EngineName): readonly LoginMethodOption[] {
         { value: 'openai', label: 'ChatGPT / OpenAI' },
       ]
     case 'agy':
+    case 'dsh':
       return []
   }
 }
@@ -62,6 +63,8 @@ function defaultMethodFor(engine: EngineName): EngineLoginMethod {
       return 'opencode'
     case 'agy':
       return 'google'
+    case 'dsh':
+      return 'browser'
   }
 }
 

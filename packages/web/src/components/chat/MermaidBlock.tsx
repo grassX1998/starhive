@@ -11,7 +11,11 @@ import {
 import { CHAT_UI } from '../../copy'
 import { useActiveTheme } from '../../hooks/useScheme'
 import { Icon } from '../../icons'
-import { OverlayPortal } from '../../layout/OverlayPortal'
+import {
+  OverlayPortal,
+  isTopOverlayLayer,
+  usePreviewOverlayContainer,
+} from '../../layout/OverlayPortal'
 import { copyTextToClipboard } from '../../lib/clipboard'
 import {
   buildMermaidThemeSpec,
@@ -38,18 +42,21 @@ function MermaidLightbox({
   svg: string
   onClose: () => void
 }): ReactNode {
+  const scopedContainer = usePreviewOverlayContainer()
+  const isScoped = scopedContainer !== null
   const [zoom, setZoom] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [dragging, setDragging] = useState(false)
+  const scrimRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLDivElement>(null)
   const dragOrigin = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        onClose()
-      }
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+      if (!isTopOverlayLayer(scrimRef.current)) return
+      event.preventDefault()
+      onClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
@@ -95,10 +102,13 @@ function MermaidLightbox({
   }
 
   return (
-    <OverlayPortal>
+    <OverlayPortal container={scopedContainer}>
       <div
+        ref={scrimRef}
         className="scrim cmermaid-scrim"
         role="presentation"
+        data-scoped={isScoped ? 'true' : 'false'}
+        data-overlay-layer="true"
         onClick={event => {
           if (event.target === event.currentTarget) onClose()
         }}

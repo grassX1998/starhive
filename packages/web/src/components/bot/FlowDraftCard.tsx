@@ -21,6 +21,21 @@ function formatTrigger(trigger: ScenarioFlowUpsertInput['trigger']): string {
     const src = 'owner' in trigger.source ? `${trigger.source.owner}/${trigger.source.repo}` : trigger.source.projectPath
     return `GitHub Issue ${src} (${trigger.events.join('/')})`
   }
+  if (trigger.kind === 'github_workflow_run') {
+    const src =
+      'owner' in trigger.source
+        ? `${trigger.source.owner}/${trigger.source.repo}`
+        : trigger.source.projectPath
+    const branches = trigger.branches.join(', ')
+    const workflows =
+      trigger.workflows && trigger.workflows.length > 0
+        ? ` · Workflow: ${trigger.workflows.join(', ')}`
+        : ''
+    const autoRerun = trigger.autoRerunTransient?.enabled
+      ? ` · 自动重跑 ≤${trigger.autoRerunTransient.maxRetriesPerRun}次`
+      : ' · 不自动重跑'
+    return `CI/CD · ${src} (${branches})${workflows}${autoRerun}`
+  }
   return `指标 ${trigger.metric} ${trigger.op} ${trigger.value}% (${trigger.durationSec}s)`
 }
 

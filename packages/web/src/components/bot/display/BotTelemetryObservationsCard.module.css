@@ -1,0 +1,225 @@
+@layer features {
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--card);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .cardHead {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .cardHeadLeft {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .countPill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 550;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--muted);
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .errorBanner {
+    margin: 8px 10px 0;
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: var(--errbg);
+    border: 1px solid var(--errbd);
+    color: var(--err);
+    font-size: 11.5px;
+    line-height: 1.45;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .errorClose {
+    border: 0;
+    background: transparent;
+    color: var(--err);
+    cursor: pointer;
+    padding: 0 3px;
+    font-size: 13px;
+    line-height: 1.2;
+  }
+
+  .list {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .item {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .item:last-child {
+    border-bottom: 0;
+  }
+
+  .badgesRow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
+  }
+
+  .sevCritical,
+  .sevHigh {
+    background: var(--errbg);
+    border: 1px solid var(--errbd);
+    color: var(--err);
+  }
+
+  .sevMedium {
+    background: var(--warnbg);
+    border: 1px solid var(--warnbd);
+    color: var(--warn);
+  }
+
+  .sevLow {
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--muted);
+  }
+
+  .catBadge {
+    background: var(--sel);
+    border: 1px solid var(--line);
+    color: var(--pri);
+  }
+
+  .hitBadge {
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .t2Badge {
+    background: var(--warnbg);
+    border: 1px solid var(--warnbd);
+    color: var(--warn);
+  }
+
+  .fingerprintRow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .fingerprintCode {
+    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 11.5px;
+    font-weight: 550;
+    color: var(--text);
+    background: var(--sub);
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    padding: 2px 6px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+
+  .metaRow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+
+  .deviceList {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .deviceChip {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    color: var(--text);
+    font-size: 10.5px;
+    line-height: 1.5;
+  }
+
+  .evidenceBox {
+    padding: 7px 9px;
+    border-radius: 7px;
+    background: var(--sub);
+    border: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11.5px;
+    color: var(--muted);
+    line-height: 1.45;
+  }
+
+  .evidenceLine {
+    margin: 0;
+    word-break: break-word;
+    white-space: pre-wrap;
+    max-height: 72px;
+    overflow-y: auto;
+  }
+
+  .actionsRow {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+}

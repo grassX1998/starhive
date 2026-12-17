@@ -475,6 +475,7 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
               <option value="claude">Claude Code</option>
               <option value="codex">Codex</option>
               <option value="opencode">OpenCode</option>
+              <option value="dsh">DeepSeek Harness (DSH)</option>
             </select>
           </label>
 

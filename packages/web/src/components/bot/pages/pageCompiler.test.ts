@@ -17,37 +17,66 @@ function makeBundle(overrides?: Partial<BotUiPageBundle>): BotUiPageBundle {
     files: [
       {
         path: 'pages/metrics/index.html',
-        mimeType: 'text/html',
+        mimeType: 'text/html; charset=utf-8',
         encoding: 'utf8',
         content: [
           '<!DOCTYPE html>',
-          '<html><head><title>Metrics</title><base href="https://evil.example/"><link rel="stylesheet" href="./style.css"></head>',
-          '<body><div id="app">你好世界</div><script type="module">import { x } from "./helper.mjs"; console.log(x)</script></body></html>',
+          '<html><head><title>Metrics</title><base href="https://evil.example/"><link rel="stylesheet" media="screen" href="./style.css"></head>',
+          '<body><div id="app">你好世界</div><img src="./icon.svg" srcset="./icon.svg 1x"><svg><image href="./icon.svg"/></svg>',
+          '<script type="module" src="./app.js"></script>',
+          '<script type="module">import { x } from "./helper.mjs"; console.log(x)</script></body></html>',
         ].join(''),
-        sizeBytes: 220,
+        sizeBytes: 340,
+      },
+      {
+        path: 'pages/metrics/app.js',
+        mimeType: 'application/javascript; charset=utf-8',
+        encoding: 'utf8',
+        content: 'import { x } from "./helper.mjs"; window.__out = x;',
+        sizeBytes: 51,
       },
       {
         path: 'pages/metrics/helper.mjs',
-        mimeType: 'text/javascript',
+        mimeType: 'application/javascript; charset=utf-8',
         encoding: 'utf8',
         content: 'export const x = "中文模块";',
         sizeBytes: 32,
       },
       {
-        path: 'pages/metrics/style.css',
-        mimeType: 'text/css',
+        path: 'pages/metrics/tokens.css',
+        mimeType: 'text/css; charset=utf-8',
         encoding: 'utf8',
-        content: 'body { font-size: 14px; }',
-        sizeBytes: 25,
+        content: ':root { --accent: #ff5500; }',
+        sizeBytes: 28,
+      },
+      {
+        path: 'pages/metrics/style.css',
+        mimeType: 'text/css; charset=utf-8',
+        encoding: 'utf8',
+        content: '@import "./tokens.css";\nbody { font-size: 14px; background-image: url("./icon.svg"); /* </style> */ }',
+        sizeBytes: 100,
+      },
+      {
+        path: 'pages/metrics/icon.svg',
+        mimeType: 'image/svg+xml',
+        encoding: 'utf8',
+        content: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        sizeBytes: 45,
       },
     ],
-    totalBytes: 277,
+    totalBytes: 596,
     ...overrides,
   }
 }
 
+function decodeDataUrlUtf8(dataUrl: string): string {
+  return new TextDecoder().decode(
+    Uint8Array.from(atob(dataUrl.split(',')[1]!), c => c.charCodeAt(0)),
+  )
+}
+
 describe('pageCompiler', () => {
-  it('注入严格离线 CSP、主题 CSS 变量、data-scheme、importmap 与令牌化 SDK 胶水脚本', () => {
+  it('生成虚拟 bare specifier Import Map、改写外链与内联 module、内联样式表且清洗全部 data URL 空格', () => {
     const darkTheme = BUILTIN_THEMES.find(t => t.meta.appearance === 'dark') ?? BUILTIN_THEMES[0]!
     const compiled = compileBotPageBundle({
       bundle: makeBundle(),
@@ -65,17 +94,41 @@ describe('pageCompiler', () => {
     expect(compiled.srcDoc).toContain('const TOKEN = "tok_secret_123"')
     expect(compiled.srcDoc).toContain('DOMContentLoaded')
     expect(compiled.srcDoc).toContain('unhandledrejection')
+    expect(compiled.srcDoc).toContain("target.tagName === 'SCRIPT'")
 
-    expect(compiled.importMapKeys).toEqual(['./helper.mjs', '/pages/metrics/helper.mjs'])
+    // Import Map 全部为 bare specifier，绝无相对 key
+    expect(compiled.importMapKeys).toEqual([
+      '@bot-page/pages/metrics/app.js',
+      '@bot-page/pages/metrics/helper.mjs',
+    ])
     const importMapMatch = compiled.srcDoc.match(/<script type="importmap">([\s\S]*?)<\/script>/)
     expect(importMapMatch).not.toBeNull()
     const parsedMap = JSON.parse(importMapMatch![1]!) as { imports: Record<string, string> }
-    expect(parsedMap.imports['./helper.mjs']).toMatch(/^data:text\/javascript;base64,/)
-    const decoded = new TextDecoder().decode(
-      Uint8Array.from(atob(parsedMap.imports['./helper.mjs']!.split(',')[1]!), c => c.charCodeAt(0)),
+    expect(parsedMap.imports['@bot-page/pages/metrics/app.js']).toMatch(/^data:text\/javascript;base64,/)
+    expect(decodeDataUrlUtf8(parsedMap.imports['@bot-page/pages/metrics/app.js']!)).toBe(
+      'import { x } from "@bot-page/pages/metrics/helper.mjs"; window.__out = x;',
     )
-    expect(decoded).toBe('export const x = "中文模块";')
-    expect(compiled.srcDoc).toContain('href="data:text/css;base64,')
+    expect(decodeDataUrlUtf8(parsedMap.imports['@bot-page/pages/metrics/helper.mjs']!)).toBe(
+      'export const x = "中文模块";',
+    )
+
+    // 外链与内联 module 均已改写
+    expect(compiled.srcDoc).toContain(
+      '<script type="module" data-source="pages/metrics/app.js">import "@bot-page/pages/metrics/app.js";</script>',
+    )
+    expect(compiled.srcDoc).toContain('import { x } from "@bot-page/pages/metrics/helper.mjs"; console.log(x)')
+
+    // 本地样式表已展开 @import、重写 url()、转义 </style 并保留 media
+    expect(compiled.srcDoc).not.toContain('<link rel="stylesheet"')
+    expect(compiled.srcDoc).toContain('<style data-source="pages/metrics/style.css" media="screen">')
+    expect(compiled.srcDoc).toContain('--accent: #ff5500;')
+    expect(compiled.srcDoc).toContain('url("data:image/svg+xml;base64,')
+    expect(compiled.srcDoc).toContain('<\\/style>')
+
+    // srcset 与 SVG <image> 已改写，且全部 data: URL 不含 MIME 空格
+    expect(compiled.srcDoc).toContain('srcset="data:image/svg+xml;base64,')
+    expect(compiled.srcDoc).toContain('<image href="data:image/svg+xml;base64,')
+    expect(compiled.srcDoc).not.toMatch(/data:[^"' )]+;\s+charset=/)
   })
 
   it('无 html/head 包装的片段自动补齐文档壳与 data-scheme', () => {

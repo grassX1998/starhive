@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import type { ProjectActiveInplaceTask } from '@starhive/protocol'
 
 import { KeyedLock } from '../../shared/keyedLock.js'
+import { ChatOpError } from '../errors.js'
 import { readChatMeta } from './meta-store.js'
 import { writeJsonAtomic } from './paths.js'
 
@@ -246,6 +247,66 @@ export async function acquireInplaceLease(
 }
 
 /**
+ * 将已持有（或缺失）租约的 `inplace` Task 原子升级为独占写租约（`readonly: false`）。
+ * 若存在其他活跃写者且未显式允许共享，抛出 `ChatOpError('CONFLICT', 'INPLACE_LOCKED:...')`。
+ */
+export async function upgradeInplaceLeaseToWrite(
+  root: string,
+  projectPath: string,
+  chatId: string,
+  options: { allowShared?: boolean } = {},
+): Promise<void> {
+  const filePath = leaseFilePath(root, projectPath)
+  const allowShared = options.allowShared === true
+
+  await withLeaseFileLock(filePath, async () => {
+    const existing = await readLeaseFile(filePath)
+    const { alive, activeDetails, changed } = await pruneDeadHolders(root, existing?.holders ?? [])
+
+    const alreadyIdx = alive.findIndex(h => h.chatId === chatId)
+    if (alreadyIdx >= 0 && !alive[alreadyIdx]!.readonly) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath, holders: alive })
+      }
+      return
+    }
+
+    const otherWriters = alive.filter(h => h.chatId !== chatId && !h.readonly)
+    if (!allowShared && otherWriters.length > 0) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath, holders: alive })
+      }
+      const writerDetail = activeDetails.find(d => d.chatId === otherWriters[0]!.chatId)
+      const holderId = writerDetail?.chatId ?? otherWriters[0]!.chatId
+      const holderTitle = writerDetail?.title ?? holderId
+      throw new ChatOpError('CONFLICT', `INPLACE_LOCKED:${holderId}:${holderTitle}`)
+    }
+
+    const next: WorkspaceLeaseHolder[] =
+      alreadyIdx >= 0
+        ? alive.map((h, idx) =>
+            idx === alreadyIdx
+              ? {
+                  ...h,
+                  readonly: false,
+                  ...(allowShared ? { shared: true } : {}),
+                }
+              : h,
+          )
+        : [
+            ...alive,
+            {
+              chatId,
+              readonly: false,
+              ...(allowShared ? { shared: true } : {}),
+              acquiredAt: new Date().toISOString(),
+            },
+          ]
+    await writeJsonAtomic(filePath, { projectPath, holders: next })
+  })
+}
+
+/**
  * 预检目录是否存在冲突的独占写租约（在分配 chatId 前调用）。
  */
 export async function checkInplaceWriteConflict(
@@ -254,6 +315,46 @@ export async function checkInplaceWriteConflict(
 ): Promise<ProjectActiveInplaceTask[]> {
   const holders = await listActiveInplaceHolders(root, projectPath)
   return holders.filter(h => !h.readonly)
+}
+
+/**
+ * 将已持有独占写租约的 `inplace` Task 原子降级为只读租约（`readonly: true`）。
+ * 用于 Mission 串行非 Git `inplace` 阶段交接：Stage A 完成后释锁给 Stage B，同时保留 Stage A 只读待回收态。
+ */
+export async function downgradeInplaceLeaseToReadonly(
+  root: string,
+  projectPath: string,
+  chatId: string,
+): Promise<boolean> {
+  const filePath = leaseFilePath(root, projectPath)
+  return withLeaseFileLock(filePath, async () => {
+    const existing = await readLeaseFile(filePath)
+    if (existing === null) return false
+    const { alive, changed } = await pruneDeadHolders(root, existing.holders)
+    const idx = alive.findIndex(h => h.chatId === chatId)
+    if (idx < 0) {
+      if (changed) {
+        if (alive.length === 0) {
+          await rm(filePath, { force: true }).catch(() => {})
+        } else {
+          await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: alive })
+        }
+      }
+      return false
+    }
+    const target = alive[idx]!
+    if (target.readonly) {
+      if (changed) {
+        await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: alive })
+      }
+      return true
+    }
+    const next: WorkspaceLeaseHolder[] = alive.map((h, i) =>
+      i === idx ? { chatId: h.chatId, readonly: true, acquiredAt: h.acquiredAt } : h,
+    )
+    await writeJsonAtomic(filePath, { projectPath: existing.projectPath, holders: next })
+    return true
+  })
 }
 
 /** 释放指定 `chatId` 持有的目录租约。 */

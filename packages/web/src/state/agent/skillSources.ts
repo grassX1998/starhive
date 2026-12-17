@@ -5,6 +5,7 @@ export function defaultSkillSourceEngines(): EngineUseMap {
     claude: { enabled: true },
     codex: { enabled: true },
     opencode: { enabled: true },
+    dsh: { enabled: true },
     agy: { enabled: true },
   }
 }

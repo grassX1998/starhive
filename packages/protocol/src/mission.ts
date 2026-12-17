@@ -100,6 +100,8 @@ export const missionStageSchema = z
     engine: nonEmptyStringSchema.max(64).optional(),
     model: nonEmptyStringSchema.max(128).optional(),
     workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy']).optional(),
+    /** 非 Git copy 模式阶段完成后是否自动受控回写主目录（覆盖 Mission 与项目默认）。 */
+    autoApplyCopy: z.boolean().optional(),
     /** 阶段派发后绑定的执行任务 chatId（可选跨设备 deviceId）。 */
     chatId: opaqueIdSchema.optional(),
     deviceId: nonEmptyStringSchema.max(128).optional(),
@@ -134,6 +136,7 @@ export const missionStageInputSchema = z
     engine: nonEmptyStringSchema.max(64).optional(),
     model: nonEmptyStringSchema.max(128).optional(),
     workspaceMode: z.enum(['auto', 'worktree', 'inplace', 'copy']).optional(),
+    autoApplyCopy: z.boolean().optional(),
     deviceId: nonEmptyStringSchema.max(128).optional(),
   })
   .strict()
@@ -222,6 +225,8 @@ export const missionLedgerSchema = z
     stages: z.array(missionStageSchema).max(MAX_MISSION_STAGES).optional(),
     /** Mission 级默认 PR 交付策略覆盖（单阶段可再次覆盖；未设置时继承项目默认）。 */
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
+    /** Mission 级默认非 Git copy 自动受控回写开关（单阶段可覆盖；未设置时继承项目默认）。 */
+    autoApplyCopy: z.boolean().optional(),
     /** 单阶段连续失败熔断阈值（默认 2，达到后自动暂停 Mission）。 */
     maxStageFailures: z.number().int().min(1).max(10).optional(),
     /** 熔断暂停或人工暂停的详细原因。 */

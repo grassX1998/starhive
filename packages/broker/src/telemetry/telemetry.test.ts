@@ -6,18 +6,26 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
+import { classifyTelemetryDomain } from './botRouter.js'
+import { telemetryClusterToFinding } from './phase2Runner.js'
 import {
+  classifyClusterDispatchTier,
+  clusterHighSignalDigests,
+  deduplicateLatestDigests,
   evaluateAdoptedFindingEffects,
   evaluateSignalGate,
   evaluateTelemetryClusteringWakeup,
   normalizeThreePartFingerprint,
 } from './clusterGate.js'
 import {
+  DIGEST_COLLECTOR_VERSION,
   MAX_DIGEST_BYTES,
+  appendSessionDigest,
   capDigestBytes,
   captureChatSessionDigest,
   captureFlowRunDigest,
   digestsPath,
+  emptyTelemetryMetrics,
   isAllowedTelemetryPath,
   summarizeHostTranscriptEntries,
 } from './sessionDigest.js'
@@ -210,9 +218,9 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     const wake1 = evaluateTelemetryClusteringWakeup({ brokerRoot: root, now, memoryStore })
     expect(wake1.shouldWake).toBe(true)
     expect(wake1.routedMemoryCount).toBe(1)
-    expect(wake1.context).toContain('dcp_memory:zero_cache_hit:starhive')
+    expect(wake1.context).toContain('dcp_memory:zero_cache_hit:codex')
     expect(wake1.context).toContain('occ=2')
-    expect(wake1.context).toContain('scope=project:/workspace/starhive')
+    expect(wake1.context).toContain('scope=device')
     const inboxEntries = memoryStore.readInboxEntries({ kind: 'project', projectPath })
     expect(inboxEntries).toHaveLength(1)
     expect(inboxEntries[0]?.content).toContain('prompt_skill:high_correction:starhive')
@@ -296,5 +304,489 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
       ],
     )
     expect(reports[0]).toMatchObject({ beforeCount: 5, afterCount: 1, delta: -4, status: 'improved' })
+  })
+
+  it.each([
+    {
+      label: 'kind=read 读源码含 [REDACTED] 字面量',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'read', detail: { path: 'packages/broker/src/telemetry/telemetry.test.ts' }, output: "expect(x).toContain('[REDACTED]')\n// `[REDACTED]`" } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'kind=shell 执行 git grep 检索源码',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'git grep -n REDACTED packages/broker' }, output: 'sessionDigest.ts:140: if (!text.includes("[REDACTED]")) return 0' } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'user/assistant 自然语言讨论 [REDACTED]',
+      events: [
+        { seq: 1, event: { type: 'user_message', text: '排查 `[REDACTED]` 误报问题' } },
+        { seq: 2, event: { type: 'message', role: 'assistant', text: '本次并非真实 [REDACTED] 脱敏污染' } },
+      ],
+      expectCount: 0,
+    },
+    {
+      label: 'tool_call detail.path 被误脱敏',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'read', summary: '读取文件 /[REDACTED]/repo/a.ts', detail: { path: '/[REDACTED]/repo/a.ts' }, output: 'ok' } },
+      ],
+      expectCount: 1,
+    },
+    {
+      label: 'tool_call detail.command 被误脱敏',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', summary: '运行命令 ls -la [REDACTED]', detail: { command: 'ls -la [REDACTED]' }, output: 'ok' } },
+      ],
+      expectCount: 1,
+    },
+    {
+      label: '普通命令输出与 error 含真实脱敏污染',
+      events: [
+        { seq: 1, event: { type: 'tool_call', kind: 'shell', detail: { command: 'node script.mjs' }, output: 'cwd=/[REDACTED]/repo\nconst s = "[REDACTED]"' } },
+        { seq: 2, event: { type: 'error', message: 'auth failed: token=[REDACTED]' } },
+      ],
+      expectCount: 2,
+    },
+  ])('redacted_pollution 口径回归：$label -> count=$expectCount', ({ events, expectCount }) => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'red01', 'meta.json'), {
+      chatId: 'red01',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'red01', 'events.jsonl'), events)
+    const digest = captureChatSessionDigest(root, 'red01')
+    expect(digest?.metrics.redactedCount).toBe(expectCount)
+    if (expectCount > 0) {
+      expect(digest?.snippets.some(s => s.startsWith('redacted:'))).toBe(true)
+    }
+  })
+
+  it.each([
+    {
+      label: 'manage_task(kill) 清理守护进程 exitCode=-1',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'd1', kind: 'shell', status: 'failed', detail: { command: 'pnpm dev', exitCode: -1 }, output: 'Command was terminated by signal or canceled.' } },
+        { seq: 2, event: { type: 'tool_call', id: 'd2', kind: 'shell', status: 'failed', detail: { command: 'vite', exitCode: -1 }, output: 'Command was terminated by signal or canceled.' } },
+      ],
+      expectMaxConsecutive: 0,
+    },
+    {
+      label: 'read_file 只读探测不存在路径',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'r1', kind: 'read', status: 'failed', detail: { path: '/repo/a.json' }, output: 'Error: file does not exist' } },
+        { seq: 2, event: { type: 'tool_call', id: 'r2', kind: 'read', status: 'failed', detail: { path: '/repo/b.json' }, output: 'ENOENT: no such file or directory' } },
+        { seq: 3, event: { type: 'tool_call', id: 'r3', name: 'read_file', status: 'failed', output: 'path does not exist' } },
+      ],
+      expectMaxConsecutive: 0,
+    },
+    {
+      label: '同一 tool_call id 重复推送失败仅计 1 次',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'dup-fail', kind: 'shell', status: 'failed', detail: { command: 'pnpm test', exitCode: 1 }, output: 'test failed' } },
+        { seq: 2, event: { type: 'tool_call', id: 'dup-fail', kind: 'shell', status: 'failed', detail: { command: 'pnpm test', exitCode: 1 }, output: 'test failed' } },
+      ],
+      expectMaxConsecutive: 1,
+    },
+    {
+      label: '真实不同工具连续失败仍命中',
+      events: [
+        { seq: 1, event: { type: 'tool_call', id: 'f1', kind: 'shell', status: 'failed', detail: { command: 'pnpm build', exitCode: 2 }, output: 'compile error' } },
+        { seq: 2, event: { type: 'tool_call', id: 'f2', kind: 'read', status: 'failed', detail: { path: '/etc/shadow' }, output: 'EACCES: permission denied' } },
+      ],
+      expectMaxConsecutive: 2,
+    },
+  ])('连续失败噪声过滤：$label -> maxConsecutiveFailures=$expectMaxConsecutive', ({ events, expectMaxConsecutive }) => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'cf01', 'meta.json'), {
+      chatId: 'cf01',
+      engine: 'agy',
+      projectPath: '/workspace/spservice',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'cf01', 'events.jsonl'), events)
+    const digest = captureChatSessionDigest(root, 'cf01')
+    expect(digest?.metrics.maxConsecutiveFailures).toBe(expectMaxConsecutive)
+  })
+
+  it('evidenceRef 折叠去重：onChatClosed + onChatArchived 双写仅取最新终态快照，不翻倍且不绕过自愈抑制', () => {
+    const root = makeTempRoot()
+    const baseMetrics = { ...emptyTelemetryMetrics(), maxConsecutiveFailures: 3 }
+    // 同一会话先写 open/selfHealed=false，55ms 后写 completed/selfHealed=true
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-heal',
+      evidenceRef: 'chat:dual-heal',
+      engine: 'agy',
+      projectPath: '/workspace/spservice',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      closed: true,
+      terminalOutcome: 'open',
+      selfHealed: false,
+      metrics: baseMetrics,
+      snippets: [],
+    })
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-heal',
+      evidenceRef: 'chat:dual-heal',
+      engine: 'agy',
+      projectPath: '/workspace/spservice',
+      updatedAt: '2026-12-16T10:00:00.055Z',
+      closed: true,
+      terminalOutcome: 'completed',
+      selfHealed: true,
+      metrics: baseMetrics,
+      snippets: [],
+    })
+    // 另一会话双写同一 redacted_pollution 信号，仅应计 1 次
+    const redMetrics = { ...emptyTelemetryMetrics(), redactedCount: 2 }
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-red',
+      evidenceRef: 'chat:dual-red',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:01:00.000Z',
+      closed: true,
+      terminalOutcome: 'open',
+      selfHealed: false,
+      metrics: redMetrics,
+      snippets: ['redacted:cwd=/[REDACTED]/repo'],
+    })
+    appendSessionDigest(root, {
+      sourceKind: 'chat',
+      refId: 'dual-red',
+      evidenceRef: 'chat:dual-red',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:01:00.055Z',
+      closed: true,
+      terminalOutcome: 'completed',
+      selfHealed: true,
+      metrics: redMetrics,
+      snippets: ['redacted:cwd=/[REDACTED]/repo'],
+    })
+
+    const wake = evaluateTelemetryClusteringWakeup({ brokerRoot: root, now: new Date('2026-12-16T10:05:00.000Z') })
+    expect(wake.scannedCount).toBe(4)
+    expect(wake.clusters).toHaveLength(1)
+    expect(wake.clusters[0]?.signalKind).toBe('redacted_pollution')
+    expect(wake.clusters[0]?.occurrenceCount).toBe(1)
+    expect(wake.clusters[0]?.evidenceRefs).toEqual(['chat:dual-red'])
+    expect(deduplicateLatestDigests([
+      { sourceKind: 'chat', refId: 'a', evidenceRef: 'chat:a', updatedAt: '2026-12-16T10:00:00.000Z', closed: true, terminalOutcome: 'open', selfHealed: false, metrics: emptyTelemetryMetrics(), snippets: [] },
+      { sourceKind: 'chat', refId: 'a', evidenceRef: 'chat:a', updatedAt: '2026-12-16T10:00:00.000Z', closed: true, terminalOutcome: 'merged', selfHealed: true, metrics: emptyTelemetryMetrics(), snippets: [] },
+    ])[0]?.terminalOutcome).toBe('merged')
+  })
+
+  it('作用域归因：engine_adapter 平台级信号按引擎聚合至 device 作用域，不归因到业务仓或 device-workspace', () => {
+    const mkEval = (id: string, projectPath: string, engine: string, metricsPatch: Partial<ReturnType<typeof emptyTelemetryMetrics>>) => {
+      const digest = {
+        sourceKind: 'chat' as const,
+        refId: id,
+        evidenceRef: `chat:${id}`,
+        projectPath,
+        engine,
+        updatedAt: '2026-12-16T10:00:00.000Z',
+        closed: true,
+        terminalOutcome: 'open' as const,
+        selfHealed: false,
+        metrics: { ...emptyTelemetryMetrics(), ...metricsPatch },
+        snippets: [],
+      }
+      return { digest, gate: evaluateSignalGate(digest) }
+    }
+
+    const clusters = clusterHighSignalDigests([
+      mkEval('c1', '/workspace/spservice', 'agy', { maxConsecutiveFailures: 3 }),
+      mkEval('c2', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { maxConsecutiveFailures: 2 }),
+      mkEval('c3', '/home/user/.local/share/starhive-broker2/state/device-workspace', 'agy', { correctionCount: 3, userTurnCount: 4 }),
+    ])
+    const adapterCluster = clusters.find(c => c.category === 'engine_adapter')
+    expect(adapterCluster).toMatchObject({
+      fingerprint: 'engine_adapter:consecutive_failures:agy',
+      targetKey: 'agy',
+      occurrenceCount: 2,
+      convergedScope: { kind: 'device' },
+    })
+    const dwPrefCluster = clusters.find(c => c.category === 'prompt_skill')
+    expect(dwPrefCluster?.convergedScope).toEqual({ kind: 'device' })
+    expect(dwPrefCluster?.targetKey).not.toBe('device-workspace')
+  })
+
+  it('防自指与上下文补全：跳过 findingMeta/cronScout 会话，正常会话提取 ownerBotId 与 deviceId', () => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'self-finding', 'meta.json'), {
+      chatId: 'self-finding',
+      engine: 'claude',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      findingMeta: { fingerprint: 'engine_adapter:error_or_crash:claude', category: 'engine_adapter', severity: 'high', occurrenceCount: 2 },
+    })
+    writeJson(join(root, 'state', 'chats', 'self-scout', 'meta.json'), {
+      chatId: 'self-scout',
+      engine: 'claude',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      cronScout: true,
+    })
+    writeJson(join(root, 'state', 'chats', 'normal-bot', 'meta.json'), {
+      chatId: 'normal-bot',
+      engine: 'codex',
+      projectPath: '/workspace/app',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      orchestrator: { deviceId: 'dev-a', hostId: 'bot:scn_app', botId: 'bot:scn_app', boundAt: '2026-12-16T09:00:00.000Z' },
+    })
+
+    expect(captureChatSessionDigest(root, 'self-finding', { deviceId: 'dev-a' })).toBeNull()
+    expect(captureChatSessionDigest(root, 'self-scout', { deviceId: 'dev-a' })).toBeNull()
+    const normal = captureChatSessionDigest(root, 'normal-bot', { deviceId: 'dev-local' })
+    expect(normal).toMatchObject({ ownerBotId: 'bot:scn_app', deviceId: 'dev-local' })
+    expect(readFileSync(digestsPath(root), 'utf8').trim().split('\n')).toHaveLength(1)
+  })
+
+  it('dcp_memory 指纹按 engine/category 归一化至 device 作用域，且中低危单次工程缺陷仅保留 Tier 1 观测', () => {
+    const mkEval = (id: string, projectPath: string, engine: string | undefined, metricsPatch: Partial<ReturnType<typeof emptyTelemetryMetrics>>) => {
+      const digest = {
+        sourceKind: 'chat' as const,
+        refId: id,
+        evidenceRef: `chat:${id}`,
+        projectPath,
+        ...(engine !== undefined ? { engine } : {}),
+        updatedAt: '2026-12-16T10:00:00.000Z',
+        closed: true,
+        terminalOutcome: 'open' as const,
+        selfHealed: false,
+        metrics: { ...emptyTelemetryMetrics(), ...metricsPatch },
+        snippets: [],
+      }
+      return { digest, gate: evaluateSignalGate(digest) }
+    }
+
+    const clusters = clusterHighSignalDigests([
+      mkEval('d1', '/workspace/proj-a', 'claude', { cacheEligibleTurns: 3, totalInputTokens: 9000, totalCacheReadTokens: 0 }),
+      mkEval('d2', '/workspace/proj-b', 'claude', { cacheEligibleTurns: 2, totalInputTokens: 6000, totalCacheReadTokens: 0 }),
+      mkEval('d3', '/workspace/proj-c', undefined, { cacheEligibleTurns: 2, totalInputTokens: 5000, totalCacheReadTokens: 0 }),
+      mkEval('m1', '/workspace/proj-a', 'agy', { errorCount: 1 }),
+    ])
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:claude')).toMatchObject({
+      occurrenceCount: 2,
+      convergedScope: { kind: 'device' },
+    })
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:dcp_memory')).toMatchObject({
+      occurrenceCount: 1,
+      convergedScope: { kind: 'device' },
+    })
+    const singleMedium = clusters.find(c => c.fingerprint === 'engine_adapter:error_or_crash:agy')!
+    expect(singleMedium.severity).toBe('medium')
+    expect(classifyClusterDispatchTier(singleMedium)).toBe('tier1_observe')
+    expect(classifyClusterDispatchTier({ ...singleMedium, occurrenceCount: 2 })).toBe('tier2_plan_task')
+  })
+
+  it('残余缺陷回归：tool_call 引号字面量不误报、同 id 双推送不双计、engineExt 归因与旧版无版本号 Digest 防回魂', () => {
+    const root = makeTempRoot()
+
+    // 1. detail.command / summary 引号字面量 + running/succeeded 双推送 -> 0；真实 path 污染同 id 双推送 -> 1
+    writeJson(join(root, 'state', 'chats', 'meta-dedup', 'meta.json'), {
+      chatId: 'meta-dedup',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T03:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'meta-dedup', 'events.jsonl'), [
+      { seq: 1, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'running', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' } } },
+      { seq: 2, event: { type: 'tool_call', id: 'cmd-rg', kind: 'shell', status: 'succeeded', summary: '运行 rg "[REDACTED]"', detail: { command: 'rg "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
+      { seq: 3, event: { type: 'tool_call', id: 'cmd-py', kind: 'shell', status: 'running', summary: 'python3 -c \'if "[REDACTED]" in s:\'', detail: { command: 'python3 -c \'if "[REDACTED]" in s: pass\'' } } },
+      { seq: 4, event: { type: 'tool_call', id: 'cmd-py', kind: 'shell', status: 'succeeded', summary: 'python3 -c \'if "[REDACTED]" in s:\'', detail: { command: 'python3 -c \'if "[REDACTED]" in s: pass\'' }, output: 'ok' } },
+      { seq: 5, event: { type: 'tool_call', id: 'path-real', kind: 'read', status: 'running', summary: '读取 /home/[REDACTED]/app', detail: { path: '/home/[REDACTED]/app' } } },
+      { seq: 6, event: { type: 'tool_call', id: 'path-real', kind: 'read', status: 'succeeded', summary: '读取 /home/[REDACTED]/app', detail: { path: '/home/[REDACTED]/app' }, output: 'ok' } },
+    ])
+    const metaDedup = captureChatSessionDigest(root, 'meta-dedup')
+    expect(metaDedup).not.toBeNull()
+    expect(metaDedup?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
+    expect(metaDedup?.engine).toBe('agy')
+    expect(metaDedup?.metrics.redactedCount).toBe(1)
+    expect(metaDedup?.snippets.some(s => s.startsWith('redacted:'))).toBe(true)
+
+    const agyClusters = clusterHighSignalDigests([{ digest: metaDedup!, gate: evaluateSignalGate(metaDedup!) }])
+    expect(agyClusters[0]).toMatchObject({
+      fingerprint: 'engine_adapter:redacted_pollution:agy',
+      targetKey: 'agy',
+      convergedScope: { kind: 'device' },
+    })
+
+    // 2. findingMeta.fingerprint 含 redacted_pollution 的治理任务即使含裸 [REDACTED] 也完全跳过采集
+    writeJson(join(root, 'state', 'chats', 'gov-red', 'meta.json'), {
+      chatId: 'gov-red',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T03:05:00.000Z',
+      findingMeta: {
+        fingerprint: 'engine_adapter:redacted_pollution:agy',
+        category: 'engine_adapter',
+        severity: 'high',
+        occurrenceCount: 1,
+      },
+    })
+    writeJsonl(join(root, 'state', 'chats', 'gov-red', 'events.jsonl'), [
+      { seq: 1, event: { type: 'tool_call', id: 't1', kind: 'shell', detail: { command: 'ls [REDACTED]' }, output: 'cwd=/[REDACTED]/repo' } },
+    ])
+    expect(captureChatSessionDigest(root, 'gov-red')).toBeNull()
+
+    // 3. 完整回放 q5aav7c3nyjr 形态（user 消息 2 处 [REDACTED] + git grep + engineExt=agy）-> redactedCount=0
+    writeJson(join(root, 'state', 'chats', 'replay-q5', 'meta.json'), {
+      chatId: 'replay-q5',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T03:10:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'replay-q5', 'events.jsonl'), [
+      { seq: 1, event: { type: 'message', role: 'user', text: '排查 [REDACTED] 告警：历史记录出现 [REDACTED] 2 处' } },
+      { seq: 2, event: { type: 'tool_call', id: 'gg1', kind: 'shell', status: 'running', detail: { command: 'git grep "[REDACTED]" packages/broker' } } },
+      { seq: 3, event: { type: 'tool_call', id: 'gg1', kind: 'shell', status: 'succeeded', detail: { command: 'git grep "[REDACTED]" packages/broker' }, output: 'sessionDigest.ts:1: "[REDACTED]"' } },
+    ])
+    const replay = captureChatSessionDigest(root, 'replay-q5')
+    expect(replay?.engine).toBe('agy')
+    expect(replay?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
+    expect(replay?.metrics.redactedCount).toBe(0)
+    expect(evaluateSignalGate(replay!).passed).toBe(false)
+
+    // 4. 旧版无 collectorVersion 且无 redacted: snippet 的历史误报 Digest 不回魂；新版或带 snippet 仍命中
+    const legacyFalsePositive = {
+      sourceKind: 'chat' as const,
+      refId: 'legacy-q5',
+      evidenceRef: 'chat:legacy-q5',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T02:36:53.000Z',
+      closed: true,
+      terminalOutcome: 'completed' as const,
+      selfHealed: true,
+      metrics: { ...emptyTelemetryMetrics(), redactedCount: 2 },
+      snippets: [],
+    }
+    expect(evaluateSignalGate(legacyFalsePositive).passed).toBe(false)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: 1 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
+    expect(evaluateSignalGate({ ...legacyFalsePositive, snippets: ['redacted:cwd=/[REDACTED]/repo'] }).passed).toBe(true)
+  })
+
+  it('flow_run 归因与 skipped 静默：skipped 不触发信号；真实 flow_run 失败归因至 ux_attention/project_domain 而非 engine_adapter', () => {
+    const root = makeTempRoot()
+    const skippedDigest = captureFlowRunDigest(root, {
+      runId: 'run_skip1',
+      flowId: 'flow_cicd',
+      botId: 'bot:scn_cicd',
+      triggerSource: 'schedule',
+      status: 'skipped',
+      startedAt: '2026-12-17T02:56:35.000Z',
+      finishedAt: '2026-12-17T02:57:23.000Z',
+      durationMs: 48_000,
+      preflightReason: 'Broker 优雅重启/自更新中止（子任务继续后台运行）',
+      stepResults: [],
+    })
+    expect(skippedDigest.terminalOutcome).toBe('completed')
+    expect(skippedDigest.selfHealed).toBe(true)
+    expect(skippedDigest.metrics.flowFailedCount).toBe(0)
+    expect(evaluateSignalGate(skippedDigest).passed).toBe(false)
+
+    const failedDigest = captureFlowRunDigest(root, {
+      runId: 'run_fail1',
+      flowId: 'flow_cicd',
+      botId: 'bot:scn_cicd',
+      triggerSource: 'schedule',
+      status: 'failed',
+      startedAt: '2026-12-17T03:00:00.000Z',
+      finishedAt: '2026-12-17T03:01:00.000Z',
+      durationMs: 60_000,
+      error: 'CI script exited with 1',
+      stepResults: [],
+    })
+    const gate = evaluateSignalGate(failedDigest)
+    expect(gate.passed).toBe(true)
+    expect(gate.signals).toHaveLength(1)
+    expect(gate.signals[0]?.kind).toBe('error_or_crash')
+    expect(gate.signals[0]?.category).toBe('ux_attention')
+    expect(gate.suggestedCategory).toBe('ux_attention')
+
+    const clusters = clusterHighSignalDigests([{ digest: failedDigest, gate }])
+    expect(clusters[0]?.fingerprint).toBe('ux_attention:error_or_crash:flow_run')
+    expect(clusters[0]?.category).toBe('ux_attention')
+    expect(classifyTelemetryDomain(clusters[0]!)).toBe('project_domain')
+  })
+
+  it('收敛复验按 signalKind 精准统计：无关 error_or_crash 不再将 redacted_pollution 误判为 regressed，且复验上下文不跨信号混入', () => {
+    const reports = evaluateAdoptedFindingEffects(
+      [
+        {
+          chatId: 'tjof6eo1qp83',
+          title: '修复 redacted_pollution',
+          findingMeta: {
+            fingerprint: 'engine_adapter:redacted_pollution:starhive',
+            category: 'engine_adapter',
+            severity: 'high',
+            occurrenceCount: 4,
+            adoptedAt: '2026-12-17T02:00:00.000Z',
+          },
+        },
+        {
+          chatId: 'legacy-no-kind',
+          title: '旧格式回退按 category',
+          findingMeta: {
+            fingerprint: 'engine_adapter:custom-legacy:starhive',
+            category: 'engine_adapter',
+            severity: 'medium',
+            occurrenceCount: 2,
+            adoptedAt: '2026-12-17T02:00:00.000Z',
+          },
+        },
+      ],
+      [
+        { at: '2026-12-17T01:00:00.000Z', counts: { redacted_pollution: 4 }, scannedCount: 10 },
+        { at: '2026-12-17T03:00:00.000Z', counts: { redacted_pollution: 4, error_or_crash: 2 }, scannedCount: 10 },
+      ],
+    )
+    expect(reports[0]).toMatchObject({
+      taskChatId: 'tjof6eo1qp83',
+      signalKind: 'redacted_pollution',
+      beforeCount: 4,
+      afterCount: 4,
+      delta: 0,
+      status: 'unchanged',
+    })
+    expect(reports[1]).toMatchObject({
+      taskChatId: 'legacy-no-kind',
+      beforeCount: 4,
+      afterCount: 6,
+      delta: 2,
+      status: 'regressed',
+    })
+    expect(reports[1]?.signalKind).toBeUndefined()
+
+    // phase2Runner 上下文仅附带同 signalKind 的收敛复验，不把 redacted_pollution 混入 error_or_crash 聚类
+    const errFinding = telemetryClusterToFinding(
+      {
+        fingerprint: 'engine_adapter:error_or_crash:agy',
+        category: 'engine_adapter',
+        signalKind: 'error_or_crash',
+        targetKey: 'agy',
+        severity: 'high',
+        score: 60,
+        occurrenceCount: 2,
+        evidenceRefs: ['chat:c1', 'chat:c2'],
+        projectPaths: [],
+        convergedScope: { kind: 'device' },
+        details: ['异常/失败累计 3 次'],
+        snippets: [],
+      },
+      reports,
+    )
+    expect(errFinding.context).not.toContain('tjof6eo1qp83')
+    expect(errFinding.context).toContain('legacy-no-kind')
   })
 })

@@ -262,7 +262,8 @@ export class ZeroHubEngineAutoUpdater {
             const configured =
               checkItem?.configuredVersion ??
               config.engineVersions?.[engine]?.version ??
-              ENGINE_LOCK[engine]['linux-x64'].version
+              ENGINE_LOCK[engine]?.['linux-x64'].version ??
+              'system'
 
             if (checkItem?.error !== undefined) {
               this.items.set(engine, {

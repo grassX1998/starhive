@@ -14,6 +14,25 @@ export interface SkippedAutoUpdateEntry {
   updatedAt: string
 }
 
+export interface RetryableAutoUpdateEntry {
+  version: string
+  reason: string
+  attempts: number
+  nextRetryAt: string
+  updatedAt: string
+}
+
+/** 瞬态失败（如下载超时/代理抖动）的指数退避序列：2m → 10m → 30m → 2h。 */
+export const TRANSIENT_RETRY_BACKOFF_MS: readonly number[] = [
+  2 * 60_000,
+  10 * 60_000,
+  30 * 60_000,
+  2 * 60 * 60_000,
+]
+
+/** 超过退避序列次数后进入 6h 冷却窗口，之后自动允许再次探测，绝不写入永久 skipped。 */
+export const TRANSIENT_RETRY_COOLDOWN_MS = 6 * 60 * 60_000
+
 interface PersistedSelfAttempt {
   deviceId: string
   version: string
@@ -23,6 +42,7 @@ interface PersistedSelfAttempt {
 interface PersistedAutoUpdateState {
   lastSelfAttempt?: PersistedSelfAttempt
   skipped: Record<string, SkippedAutoUpdateEntry>
+  retries?: Record<string, RetryableAutoUpdateEntry>
 }
 
 function extractVersionFromRef(ref: string | null): string | undefined {
@@ -84,9 +104,33 @@ export class AutoUpdateGuardStore {
               at: parsed.lastSelfAttempt.at,
             }
           : undefined
+      const retries: Record<string, RetryableAutoUpdateEntry> = {}
+      if (parsed.retries !== undefined && typeof parsed.retries === 'object' && parsed.retries !== null) {
+        for (const [target, entry] of Object.entries(parsed.retries)) {
+          if (
+            typeof entry?.version === 'string' &&
+            entry.version.trim() !== '' &&
+            typeof entry.reason === 'string' &&
+            typeof entry.attempts === 'number' &&
+            Number.isInteger(entry.attempts) &&
+            entry.attempts > 0 &&
+            typeof entry.nextRetryAt === 'string' &&
+            typeof entry.updatedAt === 'string'
+          ) {
+            retries[target] = {
+              version: entry.version.trim(),
+              reason: entry.reason,
+              attempts: entry.attempts,
+              nextRetryAt: entry.nextRetryAt,
+              updatedAt: entry.updatedAt,
+            }
+          }
+        }
+      }
       return {
         ...(lastSelfAttempt !== undefined ? { lastSelfAttempt } : {}),
         skipped,
+        ...(Object.keys(retries).length > 0 ? { retries } : {}),
       }
     } catch {
       return { skipped: {} }
@@ -183,25 +227,117 @@ export class AutoUpdateGuardStore {
       reason,
       updatedAt: this.now().toISOString(),
     }
+    if (this.state.retries?.[target] !== undefined) {
+      delete this.state.retries[target]
+      if (Object.keys(this.state.retries).length === 0) delete this.state.retries
+    }
     this.persist()
   }
 
-  /** 手动触发更新或人工重试时清除该目标的跳过记录。 */
-  clearSkippedVersion(target: string, version?: string): void {
-    const entry = this.state.skipped[target]
+  /** 记录瞬态失败（如下载超时/代理抖动），按指数退避延后重试，绝不写入永久 skipped。 */
+  recordTransientFailure(
+    target: string,
+    version: string,
+    reason: string,
+  ): RetryableAutoUpdateEntry | undefined {
+    const clean = version.trim()
+    if (clean === '') return undefined
+    const retries = (this.state.retries ??= {})
+    const prev = retries[target]
+    const attempts = prev !== undefined && prev.version === clean ? prev.attempts + 1 : 1
+    const delayMs =
+      attempts <= TRANSIENT_RETRY_BACKOFF_MS.length
+        ? TRANSIENT_RETRY_BACKOFF_MS[attempts - 1]!
+        : TRANSIENT_RETRY_COOLDOWN_MS
+    const nowMs = this.now().getTime()
+    const entry: RetryableAutoUpdateEntry = {
+      version: clean,
+      reason,
+      attempts,
+      nextRetryAt: new Date(nowMs + delayMs).toISOString(),
+      updatedAt: new Date(nowMs).toISOString(),
+    }
+    retries[target] = entry
+    this.persist()
+    return entry
+  }
+
+  /** 判断目标版本当前是否处于瞬态失败退避冷却窗口内（发现更高版本立即放行）。 */
+  isRetryCoolingDown(target: string, candidateVersion: string): boolean {
+    const entry = this.state.retries?.[target]
+    if (entry === undefined) return false
+    if (isNewerVersion(candidateVersion, entry.version)) return false
+    if (entry.version !== candidateVersion) return false
+    const nextMs = Date.parse(entry.nextRetryAt)
+    if (!Number.isFinite(nextMs)) return false
+    return this.now().getTime() < nextMs
+  }
+
+  getRetryEntry(target: string): RetryableAutoUpdateEntry | undefined {
+    return this.state.retries?.[target]
+  }
+
+  /** 返回所有待重试条目中最早的未来 `nextRetryAt` 时间戳（毫秒），用于精准调度下一次评估。 */
+  getNextRetryAtMs(target?: string): number | undefined {
+    const retries = this.state.retries
+    if (retries === undefined) return undefined
+    const nowMs = this.now().getTime()
+    let earliest: number | undefined
+    const entries = target !== undefined ? (retries[target] !== undefined ? [retries[target]] : []) : Object.values(retries)
+    for (const entry of entries) {
+      const nextMs = Date.parse(entry.nextRetryAt)
+      if (!Number.isFinite(nextMs) || nextMs <= nowMs) continue
+      if (earliest === undefined || nextMs < earliest) earliest = nextMs
+    }
+    return earliest
+  }
+
+  clearRetryEntry(target: string, version?: string): void {
+    const entry = this.state.retries?.[target]
     if (entry === undefined) return
     if (version !== undefined && entry.version !== version) return
-    delete this.state.skipped[target]
+    delete this.state.retries![target]
+    if (Object.keys(this.state.retries!).length === 0) delete this.state.retries
     this.persist()
   }
 
-  /** 若设备当前版本已达到或超过曾失败的版本，自动清理过期跳过记录。 */
-  clearIfReached(target: string, currentVersion: string): void {
+  /** 手动触发更新或人工重试时清除该目标的跳过与瞬态重试记录。 */
+  clearSkippedVersion(target: string, version?: string): void {
+    let changed = false
     const entry = this.state.skipped[target]
-    if (entry === undefined) return
-    if (currentVersion === entry.version || isNewerVersion(currentVersion, entry.version)) {
+    if (entry !== undefined && (version === undefined || entry.version === version)) {
       delete this.state.skipped[target]
-      this.persist()
+      changed = true
     }
+    const retry = this.state.retries?.[target]
+    if (retry !== undefined && (version === undefined || retry.version === version)) {
+      delete this.state.retries![target]
+      if (Object.keys(this.state.retries!).length === 0) delete this.state.retries
+      changed = true
+    }
+    if (changed) this.persist()
+  }
+
+  /** 若设备当前版本已达到或超过曾失败的版本，自动清理过期跳过与瞬态重试记录。 */
+  clearIfReached(target: string, currentVersion: string): void {
+    let changed = false
+    const entry = this.state.skipped[target]
+    if (
+      entry !== undefined &&
+      (currentVersion === entry.version || isNewerVersion(currentVersion, entry.version))
+    ) {
+      delete this.state.skipped[target]
+      changed = true
+    }
+    const retry = this.state.retries?.[target]
+    if (
+      retry !== undefined &&
+      (currentVersion === retry.version || isNewerVersion(currentVersion, retry.version))
+    ) {
+      delete this.state.retries![target]
+      if (Object.keys(this.state.retries!).length === 0) delete this.state.retries
+      changed = true
+    }
+    if (changed) this.persist()
   }
 }

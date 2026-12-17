@@ -19,6 +19,7 @@ import {
 import { handleTaskSetIntentOp } from './managerParts/taskIntentOps.js'
 import { handleTaskReopenOp } from './managerParts/taskReopenOps.js'
 import type { ChatManagerOpsContext } from './managerParts/types.js'
+import { readNonGitManifest } from './storage/nonGitSnapshot.js'
 import { acquireInplaceLease, listActiveInplaceHolders } from './storage/workspaceLease.js'
 import { reopenTaskImpl } from '../hostAgent/taskReopenBridge.js'
 import { buildHostControlTools } from '../hostAgent/tools.js'
@@ -442,5 +443,29 @@ describe('task.reopen', () => {
       scope: { kind: 'device' },
       recyclePolicy: 'manual',
     })
+  })
+
+  it('recaptures non-git baseline snapshot when reopening a non-readonly inplace task whose snapshot was cleaned', async () => {
+    const projectPath = await createTempDir('starhive-reopen-baseline-')
+    await writeFile(join(projectPath, 'draft.md'), 'initial\n')
+    const fx = await makeReopenFixture({
+      projectPath,
+      metaPatch: {
+        taskIntent: 'execute',
+        workspace: {
+          mode: 'inplace',
+          rootPath: projectPath,
+          vcsKind: 'non-git',
+          cleanedAt: '2026-12-15T01:00:00.000Z',
+        },
+      },
+    })
+    expect(await readNonGitManifest(fx.root, fx.chatId)).toBeNull()
+
+    const res = await handleTaskReopenOp(fx.ctx, { chatId: fx.chatId })
+    expect(res).toEqual({ reopened: true, chatId: fx.chatId, recyclePolicy: 'manual' })
+    const manifest = await readNonGitManifest(fx.root, fx.chatId)
+    expect(manifest).not.toBeNull()
+    expect(manifest?.files['draft.md']).toBeDefined()
   })
 })

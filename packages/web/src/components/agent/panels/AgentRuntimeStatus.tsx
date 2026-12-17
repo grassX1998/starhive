@@ -300,7 +300,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
                   const targetVer =
                     props.targetVersions?.[id] ??
                     ctx.config.engineVersions?.[id]?.version ??
-                    ENGINE_LOCK[id]['linux-x64'].version
+                    ENGINE_LOCK[id]?.['linux-x64'].version ?? 'system'
                   const eff =
                     props.probedEngines[device.deviceId]?.[id] ??
                     (live === undefined ? undefined : protocolEngineStatusOf(live, id))
@@ -357,7 +357,7 @@ export function AgentRuntimeOverview(props: AgentRuntimeOverviewProps): ReactNod
     const targetVersion =
       props.targetVersions?.[engine] ??
       ctx.config.engineVersions?.[engine]?.version ??
-      ENGINE_LOCK[engine]['linux-x64'].version
+      ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
     const latestVersion = props.latestVersions?.[engine]
     const hasNewerVersion =
       latestVersion !== undefined &&

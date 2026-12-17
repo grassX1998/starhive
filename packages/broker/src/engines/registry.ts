@@ -135,7 +135,7 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     const engines: EngineVersionCheckItem[] = await Promise.all(
       AGENT_PLUGINS.map(async plugin => {
         const engine = plugin.id
-        const lockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
+        const lockedVersion = ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
         const configuredVersion = currentTargets?.[engine]?.version ?? lockedVersion
         try {
           if (plugin.lifecycle.npmPackages !== undefined) {
@@ -281,9 +281,10 @@ export function createEngineRegistry(options: EngineRegistryOptions = {}): Engin
     }
 
     if (trimmed !== latestManifestVersion) {
-      if (trimmed === ENGINE_LOCK[engine]['linux-x64'].version) {
+      const builtinTable: Partial<Record<EnginePlatform, EngineLockEntry>> | undefined =
+        ENGINE_LOCK[engine]
+      if (builtinTable !== undefined && trimmed === builtinTable['linux-x64']?.version) {
         const builtinEntries: Partial<Record<EnginePlatform, EngineLockEntry>> = {}
-        const builtinTable: Partial<Record<EnginePlatform, EngineLockEntry>> = ENGINE_LOCK[engine]
         for (const platform of ENGINE_PLATFORMS) {
           const entry = builtinTable[platform]
           if (entry !== undefined) builtinEntries[platform] = entry

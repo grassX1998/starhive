@@ -10,6 +10,7 @@ import {
   formatMegabytes,
 } from '../../copy'
 import { Icon } from '../../icons'
+import { usePreviewOverlayContainer } from '../../layout'
 import { humanError } from '../../lib/errors'
 import {
   MAX_PREVIEW_IMAGE_BYTES,
@@ -228,6 +229,8 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
 
   const isTextPreviewActive = state.kind === 'text' && isPreviewableDoc && viewMode === 'preview'
   const isHtmlPreviewActive = state.kind === 'text' && isHtml && viewMode === 'preview'
+  const isScoped = usePreviewOverlayContainer() !== null
+  const isScopedHtmlFullscreen = htmlFullscreen && isScoped && isHtmlPreviewActive
 
   const handleDownload = async (): Promise<void> => {
     if (connection === null || !connectionOpen || downloading) return
@@ -283,11 +286,13 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
     <CenteredModal
       size="doc"
       layer="top"
+      expanded={isScopedHtmlFullscreen}
       label={`预览 ${name}`}
       testId="host-agent-file-preview-modal"
       disableEscapeClose={htmlFullscreen}
       onClose={onClose}
     >
+      {isScopedHtmlFullscreen ? null : (
       <div className={styles.header}>
           {props.canGoBack ? (
             <Button size="sm" onClick={props.onGoBack} title="返回上一份预览文件">
@@ -387,6 +392,7 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
             </Button>
           </div>
         </div>
+      )}
 
         <div className={styles.body}>
           {state.kind === 'loading' ? (
@@ -458,6 +464,7 @@ export function HostAgentFilePreviewModal(props: HostAgentFilePreviewModalProps)
               deviceId={deviceId}
               refreshSeq={htmlRefreshSeq}
               fullscreen={htmlFullscreen}
+              scopedFullscreen={isScoped}
               exportingPdf={exportingPdf}
               onRefresh={() => setHtmlRefreshSeq(seq => seq + 1)}
               onToggleFullscreen={() => setHtmlFullscreen(value => !value)}

@@ -1,7 +1,9 @@
-import type {
-  BotIdeaItem,
-  BotIdeasPromoteToTaskResponse,
-  BotIdeasUpsertPayload,
+import {
+  BOT_IDEA_NOTES_MAX_CHARS,
+  BOT_IDEA_TITLE_MAX_CHARS,
+  type BotIdeaItem,
+  type BotIdeasPromoteToTaskResponse,
+  type BotIdeasUpsertPayload,
 } from '@starhive/protocol'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -17,6 +19,7 @@ export interface UseBotIdeasResult {
   ideas: BotIdeaItem[]
   loading: boolean
   error: string | null
+  clearError: () => void
   promotingIds: ReadonlySet<string>
   recentlyPromotedTaskIds: ReadonlySet<string>
   refresh: () => Promise<BotIdeaItem[]>
@@ -26,6 +29,36 @@ export interface UseBotIdeasResult {
 }
 
 const HIGHLIGHT_TTL_MS = 6000
+
+/** 对远端异常文案做兜底可读化清洗，避免旧端或异常路径裸吐原始 Zod JSON 数组。 */
+export function formatIdeaErrorMessage(err: unknown): string {
+  const raw = (err instanceof Error ? err.message : String(err)).trim()
+  if (raw.length === 0) return '操作失败，请稍后重试'
+  if (raw.startsWith('[') && raw.endsWith(']')) {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        const first = parsed[0] as { path?: unknown; code?: unknown; message?: unknown }
+        const field = Array.isArray(first.path) ? first.path[0] : undefined
+        if (field === 'title' && first.code === 'too_big') {
+          return `Idea 内容最多支持 ${BOT_IDEA_TITLE_MAX_CHARS.toLocaleString('en-US')} 字，请精简后重试`
+        }
+        if (field === 'title' && (first.code === 'too_small' || first.code === 'custom')) {
+          return 'Idea 内容不能为空'
+        }
+        if (field === 'notes' && first.code === 'too_big') {
+          return `备注最多支持 ${BOT_IDEA_NOTES_MAX_CHARS.toLocaleString('en-US')} 字，请精简后重试`
+        }
+        if (typeof first.message === 'string' && first.message.trim().length > 0) {
+          return first.message.trim()
+        }
+      }
+    } catch {
+      // 非 JSON 数组时保留原文
+    }
+  }
+  return raw
+}
 
 /**
  * 订阅并管理任意 Bot（starhive / scenario / host）的原生 Idea List：
@@ -130,7 +163,7 @@ export function useBotIdeas(
       return res.ideas
     } catch (err) {
       if (gen === genRef.current) {
-        setError(err instanceof Error ? err.message : String(err))
+        setError(formatIdeaErrorMessage(err))
       }
       return []
     } finally {
@@ -149,15 +182,20 @@ export function useBotIdeas(
     })
   }, [applyIdeasSnapshot, botId, connection, hasIdeasClient, ready, refresh])
 
+  const clearError = useCallback(() => {
+    setError(null)
+  }, [])
+
   const upsertIdea = useCallback(
     async (input: BotIdeasUpsertPayload): Promise<BotIdeaItem | null> => {
       if (!hasIdeasClient || !botId) return null
       try {
         const res = await connection.bot.ideas.upsert(botId, input)
+        setError(null)
         applyIdeasSnapshot(res.ideas, false)
         return res.idea
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg = formatIdeaErrorMessage(err)
         setError(msg)
         onToastRef.current?.(`保存 Idea 失败：${msg}`)
         return null
@@ -171,10 +209,11 @@ export function useBotIdeas(
       if (!hasIdeasClient || !botId) return false
       try {
         const res = await connection.bot.ideas.delete(botId, ideaId)
+        setError(null)
         applyIdeasSnapshot(res.ideas, false)
         return res.deleted
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg = formatIdeaErrorMessage(err)
         setError(msg)
         onToastRef.current?.(`删除 Idea 失败：${msg}`)
         return false
@@ -193,6 +232,7 @@ export function useBotIdeas(
       })
       try {
         const res = await connection.bot.ideas.promoteToTask(botId, ideaId)
+        setError(null)
         setIdeas(prev => {
           const next = prev.map(item => (item.id === res.idea.id ? res.idea : item))
           prevByIdRef.current = new Map(next.map(i => [i.id, i]))
@@ -207,7 +247,7 @@ export function useBotIdeas(
         }
         return res
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg = formatIdeaErrorMessage(err)
         setError(msg)
         onToastRef.current?.(`转调研派发失败：${msg}`)
         return null
@@ -227,6 +267,7 @@ export function useBotIdeas(
     ideas,
     loading,
     error,
+    clearError,
     promotingIds,
     recentlyPromotedTaskIds,
     refresh,

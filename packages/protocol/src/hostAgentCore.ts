@@ -100,6 +100,10 @@ export const hostAgentTaskDigestSchema = z
     missionProgress: missionProgressSchema.optional(),
     vcsKind: z.enum(['git-remote', 'git-local', 'git-empty', 'non-git']).optional(),
     mergedLocally: z.boolean().optional(),
+    /** copy 隔离模式最近一次成功回写主目录的时间戳。 */
+    appliedCopyAt: timestampSchema.optional(),
+    /** copy 隔离模式当前是否存在尚未回写至主目录的变更文件。 */
+    hasUnappliedCopyChanges: z.boolean().optional(),
     prNumber: z.number().int().positive().optional(),
     prState: z.string().max(32).optional(),
     /** 关联 PR 是否处于草稿态（hostAgent.v2，未协商旧端按需剥离）。 */

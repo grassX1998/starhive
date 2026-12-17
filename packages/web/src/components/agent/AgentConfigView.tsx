@@ -147,7 +147,7 @@ export function AgentConfigView(props: AgentConfigViewProps): ReactNode {
     const enginesWarn = props.devices.some(candidate =>
       ENGINES.some(
         engine =>
-          (controller.liveEngines[candidate.deviceId] ?? candidate.engines)?.[engine].status ===
+          (controller.liveEngines[candidate.deviceId] ?? candidate.engines)?.[engine]?.status ===
           'failed',
       ),
     )

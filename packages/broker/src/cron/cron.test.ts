@@ -11,7 +11,7 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import { chatPaths, writeChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
-import { runCronGate } from './gateRunner.js'
+import { buildSanitizedGateEnv, resolveGitBaseline, runCronGate } from './gateRunner.js'
 import { computeNextRunAt, parseCronExpression } from './parser.js'
 import { CronScheduler } from './scheduler.js'
 import {
@@ -938,5 +938,49 @@ describe('Cron parser, scoutRunner, gateRunner, CronStore and CronScheduler', ()
     expect(createdPlanTasks[1]?.title).toBe('跨项目证据发现')
     expect(createdPlanTasks[1]?.projectPath).toContain('device-workspace')
     await scheduler.stop()
+  })
+
+  it('resolveGitBaseline prioritizes origin/master over stale feature branch @{u} and reads FETCH_HEAD', async () => {
+    const root = makeRoot()
+    const bare = join(root, 'origin.git')
+    const mainRepo = join(root, 'main-repo')
+    const otherRepo = join(root, 'other-repo')
+    const gitEnv = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    }
+    execFileSync('git', ['init', '--bare', '-b', 'master', bare], { env: gitEnv })
+    execFileSync('git', ['clone', bare, mainRepo], { env: gitEnv })
+    writeFileSync(join(mainRepo, 'a.txt'), 'v1\n')
+    execFileSync('git', ['add', '.'], { cwd: mainRepo, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: mainRepo, env: gitEnv })
+    execFileSync('git', ['push', '-u', 'origin', 'master'], { cwd: mainRepo, env: gitEnv })
+
+    // Create a feature branch tracking origin/feat-old, and remove refs/remotes/origin/HEAD
+    execFileSync('git', ['checkout', '-b', 'feat-old'], { cwd: mainRepo, env: gitEnv })
+    writeFileSync(join(mainRepo, 'feat.txt'), 'old\n')
+    execFileSync('git', ['add', '.'], { cwd: mainRepo, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'feat old'], { cwd: mainRepo, env: gitEnv })
+    execFileSync('git', ['push', '-u', 'origin', 'feat-old'], { cwd: mainRepo, env: gitEnv })
+    execFileSync('git', ['remote', 'set-head', 'origin', '-d'], { cwd: mainRepo, env: gitEnv })
+
+    // Push a new commit to origin/master from another clone (without updating mainRepo's refs/remotes/origin/master)
+    execFileSync('git', ['clone', '-b', 'master', bare, otherRepo], { env: gitEnv })
+    writeFileSync(join(otherRepo, 'a.txt'), 'v2\n')
+    execFileSync('git', ['add', '.'], { cwd: otherRepo, env: gitEnv })
+    execFileSync('git', ['commit', '-m', 'master advance'], { cwd: otherRepo, env: gitEnv })
+    execFileSync('git', ['push', 'origin', 'master'], { cwd: otherRepo, env: gitEnv })
+    const latestMasterSha = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: otherRepo,
+      env: gitEnv,
+      encoding: 'utf8',
+    }).trim()
+
+    const baseline = await resolveGitBaseline(mainRepo, buildSanitizedGateEnv())
+    expect(baseline.baselineRef).toBe('origin/master')
+    expect(baseline.headSha).toBe(latestMasterSha)
   })
 })

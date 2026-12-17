@@ -1,5 +1,7 @@
 import {
+  isBotUiWorkspacePath,
   isDelegatedTaskForBot,
+  isHiddenSystemWorkspacePath,
   type HostAgentAutoArchivedTask,
   type HostAgentPendingDecision,
   type HostAgentReplyContext,
@@ -14,6 +16,7 @@ import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
 import { HostMissionChildrenList } from './HostMissionChildrenList'
+import { HostTaskFilterBar } from './HostTaskFilterBar'
 import styles from './HostWorkspace.module.css'
 import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
@@ -54,7 +57,7 @@ export interface HostControlPanelProps {
   embedded?: boolean
   taskFilter?: HostTaskFilter
   onTaskFilterChange?: (next: HostTaskFilter) => void
-  hideKpiGrid?: boolean
+  kpiTestIdPrefix?: string
   highlightedChatIds?: ReadonlySet<string>
 }
 
@@ -203,8 +206,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
 
   const projectOptions = useMemo(() => {
     const set = new Set<string>()
-    for (const p of props.managedProjects ?? []) set.add(normalizePath(p))
-    for (const t of props.tasks) set.add(normalizePath(t.projectPath))
+    for (const p of [...(props.managedProjects ?? []), ...props.tasks.map(t => t.projectPath)]) {
+      const norm = normalizePath(p)
+      if (!isHiddenSystemWorkspacePath(norm)) set.add(norm)
+    }
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [props.managedProjects, props.tasks])
 
@@ -229,7 +234,7 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
         data-testid="host-control-panel"
       >
         {props.onFocusedProjectChange !== undefined && projectOptions.length > 0 ? (
-          <div style={{ padding: '0 0 8px' }}>
+          <div style={{ padding: '0 0 8px', minWidth: 0, maxWidth: '100%' }}>
             <select
               aria-label="按项目筛选"
               data-testid="host-project-filter"
@@ -245,22 +250,6 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 </option>
               ))}
             </select>
-          </div>
-        ) : null}
-
-        {props.hideKpiGrid !== true ? (
-          <div className={styles.kpiGrid}>
-            {([
-              { id: 'attention', label: '待确认', value: counts.attention, tone: styles.kpiWarn },
-              { id: 'running', label: '运行', value: counts.running, tone: styles.kpiRun },
-              { id: 'merged', label: '回收', value: counts.merged, tone: styles.kpiOk },
-              { id: 'all', label: '全部', value: counts.total, tone: undefined },
-            ] as const).map(kpi => (
-              <button key={kpi.id} type="button" className={`${styles.kpi} ${filter === kpi.id ? styles.kpiOn : ''}`} onClick={() => selectFilter(kpi.id)}>
-                <span className={`${styles.kpiNum} ${kpi.value > 0 && kpi.tone ? kpi.tone : ''}`}>{kpi.value}</span>
-                <span className={styles.kpiLbl}>{kpi.label}</span>
-              </button>
-            ))}
           </div>
         ) : null}
 
@@ -299,6 +288,12 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
               <span className={styles.cardHint}>按紧迫度</span>
             )}
           </div>
+          <HostTaskFilterBar
+            counts={counts}
+            filter={filter}
+            onSelect={selectFilter}
+            {...(props.kpiTestIdPrefix !== undefined ? { testIdPrefix: props.kpiTestIdPrefix } : {})}
+          />
           {props.onBatchPauseDelivery !== undefined ? (
             <HostBatchPauseBar
               activeDeliveryTasks={activeDeliveryTasks}
@@ -345,7 +340,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const missionChildren = missionRollup?.children ?? []
                 const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
                 const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
-                const projName = basename(task.projectPath)
+                const isBotUiTask = isBotUiWorkspacePath(task.projectPath)
+                const projName = isBotUiTask ? 'Bot UI' : basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
                 const awaitingReview = isAwaitingReviewTask(task, hasPendingConf)
@@ -417,7 +413,13 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           委托 · {task.orchestrator?.botName ?? task.orchestrator?.botId ?? '对方 Bot'}{task.deviceHostname ? ` / ${task.deviceHostname}` : ''}
                         </span>
                       ) : null}
-                      <span className={styles.pill}>{projName}</span>
+                      {isBotUiTask ? (
+                        <span data-testid={`host-control-task-bot-ui-${task.chatId}`} className={`${styles.pill} ${styles.pillRun}`} title="Bot 自定义 UI 工作区">
+                          Bot UI
+                        </span>
+                      ) : (
+                        <span className={styles.pill}>{projName}</span>
+                      )}
                       {boundMission !== undefined || task.taskIntent === 'plan' || task.taskIntent === 'explore' ? (
                         <span className={styles.pill}>{boundMission !== undefined ? '方案+监护' : task.taskIntent === 'plan' ? '方案' : '调研'}</span>
                       ) : null}

@@ -34,6 +34,7 @@ function makeDevice(overrides: Partial<DeviceSummary> = {}): DeviceSummary {
       claude: { status: 'ready', activeVersion: '2.1.100', auth: { loggedIn: true, account: 'a@b.c' } },
       codex: { status: 'missing' },
       opencode: { status: 'missing' },
+      dsh: { status: 'ready', activeVersion: '0.12.0' },
       agy: { status: 'missing', auth: { loggedIn: false } },
     },
     ...overrides,
@@ -157,19 +158,25 @@ describe('MeshWebServer engine management routes', () => {
     const updateDeviceEnginePolicy = vi.fn(async (_id: string, policy: 'auto' | 'manual' | 'off') => ({
       policy,
     }))
-    const ensureDeviceEngine = vi.fn(async (_id: string, engine: 'agy' | 'claude' | 'codex' | 'opencode') => ({
-      engine,
-      version: ENGINE_LOCK[engine]['linux-x64'].version,
-    }))
-    const updateDeviceSystemEngine = vi.fn(async (_id: string, engine: 'agy' | 'claude' | 'codex' | 'opencode') => ({
-      engine,
-      accepted: true as const,
-    }))
-    const updateSystemEngineAll = vi.fn(async (engine: 'agy' | 'claude' | 'codex' | 'opencode') => ({
-      engine,
-      dispatched: ['dev-linux'],
-      results: [{ deviceId: 'dev-linux', hostname: 'VM-0-5-ubuntu', status: 'accepted' as const }],
-    }))
+    const ensureDeviceEngine = vi.fn(
+      async (_id: string, engine: 'agy' | 'claude' | 'codex' | 'opencode' | 'dsh') => ({
+        engine,
+        version: ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system',
+      }),
+    )
+    const updateDeviceSystemEngine = vi.fn(
+      async (_id: string, engine: 'agy' | 'claude' | 'codex' | 'opencode' | 'dsh') => ({
+        engine,
+        accepted: true as const,
+      }),
+    )
+    const updateSystemEngineAll = vi.fn(
+      async (engine: 'agy' | 'claude' | 'codex' | 'opencode' | 'dsh') => ({
+        engine,
+        dispatched: ['dev-linux'],
+        results: [{ deviceId: 'dev-linux', hostname: 'VM-0-5-ubuntu', status: 'accepted' as const }],
+      }),
+    )
     const checkEngineUpdates = vi.fn(async () => ({
       checkedAt: now,
       engines: [
@@ -249,6 +256,7 @@ describe('MeshWebServer engine management routes', () => {
     const fullBody = (await fullGet.json()) as { policy: string; engines: EngineStatusMap }
     expect(fullBody.policy).toBe('manual')
     expect(fullBody.engines.agy).toBeDefined()
+    expect(fullBody.engines.dsh).toEqual({ status: 'ready', activeVersion: '0.12.0' })
     expect(fullBody.engines.claude.auth?.loggedIn).toBe(true)
 
     // 2. PUT /api/devices/:id/engines/policy
@@ -325,7 +333,7 @@ describe('MeshWebServer engine management routes', () => {
     expect(autoRun.status).toBe(200)
     expect(runEngineAutoUpdate).toHaveBeenCalledWith('agy')
 
-    // 10. Trusted role also allowed
+    // 10. Trusted role also allowed (including dsh ensure & update)
     role = 'trusted'
     const trustedEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/claude/ensure`, {
       method: 'POST',
@@ -333,6 +341,23 @@ describe('MeshWebServer engine management routes', () => {
       body: JSON.stringify({}),
     })
     expect(trustedEnsure.status).toBe(200)
+    const dshEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/dsh/ensure`, {
+      method: 'POST',
+      headers: fullHeaders,
+      body: JSON.stringify({}),
+    })
+    expect(dshEnsure.status).toBe(200)
+    expect(await dshEnsure.json()).toEqual({
+      engine: 'dsh',
+      version: 'system',
+    })
+    const dshUpdate = await fetch(`${origin}/api/devices/dev-linux/engines/dsh/update`, {
+      method: 'POST',
+      headers: fullHeaders,
+      body: JSON.stringify({}),
+    })
+    expect(dshUpdate.status).toBe(200)
+    expect(await dshUpdate.json()).toEqual({ engine: 'dsh', accepted: true })
 
     // 11. Untrusted role is rejected with 403 on all management Web UI / API routes (read and write)
     role = 'untrusted'

@@ -9,6 +9,7 @@ import { basename } from '../../copy'
 import { Button } from '../../ui'
 import hostStyles from '../hostAgent/HostWorkspace.module.css'
 import { FlowEditorForm } from './FlowEditorForm'
+import { FlowRecentRunsSection } from './FlowRecentRunsSection'
 
 export interface FlowPanelProps {
   hostDeviceId: string
@@ -23,7 +24,7 @@ export interface FlowPanelProps {
   onRunFlowNow: (flowId: string) => Promise<boolean>
 }
 
-type FlowFilterKind = 'all' | 'schedule' | 'github_issue' | 'event'
+type FlowFilterKind = 'all' | 'schedule' | 'github_issue' | 'github_workflow_run' | 'event'
 
 function triggerLabel(flow: ScenarioFlow): string {
   if (flow.trigger.kind === 'schedule') return `定时 ${flow.trigger.expr}`
@@ -34,6 +35,14 @@ function triggerLabel(flow: ScenarioFlow): string {
         ? `${flow.trigger.source.owner}/${flow.trigger.source.repo}`
         : basename(flow.trigger.source.projectPath)
     return `Issue · ${src}`
+  }
+  if (flow.trigger.kind === 'github_workflow_run') {
+    const src =
+      'owner' in flow.trigger.source
+        ? `${flow.trigger.source.owner}/${flow.trigger.source.repo}`
+        : basename(flow.trigger.source.projectPath)
+    const branches = flow.trigger.branches.join(', ')
+    return `CI/CD · ${src}${branches ? ` (${branches})` : ''}`
   }
   return `指标 ${flow.trigger.metric}${flow.trigger.op}${flow.trigger.value}%`
 }
@@ -46,54 +55,19 @@ function securityBadge(flow: ScenarioFlow): { label: string; tone: 'ok' | 'warn'
     }
     return { label: '外部仅分诊', tone: 'warn' }
   }
+  if (flow.trigger.kind === 'github_workflow_run') {
+    if (flow.trigger.autoRerunTransient?.enabled) {
+      return {
+        label: `自动重跑 ≤${flow.trigger.autoRerunTransient.maxRetriesPerRun}次`,
+        tone: 'warn',
+      }
+    }
+    if (mode === 'report_only') return { label: '仅分诊汇报', tone: 'neutral' }
+    return { label: '人工审批', tone: 'neutral' }
+  }
   if (mode === 'auto_if_trusted') return { label: 'T0 自动', tone: 'ok' }
   if (mode === 'report_only') return { label: '仅汇报', tone: 'neutral' }
   return { label: '人工审批', tone: 'neutral' }
-}
-
-function formatRunRelativeTime(iso?: string): string {
-  if (!iso) return ''
-  const ts = Date.parse(iso)
-  if (!Number.isFinite(ts)) return ''
-  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000))
-  if (diffMin < 1) return '刚刚'
-  if (diffMin < 60) return `${diffMin}m 前`
-  const diffHour = Math.floor(diffMin / 60)
-  if (diffHour < 24) return `${diffHour}h 前`
-  return `${Math.floor(diffHour / 24)}d 前`
-}
-
-function runStatusMeta(run: ScenarioFlowRunRecord): { label: string; pillClass: string } {
-  if (run.downgradedReason) {
-    return { label: '降级只读', pillClass: `${hostStyles.pill} ${hostStyles.pillWarn}` }
-  }
-  switch (run.status) {
-    case 'running':
-      return { label: '执行中', pillClass: `${hostStyles.pill} ${hostStyles.pillRun}` }
-    case 'failed':
-      return { label: '失败', pillClass: `${hostStyles.pill} ${hostStyles.pillErr}` }
-    case 'timed_out':
-      return { label: '超时', pillClass: `${hostStyles.pill} ${hostStyles.pillErr}` }
-    case 'skipped':
-      return { label: '已跳过', pillClass: hostStyles.pill ?? '' }
-    case 'silent':
-      return { label: '静默通过', pillClass: `${hostStyles.pill} ${hostStyles.pillOk}` }
-    case 'notified':
-      return { label: '已通知', pillClass: `${hostStyles.pill} ${hostStyles.pillOk}` }
-    default:
-      return { label: '成功', pillClass: `${hostStyles.pill} ${hostStyles.pillOk}` }
-  }
-}
-
-function sanitizeRunSummary(raw?: string): string {
-  if (!raw) return ''
-  return raw
-    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '')
-    .replace(/[（(]\s*[）)]/g, '')
-    .replace(/(?:\/[A-Za-z0-9._-]+){2,}\/([A-Za-z0-9._-]+)/g, '$1')
-    .replace(/[A-Za-z]:\\(?:[^\\\s]+\\)+([^\\\s]+)/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim()
 }
 
 function attentionLabel(notifyWhen: ScenarioFlow['attentionGate']['notifyWhen']): string {
@@ -120,7 +94,6 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
   const [editorMode, setEditorMode] = useState<'closed' | 'create' | { editId: string }>('closed')
   const [filterKind, setFilterKind] = useState<FlowFilterKind>('all')
   const [expandedFlowId, setExpandedFlowId] = useState<string | null>(null)
-  const [expandedRunIds, setExpandedRunIds] = useState<Record<string, boolean>>({})
 
   const flowNameById = useMemo(() => {
     const map = new Map<string, string>()
@@ -176,6 +149,10 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
               ['schedule', `定时 (${flows.filter(f => f.trigger.kind === 'schedule').length})`],
               ['github_issue', `Issue (${flows.filter(f => f.trigger.kind === 'github_issue').length})`],
               [
+                'github_workflow_run',
+                `CI/CD (${flows.filter(f => f.trigger.kind === 'github_workflow_run').length})`,
+              ],
+              [
                 'event',
                 `事件 (${flows.filter(f => f.trigger.kind === 'event' || f.trigger.kind === 'metric_threshold').length})`,
               ],
@@ -211,7 +188,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
       {filteredFlows.length === 0 ? (
         <div style={{ fontSize: 12, opacity: 0.72, padding: '8px 2px', lineHeight: 1.5 }}>
           {flows.length === 0
-            ? '暂无 Unified Flow。支持定时巡检、GitHub Issue ETag 轮询分诊与事件自动化，点击上方「+ 新建 Flow」快速配置。'
+            ? '暂无 Unified Flow。支持定时巡检、GitHub Issue 分诊、主分支 CI/CD 监控与事件自动化，点击上方「+ 新建 Flow」快速配置。'
             : '当前筛选分类下暂无 Flow。'}
         </div>
       ) : (
@@ -269,7 +246,18 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 11, minWidth: 0 }}>
-                  <span className={hostStyles.branchTag}>{triggerLabel(flow)}</span>
+                  {(() => {
+                    const label = triggerLabel(flow)
+                    return (
+                      <span
+                        className={hostStyles.branchTag}
+                        style={{ maxWidth: '100%' }}
+                        title={label}
+                      >
+                        {label}
+                      </span>
+                    )
+                  })()}
                   <span
                     data-testid={`flow-security-badge-${flow.id}`}
                     className={`${hostStyles.pill} ${
@@ -363,6 +351,24 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                         </div>
                       </>
                     ) : null}
+                    {flow.trigger.kind === 'github_workflow_run' ? (
+                      <>
+                        <div>监听分支：{flow.trigger.branches.join(', ')}</div>
+                        {flow.trigger.workflows && flow.trigger.workflows.length > 0 ? (
+                          <div>Workflow 过滤：{flow.trigger.workflows.join(', ')}</div>
+                        ) : null}
+                        <div>
+                          触发结论：{flow.trigger.conclusions.join(', ')} · 触发事件：
+                          {flow.trigger.events.join(', ')}
+                        </div>
+                        <div>
+                          轮询周期：{flow.trigger.pollIntervalSec}s · 瞬态自动重跑：
+                          {flow.trigger.autoRerunTransient?.enabled
+                            ? `开启（最多 ${flow.trigger.autoRerunTransient.maxRetriesPerRun} 次）`
+                            : '关闭'}
+                        </div>
+                      </>
+                    ) : null}
                     <div>
                       步骤链（{flow.steps.length}）：
                       {flow.steps
@@ -397,170 +403,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
         </div>
       )}
 
-      {recentRuns.length > 0 ? (
-        <div
-          data-testid="flow-recent-runs"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-            marginTop: 4,
-            padding: '8px 10px',
-            borderRadius: 8,
-            border: '1px solid var(--line)',
-            background: 'var(--sub)',
-            minWidth: 0,
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 6,
-              fontSize: 11,
-              fontWeight: 600,
-              color: 'var(--muted)',
-              marginBottom: 2,
-            }}
-          >
-            <span>最近执行轨迹 ({recentRuns.length})</span>
-            <span style={{ fontWeight: 400, color: 'var(--faint)' }}>点击展开明细</span>
-          </div>
-          {recentRuns.slice(0, 6).map(run => {
-            const meta = runStatusMeta(run)
-            const isOpen = expandedRunIds[run.runId] === true
-            const flowTitle = flowNameById.get(run.flowId) ?? run.triggerSource
-            const relTime = formatRunRelativeTime(run.finishedAt ?? run.startedAt)
-            const cleanSummary =
-              sanitizeRunSummary(run.summary) ||
-              (run.downgradedReason ? '已按安全策略降级执行（点击查看原因）' : '执行完成')
-            return (
-              <div
-                key={run.runId}
-                data-testid={`flow-run-row-${run.runId}`}
-                style={{
-                  borderRadius: 6,
-                  border: `1px solid ${isOpen ? 'var(--line-strong)' : 'transparent'}`,
-                  background: isOpen ? 'var(--card)' : 'transparent',
-                  minWidth: 0,
-                }}
-              >
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  data-testid={`flow-run-toggle-${run.runId}`}
-                  onClick={() =>
-                    setExpandedRunIds(prev => ({ ...prev, [run.runId]: !isOpen }))
-                  }
-                  style={{
-                    width: '100%',
-                    border: 0,
-                    background: 'transparent',
-                    color: 'inherit',
-                    textAlign: 'left',
-                    padding: '5px 6px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 3,
-                    cursor: 'pointer',
-                    minWidth: 0,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 6,
-                      minWidth: 0,
-                      fontSize: 11,
-                    }}
-                  >
-                    <span
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        minWidth: 0,
-                        overflow: 'hidden',
-                      }}
-                    >
-                      <span className={meta.pillClass}>{meta.label}</span>
-                      <span
-                        style={{
-                          fontWeight: 550,
-                          color: 'var(--text)',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                        title={flowTitle}
-                      >
-                        {flowTitle}
-                      </span>
-                      {run.guardBlocks && run.guardBlocks.length > 0 ? (
-                        <span className={`${hostStyles.pill} ${hostStyles.pillWarn}`}>
-                          安全拦截 {run.guardBlocks.length}
-                        </span>
-                      ) : null}
-                    </span>
-                    <span style={{ color: 'var(--faint)', flex: 'none', whiteSpace: 'nowrap' }}>
-                      {relTime || (isOpen ? '▴' : '▾')}
-                    </span>
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: 'var(--muted)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                    title={cleanSummary}
-                  >
-                    {cleanSummary}
-                  </div>
-                </button>
-                {isOpen ? (
-                  <div
-                    data-testid={`flow-run-detail-${run.runId}`}
-                    style={{
-                      margin: '0 6px 6px',
-                      padding: '6px 8px',
-                      borderRadius: 5,
-                      background: 'var(--sub)',
-                      border: '1px solid var(--line)',
-                      fontFamily: 'var(--mono)',
-                      fontSize: 10.5,
-                      color: 'var(--muted)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 3,
-                      wordBreak: 'break-all',
-                    }}
-                  >
-                    <div>
-                      runId: {run.runId} · source: {run.triggerSource}
-                      {run.trustTier ? ` · tier: ${run.trustTier}` : ''}
-                      {run.attentionOutcome ? ` · attention: ${run.attentionOutcome}` : ''}
-                    </div>
-                    {run.downgradedReason ? (
-                      <div style={{ color: 'var(--warn)' }}>
-                        降级原因：{run.downgradedReason}
-                      </div>
-                    ) : null}
-                    {run.guardBlocks && run.guardBlocks.length > 0 ? (
-                      <div>guardBlocks: {run.guardBlocks.join(', ')}</div>
-                    ) : null}
-                    {run.summary ? <div>raw: {run.summary}</div> : null}
-                  </div>
-                ) : null}
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
+      <FlowRecentRunsSection recentRuns={recentRuns} flowNameById={flowNameById} />
     </div>
   )
 }

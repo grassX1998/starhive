@@ -188,7 +188,7 @@ describe('chatId 与枚举', () => {
   })
 
   it('引擎与各引擎原生模式', () => {
-    expect(CHAT_ENGINES).toEqual(['agy', 'claude', 'codex', 'opencode'])
+    expect(CHAT_ENGINES).toEqual(['agy', 'claude', 'codex', 'opencode', 'dsh'])
     expect(CHAT_ENGINE_MODES.claude.modes).toEqual([
       'default',
       'acceptEdits',

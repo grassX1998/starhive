@@ -314,11 +314,17 @@ export function renderLayer2LiveStateBoard(input: {
                   : t.autoMergeLocal === true
                     ? `本地Git(待本地合并,自动本地合并:${t.autoMergeLocalStrategy ?? 'ff-only'})`
                     : '本地Git(待本地合并)'
-                : deliveryMode === 'none'
-                  ? wsMode === 'copy'
-                    ? '非Git·副本隔离'
-                    : '非Git·主目录任务'
-                  : prLabel
+                : deliveryMode === 'apply-copy'
+                  ? t.appliedCopyAt !== undefined && t.hasUnappliedCopyChanges !== true
+                    ? '非Git·副本隔离(已回写，可归档)'
+                    : '非Git·副本隔离(待回写)'
+                  : deliveryMode === 'inplace-direct'
+                    ? '非Git·主目录直写'
+                    : deliveryMode === 'none'
+                      ? wsMode === 'copy'
+                        ? '非Git·副本隔离'
+                        : '非Git·主目录任务'
+                      : prLabel
       const ci =
         deliveryMode === 'pr' && t.prNumber !== undefined && t.prState !== 'closed' && t.ciState !== undefined
           ? `CI:${t.ciState}`

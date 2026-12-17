@@ -13,6 +13,7 @@ import { createFlowCronCompatBridge } from '../flow/cronCompatBridge.js'
 import { ScenarioFlowEngine } from '../flow/engine.js'
 import { buildFindingTaskPrompt, materializeFindingToPlanTask } from '../flow/findingDispatch.js'
 import { GitHubIssuePoller } from '../flow/githubIssuePoller.js'
+import { GitHubWorkflowRunPoller } from '../flow/githubWorkflowRunPoller.js'
 import { ScenarioFlowStore } from '../flow/store.js'
 import { isExternalTriggerSource } from '../flow/trustGuard.js'
 import type { GitManager } from '../git/runner.js'
@@ -28,7 +29,11 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import { BotTelemetryRpcHandler } from '../telemetry/botTelemetryRpc.js'
+import { TelemetryClusterAggregator } from '../telemetry/clusterAggregator.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { TelemetryFindingInboxStore } from '../telemetry/findingInboxStore.js'
+import type { TelemetryPhase2RoutingContext } from '../telemetry/phase2Runner.js'
 import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BotIdeaRpcHandler } from './ideaRpc.js'
@@ -73,10 +78,14 @@ export interface BrokerBotBundle {
   flowStore: ScenarioFlowStore
   flowEngine: ScenarioFlowEngine
   githubIssuePoller: GitHubIssuePoller
+  githubWorkflowRunPoller: GitHubWorkflowRunPoller
   onboarding: StarhiveOnboardingService
   uiWorkspace: BotUiWorkspace
   uiWatcher: BotUiWatcher
   ideaStore: BotIdeaStore
+  findingInboxStore: TelemetryFindingInboxStore
+  telemetryAggregator: TelemetryClusterAggregator
+  telemetryRoutingContext: TelemetryPhase2RoutingContext
   /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
   deviceCronCompatBridge: HostCronBridge
 }
@@ -256,6 +265,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         ? listManaged()
         : input.getDeviceHostAgent()?.remote.cluster.getCachedDeviceProjects(deviceId) ?? [],
     dispatchTask: taskInput => manager.dispatchTask(taskInput),
+    inspectProjectVcsKind: async projectPath =>
+      (await input.git.inspectDirectory?.(projectPath).catch(() => null))?.vcsKind ?? null,
     waitForTaskCompletion: async ({ deviceId, chatId, timeoutMs, signal }) => {
       if (deviceId !== input.selfDeviceId) {
         return { finalAssistantText: '', timedOut: false, aborted: false }
@@ -327,7 +338,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         title: finding.title,
         prompt: buildFindingTaskPrompt(finding, { mode: 'execute', sourceLabel: `Flow「${flow.name}」auto_if_trusted` }),
         ...(finding.suggestedEngine !== undefined ? { engine: finding.suggestedEngine } : {}),
-        workspaceMode: 'worktree',
+        workspaceMode: 'auto',
         taskIntent: 'execute',
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
         ...(isExternalTriggerSource(run.triggerSource, run) ? { triggerOrigin: 'external' as const } : {}),
@@ -378,7 +389,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     onRunCompleted: ({ run }) => {
       queueMicrotask(() => {
         try {
-          captureFlowRunDigest(input.root, run)
+          captureFlowRunDigest(input.root, run, { deviceId: input.selfDeviceId })
         } catch {
           // best-effort telemetry capture
         }
@@ -394,7 +405,6 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   })
   flowStoreRef = flowStore
   flowEngineRef = flowEngine
-  manager.attachFlowRuntime(flowStore, flowEngine)
   const selfHostBotId = hostBotIdForDevice(input.selfDeviceId)
   let reconcileInFlight = false
   let reconcilePending = false
@@ -483,6 +493,36 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     logger: input.logger,
   })
   githubIssuePoller.start()
+  const githubWorkflowRunPoller = new GitHubWorkflowRunPoller({
+    store: flowStore,
+    engine: flowEngine,
+    listHostedBots: () => manager.listHostedBots(),
+    getBotStateDir: botId => manager.store.dirFor(botId),
+    resolveTarget: async source => {
+      const scm = input.getScm?.()
+      if (scm === null || scm === undefined || scm.resolveGitHubIssueTarget === undefined) {
+        return null
+      }
+      return scm.resolveGitHubIssueTarget(source)
+    },
+    onAuditNotify: ({ botId, flow, run, summary }) => {
+      try {
+        const runtime = manager.getOrCreateRuntime(botId)
+        runtime.publishControlEvent({
+          scope: DEVICE_HOST_SCOPE,
+          source: 'cron.reported',
+          summary,
+          dedupeKey: `flow:${flow.id}:${run.runId}`,
+          at: run.finishedAt ?? new Date().toISOString(),
+        })
+      } catch {
+        // 忽略暂未就绪的 Bot 运行时
+      }
+    },
+    logger: input.logger,
+  })
+  githubWorkflowRunPoller.start()
+  manager.attachFlowRuntime(flowStore, flowEngine, [githubIssuePoller, githubWorkflowRunPoller])
 
   const deviceCronCompatBridge = createFlowCronCompatBridge({
     botId: selfHostBotId,
@@ -521,6 +561,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
   manager.attachUiRuntime(uiRpc, uiWatcher)
   const ideaStore = new BotIdeaStore({
     brokerRoot: input.root,
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
     onIdeasChanged: (botId, ideas, updatedAt) => {
       input.onFanoutBotEvent?.({
         botId,
@@ -535,6 +576,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     touchInteraction: botId => {
       manager.store.touchInteraction(botId)
     },
+    ...(input.homeDir !== undefined ? { homeDir: input.homeDir } : {}),
   })
   manager.attachIdeaRuntime(ideaRpc)
   const syncWatchedBotIds = (): void => {
@@ -552,5 +594,43 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
-  return { registry, manager, flowStore, flowEngine, githubIssuePoller, onboarding, uiWorkspace, uiWatcher, ideaStore, deviceCronCompatBridge }
+  const findingInboxStore = new TelemetryFindingInboxStore(input.root)
+  const telemetryRoutingContext: TelemetryPhase2RoutingContext = {
+    selfDeviceId: input.selfDeviceId,
+    isSelfUntrusted: !input.workspace.isTrusted,
+    listBots: () => registry.listBots({ includeBuiltinHosts: false, includeArchived: true }),
+    getTags: () => registry.readTagsRecord(),
+    inboxStore: findingInboxStore,
+    resolveLocalBotTarget: botId => {
+      const targetBot = registry.getBot(botId)
+      if (targetBot === undefined || targetBot.archived === true || targetBot.kind === 'host' || targetBot.hostDeviceId !== input.selfDeviceId) return null
+      try {
+        const runtime = manager.getOrCreateRuntime(targetBot.id)
+        return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.invalidateStateBoardCache() }
+      } catch {
+        return null
+      }
+    },
+  }
+  const resolveDeviceWorkspace = () => ensureDeviceWorkspace(input.root, input.git)
+  const telemetryRpc = new BotTelemetryRpcHandler({ brokerRoot: input.root, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, resolveDeviceWorkspace })
+  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.isTrusted, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, getTags: telemetryRoutingContext.getTags, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
+  manager.attachTelemetryRuntime(telemetryRpc, telemetryAggregator)
+
+  return {
+    registry,
+    manager,
+    flowStore,
+    flowEngine,
+    githubIssuePoller,
+    githubWorkflowRunPoller,
+    onboarding,
+    uiWorkspace,
+    uiWatcher,
+    ideaStore,
+    findingInboxStore,
+    telemetryAggregator,
+    telemetryRoutingContext,
+    deviceCronCompatBridge,
+  }
 }

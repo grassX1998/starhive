@@ -7,6 +7,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 
 import styles from './HostWorkspace.module.css'
 import { TaskTriggerCard } from './TaskTriggerCard'
+import triggerStyles from './TaskTriggerCard.module.css'
 import {
   buildLatestTriggerRunMap,
   countActiveTriggers,
@@ -33,15 +34,17 @@ export function TaskTriggerPanelCard(props: TaskTriggerPanelCardProps): ReactNod
     () => countActiveTriggers(props.triggers.filter(item => !isSystemTriggerCategory(item.category))),
     [props.triggers],
   )
-  const totalBizCount = useMemo(
-    () => props.triggers.filter(item => !isSystemTriggerCategory(item.category)).length,
-    [props.triggers],
-  )
   return (
     <div className={styles.card} data-testid={props.testId ?? 'task-trigger-section'}>
       <div className={styles.cardHead}>
-        <span>
-          联动触发器（{activeCount}/{totalBizCount}）
+        <span className={triggerStyles.sectionTitleGroup}>
+          <span>联动触发器</span>
+          <span
+            className={activeCount > 0 ? triggerStyles.activeBadge : triggerStyles.idleBadge}
+            data-testid="trigger-active-badge"
+          >
+            {activeCount > 0 ? `${activeCount} 生效中` : '0 生效'}
+          </span>
         </span>
         <span className={styles.cardHint}>事件 / 汇聚 / 定时</span>
       </div>

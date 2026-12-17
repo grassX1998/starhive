@@ -15,6 +15,7 @@ import {
   buildAcpMcpServers,
   claudeBrokerPlugin,
   codexBrokerPlugin,
+  dshBrokerPlugin,
   getBrokerAgentPlugin,
   opencodeBrokerPlugin,
   providerEnvKey,
@@ -79,6 +80,10 @@ export function renderOpencode(context: RenderContext): RenderedEngine {
 
 export function renderAgy(context: RenderContext): RenderedEngine {
   return agyBrokerPlugin.renderConfig!(context)
+}
+
+export function renderDsh(context: RenderContext): RenderedEngine {
+  return dshBrokerPlugin.renderConfig!(context)
 }
 
 export function renderEngine(context: RenderContext, engine: EngineName): RenderedEngine {

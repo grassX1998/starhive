@@ -1136,4 +1136,64 @@ describe('ScmView 分支总改动与 Sidebar Tasks 分组', () => {
     expect(within(hostQueue).getByText(/1 个项目/)).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: /任务/ })).toBeNull()
   })
+
+  it('非 Git 项目新建 Task 时根据 projectInfo/inspected defaultTaskMode=copy 且 copyEligible=true 默认选中副本隔离', async () => {
+    const createTask = vi.fn(async () => ({
+      chatId: 't-nongit-copy',
+      workspace: { mode: 'copy' as const, rootPath: '/wt/copy-1', vcsKind: 'non-git' as const },
+    }))
+    const connection = {
+      subscribe: () => () => undefined,
+      projectInspect: vi.fn(async () => ({
+        projectPath: '/home/alpha/notes',
+        exists: true,
+        vcsKind: 'non-git' as const,
+        gitInstalled: true,
+        isGitRepo: false,
+        hasCommits: false,
+        hasRemotes: false,
+        remotes: [],
+        scmBound: false,
+        supportedTaskModes: ['inplace', 'copy'] as const,
+        defaultTaskMode: 'inplace' as const,
+        activeInplaceTasks: [],
+        copyEligible: true,
+      })),
+      scm: {
+        projectGet: vi.fn(async () => ({
+          detected: { remotes: [] },
+          config: { remoteName: 'origin', ciMonitorEnabled: false, defaultTaskMode: 'copy' as const },
+        })),
+      },
+      createTask,
+    } as unknown as UiConnection
+
+    render(
+      <TaskDraftView
+        connection={connection}
+        connectionOpen
+        deviceId="d-1"
+        projectPath="/home/alpha/notes"
+        device={makeDevice({
+          deviceId: 'd-1',
+          caps: ['fs', 'chat'],
+          tools: { claude: true, codex: false },
+        })}
+        onDismiss={vi.fn()}
+        onCreated={vi.fn()}
+        onNotice={vi.fn()}
+      />,
+    )
+
+    expect(await screen.findByTestId('draft-mode-task')).toHaveTextContent('Task · 副本隔离')
+    fireEvent.change(screen.getByPlaceholderText(/描述这项任务的目标/), {
+      target: { value: '整理文档' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '发送并创建 Task' }))
+    await waitFor(() => expect(createTask).toHaveBeenCalledTimes(1))
+    expect(createTask).toHaveBeenCalledWith(
+      'd-1',
+      expect.objectContaining({ workspaceMode: 'copy' }),
+    )
+  })
 })

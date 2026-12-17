@@ -137,7 +137,7 @@ export function withDeviceEngineEnabled(
     )
   }
 
-  const globalEnabled = config.engines[engine].enabled
+  const globalEnabled = config.engines[engine]?.enabled ?? true
   const key = `engineAuth:${engine}`
   const deviceMap = { ...(config.deviceOverrides[deviceId] ?? {}) }
   const prev = deviceMap[key]
@@ -327,6 +327,7 @@ export function emptyAgentConfig(now: string): AgentConfig {
       claude: { enabled: true },
       codex: { enabled: true },
       opencode: { enabled: true },
+      dsh: { enabled: true },
     },
     deviceOverrides: {},
   }

@@ -1287,7 +1287,7 @@ describe('AgentConfigView', () => {
     const pluginNames = Array.from(pluginList.querySelectorAll('.it .n'))
       .map(el => el.textContent?.trim())
       .filter(name => name !== '全部 Agent 与运行状态')
-    expect(pluginNames).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode'])
+    expect(pluginNames).toEqual(['Antigravity', 'Claude', 'Codex', 'OpenCode', 'DeepSeek Harness'])
 
     // 切到「按设备」并展开 alpha，单独停用 Claude 与 Antigravity
     const groupSwitch = screen.getByRole('group', { name: '运行状态分组视角' })
@@ -1543,6 +1543,7 @@ describe('AgentConfigView', () => {
         claude: { enabled: true },
         codex: { enabled: true },
         opencode: { enabled: true },
+        dsh: { enabled: true },
         agy: { enabled: true },
       },
       devices: ['dev-member-1'],
@@ -1666,5 +1667,78 @@ describe('AgentConfigView', () => {
         '向 VM-0-5-ubuntu 下发安装 Antigravity 失败：device d-1 is offline (HTTP 409)',
       ),
     )
+  })
+
+  it('DeepSeek Harness 插件支持绑定 Provider、选择模型、展示设备探活状态并管理专属 Subagents', async () => {
+    const base = makeConfig({
+      providers: [
+        {
+          id: 'magpie',
+          name: 'magpie',
+          baseUrl: 'https://gateway.example.com',
+          keySecret: { secretId: 'model.key' },
+          models: {
+            dsh: [{ id: 'group/ds', label: 'DeepSeek Group' }],
+          },
+        },
+      ],
+    })
+    const api = makeFakeApi(base, { secrets: { 'model.key': { set: true } } })
+
+    render(
+      <AgentConfigView
+        api={api}
+        devices={[
+          makeDevice({
+            deviceId: 'win-1',
+            hostname: 'WIN-NODE',
+            os: 'win32',
+            arch: 'x64',
+            status: 'online',
+            engines: {
+              claude: { status: 'missing' },
+              codex: { status: 'missing' },
+              opencode: { status: 'missing' },
+              dsh: { status: 'ready', activeVersion: '0.12.0' },
+              agy: { status: 'ready', activeVersion: '1.5.0' },
+            },
+          }),
+        ]}
+        connection={null}
+        connectionPhase="open"
+        canWrite
+        onToast={() => undefined}
+      />,
+    )
+    await waitForView()
+
+    fireEvent.click(screen.getByRole('button', { name: /^Agents/ }))
+    const dshButtons = await screen.findAllByRole('button', { name: /DeepSeek Harness/ })
+    fireEvent.click(dshButtons[0]!)
+
+    // 绑定 Provider 与默认模型
+    const modelSelect = await screen.findByLabelText('DeepSeek Harness 默认模型')
+    fireEvent.change(modelSelect, { target: { value: 'group/ds' } })
+
+    // 切到 Subagents 子标签并新建专属 Subagent
+    fireEvent.click(screen.getByRole('tab', { name: /Subagents/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /新建 DeepSeek Harness Subagent/ }))
+    const nameInput = await screen.findByLabelText('DeepSeek Harness Subagent 名称')
+    expect((nameInput as HTMLInputElement).value).toBe('dsh-agent')
+
+    // 切到设备状态子标签验证探活版本展示
+    fireEvent.click(screen.getByRole('tab', { name: /设备状态/ }))
+    expect(await screen.findByText(/WIN-NODE/)).toBeInTheDocument()
+    expect(screen.getByText(/0\.12\.0/)).toBeInTheDocument()
+
+    // 保存并校验落盘内容
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => expect(api.calls.put).toBe(1))
+    expect(api.lastPut?.engineAuth?.dsh).toMatchObject({
+      mode: 'provider',
+      providerId: 'magpie',
+      defaultModel: 'group/ds',
+    })
+    expect(api.lastPut?.agents.some(item => item.id === 'dsh-agent' && item.engines.dsh?.enabled)).toBe(true)
   })
 })

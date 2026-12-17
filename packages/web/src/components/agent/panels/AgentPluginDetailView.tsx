@@ -84,7 +84,7 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
     if (!hasSubagents && subtab === 'subagents') setSubtab('config')
   }, [hasSubagents, subtab])
 
-  const builtinLockedVersion = ENGINE_LOCK[engine]['linux-x64'].version
+  const builtinLockedVersion = ENGINE_LOCK[engine]?.['linux-x64'].version ?? 'system'
   const hasCustomTarget = ctx.config.engineVersions?.[engine] !== undefined
   const latestVersion = props.versionCheckItem?.latestVersion
   const hasNewerVersion =
@@ -243,7 +243,12 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
               <div className="gi">
                 <div className="l">
                   Broker 托管目标版本（
-                  <span className="mono">{`v${props.targetVersion.replace(/^v/i, '')}`}</span>）
+                  <span className="mono">
+                    {props.targetVersion === 'system'
+                      ? '本机自管'
+                      : `v${props.targetVersion.replace(/^v/i, '')}`}
+                  </span>
+                  ）
                   <small>
                     {`${AGENT_UI.enginesV2.builtinLock(builtinLockedVersion)}${
                       latestVersion !== undefined
@@ -553,7 +558,11 @@ export function AgentPluginDetailView(props: AgentPluginDetailViewProps): ReactN
         <h2>
           <Icon name={plugin.icon} />
           {descriptor.label}
-          <span className="pill ok">{`Broker 托管 · v${props.targetVersion.replace(/^v/i, '')}`}</span>
+          <span className="pill ok">
+            {props.targetVersion === 'system'
+              ? 'Broker 托管 · 本机自管'
+              : `Broker 托管 · v${props.targetVersion.replace(/^v/i, '')}`}
+          </span>
         </h2>
         <span className="grow" />
         {headerToggle()}

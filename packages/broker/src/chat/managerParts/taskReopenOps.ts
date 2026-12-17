@@ -15,6 +15,7 @@ import {
   withChatMetaLock,
   type ChatMeta,
 } from '../log.js'
+import { captureNonGitBaseline, readNonGitManifest } from '../storage/nonGitSnapshot.js'
 import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLease.js'
 import type { ChatManagerOpsContext } from './types.js'
 
@@ -201,6 +202,17 @@ export async function handleTaskReopenOp(
       }
       if (error instanceof ChatOpError) throw error
       throw new ChatOpError('INTERNAL', `恢复任务元数据失败：${(error as Error).message}`)
+    }
+
+    if (needsInplaceLease && !isReadonly) {
+      const existingManifest = await readNonGitManifest(ctx.root, input.chatId)
+      if (existingManifest === null) {
+        await captureNonGitBaseline(ctx.root, input.chatId, projectPath).catch(err => {
+          ctx.logger.warn(
+            `failed to recapture non-git baseline on task.reopen for ${input.chatId}: ${(err as Error).message}`,
+          )
+        })
+      }
     }
 
     ctx.emit(input.chatId, nextSeq, reopenedEvent)

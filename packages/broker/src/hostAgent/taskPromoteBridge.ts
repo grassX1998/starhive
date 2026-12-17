@@ -13,18 +13,21 @@ import { ChatOpError } from '../chat/errors.js'
 import { readChatMeta, type TaskNotifyPolicy } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { assertTaintedTaskHumanConfirmed } from '../chat/managerParts/taskGovernance.js'
+import { evaluateCopyEligibility } from '../chat/storage/copyWorkspace.js'
 import type { GitManager } from '../git/runner.js'
 import {
   assertEligibleOwnerPlanMeta,
   clearPendingMissionStartAuth,
   issueMissionStartAuthToken,
 } from '../mission/ownerPlanBinding.js'
-import { matchesScope, persistTaskNotifyPolicy } from './taskBridgeHelpers.js'
+import { canAccessHostTask, isBotUiWorkspaceTask } from './botUiWorkspaceAuth.js'
+import { persistTaskNotifyPolicy } from './taskBridgeHelpers.js'
 
 export interface HostTaskControlBridgeDeps {
   brokerRoot: string
   deviceWorkspacePath: string
   listManagedProjects: () => string[]
+  selfBotId?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
   invalidateStateBoardCache: () => void
@@ -70,22 +73,45 @@ export async function promoteTaskWorkspaceImpl(
   const meta = await readChatMeta(deps.brokerRoot, input.chatId)
   if (
     meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
+    !canAccessHostTask({
+      brokerRoot: deps.brokerRoot,
+      deviceWorkspacePath: deps.deviceWorkspacePath,
+      listManagedProjects: deps.listManagedProjects,
+      ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}),
+      meta,
+      scope: input.scope,
+    })
   ) {
     throw new Error(`任务不存在或越界：${input.chatId}`)
+  }
+  if (isBotUiWorkspaceTask(deps.brokerRoot, meta)) {
+    throw new ChatOpError(
+      'BAD_REQUEST',
+      'Bot UI 工作区采用原地本地提交模式，不支持 Worktree 晋升',
+    )
   }
 
   let targetMode: TaskPromoteTargetMode | undefined = input.targetMode
   if (targetMode === undefined) {
+    const projectPath = meta.projectPath ?? meta.cwd
     let vcsKind = meta.workspace?.vcsKind
     if (vcsKind === undefined && deps.getGit?.()?.inspectDirectory !== undefined) {
       const inspected = await deps
         .getGit()!
-        .inspectDirectory!(meta.projectPath ?? meta.cwd)
+        .inspectDirectory!(projectPath)
         .catch(() => null)
       vcsKind = inspected?.vcsKind
     }
-    targetMode = vcsKind === 'non-git' ? 'copy' : 'worktree'
+    if (vcsKind === 'non-git') {
+      const eligibility = await evaluateCopyEligibility(projectPath).catch(() => ({
+        eligible: false,
+        fileCount: 0,
+        totalBytes: 0,
+      }))
+      targetMode = eligibility.eligible ? 'copy' : 'inplace-write'
+    } else {
+      targetMode = 'worktree'
+    }
   }
 
   const normalizedCarry: TaskPromoteUncommittedStrategy | undefined =
@@ -118,7 +144,14 @@ export async function sendToTaskImpl(
   const meta = await readChatMeta(deps.brokerRoot, input.chatId)
   if (
     meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
+    !canAccessHostTask({
+      brokerRoot: deps.brokerRoot,
+      deviceWorkspacePath: deps.deviceWorkspacePath,
+      listManagedProjects: deps.listManagedProjects,
+      ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}),
+      meta,
+      scope: input.scope,
+    })
   ) {
     throw new Error(`任务不存在或越界：${input.chatId}`)
   }

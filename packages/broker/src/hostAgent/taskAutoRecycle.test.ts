@@ -1,9 +1,13 @@
+import { mkdir, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
 import { describe, expect, it, vi } from 'vitest'
 
 import { STARHIVE_BOT_ID, type BrokerEvtBody, type TaskRemoteStatus } from '@starhive/protocol'
 
 import { appendChatEvents, ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
+import { createCopyWorkspace, saveCopyBaseManifest } from '../chat/storage/copyWorkspace.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { HostAgentManager } from './manager.js'
@@ -17,6 +21,8 @@ import {
 } from './taskAutoRecycle.js'
 import { silentLogger } from '../log.js'
 import { evaluateEventArchiveNonWorktreeGate } from './taskBridgeHelpers.js'
+import { HostTaskBridge } from './taskBridge.js'
+import { evaluateEventTurnApplyCopyGate } from './taskWorkspaceBridge.js'
 import { buildScopedControlTools } from './toolsScoped.js'
 import type { HostToolsBackend } from './toolsShared.js'
 import { useTempRoots } from './testFixtures.js'
@@ -649,5 +655,130 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:host:win-node', botKind: 'host' })).toBe(true)
     expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:host:dev-root', botKind: 'host' })).toBe(false)
     expect(matchesAutoRecycleOwner(delegatedMeta, { botId: 'bot:scn_infra', botKind: 'scenario' })).toBe(false)
+  })
+
+  it('unlocks non-Git recycle deadlock, generalizes applied copy terminal state, and enforces HostAgent non-Git tools', async () => {
+    const root = makeRoot()
+    const proj = join(root, 'proj-nongit')
+    const wtDir = join(root, 'worktrees')
+    await mkdir(proj, { recursive: true })
+    await writeFile(join(proj, 'index.txt'), 'hello\n')
+
+    // 1. Non-Git execute inplace with explicit on_stage_done / on_idle_grace is allowed
+    const inplaceStage = makeMeta('t-ng-stage', proj, {
+      taskIntent: 'execute',
+      recyclePolicy: 'on_stage_done',
+      workspace: { mode: 'inplace', rootPath: proj, vcsKind: 'non-git' },
+    })
+    expect((await evaluateEventArchiveNonWorktreeGate(root, inplaceStage, false)).allowed).toBe(true)
+    const inplaceDefault = makeMeta('t-ng-def', proj, {
+      taskIntent: 'execute',
+      workspace: { mode: 'inplace', rootPath: proj, vcsKind: 'non-git' },
+    })
+    expect((await evaluateEventArchiveNonWorktreeGate(root, inplaceDefault, false)).allowed).toBe(false)
+
+    // 2. Copy task with unapplied changes is HARD BLOCKED even with on_stage_done
+    const dirtyCopy = await createCopyWorkspace(wtDir, proj)
+    await ensureChatDir(root, 't-copy-dirty')
+    await saveCopyBaseManifest(root, 't-copy-dirty', dirtyCopy.manifest)
+    await writeFile(join(dirtyCopy.copyPath, 'index.txt'), 'dirty\n')
+    const dirtyCopyMeta = makeMeta('t-copy-dirty', proj, {
+      taskIntent: 'execute',
+      recyclePolicy: 'on_stage_done',
+      workspace: {
+        mode: 'copy',
+        rootPath: dirtyCopy.copyPath,
+        vcsKind: 'non-git',
+        appliedCopyAt: '2026-12-16T01:00:00.000Z',
+      },
+    })
+    expect((await evaluateEventArchiveNonWorktreeGate(root, dirtyCopyMeta, false)).allowed).toBe(false)
+
+    // 3. Copy task with appliedCopyAt and 0 pending diff is allowed & auto-recycled via on_merged generalization
+    const cleanCopy = await createCopyWorkspace(wtDir, proj)
+    await ensureChatDir(root, 't-copy-clean')
+    await saveCopyBaseManifest(root, 't-copy-clean', cleanCopy.manifest)
+    await seedIdleTask(root, 't-copy-clean', proj, {
+      taskIntent: 'execute',
+      recyclePolicy: 'on_merged',
+      workspace: {
+        mode: 'copy',
+        rootPath: cleanCopy.copyPath,
+        vcsKind: 'non-git',
+        appliedCopyAt: '2026-12-16T01:00:00.000Z',
+      },
+    })
+    const cleanCopyMeta = makeMeta('t-copy-clean', proj, {
+      taskIntent: 'execute',
+      recyclePolicy: 'on_merged',
+      workspace: {
+        mode: 'copy',
+        rootPath: cleanCopy.copyPath,
+        vcsKind: 'non-git',
+        appliedCopyAt: '2026-12-16T01:00:00.000Z',
+      },
+    })
+    expect(resolveTaskAutoRecyclePolicy(cleanCopyMeta)).toBe('on_stage_done')
+    expect((await evaluateEventArchiveNonWorktreeGate(root, cleanCopyMeta, false)).allowed).toBe(true)
+
+    // 4. HostAgentTaskDigest projects deliveryMode, appliedCopyAt, hasUnappliedCopyChanges
+    await seedIdleTask(root, 't-copy-dirty', proj, {
+      taskIntent: 'execute',
+      workspace: {
+        mode: 'copy',
+        rootPath: dirtyCopy.copyPath,
+        vcsKind: 'non-git',
+        appliedCopyAt: '2026-12-16T01:00:00.000Z',
+      },
+    })
+    const dispatch = vi.fn(async (op: string, body: unknown) => {
+      if (op === 'task.diff') return { mode: 'copy', vcsKind: 'non-git', files: [], patch: '', totalAdded: 0, totalRemoved: 0 }
+      if (op === 'task.applyCopy') return { applied: true, written: ['index.txt'], deleted: [], conflicts: [], body }
+      if (op === 'task.rollback') return { restored: ['index.txt'], removed: [], skippedConflicts: [] }
+      return {}
+    })
+    const bridge = new HostTaskBridge({
+      brokerRoot: root,
+      getChat: () => ({ dispatch } as unknown as ChatManager),
+      listManagedProjects: () => [proj],
+      countEnabledCrons: () => 0,
+    })
+    const board = await bridge.buildStateBoard(DEVICE_HOST_SCOPE)
+    const dirtyDigest = board.activeTasks.find(t => t.chatId === 't-copy-dirty')
+    const cleanDigest = board.activeTasks.find(t => t.chatId === 't-copy-clean')
+    expect(dirtyDigest?.deliveryMode).toBe('apply-copy')
+    expect(dirtyDigest?.appliedCopyAt).toBe('2026-12-16T01:00:00.000Z')
+    expect(dirtyDigest?.hasUnappliedCopyChanges).toBe(true)
+    expect(cleanDigest?.hasUnappliedCopyChanges).toBe(false)
+
+    // 5. HostAgent non-Git tools & event gate
+    expect(evaluateEventTurnApplyCopyGate({ meta: dirtyCopyMeta, origin: 'event' }).allowed).toBe(false)
+    const autoCopyMeta = { ...dirtyCopyMeta, workspace: { ...dirtyCopyMeta.workspace!, autoApplyCopy: true } }
+    expect(evaluateEventTurnApplyCopyGate({ meta: autoCopyMeta, origin: 'event' }).allowed).toBe(true)
+    expect(evaluateEventTurnApplyCopyGate({ meta: autoCopyMeta, origin: 'event', overwriteConflicts: true }).allowed).toBe(false)
+
+    const tools = buildScopedControlTools(DEVICE_HOST_SCOPE, {
+      listManagedProjects: () => [proj],
+      getStateBoard: async () => board,
+      getTaskDetail: async () => ({}),
+      createTask: async () => ({ chatId: 'x', projectPath: proj }),
+      sendToTask: async () => ({ ok: true }),
+      stopTask: async () => ({ ok: true }),
+      archiveTask: async () => ({ ok: true }),
+      answerDecision: async () => ({ ok: true }),
+      resumeTaskDelivery: async () => ({ ok: true, resumed: false, chatId: 'x' }),
+      setTaskConfirmationState: async () => ({ ok: true, state: 'resolved' }),
+      listCrons: () => ({ jobs: [], recentRuns: [] }),
+      compressHistory: () => ({ spans: 0 }),
+      getTaskDiff: input => bridge.getTaskDiff(input),
+      applyTaskCopy: input => bridge.applyTaskCopy(input),
+      rollbackTaskChanges: input => bridge.rollbackTaskChanges(input),
+    } as HostToolsBackend)
+    const toolNames = tools.map(t => t.name)
+    expect(toolNames).toEqual(expect.arrayContaining(['get_task_diff', 'apply_task_copy', 'rollback_task_changes']))
+    const rollbackEventRes = await bridge.rollbackTaskChanges({ chatId: 't-copy-clean', scope: DEVICE_HOST_SCOPE, origin: 'event' })
+    expect('reason' in rollbackEventRes && rollbackEventRes.reason).toBe('policy_denied')
+    const diffRes = await bridge.getTaskDiff({ chatId: 't-copy-clean', scope: DEVICE_HOST_SCOPE })
+    expect(diffRes.mode).toBe('copy')
   })
 })

@@ -1,23 +1,27 @@
-import type {
-  AgentConfigSkillSourceSyncResponse,
-  BotKind,
-  BotScope,
-  CronJob,
-  CronRunRecord,
-  EngineName,
-  EventTurnAutonomyMode,
-  HostAgentDeviceOverview,
-  HostAgentScope,
-  HostAgentStateBoard,
-  TaskConfirmationCategory,
-  TaskCreateWorkspaceMode,
-  TaskDeliveryOverride,
-  TaskIntent,
-  TaskLocalMergeStrategy,
-  TaskPromoteTargetMode,
-  TaskPromoteUncommittedStrategy,
-  TaskRecyclePolicy,
-  TaskReopenRecyclePolicy,
+import {
+  ENGINE_NAMES,
+  type AgentConfigSkillSourceSyncResponse,
+  type BotKind,
+  type BotScope,
+  type CronJob,
+  type CronRunRecord,
+  type EngineName,
+  type EventTurnAutonomyMode,
+  type HostAgentDeviceOverview,
+  type HostAgentScope,
+  type HostAgentStateBoard,
+  type TaskApplyCopyResponse,
+  type TaskConfirmationCategory,
+  type TaskCreateWorkspaceMode,
+  type TaskDeliveryOverride,
+  type TaskDiffResponse,
+  type TaskIntent,
+  type TaskLocalMergeStrategy,
+  type TaskPromoteTargetMode,
+  type TaskPromoteUncommittedStrategy,
+  type TaskRecyclePolicy,
+  type TaskReopenRecyclePolicy,
+  type TaskRollbackResponse,
 } from '@starhive/protocol'
 
 import type {
@@ -205,6 +209,26 @@ export interface HostToolsBackend {
     autoArchive?: boolean
     origin?: 'user' | 'event'
   }): Promise<Record<string, unknown>>
+  getTaskDiff?(input: {
+    chatId: string
+    scope: HostAgentScope
+    baseRef?: string
+    maxChars?: number
+  }): Promise<TaskDiffResponse>
+  applyTaskCopy?(input: {
+    chatId: string
+    scope: HostAgentScope
+    overwriteConflicts?: boolean
+    paths?: string[]
+    autoArchive?: boolean
+    origin?: 'user' | 'event'
+  }): Promise<TaskApplyCopyResponse>
+  rollbackTaskChanges?(input: {
+    chatId: string
+    scope: HostAgentScope
+    paths?: string[]
+    origin?: 'user' | 'event'
+  }): Promise<TaskRollbackResponse | { ok: false; reason: 'policy_denied'; message: string }>
   sendToTask(input: {
     deviceId?: string
     chatId: string
@@ -328,8 +352,8 @@ export function asNumber(value: unknown): number | undefined {
 }
 
 export function asEngine(value: unknown): EngineName | undefined {
-  return value === 'claude' || value === 'codex' || value === 'agy' || value === 'opencode'
-    ? value
+  return typeof value === 'string' && (ENGINE_NAMES as readonly string[]).includes(value)
+    ? (value as EngineName)
     : undefined
 }
 

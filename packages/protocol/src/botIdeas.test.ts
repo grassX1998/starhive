@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BOT_IDEA_IMAGE_DIR,
+  BOT_IDEA_MAX_IMAGES,
+  BOT_IDEA_NOTES_MAX_CHARS,
+  BOT_IDEA_TITLE_MAX_CHARS,
+  BOT_IDEAS_MAX_ITEMS,
   BOT_RPC_ACTIONS,
+  MAX_CHAT_IMAGES_PER_MESSAGE,
+  botIdeaImageSchema,
   botIdeaItemSchema,
   botIdeasDeletePayloadSchema,
   botIdeasListResponseSchema,
@@ -9,6 +16,7 @@ import {
   botIdeasPromoteToTaskResponseSchema,
   botIdeasUpsertPayloadSchema,
   hostAgentStreamEventSchema,
+  safeBotIdeaDirName,
 } from './index.js'
 
 describe('botIdeas protocol schemas', () => {
@@ -82,5 +90,56 @@ describe('botIdeas protocol schemas', () => {
       updatedAt: 1730000000000,
     })
     expect(ev.type).toBe('ideas_changed')
+  })
+
+  it('enforces 4000-char title and 8000-char notes limits', () => {
+    expect(BOT_IDEAS_MAX_ITEMS).toBe(500)
+    expect(BOT_IDEA_TITLE_MAX_CHARS).toBe(4000)
+    expect(BOT_IDEA_NOTES_MAX_CHARS).toBe(8000)
+
+    const maxTitle = '字'.repeat(BOT_IDEA_TITLE_MAX_CHARS)
+    const maxNotes = '注'.repeat(BOT_IDEA_NOTES_MAX_CHARS)
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: maxTitle, notes: maxNotes }).success).toBe(true)
+    expect(botIdeaItemSchema.safeParse({ ...sampleIdea, title: maxTitle, notes: maxNotes }).success).toBe(true)
+
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: `${maxTitle}x` }).success).toBe(false)
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: 'ok', notes: `${maxNotes}x` }).success).toBe(false)
+  })
+
+  it('validates botIdeaImageSchema, max image count, and safeBotIdeaDirName', () => {
+    expect(BOT_IDEA_MAX_IMAGES).toBe(MAX_CHAT_IMAGES_PER_MESSAGE)
+    expect(BOT_IDEA_IMAGE_DIR).toBe('.cache/starhive/bot-ideas')
+
+    const img = botIdeaImageSchema.parse({
+      path: '~/.cache/starhive/bot-ideas/bot_starhive-12345678/abc.png',
+      mimeType: 'image/png',
+      name: 'screenshot.png',
+    })
+    expect(img.mimeType).toBe('image/png')
+
+    // Reject relative path, unsupported mimeType, and extra base64 fields
+    expect(botIdeaImageSchema.safeParse({ path: 'relative/a.png', mimeType: 'image/png' }).success).toBe(false)
+    expect(botIdeaImageSchema.safeParse({ path: '/tmp/a.svg', mimeType: 'image/svg+xml' }).success).toBe(false)
+    expect(
+      botIdeaImageSchema.safeParse({ path: '/tmp/a.png', mimeType: 'image/png', base64: 'AAA' }).success,
+    ).toBe(false)
+
+    const maxImages = Array.from({ length: BOT_IDEA_MAX_IMAGES }, (_, i) => ({
+      path: `/home/u/.cache/starhive/bot-ideas/b/${i}.webp`,
+      mimeType: 'image/webp' as const,
+    }))
+    expect(botIdeaItemSchema.safeParse({ ...sampleIdea, images: maxImages }).success).toBe(true)
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: 'with imgs', images: maxImages }).success).toBe(true)
+    expect(botIdeasUpsertPayloadSchema.safeParse({ id: 'idea_1', images: null }).success).toBe(true)
+
+    const tooMany = [...maxImages, { path: '/home/u/.cache/starhive/bot-ideas/b/extra.png', mimeType: 'image/png' as const }]
+    expect(botIdeasUpsertPayloadSchema.safeParse({ title: 'too many', images: tooMany }).success).toBe(false)
+
+    const dirA = safeBotIdeaDirName('bot:starhive')
+    const dirB = safeBotIdeaDirName('bot_starhive')
+    expect(dirA).toMatch(/^[a-zA-Z0-9._-]+-[0-9a-f]{8}$/)
+    expect(dirA).not.toBe(dirB)
+    expect(safeBotIdeaDirName('../../etc/passwd')).not.toContain('..')
+    expect(safeBotIdeaDirName('../../etc/passwd')).not.toContain('/')
   })
 })

@@ -274,7 +274,74 @@ describe('dreamGate dual-track trigger & backoff', () => {
       newTaskDigestCount: 1,
       needsBudgetMaintenance: false,
     })
-    expect(duringBackoff).toMatchObject({ shouldRun: false, reason: 'backoff_active' })
+    expect(duringBackoff).toMatchObject({
+      shouldRun: false,
+      reason: 'backoff_active',
+      nextEligibleAt: new Date(baseMs + 10 * 60_000).toISOString(),
+    })
+
+    const idleTooShort = evaluateDreamGate({
+      nowMs: baseMs,
+      idleMs: 2 * 60_000,
+      watermark: {
+        lastTranscriptSeq: 0,
+        lastDreamAt: new Date(baseMs - 7 * 60 * 60_000).toISOString(),
+        lastMaintenanceAt: new Date(baseMs - 60_000).toISOString(),
+        consecutiveFailures: 0,
+      },
+      hasUnprocessedExplicitInbox: false,
+      hasUnprocessedInbox: false,
+      newInteractionCount: 0,
+      newTaskDigestCount: 2,
+      needsBudgetMaintenance: false,
+    })
+    expect(idleTooShort).toMatchObject({
+      shouldRun: false,
+      reason: 'idle_too_short',
+      nextEligibleAt: new Date(baseMs + 8 * 60_000).toISOString(),
+    })
+
+    const intervalNotElapsed = evaluateDreamGate({
+      nowMs: baseMs,
+      idleMs: 15 * 60_000,
+      watermark: {
+        lastTranscriptSeq: 0,
+        lastDreamAt: new Date(baseMs - 2 * 60 * 60_000).toISOString(),
+        lastMaintenanceAt: new Date(baseMs - 60_000).toISOString(),
+        consecutiveFailures: 0,
+      },
+      hasUnprocessedExplicitInbox: false,
+      hasUnprocessedInbox: false,
+      newInteractionCount: 0,
+      newTaskDigestCount: 1,
+      needsBudgetMaintenance: false,
+    })
+    expect(intervalNotElapsed).toMatchObject({
+      shouldRun: false,
+      reason: 'interval_not_elapsed',
+      nextEligibleAt: new Date(baseMs + 4 * 60 * 60_000).toISOString(),
+    })
+
+    const noNewSignals = evaluateDreamGate({
+      nowMs: baseMs,
+      idleMs: 15 * 60_000,
+      watermark: {
+        lastTranscriptSeq: 0,
+        lastDreamAt: new Date(baseMs - 7 * 60 * 60_000).toISOString(),
+        lastMaintenanceAt: new Date(baseMs - 60_000).toISOString(),
+        consecutiveFailures: 0,
+      },
+      hasUnprocessedExplicitInbox: false,
+      hasUnprocessedInbox: false,
+      newInteractionCount: 0,
+      newTaskDigestCount: 0,
+      needsBudgetMaintenance: false,
+    })
+    expect(noNewSignals).toMatchObject({
+      shouldRun: false,
+      reason: 'no_new_signals',
+      nextEligibleAt: new Date(baseMs - 60_000 + 24 * 60 * 60_000).toISOString(),
+    })
   })
 })
 

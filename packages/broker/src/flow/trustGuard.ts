@@ -22,7 +22,7 @@ const TRUST_TIER_RISK_RANK: Record<FlowTrustTier, number> = {
   T2: 2,
 }
 
-export interface FlowTriggerPayload {
+export interface GitHubIssueTriggerPayload {
   kind: 'github_issue'
   ownerRepo: string
   issueNumber: number
@@ -30,6 +30,26 @@ export interface FlowTriggerPayload {
   eventKind?: string
   fencedText: string
 }
+
+export interface GitHubWorkflowRunTriggerPayload {
+  kind: 'github_workflow_run'
+  ownerRepo: string
+  runId: number
+  runNumber: number
+  runAttempt: number
+  workflowName: string
+  workflowPath?: string
+  branch: string
+  headSha: string
+  event: string
+  conclusion: string
+  failureClass: 'transient_infra' | 'code_regression'
+  failedJobs: string
+  htmlUrl?: string
+  fencedText: string
+}
+
+export type FlowTriggerPayload = GitHubIssueTriggerPayload | GitHubWorkflowRunTriggerPayload
 
 export interface FlowTrustContext {
   trustTier?: FlowTrustTier
@@ -242,12 +262,111 @@ export function evaluateExternalInputTrust(
   }
 }
 
-/** 判断触发来源是否属于外部触发（如 GitHub Issue 或带外部不可信 Taint 的上下文）。 */
+export interface WorkflowRunTrustRequest {
+  ownerRepo: string
+  runId: number
+  runAttempt: number
+  event: string
+  branch: string
+  /** 已预检出的注入风险信号（可选，避免重复扫描）。 */
+  riskSignals?: readonly PromptInjectionSignal[]
+  /** 可选原始文本（commit message / Job 日志），用于探测高危注入信号。 */
+  rawTextsForSignals?: readonly string[]
+}
+
+export interface WorkflowRunTrustEvaluation {
+  effectiveTier: FlowTrustTier
+  tainted: boolean
+  taintSources: string[]
+  forceReadonlyScout: boolean
+  allowAutoApprove: boolean
+  downgradedReason?: string
+  riskSignals: PromptInjectionSignal[]
+  triggerContext: FlowTrustContext
+}
+
+const HIGH_RISK_CI_LOG_SIGNALS = new Set<PromptInjectionSignal>([
+  'instruction_override_phrase',
+  'secret_exfil_pattern',
+  'spoofed_xml_tag',
+  'spoofed_model_token',
+  'bidi_or_zero_width',
+])
+
+/**
+ * 面向 GitHub Actions Workflow Run 的 L1 信任分级与 Taint 判定：
+ * - 若触发事件为 `pull_request` 或日志检出高危 Prompt Injection 信号，立即打上 Taint 并强制降级为
+ *   `readonly_scout` + 禁止自动批准（`allowAutoApprove: false`）；
+ * - 其余受保护分支事件（`push` / `workflow_dispatch` / `schedule` / `release`）且无高危注入信号时为 `T0`，
+ *   但高危路径（如 `.github/workflows/**`）仍由 `evaluateAutoApproveGate` 强降 Draft PR 保护。
+ */
+export function evaluateWorkflowRunTrust(req: WorkflowRunTrustRequest): WorkflowRunTrustEvaluation {
+  const signalSet = new Set<PromptInjectionSignal>(req.riskSignals ?? [])
+  for (const text of req.rawTextsForSignals ?? []) {
+    for (const s of detectPromptInjectionSignals(text)) signalSet.add(s)
+  }
+  const riskSignals = [...signalSet]
+  const highRiskSignals = riskSignals.filter(s => HIGH_RISK_CI_LOG_SIGNALS.has(s))
+
+  const taintSources: string[] = []
+  const guardBlocks: string[] = []
+  const isPullRequest = req.event.trim().toLowerCase() === 'pull_request'
+  const repoToken = sanitizeSourceToken(req.ownerRepo, 64)
+
+  if (isPullRequest) {
+    taintSources.push(`workflow_run:${repoToken}#${String(req.runId)}:event[pull_request]`)
+    guardBlocks.push('taint:workflow_run_pull_request')
+  }
+  for (const sig of riskSignals) {
+    guardBlocks.push(`signal:${sig}`)
+  }
+  for (const sig of highRiskSignals) {
+    if (taintSources.length < 50) {
+      taintSources.push(`workflow_run:${repoToken}#${String(req.runId)}:ci_log[${sig}]`)
+    }
+  }
+
+  const tainted = taintSources.length > 0
+  const effectiveTier: FlowTrustTier = tainted ? 'T2' : 'T0'
+  let downgradedReason: string | undefined
+  if (isPullRequest && highRiskSignals.length > 0) {
+    downgradedReason = `Workflow Run 来自 pull_request 且日志检出高危注入信号（${highRiskSignals.join(', ')}），已强制降级为 readonly_scout 并禁止自动批准`
+  } else if (isPullRequest) {
+    downgradedReason =
+      'Workflow Run 触发事件为 pull_request（可能来自外部 Fork PR），已强制降级为 readonly_scout 并禁止自动批准'
+  } else if (highRiskSignals.length > 0) {
+    downgradedReason = `Workflow Run 日志检出高危 Prompt Injection 信号（${highRiskSignals.join(', ')}），已打上 Taint 并强制降级为 readonly_scout 且禁止自动批准`
+  }
+
+  const triggerContext: FlowTrustContext = {
+    trustTier: effectiveTier,
+    ...(taintSources.length > 0 ? { taintSources } : {}),
+    ...(guardBlocks.length > 0 ? { guardBlocks: guardBlocks.slice(0, 50) } : {}),
+    ...(downgradedReason !== undefined ? { downgradedReason } : {}),
+  }
+
+  return {
+    effectiveTier,
+    tainted,
+    taintSources,
+    forceReadonlyScout: tainted,
+    allowAutoApprove: !tainted,
+    ...(downgradedReason !== undefined ? { downgradedReason } : {}),
+    riskSignals,
+    triggerContext,
+  }
+}
+
+/** 判断触发来源是否属于外部触发（如 GitHub Issue / Workflow Run 或带外部不可信 Taint 的上下文）。 */
 export function isExternalTriggerSource(
   triggerSource: ScenarioFlowRunRecord['triggerSource'],
   context?: FlowTrustContext,
 ): boolean {
-  return triggerSource === 'github_issue' || isTriggerContextTainted(context)
+  return (
+    triggerSource === 'github_issue' ||
+    triggerSource === 'github_workflow_run' ||
+    isTriggerContextTainted(context)
+  )
 }
 
 /**
@@ -277,11 +396,17 @@ export function evaluateAutoApproveGate(input: AutoApproveGateInput): AutoApprov
     }
   }
 
-  if (input.triggerSource === 'github_issue' && input.triggerContext?.trustTier !== 'T0') {
+  if (
+    (input.triggerSource === 'github_issue' || input.triggerSource === 'github_workflow_run') &&
+    input.triggerContext?.trustTier !== 'T0'
+  ) {
     return {
       allowed: false,
       highRiskDowngraded: false,
-      reason: 'GitHub Issue 触发未确认为 T0 维护者无污染上下文，已确定性降级为人工审批',
+      reason:
+        input.triggerSource === 'github_workflow_run'
+          ? 'GitHub Workflow Run 触发未确认为 T0 无污染上下文，已确定性降级为人工审批'
+          : 'GitHub Issue 触发未确认为 T0 维护者无污染上下文，已确定性降级为人工审批',
     }
   }
 

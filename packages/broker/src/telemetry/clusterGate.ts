@@ -3,9 +3,10 @@ import { basename, join } from 'node:path'
 
 import type { HostAgentScope, TaskFindingMeta, TaskFindingSeverity } from '@starhive/protocol'
 
+import type { MemoryScopeRef } from '../memory/paths.js'
 import type { HierarchicalMemoryStore } from '../memory/store.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import { readSessionDigests, type SessionTelemetryDigest } from './sessionDigest.js'
+import { DIGEST_COLLECTOR_VERSION, readSessionDigests, type SessionTelemetryDigest } from './sessionDigest.js'
 
 export type TelemetrySignalKind =
   | 'error_or_crash'
@@ -48,10 +49,14 @@ export interface TelemetrySignalCluster {
   occurrenceCount: number
   evidenceRefs: string[]
   projectPaths: string[]
+  ownerBotIds?: string[]
+  deviceIds?: string[]
   convergedScope: HostAgentScope
   details: string[]
   snippets: string[]
 }
+
+export type TelemetryClusterDispatchTier = 'tier1_observe' | 'tier2_plan_task' | 'tier3_memory'
 
 export interface TelemetrySignalHistoryPoint {
   at: string
@@ -70,6 +75,7 @@ export interface FindingConvergenceReport {
   taskChatId: string
   title: string
   category: string
+  signalKind?: TelemetrySignalKind
   adoptedAt: string
   beforeCount: number
   afterCount: number
@@ -124,15 +130,25 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
     digest.terminalOutcome === 'merged' ||
     digest.terminalOutcome === 'completed'
 
-  const totalErrs = m.errorCount + m.flowFailedCount + m.flowTimedOutCount
-  if (totalErrs >= 1) {
-    const severity: TaskFindingSeverity = totalErrs >= 3 ? 'high' : 'medium'
+  if (m.errorCount >= 1) {
+    const severity: TaskFindingSeverity = m.errorCount >= 3 ? 'high' : 'medium'
     signals.push({
       kind: 'error_or_crash',
       category: 'engine_adapter',
       severity,
-      score: SEVERITY_SCORE[severity] + Math.min(20, totalErrs * 4),
-      detail: `异常/失败累计 ${totalErrs} 次`,
+      score: SEVERITY_SCORE[severity] + Math.min(20, m.errorCount * 4),
+      detail: `异常/失败累计 ${m.errorCount} 次`,
+    })
+  }
+  const flowErrs = m.flowFailedCount + m.flowTimedOutCount
+  if (flowErrs >= 1) {
+    const severity: TaskFindingSeverity = flowErrs >= 3 ? 'high' : 'medium'
+    signals.push({
+      kind: 'error_or_crash',
+      category: 'ux_attention',
+      severity,
+      score: SEVERITY_SCORE[severity] + Math.min(20, flowErrs * 4),
+      detail: `Flow 执行失败/超时累计 ${flowErrs} 次`,
     })
   }
   if (m.hostRestartCount >= 1) {
@@ -185,7 +201,9 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
       detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens）`,
     })
   }
-  if (m.redactedCount >= 1) {
+  const hasRedactedSnippet = digest.snippets.some(s => s.startsWith('redacted:'))
+  const isLegacyRedactedSnapshot = (digest.collectorVersion ?? 0) < DIGEST_COLLECTOR_VERSION && !hasRedactedSnippet
+  if (m.redactedCount >= 1 && !isLegacyRedactedSnapshot) {
     const severity: TaskFindingSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
     signals.push({
       kind: 'redacted_pollution',
@@ -253,13 +271,73 @@ export function normalizeThreePartFingerprint(
   return `${normCategory}:${sanitizeFpPart(parts[0] ?? 'signal', 'signal')}:general`
 }
 
-function deriveTargetKey(digest: SessionTelemetryDigest): string {
-  if (digest.projectPath && digest.projectPath.trim().length > 0) {
-    const base = basename(digest.projectPath.replace(/\/+$/, ''))
+const DEVICE_WORKSPACE_DIR_NAME = 'device-workspace'
+
+function isDeviceWorkspaceProjectPath(projectPath: string): boolean {
+  const base = basename(projectPath.replace(/[\\/]+$/, '')).toLowerCase()
+  return base === DEVICE_WORKSPACE_DIR_NAME
+}
+
+function isPlatformScopedCategory(category: TelemetryCategory): boolean {
+  return category === 'engine_adapter' || category === 'dcp_memory'
+}
+
+/** 分层分发判定：偏好类走 Tier 3 记忆；工程缺陷中低危单次命中仅保留 Tier 1 观测，达阈值才晋升 Tier 2 Plan Task。 */
+export function classifyClusterDispatchTier(cluster: TelemetrySignalCluster): TelemetryClusterDispatchTier {
+  if (cluster.category === 'prompt_skill' || cluster.signalKind === 'high_correction') return 'tier3_memory'
+  if (SEVERITY_RANK[cluster.severity] <= SEVERITY_RANK.medium && cluster.occurrenceCount < 2) return 'tier1_observe'
+  return 'tier2_plan_task'
+}
+
+export function meetsEngineeringPlanTaskThreshold(cluster: TelemetrySignalCluster): boolean {
+  return classifyClusterDispatchTier(cluster) === 'tier2_plan_task'
+}
+
+/**
+ * 按 evidenceRef 折叠同一会话的重复快照（例如 onChatClosed + onChatArchived 双写），
+ * 仅保留 updatedAt 最新的一条（同时间戳以靠后写入者为准），避免计数翻倍与过期 open 快照绕过自愈抑制。
+ */
+export function deduplicateLatestDigests(
+  digests: readonly SessionTelemetryDigest[],
+): SessionTelemetryDigest[] {
+  const latestByRef = new Map<string, SessionTelemetryDigest>()
+  for (const d of digests) {
+    const prev = latestByRef.get(d.evidenceRef)
+    if (prev === undefined || d.updatedAt >= prev.updatedAt) {
+      latestByRef.set(d.evidenceRef, d)
+    }
+  }
+  return [...latestByRef.values()]
+}
+
+function deriveTargetKey(digest: SessionTelemetryDigest, category: TelemetryCategory): string {
+  if (isPlatformScopedCategory(category)) {
+    const fallback = category === 'engine_adapter' ? 'adapter' : category
+    if (digest.engine && digest.engine.trim().length > 0) return sanitizeFpPart(digest.engine, fallback)
+    return digest.sourceKind === 'chat' ? fallback : sanitizeFpPart(digest.sourceKind, fallback)
+  }
+  if (digest.projectPath && digest.projectPath.trim().length > 0 && !isDeviceWorkspaceProjectPath(digest.projectPath)) {
+    const base = basename(digest.projectPath.replace(/[\\/]+$/, ''))
     if (base.length > 0) return sanitizeFpPart(base, 'project')
   }
   if (digest.engine && digest.engine.trim().length > 0) return sanitizeFpPart(digest.engine, 'engine')
-  return sanitizeFpPart(digest.sourceKind, 'device')
+  return digest.sourceKind === 'chat' ? 'device' : sanitizeFpPart(digest.sourceKind, 'device')
+}
+
+function resolveConvergedScope(
+  category: TelemetryCategory,
+  projectPaths: readonly string[],
+  evidenceRefs: readonly string[],
+): HostAgentScope {
+  if (isPlatformScopedCategory(category)) return { kind: 'device' }
+  if (
+    projectPaths.length === 1 &&
+    !isDeviceWorkspaceProjectPath(projectPaths[0]!) &&
+    evidenceRefs.every(r => !r.startsWith('host:'))
+  ) {
+    return { kind: 'project', projectPath: projectPaths[0]! }
+  }
+  return { kind: 'device' }
 }
 
 /** 阶段 2 批量聚类：按三段式指纹聚合多会话高信号摘要并自动收敛 project 作用域。 */
@@ -268,12 +346,18 @@ export function clusterHighSignalDigests(
 ): TelemetrySignalCluster[] {
   const byFp = new Map<string, TelemetrySignalCluster>()
   for (const item of evaluated) {
-    const targetKey = deriveTargetKey(item.digest)
     for (const sig of item.gate.signals) {
+      const targetKey = deriveTargetKey(item.digest, sig.category)
       const fp = `${sig.category}:${sig.kind}:${targetKey}`
       const cur = byFp.get(fp)
       if (cur === undefined) {
-        const projectPaths = item.digest.projectPath ? [item.digest.projectPath] : []
+        const projectPaths =
+          item.digest.projectPath && !isDeviceWorkspaceProjectPath(item.digest.projectPath)
+            ? [item.digest.projectPath]
+            : []
+        const evidenceRefs = [item.digest.evidenceRef]
+        const ownerBotIds = item.digest.ownerBotId ? [item.digest.ownerBotId] : []
+        const deviceIds = item.digest.deviceId ? [item.digest.deviceId] : []
         byFp.set(fp, {
           fingerprint: fp,
           category: sig.category,
@@ -282,12 +366,11 @@ export function clusterHighSignalDigests(
           severity: sig.severity,
           score: sig.score,
           occurrenceCount: 1,
-          evidenceRefs: [item.digest.evidenceRef],
+          evidenceRefs,
           projectPaths,
-          convergedScope:
-            projectPaths.length === 1 && !item.digest.evidenceRef.startsWith('host:')
-              ? { kind: 'project', projectPath: projectPaths[0]! }
-              : { kind: 'device' },
+          ownerBotIds,
+          deviceIds,
+          convergedScope: resolveConvergedScope(sig.category, projectPaths, evidenceRefs),
           details: [sig.detail],
           snippets: item.digest.snippets.slice(0, 3),
         })
@@ -298,18 +381,31 @@ export function clusterHighSignalDigests(
         if (!cur.evidenceRefs.includes(item.digest.evidenceRef) && cur.evidenceRefs.length < 50) {
           cur.evidenceRefs.push(item.digest.evidenceRef)
         }
-        if (item.digest.projectPath && !cur.projectPaths.includes(item.digest.projectPath)) {
+        if (
+          item.digest.projectPath &&
+          !isDeviceWorkspaceProjectPath(item.digest.projectPath) &&
+          !cur.projectPaths.includes(item.digest.projectPath)
+        ) {
           cur.projectPaths.push(item.digest.projectPath)
+        }
+        if (item.digest.ownerBotId) {
+          cur.ownerBotIds ??= []
+          if (!cur.ownerBotIds.includes(item.digest.ownerBotId) && cur.ownerBotIds.length < 20) {
+            cur.ownerBotIds.push(item.digest.ownerBotId)
+          }
+        }
+        if (item.digest.deviceId) {
+          cur.deviceIds ??= []
+          if (!cur.deviceIds.includes(item.digest.deviceId) && cur.deviceIds.length < 20) {
+            cur.deviceIds.push(item.digest.deviceId)
+          }
         }
         if (cur.details.length < 4 && !cur.details.includes(sig.detail)) cur.details.push(sig.detail)
         for (const s of item.digest.snippets) {
           if (cur.snippets.length >= 4) break
           if (!cur.snippets.includes(s)) cur.snippets.push(s)
         }
-        cur.convergedScope =
-          cur.projectPaths.length === 1 && cur.evidenceRefs.every(r => !r.startsWith('host:'))
-            ? { kind: 'project', projectPath: cur.projectPaths[0]! }
-            : { kind: 'device' }
+        cur.convergedScope = resolveConvergedScope(sig.category, cur.projectPaths, cur.evidenceRefs)
       }
     }
   }
@@ -325,14 +421,18 @@ export function clusterHighSignalDigests(
 export function routeClusteredInsightsToMemoryInbox(
   memoryStore: HierarchicalMemoryStore,
   clusters: readonly TelemetrySignalCluster[],
+  resolveScope?: (cluster: TelemetrySignalCluster) => MemoryScopeRef | null,
 ): { routedCount: number; fingerprints: string[] } {
   const fingerprints: string[] = []
   for (const c of clusters) {
     if (c.category !== 'prompt_skill' && c.signalKind !== 'high_correction') continue
     const scope =
-      c.convergedScope.kind === 'project'
-        ? ({ kind: 'project', projectPath: c.convergedScope.projectPath } as const)
-        : ({ kind: 'global' } as const)
+      resolveScope !== undefined
+        ? resolveScope(c)
+        : c.convergedScope.kind === 'project'
+          ? ({ kind: 'project', projectPath: c.convergedScope.projectPath } as const)
+          : ({ kind: 'global' } as const)
+    if (scope === null) continue
     const content = `[遥测聚类 ${c.fingerprint} x${c.occurrenceCount}] ${c.details.join('；')}${
       c.snippets.length > 0 ? ` | 片段: ${c.snippets.slice(0, 2).join(' ; ')}` : ''
     }`
@@ -345,6 +445,22 @@ export function routeClusteredInsightsToMemoryInbox(
     fingerprints.push(c.fingerprint)
   }
   return { routedCount: fingerprints.length, fingerprints }
+}
+
+const VALID_SIGNAL_KINDS: ReadonlySet<TelemetrySignalKind> = new Set([
+  'error_or_crash',
+  'retry_storm',
+  'host_restart',
+  'consecutive_failures',
+  'high_correction',
+  'zero_cache_hit',
+  'redacted_pollution',
+])
+
+function parseSignalKindFromFingerprint(fingerprint: string): TelemetrySignalKind | undefined {
+  const parts = fingerprint.trim().toLowerCase().split(':').map(p => p.trim()).filter(Boolean)
+  const candidate = parts[1] as TelemetrySignalKind | undefined
+  return candidate !== undefined && VALID_SIGNAL_KINDS.has(candidate) ? candidate : undefined
 }
 
 function signalKindsForCategory(category: string): readonly TelemetrySignalKind[] {
@@ -373,7 +489,8 @@ export function evaluateAdoptedFindingEffects(
     if (fm?.adoptedAt === undefined) continue
     const adoptedMs = Date.parse(fm.adoptedAt)
     if (!Number.isFinite(adoptedMs)) continue
-    const kinds = signalKindsForCategory(fm.category)
+    const parsedSignalKind = parseSignalKindFromFingerprint(fm.fingerprint)
+    const kinds = parsedSignalKind !== undefined ? [parsedSignalKind] : signalKindsForCategory(fm.category)
     let beforePts = 0
     let afterPts = 0
     let beforeCount = 0
@@ -403,6 +520,7 @@ export function evaluateAdoptedFindingEffects(
       taskChatId: t.chatId,
       title: t.title ?? fm.fingerprint,
       category: fm.category,
+      ...(parsedSignalKind !== undefined ? { signalKind: parsedSignalKind } : {}),
       adoptedAt: fm.adoptedAt,
       beforeCount,
       afterCount,
@@ -441,6 +559,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   now?: Date
   adoptedFindings?: readonly AdoptedFindingTarget[]
   memoryStore?: HierarchicalMemoryStore
+  resolveMemoryScope?: (cluster: TelemetrySignalCluster) => MemoryScopeRef | null
   dryRun?: boolean
 }): {
   shouldWake: boolean
@@ -453,13 +572,16 @@ export function evaluateTelemetryClusteringWakeup(options: {
 } {
   const nowIso = (options.now ?? new Date()).toISOString()
   const wm = readTelemetryWatermark(options.brokerRoot)
-  const digests = readSessionDigests(options.brokerRoot, wm.lastDigestUpdatedAt)
+  const rawDigests = readSessionDigests(options.brokerRoot, wm.lastDigestUpdatedAt)
   let maxUpdatedAt = wm.lastDigestUpdatedAt ?? ''
+  for (const d of rawDigests) {
+    if (d.updatedAt > maxUpdatedAt) maxUpdatedAt = d.updatedAt
+  }
+  const digests = deduplicateLatestDigests(rawDigests)
   const evaluated: EvaluatedTelemetryDigest[] = []
   const signalCounts: Partial<Record<TelemetrySignalKind, number>> = {}
 
   for (const d of digests) {
-    if (d.updatedAt > maxUpdatedAt) maxUpdatedAt = d.updatedAt
     const gate = evaluateSignalGate(d)
     if (gate.passed) {
       evaluated.push({ digest: d, gate })
@@ -470,13 +592,13 @@ export function evaluateTelemetryClusteringWakeup(options: {
   const clusters = clusterHighSignalDigests(evaluated)
   const routed =
     options.dryRun !== true && options.memoryStore !== undefined && clusters.length > 0
-      ? routeClusteredInsightsToMemoryInbox(options.memoryStore, clusters).routedCount
+      ? routeClusteredInsightsToMemoryInbox(options.memoryStore, clusters, options.resolveMemoryScope).routedCount
       : 0
 
-  if (digests.length > 0) {
+  if (rawDigests.length > 0) {
     wm.lastClusterAt = nowIso
     if (maxUpdatedAt.length > 0) wm.lastDigestUpdatedAt = maxUpdatedAt
-    wm.signalHistory.push({ at: nowIso, counts: signalCounts, scannedCount: digests.length })
+    wm.signalHistory.push({ at: nowIso, counts: signalCounts, scannedCount: rawDigests.length })
     if (options.dryRun !== true) writeTelemetryWatermark(options.brokerRoot, wm)
   }
 
@@ -485,7 +607,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   if (clusters.length === 0) {
     return {
       shouldWake: false,
-      scannedCount: digests.length,
+      scannedCount: rawDigests.length,
       clusters: [],
       routedMemoryCount: 0,
       convergenceReports: effects,
@@ -494,7 +616,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   }
   return {
     shouldWake: true,
-    scannedCount: digests.length,
+    scannedCount: rawDigests.length,
     clusters,
     routedMemoryCount: routed,
     convergenceReports: effects,

@@ -11,6 +11,17 @@
     overscroll-behavior: contain;
   }
 
+  .overlayScoped {
+    position: absolute;
+    inset: 0;
+    pointer-events: auto;
+    padding: 14px;
+  }
+
+  .overlayExpanded {
+    padding: 0;
+  }
+
   .layerBase {
     z-index: var(--z-modal, 50);
   }
@@ -41,6 +52,34 @@
   .sizeTask {
     width: min(1180px, 95vw);
     height: min(88vh, 880px);
+  }
+
+  .overlayScoped .sizeDoc {
+    width: min(980px, 100%);
+    height: min(820px, 100%);
+  }
+
+  .overlayScoped .sizeTask {
+    width: min(1180px, 100%);
+    height: min(880px, 100%);
+  }
+
+  .dialogExpanded {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    border: 0;
+    box-shadow: none;
+  }
+
+  @container preview-overlay-host (max-width: 720px) {
+    .overlayScoped {
+      padding: 8px;
+    }
+
+    .overlayExpanded {
+      padding: 0;
+    }
   }
 
   @media (max-width: 767px) {

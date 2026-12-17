@@ -266,6 +266,7 @@ describe('Agent 配置纯数据', () => {
     config = withEngineAuthInScope(config, 'global', 'claude', { mode: 'subscription' })
     config = withEngineAuthInScope(config, 'global', 'codex', { mode: 'subscription' })
     config = withEngineAuthInScope(config, 'global', 'opencode', { mode: 'subscription' })
+    config = withEngineAuthInScope(config, 'global', 'dsh', { mode: 'subscription' })
     expect(requiredProviderSecretIds(config, 'global')).toEqual([])
 
     config = withEngineAuthDeviceMode(config, 'd-1', 'claude', 'custom')
@@ -488,6 +489,7 @@ describe('Agent 配置纯数据', () => {
       'claude',
       'codex',
       'opencode',
+      'dsh',
     ])
     expect(enabledEnginesForDevice(null, 'd-1')).toBeUndefined()
 
@@ -498,7 +500,7 @@ describe('Agent 配置纯数据', () => {
     expect(deviceEngineEnabled(next, 'd-1', 'agy')).toBe(false)
     expect(deviceEngineEnabled(next, 'd-2', 'claude')).toBe(true)
     expect(deviceEngineEnabled(next, 'd-2', 'agy')).toBe(true)
-    expect([...(enabledEnginesForDevice(next, 'd-1') ?? [])]).toEqual(['codex', 'opencode'])
+    expect([...(enabledEnginesForDevice(next, 'd-1') ?? [])]).toEqual(['codex', 'opencode', 'dsh'])
 
     // 重新开启回到与全局一致时自动清理冗余覆盖
     const restored = withDeviceEngineEnabled(

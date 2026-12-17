@@ -13,6 +13,7 @@ import {
   negotiateFeatures,
   parseBrokerFrame,
   parseFeatureHeader,
+  protocolError,
   type BrokerEvtBody,
   type BrokerEvtOp,
   type BrokerFeature,
@@ -574,6 +575,22 @@ export class PeerServer {
       const text = rawToBuffer(data).toString('utf8')
       const parsed = parseBrokerFrame(text)
       if (!parsed.ok) {
+        if (parsed.unknownOp !== undefined) {
+          if (parsed.unknownOp.t === 'req' && parsed.unknownOp.id !== undefined) {
+            this.logger.warn(
+              `peer ${peerDeviceId} sent unsupported req op ${parsed.unknownOp.op}; replying UNSUPPORTED_BY_DEVICE without closing ws`,
+            )
+            sendResponse(parsed.unknownOp.id, {
+              ok: false,
+              error: protocolError('UNSUPPORTED_BY_DEVICE', parsed.error.message),
+            })
+          } else {
+            this.logger.warn(
+              `ignoring unsupported evt op ${parsed.unknownOp.op} from peer ${peerDeviceId}`,
+            )
+          }
+          return
+        }
         this.logger.warn(
           `closing peer ${peerDeviceId} (1002 BAD_REQUEST): ${parsed.error.message}`,
         )

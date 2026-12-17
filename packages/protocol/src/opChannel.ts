@@ -177,7 +177,12 @@ export function parseChannelFrame<TFrame>(
   }
   const def = Object.prototype.hasOwnProperty.call(ops, frame.op) ? ops[frame.op] : undefined
   if (def === undefined || def.kind !== frame.t) {
-    return parseFailure(`unknown or mismatched ${channelName} ${frame.t} op: ${frame.op}`)
+    return parseFailure(
+      `unknown or mismatched ${channelName} ${frame.t} op: ${frame.op}`,
+      frame.t === 'req'
+        ? { t: 'req', op: frame.op, id: frame.id }
+        : { t: 'evt', op: frame.op },
+    )
   }
   const bodySchema = frame.t === 'evt' ? toForwardCompatibleSchema(def.body) : def.body
   const body = bodySchema.safeParse(frame.body)

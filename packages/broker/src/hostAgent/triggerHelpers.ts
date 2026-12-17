@@ -174,6 +174,7 @@ export function extractBaselineFromDetail(
   const prState = asStr(pr?.state)
   const ciState = asStr(ci?.state)
   const deliveryPhase = asStr(delivery?.phase)
+  const appliedCopyAt = asStr(detail.appliedCopyAt) ?? asStr(asRec(detail.workspace)?.appliedCopyAt)
   const archived = typeof detail.archived === 'boolean' ? detail.archived : undefined
   return {
     ...(lastSeq !== undefined ? { lastSeq } : {}),
@@ -181,6 +182,7 @@ export function extractBaselineFromDetail(
     ...(prState !== undefined ? { prState } : {}),
     ...(ciState !== undefined ? { ciState } : {}),
     ...(deliveryPhase !== undefined ? { deliveryPhase } : {}),
+    ...(appliedCopyAt !== undefined ? { appliedCopyAt } : {}),
     ...(archived !== undefined ? { archived } : {}),
     capturedAt: nowIso,
   }
@@ -313,6 +315,7 @@ export function detectReconciledEvent(
   const deliveryPhase = asStr(delivery?.phase)
   const turnState = asStr(detail.turnState)
   const lastSeq = asNum(detail.lastSeq)
+  const appliedCopyAt = asStr(detail.appliedCopyAt) ?? asStr(asRec(detail.workspace)?.appliedCopyAt)
   const archived = detail.archived === true
 
   for (const ev of events) {
@@ -322,6 +325,7 @@ export function detectReconciledEvent(
     if (ev === 'delivery_paused' && deliveryPhase === 'paused' && baseline?.deliveryPhase !== 'paused') {
       return ev
     }
+    if (ev === 'copy_applied' && appliedCopyAt !== undefined && appliedCopyAt !== baseline?.appliedCopyAt) return ev
     if (ev === 'archived' && archived && baseline?.archived !== true) return ev
     if (ev === 'completed' && turnState === 'idle') {
       const seqAdvanced =

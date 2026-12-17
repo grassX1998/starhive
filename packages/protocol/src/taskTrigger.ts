@@ -55,6 +55,7 @@ export const TASK_TRIGGER_EVENTS = [
   'error',
   'decision_needed',
   'delivery_paused',
+  'copy_applied',
   'archived',
 ] as const
 export const taskTriggerEventSchema = z.enum(TASK_TRIGGER_EVENTS)
@@ -95,6 +96,7 @@ export const taskTriggerBaselineSchema = z
     prState: nonEmptyStringSchema.max(32).optional(),
     ciState: nonEmptyStringSchema.max(32).optional(),
     deliveryPhase: nonEmptyStringSchema.max(32).optional(),
+    appliedCopyAt: timestampSchema.optional(),
     archived: z.boolean().optional(),
     capturedAt: timestampSchema,
   })
@@ -237,6 +239,15 @@ export const taskTriggerActionSchema = z.discriminatedUnion('kind', [
     .strict(),
   z
     .object({
+      kind: z.literal('apply_copy'),
+      target: taskTriggerTargetRefSchema,
+      overwriteConflicts: z.boolean().optional(),
+      paths: z.array(nonEmptyStringSchema.max(512)).max(200).optional(),
+      autoArchive: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
       kind: z.literal('promote_task'),
       target: taskTriggerTargetRefSchema,
       targetMode: taskPromoteTargetModeSchema.optional(),
@@ -312,6 +323,7 @@ export const taskTriggerRunRecordSchema = z
       'stop_task',
       'restart_task',
       'archive_task',
+      'apply_copy',
       'promote_task',
       'wake_bot',
       'wake_orchestrator',

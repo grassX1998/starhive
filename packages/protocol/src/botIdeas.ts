@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
-import { filePathSchema, nonEmptyStringSchema } from './common.js'
+import { chatImageMimeTypeSchema } from './chatSchemas/primitives.js'
+import { filePathSchema, isAbsolutePath, nonEmptyStringSchema } from './common.js'
+import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 
 /** 原生 Bot Idea List 条目状态机。 */
 export const BOT_IDEA_STATUSES = ['backlog', 'promoting', 'promoted', 'archived'] as const
@@ -13,12 +15,48 @@ export type BotIdeaPriority = (typeof BOT_IDEA_PRIORITIES)[number]
 export const botIdeaPrioritySchema = z.enum(BOT_IDEA_PRIORITIES)
 
 export const BOT_IDEAS_MAX_ITEMS = 500
+export const BOT_IDEA_TITLE_MAX_CHARS = 4000
+export const BOT_IDEA_NOTES_MAX_CHARS = 8000
+export const BOT_IDEA_MAX_IMAGES = MAX_CHAT_IMAGES_PER_MESSAGE
+export const BOT_IDEA_IMAGE_DIR = '.cache/starhive/bot-ideas'
+
+/** 将任意 botId 归一化为跨平台安全目录名，前后端同构用于上传路径与孤儿图片清理校验。 */
+export function safeBotIdeaDirName(botId: string): string {
+  const cleaned =
+    botId
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .replace(/\.{2,}/g, '_')
+      .replace(/^\.+/, '_') || 'bot'
+  let hash = 0x811c9dc5
+  for (let i = 0; i < botId.length; i += 1) {
+    hash ^= botId.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `${cleaned.slice(0, 48)}-${(hash >>> 0).toString(16).padStart(8, '0')}`
+}
+
+/**
+ * Idea 图片附件元信息：图片文件落盘于宿主机 `~/.cache/starhive/bot-ideas/<safeBotId>/`，
+ * `ideas.json` 仅存轻量元信息，严禁内联 base64。
+ */
+export const botIdeaImageSchema = z
+  .object({
+    path: filePathSchema.refine(
+      value => isAbsolutePath(value) || value.startsWith('~/') || value.startsWith('~\\'),
+      { message: 'image path must be absolute or start with ~/' },
+    ),
+    mimeType: chatImageMimeTypeSchema,
+    name: nonEmptyStringSchema.max(200).optional(),
+  })
+  .strict()
+export type BotIdeaImage = z.infer<typeof botIdeaImageSchema>
 
 export const botIdeaItemSchema = z
   .object({
     id: nonEmptyStringSchema.max(128),
-    title: nonEmptyStringSchema.max(200),
-    notes: z.string().max(4000).optional(),
+    title: nonEmptyStringSchema.max(BOT_IDEA_TITLE_MAX_CHARS),
+    notes: z.string().max(BOT_IDEA_NOTES_MAX_CHARS).optional(),
+    images: z.array(botIdeaImageSchema).max(BOT_IDEA_MAX_IMAGES).optional(),
     priority: botIdeaPrioritySchema.default('p1'),
     status: botIdeaStatusSchema.default('backlog'),
     /** 可选目标项目（从当前 Bot scopedProjects 下拉选择；空表示由 Bot 自动匹配）。 */
@@ -58,8 +96,9 @@ export type BotIdeasListResponse = z.infer<typeof botIdeasListResponseSchema>
 export const botIdeasUpsertPayloadSchema = z
   .object({
     id: nonEmptyStringSchema.max(128).optional(),
-    title: nonEmptyStringSchema.max(200).optional(),
-    notes: z.string().max(4000).nullable().optional(),
+    title: nonEmptyStringSchema.max(BOT_IDEA_TITLE_MAX_CHARS).optional(),
+    notes: z.string().max(BOT_IDEA_NOTES_MAX_CHARS).nullable().optional(),
+    images: z.array(botIdeaImageSchema).max(BOT_IDEA_MAX_IMAGES).nullable().optional(),
     priority: botIdeaPrioritySchema.optional(),
     status: botIdeaStatusSchema.optional(),
     projectPath: filePathSchema.nullable().optional(),

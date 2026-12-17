@@ -56,8 +56,14 @@ export const taskRecyclePolicySchema = z.enum(TASK_RECYCLE_POLICIES)
 
 export type TaskRecyclePolicy = z.infer<typeof taskRecyclePolicySchema>
 
-/** 任务交付模式（与工作区载体、任务意图正交推导）：pr | local-merge | none。 */
-export const TASK_DELIVERY_MODES = ['pr', 'local-merge', 'none'] as const
+/** 任务交付模式（与工作区载体、任务意图正交推导）：pr | local-merge | apply-copy | inplace-direct | none。 */
+export const TASK_DELIVERY_MODES = [
+  'pr',
+  'local-merge',
+  'apply-copy',
+  'inplace-direct',
+  'none',
+] as const
 
 export const taskDeliveryModeSchema = z.enum(TASK_DELIVERY_MODES)
 
@@ -82,10 +88,10 @@ export function deriveDefaultRecyclePolicy(taskIntent?: TaskIntent): TaskRecycle
 }
 
 /**
- * 显式推导任务交付模式（`pr` | `local-merge` | `none`）：
- * - 凡 `taskIntent !== 'execute'`（即 `ops` / `explore` / `plan`），无论目录 `vcsKind` 为 `git-remote` 还是 `git-local`，均强制返回 `none`；
- * - 非 worktree 工作区（`inplace` / `copy` / `none`）返回 `none`；
- * - `execute` + `worktree`：`git-remote` → `pr`，`git-local` → `local-merge`，其余 → `none`。
+ * 显式推导任务交付模式（`pr` | `local-merge` | `apply-copy` | `inplace-direct` | `none`）：
+ * - 凡 `taskIntent !== 'execute'`（即 `ops` / `explore` / `plan`），无论目录 `vcsKind` 为何，均强制返回 `none`；
+ * - `execute` + `copy` → `apply-copy`；`execute` + `inplace` → `inplace-direct`；`workspaceMode === 'none'` → `none`；
+ * - `execute` + `worktree`（或省略 `workspaceMode`）：`git-remote` → `pr`，`git-local` → `local-merge`，其余 → `none`。
  */
 export function deriveTaskDeliveryMode(input: {
   taskIntent?: TaskIntent
@@ -94,10 +100,91 @@ export function deriveTaskDeliveryMode(input: {
 }): TaskDeliveryMode {
   const intent = input.taskIntent ?? 'execute'
   if (intent !== 'execute') return 'none'
-  if (input.workspaceMode !== undefined && input.workspaceMode !== 'worktree') return 'none'
+  if (input.workspaceMode === 'copy') return 'apply-copy'
+  if (input.workspaceMode === 'inplace') return 'inplace-direct'
+  if (input.workspaceMode === 'none') return 'none'
   if (input.vcsKind === 'git-remote') return 'pr'
   if (input.vcsKind === 'git-local') return 'local-merge'
   return 'none'
+}
+
+/** 工作区载体能力位（统一驱动 Broker 路由、工具门禁与 UI 展示）。 */
+export interface WorkspaceCapabilities {
+  /** 是否与主目录物理隔离（`worktree` / `copy`）。 */
+  isolated: boolean
+  /** 是否受 Git 版本控制（`worktree` 或 Git 仓库下的 `inplace`）。 */
+  vcsTracked: boolean
+  /** 是否支持变更 Diff 审计。 */
+  supportsDiff: boolean
+  /** 是否支持非 Git 原地快照回滚。 */
+  supportsRollback: boolean
+  /** 是否需要原地独占写锁保护。 */
+  requiresWriteLease: boolean
+  /** 是否支持 Git PR / 本地分支合并交付。 */
+  supportsGitDelivery: boolean
+  /** 是否支持副本改动回写主目录（仅可写 `copy`）。 */
+  supportsApplyCopy: boolean
+  /** 是否支持动态工作区晋升。 */
+  supportsPromote: boolean
+}
+
+/** 按工作区载体模式与可选元数据推导统一能力位。 */
+export function deriveWorkspaceCapabilities(
+  mode: TaskWorkspaceMode,
+  options: {
+    vcsKind?: ProjectVcsKind
+    readonly?: boolean
+    detachedWorktree?: boolean
+  } = {},
+): WorkspaceCapabilities {
+  const isGit = options.vcsKind === 'git-remote' || options.vcsKind === 'git-local'
+  const isReadonly = options.readonly === true
+  switch (mode) {
+    case 'worktree':
+      return {
+        isolated: true,
+        vcsTracked: true,
+        supportsDiff: true,
+        supportsRollback: false,
+        requiresWriteLease: false,
+        supportsGitDelivery: !isReadonly && options.detachedWorktree !== true,
+        supportsApplyCopy: false,
+        supportsPromote: options.detachedWorktree === true,
+      }
+    case 'copy':
+      return {
+        isolated: true,
+        vcsTracked: false,
+        supportsDiff: true,
+        supportsRollback: false,
+        requiresWriteLease: false,
+        supportsGitDelivery: false,
+        supportsApplyCopy: !isReadonly,
+        supportsPromote: false,
+      }
+    case 'inplace':
+      return {
+        isolated: false,
+        vcsTracked: isGit,
+        supportsDiff: true,
+        supportsRollback: !isGit && !isReadonly,
+        requiresWriteLease: true,
+        supportsGitDelivery: false,
+        supportsApplyCopy: false,
+        supportsPromote: true,
+      }
+    case 'none':
+      return {
+        isolated: false,
+        vcsTracked: false,
+        supportsDiff: false,
+        supportsRollback: false,
+        requiresWriteLease: false,
+        supportsGitDelivery: false,
+        supportsApplyCopy: false,
+        supportsPromote: false,
+      }
+  }
 }
 
 /**
@@ -151,12 +238,18 @@ export const chatTaskWorkspaceSchema = z
     sharedInplace: z.boolean().optional(),
     /** inplace Git 任务创建时采集的主目录分支健康诊断快照。 */
     inplaceBranchHealth: inplaceBranchHealthSchema.optional(),
+    /** 实际审查/创建基点 commit SHA（供增量变更判定与审计）。 */
+    baseCommitSha: nonEmptyStringSchema.optional(),
+    /** 标识该只读工作区为受控只读 detached worktree。 */
+    detachedWorktree: z.boolean().optional(),
     /** 纯本地 Git 通过 `task.mergeLocal` 合入基准分支的时间戳。 */
     mergedLocallyAt: timestampSchema.optional(),
     /** 纯本地 Git Worktree 任务是否开启受控自动本地合并（由后台 event Turn 执行）。 */
     autoMergeLocal: z.boolean().optional(),
     /** 受控自动本地合并的策略（默认 ff-only）。 */
     autoMergeLocalStrategy: taskLocalMergeStrategySchema.optional(),
+    /** copy 隔离模式是否开启受控自动回写主目录（默认 false，即人工确认）。 */
+    autoApplyCopy: z.boolean().optional(),
     /** copy 隔离模式回写主目录的时间戳。 */
     appliedCopyAt: timestampSchema.optional(),
     /** 归档清理完成时间戳。 */

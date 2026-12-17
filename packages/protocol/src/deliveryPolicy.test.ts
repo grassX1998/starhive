@@ -276,7 +276,10 @@ describe('taskIntent schemas & delivery policy overlay', () => {
     [{ taskIntent: 'plan', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'none'],
     [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'git-remote' }, 'pr'],
     [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'git-local' }, 'local-merge'],
-    [{ taskIntent: 'execute', workspaceMode: 'inplace', vcsKind: 'git-remote' }, 'none'],
+    [{ taskIntent: 'execute', workspaceMode: 'copy', vcsKind: 'non-git' }, 'apply-copy'],
+    [{ taskIntent: 'execute', workspaceMode: 'inplace', vcsKind: 'non-git' }, 'inplace-direct'],
+    [{ taskIntent: 'execute', workspaceMode: 'inplace', vcsKind: 'git-remote' }, 'inplace-direct'],
+    [{ taskIntent: 'execute', workspaceMode: 'none', vcsKind: 'non-git' }, 'none'],
     [{ taskIntent: 'execute', workspaceMode: 'worktree', vcsKind: 'non-git' }, 'none'],
   ] as const)('derives deliveryMode for %o -> %s', (input, expected) => {
     expect(deriveTaskDeliveryMode(input)).toBe(expected)

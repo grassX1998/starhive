@@ -347,3 +347,120 @@ export function fenceExternalIssueContent(
     truncated,
   }
 }
+
+export interface FenceWorkflowFailedJobInput {
+  id: number
+  name: string
+  conclusion?: string
+  runnerName?: string
+  failedSteps?: readonly string[]
+  logExcerpt?: string
+  htmlUrl?: string
+}
+
+export interface FenceWorkflowRunInput {
+  ownerRepo: string
+  runId: number
+  runAttempt: number
+  workflowName: string
+  workflowPath?: string
+  branch: string
+  headSha: string
+  event: string
+  conclusion: string
+  failureClass: string
+  commitMessage?: string
+  failedJobs?: readonly FenceWorkflowFailedJobInput[]
+  /** 外部不可信输入总字符预算（默认 10000）。 */
+  maxInputChars?: number
+  /** 仅用于确定性测试的 nonce 前缀。 */
+  noncePrefix?: string
+}
+
+export interface FencedWorkflowRunResult {
+  fencedText: string
+  signals: PromptInjectionSignal[]
+  includedJobCount: number
+  truncated: boolean
+}
+
+/**
+ * 面向 GitHub Actions Workflow Run（commit message + 失败 Job 尾日志）的随机 Nonce 围栏封装：
+ * - 对 commit message 与每个失败 Job 尾日志分别使用独立随机 Nonce（`source: 'ci_log'`）与 `truncateFrom: 'start'` 包裹；
+ * - 控制总字符预算并聚合执行 `detectPromptInjectionSignals` 风险信号探测。
+ */
+export function fenceWorkflowRunContent(
+  input: FenceWorkflowRunInput,
+): FencedWorkflowRunResult {
+  const totalBudget = Math.max(800, Math.floor(input.maxInputChars ?? 10_000))
+  const jobs = input.failedJobs ?? []
+
+  const signalSet = new Set<PromptInjectionSignal>()
+  if (input.commitMessage !== undefined && input.commitMessage.length > 0) {
+    for (const s of detectPromptInjectionSignals(input.commitMessage)) signalSet.add(s)
+  }
+  for (const job of jobs) {
+    for (const s of detectPromptInjectionSignals(job.name)) signalSet.add(s)
+    for (const step of job.failedSteps ?? []) {
+      for (const s of detectPromptInjectionSignals(step)) signalSet.add(s)
+    }
+    if (job.logExcerpt !== undefined && job.logExcerpt.length > 0) {
+      for (const s of detectPromptInjectionSignals(job.logExcerpt)) signalSet.add(s)
+    }
+  }
+
+  const hasCommitMsg = input.commitMessage !== undefined && input.commitMessage.trim().length > 0
+  const commitBudget = hasCommitMsg ? Math.min(600, Math.floor(totalBudget * 0.12)) : 0
+  const remainingForJobs = Math.max(400, totalBudget - commitBudget)
+  const perJobBudget = jobs.length > 0 ? Math.max(200, Math.floor(remainingForJobs / jobs.length)) : 0
+
+  const makeNonce = (suffix: string): string | undefined =>
+    input.noncePrefix !== undefined ? `${input.noncePrefix}_${suffix}` : undefined
+
+  const blocks: string[] = [UNTRUSTED_DATA_NOTICE]
+  let truncated = false
+
+  if (hasCommitMsg && input.commitMessage !== undefined) {
+    if (input.commitMessage.length > commitBudget) truncated = true
+    blocks.push(
+      fenceUntrustedContent(input.commitMessage, {
+        source: 'ci_log',
+        label: `commit ${input.headSha.slice(0, 12)} (${input.ownerRepo}#run-${String(input.runId)})`,
+        maxChars: commitBudget,
+        truncateFrom: 'start',
+        includeNotice: false,
+        ...(makeNonce('commit') !== undefined ? { nonce: makeNonce('commit') } : {}),
+      }),
+    )
+  }
+
+  jobs.forEach((job, idx) => {
+    const stepSummary =
+      job.failedSteps !== undefined && job.failedSteps.length > 0
+        ? ` failed_steps=[${job.failedSteps.join(', ')}]`
+        : ''
+    const label = `job:${job.name} (#${String(job.id)} ${job.conclusion ?? 'failed'})${stepSummary}`
+    const rawLog = job.logExcerpt?.trim() ?? ''
+    const content = rawLog.length > 0 ? rawLog : '(no downloadable job log available)'
+    if (content.length > perJobBudget) truncated = true
+    blocks.push(
+      fenceUntrustedContent(content, {
+        source: 'ci_log',
+        label,
+        maxChars: perJobBudget,
+        truncateFrom: 'start',
+        includeNotice: false,
+        ...(makeNonce(`job${String(idx + 1)}`) !== undefined
+          ? { nonce: makeNonce(`job${String(idx + 1)}`) }
+          : {}),
+      }),
+    )
+  })
+
+  return {
+    fencedText: blocks.join('\n\n'),
+    signals: [...signalSet],
+    includedJobCount: jobs.length,
+    truncated,
+  }
+}

@@ -123,7 +123,7 @@ function makeSession(): HostAgentSessionState {
 afterEach(() => cleanup())
 
 describe('HostWorkspaceRightPane', () => {
-  it('默认在共享 Top-Tab 展示壳的 Tab 1 展示总控任务、上下文预算卡片，支持去拍板联动与顶部警示计数', () => {
+  it('默认在独立设备展示壳展示两列总控任务与上下文预算卡片，支持去拍板联动与顶部警示计数', () => {
     const onFocusDecision = vi.fn()
     const onEnterTask = vi.fn()
     let canvasTab: HostCanvasTabId = 'overview'
@@ -146,8 +146,12 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    expect(screen.getByTestId('bot-display-tab-overview')).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByTestId('bot-display-overview-badge')).toHaveTextContent('1')
+    expect(screen.getByTestId('device-display-title')).toHaveTextContent('项目概览')
+    expect(screen.getByTestId('device-display-overview-badge')).toHaveTextContent('1')
+    expect(screen.queryByTestId('bot-display-tab-bar')).toBeNull()
+    expect(screen.queryByTestId('device-overview-ideas-col')).toBeNull()
+    expect(screen.getByTestId('device-overview-primary-col')).toBeTruthy()
+    expect(screen.getByTestId('device-overview-secondary-col')).toBeTruthy()
     expect(screen.getByTestId('host-control-panel')).toBeTruthy()
     expect(screen.getByTestId('host-canvas-overview')).toBeTruthy()
     expect(screen.getByTestId('host-governance-panel')).toBeTruthy()
@@ -206,8 +210,8 @@ describe('HostWorkspaceRightPane', () => {
       />,
     )
 
-    // 顶部 Tab 栏只保留固定 Tab 1「概览」，不污染顶栏；Tab 1 内出现「← 返回概览」与任务预览
-    expect(screen.getAllByRole('tab')).toHaveLength(1)
+    // 独立设备展示壳不渲染自举页 Tab；任务预览内出现「← 返回概览」与任务预览
+    expect(screen.queryByRole('tab')).toBeNull()
     expect(screen.getByTestId('host-canvas-back-overview').textContent).toContain('返回概览')
     expect(screen.getByTestId('host-canvas-task-task-blocked')).toBeTruthy()
     expect(screen.queryByRole('tab', { name: /进展 ·/ })).toBeNull()
@@ -459,7 +463,7 @@ describe('HostWorkspaceRightPane', () => {
     const attentionBtn = screen.getByRole('button', { name: /待确认\s*3/ })
     const runningBtn = screen.getByRole('button', { name: /运行中\s*3/ })
     const mergedBtn = screen.getByRole('button', { name: /最近回收\s*1/ })
-    expect(screen.getByRole('button', { name: /全部活跃\s*4/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /全部\s*4/ })).toBeTruthy()
 
     const listTaskIds = (): Array<string | null> =>
       Array.from(
@@ -547,7 +551,7 @@ describe('HostWorkspaceRightPane', () => {
     expect(countRendered()).toBe(15)
     fireEvent.click(screen.getByRole('button', { name: /^最近回收\s*5$/ }))
     expect(countRendered()).toBe(5)
-    fireEvent.click(screen.getByRole('button', { name: /^全部活跃\s*25$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^全部\s*25$/ }))
     expect(countRendered()).toBe(25)
   })
 
@@ -942,5 +946,55 @@ describe('HostWorkspaceRightPane', () => {
     )
     fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
     expect(screen.getByTestId('recent-auto-archived-remote-rem-arch-1')).toHaveTextContent('[win-node]')
+  })
+
+  it('renders Bot UI badge, excludes hidden system workspaces from project filter, and allows reopening auto-archived Bot UI task', () => {
+    const botUiPath = '/home/u/.starhive/bot-workspaces/bot_scn_demo-1234'
+    const onReopen = vi.fn()
+    render(
+      <HostControlPanel
+        managedProjects={['/workspace/starhive', botUiPath, '/home/u/.starhive/state/device-workspace']}
+        tasks={[
+          {
+            chatId: 'bot-ui-task-1',
+            title: '优化自定义仪表盘',
+            engine: 'codex',
+            projectPath: botUiPath,
+            turnState: 'idle',
+            taskIntent: 'execute',
+            workspaceMode: 'inplace',
+            updatedAt: '2026-12-17T02:10:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        recentAutoArchived={[
+          {
+            chatId: 'bot-ui-arch-1',
+            title: '历史 UI 页面改造',
+            projectPath: botUiPath,
+            taskIntent: 'execute',
+            archivedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+            summary: 'Bot UI 任务静置自动安全归档',
+          },
+        ]}
+        activeCanvasId="overview"
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onReopenArchivedTask={onReopen}
+      />,
+    )
+
+    expect(screen.getByTestId('host-control-task-bot-ui-bot-ui-task-1')).toHaveTextContent('Bot UI')
+    const select = screen.queryByRole('combobox')
+    if (select !== null) {
+      expect(select.textContent).not.toContain('bot_scn_demo-1234')
+      expect(select.textContent).not.toContain('device-workspace')
+    }
+    fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
+    expect(screen.getByTestId('recent-auto-archived-item-bot-ui-arch-1')).toHaveTextContent('Bot UI')
+    fireEvent.click(screen.getByTestId('recent-auto-archived-reopen-bot-ui-arch-1'))
+    expect(onReopen).toHaveBeenCalledTimes(1)
   })
 })

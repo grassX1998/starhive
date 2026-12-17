@@ -20,6 +20,7 @@ import {
   type BotUiRollbackResponse,
   type EngineName,
   type HostAgentStreamEvent,
+  type TaskRecyclePolicy,
 } from '@starhive/protocol'
 
 import { BotUiWorkspace } from '../bot/uiWorkspace.js'
@@ -138,6 +139,7 @@ export interface CreateHostBotUiBridgeDeps {
       taskIntent?: 'execute'
       workspaceMode?: 'inplace'
       allowSharedInplace?: boolean
+      recyclePolicy?: TaskRecyclePolicy
       engine?: EngineName
       model?: string
       delegation?: DelegatedTurnContext
@@ -429,6 +431,7 @@ export function createHostBotUiBridge(deps: CreateHostBotUiBridgeDeps): HostBotU
         taskIntent: 'execute',
         workspaceMode: 'inplace',
         allowSharedInplace: true,
+        recyclePolicy: 'on_idle_grace',
         ...(input.engine !== undefined ? { engine: input.engine } : {}),
         ...(input.model !== undefined ? { model: input.model } : {}),
         ...(deps.delegationContext !== undefined ? { delegation: deps.delegationContext } : {}),

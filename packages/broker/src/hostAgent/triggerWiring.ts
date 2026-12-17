@@ -161,13 +161,24 @@ function isChatBusyError(error: unknown): boolean {
   return msg.includes('CHAT_BUSY') || msg.includes('任务正在执行')
 }
 
-function isDetailWorktreeMode(detail: Record<string, unknown>): boolean {
-  if (detail.workspaceMode === 'worktree') return true
-  const ws = detail.workspace
-  if (ws !== null && typeof ws === 'object' && (ws as { mode?: unknown }).mode === 'worktree') {
-    return true
-  }
-  return false
+export function isIsolatedWorkspaceMode(detail: Record<string, unknown>): boolean {
+  const mode =
+    typeof detail.workspaceMode === 'string'
+      ? detail.workspaceMode
+      : detail.workspace !== null && typeof detail.workspace === 'object'
+        ? (detail.workspace as { mode?: unknown }).mode
+        : undefined
+  return mode === 'worktree' || mode === 'copy'
+}
+
+function isDetailNonGit(detail: Record<string, unknown>): boolean {
+  const vcsKind =
+    typeof detail.vcsKind === 'string'
+      ? detail.vcsKind
+      : detail.workspace !== null && typeof detail.workspace === 'object'
+        ? (detail.workspace as { vcsKind?: unknown }).vcsKind
+        : undefined
+  return vcsKind === 'non-git'
 }
 
 async function executePromoteTaskAction(
@@ -199,7 +210,7 @@ async function executePromoteTaskAction(
     meta.nodeVersionPrefix,
   )
 
-  if (isDetailWorktreeMode(detail)) {
+  if (isIsolatedWorkspaceMode(detail)) {
     if (message !== undefined && message.trim().length > 0) {
       await backend.sendToTask({
         ...(deviceId !== undefined ? { deviceId } : {}),
@@ -212,20 +223,21 @@ async function executePromoteTaskAction(
     }
     const summary =
       message !== undefined && message.trim().length > 0
-        ? `目标任务 ${chatId} 已在隔离 Worktree 中，跳过重复晋升并已补发开工指令`
-        : `目标任务 ${chatId} 已在隔离 Worktree 中，跳过重复晋升`
+        ? `目标任务 ${chatId} 已在隔离工作区中，跳过重复晋升并已补发开工指令`
+        : `目标任务 ${chatId} 已在隔离工作区中，跳过重复晋升`
     return {
       affectedChatId: chatId,
       summary,
       notifyBot: {
         summary: `上游已合入，${summary}`,
-        instruction: `${summary}。请简短告知用户任务已在隔离 Worktree 中开工，无需二次确认。`,
+        instruction: `${summary}。请简短告知用户任务已在隔离工作区中开工，无需二次确认。`,
         severity: 'low',
       },
     }
   }
 
   let res: Awaited<ReturnType<NonNullable<HostToolsBackend['promoteTaskWorkspace']>>>
+  const effectiveFetchRemote = isDetailNonGit(detail) ? false : action.fetchRemote
   try {
     res = await backend.promoteTaskWorkspace({
       ...(deviceId !== undefined ? { deviceId } : {}),
@@ -234,7 +246,7 @@ async function executePromoteTaskAction(
       ...(action.targetMode !== undefined ? { targetMode: action.targetMode } : {}),
       ...(action.baseRef !== undefined ? { baseRef: action.baseRef } : {}),
       ...(action.branch !== undefined ? { branch: action.branch } : {}),
-      fetchRemote: action.fetchRemote,
+      fetchRemote: effectiveFetchRemote,
       ...(action.deliveryOverride !== undefined ? { deliveryOverride: action.deliveryOverride } : {}),
       ...(action.carryUncommitted !== undefined ? { carryUncommitted: action.carryUncommitted } : {}),
       ...(handoffNotes !== undefined ? { handoffNotes } : {}),
@@ -275,6 +287,39 @@ async function executePromoteTaskAction(
   }
 }
 
+async function executeApplyCopyAction(
+  backend: HostToolsBackend,
+  action: Extract<TaskTriggerAction, { kind: 'apply_copy' }>,
+  meta?: TaskTriggerDirectActionMeta,
+): Promise<TaskTriggerDirectActionResult> {
+  if (backend.applyTaskCopy === undefined) {
+    throw new Error('当前 Host 后端未启用 applyTaskCopy 能力')
+  }
+  const { chatId } = action.target
+  const res = await backend.applyTaskCopy({
+    chatId,
+    scope: DEVICE_HOST_SCOPE,
+    ...(action.overwriteConflicts !== undefined
+      ? { overwriteConflicts: action.overwriteConflicts }
+      : {}),
+    ...(action.paths !== undefined && action.paths.length > 0 ? { paths: action.paths } : {}),
+    ...(action.autoArchive !== undefined ? { autoArchive: action.autoArchive } : {}),
+    origin: meta?.createdOrigin ?? 'event',
+  })
+  if (!res.applied) {
+    const reason =
+      res.message ??
+      (res.blockedReason === 'conflicts'
+        ? `存在 ${res.conflicts.length} 处冲突`
+        : res.blockedReason ?? '副本回写被阻断')
+    throw new Error(`副本回写失败：${reason}`)
+  }
+  return {
+    affectedChatId: chatId,
+    summary: `已回写任务 ${chatId} 的副本改动至主目录（写入 ${res.written.length} / 删除 ${res.deleted.length}）`,
+  }
+}
+
 export async function executeDirectTriggerAction(
   backend: HostToolsBackend,
   action: Exclude<TaskTriggerAction, { kind: 'wake_bot' | 'wake_orchestrator' }>,
@@ -283,6 +328,9 @@ export async function executeDirectTriggerAction(
 ): Promise<TaskTriggerDirectActionResult> {
   if (action.kind === 'promote_task') {
     return executePromoteTaskAction(backend, action, meta)
+  }
+  if (action.kind === 'apply_copy') {
+    return executeApplyCopyAction(backend, action, meta)
   }
   if (action.kind === 'send_to_task') {
     await backend.sendToTask({
@@ -389,6 +437,20 @@ export function notifyTriggerArchived(
       ...(deviceId !== undefined ? { deviceId } : {}),
       chatId,
       event: 'archived',
+    })
+    .catch(() => undefined)
+}
+
+export function notifyTriggerCopyApplied(
+  engine: TaskTriggerEngine,
+  chatId: string,
+  deviceId?: string,
+): void {
+  void engine
+    .onTaskSignal({
+      ...(deviceId !== undefined ? { deviceId } : {}),
+      chatId,
+      event: 'copy_applied',
     })
     .catch(() => undefined)
 }

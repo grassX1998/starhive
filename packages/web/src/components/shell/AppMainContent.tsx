@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   type BotDefinition,
   type BotTagsRecord,
   type ChatEngine,
@@ -24,7 +24,7 @@ import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
 import { DeviceHostWorkspace } from '../hostAgent/DeviceHostWorkspace'
-import type { HostDeviceOperations } from '../hostAgent/HostOverviewPanel'
+import type { HostDeviceOperations } from '../hostAgent/hostDeviceTypes'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
 import type { ProjectMark } from '../ProjectStatusDot'
 import { latestUpdateFor } from '../sidebar/SidebarDeviceMarker'
@@ -390,7 +390,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                   : {})}
                 {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
                 onOpenProject={(projectPath, nodeId) => {
-                  if (isHiddenDeviceWorkspacePath(projectPath)) {
+                  if (isHiddenSystemWorkspacePath(projectPath)) {
                     props.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
                     return
                   }
