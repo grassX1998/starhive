@@ -743,4 +743,102 @@ describe('HostAgent 0-Token AttentionGate, deterministic auto-archive & Layer 0 
       manager.stop()
     }
   })
+
+  it('emits a lightweight summary notification after auto-archiving a merged auto-repair task even if silentAutoArchive is set', async () => {
+    const board: HostAgentStateBoard = {
+      generatedAt: '2026-12-10T01:02:00.000Z',
+      scope: { kind: 'device' },
+      activeTasks: [
+        {
+          chatId: 't-repair',
+          title: '自动修复 CI 失败',
+          projectPath: '/workspace/starhive',
+          engine: 'agy',
+          turnState: 'idle',
+          prState: 'merged',
+          updatedAt: '2026-12-10T01:02:00.000Z',
+        },
+      ],
+      pendingDecisions: [],
+      enabledCronsCount: 0,
+    }
+    const gateRes = await evaluateEventBatchAttentionGate(
+      [
+        {
+          scope: { kind: 'device' },
+          source: 'task.pr_merged',
+          chatId: 't-repair',
+          taskTitle: '自动修复 CI 失败',
+          prNumber: 205,
+          autoRepairFlowId: 'flow_ci_guard',
+          silentAutoArchive: true,
+          summary: 'PR#205 已合并',
+          at: '2026-12-10T01:02:00.000Z',
+        },
+      ],
+      board,
+      async () => ({ archived: true, silent: true }),
+    )
+    expect(gateRes.suppressedCount).toBe(0)
+    expect(gateRes.wakeEvents).toHaveLength(1)
+    expect(gateRes.wakeEvents[0]?.autoArchived).toBe(true)
+    expect(gateRes.wakeEvents[0]?.summary).toContain('[自愈完成]')
+    expect(gateRes.wakeEvents[0]?.summary).toContain('PR#205')
+    expect(gateRes.wakeEvents[0]?.summary).toContain('flow_ci_guard')
+
+    // 端到端 HostAgentManager：带 findingMeta.sourceFlowId 的 execute 任务在 PR 合并后自动归档并发送轻量摘要
+    const root = makeRoot()
+    const projectPath = '/workspace/starhive'
+    await seedWorktreeTask(root, 't-repair-e2e', projectPath, '自愈修复类型错误', {
+      taskIntent: 'execute',
+      notifyOn: 'terminal',
+      findingMeta: {
+        fingerprint: 'bug:ts2339:src/a.ts',
+        category: 'bug',
+        severity: 'high',
+        occurrenceCount: 1,
+        sourceFlowId: 'flow_ci_guard',
+      },
+    })
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string) => (op === 'task.archive' ? { archived: true } : {})),
+    } as unknown as ChatManager
+    const wakePrompts: string[] = []
+    const streamImpl = vi.fn(async (_route: ResolvedHostLlmRoute, req: LlmStreamRequest) => {
+      const last = req.messages[req.messages.length - 1]
+      wakePrompts.push(last !== undefined && last.role === 'user' ? last.content : '')
+      return {
+        text: '已自动修复并合并 PR#205。',
+        toolCalls: [],
+        stopReason: 'end_turn' as const,
+        usage: { inputTokens: 60, outputTokens: 15 },
+      }
+    })
+    const manager = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat,
+      listManagedProjects: () => [projectPath],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: true, route: MOCK_ROUTE }),
+      publishEvent: () => true,
+      eventCoalesceWindowMs: 15,
+      streamImpl,
+    })
+    try {
+      manager.onTaskRemoteStatus(
+        't-repair-e2e',
+        makeRemote({
+          pr: { ...makeRemote().pr!, number: 205, state: 'merged' },
+          ci: { state: 'passed', total: 1, passed: 1, failed: 0, pending: 0, checks: [] },
+          mergedIntoBase: true,
+        }),
+      )
+      await vi.waitFor(() => expect(streamImpl).toHaveBeenCalledTimes(1), { timeout: 1_500, interval: 15 })
+      expect(wakePrompts[0]).toContain('[自愈完成]')
+      expect(wakePrompts[0]).toContain('PR#205')
+      expect(wakePrompts[0]).toContain('flow_ci_guard')
+    } finally {
+      manager.stop()
+    }
+  })
 })

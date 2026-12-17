@@ -2,6 +2,7 @@ import { delimiter } from 'node:path'
 
 import type { ChatToolDetail } from '@starhive/protocol'
 
+import { dedupePathDirs, mergePathIntoEnv, splitWindowsPathEntries } from '../../../shared/windowsPath.js'
 import type { AdapterEvent } from '../../contracts.js'
 
 /** 代理类环境变量名：值可能是局域网 URL，不应作为密钥脱敏目标以免误伤日志。 */
@@ -63,30 +64,35 @@ export function isSecretEnvName(name: string): boolean {
   return SECRET_ENV_NAME_RE.test(name)
 }
 
-/** 把额外目录安全地前置到 PATH（去重且不覆盖原 PATH）。 */
+/** 把额外目录安全地前置到 PATH（去重且不覆盖原 PATH；Windows 下大小写不敏感去重）。 */
 export function prependPathDirs(
   currentPath: string | undefined,
   extraDirs: readonly string[] | undefined,
+  platform: NodeJS.Platform = process.platform,
 ): string | undefined {
   if (extraDirs === undefined || extraDirs.length === 0) return currentPath
-  const existing = (currentPath ?? '').split(delimiter).filter(Boolean)
-  const next: string[] = []
-  const seen = new Set<string>()
-  for (const dir of [...extraDirs, ...existing]) {
-    if (dir.length === 0 || seen.has(dir)) continue
-    seen.add(dir)
-    next.push(dir)
-  }
-  return next.join(delimiter)
+  const isWin = platform === 'win32'
+  const sep = isWin ? ';' : delimiter
+  const existing = isWin
+    ? splitWindowsPathEntries(currentPath)
+    : (currentPath ?? '').split(sep).filter(Boolean)
+  return dedupePathDirs([...extraDirs, ...existing], platform).join(sep)
 }
 
-/** 原地把额外 PATH 目录前置到目标环境变量对象（无额外目录时无副作用）。 */
+/** 原地把额外 PATH 目录前置到目标环境变量对象（无额外目录时无副作用；Windows 下归一化 Path/PATH）。 */
 export function applyExtraPathDirs(
   env: NodeJS.ProcessEnv,
   extraDirs: readonly string[] | undefined,
+  platform: NodeJS.Platform = process.platform,
 ): void {
-  const merged = prependPathDirs(env.PATH, extraDirs)
-  if (merged !== undefined) env.PATH = merged
+  if (extraDirs === undefined || extraDirs.length === 0) return
+  const merged = mergePathIntoEnv(env, platform, extraDirs, { prepend: true })
+  if (platform === 'win32') {
+    for (const key of Object.keys(env)) {
+      if (key.toLowerCase() === 'path' && key !== 'PATH') delete env[key]
+    }
+  }
+  if (merged.PATH !== undefined) env.PATH = merged.PATH
 }
 
 const DEFAULT_MIN_SECRET_LENGTH = 8
