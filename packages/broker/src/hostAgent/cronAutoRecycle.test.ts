@@ -334,7 +334,8 @@ describe('Cron inspect task 0-Token auto-recycle', () => {
         '2026-12-10T01:02:00.000Z',
       )
 
-      await new Promise(resolve => setTimeout(resolve, 120))
+      await waitFor(() => archiveCalls.length >= 2)
+      await new Promise(resolve => setTimeout(resolve, 80))
 
       // 仅 t-dirty 和 t-unmerged 会走到安全门禁，且严格 force=false 并被拦截，绝不二次 force=true
       expect(archiveCalls.map(c => c.chatId).sort()).toEqual(['t-dirty', 't-unmerged'])
