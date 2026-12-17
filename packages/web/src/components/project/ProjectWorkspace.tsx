@@ -425,6 +425,10 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               editorRefs.current.get(effectiveRoot)?.openDiff(path, 'HEAD')
               if (narrow) setMobile('files')
             }}
+            onOpenNonGitDiff={(path, opts) => {
+              editorRefs.current.get(effectiveRoot)?.openNonGitDiff(path, opts)
+              if (narrow) setMobile('files')
+            }}
             onOpenFile={(path, line) => {
               editorRefs.current.get(effectiveRoot)?.openFile(path, {
                 ...(line === undefined ? {} : { line }),

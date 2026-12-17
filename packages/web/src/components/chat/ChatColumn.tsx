@@ -95,6 +95,7 @@ export interface ChatColumnProps {
   onShowSidebar: () => void
   onNotice: (message: string) => void
   onOpenDiff: (path: string) => void
+  onOpenNonGitDiff?: (path: string, opts?: { patch?: string; status?: string; baseRootPath?: string }) => void
   onOpenFile?: (path: string, line?: number) => void
   /** 外部接管子会话查看（在右侧展示区打开，不占用左侧主对话列）。 */
   onOpenChildSession?: (info: {
@@ -464,17 +465,11 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
                 if (!managedByDeviceCache) void refreshList()
                 props.onChatListChanged?.(props.deviceId)
               }}
-              onRequestArchive={chat =>
-                props.onArchiveChat?.(
-                  df.pair.paired && dualFace === 'mission' ? df.effectiveMissionChat : chat,
-                )
-              }
-              onFixCi={prompt => {
-                prefillSeq.current += 1
-                setPrefill({ seq: prefillSeq.current, text: prompt })
-              }}
+              onRequestArchive={chat => props.onArchiveChat?.(df.pair.paired && dualFace === 'mission' ? df.effectiveMissionChat : chat)}
+              onFixCi={prompt => { prefillSeq.current += 1; setPrefill({ seq: prefillSeq.current, text: prompt }) }}
               onRemoteUpdated={status => updateRemoteStatus(df.contextBarChat.chatId, status)}
               onNotice={props.onNotice}
+              {...(props.onOpenNonGitDiff !== undefined ? { onOpenNonGitDiff: props.onOpenNonGitDiff } : {})}
             />
           ) : null}
           {df.pair.paired ? (

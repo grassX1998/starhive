@@ -370,7 +370,11 @@ export function selectUnifiedAttentionItems(options: {
 }
 
 function isMergedTask(chat: ChatSummary): boolean {
-  return chat.remoteStatus?.mergedIntoBase === true || chat.remoteStatus?.pr?.state === 'merged'
+  return (
+    chat.remoteStatus?.mergedIntoBase === true ||
+    chat.remoteStatus?.pr?.state === 'merged' ||
+    (chat.workspace?.mode === 'copy' && chat.workspace.appliedCopyAt !== undefined)
+  )
 }
 
 function isCompletedMissionTask(chat: ChatSummary): boolean {

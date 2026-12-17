@@ -47,13 +47,14 @@ export interface TaskContextBarProps {
   onFixCi?: (prompt: string) => void
   onRemoteUpdated?: (status: TaskRemoteStatus) => void
   onNotice?: (message: string) => void
+  onOpenNonGitDiff?: (path: string, opts?: { patch?: string; status?: string; baseRootPath?: string }) => void
 }
 
 export function TaskContextBar({
   connection, connectionOpen, deviceOnline, deviceId, chat, subtaskRollup,
   onOpenTaskPanel, onOpenParentTask, onOpenMission, onProposeMission, onWorkspacePromoted,
   missionArchived, onMissionDataChange,
-  onRequestArchive, onFixCi, onRemoteUpdated, onNotice,
+  onRequestArchive, onFixCi, onRemoteUpdated, onNotice, onOpenNonGitDiff,
 }: TaskContextBarProps): ReactNode {
   const worktree = chat.worktree
   const worktreePath = worktree?.path
@@ -266,6 +267,8 @@ export function TaskContextBar({
             deviceId={deviceId}
             chatId={chat.chatId}
             workspaceMode={wsMode}
+            {...(chat.projectPath !== undefined ? { baseRootPath: chat.projectPath } : {})}
+            {...(onOpenNonGitDiff !== undefined ? { onOpenFileDiff: onOpenNonGitDiff } : {})}
             onClose={() => setNonGitChangesOpen(false)}
             {...(onNotice !== undefined ? { onNotice } : {})}
           />

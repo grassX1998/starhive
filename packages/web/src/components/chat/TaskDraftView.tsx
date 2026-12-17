@@ -611,7 +611,16 @@ export function TaskDraftView(props: TaskDraftViewProps): ReactNode {
         {activeOpId !== null ? (
           <WorktreeSetupCard
             progress={progress}
-            {...(branchName.trim() !== '' ? { branchHint: branchName.trim() } : {})}
+            workspaceMode={
+              inspect?.vcsKind === 'non-git'
+                ? nonGitMode
+                : inspect?.vcsKind === 'git-empty'
+                  ? emptyRepoStrategy === 'init-commit'
+                    ? 'worktree'
+                    : 'inplace'
+                  : 'worktree'
+            }
+            {...(inspect?.vcsKind !== 'non-git' && branchName.trim() !== '' ? { branchHint: branchName.trim() } : {})}
             cancelling={cancelling}
             onCancel={handleCancelSetup}
             onRetry={() => {

@@ -262,6 +262,36 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     [props.connection, props.deviceId, props.onToast],
   )
 
+  const handleApplyCopyAndArchive = useCallback(
+    async (chatId: string, targetDeviceId?: string): Promise<void> => {
+      if (props.connection === null) return
+      try {
+        const res = await props.connection.taskApplyCopy(targetDeviceId ?? props.deviceId, {
+          chatId,
+          overwriteConflicts: false,
+          autoArchive: true,
+        })
+        if (!res.applied) {
+          props.onToast(
+            res.conflicts.length > 0
+              ? `回写存在 ${res.conflicts.length} 个主目录冲突文件，请进入任务处理`
+              : (res.message ?? '回写主目录失败'),
+          )
+          return
+        }
+        props.onToast(res.archived === true ? '已回写主目录并归档' : '已回写主目录')
+        if (res.archived === true) {
+          void props.connection.hostAgent
+            .dismissConfirmation(props.deviceId, chatId, targetDeviceId)
+            .catch(() => undefined)
+        }
+      } catch (err) {
+        props.onToast(`回写主目录失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [props.connection, props.deviceId, props.onToast],
+  )
+
   const sendPayload = async (
     text: string,
     attachments: typeof images.attachments,
@@ -416,6 +446,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
             onQuickReply={reply.startReply}
             onDismiss={(chatId, targetDeviceId) => void state.dismissConfirmation(chatId, targetDeviceId)}
             onMergeLocalAndArchive={handleMergeLocalAndArchive}
+            onApplyCopyAndArchive={handleApplyCopyAndArchive}
             {...(props.onOpenTask !== undefined ? { onEnterTask: props.onOpenTask } : {})}
           />
         ) : undefined

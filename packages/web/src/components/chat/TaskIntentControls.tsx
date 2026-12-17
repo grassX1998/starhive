@@ -18,18 +18,18 @@ export const TASK_INTENT_UI: Record<
   execute: {
     label: '执行',
     shortLabel: '执行',
-    hint: '常规执行与自动交付（遵循 Task > Project > Node > Global 交付策略）',
+    hint: '常规执行与交付（Git 远端项目遵循四层 PR 策略，非 Git 项目按主目录或副本回写）',
   },
   plan: {
     label: '方案设计',
     shortLabel: '方案',
-    hint: '允许编写计划文档，交付暂挂为手动（禁止直交 PR），可随时一键转为执行',
+    hint: '允许编写计划文档，暂挂自动交付与回写，可随时一键晋升为执行阶段',
     badgeTone: 'warn',
   },
   explore: {
     label: '只读调研',
     shortLabel: '调研',
-    hint: '强制只读模式，禁止执行 push 与创建 PR',
+    hint: '强制只读模式，禁止修改代码、push、创建 PR 或回写主目录',
   },
   ops: {
     label: '设备运维',

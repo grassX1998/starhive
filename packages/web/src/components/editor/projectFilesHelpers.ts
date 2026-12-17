@@ -128,6 +128,10 @@ export interface ProjectFilesApi {
     ref: 'HEAD' | 'INDEX' | 'MERGE_BASE',
     baseRef?: string,
   ) => Promise<void>
+  openNonGitDiff: (
+    relativePath: string,
+    opts?: { patch?: string; status?: string; baseRootPath?: string },
+  ) => Promise<void>
 
   createFile: (path: string) => Promise<void>
   createDir: (path: string) => Promise<void>

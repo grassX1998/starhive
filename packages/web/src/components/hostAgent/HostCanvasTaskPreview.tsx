@@ -21,12 +21,8 @@ import previewStyles from './HostTaskPreview.module.css'
 import { HostTaskStatusSidebar } from './HostTaskStatusSidebar'
 import styles from './HostWorkspace.module.css'
 import {
-  isTaskMerged,
-  primaryBadgeLabel,
-  secondaryCiBadgeOf,
-  secondaryConfirmationBadgeOf,
-  taskBackgroundDetail,
-  taskPrimaryStatus,
+  isTaskCopyApplied, isTaskMerged, primaryBadgeLabel, secondaryCiBadgeOf,
+  secondaryConfirmationBadgeOf, taskBackgroundDetail, taskPrimaryStatus, workspaceModeBadgeLabel,
 } from './taskDigestStatus'
 import { useTaskPreviewSession } from './useTaskPreviewSession'
 
@@ -167,13 +163,8 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
     session.runtimeSnapshot.runningSubagents > 0 ||
     session.runtimeSnapshot.runningBgTasks > 0
   const activeTool = session.activePrimaryTools[0]
-  const planTasksCount =
-    session.runtimeSnapshot.planState?.tasks?.length ??
-    session.runtimeSnapshot.todo?.items.length ??
-    session.runtimeSnapshot.latestPlan?.stepItems?.length ??
-    0
-  const runningSubCount =
-    session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
+  const planTasksCount = session.runtimeSnapshot.planState?.tasks?.length ?? session.runtimeSnapshot.todo?.items.length ?? session.runtimeSnapshot.latestPlan?.stepItems?.length ?? 0
+  const runningSubCount = session.runtimeSnapshot.runningSubagents + session.runtimeSnapshot.runningBgTasks
 
   const handleQuickReply = (): void => {
     props.onQuickReplyTask?.({
@@ -244,6 +235,12 @@ function HostCanvasTaskPreviewBody(props: HostCanvasTaskPreviewBodyProps): React
           ) : null}
           <span className={styles.pill}>{basename(task.projectPath)}</span>
           <span className={styles.pill}>{KIND_LABEL[task.engine] ?? task.engine}</span>
+          {workspaceModeBadgeLabel(task.workspaceMode) !== null ? (
+            <span data-testid={`host-canvas-task-ws-${task.chatId}`} className={styles.pill}>{workspaceModeBadgeLabel(task.workspaceMode)}</span>
+          ) : null}
+          {isTaskCopyApplied(task) ? (
+            <span data-testid={`host-canvas-task-copy-applied-${task.chatId}`} className={`${styles.pill} ${styles.pillOk}`}>已回写</span>
+          ) : null}
           {task.branch ? <span className={styles.codeInline}>{task.branch}</span> : null}
           {task.prNumber !== undefined ? (
             <span className={`${styles.pill} ${task.prState === 'merged' ? styles.pillOk : ''}`}>

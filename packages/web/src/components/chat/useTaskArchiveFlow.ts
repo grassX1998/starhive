@@ -15,23 +15,22 @@ export interface ArchivedSubtaskRef {
 
 export type BlockedArchiveInfo = Extract<TaskArchiveResult, { archived: false }>['blocked']
 
-export function isRiskySubtask(item: ResolvedSubtask): boolean {
-  return !item.merged || item.status === 'running' || item.status === 'waiting' || item.status === 'ci_failed'
+function isNonGitSubtask(item: ResolvedSubtask): boolean {
+  const ws = item.liveSummary?.workspace
+  return ws !== undefined && (ws.vcsKind === 'non-git' || item.liveSummary?.worktree === undefined)
 }
 
-export function subtaskArchiveKey(item: Pick<ResolvedSubtask, 'targetNodeId' | 'targetChatId'>): string {
-  return `${item.targetNodeId}:${item.targetChatId}`
+export function isRiskySubtask(item: ResolvedSubtask): boolean {
+  if (item.status === 'running' || item.status === 'waiting' || item.status === 'ci_failed') return true
+  if (isNonGitSubtask(item)) return item.liveSummary?.workspace?.mode === 'copy' && item.liveSummary.workspace.appliedCopyAt === undefined
+  return !item.merged
 }
+
+export function subtaskArchiveKey(item: Pick<ResolvedSubtask, 'targetNodeId' | 'targetChatId'>): string { return `${item.targetNodeId}:${item.targetChatId}` }
 
 function blockedSubtaskMessage(blocked: BlockedArchiveInfo, forceRejected: boolean): string {
-  if (blocked.reason === 'not_merged') {
-    return forceRejected
-      ? `分支 ${blocked.branch} 尚未合并，归档被拒绝`
-      : `分支 ${blocked.branch} 存在未合并改动，请确认后强制归档或取消一并归档`
-  }
-  return blocked.reason === 'unapplied_copy'
-    ? `副本中有 ${blocked.changedFiles} 个未回写改动`
-    : '子任务仍在运行中，请先停止或勾选强制归档'
+  if (blocked.reason === 'not_merged') return forceRejected ? `分支 ${blocked.branch} 尚未合并，归档被拒绝` : `分支 ${blocked.branch} 存在未合并改动，请确认后强制归档或取消一并归档`
+  return blocked.reason === 'unapplied_copy' ? `副本中有 ${blocked.changedFiles} 个未回写改动` : '子任务仍在运行中，请先停止或勾选强制归档'
 }
 
 export function subtaskArchiveBadge(
@@ -45,6 +44,10 @@ export function subtaskArchiveBadge(
   if (item.status === 'running') return { label: '运行中', tone: 'run' }
   if (item.merged) return { label: '已合并', tone: 'ok' }
   if (item.status === 'offline') return { label: '离线', tone: 'warn' }
+  if (isNonGitSubtask(item)) {
+    const ws = item.liveSummary?.workspace
+    return ws?.mode === 'copy' ? (ws.appliedCopyAt !== undefined ? { label: '已回写', tone: 'ok' } : { label: '未回写', tone: 'warn' }) : { label: '已完成', tone: 'ok' }
+  }
   return { label: '未合并', tone: 'warn' }
 }
 
@@ -55,25 +58,11 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
     promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        reject(new ConnectionError('TIMEOUT', message))
-      }, timeoutMs)
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer)
-  })
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new ConnectionError('TIMEOUT', message)), timeoutMs) }),
+  ]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
 }
 
-const TRANSPORT_ERROR_CODES = new Set<string>([
-  'UNAUTHORIZED',
-  'BROKER_DISCONNECTED',
-  'BROKER_UPDATING',
-  'SERVICE_UNAVAILABLE',
-  'PROTOCOL_UNSUPPORTED',
-  'UNSUPPORTED_BY_DEVICE',
-  'TIMEOUT',
-])
+const TRANSPORT_ERROR_CODES = new Set<string>(['UNAUTHORIZED', 'BROKER_DISCONNECTED', 'BROKER_UPDATING', 'SERVICE_UNAVAILABLE', 'PROTOCOL_UNSUPPORTED', 'UNSUPPORTED_BY_DEVICE', 'TIMEOUT'])
 
 function formatArchiveError(err: unknown): string {
   if (err instanceof ConnectionError) {

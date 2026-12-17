@@ -36,14 +36,14 @@ export interface ScmViewProps {
   /** 当前正在编辑器中查看的差异文件（用于左侧列表高亮当前项）。 */
   activeDiff?: { path: string; ref: 'HEAD' | 'INDEX' | 'MERGE_BASE'; baseRef?: string } | null
   onOpenDiff: (path: string, ref: 'HEAD' | 'INDEX' | 'MERGE_BASE', baseRef?: string) => void
+  onOpenNonGitDiff?: (path: string, opts?: { patch?: string; status?: string; baseRootPath?: string }) => void
+  baseRootPath?: string
   onChangeCount?: (count: number) => void
   onStatus?: (changes: GitChange[]) => void
 }
 
 function isStaged(change: GitChange): boolean {
-  return (
-    change.index !== 'unmodified' && change.index !== 'untracked' && change.index !== 'ignored'
-  )
+  return change.index !== 'unmodified' && change.index !== 'untracked' && change.index !== 'ignored'
 }
 
 function isUnstaged(change: GitChange): boolean {
@@ -453,7 +453,13 @@ export function ScmView(props: ScmViewProps): ReactNode {
     }
     return (
       <div className="scm" aria-label={SCM_UI.label}>
-        <ScmNonGitView projectPath={props.rootPath} gitInstalled={inspectInfo.gitInstalled} onGitInit={handleInit} />
+        <ScmNonGitView
+          projectPath={props.rootPath} gitInstalled={inspectInfo.gitInstalled} onGitInit={handleInit}
+          connection={props.connection} deviceId={props.deviceId}
+          {...(props.chatId !== undefined ? { chatId: props.chatId } : {})}
+          {...(props.baseRootPath !== undefined ? { baseRootPath: props.baseRootPath } : {})}
+          {...(props.onOpenNonGitDiff !== undefined ? { onOpenDiff: props.onOpenNonGitDiff } : {})}
+        />
       </div>
     )
   }
@@ -614,19 +620,11 @@ export function ScmView(props: ScmViewProps): ReactNode {
 
           <div className="scm-group">
             <div className="scm-group-title">{SCM_UI.stagedTitle(stagedCount)}</div>
-            {staged.length === 0 ? (
-              <p className="muted small scm-empty">{SCM_UI.noStaged}</p>
-            ) : (
-              staged.map(change => renderRow(change, 'staged'))
-            )}
+            {staged.length === 0 ? <p className="muted small scm-empty">{SCM_UI.noStaged}</p> : staged.map(change => renderRow(change, 'staged'))}
           </div>
           <div className="scm-group">
             <div className="scm-group-title">{SCM_UI.changesTitle(unstaged.length)}</div>
-            {unstaged.length === 0 ? (
-              <p className="muted small scm-empty">{SCM_UI.noChanges}</p>
-            ) : (
-              unstaged.map(change => renderRow(change, 'unstaged'))
-            )}
+            {unstaged.length === 0 ? <p className="muted small scm-empty">{SCM_UI.noChanges}</p> : unstaged.map(change => renderRow(change, 'unstaged'))}
           </div>
         </>
       )}

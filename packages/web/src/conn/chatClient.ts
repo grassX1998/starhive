@@ -362,6 +362,14 @@ export class ChatRpcClient {
     return this.host.request('task.mergeLocal', { deviceId, ...body })
   }
 
+  async taskDiff(
+    deviceId: string,
+    chatId: string,
+    opts?: Omit<UiReqBody<'task.diff'>, 'deviceId' | 'chatId'>,
+  ): Promise<UiResBody<'task.diff'>> {
+    return this.host.request('task.diff', { deviceId, chatId, ...(opts ?? {}) })
+  }
+
   async taskNonGitDiff(
     deviceId: string,
     chatId: string,

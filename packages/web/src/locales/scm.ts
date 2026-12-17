@@ -85,7 +85,8 @@ export const PROJECT_SCM_UI = {
           ? '节点默认'
           : '全局默认',
   nodeDeliveryTitle: '节点级默认交付策略',
-  nodeDeliverySubtitle: '作用于当前节点下未单独覆盖的项目（持久化在节点本地 state 目录）',
+  nodeDeliverySubtitle:
+    '作用于当前节点下未单独覆盖的远端 Git 项目（持久化在节点本地 state 目录；非 Git 与纯本地 Git 项目按各自本地回写/合并规则运行）',
   nodeDeliveryInheritGlobal: '继承全局（全自动直交）',
   nodeDeliverySaveBtn: '保存节点默认',
   nodeDeliverySavingBtn: '保存中…',

@@ -75,11 +75,14 @@ export function TaskPlanDualTrackControls({
   onNotice,
 }: TaskPlanDualTrackControlsProps): ReactNode {
   const defaultFetchRemote = chat.workspace?.vcsKind !== 'git-local'
+  const isNonGit = chat.workspace?.vcsKind === 'non-git'
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [baseRef, setBaseRef] = useState('')
   const [branch, setBranch] = useState('')
   const [fetchRemote, setFetchRemote] = useState(defaultFetchRemote)
   const [deliveryOverrideMode, setDeliveryOverrideMode] = useState<'' | PromoteDeliveryMode>('')
+  const [nonGitTargetMode, setNonGitTargetMode] = useState<'copy' | 'inplace-write'>('copy')
+  const [copyEligible, setCopyEligible] = useState<boolean | null>(null)
   const [promoting, setPromoting] = useState(false)
   const [dirtyBlocked, setDirtyBlocked] = useState<TaskPromoteWorkspaceBlockedDirty | null>(null)
   const [managedMission, setManagedMission] = useState<MissionGetResponse | null>(null)
@@ -98,6 +101,8 @@ export function TaskPlanDualTrackControls({
     setBranch('')
     setFetchRemote(chat.workspace?.vcsKind !== 'git-local')
     setDeliveryOverrideMode('')
+    setNonGitTargetMode('copy')
+    setCopyEligible(null)
     setPromoting(false)
     setDirtyBlocked(null)
     setManagedMission(null)
@@ -161,8 +166,29 @@ export function TaskPlanDualTrackControls({
     wsMode === 'inplace' &&
     !isChildTask &&
     !hasActiveManagedMission
-  const targetMode: 'worktree' | 'copy' =
-    chat.workspace?.vcsKind === 'non-git' ? 'copy' : 'worktree'
+  const targetMode: 'worktree' | 'copy' | 'inplace-write' = isNonGit ? nonGitTargetMode : 'worktree'
+  const projectRootPath = chat.projectPath ?? chat.cwd
+
+  useEffect(() => {
+    if (!isNonGit || !canPromoteWorkspace || !ready || typeof connection.projectInspect !== 'function') {
+      return
+    }
+    let cancelled = false
+    void connection
+      .projectInspect(deviceId, projectRootPath)
+      .then(res => {
+        if (cancelled) return
+        const eligible = res.copyEligible === true
+        setCopyEligible(eligible)
+        if (!eligible) setNonGitTargetMode('inplace-write')
+      })
+      .catch(() => {
+        if (!cancelled) setCopyEligible(true)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [canPromoteWorkspace, connection, deviceId, isNonGit, projectRootPath, ready])
 
   const runPromote = async (carryUncommitted?: TaskPromoteUncommittedStrategy): Promise<void> => {
     if (!ready || promoting) return
@@ -247,21 +273,27 @@ export function TaskPlanDualTrackControls({
             title={
               targetMode === 'worktree'
                 ? '同会话晋升为隔离 Worktree 并切换为执行阶段'
-                : '同会话晋升为隔离副本工作区并切换为执行阶段'
+                : targetMode === 'copy'
+                  ? '同会话晋升为隔离副本工作区并切换为执行阶段'
+                  : '获取主目录独占写租约并切换为可执行状态'
             }
             onClick={() => void runPromote()}
           >
-            {promoting ? <span className="spin" aria-hidden="true" /> : <Icon name="branch" />}
-            {targetMode === 'worktree' ? '晋升 Worktree 自执行' : '晋升副本自执行'}
+            {promoting ? <span className="spin" aria-hidden="true" /> : <Icon name={isNonGit ? (targetMode === 'copy' ? 'layers' : 'folder') : 'branch'} />}
+            {targetMode === 'worktree'
+              ? '晋升 Worktree 自执行'
+              : targetMode === 'copy'
+                ? '晋升副本自执行'
+                : '晋升主目录可写'}
           </button>
           <button
             type="button"
             className="btn sm pri"
             disabled={!ready || promoting}
-            aria-label="晋升工作区选项"
+            aria-label={isNonGit ? '晋升非 Git 工作区选项' : '晋升工作区选项'}
             aria-expanded={optionsOpen}
             data-testid="plan-promote-options-btn"
-            title="自定义基准分支、新分支名与交付策略"
+            title={isNonGit ? '选择隔离副本或主目录可写晋升模式' : '自定义基准分支、新分支名与交付策略'}
             onClick={() => setOptionsOpen(open => !open)}
           >
             <Icon name="chev" className="chev dn" />
@@ -342,12 +374,12 @@ export function TaskPlanDualTrackControls({
         <div
           className="task-delivery-popover task-promote-popover"
           role="dialog"
-          aria-label="晋升 Worktree 选项"
+          aria-label={isNonGit ? '晋升工作区选项' : '晋升 Worktree 选项'}
           data-testid="promote-workspace-popover"
         >
           <div className="task-delivery-head">
             <strong>
-              {targetMode === 'worktree' ? '晋升 Worktree 自执行选项' : '晋升隔离副本选项'}
+              {isNonGit ? '晋升非 Git 工作区选项' : '晋升 Worktree 自执行选项'}
             </strong>
             <button
               type="button"
@@ -411,7 +443,46 @@ export function TaskPlanDualTrackControls({
                   </select>
                 </label>
               </>
-            ) : null}
+            ) : (
+              <div className="task-draft-field" data-testid="promote-nongit-mode-group">
+                <span>目标工作区模式</span>
+                <div className="task-draft-modes compact" role="radiogroup" aria-label="目标工作区模式">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={nonGitTargetMode === 'copy'}
+                    className={`chip${nonGitTargetMode === 'copy' ? ' on' : ''}`}
+                    disabled={promoting || copyEligible === false}
+                    data-testid="promote-opt-mode-copy"
+                    title={
+                      copyEligible === false
+                        ? '当前目录超出副本隔离阈值，请使用主目录可写模式'
+                        : '创建隔离副本并在完成后可控回写主目录'
+                    }
+                    onClick={() => setNonGitTargetMode('copy')}
+                  >
+                    受控副本隔离{copyEligible === false ? '（超阈值）' : ''}
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={nonGitTargetMode === 'inplace-write'}
+                    className={`chip${nonGitTargetMode === 'inplace-write' ? ' on' : ''}`}
+                    disabled={promoting}
+                    data-testid="promote-opt-mode-inplace-write"
+                    title="直接在主目录获取写租约并记录基线快照以便回滚"
+                    onClick={() => setNonGitTargetMode('inplace-write')}
+                  >
+                    主目录可写执行
+                  </button>
+                </div>
+                <span className="small muted">
+                  {nonGitTargetMode === 'copy'
+                    ? '在独立副本目录中执行修改，审阅后可一键回写主目录。'
+                    : '保持在当前主目录执行，自动获取独占写租约并记录改动快照。'}
+                </span>
+              </div>
+            )}
             <div className="task-delivery-foot">
               <button
                 type="button"
@@ -443,7 +514,7 @@ export function TaskPlanDualTrackControls({
 
       {dirtyBlocked !== null ? (
         <Modal
-          label="主目录存在未提交改动"
+          label={isNonGit ? '主目录存在未保存改动或写锁冲突' : '主目录存在未提交改动'}
           className="task-dirty-modal"
           onClose={() => {
             if (!promoting) setDirtyBlocked(null)
@@ -452,7 +523,11 @@ export function TaskPlanDualTrackControls({
           <div data-testid="promote-dirty-workspace-modal">
             <div className="dlg-h">
               <Icon name="warn" />
-              <h3>主目录存在 {dirtyBlocked.dirtyFiles} 处未提交改动</h3>
+              <h3>
+                {isNonGit
+                  ? `主目录检测到 ${dirtyBlocked.dirtyFiles} 处改动冲突`
+                  : `主目录存在 ${dirtyBlocked.dirtyFiles} 处未提交改动`}
+              </h3>
               <span className="grow" />
               <button
                 type="button"
@@ -467,7 +542,9 @@ export function TaskPlanDualTrackControls({
             <div className="dlg-b">
               <p className="small muted" style={{ margin: '0 0 8px' }}>
                 {dirtyBlocked.message ??
-                  '当前主目录处于可写态且存在未提交改动。请选择新建隔离 Worktree 时的改动处理方式：'}
+                  (isNonGit
+                    ? '当前非 Git 主目录存在未同步变更或并发写入风险，请确认后续处理方式：'
+                    : '当前主目录处于可写态且存在未提交改动。请选择新建隔离 Worktree 时的改动处理方式：')}
               </p>
               {dirtyBlocked.samplePaths !== undefined && dirtyBlocked.samplePaths.length > 0 ? (
                 <ul className="task-dirty-sample-list" data-testid="promote-dirty-sample-paths">
@@ -494,25 +571,29 @@ export function TaskPlanDualTrackControls({
               >
                 取消
               </button>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={!ready || promoting}
-                data-testid="promote-dirty-clean-head-btn"
-                onClick={() => void runPromote('none')}
-              >
-                基于干净 HEAD 新建
-              </button>
-              <button
-                type="button"
-                className="btn sm pri"
-                disabled={!ready || promoting}
-                data-testid="promote-dirty-carry-patch-btn"
-                onClick={() => void runPromote('patch')}
-              >
-                {promoting ? <span className="spin" aria-hidden="true" /> : null}
-                以 patch 携带未提交改动迁移到新 worktree
-              </button>
+              {!isNonGit ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={!ready || promoting}
+                    data-testid="promote-dirty-clean-head-btn"
+                    onClick={() => void runPromote('none')}
+                  >
+                    基于干净 HEAD 新建
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    disabled={!ready || promoting}
+                    data-testid="promote-dirty-carry-patch-btn"
+                    onClick={() => void runPromote('patch')}
+                  >
+                    {promoting ? <span className="spin" aria-hidden="true" /> : null}
+                    以 patch 携带未提交改动迁移到新 worktree
+                  </button>
+                </>
+              ) : null}
             </div>
           </div>
         </Modal>

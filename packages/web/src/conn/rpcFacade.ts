@@ -397,6 +397,14 @@ export class UiRpcFacade {
   ): Promise<UiResBody<'task.mergeLocal'>> {
     return this.chatClient.mergeTaskLocal(deviceId, body)
   }
+  taskDiff(
+    deviceId: string,
+    chatId: string,
+    opts?: Omit<UiReqBody<'task.diff'>, 'deviceId' | 'chatId'>,
+  ): Promise<UiResBody<'task.diff'>> {
+    return this.chatClient.taskDiff(deviceId, chatId, opts)
+  }
+
   taskNonGitDiff(
     deviceId: string,
     chatId: string,

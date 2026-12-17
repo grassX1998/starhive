@@ -2,6 +2,7 @@ import type {
   HostAgentTaskConfirmation,
   HostAgentTaskDigest,
   TaskConfirmationCategory,
+  TaskWorkspaceMode,
 } from '@starhive/protocol'
 
 export type HostTaskPrimaryStatus =
@@ -164,10 +165,39 @@ export function partitionHostTasks(
     .map(key => ({ key, label: HOST_TASK_GROUP_LABELS[key], tasks: buckets[key] }))
 }
 
-/** 是否已合并（远端 PR 已合并、本地 Git 已合入，或 Mission 已完成可回收）。 */
+/** 是否已通过非 Git 隔离副本回写主目录且当前无未回写变更。 */
+export function isTaskCopyApplied(
+  t: Pick<HostAgentTaskDigest, 'workspaceMode' | 'appliedCopyAt' | 'hasUnappliedCopyChanges'>,
+): boolean {
+  return (
+    t.workspaceMode === 'copy' &&
+    t.appliedCopyAt !== undefined &&
+    t.hasUnappliedCopyChanges !== true
+  )
+}
+
+/** 统一判定任务是否已交付（PR 已合并、本地 Git 已合入，或 copy 副本已回写且无未回写改动）。 */
+export function isTaskDelivered(
+  t: Pick<
+    HostAgentTaskDigest,
+    'prState' | 'mergedLocally' | 'workspaceMode' | 'appliedCopyAt' | 'hasUnappliedCopyChanges'
+  >,
+): boolean {
+  return t.prState === 'merged' || t.mergedLocally === true || isTaskCopyApplied(t)
+}
+
+/** 统一工作区模式徽标文案。 */
+export function workspaceModeBadgeLabel(mode?: TaskWorkspaceMode): string | null {
+  if (mode === 'copy') return '副本隔离'
+  if (mode === 'inplace') return '主目录'
+  if (mode === 'worktree') return 'Worktree'
+  return null
+}
+
+/** 是否已合并/已交付（远端 PR 已合并、本地 Git 已合入、copy 副本已回写，或 Mission 已完成可回收）。 */
 export function isTaskMerged(t: HostAgentTaskDigest): boolean {
   if (isMissionDigest(t) && t.missionProgress?.phase === 'completed') return true
-  return t.prState === 'merged' || t.mergedLocally === true
+  return isTaskDelivered(t)
 }
 
 /** 是否为 PR 已关闭且未合并（需用户确认回收，严禁自动强删）。 */
@@ -323,7 +353,9 @@ export function primaryBadgeLabel(
     case 'unconfirmed':
       return conf !== undefined ? CONF_LABEL[conf.category] : '待验收'
     case 'merged':
-      return '已合并'
+      return isTaskCopyApplied(t) && t.prState !== 'merged' && t.mergedLocally !== true
+        ? '已回写'
+        : '已合并'
     case 'idle':
       if (t.turnState === 'offline') return '离线'
       if (hasOpenPr(t)) return t.prDraft === true ? 'PR 草稿' : 'PR 待合并'

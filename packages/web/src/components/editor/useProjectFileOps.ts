@@ -9,6 +9,7 @@ import {
   FILE_TREE_UI,
   formatMegabytes,
 } from '../../copy'
+import { extractFileUnifiedPatch, reconstructBaseFromUnifiedPatch } from '../../lib/unifiedDiff'
 import {
   isFileDirty,
   joinRemotePath,
@@ -301,7 +302,60 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
         onToast(operationError(error))
       }
     },
-    [connection, connectionOpen, deviceId, docsRef, hasFs, hasGit, onToast, rootPath, setActiveDocId, setDocs],
+    [connection, connectionOpen, deviceId, docsRef, hasFs, hasGit, onToast, openFile, rootPath, setActiveDocId, setDocs],
+  )
+
+  const openNonGitDiff = useCallback(
+    async (
+      relativePath: string,
+      opts?: { patch?: string; status?: string; baseRootPath?: string },
+    ): Promise<void> => {
+      if (connection === null || !connectionOpen || !hasFs) return
+      const path = joinRemotePath(rootPath, relativePath)
+      const id = `diff:NONGIT:${path}`
+      try {
+        const filePatch = opts?.patch ? extractFileUnifiedPatch(opts.patch, relativePath) || opts.patch : ''
+        const status = opts?.status
+        const open = docsRef.current.find(item => item.kind === 'file' && item.path === path)
+        let modified = open?.kind === 'file' ? open.content : ''
+        if (open === undefined && status !== 'deleted') {
+          try {
+            modified = (await connection.readFile(deviceId, path)).content
+          } catch {
+            modified = ''
+          }
+        }
+        let base = ''
+        if (status !== 'added' && status !== 'untracked') {
+          if (opts?.baseRootPath !== undefined && opts.baseRootPath !== rootPath) {
+            try {
+              base = (await connection.readFile(deviceId, joinRemotePath(opts.baseRootPath, relativePath))).content
+            } catch {
+              base = reconstructBaseFromUnifiedPatch(modified, filePatch, status)
+            }
+          } else {
+            base = reconstructBaseFromUnifiedPatch(modified, filePatch, status)
+          }
+        }
+        const existing = docsRef.current.find(item => item.id === id)
+        const revealSeq = (existing?.kind === 'diff' ? (existing.revealSeq ?? 0) : 0) + 1
+        const diff: DiffDoc = {
+          kind: 'diff',
+          id,
+          path,
+          name: `${remoteBasename(path)} (非 Git 对比)`,
+          baseContent: base,
+          modifiedContent: modified,
+          mode: 'side',
+          revealSeq,
+        }
+        setDocs(current => [...current.filter(item => item.id !== id), diff])
+        setActiveDocId(id)
+      } catch (error) {
+        onToast(operationError(error))
+      }
+    },
+    [connection, connectionOpen, deviceId, docsRef, hasFs, onToast, rootPath, setActiveDocId, setDocs],
   )
 
   const refreshParents = useCallback(
@@ -487,6 +541,7 @@ export function useProjectFileOps(options: UseProjectFileOpsOptions) {
     externalReload,
     externalViewDiff,
     openDiff,
+    openNonGitDiff,
     createFile,
     createDir,
     rename,

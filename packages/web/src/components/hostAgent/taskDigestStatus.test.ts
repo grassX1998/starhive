@@ -7,6 +7,7 @@ import {
   groupMissionTasks,
   hasActivePrCiFailure,
   isTaskAutoMerging,
+  isTaskDelivered,
   isTaskRunning,
   matchesTaskFilter,
   partitionHostTasks,
@@ -15,6 +16,7 @@ import {
   secondaryConfirmationBadgeOf,
   taskNeedsAttention,
   taskPrimaryStatus,
+  workspaceModeBadgeLabel,
 } from './taskDigestStatus'
 
 function makeConf(
@@ -539,5 +541,45 @@ describe('taskDigestStatus', () => {
       expect(primaryBadgeLabel(c.task, status), c.task.chatId).toBe(c.badge)
       expect(taskNeedsAttention(c.task, conf), c.task.chatId).toBe(c.needsAttention)
     }
+  })
+
+  it('isTaskDelivered 与工作区徽标正确投影非 Git copy 已回写与未回写状态', () => {
+    const copyApplied = makeTask({
+      chatId: 't-copy-done',
+      workspaceMode: 'copy',
+      vcsKind: 'non-git',
+      appliedCopyAt: '2026-12-16T08:00:00.000Z',
+      hasUnappliedCopyChanges: false,
+    })
+    const copyDirtyAfterApply = makeTask({
+      chatId: 't-copy-dirty',
+      workspaceMode: 'copy',
+      vcsKind: 'non-git',
+      appliedCopyAt: '2026-12-16T08:00:00.000Z',
+      hasUnappliedCopyChanges: true,
+    })
+    const inplaceIdle = makeTask({
+      chatId: 't-inplace',
+      workspaceMode: 'inplace',
+      vcsKind: 'non-git',
+    })
+
+    expect(isTaskDelivered(copyApplied)).toBe(true)
+    expect(isTaskDelivered(copyDirtyAfterApply)).toBe(false)
+    expect(isTaskDelivered(inplaceIdle)).toBe(false)
+    expect(taskPrimaryStatus(copyApplied, false)).toBe('merged')
+    expect(primaryBadgeLabel(copyApplied, 'merged')).toBe('已回写')
+    expect(matchesTaskFilter(copyApplied, false, 'merged')).toBe(true)
+    expect(matchesTaskFilter(copyDirtyAfterApply, false, 'merged')).toBe(false)
+    expect(countHostTasks([copyApplied, copyDirtyAfterApply, inplaceIdle], () => false).merged).toBe(1)
+
+    const groups = partitionHostTasks([copyApplied, copyDirtyAfterApply], () => false)
+    expect(groups.find(g => g.key === 'completed')?.tasks.map(t => t.chatId)).toEqual(['t-copy-done'])
+    expect(groups.find(g => g.key === 'idle')?.tasks.map(t => t.chatId)).toEqual(['t-copy-dirty'])
+
+    expect(workspaceModeBadgeLabel('copy')).toBe('副本隔离')
+    expect(workspaceModeBadgeLabel('inplace')).toBe('主目录')
+    expect(workspaceModeBadgeLabel('worktree')).toBe('Worktree')
+    expect(workspaceModeBadgeLabel(undefined)).toBeNull()
   })
 })

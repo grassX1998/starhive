@@ -191,6 +191,9 @@ export function useTaskPreviewSession({
       ...(subscribed.worktree === undefined && liveSummary.worktree !== undefined
         ? { worktree: liveSummary.worktree }
         : {}),
+      ...(subscribed.workspace === undefined && liveSummary.workspace !== undefined
+        ? { workspace: liveSummary.workspace }
+        : {}),
     }
   }, [fallbackSummary, liveSummary, sub.state.summary])
 
@@ -390,16 +393,40 @@ export function useTaskPreviewSession({
 
   const refreshDiff = useCallback(async (): Promise<void> => {
     if (!canSubscribe || !connectionOpen || !deviceOnline) return
+    const hasTaskDiff = typeof connection.taskDiff === 'function'
     const hasGitDiff =
       worktreePath !== undefined &&
       baseBranch !== undefined &&
       typeof connection.gitDiffBranch === 'function'
     const hasChatDiff = typeof connection.chatDiff === 'function'
-    if (!hasGitDiff && !hasChatDiff) return
+    if (!hasTaskDiff && !hasGitDiff && !hasChatDiff) return
 
     const gen = ++diffGenRef.current
     setDiffSummary(prev => ({ ...prev, loading: true, error: null }))
     try {
+      if (hasTaskDiff) {
+        const taskDiffRes = await connection
+          .taskDiff(deviceId, task.chatId)
+          .catch(() => null)
+        if (diffGenRef.current !== gen) return
+        if (taskDiffRes !== null) {
+          setDiffSummary({
+            loading: false,
+            error: null,
+            files: taskDiffRes.files.map(f => ({
+              path: f.path,
+              status: f.status,
+              additions: f.added,
+              deletions: f.removed,
+            })),
+            totalAdded: taskDiffRes.totalAdded,
+            totalRemoved: taskDiffRes.totalRemoved,
+            ...(taskDiffRes.truncated === true ? { truncated: true } : {}),
+            loadedOnce: true,
+          })
+          return
+        }
+      }
       if (hasGitDiff) {
         const branchDiff = await connection
           .gitDiffBranch(deviceId, worktreePath, baseBranch)

@@ -1164,4 +1164,35 @@ describe('selectSidebarTaskQueue', () => {
     const hostEntry = res.unifiedAttention.find(e => e.kind === 'host_attention')
     expect(hostEntry?.kind === 'host_attention' ? hostEntry.attention.pendingDecisionsCount : 0).toBe(1)
   })
+
+  it('非 Git copy 任务已回写主目录（appliedCopyAt）后归入已完成未归档分组并标记可回收', () => {
+    const dev = makeDevice({ deviceId: 'dev-ng', hostname: 'ng-host', status: 'online' })
+    const k1 = projectKey('dev-ng', '/tmp/nongit')
+    const groups: DeviceGroups[] = [
+      { device: dev, groups: [{ key: k1, path: '/tmp/nongit', project: makeProject('dev-ng', '/tmp/nongit'), sessions: [] }], loose: [], suggestions: [] },
+    ]
+    const copyApplied = makeChat({
+      chatId: 't-copy-applied',
+      kind: 'task',
+      title: '副本已回写任务',
+      cwd: '/tmp/copy-dir',
+      projectPath: '/tmp/nongit',
+      workspace: { mode: 'copy', rootPath: '/tmp/copy-dir', vcsKind: 'non-git', appliedCopyAt: '2026-12-16T10:00:00Z' },
+    })
+    const copyPending = makeChat({
+      chatId: 't-copy-pending',
+      kind: 'task',
+      title: '副本待回写任务',
+      cwd: '/tmp/copy-dir-2',
+      projectPath: '/tmp/nongit',
+      workspace: { mode: 'copy', rootPath: '/tmp/copy-dir-2', vcsKind: 'non-git' },
+    })
+    const res = selectSidebarTaskQueue({ groups, scope: 'tasks', projectChats: { [k1]: [copyApplied, copyPending] } })
+    const appliedItem = res.items.find(i => i.chat.chatId === 't-copy-applied')
+    const pendingItem = res.items.find(i => i.chat.chatId === 't-copy-pending')
+    expect(appliedItem?.bucket).toBe('finished')
+    expect(appliedItem?.merged).toBe(true)
+    expect(pendingItem?.bucket).toBe('idle')
+    expect(pendingItem?.merged).toBe(false)
+  })
 })
