@@ -36,6 +36,7 @@ import { BotDefaultOverviewPage } from './display/BotDefaultOverviewPage'
 import { BotDisplayShell, type BotDisplayTabId } from './display/BotDisplayShell'
 import { useBotDisplayPages } from './display/useBotDisplayPages'
 import { useBotIdeas } from './display/useBotIdeas'
+import { useBotTelemetry } from './display/useBotTelemetry'
 import { createIdeaImageBridge } from './display/useIdeaImages'
 
 export type { BotScopedSubtasks }
@@ -124,6 +125,7 @@ export interface BotWorkspaceRightPaneProps {
   onRunFlowNow?: (flowId: string) => Promise<boolean>
   onboardingDismissed?: boolean
   onReopenOnboarding?: () => void
+  onReloadBoard?: () => void
   busyAction: boolean
   previewOverlayHostRef?: Ref<HTMLDivElement>
 }
@@ -199,6 +201,10 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
   const canWrite = props.canWrite ?? true
   const online = !hostOffline && (props.connectionOpen ?? true)
   const ideasState = useBotIdeas(props.connection, bot.id, online, props.onToast)
+  const telemetryState = useBotTelemetry(props.connection, bot.id, online, {
+    ...(props.onReloadBoard !== undefined ? { onBoardMutated: props.onReloadBoard } : {}),
+    ...(props.onToast !== undefined ? { onToast: props.onToast } : {}),
+  })
   const hostDeviceHome = devices.find(d => d.deviceId === bot.hostDeviceId)?.home
   const ideaImageBridge = useMemo(
     () =>
@@ -379,6 +385,7 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
               : {})}
             ideasState={ideasState}
             {...(ideaImageBridge !== undefined ? { ideaImageBridge } : {})}
+            telemetryState={telemetryState}
           />
         }
       />

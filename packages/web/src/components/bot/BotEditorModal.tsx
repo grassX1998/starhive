@@ -8,6 +8,7 @@ import {
   type DeviceSummary,
   type EventTurnAutonomyMode,
   type Project,
+  type TelemetryDomain,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -30,6 +31,28 @@ export interface BotEditorModalProps {
 function projectRefKey(deviceId: string, projectPath: string): string {
   return `${deviceId}\u0000${projectPath}`
 }
+
+const TELEMETRY_SUBSCRIPTION_OPTIONS: ReadonlyArray<{
+  value: TelemetryDomain
+  label: string
+  hint: string
+}> = [
+  {
+    value: 'platform_engine',
+    label: '平台与引擎 (platform_engine)',
+    hint: '引擎适配异常、重试风暴、缓存零命中等平台级信号',
+  },
+  {
+    value: 'infra_ops',
+    label: '基础设施运维 (infra_ops)',
+    hint: '节点异常重启、基础设施巡检超时与健康告警',
+  },
+  {
+    value: 'project_domain',
+    label: '业务项目域 (project_domain)',
+    hint: '项目级高频纠偏、协作体验与业务流程异常',
+  },
+]
 
 /**
  * Scenario Bot 创建 / 宿主与领地编辑浮层：
@@ -59,6 +82,9 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
   const [tagsInput, setTagsInput] = useState(() => (editing?.scope.tags ?? []).join(', '))
   const [eventAutonomy, setEventAutonomy] = useState<EventTurnAutonomyMode>(
     editing?.attentionPolicy.eventAutonomy ?? 'l0',
+  )
+  const [telemetrySubscriptions, setTelemetrySubscriptions] = useState<TelemetryDomain[]>(
+    () => editing?.telemetrySubscriptions ?? [],
   )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -117,6 +143,12 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
     )
   }
 
+  const toggleTelemetryDomain = (domain: TelemetryDomain): void => {
+    setTelemetrySubscriptions(prev =>
+      prev.includes(domain) ? prev.filter(d => d !== domain) : [...prev, domain],
+    )
+  }
+
   const handleSubmit = async (): Promise<void> => {
     const trimmedName = name.trim()
     if (!trimmedName) {
@@ -143,6 +175,9 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
           ...(editing?.attentionPolicy ?? DEFAULT_BOT_ATTENTION_POLICY),
           eventAutonomy,
         },
+        ...(editing !== undefined || telemetrySubscriptions.length > 0
+          ? { telemetrySubscriptions }
+          : {}),
       })
       onClose()
     } catch (err) {
@@ -328,6 +363,33 @@ export function BotEditorModal(props: BotEditorModalProps): ReactNode {
             领地重叠提示：所选范围与 {overlappingBots.map(n => `「${n}」`).join('、')} 重叠。允许重叠共存：代码仓库任务会自动隔离分支并行，普通目录任务会自动排队防冲突。
           </div>
         ) : null}
+
+        <div
+          style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}
+          data-testid="bot-editor-telemetry-subscriptions"
+        >
+          <span>遥测领域订阅（可选）</span>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {TELEMETRY_SUBSCRIPTION_OPTIONS.map(opt => (
+              <label
+                key={opt.value}
+                style={{ display: 'flex', alignItems: 'flex-start', gap: 6, cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={telemetrySubscriptions.includes(opt.value)}
+                  onChange={() => toggleTelemetryDomain(opt.value)}
+                  data-testid={`bot-editor-telemetry-${opt.value}`}
+                  style={{ marginTop: 2 }}
+                />
+                <span style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+                  <span>{opt.label}</span>
+                  <small style={{ opacity: 0.7 }}>{opt.hint}</small>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
 
         <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
           <span>后台事件自动核查（L0 只读）</span>

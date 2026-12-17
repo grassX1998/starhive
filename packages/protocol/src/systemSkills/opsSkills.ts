@@ -88,6 +88,7 @@ Web BFF 有效写权限取 \`min(principal.role, node.role)\`；低权限会话�
 - **托管项目注册**：Host Agent \`register_project(projectPath, name?, initGit?)\` 或 \`POST /api/projects\`；路径须真实存在且位于 \`$HOME\` 或 \`STARHIVE_ALLOWED_PROJECT_ROOTS\` 下，禁止 \`/\`、\`$HOME\` 自身、系统目录、\`.ssh\`/\`.config\` 与 \`<brokerRoot>\`。
 - **诊断与自更新**：\`GET /api/gateway\`（版本/角色/写权限）、\`GET /api/releases/github\`、\`PUT /api/releases/{source,auto-update}\`、\`POST /api/releases/sync\`、\`GET/POST /api/updates\`。
 - **Vibe Onboarding（创世 \`Starhive Bot\` 纳管）**：仅 \`root\`/\`trusted\` 开放 \`/api/onboarding/{ssh-credential,probe,deploy,discover,incubate}\`；临时 SSH 密码/私钥严禁落盘、严禁进 \`transcript.jsonl\` 或日志，仅通过内存态一次性 \`SSH_ASKPASS\` 消费即毁；Root 签发 \`0600\` 一次性 Member Bundle 入域后立即清理远端与本地临时包。
+- **跨节点遥测汇聚（\`telemetry.pullClusters\`）与 Bot 订阅**：仅 \`root\`/\`trusted\` 主动向在线节点增量拉取遥测聚类（单包 ≤ 8KB，保持 \`untrusted -> trusted\` 零入站面），按 \`BotDefinition.telemetrySubscriptions\`（\`platform_engine\`/\`infra_ops\`/\`project_domain\`）路由至归属 Bot 宿主；\`untrusted\` 来源强制 \`T2\` 污点围栏且仅入 Tier 1 聚合观测（\`bot.rpc\` \`telemetry.{list,promoteToPlan,dismiss}\`），人工确认后再升级 Plan Task 或全网静默忽略。
 
 ## 3. 服务托管与安全红线
 
