@@ -17,10 +17,14 @@ import {
   type FlowFindingParseFailure,
 } from './attentionGate.js'
 import {
+  FlowEngineStoppedError,
+  buildSkippedFlowRunRecord,
   collectGuardedFlowFindings,
   dispatchFlowFindings,
   evaluateFlowAttentionGate,
   filterEffectiveFlowFindings,
+  isGracefulDrainAbort,
+  type FlowEngineStopReason,
   type FlowExecutionOptions,
   type FlowPlanTaskMaterializeResult,
   type FlowRunTriggerContext,
@@ -38,7 +42,9 @@ import {
 } from './stepRunner.js'
 import { isExternalTriggerSource } from './trustGuard.js'
 
+export { FlowEngineStoppedError } from './findingDispatch.js'
 export type {
+  FlowEngineStopReason,
   FlowExecutionOptions,
   FlowPlanTaskMaterializeResult,
   FlowRunTriggerContext,
@@ -104,14 +110,14 @@ export class ScenarioFlowEngine {
     if (typeof this.timer.unref === 'function') this.timer.unref()
   }
 
-  stop(): void {
+  stop(reason: FlowEngineStopReason = 'manual'): void {
     this.started = false
     if (this.timer !== null) {
       clearInterval(this.timer)
       this.timer = null
     }
     for (const ctrl of this.activeControllers) {
-      ctrl.abort(new Error('ScenarioFlowEngine stopped'))
+      ctrl.abort(new FlowEngineStoppedError(reason))
     }
     this.activeControllers.clear()
   }
@@ -394,6 +400,7 @@ export class ScenarioFlowEngine {
     const timeoutTimer = setTimeout(() => { timedOut = true; abortCtrl.abort() }, flow.guardrails.timeoutMs)
     if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref()
     const runnerDeps = this.stepRunnerDeps()
+    const stepResults: FlowStepResult[] = []
 
     try {
       let preflightHeadSha: string | undefined
@@ -401,38 +408,13 @@ export class ScenarioFlowEngine {
         const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal)
         preflightHeadSha = preflightRes.headSha
         if (!preflightRes.pass) {
-          const finishedMs = this.now()
-          const skipped: ScenarioFlowRunRecord = {
-            runId,
-            flowId,
-            botId,
-            triggerSource,
-            status: 'skipped',
-            startedAt: new Date(startedMs).toISOString(),
-            finishedAt: new Date(finishedMs).toISOString(),
-            durationMs: Math.max(0, finishedMs - startedMs),
-            preflightReason: preflightRes.reason,
-            stepResults: [],
-            attentionOutcome: 'silent',
-            summary: preflightRes.reason,
-            ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
-            ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
-              ? { taintSources: triggerContext.taintSources }
-              : {}),
-          }
-          this.deps.store.recordRunStats(botId, flowId, {
-            status: 'skipped',
-            summary: preflightRes.reason,
-            ...(preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}),
-            failed: false,
-            silent: true,
-          })
+          const skipped = buildSkippedFlowRunRecord({ runId, flowId, botId, triggerSource, startedMs, finishedMs: this.now(), reason: preflightRes.reason, stepResults: [], ...(triggerContext !== undefined ? { triggerContext } : {}) })
+          this.deps.store.recordRunStats(botId, flowId, { status: 'skipped', summary: preflightRes.reason, ...(preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}), failed: false, silent: true })
           this.deps.store.appendRun(botId, skipped)
           return skipped
         }
       }
 
-      const stepResults: FlowStepResult[] = []
       const prevById = new Map<string, FlowStepResult>()
       const stepFindings: FlowStepFinding[] = []
       const findingParseFailures: FlowFindingParseFailure[] = []
@@ -444,6 +426,9 @@ export class ScenarioFlowEngine {
       const stepTriggerOrigin = isExternalTriggerSource(triggerSource, triggerContext) ? ('external' as const) : undefined
       for (const step of flow.steps) {
         if (abortCtrl.signal.aborted) {
+          if (isGracefulDrainAbort(abortCtrl.signal, timedOut)) {
+            return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, triggerContext)
+          }
           throw new Error(timedOut ? `flow timed out after ${flow.guardrails.timeoutMs}ms` : 'flow aborted by engine stop')
         }
         const {
@@ -454,6 +439,10 @@ export class ScenarioFlowEngine {
           guardBlocks: stepBlocks,
           downgradedReason: stepDowngraded,
         } = await runFlowStep(runnerDeps, bot, flow, step, runId, prevById, stepResults, abortCtrl.signal, triggerContext, stepTriggerOrigin)
+        if (isGracefulDrainAbort(abortCtrl.signal, timedOut)) {
+          return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, triggerContext)
+        }
+        if (timedOut) throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
         stepResults.push(result)
         prevById.set(step.id, result)
         if (result.status === 'failed') anyFailed = true
@@ -557,6 +546,9 @@ export class ScenarioFlowEngine {
       })
       return record
     } catch (error) {
+      if (isGracefulDrainAbort(abortCtrl.signal, timedOut)) {
+        return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, triggerContext)
+      }
       const finishedMs = this.now()
       const errMsg = error instanceof Error ? error.message : String(error)
       const status: ScenarioFlowRunRecord['status'] = timedOut ? 'timed_out' : 'failed'
@@ -613,14 +605,24 @@ export class ScenarioFlowEngine {
     }
   }
 
+  private async finalizeDrainAbortedRun(
+    botId: string, flow: ScenarioFlow, runId: string, triggerSource: ScenarioFlowRunRecord['triggerSource'],
+    startedMs: number, stepResults: FlowStepResult[], triggerContext?: FlowRunTriggerContext,
+  ): Promise<ScenarioFlowRunRecord> {
+    const reason = 'Broker 优雅重启/自更新中止（子任务继续后台运行）'
+    const skipped = buildSkippedFlowRunRecord({ runId, flowId: flow.id, botId, triggerSource, startedMs, finishedMs: this.now(), reason, stepResults, ...(triggerContext !== undefined ? { triggerContext } : {}) })
+    await this.persistRunOutcome(botId, flow, skipped, { status: 'skipped', summary: reason, failed: false, silent: true, preserveConsecutiveFailures: true })
+    return skipped
+  }
+
   private async persistRunOutcome(
     botId: string,
     flow: ScenarioFlow,
     record: ScenarioFlowRunRecord,
-    opts: { status: NonNullable<ScenarioFlow['lastStatus']>; summary: string; headSha?: string; failed: boolean; silent: boolean },
+    opts: { status: NonNullable<ScenarioFlow['lastStatus']>; summary: string; headSha?: string; failed: boolean; silent: boolean; preserveConsecutiveFailures?: boolean },
   ): Promise<void> {
     const latest = this.deps.store.getFlow(botId, flow.id) ?? flow
-    const nextFailures = opts.failed ? latest.consecutiveFailures + 1 : 0
+    const nextFailures = opts.preserveConsecutiveFailures === true ? latest.consecutiveFailures : opts.failed ? latest.consecutiveFailures + 1 : 0
     const pausedReason =
       opts.failed && nextFailures >= latest.guardrails.maxConsecutiveFailures
         ? `连续失败 ${nextFailures} 次，已自动熔断暂停`
@@ -631,6 +633,7 @@ export class ScenarioFlowEngine {
       ...(!opts.failed && opts.headSha !== undefined ? { headSha: opts.headSha } : {}),
       failed: opts.failed,
       silent: opts.silent,
+      ...(opts.preserveConsecutiveFailures === true ? { preserveConsecutiveFailures: true } : {}),
       ...(pausedReason !== undefined ? { pausedReason } : {}),
     })
     this.deps.store.appendRun(botId, record)

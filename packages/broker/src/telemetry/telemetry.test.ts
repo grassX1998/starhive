@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
+import { classifyTelemetryDomain } from './botRouter.js'
+import { telemetryClusterToFinding } from './phase2Runner.js'
 import {
   classifyClusterDispatchTier,
   clusterHighSignalDigests,
@@ -672,5 +674,119 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: 1 }).passed).toBe(false)
     expect(evaluateSignalGate({ ...legacyFalsePositive, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
     expect(evaluateSignalGate({ ...legacyFalsePositive, snippets: ['redacted:cwd=/[REDACTED]/repo'] }).passed).toBe(true)
+  })
+
+  it('flow_run 归因与 skipped 静默：skipped 不触发信号；真实 flow_run 失败归因至 ux_attention/project_domain 而非 engine_adapter', () => {
+    const root = makeTempRoot()
+    const skippedDigest = captureFlowRunDigest(root, {
+      runId: 'run_skip1',
+      flowId: 'flow_cicd',
+      botId: 'bot:scn_cicd',
+      triggerSource: 'schedule',
+      status: 'skipped',
+      startedAt: '2026-12-17T02:56:35.000Z',
+      finishedAt: '2026-12-17T02:57:23.000Z',
+      durationMs: 48_000,
+      preflightReason: 'Broker 优雅重启/自更新中止（子任务继续后台运行）',
+      stepResults: [],
+    })
+    expect(skippedDigest.terminalOutcome).toBe('completed')
+    expect(skippedDigest.selfHealed).toBe(true)
+    expect(skippedDigest.metrics.flowFailedCount).toBe(0)
+    expect(evaluateSignalGate(skippedDigest).passed).toBe(false)
+
+    const failedDigest = captureFlowRunDigest(root, {
+      runId: 'run_fail1',
+      flowId: 'flow_cicd',
+      botId: 'bot:scn_cicd',
+      triggerSource: 'schedule',
+      status: 'failed',
+      startedAt: '2026-12-17T03:00:00.000Z',
+      finishedAt: '2026-12-17T03:01:00.000Z',
+      durationMs: 60_000,
+      error: 'CI script exited with 1',
+      stepResults: [],
+    })
+    const gate = evaluateSignalGate(failedDigest)
+    expect(gate.passed).toBe(true)
+    expect(gate.signals).toHaveLength(1)
+    expect(gate.signals[0]?.kind).toBe('error_or_crash')
+    expect(gate.signals[0]?.category).toBe('ux_attention')
+    expect(gate.suggestedCategory).toBe('ux_attention')
+
+    const clusters = clusterHighSignalDigests([{ digest: failedDigest, gate }])
+    expect(clusters[0]?.fingerprint).toBe('ux_attention:error_or_crash:flow_run')
+    expect(clusters[0]?.category).toBe('ux_attention')
+    expect(classifyTelemetryDomain(clusters[0]!)).toBe('project_domain')
+  })
+
+  it('收敛复验按 signalKind 精准统计：无关 error_or_crash 不再将 redacted_pollution 误判为 regressed，且复验上下文不跨信号混入', () => {
+    const reports = evaluateAdoptedFindingEffects(
+      [
+        {
+          chatId: 'tjof6eo1qp83',
+          title: '修复 redacted_pollution',
+          findingMeta: {
+            fingerprint: 'engine_adapter:redacted_pollution:starhive',
+            category: 'engine_adapter',
+            severity: 'high',
+            occurrenceCount: 4,
+            adoptedAt: '2026-12-17T02:00:00.000Z',
+          },
+        },
+        {
+          chatId: 'legacy-no-kind',
+          title: '旧格式回退按 category',
+          findingMeta: {
+            fingerprint: 'engine_adapter:custom-legacy:starhive',
+            category: 'engine_adapter',
+            severity: 'medium',
+            occurrenceCount: 2,
+            adoptedAt: '2026-12-17T02:00:00.000Z',
+          },
+        },
+      ],
+      [
+        { at: '2026-12-17T01:00:00.000Z', counts: { redacted_pollution: 4 }, scannedCount: 10 },
+        { at: '2026-12-17T03:00:00.000Z', counts: { redacted_pollution: 4, error_or_crash: 2 }, scannedCount: 10 },
+      ],
+    )
+    expect(reports[0]).toMatchObject({
+      taskChatId: 'tjof6eo1qp83',
+      signalKind: 'redacted_pollution',
+      beforeCount: 4,
+      afterCount: 4,
+      delta: 0,
+      status: 'unchanged',
+    })
+    expect(reports[1]).toMatchObject({
+      taskChatId: 'legacy-no-kind',
+      beforeCount: 4,
+      afterCount: 6,
+      delta: 2,
+      status: 'regressed',
+    })
+    expect(reports[1]?.signalKind).toBeUndefined()
+
+    // phase2Runner 上下文仅附带同 signalKind 的收敛复验，不把 redacted_pollution 混入 error_or_crash 聚类
+    const errFinding = telemetryClusterToFinding(
+      {
+        fingerprint: 'engine_adapter:error_or_crash:agy',
+        category: 'engine_adapter',
+        signalKind: 'error_or_crash',
+        targetKey: 'agy',
+        severity: 'high',
+        score: 60,
+        occurrenceCount: 2,
+        evidenceRefs: ['chat:c1', 'chat:c2'],
+        projectPaths: [],
+        convergedScope: { kind: 'device' },
+        details: ['异常/失败累计 3 次'],
+        snippets: [],
+      },
+      reports,
+    )
+    expect(errFinding.context).not.toContain('tjof6eo1qp83')
+    expect(errFinding.context).toContain('legacy-no-kind')
   })
 })

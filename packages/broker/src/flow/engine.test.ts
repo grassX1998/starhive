@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import type { BotDefinition, BotTagsRecord, ScenarioFlowUpsertInput } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import { extractFindingsWithStatus } from './findingProtocol.js'
 import { HostAgentManager } from '../hostAgent/manager.js'
 import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
@@ -1156,5 +1157,140 @@ describe('Unified Flow readonly_scout Finding protocol, parse-failure anomaly & 
       { taskIntent: 'ops', recyclePolicy: 'on_idle_grace', autoRecycleWorktree: true },
       { taskIntent: 'plan', recyclePolicy: 'manual' },
     ])
+  })
+
+  it.each(['broker_updating', 'broker_restarting'] as const)(
+    'graceful stop (%s) during dispatch_task wait skips silently without notify, breaker increment or flowFailedCount',
+    async stopReason => {
+      const root = makeTempRoot()
+      const store = new ScenarioFlowStore({
+        brokerRoot: root,
+        getBotStateDir: botId => join(root, 'state', 'bots', botId.replace(/[^a-zA-Z0-9_-]/g, '_')),
+      })
+      const onNotify = vi.fn(async () => undefined)
+      const capturedDigests: Array<ReturnType<typeof captureFlowRunDigest>> = []
+      let releaseWait: (() => void) | undefined
+      const engine = new ScenarioFlowEngine({
+        selfDeviceId: 'dev-1',
+        store,
+        listHostedBots: () => [TEST_BOT],
+        getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
+        getTags: () => TEST_TAGS,
+        listKnownDeviceIds: () => ['dev-1'],
+        dispatchTask: async () => ({ chatId: 'sub_chat_1' }),
+        waitForTaskCompletion: async ({ signal }) =>
+          await new Promise(resolve => {
+            const onAbort = () => resolve({ finalAssistantText: '', timedOut: false, aborted: true })
+            if (signal?.aborted) return onAbort()
+            signal?.addEventListener('abort', onAbort, { once: true })
+            releaseWait = () => resolve({ finalAssistantText: 'done', timedOut: false, aborted: false })
+          }),
+        onNotify,
+        onRunCompleted: ({ run }) => {
+          capturedDigests.push(captureFlowRunDigest(root, run))
+        },
+      })
+
+      const flow = await store.upsertFlow(
+        TEST_BOT.id,
+        makeScheduleFlowInput('0 * * * *', {
+          steps: [
+            {
+              id: 'step-1',
+              kind: 'dispatch_task',
+              target: { deviceId: 'dev-1', projectPath: '/srv/app' },
+              mode: 'readonly_scout',
+              engine: 'claude',
+              promptTemplate: 'check',
+              awaitCompletion: true,
+            },
+          ],
+          guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 2, timeoutMs: 30_000 },
+        }),
+      )
+      // 预置 1 次历史失败，验证优雅停机既不递增也不触发熔断
+      store.recordRunStats(TEST_BOT.id, flow.id, { status: 'failed', summary: 'prev fail', failed: true, silent: false })
+
+      const runPromise = engine.executeFlow(TEST_BOT.id, flow.id, 'schedule')
+      await new Promise(r => setTimeout(r, 10))
+      engine.stop(stopReason)
+      const record = await runPromise
+      releaseWait?.()
+
+      expect(record.status).toBe('skipped')
+      expect(record.attentionOutcome).toBe('silent')
+      expect(record.anomalyDetected).toBe(false)
+      expect(onNotify).not.toHaveBeenCalled()
+      const updated = store.getFlow(TEST_BOT.id, flow.id)!
+      expect(updated.consecutiveFailures).toBe(1)
+      expect(updated.enabled).toBe(true)
+      expect(capturedDigests).toHaveLength(1)
+      expect(capturedDigests[0]).toMatchObject({
+        terminalOutcome: 'completed',
+        selfHealed: true,
+        metrics: { flowFailedCount: 0, flowTimedOutCount: 0 },
+      })
+    },
+  )
+
+  it('graceful stop between multi-step flow skips silently while real timeout still records timed_out', async () => {
+    const onNotify = vi.fn(async () => undefined)
+    let stepCalls = 0
+    let stopBetweenSteps: (() => void) | undefined
+    const { store, engine } = createEngineFixture('2026-01-01T00:00:00.000Z', {
+      dispatchTask: async () => {
+        stepCalls += 1
+        if (stepCalls === 1) stopBetweenSteps?.()
+        return { chatId: `chat_${stepCalls}` }
+      },
+      onNotify,
+    })
+    stopBetweenSteps = () => engine.stop('broker_restarting')
+
+    const multiStepFlow = await store.upsertFlow(
+      TEST_BOT.id,
+      makeScheduleFlowInput('0 * * * *', {
+        steps: [
+          { id: 's1', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'claude', promptTemplate: 'p1', awaitCompletion: false },
+          { id: 's2', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'claude', promptTemplate: 'p2', awaitCompletion: false },
+        ],
+      }),
+    )
+    const skippedRun = await engine.executeFlow(TEST_BOT.id, multiStepFlow.id, 'schedule')
+    expect(skippedRun.status).toBe('skipped')
+    expect(skippedRun.attentionOutcome).toBe('silent')
+    expect(stepCalls).toBe(1)
+    expect(onNotify).not.toHaveBeenCalled()
+
+    // 真实超时仍准确记录 timed_out、累加 consecutiveFailures 并触发告警
+    vi.useFakeTimers()
+    try {
+      const timeoutNotify = vi.fn(async () => undefined)
+      const timeoutFixture = createEngineFixture('2026-01-01T00:00:00.000Z', {
+        dispatchTask: async () => ({ chatId: 'slow_chat_1' }),
+        waitForTaskCompletion: async ({ signal }) =>
+          await new Promise((_, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('slow step aborted')), { once: true })
+          }),
+        onNotify: timeoutNotify,
+      })
+      const timeoutFlow = await timeoutFixture.store.upsertFlow(
+        TEST_BOT.id,
+        makeScheduleFlowInput('0 * * * *', {
+          steps: [
+            { id: 'slow-1', kind: 'dispatch_task', target: { deviceId: 'dev-1' }, mode: 'readonly_scout', engine: 'claude', promptTemplate: 'slow', awaitCompletion: true },
+          ],
+          guardrails: { maxConcurrent: 1, maxConsecutiveFailures: 3, timeoutMs: 10_000 },
+        }),
+      )
+      const runP = timeoutFixture.engine.executeFlow(TEST_BOT.id, timeoutFlow.id, 'schedule')
+      await vi.advanceTimersByTimeAsync(10_050)
+      const timedOutRun = await runP
+      expect(timedOutRun.status).toBe('timed_out')
+      expect(timeoutFixture.store.getFlow(TEST_BOT.id, timeoutFlow.id)?.consecutiveFailures).toBe(1)
+      expect(timeoutNotify).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
