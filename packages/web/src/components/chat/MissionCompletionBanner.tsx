@@ -1,11 +1,15 @@
-import type { MissionStage } from '@starhive/protocol'
+import type { MissionStage, MissionVerificationPolicy } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import styles from './MissionBoard.module.css'
-import { collectMissionDeliverySummary } from './missionBoardHelpers'
+import {
+  collectMissionDeliverySummary,
+  collectMissionVerifySummary,
+} from './missionBoardHelpers'
 
 export interface MissionCompletionBannerProps {
   stages: readonly MissionStage[]
+  verificationPolicy?: MissionVerificationPolicy
   disabled?: boolean
   archiving?: boolean
   onAcceptArchive?: () => void
@@ -14,27 +18,58 @@ export interface MissionCompletionBannerProps {
 /** 已完成 Mission 的交付 PR 清单横幅与一键「验收并归档」入口（纯基于 `phase === 'completed'` 派生）。 */
 export function MissionCompletionBanner({
   stages,
+  verificationPolicy,
   disabled = false,
   archiving = false,
   onAcceptArchive,
 }: MissionCompletionBannerProps): ReactNode {
   const summary = collectMissionDeliverySummary(stages)
-  const subtitle =
-    summary.skippedCount > 0
-      ? `含 ${summary.skippedCount} 个已跳过阶段，请人工验收后归档`
-      : stages.length > 0
-        ? `全部 ${stages.length} 个阶段已交付，可一键验收并归档`
-        : 'Mission 已完成，可一键验收并归档'
+  const verifySummary = collectMissionVerifySummary(stages, verificationPolicy)
+  const isVerifiedPass = verifySummary.status === 'verified_pass' && summary.skippedCount === 0
+  const isSkippedVerify = verifySummary.status === 'skipped'
+
+  const title = isVerifiedPass
+    ? '已完成 · 验收通过'
+    : isSkippedVerify
+      ? '已完成 · 豁免验收'
+      : '已完成 · 待验收'
+
+  const subtitle = isVerifiedPass
+    ? `${verifySummary.summary ?? '自动测试验收已通过'}${
+        verifySummary.p2Count > 0 ? `（含 ${verifySummary.p2Count} 条 P2 非阻断建议）` : ''
+      }`
+    : isSkippedVerify
+      ? `豁免原因：${verifySummary.skipReason ?? '已声明跳过自动验收'}，请人工验收后归档`
+      : summary.skippedCount > 0
+        ? `含 ${summary.skippedCount} 个已跳过阶段，请人工验收后归档`
+        : stages.length > 0
+          ? `全部 ${stages.length} 个阶段已交付，可一键验收并归档`
+          : 'Mission 已完成，可一键验收并归档'
 
   return (
     <div
-      className={styles.completionBanner}
+      className={`${styles.completionBanner}${isSkippedVerify ? ` ${styles.completionBannerWarn}` : ''}`}
       role="status"
       data-testid="mission-completion-banner"
     >
       <div className={styles.completionMain}>
         <div className={styles.completionTitleRow}>
-          <span className={styles.completionTitle}>已完成 · 待验收</span>
+          <span className={styles.completionTitle}>{title}</span>
+          {isVerifiedPass && verifySummary.tier !== undefined ? (
+            <span
+              className={`${styles.verifyVerdictTag} ${styles.verifyVerdictPass}`}
+              data-testid="mission-completion-verify-badge"
+            >
+              {verifySummary.tier} PASS
+            </span>
+          ) : isSkippedVerify ? (
+            <span
+              className={`${styles.badge} ${styles.badgeWarn}`}
+              data-testid="mission-completion-verify-badge"
+            >
+              豁免验收
+            </span>
+          ) : null}
           <span className={styles.completionSubtitle}>{subtitle}</span>
         </div>
         {summary.prs.length > 0 ? (

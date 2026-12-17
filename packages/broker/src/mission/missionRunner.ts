@@ -16,6 +16,7 @@ import { buildStalledMissionPauseReason, decideStageAfterReconcile, extractRecon
 import { releasePlanTaskMissionLock } from './ownerPlanBinding.js'
 import { planMissionStageUpdates } from './stageUpdateGuard.js'
 import type { MissionRunnerDeps, MissionRunnerNotification, MissionTaskSignal } from './types.js'
+import { planVerifyAutoFix } from './verifyAutoFix.js'
 import { prepareStageDispatchInput } from './verifyStageBuilder.js'
 import { resolveVerifyStageCompletion } from './verifyVerdict.js'
 
@@ -394,7 +395,7 @@ export class MissionRunner {
         if (stage.kind === 'verify') {
           const verdict = resolveVerifyStageCompletion({ stageTitle: stage.title, detail: mergedDetail, existingArtifacts: extracted.artifacts })
           if (verdict.passed) await this.completeStageAndAdvanceLocked(missionChatId, stageId, 'completed', verdict.extracted, nowIso)
-          else await this.pauseMissionLocked(missionChatId, verdict.reason!, { stageId, status: 'failed', failureCount: stage.failureCount + 1, ...verdict.extracted }, nowIso)
+          else await this.handleVerifyFailedLocked(missionChatId, current, stage, verdict, nowIso)
           return true
         }
         const decision = await evaluateCopyStageHandoff({
@@ -452,6 +453,21 @@ export class MissionRunner {
       }
     }
     await this.dispatchReadyStagesLocked(missionChatId)
+  }
+
+  private async handleVerifyFailedLocked(missionChatId: string, ledger: MissionLedger, stage: MissionStage, verdict: { reason?: string; extracted: { artifacts?: MissionStage['artifacts']; summary: string } }, nowIso: string): Promise<void> {
+    const info = ledger.verificationPolicy?.onFail === 'auto_fix' ? await this.deps.inspectProject?.(stage.projectPath).catch(() => null) : null
+    const plan = planVerifyAutoFix({ ledger, verifyStage: stage, failReason: verdict.reason!, nowIso, ...(verdict.extracted.artifacts?.verifyResult !== undefined ? { verifyResult: verdict.extracted.artifacts.verifyResult } : {}), ...(info?.vcsKind !== undefined ? { vcsKind: info.vcsKind } : {}) })
+    if (plan.action === 'auto_fix') {
+      if (stage.chatId !== undefined) {
+        this.taskToStage.delete(stage.chatId)
+        await this.markNonPrStageForRecycleLocked(stage.chatId, stage.deviceId, ledger.ownerBotId, nowIso)
+      }
+      await this.updateLedger(missionChatId, () => plan.nextLedger)
+      await this.dispatchReadyStagesLocked(missionChatId)
+      return
+    }
+    await this.pauseMissionLocked(missionChatId, plan.reason, { stageId: stage.id, status: 'failed', failureCount: stage.failureCount + 1, ...verdict.extracted }, nowIso)
   }
 
   private async markNonPrStageForRecycleLocked(chatId: string, deviceId: string | undefined, ownerBotId: string | undefined, nowIso: string): Promise<void> {

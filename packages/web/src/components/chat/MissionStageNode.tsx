@@ -148,6 +148,8 @@ export function MissionStageNode({
   const obj = extractStageObjective(stage)
   const dur = formatStageDuration(stage.startedAt, stage.completedAt)
   const prTag = getStagePrTag(stage)
+  const isVerify = stage.kind === 'verify'
+  const verifyResult = stage.artifacts?.verifyResult
   const isBlocker =
     (stage.status === 'paused' || stage.status === 'failed') && Boolean(stage.errorReason)
   const descText = isBlocker ? stage.errorReason! : obj.text
@@ -163,8 +165,9 @@ export function MissionStageNode({
     <div
       role="button"
       tabIndex={0}
-      className={`${styles.stageNode} ${stageStatusClass(stage.status)}${selected ? ` ${styles.stageNodeSelected}` : ''}`}
+      className={`${styles.stageNode} ${stageStatusClass(stage.status)}${isVerify ? ` ${styles.stageNodeVerify}` : ''}${selected ? ` ${styles.stageNodeSelected}` : ''}`}
       data-stage-id={stage.id}
+      data-stage-kind={stage.kind ?? 'execute'}
       data-testid={`mission-stage-${stage.id}`}
       aria-pressed={selected}
       onClick={() => onSelect(stage.id)}
@@ -188,7 +191,38 @@ export function MissionStageNode({
       </span>
 
       <span className={styles.nodeMeta}>
-        {prTag.kind === 'pr' ? (
+        {isVerify ? (
+          <>
+            <span
+              className={styles.verifyKindTag}
+              data-testid={`mission-stage-verify-tag-${stage.id}`}
+            >
+              测试验收
+            </span>
+            {verifyResult !== undefined ? (
+              <>
+                <span
+                  className={styles.verifyTierTag}
+                  data-testid={`mission-stage-verify-tier-${stage.id}`}
+                >
+                  {verifyResult.tier}
+                </span>
+                <span
+                  className={`${styles.verifyVerdictTag} ${
+                    verifyResult.verdict === 'pass'
+                      ? styles.verifyVerdictPass
+                      : styles.verifyVerdictFail
+                  }`}
+                  data-testid={`mission-stage-verify-verdict-${stage.id}`}
+                >
+                  {verifyResult.verdict === 'pass' ? 'PASS' : 'FAIL'}
+                </span>
+              </>
+            ) : (
+              <span className={styles.statusTag}>{prTag.text}</span>
+            )}
+          </>
+        ) : prTag.kind === 'pr' ? (
           <span className={prTagClass(prTag.tone)}>{prTag.text}</span>
         ) : (
           <span className={styles.statusTag}>{prTag.text}</span>
