@@ -8,6 +8,7 @@ import { sanitizeMemoryText } from '../memory/sanitize.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
 
 export const MAX_DIGEST_BYTES = 1536
+export const DIGEST_COLLECTOR_VERSION = 2
 const MAX_DIGEST_LINES = 500
 const MAX_READ_BYTES = 2 * 1024 * 1024
 
@@ -31,6 +32,7 @@ export interface SessionTelemetryMetrics {
 }
 
 export interface SessionTelemetryDigest {
+  collectorVersion?: number
   sourceKind: TelemetrySourceKind
   refId: string
   evidenceRef: string
@@ -194,25 +196,41 @@ function isReadOnlyCodeInspectionTool(ev: Record<string, unknown>): boolean {
   return false
 }
 
-function countToolMetadataRedactions(ev: Record<string, unknown>): { count: number; sample?: string } {
+function countToolMetadataRedactions(ev: Record<string, unknown>): { count: number; sample?: string; rawMatch?: boolean } {
+  const readOnlyInspection = isReadOnlyCodeInspectionTool(ev)
   const detail = ev.detail && typeof ev.detail === 'object' ? (ev.detail as Record<string, unknown>) : undefined
   let detailCount = 0
   let sample: string | undefined
+  let rawMatch = false
   if (detail !== undefined) {
-    for (const key of ['path', 'command', 'cwd', 'url'] as const) {
+    for (const key of ['path', 'cwd', 'url'] as const) {
       const val = detail[key]
       if (typeof val !== 'string' || val.length === 0) continue
       const c = countRedactedMarkers(val)
       if (c > 0) {
         detailCount += c
-        if (sample === undefined) sample = val
+        if (sample === undefined) {
+          sample = val
+          rawMatch = true
+        }
+      }
+    }
+    if (!readOnlyInspection) {
+      const cmd = detail.command
+      if (typeof cmd === 'string' && cmd.length > 0) {
+        const c = countPollutionRedactedMarkers(cmd)
+        if (c > 0) {
+          detailCount += c
+          if (sample === undefined) sample = cmd
+        }
       }
     }
   }
-  if (detailCount > 0) return { count: detailCount, ...(sample !== undefined ? { sample } : {}) }
+  if (detailCount > 0) return { count: detailCount, ...(sample !== undefined ? { sample } : {}), rawMatch }
+  if (readOnlyInspection) return { count: 0 }
   const summary = typeof ev.summary === 'string' ? ev.summary : ''
-  const summaryCount = countRedactedMarkers(summary)
-  return summaryCount > 0 ? { count: summaryCount, sample: summary } : { count: 0 }
+  const summaryCount = countPollutionRedactedMarkers(summary)
+  return summaryCount > 0 ? { count: summaryCount, sample: summary, rawMatch: false } : { count: 0 }
 }
 
 /** 识别主动终止/取消（如 manage_task(kill) 清理 IsDaemon 守护进程上报 exitCode=-1），不计入连续失败。 */
@@ -320,6 +338,7 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
   const snippets: string[] = []
   const errSigCounts = new Map<string, number>()
   const countedFailedToolIds = new Set<string>()
+  const countedMetaRedactedToolIds = new Set<string>()
   let consecutiveFail = 0
 
   for (const line of eventsRaw.split('\n')) {
@@ -382,12 +401,16 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
       if (snippets.length < 4 && msg.length > 0) snippets.push(`err:${sanitizeTelemetryText(msg, homeDir).slice(0, 140)}`)
     } else if (type === 'tool_output' || type === 'tool_call') {
       const text = typeof ev.text === 'string' ? ev.text : typeof ev.output === 'string' ? ev.output : ''
+      const toolId = typeof ev.id === 'string' && ev.id.length > 0 ? ev.id : undefined
       if (type === 'tool_call') {
-        const metaRed = countToolMetadataRedactions(ev)
-        if (metaRed.count > 0) {
-          metrics.redactedCount += metaRed.count
-          const snip = metaRed.sample !== undefined ? extractRedactedSnippet(metaRed.sample, homeDir, true) : undefined
-          if (snip !== undefined && snippets.length < 4) snippets.push(snip)
+        if (toolId === undefined || !countedMetaRedactedToolIds.has(toolId)) {
+          const metaRed = countToolMetadataRedactions(ev)
+          if (metaRed.count > 0) {
+            if (toolId !== undefined) countedMetaRedactedToolIds.add(toolId)
+            metrics.redactedCount += metaRed.count
+            const snip = metaRed.sample !== undefined ? extractRedactedSnippet(metaRed.sample, homeDir, metaRed.rawMatch === true) : undefined
+            if (snip !== undefined && snippets.length < 4) snippets.push(snip)
+          }
         }
         if (!isReadOnlyCodeInspectionTool(ev)) {
           const outHits = countPollutionRedactedMarkers(text)
@@ -407,7 +430,6 @@ function summarizeChatEvents(eventsRaw: string, homeDir?: string): { metrics: Se
       }
       if (ev.isError === true || ev.status === 'failed' || ev.status === 'error') {
         if (!isBenignToolTermination(ev, text) && !isReadOnlyProbeNotFound(ev, text)) {
-          const toolId = typeof ev.id === 'string' && ev.id.length > 0 ? ev.id : undefined
           if (toolId === undefined || !countedFailedToolIds.has(toolId)) {
             if (toolId !== undefined) countedFailedToolIds.add(toolId)
             consecutiveFail += 1
@@ -545,7 +567,12 @@ export function captureChatSessionDigest(
   metrics.hostRestartCount = countAbnormalHostRestarts(Array.isArray(meta.hostInstances) ? meta.hostInstances : [])
   const { terminalOutcome, selfHealed } = detectChatTerminalOutcome(brokerRoot, chatId, meta)
   const rawProj = typeof meta.projectPath === 'string' && meta.projectPath.trim().length > 0 ? meta.projectPath.trim() : undefined
-  const engine = typeof meta.engine === 'string' && meta.engine.length > 0 ? meta.engine : undefined
+  const engine =
+    typeof meta.engine === 'string' && meta.engine.length > 0
+      ? meta.engine
+      : typeof meta.engineExt === 'string' && meta.engineExt.length > 0
+        ? meta.engineExt
+        : undefined
   const orch = meta.orchestrator && typeof meta.orchestrator === 'object' ? (meta.orchestrator as Record<string, unknown>) : undefined
   const ownerBotId = typeof orch?.botId === 'string' && orch.botId.trim().length > 0 ? orch.botId.trim() : undefined
   const deviceId =
@@ -561,6 +588,7 @@ export function captureChatSessionDigest(
   const updatedAt = typeof meta.updatedAt === 'string' && meta.updatedAt.length > 0 ? meta.updatedAt : (options.now ?? new Date()).toISOString()
 
   return appendSessionDigest(brokerRoot, {
+    collectorVersion: DIGEST_COLLECTOR_VERSION,
     sourceKind: 'chat',
     refId: chatId,
     evidenceRef: `chat:${chatId}`,
@@ -601,6 +629,7 @@ export function captureFlowRunDigest(
   const ownerBotId = run.botId.trim().length > 0 ? run.botId.trim() : undefined
   const deviceId = typeof options.deviceId === 'string' && options.deviceId.trim().length > 0 ? options.deviceId.trim() : undefined
   return appendSessionDigest(brokerRoot, {
+    collectorVersion: DIGEST_COLLECTOR_VERSION,
     sourceKind: 'flow_run',
     refId: `${run.flowId}:${run.runId}`,
     evidenceRef: `flow:${run.flowId}:${run.runId}`,
