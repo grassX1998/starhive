@@ -294,7 +294,7 @@ export function selectAdjacentMicroSpanGroups(
 export interface HostIdleCompressorDeps extends CompressDeviceHostDeps {
   brokerRoot?: string; isStopped: () => boolean; isDraining: () => boolean; isBusy: () => boolean
   resolveDreamLlmRoute?: CompressDeviceHostDeps['resolveLlmRoute']
-  onBotMemoryMutated?: (botId: string) => void | Promise<void>
+  onBotMemoryMutated?: (botId: string) => void | Promise<void>; getTelemetryRoutingContext?: () => import('../telemetry/phase2Runner.js').TelemetryPhase2RoutingContext | null
   logger?: Logger
 }
 

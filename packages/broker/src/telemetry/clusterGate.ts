@@ -3,6 +3,7 @@ import { basename, join } from 'node:path'
 
 import type { HostAgentScope, TaskFindingMeta, TaskFindingSeverity } from '@starhive/protocol'
 
+import type { MemoryScopeRef } from '../memory/paths.js'
 import type { HierarchicalMemoryStore } from '../memory/store.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { readSessionDigests, type SessionTelemetryDigest } from './sessionDigest.js'
@@ -48,10 +49,14 @@ export interface TelemetrySignalCluster {
   occurrenceCount: number
   evidenceRefs: string[]
   projectPaths: string[]
+  ownerBotIds?: string[]
+  deviceIds?: string[]
   convergedScope: HostAgentScope
   details: string[]
   snippets: string[]
 }
+
+export type TelemetryClusterDispatchTier = 'tier1_observe' | 'tier2_plan_task' | 'tier3_memory'
 
 export interface TelemetrySignalHistoryPoint {
   at: string
@@ -261,7 +266,18 @@ function isDeviceWorkspaceProjectPath(projectPath: string): boolean {
 }
 
 function isPlatformScopedCategory(category: TelemetryCategory): boolean {
-  return category === 'engine_adapter'
+  return category === 'engine_adapter' || category === 'dcp_memory'
+}
+
+/** 分层分发判定：偏好类走 Tier 3 记忆；工程缺陷中低危单次命中仅保留 Tier 1 观测，达阈值才晋升 Tier 2 Plan Task。 */
+export function classifyClusterDispatchTier(cluster: TelemetrySignalCluster): TelemetryClusterDispatchTier {
+  if (cluster.category === 'prompt_skill' || cluster.signalKind === 'high_correction') return 'tier3_memory'
+  if (SEVERITY_RANK[cluster.severity] <= SEVERITY_RANK.medium && cluster.occurrenceCount < 2) return 'tier1_observe'
+  return 'tier2_plan_task'
+}
+
+export function meetsEngineeringPlanTaskThreshold(cluster: TelemetrySignalCluster): boolean {
+  return classifyClusterDispatchTier(cluster) === 'tier2_plan_task'
 }
 
 /**
@@ -283,8 +299,9 @@ export function deduplicateLatestDigests(
 
 function deriveTargetKey(digest: SessionTelemetryDigest, category: TelemetryCategory): string {
   if (isPlatformScopedCategory(category)) {
-    if (digest.engine && digest.engine.trim().length > 0) return sanitizeFpPart(digest.engine, 'adapter')
-    return digest.sourceKind === 'chat' ? 'adapter' : sanitizeFpPart(digest.sourceKind, 'adapter')
+    const fallback = category === 'engine_adapter' ? 'adapter' : category
+    if (digest.engine && digest.engine.trim().length > 0) return sanitizeFpPart(digest.engine, fallback)
+    return digest.sourceKind === 'chat' ? fallback : sanitizeFpPart(digest.sourceKind, fallback)
   }
   if (digest.projectPath && digest.projectPath.trim().length > 0 && !isDeviceWorkspaceProjectPath(digest.projectPath)) {
     const base = basename(digest.projectPath.replace(/[\\/]+$/, ''))
@@ -326,6 +343,8 @@ export function clusterHighSignalDigests(
             ? [item.digest.projectPath]
             : []
         const evidenceRefs = [item.digest.evidenceRef]
+        const ownerBotIds = item.digest.ownerBotId ? [item.digest.ownerBotId] : []
+        const deviceIds = item.digest.deviceId ? [item.digest.deviceId] : []
         byFp.set(fp, {
           fingerprint: fp,
           category: sig.category,
@@ -336,6 +355,8 @@ export function clusterHighSignalDigests(
           occurrenceCount: 1,
           evidenceRefs,
           projectPaths,
+          ownerBotIds,
+          deviceIds,
           convergedScope: resolveConvergedScope(sig.category, projectPaths, evidenceRefs),
           details: [sig.detail],
           snippets: item.digest.snippets.slice(0, 3),
@@ -353,6 +374,18 @@ export function clusterHighSignalDigests(
           !cur.projectPaths.includes(item.digest.projectPath)
         ) {
           cur.projectPaths.push(item.digest.projectPath)
+        }
+        if (item.digest.ownerBotId) {
+          cur.ownerBotIds ??= []
+          if (!cur.ownerBotIds.includes(item.digest.ownerBotId) && cur.ownerBotIds.length < 20) {
+            cur.ownerBotIds.push(item.digest.ownerBotId)
+          }
+        }
+        if (item.digest.deviceId) {
+          cur.deviceIds ??= []
+          if (!cur.deviceIds.includes(item.digest.deviceId) && cur.deviceIds.length < 20) {
+            cur.deviceIds.push(item.digest.deviceId)
+          }
         }
         if (cur.details.length < 4 && !cur.details.includes(sig.detail)) cur.details.push(sig.detail)
         for (const s of item.digest.snippets) {
@@ -375,14 +408,18 @@ export function clusterHighSignalDigests(
 export function routeClusteredInsightsToMemoryInbox(
   memoryStore: HierarchicalMemoryStore,
   clusters: readonly TelemetrySignalCluster[],
+  resolveScope?: (cluster: TelemetrySignalCluster) => MemoryScopeRef | null,
 ): { routedCount: number; fingerprints: string[] } {
   const fingerprints: string[] = []
   for (const c of clusters) {
     if (c.category !== 'prompt_skill' && c.signalKind !== 'high_correction') continue
     const scope =
-      c.convergedScope.kind === 'project'
-        ? ({ kind: 'project', projectPath: c.convergedScope.projectPath } as const)
-        : ({ kind: 'global' } as const)
+      resolveScope !== undefined
+        ? resolveScope(c)
+        : c.convergedScope.kind === 'project'
+          ? ({ kind: 'project', projectPath: c.convergedScope.projectPath } as const)
+          : ({ kind: 'global' } as const)
+    if (scope === null) continue
     const content = `[遥测聚类 ${c.fingerprint} x${c.occurrenceCount}] ${c.details.join('；')}${
       c.snippets.length > 0 ? ` | 片段: ${c.snippets.slice(0, 2).join(' ; ')}` : ''
     }`
@@ -491,6 +528,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   now?: Date
   adoptedFindings?: readonly AdoptedFindingTarget[]
   memoryStore?: HierarchicalMemoryStore
+  resolveMemoryScope?: (cluster: TelemetrySignalCluster) => MemoryScopeRef | null
   dryRun?: boolean
 }): {
   shouldWake: boolean
@@ -523,7 +561,7 @@ export function evaluateTelemetryClusteringWakeup(options: {
   const clusters = clusterHighSignalDigests(evaluated)
   const routed =
     options.dryRun !== true && options.memoryStore !== undefined && clusters.length > 0
-      ? routeClusteredInsightsToMemoryInbox(options.memoryStore, clusters).routedCount
+      ? routeClusteredInsightsToMemoryInbox(options.memoryStore, clusters, options.resolveMemoryScope).routedCount
       : 0
 
   if (rawDigests.length > 0) {

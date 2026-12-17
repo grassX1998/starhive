@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { filterActionableTelemetryFindings } from '../cron/scoutRunner.js'
 import { HierarchicalMemoryStore } from '../memory/store.js'
 import {
+  classifyClusterDispatchTier,
   clusterHighSignalDigests,
   deduplicateLatestDigests,
   evaluateAdoptedFindingEffects,
@@ -214,9 +215,9 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     const wake1 = evaluateTelemetryClusteringWakeup({ brokerRoot: root, now, memoryStore })
     expect(wake1.shouldWake).toBe(true)
     expect(wake1.routedMemoryCount).toBe(1)
-    expect(wake1.context).toContain('dcp_memory:zero_cache_hit:starhive')
+    expect(wake1.context).toContain('dcp_memory:zero_cache_hit:codex')
     expect(wake1.context).toContain('occ=2')
-    expect(wake1.context).toContain('scope=project:/workspace/starhive')
+    expect(wake1.context).toContain('scope=device')
     const inboxEntries = memoryStore.readInboxEntries({ kind: 'project', projectPath })
     expect(inboxEntries).toHaveLength(1)
     expect(inboxEntries[0]?.content).toContain('prompt_skill:high_correction:starhive')
@@ -514,5 +515,74 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     const dwPrefCluster = clusters.find(c => c.category === 'prompt_skill')
     expect(dwPrefCluster?.convergedScope).toEqual({ kind: 'device' })
     expect(dwPrefCluster?.targetKey).not.toBe('device-workspace')
+  })
+
+  it('防自指与上下文补全：跳过 findingMeta/cronScout 会话，正常会话提取 ownerBotId 与 deviceId', () => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'self-finding', 'meta.json'), {
+      chatId: 'self-finding',
+      engine: 'claude',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      findingMeta: { fingerprint: 'engine_adapter:error_or_crash:claude', category: 'engine_adapter', severity: 'high', occurrenceCount: 2 },
+    })
+    writeJson(join(root, 'state', 'chats', 'self-scout', 'meta.json'), {
+      chatId: 'self-scout',
+      engine: 'claude',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      cronScout: true,
+    })
+    writeJson(join(root, 'state', 'chats', 'normal-bot', 'meta.json'), {
+      chatId: 'normal-bot',
+      engine: 'codex',
+      projectPath: '/workspace/app',
+      updatedAt: '2026-12-16T10:00:00.000Z',
+      orchestrator: { deviceId: 'dev-a', hostId: 'bot:scn_app', botId: 'bot:scn_app', boundAt: '2026-12-16T09:00:00.000Z' },
+    })
+
+    expect(captureChatSessionDigest(root, 'self-finding', { deviceId: 'dev-a' })).toBeNull()
+    expect(captureChatSessionDigest(root, 'self-scout', { deviceId: 'dev-a' })).toBeNull()
+    const normal = captureChatSessionDigest(root, 'normal-bot', { deviceId: 'dev-local' })
+    expect(normal).toMatchObject({ ownerBotId: 'bot:scn_app', deviceId: 'dev-local' })
+    expect(readFileSync(digestsPath(root), 'utf8').trim().split('\n')).toHaveLength(1)
+  })
+
+  it('dcp_memory 指纹按 engine/category 归一化至 device 作用域，且中低危单次工程缺陷仅保留 Tier 1 观测', () => {
+    const mkEval = (id: string, projectPath: string, engine: string | undefined, metricsPatch: Partial<ReturnType<typeof emptyTelemetryMetrics>>) => {
+      const digest = {
+        sourceKind: 'chat' as const,
+        refId: id,
+        evidenceRef: `chat:${id}`,
+        projectPath,
+        ...(engine !== undefined ? { engine } : {}),
+        updatedAt: '2026-12-16T10:00:00.000Z',
+        closed: true,
+        terminalOutcome: 'open' as const,
+        selfHealed: false,
+        metrics: { ...emptyTelemetryMetrics(), ...metricsPatch },
+        snippets: [],
+      }
+      return { digest, gate: evaluateSignalGate(digest) }
+    }
+
+    const clusters = clusterHighSignalDigests([
+      mkEval('d1', '/workspace/proj-a', 'claude', { cacheEligibleTurns: 3, totalInputTokens: 9000, totalCacheReadTokens: 0 }),
+      mkEval('d2', '/workspace/proj-b', 'claude', { cacheEligibleTurns: 2, totalInputTokens: 6000, totalCacheReadTokens: 0 }),
+      mkEval('d3', '/workspace/proj-c', undefined, { cacheEligibleTurns: 2, totalInputTokens: 5000, totalCacheReadTokens: 0 }),
+      mkEval('m1', '/workspace/proj-a', 'agy', { errorCount: 1 }),
+    ])
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:claude')).toMatchObject({
+      occurrenceCount: 2,
+      convergedScope: { kind: 'device' },
+    })
+    expect(clusters.find(c => c.fingerprint === 'dcp_memory:zero_cache_hit:dcp_memory')).toMatchObject({
+      occurrenceCount: 1,
+      convergedScope: { kind: 'device' },
+    })
+    const singleMedium = clusters.find(c => c.fingerprint === 'engine_adapter:error_or_crash:agy')!
+    expect(singleMedium.severity).toBe('medium')
+    expect(classifyClusterDispatchTier(singleMedium)).toBe('tier1_observe')
+    expect(classifyClusterDispatchTier({ ...singleMedium, occurrenceCount: 2 })).toBe('tier2_plan_task')
   })
 })
