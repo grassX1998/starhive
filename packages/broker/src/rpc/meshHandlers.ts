@@ -2,7 +2,7 @@ import {
   hasAgentConfigV6,
   hasAgentConfigV8,
   hasMeshV1,
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   type BrokerFeature,
   type BrokerRequestFrame,
   type NodeWebConfig,
@@ -83,7 +83,7 @@ export async function dispatchMeshRequest(
   }
   switch (frame.op) {
     case 'projects.list': {
-      const all = (ctx.projects?.list() ?? []).filter(p => !isHiddenDeviceWorkspacePath(p.path))
+      const all = (ctx.projects?.list() ?? []).filter(p => !isHiddenSystemWorkspacePath(p.path))
       return {
         projects:
           ctx.isProjectAllowed !== undefined ? all.filter(p => ctx.isProjectAllowed!(p.path)) : all,
@@ -93,8 +93,8 @@ export async function dispatchMeshRequest(
       if (ctx.projects === null) {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'local projects store unavailable')
       }
-      if (isHiddenDeviceWorkspacePath(frame.body.path)) {
-        throw new BrokerRequestError('BAD_REQUEST', '设备级隐藏系统工作区不允许注册为常规项目')
+      if (isHiddenSystemWorkspacePath(frame.body.path)) {
+        throw new BrokerRequestError('BAD_REQUEST', '内部隐藏系统工作区不允许注册为常规项目')
       }
       const { project } = ctx.projects.add(frame.body.path)
       return { project }

@@ -8,12 +8,13 @@ import type {
 import { ChatOpError } from '../chat/errors.js'
 import { readChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
-import { matchesScope } from './taskBridgeHelpers.js'
+import { canAccessHostTask } from './botUiWorkspaceAuth.js'
 
 export interface HostReopenTaskDeps {
   brokerRoot: string
   deviceWorkspacePath: string
   listManagedProjects: () => string[]
+  selfBotId?: string
   getChat: () => ChatManager | null
   invalidateStateBoardCache: () => void
 }
@@ -41,7 +42,14 @@ export async function reopenTaskImpl(
   const meta = await readChatMeta(deps.brokerRoot, input.chatId)
   if (
     meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
+    !canAccessHostTask({
+      brokerRoot: deps.brokerRoot,
+      deviceWorkspacePath: deps.deviceWorkspacePath,
+      listManagedProjects: deps.listManagedProjects,
+      ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}),
+      meta,
+      scope: input.scope,
+    })
   ) {
     throw new Error(`任务不存在或越界：${input.chatId}`)
   }

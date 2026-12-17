@@ -1,4 +1,4 @@
-import { isHiddenDeviceWorkspacePath } from '@starhive/protocol'
+import { isHiddenSystemWorkspacePath } from '@starhive/protocol'
 
 import { parseProjectKey, type ShellIdentity } from '../projects'
 import {
@@ -205,7 +205,7 @@ function parseActive(value: unknown): ActiveSelection {
   }
   if (value.type === 'project' && typeof value.key === 'string' && value.key !== '') {
     const parsed = parseProjectKey(value.key)
-    if (parsed !== undefined && isHiddenDeviceWorkspacePath(parsed.path)) return null
+    if (parsed !== undefined && isHiddenSystemWorkspacePath(parsed.path)) return null
     return { type: 'project', key: value.key }
   }
   if (value.type === 'agent-config') return { type: 'agent-config' }
