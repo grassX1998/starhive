@@ -290,6 +290,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           logger,
         })
 
+  let enginesRef: EngineManager | null = null
   let triggerAuthProbe: (() => void) | undefined
   const systemEngines =
     options.systemEngines !== undefined
@@ -299,6 +300,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
         : createSystemEngineProbe({
             env: toolsEnv,
             logger,
+            onStatus: (engine, status, binPath) => { enginesRef?.setSystemStatus(engine, status, binPath) },
             onUpdated: () => triggerAuthProbe?.(),
           })
   const engines =
@@ -311,6 +313,7 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
           ...(systemEngines !== null ? { getProxyEnv: () => systemEngines.proxyEnv() } : {}),
           logger,
         }))
+  enginesRef = engines
   const agentConfig =
     root === null || engines === null
       ? null

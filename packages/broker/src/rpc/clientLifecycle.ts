@@ -159,6 +159,7 @@ export function startBrokerBackgroundServices(
   void services.engines?.scan().catch(error => {
     logger.warn(`engine scan failed: ${(error as Error).message}`)
   })
+  services.systemEngines?.start()
   services.authProbe?.start()
   services.taskMonitor?.start()
   // 旧 CronScheduler 已退场，全部定时/事件自动化由 UnifiedFlowEngine 统一调度，严禁再启动 services.cron.start() 防止双跑。

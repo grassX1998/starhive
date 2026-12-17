@@ -13,7 +13,7 @@ import {
 } from '@starhive/protocol'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import type { EngineManager } from '../engines/installer.js'
+import { createEngineManager, type EngineManager } from '../engines/installer.js'
 import type { SystemEngineProbe, SystemProbeResult } from '../engines/system.js'
 import { silentLogger } from '../log.js'
 import { createAgentConfigManager, sha256Of, type AgentConfigManager } from './manager.js'
@@ -1066,6 +1066,55 @@ describe('agent config model test', () => {
     if (!('unavailable' in fallback)) {
       expect(fallback.configRev).toBe(2)
       expect(fallback.model).toBe('group/rev2')
+    }
+  })
+
+  it('resolveRuntime 遇 not-installed 时按需触发 system.probe 并使 dsh 在 provider 模式下立即可用', async () => {
+    const root = await tempDir()
+    const engines = createEngineManager({ root, platform: 'linux-x64', logger: silentLogger })
+    let probeCalls = 0
+    const system: Pick<SystemEngineProbe, 'probe' | 'proxyEnv'> = {
+      async probe(engine) {
+        probeCalls += 1
+        if (engine === 'dsh') {
+          const result: SystemProbeResult = {
+            status: { status: 'ready', activeVersion: '0.3.0-rc.3' },
+            binPath: '/home/user/.local/bin/dsh',
+          }
+          engines.setSystemStatus('dsh', result.status, result.binPath)
+          return result
+        }
+        return { status: { status: 'missing' } }
+      },
+      async proxyEnv() {
+        return {}
+      },
+    }
+    const { manager } = makeManager({ root, engines, system })
+    const config = makeConfig(1, {
+      engines: {
+        claude: { enabled: true },
+        codex: { enabled: true },
+        opencode: { enabled: true },
+        dsh: { enabled: true },
+      },
+      engineAuth: {
+        dsh: { mode: 'provider', defaultModel: 'deepseek-chat' },
+      },
+    })
+    await manager.apply({ deliveryId: 'd-dsh', config, secrets: { 'magpie-key': 'KEY-DSH' } })
+
+    expect(engines.installed('dsh')).toBeNull()
+    const runtime = await manager.resolve('dsh')
+    expect(probeCalls).toBe(1)
+    expect('unavailable' in runtime).toBe(false)
+    if (!('unavailable' in runtime)) {
+      expect(runtime.engine).toBe('dsh')
+      expect(runtime.version).toBe('0.3.0-rc.3')
+      expect(runtime.binPath).toBe('/home/user/.local/bin/dsh')
+      expect(runtime.authMode).toBe('provider')
+      expect(runtime.configDir).toBe(manager.configDirFor(1, 'dsh'))
+      expect(await readFile(join(runtime.configDir, 'starhive.patch.yml'), 'utf8')).toContain('magpie')
     }
   })
 })

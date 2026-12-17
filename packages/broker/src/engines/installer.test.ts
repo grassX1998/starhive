@@ -315,4 +315,95 @@ describe('createEngineManager（四引擎统一 Broker 托管安装）', () => {
     expect(reloaded.statusOf('agy')).toEqual({ status: 'ready', activeVersion: '1.5.18' })
     expect(reloaded.installed('agy')?.binPath).toBe(installed!.binPath)
   })
+
+  it('托管优先于系统探活：不覆盖已托管或在途安装，scan 不误清系统态，托管安装后晋升并锁定', async () => {
+    const root = await tempDir()
+    const claudePkg = await makeTarball({
+      'package/claude': { content: '#!/bin/sh\necho claude 2.1.332\n', mode: 0o755 },
+    })
+
+    let releaseDownload!: () => void
+    const downloadGate = new Promise<void>(resolve => {
+      releaseDownload = resolve
+    })
+    let downloadEntered!: () => void
+    const enteredDownload = new Promise<void>(resolve => {
+      downloadEntered = resolve
+    })
+    const server = createServer((req, res) => {
+      if (req.url !== '/claude-2.1.332.tgz') {
+        res.writeHead(404)
+        res.end()
+        return
+      }
+      downloadEntered()
+      void downloadGate.then(() => {
+        res.writeHead(200, {
+          'content-type': 'application/gzip',
+          'content-length': String(claudePkg.tgz.byteLength),
+        })
+        res.end(claudePkg.tgz)
+      })
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address()
+    if (addr === null || typeof addr === 'string') throw new Error('unexpected server address')
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+
+    const lock = {
+      claude: {
+        'linux-x64': {
+          version: '2.1.332',
+          tarballUrl: `${baseUrl}/claude-2.1.332.tgz`,
+          integrity: claudePkg.integrity,
+          bin: 'package/claude',
+          unpackedSize: claudePkg.unpackedSize,
+        },
+      },
+    }
+
+    const manager = createEngineManager({
+      root,
+      platform: 'linux-x64',
+      lock,
+      allowTestUrls: true,
+      logger: silentLogger,
+    })
+
+    // 1. 系统探活先写入 dsh 与兜底 claude，随后 scan() 不得误清系统态
+    manager.setSystemStatus('dsh', { status: 'ready', activeVersion: '0.3.0-rc.3' }, '/usr/local/bin/dsh')
+    manager.setSystemStatus('claude', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
+    await manager.scan()
+    expect(manager.statusOf('dsh')).toEqual({ status: 'ready', activeVersion: '0.3.0-rc.3' })
+    expect(manager.installed('dsh')).toEqual({ version: '0.3.0-rc.3', binPath: '/usr/local/bin/dsh' })
+    expect(manager.installed('claude')).toEqual({ version: '1.0.0', binPath: '/usr/bin/claude' })
+
+    // 2. 系统引擎卸载后可正确回退为 missing
+    manager.setSystemStatus('dsh', { status: 'missing' })
+    expect(manager.statusOf('dsh')).toEqual({ status: 'missing' })
+    expect(manager.installed('dsh')).toBeNull()
+
+    // 3. 托管安装进行中（installing）时忽略系统探活覆写
+    await manager.ensure('claude', '2.1.332')
+    await enteredDownload
+    manager.setSystemStatus('claude', { status: 'missing' })
+    expect(manager.statusOf('claude').status).toBe('installing')
+
+    // 4. 托管安装完成后自动晋升为 managed，后续系统探活（missing / 旧版）均被忽略且不触发 onChange
+    releaseDownload()
+    await manager.waitForIdle()
+    const managedBin = manager.installed('claude')
+    expect(managedBin?.version).toBe('2.1.332')
+
+    let changeCount = 0
+    manager.onChange(() => {
+      changeCount += 1
+    })
+    manager.setSystemStatus('claude', { status: 'missing' })
+    manager.setSystemStatus('claude', { status: 'ready', activeVersion: '1.0.0' }, '/usr/bin/claude')
+    expect(changeCount).toBe(0)
+    expect(manager.statusOf('claude')).toEqual({ status: 'ready', activeVersion: '2.1.332' })
+    expect(manager.installed('claude')).toEqual(managedBin)
+  })
 })

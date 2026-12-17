@@ -514,4 +514,60 @@ describe('系统引擎探测（A1）', () => {
       binPath: agyExe,
     })
   })
+
+  it('支持 dsh 系统引擎探活（Linux 登录 shell 与 Windows where.exe 优先 .cmd，解析 0.3.0-rc.3）', async () => {
+    // Linux 登录 shell 命中 ~/.local/bin/dsh
+    const linuxChanges: Array<[string, EngineStatus, string | undefined]> = []
+    const linuxProbe = createSystemEngineProbe({
+      platform: 'linux',
+      env: { SHELL: '/bin/bash', HOME: '/home/user' },
+      exec: async (file, args) => {
+        if (args[0] === '-lc' && (args[1] ?? '').includes('command -v dsh')) {
+          return { code: 0, stdout: `${BEGIN}/home/user/.local/bin/dsh${END}` }
+        }
+        if (file === '/home/user/.local/bin/dsh' && args[0] === '--version') {
+          return { code: 0, stdout: 'dsh 0.3.0-rc.3\n' }
+        }
+        return { code: 1, stdout: '' }
+      },
+      onStatus: (engine, status, binPath) => linuxChanges.push([engine, status, binPath]),
+    })
+    expect(await linuxProbe.probe('dsh')).toEqual({
+      status: { status: 'ready', activeVersion: '0.3.0-rc.3' },
+      binPath: '/home/user/.local/bin/dsh',
+    })
+    expect(linuxChanges).toEqual([
+      ['dsh', { status: 'ready', activeVersion: '0.3.0-rc.3' }, '/home/user/.local/bin/dsh'],
+    ])
+
+    // Windows where.exe 同时返回无后缀 POSIX shim 与 dsh.cmd：优先选中 dsh.cmd
+    const winCalls: Call[] = []
+    const winProbe = createSystemEngineProbe({
+      platform: 'win32',
+      env: { Path: 'C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs' },
+      exec: async (file, args) => {
+        winCalls.push({ file, args })
+        if (file === 'where.exe' && args[0] === 'dsh') {
+          return {
+            code: 0,
+            stdout:
+              'C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs\\dsh\r\n' +
+              'C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs\\dsh.cmd\r\n',
+          }
+        }
+        if (file === 'C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs\\dsh.cmd' && args[0] === '--version') {
+          return { code: 0, stdout: '0.3.0-rc.3\r\n' }
+        }
+        return { code: 1, stdout: '' }
+      },
+    })
+    expect(await winProbe.probe('dsh')).toEqual({
+      status: { status: 'ready', activeVersion: '0.3.0-rc.3' },
+      binPath: 'C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs\\dsh.cmd',
+    })
+    expect(winCalls).toEqual([
+      { file: 'where.exe', args: ['dsh'] },
+      { file: 'C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs\\dsh.cmd', args: ['--version'] },
+    ])
+  })
 })
