@@ -382,24 +382,40 @@ describe('runHostAgentLoop steer drain', () => {
     expect(drain).not.toHaveBeenCalled()
   })
 
-  it('maxSteps 用尽时不调用 drain，并执行无工具收尾步', async () => {
+  it('maxSteps 用尽时不调用 drain；正常纯文本收尾保持 normal，超额调工具才强制无工具收尾', async () => {
     const drain = vi.fn(() => drained(['不应被消费']))
-    let step = 0
-    const toolResult = await runHostAgentLoop(
+    let normalStep = 0
+    const normalToolResult = await runHostAgentLoop(
+      baseOptions({
+        maxSteps: 1,
+        drainSteerMessages: drain,
+        streamImpl: async () => {
+          normalStep += 1
+          if (normalStep === 1) return toolCall()
+          return endText('正常收尾')
+        },
+      }),
+    )
+    expect(normalToolResult.steps).toBe(2)
+    expect(normalToolResult.stopKind).toBe('normal')
+    expect(normalToolResult.text).toBe('正常收尾')
+
+    let cappedStep = 0
+    const cappedToolResult = await runHostAgentLoop(
       baseOptions({
         maxSteps: 1,
         drainSteerMessages: drain,
         streamImpl: async (_route, req) => {
-          step += 1
-          if (step === 1) return toolCall()
+          cappedStep += 1
+          if (cappedStep <= 2) return toolCall()
           expect(req.tools).toEqual([])
           return endText('阶段性总结')
         },
       }),
     )
-    expect(toolResult.steps).toBe(2)
-    expect(toolResult.stopKind).toBe('max_steps')
-    expect(toolResult.text).toBe('阶段性总结')
+    expect(cappedToolResult.steps).toBe(3)
+    expect(cappedToolResult.stopKind).toBe('max_steps')
+    expect(cappedToolResult.text).toBe('阶段性总结')
 
     const textResult = await runHostAgentLoop(
       baseOptions({ maxSteps: 1, drainSteerMessages: drain, streamImpl: async () => endText('done') }),

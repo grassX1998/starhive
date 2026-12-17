@@ -5,7 +5,10 @@ import type { Logger } from '../log.js'
 import { runHostAgentLoop } from './loop.js'
 import {
   accumulateStepUsage,
+  appendSoftLimitReminder,
   canonicalizeJson,
+  HOST_AGENT_MAX_STEPS_ENV,
+  resolveHostAgentMaxSteps,
   resolveTurnFallbackText,
 } from './loopGuards.js'
 import type { HostToolDefinition, LlmStreamRequest, LlmStreamResponse } from './types.js'
@@ -79,6 +82,38 @@ describe('loopGuards 纯函数契约', () => {
     expect(text).not.toBe('（已完成）')
   })
 
+  it.each([
+    ['user', {}, 20],
+    ['event', {}, 12],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '' }, 20],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '   ' }, 12],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: 'abc' }, 20],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '15.5' }, 12],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '20px' }, 20],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '25' }, 25],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '16' }, 16],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '4' }, 4],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '40' }, 40],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '3' }, 4],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '0' }, 4],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '-5' }, 4],
+    ['user', { [HOST_AGENT_MAX_STEPS_ENV]: '41' }, 40],
+    ['event', { [HOST_AGENT_MAX_STEPS_ENV]: '999' }, 40],
+  ] as const)(
+    'resolveHostAgentMaxSteps(%s, %j) => %d',
+    (origin, env, expected) => {
+      expect(resolveHostAgentMaxSteps(origin, env)).toBe(expected)
+    },
+  )
+
+  it('appendSoftLimitReminder 在 steps === maxSteps - 2 时提示剩余 2 轮工具额度与后续总结规则', () => {
+    const blocks = [{ callId: 'c1', name: 'check', content: 'ok' }]
+    appendSoftLimitReminder(blocks, 18, 20)
+    expect(blocks[0]?.content).toContain('18/20 轮工具调用')
+    expect(blocks[0]?.content).toContain('剩余 2 轮工具调用额度')
+    expect(blocks[0]?.content).toContain('直接进入最终总结')
+  })
+
   it('accumulateStepUsage 按协议区分末步上下文水位并累计步数', () => {
     const anthropicTotal = { inputTokens: 0, outputTokens: 0 }
     accumulateStepUsage(
@@ -117,7 +152,7 @@ describe('loopGuards 纯函数契约', () => {
 })
 
 describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
-  it('撞 maxSteps 上限时注入软提醒并强制执行无工具收尾步，消费末步 tool_result', async () => {
+  it('恰好第 maxSteps 步调工具后纯文本收尾时保持 normal（无假阳性上限提示）', async () => {
     const { logger, warn } = makeLogger()
     const requests: LlmStreamRequest[] = []
     let callNum = 0
@@ -146,7 +181,7 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
       },
     })
 
-    expect(res.stopKind).toBe('max_steps')
+    expect(res.stopKind).toBe('normal')
     expect(res.steps).toBe(4)
     expect(res.text).toBe('已汇总 3 项检查结果。')
     expect(res.usage.steps).toBe(4)
@@ -156,18 +191,133 @@ describe('runHostAgentLoop P0/P1/P2 行为契约', () => {
     const step2Msgs = requests[1]!.messages
     const firstToolResult = step2Msgs.find(m => m.role === 'user_tool_results')
     expect(firstToolResult?.role === 'user_tool_results' && firstToolResult.results[0]?.content).toContain(
-      '系统提醒',
+      '剩余 2 轮工具调用额度',
     )
 
-    // 第 4 步（强制收尾步）必须禁用工具，且能看到第 3 步的 tool_result
-    const finalReq = requests[3]!
-    expect(finalReq.tools).toEqual([])
+    // 第 4 步（正常消费末步 tool_result）仍携带工具定义、不注入强制总结提示，且能看到第 3 步的 tool_result
+    const graceReq = requests[3]!
+    expect(graceReq.tools.map(t => t.name)).toEqual(['check'])
     expect(
-      finalReq.messages.some(
+      graceReq.messages.some(m => m.role === 'user' && m.content.includes('【系统收尾指令】')),
+    ).toBe(false)
+    expect(
+      graceReq.messages.some(
         m => m.role === 'user_tool_results' && m.results.some(r => r.content.includes('ok-3')),
       ),
     ).toBe(true)
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('第 maxSteps+1 步仍试图调工具时拦截超额工具、丢弃未执行消息保持成对并强制无工具收尾为 max_steps', async () => {
+    const { logger, warn } = makeLogger()
+    const exec = vi.fn(async (input: Record<string, unknown>) => ({ text: `ok-${String(input.id)}` }))
+    const requests: LlmStreamRequest[] = []
+    let callNum = 0
+
+    const res = await runHostAgentLoop({
+      hostId: 'device:self',
+      scope: { kind: 'device' },
+      origin: 'user',
+      route: TEST_ROUTE,
+      systemPrefix: 'SYS',
+      initialMessages: [{ role: 'user', content: '持续检查' }],
+      tools: [makeReadTool('check', exec)],
+      signal: new AbortController().signal,
+      maxSteps: 3,
+      logger,
+      streamImpl: async (_route, req) => {
+        requests.push({ ...req, messages: [...req.messages] })
+        callNum += 1
+        if (callNum <= 4) {
+          return {
+            ...toolUseResponse(`c${callNum}`, 'check', { id: callNum }),
+            ...(callNum === 4 ? { text: '我再查一下第 4 项' } : {}),
+          }
+        }
+        return {
+          text: '已达上限，以上为前 3 项阶段性总结。',
+          toolCalls: [],
+          stopReason: 'end_turn',
+          usage: { inputTokens: 600, outputTokens: 80 },
+        }
+      },
+    })
+
+    // 仅执行前 3 步工具，第 4 步超额工具绝不执行
+    expect(exec).toHaveBeenCalledTimes(3)
+    expect(res.toolCalls).toHaveLength(3)
+    expect(res.stopKind).toBe('max_steps')
+    expect(res.steps).toBe(5)
+    expect(res.usage.steps).toBe(5)
+    expect(res.text).toBe('已达上限，以上为前 3 项阶段性总结。')
+
+    // 第 4 步正常带工具探测，第 5 步强制禁用工具并注入收尾指令
+    expect(requests[3]!.tools.map(t => t.name)).toEqual(['check'])
+    const finalReq = requests[4]!
+    expect(finalReq.tools).toEqual([])
+    expect(
+      finalReq.messages.some(m => m.role === 'user' && m.content.includes('最大工具调用步数上限')),
+    ).toBe(true)
+
+    // 校验消息历史中 tool_use 与 tool_result 100% 严格成对，不包含被丢弃的第 4 步 c4
+    for (let i = 0; i < res.newMessages.length; i += 1) {
+      const msg = res.newMessages[i]!
+      if (msg.role === 'assistant' && msg.toolCalls.length > 0) {
+        const next = res.newMessages[i + 1]
+        expect(next?.role).toBe('user_tool_results')
+        if (next?.role === 'user_tool_results') {
+          expect(next.results.map(r => r.callId)).toEqual(msg.toolCalls.map(c => c.callId))
+        }
+      }
+    }
+    expect(
+      res.newMessages.some(
+        m => m.role === 'assistant' && m.toolCalls.some(c => c.callId === 'c4'),
+      ),
+    ).toBe(false)
     expect(warn).toHaveBeenCalled()
+  })
+
+  it('未传 maxSteps 时按 origin 分级默认（user=20、event=12）执行上限', async () => {
+    const runWithOrigin = async (origin: 'user' | 'event') => {
+      let step = 0
+      return await runHostAgentLoop({
+        hostId: 'device:self',
+        scope: { kind: 'device' },
+        origin,
+        route: TEST_ROUTE,
+        systemPrefix: 'SYS',
+        initialMessages: [{ role: 'user', content: 'run' }],
+        tools: [makeReadTool('check', async input => ({ text: `ok-${String(input.id)}` }))],
+        signal: new AbortController().signal,
+        streamImpl: async (_route, req) => {
+          step += 1
+          if (req.tools.length > 0) return toolUseResponse(`c${step}`, 'check', { id: step })
+          return {
+            text: `done-${origin}`,
+            toolCalls: [],
+            stopReason: 'end_turn',
+            usage: { inputTokens: 100, outputTokens: 20 },
+          }
+        },
+      })
+    }
+
+    const prevEnv = process.env[HOST_AGENT_MAX_STEPS_ENV]
+    delete process.env[HOST_AGENT_MAX_STEPS_ENV]
+    try {
+      const userRes = await runWithOrigin('user')
+      const eventRes = await runWithOrigin('event')
+      expect(userRes.stopKind).toBe('max_steps')
+      expect(userRes.toolCalls).toHaveLength(20)
+      expect(userRes.steps).toBe(22)
+      expect(eventRes.stopKind).toBe('max_steps')
+      expect(eventRes.toolCalls).toHaveLength(12)
+      expect(eventRes.steps).toBe(14)
+    } finally {
+      if (prevEnv === undefined) delete process.env[HOST_AGENT_MAX_STEPS_ENV]
+      else process.env[HOST_AGENT_MAX_STEPS_ENV] = prevEnv
+    }
   })
 
   it('同参重复调用连续第 2 次拦截提醒，连续拦截 >= 2 次提前熔断并进入无工具收尾步', async () => {

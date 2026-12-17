@@ -18,7 +18,7 @@ import { collectEventBatchTaintSources, resolveEventBatchAutoChainDepth } from '
 import type { HostControlEvent } from './eventBus.js'
 import type { HostLlmFetch } from './llmClient.js'
 import { runHostAgentLoop } from './loop.js'
-import { resolveTurnFallbackText } from './loopGuards.js'
+import { resolveHostAgentMaxSteps, resolveTurnFallbackText } from './loopGuards.js'
 import { finalizeTurnCompression, recordHostCacheUsageAndAlert } from './turnCompression.js'
 import { buildRecoveryTailPayload, emitShutdownInterruptState, mergeRecoveryPartialText, mergeRecoveryToolCalls } from './recovery.js'
 import { attachLiveBoardToPayload, buildLayer0SystemPrefix, renderLayer2LiveStateBoard, type HostAgentBotContext } from './stateProjection.js'
@@ -386,9 +386,7 @@ export async function executeHostTurn(
     const activeTaintSources = origin === 'event' ? collectEventBatchTaintSources(triggerEvents) : []
     const activeAutoChainDepth = origin === 'event' ? resolveEventBatchAutoChainDepth(triggerEvents) : 0
     const loopRes = await runHostAgentLoop({
-      hostId,
-      scope,
-      origin,
+      hostId, scope, origin, maxSteps: resolveHostAgentMaxSteps(origin),
       route: routeRes.route,
       systemPrefix,
       initialMessages: pruned.messages,

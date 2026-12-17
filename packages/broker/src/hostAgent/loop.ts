@@ -24,6 +24,7 @@ import {
   logLoopStopDiagnostics,
   normalizeCallId,
   normalizeToolName,
+  resolveHostAgentMaxSteps,
   toolCallFingerprint,
   truncateToolOutput,
   type LoopBreakReason,
@@ -48,7 +49,6 @@ import type {
   LlmToolResultBlock,
 } from './types.js'
 
-const DEFAULT_MAX_STEPS = 12
 const MAX_TOOL_INPUT_HOOK_CHARS = 16_000
 
 export interface HostLoopRetryInfo extends RetryAttemptInfo {
@@ -122,7 +122,7 @@ function isToolAllowed(
 export async function runHostAgentLoop(
   options: RunHostAgentLoopOptions,
 ): Promise<HostAgentLoopResult> {
-  const maxSteps = options.maxSteps ?? DEFAULT_MAX_STEPS
+  const maxSteps = options.maxSteps ?? resolveHostAgentMaxSteps(options.origin)
   const disallowMutation = options.disallowMutationTools === true
   const toolMap = new Map<string, HostToolDefinition>()
   for (const tool of options.tools) {
@@ -352,6 +352,36 @@ export async function runHostAgentLoop(
     emitSnapshot()
   }
 
+  const handleMaxTokensContinuation = async (response: LlmStreamResponse): Promise<boolean> => {
+    options.logger?.warn('HostAgent 单步输出触发 max_tokens，尝试无工具续写', {
+      hostId: options.hostId,
+      providerId: options.route.providerId,
+      model: options.route.model,
+      step: steps,
+      textLen: response.text.length,
+      outputTokens: response.usage.outputTokens,
+    })
+    if (!maxTokensContinued) {
+      maxTokensContinued = true
+      const contUserMsg: LlmMessage = { role: 'user', content: buildMaxTokensContinuationPrompt() }
+      workingMessages.push(contUserMsg)
+      newMessages.push(contUserMsg)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+      const contInvoked = await invokeLlmStep([], false)
+      if (contInvoked.aborted) return true
+      recordStepOutput(contInvoked.response, contInvoked.stepReasoning)
+      const contAssistant: LlmMessage = { role: 'assistant', text: contInvoked.response.text, toolCalls: [] }
+      workingMessages.push(contAssistant)
+      newMessages.push(contAssistant)
+      if (contInvoked.response.stopReason === 'max_tokens' || contInvoked.response.text.trim().length === 0) {
+        stopKind = 'max_tokens'
+      }
+    } else {
+      stopKind = 'max_tokens'
+    }
+    return false
+  }
+
   while (steps < maxSteps) {
     if (options.signal.aborted) {
       return buildResult(true, stopKind)
@@ -391,32 +421,7 @@ export async function runHostAgentLoop(
       lastStepHadTools = false
       if (options.signal.aborted) return buildResult(true, stopKind)
       if (response.stopReason === 'max_tokens') {
-        options.logger?.warn('HostAgent 单步输出触发 max_tokens，尝试无工具续写', {
-          hostId: options.hostId,
-          providerId: options.route.providerId,
-          model: options.route.model,
-          step: steps,
-          textLen: response.text.length,
-          outputTokens: response.usage.outputTokens,
-        })
-        if (!maxTokensContinued) {
-          maxTokensContinued = true
-          const contUserMsg: LlmMessage = { role: 'user', content: buildMaxTokensContinuationPrompt() }
-          workingMessages.push(contUserMsg)
-          newMessages.push(contUserMsg)
-          protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
-          const contInvoked = await invokeLlmStep([], false)
-          if (contInvoked.aborted) return buildResult(true, 'max_tokens')
-          recordStepOutput(contInvoked.response, contInvoked.stepReasoning)
-          const contAssistant: LlmMessage = { role: 'assistant', text: contInvoked.response.text, toolCalls: [] }
-          workingMessages.push(contAssistant)
-          newMessages.push(contAssistant)
-          if (contInvoked.response.stopReason === 'max_tokens' || contInvoked.response.text.trim().length === 0) {
-            stopKind = 'max_tokens'
-          }
-        } else {
-          stopKind = 'max_tokens'
-        }
+        if (await handleMaxTokensContinuation(response)) return buildResult(true, 'max_tokens')
         break
       }
       if (steps < maxSteps && (await appendSteerMessages())) continue
@@ -547,27 +552,58 @@ export async function runHostAgentLoop(
     )
   }
 
-  // 撞步数上限或熔断跳出且末步执行了工具：强制追加 1 步 tools: [] 收尾请求，消费末步 tool_result 并输出总结。
+  // 退出主循环且末步执行了工具：
+  // 1) 若非熔断（正常用满 maxSteps 工具执行步数），先允许 1 步正常消费末步 tool_result（仍带 toolSchemas、不注入强制总结提示）：
+  //    - 模型直接返回纯文本 -> stopKind 保持 'normal'（根治 Off-by-one 假阳性）；
+  //    - 模型仍试图调用工具 -> 不执行该批超额工具并丢弃未执行的 assistant(tool_use) 保持成对，再转入无工具强制收尾并标记 'max_steps'。
+  // 2) 若为 loop_broken 或超额拦截，注入 buildForcedSummaryPrompt 并以 tools: [] 强制收尾。
   if (!options.signal.aborted && lastStepHadTools) {
-    if (stopKind === 'normal') stopKind = 'max_steps'
-    const summaryReason = stopKind === 'loop_broken' ? 'loop_broken' : 'max_steps'
-    const summaryPromptMsg: LlmMessage = {
-      role: 'user',
-      content: buildForcedSummaryPrompt(summaryReason),
+    let needForcedSummary = stopKind === 'loop_broken'
+    if (!needForcedSummary) {
+      const graceInvoked = await invokeLlmStep(toolSchemas, true)
+      if (graceInvoked.aborted) return buildResult(true, stopKind)
+      const { response, stepReasoning } = graceInvoked
+      if (response.toolCalls.length === 0) {
+        recordStepOutput(response, stepReasoning)
+        const graceAssistant: LlmMessage = {
+          role: 'assistant',
+          text: response.text,
+          toolCalls: [],
+        }
+        workingMessages.push(graceAssistant)
+        newMessages.push(graceAssistant)
+        if (options.signal.aborted) return buildResult(true, stopKind)
+        if (response.stopReason === 'max_tokens') {
+          if (await handleMaxTokensContinuation(response)) return buildResult(true, 'max_tokens')
+        }
+      } else {
+        accumulateStepUsage(totalUsage, response.usage, options.route.protocol)
+        lastStopReason = response.stopReason
+        stopKind = 'max_steps'
+        needForcedSummary = true
+      }
     }
-    workingMessages.push(summaryPromptMsg)
-    newMessages.push(summaryPromptMsg)
-    protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
-    const finalInvoked = await invokeLlmStep([], false)
-    if (finalInvoked.aborted) return buildResult(true, stopKind)
-    recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning)
-    const finalAssistant: LlmMessage = {
-      role: 'assistant',
-      text: finalInvoked.response.text,
-      toolCalls: [],
+
+    if (needForcedSummary) {
+      const summaryReason = stopKind === 'loop_broken' ? 'loop_broken' : 'max_steps'
+      const summaryPromptMsg: LlmMessage = {
+        role: 'user',
+        content: buildForcedSummaryPrompt(summaryReason),
+      }
+      workingMessages.push(summaryPromptMsg)
+      newMessages.push(summaryPromptMsg)
+      protectedTailIdx = enforceLoopStepBudget(workingMessages, fixedTokens, hardBudgetTokens, protectedTailIdx)
+      const finalInvoked = await invokeLlmStep([], false)
+      if (finalInvoked.aborted) return buildResult(true, stopKind)
+      recordStepOutput(finalInvoked.response, finalInvoked.stepReasoning)
+      const finalAssistant: LlmMessage = {
+        role: 'assistant',
+        text: finalInvoked.response.text,
+        toolCalls: [],
+      }
+      workingMessages.push(finalAssistant)
+      newMessages.push(finalAssistant)
     }
-    workingMessages.push(finalAssistant)
-    newMessages.push(finalAssistant)
   }
 
   const tailText = finalTextParts.slice(segmentTextStart).join('\n\n').trim()

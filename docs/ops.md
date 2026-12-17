@@ -85,6 +85,7 @@
   - 物理路径：`<brokerRoot>/bot-workspaces/<safeBotId>/`（与 `<brokerRoot>/state/` 平级隔离，`<safeBotId>` 由 `botId` 清洗并附 8 位 SHA-256 哈希，统一覆盖 `starhive`、`scenario` 与单机 `bot:host:<deviceId>`）。目录内含独立本地 Git 仓库、`ui/pages.json`、`ui/<pageId>/`（单页 `≤ 32` 文件 / 单文件 `≤ 2 MiB` / 总计 `≤ 8 MiB`）、`data/*.{json,md,csv,txt}`（单文件 `≤ 1 MiB`）与 `.bot-ui-meta.json`（记录 `lastKnownGoodCommit`）。
   - 权限与安全门禁：Bot 控制面统一挂载 3 个只读工具（`bot_ui_list` / `bot_ui_read` / `bot_ui_history`）与 6 个写工具（`bot_ui_write_page` / `bot_ui_manage_tabs` / `bot_ui_delete_page` / `bot_ui_write_data` / `bot_ui_rollback` / `create_bot_ui_task`）；全部写工具严格 `allowInEventTurn: false` 且在执行入口二次拦截非 `user` 轮次或含外部污点轮次，严禁修改或删除保留页 `'overview'`。
   - 排障与回滚：每次写操作自动生成 Git 快照 commit 并推送 `ui_pages_changed` / `ui_data_changed`；页面白屏或脚本报错时，可在前端「版本历史」一键回滚、让 Bot 调用 `bot_ui_rollback({ toLastKnownGood: true })`，或在本机直接进入 `<brokerRoot>/bot-workspaces/<safeBotId>/` 使用 `git log` / `git checkout` 排障。
+- **Host Agent / Bot 工具步数上限（`STARHIVE_HOST_AGENT_MAX_STEPS`）**：单轮工具执行步数上限按来源分级默认：`user` 轮默认 `20`、`event` 后台唤醒轮默认 `12`（用满上限后允许 1 步正常消费末步 `tool_result`，仅模型仍试图调工具时才拦截超额工具并强制无工具收尾为 `max_steps`）。可通过 Broker 环境变量 `STARHIVE_HOST_AGENT_MAX_STEPS` 覆盖（解析为整数后 clamp 至 `[4, 40]`，未设置或无效值回退分级默认值）。
 
 ## Agent 引擎支持清单与接入说明
 
