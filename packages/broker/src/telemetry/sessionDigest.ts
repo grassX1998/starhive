@@ -8,7 +8,7 @@ import { sanitizeMemoryText } from '../memory/sanitize.js'
 import { atomicWriteFileSync } from '../shared/atomicFs.js'
 
 export const MAX_DIGEST_BYTES = 1536
-export const DIGEST_COLLECTOR_VERSION = 3
+export const DIGEST_COLLECTOR_VERSION = 4
 const MAX_DIGEST_LINES = 500
 const MAX_READ_BYTES = 2 * 1024 * 1024
 

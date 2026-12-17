@@ -768,4 +768,49 @@ describe('轻量遥测与聚类闭环 v2（含 4 类历史噪音硬过滤 + Drea
     expect(errFinding.context).not.toContain('tjof6eo1qp83')
     expect(errFinding.context).toContain('legacy-no-kind')
   })
+
+  it('chat:nte8w81czx8n 端到端回归与旧版 Digest(v2/v3) 彻底失效', () => {
+    const root = makeTempRoot()
+    writeJson(join(root, 'state', 'chats', 'nte8w81czx8n', 'meta.json'), {
+      chatId: 'nte8w81czx8n',
+      engineExt: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T08:00:00.000Z',
+    })
+    writeJsonl(join(root, 'state', 'chats', 'nte8w81czx8n', 'events.jsonl'), [
+      {
+        seq: 14,
+        event: {
+          type: 'tool_call',
+          id: 'cmd-env',
+          kind: 'shell',
+          status: 'succeeded',
+          detail: { command: 'env | grep -iE "STARHIVE|BROKER|DEVICE"' },
+          output: 'STARHIVE_SUDO_BRIDGE_TOKEN=[REDACTED]\nSTARHIVE_TASK_TOKEN=[REDACTED]\nSTARHIVE_TASK_MODE=1',
+        },
+      },
+    ])
+    const digest = captureChatSessionDigest(root, 'nte8w81czx8n')
+    expect(digest?.collectorVersion).toBe(DIGEST_COLLECTOR_VERSION)
+    expect(digest?.metrics.redactedCount).toBe(0)
+    expect(evaluateSignalGate(digest!).passed).toBe(false)
+
+    // 旧版 v2/v3（文本扫描器产出）历史 Digest 即使含 redacted: snippet 也彻底失效
+    const baseLegacy = {
+      sourceKind: 'chat' as const,
+      refId: 'v3-legacy',
+      evidenceRef: 'chat:v3-legacy',
+      engine: 'agy',
+      projectPath: '/workspace/starhive',
+      updatedAt: '2026-12-17T08:00:00.000Z',
+      closed: true,
+      terminalOutcome: 'completed' as const,
+      selfHealed: true,
+      metrics: { ...emptyTelemetryMetrics(), redactedCount: 2 },
+      snippets: ['redacted:path=/[REDACTED]/worktrees/task-1'],
+    }
+    expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: 2 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: 3 }).passed).toBe(false)
+    expect(evaluateSignalGate({ ...baseLegacy, collectorVersion: DIGEST_COLLECTOR_VERSION }).passed).toBe(true)
+  })
 })

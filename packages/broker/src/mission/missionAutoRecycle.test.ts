@@ -6,15 +6,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { MissionLedger } from '@starhive/protocol'
 
-import { ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
+import { appendChatEvents, ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import { writeMissionLedger } from '../chat/storage/missionStore.js'
-import { DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { HostAgentManager } from '../hostAgent/manager.js'
+import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE } from '../hostAgent/storeHelpers.js'
+import { buildRecentAutoArchivedTasks } from '../hostAgent/taskAutoRecycle.js'
 import { HostTaskBridge } from '../hostAgent/taskBridge.js'
+import { silentLogger } from '../log.js'
 import {
   DEFAULT_MISSION_AUTO_RECYCLE_GRACE_MS,
   MissionAutoRecycler,
   isAutoRecyclableMissionLedger,
 } from './missionAutoRecycle.js'
+import { createBrokerMissionRunner } from './wireBroker.js'
 
 const createdRoots: string[] = []
 
@@ -70,8 +74,15 @@ async function seedChatMeta(root: string, meta: ChatMeta): Promise<void> {
 
 function makeLedger(
   phase: MissionLedger['phase'],
-  stages: Array<{ id: string; status: 'merged' | 'skipped' | 'completed' | 'running'; chatId?: string }>,
+  stages: Array<{
+    id: string
+    status: 'merged' | 'skipped' | 'completed' | 'running'
+    chatId?: string
+    prNumber?: number
+    prUrl?: string
+  }>,
   updatedAt = '2026-12-14T12:00:00.000Z',
+  extra?: Partial<MissionLedger>,
 ): MissionLedger {
   return {
     schemaVersion: 1,
@@ -87,6 +98,14 @@ function makeLedger(
       status: s.status,
       advanceOn: 'pr_merged',
       ...(s.chatId !== undefined ? { chatId: s.chatId } : {}),
+      ...(s.prNumber !== undefined || s.prUrl !== undefined
+        ? {
+            artifacts: {
+              ...(s.prNumber !== undefined ? { prNumber: s.prNumber } : {}),
+              ...(s.prUrl !== undefined ? { prUrl: s.prUrl } : {}),
+            },
+          }
+        : {}),
       failureCount: 0,
       updatedAt,
     })),
@@ -98,6 +117,7 @@ function makeLedger(
       autoAdvanceEnabled: true,
     },
     updatedAt,
+    ...extra,
   }
 }
 
@@ -117,8 +137,8 @@ afterEach(async () => {
 })
 
 describe('MissionAutoRecycler & event archive gate', () => {
-  it('defaults grace period to 24h and auto-recycles all-merged completed mission after grace period', async () => {
-    expect(DEFAULT_MISSION_AUTO_RECYCLE_GRACE_MS).toBe(24 * 60 * 60 * 1000)
+  it('defaults grace period to 60s and auto-recycles all-merged completed mission after grace period', async () => {
+    expect(DEFAULT_MISSION_AUTO_RECYCLE_GRACE_MS).toBe(60 * 1000)
 
     const root = await makeRoot()
     const proj = '/repo/demo'
@@ -350,5 +370,290 @@ describe('MissionAutoRecycler & event archive gate', () => {
       origin: 'event',
       clientProto: 3,
     })
+  })
+
+  it('cancels auto-recycle and retains manually when user sends a new message to mission or its owner plan during grace period', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const nowIso = '2026-12-15T10:00:00.000Z'
+    const m1 = 'missionusr01'
+    const m2 = 'missionusr02'
+    const plan2 = 'planusr00002'
+
+    const l1 = makeLedger('completed', [{ id: 's1', status: 'merged' }], nowIso)
+    const l2 = makeLedger('completed', [{ id: 's1', status: 'merged' }], nowIso, {
+      ownerPlanChatId: plan2,
+    })
+    await seedChatMeta(root, makeMissionMeta(m1, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, m1, l1)
+    await seedChatMeta(root, makeMissionMeta(m2, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, m2, l2)
+    await seedChatMeta(
+      root,
+      makeChildMeta(plan2, proj, {
+        taskIntent: 'plan',
+        recyclePolicy: 'manual',
+        managedMissionId: m2,
+      }),
+    )
+
+    const archiveFn = vi.fn(async () => ({ ok: true, projectPath: proj }))
+    const recycler = new MissionAutoRecycler(
+      { brokerRoot: root, archiveMissionTask: archiveFn, now: () => new Date(nowIso) },
+      120,
+    )
+
+    recycler.onMissionUpdated(m1, l1)
+    recycler.onMissionUpdated(m2, l2)
+    expect(recycler.hasPending(m1)).toBe(true)
+    expect(recycler.hasPending(m2)).toBe(true)
+
+    // 用户给 Mission 本体发新消息
+    recycler.onChatEvent({
+      chatId: m1,
+      seq: 1,
+      event: { type: 'message', message: { id: 'u1', role: 'user', text: '先别归档', at: nowIso } },
+    })
+    // 用户给绑定监护 Plan Task 发新消息
+    recycler.onChatEvent({
+      chatId: plan2,
+      seq: 1,
+      event: { type: 'message', message: { id: 'u2', role: 'user', text: '再补充一点', at: nowIso } },
+    })
+
+    expect(recycler.hasPending(m1)).toBe(false)
+    expect(recycler.hasPending(m2)).toBe(false)
+    expect(await recycler.tryRecycle(m1)).toEqual({ archived: false, reason: 'user_retained' })
+    expect(await recycler.tryRecycle(m2)).toEqual({ archived: false, reason: 'user_retained' })
+    expect(archiveFn).not.toHaveBeenCalled()
+    recycler.stop()
+  })
+
+  it('cascades 0-Token safe archive to bound owner Plan Task (bypassing manual & planFiles) and reports merged PRs', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const nowIso = '2026-12-15T10:00:00.000Z'
+    const missionId = 'missionpln01'
+    const planId = 'planowner001'
+    const ledger = makeLedger(
+      'completed',
+      [
+        { id: 's1', status: 'merged', prNumber: 301, prUrl: 'https://github.com/org/repo/pull/301' },
+        { id: 's2', status: 'completed' },
+      ],
+      nowIso,
+      { ownerPlanChatId: planId },
+    )
+
+    await seedChatMeta(root, makeMissionMeta(missionId, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, missionId, ledger)
+    await seedChatMeta(
+      root,
+      makeChildMeta(planId, proj, {
+        title: '设计方案 Plan',
+        taskIntent: 'plan',
+        recyclePolicy: 'manual',
+        managedMissionId: missionId,
+        planFiles: ['/tmp/plan/design.md'],
+      }),
+    )
+
+    const archived: string[] = []
+    const onAutoArchived = vi.fn()
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask: async chatId => {
+          archived.push(chatId)
+          return { ok: true, projectPath: proj }
+        },
+        onAutoArchived,
+        now: () => new Date(nowIso),
+      },
+      10,
+    )
+
+    const outcome = await recycler.tryRecycle(missionId)
+    expect(outcome).toEqual({ archived: true, ownerPlanArchived: true })
+    expect(archived).toEqual([missionId, planId])
+    expect(onAutoArchived).toHaveBeenCalledWith(
+      expect.objectContaining({
+        chatId: missionId,
+        ownerPlanChatId: planId,
+        ownerPlanArchived: true,
+        mergedPrs: [{ stageId: 's1', stageTitle: 'Stage s1', prNumber: 301, prUrl: 'https://github.com/org/repo/pull/301' }],
+      }),
+    )
+    recycler.stop()
+  })
+
+  it.each<
+    [
+      string,
+      Partial<ChatMeta>,
+      { activelyRunning?: boolean; pendingQuestion?: boolean; activeTrigger?: boolean },
+    ]
+  >([
+    ['binding mismatch', { managedMissionId: 'other-mission' }, {}],
+    ['actively running', {}, { activelyRunning: true }],
+    ['pending question', {}, { pendingQuestion: true }],
+    ['active subtask', {
+      subtasks: [{
+        linkId: 'lnk-1',
+        target: { nodeId: 'nodeb', chatId: 'subremote001', projectPath: '/repo/other' },
+        relation: 'subtask' as const,
+        goal: '独立活跃子任务',
+        idempotencyKey: 'idem-sub-1',
+        createdAt: '2026-12-15T09:00:00.000Z',
+        snapshot: { archived: false, updatedAt: '2026-12-15T09:00:00.000Z' },
+      }],
+    }, {}],
+    ['active trigger', {}, { activeTrigger: true }],
+  ])('keeps owner Plan Task unarchived when guard fails (%s)', async (_label, metaOverrides, flags) => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const nowIso = '2026-12-15T10:00:00.000Z'
+    const missionId = 'missiongrd01'
+    const planId = 'planguard001'
+    const ledger = makeLedger('completed', [{ id: 's1', status: 'merged' }], nowIso, {
+      ownerPlanChatId: planId,
+    })
+
+    await seedChatMeta(root, makeMissionMeta(missionId, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, missionId, ledger)
+    await seedChatMeta(
+      root,
+      makeChildMeta(planId, proj, {
+        taskIntent: 'plan',
+        recyclePolicy: 'manual',
+        managedMissionId: missionId,
+        ...metaOverrides,
+      }),
+    )
+    if (flags.pendingQuestion === true) {
+      await appendChatEvents(root, planId, [
+        {
+          seq: 1,
+          event: {
+            type: 'question_req',
+            requestId: 'question-01',
+            ownerRef: 'owner-1',
+            questions: [
+              {
+                key: 'k1',
+                question: '请确认方案细节',
+                options: [{ value: 'yes', label: '确认' }],
+                multiSelect: false,
+                allowOther: true,
+                required: true,
+              },
+            ],
+          },
+        },
+      ])
+    }
+
+    const archived: string[] = []
+    const recycler = new MissionAutoRecycler(
+      {
+        brokerRoot: root,
+        archiveMissionTask: async chatId => {
+          archived.push(chatId)
+          return { ok: true, projectPath: proj }
+        },
+        isTaskActivelyRunning: async cid => flags.activelyRunning === true && cid === planId,
+        hasActiveTriggers: cid => flags.activeTrigger === true && cid === planId,
+        now: () => new Date(nowIso),
+      },
+      10,
+    )
+
+    const outcome = await recycler.tryRecycle(missionId)
+    expect(outcome).toEqual({ archived: true, ownerPlanArchived: false })
+    expect(archived).toEqual([missionId])
+    recycler.stop()
+  })
+
+  it('writes archiveDigest and task.auto_archived system event via wireBroker onAutoArchived for 24h recall', async () => {
+    const root = await makeRoot()
+    const proj = '/repo/demo'
+    const nowIso = new Date().toISOString()
+    const missionId = 'missionwir01'
+    const planId = 'planwire0001'
+    const ledger = makeLedger(
+      'completed',
+      [{ id: 's1', status: 'merged', prNumber: 512, prUrl: 'https://github.com/org/repo/pull/512' }],
+      nowIso,
+      { ownerPlanChatId: planId },
+    )
+    await seedChatMeta(root, makeMissionMeta(missionId, proj, { updatedAt: nowIso }))
+    await writeMissionLedger(root, missionId, ledger)
+    await seedChatMeta(
+      root,
+      makeChildMeta(planId, proj, {
+        taskIntent: 'plan',
+        recyclePolicy: 'manual',
+        managedMissionId: missionId,
+      }),
+    )
+
+    const archivedChatIds: string[] = []
+    const fakeChat = {
+      dispatch: vi.fn(async (op: string, body: Record<string, unknown>) => {
+        if (op === 'task.archive') {
+          archivedChatIds.push(String(body.chatId))
+          return { archived: true }
+        }
+        return {}
+      }),
+      invalidateChatSummary: vi.fn(),
+    }
+    const publishedEvents: Array<{ event: { type: string; entry?: { kind?: string; source?: string; summary?: string } } }> = []
+    const host = new HostAgentManager({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      listManagedProjects: () => [proj],
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'unused' }),
+      publishEvent: body => {
+        publishedEvents.push(body as never)
+        return true
+      },
+      logger: silentLogger,
+    })
+
+    const runner = createBrokerMissionRunner({
+      brokerRoot: root,
+      getChat: () => fakeChat as never,
+      getGit: () => null,
+      getHostAgent: () => host,
+      getBotManager: () => null,
+      autoRecycleGraceMs: 15,
+      logger: silentLogger,
+    })
+
+    try {
+      await runner.start()
+      await waitUntil(() => archivedChatIds.includes(missionId) && archivedChatIds.includes(planId))
+      await waitUntil(() =>
+        publishedEvents.some(
+          e =>
+            e.event.type === 'entry_appended' &&
+            e.event.entry?.kind === 'system_event' &&
+            e.event.entry?.source === 'task.auto_archived',
+        ),
+      )
+      const digests = host.store.readArchiveDigests(DEVICE_HOST_ID)
+      expect(digests.some(d => d.refId === missionId && d.autoArchived === true && d.line.includes('PR#512') && d.line.includes(planId))).toBe(true)
+      const recent = buildRecentAutoArchivedTasks({
+        digests,
+        metas: [],
+        nowMs: Date.now(),
+      })
+      expect(recent.some(item => item.chatId === missionId && item.summary.includes('PR#512'))).toBe(true)
+    } finally {
+      runner.stop()
+      host.stop()
+    }
   })
 })

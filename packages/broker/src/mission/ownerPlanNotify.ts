@@ -2,6 +2,7 @@ import type { MissionLedger, MissionStage } from '@starhive/protocol'
 
 import { readChatMeta } from '../chat/log.js'
 import type { Logger } from '../log.js'
+import { isAutoRecyclableMissionLedger } from './missionAutoRecycle.js'
 import type { MissionRunnerNotification } from './types.js'
 
 const MAX_NOTICE_CHARS = 6_000
@@ -171,7 +172,14 @@ export async function routeMissionNotification(
     return { notifiedOwnerPlan: false, notifiedHostAgent: true, fallbackToHostAgent: false }
   }
 
-  const shouldWakePlan = ev.kind === 'mission_paused' || ev.kind === 'mission_completed'
+  // 全量完结且满足 0-Token 自动回收条件的 Mission（无 skipped 阶段）不再额外唤醒 Owner Plan Task 烧 Token；
+  // 含 skipped 阶段的 completed 或 mission_paused 仍定向唤醒 Owner Plan Task 介入或人工验收。
+  const autoRecyclableCompleted =
+    ev.kind === 'mission_completed' &&
+    ev.ledger !== undefined &&
+    isAutoRecyclableMissionLedger(ev.ledger)
+  const shouldWakePlan =
+    ev.kind === 'mission_paused' || (ev.kind === 'mission_completed' && !autoRecyclableCompleted)
   let notifiedOwnerPlan = false
   if (shouldWakePlan) {
     const planMeta = await readChatMeta(deps.brokerRoot, ownerPlanChatId).catch(() => null)

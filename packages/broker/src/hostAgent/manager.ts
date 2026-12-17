@@ -24,7 +24,7 @@ import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type Host
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
-  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, compressDeviceHostContext, configureDeviceHost, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, waitWithTimeout, type ManagerHelperDeps,
+  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, compressDeviceHostContext, configureDeviceHost, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, recordExternalAutoArchivedTask, waitWithTimeout, type ExternalAutoArchivedTaskInput, type ManagerHelperDeps,
 } from './managerHelpers.js'
 import { HostPendingSeqs } from './pendingSeqs.js'
 import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrchestrator.js'
@@ -469,7 +469,7 @@ export class HostAgentManager {
   onTaskCopyApplied(chatId: string): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); notifyTriggerCopyApplied(this.triggers, chatId) }
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }
-  getTaskBridge(): HostTaskBridge { return this.taskBridge }; scheduleTaskAutoRecycle(chatId: string, delayOverrideMs?: number): void { this.taskRecycler.schedule(chatId, delayOverrideMs) }; getTaskAutoRecycleAt(chatId: string): string | undefined { return this.taskRecycler.getAutoRecycleAt(chatId) }; onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): void { if (this.stopped) return; if (policy === 'manual') this.taskRecycler.cancel(chatId); else this.taskRecycler.schedule(chatId); this.taskBridge.invalidateStateBoardCache(); this.broadcastDeviceState() }
+  getTaskBridge(): HostTaskBridge { return this.taskBridge }; scheduleTaskAutoRecycle(chatId: string, delayOverrideMs?: number): void { this.taskRecycler.schedule(chatId, delayOverrideMs) }; getTaskAutoRecycleAt(chatId: string): string | undefined { return this.taskRecycler.getAutoRecycleAt(chatId) }; onTaskRecyclePolicyChanged(chatId: string, policy: TaskRecyclePolicy): void { if (this.stopped) return; if (policy === 'manual') this.taskRecycler.cancel(chatId); else this.taskRecycler.schedule(chatId); this.taskBridge.invalidateStateBoardCache(); this.broadcastDeviceState() }; recordAutoArchivedTask(input: ExternalAutoArchivedTaskInput): Promise<void> { return this.stopped ? Promise.resolve() : recordExternalAutoArchivedTask({ store: this.store, confirmations: this.confirmations, ensureMeta: () => this.ensureDeviceMeta(), buildStateBoard: sc => this.remote.buildEnrichedBoard(sc), buildSummary: (m, b) => this.buildSummary(m, b), emit: (id, sc, ev) => this.emit(id, sc, ev), invalidateStateBoardCache: () => this.taskBridge.invalidateStateBoardCache(), onAutoArchived: () => this.idleCompressor.notifySilentDreamActivity('auto_archive') }, input) }
 
   publishControlEvent(event: HostControlEvent): void {
     if (this.stopped) return

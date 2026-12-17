@@ -12,6 +12,8 @@ import {
 } from '@starhive/protocol'
 
 import {
+  listChatMetas,
+  loadChatState,
   patchChatMeta,
   readChatMeta,
   withChatMetaLock,
@@ -19,7 +21,9 @@ import {
   type PendingMissionStartAuth,
 } from '../chat/log.js'
 import { markFindingAdopted } from '../chat/managerParts/taskGovernance.js'
+import { computeCopyWorkspaceDiff } from '../chat/storage/copyWorkspace.js'
 import { readMissionLedger } from '../chat/storage/missionStore.js'
+import { countRunningTasks } from '../chat/storage/state-reducer.js'
 import { BrokerRequestError } from '../shared/errors.js'
 
 /** 一次性 Mission 启动授权令牌 TTL（10 分钟）。 */
@@ -285,4 +289,128 @@ export async function releasePlanTaskMissionLock(options: {
     return true
   }
   return false
+}
+
+/** 判定 Mission 账本是否已全量完结（`completed` 且全部阶段为 `merged`/`completed`，不含 `skipped`）。 */
+export function isFullyCompletedMissionLedger(
+  ledger: { phase?: string; stages?: ReadonlyArray<{ status?: string }> } | null,
+): boolean {
+  if (ledger === null || ledger.phase !== 'completed') return false
+  const stages = ledger.stages
+  if (stages === undefined || stages.length === 0) return false
+  return stages.every(stage => stage.status === 'merged' || stage.status === 'completed')
+}
+
+async function hasUnappliedCopyWorkspaceChanges(brokerRoot: string, meta: ChatMeta): Promise<boolean> {
+  if (meta.workspace?.mode !== 'copy' || meta.workspace.readonly === true || meta.workspace.cleanedAt !== undefined) {
+    return false
+  }
+  const diff = await computeCopyWorkspaceDiff(brokerRoot, meta.chatId, meta.workspace.rootPath, {
+    maxFiles: 1,
+  }).catch(() => null)
+  return diff === null || diff.files.length > 0 || diff.truncated === true
+}
+
+/**
+ * 门禁辅助：判定非 Worktree 任务是否为「已绑定全量完结 Mission 的监护 Plan Task」，
+ * 供 `evaluateEventArchiveNonWorktreeGate` 放行 0-Token 联动归档（绕过 `manual` 锁与交互型 `plan` 拦截）。
+ * 纯交互未孵化 Mission、或孵化 Mission 被取消/含 `skipped`/未全量完结的 Plan Task 一律返回 `false`。
+ */
+export async function isCompletedMissionOwnerPlan(
+  brokerRoot: string,
+  meta: ChatMeta,
+): Promise<boolean> {
+  if (meta.kind !== 'task' || meta.taskKind === 'orchestrator' || meta.taskIntent !== 'plan') {
+    return false
+  }
+  const missionId = meta.managedMissionId?.trim()
+  if (missionId === undefined || missionId.length === 0) return false
+  const ledger = await readMissionLedger(brokerRoot, missionId).catch(() => null)
+  if (ledger === null || ledger.ownerPlanChatId !== meta.chatId) return false
+  if (!isFullyCompletedMissionLedger(ledger)) return false
+  if (await hasUnappliedCopyWorkspaceChanges(brokerRoot, meta)) return false
+  return true
+}
+
+export type OwnerPlanAutoArchiveSkipReason =
+  | 'not_eligible'
+  | 'binding_mismatch'
+  | 'actively_running'
+  | 'not_idle'
+  | 'pending_decision'
+  | 'has_active_subtasks'
+  | 'has_active_triggers'
+  | 'unapplied_copy_changes'
+
+export interface OwnerPlanAutoArchiveEligibility {
+  eligible: boolean
+  reason?: OwnerPlanAutoArchiveSkipReason
+  meta?: ChatMeta
+}
+
+/**
+ * 全量完结 Mission 自动归档后，复核其绑定监护 Plan Task 的联动安全归档资格与全部守卫：
+ * - 仍绑定当前 `missionChatId`（`managedMissionId === missionChatId`）；
+ * - 非运行中、处于 `idle`、无运行中子 agent/后台任务、无未决提问/审批（`questions`/`pending` 为空）；
+ * - 无未归档独立 `subtasks`、无活跃 `TaskTrigger`、且无未回写 copy 改动；
+ * - 显式绕过 `recyclePolicy === 'manual'` 锁与 `planFiles` 拦截（其方案已通过 Mission 100% 合并落地）。
+ */
+export async function evaluateOwnerPlanAutoArchiveEligibility(input: {
+  brokerRoot: string
+  planChatId: string
+  missionChatId: string
+  isTaskActivelyRunning?: (chatId: string) => Promise<boolean>
+  hasActiveTriggers?: (chatId: string) => boolean | Promise<boolean>
+  allMetas?: readonly ChatMeta[]
+}): Promise<OwnerPlanAutoArchiveEligibility> {
+  const meta = await readChatMeta(input.brokerRoot, input.planChatId).catch(() => null)
+  if (
+    meta === null ||
+    meta.archived === true ||
+    meta.closedAt !== undefined ||
+    meta.kind !== 'task' ||
+    meta.taskKind === 'orchestrator' ||
+    meta.taskIntent !== 'plan'
+  ) {
+    return { eligible: false, reason: 'not_eligible' }
+  }
+  if (meta.managedMissionId !== input.missionChatId) {
+    return { eligible: false, reason: 'binding_mismatch' }
+  }
+  if (input.isTaskActivelyRunning !== undefined && (await input.isTaskActivelyRunning(input.planChatId))) {
+    return { eligible: false, reason: 'actively_running' }
+  }
+  const loaded = await loadChatState(input.brokerRoot, meta).catch(() => null)
+  if (loaded === null || loaded.state.turnState !== 'idle') {
+    return { eligible: false, reason: 'not_idle' }
+  }
+  const bg = countRunningTasks(loaded.state.runningTools, loaded.state.turnState)
+  if (bg.runningSubagents > 0 || bg.runningBgTasks > 0) {
+    return { eligible: false, reason: 'actively_running' }
+  }
+  if (loaded.state.questions.size > 0 || loaded.state.pending.size > 0) {
+    return { eligible: false, reason: 'pending_decision' }
+  }
+  if (meta.subtasks?.some(edge => edge.snapshot?.archived !== true) === true) {
+    return { eligible: false, reason: 'has_active_subtasks' }
+  }
+  const metas = input.allMetas ?? (await listChatMetas(input.brokerRoot).catch(() => []))
+  const hasIndependentSubtask = metas.some(
+    other =>
+      other.chatId !== input.planChatId &&
+      other.chatId !== input.missionChatId &&
+      other.archived !== true &&
+      other.closedAt === undefined &&
+      other.parentTask?.parent.chatId === input.planChatId,
+  )
+  if (hasIndependentSubtask) {
+    return { eligible: false, reason: 'has_active_subtasks' }
+  }
+  if (input.hasActiveTriggers !== undefined && (await input.hasActiveTriggers(input.planChatId))) {
+    return { eligible: false, reason: 'has_active_triggers' }
+  }
+  if (await hasUnappliedCopyWorkspaceChanges(input.brokerRoot, meta)) {
+    return { eligible: false, reason: 'unapplied_copy_changes' }
+  }
+  return { eligible: true, meta }
 }

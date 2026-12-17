@@ -27,6 +27,7 @@ import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
 import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask } from './botUiWorkspaceAuth.js'
+import { isCompletedMissionOwnerPlan } from '../mission/ownerPlanBinding.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 import type { DelegatedTurnContext } from './types.js'
 
@@ -625,6 +626,7 @@ export async function evaluateEventArchiveNonWorktreeGate(
     return ledger?.phase === 'completed' ? { allowed: true } : { allowed: false, reason: '未完成的 Mission 主控任务不允许后台事件自动回收，请由用户显式确认归档' }
   }
   if (force) return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件强制回收，请由用户显式确认归档' }
+  if (await isCompletedMissionOwnerPlan(brokerRoot, meta)) return { allowed: true }
   if (meta.recyclePolicy === 'manual') return { allowed: false, reason: '任务回收策略为 manual，不允许后台事件自动回收，请由用户显式确认归档' }
   const isExplicitAutoPolicy = meta.recyclePolicy === 'on_stage_done' || meta.recyclePolicy === 'on_idle_grace'
   if (meta.workspace?.mode === 'copy' && meta.workspace.readonly !== true) {

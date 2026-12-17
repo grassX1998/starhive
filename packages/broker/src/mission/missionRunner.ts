@@ -119,11 +119,11 @@ export class MissionRunner {
     )
   }
 
-  /** 适配器：从 Broker `chat.event` 提取任务完成/错误信号。 */
+  /** 适配器：从 Broker `chat.event` 提取任务完成/错误信号，并透传给自动回收器监听用户新消息打断。 */
   async onChatEvent(body: BrokerEvtBody<'chat.event'>): Promise<void> {
-    if (this.stopped || body.subscriptionId !== undefined || !this.taskToStage.has(body.chatId)) {
-      return
-    }
+    if (this.stopped || body.subscriptionId !== undefined) return
+    this.deps.autoRecycler?.onChatEvent?.(body)
+    if (!this.taskToStage.has(body.chatId)) return
     const ev = body.event
     if (ev.type === 'turn_state' && ev.state === 'idle') {
       await this.onTaskSignal({ chatId: body.chatId, event: 'completed' })
