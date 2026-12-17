@@ -6,6 +6,9 @@ export const DEFAULT_DREAM_EXPLICIT_COOLDOWN_MS = 5 * 60_000
 export const DEFAULT_DREAM_PERIODIC_INTERVAL_MS = 6 * 60 * 60_000
 export const DEFAULT_DREAM_MAINTENANCE_INTERVAL_MS = 24 * 60 * 60_000
 export const DEFAULT_DREAM_MIN_NEW_INTERACTIONS = 12
+export const DEFAULT_DREAM_STARTUP_RECONCILE_DELAY_MS = 30_000
+export const DEFAULT_DREAM_SILENT_EVENT_THRESHOLD = 3
+export const DEFAULT_DREAM_SILENT_WINDOW_MS = 30 * 60_000
 
 const BACKOFF_STEPS_MS = [30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000] as const
 
@@ -34,6 +37,7 @@ export interface DreamGateDecision {
   shouldRun: boolean
   track: MemoryDreamTrack | null
   reason: string
+  nextEligibleAt?: string
 }
 
 /** 连续失败指数退避：第 1 次 30min，第 2 次 2h，第 3 次及以上 6h。 */
@@ -71,6 +75,11 @@ export function evaluateDreamGate(input: DreamGateInput): DreamGateDecision {
   const inBackoff = retryAfterMs !== null && input.nowMs < retryAfterMs
   const lastDreamMs = parseIsoMs(input.watermark.lastDreamAt)
   const sinceLastDreamMs = lastDreamMs === null ? Number.POSITIVE_INFINITY : input.nowMs - lastDreamMs
+  const hasPeriodicSignals =
+    input.newInteractionCount >= minNewInteractions ||
+    input.newTaskDigestCount >= 1 ||
+    input.hasUnprocessedInbox ||
+    input.needsBudgetMaintenance
 
   if (!inBackoff) {
     if (
@@ -80,12 +89,6 @@ export function evaluateDreamGate(input: DreamGateInput): DreamGateDecision {
     ) {
       return { shouldRun: true, track: 'explicit', reason: 'explicit_inbox_fast_track' }
     }
-
-    const hasPeriodicSignals =
-      input.newInteractionCount >= minNewInteractions ||
-      input.newTaskDigestCount >= 1 ||
-      input.hasUnprocessedInbox ||
-      input.needsBudgetMaintenance
 
     if (
       hasPeriodicSignals &&
@@ -107,9 +110,70 @@ export function evaluateDreamGate(input: DreamGateInput): DreamGateDecision {
     }
   }
 
+  if (inBackoff && retryAfterMs !== null) {
+    return {
+      shouldRun: false,
+      track: null,
+      reason: 'backoff_active',
+      nextEligibleAt: new Date(retryAfterMs).toISOString(),
+    }
+  }
+
+  const explicitIdleShort =
+    input.hasUnprocessedExplicitInbox &&
+    sinceLastDreamMs >= explicitCooldownMs &&
+    input.idleMs < idleExplicitMs
+  if (explicitIdleShort) {
+    return {
+      shouldRun: false,
+      track: null,
+      reason: 'idle_too_short',
+      nextEligibleAt: new Date(input.nowMs + Math.max(0, idleExplicitMs - input.idleMs)).toISOString(),
+    }
+  }
+
+  const periodicIdleShort =
+    hasPeriodicSignals &&
+    sinceLastDreamMs >= periodicIntervalMs &&
+    input.idleMs < idlePeriodicMs
+  if (periodicIdleShort) {
+    return {
+      shouldRun: false,
+      track: null,
+      reason: 'idle_too_short',
+      nextEligibleAt: new Date(input.nowMs + Math.max(0, idlePeriodicMs - input.idleMs)).toISOString(),
+    }
+  }
+
+  if (input.hasUnprocessedExplicitInbox || hasPeriodicSignals) {
+    const candidates: number[] = []
+    if (input.hasUnprocessedExplicitInbox && lastDreamMs !== null) {
+      candidates.push(
+        Math.max(lastDreamMs + explicitCooldownMs, input.nowMs + Math.max(0, idleExplicitMs - input.idleMs)),
+      )
+    }
+    if (hasPeriodicSignals && lastDreamMs !== null) {
+      candidates.push(
+        Math.max(lastDreamMs + periodicIntervalMs, input.nowMs + Math.max(0, idlePeriodicMs - input.idleMs)),
+      )
+    }
+    const nextMs = candidates.length > 0 ? Math.min(...candidates) : undefined
+    return {
+      shouldRun: false,
+      track: null,
+      reason: 'interval_not_elapsed',
+      ...(nextMs !== undefined ? { nextEligibleAt: new Date(nextMs).toISOString() } : {}),
+    }
+  }
+
+  const maintReadyMs =
+    lastMaintMs !== null
+      ? Math.max(lastMaintMs + maintenanceIntervalMs, input.nowMs + Math.max(0, idleExplicitMs - input.idleMs))
+      : input.nowMs + Math.max(0, idleExplicitMs - input.idleMs)
   return {
     shouldRun: false,
     track: null,
-    reason: inBackoff ? 'backoff_active' : 'gate_not_met',
+    reason: 'no_new_signals',
+    nextEligibleAt: new Date(maintReadyMs).toISOString(),
   }
 }

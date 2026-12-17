@@ -176,7 +176,7 @@ export async function processDeviceEventBatch(
   },
   batch: HostEventBatch,
   suppressedOnly = false,
-): Promise<void> {
+): Promise<{ wokeTurn: boolean; autoArchivedCount: number }> {
   const meta = deps.ensureMeta()
   if (
     batch.events.some(
@@ -234,7 +234,7 @@ export async function processDeviceEventBatch(
       }
       deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
       deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary: await deps.buildSummary(meta, board) })
-      return
+      return { wokeTurn: false, autoArchivedCount: gate.autoArchivedSummaries.length }
     }
     effectiveEvents = gate.wakeEvents
   }
@@ -260,7 +260,7 @@ export async function processDeviceEventBatch(
       type: 'summary_updated',
       summary: await deps.buildSummary(meta, board),
     })
-    return
+    return { wokeTurn: false, autoArchivedCount: 0 }
   }
   deps.addPendingSeq(DEVICE_HOST_ID, entry.seq)
   const formattedPrompt = formatEventBatchForPrompt(effectiveEvents)
@@ -285,6 +285,7 @@ export async function processDeviceEventBatch(
     currentSeq: entry.seq,
     triggerEvents: effectiveEvents,
   })
+  return { wokeTurn: true, autoArchivedCount: 0 }
 }
 
 export function forwardChatEventToDeviceHost(
