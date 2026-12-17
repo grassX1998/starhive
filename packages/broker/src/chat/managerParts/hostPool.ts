@@ -427,8 +427,12 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     })
   }
 
-  function recoverAfterHostDeath(runtime: ChatRuntime): Promise<void> {
-    return recoverAfterHostDeathInternal(deliveryDeps, runtime)
+  async function recoverAfterHostDeath(runtime: ChatRuntime): Promise<void> {
+    const recovered = await recoverAfterHostDeathInternal(deliveryDeps, runtime)
+    if (recovered) {
+      listSummaryCache.delete(runtime.chatId)
+      if (!isStopping()) notifyChatsChanged()
+    }
   }
 
   async function ensureHost(chatId: string): Promise<ChatMeta> {
@@ -521,7 +525,14 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     try {
       await ensureServer(runtime)
       const alive = await options.launcher.isAlive(chatId).catch(() => false)
-      if (!alive) return
+      if (!alive) {
+        if (!isStopping()) {
+          void recoverAfterHostDeath(runtime).catch(error => {
+            logger.warn(`chat recovery failed (${chatId}): ${(error as Error).message}`)
+          })
+        }
+        return
+      }
       await waitForConnection(runtime)
       logger.info(`reconnected agent-host for ${chatId}`)
     } catch (error) {

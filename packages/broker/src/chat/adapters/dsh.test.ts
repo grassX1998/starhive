@@ -30,6 +30,7 @@ const rl = createInterface({ input: process.stdin })
 const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
 let currentModel = 'group/ds'
 let lastSessionId = 'dsh-sess-1'
+let heldPromptId = null
 
 rl.on('line', line => {
   if (!line.trim()) return
@@ -62,6 +63,11 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/prompt') {
+    const promptText = (msg.params?.prompt || []).map(b => b.text || '').join('\\n')
+    if (promptText.includes('hold')) {
+      heldPromptId = msg.id
+      return
+    }
     send({
       jsonrpc: '2.0',
       method: 'session/update',
@@ -126,6 +132,12 @@ rl.on('line', line => {
     return
   }
   if (msg.method === 'session/cancel') {
+    if (process.env.FAKE_DSH_IGNORE_CANCEL === '1') return
+    if (heldPromptId !== null) {
+      const id = heldPromptId
+      heldPromptId = null
+      send({ jsonrpc: '2.0', id, result: { stopReason: 'cancelled' } })
+    }
     return
   }
 })
@@ -354,5 +366,90 @@ describe('DshEngineAdapter ACP flow', () => {
     expect(caught!.message).toContain('dsh engine exited (code 1)')
     expect(caught!.message).toContain('Error: invalid overlay using key [REDACTED]')
     expect(caught!.message).not.toContain(secretKey)
+  })
+
+  it('interrupt 超时无响应时强制收尾并回收假死子进程；正常及时响应时不误杀后续轮次', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'starhive-dsh-int-'))
+    temps.push(dir)
+    const binPath = await writeFakeDshScript(dir)
+
+    const runCase = async (ignoreCancel: boolean) => {
+      const adapter = createDshAdapter({
+        requestTimeoutMs: 5_000,
+        sessionInitTimeoutMs: 5_000,
+        interruptTimeoutMs: 80,
+      })
+      const collected: AdapterEvent[] = []
+      const reader = (async () => {
+        for await (const ev of adapter.events()) collected.push(ev)
+      })()
+      const ac = new AbortController()
+      await adapter.start({
+        chatId: ignoreCancel ? 'chat-dsh-hung' : 'chat-dsh-ok',
+        cwd: dir,
+        mode: 'bypassPermissions',
+        signal: ac.signal,
+        runtime: {
+          engine: 'dsh',
+          version: '0.1.0',
+          binPath,
+          configDir: dir,
+          configRev: 1,
+          env: ignoreCancel ? { FAKE_DSH_IGNORE_CANCEL: '1' } : {},
+        },
+      })
+      const waitEvent = async (pred: (ev: AdapterEvent) => boolean) => {
+        const deadline = Date.now() + 3_000
+        while (!collected.some(pred) && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 15))
+        }
+        return collected.find(pred)
+      }
+      return { adapter, collected, reader, waitEvent }
+    }
+
+    // 1. 忽略 session/cancel：超时后强制发出 turn_finished(interrupted, user_interrupt) 并关闭子进程
+    const hung = await runCase(true)
+    await hung.adapter.send({ text: 'hold' })
+    expect(await hung.waitEvent(e => e.type === 'turn_started')).toBeDefined()
+    await hung.adapter.interrupt()
+    const hungFinished = await hung.waitEvent(e => e.type === 'turn_finished')
+    expect(hungFinished).toMatchObject({
+      type: 'turn_finished',
+      state: 'interrupted',
+      reason: 'user_interrupt',
+    })
+    expect(await hung.waitEvent(e => e.type === 'exited')).toBeDefined()
+    await hung.reader
+    expect(hung.collected.some(e => e.type === 'error')).toBe(false)
+
+    // 2. 正常及时响应 session/cancel：不触发误杀，后续轮次正常完成
+    const ok = await runCase(false)
+    try {
+      await ok.adapter.send({ text: 'hold' })
+      expect(await ok.waitEvent(e => e.type === 'turn_started')).toBeDefined()
+      await ok.adapter.interrupt()
+      const firstFinish = await ok.waitEvent(e => e.type === 'turn_finished')
+      expect(firstFinish).toMatchObject({
+        type: 'turn_finished',
+        state: 'interrupted',
+        reason: 'user_interrupt',
+      })
+      await new Promise(resolve => setTimeout(resolve, 130))
+      await ok.adapter.send({ text: 'ping' })
+      const deadline = Date.now() + 3_000
+      while (
+        ok.collected.filter(e => e.type === 'turn_finished').length < 2 &&
+        Date.now() < deadline
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 15))
+      }
+      const finishes = ok.collected.filter(e => e.type === 'turn_finished')
+      expect(finishes).toHaveLength(2)
+      expect(finishes[1]).toMatchObject({ state: 'completed' })
+    } finally {
+      await ok.adapter.close()
+      await ok.reader
+    }
   })
 })

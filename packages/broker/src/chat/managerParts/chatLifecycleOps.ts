@@ -518,6 +518,8 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
           pendingNativeConfirms: meta.pendingNativeConfirms,
           questions: state.questions,
           runningTools: state.runningTools,
+          turnState: state.turnState,
+          turnStateReason: 'user_close',
           note: '对话已关闭',
           toolOutput: tool =>
             isSubagentToolCall(tool)

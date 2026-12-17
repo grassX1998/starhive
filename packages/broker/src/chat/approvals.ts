@@ -9,6 +9,7 @@ import {
   type ChatQuestionRequestEvent,
   type ChatStreamEvent,
   type ChatToolCallEvent,
+  type ChatTurnState,
 } from '@starhive/protocol'
 
 import type { AdapterEvent } from './contracts.js'
@@ -188,6 +189,8 @@ export function planRecoveryExpirations(params: {
   questions?: ReadonlyMap<string, ChatQuestionRequestEvent>
   runningTools?: ReadonlyMap<string, ChatToolCallEvent>
   toolOutput?: (tool: ChatToolCallEvent) => string
+  turnState?: ChatTurnState
+  turnStateReason?: 'host_restart' | 'user_close'
 }): { entries: LoggedChatEvent[]; pendingNativeConfirms: string[] } {
   const entries: LoggedChatEvent[] = []
   let seq = params.startSeq
@@ -231,6 +234,17 @@ export function planRecoveryExpirations(params: {
         ),
       })
     }
+  }
+  if (params.turnState === 'running') {
+    seq += 1
+    entries.push({
+      seq,
+      event: {
+        type: 'turn_state',
+        state: 'interrupted',
+        reason: params.turnStateReason ?? 'host_restart',
+      },
+    })
   }
   return { entries, pendingNativeConfirms: [] }
 }

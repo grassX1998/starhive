@@ -220,6 +220,7 @@ class AgentHostRuntime {
       pendingNativeConfirms: meta.pendingNativeConfirms,
       questions: this.state.questions,
       runningTools: this.state.runningTools,
+      turnState: this.state.turnState,
       note: HOST_RECOVERY_NOTE,
       toolOutput: () => '服务已重启，任务未完成',
     })
