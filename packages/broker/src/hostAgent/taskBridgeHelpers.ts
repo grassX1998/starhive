@@ -24,6 +24,7 @@ import type { GitManager } from '../git/runner.js'
 import type { Logger } from '../log.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask } from './botUiWorkspaceAuth.js'
 import { normalizeProjectPath, safeSliceChars } from './storeHelpers.js'
 import type { DelegatedTurnContext } from './types.js'
 
@@ -479,6 +480,7 @@ export async function resumeTaskDeliveryImpl(
     brokerRoot: string
     deviceWorkspacePath: string
     listManagedProjects: () => string[]
+    selfBotId?: string
     getDeliveryAutopilot?: () => DeliveryAutopilot | null
     onTriggerTaskMonitorChat?: (chatId: string) => void
     invalidateStateBoardCache: () => void
@@ -487,17 +489,11 @@ export async function resumeTaskDeliveryImpl(
   input: HostResumeTaskDeliveryInput,
 ): Promise<HostResumeTaskDeliveryResult> {
   const meta = await readChatMeta(deps.brokerRoot, input.chatId).catch(() => null)
-  if (
-    meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
-  ) {
-    return {
-      ok: false,
-      resumed: false,
-      chatId: input.chatId,
-      code: 'not_found',
-      message: `任务不存在或不属于当前托管范围：${input.chatId}`,
-    }
+  if (meta === null || !canAccessHostTask({ brokerRoot: deps.brokerRoot, deviceWorkspacePath: deps.deviceWorkspacePath, listManagedProjects: deps.listManagedProjects, ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}), meta, scope: input.scope })) {
+    return { ok: false, resumed: false, chatId: input.chatId, code: 'not_found', message: `任务不存在或不属于当前托管范围：${input.chatId}` }
+  }
+  if (isBotUiWorkspaceTask(deps.brokerRoot, meta)) {
+    return { ok: false, resumed: false, chatId: input.chatId, code: 'no_delivery', projectPath: taskProjectOf(meta), message: 'Bot UI 工作区采用原地本地提交模式，不支持 PR 交付托管恢复' }
   }
   if (meta.kind !== 'task') {
     return {
@@ -633,5 +629,11 @@ export async function evaluateEventArchiveNonWorktreeGate(
     return { allowed: false, reason: 'explore / plan 为面向用户审阅的交互型任务，不允许后台事件自动回收，请由用户确认后手动归档或转为执行' }
   }
   if (meta.taskIntent === 'ops' || meta.workspace?.readonly === true) return { allowed: true }
+  if (
+    (meta.recyclePolicy === 'on_idle_grace' || meta.recyclePolicy === 'on_stage_done') &&
+    isOwnedBotUiTask(brokerRoot, meta, meta.orchestrator?.botId)
+  ) {
+    return { allowed: true }
+  }
   return { allowed: false, reason: '非 Worktree 主目录/副本任务不允许后台事件自动回收，请由用户显式确认归档' }
 }

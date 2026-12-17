@@ -1,12 +1,20 @@
-import type {
-  BotIdeaItem,
-  BotIdeaPriority,
-  BotIdeasPromoteToTaskResponse,
-  BotIdeasUpsertPayload,
+import {
+  BOT_IDEA_MAX_IMAGES,
+  CHAT_IMAGE_MIME_TYPES,
+  type BotIdeaItem,
+  type BotIdeaPriority,
+  type BotIdeasPromoteToTaskResponse,
+  type BotIdeasUpsertPayload,
 } from '@starhive/protocol'
-import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react'
 
 import { basename } from '../../../copy'
+import { imagesFromClipboard } from '../../chat/chatImages'
+import {
+  BotIdeaDraftImageStrip,
+  BotIdeaImageLightbox,
+  type IdeaLightboxItem,
+} from './BotIdeaImageLightbox'
 import {
   BotIdeaItemRow,
   getIdeaLimitInfo,
@@ -18,8 +26,15 @@ import {
   type BotIdeaProjectOption,
 } from './BotIdeaItemRow'
 import styles from './BotIdeaListCard.module.css'
+import {
+  defaultTitleForIdeaImages,
+  useIdeaImageDraft,
+  type IdeaImageBridge,
+} from './useIdeaImages'
 
-export type { BotIdeaProjectOption }
+export type { BotIdeaProjectOption, IdeaImageBridge }
+
+const IMAGE_ACCEPT = CHAT_IMAGE_MIME_TYPES.join(',')
 
 export interface BotIdeaListCardProps {
   ideas: readonly BotIdeaItem[]
@@ -30,6 +45,7 @@ export interface BotIdeaListCardProps {
   projectOptions: readonly BotIdeaProjectOption[]
   canWrite: boolean
   offline?: boolean
+  imageBridge?: IdeaImageBridge
   onUpsertIdea: (input: BotIdeasUpsertPayload) => Promise<BotIdeaItem | null>
   onDeleteIdea: (ideaId: string) => Promise<boolean>
   onPromoteIdea: (ideaId: string) => Promise<BotIdeasPromoteToTaskResponse | null>
@@ -59,9 +75,16 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
   const [submitting, setSubmitting] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [dismissedRemoteError, setDismissedRemoteError] = useState<string | null>(null)
+  const [dragOver, setDragOver] = useState(false)
+  const [lightbox, setLightbox] = useState<{ items: readonly IdeaLightboxItem[]; index: number } | null>(null)
 
   const titleRef = useRef<HTMLTextAreaElement | null>(null)
   const notesRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const draftImages = useIdeaImageDraft(
+    props.imageBridge !== undefined ? { imageBridge: props.imageBridge } : {},
+  )
+  const canUploadImages = props.imageBridge !== undefined && !disabled
 
   useLayoutEffect(() => {
     const el = titleRef.current
@@ -97,19 +120,28 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
     props.error !== null && props.error !== undefined && props.error !== dismissedRemoteError
       ? props.error
       : null
-  const activeError = limits.errorMessage ?? remoteError
+  const activeError = limits.errorMessage ?? draftImages.notice ?? remoteError
   const isLocalError = limits.errorMessage !== null
 
   const clearRemoteError = (): void => {
+    if (draftImages.notice !== null) draftImages.clearNotice()
     if (props.error) {
       setDismissedRemoteError(props.error)
       props.onClearError?.()
     }
   }
 
+  const canSubmitNew =
+    !disabled &&
+    !submitting &&
+    !draftImages.uploading &&
+    !limits.isOver &&
+    (newTitle.trim().length > 0 || draftImages.readyImages.length > 0)
+
   const handleAdd = async (): Promise<void> => {
-    const title = newTitle.trim()
-    if (!title || disabled || submitting || limits.isOver) return
+    if (!canSubmitNew) return
+    const readyImages = draftImages.readyImages
+    const title = newTitle.trim() || defaultTitleForIdeaImages(readyImages)
     setSubmitting(true)
     try {
       const target = parseProjectOptionValue(newProjectVal, projectOptions)
@@ -117,6 +149,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
         title,
         priority: newPriority,
         ...(newNotes.trim().length > 0 ? { notes: newNotes.trim() } : {}),
+        ...(readyImages.length > 0 ? { images: readyImages } : {}),
         ...(target.projectPath !== undefined ? { projectPath: target.projectPath } : {}),
         ...(target.deviceId !== undefined ? { deviceId: target.deviceId } : {}),
       })
@@ -124,11 +157,44 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
         setNewTitle('')
         setNewNotes('')
         setNotesOpen(false)
+        draftImages.reset()
         setTab('inbox')
       }
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const handleComposerPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (!canUploadImages) return
+    const files = imagesFromClipboard(e.clipboardData)
+    if (files.length === 0) return
+    e.preventDefault()
+    clearRemoteError()
+    draftImages.addFiles(files)
+  }
+
+  const handleComposerDragOver = (e: DragEvent<HTMLDivElement>): void => {
+    if (!canUploadImages) return
+    if (!Array.from(e.dataTransfer.types).includes('Files')) return
+    e.preventDefault()
+    e.dataTransfer.dropEffect = 'copy'
+    if (!dragOver) setDragOver(true)
+  }
+
+  const handleComposerDrop = (e: DragEvent<HTMLDivElement>): void => {
+    if (dragOver) setDragOver(false)
+    if (!canUploadImages) return
+    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'))
+    if (files.length === 0) return
+    e.preventDefault()
+    clearRemoteError()
+    draftImages.addFiles(files)
+  }
+
+  const openLightbox = (items: readonly IdeaLightboxItem[], index: number): void => {
+    if (items.length === 0) return
+    setLightbox({ items, index: Math.max(0, Math.min(index, items.length - 1)) })
   }
 
   const handleSaveEdit = async (input: BotIdeasUpsertPayload): Promise<BotIdeaItem | null> => {
@@ -175,7 +241,18 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
       ) : null}
 
       <div className={styles.quickAdd}>
-        <div className={`${styles.composer} ${limits.isOver ? styles.composerInvalid : ''}`}>
+        <div
+          className={`${styles.composer} ${limits.isOver ? styles.composerInvalid : ''} ${
+            dragOver ? styles.composerDragOver : ''
+          }`}
+          data-testid="idea-composer"
+          data-drag-over={dragOver ? 'true' : 'false'}
+          onDragOver={handleComposerDragOver}
+          onDragLeave={e => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
+          }}
+          onDrop={handleComposerDrop}
+        >
           <textarea
             ref={titleRef}
             rows={1}
@@ -185,7 +262,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
             placeholder={
               offline
                 ? '宿主机离线，暂不可录入新 Idea'
-                : '记一条新 Idea（Enter 换行，⌘/Ctrl+Enter 添加）...'
+                : '记一条新 Idea（Enter 换行，⌘/Ctrl+Enter 添加，可粘贴/拖拽截图）...'
             }
             value={newTitle}
             disabled={disabled || submitting}
@@ -193,6 +270,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
               setNewTitle(e.target.value)
               clearRemoteError()
             }}
+            onPaste={handleComposerPaste}
             onKeyDown={e => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 e.preventDefault()
@@ -200,6 +278,16 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
               }
             }}
           />
+
+          {draftImages.items.length > 0 ? (
+            <BotIdeaDraftImageStrip
+              items={draftImages.items}
+              disabled={disabled || submitting}
+              {...(props.imageBridge !== undefined ? { loadImage: props.imageBridge.loadImage } : {})}
+              onRemove={draftImages.remove}
+              onOpenLightbox={openLightbox}
+            />
+          ) : null}
 
           {notesOpen ? (
             <div className={styles.notesWrap}>
@@ -216,6 +304,7 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
                   setNewNotes(e.target.value)
                   clearRemoteError()
                 }}
+                onPaste={handleComposerPaste}
                 onKeyDown={e => {
                   if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     e.preventDefault()
@@ -270,6 +359,39 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
               >
                 {hasNotes ? '备注 ✓' : notesOpen ? '收起备注' : '+ 备注'}
               </button>
+
+              {props.imageBridge !== undefined ? (
+                <>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={IMAGE_ACCEPT}
+                    multiple
+                    className={styles.hiddenFileInput}
+                    data-testid="idea-image-file-input"
+                    onChange={e => {
+                      const files = e.target.files ? Array.from(e.target.files) : []
+                      e.target.value = ''
+                      if (files.length > 0) {
+                        clearRemoteError()
+                        draftImages.addFiles(files)
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={`${styles.toolChip} ${draftImages.items.length > 0 ? styles.toolChipOn : ''}`}
+                    data-testid="idea-add-image-btn"
+                    title={`添加截图附件（最多 ${BOT_IDEA_MAX_IMAGES} 张，支持粘贴与拖拽）`}
+                    aria-label="添加截图附件"
+                    disabled={disabled || submitting || draftImages.items.length >= BOT_IDEA_MAX_IMAGES}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <span aria-hidden="true">🖼</span>
+                    {draftImages.items.length > 0 ? <span>{draftImages.items.length}</span> : null}
+                  </button>
+                </>
+              ) : null}
             </div>
 
             <div className={styles.composerRight}>
@@ -288,10 +410,10 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
                 type="button"
                 className={styles.submitBtn}
                 data-testid="idea-add-btn"
-                disabled={disabled || submitting || newTitle.trim().length === 0 || limits.isOver}
+                disabled={!canSubmitNew}
                 onClick={() => void handleAdd()}
               >
-                <span>+ 添加</span>
+                <span>{draftImages.uploading ? '上传中…' : '+ 添加'}</span>
                 <span className={styles.kbdHint} aria-hidden="true">⌘↵</span>
               </button>
             </div>
@@ -351,12 +473,24 @@ export function BotIdeaListCard(props: BotIdeaListCardProps): ReactNode {
               onUpsertIdea={props.onUpsertIdea}
               onDeleteIdea={props.onDeleteIdea}
               onPromoteIdea={props.onPromoteIdea}
+              {...(props.imageBridge !== undefined ? { imageBridge: props.imageBridge } : {})}
+              onOpenLightbox={openLightbox}
               {...(props.onOpenTask !== undefined ? { onOpenTask: props.onOpenTask } : {})}
               onClearError={clearRemoteError}
             />
           ))
         )}
       </div>
+
+      {lightbox !== null ? (
+        <BotIdeaImageLightbox
+          items={lightbox.items}
+          index={lightbox.index}
+          {...(props.imageBridge !== undefined ? { loadImage: props.imageBridge.loadImage } : {})}
+          onChangeIndex={nextIndex => setLightbox(cur => (cur ? { ...cur, index: nextIndex } : null))}
+          onClose={() => setLightbox(null)}
+        />
+      ) : null}
     </section>
   )
 }

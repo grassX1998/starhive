@@ -35,7 +35,8 @@ import { CoalescedBroadcaster, type SharedStateBoardCache } from './stateBoardCa
 import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
-import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge, isBotUiWorkspaceDir } from './toolsBotUi.js'
+import { matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
+import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge } from './toolsBotUi.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
@@ -230,7 +231,7 @@ export class HostAgentManager {
 
   private emit(hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent): void { this.options.publishEvent({ hostId, scope, event }) }
   private isManagedProject(projectPath: string): boolean { const norm = normalizeProjectPath(projectPath); return this.options.listManagedProjects().some(p => areProjectPathsEqual(normalizeProjectPath(p), norm)) }
-  private isManagedTaskProject(projectPath: string): boolean { return this.isManagedProject(projectPath) || areProjectPathsEqual(normalizeProjectPath(projectPath), deviceWorkspacePathFor(this.options.brokerRoot)) || isBotUiWorkspaceDir(this.options.brokerRoot, projectPath) }
+  private isManagedTaskProject(projectPath: string): boolean { const selfBotId = this.options.botContext?.id; return this.isManagedProject(projectPath) || areProjectPathsEqual(normalizeProjectPath(projectPath), deviceWorkspacePathFor(this.options.brokerRoot)) || (selfBotId !== undefined && matchSafeBotUiWorkspacePath(this.options.brokerRoot, projectPath, selfBotId) !== null) }
   private assertManagedScope(scope: HostAgentScope): HostAgentScope {
     if (scope.kind === 'device') return DEVICE_HOST_SCOPE
     const norm = normalizeProjectPath(scope.projectPath)

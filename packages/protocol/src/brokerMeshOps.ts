@@ -35,6 +35,10 @@ import {
   tailnetPolicyValidateRequestSchema,
   tailnetPolicyValidateResponseSchema,
 } from './tailnetPolicy.js'
+import {
+  telemetryPullClustersBodySchema,
+  telemetryPullClustersResponseSchema,
+} from './telemetry.js'
 import { usageReportBodySchema, usageReportResponseSchema } from './usage.js'
 import { workspaceSyncMessageSchema } from './workspaceSync.js'
 
@@ -168,5 +172,11 @@ export const brokerMeshOps = {
     direction: 'gateway->broker',
     body: sudoAuditRequestSchema,
     response: sudoAuditResponseSchema,
+  },
+  'telemetry.pullClusters': {
+    kind: 'req',
+    direction: 'gateway->broker',
+    body: telemetryPullClustersBodySchema,
+    response: telemetryPullClustersResponseSchema,
   },
 } as const

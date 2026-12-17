@@ -302,6 +302,7 @@ export class ScenarioFlowStore {
       failed: boolean
       silent: boolean
       pausedReason?: string
+      preserveConsecutiveFailures?: boolean
     },
   ): void {
     const statsMap = this.readLocalStatsMap(botId)
@@ -316,7 +317,12 @@ export class ScenarioFlowStore {
       ...(nextHeadSha !== undefined ? { lastHeadSha: nextHeadSha } : {}),
       lastStatus: patch.status,
       ...(patch.summary !== undefined ? { lastSummary: patch.summary.slice(0, 1000) } : {}),
-      consecutiveFailures: patch.failed ? cur.consecutiveFailures + 1 : 0,
+      consecutiveFailures:
+        patch.preserveConsecutiveFailures === true
+          ? cur.consecutiveFailures
+          : patch.failed
+            ? cur.consecutiveFailures + 1
+            : 0,
       ...(patch.pausedReason !== undefined ? { pausedReason: patch.pausedReason } : {}),
       silentCount: patch.silent ? cur.silentCount + 1 : cur.silentCount,
     }

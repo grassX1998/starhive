@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   type ChatSummary,
   type DeviceSummary,
   type HostAgentReplyContext,
@@ -131,7 +131,7 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
           : taskDigest?.projectPath ??
             props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
             ''
-      if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
+      if (resolvedPath !== '' && isHiddenSystemWorkspacePath(resolvedPath)) {
         setCanvasTab(`task:${chatId}`)
         if (narrow) setMobilePane('panel')
         return
@@ -182,13 +182,29 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
 
   const handleArchiveTask = useCallback(
     (chatId: string, projectPath: string, targetDeviceId?: string): void => {
+      const effectiveDeviceId = targetDeviceId ?? device.deviceId
+      if (isHiddenSystemWorkspacePath(projectPath)) {
+        if (connection === null) {
+          onToast('当前未连接到节点，无法归档任务')
+          return
+        }
+        void session.runAction(async () => {
+          const res = await connection.archiveTask(effectiveDeviceId, chatId, false)
+          if (res.archived === false) {
+            onToast(res.blocked?.reason ?? '归档被门禁拦截')
+          } else {
+            onToast('已安全归档任务（保留工作区目录）')
+          }
+        })
+        return
+      }
       const key = findProjectKey(projectPath, targetDeviceId)
       const chat = props.deviceChats?.find(c => c.chatId === chatId)
       if (key !== undefined && chat !== undefined && props.onArchiveProjectChat !== undefined) {
         props.onArchiveProjectChat(key, chat)
       }
     },
-    [findProjectKey, props.deviceChats, props.onArchiveProjectChat],
+    [connection, device.deviceId, findProjectKey, onToast, props.deviceChats, props.onArchiveProjectChat, session],
   )
 
   const triggerFocusDecision = useCallback(

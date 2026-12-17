@@ -35,6 +35,7 @@ import {
 import shellStyles from './BotDisplayShell.module.css'
 import { BotIdeaListCard, type BotIdeaProjectOption } from './BotIdeaListCard'
 import type { UseBotIdeasResult } from './useBotIdeas'
+import type { IdeaImageBridge } from './useIdeaImages'
 
 export interface BotDefaultOverviewPageProps {
   bot: BotDefinition
@@ -89,6 +90,7 @@ export interface BotDefaultOverviewPageProps {
   onRequestNewPage?: () => void
   onRequestMemoryInspect?: () => void
   ideasState?: UseBotIdeasResult
+  ideaImageBridge?: IdeaImageBridge
 }
 
 function formatCompactTokens(tokens: number): string {
@@ -486,6 +488,7 @@ export function BotDefaultOverviewPage(props: BotDefaultOverviewPageProps): Reac
             projectOptions={ideaProjectOptions}
             canWrite={canWrite}
             offline={hostOffline}
+            {...(props.ideaImageBridge !== undefined ? { imageBridge: props.ideaImageBridge } : {})}
             onUpsertIdea={props.ideasState?.upsertIdea ?? (async () => null)}
             onDeleteIdea={props.ideasState?.deleteIdea ?? (async () => false)}
             onPromoteIdea={props.ideasState?.promoteIdea ?? (async () => null)}

@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   type BotDefinition,
   type BotTagsRecord,
   type ChatEngine,
@@ -390,7 +390,7 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
                   : {})}
                 {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
                 onOpenProject={(projectPath, nodeId) => {
-                  if (isHiddenDeviceWorkspacePath(projectPath)) {
+                  if (isHiddenSystemWorkspacePath(projectPath)) {
                     props.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
                     return
                   }

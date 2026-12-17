@@ -625,7 +625,7 @@ export function captureFlowRunDigest(
   if (run.error && run.error.trim().length > 0) {
     snippets.push(`flowErr:${sanitizeTelemetryText(run.error, options.homeDir).slice(0, 140)}`)
   }
-  const succeeded = run.status === 'silent' || run.status === 'notified'
+  const succeeded = run.status === 'silent' || run.status === 'notified' || run.status === 'skipped'
   const ownerBotId = run.botId.trim().length > 0 ? run.botId.trim() : undefined
   const deviceId = typeof options.deviceId === 'string' && options.deviceId.trim().length > 0 ? options.deviceId.trim() : undefined
   return appendSessionDigest(brokerRoot, {

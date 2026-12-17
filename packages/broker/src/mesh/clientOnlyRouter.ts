@@ -1,6 +1,6 @@
 import {
   aggregateUsageReport,
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   parseUsageQueryParams,
   peerProjectsToProjects,
   protocolError,
@@ -159,7 +159,7 @@ export class ClientOnlyPeerRouter implements PeerRouter {
         try {
           const res = await this.pool!.request(summary.deviceId, 'projects.list', {}, 4_000)
           const mapped = peerProjectsToProjects(summary.deviceId, res.projects).filter(
-            p => !isHiddenDeviceWorkspacePath(p.path),
+            p => !isHiddenSystemWorkspacePath(p.path),
           )
           this.cachedProjects.set(summary.deviceId, mapped)
           out.push(...mapped)
@@ -173,8 +173,8 @@ export class ClientOnlyPeerRouter implements PeerRouter {
   }
 
   async addProject(deviceId: string, path: string): Promise<Project> {
-    if (isHiddenDeviceWorkspacePath(path)) {
-      throw protocolError('BAD_REQUEST', '设备级隐藏系统工作区不允许注册为常规项目')
+    if (isHiddenSystemWorkspacePath(path)) {
+      throw protocolError('BAD_REQUEST', '内部隐藏系统工作区不允许注册为常规项目')
     }
     const res = await this.request(deviceId, 'projects.add', { path })
     return { deviceId, path: res.project.path, addedAt: res.project.addedAt }

@@ -21,6 +21,8 @@ import { notifyTriggersFromRemoteStatus } from '../hostAgent/triggerWiring.js'
 import { HierarchicalMemoryStore } from '../memory/index.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { BrokerRequestError } from '../shared/errors.js'
+import type { BotTelemetryRpcHandler } from '../telemetry/botTelemetryRpc.js'
+import type { TelemetryClusterAggregator } from '../telemetry/clusterAggregator.js'
 import {
   createBotCollaborationBridge,
   handleIncomingBotDelegation,
@@ -161,6 +163,8 @@ export class BotManager {
   private uiRpc: BotUiRpcHandler | undefined
   private uiWatcher: BotUiWatcher | undefined
   private ideaRpc: BotIdeaRpcHandler | undefined
+  private telemetryRpc: BotTelemetryRpcHandler | undefined
+  private telemetryAggregator: TelemetryClusterAggregator | undefined
   private drainingReason: 'broker_updating' | 'broker_restarting' | null = null
 
   constructor(private readonly deps: BotManagerDeps) {
@@ -191,6 +195,11 @@ export class BotManager {
 
   attachIdeaRuntime(ideaRpc: BotIdeaRpcHandler): void {
     this.ideaRpc = ideaRpc
+  }
+
+  attachTelemetryRuntime(telemetryRpc: BotTelemetryRpcHandler, telemetryAggregator?: TelemetryClusterAggregator): void {
+    this.telemetryRpc = telemetryRpc
+    this.telemetryAggregator = telemetryAggregator
   }
 
   private delegationDeps(): BotDelegationDeps {
@@ -262,6 +271,7 @@ export class BotManager {
 
   /** 将已活跃与存在持久化远端追踪表的托管 Bot 挂载到 PeerPool，确保重启后远端回调精准回流。 */
   attachRemotePool(): void {
+    this.telemetryAggregator?.attachPeerPool()
     for (const rt of this.runtimes.values()) rt.attachRemotePool()
     if (this.deps.createBotHostAgent === undefined) return
     const selfHostBotId = hostBotIdForDevice(this.deps.selfDeviceId)
@@ -369,6 +379,10 @@ export class BotManager {
         throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Idea service is not initialized')
       }
       return this.ideaRpc.dispatch(bot, action, payload)
+    }
+    if (action.startsWith('telemetry.')) {
+      if (this.telemetryRpc === undefined) throw new BrokerRequestError('UNSUPPORTED_BY_DEVICE', 'Bot Telemetry service is not initialized')
+      return this.telemetryRpc.dispatch(bot, action, payload)
     }
     if (action.startsWith('flow.')) {
       return this.dispatchFlowRpc(bot, action, payload)
@@ -485,10 +499,10 @@ export class BotManager {
   onAgentConfigApplied(): void { for (const rt of this.runtimes.values()) rt.onAgentConfigApplied?.() }
   isBusy(): boolean { for (const rt of this.runtimes.values()) { if (rt.isBusy?.() === true) return true } return false }
   activeTurnCount(): number { let total = 0; for (const rt of this.runtimes.values()) total += rt.activeTurnCount?.() ?? 0; return total }
-  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.drainingReason = reason; this.flowEngine?.stop(); for (const p of this.flowPollers) p.stop(); for (const rt of this.runtimes.values()) rt.beginDrain?.(reason) }
-  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
+  beginDrain(reason: 'broker_updating' | 'broker_restarting' = 'broker_restarting'): void { this.drainingReason = reason; this.flowEngine?.stop(reason); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); for (const rt of this.runtimes.values()) rt.beginDrain?.(reason) }
+  async drainAndStop(opts: HostAgentDrainOptions): Promise<void> { this.drainingReason = opts.reason; this.flowEngine?.stop(opts.reason); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); await Promise.all([...this.runtimes.values()].map(rt => rt.drainAndStop?.(opts) ?? Promise.resolve())); this.runtimes.clear() }
   /** 关闭并释放所有托管 Bot 的运行时资源。 */
-  dispose(): void { this.flowEngine?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
+  dispose(): void { this.flowEngine?.stop(this.drainingReason ?? 'manual'); this.telemetryAggregator?.stop(); for (const p of this.flowPollers) p.stop(); this.uiWatcher?.dispose(); for (const rt of this.runtimes.values()) rt.stop(); this.runtimes.clear() }
 
   /** 列出当前节点作为宿主承载的所有活跃 Bot。 */
   listHostedBots(): BotDefinition[] { return this.deps.registry.listBots({ includeBuiltinHosts: true, includeArchived: false }).filter(bot => bot.hostDeviceId === this.deps.selfDeviceId) }

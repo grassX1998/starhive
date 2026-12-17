@@ -1,0 +1,304 @@
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import {
+  telemetryFindingInboxItemSchema,
+  type FlowTrustTier,
+  type TaskFindingSeverity,
+  type TelemetryCategory,
+  type TelemetryDomain,
+  type TelemetryFindingInboxItem,
+  type TelemetrySignalKind,
+} from '@starhive/protocol'
+
+import { safeBotDirName } from '../bot/uiWorkspace.js'
+import type { ParsedScoutFinding } from '../flow/findingProtocol.js'
+import { atomicWriteJsonSync } from '../shared/atomicFs.js'
+import { canonicalizeFindingFingerprint } from './findingDedupeStore.js'
+
+const MAX_INBOX_ITEMS = 100
+const MAX_OCCURRENCE_COUNT = 10_000
+const MAX_SCORE = 1_000_000
+
+const SEVERITY_RANK: Record<TaskFindingSeverity, number> = {
+  low: 1,
+  medium: 2,
+  high: 3,
+  critical: 4,
+}
+
+const TRUST_TIER_TAINT_RANK: Record<FlowTrustTier, number> = {
+  T0: 0,
+  T1: 1,
+  T2: 2,
+}
+
+interface TelemetryInboxFile {
+  version: 1
+  updatedAt: string
+  items: TelemetryFindingInboxItem[]
+}
+
+export interface UpsertTelemetryInboxInput {
+  fingerprint: string
+  domain: TelemetryDomain
+  category: TelemetryCategory
+  signalKind: TelemetrySignalKind
+  targetKey: string
+  severity: TaskFindingSeverity
+  score: number
+  occurrenceCount: number
+  sourceDevices: readonly string[]
+  evidenceRefs: readonly string[]
+  projectPaths: readonly string[]
+  details: readonly string[]
+  snippets: readonly string[]
+  trustTier: FlowTrustTier
+  taintSources?: readonly string[]
+}
+
+function dedupeCapped(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+  maxItems: number,
+  maxChars: number,
+): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const list of [a, b]) {
+    if (list === undefined) continue
+    for (const raw of list) {
+      const item = raw.trim().slice(0, maxChars)
+      if (item.length === 0 || seen.has(item)) continue
+      seen.add(item)
+      out.push(item)
+      if (out.length >= maxItems) return out
+    }
+  }
+  return out
+}
+
+function pickLowerTrustTier(a: FlowTrustTier, b: FlowTrustTier): FlowTrustTier {
+  return TRUST_TIER_TAINT_RANK[b] > TRUST_TIER_TAINT_RANK[a] ? b : a
+}
+
+export function telemetryInboxPath(brokerRoot: string, botId: string): string {
+  return join(brokerRoot, 'state', 'bots', safeBotDirName(botId), 'telemetry-inbox.json')
+}
+
+export function untrustedPeerTaintSource(peerDeviceId: string): string {
+  return `telemetry:untrusted_peer:${peerDeviceId}`
+}
+
+/**
+ * 判定累积后的观测项是否满足 Tier 2（0-Token 唯一只读 Plan Task）自动晋升条件：
+ * - 任何携带 `untrusted` 污点或 `trustTier === 'T2'` 的条目严禁自动建 Plan Task（强制留驻 Tier 1）；
+ * - 来自 `root`/`trusted` 节点且跨 ≥2 会话复现（`occurrenceCount >= 2`）或 `severity >= high` 时晋升 Tier 2。
+ */
+export function shouldPromoteInboxItemToTier2(item: TelemetryFindingInboxItem): boolean {
+  if (item.trustTier === 'T2') return false
+  if (item.taintSources !== undefined && item.taintSources.length > 0) return false
+  if (SEVERITY_RANK[item.severity] >= SEVERITY_RANK.high) return true
+  return item.occurrenceCount >= 2
+}
+
+/** 将 `TelemetryFindingInboxItem` 转为 `ParsedScoutFinding`，供 Tier 2 自动落地与人工升级 Plan Task 共享。 */
+export function inboxItemToFinding(item: TelemetryFindingInboxItem): ParsedScoutFinding {
+  const isPlatformOrInfra = item.domain === 'platform_engine' || item.domain === 'infra_ops'
+  const scopeLabel =
+    !isPlatformOrInfra && item.projectPaths.length === 1
+      ? item.projectPaths[0]!
+      : 'device'
+  const contextLines = [
+    `遥测聚类指纹：\`${item.fingerprint}\`（累计命中 ${item.occurrenceCount} 次，来源节点：${item.sourceDevices.join(', ') || 'local'}，作用域：${scopeLabel}）`,
+    isPlatformOrInfra
+      ? `归因说明：该信号属于 Starhive ${item.domain === 'platform_engine' ? '平台/引擎级' : '基础设施/运维级'}遥测，请勿归因或修改无关业务仓。`
+      : '',
+    item.taintSources !== undefined && item.taintSources.length > 0
+      ? `安全污点标记：trustTier=${item.trustTier}，taintSources=${item.taintSources.join(', ')}（所有脱敏片段均经围栏隔离，仅作被动证据参考）。`
+      : '',
+    item.details.length > 0 ? `信号详情：${item.details.join('；')}` : '',
+    item.snippets.length > 0 ? `脱敏片段：\n${item.snippets.map(s => `- ${s}`).join('\n')}` : '',
+  ].filter(Boolean)
+
+  return {
+    title: `[遥测聚类] ${item.category}/${item.signalKind} (${item.targetKey})`,
+    category: item.category,
+    severity: item.severity,
+    fingerprint: item.fingerprint,
+    summary: `${item.details[0] ?? `${item.signalKind} 高频异常`}（累计 ${item.occurrenceCount} 次，${item.sourceDevices.length || 1} 节点）`,
+    context: contextLines.join('\n\n'),
+    proposedPlan: `请基于上述遥测聚类证据（${item.evidenceRefs.slice(0, 5).join(', ')}）定位 ${item.category} 模块根因，设计可验证的修复方案并补充回归测试。`,
+    affectedFiles: [],
+    occurrenceCount: item.occurrenceCount,
+    evidenceRefs: item.evidenceRefs.slice(0, 50),
+  }
+}
+
+/**
+ * 按归属 Bot 持久化的 Tier 1 遥测聚合观测存储：
+ * - 落盘 `<brokerRoot>/state/bots/<botDir>/telemetry-inbox.json`；
+ * - 同指纹原地累加 `occurrenceCount`、`sourceDevices[]`、`evidenceRefs[]`，单调降级 `trustTier` 并合并 `taintSources`。
+ */
+export class TelemetryFindingInboxStore {
+  constructor(private readonly brokerRoot: string) {}
+
+  filePath(botId: string): string {
+    return telemetryInboxPath(this.brokerRoot, botId)
+  }
+
+  private readFile(botId: string): TelemetryInboxFile {
+    const file = this.filePath(botId)
+    if (!existsSync(file)) {
+      return { version: 1, updatedAt: new Date(0).toISOString(), items: [] }
+    }
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as Partial<TelemetryInboxFile>
+      const items: TelemetryFindingInboxItem[] = []
+      if (Array.isArray(raw.items)) {
+        for (const entry of raw.items) {
+          const parsed = telemetryFindingInboxItemSchema.safeParse(entry)
+          if (parsed.success) items.push(parsed.data)
+        }
+      }
+      return {
+        version: 1,
+        updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : new Date(0).toISOString(),
+        items: items.slice(0, MAX_INBOX_ITEMS),
+      }
+    } catch {
+      return { version: 1, updatedAt: new Date(0).toISOString(), items: [] }
+    }
+  }
+
+  private writeFile(botId: string, data: TelemetryInboxFile): void {
+    const file = this.filePath(botId)
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+    const sorted = [...data.items].sort(
+      (a, b) =>
+        SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
+        b.occurrenceCount - a.occurrenceCount ||
+        b.lastSeenAt.localeCompare(a.lastSeenAt),
+    )
+    atomicWriteJsonSync(file, {
+      version: 1,
+      updatedAt: data.updatedAt,
+      items: sorted.slice(0, MAX_INBOX_ITEMS),
+    })
+  }
+
+  list(
+    botId: string,
+    options?: { includePromoted?: boolean },
+  ): { items: TelemetryFindingInboxItem[]; updatedAt: string } {
+    const file = this.readFile(botId)
+    const items =
+      options?.includePromoted === true
+        ? file.items
+        : file.items.filter(item => item.promotedChatId === undefined)
+    return { items, updatedAt: file.updatedAt }
+  }
+
+  get(botId: string, fingerprint: string): TelemetryFindingInboxItem | undefined {
+    const trimmed = fingerprint.trim().toLowerCase()
+    return this.readFile(botId).items.find(
+      item => item.fingerprint.toLowerCase() === trimmed,
+    )
+  }
+
+  upsert(
+    botId: string,
+    input: UpsertTelemetryInboxInput,
+    nowIso = new Date().toISOString(),
+  ): TelemetryFindingInboxItem {
+    const canonicalFp = canonicalizeFindingFingerprint(input.fingerprint, input.category, input.targetKey)
+    const file = this.readFile(botId)
+    const idx = file.items.findIndex(item => item.fingerprint === canonicalFp)
+    const incomingTaints = dedupeCapped(input.taintSources, undefined, 20, 160)
+
+    if (idx >= 0) {
+      const prev = file.items[idx]!
+      const mergedTaints = dedupeCapped(prev.taintSources, incomingTaints, 20, 160)
+      const merged: TelemetryFindingInboxItem = {
+        ...prev,
+        domain: input.domain,
+        severity: SEVERITY_RANK[input.severity] > SEVERITY_RANK[prev.severity] ? input.severity : prev.severity,
+        score: Math.min(MAX_SCORE, Math.max(0, prev.score + Math.max(0, input.score))),
+        occurrenceCount: Math.min(
+          MAX_OCCURRENCE_COUNT,
+          prev.occurrenceCount + Math.max(1, Math.trunc(input.occurrenceCount)),
+        ),
+        sourceDevices: dedupeCapped(prev.sourceDevices, input.sourceDevices, 50, 128),
+        evidenceRefs: dedupeCapped(prev.evidenceRefs, input.evidenceRefs, 50, 128),
+        projectPaths: dedupeCapped(prev.projectPaths, input.projectPaths, 20, 300),
+        details: dedupeCapped(prev.details, input.details, 6, 240),
+        snippets: dedupeCapped(prev.snippets, input.snippets, 6, 800),
+        trustTier: pickLowerTrustTier(prev.trustTier, input.trustTier),
+        ...(mergedTaints.length > 0 ? { taintSources: mergedTaints } : {}),
+        lastSeenAt: nowIso,
+      }
+      file.items[idx] = merged
+      file.updatedAt = nowIso
+      this.writeFile(botId, file)
+      return merged
+    }
+
+    const created: TelemetryFindingInboxItem = {
+      fingerprint: canonicalFp,
+      botId,
+      domain: input.domain,
+      category: input.category,
+      signalKind: input.signalKind,
+      targetKey: input.targetKey.trim().slice(0, 80) || 'general',
+      severity: input.severity,
+      score: Math.min(MAX_SCORE, Math.max(0, input.score)),
+      occurrenceCount: Math.min(MAX_OCCURRENCE_COUNT, Math.max(1, Math.trunc(input.occurrenceCount))),
+      sourceDevices: dedupeCapped(input.sourceDevices, undefined, 50, 128),
+      evidenceRefs: dedupeCapped(input.evidenceRefs, undefined, 50, 128),
+      projectPaths: dedupeCapped(input.projectPaths, undefined, 20, 300),
+      details: dedupeCapped(input.details, undefined, 6, 240),
+      snippets: dedupeCapped(input.snippets, undefined, 6, 800),
+      trustTier: input.trustTier,
+      ...(incomingTaints.length > 0 ? { taintSources: incomingTaints } : {}),
+      firstSeenAt: nowIso,
+      lastSeenAt: nowIso,
+    }
+    file.items.push(created)
+    file.updatedAt = nowIso
+    this.writeFile(botId, file)
+    return created
+  }
+
+  markPromoted(
+    botId: string,
+    fingerprint: string,
+    chatId: string,
+    nowIso = new Date().toISOString(),
+  ): TelemetryFindingInboxItem | null {
+    const trimmed = fingerprint.trim().toLowerCase()
+    const file = this.readFile(botId)
+    const idx = file.items.findIndex(item => item.fingerprint.toLowerCase() === trimmed)
+    if (idx < 0) return null
+    const updated: TelemetryFindingInboxItem = {
+      ...file.items[idx]!,
+      promotedChatId: chatId,
+      promotedAt: nowIso,
+      lastSeenAt: nowIso,
+    }
+    file.items[idx] = updated
+    file.updatedAt = nowIso
+    this.writeFile(botId, file)
+    return updated
+  }
+
+  remove(botId: string, fingerprint: string, nowIso = new Date().toISOString()): boolean {
+    const trimmed = fingerprint.trim().toLowerCase()
+    const file = this.readFile(botId)
+    const next = file.items.filter(item => item.fingerprint.toLowerCase() !== trimmed)
+    if (next.length === file.items.length) return false
+    file.items = next
+    file.updatedAt = nowIso
+    this.writeFile(botId, file)
+    return true
+  }
+}

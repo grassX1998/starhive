@@ -1,5 +1,7 @@
 import {
+  isBotUiWorkspacePath,
   isDelegatedTaskForBot,
+  isHiddenSystemWorkspacePath,
   type HostAgentAutoArchivedTask,
   type HostAgentPendingDecision,
   type HostAgentReplyContext,
@@ -204,8 +206,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
 
   const projectOptions = useMemo(() => {
     const set = new Set<string>()
-    for (const p of props.managedProjects ?? []) set.add(normalizePath(p))
-    for (const t of props.tasks) set.add(normalizePath(t.projectPath))
+    for (const p of [...(props.managedProjects ?? []), ...props.tasks.map(t => t.projectPath)]) {
+      const norm = normalizePath(p)
+      if (!isHiddenSystemWorkspacePath(norm)) set.add(norm)
+    }
     return [...set].sort((a, b) => a.localeCompare(b))
   }, [props.managedProjects, props.tasks])
 
@@ -336,7 +340,8 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const missionChildren = missionRollup?.children ?? []
                 const missionExpanded = missionChildren.length > 0 && expandedMissions[task.chatId] === true
                 const selected = props.activeCanvasId === `task:${task.chatId}` || (boundMission !== undefined && props.activeCanvasId === `task:${boundMission.chatId}`)
-                const projName = basename(task.projectPath)
+                const isBotUiTask = isBotUiWorkspacePath(task.projectPath)
+                const projName = isBotUiTask ? 'Bot UI' : basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
                 const awaitingReview = isAwaitingReviewTask(task, hasPendingConf)
@@ -408,7 +413,13 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                           委托 · {task.orchestrator?.botName ?? task.orchestrator?.botId ?? '对方 Bot'}{task.deviceHostname ? ` / ${task.deviceHostname}` : ''}
                         </span>
                       ) : null}
-                      <span className={styles.pill}>{projName}</span>
+                      {isBotUiTask ? (
+                        <span data-testid={`host-control-task-bot-ui-${task.chatId}`} className={`${styles.pill} ${styles.pillRun}`} title="Bot 自定义 UI 工作区">
+                          Bot UI
+                        </span>
+                      ) : (
+                        <span className={styles.pill}>{projName}</span>
+                      )}
                       {boundMission !== undefined || task.taskIntent === 'plan' || task.taskIntent === 'explore' ? (
                         <span className={styles.pill}>{boundMission !== undefined ? '方案+监护' : task.taskIntent === 'plan' ? '方案' : '调研'}</span>
                       ) : null}

@@ -947,4 +947,54 @@ describe('HostWorkspaceRightPane', () => {
     fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
     expect(screen.getByTestId('recent-auto-archived-remote-rem-arch-1')).toHaveTextContent('[win-node]')
   })
+
+  it('renders Bot UI badge, excludes hidden system workspaces from project filter, and allows reopening auto-archived Bot UI task', () => {
+    const botUiPath = '/home/u/.starhive/bot-workspaces/bot_scn_demo-1234'
+    const onReopen = vi.fn()
+    render(
+      <HostControlPanel
+        managedProjects={['/workspace/starhive', botUiPath, '/home/u/.starhive/state/device-workspace']}
+        tasks={[
+          {
+            chatId: 'bot-ui-task-1',
+            title: '优化自定义仪表盘',
+            engine: 'codex',
+            projectPath: botUiPath,
+            turnState: 'idle',
+            taskIntent: 'execute',
+            workspaceMode: 'inplace',
+            updatedAt: '2026-12-17T02:10:00.000Z',
+          },
+        ]}
+        decisions={[]}
+        recentAutoArchived={[
+          {
+            chatId: 'bot-ui-arch-1',
+            title: '历史 UI 页面改造',
+            projectPath: botUiPath,
+            taskIntent: 'execute',
+            archivedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
+            summary: 'Bot UI 任务静置自动安全归档',
+          },
+        ]}
+        activeCanvasId="overview"
+        disabled={false}
+        onFocusDecision={vi.fn()}
+        onPreviewTask={vi.fn()}
+        onEnterTask={vi.fn()}
+        onReopenArchivedTask={onReopen}
+      />,
+    )
+
+    expect(screen.getByTestId('host-control-task-bot-ui-bot-ui-task-1')).toHaveTextContent('Bot UI')
+    const select = screen.queryByRole('combobox')
+    if (select !== null) {
+      expect(select.textContent).not.toContain('bot_scn_demo-1234')
+      expect(select.textContent).not.toContain('device-workspace')
+    }
+    fireEvent.click(screen.getByTestId('recent-auto-archived-toggle'))
+    expect(screen.getByTestId('recent-auto-archived-item-bot-ui-arch-1')).toHaveTextContent('Bot UI')
+    fireEvent.click(screen.getByTestId('recent-auto-archived-reopen-bot-ui-arch-1'))
+    expect(onReopen).toHaveBeenCalledTimes(1)
+  })
 })

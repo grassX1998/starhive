@@ -42,6 +42,49 @@ import {
   type FlowTrustContext,
 } from './trustGuard.js'
 
+export type FlowEngineStopReason = 'broker_updating' | 'broker_restarting' | 'manual'
+
+export class FlowEngineStoppedError extends Error {
+  readonly stopReason: FlowEngineStopReason
+
+  constructor(stopReason: FlowEngineStopReason) {
+    super(`ScenarioFlowEngine stopped (${stopReason})`)
+    this.name = 'FlowEngineStoppedError'
+    this.stopReason = stopReason
+  }
+}
+
+export function isGracefulDrainAbort(signal: AbortSignal, timedOut: boolean): boolean {
+  if (timedOut || !signal.aborted) return false
+  const reason: unknown = signal.reason
+  return (
+    reason instanceof FlowEngineStoppedError &&
+    (reason.stopReason === 'broker_updating' || reason.stopReason === 'broker_restarting')
+  )
+}
+
+export function buildSkippedFlowRunRecord(input: {
+  runId: string
+  flowId: string
+  botId: string
+  triggerSource: ScenarioFlowRunRecord['triggerSource']
+  startedMs: number
+  finishedMs: number
+  reason: string
+  stepResults: FlowStepResult[]
+  triggerContext?: FlowRunTriggerContext
+}): ScenarioFlowRunRecord {
+  const { runId, flowId, botId, triggerSource, startedMs, finishedMs, reason, stepResults, triggerContext } = input
+  return {
+    runId, flowId, botId, triggerSource, status: 'skipped',
+    startedAt: new Date(startedMs).toISOString(), finishedAt: new Date(finishedMs).toISOString(),
+    durationMs: Math.max(0, finishedMs - startedMs), preflightReason: reason, stepResults,
+    anomalyDetected: false, attentionOutcome: 'silent', summary: reason,
+    ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
+    ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0 ? { taintSources: triggerContext.taintSources } : {}),
+  }
+}
+
 export interface FlowExecutionOptions {
   /** 强制穿透 AttentionGate 静默/冷却/静默期抑制（用于手动异步触发，确保完成后必唤醒 Bot 汇报）。 */
   forceNotify?: boolean
