@@ -410,17 +410,19 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     expect(resB?.promotedPlanTaskIds).toEqual([])
     expect(createdInputs).toHaveLength(0)
 
-    // 3. 拉取 dev-c 同指纹 → 72h 滑窗内累计 3 个独立会话 → 自动晋升 Tier 2 建唯一 Plan Task
+    // 3. 拉取 dev-c 同指纹 → 72h 滑窗内累计 3 个独立会话 → 自动晋升 Tier 2 建唯一 Plan Task（默认 triaging 延迟挂卡）
     const resC = await aggregator.pullFromPeer('dev-c')
     expect(resC?.promotedPlanTaskIds).toEqual(['plan-1'])
     expect(createdInputs).toHaveLength(1)
-    expect(confirmations.list().some(c => c.category === 'plan_approval')).toBe(true)
+    expect(createdInputs[0]?.findingMeta?.triageStage).toBe('triaging')
+    expect(confirmations.list()).toEqual([])
 
-    // 4. 拉取 dev-d 同指纹 → 命中已有活跃 Plan Task，原地复用不重复新建
+    // 4. 拉取 dev-d 同指纹 → 命中已有活跃 Plan Task，原地复用不重复新建且保持延迟挂卡
     const resD = await aggregator.pullFromPeer('dev-d')
     expect(resD?.promotedPlanTaskIds).toEqual([])
     expect(resD?.reusedPlanTaskIds).toEqual(['plan-1'])
     expect(createdInputs).toHaveLength(1)
+    expect(confirmations.list()).toEqual([])
 
     aggregator.stop()
   })
@@ -671,7 +673,7 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
     const listed = (await rpc.dispatch(platformBot, 'telemetry.list', {})) as { items: unknown[] }
     expect(listed.items).toHaveLength(2)
 
-    // 2. telemetry.promoteToPlan（保留 T2 污点与 external 触发标记）
+    // 2. telemetry.promoteToPlan（保留 T2 污点与 external 触发标记，且人工升级立即挂 plan_approval）
     const promoted = (await rpc.dispatch(platformBot, 'telemetry.promoteToPlan', {
       fingerprint: 'engine_adapter:error_or_crash:codex',
     })) as { chatId: string; reused: boolean }
@@ -684,6 +686,8 @@ describe('PR 2: trusted/root 主动 Pull 跨节点安全汇聚与集群级去重
       taintSources: [untrustedPeerTaintSource('dev-untrusted')],
       triggerOrigin: 'external',
     })
+    expect(createdInputs[0]?.findingMeta?.triageStage).toBeUndefined()
+    expect(confirmations.list().some(c => c.category === 'plan_approval')).toBe(true)
 
     // 已升级项默认不再出现在 telemetry.list 中
     const listedAfterPromote = (await rpc.dispatch(platformBot, 'telemetry.list', {})) as {

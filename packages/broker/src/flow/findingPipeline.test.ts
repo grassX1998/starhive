@@ -462,7 +462,13 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
       )
     }
 
-    const createdPlanInputs: Array<{ title: string; taskIntent?: string; readonly?: boolean }> = []
+    const createdPlanInputs: Array<{
+      title: string
+      taskIntent?: string
+      readonly?: boolean
+      triageStage?: string
+      prompt: string
+    }> = []
     const runner = new HostIdleDreamRunner({
       brokerRoot: root,
       store: hostStore,
@@ -471,8 +477,10 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
       createTelemetryPlanTask: async input => {
         createdPlanInputs.push({
           title: input.title,
+          prompt: input.prompt,
           ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}),
           ...(input.readonly !== undefined ? { readonly: input.readonly } : {}),
+          ...(input.findingMeta?.triageStage !== undefined ? { triageStage: input.findingMeta.triageStage } : {}),
         })
         return { chatId: `tele-plan-${createdPlanInputs.length}`, projectPath: input.projectPath }
       },
@@ -491,11 +499,13 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
     const inbox = memoryStore.readInboxEntries({ kind: 'project', projectPath })
     expect(inbox.some(n => n.source === 'telemetry_cluster' && n.content.includes('high_correction'))).toBe(true)
 
-    // 出口 2：工程缺陷已创建只读 Plan Task 并登记 plan_approval
+    // 出口 2：工程缺陷已创建只读 Plan Task，且遥测自动派发默认进入 triaging 延迟挂卡
     expect(createdPlanInputs.length).toBeGreaterThanOrEqual(1)
     expect(createdPlanInputs[0]!.taskIntent).toBe('plan')
     expect(createdPlanInputs[0]!.readonly).toBe(true)
-    expect(confirmations.list().some(c => c.category === 'plan_approval')).toBe(true)
+    expect(createdPlanInputs[0]!.triageStage).toBe('triaging')
+    expect(createdPlanInputs[0]!.prompt).toContain('```json-triage')
+    expect(confirmations.list()).toEqual([])
 
     // 采纳收敛复验：再次执行增量周期（无新摘要）不重复创建 Plan Task，且返回 convergenceReports
     const res2 = await runTelemetryPhase2Cycle({

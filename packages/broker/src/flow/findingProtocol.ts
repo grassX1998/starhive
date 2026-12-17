@@ -12,6 +12,7 @@ import {
 
 import { sanitizeUntrustedText } from '../shared/untrustedFence.js'
 import { normalizeThreePartFingerprint } from '../telemetry/clusterGate.js'
+import { buildTelemetryTriageProtocolPrompt } from '../telemetry/triageVerdict.js'
 
 export interface ParsedScoutFinding {
   title: string
@@ -328,6 +329,8 @@ export interface BuildFindingTaskPromptOptions {
   sourceLabel?: string
   /** Flow ID，传入时在 execute 模式交付要求中注入 `Starhive-Auto-Repair: <flowId>` Trailer 规范。 */
   sourceFlowId?: string
+  /** 遥测延迟挂卡诊断模式：在 plan 模式提示词末尾追加 `json-triage` 真伪裁决协议。 */
+  deferTriage?: boolean
 }
 
 /**
@@ -406,6 +409,7 @@ export function buildFindingTaskPrompt(
       ? `## 证据引用\n${finding.evidenceRefs.slice(0, 20).map(r => `- ${r}`).join('\n')}`
       : '',
     '## 审阅说明\n本任务为只读 Plan Task（待人工审阅确认）。请勿直接修改代码；等待用户审阅后选择「升维执行」或「归档忽略」。',
+    options.deferTriage === true ? buildTelemetryTriageProtocolPrompt() : '',
   ]
     .filter(Boolean)
     .join('\n\n')

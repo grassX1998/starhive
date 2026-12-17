@@ -6,6 +6,8 @@ import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { Logger } from '../log.js'
 import type { HierarchicalMemoryStore } from '../memory/index.js'
 import type { ScmManager } from '../scm/manager.js'
+import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { reconcileTelemetryTriageOnTaskCompleted } from '../telemetry/triageVerdict.js'
 import { buildHostPreviewText, loadHostImageBlocks } from './attachments.js'
 import { evaluateEventBatchAttentionGate } from './attentionGate.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
@@ -306,6 +308,8 @@ export function forwardChatEventToDeviceHost(
     store: HostAgentStore
     confirmations: TaskConfirmationStore
     taskBridge: HostTaskBridge
+    dedupeStore?: FindingDedupeStore
+    logger?: Logger
     summaryTracker?: ChatSummaryChangeTracker
     isIgnoredChat?: (chatId: string) => boolean
     isManagedProject: (projectPath: string) => boolean
@@ -351,10 +355,27 @@ export function forwardChatEventToDeviceHost(
   }).catch(() => undefined)
   void deps.taskBridge
     .translateChatEvent(body)
-    .then(ev => {
-      if (ev !== null && (ev.projectPath === undefined || deps.isManagedProject(ev.projectPath))) {
-        deps.publishControlEvent(ev)
+    .then(async ev => {
+      if (ev === null || (ev.projectPath !== undefined && !deps.isManagedProject(ev.projectPath))) {
+        return
       }
+      if (ev.source === 'task.completed' && ev.chatId !== undefined) {
+        const triage = await reconcileTelemetryTriageOnTaskCompleted({
+          brokerRoot: deps.brokerRoot,
+          chatId: ev.chatId,
+          taskBridge: deps.taskBridge,
+          confirmations: deps.confirmations,
+          dedupeStore: deps.dedupeStore ?? new FindingDedupeStore(deps.brokerRoot),
+          nowIso: deps.now().toISOString(),
+          ...(deps.logger !== undefined ? { logger: deps.logger } : {}),
+        })
+        if (triage.handled) {
+          deps.taskBridge.invalidateStateBoardCache()
+          void deps.broadcastDeviceState().catch(() => undefined)
+          if (triage.suppressControlEvent) return
+        }
+      }
+      deps.publishControlEvent(ev)
     })
     .catch(() => undefined)
 }
