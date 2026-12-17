@@ -483,7 +483,13 @@ class DshEngineAdapter implements EngineAdapter {
     if (this.exitEmitted) return
     this.exitEmitted = true
     this.rpc.markClosed()
-    this.rpc.rejectAll(new Error('dsh engine exited'))
+    const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
+    const tail = detail.slice(-2000)
+    const rejectLabel = code === null ? 'unknown' : String(code)
+    const rejectMessage = this.redact(
+      `dsh engine exited (code ${rejectLabel})${tail.length > 0 ? `: ${tail}` : ''}`,
+    )
+    this.rpc.rejectAll(new Error(rejectMessage))
     this.interactions.clear()
     this.interruptingForSend = false
     this.flushReasoning()
@@ -506,8 +512,7 @@ class DshEngineAdapter implements EngineAdapter {
     }
     if (this.pendingQueue.clear()) this.emitQueue()
     if (!this.closing && (code === null || code !== 0)) {
-      const detail = this.spawnError !== null ? this.spawnError.message : this.stderrTail.trim()
-      const suffix = detail.length > 0 ? `：${detail.slice(-2000)}` : ''
+      const suffix = tail.length > 0 ? `：${tail}` : ''
       const label = code === null ? '未知' : String(code)
       this.queue.push({
         type: 'error',
