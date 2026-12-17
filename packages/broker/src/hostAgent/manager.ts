@@ -36,7 +36,7 @@ import type { HostAgentBotContext } from './stateProjection.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, HostAgentStore, normalizeProjectPath, type HostAgentMetaRecord } from './store.js'
 import { HostTaskBridge } from './taskBridge.js'
 import { matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
-import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge } from './toolsBotUi.js'
+import { buildHostControlTools, type HostToolsBackend } from './tools.js'; import { createHostBotUiBridge } from './toolsBotUi.js'; import { createHostIdeasBridge } from './toolsIdeas.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { FailedHostTurnStore, HostTurnRetryCancels, effectiveModelChanged, requireRetryableFailedTurn } from './turnRetry.js'
 import { executeHostTurn, type ExecuteHostTurnDeps } from './turnRunner.js'
@@ -82,7 +82,7 @@ export interface HostAgentManagerOptions {
   idleCompression?: HostIdleCompressionOptions
   /** 无交付任务自动安全回收静置宽限期（`on_idle_grace` 默认 10 分钟 / `on_stage_done` 默认 60 秒）。 */
   cronAutoRecycleGraceMs?: number; taskAutoRecycleStageDoneGraceMs?: number
-  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; getTelemetryRoutingContext?: () => import('../telemetry/phase2Runner.js').TelemetryPhase2RoutingContext | null; publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; onIdeaPromoted?: (botId: string, ideaId: string, link: { chatId: string; deviceId?: string }) => Promise<unknown>
+  stateDir?: string; botContext?: HostAgentBotContext; hostBotId?: string; onBotMemoryMutated?: (botId: string) => void | Promise<void>; getTelemetryRoutingContext?: () => import('../telemetry/phase2Runner.js').TelemetryPhase2RoutingContext | null; publishBotEvent?: (botId: string, event: HostAgentStreamEvent) => boolean; getBotCollaboration?: () => HostBotCollaborationBridge | null; listActiveScenarioBotIds?: () => ReadonlySet<string>; sharedBoardCache?: SharedStateBoardCache; broadcastDebounceMs?: number; getIdeaStore?: () => import('../bot/ideaStore.js').BotIdeaStore | null
 }
 
 export class HostAgentManager {
@@ -513,7 +513,7 @@ export class HostAgentManager {
         ...(o.onBotMemoryMutated !== undefined ? { onBotMemoryMutated: o.onBotMemoryMutated } : {}), ...(o.botContext !== undefined ? { botContext: o.botContext } : {}), ...(o.getBotCollaboration !== undefined ? { getBotCollaboration: o.getBotCollaboration } : {}), ...(o.getMissionService !== undefined ? { getMissionService: o.getMissionService } : {}), ...(o.getFlowToolsContext !== undefined ? { getFlowToolsContext: o.getFlowToolsContext } : {}),
       }, hooks),
       triggers: createTriggerToolsBridge(this.triggers),
-      ...(o.onIdeaPromoted !== undefined ? { markIdeaPromoted: (ideaId, link) => o.onIdeaPromoted!(selfBotId, ideaId, link) } : {}),
+      ...(o.getIdeaStore?.() ? { ideas: createHostIdeasBridge({ store: o.getIdeaStore()!, botId: selfBotId, now: () => this.now().getTime() }) } : {}),
       botUi: createHostBotUiBridge({ brokerRoot: o.brokerRoot, ...(o.homeDir !== undefined ? { homeDir: o.homeDir } : {}), botId: selfBotId, selfDeviceId: this.remote.selfDeviceId, taskBridge: this.taskBridge, publishBotEvent: ev => { if (o.publishBotEvent !== undefined) o.publishBotEvent(selfBotId, ev); else this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, ev) }, ...(hooks?.delegationContext !== undefined ? { delegationContext: hooks.delegationContext } : {}), ...(hooks?.onTaskCreated !== undefined ? { onTaskCreated: hooks.onTaskCreated } : {}), now: this.now }),
       eventAutonomy: createHostEventAutonomyBridge({
         brokerRoot: o.brokerRoot,

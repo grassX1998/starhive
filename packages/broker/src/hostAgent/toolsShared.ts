@@ -30,6 +30,7 @@ import type {
   RegisterProjectResult,
 } from './projectAdmin.js'
 import type { HostBotUiBridge } from './toolsBotUi.js'
+import type { HostIdeasToolsBridge } from './toolsIdeas.js'
 import type { HostMemoryToolsBridge } from './memoryBridge.js'
 import type { DeviceWorkspaceStateView } from './stateProjection.js'
 import type { ClusterProjectItem } from './remoteCluster.js'
@@ -160,6 +161,7 @@ export interface HostToolsBackend {
   triggers?: HostTriggerToolsBridge
   missions?: HostMissionToolsBridge
   botUi?: HostBotUiBridge
+  ideas?: HostIdeasToolsBridge
   markIdeaPromoted?(ideaId: string, link: { chatId: string; deviceId?: string }): Promise<unknown>
   listDevices?(includeOffline?: boolean): Promise<HostAgentDeviceOverview[]>
   listClusterProjects?(deviceId?: string): Promise<ClusterProjectItem[]>

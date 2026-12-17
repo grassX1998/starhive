@@ -229,8 +229,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
             ...(scope.kind === 'project' ? { projectPath: scope.projectPath } : {}),
           })
         },
-        onIdeaPromoted: (promotedBotId, ideaId, link) =>
-          ideaStoreRef?.markPromoted(promotedBotId, ideaId, link) ?? Promise.resolve(null),
+        getIdeaStore: () => ideaStoreRef,
         logger: input.logger,
       }),
   })

@@ -19,6 +19,7 @@ import { DEVICE_HOST_ID } from './storeHelpers.js'
 import { buildAdminControlTools } from './toolsAdmin.js'
 import { buildBotCollaborationTools } from './toolsBots.js'
 import { buildBotUiTools } from './toolsBotUi.js'
+import { buildIdeaControlTools } from './toolsIdeas.js'
 import { buildFlowControlTools } from './toolsFlow.js'
 import { buildMemoryExploreTools } from './toolsMemory.js'
 import { buildMissionControlTools } from './toolsMission.js'
@@ -393,5 +394,6 @@ export function buildHostControlTools(
   tools.push(...buildTriggerControlTools(backend))
   tools.push(...buildMissionControlTools(backend))
   tools.push(...buildBotUiTools(backend))
+  tools.push(...buildIdeaControlTools(backend, options))
   return tools
 }
