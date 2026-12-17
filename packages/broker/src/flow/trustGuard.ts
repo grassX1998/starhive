@@ -35,6 +35,7 @@ export interface GitHubWorkflowRunTriggerPayload {
   kind: 'github_workflow_run'
   ownerRepo: string
   runId: number
+  runNumber: number
   runAttempt: number
   workflowName: string
   workflowPath?: string

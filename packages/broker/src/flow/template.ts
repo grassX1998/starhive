@@ -4,7 +4,7 @@ import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { FlowTrustContext } from './trustGuard.js'
 
 const TRIGGER_VAR_RE =
-  /\{\{\s*trigger\.(fencedText|issue|issueNumber|ownerRepo|issueUrl|eventKind|workflowRun|runId|runAttempt|workflowName|workflowPath|branch|headSha|event|conclusion|failureClass|failedJobs|htmlUrl)\s*\}\}/g
+  /\{\{\s*trigger\.(fencedText|issue|issueNumber|ownerRepo|issueUrl|eventKind|workflowRun|runId|runNumber|runAttempt|workflowName|workflowPath|branch|headSha|event|conclusion|failureClass|failedJobs|htmlUrl)\s*\}\}/g
 
 /**
  * 渲染 Flow 步骤 Prompt 模板：
@@ -54,6 +54,7 @@ export function interpolateFlowTemplate(
       return payload.fencedText
     }
     if (key === 'runId') return String(payload.runId)
+    if (key === 'runNumber') return String(payload.runNumber)
     if (key === 'runAttempt') return String(payload.runAttempt)
     if (key === 'workflowName') return payload.workflowName
     if (key === 'workflowPath') return payload.workflowPath ?? ''

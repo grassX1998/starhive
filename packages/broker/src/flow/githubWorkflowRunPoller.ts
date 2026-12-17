@@ -12,6 +12,7 @@ import type {
 import { silentLogger, type Logger } from '../log.js'
 import type { GitHubIssueTarget } from '../scm/githubIssues.js'
 import {
+  checkWorkflowRunSuperseded,
   classifyWorkflowRunFailure,
   fetchGitHubWorkflowJobLogTail,
   listGitHubWorkflowRunJobs,
@@ -440,6 +441,7 @@ export class GitHubWorkflowRunPoller {
 
     const allowedConclusions = new Set<string>(trigger.conclusions)
     const allowedEvents = new Set<string>(trigger.events)
+    const branchRunsCache = new Map<string, GitHubWorkflowRunItem[]>()
 
     for (const run of sortedRuns) {
       const runTsIso = run.updatedAt ?? run.createdAt
@@ -456,6 +458,13 @@ export class GitHubWorkflowRunPoller {
       const attemptKey = `${String(run.id)}:${String(run.runAttempt)}`
       if (cursor.seenRunAttempts.includes(attemptKey)) {
         dedupedCount += 1
+        continue
+      }
+      if (
+        run.conclusion === 'cancelled' &&
+        (await checkWorkflowRunSuperseded(target, run, listed.runs, branchRunsCache, { nowMs }, this.httpClient))
+      ) {
+        pushBoundedRunAttempt(cursor, attemptKey)
         continue
       }
 
@@ -596,6 +605,7 @@ export class GitHubWorkflowRunPoller {
           kind: 'github_workflow_run',
           ownerRepo: target.ownerRepo,
           runId: run.id,
+          runNumber: run.runNumber,
           runAttempt: run.runAttempt,
           workflowName: run.workflowName,
           ...(run.workflowPath !== undefined ? { workflowPath: run.workflowPath } : {}),

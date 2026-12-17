@@ -33,6 +33,7 @@ const DEFAULT_SCOUT_PROMPT = '只读巡检目标项目近期变更、测试状�
 const DEFAULT_ISSUE_PROMPT = '只读分诊 GitHub Issue：核验复现线索、定位受影响代码并输出结构化 json-findings；如需回复评论或贴标，仅生成 Staging Draft 供人工确认。'
 const DEFAULT_WORKFLOW_RUN_PROMPT =
   '只读诊断主分支 CI/CD 失败：分析 Workflow「{{trigger.workflowName}}」(Run #{{trigger.runId}}) 的失败任务（{{trigger.failedJobs}}），定位根因并输出结构化 json-findings 与修复建议，不要直接修改代码。\n\n{{trigger.fencedText}}'
+const DEFAULT_WORKFLOW_RUN_CONCLUSIONS: GitHubWorkflowRunConclusion[] = ['failure', 'timed_out']
 const DEFAULT_WORKFLOW_RUN_EVENTS: GitHubWorkflowRunEvent[] = [
   'push',
   'workflow_dispatch',
@@ -118,7 +119,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
     initTrigger?.kind === 'github_workflow_run' ? (initTrigger.workflows ?? []).join(', ') : '',
   )
   const [wfConclusions, setWfConclusions] = useState<GitHubWorkflowRunConclusion[]>(
-    initTrigger?.kind === 'github_workflow_run' ? [...initTrigger.conclusions] : ['failure', 'cancelled', 'timed_out'],
+    initTrigger?.kind === 'github_workflow_run' ? [...initTrigger.conclusions] : [...DEFAULT_WORKFLOW_RUN_CONCLUSIONS],
   )
   const [wfEvents, setWfEvents] = useState<GitHubWorkflowRunEvent[]>(
     initTrigger?.kind === 'github_workflow_run' ? [...initTrigger.events] : [...DEFAULT_WORKFLOW_RUN_EVENTS],
@@ -163,7 +164,7 @@ export function FlowEditorForm(props: FlowEditorFormProps): ReactNode {
     if (preset === 'github_workflow_run') {
       setName('主分支 CI/CD 监控'); setTriggerKind('github_workflow_run')
       setWfBranches('master, main'); setWfWorkflows('CI, Release')
-      setWfConclusions(['failure', 'cancelled', 'timed_out'])
+      setWfConclusions([...DEFAULT_WORKFLOW_RUN_CONCLUSIONS])
       setWfEvents([...DEFAULT_WORKFLOW_RUN_EVENTS])
       setWfPollIntervalSec('180'); setWfAutoRerunEnabled(false); setWfMaxRetriesPerRun('1')
       setStepKind('dispatch_task'); setTaskMode('readonly_scout')
