@@ -8,6 +8,7 @@ import { STARHIVE_BOT_ID, type BrokerEvtBody, type TaskRemoteStatus } from '@sta
 import { appendChatEvents, ensureChatDir, writeChatMeta, type ChatMeta } from '../chat/log.js'
 import type { ChatManager } from '../chat/manager.js'
 import { createCopyWorkspace, saveCopyBaseManifest } from '../chat/storage/copyWorkspace.js'
+import { writeMissionLedger } from '../chat/storage/missionStore.js'
 import { writeTaskDeliveryState } from '../scm/deliveryStore.js'
 import { writeTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { HostAgentManager } from './manager.js'
@@ -631,10 +632,55 @@ describe('TaskAutoRecycler unified 0-Token recycling & safety boundaries', () =>
     }
   })
 
-  it('CORE_RULES_PROMPT forbids event Turn auto-archiving interactive explore / plan tasks', () => {
+  it('CORE_RULES_PROMPT forbids event Turn auto-archiving interactive explore / plan tasks and review_result noise on auto-recycled missions', () => {
     const prompt = buildLayer0SystemPrefix({ scope: DEVICE_HOST_SCOPE })
     expect(prompt).toContain('交互型 explore / plan 任务完成后严禁在 event Turn 擅自调用 archive_task')
+    expect(prompt).toContain('全阶段完成并进入自动安全回收的 Mission')
+    expect(prompt).toContain('awaiting_confirmation(review_result)')
     expect(prompt).not.toContain('提前收口')
+  })
+
+  it.each([
+    ['bound to all-merged completed mission (bypasses manual) -> allowed', 'completed' as const, ['merged', 'completed'] as const, true],
+    ['bound to completed mission with skipped stage -> blocked', 'completed' as const, ['merged', 'skipped'] as const, false],
+    ['bound to cancelled mission -> blocked', 'cancelled' as const, ['merged'] as const, false],
+    ['bound to running mission -> blocked', 'running' as const, ['running'] as const, false],
+    ['unbound interactive plan task -> blocked', null, [] as const, false],
+  ])('evaluates non-worktree event archive gate for Mission owner Plan Task (%s)', async (_label, phase, statuses, expected) => {
+    const root = makeRoot()
+    const proj = '/repo/app'
+    const planChatId = 't-plan-gate'
+    const missionChatId = 'm-gate-1'
+    if (phase !== null) {
+      await ensureChatDir(root, missionChatId)
+      await writeMissionLedger(root, missionChatId, {
+        schemaVersion: 1,
+        goal: '测试门禁',
+        phase,
+        ownerPlanChatId: planChatId,
+        milestones: [],
+        stages: statuses.map((status, idx) => ({
+          id: `s${idx + 1}`,
+          title: `Stage ${idx + 1}`,
+          prompt: 'run',
+          projectPath: proj,
+          dependsOn: [],
+          status,
+          advanceOn: 'pr_merged',
+          failureCount: 0,
+          updatedAt: '2026-12-16T00:00:00.000Z',
+        })),
+        budget: { maxAutoTurns: 4, autoTurnsUsed: 0, maxChildTasks: 4, childTasksCreated: statuses.length, autoAdvanceEnabled: true },
+        updatedAt: '2026-12-16T00:00:00.000Z',
+      })
+    }
+    const planMeta = makeMeta(planChatId, proj, {
+      taskIntent: 'plan',
+      recyclePolicy: 'manual',
+      ...(phase !== null ? { managedMissionId: missionChatId } : {}),
+    })
+    const res = await evaluateEventArchiveNonWorktreeGate(root, planMeta, false)
+    expect(res.allowed).toBe(expected)
   })
 
   it('delegated tasks are only auto-recycled by executor bot and remote archived tasks project into recentAutoArchived', () => {

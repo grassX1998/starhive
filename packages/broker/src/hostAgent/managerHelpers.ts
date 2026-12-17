@@ -495,4 +495,66 @@ export async function buildDrainedSteerResult(drained: {
   return { texts, ...(imagesByIndex !== undefined ? { imagesByIndex } : {}), segmented: drained.segmented }
 }
 
+export interface ExternalAutoArchivedTaskInput {
+  chatId: string
+  taskTitle?: string
+  projectPath: string
+  at: string
+  digestLine: string
+  eventSummary: string
+  /** 可选：同步标记已解绑/已联动归档的关联任务（如监护 Plan Task）待确认态为 resolved。 */
+  alsoResolveChatIds?: readonly string[]
+}
+
+/**
+ * 写入外部 0-Token 自动回收器（如 MissionAutoRecycler）的归档留痕：
+ * - 追加 `archiveDigest`（`autoArchived: true`）以供右侧「最近自动回收（24h）」回溯；
+ * - 追加 `task.auto_archived` 系统动态条并刷新状态板与摘要，不唤醒 LLM。
+ */
+export async function recordExternalAutoArchivedTask(
+  deps: {
+    store: HostAgentStore
+    confirmations: TaskConfirmationStore
+    ensureMeta: () => HostAgentMetaRecord
+    buildStateBoard: (scope: HostAgentScope) => Promise<HostAgentStateBoard>
+    buildSummary: (meta: HostAgentMetaRecord, board: HostAgentStateBoard) => Promise<HostAgentSummary>
+    emit: (hostId: string, scope: HostAgentScope, event: HostAgentStreamEvent) => void
+    invalidateStateBoardCache: () => void
+    onAutoArchived?: (chatId: string) => void
+  },
+  input: ExternalAutoArchivedTaskInput,
+): Promise<void> {
+  deps.confirmations.resolve(input.chatId, input.at)
+  for (const extraChatId of input.alsoResolveChatIds ?? []) {
+    deps.confirmations.resolve(extraChatId, input.at)
+  }
+  deps.store.appendArchiveDigest(DEVICE_HOST_ID, {
+    at: input.at,
+    kind: 'task',
+    refId: input.chatId,
+    line: input.digestLine,
+    projectPath: input.projectPath,
+    ...(input.taskTitle !== undefined ? { taskTitle: input.taskTitle } : {}),
+    autoArchived: true,
+  })
+  const hostMeta = deps.ensureMeta()
+  const entry = deps.store.appendTranscriptEntry(hostMeta, {
+    at: input.at,
+    kind: 'system_event',
+    source: 'task.auto_archived',
+    summary: input.eventSummary,
+    projectPath: input.projectPath,
+    chatId: input.chatId,
+  })
+  deps.invalidateStateBoardCache()
+  const board = await deps.buildStateBoard(DEVICE_HOST_SCOPE)
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'entry_appended', entry })
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'state_board', board })
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+    type: 'summary_updated',
+    summary: await deps.buildSummary(hostMeta, board),
+  })
+  deps.onAutoArchived?.(input.chatId)
+}
+
 export { buildDeviceToolsBackend } from './deviceToolsBackend.js'
