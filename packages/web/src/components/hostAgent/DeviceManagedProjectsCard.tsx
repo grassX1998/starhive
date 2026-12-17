@@ -9,13 +9,13 @@ import {
   folderEntryUnavailableText,
   sessionDisplayName,
   sessionDisplayNames,
-} from '../../../copy'
-import { Icon } from '../../../icons'
-import { projectHintKey } from '../../../state/persistence'
-import { projectKey } from '../../../state/projects'
-import type { HostDeviceOperations } from '../../hostAgent/HostOverviewPanel'
-import hostStyles from '../../hostAgent/HostWorkspace.module.css'
-import { ProjectStatusDot } from '../../ProjectStatusDot'
+} from '../../copy'
+import { Icon } from '../../icons'
+import { projectHintKey } from '../../state/persistence'
+import { projectKey } from '../../state/projects'
+import { ProjectStatusDot } from '../ProjectStatusDot'
+import type { HostDeviceOperations } from './hostDeviceTypes'
+import hostStyles from './HostWorkspace.module.css'
 
 export interface DeviceManagedProjectsCardProps {
   deviceId: string
@@ -46,7 +46,7 @@ function homeRelative(path: string, home: string | undefined): string {
 }
 
 /**
- * 从原 HostOverviewPanel 拆出的托管项目工作台卡片：
+ * 托管项目工作台卡片：
  * - 托管项目网格、状态点、聚焦筛选、进入工作区、`+ 任务`；
  * - 目录建议列表（添加为项目 / 忽略）；
  * - 可折叠游离终端列表。

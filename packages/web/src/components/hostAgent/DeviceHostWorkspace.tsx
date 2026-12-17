@@ -13,16 +13,13 @@ import type { ArchivedChatEntry } from '../../hooks/useProjectChatActions'
 import { PreviewOverlayScopeProvider, Splitter } from '../../layout'
 import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { WORKSPACE_LIMITS, keyForProject } from '../../state/workspaceState'
-import type { BotDisplayTabId } from '../bot/display/BotDisplayShell'
-import { buildNewCustomPagePrompt } from '../bot/display/useBotDisplayPages'
 import { loadChatImagePreview } from '../chat/chatImages'
 import {
   HostAgentFilePreviewModal,
   useHostAgentFilePreview,
 } from './HostAgentFilePreviewModal'
 import { HostAgentView } from './HostAgentView'
-import type { HostCanvasTabId } from './HostCanvasView'
-import type { HostDeviceOperations } from './HostOverviewPanel'
+import type { HostCanvasTabId, HostDeviceOperations } from './hostDeviceTypes'
 import { HostWorkspaceRightPane } from './HostWorkspaceRightPane'
 import { useHostAgentSession } from './useHostAgentSession'
 
@@ -48,10 +45,9 @@ export interface DeviceHostWorkspaceProps {
 }
 
 /**
- * 单机唯一 Host Agent 三栏联动工作区：
+ * 单机唯一 Host Agent 双栏联动工作区：
  * - 左栏：HostAgentView（对话流 + 顶部待确认任务锚点条 + 引用回复 + DecisionDeck）
- * - 中栏：HostControlPanel / HostGovernancePanel（跨项目筛选、待确认 KPI、任务快捷操作、全机定时任务与分层记忆）
- * - 右栏：HostCanvasView（单预览画布：设备态势总览 / 当前选中任务进展 / 提案审阅 / 分层 memory.md / 定时任务配置）
+ * - 右栏：HostWorkspaceRightPane（独立设备展示壳 + 两列态势总览页 + 原地任务钻取）
  */
 export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode {
   const { device, connection, connectionOpen, onToast } = props
@@ -68,7 +64,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   const [focusedProjectPath, setFocusedProjectPath] = useState<string | null>(
     props.initialFocusProjectPath ?? null,
   )
-  const [activeDisplayTab, setActiveDisplayTab] = useState<BotDisplayTabId>('overview')
   const [canvasTab, setCanvasTab] = useState<HostCanvasTabId>('overview')
   const [chatWidth, setChatWidth] = useState<number>(440)
   const [chatCollapsed, setChatCollapsed] = useState<boolean>(false)
@@ -96,7 +91,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
   }, [device.deviceId, props.initialFocusProjectPath])
 
   useEffect(() => {
-    setActiveDisplayTab('overview')
     setCanvasTab('overview')
   }, [device.deviceId])
 
@@ -138,7 +132,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
             props.deviceChats?.find(c => c.chatId === chatId)?.cwd ??
             ''
       if (resolvedPath !== '' && isHiddenDeviceWorkspacePath(resolvedPath)) {
-        setActiveDisplayTab('overview')
         setCanvasTab(`task:${chatId}`)
         if (narrow) setMobilePane('panel')
         return
@@ -238,16 +231,20 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
     [narrow],
   )
 
-  const handleRequestNewPage = useCallback(() => {
-    triggerAskHostAdvice(buildNewCustomPagePrompt(device.hostname))
-  }, [device.hostname, triggerAskHostAdvice])
-
   return (
     <PreviewOverlayScopeProvider container={previewOverlayHost}>
       <section
         className={`proj-ws${narrow ? ' narrow' : ''}`}
         data-testid="device-host-workspace"
-        style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          flex: 1,
+          minWidth: 0,
+          width: '100%',
+          height: '100%',
+          minHeight: 0,
+        }}
       >
       {narrow ? (
         <div className="seg" role="tablist" aria-label="设备 Host 工作区视图">
@@ -319,12 +316,10 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
                 : {})}
               onOpenFile={(path, line) => handleOpenFile(path, line)}
               onInspectTask={chatId => {
-                setActiveDisplayTab('overview')
                 setCanvasTab(`task:${chatId}`)
                 if (narrow) setMobilePane('panel')
               }}
               onOpenGovernance={() => {
-                setActiveDisplayTab('overview')
                 setCanvasTab('overview')
                 if (narrow) setMobilePane('panel')
               }}
@@ -374,9 +369,6 @@ export function DeviceHostWorkspace(props: DeviceHostWorkspaceProps): ReactNode 
               sidebarVisible={props.sidebarVisible}
               onShowSidebar={props.onShowSidebar}
               narrow={narrow}
-              activeTabId={activeDisplayTab}
-              onSelectTab={setActiveDisplayTab}
-              onRequestNewPage={handleRequestNewPage}
               onFocusDecision={triggerFocusDecision}
               onLocateReport={triggerLocateReport}
               onQuickReplyTask={triggerQuickReply}

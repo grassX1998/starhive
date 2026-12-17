@@ -4,7 +4,7 @@ import type { ReactNode, Ref } from 'react'
 import { APP_UI, DEVICE_NEEDS_UPDATE_TEXT, PROJECT_UI, folderEntryUnavailableText } from '../../copy'
 import { Icon } from '../../icons'
 import { ClusterDevicesPopover } from './ClusterDevicesPopover'
-import type { HostDeviceOperations } from './HostOverviewPanel'
+import type { HostDeviceOperations } from './hostDeviceTypes'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentHeaderProps {

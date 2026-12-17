@@ -18,11 +18,7 @@ import type { UiConnection } from '../../conn/UiConnection'
 import dualStyles from '../chat/PlanMissionDualFaceBar.module.css'
 import { isMissionTask } from './HostCanvasMissionPreview'
 import { HostCanvasTaskPreview } from './HostCanvasTaskPreview'
-import {
-  HostOverviewPanel,
-  type HostCanvasTabId,
-  type HostDeviceOperations,
-} from './HostOverviewPanel'
+import type { HostCanvasTabId, HostDeviceOperations } from './hostDeviceTypes'
 import styles from './HostWorkspace.module.css'
 
 export type { HostCanvasTabId }
@@ -172,7 +168,6 @@ function resolveCanvasPlanMissionPair(params: {
  */
 export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
   const [discoveredOwnerByMission, setDiscoveredOwnerByMission] = useState<Record<string, string>>({})
-  const pendingConfirmations = (props.confirmations ?? []).filter(c => c.state === 'pending')
   const activeTaskChatId = props.activeTab.startsWith('task:') ? props.activeTab.slice('task:'.length) : null
   const activeArchivedItem =
     activeTaskChatId !== null ? props.recentAutoArchived?.find(a => a.chatId === activeTaskChatId) : undefined
@@ -274,31 +269,7 @@ export function HostCanvasView(props: HostCanvasViewProps): ReactNode {
       )
     }
 
-    // 默认：设备态势总览
-    return (
-      <HostOverviewPanel
-        projectName={props.projectName}
-        deviceId={props.deviceId}
-        {...(props.device !== undefined ? { device: props.device } : {})}
-        {...(props.deviceHome !== undefined ? { deviceHome: props.deviceHome } : {})}
-        deviceOnline={props.deviceOnline}
-        {...(props.unsupported !== undefined ? { unsupported: props.unsupported } : {})}
-        scope={props.scope}
-        {...(props.managedProjects !== undefined ? { managedProjects: props.managedProjects } : {})}
-        {...(props.projectOverviews !== undefined ? { projectOverviews: props.projectOverviews } : {})}
-        {...(props.focusedProjectPath !== undefined ? { focusedProjectPath: props.focusedProjectPath } : {})}
-        decisions={props.decisions}
-        pendingConfirmations={pendingConfirmations}
-        {...(props.deviceOps !== undefined ? { deviceOps: props.deviceOps } : {})}
-        {...(props.onSelectProjectFilter !== undefined
-          ? { onSelectProjectFilter: props.onSelectProjectFilter }
-          : {})}
-        {...(props.onEnterProject !== undefined ? { onEnterProject: props.onEnterProject } : {})}
-        onSelectTab={props.onSelectTab}
-        onOpenGovernance={props.onOpenGovernance}
-        {...(props.onOpenUpdates !== undefined ? { onOpenUpdates: props.onOpenUpdates } : {})}
-      />
-    )
+    return null
   }
 
   return (

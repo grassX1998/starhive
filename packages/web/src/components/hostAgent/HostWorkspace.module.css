@@ -233,6 +233,7 @@
     background: var(--card);
     overflow: visible;
     flex-shrink: 0;
+    min-width: 0;
   }
 
   .cardHead {
@@ -982,6 +983,11 @@
     background: var(--card);
     color: var(--text);
     font-size: 11.5px;
+    min-width: 0;
+    max-width: 100%;
+    width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .memEditor {

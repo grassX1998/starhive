@@ -260,7 +260,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       // 1. 点击用户上传的图片缩略图 -> 弹出限定在右侧主视窗的居中模态弹窗，不锁 body 滚动且绝不调用 onOpenProjectFile
       const userImg = await waitFor(() => screen.getByRole('img', { name: 'user-shot.png' }))
       fireEvent.click(userImg.closest('button')!)
-      const overlayHost = screen.getByTestId('bot-preview-overlay-host')
+      const overlayHost = screen.getByTestId('device-preview-overlay-host')
       const userImgModal = await waitFor(() => screen.getByTestId('host-agent-file-preview-modal'))
       expect(overlayHost).toContainElement(userImgModal)
       expect(userImgModal).toHaveAttribute('role', 'dialog')
@@ -604,7 +604,7 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
     }
   })
 
-  it('支持 1A 折叠对话区、防困死展开侧栏按钮与窄屏隐藏折叠按钮', async () => {
+  it('支持折叠对话区、防困死展开侧栏按钮、窄屏隐藏折叠按钮且彻底脱离 Bot 自举页与 Idea List', async () => {
     const mock = createMockConnection({ entries: [] })
     const onShowSidebar = vi.fn()
     const origWidth = window.innerWidth
@@ -624,21 +624,22 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
       )
 
       expect(screen.getByTestId('device-chat-pane')).toBeTruthy()
-      expect(screen.queryByTestId('bot-display-expand-sidebar')).toBeNull()
+      expect(screen.queryByTestId('device-display-expand-sidebar')).toBeNull()
+      expect(screen.queryByTestId('bot-display-tab-bar')).toBeNull()
+      expect(screen.queryByTestId('bot-display-new-page-btn')).toBeNull()
+      expect(screen.queryByTestId('device-overview-ideas-col')).toBeNull()
 
-      fireEvent.click(screen.getByTestId('bot-display-toggle-chat'))
+      fireEvent.click(screen.getByTestId('device-display-toggle-chat'))
       expect(screen.queryByTestId('device-chat-pane')).toBeNull()
-      fireEvent.click(screen.getByTestId('bot-display-expand-sidebar'))
+      fireEvent.click(screen.getByTestId('device-display-expand-sidebar'))
       expect(onShowSidebar).toHaveBeenCalledTimes(1)
 
-      // 点击 + 新建页面 自动展开对话区并预填提示语
-      fireEvent.click(screen.getByTestId('bot-display-new-page-btn'))
+      // 再次点击恢复对话区
+      fireEvent.click(screen.getByTestId('device-display-toggle-chat'))
       expect(screen.getByTestId('device-chat-pane')).toBeTruthy()
-      const input = screen.getByRole('textbox', { name: '向 Host Agent 发送消息' }) as HTMLTextAreaElement
-      await waitFor(() => expect(input.value).toContain('自定义展示页面'))
       unmount()
 
-      // 窄屏（<960px）切到画布面板时隐藏 [◧] 按钮，保留顶部 Tab 栏
+      // 窄屏（<960px）切到画布面板时隐藏 [◧] 按钮，保留独立顶部控制栏
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 760 })
       render(
         <DeviceHostWorkspace
@@ -653,8 +654,9 @@ describe('DeviceHostWorkspace 原地图片与文档预览（不误跳新建 Task
         />,
       )
       fireEvent.click(screen.getByRole('tab', { name: '总控与画布' }))
-      expect(screen.queryByTestId('bot-display-toggle-chat')).toBeNull()
-      expect(screen.getByTestId('bot-display-tab-overview')).toBeTruthy()
+      expect(screen.queryByTestId('device-display-toggle-chat')).toBeNull()
+      expect(screen.getByTestId('device-display-top-bar')).toBeTruthy()
+      expect(screen.getByTestId('device-display-title')).toHaveTextContent('设备概览')
     } finally {
       Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
     }
