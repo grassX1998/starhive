@@ -8,6 +8,7 @@ import type { ReactNode } from 'react'
 
 import { TaskTriggerCard } from '../hostAgent/TaskTriggerCard'
 import styles from './MissionBoard.module.css'
+import { MissionVerifyResultSection } from './MissionVerifyResultSection'
 import {
   extractStageObjective,
   formatStageDuration,
@@ -123,6 +124,7 @@ export function MissionStageDrawer({
 
   const branchName = stage.artifacts?.branch ?? stage.branch
   const changedFiles = stage.artifacts?.changedFiles ?? []
+  const verifyResult = stage.artifacts?.verifyResult
 
   return (
     <aside
@@ -137,6 +139,11 @@ export function MissionStageDrawer({
           <h4 className={styles.drawerTitle}>{stage.title}</h4>
           <div className={styles.drawerSub}>
             <span className={badgeToneClass(tone)}>{missionStageStatusLabel(stage.status)}</span>
+            {stage.kind === 'verify' ? (
+              <span className={styles.verifyKindTag} data-testid="mission-drawer-verify-kind">
+                测试验收
+              </span>
+            ) : null}
             <code className={styles.codeChip}>{stage.id}</code>
             {prTag.kind === 'pr' ? (
               prTag.url ? (
@@ -191,6 +198,10 @@ export function MissionStageDrawer({
               {stage.failureCount > 0 ? `\n（已连续失败 ${stage.failureCount} 次）` : ''}
             </div>
           </div>
+        ) : null}
+
+        {verifyResult !== undefined ? (
+          <MissionVerifyResultSection result={verifyResult} />
         ) : null}
 
         {stage.summary ? (

@@ -5,6 +5,8 @@ import {
   type MissionProgress,
   type MissionStage,
   type MissionStageStatus,
+  type MissionVerificationPolicy,
+  type MissionVerifyTier,
 } from '@starhive/protocol'
 
 const BOILERPLATE_PREFIXES: readonly RegExp[] = [
@@ -402,4 +404,42 @@ export function collectMissionDeliverySummary(
     }
   }
   return { prs, mergedCount, skippedCount, completedCount }
+}
+
+export interface MissionVerifyBannerSummary {
+  status: 'verified_pass' | 'skipped' | 'standard'
+  tier?: MissionVerifyTier
+  summary?: string
+  p2Count: number
+  skipReason?: string
+}
+
+/** 汇总 Mission 终态验收结论（用于 MissionCompletionBanner 区分验收通过/豁免验收/人工待验收）。 */
+export function collectMissionVerifySummary(
+  stages: readonly MissionStage[],
+  verificationPolicy?: MissionVerificationPolicy,
+): MissionVerifyBannerSummary {
+  if (verificationPolicy?.mode === 'skip') {
+    return {
+      status: 'skipped',
+      p2Count: 0,
+      ...(verificationPolicy.skipReason !== undefined
+        ? { skipReason: verificationPolicy.skipReason }
+        : {}),
+    }
+  }
+  const verifyStage = [...stages]
+    .reverse()
+    .find(s => s.kind === 'verify' && s.artifacts?.verifyResult !== undefined)
+  const vr = verifyStage?.artifacts?.verifyResult
+  if (vr !== undefined && vr.verdict === 'pass') {
+    const p2Count = vr.findings.filter(f => f.severity === 'P2').length
+    return {
+      status: 'verified_pass',
+      tier: vr.tier,
+      summary: vr.summary,
+      p2Count,
+    }
+  }
+  return { status: 'standard', p2Count: 0 }
 }

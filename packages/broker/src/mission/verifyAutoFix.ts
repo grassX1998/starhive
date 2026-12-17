@@ -1,0 +1,243 @@
+import {
+  MAX_MISSION_STAGES,
+  type MissionLedger,
+  type MissionStage,
+  type MissionVerifyResult,
+  type ProjectVcsKind,
+} from '@starhive/protocol'
+
+import { resetStageToPending } from './ledgerTransitions.js'
+import { isVerifyMissionStage } from './verifyStageBuilder.js'
+
+/** 受控自迭代修复的硬轮次上限（防止死循环）。 */
+export const MAX_VERIFY_AUTO_FIX_ROUNDS = 2
+export const VERIFY_FIX_STAGE_ID_PREFIX = 'verify-fix-'
+
+const VERIFY_FIX_ID_RE = /^verify-fix-(\d+)$/
+const MAX_PROMPT_CHARS = 7800
+
+/** 统计账本中已插入的自动验收修复轮次。 */
+export function countVerifyAutoFixRounds(stages: readonly MissionStage[]): number {
+  let count = 0
+  for (const stage of stages) {
+    if (VERIFY_FIX_ID_RE.test(stage.id)) count += 1
+  }
+  return count
+}
+
+/** 计算允许的最大自动修复轮次（受全局硬上限 2 轮约束）。 */
+export function resolveEffectiveMaxFixRounds(ledger: MissionLedger): number {
+  const configured = ledger.verificationPolicy?.maxFixRounds ?? MAX_VERIFY_AUTO_FIX_ROUNDS
+  return Math.max(0, Math.min(configured, MAX_VERIFY_AUTO_FIX_ROUNDS))
+}
+
+function buildFixStagePrompt(input: {
+  ledger: MissionLedger
+  verifyResult: MissionVerifyResult
+  round: number
+  maxRounds: number
+  isNonGit: boolean
+}): string {
+  const { ledger, verifyResult, round, maxRounds, isNonGit } = input
+  const blocking = verifyResult.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
+  const failedChecks = verifyResult.checks.filter(c => c.status === 'fail')
+  const executeStages = (ledger.stages ?? []).filter(s => !isVerifyMissionStage(s))
+
+  const sections: string[] = [
+    `# Mission 验收失败受控自迭代修复（第 ${round}/${maxRounds} 轮）`,
+    '',
+    `> Mission 目标：${ledger.goal}`,
+    `> 上轮验收结论：[${verifyResult.tier}] FAIL — ${verifyResult.summary}`,
+    '',
+    '## 待修复的 P0/P1 阻断性缺陷清单',
+    ...blocking.map(
+      (f, idx) =>
+        `${idx + 1}. **[${f.severity}] ${f.title}**${f.file ? `（\`${f.file}\`）` : ''}\n   ${f.detail}`,
+    ),
+  ]
+
+  if (failedChecks.length > 0) {
+    sections.push(
+      '',
+      '## 失败检查项与输出证据',
+      ...failedChecks.map(c => {
+        const cmdPart = c.command ? ` | 命令：\`${c.command}\`` : ''
+        const evidencePart = c.evidence ? `\n   输出：${c.evidence.slice(0, 600)}` : ''
+        return `- **${c.name}**${cmdPart}${evidencePart}`
+      }),
+    )
+  }
+
+  const prLines: string[] = []
+  for (const s of executeStages) {
+    const art = s.artifacts
+    if (art?.prNumber !== undefined || (art?.changedFiles?.length ?? 0) > 0) {
+      const prText =
+        art?.prNumber !== undefined
+          ? `PR #${art.prNumber}${art.prState ? ` (${art.prState})` : ''}${art.prUrl ? ` ${art.prUrl}` : ''}`
+          : '无 PR'
+      const files = art?.changedFiles?.slice(0, 12).join(', ')
+      const filesPart = files ? ` | 变更文件：${files}` : ''
+      prLines.push(`- 阶段「${s.title}」(${s.id})：${prText}${filesPart}`)
+    }
+  }
+  if (prLines.length > 0) {
+    sections.push('', '## 原实施阶段 PR 上下文', ...prLines)
+  }
+
+  sections.push(
+    '',
+    '## 修复与交付要求',
+    '1. 逐项修复上述全部 P0/P1 缺陷，并补充必要的回归测试覆盖；',
+    '2. 在本地重新运行失败检查项及仓库验证命令，确保全部通过；',
+    isNonGit
+      ? '3. 完成后汇报修复摘要与验证证据，等待主控重跑终态自动验收。'
+      : '3. 按仓库交付规范提交修复、创建 PR 并推进合入主分支；PR 合并后 Broker 将自动重跑终态验收。',
+  )
+
+  const text = sections.join('\n')
+  return text.length > MAX_PROMPT_CHARS ? `${text.slice(0, MAX_PROMPT_CHARS - 20)}\n…(已截断)` : text
+}
+
+export type VerifyAutoFixPlan =
+  | {
+      action: 'auto_fix'
+      round: number
+      fixStage: MissionStage
+      nextLedger: MissionLedger
+    }
+  | {
+      action: 'pause'
+      reason: string
+    }
+
+/**
+ * 策略 B（显式 opt-in `onFail: 'auto_fix'`）决策器：
+ * - 默认策略 A（`onFail !== 'auto_fix'`）直接回落暂停；
+ * - 仅当存在结构化 P0/P1 缺陷、已修复轮次未达上限（硬上限 2 轮）、未超 `maxChildTasks` 与阶段数上限时，
+ *   构造 `verify-fix-<round>` 实施阶段并重置 `verify` 阶段依赖新修复阶段；
+ * - 任一护栏触发则回落策略 A 暂停转人工拍板。
+ */
+export function planVerifyAutoFix(input: {
+  ledger: MissionLedger
+  verifyStage: MissionStage
+  verifyResult?: MissionVerifyResult
+  failReason: string
+  vcsKind?: ProjectVcsKind
+  nowIso: string
+}): VerifyAutoFixPlan {
+  const { ledger, verifyStage, verifyResult, failReason, vcsKind, nowIso } = input
+  if (ledger.verificationPolicy?.onFail !== 'auto_fix') {
+    return { action: 'pause', reason: failReason }
+  }
+  if (!ledger.budget.autoAdvanceEnabled) {
+    return { action: 'pause', reason: failReason }
+  }
+  if (verifyResult === undefined) {
+    return { action: 'pause', reason: failReason }
+  }
+  const blocking = verifyResult.findings.filter(f => f.severity === 'P0' || f.severity === 'P1')
+  if (blocking.length === 0) {
+    return { action: 'pause', reason: failReason }
+  }
+
+  const stages = ledger.stages ?? []
+  const maxRounds = resolveEffectiveMaxFixRounds(ledger)
+  const usedRounds = countVerifyAutoFixRounds(stages)
+  if (usedRounds >= maxRounds) {
+    return {
+      action: 'pause',
+      reason: `自动修复已达上限（${usedRounds}/${maxRounds} 轮），转人工拍板：${failReason}`.slice(0, 1000),
+    }
+  }
+  if (ledger.budget.childTasksCreated >= ledger.budget.maxChildTasks) {
+    return {
+      action: 'pause',
+      reason: `已达子任务数量上限 (${ledger.budget.maxChildTasks})，无法启动第 ${usedRounds + 1} 轮自动修复，转人工拍板：${failReason}`.slice(
+        0,
+        1000,
+      ),
+    }
+  }
+  if (stages.length >= MAX_MISSION_STAGES) {
+    return {
+      action: 'pause',
+      reason: `Mission 阶段数量已达上限 (${MAX_MISSION_STAGES})，无法插入自动修复阶段：${failReason}`.slice(
+        0,
+        1000,
+      ),
+    }
+  }
+
+  const nextRound = usedRounds + 1
+  const fixStageId = `${VERIFY_FIX_STAGE_ID_PREFIX}${nextRound}`
+  if (stages.some(s => s.id === fixStageId)) {
+    return { action: 'pause', reason: failReason }
+  }
+
+  const executeStages = stages.filter(s => !isVerifyMissionStage(s))
+  const templateStage = executeStages[executeStages.length - 1]
+  const isNonGit =
+    vcsKind === 'non-git' ||
+    (vcsKind === undefined &&
+      executeStages.length > 0 &&
+      executeStages.every(s => s.advanceOn === 'completed'))
+  const advanceOn = isNonGit ? 'completed' : 'pr_merged'
+
+  const fixStage: MissionStage = {
+    id: fixStageId,
+    kind: 'execute',
+    title: `验收缺陷修复（第 ${nextRound} 轮）`,
+    description: `修复验收发现的 ${blocking.length} 项 P0/P1 阻断性缺陷`,
+    prompt: buildFixStagePrompt({
+      ledger,
+      verifyResult,
+      round: nextRound,
+      maxRounds,
+      isNonGit,
+    }),
+    projectPath: templateStage?.projectPath ?? verifyStage.projectPath,
+    dependsOn: [...verifyStage.dependsOn],
+    status: 'pending',
+    advanceOn,
+    ...(templateStage?.deliveryOverride !== undefined
+      ? { deliveryOverride: templateStage.deliveryOverride }
+      : {}),
+    ...(templateStage?.baseRef !== undefined ? { baseRef: templateStage.baseRef } : {}),
+    ...(templateStage?.engine !== undefined ? { engine: templateStage.engine } : {}),
+    ...(templateStage?.model !== undefined ? { model: templateStage.model } : {}),
+    ...(templateStage?.workspaceMode !== undefined
+      ? { workspaceMode: templateStage.workspaceMode }
+      : {}),
+    ...(templateStage?.autoApplyCopy !== undefined
+      ? { autoApplyCopy: templateStage.autoApplyCopy }
+      : {}),
+    ...(templateStage?.deviceId !== undefined ? { deviceId: templateStage.deviceId } : {}),
+    failureCount: 0,
+    updatedAt: nowIso,
+  }
+
+  const resetVerify: MissionStage = {
+    ...resetStageToPending(verifyStage, nowIso),
+    dependsOn: [fixStageId],
+  }
+
+  const nextStages: MissionStage[] = []
+  for (const s of stages) {
+    if (s.id === verifyStage.id) {
+      nextStages.push(fixStage, resetVerify)
+    } else {
+      nextStages.push(s)
+    }
+  }
+
+  const nextLedger: MissionLedger = {
+    ...ledger,
+    stages: nextStages,
+    updatedAt: nowIso,
+  }
+  delete nextLedger.pausedReason
+  delete nextLedger.waitingReason
+
+  return { action: 'auto_fix', round: nextRound, fixStage, nextLedger }
+}
