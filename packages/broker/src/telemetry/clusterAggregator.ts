@@ -180,6 +180,7 @@ export class TelemetryClusterAggregator {
   private readonly now: () => Date
   private readonly pollIntervalMs: number
   private readonly inFlightPeers = new Set<string>()
+  private readonly unsupportedPeers = new Set<string>()
   private detachPeerListener: (() => void) | null = null
   private pollTimer: ReturnType<typeof setInterval> | null = null
   private disposed = false
@@ -198,10 +199,14 @@ export class TelemetryClusterAggregator {
     if (this.detachPeerListener === null && pool.addEventListener !== undefined) {
       this.detachPeerListener = pool.addEventListener({
         onPeerConnected: deviceId => {
+          this.unsupportedPeers.delete(deviceId)
           if (this.disposed || !this.deps.isTrustedNode()) return
           void this.pullFromPeer(deviceId).catch(err => {
             this.deps.logger?.warn(`telemetry pull onPeerConnected(${deviceId}) failed: ${String(err)}`)
           })
+        },
+        onPeerDisconnected: deviceId => {
+          this.unsupportedPeers.delete(deviceId)
         },
       })
     }
@@ -234,7 +239,13 @@ export class TelemetryClusterAggregator {
     for (const summary of summaries) {
       if (summary.deviceId === this.deps.selfDeviceId) continue
       if (summary.status !== 'online' || !pool.isOnline(summary.deviceId)) continue
-      if (!pool.hasFeature(summary.deviceId, 'mesh.v1')) continue
+      if (
+        !pool.hasFeature(summary.deviceId, 'mesh.v1') ||
+        !pool.hasFeature(summary.deviceId, 'telemetry.pull.v1')
+      ) {
+        continue
+      }
+      if (this.unsupportedPeers.has(summary.deviceId)) continue
       const res = await this.pullFromPeer(summary.deviceId).catch(err => {
         this.deps.logger?.warn(`telemetry periodic pull(${summary.deviceId}) failed: ${String(err)}`)
         return null
@@ -250,9 +261,15 @@ export class TelemetryClusterAggregator {
     const role = this.deps.getPeerRole(peerDeviceId)
     if (role === 'revoked' || role === 'unknown') return null
     const pool = this.deps.getPeerPool()
-    if (pool === null || !pool.isOnline(peerDeviceId) || !pool.hasFeature(peerDeviceId, 'mesh.v1')) {
+    if (
+      pool === null ||
+      !pool.isOnline(peerDeviceId) ||
+      !pool.hasFeature(peerDeviceId, 'mesh.v1') ||
+      !pool.hasFeature(peerDeviceId, 'telemetry.pull.v1')
+    ) {
       return null
     }
+    if (this.unsupportedPeers.has(peerDeviceId)) return null
     if (this.inFlightPeers.has(peerDeviceId)) return null
 
     this.inFlightPeers.add(peerDeviceId)
@@ -272,15 +289,31 @@ export class TelemetryClusterAggregator {
       const isUntrustedPeer = role === 'untrusted'
 
       for (let page = 0; page < MAX_PULL_PAGES_PER_RUN; page += 1) {
-        const raw = await pool.request(
-          peerDeviceId,
-          'telemetry.pullClusters',
-          {
-            ...(cursor !== undefined ? { sinceCursor: cursor } : {}),
-            limit: PULL_PAGE_LIMIT,
-          },
-          PULL_RPC_TIMEOUT_MS,
-        )
+        let raw: unknown
+        try {
+          raw = await pool.request(
+            peerDeviceId,
+            'telemetry.pullClusters',
+            {
+              ...(cursor !== undefined ? { sinceCursor: cursor } : {}),
+              limit: PULL_PAGE_LIMIT,
+            },
+            PULL_RPC_TIMEOUT_MS,
+          )
+        } catch (error) {
+          const code =
+            typeof error === 'object' && error !== null && 'code' in error
+              ? (error as { code?: unknown }).code
+              : undefined
+          if (code === 'UNSUPPORTED_BY_DEVICE') {
+            this.unsupportedPeers.add(peerDeviceId)
+            this.deps.logger?.info(
+              `telemetry pull disabled for peer ${peerDeviceId} on current connection (UNSUPPORTED_BY_DEVICE)`,
+            )
+            return null
+          }
+          throw error
+        }
         const parsed = telemetryPullClustersResponseSchema.safeParse(raw)
         if (!parsed.success) {
           this.deps.logger?.warn(`telemetry pull from ${peerDeviceId} returned invalid payload`)

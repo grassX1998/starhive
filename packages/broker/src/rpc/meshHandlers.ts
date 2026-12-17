@@ -2,6 +2,7 @@ import {
   hasAgentConfigV6,
   hasAgentConfigV8,
   hasMeshV1,
+  hasTelemetryPullV1,
   isHiddenSystemWorkspacePath,
   type BrokerFeature,
   type BrokerRequestFrame,
@@ -192,6 +193,12 @@ export async function dispatchMeshRequest(
       return svc.listAudit(frame.body.limit)
     }
     case 'telemetry.pullClusters': {
+      if (!hasTelemetryPullV1(ctx.negotiated)) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'telemetry.pullClusters requires telemetry.pull.v1',
+        )
+      }
       assertTrustedCaller(ctx, '拉取节点遥测聚类摘要')
       const brokerRoot = ctx.brokerRoot ?? ctx.workspace?.root ?? null
       const selfDeviceId = ctx.selfDeviceId ?? ctx.workspace?.deviceId

@@ -122,7 +122,7 @@ export class DirectUpdateTracker {
     return next
   }
 
-  /** 处理目标节点回传的 `update.failed` 事件，立即结束 `running` 状态并写入防循环跳过表。 */
+  /** 处理目标节点回传的 `update.failed` 事件：下载瞬态失败走指数退避重试，其余确定性阶段写入永久跳过表。 */
   handleUpdateFailed(
     deviceId: string,
     body: BrokerEvtBody<'update.failed'>,
@@ -131,7 +131,11 @@ export class DirectUpdateTracker {
     if (existing === undefined || existing.target !== deviceId || existing.status !== 'running') {
       return undefined
     }
-    this.guard.markVersionSkipped(deviceId, existing.to, `failed:${body.phase}`)
+    if (body.phase === 'downloading') {
+      this.guard.recordTransientFailure(deviceId, existing.to, `failed:${body.phase}`)
+    } else {
+      this.guard.markVersionSkipped(deviceId, existing.to, `failed:${body.phase}`)
+    }
     return this.updateRecordStatus(body.updateId, 'failed', body.detail)
   }
 
@@ -182,7 +186,7 @@ export class DirectUpdateTracker {
       const meta = this.updateMeta.get(updateId)
       const lastActivityMs = meta?.updatedAtMs ?? Date.parse(record.createdAt)
       if (Number.isFinite(lastActivityMs) && nowMs - lastActivityMs > maxAgeMs) {
-        this.guard.markVersionSkipped(record.target, record.to, 'timeout')
+        this.guard.recordTransientFailure(record.target, record.to, 'timeout')
         const failed = this.updateRecordStatus(
           updateId,
           'failed',

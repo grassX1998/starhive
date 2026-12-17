@@ -125,6 +125,7 @@ export interface CreateBrokerServicesParams {
   onFanoutUpdateFailed?: (body: BrokerEvtBody<'update.failed'>) => boolean
   getDirectReleaseToken?: () => string | undefined
   getDirectReleaseApiBaseUrl?: () => string | undefined
+  getDirectReleaseFallbackProxyUrls?: () => readonly string[] | undefined
   onLocalUsageRecord?: (record: import('@starhive/protocol').UsageLedgerRecord) => void
   /** mesh.v1：多会话聚合 exec/terminal 视图，供 Updater drain 协同使用。 */
   totalActiveExecs?: () => number
@@ -249,6 +250,9 @@ export function createBrokerServices(params: CreateBrokerServicesParams): Broker
             : {}),
           ...(params.getDirectReleaseApiBaseUrl !== undefined
             ? { getDirectReleaseApiBaseUrl: params.getDirectReleaseApiBaseUrl }
+            : {}),
+          ...(params.getDirectReleaseFallbackProxyUrls !== undefined
+            ? { getDirectReleaseFallbackProxyUrls: params.getDirectReleaseFallbackProxyUrls }
             : {}),
           send: {
             progress: body => {

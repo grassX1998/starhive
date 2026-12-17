@@ -7,11 +7,20 @@ export const frameIdSchema = z.union([z.string().min(1), z.number().int().nonneg
 
 export type FrameId = z.infer<typeof frameIdSchema>
 
+/** 信封结构合法但 op 未知或类型不匹配时的元信息（用于上层优雅降级而不断开连接）。 */
+export interface UnknownChannelOpInfo {
+  t: 'req' | 'evt'
+  op: string
+  id?: FrameId
+}
+
 /**
  * 解析结果。失败时 error.code 固定为 BAD_REQUEST（帧本身不可用），
- * 业务错误应走 res{ok:false,error}。
+ * 业务错误应走 res{ok:false,error}；若仅因未知 op 失败则附带 unknownOp 供上层按需降级回复。
  */
-export type ParseResult<T> = { ok: true; frame: T } | { ok: false; error: ProtocolError }
+export type ParseResult<T> =
+  | { ok: true; frame: T }
+  | { ok: false; error: ProtocolError; unknownOp?: UnknownChannelOpInfo }
 
 /** 所有 req/evt/res.body 都是 JSON 对象；用它挡住缺失 body 与原始类型。 */
 export const rawBodySchema = z.record(z.string(), z.unknown())
@@ -69,8 +78,15 @@ export function formatIssues(error: z.ZodError): string {
 }
 
 /** 解析失败的统一出口。 */
-export function parseFailure(message: string): { ok: false; error: ProtocolError } {
-  return { ok: false, error: { code: 'BAD_REQUEST', message } }
+export function parseFailure(
+  message: string,
+  unknownOp?: UnknownChannelOpInfo,
+): { ok: false; error: ProtocolError; unknownOp?: UnknownChannelOpInfo } {
+  return {
+    ok: false,
+    error: { code: 'BAD_REQUEST', message },
+    ...(unknownOp !== undefined ? { unknownOp } : {}),
+  }
 }
 
 /** 解析 JSON 文本；非 JSON 返回 undefined。 */

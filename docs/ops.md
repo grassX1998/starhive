@@ -41,7 +41,7 @@
 - **GitHub Release 自动推送（推荐）**：合入 `master` 后自动触发 `.github/workflows/release.yml`（需配置仓库 Secret `STARHIVE_RELEASE_SIGNING_KEY`，桌面端与 Android 可选配置代码签名 Secret）：
   - 由 `scripts/resolve-next-version.mjs` 按 Conventional Commits 自动计算下一个 SemVer 版本（`feat` 升 minor，`fix`/`perf`/`refactor`/`revert` 升 patch；仅 `docs`/`chore`/`ci`/`test`/`style`/`build` 或提交含 `[skip release]` 时自动跳过）；
   - 经全量门禁校验后并行在 `ubuntu-22.04` / `windows-latest` / `macos-15` / `ubuntu-latest` 构建签名四端制品（Linux/macOS/Windows 节点三件套 + macOS/Windows 桌面安装包 + Android APK）；
-  - 经 `scripts/assemble-release-bundle.mjs` 合并校验零文件名碰撞后统一发布到同一 GitHub Release；节点直连 GitHub Releases 验签自更新，支持配置出口代理与可选 GitHub Token，并可按节点独立开启自动更新。
+  - 经 `scripts/assemble-release-bundle.mjs` 合并校验零文件名碰撞后统一发布到同一 GitHub Release；节点直连 GitHub Releases 验签自更新，支持配置主出口代理 `proxyUrl`、备用代理候选链 `fallbackProxyUrls`（最多 4 个，单代理建连失败/流空闲超时/断流/502-504 自动顺序回退至下一代理或直连）与可选 GitHub Token，并可按节点独立开启自动更新（下载/超时等瞬态失败按 `2m → 10m → 30m → 2h → 6h` 指数退避重试，仅验签/排空/切链/回滚等确定性失败永久跳过；陈旧 `prepared` 事务超过 15 分钟或跨 `STARHIVE_LAUNCH_GEN` 自动自愈回收）。
 - **本地手工构建**：`node scripts/build-release.mjs --out <dir> --only broker`（默认产出 `linux-x64` / `darwin-arm64` / `darwin-x64` 三平台并内嵌 `web/` 静态产物；可用 `--platform` 限定），坏版本会自动回滚。
 
 ## 分布式 Mesh 与服务控制

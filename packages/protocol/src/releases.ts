@@ -28,6 +28,7 @@ export const releaseSourceConfigSchema = z
       .max(MAX_RELEASE_POLL_INTERVAL_MS),
     includePrerelease: z.boolean(),
     proxyUrl: proxyUrlSchema.optional(),
+    fallbackProxyUrls: z.array(proxyUrlSchema).max(4).optional(),
     hasToken: z.boolean(),
   })
   .strict()
@@ -48,6 +49,7 @@ export const releaseSourceUpdateRequestSchema = z
       .optional(),
     includePrerelease: z.boolean().optional(),
     proxyUrl: z.union([z.literal(''), proxyUrlSchema]).optional(),
+    fallbackProxyUrls: z.array(proxyUrlSchema).max(4).optional(),
     token: z.string().max(1024).optional(),
   })
   .strict()

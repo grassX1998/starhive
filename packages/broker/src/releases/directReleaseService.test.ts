@@ -370,4 +370,36 @@ describe('BrokerDirectReleaseService SCM token fallback and 403/401 diagnostics'
     // 4. 直接调用 formatReleaseSyncHttpStatusError 兼容无 detail 的历史调用
     expect(formatReleaseSyncHttpStatusError(403)).toContain('HTTP 403')
   })
+
+  it('persists fallbackProxyUrls with credential redaction on public state and preserves secrets on redacted patch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'starhive-rel-fallbacks-'))
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }))
+    const svc = new BrokerDirectReleaseService({ root })
+
+    const updated = await svc.updateSource({
+      proxyUrl: 'http://user:primary_secret@127.0.0.1:10808',
+      fallbackProxyUrls: [
+        'http://bob:fallback_secret@127.0.0.1:10809',
+        'socks5://127.0.0.1:10810',
+      ],
+    })
+    expect(updated.proxyUrl).toBe('http://user:***@127.0.0.1:10808')
+    expect(updated.fallbackProxyUrls).toEqual([
+      'http://bob:***@127.0.0.1:10809',
+      'socks5://127.0.0.1:10810',
+    ])
+    expect(svc.getDirectFallbackProxyUrls()).toEqual([
+      'http://bob:fallback_secret@127.0.0.1:10809',
+      'socks5://127.0.0.1:10810',
+    ])
+
+    // 回传脱敏值不应覆盖底层真实凭据
+    await svc.updateSource({
+      fallbackProxyUrls: ['http://bob:***@127.0.0.1:10809', 'socks5://127.0.0.1:10810'],
+    })
+    expect(svc.getDirectFallbackProxyUrls()).toEqual([
+      'http://bob:fallback_secret@127.0.0.1:10809',
+      'socks5://127.0.0.1:10810',
+    ])
+  })
 })

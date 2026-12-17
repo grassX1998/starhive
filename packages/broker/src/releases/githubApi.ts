@@ -26,6 +26,7 @@ export interface StoredReleaseSource {
   pollIntervalMs: number
   includePrerelease: boolean
   proxyUrl?: string
+  fallbackProxyUrls?: string[]
   token?: string
 }
 
@@ -371,6 +372,9 @@ export async function fetchGitHubReleasesRaw(input: {
     maxBytes: 16 * 1024 * 1024,
     maxRetries,
     ...(source.proxyUrl !== undefined && source.proxyUrl !== '' ? { proxyUrl: source.proxyUrl } : {}),
+    ...(source.fallbackProxyUrls !== undefined && source.fallbackProxyUrls.length > 0
+      ? { fallbackProxyUrls: source.fallbackProxyUrls }
+      : {}),
   })
   const isOk = res.status >= 200 && res.status < 300
   const rawList = isOk ? (JSON.parse(res.body.toString('utf8')) as unknown) : undefined
