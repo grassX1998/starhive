@@ -10,6 +10,26 @@ const MAX_TOOL_OUTPUT_CHARS = 12_000
 const MAX_TOOL_CALL_ID_CHARS = 128
 const MAX_TOOL_NAME_CHARS = 64
 
+export const DEFAULT_USER_MAX_STEPS = 20
+export const DEFAULT_EVENT_MAX_STEPS = 12
+export const MIN_HOST_AGENT_MAX_STEPS = 4
+export const MAX_HOST_AGENT_MAX_STEPS = 40
+export const HOST_AGENT_MAX_STEPS_ENV = 'STARHIVE_HOST_AGENT_MAX_STEPS'
+
+/** 按轮次来源解析默认最大工具步数上限，支持 STARHIVE_HOST_AGENT_MAX_STEPS 环境变量覆盖并 clamp 至 [4, 40]。 */
+export function resolveHostAgentMaxSteps(
+  origin: HostTurnOrigin,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): number {
+  const fallback = origin === 'event' ? DEFAULT_EVENT_MAX_STEPS : DEFAULT_USER_MAX_STEPS
+  const raw = env[HOST_AGENT_MAX_STEPS_ENV]?.trim()
+  if (raw === undefined || raw.length === 0) return fallback
+  if (!/^-?\d+$/.test(raw)) return fallback
+  const parsed = Number.parseInt(raw, 10)
+  if (!Number.isFinite(parsed)) return fallback
+  return Math.min(MAX_HOST_AGENT_MAX_STEPS, Math.max(MIN_HOST_AGENT_MAX_STEPS, parsed))
+}
+
 export function truncateToolOutput(text: string): string {
   if (text.length <= MAX_TOOL_OUTPUT_CHARS) return text
   const kept = text.slice(0, MAX_TOOL_OUTPUT_CHARS - 80)
@@ -214,7 +234,7 @@ export function appendSoftLimitReminder(
   const remaining = maxSteps - steps
   blocks[blocks.length - 1] = {
     ...last,
-    content: `${last.content}\n\n[系统提醒：本轮已执行 ${steps}/${maxSteps} 步工具调用，剩余 ${remaining} 步额度，请尽快收敛查询并直接汇总答复用户。]`,
+    content: `${last.content}\n\n[系统提醒：本轮已执行 ${steps}/${maxSteps} 轮工具调用，剩余 ${remaining} 轮工具调用额度（用完后将直接进入最终总结，不可再调用工具），请尽快收敛查询并在额度内完成操作后直接汇总答复用户。]`,
   }
 }
 
