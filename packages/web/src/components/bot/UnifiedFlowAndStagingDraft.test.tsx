@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { UiConnection } from '../../conn/UiConnection'
 import { TaskArchiveDialog } from '../chat/TaskArchiveDialog'
 import { TaskPlanReviewPanel } from '../chat/TaskStagingDrafts'
+import { FlowDraftCard } from './FlowDraftCard'
 import { FlowPanel } from './FlowPanel'
 
 function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
@@ -66,6 +67,27 @@ function makeIssueFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
       mode: 'manual',
       publicWriteMode: 'draft_for_approval',
     },
+    ...overrides,
+  })
+}
+
+function makeWorkflowRunFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
+  return makeScheduleFlow({
+    id: 'flow_ci_1',
+    name: '主分支 CI/CD 监控',
+    trigger: {
+      kind: 'github_workflow_run',
+      source: { accountId: 'gh-main', owner: 'octocat', repo: 'starhive' },
+      branches: ['master', 'main'],
+      workflows: ['CI', 'Release'],
+      conclusions: ['failure', 'cancelled', 'timed_out'],
+      events: ['push', 'workflow_dispatch', 'schedule', 'release'],
+      pollIntervalSec: 180,
+      includeFailedJobLogs: true,
+      maxFailedJobs: 3,
+      autoRerunTransient: { enabled: true, maxRetriesPerRun: 2, cooldownSec: 300 },
+    },
+    approvalPolicy: { mode: 'manual' },
     ...overrides,
   })
 }
@@ -310,5 +332,181 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       })
     })
     expect(onArchived).toHaveBeenCalledTimes(1)
+  })
+
+  it('FlowPanel 支持 github_workflow_run 展示、CI/CD 筛选、预设创建与编辑回填', async () => {
+    const onUpsertFlow = vi.fn().mockResolvedValue(true)
+    const ciAutoRerunFlow = makeWorkflowRunFlow()
+    const ciManualFlow = makeWorkflowRunFlow({
+      id: 'flow_ci_manual',
+      name: 'Release 人工审批监控',
+      trigger: {
+        kind: 'github_workflow_run',
+        source: { projectPath: '/srv/app', deviceId: 'dev-1' },
+        branches: ['release'],
+        conclusions: ['failure'],
+        events: ['push'],
+        pollIntervalSec: 300,
+        includeFailedJobLogs: true,
+        maxFailedJobs: 3,
+      },
+      approvalPolicy: { mode: 'report_only' },
+    })
+
+    render(
+      <FlowPanel
+        hostDeviceId="dev-1"
+        managedProjects={['/srv/app']}
+        flows={[makeScheduleFlow(), ciAutoRerunFlow, ciManualFlow]}
+        recentRuns={[]}
+        onUpsertFlow={onUpsertFlow}
+        onToggleFlow={vi.fn().mockResolvedValue(true)}
+        onDeleteFlow={vi.fn().mockResolvedValue(true)}
+        onRunFlowNow={vi.fn().mockResolvedValue(true)}
+      />,
+    )
+
+    // 面板展示 triggerLabel 与 securityBadge 区分自动重跑与仅分诊汇报
+    expect(screen.getByTestId('flow-item-flow_ci_1')).toHaveTextContent(
+      'CI/CD · octocat/starhive (master, main)',
+    )
+    expect(screen.getByTestId('flow-security-badge-flow_ci_1')).toHaveTextContent('自动重跑 ≤2次')
+    expect(screen.getByTestId('flow-item-flow_ci_manual')).toHaveTextContent('CI/CD · app (release)')
+    expect(screen.getByTestId('flow-security-badge-flow_ci_manual')).toHaveTextContent('仅分诊汇报')
+
+    // CI/CD 筛选标签页
+    fireEvent.click(screen.getByTestId('flow-filter-github_workflow_run'))
+    expect(screen.queryByTestId('flow-item-flow_sched_1')).toBeNull()
+    expect(screen.getByTestId('flow-item-flow_ci_1')).toBeTruthy()
+    expect(screen.getByTestId('flow-item-flow_ci_manual')).toBeTruthy()
+
+    // 展开详情查看分支/Workflow/自动重跑信息
+    fireEvent.click(screen.getByTestId('flow-detail-flow_ci_1'))
+    expect(screen.getByTestId('flow-detail-body-flow_ci_1')).toHaveTextContent('监听分支：master, main')
+    expect(screen.getByTestId('flow-detail-body-flow_ci_1')).toHaveTextContent('Workflow 过滤：CI, Release')
+    expect(screen.getByTestId('flow-detail-body-flow_ci_1')).toHaveTextContent('瞬态自动重跑：开启（最多 2 次）')
+
+    // 编辑已有 github_workflow_run Flow 验证表单回填
+    fireEvent.click(screen.getByTestId('flow-edit-flow_ci_1'))
+    expect((screen.getByTestId('flow-trigger-kind-select') as HTMLSelectElement).value).toBe(
+      'github_workflow_run',
+    )
+    expect((screen.getByTestId('flow-workflow-account-input') as HTMLInputElement).value).toBe('gh-main')
+    expect((screen.getByTestId('flow-workflow-owner-input') as HTMLInputElement).value).toBe('octocat')
+    expect((screen.getByTestId('flow-workflow-repo-input') as HTMLInputElement).value).toBe('starhive')
+    expect((screen.getByTestId('flow-workflow-branches-input') as HTMLInputElement).value).toBe(
+      'master, main',
+    )
+    expect((screen.getByTestId('flow-workflow-workflows-input') as HTMLInputElement).value).toBe(
+      'CI, Release',
+    )
+    expect((screen.getByTestId('flow-workflow-auto-rerun-toggle') as HTMLInputElement).checked).toBe(true)
+    expect((screen.getByTestId('flow-workflow-max-retries-input') as HTMLInputElement).value).toBe('2')
+
+    fireEvent.change(screen.getByTestId('flow-workflow-poll-input'), { target: { value: '240' } })
+    fireEvent.click(screen.getByTestId('flow-save-btn'))
+    await waitFor(() => {
+      expect(onUpsertFlow).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'flow_ci_1',
+          trigger: expect.objectContaining({
+            kind: 'github_workflow_run',
+            pollIntervalSec: 240,
+            autoRerunTransient: { enabled: true, maxRetriesPerRun: 2, cooldownSec: 300 },
+          }),
+        }),
+      )
+    })
+
+    // 通过「主分支 CI/CD 监控」一键预设新建 Flow
+    fireEvent.click(screen.getByTestId('flow-new-btn'))
+    fireEvent.click(screen.getByTestId('flow-preset-github-workflow-run'))
+    expect((screen.getByTestId('flow-name-input') as HTMLInputElement).value).toBe('主分支 CI/CD 监控')
+    expect((screen.getByTestId('flow-workflow-branches-input') as HTMLInputElement).value).toBe(
+      'master, main',
+    )
+    expect((screen.getByTestId('flow-workflow-workflows-input') as HTMLInputElement).value).toBe(
+      'CI, Release',
+    )
+    expect(
+      (screen.getByTestId('flow-workflow-event-pull_request') as HTMLInputElement).checked,
+    ).toBe(false)
+    const promptVal = (screen.getByTestId('flow-prompt-input') as HTMLTextAreaElement).value
+    expect(promptVal).toContain('{{trigger.workflowName}}')
+    expect(promptVal).toContain('{{trigger.runId}}')
+    expect(promptVal).toContain('{{trigger.failedJobs}}')
+    expect(promptVal).toContain('{{trigger.fencedText}}')
+
+    // 切换显式仓库并开启自动重跑后保存
+    fireEvent.click(screen.getByTestId('flow-workflow-source-explicit'))
+    fireEvent.change(screen.getByTestId('flow-workflow-account-input'), { target: { value: 'gh-ops' } })
+    fireEvent.change(screen.getByTestId('flow-workflow-owner-input'), { target: { value: 'acme' } })
+    fireEvent.change(screen.getByTestId('flow-workflow-repo-input'), { target: { value: 'infra' } })
+    fireEvent.click(screen.getByTestId('flow-workflow-auto-rerun-toggle'))
+    fireEvent.change(screen.getByTestId('flow-workflow-max-retries-input'), { target: { value: '2' } })
+    fireEvent.click(screen.getByTestId('flow-save-btn'))
+
+    await waitFor(() => {
+      expect(onUpsertFlow).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          name: '主分支 CI/CD 监控',
+          approvalPolicy: { mode: 'manual' },
+          trigger: expect.objectContaining({
+            kind: 'github_workflow_run',
+            source: { accountId: 'gh-ops', owner: 'acme', repo: 'infra' },
+            branches: ['master', 'main'],
+            workflows: ['CI', 'Release'],
+            conclusions: ['failure', 'cancelled', 'timed_out'],
+            events: ['push', 'workflow_dispatch', 'schedule', 'release'],
+            pollIntervalSec: 180,
+            autoRerunTransient: { enabled: true, maxRetriesPerRun: 2, cooldownSec: 300 },
+          }),
+        }),
+      )
+    })
+  })
+
+  it('FlowDraftCard 正确渲染 github_workflow_run 触发器摘要（仓库、分支、Workflow 与自动重跑）', () => {
+    const ciFlow = makeWorkflowRunFlow()
+    const { rerender } = render(
+      <FlowDraftCard
+        flow={{
+          name: ciFlow.name,
+          enabled: true,
+          trigger: ciFlow.trigger,
+          steps: ciFlow.steps,
+        }}
+        onConfirmEnable={vi.fn().mockResolvedValue(true)}
+      />,
+    )
+
+    expect(screen.getByTestId('flow-draft-card')).toHaveTextContent(
+      'CI/CD · octocat/starhive (master, main) · Workflow: CI, Release · 自动重跑 ≤2次',
+    )
+
+    rerender(
+      <FlowDraftCard
+        flow={{
+          name: '只读 CI 监控',
+          enabled: true,
+          trigger: {
+            kind: 'github_workflow_run',
+            source: { projectPath: '/srv/app' },
+            branches: ['master'],
+            conclusions: ['failure'],
+            events: ['push'],
+            pollIntervalSec: 180,
+            includeFailedJobLogs: true,
+            maxFailedJobs: 3,
+          },
+          steps: ciFlow.steps,
+        }}
+        onConfirmEnable={vi.fn().mockResolvedValue(true)}
+      />,
+    )
+
+    expect(screen.getByTestId('flow-draft-card')).toHaveTextContent(
+      'CI/CD · /srv/app (master) · 不自动重跑',
+    )
   })
 })

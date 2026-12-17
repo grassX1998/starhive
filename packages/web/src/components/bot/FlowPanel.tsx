@@ -23,7 +23,7 @@ export interface FlowPanelProps {
   onRunFlowNow: (flowId: string) => Promise<boolean>
 }
 
-type FlowFilterKind = 'all' | 'schedule' | 'github_issue' | 'event'
+type FlowFilterKind = 'all' | 'schedule' | 'github_issue' | 'github_workflow_run' | 'event'
 
 function triggerLabel(flow: ScenarioFlow): string {
   if (flow.trigger.kind === 'schedule') return `定时 ${flow.trigger.expr}`
@@ -40,7 +40,8 @@ function triggerLabel(flow: ScenarioFlow): string {
       'owner' in flow.trigger.source
         ? `${flow.trigger.source.owner}/${flow.trigger.source.repo}`
         : basename(flow.trigger.source.projectPath)
-    return `CI · ${src}`
+    const branches = flow.trigger.branches.join(', ')
+    return `CI/CD · ${src}${branches ? ` (${branches})` : ''}`
   }
   return `指标 ${flow.trigger.metric}${flow.trigger.op}${flow.trigger.value}%`
 }
@@ -52,6 +53,16 @@ function securityBadge(flow: ScenarioFlow): { label: string; tone: 'ok' | 'warn'
       return { label: 'T0 自动', tone: 'ok' }
     }
     return { label: '外部仅分诊', tone: 'warn' }
+  }
+  if (flow.trigger.kind === 'github_workflow_run') {
+    if (flow.trigger.autoRerunTransient?.enabled) {
+      return {
+        label: `自动重跑 ≤${flow.trigger.autoRerunTransient.maxRetriesPerRun}次`,
+        tone: 'warn',
+      }
+    }
+    if (mode === 'report_only') return { label: '仅分诊汇报', tone: 'neutral' }
+    return { label: '人工审批', tone: 'neutral' }
   }
   if (mode === 'auto_if_trusted') return { label: 'T0 自动', tone: 'ok' }
   if (mode === 'report_only') return { label: '仅汇报', tone: 'neutral' }
@@ -183,6 +194,10 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
               ['schedule', `定时 (${flows.filter(f => f.trigger.kind === 'schedule').length})`],
               ['github_issue', `Issue (${flows.filter(f => f.trigger.kind === 'github_issue').length})`],
               [
+                'github_workflow_run',
+                `CI/CD (${flows.filter(f => f.trigger.kind === 'github_workflow_run').length})`,
+              ],
+              [
                 'event',
                 `事件 (${flows.filter(f => f.trigger.kind === 'event' || f.trigger.kind === 'metric_threshold').length})`,
               ],
@@ -218,7 +233,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
       {filteredFlows.length === 0 ? (
         <div style={{ fontSize: 12, opacity: 0.72, padding: '8px 2px', lineHeight: 1.5 }}>
           {flows.length === 0
-            ? '暂无 Unified Flow。支持定时巡检、GitHub Issue ETag 轮询分诊与事件自动化，点击上方「+ 新建 Flow」快速配置。'
+            ? '暂无 Unified Flow。支持定时巡检、GitHub Issue 分诊、主分支 CI/CD 监控与事件自动化，点击上方「+ 新建 Flow」快速配置。'
             : '当前筛选分类下暂无 Flow。'}
         </div>
       ) : (
@@ -276,7 +291,18 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 11, minWidth: 0 }}>
-                  <span className={hostStyles.branchTag}>{triggerLabel(flow)}</span>
+                  {(() => {
+                    const label = triggerLabel(flow)
+                    return (
+                      <span
+                        className={hostStyles.branchTag}
+                        style={{ maxWidth: '100%' }}
+                        title={label}
+                      >
+                        {label}
+                      </span>
+                    )
+                  })()}
                   <span
                     data-testid={`flow-security-badge-${flow.id}`}
                     className={`${hostStyles.pill} ${
@@ -367,6 +393,24 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                           轮询周期：{flow.trigger.pollIntervalSec ?? 120}s ·
                           {flow.trigger.requireMaintainerLabel ? ' 仅认可维护者标签' : ' 全部标签'} ·
                           作者门槛：{flow.inputGuard?.minAuthorTier ?? 'any_with_taint'}
+                        </div>
+                      </>
+                    ) : null}
+                    {flow.trigger.kind === 'github_workflow_run' ? (
+                      <>
+                        <div>监听分支：{flow.trigger.branches.join(', ')}</div>
+                        {flow.trigger.workflows && flow.trigger.workflows.length > 0 ? (
+                          <div>Workflow 过滤：{flow.trigger.workflows.join(', ')}</div>
+                        ) : null}
+                        <div>
+                          触发结论：{flow.trigger.conclusions.join(', ')} · 触发事件：
+                          {flow.trigger.events.join(', ')}
+                        </div>
+                        <div>
+                          轮询周期：{flow.trigger.pollIntervalSec}s · 瞬态自动重跑：
+                          {flow.trigger.autoRerunTransient?.enabled
+                            ? `开启（最多 ${flow.trigger.autoRerunTransient.maxRetriesPerRun} 次）`
+                            : '关闭'}
                         </div>
                       </>
                     ) : null}
