@@ -303,6 +303,40 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
     expect(mergedMeta?.findingMeta?.severity).toBe('high')
     expect(mergedMeta?.findingMeta?.evidenceRefs).toEqual(['chat:c1', 'chat:c2'])
     expect(confirmations.getByChatId('plan-task-1')?.severity).toBe('high')
+
+    // TTL 冷却期内跳过派发，过期后恢复派发
+    const cooldownFinding = {
+      ...finding,
+      fingerprint: 'bug:cooldown-case:src/cd.ts',
+      affectedFiles: ['src/cd.ts'],
+    }
+    const cdStart = '2026-12-17T00:00:00.000Z'
+    dedupeStore.recordCooldown({
+      scopeKey,
+      fingerprint: cooldownFinding.fingerprint,
+      category: cooldownFinding.category,
+      title: cooldownFinding.title,
+      cooldownDays: 3,
+      nowIso: cdStart,
+    })
+    const skippedCd = await materializeFindingToPlanTask({
+      brokerRoot: root,
+      projectPath,
+      finding: cooldownFinding,
+      dedupeStore,
+      createTask,
+      nowIso: '2026-12-18T00:00:00.000Z',
+    })
+    expect(skippedCd.skipped).toBe('dismissed')
+    const resumedCd = await materializeFindingToPlanTask({
+      brokerRoot: root,
+      projectPath,
+      finding: cooldownFinding,
+      dedupeStore,
+      createTask,
+      nowIso: '2026-12-21T00:00:00.000Z',
+    })
+    expect(resumedCd.skipped).toBe(false)
   })
 
   it('4A projection: only high/critical plan_approval counts toward high-priority unconfirmed badge & live board', () => {
@@ -415,15 +449,18 @@ describe('PR 2 · Finding protocol, legacy Flow migration, Plan Task reuse & Tel
         snippets: ['请不要自动修改 lockfile'],
       }),
     )
-    appendSessionDigest(
-      root,
-      mkDigest({
-        evidenceRef: 'chat:c-err-1',
-        updatedAt: '2026-12-16T01:01:00.000Z',
-        metrics: { ...mkDigest({}).metrics, errorCount: 3, maxConsecutiveFailures: 2 },
-        snippets: ['adapter crash EPIPE'],
-      }),
-    )
+    for (const [idx, ref] of ['chat:c-err-1', 'chat:c-err-2', 'chat:c-err-3'].entries()) {
+      appendSessionDigest(
+        root,
+        mkDigest({
+          refId: `c-err-${idx + 1}`,
+          evidenceRef: ref,
+          updatedAt: `2026-12-16T01:01:0${idx}.000Z`,
+          metrics: { ...mkDigest({}).metrics, errorCount: 3, maxConsecutiveFailures: 6 },
+          snippets: ['adapter crash EPIPE'],
+        }),
+      )
+    }
 
     const createdPlanInputs: Array<{ title: string; taskIntent?: string; readonly?: boolean }> = []
     const runner = new HostIdleDreamRunner({

@@ -91,6 +91,8 @@ const SELF_HEALED_SUPPRESSED = new Set<TelemetrySignalKind>([
   'host_restart',
   'retry_storm',
 ])
+/** 明确支持 Prompt Cache 并稳定回传 `cacheReadTokens` 的引擎白名单。 */
+export const PROMPT_CACHE_SUPPORTED_ENGINES: ReadonlySet<string> = new Set(['claude', 'agy', 'codex'])
 const MAX_SIGNAL_HISTORY = 60
 
 export function telemetryWatermarkPath(brokerRoot: string): string {
@@ -161,8 +163,8 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
       detail: `会话期间发生 ${m.hostRestartCount} 次异常 host 重启`,
     })
   }
-  if (m.maxConsecutiveFailures >= 2) {
-    const severity: TaskFindingSeverity = m.maxConsecutiveFailures >= 4 ? 'critical' : 'high'
+  if (m.maxConsecutiveFailures >= 4) {
+    const severity: TaskFindingSeverity = m.maxConsecutiveFailures >= 6 ? 'high' : 'medium'
     signals.push({
       kind: 'consecutive_failures',
       category: 'engine_adapter',
@@ -192,25 +194,30 @@ export function evaluateSignalGate(digest: SessionTelemetryDigest): TelemetrySig
       detail: `高频用户纠偏/中断（corrections=${m.correctionCount}, interrupts=${m.interruptedCount}）`,
     })
   }
-  if (m.cacheEligibleTurns >= 2 && m.totalInputTokens >= 4_000 && m.totalCacheReadTokens === 0) {
+  const engineNorm = digest.engine?.trim().toLowerCase() ?? ''
+  if (
+    PROMPT_CACHE_SUPPORTED_ENGINES.has(engineNorm) &&
+    m.cacheEligibleTurns >= 2 &&
+    m.totalInputTokens >= 4_000 &&
+    m.totalCacheReadTokens === 0
+  ) {
     signals.push({
       kind: 'zero_cache_hit',
       category: 'dcp_memory',
-      severity: 'high',
-      score: SEVERITY_SCORE.high + 15,
+      severity: 'medium',
+      score: SEVERITY_SCORE.medium + 15,
       detail: `0% Prompt Cache 命中（${m.cacheEligibleTurns} 轮累计 ${m.totalInputTokens} input tokens）`,
     })
   }
-  const hasRedactedSnippet = digest.snippets.some(s => s.startsWith('redacted:'))
-  const isLegacyRedactedSnapshot = (digest.collectorVersion ?? 0) < DIGEST_COLLECTOR_VERSION && !hasRedactedSnippet
-  if (m.redactedCount >= 1 && !isLegacyRedactedSnapshot) {
+  const isCurrentRedactedCollector = (digest.collectorVersion ?? 0) >= DIGEST_COLLECTOR_VERSION
+  if (m.redactedCount >= 1 && isCurrentRedactedCollector) {
     const severity: TaskFindingSeverity = m.redactedCount >= 2 ? 'high' : 'medium'
     signals.push({
       kind: 'redacted_pollution',
       category: 'engine_adapter',
       severity,
       score: SEVERITY_SCORE[severity] + Math.min(20, m.redactedCount * 6),
-      detail: `检测到 [REDACTED] 输出污染 ${m.redactedCount} 处`,
+      detail: `检测到源头脱敏异常告警 ${m.redactedCount} 次`,
     })
   }
 
@@ -282,11 +289,17 @@ function isPlatformScopedCategory(category: TelemetryCategory): boolean {
   return category === 'engine_adapter' || category === 'dcp_memory'
 }
 
-/** 分层分发判定：偏好类走 Tier 3 记忆；工程缺陷中低危单次命中仅保留 Tier 1 观测，达阈值才晋升 Tier 2 Plan Task。 */
+/** 分层分发判定：偏好类走 Tier 3 记忆；critical 需跨 ≥2 会话、其余严重度需跨 ≥3 独立会话才晋升 Tier 2 Plan Task。 */
 export function classifyClusterDispatchTier(cluster: TelemetrySignalCluster): TelemetryClusterDispatchTier {
   if (cluster.category === 'prompt_skill' || cluster.signalKind === 'high_correction') return 'tier3_memory'
-  if (SEVERITY_RANK[cluster.severity] <= SEVERITY_RANK.medium && cluster.occurrenceCount < 2) return 'tier1_observe'
-  return 'tier2_plan_task'
+  const distinctSessions =
+    cluster.evidenceRefs.length > 0
+      ? Math.min(cluster.occurrenceCount, new Set(cluster.evidenceRefs).size)
+      : cluster.occurrenceCount
+  if (cluster.severity === 'critical') {
+    return distinctSessions >= 2 ? 'tier2_plan_task' : 'tier1_observe'
+  }
+  return distinctSessions >= 3 ? 'tier2_plan_task' : 'tier1_observe'
 }
 
 export function meetsEngineeringPlanTaskThreshold(cluster: TelemetrySignalCluster): boolean {

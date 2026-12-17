@@ -3,11 +3,15 @@ import { describe, expect, it } from 'vitest'
 import {
   applyExtraPathDirs,
   collectSecretValues,
+  createRedactedEventEmitter,
+  detectSuspiciousSecretValues,
   prependPathDirs,
   redactAdapterEvent,
   redactSecrets,
   redactToolDetail,
+  type RedactionAnomaly,
 } from './redactor.js'
+import type { AdapterEvent } from '../../contracts.js'
 
 describe('redactor: proxy credential extraction & tool event redaction', () => {
   it('skipProxyEnv=true 时不脱敏普通代理地址，但始终提取含密码代理的凭据与完整 URL', () => {
@@ -143,5 +147,84 @@ describe('redactor: proxy credential extraction & tool event redaction', () => {
     expect(
       prependPathDirs('C:\\Windows\\System32', ['C:\\Program Files\\nodejs', 'c:\\windows\\system32'], 'win32'),
     ).toBe('C:\\Program Files\\nodejs;c:\\windows\\system32')
+  })
+
+  it.each([
+    { label: '常见路径词', secrets: ['worktree', 'sk-real-secret-1234'], cwd: '/srv/app', expectSummary: 'suspicious_secret_value:common_path_word' },
+    { label: '绝对路径形式密钥', secrets: ['/Users/alice/repo'], cwd: '/srv/app', expectSummary: 'suspicious_secret_value:path_like_secret' },
+    { label: '命中工作区路径子串', secrets: ['my-super-proj'], cwd: '/data/my-super-proj/sub', expectSummary: 'suspicious_secret_value:workspace_path_overlap' },
+    { label: '正常高熵密钥不告警', secrets: ['sk-test-mock-key-1234567890'], cwd: '/data/my-super-proj', expectSummary: undefined },
+  ])('detectSuspiciousSecretValues 源头检测：$label', ({ secrets, cwd, expectSummary }) => {
+    const anomalies = detectSuspiciousSecretValues(secrets, cwd)
+    if (expectSummary === undefined) {
+      expect(anomalies).toEqual([])
+    } else {
+      expect(anomalies).toHaveLength(1)
+      expect(anomalies[0]).toMatchObject({ reason: 'suspicious_secret_value', summary: expectSummary })
+      for (const s of secrets) {
+        expect(anomalies[0]!.summary).not.toContain(s)
+      }
+    }
+  })
+
+  it('createRedactedEventEmitter 仅在 detail.path/cwd 被脱敏或可疑密钥时发去重 redaction_anomaly 且零秘密回显', () => {
+    const leakedWord = 'secret-path-seg-99'
+    const normalSecret = 'tok-normal-secret-888'
+    const secrets = [normalSecret, leakedWord]
+    const redact = (text: string): string => redactSecrets(text, secrets)
+    const pushed: AdapterEvent[] = []
+    const guard = createRedactedEventEmitter(ev => pushed.push(ev), redact)
+
+    // 1. 正常密钥在 tool_call.output / detail.command 中脱敏不触发 redaction_anomaly
+    guard.emit({
+      type: 'tool_call',
+      id: 't-normal',
+      name: 'Bash',
+      status: 'succeeded',
+      summary: `echo ${normalSecret}`,
+      output: `out=${normalSecret}`,
+      detail: { command: `echo ${normalSecret}`, path: '/workspace/app/index.ts' },
+    })
+    expect(pushed).toHaveLength(1)
+    expect(pushed.some(e => e.type === 'notice' && e.code === 'redaction_anomaly')).toBe(false)
+
+    // 2. detail.path / detail.cwd 被脱敏时发出结构化 notice，且同字段去重节流、不回显密钥、不递归
+    const anomalies: RedactionAnomaly[] = []
+    redactToolDetail({ path: `/repo/${leakedWord}/a.ts`, cwd: `/repo/${leakedWord}` }, redact, a => anomalies.push(a))
+    expect(anomalies.map(a => a.field)).toEqual(['path', 'cwd'])
+
+    guard.emit({
+      type: 'tool_call',
+      id: 't-path-1',
+      name: 'Read',
+      status: 'succeeded',
+      summary: 'read file',
+      detail: { path: `/repo/${leakedWord}/a.ts`, cwd: `/repo/${leakedWord}` },
+    })
+    guard.emit({
+      type: 'tool_call',
+      id: 't-path-2',
+      name: 'Read',
+      status: 'succeeded',
+      summary: 'read file 2',
+      detail: { path: `/repo/${leakedWord}/b.ts` },
+    })
+    const notices = pushed.filter(e => e.type === 'notice' && e.code === 'redaction_anomaly')
+    expect(notices).toHaveLength(2)
+    for (const n of notices) {
+      if (n.type === 'notice') {
+        expect(n.level).toBe('warn')
+        expect(n.message).not.toContain(leakedWord)
+        expect(n.message).not.toContain(normalSecret)
+      }
+    }
+
+    // 3. checkSecrets 命中工作区路径重叠发告警且不泄露路径/密钥
+    guard.checkSecrets(secrets, `/repo/${leakedWord}/src`)
+    const allNotices = pushed.filter(e => e.type === 'notice' && e.code === 'redaction_anomaly')
+    expect(allNotices).toHaveLength(3)
+    const last = allNotices[2]!
+    expect(last.type === 'notice' && last.message).toContain('suspicious_secret_value:workspace_path_overlap')
+    expect(last.type === 'notice' && last.message).not.toContain(leakedWord)
   })
 })

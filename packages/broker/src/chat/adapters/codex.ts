@@ -53,7 +53,7 @@ import { CodexTitleGenerator } from './codex/title.js'
 import { NdjsonRpcTransport } from './shared/jsonRpcTransport.js'
 import { AdapterPendingQueue } from './shared/pendingQueue.js'
 import { appendTail, terminateChildProcess, waitForExit } from './shared/process.js'
-import { applyExtraPathDirs, collectSecretValues, redactAdapterEvent, redactSecrets } from './shared/redactor.js'
+import { applyExtraPathDirs, collectSecretValues, createRedactedEventEmitter, redactSecrets } from './shared/redactor.js'
 
 /**
  * Codex 引擎适配器：把 `codex app-server` 的 v2 JSON-RPC 协议映射成归一化 AdapterEvent。
@@ -216,6 +216,8 @@ class CodexEngineAdapter implements EngineAdapter {
       options.runtime.providerProxyUrl !== undefined ? [options.runtime.providerProxyUrl] : [],
       { minLength: SECRET_MIN_LENGTH, skipProxyEnv: false },
     )
+    this.redactionGuard.reset()
+    this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
 
     // config.toml 引用了 model_catalog_json 时，用锁定版本自己的内置目录生成匹配条目。
     if (
@@ -610,8 +612,10 @@ class CodexEngineAdapter implements EngineAdapter {
     }
   }
 
+  private readonly redactionGuard = createRedactedEventEmitter(e => this.queue.push(e), t => this.redact(t))
+
   private pushEvent(event: AdapterEvent): void {
-    this.queue.push(redactAdapterEvent(event, text => this.redact(text)))
+    this.redactionGuard.emit(event)
   }
 
   private emitCompactionStarted(): void {

@@ -57,7 +57,7 @@ import { appendTail, terminateChildProcess, waitForExit } from './shared/process
 import {
   applyExtraPathDirs,
   collectSecretValues,
-  redactAdapterEvent,
+  createRedactedEventEmitter,
   redactSecrets,
   redactToolDetail,
 } from './shared/redactor.js'
@@ -153,6 +153,8 @@ class DshEngineAdapter implements EngineAdapter {
     this.secretValues = collectSecretValues(options.runtime.env, [], {
       proxyUrls: [options.runtime.providerProxyUrl],
     })
+    this.redactionGuard.reset()
+    this.redactionGuard.checkSecrets(this.secretValues, options.cwd)
     this.mcpServers = buildAgyMcpCatalog(options.runtime.mcpServers)
 
     const dshEnv: NodeJS.ProcessEnv = {
@@ -456,8 +458,10 @@ class DshEngineAdapter implements EngineAdapter {
     })
   }
 
+  private readonly redactionGuard = createRedactedEventEmitter(e => this.queue.push(e), t => this.redact(t))
+
   private emit(event: AdapterEvent): void {
-    this.queue.push(redactAdapterEvent(event, text => this.redact(text)))
+    this.redactionGuard.emit(event)
   }
 
   private request(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {

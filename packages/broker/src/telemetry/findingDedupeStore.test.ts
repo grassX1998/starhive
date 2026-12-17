@@ -13,6 +13,7 @@ import {
 import {
   FindingDedupeStore,
   canonicalizeFindingFingerprint,
+  cooldownFindingsPath,
   dismissedFindingsPath,
   scopeKeyForProjectPath,
 } from './findingDedupeStore.js'
@@ -198,5 +199,53 @@ describe('FindingDedupeStore & state/telemetry convergence', () => {
     expect(reports).toHaveLength(1)
     expect(reports[0]?.status).toBe('improved')
     expect(reports[0]?.delta).toBe(-4)
+  })
+
+  it('persists TTL cooldowns, suppresses during cooldown window, and auto-expires after cooldownUntil', () => {
+    const root = makeTempRoot()
+    const store = new FindingDedupeStore(root)
+    const scopeA = scopeKeyForProjectPath('/repo/a')
+    const scopeB = scopeKeyForProjectPath('/repo/b')
+    const t0Iso = '2026-12-17T00:00:00.000Z'
+    const t0Ms = Date.parse(t0Iso)
+    const dayMs = 24 * 60 * 60 * 1000
+
+    expect(cooldownFindingsPath(root)).toBe(join(root, 'state', 'telemetry', 'cooldown-findings.json'))
+
+    const rec = store.recordCooldown({
+      scopeKey: scopeA,
+      fingerprint: 'engine_adapter:zero_cache_hit:codex',
+      category: 'engine_adapter',
+      title: '短期误报冷却',
+      reason: '上游中转暂不支持 cache',
+      cooldownDays: 7,
+      sourceChatId: 'plan00000099',
+      nowIso: t0Iso,
+    })
+    expect(rec.cooldownUntil).toBe(new Date(t0Ms + 7 * dayMs).toISOString())
+
+    // 冷却期内命中 isInCooldown & isSuppressed，且按 scopeKey 隔离
+    expect(store.isInCooldown(scopeA, 'engine_adapter:zero_cache_hit:codex', 'engine_adapter', t0Ms + 3 * dayMs)).toBe(true)
+    expect(store.isSuppressed(scopeA, 'engine_adapter:zero_cache_hit:codex', 'engine_adapter', t0Ms + 3 * dayMs)).toBe(true)
+    expect(store.isSuppressed(scopeB, 'engine_adapter:zero_cache_hit:codex', 'engine_adapter', t0Ms + 3 * dayMs)).toBe(false)
+    expect(store.listCooldowns(scopeA, t0Ms + 3 * dayMs)).toHaveLength(1)
+
+    // 过期后自动失效恢复
+    const afterExpiry = t0Ms + 7 * dayMs + 1000
+    expect(store.isInCooldown(scopeA, 'engine_adapter:zero_cache_hit:codex', 'engine_adapter', afterExpiry)).toBe(false)
+    expect(store.isSuppressed(scopeA, 'engine_adapter:zero_cache_hit:codex', 'engine_adapter', afterExpiry)).toBe(false)
+    expect(store.listCooldowns(scopeA, afterExpiry)).toHaveLength(0)
+
+    // 手动移除冷却
+    store.recordCooldown({
+      scopeKey: scopeA,
+      fingerprint: 'engine_adapter:retry_storm:agy',
+      category: 'engine_adapter',
+      title: '手动解除测试',
+      cooldownDays: 14,
+      nowIso: t0Iso,
+    })
+    expect(store.removeCooldown(scopeA, 'engine_adapter:retry_storm:agy', 'engine_adapter', t0Ms + 1000)).toBe(true)
+    expect(store.isInCooldown(scopeA, 'engine_adapter:retry_storm:agy', 'engine_adapter', t0Ms + 1000)).toBe(false)
   })
 })

@@ -9,6 +9,9 @@ import { atomicWriteJsonSync } from '../shared/atomicFs.js'
 import { normalizeThreePartFingerprint } from './clusterGate.js'
 
 const MAX_DISMISSED_FINDINGS = 1000
+const MAX_COOLDOWN_FINDINGS = 1000
+export const DEFAULT_COOLDOWN_DAYS = 14
+const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_EVIDENCE_REFS = 50
 const MAX_AFFECTED_FILES = 100
 const MAX_OCCURRENCE_COUNT = 10_000
@@ -37,6 +40,23 @@ interface DismissedFindingsFile {
   records: DismissedFindingRecord[]
 }
 
+export interface CooldownFindingRecord {
+  /** 三段式规范化指纹 `<category>:<signalKind>:<targetKey>`。 */
+  fingerprint: string
+  /** 按项目/设备隔离的作用域键（与 `hostIdForScope` 一致）。 */
+  scopeKey: string
+  title: string
+  reason?: string
+  createdAt: string
+  cooldownUntil: string
+  sourceChatId?: string
+}
+
+interface CooldownFindingsFile {
+  version: 1
+  records: CooldownFindingRecord[]
+}
+
 export interface MergeFindingInput {
   occurrenceInc?: number
   severity?: TaskFindingSeverity
@@ -52,6 +72,10 @@ export function telemetryDir(brokerRoot: string): string {
 
 export function dismissedFindingsPath(brokerRoot: string): string {
   return join(telemetryDir(brokerRoot), 'dismissed-findings.json')
+}
+
+export function cooldownFindingsPath(brokerRoot: string): string {
+  return join(telemetryDir(brokerRoot), 'cooldown-findings.json')
 }
 
 export function scopeKeyForScope(scope: HostAgentScope): string {
@@ -104,6 +128,10 @@ export class FindingDedupeStore {
 
   get filePath(): string {
     return dismissedFindingsPath(this.brokerRoot)
+  }
+
+  get cooldownFilePath(): string {
+    return cooldownFindingsPath(this.brokerRoot)
   }
 
   private readRecords(): DismissedFindingRecord[] {
@@ -205,6 +233,146 @@ export class FindingDedupeStore {
     if (next.length === existing.length) return false
     this.writeRecords(next)
     return true
+  }
+
+  private readCooldownRecords(nowMs = Date.now()): CooldownFindingRecord[] {
+    const file = this.cooldownFilePath
+    if (!existsSync(file)) return []
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<CooldownFindingsFile>
+      if (!Array.isArray(parsed.records)) return []
+      const out: CooldownFindingRecord[] = []
+      for (const item of parsed.records) {
+        if (item === null || typeof item !== 'object') continue
+        const rec = item as Partial<CooldownFindingRecord>
+        if (
+          typeof rec.fingerprint !== 'string' ||
+          rec.fingerprint.length === 0 ||
+          typeof rec.scopeKey !== 'string' ||
+          rec.scopeKey.length === 0 ||
+          typeof rec.title !== 'string' ||
+          typeof rec.createdAt !== 'string' ||
+          typeof rec.cooldownUntil !== 'string'
+        ) {
+          continue
+        }
+        const untilMs = Date.parse(rec.cooldownUntil)
+        if (!Number.isFinite(untilMs) || untilMs <= nowMs) continue
+        out.push({
+          fingerprint: rec.fingerprint,
+          scopeKey: rec.scopeKey,
+          title: rec.title,
+          createdAt: rec.createdAt,
+          cooldownUntil: rec.cooldownUntil,
+          ...(typeof rec.reason === 'string' && rec.reason.length > 0 ? { reason: rec.reason } : {}),
+          ...(typeof rec.sourceChatId === 'string' && rec.sourceChatId.length > 0
+            ? { sourceChatId: rec.sourceChatId }
+            : {}),
+        })
+      }
+      return out.slice(-MAX_COOLDOWN_FINDINGS)
+    } catch {
+      return []
+    }
+  }
+
+  private writeCooldownRecords(records: readonly CooldownFindingRecord[], nowMs = Date.now()): void {
+    mkdirSync(telemetryDir(this.brokerRoot), { recursive: true, mode: 0o700 })
+    const active = records.filter(rec => {
+      const untilMs = Date.parse(rec.cooldownUntil)
+      return Number.isFinite(untilMs) && untilMs > nowMs
+    })
+    atomicWriteJsonSync(this.cooldownFilePath, {
+      version: 1,
+      records: active.slice(-MAX_COOLDOWN_FINDINGS),
+    } satisfies CooldownFindingsFile)
+  }
+
+  listCooldowns(scopeKey?: string, nowMs = Date.now()): CooldownFindingRecord[] {
+    const all = this.readCooldownRecords(nowMs)
+    if (scopeKey === undefined) return all
+    return all.filter(rec => rec.scopeKey === scopeKey)
+  }
+
+  isInCooldown(
+    scopeKey: string,
+    rawFingerprint: string,
+    category = 'general',
+    nowMs = Date.now(),
+  ): boolean {
+    const canonical = canonicalizeFindingFingerprint(rawFingerprint, category)
+    return this.readCooldownRecords(nowMs).some(
+      rec => rec.scopeKey === scopeKey && rec.fingerprint === canonical,
+    )
+  }
+
+  recordCooldown(input: {
+    scopeKey: string
+    fingerprint: string
+    category?: string
+    title: string
+    reason?: string
+    cooldownDays?: number
+    sourceChatId?: string
+    nowIso?: string
+  }): CooldownFindingRecord {
+    const canonical = canonicalizeFindingFingerprint(input.fingerprint, input.category ?? 'general')
+    const nowIso = input.nowIso ?? new Date().toISOString()
+    const parsedNow = Date.parse(nowIso)
+    const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now()
+    const days =
+      input.cooldownDays !== undefined && Number.isFinite(input.cooldownDays) && input.cooldownDays > 0
+        ? Math.min(365, input.cooldownDays)
+        : DEFAULT_COOLDOWN_DAYS
+    const trimmedReason = input.reason?.trim()
+    const record: CooldownFindingRecord = {
+      fingerprint: canonical,
+      scopeKey: input.scopeKey,
+      title: input.title.trim().slice(0, 200) || canonical,
+      createdAt: nowIso,
+      cooldownUntil: new Date(nowMs + days * DAY_MS).toISOString(),
+      ...(trimmedReason !== undefined && trimmedReason.length > 0
+        ? { reason: trimmedReason.slice(0, 2000) }
+        : {}),
+      ...(input.sourceChatId !== undefined && input.sourceChatId.length > 0
+        ? { sourceChatId: input.sourceChatId }
+        : {}),
+    }
+    const existing = this.readCooldownRecords(nowMs).filter(
+      rec => !(rec.scopeKey === record.scopeKey && rec.fingerprint === record.fingerprint),
+    )
+    existing.push(record)
+    this.writeCooldownRecords(existing, nowMs)
+    return record
+  }
+
+  removeCooldown(
+    scopeKey: string,
+    rawFingerprint: string,
+    category = 'general',
+    nowMs = Date.now(),
+  ): boolean {
+    const canonical = canonicalizeFindingFingerprint(rawFingerprint, category)
+    const existing = this.readCooldownRecords(nowMs)
+    const next = existing.filter(
+      rec => !(rec.scopeKey === scopeKey && rec.fingerprint === canonical),
+    )
+    if (next.length === existing.length) return false
+    this.writeCooldownRecords(next, nowMs)
+    return true
+  }
+
+  /** 统一抑制判定：命中永久 `dismissed` 或处于有效 TTL `cooldownUntil` 内均返回 `true`。 */
+  isSuppressed(
+    scopeKey: string,
+    rawFingerprint: string,
+    category = 'general',
+    nowMs = Date.now(),
+  ): boolean {
+    return (
+      this.isDismissed(scopeKey, rawFingerprint, category) ||
+      this.isInCooldown(scopeKey, rawFingerprint, category, nowMs)
+    )
   }
 
   /**

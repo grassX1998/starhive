@@ -7,6 +7,7 @@ import {
   type TaskFindingSeverity,
   type TelemetryCategory,
   type TelemetryDomain,
+  type TelemetryFindingHit,
   type TelemetryFindingInboxItem,
   type TelemetrySignalKind,
 } from '@starhive/protocol'
@@ -19,6 +20,7 @@ import { canonicalizeFindingFingerprint } from './findingDedupeStore.js'
 const MAX_INBOX_ITEMS = 100
 const MAX_OCCURRENCE_COUNT = 10_000
 const MAX_SCORE = 1_000_000
+export const TELEMETRY_WINDOW_MS = 72 * 60 * 60 * 1000
 
 const SEVERITY_RANK: Record<TaskFindingSeverity, number> = {
   low: 1,
@@ -90,16 +92,52 @@ export function untrustedPeerTaintSource(peerDeviceId: string): string {
   return `telemetry:untrusted_peer:${peerDeviceId}`
 }
 
+/** 按 72h 滑窗剪枝并按 `ref` 去重（同 `ref` 仅保留最新时间戳，上限 50 条）。 */
+export function pruneRecentHits(
+  hits: readonly TelemetryFindingHit[] | undefined,
+  nowMs: number,
+  windowMs = TELEMETRY_WINDOW_MS,
+): TelemetryFindingHit[] {
+  if (hits === undefined || hits.length === 0) return []
+  const byRef = new Map<string, { ref: string; at: string; ms: number }>()
+  for (const hit of hits) {
+    const ref = hit.ref.trim().slice(0, 128)
+    const ms = Date.parse(hit.at)
+    if (ref.length === 0 || !Number.isFinite(ms) || nowMs - ms > windowMs) continue
+    const prev = byRef.get(ref)
+    if (prev === undefined || ms >= prev.ms) {
+      byRef.set(ref, { ref, at: hit.at, ms })
+    }
+  }
+  return [...byRef.values()]
+    .sort((a, b) => a.ms - b.ms)
+    .slice(-50)
+    .map(({ ref, at }) => ({ ref, at }))
+}
+
 /**
  * 判定累积后的观测项是否满足 Tier 2（0-Token 唯一只读 Plan Task）自动晋升条件：
  * - 任何携带 `untrusted` 污点或 `trustTier === 'T2'` 的条目严禁自动建 Plan Task（强制留驻 Tier 1）；
- * - 来自 `root`/`trusted` 节点且跨 ≥2 会话复现（`occurrenceCount >= 2`）或 `severity >= high` 时晋升 Tier 2。
+ * - 按 72h 滑窗内独立会话数判断：`critical` 需 ≥2 个独立会话，`high`/`medium`/`low` 需 ≥3 个独立会话；
+ * - 严禁单会话 `high` 直接晋升 Tier 2。
  */
-export function shouldPromoteInboxItemToTier2(item: TelemetryFindingInboxItem): boolean {
+export function shouldPromoteInboxItemToTier2(
+  item: TelemetryFindingInboxItem,
+  nowMs = Date.now(),
+): boolean {
   if (item.trustTier === 'T2') return false
   if (item.taintSources !== undefined && item.taintSources.length > 0) return false
-  if (SEVERITY_RANK[item.severity] >= SEVERITY_RANK.high) return true
-  return item.occurrenceCount >= 2
+  let activeSessions: number
+  if (item.recentHits !== undefined) {
+    activeSessions = pruneRecentHits(item.recentHits, nowMs).length
+  } else {
+    const lastMs = Date.parse(item.lastSeenAt)
+    if (!Number.isFinite(lastMs) || nowMs - lastMs > TELEMETRY_WINDOW_MS) return false
+    activeSessions =
+      item.evidenceRefs.length > 0 ? new Set(item.evidenceRefs).size : item.occurrenceCount
+  }
+  if (item.severity === 'critical') return activeSessions >= 2
+  return activeSessions >= 3
 }
 
 /** 将 `TelemetryFindingInboxItem` 转为 `ParsedScoutFinding`，供 Tier 2 自动落地与人工升级 Plan Task 共享。 */
@@ -212,24 +250,42 @@ export class TelemetryFindingInboxStore {
     nowIso = new Date().toISOString(),
   ): TelemetryFindingInboxItem {
     const canonicalFp = canonicalizeFindingFingerprint(input.fingerprint, input.category, input.targetKey)
+    const parsedNow = Date.parse(nowIso)
+    const nowMs = Number.isFinite(parsedNow) ? parsedNow : Date.now()
     const file = this.readFile(botId)
     const idx = file.items.findIndex(item => item.fingerprint === canonicalFp)
     const incomingTaints = dedupeCapped(input.taintSources, undefined, 20, 160)
+    const incomingRefs = dedupeCapped(input.evidenceRefs, undefined, 50, 128)
+    const incomingHits: TelemetryFindingHit[] = incomingRefs.map(ref => ({ ref, at: nowIso }))
 
     if (idx >= 0) {
       const prev = file.items[idx]!
       const mergedTaints = dedupeCapped(prev.taintSources, incomingTaints, 20, 160)
+      const prevHits: TelemetryFindingHit[] =
+        prev.recentHits ?? prev.evidenceRefs.map(ref => ({ ref, at: prev.lastSeenAt }))
+      const mergedHits = pruneRecentHits([...prevHits, ...incomingHits], nowMs)
+      const prevLastMs = Date.parse(prev.lastSeenAt)
+      const prevExpired = !Number.isFinite(prevLastMs) || nowMs - prevLastMs > TELEMETRY_WINDOW_MS
+      const nextOccurrenceCount =
+        mergedHits.length > 0
+          ? Math.min(MAX_OCCURRENCE_COUNT, mergedHits.length)
+          : Math.min(
+              MAX_OCCURRENCE_COUNT,
+              (prevExpired ? 0 : prev.occurrenceCount) + Math.max(1, Math.trunc(input.occurrenceCount)),
+            )
+      const nextEvidenceRefs =
+        mergedHits.length > 0
+          ? mergedHits.map(h => h.ref)
+          : dedupeCapped(prevExpired ? undefined : prev.evidenceRefs, incomingRefs, 50, 128)
       const merged: TelemetryFindingInboxItem = {
         ...prev,
         domain: input.domain,
         severity: SEVERITY_RANK[input.severity] > SEVERITY_RANK[prev.severity] ? input.severity : prev.severity,
         score: Math.min(MAX_SCORE, Math.max(0, prev.score + Math.max(0, input.score))),
-        occurrenceCount: Math.min(
-          MAX_OCCURRENCE_COUNT,
-          prev.occurrenceCount + Math.max(1, Math.trunc(input.occurrenceCount)),
-        ),
+        occurrenceCount: nextOccurrenceCount,
         sourceDevices: dedupeCapped(prev.sourceDevices, input.sourceDevices, 50, 128),
-        evidenceRefs: dedupeCapped(prev.evidenceRefs, input.evidenceRefs, 50, 128),
+        evidenceRefs: nextEvidenceRefs,
+        ...(mergedHits.length > 0 ? { recentHits: mergedHits } : {}),
         projectPaths: dedupeCapped(prev.projectPaths, input.projectPaths, 20, 300),
         details: dedupeCapped(prev.details, input.details, 6, 240),
         snippets: dedupeCapped(prev.snippets, input.snippets, 6, 800),
@@ -243,6 +299,7 @@ export class TelemetryFindingInboxStore {
       return merged
     }
 
+    const createdHits = pruneRecentHits(incomingHits, nowMs)
     const created: TelemetryFindingInboxItem = {
       fingerprint: canonicalFp,
       botId,
@@ -252,9 +309,13 @@ export class TelemetryFindingInboxStore {
       targetKey: input.targetKey.trim().slice(0, 80) || 'general',
       severity: input.severity,
       score: Math.min(MAX_SCORE, Math.max(0, input.score)),
-      occurrenceCount: Math.min(MAX_OCCURRENCE_COUNT, Math.max(1, Math.trunc(input.occurrenceCount))),
+      occurrenceCount:
+        createdHits.length > 0
+          ? Math.min(MAX_OCCURRENCE_COUNT, createdHits.length)
+          : Math.min(MAX_OCCURRENCE_COUNT, Math.max(1, Math.trunc(input.occurrenceCount))),
       sourceDevices: dedupeCapped(input.sourceDevices, undefined, 50, 128),
-      evidenceRefs: dedupeCapped(input.evidenceRefs, undefined, 50, 128),
+      evidenceRefs: createdHits.length > 0 ? createdHits.map(h => h.ref) : incomingRefs,
+      ...(createdHits.length > 0 ? { recentHits: createdHits } : {}),
       projectPaths: dedupeCapped(input.projectPaths, undefined, 20, 300),
       details: dedupeCapped(input.details, undefined, 6, 240),
       snippets: dedupeCapped(input.snippets, undefined, 6, 800),

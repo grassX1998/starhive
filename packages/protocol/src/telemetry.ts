@@ -79,6 +79,15 @@ export const telemetryPullClustersResponseSchema = z
   .strict()
 export type TelemetryPullClustersResponse = z.infer<typeof telemetryPullClustersResponseSchema>
 
+/** 72h 滑窗内单条独立会话观测命中记录。 */
+export const telemetryFindingHitSchema = z
+  .object({
+    ref: nonEmptyStringSchema.max(128),
+    at: timestampSchema,
+  })
+  .strict()
+export type TelemetryFindingHit = z.infer<typeof telemetryFindingHitSchema>
+
 /** 归属 Bot 的 Tier 1 聚合观测项（落盘 `state/bots/<botDir>/telemetry-inbox.json`）。 */
 export const telemetryFindingInboxItemSchema = z
   .object({
@@ -93,6 +102,7 @@ export const telemetryFindingInboxItemSchema = z
     occurrenceCount: z.number().int().min(1).max(10_000),
     sourceDevices: z.array(nonEmptyStringSchema.max(128)).max(50),
     evidenceRefs: z.array(nonEmptyStringSchema.max(128)).max(50),
+    recentHits: z.array(telemetryFindingHitSchema).max(50).optional(),
     projectPaths: z.array(nonEmptyStringSchema.max(300)).max(20),
     details: z.array(nonEmptyStringSchema.max(240)).max(6),
     snippets: z.array(nonEmptyStringSchema.max(800)).max(6),

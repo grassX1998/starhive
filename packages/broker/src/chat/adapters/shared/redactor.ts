@@ -176,14 +176,91 @@ export function redactSecrets(text: string, secrets: readonly string[]): string 
   return result
 }
 
-/** 脱敏 `ChatToolDetail` 中的全部字符串字段（命令、URL、查询词、描述等）。 */
+export interface RedactionAnomaly {
+  reason: 'path_field_redacted' | 'suspicious_secret_value'
+  field?: 'path' | 'cwd'
+  summary: string
+}
+
+const COMMON_PATH_WORDS: ReadonlySet<string> = new Set([
+  'worktree',
+  'worktrees',
+  'workspace',
+  'packages',
+  'starhive',
+  'projects',
+  'documents',
+  'downloads',
+  'desktop',
+  'node_modules',
+  'localhost',
+  'applications',
+  'library',
+  'appdata',
+  'program files',
+])
+const PATH_LIKE_SECRET_RE = /^(?:\/|~\/|[A-Za-z]:[\\/])/
+const PATH_SENSITIVE_DETAIL_FIELDS = new Set(['path', 'cwd'])
+
+/**
+ * 检测候选密钥表中是否混入常见路径词、绝对路径或工作区路径子串（绝不回显任何密钥值或路径原文）。
+ */
+export function detectSuspiciousSecretValues(
+  secrets: readonly string[],
+  workspaceCwd?: string,
+): RedactionAnomaly[] {
+  const normCwd = workspaceCwd?.trim().replace(/\\/g, '/').toLowerCase() ?? ''
+  const seen = new Set<string>()
+  const out: RedactionAnomaly[] = []
+  const push = (summary: string): void => {
+    if (seen.has(summary)) return
+    seen.add(summary)
+    out.push({ reason: 'suspicious_secret_value', summary })
+  }
+  for (const raw of secrets) {
+    const trimmed = raw.trim()
+    if (trimmed.length === 0) continue
+    const lower = trimmed.toLowerCase()
+    if (COMMON_PATH_WORDS.has(lower)) {
+      push('suspicious_secret_value:common_path_word')
+      continue
+    }
+    if (!trimmed.includes('://') && PATH_LIKE_SECRET_RE.test(trimmed)) {
+      push('suspicious_secret_value:path_like_secret')
+      continue
+    }
+    if (normCwd.length >= 4) {
+      const normSecret = lower.replace(/\\/g, '/')
+      if (normSecret.length >= 4 && normCwd.includes(normSecret)) {
+        push('suspicious_secret_value:workspace_path_overlap')
+      }
+    }
+  }
+  return out
+}
+
+/** 脱敏 `ChatToolDetail` 中的全部字符串字段（命令、URL、查询词、描述等），路径字段被替换时触发结构化告警。 */
 export function redactToolDetail(
   detail: ChatToolDetail,
   redact: (text: string) => string,
+  onAnomaly?: (anomaly: RedactionAnomaly) => void,
 ): ChatToolDetail {
   const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(detail)) {
-    next[key] = typeof value === 'string' ? redact(value) : value
+    if (typeof value === 'string') {
+      const redacted = redact(value)
+      if (onAnomaly !== undefined && PATH_SENSITIVE_DETAIL_FIELDS.has(key) && redacted !== value) {
+        const field = key as 'path' | 'cwd'
+        onAnomaly({
+          reason: 'path_field_redacted',
+          field,
+          summary: `tool_call.detail.${field} redacted`,
+        })
+      }
+      next[key] = redacted
+    } else {
+      next[key] = value
+    }
   }
   return next as ChatToolDetail
 }
@@ -192,6 +269,7 @@ export function redactToolDetail(
 export function redactAdapterEvent(
   event: AdapterEvent,
   redact: (text: string) => string,
+  onAnomaly?: (anomaly: RedactionAnomaly) => void,
 ): AdapterEvent {
   if (event.type === 'tool_call') {
     return {
@@ -199,7 +277,9 @@ export function redactAdapterEvent(
       summary: redact(event.summary),
       ...(event.input !== undefined ? { input: redact(event.input) } : {}),
       ...(event.output !== undefined ? { output: redact(event.output) } : {}),
-      ...(event.detail !== undefined ? { detail: redactToolDetail(event.detail, redact) } : {}),
+      ...(event.detail !== undefined
+        ? { detail: redactToolDetail(event.detail, redact, onAnomaly) }
+        : {}),
     }
   }
   if (event.type === 'tool_output') {
@@ -209,4 +289,48 @@ export function redactAdapterEvent(
     return { ...event, message: redact(event.message) }
   }
   return event
+}
+
+/**
+ * 适配器统一脱敏发射器：脱敏事件并在命中路径字段脱敏或可疑密钥表时发出节流/去重的 `redaction_anomaly` notice。
+ */
+export function createRedactedEventEmitter(
+  push: (event: AdapterEvent) => void,
+  redact: (text: string) => string,
+): {
+  emit: (event: AdapterEvent) => void
+  checkSecrets: (secrets: readonly string[], workspaceCwd?: string) => void
+  reset: () => void
+} {
+  const emittedKeys = new Set<string>()
+  const emitAnomaly = (anomaly: RedactionAnomaly): void => {
+    const key = `${anomaly.reason}:${anomaly.field ?? anomaly.summary}`
+    if (emittedKeys.has(key)) return
+    emittedKeys.add(key)
+    push({
+      type: 'notice',
+      level: 'warn',
+      code: 'redaction_anomaly',
+      message: `脱敏异常告警（${anomaly.reason}）：${anomaly.summary}`,
+    })
+  }
+  return {
+    emit(event: AdapterEvent): void {
+      if (event.type === 'notice' && event.code === 'redaction_anomaly') {
+        push(event)
+        return
+      }
+      const anomalies: RedactionAnomaly[] = []
+      push(redactAdapterEvent(event, redact, a => anomalies.push(a)))
+      for (const anomaly of anomalies) emitAnomaly(anomaly)
+    },
+    checkSecrets(secrets: readonly string[], workspaceCwd?: string): void {
+      for (const anomaly of detectSuspiciousSecretValues(secrets, workspaceCwd)) {
+        emitAnomaly(anomaly)
+      }
+    },
+    reset(): void {
+      emittedKeys.clear()
+    },
+  }
 }
