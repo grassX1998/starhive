@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   type RenameDeviceResponse,
   type SessionInfo,
   type SessionKind,
@@ -429,7 +429,7 @@ export function useDeviceOperations(params: UseDeviceOperationsParams) {
         showToast('请填写设备的绝对路径')
         return
       }
-      if (isHiddenDeviceWorkspacePath(normalized.path)) {
+      if (isHiddenSystemWorkspacePath(normalized.path)) {
         showToast('设备级隐藏系统工作区不支持注册为常规项目')
         return
       }

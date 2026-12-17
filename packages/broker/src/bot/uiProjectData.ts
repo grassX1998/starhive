@@ -9,7 +9,7 @@ import {
   BOT_UI_PROJECT_DATA_RATE_LIMIT_PER_MIN,
   areProjectPathsEqual,
   isBotScopeEnforced,
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   isTargetAllowedForBot,
   type BotDefinition,
   type BotTagsRecord,
@@ -130,8 +130,8 @@ export class BotUiProjectDataService {
     if (rawProjectPath.includes('\0')) {
       throw new BrokerRequestError('BAD_REQUEST', '非法 projectPath')
     }
-    if (isHiddenDeviceWorkspacePath(rawProjectPath, this.deps.brokerRoot)) {
-      throw new BrokerRequestError('UNAUTHORIZED', '禁止通过 L2b 读取设备级隐藏系统工作区')
+    if (isHiddenSystemWorkspacePath(rawProjectPath, this.deps.brokerRoot)) {
+      throw new BrokerRequestError('UNAUTHORIZED', '禁止通过 L2b 读取内部隐藏系统工作区')
     }
     const managedList = this.deps.localProjects?.list() ?? []
     const normalizedInput = normalizeLocalProjectPath(rawProjectPath)

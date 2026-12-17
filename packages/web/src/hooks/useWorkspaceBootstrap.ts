@@ -1,5 +1,5 @@
 import {
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   STARHIVE_BOT_ID,
   type BotDefinition,
   type DeviceSummary,
@@ -64,7 +64,7 @@ export function useWorkspaceBootstrap(params: UseWorkspaceBootstrapParams): void
       writeActive({ type: 'bot', botId: defaultBot.id })
       return
     }
-    const first = ws.projects.find(project => !isHiddenDeviceWorkspacePath(project.path))
+    const first = ws.projects.find(project => !isHiddenSystemWorkspacePath(project.path))
     if (first !== undefined) {
       const key = keyForProject(first)
       wsDispatch({ type: 'activate-project', key })

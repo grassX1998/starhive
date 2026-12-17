@@ -11,6 +11,7 @@ import type { ScmManager } from '../scm/manager.js'
 import { fenceUntrustedContent, sanitizeUntrustedText } from '../shared/untrustedFence.js'
 import type { HostControlEvent } from './eventBus.js'
 import type { HostRemoteCoordinator } from './remoteCoordinator.js'
+import { canAccessHostTask } from './botUiWorkspaceAuth.js'
 import { matchesScope, taskProjectOf } from './taskBridgeHelpers.js'
 import type { HostEventAutonomyBridge } from './toolsShared.js'
 import type { HostTurnOrigin, PeerEffectiveRole } from './types.js'
@@ -432,7 +433,16 @@ export function createHostEventAutonomyBridge(deps: {
       if (meta === null || meta.archived === true || meta.closedAt !== undefined) {
         return { exists: false, isOwnedBySelfBot: false }
       }
-      if (!matchesScope(meta, scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])) {
+      if (
+        !canAccessHostTask({
+          brokerRoot: deps.brokerRoot,
+          deviceWorkspacePath: deps.deviceWorkspacePath,
+          listManagedProjects: deps.listManagedProjects,
+          selfBotId: deps.selfBotId,
+          meta,
+          scope,
+        })
+      ) {
         return { exists: false, isOwnedBySelfBot: false }
       }
       const isTainted =

@@ -19,12 +19,14 @@ import {
   clearPendingMissionStartAuth,
   issueMissionStartAuthToken,
 } from '../mission/ownerPlanBinding.js'
-import { matchesScope, persistTaskNotifyPolicy } from './taskBridgeHelpers.js'
+import { canAccessHostTask, isBotUiWorkspaceTask } from './botUiWorkspaceAuth.js'
+import { persistTaskNotifyPolicy } from './taskBridgeHelpers.js'
 
 export interface HostTaskControlBridgeDeps {
   brokerRoot: string
   deviceWorkspacePath: string
   listManagedProjects: () => string[]
+  selfBotId?: string
   getChat: () => ChatManager | null
   getGit?: () => GitManager | undefined
   invalidateStateBoardCache: () => void
@@ -70,9 +72,22 @@ export async function promoteTaskWorkspaceImpl(
   const meta = await readChatMeta(deps.brokerRoot, input.chatId)
   if (
     meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
+    !canAccessHostTask({
+      brokerRoot: deps.brokerRoot,
+      deviceWorkspacePath: deps.deviceWorkspacePath,
+      listManagedProjects: deps.listManagedProjects,
+      ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}),
+      meta,
+      scope: input.scope,
+    })
   ) {
     throw new Error(`任务不存在或越界：${input.chatId}`)
+  }
+  if (isBotUiWorkspaceTask(deps.brokerRoot, meta)) {
+    throw new ChatOpError(
+      'BAD_REQUEST',
+      'Bot UI 工作区采用原地本地提交模式，不支持 Worktree 晋升',
+    )
   }
 
   let targetMode: TaskPromoteTargetMode | undefined = input.targetMode
@@ -118,7 +133,14 @@ export async function sendToTaskImpl(
   const meta = await readChatMeta(deps.brokerRoot, input.chatId)
   if (
     meta === null ||
-    !matchesScope(meta, input.scope, [...deps.listManagedProjects(), deps.deviceWorkspacePath])
+    !canAccessHostTask({
+      brokerRoot: deps.brokerRoot,
+      deviceWorkspacePath: deps.deviceWorkspacePath,
+      listManagedProjects: deps.listManagedProjects,
+      ...(deps.selfBotId !== undefined ? { selfBotId: deps.selfBotId } : {}),
+      meta,
+      scope: input.scope,
+    })
   ) {
     throw new Error(`任务不存在或越界：${input.chatId}`)
   }

@@ -16,6 +16,9 @@ import {
   parseBrokerFrame,
   protocolErrorSchema,
   sessionInfoSchema,
+  isBotUiWorkspacePath,
+  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   sha256HexSchema,
 } from './index.js'
 
@@ -140,5 +143,27 @@ describe('错误码与 sha256', () => {
     expect(sha256HexSchema.safeParse('a'.repeat(64)).success).toBe(true)
     expect(sha256HexSchema.safeParse('A'.repeat(64)).success).toBe(false)
     expect(sha256HexSchema.safeParse('a'.repeat(63)).success).toBe(false)
+  })
+
+  it.each([
+    ['/home/u/.starhive/bot-workspaces/bot_scn_a-1234', '/home/u/.starhive', true],
+    ['/home/u/.starhive/bot-workspaces/bot_scn_a-1234/ui/app.js', '/home/u/.starhive', true],
+    ['C:\\Users\\alice\\.starhive\\bot-workspaces\\bot_host_1-abcd\\', 'C:\\Users\\alice\\.starhive', true],
+    ['/any/root/bot-workspaces/bot_starhive-9999', undefined, true],
+    ['/home/u/.starhive/bot-workspaces', '/home/u/.starhive', false],
+    ['/home/u/.starhive/bot-workspaces/../state/secrets', '/home/u/.starhive', false],
+    ['/home/u/.starhive/bot-workspaces/bot_a/./x', '/home/u/.starhive', false],
+    ['/home/u/.starhive/bot-workspaces/bot_a\0x', '/home/u/.starhive', false],
+    ['/home/u/projects/my-bot-workspaces/app', '/home/u/.starhive', false],
+  ])('isBotUiWorkspacePath(%s, %s) -> %s', (rawPath, brokerRoot, expected) => {
+    expect(isBotUiWorkspacePath(rawPath, brokerRoot)).toBe(expected)
+  })
+
+  it('isHiddenSystemWorkspacePath combines device-workspace and bot-workspaces', () => {
+    const root = '/home/u/.starhive'
+    expect(isHiddenDeviceWorkspacePath(`${root}/state/device-workspace`, root)).toBe(true)
+    expect(isHiddenSystemWorkspacePath(`${root}/state/device-workspace`, root)).toBe(true)
+    expect(isHiddenSystemWorkspacePath(`${root}/bot-workspaces/bot_scn_a-1234`, root)).toBe(true)
+    expect(isHiddenSystemWorkspacePath('/home/u/workspace/app', root)).toBe(false)
   })
 })

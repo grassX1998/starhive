@@ -1,4 +1,4 @@
-import type { HostAgentAutoArchivedTask, TaskIntent } from '@starhive/protocol'
+import { isBotUiWorkspacePath, type HostAgentAutoArchivedTask, type TaskIntent } from '@starhive/protocol'
 import { useState, type ReactNode } from 'react'
 
 import { basename } from '../../copy'
@@ -30,7 +30,7 @@ export interface RecentAutoArchivedSectionProps {
 }
 
 export function canReopenAutoArchivedItem(item: HostAgentAutoArchivedTask): boolean {
-  return item.taskIntent !== 'execute'
+  return item.taskIntent !== 'execute' || isBotUiWorkspacePath(item.projectPath)
 }
 
 /**
@@ -105,7 +105,9 @@ export function RecentAutoArchivedSection({
                     [{item.deviceHostname ?? item.deviceId}]
                   </span>
                 ) : null}
-                <span className={styles.pill}>{basename(item.projectPath)}</span>
+                <span className={styles.pill} title={isBotUiWorkspacePath(item.projectPath) ? 'Bot 自定义 UI 工作区' : item.projectPath}>
+                  {isBotUiWorkspacePath(item.projectPath) ? 'Bot UI' : basename(item.projectPath)}
+                </span>
                 {item.taskIntent !== undefined ? (
                   <span className={styles.pill}>{INTENT_SHORT_LABEL[item.taskIntent]}</span>
                 ) : null}

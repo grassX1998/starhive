@@ -4,7 +4,7 @@ import {
   decodeTerminalFrame,
   effectiveProvidersOf,
   hasEnginesV2,
-  isHiddenDeviceWorkspacePath,
+  isHiddenSystemWorkspacePath,
   parseUsageQueryParams,
   peerProjectsToProjects,
   protocolError,
@@ -291,7 +291,7 @@ export class MeshPeerRouter implements PeerRouter {
     const all: Project[] = []
     const localItems = this.runtime.deps.projects?.list() ?? []
     const localProjects = peerProjectsToProjects(this.selfDeviceId, localItems).filter(
-      p => !isHiddenDeviceWorkspacePath(p.path),
+      p => !isHiddenSystemWorkspacePath(p.path),
     )
     this.cachedProjects.set(this.selfDeviceId, localProjects)
     all.push(...localProjects)
@@ -303,7 +303,7 @@ export class MeshPeerRouter implements PeerRouter {
           try {
             const res = await this.pool.request(summary.deviceId, 'projects.list', {}, 3_000)
             const projects = peerProjectsToProjects(summary.deviceId, res.projects).filter(
-              p => !isHiddenDeviceWorkspacePath(p.path),
+              p => !isHiddenSystemWorkspacePath(p.path),
             )
             this.cachedProjects.set(summary.deviceId, projects)
             all.push(...projects)
@@ -320,8 +320,8 @@ export class MeshPeerRouter implements PeerRouter {
   }
 
   async addProject(deviceId: string, path: string): Promise<Project> {
-    if (isHiddenDeviceWorkspacePath(path)) {
-      throw protocolError('BAD_REQUEST', '设备级隐藏系统工作区不允许注册为常规项目')
+    if (isHiddenSystemWorkspacePath(path)) {
+      throw protocolError('BAD_REQUEST', '内部隐藏系统工作区不允许注册为常规项目')
     }
     if (deviceId === this.selfDeviceId) {
       if (this.runtime.deps.projects === null) {
@@ -345,7 +345,7 @@ export class MeshPeerRouter implements PeerRouter {
   updateCachedPeerProjects(deviceId: string, items: readonly { path: string; addedAt: string }[]): void {
     this.cachedProjects.set(
       deviceId,
-      peerProjectsToProjects(deviceId, items).filter(p => !isHiddenDeviceWorkspacePath(p.path)),
+      peerProjectsToProjects(deviceId, items).filter(p => !isHiddenSystemWorkspacePath(p.path)),
     )
   }
 
