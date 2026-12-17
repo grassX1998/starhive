@@ -108,9 +108,9 @@ function runProcessGroupCmd(
 }
 
 /**
- * 优先解析并轻量刷新远端基线分支（origin/HEAD -> @{u} -> origin/main -> origin/master），
- * 避免 Worktree 模式下主工作区本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
- * 无远端或离线时优雅回退到本地 HEAD。
+ * 优先解析并轻量刷新远端基线分支（origin/HEAD -> origin/main -> origin/master -> @{u} -> HEAD），
+ * 避免主工作区停留在旧特性分支或本地 HEAD 长期陈旧导致锁死旧提交或丢失 recentChanges；
+ * 无远端或离线时优雅回退到本地已有 ref 或 HEAD。
  */
 export async function resolveGitBaseline(
   cwd: string,
@@ -132,21 +132,6 @@ export async function resolveGitBaseline(
   }
 
   if (remoteRef === undefined) {
-    const upRes = await runProcessGroupCmd(
-      'git',
-      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
-      cwd,
-      5_000,
-      safeEnv,
-      signal,
-    )
-    if (upRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
-    if (upRes.exitCode === 0 && upRes.stdout.trim().length > 0) {
-      remoteRef = upRes.stdout.trim()
-    }
-  }
-
-  if (remoteRef === undefined) {
     for (const candidate of ['origin/main', 'origin/master']) {
       const checkRes = await runProcessGroupCmd(
         'git',
@@ -164,7 +149,23 @@ export async function resolveGitBaseline(
     }
   }
 
+  if (remoteRef === undefined) {
+    const upRes = await runProcessGroupCmd(
+      'git',
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+      cwd,
+      5_000,
+      safeEnv,
+      signal,
+    )
+    if (upRes.aborted) return { aborted: true, baselineRef: 'HEAD' }
+    if (upRes.exitCode === 0 && upRes.stdout.trim().length > 0) {
+      remoteRef = upRes.stdout.trim()
+    }
+  }
+
   if (remoteRef !== undefined) {
+    let fetchSucceeded = false
     const slashIdx = remoteRef.indexOf('/')
     if (slashIdx > 0 && slashIdx < remoteRef.length - 1) {
       const remoteName = remoteRef.slice(0, slashIdx)
@@ -178,6 +179,21 @@ export async function resolveGitBaseline(
         signal,
       )
       if (fetchRes.aborted) return { aborted: true, baselineRef: remoteRef }
+      fetchSucceeded = fetchRes.exitCode === 0
+    }
+    if (fetchSucceeded) {
+      const fetchHeadRes = await runProcessGroupCmd(
+        'git',
+        ['rev-parse', '--verify', '--quiet', 'FETCH_HEAD^{commit}'],
+        cwd,
+        5_000,
+        safeEnv,
+        signal,
+      )
+      if (fetchHeadRes.aborted) return { aborted: true, baselineRef: remoteRef }
+      if (fetchHeadRes.exitCode === 0 && fetchHeadRes.stdout.trim().length > 0) {
+        return { headSha: fetchHeadRes.stdout.trim(), baselineRef: remoteRef }
+      }
     }
     const remoteShaRes = await runProcessGroupCmd(
       'git',

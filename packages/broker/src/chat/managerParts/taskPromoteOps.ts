@@ -34,6 +34,7 @@ import {
 } from '../storage/copyWorkspace.js'
 import { acquireInplaceLease, releaseInplaceLease } from '../storage/workspaceLease.js'
 import { markHostInstancesEnded, waitForHostLockCleared } from './hostRuntimeDelivery.js'
+import { isReadonlyDetachedWorktree } from './readonlyWorktree.js'
 import {
   assertTaintedTaskHumanConfirmed,
   buildInplaceBranchHealth,
@@ -112,12 +113,17 @@ export async function handleTaskPromoteWorkspaceOp(
     }
 
     const currentMode = meta.workspace?.mode ?? (meta.worktree !== undefined ? 'worktree' : 'inplace')
-    if (currentMode === 'worktree') {
+    const isDetachedReadonly = isReadonlyDetachedWorktree(meta)
+    if (currentMode === 'worktree' && !isDetachedReadonly) {
       throw new ChatOpError('BAD_REQUEST', '当前任务已在隔离 Worktree 中运行，禁止降级或重复晋升')
     }
-    if (currentMode !== 'inplace') {
+    if (isDetachedReadonly && input.targetMode !== 'worktree') {
+      throw new ChatOpError('BAD_REQUEST', '只读 detached Worktree 仅支持晋升为正式可写 Worktree')
+    }
+    if (currentMode !== 'inplace' && !isDetachedReadonly) {
       throw new ChatOpError('BAD_REQUEST', `当前工作区模式（${currentMode}）不支持晋升为 ${input.targetMode}`)
     }
+    const oldReadonlyWorktreePath = isDetachedReadonly ? meta.worktree?.path : undefined
 
     const projectPath = meta.projectPath ?? meta.cwd
     const isReadonly = meta.workspace?.readonly === true
@@ -239,6 +245,7 @@ export async function handleTaskPromoteWorkspaceOp(
           mode: 'worktree',
           rootPath: wt.path,
           vcsKind,
+          ...(wt.headSha !== undefined ? { baseCommitSha: wt.headSha } : {}),
         }
 
         if (setupCommand.length > 0) {
@@ -377,7 +384,7 @@ export async function handleTaskPromoteWorkspaceOp(
     const nextSeq = loadedBefore.state.lastSeq + 1
     const promotedEvent: ChatWorkspacePromotedEvent = {
       type: 'workspace_promoted',
-      fromMode: 'inplace',
+      fromMode: isDetachedReadonly ? 'worktree' : 'inplace',
       toMode: nextWorkspace.mode,
       previousIntent,
       taskIntent: 'execute',
@@ -392,9 +399,9 @@ export async function handleTaskPromoteWorkspaceOp(
     }
 
     await withChatMetaLock(ctx.root, input.chatId, async () => {
-      const leaseReleased = await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(
-        () => false,
-      )
+      const leaseReleased = isDetachedReadonly
+        ? false
+        : await releaseInplaceLease(ctx.root, projectPath, input.chatId).catch(() => false)
       try {
         const updated = await patchChatMeta(
           ctx.root,
@@ -449,6 +456,17 @@ export async function handleTaskPromoteWorkspaceOp(
 
     runtime.runtime = null
     await ctx.ensureHost(input.chatId)
+
+    // 清理晋升前的只读 detached worktree（已切换至新可写分支 Worktree）
+    if (oldReadonlyWorktreePath !== undefined && ctx.git !== undefined) {
+      await ctx.git
+        .worktreeRemove({ root: projectPath, path: oldReadonlyWorktreePath, force: true })
+        .catch(error => {
+          ctx.logger.warn(
+            `failed to remove old readonly detached worktree ${oldReadonlyWorktreePath}: ${(error as Error).message}`,
+          )
+        })
+    }
 
     // Step 7: 无缝衔接 TaskBridge / DeliveryAutopilot / TaskMonitor / TaskAutoRecycler
     ctx.listSummaryCache.delete(input.chatId)

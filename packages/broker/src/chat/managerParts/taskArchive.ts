@@ -299,7 +299,7 @@ export async function archiveTaskInternal(
         reason: latest.archiveReason ?? 'merged',
         cleanup: {
           worktreeRemoved: cleaned,
-          branchDeleted: cleaned,
+          branchDeleted: cleaned && wt.detached !== true,
           terminalsKilled: 0,
           sharedByOthers: false,
         },
@@ -314,7 +314,7 @@ export async function archiveTaskInternal(
 
     let activeLatest = latest
     let activeWt = wt
-    if (wtExists) {
+    if (wtExists && wt.detached !== true) {
       if (git.syncBranch !== undefined) {
         await git.syncBranch(wt.path).catch(() => null)
       } else {
@@ -327,9 +327,11 @@ export async function archiveTaskInternal(
       }
     }
 
+    const isDetachedReadonly = activeWt.detached === true && activeLatest.workspace?.readonly === true
+
     let remoteMerged = false
     let remoteInfo: Awaited<ReturnType<NonNullable<typeof ctx.checkRemoteMerged>>> = null
-    if (input.force !== true && ctx.checkRemoteMerged !== undefined) {
+    if (!isDetachedReadonly && input.force !== true && ctx.checkRemoteMerged !== undefined) {
       const timeoutMs = Math.max(50, ctx.archiveRemoteCheckTimeoutMs)
       let timer: NodeJS.Timeout | undefined
       try {
@@ -346,7 +348,7 @@ export async function archiveTaskInternal(
       remoteMerged = remoteInfo?.merged === true
     }
 
-    if (input.force !== true) {
+    if (!isDetachedReadonly && input.force !== true) {
       const [localCheck, remoteMeta] = await Promise.all([
         git.mergeCheck({
           root: checkRoot,
@@ -457,7 +459,7 @@ export async function archiveTaskInternal(
           }
         }
 
-        const forceCleanup = input.force === true || remoteMerged
+        const forceCleanup = input.force === true || remoteMerged || isDetachedReadonly
         await git.worktreeRemove({
           root: projectRoot,
           path: activeWt.path,
@@ -465,7 +467,7 @@ export async function archiveTaskInternal(
         })
         worktreeRemoved = true
 
-        if (activeWt.branch !== activeWt.baseBranch) {
+        if (activeWt.detached !== true && activeWt.branch !== activeWt.baseBranch) {
           if (input.keepBranch === true) {
             branchKept = true
           } else {
@@ -505,7 +507,7 @@ export async function archiveTaskInternal(
     }
 
     const stamp = now().toISOString()
-    const reason = input.force === true ? 'abandoned' : 'merged'
+    const reason = input.force === true ? 'abandoned' : isDetachedReadonly ? 'completed' : 'merged'
     const afterClose = await withChatMetaLock(root, latest.chatId, async () => {
       const current = (await readChatMeta(root, latest.chatId)) ?? latest
       const patch: Partial<Omit<ChatMeta, 'chatId' | 'engine'>> = {

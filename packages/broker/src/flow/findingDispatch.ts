@@ -177,7 +177,8 @@ export interface MaterializeFindingToPlanTaskInput {
  * 1. 查 `dismissed-findings.json`：命中永久忽略直接返回 `{ skipped: 'dismissed' }`；
  * 2. 查未归档活跃同指纹 Plan Task：命中则原地累加 `occurrenceCount`、合并 `evidenceRefs`/`affectedFiles`，
  *    写入轻量 `system_note` 并刷新 `plan_approval` 待确认摘要；
- * 3. 否则创建新的只读 `Plan Task`（`taskIntent: 'plan'`, `workspaceMode: 'inplace'`, `readonly: true`, `recyclePolicy: 'manual'`），
+ * 3. 否则创建新的只读 `Plan Task`（`taskIntent: 'plan'`, `workspaceMode: 'auto'`, `readonly: true`, `recyclePolicy: 'manual'`），
+ *    在主目录分支漂移时自动挂载基于 `origin/<defaultBranch>` 的只读 detached worktree，
  *    持久化 `findingMeta` / `trustTier` / `taintSources` / `stagingDrafts`，并登记 `plan_approval` 待确认。
  */
 export async function materializeFindingToPlanTask(
@@ -279,7 +280,7 @@ export async function materializeFindingToPlanTask(
       ...(input.sourceLabel !== undefined ? { sourceLabel: input.sourceLabel } : {}),
     }),
     engine: input.finding.suggestedEngine ?? DEFAULT_ENGINE,
-    workspaceMode: 'inplace',
+    workspaceMode: 'auto',
     readonly: true,
     taskIntent: 'plan',
     recyclePolicy: 'manual',

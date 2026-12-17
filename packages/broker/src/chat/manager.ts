@@ -1,4 +1,5 @@
 import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 
 import { chatIdSchema, type ChatStreamEvent, type ChatTurnState } from '@starhive/protocol'
 
@@ -15,6 +16,7 @@ import {
 } from './log.js'
 import { createChatHostPool } from './managerParts/hostPool.js'
 import { createChatOpDispatcher } from './managerParts/ops.js'
+import { pruneOrphanReadonlyWorktrees } from './managerParts/readonlyWorktree.js'
 import { createChatsChangedNotifier } from './managerParts/replay.js'
 import { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './managerParts/tasks.js'
 import type {
@@ -238,9 +240,41 @@ export function createChatManager(options: ChatManagerOptions): ChatManager {
     return seq
   }
 
+  const worktreesDir = options.worktreesDir ?? join(root, 'worktrees')
+  let orphanPruneTimer: NodeJS.Timeout | undefined
+
+  const runOrphanReadonlyPrune = (): void => {
+    void pruneOrphanReadonlyWorktrees({
+      root,
+      worktreesDir,
+      ...(options.git !== undefined ? { git: options.git } : {}),
+      nowMs: now().getTime(),
+      logger,
+    }).catch(error => {
+      logger.warn(`orphan readonly worktree prune failed: ${(error as Error).message}`)
+    })
+  }
+
+  async function start(): Promise<void> {
+    await hostPool.start()
+    runOrphanReadonlyPrune()
+    if (orphanPruneTimer === undefined) {
+      orphanPruneTimer = setInterval(runOrphanReadonlyPrune, 30 * 60 * 1000)
+      orphanPruneTimer.unref?.()
+    }
+  }
+
+  async function stop(): Promise<void> {
+    if (orphanPruneTimer !== undefined) {
+      clearInterval(orphanPruneTimer)
+      orphanPruneTimer = undefined
+    }
+    await hostPool.stop()
+  }
+
   return {
-    start: hostPool.start,
-    stop: hostPool.stop,
+    start,
+    stop,
     dispatch,
     sendSystemPrompt,
     onAgentConfigApplied: hostPool.onAgentConfigApplied,

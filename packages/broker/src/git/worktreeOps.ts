@@ -72,8 +72,21 @@ function assertSafeRemoteName(name: string): void {
 export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
   let worktreeListZSupported = true
 
-  async function resolveCommitSha(root: string, ref: string): Promise<string> {
-    for (const candidate of [ref, `refs/heads/${ref}`, `refs/remotes/origin/${ref}`]) {
+  async function resolveCommitSha(
+    root: string,
+    ref: string,
+    preferRemote?: string,
+  ): Promise<string> {
+    const candidates =
+      preferRemote !== undefined
+        ? [
+            `refs/remotes/${preferRemote}/${ref}`,
+            ref,
+            `refs/heads/${ref}`,
+            `refs/remotes/origin/${ref}`,
+          ]
+        : [ref, `refs/heads/${ref}`, `refs/remotes/origin/${ref}`]
+    for (const candidate of candidates) {
       const check = await deps.execGitWithStatus(root, [
         'rev-parse',
         '--verify',
@@ -125,8 +138,9 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
     if (!isValidGitRefName(input.baseRef)) {
       throw new GitError('BAD_REQUEST', `非法基准分支名：${input.baseRef}`)
     }
-    const branch = input.branch ?? `task/${randomBytes(4).toString('hex')}`
-    if (!isValidGitRefName(branch)) {
+    const detached = input.detached === true
+    const branch = detached ? '' : (input.branch ?? `task/${randomBytes(4).toString('hex')}`)
+    if (!detached && !isValidGitRefName(branch)) {
       throw new GitError('BAD_REQUEST', `非法目标分支名：${branch}`)
     }
 
@@ -184,7 +198,43 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
             if (isSignalAborted(hooks?.signal)) {
               throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
             }
-            if (isMissingRemoteRef(fetchError)) {
+            if (detached) {
+              // 只读 detached worktree 允许离线/超时优雅降级：优先使用本地已有 refs/remotes/<remote>/<branch>，再回退本地分支。
+              const fallbackCandidates = [
+                `refs/remotes/${remoteName}/${remoteBranch}^{commit}`,
+                `refs/heads/${remoteBranch}^{commit}`,
+                `${input.baseRef}^{commit}`,
+              ]
+              let fallbackSha: string | null = null
+              let fallbackLabel = ''
+              for (const candidate of fallbackCandidates) {
+                const check = await deps.execGitWithStatus(repoRoot, [
+                  'rev-parse',
+                  '--verify',
+                  '--quiet',
+                  candidate,
+                ])
+                const sha = check.stdout.toString('utf8').trim()
+                if (check.exitCode === 0 && sha.length > 0) {
+                  fallbackSha = sha
+                  fallbackLabel = candidate.startsWith('refs/remotes/')
+                    ? `${remoteName}/${remoteBranch}`
+                    : remoteBranch
+                  break
+                }
+              }
+              if (fallbackSha !== null) {
+                startSha = fallbackSha
+                fellBackToLocal = true
+                hooks?.onStage?.(
+                  'fetch',
+                  'warning',
+                  `远端拉取失败，已降级使用本地 ${fallbackLabel}`,
+                )
+              } else {
+                throw fetchError
+              }
+            } else if (isMissingRemoteRef(fetchError)) {
               const localCandidate =
                 input.baseRef === 'HEAD'
                   ? 'HEAD^{commit}'
@@ -245,24 +295,30 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
       hooks?.onStage?.('fetch', 'skipped')
     }
 
-    const resolvedStartSha = startSha ?? (await resolveCommitSha(repoRoot, input.baseRef))
+    const resolvedStartSha =
+      startSha ?? (await resolveCommitSha(repoRoot, input.baseRef, detached ? 'origin' : undefined))
+    const displayBranch = detached ? `detached:${resolvedStartSha.slice(0, 8)}` : branch
 
     if (isSignalAborted(hooks?.signal)) {
       throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
     }
 
-    hooks?.onStage?.('checkout', 'running', branch)
-    if (await branchExists(repoRoot, branch)) {
+    hooks?.onStage?.('checkout', 'running', displayBranch)
+    if (!detached && (await branchExists(repoRoot, branch))) {
       throw new GitError('CONFLICT', `分支已存在：${branch}`)
     }
 
     const repoSlug = sanitizeWorktreeSlug(basename(repoRoot))
-    const branchSlug = sanitizeWorktreeSlug(branch)
-    const uniqHash = createHash('sha256')
-      .update(`${repoRoot}\0${branch}\0${randomBytes(8).toString('hex')}`)
-      .digest('hex')
-      .slice(0, 12)
-    const targetPath = resolve(deps.worktreesDir, repoSlug, `${branchSlug}-${uniqHash}`)
+    const dirName = detached
+      ? `ro-${createHash('sha256')
+          .update(`${repoRoot}\0detached\0${resolvedStartSha}\0${randomBytes(8).toString('hex')}`)
+          .digest('hex')
+          .slice(0, 12)}`
+      : `${sanitizeWorktreeSlug(branch)}-${createHash('sha256')
+          .update(`${repoRoot}\0${branch}\0${randomBytes(8).toString('hex')}`)
+          .digest('hex')
+          .slice(0, 12)}`
+    const targetPath = resolve(deps.worktreesDir, repoSlug, dirName)
     if (!(await isRealPathStrictlyWithin(targetPath, deps.worktreesDir))) {
       throw new GitError('BAD_REQUEST', `Worktree 目标路径越界：${targetPath}`)
     }
@@ -297,7 +353,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
           await rm(targetPath, { recursive: true, force: true }).catch(() => undefined)
           await deps.execGit(repoRoot, ['worktree', 'prune'], { write: true }).catch(() => undefined)
         }
-        if (createdBranch || attemptedWorktreeAdd) {
+        if (!detached && (createdBranch || attemptedWorktreeAdd)) {
           await deps
             .execGit(repoRoot, ['branch', '-D', '--', branch], { write: true })
             .catch(() => undefined)
@@ -307,7 +363,7 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
 
     try {
       await deps.serialize(lockKey, async () => {
-        if (await branchExists(repoRoot, branch)) {
+        if (!detached && (await branchExists(repoRoot, branch))) {
           throw new GitError('CONFLICT', `分支已存在：${branch}`)
         }
         await mkdir(dirname(targetPath), { recursive: true })
@@ -315,35 +371,46 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
           throw new GitError('BAD_REQUEST', `Worktree 目标路径越界：${targetPath}`)
         }
         attemptedWorktreeAdd = true
-        await deps.execGit(
-          repoRoot,
-          [
-            'worktree',
-            'add',
-            '--lock',
-            '--reason',
-            'starhive-create',
-            '--no-track',
-            '-b',
-            branch,
-            '--',
-            targetPath,
-            resolvedStartSha,
-          ],
-          {
-            write: true,
-            ...(hooks?.signal !== undefined ? { signal: hooks.signal } : {}),
-          },
-        )
+        const addArgs = detached
+          ? [
+              'worktree',
+              'add',
+              '--lock',
+              '--reason',
+              'starhive-create',
+              '--detach',
+              '--',
+              targetPath,
+              resolvedStartSha,
+            ]
+          : [
+              'worktree',
+              'add',
+              '--lock',
+              '--reason',
+              'starhive-create',
+              '--no-track',
+              '-b',
+              branch,
+              '--',
+              targetPath,
+              resolvedStartSha,
+            ]
+        await deps.execGit(repoRoot, addArgs, {
+          write: true,
+          ...(hooks?.signal !== undefined ? { signal: hooks.signal } : {}),
+        })
         createdWorktree = true
-        createdBranch = true
-        await deps
-          .execGit(
-            repoRoot,
-            ['config', '--local', `branch.${branch}.starhiveBaseSha`, resolvedStartSha],
-            { write: true },
-          )
-          .catch(() => undefined)
+        if (!detached) {
+          createdBranch = true
+          await deps
+            .execGit(
+              repoRoot,
+              ['config', '--local', `branch.${branch}.starhiveBaseSha`, resolvedStartSha],
+              { write: true },
+            )
+            .catch(() => undefined)
+        }
         await deps
           .execGit(repoRoot, ['worktree', 'unlock', '--', targetPath], { write: true })
           .catch(() => undefined)
@@ -351,25 +418,37 @@ export function createGitWorktreeOps(deps: WorktreeOpsDeps) {
       if (isSignalAborted(hooks?.signal)) {
         throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
       }
-      hooks?.onStage?.('checkout', 'done', branch)
+      hooks?.onStage?.('checkout', 'done', displayBranch)
 
-      hooks?.onStage?.('files', 'running')
-      const copiedFiles = await copyWorktreeIncludes(
-        repoRoot,
-        targetPath,
-        input.copyPatterns ?? [],
-        hooks?.signal,
-      )
-      if (isSignalAborted(hooks?.signal)) {
-        throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+      let copiedFiles: string[] = []
+      if (detached) {
+        hooks?.onStage?.('files', 'skipped', '只读 detached worktree')
+      } else {
+        hooks?.onStage?.('files', 'running')
+        copiedFiles = await copyWorktreeIncludes(
+          repoRoot,
+          targetPath,
+          input.copyPatterns ?? [],
+          hooks?.signal,
+        )
+        if (isSignalAborted(hooks?.signal)) {
+          throw new GitError('BAD_REQUEST', '已取消创建 Worktree')
+        }
+        hooks?.onStage?.(
+          'files',
+          copiedFiles.length > 0 ? 'done' : 'skipped',
+          copiedFiles.length > 0 ? `已复制 ${copiedFiles.length} 个文件` : undefined,
+        )
       }
-      hooks?.onStage?.(
-        'files',
-        copiedFiles.length > 0 ? 'done' : 'skipped',
-        copiedFiles.length > 0 ? `已复制 ${copiedFiles.length} 个文件` : undefined,
-      )
 
-      return { path: targetPath, branch, baseBranch: input.baseRef, copiedFiles }
+      return {
+        path: targetPath,
+        branch: displayBranch,
+        baseBranch: input.baseRef,
+        copiedFiles,
+        ...(detached ? { detached: true } : {}),
+        headSha: resolvedStartSha,
+      }
     } catch (error) {
       await rollbackWorktree()
       if (isSignalAborted(hooks?.signal)) {

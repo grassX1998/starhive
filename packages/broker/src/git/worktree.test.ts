@@ -714,4 +714,66 @@ describe('GitManager worktree lifecycle & guards', () => {
     await expect(lstat(orphanDir)).rejects.toThrow()
     expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
   })
+
+  it('worktreeCreate(detached: true) checks out origin/<defaultBranch> without creating a branch, degrades offline, and cleans up cleanly', async () => {
+    const repo = await createRepo()
+    const bare = await newDir('starhive-wt-bare-ro-')
+    const other = await newDir('starhive-wt-other-ro-')
+    const wtRoot = await newDir('starhive-wt-detached-')
+
+    await git(bare, ['init', '--bare', '-b', 'main'])
+    await git(repo, ['remote', 'add', 'origin', bare])
+    await git(repo, ['push', '-u', 'origin', 'main'])
+
+    // Push a newer commit from another clone while main repo sits on a stale branch
+    await git(other, ['clone', bare, '.'])
+    await writeFile(join(other, 'README.md'), '# latest-on-origin\n', 'utf8')
+    await git(other, ['add', 'README.md'])
+    await git(other, ['commit', '-m', 'remote advance'])
+    await git(other, ['push', 'origin', 'main'])
+    const latestOriginSha = (await git(other, ['rev-parse', 'HEAD'])).trim()
+
+    await git(repo, ['checkout', '-b', 'feat/stale-local'])
+    const branchesBefore = (await git(repo, ['branch', '--format=%(refname:short)'])).trim().split('\n').sort()
+
+    const gitMgr = createGitManager({ home: repo, worktreesDir: wtRoot, logger: silentLogger })
+    const created = await gitMgr.worktreeCreate({
+      root: repo,
+      baseRef: 'main',
+      detached: true,
+      fetchRemote: true,
+      copyPatterns: ['.env'],
+    })
+
+    expect(created.detached).toBe(true)
+    expect(created.headSha).toBe(latestOriginSha)
+    expect(created.branch).toBe(`detached:${latestOriginSha.slice(0, 8)}`)
+    expect(created.copiedFiles).toEqual([])
+    expect(created.path).toMatch(/[/\\]ro-[0-9a-f]{12}$/)
+    expect(await readFile(join(created.path, 'README.md'), 'utf8')).toBe('# latest-on-origin\n')
+
+    // Zero new local branches created
+    const branchesAfter = (await git(repo, ['branch', '--format=%(refname:short)'])).trim().split('\n').sort()
+    expect(branchesAfter).toEqual(branchesBefore)
+
+    // Remove detached worktree leaves no directory or registration
+    await gitMgr.worktreeRemove({ root: repo, path: created.path, force: true })
+    await expect(lstat(created.path)).rejects.toThrow()
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+
+    // Offline / unreachable remote gracefully falls back to local origin/main with warning
+    await git(repo, ['fetch', 'origin', 'main:refs/remotes/origin/main'])
+    await git(repo, ['remote', 'set-url', 'origin', '/nonexistent/unreachable-remote.git'])
+    const stages: Array<{ stage: string; status: string; detail?: string }> = []
+    const degraded = await gitMgr.worktreeCreate(
+      { root: repo, baseRef: 'main', detached: true, fetchRemote: true },
+      { onStage: (stage, status, detail) => stages.push({ stage, status, ...(detail ? { detail } : {}) }) },
+    )
+    expect(degraded.detached).toBe(true)
+    expect(degraded.headSha).toBe(latestOriginSha)
+    expect(stages.some(s => s.stage === 'fetch' && s.status === 'warning')).toBe(true)
+
+    await gitMgr.worktreeRemove({ root: repo, path: degraded.path, force: true })
+    expect((await gitMgr.worktreeList({ root: repo })).worktrees).toHaveLength(1)
+  })
 })

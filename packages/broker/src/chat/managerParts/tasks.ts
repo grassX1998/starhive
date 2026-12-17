@@ -1,5 +1,5 @@
 import { rm } from 'node:fs/promises'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 
 import {
   CHAT_ENGINES, defaultChatModeFor, deriveDefaultRecyclePolicy, isChatModeFor, isSystemEngine,
@@ -8,16 +8,12 @@ import {
   type TaskArchiveResponse, type TaskCreateResponse, type TaskWorkspaceMode,
 } from '@starhive/protocol'
 
-import { isPathWithin } from '../../git/worktree.js'
 import type { Logger } from '../../log.js'
 import type { EngineRuntime, EngineRuntimeUnavailable } from '../contracts.js'
 import { ChatOpError } from '../errors.js'
 import {
   ensureChatDir,
   ensureOpencodeFamilyDir,
-  listChatMetas,
-  loadChatState,
-  patchChatMeta,
   removeChatFiles,
   writeChatMeta,
   type ChatMeta,
@@ -33,7 +29,11 @@ import {
   checkInplaceWriteConflict,
   releaseInplaceLease,
 } from '../storage/workspaceLease.js'
-import { isRecord } from '../wire.js'
+import {
+  buildTaskWorktreeCreateInput,
+  buildWorktreeTaskWorkspace,
+  shouldUseReadonlyDetachedWorktree,
+} from './readonlyWorktree.js'
 import type { TaskArchiveInternalInput } from './taskArchive.js'
 import { buildInplaceBranchHealth, resolveTaskCreateGovernance } from './taskGovernance.js'
 import { createOrchestratorTask } from './taskOrchestratorOps.js'
@@ -147,12 +147,27 @@ export function createTaskOpHandlers(
 
       const { effectiveIntent, effectiveReadonly, requestedMode, triggerOrigin, allowAutoMergeLocal, governanceMeta } = gov
       const isGitRepo = vcsKind === 'git-remote' || vcsKind === 'git-local'
+      const branchHealth = isGitRepo ? buildInplaceBranchHealth(inspectedDir, now().toISOString()) : undefined
+      const useReadonlyDetached = shouldUseReadonlyDetachedWorktree({
+        isGitRepo,
+        effectiveReadonly,
+        requestedMode,
+        ...(input.workspaceMode !== undefined ? { explicitWorkspaceMode: input.workspaceMode } : {}),
+        isTainted: gov.isTainted,
+        ...(branchHealth !== undefined ? { branchHealth } : {}),
+        ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
+        cronScout: input.cronScout === true,
+      })
       const autoInplaceForIntent =
         requestedMode === 'auto' &&
         (effectiveIntent === 'explore' || effectiveIntent === 'plan' || effectiveIntent === 'ops')
       let resolvedMode: TaskWorkspaceMode = 'worktree'
       if (isGitRepo) {
-        resolvedMode = requestedMode === 'inplace' || autoInplaceForIntent ? 'inplace' : 'worktree'
+        resolvedMode = useReadonlyDetached
+          ? 'worktree'
+          : requestedMode === 'inplace' || autoInplaceForIntent
+            ? 'inplace'
+            : 'worktree'
       } else if (vcsKind === 'git-empty') {
         if (input.emptyRepoStrategy === 'fail') {
           throw new ChatOpError(
@@ -189,10 +204,17 @@ export function createTaskOpHandlers(
         throw new ChatOpError('SERVICE_UNAVAILABLE', 'Git 服务不可用')
       }
 
-      let stages = makeInitialStages(setupCommand.length > 0)
+      const effectiveSetupCommand = useReadonlyDetached ? '' : setupCommand
+      let stages = makeInitialStages(effectiveSetupCommand.length > 0)
       let currentBranch = input.branch
       let currentWorktreePath: string | undefined
-      let createdWorktree: { path: string; branch: string; baseBranch: string } | null = null
+      let createdWorktree: {
+        path: string
+        branch: string
+        baseBranch: string
+        detached?: boolean
+        headSha?: string
+      } | null = null
       let createdCopyPath: string | null = null
       let acquiredLeaseChatId: string | null = null
       let createdChatId: string | null = null
@@ -221,43 +243,44 @@ export function createTaskOpHandlers(
           null
 
         if (resolvedMode === 'worktree') {
-          const baseRef = input.baseRef ?? inspectedDefaultBranch ?? 'HEAD'
-          const fetchRemote = vcsKind === 'git-local' ? false : input.fetchRemote
-          const wt = await git!.worktreeCreate(
-            {
-              root: projectPath,
-              baseRef,
-              ...(input.branch !== undefined ? { branch: input.branch } : {}),
-              ...(fetchRemote !== undefined ? { fetchRemote } : {}),
-              ...(copyPatterns !== undefined ? { copyPatterns } : {}),
+          const wtReq = buildTaskWorktreeCreateInput({
+            projectPath,
+            ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
+            ...(inspectedDefaultBranch !== undefined ? { inspectedDefaultBranch } : {}),
+            ...(input.branch !== undefined ? { branch: input.branch } : {}),
+            vcsKind,
+            ...(input.fetchRemote !== undefined ? { fetchRemote: input.fetchRemote } : {}),
+            ...(copyPatterns !== undefined ? { copyPatterns } : {}),
+            useReadonlyDetached,
+          })
+          const wt = await git!.worktreeCreate(wtReq, {
+            signal: controller.signal,
+            onStage: (id, status, detail) => {
+              if (id === 'checkout' && detail !== undefined) currentBranch = detail
+              stages = updateStageList(stages, id, status, detail === undefined ? {} : { detail })
+              pushProgress('running')
             },
-            {
-              signal: controller.signal,
-              onStage: (id, status, detail) => {
-                if (id === 'checkout' && detail !== undefined) currentBranch = detail
-                stages = updateStageList(stages, id, status, detail === undefined ? {} : { detail })
-                pushProgress('running')
-              },
-            },
-          )
-          createdWorktree = { path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
+          })
+          createdWorktree = {
+            path: wt.path,
+            branch: wt.branch,
+            baseBranch: wt.baseBranch,
+            ...(wt.detached === true ? { detached: true } : {}),
+            ...(wt.headSha !== undefined ? { headSha: wt.headSha } : {}),
+          }
           currentBranch = wt.branch
           currentWorktreePath = wt.path
           taskCwd = wt.path
-          workspace = {
-            mode: 'worktree',
-            rootPath: wt.path,
+          workspace = buildWorktreeTaskWorkspace({
+            wt,
             vcsKind,
-            ...(effectiveReadonly ? { readonly: true } : {}),
-            ...(vcsKind === 'git-local' && allowAutoMergeLocal
-              ? {
-                  autoMergeLocal: true,
-                  ...(input.autoMergeLocalStrategy !== undefined
-                    ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
-                    : {}),
-                }
+            effectiveReadonly,
+            useReadonlyDetached,
+            allowAutoMergeLocal,
+            ...(input.autoMergeLocalStrategy !== undefined
+              ? { autoMergeLocalStrategy: input.autoMergeLocalStrategy }
               : {}),
-          }
+          })
         } else if (resolvedMode === 'copy') {
           stages = updateStageList(stages, 'fetch', 'skipped', { detail: '非 Git 目录' })
           stages = updateStageList(stages, 'checkout', 'skipped', { detail: '副本隔离模式' })
@@ -299,7 +322,7 @@ export function createTaskOpHandlers(
           taskCwd = projectPath
           const inplaceBranchHealth =
             isGitRepo && (effectiveIntent === 'explore' || effectiveIntent === 'plan')
-              ? buildInplaceBranchHealth(inspectedDir, now().toISOString())
+              ? branchHealth
               : undefined
           workspace = {
             mode: 'inplace',
@@ -311,14 +334,14 @@ export function createTaskOpHandlers(
           }
         }
 
-        if (setupCommand.length > 0) {
+        if (effectiveSetupCommand.length > 0) {
           if (controller.signal.aborted) {
             throw new ChatOpError('BAD_REQUEST', '已取消创建 Task')
           }
-          stages = updateStageList(stages, 'setup-script', 'running', { detail: setupCommand })
+          stages = updateStageList(stages, 'setup-script', 'running', { detail: effectiveSetupCommand })
           pushProgress('running')
           const scriptResult = await runSetupScript({
-            command: setupCommand,
+            command: effectiveSetupCommand,
             cwd: taskCwd,
             env: ctx.env,
             timeoutMs: ctx.setupScriptTimeoutMs,
@@ -328,7 +351,7 @@ export function createTaskOpHandlers(
             },
             onTail: tail => {
               stages = updateStageList(stages, 'setup-script', 'running', {
-                detail: setupCommand,
+                detail: effectiveSetupCommand,
                 tail,
               })
               pushProgress('running')
@@ -339,7 +362,7 @@ export function createTaskOpHandlers(
           }
           if (scriptResult.ok) {
             stages = updateStageList(stages, 'setup-script', 'done', {
-              detail: setupCommand,
+              detail: effectiveSetupCommand,
               tail: scriptResult.tail,
             })
           } else {
@@ -396,6 +419,8 @@ export function createTaskOpHandlers(
                   branch: createdWorktree.branch,
                   baseBranch: createdWorktree.baseBranch,
                   managed: true,
+                  ...(createdWorktree.detached === true ? { detached: true } : {}),
+                  ...(createdWorktree.headSha !== undefined ? { headSha: createdWorktree.headSha } : {}),
                 },
               }
             : {}),
@@ -463,16 +488,9 @@ export function createTaskOpHandlers(
 
         const result: TaskCreateResponse = {
           chatId,
-          ...(createdWorktree !== null
-            ? {
-                worktree: {
-                  path: createdWorktree.path,
-                  branch: createdWorktree.branch,
-                  baseBranch: createdWorktree.baseBranch,
-                },
-              }
-            : {}),
+          ...(createdWorktree !== null ? { worktree: createdWorktree } : {}),
           workspace,
+          ...(workspace.baseCommitSha !== undefined ? { baseCommitSha: workspace.baseCommitSha } : {}),
         }
         rememberCompleted(input.opId, result)
         return result
@@ -497,9 +515,11 @@ export function createTaskOpHandlers(
             .worktreeRemove({ root: projectPath, path: createdWorktree.path, force: true })
             .catch(() => undefined)
           await rm(createdWorktree.path, { recursive: true, force: true }).catch(() => undefined)
-          await git
-            .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
-            .catch(() => undefined)
+          if (createdWorktree.detached !== true) {
+            await git
+              .branchDelete({ root: projectPath, branch: createdWorktree.branch, force: true })
+              .catch(() => undefined)
+          }
         }
         if (createdCopyPath !== null) {
           await removeCopyWorkspace(root, null, worktreesDir, createdCopyPath).catch(
@@ -578,51 +598,7 @@ export function createTaskOpHandlers(
   }
 }
 
-export async function checkRunningChatInCheckout(options: {
-  root: string
-  checkoutRoot: string
-  knownTurnStates: ReadonlyMap<string, string>
-}): Promise<boolean> {
-  const normRoot = resolve(options.checkoutRoot)
-  const metas = await listChatMetas(options.root)
-  for (const meta of metas) {
-    if (meta.closedAt !== undefined || meta.archived === true) continue
-    if (!isPathWithin(meta.cwd, normRoot)) continue
-    const known = options.knownTurnStates.get(meta.chatId)
-    if (known === 'running') return true
-    if (known === undefined) {
-      const { state } = await loadChatState(options.root, meta)
-      if (state.turnState === 'running') return true
-    }
-  }
-  return false
-}
-
-export async function syncWorktreeBranchMeta(options: {
-  root: string
-  worktreePath: string
-  branch: string | null
-  now: () => Date
-  listSummaryCache: Map<string, unknown>
-  notifyChatsChanged: () => void
-}): Promise<void> {
-  if (options.branch === null || options.branch.length === 0) return
-  const normPath = resolve(options.worktreePath)
-  const metas = await listChatMetas(options.root)
-  let updated = false
-  for (const meta of metas) {
-    if (meta.kind !== 'task' || meta.archived === true || meta.worktree === undefined) continue
-    if (meta.worktree.cleanedAt !== undefined) continue
-    if (resolve(meta.worktree.path) !== normPath) continue
-    if (meta.worktree.branch === options.branch) continue
-    const nextWorktree = { ...meta.worktree, branch: options.branch }
-    const updatedAt = options.now().toISOString()
-    await patchChatMeta(options.root, meta.chatId, { worktree: nextWorktree, updatedAt })
-    options.listSummaryCache.delete(meta.chatId)
-    updated = true
-  }
-  if (updated) options.notifyChatsChanged()
-}
+export { checkRunningChatInCheckout, syncWorktreeBranchMeta } from './readonlyWorktree.js'
 
 export async function applyTaskRuntimePatch(
   meta: ChatMeta,
