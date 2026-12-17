@@ -29,7 +29,10 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { MissionService } from '../mission/missionService.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'
 import type { ScmManager } from '../scm/manager.js'
+import { BotTelemetryRpcHandler } from '../telemetry/botTelemetryRpc.js'
+import { TelemetryClusterAggregator } from '../telemetry/clusterAggregator.js'
 import { FindingDedupeStore } from '../telemetry/findingDedupeStore.js'
+import { TelemetryFindingInboxStore } from '../telemetry/findingInboxStore.js'
 import type { TelemetryPhase2RoutingContext } from '../telemetry/phase2Runner.js'
 import { captureFlowRunDigest } from '../telemetry/sessionDigest.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
@@ -80,6 +83,8 @@ export interface BrokerBotBundle {
   uiWorkspace: BotUiWorkspace
   uiWatcher: BotUiWatcher
   ideaStore: BotIdeaStore
+  findingInboxStore: TelemetryFindingInboxStore
+  telemetryAggregator: TelemetryClusterAggregator
   telemetryRoutingContext: TelemetryPhase2RoutingContext
   /** 3 天兼容窗口：设备级 Host Agent 的 `hostAgent.cron.*` 薄转发桥。 */
   deviceCronCompatBridge: HostCronBridge
@@ -587,33 +592,28 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     },
   })
 
+  const findingInboxStore = new TelemetryFindingInboxStore(input.root)
   const telemetryRoutingContext: TelemetryPhase2RoutingContext = {
     selfDeviceId: input.selfDeviceId,
+    isSelfUntrusted: !input.workspace.isTrusted,
     listBots: () => registry.listBots({ includeBuiltinHosts: false, includeArchived: true }),
     getTags: () => registry.readTagsRecord(),
+    inboxStore: findingInboxStore,
     resolveLocalBotTarget: botId => {
       const targetBot = registry.getBot(botId)
-      if (
-        targetBot === undefined ||
-        targetBot.archived === true ||
-        targetBot.kind === 'host' ||
-        targetBot.hostDeviceId !== input.selfDeviceId
-      ) {
-        return null
-      }
+      if (targetBot === undefined || targetBot.archived === true || targetBot.kind === 'host' || targetBot.hostDeviceId !== input.selfDeviceId) return null
       try {
         const runtime = manager.getOrCreateRuntime(targetBot.id)
-        return {
-          botId: targetBot.id,
-          createTask: taskInput => runtime.getTaskBridge().createTask(taskInput),
-          confirmations: runtime.confirmations,
-          onPlanTaskMutated: () => runtime.invalidateStateBoardCache(),
-        }
+        return { botId: targetBot.id, createTask: taskInput => runtime.getTaskBridge().createTask(taskInput), confirmations: runtime.confirmations, onPlanTaskMutated: () => runtime.invalidateStateBoardCache() }
       } catch {
         return null
       }
     },
   }
+  const resolveDeviceWorkspace = () => ensureDeviceWorkspace(input.root, input.git)
+  const telemetryRpc = new BotTelemetryRpcHandler({ brokerRoot: input.root, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, resolveDeviceWorkspace })
+  const telemetryAggregator = new TelemetryClusterAggregator({ brokerRoot: input.root, selfDeviceId: input.selfDeviceId, isTrustedNode: () => input.workspace.isTrusted, getPeerRole: id => input.workspace.getRoleOf(id), getPeerPool: input.getPeerPool, listBots: telemetryRoutingContext.listBots, getTags: telemetryRoutingContext.getTags, resolveLocalBotTarget: telemetryRoutingContext.resolveLocalBotTarget, inboxStore: findingInboxStore, dedupeStore: findingDedupeStore, memoryStore: manager.memoryStore, resolveDeviceWorkspace, logger: input.logger })
+  manager.attachTelemetryRuntime(telemetryRpc, telemetryAggregator)
 
   return {
     registry,
@@ -626,6 +626,8 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
     uiWorkspace,
     uiWatcher,
     ideaStore,
+    findingInboxStore,
+    telemetryAggregator,
     telemetryRoutingContext,
     deviceCronCompatBridge,
   }

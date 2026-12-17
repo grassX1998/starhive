@@ -47,6 +47,7 @@ const ADMIN_ONLY_OPS = new Set<string>([
   'sudo.exec',
   'sudo.audit',
   'flow.remoteCheck',
+  'telemetry.pullClusters',
 ])
 
 /** 允许不携带 `projectPath`/`chatId` 的只读发现白名单；其余操作缺项目归属一律拒绝。 */

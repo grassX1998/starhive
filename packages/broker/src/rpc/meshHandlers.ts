@@ -13,6 +13,7 @@ import type { LocalProjectsStore } from '../mesh/localProjects.js'
 import type { LocalUsageStore } from '../mesh/localUsage.js'
 import type { BrokerTailnetPolicyService } from '../tailnet/index.js'
 import type { SudoService } from '../sudo/service.js'
+import { handleTelemetryPullClusters } from '../telemetry/pullServer.js'
 import { UpdateInProgressError, UpdateInvalidError, type Updater } from '../updater.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { BrokerRequestError } from './router.js'
@@ -38,6 +39,9 @@ export interface MeshRpcContext {
   isProjectAllowed?: (projectPath: string) => boolean
   updater?: Updater | null
   sudoService?: SudoService | null
+  brokerRoot?: string | null
+  selfDeviceId?: string
+  homeDir?: string
 }
 
 const CORE_MESH_OPS = new Set<string>([
@@ -62,6 +66,7 @@ const PEER_EXTENDED_MESH_OPS = new Set<string>([
   'sudo.status',
   'sudo.exec',
   'sudo.audit',
+  'telemetry.pullClusters',
 ])
 
 /** 判断请求 op 是否属于 mesh.v1 RPC 族（含或不含 Peer 专属控制 op）。 */
@@ -185,6 +190,23 @@ export async function dispatchMeshRequest(
       assertTrustedCaller(ctx, '查询 sudo 审计日志')
       const svc = requireSudoService(ctx)
       return svc.listAudit(frame.body.limit)
+    }
+    case 'telemetry.pullClusters': {
+      assertTrustedCaller(ctx, '拉取节点遥测聚类摘要')
+      const brokerRoot = ctx.brokerRoot ?? ctx.workspace?.root ?? null
+      const selfDeviceId = ctx.selfDeviceId ?? ctx.workspace?.deviceId
+      if (brokerRoot === null || selfDeviceId === undefined || selfDeviceId.length === 0) {
+        throw new BrokerRequestError(
+          'UNSUPPORTED_BY_DEVICE',
+          'telemetry pull service unavailable on this node',
+        )
+      }
+      return handleTelemetryPullClusters({
+        brokerRoot,
+        selfDeviceId,
+        ...(ctx.homeDir !== undefined ? { homeDir: ctx.homeDir } : {}),
+        body: frame.body,
+      })
     }
     default:
       throw new BrokerRequestError('BAD_REQUEST', `unsupported mesh op: ${frame.op}`)
