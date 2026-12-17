@@ -236,7 +236,7 @@ export function FlowWorkflowRunTriggerFields(
       </div>
 
       <div style={{ fontSize: 11, opacity: 0.76, lineHeight: 1.45 }}>
-        只读监控需 PAT 权限 Actions: Read-only；开启自动重跑需 Actions: Read and write（缺权限或超限时自动降级为只读诊断）。
+        只读监控需 PAT 权限 Actions: Read-only；开启自动重跑需 Actions: Read and write（缺权限或超限时自动降级为只读诊断）。配合下方「T0 信任自动派发」可开启主分支 CI 0 确认自迭代，并受高危路径、Blast Radius 体量红线与连续修复熔断器保护。
       </div>
     </div>
   )

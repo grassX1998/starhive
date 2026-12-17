@@ -1,7 +1,10 @@
-import type {
-  ScenarioFlow,
-  ScenarioFlowRunRecord,
-  ScenarioFlowUpsertInput,
+import {
+  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
+  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
+  DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS,
+  type ScenarioFlow,
+  type ScenarioFlowRunRecord,
+  type ScenarioFlowUpsertInput,
 } from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
@@ -62,6 +65,7 @@ function securityBadge(flow: ScenarioFlow): { label: string; tone: 'ok' | 'warn'
         tone: 'warn',
       }
     }
+    if (mode === 'auto_if_trusted') return { label: 'T0 自动修复', tone: 'ok' }
     if (mode === 'report_only') return { label: '仅分诊汇报', tone: 'neutral' }
     return { label: '人工审批', tone: 'neutral' }
   }
@@ -368,6 +372,26 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                             : '关闭'}
                         </div>
                       </>
+                    ) : null}
+                    {flow.approvalPolicy?.mode === 'auto_if_trusted' ? (
+                      <div data-testid={`flow-detail-guardrails-${flow.id}`}>
+                        自动修复护栏：
+                        {flow.approvalPolicy.deliveryOverride?.maxAutoMergeFiles === 0
+                          ? '文件不限'
+                          : `≤${flow.approvalPolicy.deliveryOverride?.maxAutoMergeFiles ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES} 文件`}
+                        {' / '}
+                        {flow.approvalPolicy.deliveryOverride?.maxAutoMergeDiffLines === 0
+                          ? 'Diff 不限'
+                          : `≤${flow.approvalPolicy.deliveryOverride?.maxAutoMergeDiffLines ?? DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES} 行`}
+                        {' · 连续熔断 '}
+                        {flow.approvalPolicy.autoRepairGuardrails?.maxConsecutiveAutoRepairs ??
+                          DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.maxConsecutiveAutoRepairs}
+                        {' 次 · 冷却 '}
+                        {flow.approvalPolicy.autoRepairGuardrails?.signatureCooldownHours ??
+                          DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS.signatureCooldownHours}
+                        {'h · 每日上限 '}
+                        {flow.approvalPolicy.maxAutoDispatchesPerDay ?? 3}
+                      </div>
                     ) : null}
                     <div>
                       步骤链（{flow.steps.length}）：
