@@ -577,4 +577,82 @@ describe('taskBridge PR delivery autopilot & high-risk Draft downgrade', () => {
       expect(res.body.error).toContain('只读')
     }
   })
+
+  it.each<{
+    name: string
+    triggerOrigin?: 'local' | 'external'
+    deliveryOverride?: TaskDeliveryOverride
+    changedFiles: Array<{ relPath: string; content: string }>
+    expectDowngraded: boolean
+    reasonIncludes?: string
+  }>([
+    {
+      name: 'external trigger within default Blast Radius (20 files / 1000 lines) passes straight through',
+      triggerOrigin: 'external',
+      changedFiles: [{ relPath: 'src/fix.ts', content: 'export const ok = true\n' }],
+      expectDowngraded: false,
+    },
+    {
+      name: 'external trigger exceeding file limit downgrades to Draft PR & pauses autopilot',
+      triggerOrigin: 'external',
+      deliveryOverride: { mode: 'autopilot', maxAutoMergeFiles: 2, maxAutoMergeDiffLines: 1000 },
+      changedFiles: [
+        { relPath: 'src/a.ts', content: 'export const a = 1\n' },
+        { relPath: 'src/b.ts', content: 'export const b = 2\n' },
+        { relPath: 'src/c.ts', content: 'export const c = 3\n' },
+      ],
+      expectDowngraded: true,
+      reasonIncludes: '变更文件数 3 超过上限 2',
+    },
+    {
+      name: 'external trigger exceeding diff line limit downgrades to Draft PR',
+      triggerOrigin: 'external',
+      deliveryOverride: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 5 },
+      changedFiles: [
+        { relPath: 'src/big.ts', content: Array.from({ length: 8 }, (_, i) => `export const x${i} = ${i}`).join('\n') + '\n' },
+      ],
+      expectDowngraded: true,
+      reasonIncludes: '变更总行数 8 超过上限 5',
+    },
+    {
+      name: 'explicit 0 disables Blast Radius check even for large external PRs',
+      triggerOrigin: 'external',
+      deliveryOverride: { mode: 'autopilot', maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 0 },
+      changedFiles: Array.from({ length: 22 }, (_, i) => ({
+        relPath: `src/f${i}.ts`,
+        content: `export const v${i} = ${i}\n`,
+      })),
+      expectDowngraded: false,
+    },
+  ])('Blast Radius gate: $name', async ({ triggerOrigin, deliveryOverride, changedFiles, expectDowngraded, reasonIncludes }) => {
+    const fx = await setupFixture({
+      ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+      ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
+      changedFiles,
+    })
+    track(fx.bridge, fx.brokerRoot)
+
+    const res = await callBridgeRpc(fx.ctx.socketPath, fx.ctx.token, 'pr.create', {
+      title: 'fix(ci): auto repair',
+    })
+    expect(res.body.ok).toBe(true)
+    if (expectDowngraded) {
+      expect(res.body.data).toMatchObject({
+        downgradedToDraft: true,
+        pr: { draft: true },
+        delivery: { phase: 'paused', policy: { autoMerge: false } },
+      })
+      if (reasonIncludes !== undefined) {
+        expect(String(res.body.data?.downgradeReason ?? '')).toContain(reasonIncludes)
+      }
+      expect(fx.enableAutoMergeSpy).not.toHaveBeenCalled()
+    } else {
+      expect(res.body.data?.downgradedToDraft).toBeUndefined()
+      expect(res.body.data).toMatchObject({
+        pr: { draft: false },
+        delivery: { phase: 'watching', policy: { autoMerge: true } },
+      })
+      expect(fx.enableAutoMergeSpy).toHaveBeenCalledTimes(1)
+    }
+  })
 })

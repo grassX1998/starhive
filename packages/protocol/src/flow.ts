@@ -222,12 +222,28 @@ export const stagingDraftEditSchema = z
   .strict()
 export type StagingDraftEdit = z.infer<typeof stagingDraftEditSchema>
 
+export const flowAutoRepairGuardrailsSchema = z
+  .object({
+    maxConsecutiveAutoRepairs: z.number().int().min(1).max(10).optional(),
+    signatureCooldownHours: z.number().int().min(0).max(168).optional(),
+    maxActivePerRepo: z.number().int().min(1).max(10).optional(),
+  })
+  .strict()
+export type FlowAutoRepairGuardrails = z.infer<typeof flowAutoRepairGuardrailsSchema>
+
+export const DEFAULT_FLOW_AUTO_REPAIR_GUARDRAILS: Required<FlowAutoRepairGuardrails> = {
+  maxConsecutiveAutoRepairs: 2,
+  signatureCooldownHours: 24,
+  maxActivePerRepo: 1,
+}
+
 export const flowApprovalPolicySchema = z
   .object({
     mode: flowApprovalModeSchema.default('manual'),
     maxAutoDispatchesPerDay: z.number().int().min(1).max(100).optional(),
     deliveryOverride: taskDeliveryOverrideSchema.optional(),
     publicWriteMode: z.enum(FLOW_PUBLIC_WRITE_MODES).optional(),
+    autoRepairGuardrails: flowAutoRepairGuardrailsSchema.optional(),
   })
   .strict()
 export type FlowApprovalPolicy = z.infer<typeof flowApprovalPolicySchema>

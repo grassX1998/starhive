@@ -3,12 +3,16 @@ import { describe, expect, it } from 'vitest'
 import {
   BOT_LATERAL_ALLOWED_OPS,
   ChatSummaryChangeTracker,
+  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES,
+  DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES,
   TASKS_V1_ONLY_OPS,
   applyTaskIntentToDeliveryPolicy,
   chatStreamEventSchema,
   deriveDefaultRecyclePolicy,
   deriveTaskDeliveryMode,
+  evaluateBlastRadius,
   evaluateHighRiskPaths,
+  flowApprovalPolicySchema,
   matchHighRiskGlob,
   projectDeliveryDefaultsSchema,
   resolveEffectiveDeliveryPolicy,
@@ -206,6 +210,89 @@ describe('high-risk path matching', () => {
     expect(customHit.matches).toEqual([
       { path: 'deploy/prod/values.yaml', pattern: 'deploy/prod/**', source: 'project' },
     ])
+
+    // 锁定基线：package.json / pnpm-lock.yaml / tsconfig*.json 不得加入 BUILTIN_HIGH_RISK_PATHS
+    expect(
+      evaluateHighRiskPaths(['package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'tsconfig.base.json']),
+    ).toEqual({ highRisk: false, matches: [] })
+  })
+})
+
+describe('Blast Radius policy inheritance & autoRepairGuardrails schema', () => {
+  it('resolves maxAutoMergeFiles/DiffLines across 4 layers, applies external defaults, and treats 0 as disabled', () => {
+    const extDefault = resolveEffectiveDeliveryPolicy(undefined, undefined, undefined, {
+      triggerOrigin: 'external',
+    })
+    expect(extDefault.maxAutoMergeFiles).toBe(DEFAULT_EXTERNAL_MAX_AUTO_MERGE_FILES)
+    expect(extDefault.maxAutoMergeDiffLines).toBe(DEFAULT_EXTERNAL_MAX_AUTO_MERGE_DIFF_LINES)
+
+    const disabledByOverride = resolveEffectiveDeliveryPolicy(
+      { maxAutoMergeFiles: 10, maxAutoMergeDiffLines: 300 },
+      { maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 0 },
+      { maxAutoMergeFiles: 15, maxAutoMergeDiffLines: 500 },
+      { triggerOrigin: 'external' },
+    )
+    expect(disabledByOverride.maxAutoMergeFiles).toBe(0)
+    expect(disabledByOverride.maxAutoMergeDiffLines).toBe(0)
+
+    const inheritedFromNode = resolveEffectiveDeliveryPolicy(
+      undefined,
+      undefined,
+      { maxAutoMergeFiles: 8, maxAutoMergeDiffLines: 250 },
+    )
+    expect(inheritedFromNode.maxAutoMergeFiles).toBe(8)
+    expect(inheritedFromNode.maxAutoMergeDiffLines).toBe(250)
+  })
+
+  it.each([
+    {
+      name: 'within limits passes',
+      input: { changedFilesCount: 20, totalDiffLines: 1000, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      exceeded: false,
+    },
+    {
+      name: 'exceeds file limit',
+      input: { changedFilesCount: 21, totalDiffLines: 100, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      exceeded: true,
+      contains: '21',
+    },
+    {
+      name: 'exceeds diff line limit',
+      input: { changedFilesCount: 3, totalDiffLines: 1001, maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+      exceeded: true,
+      contains: '1001',
+    },
+    {
+      name: 'explicit 0 disables both limits',
+      input: { changedFilesCount: 99, totalDiffLines: 9999, maxAutoMergeFiles: 0, maxAutoMergeDiffLines: 0 },
+      exceeded: false,
+    },
+  ])('evaluateBlastRadius: $name', ({ input, exceeded, contains }) => {
+    const res = evaluateBlastRadius(input)
+    expect(res.exceeded).toBe(exceeded)
+    if (contains !== undefined) expect(res.reason).toContain(contains)
+  })
+
+  it('validates autoRepairGuardrails in flowApprovalPolicySchema', () => {
+    expect(
+      flowApprovalPolicySchema.safeParse({
+        mode: 'auto_if_trusted',
+        maxAutoDispatchesPerDay: 3,
+        deliveryOverride: { mode: 'autopilot', maxAutoMergeFiles: 20, maxAutoMergeDiffLines: 1000 },
+        autoRepairGuardrails: {
+          maxConsecutiveAutoRepairs: 2,
+          signatureCooldownHours: 24,
+          maxActivePerRepo: 1,
+        },
+      }).success,
+    ).toBe(true)
+
+    expect(
+      flowApprovalPolicySchema.safeParse({
+        mode: 'auto_if_trusted',
+        autoRepairGuardrails: { maxConsecutiveAutoRepairs: 0 },
+      }).success,
+    ).toBe(false)
   })
 })
 

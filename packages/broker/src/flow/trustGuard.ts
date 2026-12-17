@@ -397,6 +397,16 @@ export function evaluateAutoApproveGate(input: AutoApproveGateInput): AutoApprov
     }
   }
 
+  if (input.triggerContext?.guardBlocks?.some(b => b.startsWith('circuit_breaker:'))) {
+    return {
+      allowed: false,
+      highRiskDowngraded: false,
+      reason:
+        input.triggerContext.downgradedReason ??
+        '自迭代熔断器已触发，已确定性降级为只读 Plan Task 等待人工拍板',
+    }
+  }
+
   if (
     (input.triggerSource === 'github_issue' || input.triggerSource === 'github_workflow_run') &&
     input.triggerContext?.trustTier !== 'T0'

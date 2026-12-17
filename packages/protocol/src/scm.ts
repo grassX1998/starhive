@@ -275,6 +275,8 @@ export const projectDeliveryDefaultsSchema = z
     conflictStrategy: taskConflictStrategySchema.optional(),
     maxCiFixRounds: z.number().int().min(0).max(10).optional(),
     maxConflictRounds: z.number().int().min(0).max(10).optional(),
+    maxAutoMergeFiles: z.number().int().min(0).max(500).optional(),
+    maxAutoMergeDiffLines: z.number().int().min(0).max(50_000).optional(),
   })
   .strict()
 
