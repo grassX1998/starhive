@@ -11,6 +11,7 @@ import { fenceUntrustedContent } from '../shared/untrustedFence.js'
 import type { TaskConfirmationStore } from './confirmationStore.js'
 import type { HostControlEvent, HostEventBatch } from './eventBus.js'
 import { HostOwnerGuard } from './ownerGuard.js'
+import type { RegisterProjectInput, RegisterProjectResult } from './projectAdmin.js'
 import { HostRemoteCluster, type HostRemotePeerPool } from './remoteCluster.js'
 import { HostRemoteRpcHandler } from './remoteRpcHandler.js'
 import { RemoteTaskTracker, type RemoteArchivedInfo, type TrackedRemoteTask } from './remoteTracker.js'
@@ -59,6 +60,8 @@ export interface HostRemoteCoordinatorDeps {
     instruction: string,
     opts: { delegatedFromDeviceId: string; delegationChain: string[] },
   ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
+  ensureDeviceWorkspace?: () => Promise<string>
+  registerProject?: (input: RegisterProjectInput) => Promise<RegisterProjectResult>
   remote?: HostRemoteBridgeOptions
   now: () => Date
   logger: Logger
@@ -139,6 +142,10 @@ export class HostRemoteCoordinator {
       ownerGuard: this.ownerGuard,
       listManagedProjects: deps.listManagedProjects,
       delegateLocalHost: deps.delegateLocalHost,
+      ...(deps.ensureDeviceWorkspace !== undefined
+        ? { ensureDeviceWorkspace: deps.ensureDeviceWorkspace }
+        : {}),
+      ...(deps.registerProject !== undefined ? { registerProject: deps.registerProject } : {}),
       onBoardMutated: () => {
         deps.taskBridge.invalidateStateBoardCache()
         deps.onBoardInvalidated({ kind: 'device' })
@@ -288,6 +295,8 @@ export function createRemoteCoordinatorForManager(input: {
   publishControlEvent: (event: HostControlEvent) => void
   broadcastDeviceState: () => Promise<void>
   runDelegatedTurn: (scope: HostAgentScope, text: string) => Promise<{ ok: boolean; text: string }>
+  ensureDeviceWorkspace?: () => Promise<string>
+  registerProject?: (input: RegisterProjectInput) => Promise<RegisterProjectResult>
   remote?: HostRemoteBridgeOptions
   now: () => Date
   logger: Logger
@@ -353,6 +362,10 @@ export function createRemoteCoordinatorForManager(input: {
         `【跨设备远端委托 · 来源节点 ${opts.delegatedFromDeviceId}】\n${projHint}${fencedInstruction}`,
       )
     },
+    ...(input.ensureDeviceWorkspace !== undefined
+      ? { ensureDeviceWorkspace: input.ensureDeviceWorkspace }
+      : {}),
+    ...(input.registerProject !== undefined ? { registerProject: input.registerProject } : {}),
     ...(input.remote !== undefined ? { remote: input.remote } : {}),
     now: input.now,
     logger: input.logger,

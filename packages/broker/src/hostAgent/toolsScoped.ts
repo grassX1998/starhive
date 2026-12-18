@@ -219,6 +219,7 @@ export function buildScopedControlTools(
         type: 'object',
         required: ['title', 'prompt'],
         properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           title: { type: 'string' },
           prompt: { type: 'string', description: '自包含目标、约束与验证标准' },
           engine: { type: 'string', enum: [...ENGINE_NAMES], description: `默认 ${DEFAULT_ENGINE}` },
@@ -234,19 +235,20 @@ export function buildScopedControlTools(
         if (backend.createDeviceTask === undefined) {
           return { text: '当前设备未启用设备级隐藏系统工作区', isError: true }
         }
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const title = asString(input.title)
         const prompt = asString(input.prompt)
         if (!title || !prompt) return { text: '缺少必填参数 title/prompt', isError: true }
         const res = await backend.createDeviceTask({
-          title,
-          prompt,
+          ...(deviceId !== undefined ? { deviceId } : {}),
+          title, prompt,
           ...(asEngine(input.engine) !== undefined ? { engine: asEngine(input.engine) } : {}),
           ...(asString(input.model) !== undefined ? { model: asString(input.model) } : {}),
           ...(asString(input.branch) !== undefined ? { branch: asString(input.branch) } : {}),
           ...(asString(input.baseRef) !== undefined ? { baseRef: asString(input.baseRef) } : {}),
-          taskIntent: 'ops',
-          workspaceMode: 'inplace',
-          allowSharedInplace: true,
+          taskIntent: 'ops', workspaceMode: 'inplace', allowSharedInplace: true,
         })
         return { text: JSON.stringify(res, null, 2) }
       },
@@ -478,7 +480,7 @@ export function buildScopedControlTools(
         return { text: JSON.stringify(res), ...(res.ok ? {} : { isError: true }) }
       },
     },
-    ...buildWorkspaceControlTools(scope, backend),
+    ...buildWorkspaceControlTools(scope, backend, options),
     {
       name: 'answer_task_decision',
       description: '代提交用户对阻塞任务的回答或审批（once/session/reject）。',

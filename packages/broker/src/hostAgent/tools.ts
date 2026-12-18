@@ -283,7 +283,7 @@ export function buildHostControlTools(
     },
   ]
 
-  tools.push(...buildAdminControlTools(backend))
+  tools.push(...buildAdminControlTools(backend, options))
   tools.push(...buildScopedControlTools(scope, backend, options))
 
   if (backend.listDevices !== undefined) {

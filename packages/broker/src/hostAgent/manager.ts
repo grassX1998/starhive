@@ -18,7 +18,7 @@ import { InFlightDecisionEventGuard } from './attentionGate.js'
 import type { HostCheckpointStore, HostTurnCheckpoint } from './checkpointStore.js'
 import { TaskConfirmationStore } from './confirmationStore.js'
 import { matchesAutoRecycleOwner, TaskAutoRecycler } from './taskAutoRecycle.js'
-import { cancelDeviceWorkspaceWarmup, deviceWorkspacePathFor, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'
+import { cancelDeviceWorkspaceWarmup, deviceWorkspacePathFor, ensureDeviceWorkspace, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'; import { registerManagedProject } from './projectAdmin.js'
 import { createHostEventAutonomyBridge, EventAutonomyBudgetTracker } from './eventAutonomy.js'
 import { HostEventBus, buildTaskStalledControlEvent, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
@@ -142,10 +142,10 @@ export class HostAgentManager {
     })
     this.stateBroadcaster = new CoalescedBroadcaster(() => this.broadcastDeviceStateNow(), options.broadcastDebounceMs, () => this.now().getTime())
     this.remote = createRemoteCoordinatorForManager({
-      brokerRoot: options.brokerRoot, ...(sd ? { stateDir: sd } : {}), hostname: options.hostname ?? 'local', store: this.store,
-      taskBridge: this.taskBridge, confirmations: this.confirmations, listManagedProjects: options.listManagedProjects,
-      publishControlEvent: ev => this.publishControlEvent(ev), broadcastDeviceState: () => this.broadcastDeviceState(),
-      runDelegatedTurn: (scope, text) => this.sendUserMessageAndWait(scope, text, undefined, undefined, undefined, { isRemoteDelegatedTurn: true }),
+      brokerRoot: options.brokerRoot, ...(sd ? { stateDir: sd } : {}), hostname: options.hostname ?? 'local', store: this.store, taskBridge: this.taskBridge, confirmations: this.confirmations, listManagedProjects: options.listManagedProjects,
+      publishControlEvent: ev => this.publishControlEvent(ev), broadcastDeviceState: () => this.broadcastDeviceState(), runDelegatedTurn: (scope, text) => this.sendUserMessageAndWait(scope, text, undefined, undefined, undefined, { isRemoteDelegatedTurn: true }),
+      ensureDeviceWorkspace: () => ensureDeviceWorkspace(options.brokerRoot, options.getGit?.()),
+      registerProject: input => registerManagedProject({ brokerRoot: options.brokerRoot, ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}), ...(options.extraAllowedProjectRoots !== undefined ? { extraAllowedRoots: options.extraAllowedProjectRoots } : {}), store: this.store, ...(options.localProjects !== undefined ? { localProjects: options.localProjects } : {}), ...(options.getGit?.() !== undefined ? { git: options.getGit()! } : {}), now: this.now, onRegistered: () => { this.taskBridge.invalidateProjectVcsCache(); return this.broadcastDeviceState() } }, input),
       ...(botOwnership ? { taskOwnershipFilter: botOwnership } : {}), ...(options.remote ? { remote: options.remote } : {}), now: this.now, logger: this.logger,
     })
     remoteRef = this.remote

@@ -41,6 +41,7 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'hostAgent.compress':
     case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
+    case 'hostAgent.remote.deviceTaskCreate':
     case 'hostAgent.remote.delegate':
     case 'bot.rpc':
       return Math.max(base, 180_000)
@@ -61,6 +62,10 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'task.rollback':
     case 'subtask.archive':
     case 'hostAgent.remote.taskArchive':
+    case 'hostAgent.remote.projectRegister':
+    case 'hostAgent.remote.taskMergeLocal':
+    case 'hostAgent.remote.taskApplyCopy':
+    case 'hostAgent.remote.taskRollback':
     case 'git.worktreeRemove':
     case 'git.worktreeCreate':
     case 'git.fetch':
@@ -76,6 +81,8 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'project.gitInit':
     case 'task.diff':
     case 'task.nonGitDiff':
+    case 'hostAgent.remote.taskDiff':
+    case 'hostAgent.remote.taskReopen':
     case 'git.mergeCheck':
     case 'git.status':
     case 'git.diffBranch':

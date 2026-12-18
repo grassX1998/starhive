@@ -18,8 +18,16 @@ function asStringList(raw: unknown): string[] | undefined {
 export function buildWorkspaceControlTools(
   scope: HostAgentScope,
   backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
 ): HostToolDefinition[] {
   const tools: HostToolDefinition[] = []
+  const denyRemoteWrite = (deviceId: string | undefined): { text: string; isError: true } | null =>
+    options.isRemoteDelegatedTurn === true && deviceId !== undefined
+      ? {
+          text: '权限拒绝：当前正处于跨设备被委托执行上下文中，禁止再次发起跨设备写操作（防环保护）',
+          isError: true,
+        }
+      : null
 
   if (backend.mergeTaskLocal !== undefined) {
     tools.push({
@@ -29,6 +37,7 @@ export function buildWorkspaceControlTools(
         type: 'object',
         required: ['chatId'],
         properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           strategy: { type: 'string', enum: ['ff-only', 'merge', 'squash'] },
           autoArchive: { type: 'boolean' },
@@ -38,6 +47,9 @@ export function buildWorkspaceControlTools(
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
       execute: async (input, ctx) => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
         const strategy =
@@ -45,6 +57,7 @@ export function buildWorkspaceControlTools(
             ? input.strategy
             : undefined
         const res = await backend.mergeTaskLocal!({
+          ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           origin: ctx.origin,
@@ -67,6 +80,7 @@ export function buildWorkspaceControlTools(
         type: 'object',
         required: ['chatId'],
         properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           baseRef: { type: 'string', description: '可选：Git 基准引用（非 Git 忽略）' },
           maxChars: { type: 'number', description: '可选：返回补丁最大字符数' },
@@ -76,11 +90,13 @@ export function buildWorkspaceControlTools(
       resultKind: 'detail',
       allowInEventTurn: true,
       execute: async input => {
+        const deviceId = asString(input.deviceId)
         const chatId = asString(input.chatId)
         if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
         const baseRef = asString(input.baseRef)
         const maxChars = asNumber(input.maxChars)
         const res = await backend.getTaskDiff!({
+          ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           ...(baseRef !== undefined ? { baseRef } : {}),
@@ -99,6 +115,7 @@ export function buildWorkspaceControlTools(
         type: 'object',
         required: ['chatId'],
         properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           overwriteConflicts: { type: 'boolean', description: '是否覆盖三方冲突（仅 user Turn 允许）' },
           paths: { type: 'array', items: { type: 'string' }, description: '可选：仅回写指定相对路径列表' },
@@ -109,10 +126,14 @@ export function buildWorkspaceControlTools(
       resultKind: 'safe_mutation',
       allowInEventTurn: true,
       execute: async (input, ctx) => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
         const paths = asStringList(input.paths)
         const res = await backend.applyTaskCopy!({
+          ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           origin: ctx.origin,
@@ -139,6 +160,7 @@ export function buildWorkspaceControlTools(
         type: 'object',
         required: ['chatId'],
         properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           chatId: { type: 'string' },
           paths: { type: 'array', items: { type: 'string' }, description: '可选：仅回滚指定相对路径列表' },
         },
@@ -147,10 +169,14 @@ export function buildWorkspaceControlTools(
       resultKind: 'mutation',
       allowInEventTurn: false,
       execute: async (input, ctx) => {
+        const deviceId = asString(input.deviceId)
+        const denied = denyRemoteWrite(deviceId)
+        if (denied !== null) return denied
         const chatId = asString(input.chatId)
         if (!chatId) return { text: '缺少必填参数 chatId', isError: true }
         const paths = asStringList(input.paths)
         const res = await backend.rollbackTaskChanges!({
+          ...(deviceId !== undefined ? { deviceId } : {}),
           chatId,
           scope,
           origin: ctx.origin,

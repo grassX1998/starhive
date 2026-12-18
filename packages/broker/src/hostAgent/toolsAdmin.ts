@@ -20,7 +20,10 @@ function asBooleanEngineMap(
 }
 
 /** 构建项目注册与 Skills 订阅源管理控制面工具（Skills 订阅源工具仅向具备写权限的管理节点 / 总控 Bot 暴露；写操作严禁后台 event Turn）。 */
-export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefinition[] {
+export function buildAdminControlTools(
+  backend: HostToolsBackend,
+  options: { isRemoteDelegatedTurn?: boolean } = {},
+): HostToolDefinition[] {
   const allowSkillSources =
     backend.canManageSkillSources !== undefined
       ? backend.canManageSkillSources()
@@ -67,11 +70,12 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
     },
     {
       name: 'register_project',
-      description: '将白名单内本机目录注册为托管项目（可选建目录/脚手架/初始化 Git）。',
+      description: '将目标节点白名单内目录注册为托管项目（可选建目录/脚手架/初始化 Git）。',
       inputSchema: {
         type: 'object',
         required: ['projectPath'],
         properties: {
+          deviceId: { type: 'string', description: '目标设备 ID（默认本机）' },
           projectPath: { type: 'string', description: '白名单内绝对路径或 ~/...' },
           name: { type: 'string' },
           createDir: { type: 'boolean', description: '不存在时自动创建（默认 false）' },
@@ -86,6 +90,13 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
       execute: async input => {
         if (backend.registerProject === undefined) {
           return { text: '当前设备未启用托管项目注册能力', isError: true }
+        }
+        const deviceId = asString(input.deviceId)
+        if (options.isRemoteDelegatedTurn === true && deviceId !== undefined) {
+          return {
+            text: '权限拒绝：当前正处于跨设备被委托执行上下文中，禁止再次发起跨设备写操作（防环保护）',
+            isError: true,
+          }
         }
         const projectPath = asString(input.projectPath)
         if (projectPath === undefined) {
@@ -103,6 +114,7 @@ export function buildAdminControlTools(backend: HostToolsBackend): HostToolDefin
         const name = asString(input.name)
         const description = asString(input.description)
         const res = await backend.registerProject({
+          ...(deviceId !== undefined ? { deviceId } : {}),
           projectPath,
           ...(name !== undefined ? { name } : {}),
           ...(input.createDir !== undefined ? { createDir: input.createDir } : {}),

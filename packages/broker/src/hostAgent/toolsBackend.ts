@@ -40,6 +40,11 @@ import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath } from './store
 import { dedupeTaskDetailDelivery } from '../shared/textSlice.js'
 import type { HostTaskBridge } from './taskBridge.js'
 import type { HostToolsBackend } from './tools.js'
+import {
+  applyRemoteTaskCopyBackend, createRemoteDeviceTaskBackend, getRemoteTaskDiffBackend,
+  mergeRemoteTaskLocalBackend, registerRemoteProjectBackend, reopenRemoteTaskBackend,
+  rollbackRemoteTaskChangesBackend, type RemoteBackendHelperDeps,
+} from './toolsBackendRemote.js'
 import type { HostBotCollaborationBridge } from './toolsShared.js'
 import { applyTaskConfirmationState } from './turnConfirmations.js'
 import type { DelegatedCreatedTask, DelegatedTurnContext } from './types.js'
@@ -115,6 +120,13 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       )
     }
   }
+  const remoteHelperDeps = (): RemoteBackendHelperDeps => ({
+    remote: deps.remote!, store: deps.store, confirmations: deps.confirmations, now: deps.now, assertBotTargetAllowed,
+    ...(deps.botContext !== undefined ? { botContext: { id: deps.botContext.id, name: deps.botContext.name, ...(deps.botContext.scope?.enforceScope === true ? { enforceScope: true } : {}) } } : {}),
+    ...(deps.onTaskArchived !== undefined ? { onTaskArchived: deps.onTaskArchived } : {}),
+    ...(deps.onTaskCreated !== undefined ? { onTaskCreated: deps.onTaskCreated } : {}),
+    ...(deps.onRemoteTracked !== undefined ? { onRemoteTracked: deps.onRemoteTracked } : {}),
+  })
 
   return {
     listManagedProjects: () => deps.listManagedProjects().map(normalizeProjectPath),
@@ -278,6 +290,9 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       return localRes
     },
     mergeTaskLocal: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return mergeRemoteTaskLocalBackend(remoteHelperDeps(), input.deviceId, input)
+      }
       const res = await deps.taskBridge.mergeTaskLocal(input)
       if (res.archived === true) {
         deps.confirmations.resolve(input.chatId, deps.now().toISOString())
@@ -286,8 +301,14 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
-    getTaskDiff: input => deps.taskBridge.getTaskDiff(input),
+    getTaskDiff: input =>
+      isRemoteDevice(input.deviceId)
+        ? getRemoteTaskDiffBackend(remoteHelperDeps(), input.deviceId, input)
+        : deps.taskBridge.getTaskDiff(input),
     applyTaskCopy: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return applyRemoteTaskCopyBackend(remoteHelperDeps(), input.deviceId, input)
+      }
       const res = await deps.taskBridge.applyTaskCopy(input)
       if (res.archived === true) {
         deps.confirmations.resolve(input.chatId, deps.now().toISOString()); deps.onTaskArchived?.(input.chatId)
@@ -295,7 +316,10 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
       }
       return res
     },
-    rollbackTaskChanges: input => deps.taskBridge.rollbackTaskChanges(input),
+    rollbackTaskChanges: input =>
+      isRemoteDevice(input.deviceId)
+        ? rollbackRemoteTaskChangesBackend(remoteHelperDeps(), input.deviceId, input)
+        : deps.taskBridge.rollbackTaskChanges(input),
     sendToTask: async input => {
       if (input.authorizeMissionStart === true && isRemoteDevice(input.deviceId)) {
         throw new Error('暂不支持跨设备签发 authorizeMissionStart 授权令牌')
@@ -395,7 +419,7 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
     },
     reopenTask: async input => {
       if (isRemoteDevice(input.deviceId)) {
-        return { ok: false, reason: '暂不支持跨设备恢复已归档任务，请在目标设备本机操作' }
+        return reopenRemoteTaskBackend(remoteHelperDeps(), input.deviceId, input)
       }
       return deps.taskBridge.reopenTask({
         chatId: input.chatId, scope: input.scope,
@@ -555,8 +579,11 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
         ...(deps.getGit?.() !== undefined ? { git: deps.getGit()! } : {}),
         getDeviceStateBoard: () => deps.taskBridge.buildStateBoard({ kind: 'device' }),
       }),
-    registerProject: input =>
-      registerManagedProject(
+    registerProject: input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return registerRemoteProjectBackend(remoteHelperDeps(), input.deviceId, input)
+      }
+      return registerManagedProject(
         {
           brokerRoot: deps.brokerRoot,
           ...(deps.homeDir !== undefined ? { homeDir: deps.homeDir } : {}),
@@ -572,8 +599,12 @@ export function createHostToolsBackend(deps: CreateToolsBackendDeps): HostToolsB
             : {}),
         },
         input,
-      ),
+      )
+    },
     createDeviceTask: async input => {
+      if (isRemoteDevice(input.deviceId)) {
+        return createRemoteDeviceTaskBackend(remoteHelperDeps(), input.deviceId, input)
+      }
       assertBotTargetAllowed(selfDeviceId)
       const workspacePath = await ensureDeviceWorkspace(deps.brokerRoot, deps.getGit?.())
       const created = await deps.taskBridge.createTask({

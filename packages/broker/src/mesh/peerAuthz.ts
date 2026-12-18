@@ -48,6 +48,8 @@ const ADMIN_ONLY_OPS = new Set<string>([
   'sudo.audit',
   'flow.remoteCheck',
   'telemetry.pullClusters',
+  'hostAgent.remote.deviceTaskCreate',
+  'hostAgent.remote.projectRegister',
 ])
 
 /** 允许不携带 `projectPath`/`chatId` 的只读发现白名单；其余操作缺项目归属一律拒绝。 */
@@ -408,7 +410,7 @@ export function assertPeerRequestAuthorized(input: {
     if (ADMIN_ONLY_OPS.has(frame.op) && !callerTrusted) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `设备 ${peerDeviceId} 非管理角色，无权调用 ${frame.op}`,
+        `设备 ${peerDeviceId} 非管理角色，无权调用 ${frame.op}（FORBIDDEN_UNTRUSTED_PEER）`,
       )
     }
 

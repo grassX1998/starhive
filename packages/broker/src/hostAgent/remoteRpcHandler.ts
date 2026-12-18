@@ -1,24 +1,11 @@
 import {
-  areProjectPathsEqual,
-  DELEGATION_GRANT_READONLY_OPS,
-  hasHostAgentRemoteV1,
-  isBotUiWorkspacePath,
-  isDelegationTaskGrantValid,
-  isHostAgentRemoteWriteOp,
-  TASK_CONFIRMATION_CATEGORIES,
-  type EngineName,
-  type HostAgentRemoteBoardResponse,
-  type HostAgentRemoteDelegateResponse,
-  type HostAgentRemoteTaskConfirmationResponse,
-  type HostAgentRemoteTaskCreateResponse,
-  type HostAgentRemoteTaskDetailResponse,
-  type HostAgentRemoteTaskOkResponse,
-  type HostAgentRemoteTaskPromoteResponse,
-  type HostAgentRemoteTaskResumeDeliveryResponse,
-  type HostAgentScope,
-  type HostAgentStateBoard,
-  type TaskConfirmationCategory,
-  type TaskDeliveryOverride,
+  areProjectPathsEqual, DELEGATION_GRANT_READONLY_OPS, hasHostAgentRemoteV1, isBotUiWorkspacePath,
+  isDelegationTaskGrantValid, isHostAgentRemoteTrustedOnlyOp, isHostAgentRemoteWriteOp, TASK_CONFIRMATION_CATEGORIES,
+  type EngineName, type HostAgentRemoteBoardResponse, type HostAgentRemoteDelegateResponse,
+  type HostAgentRemoteTaskConfirmationResponse, type HostAgentRemoteTaskCreateResponse,
+  type HostAgentRemoteTaskDetailResponse, type HostAgentRemoteTaskOkResponse,
+  type HostAgentRemoteTaskPromoteResponse, type HostAgentRemoteTaskResumeDeliveryResponse,
+  type HostAgentScope, type HostAgentStateBoard, type TaskConfirmationCategory, type TaskDeliveryOverride,
 } from '@starhive/protocol'
 
 import { listChatMetas, patchChatMeta, readChatMeta, type ChatMeta } from '../chat/log.js'
@@ -33,6 +20,12 @@ import {
   type RemoteDeviceWorkspaceAuthInput,
 } from './deviceWorkspace.js'
 import type { HostOwnerGuard } from './ownerGuard.js'
+import type { RegisterProjectInput, RegisterProjectResult } from './projectAdmin.js'
+import {
+  handleRemoteDeviceTaskCreate, handleRemoteProjectRegister, handleRemoteTaskApplyCopy,
+  handleRemoteTaskDiff, handleRemoteTaskMergeLocal, handleRemoteTaskReopen, handleRemoteTaskRollback,
+  type RemoteExtraHandlerContext,
+} from './remoteRpcExtraHandlers.js'
 
 export { canAccessRemoteDeviceWorkspace, type RemoteDeviceWorkspaceAuthInput }
 import { normalizeProjectPath } from './store.js'
@@ -65,6 +58,8 @@ export interface HostRemoteRpcDeps {
     opts: { delegatedFromDeviceId: string; delegationChain: string[] },
   ) => Promise<{ ok: boolean; text: string; affectedChatIds?: string[] }>
   onBoardMutated?: (projectPath?: string) => void
+  ensureDeviceWorkspace?: () => Promise<string>
+  registerProject?: (input: RegisterProjectInput) => Promise<RegisterProjectResult>
   /** 校验宿主在 untrusted 设备上的受控 Bot 横向调用是否已获 NS2 签名与领地授权。 */
   isAuthorizedBotCaller?: (input: {
     peerDeviceId: string
@@ -91,10 +86,10 @@ function assertPeerForOp(
   if (peer.role === 'root' || peer.role === 'trusted') {
     return { peerDeviceId: peer.deviceId, peerRole: peer.role }
   }
-  if (op === 'hostAgent.remote.delegate') {
+  if (isHostAgentRemoteTrustedOnlyOp(op)) {
     throw new BrokerRequestError(
       'UNAUTHORIZED',
-      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点允许发起跨设备委托 hostAgent.remote.delegate（FORBIDDEN_UNTRUSTED_PEER）`,
+      `权限拒绝：节点 "${peer.deviceId}" 角色为 "${peer.role}"，仅 root / trusted 节点允许发起 ${op}（FORBIDDEN_UNTRUSTED_PEER）`,
     )
   }
   const callerBotId =
@@ -194,6 +189,16 @@ export class HostRemoteRpcHandler {
     return managed
   }
 
+  private extraContext(): RemoteExtraHandlerContext {
+    return {
+      brokerRoot: this.deps.brokerRoot, taskBridge: this.deps.taskBridge, createLocks: this.createLocks, now: this.now,
+      ...(this.deps.onBoardMutated !== undefined ? { onBoardMutated: this.deps.onBoardMutated } : {}),
+      ...(this.deps.ensureDeviceWorkspace !== undefined ? { ensureDeviceWorkspace: this.deps.ensureDeviceWorkspace } : {}),
+      ...(this.deps.registerProject !== undefined ? { registerProject: this.deps.registerProject } : {}),
+      assertTaskInManagedProject: (chatId, auth) => this.assertTaskInManagedProject(chatId, auth),
+    }
+  }
+
   async dispatch(
     op: string,
     body: Record<string, unknown>,
@@ -231,6 +236,13 @@ export class HostRemoteRpcHandler {
       case 'hostAgent.remote.board': return this.handleBoard(body, auth)
       case 'hostAgent.remote.taskDetail': return this.handleTaskDetail(body, auth)
       case 'hostAgent.remote.taskCreate': return this.handleTaskCreate(body, auth)
+      case 'hostAgent.remote.deviceTaskCreate': return handleRemoteDeviceTaskCreate(this.extraContext(), body, auth)
+      case 'hostAgent.remote.projectRegister': return handleRemoteProjectRegister(this.extraContext(), body, auth)
+      case 'hostAgent.remote.taskMergeLocal': return handleRemoteTaskMergeLocal(this.extraContext(), body, auth)
+      case 'hostAgent.remote.taskApplyCopy': return handleRemoteTaskApplyCopy(this.extraContext(), body, auth)
+      case 'hostAgent.remote.taskDiff': return handleRemoteTaskDiff(this.extraContext(), body, auth)
+      case 'hostAgent.remote.taskRollback': return handleRemoteTaskRollback(this.extraContext(), body, auth)
+      case 'hostAgent.remote.taskReopen': return handleRemoteTaskReopen(this.extraContext(), body, auth)
       case 'hostAgent.remote.taskSend': return this.handleTaskSend(body, auth)
       case 'hostAgent.remote.taskPromote': return this.handleTaskPromote(body, auth)
       case 'hostAgent.remote.taskStop': return this.handleTaskStop(body, auth)
