@@ -38,9 +38,9 @@ const BOT: BotDefinition = {
 }
 
 describe('CommandPalette 快捷入口', () => {
-  it('提供 Scenario Bot、Device Host 与新建 AI Task 入口并支持搜索与触发', () => {
+  it('提供 Scenario Bot、设备概览与新建 AI Task 入口并支持搜索与触发，不再展示 Device Host 双轨条目', () => {
     const onOpenBot = vi.fn()
-    const onOpenDeviceHost = vi.fn()
+    const onOpenDevice = vi.fn()
     const onCreateTask = vi.fn()
     const onClose = vi.fn()
 
@@ -56,7 +56,7 @@ describe('CommandPalette 快捷入口', () => {
           activeProjectKey={keyForProject(PROJECT)}
           onClose={onClose}
           onOpenBot={onOpenBot}
-          onOpenDeviceHost={onOpenDeviceHost}
+          onOpenDevice={onOpenDevice}
           onCreateTask={onCreateTask}
           onOpenSession={vi.fn()}
           onQuickCreate={vi.fn()}
@@ -79,12 +79,14 @@ describe('CommandPalette 快捷入口', () => {
     fireEvent.click(screen.getByRole('option', { name: /发布助手/ }))
     expect(onOpenBot).toHaveBeenCalledWith('bot:scn_release')
 
-    // 2. 搜索并打开 Device Host
+    // 2. 搜索 Device Host 应无结果；搜索设备概览可打开纯设备面板
     cleanup()
     renderPalette()
     fireEvent.change(screen.getByLabelText('搜索'), { target: { value: 'Device Host' } })
-    fireEvent.click(screen.getByRole('option', { name: /alpha-box · Device Host/ }))
-    expect(onOpenDeviceHost).toHaveBeenCalledWith('dev-1')
+    expect(screen.queryByRole('option', { name: /Device Host/ })).toBeNull()
+    fireEvent.change(screen.getByLabelText('搜索'), { target: { value: '设备概览' } })
+    fireEvent.click(screen.getByRole('option', { name: /alpha-box · 设备概览/ }))
+    expect(onOpenDevice).toHaveBeenCalledWith('dev-1')
 
     // 3. 搜索并触发新建 AI Task
     cleanup()

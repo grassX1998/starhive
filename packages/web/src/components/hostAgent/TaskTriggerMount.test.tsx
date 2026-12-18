@@ -5,8 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { BotWorkspaceRightPane } from '../bot/BotWorkspaceRightPane'
 import { HostAgentDelegationCards, isStandaloneHostToolName } from './HostAgentToolCalls'
-import { HostWorkspaceRightPane } from './HostWorkspaceRightPane'
-import type { HostAgentSessionState } from './useHostAgentSession'
 
 afterEach(() => {
   cleanup()
@@ -43,68 +41,6 @@ function makeBot(): BotDefinition {
     createdAt: 1700000000000,
     updatedAt: 1700000000000,
   }
-}
-
-function makeSession(overrides: Partial<HostAgentSessionState> = {}): HostAgentSessionState {
-  return {
-    scopeKey: 'dev-1::device',
-    summary: null,
-    setSummary: vi.fn(),
-    board: {
-      activeTasks: [
-        {
-          chatId: 'chat-active',
-          title: '实现触发器 UI',
-          projectPath: '/repo/starhive',
-          engine: 'claude',
-          turnState: 'idle',
-          updatedAt: '2026-04-19T10:00:00.000Z',
-        },
-      ],
-      pendingDecisions: [],
-      pendingTaskConfirmations: [],
-      activeTriggersCount: 1,
-    },
-    models: [],
-    entries: [],
-    hasMore: false,
-    loadingOlder: false,
-    loadOlderHistory: vi.fn(),
-    loadHistoryAround: vi.fn(),
-    proposals: [],
-    crons: [],
-    recentRuns: [],
-    triggers: [],
-    triggerRecentRuns: [],
-    activeTriggersCount: 0,
-    cancelTrigger: vi.fn().mockResolvedValue(true),
-    memoryDraft: '',
-    setMemoryDraft: vi.fn(),
-    projectMemories: {},
-    setProjectMemoryDraft: vi.fn(),
-    dismissConfirmation: vi.fn(),
-    streamingText: '',
-    streamingReasoning: '',
-    retryStatus: null,
-    liveTools: [],
-    queue: [],
-    setQueue: vi.fn(),
-    queueSupported: false,
-    queueEdit: vi.fn(),
-    loading: false,
-    busyAction: false,
-    aborting: false,
-    abortTurn: vi.fn(),
-    retryingFailedTurn: false,
-    retryFailedTurnError: null,
-    retryFailedTurn: vi.fn(),
-    errorMsg: null,
-    clearError: vi.fn(),
-    unsupported: false,
-    reloadAll: vi.fn(),
-    runAction: vi.fn().mockResolvedValue(true),
-    ...overrides,
-  } as unknown as HostAgentSessionState
 }
 
 describe('TaskTrigger 工作区与对话流挂载', () => {
@@ -159,39 +95,6 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
     expect(fallbackCard.getAttribute('data-snapshot')).toBe('true')
     expect(fallbackCard.textContent).toContain('快照')
     expect(fallbackCard.textContent).toContain('10 分钟后复查')
-  })
-
-  it('HostWorkspaceRightPane 在概览页右辅列挂载触发器区块并区分活跃/已归档任务导航', () => {
-    const onCanvasTabChange = vi.fn()
-    const onEnterTask = vi.fn()
-    const onToast = vi.fn()
-    const activeTrg = makeTrigger({ id: 'trg_a', when: { kind: 'task_event', target: { chatId: 'chat-active' }, on: ['completed'] } })
-    const archivedTrg = makeTrigger({ id: 'trg_b', name: '旧任务触发', when: { kind: 'task_event', target: { chatId: 'chat-archived' }, on: ['completed'] } })
-
-    render(
-      <HostWorkspaceRightPane
-        projectName="dev-box"
-        deviceId="dev-1"
-        scope={{ kind: 'device' }}
-        connection={null}
-        ready
-        session={makeSession({ triggers: [activeTrg, archivedTrg], activeTriggersCount: 2 })}
-        canvasTab="overview"
-        onCanvasTabChange={onCanvasTabChange}
-        onFocusDecision={vi.fn()}
-        onEnterTask={onEnterTask}
-        onToast={onToast}
-      />,
-    )
-
-    expect(screen.getByTestId('host-triggers-section').textContent).toContain('联动触发器')
-    expect(screen.getByTestId('trigger-active-badge').textContent).toBe('2 生效中')
-    fireEvent.click(screen.getByTestId('trigger-task-link-chat-active'))
-    expect(onCanvasTabChange).toHaveBeenCalledWith('task:chat-active')
-
-    fireEvent.click(screen.getByTestId('trigger-task-link-chat-archived'))
-    expect(onEnterTask).not.toHaveBeenCalled()
-    expect(onToast).toHaveBeenCalledWith('该目标任务已归档或不在当前活跃列表中')
   })
 
   it('BotWorkspaceRightPane 在默认概览页右辅列并列渲染 Unified Flow 与完整触发器列表卡片', () => {

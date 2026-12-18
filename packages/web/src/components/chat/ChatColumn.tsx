@@ -119,8 +119,6 @@ export interface ChatColumnProps {
   onArchiveChat?: (chat: ChatSummary) => void
   onActiveChatChange?: (chat: ChatSummary | undefined) => void
   onChatListChanged?: (deviceId: string) => void
-  /** 前往本机唯一 Host Agent（并预聚焦本项目）。 */
-  onOpenDeviceHost?: () => void
 }
 
 /**
@@ -325,26 +323,7 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
       )
     } else if (ready && (draftOpen || active === undefined)) {
       body = (
-        <>
-          {!draftOpen && props.onOpenDeviceHost !== undefined ? (
-            <div
-              className="cbreak"
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
-            >
-              <span className="grow" style={{ fontSize: 12 }}>
-                统筹多任务、定时任务与待确认请前往本机 Host Agent
-              </span>
-              <button
-                type="button"
-                className="btn sm"
-                data-testid="chat-column-open-device-host"
-                onClick={props.onOpenDeviceHost}
-              >
-                前往本机 Host（聚焦本项目）↗
-              </button>
-            </div>
-          ) : null}
-          <TaskDraftView
+        <TaskDraftView
             connection={props.connection}
             connectionOpen={props.connectionOpen}
             deviceId={props.deviceId}
@@ -383,7 +362,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
             }}
             onNotice={props.onNotice}
           />
-        </>
       )
     } else if (active !== undefined) {
       const activeState = engineState(props.device, active.engine)
@@ -602,16 +580,6 @@ export const ChatColumn = forwardRef<ChatColumnHandle, ChatColumnProps>(
           <Icon name="agent" />
           <div className="cempty-t">{basename(props.projectPath)}</div>
           <div className="cempty-s">设备当前离线，连接恢复后即可新建任务或切换已有会话。</div>
-          {props.onOpenDeviceHost !== undefined ? (
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="chat-column-open-device-host"
-              onClick={props.onOpenDeviceHost}
-            >
-              前往本机 Host（聚焦本项目）↗
-            </button>
-          ) : null}
         </div>
       )
     }

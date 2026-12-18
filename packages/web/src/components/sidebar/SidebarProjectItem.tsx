@@ -8,7 +8,6 @@ import { readChatSeenSeqRecord, writeChatSeenSeq } from '../chat/chatCache'
 import { formatMissionBadge } from '../chat/MissionBoard'
 import { SessionStatusIcon, sessionStatusOf } from '../chat/SessionStatusIcon'
 import { ProjectStatusDot, projectMarksTitle, type ProjectMark } from '../ProjectStatusDot'
-import { writeHostSeenSeq, type HostQueueItem } from './hostAgentQueue'
 
 export interface SidebarProjectItemProps {
   item: ProjectSessionGroup
@@ -17,7 +16,6 @@ export interface SidebarProjectItemProps {
   selected: boolean
   duplicate: boolean
   marks: ProjectMark[]
-  hostItem?: HostQueueItem
   chats: ChatSummary[]
   expanded: boolean
   activeChatId: string | null
@@ -30,7 +28,6 @@ export interface SidebarProjectItemProps {
   onArchiveProjectChat?: (chat: ChatSummary) => void
   onJumpToParentTask?: (parentProjectKey: string, parentChatId: string) => void
   onProjectMenu: (event: ReactMouseEvent) => void
-  onOpenDeviceHost?: () => void
   onStartTaskDraft?: () => void
 }
 
@@ -40,7 +37,6 @@ export function SidebarProjectItem({
   selected,
   duplicate,
   marks,
-  hostItem,
   chats,
   expanded,
   activeChatId,
@@ -72,18 +68,9 @@ export function SidebarProjectItem({
 
   const activateProjectRow = (): void => {
     if (offline) return
-    if (hostItem !== undefined && hostItem.summary.lastSeq > 0) {
-      writeHostSeenSeq(hostItem.seenKey, hostItem.summary.lastSeq)
-    }
     if (canExpand) onSetExpanded(true)
     onActivateProject()
   }
-
-  const hostDecisionCount = hostItem?.summary.pendingDecisionsCount ?? 0
-  const hostActionTotal = hostDecisionCount
-  const hostUnread = hostItem?.unread === true
-  const hostError = hostItem?.hasError === true
-  const hostRunning = hostItem?.isRunning === true
 
   return (
     <div>
@@ -123,23 +110,6 @@ export function SidebarProjectItem({
         </span>
         {expandedProject ? (
           hasSessions ? <span className="prj-cnt">{totalSessions}</span> : null
-        ) : hostActionTotal > 0 ? (
-          <span
-            className="hq-pill warn"
-            title={`Host Agent：${hostDecisionCount > 0 ? `${hostDecisionCount} 待拍板` : ''}`}
-          >
-            {hostActionTotal}
-          </span>
-        ) : hostError ? (
-          <span className="hq-pill err" title="Host Agent 执行异常">
-            异常
-          </span>
-        ) : hostUnread ? (
-          <span className="hq-pill run" title="Host Agent 有新回复">
-            新回复
-          </span>
-        ) : hostRunning ? (
-          <span className="spin muted" title="Host Agent 思考中" aria-label="Host Agent 思考中" />
         ) : (
           <ProjectStatusDot marks={marks} />
         )}

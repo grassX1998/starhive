@@ -2048,6 +2048,54 @@ button.row {
   border: 1px solid color-mix(in srgb, var(--run) 32%, var(--line));
   color: var(--run);
 }
+.dev-node-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dev-proj-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 14px;
+}
+.dev-proj-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.dev-proj-row:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.dev-proj-row.sel {
+  background: var(--sel);
+  color: var(--text);
+  font-weight: 550;
+}
+.dev-proj-row.dis {
+  opacity: 0.6;
+}
+.dev-proj-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dev-proj-cnt {
+  font-size: 10.5px;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
 .hq-badge.neutral {
   background: var(--bar);
   color: var(--muted);

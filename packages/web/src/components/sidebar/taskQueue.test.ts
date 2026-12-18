@@ -714,7 +714,7 @@ describe('selectSidebarTaskQueue', () => {
     expect(botEntry?.kind === 'host_attention' && botEntry.attention.unconfirmedTasksCount).toBe(1)
   })
 
-  it('同一待拍板任务在 chat:waiting 与 Host/Bot host_attention 中按归属去重，1 个待拍板 = 1 条 Inbox = 1 个角标', () => {
+  it('同一待拍板任务在 chat:waiting 与 Bot host_attention 中按归属去重，1 个待拍板 = 1 条 Inbox = 1 个角标', () => {
     const dev = makeDevice({ deviceId: 'dev-1', hostname: 'alpha', status: 'online' })
     const k1 = projectKey('dev-1', '/work/starhive')
     const proj = makeProject('dev-1', '/work/starhive')
@@ -722,40 +722,7 @@ describe('selectSidebarTaskQueue', () => {
       { device: dev, groups: [{ key: k1, path: '/work/starhive', project: proj, sessions: [] }], loose: [], suggestions: [] },
     ]
     const hostAtt = collectPendingHostAttention({
-      devices: [dev],
       projects: [proj],
-      hostAgentsByDevice: {
-        'dev-1': [
-          {
-            hostId: 'device',
-            scope: { kind: 'device' },
-            title: 'alpha',
-            turnState: 'idle',
-            modelSelection: {},
-            activeTasksCount: 1,
-            pendingDecisionsCount: 1,
-            unconfirmedTasksCount: 0,
-            enabledCronsCount: 0,
-            compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
-            lastSeq: 1,
-            updatedAt: '2026-11-27T01:00:00Z',
-          },
-          {
-            hostId: 'project:/work/starhive',
-            scope: { kind: 'project', projectPath: '/work/starhive' },
-            title: 'starhive',
-            turnState: 'idle',
-            modelSelection: {},
-            activeTasksCount: 1,
-            pendingDecisionsCount: 1,
-            unconfirmedTasksCount: 1,
-            enabledCronsCount: 0,
-            compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
-            lastSeq: 1,
-            updatedAt: '2026-11-27T01:00:00Z',
-          },
-        ],
-      },
       bots: [
         {
           id: 'bot:scn-1',
@@ -779,7 +746,7 @@ describe('selectSidebarTaskQueue', () => {
           modelSelection: {},
           activeTasksCount: 1,
           pendingDecisionsCount: 1,
-          unconfirmedTasksCount: 0,
+          unconfirmedTasksCount: 1,
           enabledCronsCount: 0,
           compression: { estimatedTokens: 0, softBudgetTokens: 1, hardBudgetTokens: 2, compressedSpans: 0, prunedToolResults: 0, archiveDigestCount: 0, memoryBytes: 0 },
           lastSeq: 1,
@@ -797,20 +764,20 @@ describe('selectSidebarTaskQueue', () => {
       pendingHostAttention: hostAtt,
     })
 
-    // device host 与 cluster bot 的待拍板均被 chat:waiting 覆盖去重；project host 剩余 1 项待确认汇报（非待拍板，不触发重复 OS 通知）
+    // cluster bot 的待拍板被 chat:waiting 覆盖去重；剩余 1 项待确认汇报（非待拍板，不触发重复 OS 通知）
     expect(res.unifiedAttention.map(e => e.id)).toEqual([
       `chat:${k1}\u0000t-wait`,
-      'host_att:host:dev-1:project:/work/starhive',
+      'host_att:bot:bot:scn-1',
     ])
-    const keptHost = res.unifiedAttention[1]!
-    expect(keptHost.kind).toBe('host_attention')
-    if (keptHost.kind === 'host_attention') {
-      expect(keptHost.attention.pendingDecisionsCount).toBe(0)
-      expect(keptHost.attention.unconfirmedTasksCount).toBe(1)
+    const keptBot = res.unifiedAttention[1]!
+    expect(keptBot.kind).toBe('host_attention')
+    if (keptBot.kind === 'host_attention') {
+      expect(keptBot.attention.pendingDecisionsCount).toBe(0)
+      expect(keptBot.attention.unconfirmedTasksCount).toBe(1)
     }
     expect(notificationCategoryOf(res.unifiedAttention[0]!)).toBe('decision')
-    expect(notificationCategoryOf(keptHost)).toBeNull()
-    expect(buildAttentionNotification(keptHost)).toBeNull()
+    expect(notificationCategoryOf(keptBot)).toBeNull()
+    expect(buildAttentionNotification(keptBot)).toBeNull()
   })
 
   it('Scenario Bot 通知负载使用 { kind: "bot", botId }，且 Alt+A 解决榜首后不跳过新榜首', () => {
