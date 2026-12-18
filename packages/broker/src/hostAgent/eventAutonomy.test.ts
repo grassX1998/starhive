@@ -86,7 +86,7 @@ describe('eventAutonomy — L0 单一集中鉴权矩阵', () => {
     expect(
       evaluateEventTurnL0Action(
         baseL0Input({
-          targetNode: { isLocal: false, role: 'trusted', deviceId: 'dev-trusted' },
+          targetNode: { isLocal: false, role: 'member', deviceId: 'dev-member' },
           createTask: { taskIntent: 'plan' },
         }),
       ),
@@ -116,16 +116,6 @@ describe('eventAutonomy — L0 单一集中鉴权矩阵', () => {
     ['事件链深度超限', { autoChainDepth: MAX_EVENT_AUTO_CHAIN_DEPTH }, 'auto_chain_depth_exceeded'],
     ['单轮预算超限', { turnUsed: MAX_EVENT_AUTO_ACTIONS_PER_TURN }, 'turn_budget_exceeded'],
     ['每小时预算超限', { botHourlyUsed: MAX_EVENT_AUTO_ACTIONS_PER_BOT_HOUR }, 'bot_hourly_budget_exceeded'],
-    [
-      'untrusted 节点硬拦截',
-      { targetNode: { isLocal: false, role: 'untrusted' as const, deviceId: 'dev-u' } },
-      'untrusted_node_denied',
-    ],
-    [
-      'unknown 节点硬拦截',
-      { targetNode: { isLocal: false, role: 'unknown' as const, deviceId: 'dev-x' } },
-      'untrusted_node_denied',
-    ],
     ['L2 写工具 promote_task_workspace', { toolName: 'promote_task_workspace' }, 'tool_not_in_l0_whitelist'],
     ['L2 写工具 delegate_to_bot', { toolName: 'delegate_to_bot' }, 'tool_not_in_l0_whitelist'],
     ['create_task execute', { createTask: { taskIntent: 'execute' as const } }, 'create_task_non_readonly_intent'],

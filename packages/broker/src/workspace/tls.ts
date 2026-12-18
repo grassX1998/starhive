@@ -4,6 +4,7 @@ import { isIP } from 'node:net'
 import { join } from 'node:path'
 
 import {
+  normalizeWorkspaceRole,
   workspaceDeltaSchema,
   type WorkspaceDelta,
   type WorkspaceRole,
@@ -416,5 +417,5 @@ export function verifyWorkspacePeerCert(
       reason: `peer certificate public key does not match NS1 member ${deviceId}`,
     }
   }
-  return { ok: true, deviceId, role: member.data.role }
+  return { ok: true, deviceId, role: normalizeWorkspaceRole(member.data.role) }
 }

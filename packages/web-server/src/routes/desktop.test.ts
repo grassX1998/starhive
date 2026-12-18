@@ -75,17 +75,17 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
     writeFileSync(join(webDir, 'index.html'), '<html>ok</html>')
 
     const desktopSecret = 'desktop-secret-32-bytes-minimum-test'
-    const members = new Map<string, { role: 'root' | 'trusted' | 'untrusted'; label: string }>([
+    const members = new Map<string, { role: 'root' | 'member'; label: string }>([
       ['dev-root', { role: 'root', label: 'Root Node' }],
-      ['trusted-client', { role: 'trusted', label: 'Trusted Mac' }],
-      ['trusted-other', { role: 'trusted', label: 'Other Trusted' }],
-      ['android-untrusted', { role: 'untrusted', label: 'Android Phone' }],
+      ['member-client', { role: 'member', label: 'Member Mac' }],
+      ['member-other', { role: 'member', label: 'Other Member' }],
+      ['android-member', { role: 'member', label: 'Android Phone' }],
     ])
 
     const auth = new LocalWebAuth({
       getVerifier: () => undefined,
       desktopSecret,
-      getDesktopRole: () => 'untrusted',
+      getDesktopRole: () => 'member',
       deviceChallenge: {
         getWorkspaceId: () => 'ws_abcdefghijklmnopqrstuvwxyz',
         getActiveMember: id => members.get(id),
@@ -123,7 +123,7 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
           phase: 'approved',
           workspaceId: 'ws_abcdefghijklmnopqrstuvwxyz',
           deviceId: 'dev-client',
-          role: 'untrusted',
+          role: 'member',
         },
       }),
       attachLocalBroker: async () => {
@@ -163,10 +163,10 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
         inviteHash: 'h',
         expiresAt: '2026-12-02T12:00:00.000Z',
       }),
-      approveWorkspaceJoin: async (_reqId, body) => ({
+      approveWorkspaceJoin: async () => ({
         approved: true,
         deviceId: 'new-dev',
-        role: body.role,
+        role: 'member',
       }),
       rejectWorkspaceJoin: async requestId => ({ rejected: true, requestId }),
       revokeWorkspaceMember: async deviceId => {
@@ -239,8 +239,8 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
     }
     expect(gwBody.clientMode).toBe('unpaired')
     expect(gwBody.principal?.authMethod).toBe('desktop-ipc')
-    expect(gwBody.workspace?.role).toBe('untrusted')
-    expect(gwBody.workspace?.canWrite).toBe(false)
+    expect(gwBody.workspace?.role).toBe('member')
+    expect(gwBody.workspace?.canWrite).toBe(true)
 
     expect(
       (await fetch(`${origin}/api/desktop/status`, { headers: { cookie: desktopHeaders.cookie } }))
@@ -332,16 +332,16 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
         await fetch(`${origin}/api/login/device/challenge`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
-          body: JSON.stringify({ deviceId: 'android-untrusted' }),
+          body: JSON.stringify({ deviceId: 'android-member' }),
         })
       ).status,
     ).toBe(403)
 
-    // 3. Untrusted Android device login is rejected with 403 (Web UI / management is Root/Trusted only)
+    // 3. Active Android member device login succeeds with 200
     const untrustedChallengeRes = await fetch(`${origin}/api/login/device/challenge`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId: 'android-untrusted' }),
+      body: JSON.stringify({ deviceId: 'android-member' }),
     })
     expect(untrustedChallengeRes.status).toBe(200)
     const untrustedCh = (await untrustedChallengeRes.json()) as {
@@ -353,29 +353,29 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         challengeId: untrustedCh.challengeId,
-        deviceId: 'android-untrusted',
+        deviceId: 'android-member',
         signature: `ok:${untrustedCh.nonce}`,
       }),
     })
-    expect(untrustedVerifyRes.status).toBe(403)
+    expect(untrustedVerifyRes.status).toBe(200)
 
-    // 4. Trusted client on root node cannot approve trusted or revoke trusted/root, but can revoke untrusted
-    const trustedCookie = await loginDevice('trusted-client')
+    // 4. Member client on root node cannot approve new members or revoke members (Root-only)
+    const memberCookie = await loginDevice('member-client')
     expect(
       (
         await fetch(`${origin}/api/workspace/join-requests/req-1/approve`, {
           method: 'POST',
-          headers: { cookie: trustedCookie, origin, 'content-type': 'application/json' },
-          body: JSON.stringify({ role: 'trusted' }),
+          headers: { cookie: memberCookie, origin, 'content-type': 'application/json' },
+          body: JSON.stringify({ role: 'member' }),
         })
       ).status,
     ).toBe(403)
 
     expect(
       (
-        await fetch(`${origin}/api/workspace/members/trusted-other/revoke`, {
+        await fetch(`${origin}/api/workspace/members/member-other/revoke`, {
           method: 'POST',
-          headers: { cookie: trustedCookie, origin, 'content-type': 'application/json' },
+          headers: { cookie: memberCookie, origin, 'content-type': 'application/json' },
           body: JSON.stringify({}),
         })
       ).status,
@@ -385,28 +385,20 @@ describe('MeshWebServer desktop IPC auth, device challenge login, RBAC & WS revo
       (
         await fetch(`${origin}/api/devices/dev-root`, {
           method: 'DELETE',
-          headers: { cookie: trustedCookie, origin },
+          headers: { cookie: memberCookie, origin },
         })
       ).status,
     ).toBe(403)
 
-    // 5. Revoke android-untrusted via trusted-client -> 200; and open WS for trusted-client -> revoke closes with 4001
-    const revokeRes = await fetch(`${origin}/api/workspace/members/android-untrusted/revoke`, {
-      method: 'POST',
-      headers: { cookie: trustedCookie, origin, 'content-type': 'application/json' },
-      body: JSON.stringify({ reason: 'lost phone' }),
-    })
-    expect(revokeRes.status).toBe(200)
-
-    // 6. Open WS for trusted-client, then call /api/logout -> WS closed immediately with 4001
-    const trustedWs = await openWs(wsUrl, { cookie: trustedCookie, origin })
-    const trustedClose = waitWsClose(trustedWs)
+    // 5. Open WS for member-client, then call /api/logout -> WS closed immediately with 4001
+    const memberWs = await openWs(wsUrl, { cookie: memberCookie, origin })
+    const memberClose = waitWsClose(memberWs)
     const logoutRes = await fetch(`${origin}/api/logout`, {
       method: 'POST',
-      headers: { cookie: trustedCookie, origin },
+      headers: { cookie: memberCookie, origin },
     })
     expect(logoutRes.status).toBe(200)
-    const logoutClosed = await trustedClose
+    const logoutClosed = await memberClose
     expect(logoutClosed.code).toBe(4001)
     expect(logoutClosed.reason).toBe('logged_out')
   })

@@ -30,11 +30,11 @@ function assertCanWrite(
   info: WorkspaceRuntimeInfo | undefined,
   actionLabel: string,
 ): void {
-  if (principal.role === 'untrusted' || (info !== undefined && !info.canWrite)) {
+  if (info !== undefined && !info.canWrite) {
     throw new WebHttpError(
       403,
       'UNAUTHORIZED',
-      `当前节点为非管理角色（untrusted），无权${actionLabel}；请在 Root / Trusted 管理节点执行`,
+      `当前节点不是活跃入域成员，无权${actionLabel}`,
     )
   }
 }

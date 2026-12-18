@@ -51,7 +51,7 @@ function makeCtx(
     dirty: false,
     devices: SAMPLE_DEVICES,
     deviceStatus: { 'dev-a': { supportsV6: true }, 'dev-b': { supportsV6: true } },
-    deviceRoles: { 'dev-a': 'root', 'dev-b': 'untrusted' },
+    deviceRoles: { 'dev-a': 'root', 'dev-b': 'member' },
     liveEngines: {},
     selection: { skill: selectedId },
     onSelect: vi.fn(),

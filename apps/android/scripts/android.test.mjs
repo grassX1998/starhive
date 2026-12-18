@@ -198,7 +198,7 @@ describe('M6: Android pure client app contracts, protocol schemas & build toolin
       principal: {
         kind: 'desktop',
         id: 'dev_1234567890abcdef',
-        role: 'untrusted',
+        role: 'member',
         authMethod: 'desktop-ipc',
       },
       clientMode: 'unpaired',

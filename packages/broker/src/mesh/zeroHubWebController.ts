@@ -182,14 +182,14 @@ export function createZeroHubWebController(
         deviceId: pending.data.deviceId,
         signPubKey: pending.data.signPubKey,
         boxPubKey: pending.data.boxPubKey,
-        role: body.role,
+        role: 'member',
         ...(pending.data.deviceKind !== undefined ? { deviceKind: pending.data.deviceKind } : {}),
         label: body.label ?? pending.data.hostname,
       })
       return {
         approved: true,
         deviceId: pending.data.deviceId,
-        role: body.role,
+        role: 'member',
       }
     },
 

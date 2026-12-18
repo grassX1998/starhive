@@ -24,8 +24,6 @@ export interface RemoteExtraHandlerAuth {
   peerDeviceId: string
   peerRole: PeerEffectiveRole
   callerBotId?: string
-  untrustedBotId?: string
-  delegationGrantOnly?: boolean
   op: string
 }
 
@@ -41,10 +39,10 @@ export interface RemoteExtraHandlerContext {
 }
 
 function assertTrustedPeer(auth: RemoteExtraHandlerAuth): void {
-  if (auth.peerRole !== 'root' && auth.peerRole !== 'trusted') {
+  if (auth.peerRole !== 'root' && auth.peerRole !== 'member') {
     throw new BrokerRequestError(
       'UNAUTHORIZED',
-      `权限拒绝：节点 "${auth.peerDeviceId}" 角色为 "${auth.peerRole}"，仅 root / trusted 节点允许发起 ${auth.op}（FORBIDDEN_UNTRUSTED_PEER）`,
+      `权限拒绝：节点 "${auth.peerDeviceId}" 角色为 "${auth.peerRole}"，仅活跃入域成员允许发起 ${auth.op}`,
     )
   }
 }

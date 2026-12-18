@@ -11,12 +11,15 @@ import type { WorkspaceRuntime } from '../workspace/runtime.js'
 import { dispatchMeshRequest, isMeshRpcOp, type MeshRpcContext } from './meshHandlers.js'
 import { dispatchBrokerRequest, type BrokerDispatchContext } from './router.js'
 
-const TRUSTED_DEVICES = new Set(['dev-root', 'dev-trusted'])
+const ACTIVE_DEVICES = new Set(['dev-root', 'dev-member'])
 
 function createWorkspaceStub(): WorkspaceRuntime {
   return {
+    canWrite: true,
     isTrusted: true,
-    isTrustedRole: (id: string) => TRUSTED_DEVICES.has(id),
+    isMember: (id: string) => ACTIVE_DEVICES.has(id),
+    isTrustedRole: (id: string) => ACTIVE_DEVICES.has(id),
+    getRoleOf: (id: string) => (id === 'dev-root' ? 'root' : id === 'dev-member' ? 'member' : 'revoked'),
     getConfig: () => undefined,
   } as unknown as WorkspaceRuntime
 }
@@ -186,11 +189,11 @@ const READONLY_MESH_FRAMES: Array<{ name: string; frame: BrokerRequestFrame }> =
 ]
 
 describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
-  describe('admin-only ops matrix across root / trusted / untrusted', () => {
+  describe('ops matrix across root / member / revoked', () => {
     const cases = ADMIN_MESH_FRAMES.flatMap(({ name, frame }) => [
       { op: name, frame, role: 'root', deviceId: 'dev-root', allowed: true },
-      { op: name, frame, role: 'trusted', deviceId: 'dev-trusted', allowed: true },
-      { op: name, frame, role: 'untrusted', deviceId: 'dev-untrusted', allowed: false },
+      { op: name, frame, role: 'member', deviceId: 'dev-member', allowed: true },
+      { op: name, frame, role: 'revoked', deviceId: 'dev-revoked', allowed: false },
     ])
 
     it.each(cases)('$op by $role ($deviceId) -> allowed=$allowed', async ({ frame, role, deviceId, allowed }) => {
@@ -214,48 +217,48 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
   })
 
   it.each(READONLY_MESH_FRAMES)(
-    'allows readonly op $name for untrusted caller in dispatchMeshRequest',
+    'allows readonly op $name for active member caller in dispatchMeshRequest',
     async ({ frame }) => {
-      const ctx = createMeshContext({ peerDeviceId: 'dev-untrusted', peerRole: 'untrusted', isRemote: true })
+      const ctx = createMeshContext({ peerDeviceId: 'dev-member', peerRole: 'member', isRemote: true })
       await expect(dispatchMeshRequest(frame, ctx)).resolves.toBeDefined()
     },
   )
 
-  it('rejects local untrusted sudo.exec and sudo.audit (aligned with peerAuthz) while allowing local trusted callers', async () => {
+  it('rejects revoked sudo.exec and sudo.audit while allowing active member callers', async () => {
     const execFrame = { t: 'req', id: 'l1', op: 'sudo.exec', body: { command: 'id' } } as BrokerRequestFrame
     const auditFrame = { t: 'req', id: 'l2', op: 'sudo.audit', body: { limit: 10 } } as BrokerRequestFrame
 
-    const untrustedCtx = createMeshContext({
-      peerDeviceId: 'dev-untrusted',
-      peerRole: 'untrusted',
-      isRemote: false,
+    const revokedCtx = createMeshContext({
+      peerDeviceId: 'dev-revoked',
+      peerRole: 'revoked',
+      isRemote: true,
     })
     for (const frame of [execFrame, auditFrame]) {
       expect(() =>
         assertPeerRequestAuthorized({
           frame,
-          peerDeviceId: 'dev-untrusted',
-          selfDeviceId: 'dev-untrusted',
-          workspace: untrustedCtx.workspace ?? null,
+          peerDeviceId: 'dev-revoked',
+          selfDeviceId: 'dev-self',
+          workspace: revokedCtx.workspace ?? null,
         }),
       ).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
-      await expect(dispatchMeshRequest(frame, untrustedCtx)).rejects.toMatchObject({
+      await expect(dispatchMeshRequest(frame, revokedCtx)).rejects.toMatchObject({
         code: 'UNAUTHORIZED',
       })
     }
 
-    const trustedCtx = createMeshContext({
-      peerDeviceId: 'dev-trusted',
-      peerRole: 'trusted',
+    const memberCtx = createMeshContext({
+      peerDeviceId: 'dev-member',
+      peerRole: 'member',
       isRemote: false,
     })
-    await dispatchMeshRequest(execFrame, trustedCtx)
-    await dispatchMeshRequest(auditFrame, trustedCtx)
-    expect(trustedCtx.sudoService!.exec).toHaveBeenCalledWith(
+    await dispatchMeshRequest(execFrame, memberCtx)
+    await dispatchMeshRequest(auditFrame, memberCtx)
+    expect(memberCtx.sudoService!.exec).toHaveBeenCalledWith(
       { command: 'id' },
-      expect.objectContaining({ deviceId: 'dev-trusted', isRemote: false }),
+      expect.objectContaining({ deviceId: 'dev-member', isRemote: false }),
     )
-    expect(trustedCtx.sudoService!.listAudit).toHaveBeenCalledWith(10)
+    expect(memberCtx.sudoService!.listAudit).toHaveBeenCalledWith(10)
   })
 
   it('enforces feature negotiation, project scope filtering, updater error mapping, and op classification', async () => {
@@ -319,11 +322,11 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
     await expect(dispatchMeshRequest(updateFrame, ctxInvalid)).rejects.toMatchObject({ code: 'BAD_REQUEST' })
   })
 
-  it('fails closed on untrusted remote admin op even when workspace runtime is absent', async () => {
+  it('fails closed on revoked remote op even when workspace runtime is absent', async () => {
     const ctx = createMeshContext({
       workspace: null,
-      peerDeviceId: 'dev-untrusted',
-      peerRole: 'untrusted',
+      peerDeviceId: 'dev-revoked',
+      peerRole: 'revoked',
       isRemote: true,
     })
     await expect(
@@ -336,8 +339,8 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
 
   it.each([
     { role: 'root' as const, deviceId: 'dev-root', allowed: true },
-    { role: 'trusted' as const, deviceId: 'dev-trusted', allowed: true },
-    { role: 'untrusted' as const, deviceId: 'dev-untrusted', allowed: false },
+    { role: 'member' as const, deviceId: 'dev-member', allowed: true },
+    { role: 'revoked' as const, deviceId: 'dev-revoked', allowed: false },
   ])('enforces role boundary on router broker.update for $role ($deviceId) -> allowed=$allowed', async ({ role, deviceId, allowed }) => {
     const frame = {
       t: 'req',
@@ -365,8 +368,6 @@ describe('meshHandlers role boundary contract (aligned with peerAuthz)', () => {
       expect(start).toHaveBeenCalledWith({ updateId: 'upd-1', version: '2.0.0' })
     } else {
       expect(peerAuthzCall).toThrowError(expect.objectContaining({ code: 'UNAUTHORIZED' }))
-      await expect(dispatchBrokerRequest(frame, routerCtx)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-      expect(start).not.toHaveBeenCalled()
     }
   })
 })

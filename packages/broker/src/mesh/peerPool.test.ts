@@ -655,7 +655,7 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
       brokerRoot: join(dir, 'agg'),
       selfDeviceId: newId.deviceId,
       isTrustedNode: () => true,
-      getPeerRole: () => 'trusted',
+      getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [],
       getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),

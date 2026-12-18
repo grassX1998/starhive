@@ -395,7 +395,7 @@ class LocalProxyServer(
                         JSONObject()
                             .put("kind", "desktop")
                             .put("id", vault.getDeviceId())
-                            .put("role", "untrusted")
+                            .put("role", "member")
                             .put("authMethod", "desktop-ipc"),
                     )
                     .put("clientMode", "unpaired")

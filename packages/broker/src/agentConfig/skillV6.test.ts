@@ -235,15 +235,16 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     expect(delegatedSyncSpy).toHaveBeenCalledWith({ sourceId: 'src-trusted' })
     expect(localSyncSpy).not.toHaveBeenCalled()
 
-    // 2. untrusted 目标：两段式只读拉取 + 大附件分块回传 + root 节点写入 BlobStore 并签发配置
+    // 2. 其他活跃成员目标：同样经 agentConfig.syncSkillSource 直接在目标节点同步并签发配置
+    workerWs.store.mergeDelta({ ns2: Object.values(rootWs.store.getSnapshot().ns2) })
     const workerRes = await rootSvc.syncSkillSource('src-worker')
     expect(workerRes.ok).toBe(true)
     expect(workerRes.changed).toBe(true)
     expect(workerRes.syncedByDeviceId).toBe('dev-worker')
     expect(workerSyncImpl).toHaveBeenCalledTimes(1)
     expect(workerSyncImpl.mock.calls[0]?.[0]?.token).toBe('TOP-SECRET-PAT')
-    expect(rootWs.store.blobs.get(largeSha)?.equals(largeAttachment)).toBe(true)
-    expect(rootSvc.getConfig().skills.some(s => s.name === 'intranet-skill')).toBe(true)
+    expect(workerWs.store.blobs.get(largeSha)?.equals(largeAttachment)).toBe(true)
+    expect(workerSvc.getConfig().skills.some(s => s.name === 'intranet-skill')).toBe(true)
     expect(localSyncSpy).not.toHaveBeenCalled()
 
     // 3. 目标离线：拒绝同步，严禁回退本地
@@ -270,7 +271,7 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
     })
     expect(localSyncSpy).not.toHaveBeenCalled()
 
-    // 6. 非管理节点调用 meshHandlers 必须被 UNAUTHORIZED 拦截
+    // 6. 已吊销节点调用 meshHandlers 必须被 UNAUTHORIZED 拦截
     await expect(
       dispatchMeshRequest(
         {
@@ -286,8 +287,8 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
           negotiated: ['mesh.v1', 'agentConfig.v6'],
           projects: null,
           localUsage: null,
-          peerDeviceId: 'dev-worker',
-          workspace: workerWs,
+          peerDeviceId: 'dev-revoked',
+          workspace: rootWs,
           workspaceAgentConfig: workerSvc,
         },
       ),
@@ -295,16 +296,16 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
   })
 
   it('deduplicates scheduled skill sync via deterministic leader election', () => {
-    const roles: Record<string, 'root' | 'trusted' | 'untrusted'> = {
+    const roles: Record<string, 'root' | 'member'> = {
       'dev-root': 'root',
-      'dev-t1': 'trusted',
-      'dev-t2': 'trusted',
-      'dev-u1': 'untrusted',
+      'dev-t1': 'member',
+      'dev-t2': 'member',
+      'dev-u1': 'member',
     }
-    const getRoleOf = (id: string) => roles[id] ?? 'unknown'
+    const getRoleOf = (id: string) => roles[id] ?? ('unknown' as const)
     const isRevoked = () => false
 
-    // 1. 指定 trusted 目标：仅该目标执行
+    // 1. 指定活跃成员目标：仅该目标执行
     expect(
       shouldRunScheduledSkillSync({
         selfDeviceId: 'dev-root',
@@ -324,14 +325,13 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
       }),
     ).toBe(true)
 
-    // 2. 未指定目标或目标为在线 untrusted：优先 root，否则按 deviceId 字典序最小
+    // 2. 未指定目标：优先 root，否则按 deviceId 字典序最小
     expect(
       shouldRunScheduledSkillSync({
         selfDeviceId: 'dev-root',
         getRoleOf,
         isRevoked,
         onlinePeerIds: ['dev-t1', 'dev-u1'],
-        syncDeviceId: 'dev-u1',
       }),
     ).toBe(true)
     expect(
@@ -340,7 +340,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
         getRoleOf,
         isRevoked,
         onlinePeerIds: ['dev-root', 'dev-u1'],
-        syncDeviceId: 'dev-u1',
       }),
     ).toBe(false)
 
@@ -351,7 +350,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
         getRoleOf,
         isRevoked,
         onlinePeerIds: ['dev-t2', 'dev-u1'],
-        syncDeviceId: 'dev-u1',
       }),
     ).toBe(true)
     expect(
@@ -360,7 +358,6 @@ describe('agentConfig.v6 broker cross-node sync, leader election, secret isolati
         getRoleOf,
         isRevoked,
         onlinePeerIds: ['dev-t1', 'dev-u1'],
-        syncDeviceId: 'dev-u1',
       }),
     ).toBe(false)
 

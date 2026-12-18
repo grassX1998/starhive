@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
   TASKS_V1_ONLY_OPS,
   taskExecuteStagingDraftsBodySchema,
   type FlowStagingDraft,
@@ -277,7 +276,6 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
     await writeChatMeta(root, meta)
 
     expect(TASKS_V1_ONLY_OPS).toContain('task.executeStagingDrafts')
-    expect(BOT_LATERAL_ALLOWED_OPS.has('task.executeStagingDrafts')).toBe(false)
     expect(
       taskExecuteStagingDraftsBodySchema.safeParse({
         chatId: meta.chatId,

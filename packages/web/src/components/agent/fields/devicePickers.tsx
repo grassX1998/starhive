@@ -6,8 +6,7 @@ import { Icon } from '../../../icons'
 
 export function deviceRoleLabel(role: WorkspaceRole | undefined): string | undefined {
   if (role === 'root') return AGENT_UI.skills.deviceRoleRoot
-  if (role === 'trusted') return AGENT_UI.skills.deviceRoleTrusted
-  if (role === 'untrusted') return AGENT_UI.skills.deviceRoleUntrusted
+  if (role === 'member') return AGENT_UI.skills.deviceRoleTrusted
   return undefined
 }
 

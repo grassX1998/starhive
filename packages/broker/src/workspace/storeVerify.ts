@@ -17,9 +17,9 @@ import { deriveSasCode, deriveWorkspaceId, verifyCanonical } from './crypto.js'
 
 /**
  * Workspace 签名与权限校验纯函数集（无状态、严格门控）：
- * - Root 级权限（delegation、checkpoint、gcFloor、提升 Trusted/Root、吊销 Trusted/Root）：必须由 WorkspaceRootKey 签名；
- * - Trusted 级权限（审批/吊销 Untrusted、webAuth、NS2 配置/Secret、拒绝入域）：可由 WorkspaceRootKey 或有效未吊销 Delegated Trusted 签名；
- * - Untrusted 设备绝无 NS1/NS2 写入权限，仅能自签 NS4 Presence；
+ * - Root 级权限（delegation、checkpoint、gcFloor、成员签发/公钥轮换/吊销、集群恢复）：必须由 WorkspaceRootKey 签名；
+ * - 活跃成员平权（webAuth、NS2 配置/Secret、拒绝入域）：可由 WorkspaceRootKey 或任意活跃未吊销入域成员签名；
+ * - 已吊销（revoked）或未入域（unknown）设备绝无 NS1/NS2/NS4 写入权限；
  * - 未入域新设备仅能自签 NS3 JoinRequest。
  */
 
@@ -57,7 +57,22 @@ export function getActiveTrustedSignPubKey(
   return delegation.data.signPubKey
 }
 
-/** 校验记录是否由 Root 或任意有效未吊销 Trusted 设备签名。 */
+/** 校验记录是否由 Root 或任意活跃未吊销入域成员使用其 `ns1.members[id].data.signPubKey` 签名。 */
+export function isSignedByActiveMember(
+  ns1: Ns1State,
+  domainSep: string,
+  signerDeviceId: string,
+  data: unknown,
+  signature: string,
+): boolean {
+  if (isSignedByRoot(ns1, domainSep, data, signature)) return true
+  if (ns1.revoked[signerDeviceId] !== undefined) return false
+  const member = ns1.members[signerDeviceId]
+  if (member === undefined) return false
+  return verifyCanonical(domainSep, data, signature, member.data.signPubKey)
+}
+
+/** 校验记录是否由 Root 或历史有效未吊销 Delegated Trusted 设备签名（用于 3 天滚动兼容历史 NS1 快照验签）。 */
 export function isSignedByActiveTrusted(
   ns1: Ns1State,
   domainSep: string,
@@ -100,7 +115,7 @@ export function verifyWebAuthRecord(
   record: SignedWorkspaceWebAuthRecord,
 ): boolean {
   if (record.data.workspaceId !== ns1.workspaceId) return false
-  return isSignedByActiveTrusted(
+  return isSignedByActiveMember(
     ns1,
     WORKSPACE_DOMAIN_SEP.webAuth,
     record.signerDeviceId,
@@ -116,28 +131,31 @@ export function verifyMemberRecord(
   if (record.data.workspaceId !== ns1.workspaceId) return false
   const deviceId = record.data.deviceId
   const existingMember = ns1.members[deviceId]
-  const targetIsPrivileged =
+  const targetIsRoot =
     record.data.role === 'root' ||
-    record.data.role === 'trusted' ||
     deviceId === ns1.rootDeviceId ||
-    existingMember?.data.role === 'root' ||
-    existingMember?.data.role === 'trusted' ||
-    ns1.delegations[deviceId] !== undefined
+    existingMember?.data.role === 'root'
   const keyChanged =
     existingMember !== undefined &&
     (record.data.signPubKey !== existingMember.data.signPubKey ||
       record.data.boxPubKey !== existingMember.data.boxPubKey)
-  // 提升、降级、修改特权成员（含 rootDeviceId 与持有 delegation 的设备），
-  // 或变更既有成员公钥，一律必须由 WorkspaceRootKey 签发，防止次级 Trusted 越权接管。
-  if (targetIsPrivileged || keyChanged) {
+  // 变更 Root 或轮换既有成员公钥必须由 WorkspaceRootKey 签发；
+  // 新成员签发统一由 Root 签发（3 天滚动窗口内兼容历史 delegated trusted 签发的旧快照记录）。
+  if (targetIsRoot || keyChanged || record.data.role === 'trusted') {
     return isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.member, record.data, record.signature)
   }
-  return isSignedByActiveTrusted(
-    ns1,
-    WORKSPACE_DOMAIN_SEP.member,
-    record.signerDeviceId,
-    record.data,
-    record.signature,
+  if (isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.member, record.data, record.signature)) {
+    return true
+  }
+  return (
+    record.data.role === 'untrusted' &&
+    isSignedByActiveTrusted(
+      ns1,
+      WORKSPACE_DOMAIN_SEP.member,
+      record.signerDeviceId,
+      record.data,
+      record.signature,
+    )
   )
 }
 
@@ -146,36 +164,35 @@ export function verifyRevokeRecord(
   record: SignedRevokeRecord,
 ): boolean {
   if (record.data.workspaceId !== ns1.workspaceId) return false
-  const deviceId = record.data.deviceId
-  const targetMember = ns1.members[deviceId]
-  const targetIsPrivileged =
-    deviceId === ns1.rootDeviceId ||
-    targetMember?.data.role === 'root' ||
-    targetMember?.data.role === 'trusted' ||
-    ns1.delegations[deviceId] !== undefined
-  // 吊销 Root、次级 Trusted 或未知/未入域 deviceId 必须由 WorkspaceRootKey 签发，
-  // 防止次级 Trusted 反杀特权节点，或抢先吊销未同步到的未来 Trusted 成员导致重启变砖。
-  if (targetIsPrivileged || targetMember === undefined) {
-    return isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.revoke, record.data, record.signature)
+  if (isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.revoke, record.data, record.signature)) {
+    return true
   }
-  return isSignedByActiveTrusted(
-    ns1,
-    WORKSPACE_DOMAIN_SEP.revoke,
-    record.signerDeviceId,
-    record.data,
-    record.signature,
+  // 3 天滚动窗口内兼容历史快照中由 delegated trusted 签发的 untrusted 吊销记录；所有新吊销均由 root.key 签发。
+  const targetMember = ns1.members[record.data.deviceId]
+  return (
+    targetMember !== undefined &&
+    targetMember.data.role === 'untrusted' &&
+    record.data.deviceId !== ns1.rootDeviceId &&
+    ns1.delegations[record.data.deviceId] === undefined &&
+    isSignedByActiveTrusted(
+      ns1,
+      WORKSPACE_DOMAIN_SEP.revoke,
+      record.signerDeviceId,
+      record.data,
+      record.signature,
+    )
   )
 }
 
 export function verifyNs2Entry(ns1: Ns1State, entry: Ns2Entry): boolean {
   if (entry.data.workspaceId !== ns1.workspaceId) return false
-  // 低于当前 Checkpoint epoch 且签名者已被吊销的条目一律拒绝。
+  // 低于当前 Checkpoint epoch 的条目一律拒绝。
   if (entry.data.epoch < ns1.checkpoint.data.epoch) return false
   // 已吊销设备签发的条目一律拒绝（配合 Checkpoint 清场）。
   if (ns1.revoked[entry.signerDeviceId] !== undefined && !isSignedByRoot(ns1, WORKSPACE_DOMAIN_SEP.ns2Entry, entry.data, entry.signature)) {
     return false
   }
-  return isSignedByActiveTrusted(
+  return isSignedByActiveMember(
     ns1,
     WORKSPACE_DOMAIN_SEP.ns2Entry,
     entry.signerDeviceId,
@@ -204,7 +221,7 @@ export function verifyJoinRequest(
 
 export function verifyJoinReject(ns1: Ns1State, record: SignedJoinReject): boolean {
   if (record.data.workspaceId !== ns1.workspaceId) return false
-  return isSignedByActiveTrusted(
+  return isSignedByActiveMember(
     ns1,
     WORKSPACE_DOMAIN_SEP.joinReject,
     record.signerDeviceId,

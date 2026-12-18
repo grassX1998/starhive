@@ -559,43 +559,37 @@ describe('sudo policy, sudod, service, bridge and peerAuthz', () => {
     expect(issueForChat).toHaveBeenCalledTimes(1)
   })
 
-  it('blocks untrusted peers from sudo.exec and sudo.audit in peerAuthz while allowing trusted peers', () => {
+  it('blocks revoked peers from sudo.exec and sudo.audit in peerAuthz while allowing active member peers', () => {
     const fakeWorkspace = {
+      canWrite: true,
       isTrusted: true,
-      isTrustedRole: (id: string) => id === 'dev-root' || id === 'dev-trusted',
+      isMember: (id: string) => id === 'dev-root' || id === 'dev-member',
+      isTrustedRole: (id: string) => id === 'dev-root' || id === 'dev-member',
+      getRoleOf: (id: string) => (id === 'dev-root' ? 'root' : id === 'dev-member' ? 'member' : 'revoked'),
     } as never
 
     expect(() =>
       assertPeerRequestAuthorized({
         frame: { t: 'req', id: '1', op: 'sudo.exec', body: { argv: ['id'] } },
-        peerDeviceId: 'dev-untrusted',
+        peerDeviceId: 'dev-revoked',
         selfDeviceId: 'dev-root',
         workspace: fakeWorkspace,
       }),
-    ).toThrow(/非管理角色/)
+    ).toThrow(/已吊销|未授权/)
 
     expect(() =>
       assertPeerRequestAuthorized({
         frame: { t: 'req', id: '2', op: 'sudo.audit', body: { limit: 10 } },
-        peerDeviceId: 'dev-untrusted',
+        peerDeviceId: 'dev-revoked',
         selfDeviceId: 'dev-root',
         workspace: fakeWorkspace,
       }),
-    ).toThrow(/非管理角色/)
-
-    expect(() =>
-      assertPeerRequestAuthorized({
-        frame: { t: 'req', id: '3', op: 'sudo.status', body: {} },
-        peerDeviceId: 'dev-untrusted',
-        selfDeviceId: 'dev-root',
-        workspace: fakeWorkspace,
-      }),
-    ).toThrow(/裸横向调用/)
+    ).toThrow(/已吊销|未授权/)
 
     expect(() =>
       assertPeerRequestAuthorized({
         frame: { t: 'req', id: '4', op: 'sudo.exec', body: { argv: ['id'] } },
-        peerDeviceId: 'dev-trusted',
+        peerDeviceId: 'dev-member',
         selfDeviceId: 'dev-root',
         workspace: fakeWorkspace,
       }),

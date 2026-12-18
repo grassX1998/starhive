@@ -101,10 +101,10 @@ export class ZeroHubEngineOrchestrator {
   }
 
   private assertCanWrite(actionLabel: string): void {
-    if (!this.workspace.isTrusted) {
+    if (!this.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `当前节点为非管理角色（untrusted），无权${actionLabel}；请在 Root / Trusted 管理节点执行`,
+        `当前节点不是活跃入域成员，无权${actionLabel}`,
       )
     }
   }
@@ -407,7 +407,7 @@ export class ZeroHubEngineOrchestrator {
   ensureAllOnline(
     enginesFilter: readonly EngineName[] = ENGINE_NAMES,
   ): Array<{ deviceId: string; engine: EngineName; version: string }> {
-    if (!this.workspace.isTrusted) return []
+    if (!this.workspace.canWrite) return []
     const dispatched: Array<{ deviceId: string; engine: EngineName; version: string }> = []
     for (const summary of this.router.listSummaries()) {
       const deviceId = summary.deviceId
@@ -441,7 +441,7 @@ export class ZeroHubEngineOrchestrator {
 
   /** 设备上线或策略切换为 auto 时，为缺失/未对齐且未停用、不在安装/失败态的引擎自动下发安装。 */
   autoEnsure(deviceId: string): void {
-    if (!this.workspace.isTrusted) return
+    if (!this.workspace.canWrite) return
     const summary = this.router.getSummary(deviceId)
     if (summary === undefined) return
     if (this.getDevicePolicy(deviceId) !== 'auto') return
@@ -470,7 +470,7 @@ export class ZeroHubEngineOrchestrator {
   }
 
   autoEnsureAllOnline(): void {
-    if (!this.workspace.isTrusted) return
+    if (!this.workspace.canWrite) return
     for (const summary of this.router.listSummaries()) {
       if (this.router.isOnline(summary.deviceId)) {
         this.autoEnsure(summary.deviceId)

@@ -83,8 +83,19 @@ export function formatHlc(hlc: Hlc): string {
   return `${hlc.pt}:${hlc.lc}:${hlc.nodeId}`
 }
 
-export const workspaceRoleSchema = z.enum(['root', 'trusted', 'untrusted'])
+export const workspaceRoleSchema = z.enum(['root', 'member'])
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>
+
+/**
+ * NS1 已签名 `member.data.role` 兼容 schema（3 天滚动窗口内兼容历史 `'trusted' | 'untrusted'` 验签；
+ * 运行时由 `resolveEffectiveRole()` / `normalizeWorkspaceRole()` 统一归一化为 `'root' | 'member'`）。
+ */
+export const memberRecordRoleSchema = z.enum(['root', 'member', 'trusted', 'untrusted'])
+export type MemberRecordRole = z.infer<typeof memberRecordRoleSchema>
+
+export function normalizeWorkspaceRole(role: MemberRecordRole): WorkspaceRole {
+  return role === 'root' ? 'root' : 'member'
+}
 
 /** 工作区成员设备形态：node=运行 broker 的计算/Hub 节点，client=纯桌面或移动客户端。 */
 export const deviceKindSchema = z.enum(['node', 'client'])
@@ -130,7 +141,7 @@ export const memberRecordSchema = z
     deviceId: nonEmptyStringSchema,
     signPubKey: nonEmptyStringSchema,
     boxPubKey: nonEmptyStringSchema,
-    role: workspaceRoleSchema,
+    role: memberRecordRoleSchema,
     deviceKind: deviceKindSchema.optional(),
     label: nonEmptyStringSchema,
     approvedAt: timestampSchema,

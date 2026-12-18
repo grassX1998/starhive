@@ -1492,9 +1492,9 @@ describe('AgentConfigView', () => {
       pendingJoinCount: 0,
       members: [
         { deviceId: 'dev-root', label: 'root-node', role: 'root' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
-        { deviceId: 'dev-trusted', label: 'trusted-node', role: 'trusted' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
-        { deviceId: 'dev-member-1', label: 'member-one', role: 'untrusted' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
-        { deviceId: 'dev-member-2', label: 'member-two', role: 'untrusted' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+        { deviceId: 'dev-trusted', label: 'trusted-node', role: 'member' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+        { deviceId: 'dev-member-1', label: 'member-one', role: 'member' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
+        { deviceId: 'dev-member-2', label: 'member-two', role: 'member' as const, revoked: false, approvedAt: NOW, approvedBy: 'dev-root' },
       ],
       pendingRequests: [],
     }))

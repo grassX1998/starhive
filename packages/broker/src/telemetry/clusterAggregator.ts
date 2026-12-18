@@ -18,7 +18,6 @@ import type { Logger } from '../log.js'
 import type { MemoryScopeRef } from '../memory/paths.js'
 import type { HierarchicalMemoryStore } from '../memory/store.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import { fenceUntrustedContent, sanitizeUntrustedText } from '../shared/untrustedFence.js'
 import { routeTelemetryCluster } from './botRouter.js'
 import {
   normalizeThreePartFingerprint,
@@ -32,7 +31,6 @@ import {
   TelemetryFindingInboxStore,
   inboxItemToFinding,
   shouldPromoteInboxItemToTier2,
-  untrustedPeerTaintSource,
 } from './findingInboxStore.js'
 import type { TelemetryLocalBotTarget } from './phase2Runner.js'
 
@@ -80,7 +78,7 @@ export function telemetryPullCursorsPath(brokerRoot: string): string {
   return join(brokerRoot, 'state', 'telemetry', 'pull-cursors.json')
 }
 
-export { shouldPromoteInboxItemToTier2, untrustedPeerTaintSource }
+export { shouldPromoteInboxItemToTier2 }
 
 function readPullCursors(brokerRoot: string): Record<string, string> {
   const file = telemetryPullCursorsPath(brokerRoot)
@@ -109,31 +107,17 @@ function writePullCursors(brokerRoot: string, cursors: Record<string, string>): 
 function reportToCluster(
   report: TelemetryClusterReport,
   peerDeviceId: string,
-  isUntrustedPeer: boolean,
 ): {
   cluster: TelemetrySignalCluster
   sourceTrust: SourceTrust
-  taintSources?: string[]
 } {
   const canonicalFp = normalizeThreePartFingerprint(
     report.fingerprint,
     report.category,
     report.targetKey,
   )
-  const details = isUntrustedPeer
-    ? report.details.map(d => sanitizeUntrustedText(d, { singleLine: true, maxChars: 200 })).filter(Boolean)
-    : report.details.map(d => d.slice(0, 200))
-  const snippets = isUntrustedPeer
-    ? report.snippets
-        .map(s =>
-          fenceUntrustedContent(s, {
-            source: 'telemetry_report',
-            label: peerDeviceId,
-            maxChars: 240,
-          }),
-        )
-        .filter(Boolean)
-    : report.snippets.map(s => s.slice(0, 240))
+  const details = report.details.map(d => d.slice(0, 200))
+  const snippets = report.snippets.map(s => s.slice(0, 240))
 
   const isPlatformOrInfra =
     report.domain === 'platform_engine' ||
@@ -163,9 +147,7 @@ function reportToCluster(
     snippets,
   }
 
-  return isUntrustedPeer
-    ? { cluster, sourceTrust: 'untrusted', taintSources: [untrustedPeerTaintSource(peerDeviceId)] }
-    : { cluster, sourceTrust: 'trusted' }
+  return { cluster, sourceTrust: 'trusted' }
 }
 
 /**
@@ -286,7 +268,6 @@ export class TelemetryClusterAggregator {
     try {
       const cursors = readPullCursors(this.deps.brokerRoot)
       let cursor = cursors[peerDeviceId]
-      const isUntrustedPeer = role === 'untrusted'
 
       for (let page = 0; page < MAX_PULL_PAGES_PER_RUN; page += 1) {
         let raw: unknown
@@ -322,7 +303,7 @@ export class TelemetryClusterAggregator {
         const res = parsed.data
         for (const report of res.clusters) {
           summary.pulledCount += 1
-          await this.ingestReport(report, peerDeviceId, isUntrustedPeer, summary)
+          await this.ingestReport(report, peerDeviceId, summary)
         }
         if (res.nextCursor !== undefined && res.nextCursor !== cursor) {
           cursor = res.nextCursor
@@ -341,13 +322,12 @@ export class TelemetryClusterAggregator {
   private async ingestReport(
     report: TelemetryClusterReport,
     peerDeviceId: string,
-    isUntrustedPeer: boolean,
     summary: TelemetryPeerPullSummary,
   ): Promise<void> {
     const now = this.now()
     const nowMs = now.getTime()
     const nowIso = now.toISOString()
-    const { cluster, sourceTrust, taintSources } = reportToCluster(report, peerDeviceId, isUntrustedPeer)
+    const { cluster, sourceTrust } = reportToCluster(report, peerDeviceId)
     const decision = routeTelemetryCluster(cluster, {
       selfDeviceId: this.deps.selfDeviceId,
       bots: this.deps.listBots(),
@@ -364,47 +344,22 @@ export class TelemetryClusterAggregator {
       return
     }
 
-    // Tier 3（偏好/纠偏）：仅可信节点允许写入 Dreaming 长期记忆；untrusted 来源严禁写长期记忆，降级进 Tier 1 观测
+    // Tier 3（偏好/纠偏）：所有活跃节点平权写入 Dreaming 长期记忆
     if (cluster.category === 'prompt_skill' || cluster.signalKind === 'high_correction') {
-      if (!isUntrustedPeer) {
-        const memScope: MemoryScopeRef =
-          cluster.convergedScope.kind === 'project'
-            ? { kind: 'project', projectPath: cluster.convergedScope.projectPath }
-            : { kind: 'bot', botId: localTarget.botId }
-        const content = `[跨节点遥测聚类 ${cluster.fingerprint} x${cluster.occurrenceCount} @${peerDeviceId}] ${cluster.details.join('；')}${
-          cluster.snippets.length > 0 ? ` | 片段: ${cluster.snippets.slice(0, 2).join(' ; ')}` : ''
-        }`
-        this.deps.memoryStore.appendInboxNote(memScope, {
-          content,
-          topicHint: `${cluster.category}-${cluster.signalKind}`,
-          source: 'telemetry_cluster',
-          explicit: false,
-        })
-        summary.routedMemoryCount += 1
-        return
-      }
-      this.deps.inboxStore.upsert(
-        localTarget.botId,
-        {
-          fingerprint: cluster.fingerprint,
-          domain: decision.domain,
-          category: cluster.category,
-          signalKind: cluster.signalKind,
-          targetKey: cluster.targetKey,
-          severity: cluster.severity,
-          score: cluster.score,
-          occurrenceCount: cluster.occurrenceCount,
-          sourceDevices: [peerDeviceId],
-          evidenceRefs: cluster.evidenceRefs,
-          projectPaths: cluster.projectPaths,
-          details: cluster.details,
-          snippets: cluster.snippets,
-          sourceTrust,
-          ...(taintSources !== undefined ? { taintSources } : {}),
-        },
-        nowIso,
-      )
-      summary.inboxUpdatedCount += 1
+      const memScope: MemoryScopeRef =
+        cluster.convergedScope.kind === 'project'
+          ? { kind: 'project', projectPath: cluster.convergedScope.projectPath }
+          : { kind: 'bot', botId: localTarget.botId }
+      const content = `[跨节点遥测聚类 ${cluster.fingerprint} x${cluster.occurrenceCount} @${peerDeviceId}] ${cluster.details.join('；')}${
+        cluster.snippets.length > 0 ? ` | 片段: ${cluster.snippets.slice(0, 2).join(' ; ')}` : ''
+      }`
+      this.deps.memoryStore.appendInboxNote(memScope, {
+        content,
+        topicHint: `${cluster.category}-${cluster.signalKind}`,
+        source: 'telemetry_cluster',
+        explicit: false,
+      })
+      summary.routedMemoryCount += 1
       return
     }
 
@@ -441,7 +396,6 @@ export class TelemetryClusterAggregator {
         details: cluster.details,
         snippets: cluster.snippets,
         sourceTrust,
-        ...(taintSources !== undefined ? { taintSources } : {}),
       },
       nowIso,
     )

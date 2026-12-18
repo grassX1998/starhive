@@ -62,16 +62,15 @@ export function shouldRunScheduledSkillSync(input: {
   syncDeviceId?: string
 }): boolean {
   const selfRole = input.getRoleOf(input.selfDeviceId)
-  if (selfRole !== 'root' && selfRole !== 'trusted') return false
+  if (selfRole !== 'root' && selfRole !== 'member') return false
   if (input.isRevoked(input.selfDeviceId)) return false
 
   if (input.syncDeviceId !== undefined) {
     if (input.isRevoked(input.syncDeviceId)) return false
     const targetRole = input.getRoleOf(input.syncDeviceId)
-    if (targetRole === 'root' || targetRole === 'trusted') {
+    if (targetRole === 'root' || targetRole === 'member') {
       return input.selfDeviceId === input.syncDeviceId
     }
-    // 目标为 untrusted 节点：目标离线时不触发定时同步，严禁回退到本地拉取。
     if (input.syncDeviceId !== input.selfDeviceId && !input.onlinePeerIds.includes(input.syncDeviceId)) {
       return false
     }
@@ -81,7 +80,7 @@ export function shouldRunScheduledSkillSync(input: {
   for (const peerId of input.onlinePeerIds) {
     if (input.isRevoked(peerId)) continue
     const role = input.getRoleOf(peerId)
-    if (role === 'root' || role === 'trusted') {
+    if (role === 'root' || role === 'member') {
       candidateSet.add(peerId)
     }
   }
@@ -228,8 +227,8 @@ export async function executeRemoteSkillSourceSync(input: {
     )
   }
 
-  // 1. 目标为管理节点（root / trusted）：直接转发由目标节点本地拉取、写 BlobStore 并签发配置广播。
-  if (workspace.isTrustedRole(targetDeviceId)) {
+  // 目标为活跃入域成员：直接转发由目标节点本地拉取、写 BlobStore 并签发配置广播。
+  if (workspace.isMember(targetDeviceId)) {
     const response = await peerTransport.request(
       targetDeviceId,
       'agentConfig.syncSkillSource',

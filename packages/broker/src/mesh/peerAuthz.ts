@@ -1,61 +1,21 @@
 import { readFileSync } from 'node:fs'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
-  DELEGATION_GRANT_READONLY_OPS,
-  STARHIVE_BOT_ID,
   WORKSPACE_BOTS_REGISTRY_KEY,
   WORKSPACE_BOTS_TAGS_KEY,
   botRegistryRecordSchema,
   botTagsRecordSchema,
   chatIdSchema,
-  delegationTaskGrantSchema,
   isBotScopeEnforced,
-  isDelegationTaskGrantValid,
   isTargetAllowedForBot,
   type BotDefinition,
   type BotTagsRecord,
   type BrokerRequestFrame,
-  type DelegationTaskGrant,
 } from '@starhive/protocol'
 
 import { chatPaths } from '../chat/storage/paths.js'
 import { BrokerRequestError } from '../shared/errors.js'
 import type { WorkspaceRuntime } from '../workspace/runtime.js'
-
-/**
- * 无论目标节点角色为何，均强制要求调用方为 Root / Trusted 管理角色的 RPC 集合。
- * 宿主在 `untrusted` 设备上的 Scenario Bot 绝对禁止调用其中任何一项。
- */
-const ADMIN_ONLY_OPS = new Set<string>([
-  'node.webConfig.set',
-  'broker.directUpdate',
-  'broker.update',
-  'config.update',
-  'agentConfig.apply',
-  'agentConfig.syncSkillSource',
-  'agentConfig.fetchSkillSource',
-  'agentConfig.fetchSkillBlob',
-  'tailnet.policy.publish',
-  'tailnet.policy.rollback',
-  'scm.accountPut',
-  'scm.accountDelete',
-  'engines.ensure',
-  'engines.updateSystem',
-  'sudo.exec',
-  'sudo.audit',
-  'flow.remoteCheck',
-  'telemetry.pullClusters',
-  'hostAgent.remote.deviceTaskCreate',
-  'hostAgent.remote.projectRegister',
-])
-
-/** 允许不携带 `projectPath`/`chatId` 的只读发现白名单；其余操作缺项目归属一律拒绝。 */
-const BOT_DISCOVERY_WITHOUT_PROJECT_OPS = new Set<string>([
-  'projects.list',
-  'hostAgent.remote.board',
-  'chat.list',
-])
 
 export interface BotLateralAuthzResult {
   allowed: boolean
@@ -166,10 +126,9 @@ export interface LocalChatAuthMeta {
   projectPath?: string
   archived?: boolean
   closedAt?: string
-  delegationGrant?: DelegationTaskGrant
 }
 
-/** 构造本地 chat 鉴权元数据解析器（供入站 mTLS PeerSession 读取 projectPath/archived/closedAt/delegationGrant）。 */
+/** 构造本地 chat 鉴权元数据解析器（供入站 mTLS PeerSession 读取 projectPath/archived/closedAt）。 */
 export function createLocalChatMetaResolver(
   brokerRoot: string,
 ): (chatId: string) => LocalChatAuthMeta | undefined {
@@ -189,15 +148,10 @@ export function createLocalChatMetaResolver(
         typeof parsed.closedAt === 'string' && parsed.closedAt.trim().length > 0
           ? parsed.closedAt.trim()
           : undefined
-      const grantRes =
-        parsed.delegationGrant !== undefined
-          ? delegationTaskGrantSchema.safeParse(parsed.delegationGrant)
-          : undefined
       return {
         ...(projectPath !== undefined ? { projectPath } : {}),
         ...(archived !== undefined ? { archived } : {}),
         ...(closedAt !== undefined ? { closedAt } : {}),
-        ...(grantRes?.success === true ? { delegationGrant: grantRes.data } : {}),
       }
     } catch {
       return undefined
@@ -213,55 +167,11 @@ export function createLocalChatProjectPathResolver(
   return (chatId: string): string | undefined => resolveMeta(chatId)?.projectPath
 }
 
-function hasValidDelegationTaskGrantForFrame(input: {
-  op: string
-  body: unknown
-  peerDeviceId: string
-  callerBotId: string
-  resolveChatMeta?: (chatId: string) => LocalChatAuthMeta | undefined
-  nowMs: number
-}): boolean {
-  const { op, body, peerDeviceId, callerBotId, resolveChatMeta, nowMs } = input
-  if (resolveChatMeta === undefined || !DELEGATION_GRANT_READONLY_OPS.has(op)) return false
-  if (op === 'hostAgent.remote.board') {
-    if (extractTargetProjectPath(body) !== undefined) return false
-    const chatIds = extractTargetChatIds(body)
-    if (chatIds === undefined) return false
-    return chatIds.some(chatId => {
-      const meta = resolveChatMeta(chatId)
-      if (meta === undefined) return false
-      return isDelegationTaskGrantValid({
-        ...(meta.delegationGrant !== undefined ? { grant: meta.delegationGrant } : {}),
-        ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
-        ...(meta.closedAt !== undefined ? { closedAt: meta.closedAt } : {}),
-        peerDeviceId,
-        callerBotId,
-        op,
-        nowMs,
-      })
-    })
-  }
-  const targetChatId = extractTargetChatId(body)
-  if (targetChatId === undefined) return false
-  const meta = resolveChatMeta(targetChatId)
-  if (meta === undefined) return false
-  return isDelegationTaskGrantValid({
-    ...(meta.delegationGrant !== undefined ? { grant: meta.delegationGrant } : {}),
-    ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
-    ...(meta.closedAt !== undefined ? { closedAt: meta.closedAt } : {}),
-    peerDeviceId,
-    callerBotId,
-    op,
-    nowMs,
-  })
-}
-
 /**
- * 基于 NS2 签名注册表的受控 Bot 横向 RPC 校验：
- * 1. 操作必须属于 `BOT_LATERAL_ALLOWED_OPS` 工作面白名单或跨 Bot 协作委托 `bot.rpc(delegate/delegationCallback)`（严禁 `ADMIN_ONLY_OPS` 与裸系统操作）；
- * 2. `bots.registry[callerBotId]` 存在且未归档（由 Root/Trusted 签名写入 NS2）；
- * 3. `bot.hostDeviceId === peerDeviceId`（mTLS 证书已认证的对端身份绑定，防止冒充其他 Bot）；
- * 4. 仅当显式开启 `bot.scope.enforceScope === true` 时，校验目标 `(selfDeviceId, projectPath?)` 命中 `bot.scope`。
+ * 基于 NS2 签名注册表的受控 Bot 领地校验（已移除设备角色/跨角色委派拦截，仅保留身份绑定与 `enforceScope` 领地校验）：
+ * 1. `bots.registry[callerBotId]` 存在且未归档；
+ * 2. `bot.hostDeviceId === peerDeviceId`（mTLS 证书已认证的对端身份绑定，防止冒充其他 Bot）；
+ * 3. 仅当显式开启 `bot.scope.enforceScope === true` 时，校验目标 `(selfDeviceId, projectPath?)` 命中 `bot.scope`。
  */
 export function verifyAuthorizedBotLateralCaller(input: {
   workspace: WorkspaceRuntime
@@ -279,22 +189,10 @@ export function verifyAuthorizedBotLateralCaller(input: {
     peerDeviceId,
     selfDeviceId,
     callerBotId,
-    op,
     projectPath,
     botDelegationAction,
-    targetBotId,
     callbackTargetBotId,
   } = input
-
-  if (
-    ADMIN_ONLY_OPS.has(op) ||
-    (!BOT_LATERAL_ALLOWED_OPS.has(op) && botDelegationAction === undefined)
-  ) {
-    return {
-      allowed: false,
-      reason: `Bot 横向通道不允许调用 ${op}`,
-    }
-  }
 
   const registry = readSignedBotRegistry(workspace)
   const bot = registry?.[callerBotId]
@@ -313,18 +211,6 @@ export function verifyAuthorizedBotLateralCaller(input: {
   }
 
   if (botDelegationAction === 'delegate') {
-    const targetBot = targetBotId !== undefined ? registry?.[targetBotId] : undefined
-    const targetIsTrusted =
-      targetBotId === STARHIVE_BOT_ID ||
-      targetBot?.kind === 'starhive' ||
-      workspace.isTrustedRole(selfDeviceId) ||
-      (targetBot !== undefined && workspace.isTrustedRole(targetBot.hostDeviceId))
-    if (targetIsTrusted) {
-      return {
-        allowed: false,
-        reason: `禁止 untrusted 节点托管 Bot "${callerBotId}" 直接委派给受信任节点托管 Bot "${targetBotId ?? selfDeviceId}"`,
-      }
-    }
     const tags = readSignedBotTags(workspace)
     const inScope = isTargetAllowedForBot(bot, { deviceId: selfDeviceId }, tags)
     if (!inScope) {
@@ -367,10 +253,9 @@ export function verifyAuthorizedBotLateralCaller(input: {
 
 /**
  * PeerServer / PeerSession 服务端纵深授权检查：
- * 1. 管理面 RPC（`ADMIN_ONLY_OPS`）强制要求调用方为活跃 Root / Trusted；
- * 2. 远端 `untrusted` 节点禁止一切无 `callerBotId` 的裸横向调用（无论目标节点角色为何）；
- * 3. 远端 `untrusted` 宿主上的 Scenario Bot 携带 `callerBotId` 时，经 NS2 签名注册表四步校验放行领地内工作面 RPC；
- * 4. `subtask.*` RPC 强制校验请求体声明的 `parentNodeId` 严格等于已认证的 mTLS `peerDeviceId`。
+ * 1. 已吊销（`revoked`）或未入域（`unknown`）对端一律物理拒绝；
+ * 2. 所有活跃入域成员（`root` / `member`）平权放行；若携带开启了 `enforceScope=true` 的 `callerBotId`，则保留领地校验；
+ * 3. `subtask.*` RPC 强制校验请求体声明的 `parentNodeId` 严格等于已认证的 mTLS `peerDeviceId`。
  */
 export function assertPeerRequestAuthorized(input: {
   frame: BrokerRequestFrame
@@ -386,19 +271,16 @@ export function assertPeerRequestAuthorized(input: {
   let authorizedBot: BotDefinition | undefined
 
   if (workspace !== null) {
-    const callerTrusted = workspace.isTrustedRole(peerDeviceId)
     const peerRole =
       typeof workspace.getRoleOf === 'function'
         ? workspace.getRoleOf(peerDeviceId)
-        : callerTrusted
-          ? 'trusted'
-          : 'untrusted'
-    if (ADMIN_ONLY_OPS.has(frame.op) && !callerTrusted) {
-      throw new BrokerRequestError(
-        'UNAUTHORIZED',
-        `设备 ${peerDeviceId} 非管理角色，无权调用 ${frame.op}（FORBIDDEN_UNTRUSTED_PEER）`,
-      )
-    }
+        : typeof workspace.isMember === 'function'
+          ? workspace.isMember(peerDeviceId)
+            ? 'member'
+            : 'unknown'
+          : workspace.isTrustedRole(peerDeviceId)
+            ? 'member'
+            : 'unknown'
 
     const isRemote = peerDeviceId !== selfDeviceId
     if (isRemote && (peerRole === 'revoked' || peerRole === 'unknown')) {
@@ -407,71 +289,44 @@ export function assertPeerRequestAuthorized(input: {
         `设备 ${peerDeviceId} 已吊销或未授权，禁止调用 ${frame.op}`,
       )
     }
-    if (isRemote && !callerTrusted) {
+
+    if (isRemote) {
       const callerBotId = extractCallerBotId(frame.body)
-      if (callerBotId === undefined) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `非管理角色设备 ${peerDeviceId} 禁止无 Bot 归属的裸横向调用 ${frame.op}`,
-        )
+      if (callerBotId !== undefined) {
+        const callerBot = readSignedBotRegistry(workspace)?.[callerBotId]
+        if (callerBot !== undefined && isBotScopeEnforced(callerBot)) {
+          const botDelegationAction = extractBotDelegationAction(frame.op, frame.body)
+          const targetBotId =
+            botDelegationAction !== undefined ? extractTargetBotId(frame.body) : undefined
+          const callbackTargetBotId =
+            botDelegationAction === 'delegationCallback'
+              ? extractDelegationCallbackTargetBotId(frame.body)
+              : undefined
+          const targetChatId = extractTargetChatId(frame.body)
+          const targetProjectPath =
+            targetChatId !== undefined
+              ? (resolveChatMeta?.(targetChatId)?.projectPath ?? resolveChatProjectPath?.(targetChatId))
+              : extractTargetProjectPath(frame.body)
+          const verdict = verifyAuthorizedBotLateralCaller({
+            workspace,
+            peerDeviceId,
+            selfDeviceId,
+            callerBotId,
+            op: frame.op,
+            ...(targetProjectPath !== undefined ? { projectPath: targetProjectPath } : {}),
+            ...(botDelegationAction !== undefined ? { botDelegationAction } : {}),
+            ...(targetBotId !== undefined ? { targetBotId } : {}),
+            ...(callbackTargetBotId !== undefined ? { callbackTargetBotId } : {}),
+          })
+          if (!verdict.allowed) {
+            throw new BrokerRequestError(
+              'UNAUTHORIZED',
+              `受控 Bot 领地鉴权拒绝：${verdict.reason ?? frame.op}`,
+            )
+          }
+          authorizedBot = verdict.bot
+        }
       }
-      if (
-        peerRole === 'untrusted' &&
-        hasValidDelegationTaskGrantForFrame({
-          op: frame.op,
-          body: frame.body,
-          peerDeviceId,
-          callerBotId,
-          ...(resolveChatMeta !== undefined ? { resolveChatMeta } : {}),
-          nowMs: input.nowMs?.() ?? Date.now(),
-        })
-      ) {
-        return undefined
-      }
-      const botDelegationAction = extractBotDelegationAction(frame.op, frame.body)
-      const targetBotId =
-        botDelegationAction !== undefined ? extractTargetBotId(frame.body) : undefined
-      const callbackTargetBotId =
-        botDelegationAction === 'delegationCallback'
-          ? extractDelegationCallbackTargetBotId(frame.body)
-          : undefined
-      const targetChatId = extractTargetChatId(frame.body)
-      // 携带 chatId 的请求必须以本地 chat 元数据的真实归属为准，禁止信任请求体伪造的 projectPath。
-      const targetProjectPath =
-        targetChatId !== undefined
-          ? (resolveChatMeta?.(targetChatId)?.projectPath ?? resolveChatProjectPath?.(targetChatId))
-          : extractTargetProjectPath(frame.body)
-      const callerBot = readSignedBotRegistry(workspace)?.[callerBotId]
-      const scopeEnforced = callerBot !== undefined && isBotScopeEnforced(callerBot)
-      if (
-        botDelegationAction === undefined &&
-        scopeEnforced &&
-        targetProjectPath === undefined &&
-        !BOT_DISCOVERY_WITHOUT_PROJECT_OPS.has(frame.op)
-      ) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `受控 Bot 横向鉴权拒绝：${frame.op} 缺少可校验的项目归属${targetChatId !== undefined ? `（chatId=${targetChatId}）` : ''}`,
-        )
-      }
-      const verdict = verifyAuthorizedBotLateralCaller({
-        workspace,
-        peerDeviceId,
-        selfDeviceId,
-        callerBotId,
-        op: frame.op,
-        ...(targetProjectPath !== undefined ? { projectPath: targetProjectPath } : {}),
-        ...(botDelegationAction !== undefined ? { botDelegationAction } : {}),
-        ...(targetBotId !== undefined ? { targetBotId } : {}),
-        ...(callbackTargetBotId !== undefined ? { callbackTargetBotId } : {}),
-      })
-      if (!verdict.allowed) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `受控 Bot 横向鉴权拒绝：${verdict.reason ?? frame.op}`,
-        )
-      }
-      authorizedBot = verdict.bot
     }
   }
 

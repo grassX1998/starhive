@@ -1,9 +1,7 @@
 import {
   areProjectPathsEqual,
   buildMissionProgress,
-  DELEGATION_TASK_GRANT_DEFAULT_TTL_MS,
   type ChatApprovalDecision,
-  type DelegationTaskGrant,
   type FlowStagingDraft,
   type SourceTrust,
   type HostAgentPendingDecision,
@@ -428,27 +426,12 @@ export function evaluateEventTurnLocalMergeGate(input: {
 
 export { isTaskOwnedByBot, type BotTaskOwnershipFilter } from '@starhive/protocol'
 
-/** 依据执行方收到的跨节点委托上下文确定性签发只读任务级授权（同机或缺失身份不签发）。 */
-export function buildDelegationTaskGrant(
-  delegation: DelegatedTurnContext | undefined,
-  selfDeviceId: string,
-  grantedAt: string,
-  ttlMs = DELEGATION_TASK_GRANT_DEFAULT_TTL_MS,
-): DelegationTaskGrant | undefined {
-  if (delegation === undefined) return undefined
-  const delegationId = delegation.delegationId.trim(), granteeDeviceId = delegation.callerDeviceId.trim(), granteeBotId = delegation.callerBotId.trim()
-  if (!delegationId || !granteeDeviceId || granteeDeviceId === selfDeviceId || !granteeBotId || granteeBotId === 'unknown') return undefined
-  const baseMs = Number.isFinite(Date.parse(grantedAt)) ? Date.parse(grantedAt) : Date.now()
-  return { delegationId, granteeDeviceId, granteeBotId, scope: 'readonly', grantedAt, expiresAt: new Date(baseMs + ttlMs).toISOString() }
-}
-
 /** 为本机由 Bot（Starhive / Scenario Bot）派发的任务写入 `meta.orchestrator.botId` 归属元信息。 */
 export async function bindTaskBotOrchestrator(input: {
   brokerRoot: string; chatId: string; selfDeviceId: string; hostname?: string
   botId: string; botName: string; boundAt: string; delegation?: DelegatedTurnContext
 }): Promise<void> {
   const d = input.delegation
-  const grant = buildDelegationTaskGrant(d, input.selfDeviceId, input.boundAt)
   await patchChatMeta(input.brokerRoot, input.chatId, {
     orchestrator: {
       deviceId: input.selfDeviceId, hostId: input.botId, botId: input.botId, botName: input.botName,
@@ -456,7 +439,6 @@ export async function bindTaskBotOrchestrator(input: {
       ...(input.hostname !== undefined && input.hostname.length > 0 ? { hostname: input.hostname } : {}),
       boundAt: input.boundAt,
     },
-    ...(grant !== undefined ? { delegationGrant: grant } : {}),
   }).catch(() => undefined)
 }
 

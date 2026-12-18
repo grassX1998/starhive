@@ -355,7 +355,7 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
     broadcaster.stop()
   })
 
-  it.each(['untrusted', 'unknown', 'revoked'] as const)(
+  it.each(['unknown', 'revoked'] as const)(
     'skips lateral hostAgent.remote.board / projects.list probes when selfRole is %s',
     async role => {
       const requests: Array<{ deviceId: string; op: BrokerReqOp }> = []
@@ -441,7 +441,7 @@ describe('StateBoard cache, VCS dedup, broadcast coalesce & non-admin probe guar
     const cluster = new HostRemoteCluster({
       selfDeviceId: 'dev-trusted',
       getSelfHostname: () => 'admin-node',
-      getSelfRole: () => 'trusted',
+      getSelfRole: () => 'member',
       listLocalManagedProjects: () => [],
       getLocalDeviceBoard: async () => emptyBoard,
       getPeerPool: () => pool,

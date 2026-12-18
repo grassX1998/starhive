@@ -280,15 +280,6 @@ export function evaluateEventTurnL0Action(
     }
   }
 
-  // 节点角色硬拦截：仅允许本机或 root/trusted 节点；untrusted/revoked/unknown 统一硬拦截（便于后续任务级委托授权扩展）。
-  if (!input.targetNode.isLocal && input.targetNode.role !== 'root' && input.targetNode.role !== 'trusted') {
-    return {
-      allowed: false,
-      code: 'untrusted_node_denied',
-      reason: `安全拦截：后台事件 Turn L0 仅允许调度本机或 trusted 节点，目标节点 ${input.targetNode.deviceId ?? 'unknown'}（角色：${input.targetNode.role}）禁止后台自动派发/追加，请放入「待你拍板」`,
-    }
-  }
-
   if (input.toolName === 'create_task') {
     const check = input.createTask
     if (check === undefined || check.taskIntent === undefined || !L0_ALLOWED_TASK_INTENTS.has(check.taskIntent)) {

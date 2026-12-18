@@ -175,57 +175,6 @@ export {
   type BotMemorySnapshotV1,
 }
 
-/**
- * 宿主在 `untrusted` 设备上的 Scenario Bot 允许发起的受控横向工作面 RPC 白名单。
- *
- * 严格排除一切 `ADMIN_ONLY_OPS`、裸 `exec`/`term`/`fs`、本地 `hostAgent.*` 写操作以及 NS1/NS2 管理操作。
- */
-export const BOT_LATERAL_ALLOWED_OPS: ReadonlySet<string> = new Set<string>([
-  'hostAgent.remote.board',
-  'hostAgent.remote.taskDetail',
-  'hostAgent.remote.taskCreate',
-  'hostAgent.remote.taskSend',
-  'hostAgent.remote.taskPromote',
-  'hostAgent.remote.taskStop',
-  'hostAgent.remote.taskArchive',
-  'hostAgent.remote.taskAnswer',
-  'hostAgent.remote.taskConfirmation',
-  'hostAgent.remote.taskResumeDelivery',
-  'hostAgent.remote.taskMergeLocal',
-  'hostAgent.remote.taskApplyCopy',
-  'hostAgent.remote.taskDiff',
-  'hostAgent.remote.taskRollback',
-  'hostAgent.remote.taskReopen',
-  'projects.list',
-  'task.create',
-  'task.archive',
-  'task.reopen',
-  'task.setIntent',
-  'task.setRecyclePolicy',
-  'task.promoteWorkspace',
-  'task.cancelSetup',
-  'task.mergeLocal',
-  'task.applyCopy',
-  'task.diff',
-  'task.nonGitDiff',
-  'task.rollback',
-  'task.refreshRemote',
-  'chat.list',
-  'chat.get',
-  'chat.create',
-  'chat.send',
-  'chat.interrupt',
-  'chat.approve',
-  'chat.answer',
-  'chat.setModel',
-  'chat.setMode',
-  'subtask.create',
-  'subtask.dispatch',
-  'subtask.detail',
-  'subtask.interrupt',
-  'subtask.archive',
-])
-
 /** 规范化路径用于跨平台领地匹配（消解 `.`/`..` 与冗余斜杠，移除末尾斜杠，保留 UNC `//server/share` 前缀）。 */
 export function normalizeBotProjectPath(projectPath: string): string {
   const replaced = projectPath.trim().replaceAll('\\', '/')

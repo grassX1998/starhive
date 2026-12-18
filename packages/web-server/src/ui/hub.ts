@@ -144,7 +144,7 @@ export class MeshUiHub {
       if (!this.refreshConnectionAuth(conn)) return
       conn.alive = true
       if (isBinary) {
-        if (conn.principal?.role === 'untrusted' || conn.getWorkspaceInfo?.()?.canWrite === false) {
+        if (conn.getWorkspaceInfo?.()?.canWrite === false) {
           return
         }
         this.terminals.handleBinary(conn, rawDataToBytes(data))
@@ -390,17 +390,9 @@ export class MeshUiHub {
         return false
       }
       conn.principal = latest
-      if (latest.role === 'untrusted') {
-        this.revokeConnection(conn, 'role_downgraded')
-        return false
-      }
     }
     if (conn.verifyAuth !== undefined && !conn.verifyAuth()) {
       this.revokeConnection(conn, revokedReason)
-      return false
-    }
-    if (conn.principal?.role === 'untrusted' || conn.getWorkspaceInfo?.()?.role === 'untrusted') {
-      this.revokeConnection(conn, 'role_downgraded')
       return false
     }
     return true

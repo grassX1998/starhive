@@ -104,11 +104,11 @@ export class StarhiveOnboardingService {
     this.sshRunner = deps.sshRunner ?? execSshWithAskpass
   }
 
-  private assertRootOrTrusted(action: string): void {
-    if (!this.deps.workspace.isTrusted) {
+  private assertActiveMember(action: string): void {
+    if (!this.deps.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        `仅 Root / Trusted 管理节点可执行「${action}」`,
+        `仅活跃入域成员节点可执行「${action}」`,
       )
     }
   }
@@ -126,7 +126,7 @@ export class StarhiveOnboardingService {
   }
 
   async probeRemoteNode(rawTarget: SshTargetInput): Promise<RemoteNodeProbeResult> {
-    this.assertRootOrTrusted('SSH 只读探测远端节点')
+    this.assertActiveMember('SSH 只读探测远端节点')
     const target = sshTargetInputSchema.parse(rawTarget)
     const cred = this.resolveCredential(target)
 
@@ -237,13 +237,12 @@ export class StarhiveOnboardingService {
       const bundleJson = readFileSync(localBundlePath, 'utf8')
       const remoteBundlePath = `/tmp/starhive-bundle-${randomBytes(8).toString('hex')}.json`
       // 远端始终 umask 077 写入，并在 apply-bundle 后通过 trap 无条件清理临时 bundle
-      // untrusted 节点默认不开启本地 Web UI（遵循 RFC §3 安全边界）
       const applyCmd = [
         `umask 077`,
         `trap 'rm -f ${remoteBundlePath}' EXIT`,
         `cat > ${remoteBundlePath}`,
         `if command -v starhive-broker >/dev/null 2>&1; then`,
-        `  starhive-broker workspace apply-bundle --bundle ${remoteBundlePath}${req.role === 'untrusted' ? '' : ' --enable-web'}`,
+        `  starhive-broker workspace apply-bundle --bundle ${remoteBundlePath} --enable-web`,
         `else`,
         `  echo "STARHIVE_BROKER_MISSING" >&2; exit 127`,
         `fi`,
@@ -293,7 +292,7 @@ export class StarhiveOnboardingService {
   async discoverNodeProjects(
     rawReq: DiscoverNodeProjectsRequest,
   ): Promise<DiscoverNodeProjectsResult> {
-    this.assertRootOrTrusted('盘点节点项目与服务')
+    this.assertActiveMember('盘点节点项目与服务')
     const req = discoverNodeProjectsRequestSchema.parse(rawReq)
     const projects: DiscoveredNodeProject[] = []
 
@@ -376,7 +375,7 @@ export class StarhiveOnboardingService {
   async incubateScenarioBots(
     rawReq: IncubateScenarioBotsRequest,
   ): Promise<IncubateScenarioBotsResult> {
-    this.assertRootOrTrusted('一键孵化 Scenario Bot')
+    this.assertActiveMember('一键孵化 Scenario Bot')
     const req = incubateScenarioBotsRequestSchema.parse(rawReq)
     const createdBots: BotDefinition[] = []
     const createdFlows: ScenarioFlow[] = []

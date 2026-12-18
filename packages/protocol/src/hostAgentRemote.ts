@@ -422,11 +422,6 @@ export const HOST_AGENT_REMOTE_READ_OPS = [
   'hostAgent.remote.taskDiff',
 ] as const
 
-export const HOST_AGENT_REMOTE_TRUSTED_ONLY_OPS = [
-  'hostAgent.remote.deviceTaskCreate',
-  'hostAgent.remote.projectRegister',
-] as const
-
 export const HOST_AGENT_REMOTE_WRITE_OPS = [
   'hostAgent.remote.taskCreate',
   'hostAgent.remote.deviceTaskCreate',
@@ -457,8 +452,4 @@ export function isHostAgentRemoteOp(op: string): op is HostAgentRemoteOp {
 
 export function isHostAgentRemoteWriteOp(op: string): boolean {
   return (HOST_AGENT_REMOTE_WRITE_OPS as readonly string[]).includes(op)
-}
-
-export function isHostAgentRemoteTrustedOnlyOp(op: string): boolean {
-  return (HOST_AGENT_REMOTE_TRUSTED_ONLY_OPS as readonly string[]).includes(op)
 }

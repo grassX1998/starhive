@@ -104,7 +104,7 @@ export class WorkspaceAgentConfigService {
   }
 
   canWrite(): boolean {
-    return this.workspace.isTrusted
+    return this.workspace.canWrite
   }
 
   get deviceId(): string {
@@ -112,10 +112,10 @@ export class WorkspaceAgentConfigService {
   }
 
   private assertCanWrite(): void {
-    if (!this.workspace.isTrusted) {
+    if (!this.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        '当前节点非管理角色（untrusted），仅 Root / Trusted 管理节点有权限修改 Agent 配置与密钥',
+        '当前节点不是活跃入域成员，无权修改 Agent 配置与密钥',
       )
     }
   }
@@ -363,7 +363,7 @@ export class WorkspaceAgentConfigService {
 
   /** 定时检查到期的 Skill 仓库源（供内部轮询与单测直接驱动；按确定性选主避免多节点重复拉取）。 */
   async pollDueSkillSources(): Promise<void> {
-    if (!this.workspace.isTrusted) return
+    if (!this.workspace.canWrite) return
     const state = this.readStoredConfigState()
     if (state.kind === 'incompatible') {
       this.logger.warn(

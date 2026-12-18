@@ -71,11 +71,11 @@ describe('LocalWebAuth & cookies', () => {
   it('verifies desktop IPC secret and device challenge-response with live revocation check', () => {
     let now = 2_000_000
     let active = true
-    let role: 'trusted' | 'untrusted' = 'untrusted'
+    let role: 'root' | 'member' = 'member'
     const auth = new LocalWebAuth({
       getVerifier: () => undefined,
       desktopSecret: 'a-very-strong-desktop-ipc-secret-value',
-      getDesktopRole: () => 'trusted',
+      getDesktopRole: () => 'member',
       deviceChallenge: {
         getWorkspaceId: () => 'ws_abcdefghijklmnopqrstuvwxyz',
         getActiveMember: deviceId =>
@@ -92,7 +92,7 @@ describe('LocalWebAuth & cookies', () => {
     expect(desktopPrincipal).toEqual({
       kind: 'desktop',
       id: 'desktop-local',
-      role: 'trusted',
+      role: 'member',
       authMethod: 'desktop-ipc',
     })
 
@@ -129,14 +129,14 @@ describe('LocalWebAuth & cookies', () => {
     expect(auth.verifySessionPrincipal(devSession!.cookieValue)).toEqual({
       kind: 'device',
       id: 'android-1',
-      role: 'untrusted',
+      role: 'member',
       authMethod: 'device-challenge',
       displayName: 'Pixel',
     })
 
     // Live role update reflected immediately
-    role = 'trusted'
-    expect(auth.verifySessionPrincipal(devSession!.cookieValue)?.role).toBe('trusted')
+    role = 'root'
+    expect(auth.verifySessionPrincipal(devSession!.cookieValue)?.role).toBe('root')
 
     // Revocation invalidates existing session immediately
     active = false
@@ -156,7 +156,7 @@ describe('LocalWebAuth & cookies', () => {
       deviceChallenge: {
         getWorkspaceId: () => 'ws_abcdefghijklmnopqrstuvwxyz',
         getActiveMember: id =>
-          id === 'dev-a' || id === 'dev-b' ? { role: 'untrusted', label: id } : undefined,
+          id === 'dev-a' || id === 'dev-b' ? { role: 'member', label: id } : undefined,
         verifySignature: ({ nonce, signature }) => signature === `sig:${nonce}`,
       },
       deviceChallengeTtlMs: 5_000,

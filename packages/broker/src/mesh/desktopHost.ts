@@ -346,7 +346,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
       // 2. 快照与成员校验通过后再持久化钥匙串与 preferredMode: 'paired'
       await options.onPersistIdentity?.(input.identity)
       activateWorkspace(rt)
-      const role = rt.role === 'root' || rt.role === 'trusted' ? rt.role : 'untrusted'
+      const role = rt.role === 'root' ? 'root' : 'member'
       pairingState = {
         phase: 'approved',
         workspaceId: rt.workspaceId,
@@ -562,7 +562,7 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     desktopSecret: options.desktopSecret,
     getDesktopRole: () => {
       const r = workspace?.role
-      return r === 'root' || r === 'trusted' || r === 'untrusted' ? r : 'untrusted'
+      return r === 'root' ? 'root' : 'member'
     },
   })
 
@@ -578,12 +578,12 @@ export async function createDesktopHost(options: DesktopHostOptions): Promise<De
     getWorkspaceInfo: () => {
       if (workspace === null) return undefined
       const role = workspace.role
-      if (role !== 'root' && role !== 'trusted' && role !== 'untrusted') return undefined
+      if (role !== 'root' && role !== 'member') return undefined
       return {
         workspaceId: workspace.workspaceId,
         deviceId: workspace.deviceId,
         role,
-        canWrite: workspace.isTrusted,
+        canWrite: workspace.canWrite,
       }
     },
     zeroHubControl: createDelegatingZeroHubWebController(() => activeZeroHubController),

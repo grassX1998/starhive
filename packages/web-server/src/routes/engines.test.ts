@@ -138,7 +138,7 @@ describe('MeshWebServer engine management routes', () => {
         inviteHash: 'hash',
         expiresAt: new Date(Date.now() + 60_000).toISOString(),
       }),
-      approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'd', role: 'untrusted' }),
+      approveWorkspaceJoin: async () => ({ approved: true, deviceId: 'd', role: 'member' }),
       rejectWorkspaceJoin: async () => ({ rejected: true, requestId: 'r' }),
       revokeWorkspaceMember: async () => ({ revoked: true, deviceId: 'd' }),
       ...overrides,
@@ -148,7 +148,8 @@ describe('MeshWebServer engine management routes', () => {
   it('serves all 9 migrated engine routes and respects REST feature projection & write role guards', async () => {
     const dev = makeDevice()
     const router = makeRouter([dev])
-    let role: 'root' | 'trusted' | 'untrusted' = 'root'
+    let role: 'root' | 'member' = 'root'
+    let canWrite = true
     const now = new Date().toISOString()
 
     const getDeviceEngines = vi.fn(() => ({
@@ -237,7 +238,7 @@ describe('MeshWebServer engine management routes', () => {
         workspaceId: 'ws-1',
         deviceId: 'dev-root',
         role,
-        canWrite: role !== 'untrusted',
+        canWrite,
       }),
     })
     const agentConfigChangedSpy = vi.spyOn(uiHub, 'agentConfigChanged')
@@ -333,8 +334,8 @@ describe('MeshWebServer engine management routes', () => {
     expect(autoRun.status).toBe(200)
     expect(runEngineAutoUpdate).toHaveBeenCalledWith('agy')
 
-    // 10. Trusted role also allowed (including dsh ensure & update)
-    role = 'trusted'
+    // 10. Member role also allowed (including dsh ensure & update)
+    role = 'member'
     const trustedEnsure = await fetch(`${origin}/api/devices/dev-linux/engines/claude/ensure`, {
       method: 'POST',
       headers: fullHeaders,
@@ -359,8 +360,8 @@ describe('MeshWebServer engine management routes', () => {
     expect(dshUpdate.status).toBe(200)
     expect(await dshUpdate.json()).toEqual({ engine: 'dsh', accepted: true })
 
-    // 11. Untrusted role is rejected with 403 on all management Web UI / API routes (read and write)
-    role = 'untrusted'
+    // 11. Inactive/read-only node (canWrite=false) is rejected with 403 on write routes
+    canWrite = false
     for (const [method, path, body] of [
       ['PUT', '/api/devices/dev-linux/engines/policy', { policy: 'auto' }],
       ['POST', '/api/devices/dev-linux/engines/agy/ensure', {}],
@@ -374,12 +375,8 @@ describe('MeshWebServer engine management routes', () => {
         headers: fullHeaders,
         body: JSON.stringify(body),
       })
-      expect(blocked.status, `${method} ${path} should return 403 for untrusted`).toBe(403)
+      expect(blocked.status, `${method} ${path} should return 403 when canWrite=false`).toBe(403)
     }
-
-    expect((await fetch(`${origin}/api/devices/dev-linux/engines`, { headers: { cookie } })).status).toBe(403)
-    expect((await fetch(`${origin}/api/agent-config/engines/check-updates`, { headers: { cookie } })).status).toBe(403)
-    expect((await fetch(`${origin}/api/agent-config/engines/auto-update`, { headers: { cookie } })).status).toBe(403)
   })
 
   it('handles unknown engine/device, offline, unsupported feature/platform, invalid body and preserves probe-auth/login routes', async () => {

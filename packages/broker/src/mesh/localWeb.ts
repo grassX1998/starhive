@@ -124,12 +124,6 @@ export class LocalWebService implements WebConfigController {
           this.server?.disconnectDeviceSessions(deviceId, 'device_revoked')
           if (deviceId === options.selfDeviceId && this.server !== null) void this.enqueueOp(() => this.stopServer())
         },
-        onStateChanged: () => {
-          if (this.isUntrustedNode() && this.server !== null) {
-            this.logger.warn('node role is untrusted; shutting down local web server')
-            void this.enqueueOp(() => this.stopServer())
-          }
-        },
       })
     }
 
@@ -353,18 +347,10 @@ export class LocalWebService implements WebConfigController {
     return run
   }
 
-  private isUntrustedNode(): boolean {
-    return this.options.workspace != null && !this.options.workspace.isTrusted
-  }
-
-  /** 启动时按持久化配置决定是否开启本地 Web（untrusted 节点禁止；端口冲突回退临时回环端口）。 */
+  /** 启动时按持久化 node-config.json 配置决定是否开启本地 Web（端口冲突回退临时回环端口）。 */
   startIfEnabled(): Promise<void> {
     return this.enqueueOp(async () => {
       if (!this.config.enabled || this.closing) return
-      if (this.isUntrustedNode()) {
-        this.logger.warn('local web service disabled on untrusted node')
-        return
-      }
       try {
         await this.startServer()
       } catch (error) {
@@ -388,9 +374,6 @@ export class LocalWebService implements WebConfigController {
       enabled: patch.enabled ?? this.config.enabled,
       bind: patch.bind ?? this.config.bind,
       port: patch.port ?? this.config.port,
-    }
-    if (next.enabled && this.isUntrustedNode()) {
-      throw new BrokerRequestError('UNAUTHORIZED', 'UNTRUSTED_WEB_FORBIDDEN: untrusted 节点禁止开启本地 Web UI')
     }
     const needRestart =
       prevRunning &&
@@ -588,12 +571,12 @@ export class LocalWebService implements WebConfigController {
         ? {
             getWorkspaceInfo: () => {
               const role = ws.role
-              if (role !== 'root' && role !== 'trusted' && role !== 'untrusted') return undefined
+              if (role !== 'root' && role !== 'member') return undefined
               return {
                 workspaceId: ws.workspaceId,
                 deviceId: ws.deviceId,
                 role,
-                canWrite: ws.isTrusted,
+                canWrite: ws.canWrite,
               }
             },
             zeroHubControl: createZeroHubWebController({

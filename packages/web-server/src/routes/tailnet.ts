@@ -70,7 +70,7 @@ export async function handleTailnetRoutes(ctx: TailnetRouteContext): Promise<boo
     (pathname === '/api/tailnet/policy/publish' && method === 'POST') ||
     (pathname === '/api/tailnet/policy' && method === 'PUT')
   ) {
-    if (principal.role === 'untrusted' || workspaceInfo?.canWrite !== true) {
+    if (workspaceInfo?.canWrite !== true) {
       throw new WebHttpError(
         403,
         'UNAUTHORIZED',
@@ -85,7 +85,7 @@ export async function handleTailnetRoutes(ctx: TailnetRouteContext): Promise<boo
     return true
   }
   if (pathname === '/api/tailnet/policy/rollback' && method === 'POST') {
-    if (principal.role === 'untrusted' || workspaceInfo?.canWrite !== true) {
+    if (workspaceInfo?.canWrite !== true) {
       throw new WebHttpError(
         403,
         'UNAUTHORIZED',

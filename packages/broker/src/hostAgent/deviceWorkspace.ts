@@ -6,8 +6,6 @@ import { promisify } from 'node:util'
 
 import {
   areProjectPathsEqual,
-  isDelegationTaskGrantValid,
-  type DelegationTaskGrant,
   type TaskOrchestratorRef,
 } from '@starhive/protocol'
 
@@ -24,63 +22,15 @@ export interface RemoteDeviceWorkspaceAuthInput {
   callerBotId?: string
   op: string
   taskOrchestrator?: TaskOrchestratorRef
-  delegationGrant?: DelegationTaskGrant
-  taskArchived?: boolean
-  taskClosedAt?: string
-  nowMs?: number
 }
 
 /**
  * 跨节点访问受控 `<root>/state/device-workspace` 的唯一鉴权入口：
- * - `root` / `trusted` 调用方保留全局访问；
- * - `revoked` / `unknown` 一律拒绝；
- * - `untrusted` 调用方仅在命中有效任务级委托授权 `delegationGrant`（未归档/未关闭、设备与 Bot 身份精确匹配、未过 TTL、且 op 属于 V1 只读白名单）时对单任务放行。
+ * - 所有活跃入域成员（`root` / `member`）平权放行；
+ * - `revoked` / `unknown` 一律拒绝。
  */
 export function canAccessRemoteDeviceWorkspace(input: RemoteDeviceWorkspaceAuthInput): boolean {
-  if (input.peerRole === 'root' || input.peerRole === 'trusted') return true
-  if (input.peerRole !== 'untrusted') return false
-  return isDelegationTaskGrantValid({
-    ...(input.delegationGrant !== undefined ? { grant: input.delegationGrant } : {}),
-    ...(input.taskArchived !== undefined ? { archived: input.taskArchived } : {}),
-    ...(input.taskClosedAt !== undefined ? { closedAt: input.taskClosedAt } : {}),
-    peerDeviceId: input.peerDeviceId,
-    ...(input.callerBotId !== undefined ? { callerBotId: input.callerBotId } : {}),
-    op: input.op,
-    ...(input.nowMs !== undefined ? { nowMs: input.nowMs } : {}),
-  })
-}
-
-export async function collectGrantedChatIds(input: {
-  chatIds: Iterable<string>
-  readMeta: (chatId: string) => Promise<{
-    delegationGrant?: DelegationTaskGrant
-    archived?: boolean
-    closedAt?: string
-  } | null>
-  peerDeviceId: string
-  callerBotId?: string
-  op: string
-  nowMs: number
-}): Promise<Set<string>> {
-  const allowed = new Set<string>()
-  for (const chatId of input.chatIds) {
-    const meta = await input.readMeta(chatId)
-    if (meta === null) continue
-    if (
-      isDelegationTaskGrantValid({
-        ...(meta.delegationGrant !== undefined ? { grant: meta.delegationGrant } : {}),
-        ...(meta.archived !== undefined ? { archived: meta.archived } : {}),
-        ...(meta.closedAt !== undefined ? { closedAt: meta.closedAt } : {}),
-        peerDeviceId: input.peerDeviceId,
-        ...(input.callerBotId !== undefined ? { callerBotId: input.callerBotId } : {}),
-        op: input.op,
-        nowMs: input.nowMs,
-      })
-    ) {
-      allowed.add(chatId)
-    }
-  }
-  return allowed
+  return input.peerRole === 'root' || input.peerRole === 'member'
 }
 
 const execFileAsync = promisify(execFile)

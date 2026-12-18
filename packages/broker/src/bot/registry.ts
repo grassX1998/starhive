@@ -50,18 +50,18 @@ export class WorkspaceBotRegistryService {
   }
 
   canWrite(): boolean {
-    return this.workspace.isTrusted
+    return this.workspace.canWrite
   }
 
   isTrustedDevice(deviceId: string): boolean {
-    return this.workspace.isTrustedRole(deviceId)
+    return this.workspace.isMember(deviceId)
   }
 
   private assertCanWrite(): void {
-    if (!this.workspace.isTrusted) {
+    if (!this.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        '当前节点非管理角色（untrusted），仅 Root / Trusted 管理节点可修改 Bot 注册表与标签',
+        '当前节点不是活跃入域成员，无权修改 Bot 注册表与标签',
       )
     }
   }

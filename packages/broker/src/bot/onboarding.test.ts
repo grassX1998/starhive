@@ -108,10 +108,10 @@ describe('StarhiveOnboardingService end-to-end flow', () => {
           authFailed: false,
         }
       }
-      // deploy command: verify member bundle passed via stdin & untrusted does NOT pass --enable-web
+      // deploy command: verify member bundle passed via stdin & uniformly passes --enable-web
       expect(typeof stdinData).toBe('string')
       expect(stdinData).toContain('"deviceId": "home-nas"')
-      expect(remoteCommand).not.toContain('--enable-web')
+      expect(remoteCommand).toContain('--enable-web')
       expect(remoteCommand).toContain("trap 'rm -f /tmp/starhive-bundle-")
       return { exitCode: 0, stdout: 'applied', stderr: '', authFailed: false }
     })

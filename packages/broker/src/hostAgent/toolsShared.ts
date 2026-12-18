@@ -11,6 +11,7 @@ import {
   type HostAgentConfirmationRecommendedAction,
   type HostAgentScope,
   type HostAgentStateBoard,
+  type SourceTrust,
   type TaskApplyCopyResponse,
   type TaskConfirmationCategory,
   type TaskCreateWorkspaceMode,
@@ -101,6 +102,8 @@ export interface BotDelegationInput {
   instruction: string
   context?: string
   mode?: 'async' | 'sync'
+  sourceTrust?: SourceTrust
+  taintSources?: string[]
 }
 
 export interface BotDelegationResult {

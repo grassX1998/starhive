@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
   STARHIVE_BOT_ID,
   TELEMETRY_DOMAINS,
   botDefinitionSchema,
@@ -122,15 +121,7 @@ describe('bot domain schemas and scope matching', () => {
     expect(isTargetAllowedForBot(restrictedBot, { deviceId: 'nas', projectPath: '/srv/proxy-sync' }, tags)).toBe(true)
   })
 
-  it('excludes admin ops from BOT_LATERAL_ALLOWED_OPS and preserves backward-compatible orchestrator/remote schemas', () => {
-    expect(BOT_LATERAL_ALLOWED_OPS.has('hostAgent.remote.taskCreate')).toBe(true)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('hostAgent.remote.delegate')).toBe(false)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('broker.directUpdate')).toBe(false)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('sudo.exec')).toBe(false)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('exec.start')).toBe(false)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('node.webConfig.set')).toBe(false)
-    expect(BOT_LATERAL_ALLOWED_OPS.has('flow.remoteCheck')).toBe(false)
-
+  it('preserves backward-compatible orchestrator/remote schemas', () => {
     const orch = taskOrchestratorRefSchema.parse({
       deviceId: 'ivo-wsl',
       hostId: 'bot:scn_proxy',

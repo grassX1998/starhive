@@ -142,14 +142,15 @@ class IdentityVault(private val context: Context) {
     }
 
     fun getSelfRole(): String = synchronized(lock) {
-        val snap = readSnapshotJson() ?: return "untrusted"
+        val snap = readSnapshotJson() ?: return "member"
         val selfId = getDeviceId()
-        snap.optJSONObject("ns1")
+        val rawRole = snap.optJSONObject("ns1")
             ?.optJSONObject("members")
             ?.optJSONObject(selfId)
             ?.optJSONObject("data")
-            ?.optString("role", "untrusted")
-            ?: "untrusted"
+            ?.optString("role", "member")
+            ?: "member"
+        if (rawRole == "root") "root" else "member"
     }
 
     fun isPaired(): Boolean = getWorkspaceId() != null
@@ -246,7 +247,8 @@ class IdentityVault(private val context: Context) {
             cachedIdentity = candidateIdentity
         }
         saveSnapshot(snapshot)
-        return wsId to memberData.optString("role", "untrusted")
+        val rawRole = memberData.optString("role", "member")
+        return wsId to (if (rawRole == "root") "root" else "member")
     }
 
     /**

@@ -157,9 +157,6 @@ export async function dispatchBrokerRequest(
       return {}
     }
     case 'broker.update': {
-      if (ctx.peer !== undefined && ctx.peer.role === 'untrusted') {
-        throw new BrokerRequestError('UNAUTHORIZED', `设备 ${ctx.peer.deviceId} 非管理角色，无权触发 broker.update`)
-      }
       if (ctx.updater === null) {
         throw new BrokerRequestError('INTERNAL', 'broker.update requires a root directory (updates are not configured)')
       }

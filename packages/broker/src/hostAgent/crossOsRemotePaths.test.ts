@@ -410,31 +410,32 @@ describe('cross-OS remote projectPath handling', () => {
       isAuthorizedBotCaller: () => true,
     })
 
-    const trustedCaller = {
-      peer: { deviceId: 'dev-root', role: 'trusted' as const },
+    const memberCaller = {
+      peer: { deviceId: 'dev-member', role: 'member' as const },
     }
-    const untrustedCaller = {
-      peer: { deviceId: 'dev-edge', role: 'untrusted' as const },
+    const revokedCaller = {
+      peer: { deviceId: 'dev-revoked', role: 'revoked' as const },
     }
 
-    // root/trusted 放行 device-workspace 全套跨节点操作
-    await expect(rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toMatchObject({ detail: { chatId: 'dwtask0001' } })
-    await expect(rpcHandler.dispatch('hostAgent.remote.taskSend', { chatId: 'dwtask0001', text: 'ping' }, trustedCaller)).resolves.toEqual({ ok: true })
-    await expect(rpcHandler.dispatch('hostAgent.remote.taskStop', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toEqual({ ok: true })
-    await expect(rpcHandler.dispatch('hostAgent.remote.taskArchive', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toEqual({ ok: true })
-    await expect(rpcHandler.dispatch('hostAgent.remote.taskAnswer', { chatId: 'dwtask0001', kind: 'approval', requestId: 'r1', decision: 'once' }, trustedCaller)).resolves.toEqual({ ok: true })
-    await expect(rpcHandler.dispatch('hostAgent.remote.taskResumeDelivery', { chatId: 'dwtask0001' }, trustedCaller)).resolves.toMatchObject({ ok: true, resumed: true })
+    // root/member 平权放行 device-workspace 全套跨节点操作
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001' }, memberCaller)).resolves.toMatchObject({ detail: { chatId: 'dwtask0001' } })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskSend', { chatId: 'dwtask0001', text: 'ping' }, memberCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskStop', { chatId: 'dwtask0001' }, memberCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskArchive', { chatId: 'dwtask0001' }, memberCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskAnswer', { chatId: 'dwtask0001', kind: 'approval', requestId: 'r1', decision: 'once' }, memberCaller)).resolves.toEqual({ ok: true })
+    await expect(rpcHandler.dispatch('hostAgent.remote.taskResumeDelivery', { chatId: 'dwtask0001' }, memberCaller)).resolves.toMatchObject({ ok: true, resumed: true })
     expect(calledOps).toEqual(expect.arrayContaining(['detail:dwtask0001', 'send:dwtask0001', 'stop:dwtask0001', 'archive:dwtask0001', 'answer:dwtask0001', 'resume:dwtask0001']))
 
-    // untrusted 即使带 callerBotId 也严格拒绝访问 device-workspace 任务
+    // revoked 严格拒绝访问 device-workspace 任务
     await expect(
-      rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001', callerBotId: 'bot:scn_edge' }, untrustedCaller),
-    ).rejects.toThrow('不在目标节点已托管项目白名单中')
+      rpcHandler.dispatch('hostAgent.remote.taskDetail', { chatId: 'dwtask0001', callerBotId: 'bot:scn_edge' }, revokedCaller),
+    ).rejects.toThrow(/已吊销|未授权/)
 
-    // 统一鉴权函数契约：当前仅 root/trusted 放行，完整接收 peerDeviceId / callerBotId / taskOrchestrator 便于后续扩展委托授权
+    // 统一鉴权函数契约：活跃成员（root/member）平权放行，revoked/unknown 拒绝
     expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-root', peerRole: 'root', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
-    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-trusted', peerRole: 'trusted', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
-    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-edge', peerRole: 'untrusted', callerBotId: 'bot:scn_edge', op: 'hostAgent.remote.taskDetail' })).toBe(false)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-member', peerRole: 'member', callerBotId: 'bot:scn_infra', op: 'hostAgent.remote.taskDetail' })).toBe(true)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-revoked', peerRole: 'revoked', callerBotId: 'bot:scn_edge', op: 'hostAgent.remote.taskDetail' })).toBe(false)
+    expect(canAccessRemoteDeviceWorkspace({ peerDeviceId: 'dev-unknown', peerRole: 'unknown', callerBotId: 'bot:scn_edge', op: 'hostAgent.remote.taskDetail' })).toBe(false)
 
     // Windows 路径变体放行 & 路径穿越/软链逃逸拦截
     const winRoot = 'C:\\Users\\alice\\.local\\share\\starhive-broker2'

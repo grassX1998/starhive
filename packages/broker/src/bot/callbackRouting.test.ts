@@ -103,7 +103,7 @@ function makeHostManager(input: {
       selfDeviceId: 'dev-root',
       getSelfHostname: () => 'Root-Mac',
       getSelfRole: () => 'root',
-      getPeerRole: () => 'trusted',
+      getPeerRole: () => 'member',
       getPeerPool: () => input.peerPool ?? null,
     },
     streamImpl: async () => {

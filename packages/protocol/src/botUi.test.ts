@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  BOT_LATERAL_ALLOWED_OPS,
   BOT_RPC_ACTIONS,
   BOT_UI_MAX_BUNDLE_FILE_BYTES,
   BOT_UI_MAX_BUNDLE_TOTAL_BYTES,
@@ -193,13 +192,11 @@ describe('botUi protocol schemas', () => {
     ).toBe(false)
   })
 
-  it('registers all 8 ui.* actions in BOT_RPC_ACTIONS and keeps lateral ops clean', () => {
+  it('registers all 8 ui.* actions in BOT_RPC_ACTIONS', () => {
     for (const action of BOT_UI_RPC_ACTIONS) {
       expect(BOT_RPC_ACTIONS).toContain(action)
       expect(botRpcActionSchema.parse(action)).toBe(action)
-      expect(BOT_LATERAL_ALLOWED_OPS.has(action)).toBe(false)
     }
-    expect(BOT_LATERAL_ALLOWED_OPS.has('bot.rpc')).toBe(false)
   })
 
   it('parses ui_pages_changed and ui_data_changed stream events', () => {

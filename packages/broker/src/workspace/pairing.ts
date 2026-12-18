@@ -280,13 +280,15 @@ export class PairSessionRegistry {
       member !== undefined &&
       !input.workspace.isRevoked(entry.deviceId) &&
       member.data.signPubKey === entry.signPubKey &&
-      (member.data.role === 'trusted' || member.data.role === 'untrusted')
+      (member.data.role === 'member' ||
+        member.data.role === 'trusted' ||
+        member.data.role === 'untrusted')
     ) {
       this.pollSessions.delete(input.requestId)
       const trustKeys = (await input.readTrustKeys().catch(() => [])).filter(k => k.trim() !== '')
       return workspacePairStatusResponseSchema.parse({
         status: 'approved',
-        role: member.data.role,
+        role: 'member',
         snapshot: snap,
         trustKeys,
       })

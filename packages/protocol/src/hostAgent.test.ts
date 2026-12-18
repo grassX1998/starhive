@@ -340,7 +340,7 @@ describe('hostAgent.remote.v1 protocol', () => {
           hostname: 'VM-0-5-ubuntu',
           isSelf: false,
           online: true,
-          role: 'trusted' as const,
+          role: 'member' as const,
           supportsRemoteHost: true,
           canDispatch: true,
           managedProjectsCount: 1,

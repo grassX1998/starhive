@@ -283,33 +283,36 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
     expect(res.store.getDigests()).toEqual(glu.store.getDigests())
   })
 
-  it('4. Untrusted 篡改/伪造攻击：本地拒绝写入，网络注入伪造更高 HLC 或篡改密文全被拒绝', async () => {
+  it('4. 成员平权写入 & 未知/已吊销设备伪造攻击全被拒绝', async () => {
     const { net, nowMs, mba, glu, res } = await createBaseCluster()
 
-    // 本地 Untrusted 试图写 NS2 直接抛出 TRUSTED_DEVICE_REQUIRED
-    expect(() => glu.store.putConfig('model.provider', { name: 'hacked' })).toThrow(
-      WorkspaceStoreError,
-    )
+    // 活跃成员（glu）平权可写 NS2 配置并收敛到全网
+    nowMs.value += 500
+    const { delta: memberDelta } = glu.store.putConfig('model.memberNote', { ok: true })
+    await glu.broadcastLocalDelta(memberDelta)
+    await net.drain()
+    expect(mba.store.getConfigValue('model.memberNote')).toEqual({ ok: true })
 
-    // 先由 Trusted 写入合法配置
+    // 先由 Root 写入合法配置
     nowMs.value += 1_000
     const { entry: legit, delta } = mba.store.putConfig('model.provider', { name: 'Official' })
     await mba.broadcastLocalDelta(delta)
     await net.drain()
 
-    // 恶意 Untrusted 构造伪造更高 HLC 并用自己私钥签名的假 NS2 条目注入网络
+    // 恶意未入域设备构造伪造更高 HLC 并用自己私钥签名的假 NS2 条目注入网络
+    const attackerId = generateDeviceIdentity('dev_unknown_attacker')
     const forgedData = {
       ...legit.data,
-      hlc: { pt: nowMs.value + 5_000, lc: 99, nodeId: glu.store.identity.deviceId },
+      hlc: { pt: nowMs.value + 5_000, lc: 99, nodeId: attackerId.deviceId },
       plainValue: { name: 'Evil-Injected' },
     }
     const forgedEntry: Ns2Entry = {
       data: forgedData,
-      signerDeviceId: glu.store.identity.deviceId,
+      signerDeviceId: attackerId.deviceId,
       signature: signCanonical(
         WORKSPACE_DOMAIN_SEP.ns2Entry,
         forgedData,
-        glu.store.identity.sign.privKey,
+        attackerId.sign.privKey,
       ),
     }
 
@@ -1043,9 +1046,10 @@ describe('Zero-Hub Workspace 12 项同步算法与安全验收矩阵', () => {
       label: 'Sub Trusted',
     })
     nowMs.value += 1_000
-    // 吊销特权设备推进 checkpoint.epoch=2 且推进 webAuth HLC
+    const epochBefore = mba.store.configEpoch
+    // 吊销成员推进 checkpoint.epoch 且推进 webAuth HLC
     mba.store.revokeDevice({ deviceId: subTrustedId.deviceId, reason: 'epoch_bump' })
-    expect(mba.store.configEpoch).toBe(2)
+    expect(mba.store.configEpoch).toBe(epochBefore + 1)
 
     const snapBeforeGc = mba.store.getSnapshot()
     // 同 epoch 下构造 webAuth HLC 倒退（用 snapAtEpoch1 的 webAuth 替换当前快照会导致签名仍有效但 HLC 更旧）

@@ -174,28 +174,41 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       () => new WorkspaceStore({ identity: trustedId, snapshot: trustedStore.getSnapshot() }),
     ).not.toThrow()
 
-    // 3. Trusted legitimately approves & revokes an untrusted worker, and another node receives both in one delta
+    // 3. Non-root member cannot approve or revoke devices (root.key exclusively owns membership & revocation)
     const worker2 = generateDeviceIdentity('dev-worker-2')
-    const { delta: d1 } = trustedStore.approveDevice({
+    expect(() =>
+      trustedStore.approveDevice({
+        deviceId: worker2.deviceId,
+        signPubKey: worker2.sign.pubKey,
+        boxPubKey: worker2.box.pubKey,
+        role: 'member',
+        label: 'Worker-2',
+      }),
+    ).toThrow(/WorkspaceRootKey|ROOT_KEY_REQUIRED/)
+
+    // Root legitimately approves & revokes worker2, and another node receives both in one delta
+    const { delta: d1 } = rootStore.approveDevice({
       deviceId: worker2.deviceId,
       signPubKey: worker2.sign.pubKey,
       boxPubKey: worker2.box.pubKey,
-      role: 'untrusted',
+      role: 'member',
       label: 'Worker-2',
     })
-    const { delta: d2 } = trustedStore.revokeDevice({ deviceId: worker2.deviceId, reason: 'retired' })
+    const { delta: d2 } = rootStore.revokeDevice({ deviceId: worker2.deviceId, reason: 'retired' })
     const combinedDelta = {
       ns1: {
-        members: d1.ns1?.members ?? [],
+        checkpoint: d2.ns1?.checkpoint,
+        webAuth: d2.ns1?.webAuth,
+        members: [...(d1.ns1?.members ?? []), ...(d2.ns1?.members ?? [])],
         revoked: d2.ns1?.revoked ?? [],
       },
     }
-    const mergeCombined = rootStore.mergeDelta(combinedDelta)
+    const mergeCombined = trustedStore.mergeDelta(combinedDelta)
     expect(mergeCombined.kickedDevices).toContain(worker2.deviceId)
-    expect(rootStore.isRevoked(worker2.deviceId)).toBe(true)
-    expect(verifyNs1StateIntegrity(rootStore.getSnapshot().ns1, rootStore.workspaceId)).toBe(true)
+    expect(trustedStore.isRevoked(worker2.deviceId)).toBe(true)
+    expect(verifyNs1StateIntegrity(trustedStore.getSnapshot().ns1, trustedStore.workspaceId)).toBe(true)
     expect(
-      () => new WorkspaceStore({ identity: rootId, snapshot: rootStore.getSnapshot() }),
+      () => new WorkspaceStore({ identity: trustedId, snapshot: trustedStore.getSnapshot() }),
     ).not.toThrow()
   })
 
@@ -382,7 +395,8 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     const mergedDowngrade = trustedStore.mergeDelta(downgradeDelta)
     expect(mergedDowngrade.rejectedReasons).toEqual([])
     expect(mergedDowngrade.hasChanges).toBe(true)
-    expect(trustedStore.getSnapshot().ns1.members[trustedId.deviceId]?.data.role).toBe('untrusted')
+    expect(trustedStore.getSnapshot().ns1.members[trustedId.deviceId]?.data.role).toBe('member')
+    expect(trustedStore.getRole(trustedId.deviceId)).toBe('member')
   })
 
   it('re-signs non-root ns1.revoked records when Root revokes a trusted device so cold restart and snapshot reset succeed', () => {
@@ -437,21 +451,25 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
       now: clock,
     })
 
-    // 1. Trusted-1 revokes untrusted Worker-1 -> synced to Root and Trusted-2
-    const { delta: t1RevokeDelta } = trusted1Store.revokeDevice({
+    // 1. Non-root member cannot revoke another member (ROOT_KEY_REQUIRED)
+    expect(() =>
+      trusted1Store.revokeDevice({
+        deviceId: untrustedId.deviceId,
+        reason: 'worker_decommissioned',
+      }),
+    ).toThrow(/WorkspaceRootKey|ROOT_KEY_REQUIRED/)
+
+    // Root revokes Worker-1 & Member-1 -> epoch advances, cold restart and snapshot reset succeed
+    const { delta: t1RevokeDelta } = rootStore.revokeDevice({
       deviceId: untrustedId.deviceId,
       reason: 'worker_decommissioned',
     })
-    expect(rootStore.mergeDelta(t1RevokeDelta).rejectedReasons).toEqual([])
     expect(trusted2Store.mergeDelta(t1RevokeDelta).rejectedReasons).toEqual([])
     expect(rootStore.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
-      trusted1Id.deviceId,
-    )
-    expect(trusted2Store.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
-      trusted1Id.deviceId,
+      rootId.deviceId,
     )
 
-    // 2. Root revokes Trusted-1 -> Root re-signs non-root ns1.revoked[Worker-1]
+    // 2. Root revokes Member-1 -> checkpoint advances & active members are re-attested
     const { delta: rootRevokeDelta } = rootStore.revokeDevice({
       deviceId: trusted1Id.deviceId,
       reason: 'trusted_compromised',
@@ -459,9 +477,7 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     expect(rootStore.getSnapshot().ns1.revoked[untrustedId.deviceId]?.signerDeviceId).toBe(
       rootId.deviceId,
     )
-    expect(rootRevokeDelta.ns1?.revoked?.map(r => r.data.deviceId).sort()).toEqual(
-      [trusted1Id.deviceId, untrustedId.deviceId].sort(),
-    )
+    expect(rootRevokeDelta.ns1?.revoked?.map(r => r.data.deviceId)).toContain(trusted1Id.deviceId)
 
     // 3. Replica merges delta -> Root-signed revoke overwrites Trusted-1's revoke
     const mergeRes = trusted2Store.mergeDelta(rootRevokeDelta)
@@ -499,5 +515,52 @@ describe('Zero-Hub Workspace Governance & Sync Security (Batch 1)', () => {
     )
     expect(laggingPeerStore.isRevoked(untrustedId.deviceId)).toBe(true)
     expect(laggingPeerStore.isRevoked(trusted1Id.deviceId)).toBe(true)
+  })
+
+  it('verifies legacy signed NS1 member records (trusted/untrusted) without breaking signatures and normalizes roles to member', () => {
+    const rootId = generateDeviceIdentity('dev-root-legacy')
+    const { store: rootStore, rootKey } = WorkspaceStore.initRoot({
+      identity: rootId,
+      label: 'Root',
+      webPassphrase: 'root-passphrase-1234',
+    })
+    const legacyTrusted = generateDeviceIdentity('dev-legacy-trusted')
+    const legacyUntrusted = generateDeviceIdentity('dev-legacy-untrusted')
+
+    const snap = rootStore.getSnapshot()
+    for (const [id, legacyRole] of [
+      [legacyTrusted, 'trusted'],
+      [legacyUntrusted, 'untrusted'],
+    ] as const) {
+      const data = {
+        workspaceId: rootStore.workspaceId,
+        deviceId: id.deviceId,
+        signPubKey: id.sign.pubKey,
+        boxPubKey: id.box.pubKey,
+        role: legacyRole,
+        label: `Legacy ${legacyRole}`,
+        approvedAt: new Date(1_750_000_000_000).toISOString(),
+        approvedBy: rootId.deviceId,
+        hlc: { pt: 1_750_000_000_000, lc: 1, nodeId: rootId.deviceId },
+      }
+      snap.ns1.members[id.deviceId] = {
+        data,
+        signerDeviceId: rootId.deviceId,
+        signature: signCanonical(WORKSPACE_DOMAIN_SEP.member, data, rootKey.privKey),
+      }
+    }
+
+    expect(verifyNs1StateIntegrity(snap.ns1, rootStore.workspaceId)).toBe(true)
+    const loaded = new WorkspaceStore({ identity: legacyUntrusted, snapshot: snap })
+    expect(loaded.getRole(rootId.deviceId)).toBe('root')
+    expect(loaded.getRole(legacyTrusted.deviceId)).toBe('member')
+    expect(loaded.getRole(legacyUntrusted.deviceId)).toBe('member')
+    expect(loaded.isMember(legacyUntrusted.deviceId)).toBe(true)
+
+    // 历史 untrusted 成员归一化为 member 后具备 NS2 写权限，且 Root 节点验签通过
+    const { delta } = loaded.putConfig('instructions.legacyCompat', { ok: true })
+    const mergeRes = new WorkspaceStore({ identity: rootId, snapshot: snap }).mergeDelta(delta)
+    expect(mergeRes.rejectedReasons).toEqual([])
+    expect(mergeRes.hasChanges).toBe(true)
   })
 })

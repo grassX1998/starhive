@@ -101,7 +101,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
     for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true })
   })
 
-  it('P0-1: enforces strict PeerSession RBAC for untrusted peers on Root and Worker nodes', async () => {
+  it('P0-1: enforces member parity and physically rejects revoked/unknown peers in PeerSession', async () => {
     const rootDir = mkdtempSync(join(tmpdir(), 'starhive-rbac-root-'))
     const workerDir = mkdtempSync(join(tmpdir(), 'starhive-rbac-worker-'))
     const homeDir = mkdtempSync(join(tmpdir(), 'starhive-rbac-home-'))
@@ -116,17 +116,17 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
     })
     closers.push(async () => rootWs.close())
 
-    const untrustedId = generateDeviceIdentity('dev-untrusted')
+    const memberId = generateDeviceIdentity('dev-member')
     const { snapshot: workerSnap } = await rootWs.approveDevice({
-      deviceId: untrustedId.deviceId,
-      signPubKey: untrustedId.sign.pubKey,
-      boxPubKey: untrustedId.box.pubKey,
-      role: 'untrusted',
+      deviceId: memberId.deviceId,
+      signPubKey: memberId.sign.pubKey,
+      boxPubKey: memberId.box.pubKey,
+      role: 'member',
       label: 'Worker',
     })
     const workerWs = WorkspaceRuntime.importSnapshot({
       root: workerDir,
-      identity: untrustedId,
+      identity: memberId,
       snapshot: workerSnap,
     })
     closers.push(async () => workerWs.close())
@@ -137,20 +137,34 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       bufferedAmount: () => 0,
     }
 
-    // 1. On Root node, remote untrusted peer is blocked from exec/fs/admin/project-write RPCs
+    // 1. On Root node, active member peer has full parity
     const rootRuntime = makeDeviceRuntime({
       deviceId: rootWs.deviceId,
       home: homeDir,
       brokerRoot: rootDir,
       workspace: rootWs,
     })
-    const untrustedOnRoot = rootRuntime.createSession({
-      peerDeviceId: untrustedId.deviceId,
+    const memberOnRoot = rootRuntime.createSession({
+      peerDeviceId: memberId.deviceId,
       negotiated: BROKER_FEATURES,
       sink,
     })
-    closers.push(() => untrustedOnRoot.close())
+    closers.push(() => memberOnRoot.close())
 
+    await expect(
+      memberOnRoot.dispatch({ t: 'req', id: 'r1', op: 'projects.list', body: {} }),
+    ).resolves.toBeDefined()
+    await expect(
+      memberOnRoot.dispatch({ t: 'req', id: '2', op: 'fs.read', body: { path: join(homeDir, 'hello.txt') } }),
+    ).resolves.toBeDefined()
+
+    // 2. Revoked / unknown peer is physically blocked on both Root and Member nodes
+    const unknownOnRoot = rootRuntime.createSession({
+      peerDeviceId: 'dev-unknown-attacker',
+      negotiated: BROKER_FEATURES,
+      sink,
+    })
+    closers.push(() => unknownOnRoot.close())
     const blockedOps: BrokerRequestFrame[] = [
       { t: 'req', id: '1', op: 'exec.start', body: { execId: 'e1', cmd: 'id' } },
       { t: 'req', id: '2', op: 'fs.read', body: { path: join(homeDir, 'hello.txt') } },
@@ -165,17 +179,16 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       { t: 'req', id: '6', op: 'term.open', body: { channel: 1, session: 's1', cols: 80, rows: 24 } },
     ]
     for (const frame of blockedOps) {
-      await expect(untrustedOnRoot.dispatch(frame)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+      await expect(unknownOnRoot.dispatch(frame)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
     }
-    // Bare untrusted lateral RPCs without callerBotId are blocked on Root as well
-    await expect(
-      untrustedOnRoot.dispatch({ t: 'req', id: 'r1', op: 'projects.list', body: {} }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
-    await expect(
-      untrustedOnRoot.dispatch({ t: 'req', id: 'r2', op: 'node.webConfig.get', body: {} }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
 
-    // 2. On Untrusted worker node, remote untrusted peer is also blocked from bare lateral RPCs (including fs.read)
+    // Revoke memberId and verify immediate rejection
+    await rootWs.revokeDevice(memberId.deviceId, 'revoked_test')
+    for (const frame of blockedOps) {
+      await expect(memberOnRoot.dispatch(frame)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    }
+
+    // 3. On Member worker node, unknown peer is also blocked
     const workerRuntime = makeDeviceRuntime({
       deviceId: workerWs.deviceId,
       home: homeDir,
@@ -183,7 +196,7 @@ describe('PeerServer RBAC, FS Isolation, Subtask Auth & Self-Revocation (Batch 1
       workspace: workerWs,
     })
     const untrustedOnWorker = workerRuntime.createSession({
-      peerDeviceId: 'dev-other-untrusted',
+      peerDeviceId: 'dev-other-unknown',
       negotiated: BROKER_FEATURES,
       sink,
     })

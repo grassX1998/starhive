@@ -28,7 +28,7 @@ function makeStatus(overrides: Partial<WorkspaceStatusResponse> = {}): Workspace
       {
         deviceId: 'dev-trusted',
         label: 'studio-admin',
-        role: 'trusted',
+        role: 'member',
         revoked: false,
         approvedAt: '2026-11-27T02:00:00.000Z',
         approvedBy: 'dev-root',
@@ -36,7 +36,7 @@ function makeStatus(overrides: Partial<WorkspaceStatusResponse> = {}): Workspace
       {
         deviceId: 'dev-worker',
         label: 'hub-node',
-        role: 'untrusted',
+        role: 'member',
         revoked: false,
         approvedAt: '2026-11-27T03:00:00.000Z',
         approvedBy: 'dev-root',
@@ -134,10 +134,10 @@ describe('SettingsWorkspacePane', () => {
     })
   })
 
-  it('restricts Trusted admin from granting Trusted role or revoking Root', async () => {
+  it('renders member role and restricts non-root actions', async () => {
     const status = makeStatus({
       deviceId: 'dev-trusted',
-      role: 'trusted',
+      role: 'member',
       canWrite: true,
       isRoot: false,
     })
@@ -152,24 +152,24 @@ describe('SettingsWorkspacePane', () => {
     )
 
     await waitFor(() => {
-      expect(screen.getByText(/当前角色：Trusted 管理员/)).toBeInTheDocument()
+      expect(screen.getByText(/当前角色：工作区成员/)).toBeInTheDocument()
     })
 
     expect(screen.getByRole('button', { name: '生成入域邀请码' })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: '批准为工作节点' })).not.toBeDisabled()
     expect(screen.getByRole('button', { name: '批准为 Trusted' })).toBeDisabled()
 
-    // 列表中非本机成员为 dev-root (root) 与 dev-worker (untrusted)
+    // 列表中非本机成员为 dev-root (root) 与 dev-worker (member)
     const revokeButtons = screen.getAllByRole('button', { name: '吊销' })
     expect(revokeButtons).toHaveLength(2)
     expect(revokeButtons[0]).toBeDisabled() // 不能吊销 Root
-    expect(revokeButtons[1]).not.toBeDisabled() // 可以吊销普通工作节点
+    expect(revokeButtons[1]).not.toBeDisabled()
   })
 
-  it('renders read-only banner and disables all mutations on Untrusted worker node', async () => {
+  it('renders read-only banner and disables all mutations when canWrite is false', async () => {
     const status = makeStatus({
       deviceId: 'dev-worker',
-      role: 'untrusted',
+      role: 'member',
       canWrite: false,
       isRoot: false,
     })

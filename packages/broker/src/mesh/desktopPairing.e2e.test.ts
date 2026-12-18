@@ -348,7 +348,7 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
       headers: { 'content-type': 'application/json', origin: desktopHost.origin },
       body: JSON.stringify({ token: 'root-admin-password-123' }),
     })
-    expect(pwLoginRes.status).toBe(403)
+    expect(pwLoginRes.status).toBe(401)
 
     // Verify client member is hidden from Root's dialable PeerDirectory but visible in listMembers()
     expect(
@@ -361,22 +361,22 @@ describe('M2 Zero-Hub pairing over :8445 + ClientOnlyDesktopHost e2e', () => {
     // Wait for DesktopHost's MtlsPeerPool to connect to Root PeerServer
     await waitUntil(() => peerServer.listConnectedPeers().includes(persistedIdentity!.deviceId), 6_000)
 
-    // Untrusted DesktopHost is blocked from Web management REST (/api/devices & PATCH -> 403),
-    // while underlying mTLS NS2 sync still converges custom device name
+    // Active member DesktopHost can access Web REST (/api/devices & PATCH -> 200),
+    // and underlying mTLS NS2 sync converges custom device name
     const devListRes = await fetch(`${desktopHost.origin}/api/devices`, {
       headers: { cookie: desktopHeaders.cookie },
     })
-    expect(devListRes.status).toBe(403)
+    expect(devListRes.status).toBe(200)
 
-    const untrustedRenameRes = await fetch(
+    const memberRenameRes = await fetch(
       `${desktopHost.origin}/api/devices/${encodeURIComponent(rootWs.deviceId)}`,
       {
         method: 'PATCH',
         headers: desktopHeaders,
-        body: JSON.stringify({ name: '非法改名' }),
+        body: JSON.stringify({ name: '成员改名测试' }),
       },
     )
-    expect(untrustedRenameRes.status).toBe(403)
+    expect(memberRenameRes.status).toBe(200)
 
     await rootWs.setDeviceCustomName(rootWs.deviceId, '主控节点 Alpha')
     await waitUntil(
