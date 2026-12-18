@@ -60,13 +60,21 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
         ) : (
           props.devices.map(dev => {
             const sessionCount = props.sessionsByDevice[dev.deviceId]?.length ?? 0
-            const projCount = (props.projects ?? []).filter(p => p.deviceId === dev.deviceId).length
+            const devProjects = (props.projects ?? []).filter(p => p.deviceId === dev.deviceId)
             return (
-              <button
+              <div
                 key={dev.deviceId}
-                type="button"
+                role="button"
+                tabIndex={0}
                 className="m-card"
+                data-testid={`mobile-device-card-${dev.deviceId}`}
                 onClick={() => setSelected(dev)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    setSelected(dev)
+                  }
+                }}
               >
                 <div className="m-card-row">
                   <StatusDot tone={dev.status === 'online' ? 'ok' : 'off'} />
@@ -78,11 +86,33 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
                   <span>·</span>
                   <span>v{dev.version}</span>
                   <span>·</span>
-                  <span>{projCount} 项目</span>
+                  <span>{devProjects.length} 项目</span>
                   <span>·</span>
                   <span>{sessionCount} 终端会话</span>
                 </div>
-              </button>
+                {devProjects.length > 0 && props.onOpenProject !== undefined ? (
+                  <div
+                    className="m-device-projects"
+                    onClick={e => e.stopPropagation()}
+                    onKeyDown={e => e.stopPropagation()}
+                  >
+                    {devProjects.map(proj => {
+                      const label = proj.path.split(/[\\/]/).filter(Boolean).pop() || proj.path
+                      return (
+                        <button
+                          key={proj.path}
+                          type="button"
+                          className="m-project-pill"
+                          data-testid={`mobile-device-project-${dev.deviceId}-${label}`}
+                          onClick={() => props.onOpenProject!(proj)}
+                        >
+                          📁 {label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </div>
             )
           })
         )}

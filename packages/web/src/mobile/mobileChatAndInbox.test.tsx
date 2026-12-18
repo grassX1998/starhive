@@ -571,12 +571,12 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
       />,
     )
 
-    // 切到「助手」Tab 并点击进入 Bot 基础入口页
+    // 切到「助手」Tab 并点击进入 Bot 完整工作区
     fireEvent.click(screen.getByTestId('mobile-tab-bots'))
     expect(screen.getByTestId('mobile-bot-card-bot-ops')).toHaveTextContent('运维巡检助手')
     fireEvent.click(screen.getByTestId('mobile-bot-card-bot-ops'))
-    expect(screen.getByTestId('mobile-bot-entry-page')).toHaveTextContent('运维巡检助手')
-    fireEvent.click(screen.getByTestId('mobile-bot-entry-back'))
+    expect(screen.getByTestId('mobile-bot-workspace')).toHaveTextContent('运维巡检助手')
+    fireEvent.click(screen.getByTestId('mobile-bot-workspace-back'))
 
     // 打开全屏设置页，验证 Tailnet 诊断卡
     fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))

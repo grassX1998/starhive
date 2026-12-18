@@ -1,4 +1,4 @@
-import type { HostAgentTaskConfirmation } from '@starhive/protocol'
+import type { ChatSummary, HostAgentTaskConfirmation } from '@starhive/protocol'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import {
@@ -132,4 +132,58 @@ export function useMobileHostConfirmations(params: {
   )
 
   return { confirmationsByAttentionId, handleConfirmHostRecommended }
+}
+
+/** 移动端待办/任务卡片原地快捷审批（放行本次或拒绝）。 */
+export async function quickApproveMobileChat(params: {
+  connection: UiConnection | null
+  deviceId: string
+  chat: ChatSummary
+  decision: 'once' | 'reject'
+  bridge: ClientBridge
+  onOpenChat: () => void
+  onRefreshChats: (deviceId: string) => void
+  onToast: (message: string) => void
+}): Promise<void> {
+  const { connection, deviceId, chat, decision, bridge, onOpenChat, onRefreshChats, onToast } = params
+  if (connection === null) return
+  let requestId: string | null = null
+  const unsub = connection.subscribe(event => {
+    if (
+      event.type !== 'chat-event' ||
+      event.deviceId !== deviceId ||
+      event.chatId !== chat.chatId
+    )
+      return
+    const payload = event.event
+    if (payload.type === 'snapshot' && requestId === null) {
+      const first = payload.pending[0]
+      if (first !== undefined) requestId = first.requestId
+    } else if (payload.type === 'approval_req' && requestId === null) {
+      requestId = payload.requestId
+    } else if (payload.type === 'approval_res' && payload.requestId === requestId) {
+      requestId = null
+    }
+  })
+  try {
+    await connection.subscribeChat(deviceId, chat.chatId, 0)
+    if (requestId === null) {
+      await new Promise(resolve => setTimeout(resolve, 180))
+    }
+    if (requestId === null) {
+      onOpenChat()
+      onToast('该待处理项需在对话内查看上下文后确认')
+      return
+    }
+    await connection.approveChat(deviceId, chat.chatId, requestId, decision)
+    bridge.haptic(decision === 'once' ? 'success' : 'warning')
+    onToast(decision === 'once' ? '已放行本次审批' : '已拒绝该审批')
+    onRefreshChats(deviceId)
+  } catch (error) {
+    onToast(error instanceof Error ? error.message : '快捷审批失败')
+    throw error
+  } finally {
+    unsub()
+    void connection.unsubscribeChat(deviceId, chat.chatId).catch(() => undefined)
+  }
 }
