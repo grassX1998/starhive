@@ -207,6 +207,16 @@ export const hostAgentCompressResponseSchema = z
   .strict()
 export type HostAgentCompressResponse = z.infer<typeof hostAgentCompressResponseSchema>
 
+export const hostAgentClearBodySchema = z.object({ scope: hostAgentScopeSchema }).strict()
+export const hostAgentClearResponseSchema = z
+  .object({
+    hostId: hostAgentIdSchema,
+    contextStartSeq: z.number().int().nonnegative(),
+    summary: hostAgentSummarySchema,
+  })
+  .strict()
+export type HostAgentClearResponse = z.infer<typeof hostAgentClearResponseSchema>
+
 export const hostAgentCronListBodySchema = z
   .object({
     scope: hostAgentScopeSchema.optional(),
@@ -331,6 +341,7 @@ export const HOST_AGENT_V1_OPS = [
   'hostAgent.abort',
   'hostAgent.retry',
   'hostAgent.compress',
+  'hostAgent.clear',
   'hostAgent.confirmations.dismiss',
   'hostAgent.cron.list',
   'hostAgent.cron.upsert',

@@ -158,9 +158,11 @@ export function buildHostControlTools(
         }
         const start = Math.floor(startSeq)
         const end = Math.floor(endSeq)
-        if (start < 1 || end < start) {
+        const meta = store.readMeta(ctx.hostId)
+        const minStartSeq = (meta?.contextStartSeq ?? 0) + 1
+        if (start < minStartSeq || end < start) {
           return {
-            text: `参数无效：要求 startSeq >= 1 且 endSeq >= startSeq（收到 [${start}..${end}]）`,
+            text: `参数无效：要求 startSeq >= ${minStartSeq} 且 endSeq >= startSeq（收到 [${start}..${end}]）`,
             isError: true,
           }
         }
@@ -171,7 +173,6 @@ export function buildHostControlTools(
           }
         }
         if (ctx.currentSeq === undefined) {
-          const meta = store.readMeta(ctx.hostId)
           if (meta !== null && end > meta.lastSeq) {
             return {
               text: `参数无效：endSeq (${end}) 超过已有最大消息序号 (${meta.lastSeq})`,

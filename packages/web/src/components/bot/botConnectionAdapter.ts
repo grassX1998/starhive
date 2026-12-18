@@ -15,7 +15,7 @@ function normalizeBotSummary(summary: HostAgentSummary, botId: string): HostAgen
 }
 
 function normalizeBotStreamEvent(event: HostAgentStreamEvent, botId: string): HostAgentStreamEvent {
-  if (event.type === 'summary_updated') {
+  if (event.type === 'summary_updated' || event.type === 'context_cleared') {
     return { ...event, summary: normalizeBotSummary(event.summary, botId) }
   }
   return event
@@ -86,6 +86,12 @@ export function createBotConnectionAdapter(
     abort: () => botClient.abort(botId),
     retry: () => botClient.retry(botId),
     compress: () => botClient.compress(botId),
+    clear: () =>
+      botClient.clear(botId).then(res => ({
+        ...res,
+        hostId: botId,
+        summary: normalizeBotSummary(res.summary, botId),
+      })),
     dismissConfirmation: (_deviceId, chatId, targetDeviceId) =>
       botClient.dismissConfirmation(botId, chatId, targetDeviceId),
     listCrons: (_deviceId, scope) =>

@@ -286,8 +286,9 @@ export async function executeHostTurn(
     const actor = buildMemoryActor({ ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}), listManagedProjects: deps.listManagedProjects })
     const memoryProjection = buildActorLayer0MemoryProjection(deps.memoryStore, actor)
     const digests = deps.store.readArchiveDigests(hostId)
-    const compressions = deps.store.readCompressions(hostId)
-    const skipCompressedSeq = computeContiguousCompressedEndSeq(compressions)
+    const contextStartSeq = meta.contextStartSeq ?? 0
+    const compressions = deps.store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
+    const skipCompressedSeq = computeContiguousCompressedEndSeq(compressions, contextStartSeq)
     const transcript = deps.store.readTranscriptSinceSeq(hostId, skipCompressedSeq)
     const systemPrefix = buildLayer0SystemPrefix({
       scope,

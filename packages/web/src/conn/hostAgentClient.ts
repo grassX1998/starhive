@@ -1,6 +1,7 @@
 import type {
   ChatAttachment,
   CronJobUpsertInput,
+  HostAgentClearResponse,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
   HostAgentConfirmationDismissResponse,
@@ -139,6 +140,10 @@ export class HostAgentRpcClient {
 
   compress(deviceId: string, scope: HostAgentScope): Promise<HostAgentCompressResponse> {
     return this.host.request('hostAgent.compress', { deviceId, scope })
+  }
+
+  clear(deviceId: string, scope: HostAgentScope): Promise<HostAgentClearResponse> {
+    return this.host.request('hostAgent.clear', { deviceId, scope })
   }
 
   dismissConfirmation(

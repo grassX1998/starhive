@@ -432,9 +432,9 @@ export class HostIdleCompressor {
       return false
     }
     const snapshotMaxSeq = meta.lastSeq
-
-    const entries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
-    const existingSpans = this.deps.store.readCompressions(DEVICE_HOST_ID)
+    const contextStartSeq = meta.contextStartSeq ?? 0
+    const entries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq)
+    const existingSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
     const selection = selectIdleCompressionRanges(entries, existingSpans, {
       minEntries: this.minEntries,
       minTokens: this.minTokens,
@@ -571,7 +571,8 @@ export class HostIdleCompressor {
         return false
       }
 
-      let merged = this.deps.store.readCompressions(DEVICE_HOST_ID)
+      if ((this.deps.store.readMeta(DEVICE_HOST_ID)?.contextStartSeq ?? 0) !== contextStartSeq) return false
+      let merged = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
       for (const span of mergedMicroSpans) {
         merged = replaceMergedSpanGroup(merged, span)
       }
@@ -589,8 +590,7 @@ export class HostIdleCompressor {
         : this.deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
       if (this.isInterrupted(abortCtrl.signal)) return true
 
-      const latestEntries = this.deps.store.readAllTranscript(DEVICE_HOST_ID)
-      const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID)
+      const latestEntries = this.deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, contextStartSeq); const latestSpans = this.deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
       const actor = buildMemoryActor({
         ...(this.deps.botContext !== undefined ? { botContext: this.deps.botContext } : {}),
         listManagedProjects: this.deps.listManagedProjects,

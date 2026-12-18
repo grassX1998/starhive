@@ -73,6 +73,7 @@ export interface HostAgentDispatchTarget {
   abortTurn(scope: HostAgentScope): void | Promise<void>
   retryLastFailedTurn(scope: HostAgentScope): Promise<unknown>
   compressNow(scope: HostAgentScope): Promise<unknown>
+  clearContext(scope: HostAgentScope): Promise<unknown>
   dismissConfirmation(chatId: string, targetDeviceId?: string): Promise<unknown>
   getCronBridge(): HostCronBridge | null
   listTriggers?: (input: {
@@ -177,6 +178,8 @@ export async function dispatchHostAgentRpc(
       return target.retryLastFailedTurn(body.scope as HostAgentScope)
     case 'hostAgent.compress':
       return target.compressNow(body.scope as HostAgentScope)
+    case 'hostAgent.clear':
+      return target.clearContext(body.scope as HostAgentScope)
     case 'hostAgent.confirmations.dismiss':
       return target.dismissConfirmation(
         body.chatId as string,

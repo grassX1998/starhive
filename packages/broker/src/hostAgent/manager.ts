@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import {
   STARHIVE_BOT_ID, areProjectPathsEqual, ChatSummaryChangeTracker, isHostAgentRemoteOp,
-  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
+  type BrokerEvtBody, type ChatAttachment, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentConfirmationDismissResponse, type HostAgentGetResponse, type HostAgentHistoryResponse, type HostAgentListResponse, type HostAgentModelOption, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentRetryResponse, type HostAgentScope, type HostAgentSendResponse, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSubscribeResponse, type HostAgentSummary, type HostAgentTurnState, type ScenarioFlow, type TaskRecyclePolicy, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -24,7 +24,7 @@ import { HostEventBus, buildTaskStalledControlEvent, formatEventBatchSummary, ty
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
-  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, compressDeviceHostContext, configureDeviceHost, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, recordExternalAutoArchivedTask, waitWithTimeout, type ExternalAutoArchivedTaskInput, type ManagerHelperDeps,
+  appendDeviceAssistantSegment, appendDeviceQueueUserEntry, buildDeviceHostSummary, buildDeviceToolsBackend, buildDrainedSteerResult, clearDeviceHostContext, compressDeviceHostContext, configureDeviceHost, forwardChatEventToDeviceHost, forwardRemoteStatusToDeviceHost, processDeviceEventBatch, recordExternalAutoArchivedTask, waitWithTimeout, type ExternalAutoArchivedTaskInput, type ManagerHelperDeps,
 } from './managerHelpers.js'
 import { HostPendingSeqs } from './pendingSeqs.js'
 import { HostAgentQueueOrchestrator, type HostSendQueueInput } from './queueOrchestrator.js'
@@ -272,32 +272,20 @@ export class HostAgentManager {
 
   async subscribeAgent(scopeInput: HostAgentScope, fromSeq?: number): Promise<HostAgentSubscribeResponse> {
     const filter = this.projectFilterFor(this.assertManagedScope(scopeInput))
-    const meta = this.ensureDeviceMeta()
-    const board = await this.remote.buildEnrichedBoard(DEVICE_HOST_SCOPE, filter)
+    const meta = this.ensureDeviceMeta(); const board = await this.remote.buildEnrichedBoard(DEVICE_HOST_SCOPE, filter)
+    const minAfterSeq = meta.contextStartSeq ?? 0
     const page = fromSeq !== undefined
-      ? this.store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: fromSeq, limit: 200 })
-      : this.store.readTranscriptPage(DEVICE_HOST_ID, { limit: 30 })
-    return {
-      hostId: DEVICE_HOST_ID,
-      summary: await this.buildSummary(meta, board, filter),
-      board,
-      entries: page.entries,
-      hasMore: fromSeq !== undefined ? false : page.hasMore,
-      queue: this.queues.snapshot(DEVICE_HOST_SCOPE),
-    }
+      ? this.store.readTranscriptPage(DEVICE_HOST_ID, { afterSeq: Math.max(fromSeq, minAfterSeq), minAfterSeq, limit: 200 })
+      : this.store.readTranscriptPage(DEVICE_HOST_ID, { minAfterSeq, limit: 30 })
+    return { hostId: DEVICE_HOST_ID, summary: await this.buildSummary(meta, board, filter), board, entries: page.entries, hasMore: fromSeq !== undefined ? false : page.hasMore, queue: this.queues.snapshot(DEVICE_HOST_SCOPE) }
   }
 
-  async getHistory(
-    scopeInput: HostAgentScope,
-    beforeSeqOrOptions?: number | { beforeSeq?: number; aroundSeq?: number; limit?: number },
-    limit?: number,
-  ): Promise<HostAgentHistoryResponse> {
-    this.assertManagedScope(scopeInput)
-    this.ensureDeviceMeta()
+  async getHistory(scopeInput: HostAgentScope, beforeSeqOrOptions?: number | { beforeSeq?: number; aroundSeq?: number; limit?: number }, limit?: number): Promise<HostAgentHistoryResponse> {
+    this.assertManagedScope(scopeInput); const meta = this.ensureDeviceMeta()
     const options = typeof beforeSeqOrOptions === 'object' && beforeSeqOrOptions !== null
       ? beforeSeqOrOptions
       : { ...(beforeSeqOrOptions !== undefined ? { beforeSeq: beforeSeqOrOptions } : {}), ...(limit !== undefined ? { limit } : {}) }
-    const page = this.store.readTranscriptPage(DEVICE_HOST_ID, options)
+    const page = this.store.readTranscriptPage(DEVICE_HOST_ID, { ...options, minAfterSeq: meta.contextStartSeq ?? 0 })
     return { hostId: DEVICE_HOST_ID, entries: page.entries, hasMore: page.hasMore }
   }
 
@@ -420,6 +408,17 @@ export class HostAgentManager {
     const res = await this.turnLocks.run(DEVICE_HOST_ID, () => compressDeviceHostContext(this.helperDeps()))
     this.idleCompressor.markEvaluated()
     return res
+  }
+
+  async clearContext(scopeInput: HostAgentScope): Promise<HostAgentClearResponse> {
+    if (this.stopped) throw new Error('HostAgentManager 已停止')
+    this.assertManagedScope(scopeInput); this.idleCompressor.cancel(); this.retryCancels.cancel(DEVICE_HOST_ID); this.queues.clearScope(DEVICE_HOST_SCOPE)
+    if (this.isHostBusy()) await this.abortTurnAndWait(DEVICE_HOST_SCOPE)
+    const res = await this.turnLocks.run(DEVICE_HOST_ID, async () => {
+      this.idleCompressor.cancel(); this.retryCancels.cancel(DEVICE_HOST_ID); this.queues.clearScope(DEVICE_HOST_SCOPE); this.pendingSeqs.clear(); this.failedTurns.clear(DEVICE_HOST_ID); this.turnStates.set(DEVICE_HOST_ID, 'idle'); this.checkpoints.clearConversationTurns(DEVICE_HOST_ID, this.now().toISOString())
+      return clearDeviceHostContext(this.helperDeps())
+    })
+    this.idleCompressor.markEvaluated(); return res
   }
 
   async dismissConfirmation(chatId: string, targetDeviceId?: string): Promise<HostAgentConfirmationDismissResponse> {
@@ -636,7 +635,7 @@ export class HostAgentManager {
       sendUserMessage: (s, t, a, r) => this.sendUserMessage(s, t, a, r), sendUserMessageWithDelivery: (s, i) => this.sendUserMessageWithDelivery(s, i),
       queueEdit: i => { this.assertManagedScope(i.scope); return this.queues.queueEdit(DEVICE_HOST_SCOPE, i) },
       abortTurn: s => this.abortTurnAndWait(s), retryLastFailedTurn: s => this.retryLastFailedTurn(s),
-      compressNow: s => this.compressNow(s), dismissConfirmation: (c, d) => this.dismissConfirmation(c, d),
+      compressNow: s => this.compressNow(s), clearContext: s => this.clearContext(s), dismissConfirmation: (c, d) => this.dismissConfirmation(c, d),
       getCronBridge: () => this.options.getCronBridge?.() ?? null, emitEvent: (_s, e) => this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, e),
       listTriggers: i => listScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s), resolveRemoteTaskMeta: (chatId, deviceId) => { const ref = this.remote.resolveTrackedTaskRef(chatId, deviceId); const hostname = ref?.deviceHostname ?? this.remote.cluster.resolveHostname(deviceId); const projectName = ref?.projectPath && ref.projectPath !== '/' ? ref.projectPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() : undefined; return { title: (ref?.title ?? chatId).slice(0, 200), ...(projectName ? { projectName: projectName.slice(0, 128) } : {}), deviceId, ...(hostname ? { deviceHostname: hostname.slice(0, 200) } : {}) } } }, i), cancelTriggers: i => cancelScopedTriggers({ brokerRoot: this.options.brokerRoot, selfDeviceId: this.remote.selfDeviceId, triggers: this.triggers, assertManagedScope: s => this.assertManagedScope(s) }, i),
       memoryInspect: s => inspectMemoryScopes({ store: this.memoryStore, managedProjects: this.options.listManagedProjects(), activeBotIds: this.options.listActiveScenarioBotIds ? [...this.options.listActiveScenarioBotIds()] : [], ...(s !== undefined ? { scope: s } : {}) }),

@@ -1,5 +1,6 @@
 import type {
   CronJob,
+  HostAgentClearResponse,
   HostAgentCompressResponse,
   HostAgentCompressionStats,
   HostAgentScope,
@@ -106,15 +107,17 @@ export async function finalizeTurnCompression(
   let lastCompressedAt = manualCompressed ? now().toISOString() : priorLastCompressedAt
   let didCompress = manualCompressed
 
+  const contextStartSeq = store.readMeta(hostId)?.contextStartSeq ?? 0
   if (
     !manualCompressed &&
     !aborted &&
     pruned.shouldAutoCompress &&
     pruned.suggestedCompressRange !== undefined
   ) {
-    const currentSpans = store.readCompressions(hostId)
-    const { startSeq, endSeq } = pruned.suggestedCompressRange
-    const rangeEntries = store.readTranscriptRange(hostId, startSeq, endSeq)
+    const currentSpans = store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
+    const { startSeq: rawStartSeq, endSeq } = pruned.suggestedCompressRange
+    const startSeq = Math.max(rawStartSeq, contextStartSeq + 1)
+    const rangeEntries = endSeq >= startSeq ? store.readTranscriptRange(hostId, startSeq, endSeq) : []
     const uncovered = findUncoveredSeqRanges(rangeEntries, currentSpans, endSeq, startSeq)
     if (uncovered.length > 0) {
       let merged = currentSpans
@@ -150,14 +153,14 @@ export async function finalizeTurnCompression(
     listManagedProjects,
   })
   const latestMemoryProjection = buildActorLayer0MemoryProjection(memoryStore, actor)
-  const latestCompressions = store.readCompressions(hostId)
+  const latestCompressions = store.readCompressions(hostId).filter(s => s.startSeq > contextStartSeq)
   const latestDigests = store.readArchiveDigests(hostId)
   const memoryChanged = latestMemoryProjection !== priorMemory
 
   if (didCompress || memoryChanged) {
     const latestTranscript = store.readTranscriptSinceSeq(
       hostId,
-      computeContiguousCompressedEndSeq(latestCompressions),
+      computeContiguousCompressedEndSeq(latestCompressions, contextStartSeq),
     )
     const latestSystemPrefix = buildLayer0SystemPrefix({
       scope,
@@ -228,8 +231,9 @@ export async function compressDeviceHostContextImpl(
   deps: CompressDeviceHostDeps,
 ): Promise<HostAgentCompressResponse> {
   const meta = deps.ensureMeta()
-  const existingSpans = deps.store.readCompressions(DEVICE_HOST_ID)
-  const skipCompressedSeq = computeContiguousCompressedEndSeq(existingSpans)
+  const contextStartSeq = meta.contextStartSeq ?? 0
+  const existingSpans = deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq)
+  const skipCompressedSeq = computeContiguousCompressedEndSeq(existingSpans, contextStartSeq)
   const entries = deps.store.readTranscriptSinceSeq(DEVICE_HOST_ID, skipCompressedSeq)
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
   const route = routeRes.ok ? routeRes.route : undefined
@@ -239,7 +243,7 @@ export async function compressDeviceHostContextImpl(
   if (entries.length > 4) {
     const endIdx = Math.max(0, entries.length - 5)
     const targetEndSeq = entries[endIdx]!.seq
-    const lastCompressedEndSeq = existingSpans.reduce((max, s) => Math.max(max, s.endSeq), 0)
+    const lastCompressedEndSeq = existingSpans.reduce((max, s) => Math.max(max, s.endSeq), contextStartSeq)
     const uncovered = findUncoveredSeqRanges(
       entries,
       existingSpans,
@@ -304,7 +308,7 @@ export async function compressDeviceHostContextImpl(
       ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
     }),
     transcript: entries,
-    compressions: deps.store.readCompressions(DEVICE_HOST_ID),
+    compressions: deps.store.readCompressions(DEVICE_HOST_ID).filter(s => s.startSeq > contextStartSeq),
     liveTailMessage: renderLayer2LiveStateBoard({
       board,
       crons: deps.listCrons(),
@@ -326,6 +330,71 @@ export async function compressDeviceHostContextImpl(
     summary: await deps.buildSummary(updated, board),
   })
   return { hostId: DEVICE_HOST_ID, compression: updated.compression }
+}
+
+/**
+ * 清空会话上下文（1A 软截断 Session Epoch）：
+ * - 将 `meta.contextStartSeq` 原子设为当前 `meta.lastSeq`，保留完整 `transcript.jsonl` 供 Dreaming 与 `search_history` 使用；
+ * - 清空 `compressions.json` 旧压缩段并重置 `cache-diagnostics.json` 连续 0 命中计数；
+ * - 重置 `compression` 对话统计（保留 `memoryBytes`、`archiveDigestCount` 与动态预算水位），并广播 `context_cleared` 与 `summary_updated`。
+ */
+export async function clearDeviceHostContextImpl(
+  deps: Pick<
+    CompressDeviceHostDeps,
+    | 'store'
+    | 'memoryStore'
+    | 'taskBridge'
+    | 'buildStateBoard'
+    | 'ensureMeta'
+    | 'listManagedProjects'
+    | 'resolveLlmRoute'
+    | 'botContext'
+    | 'now'
+    | 'emit'
+    | 'buildSummary'
+  >,
+): Promise<HostAgentClearResponse> {
+  const nowIso = deps.now().toISOString()
+  const current = deps.ensureMeta()
+  const contextStartSeq = current.lastSeq
+
+  deps.store.writeCompressions(DEVICE_HOST_ID, [])
+  deps.store.resetCacheDiagnosticsZeroStreak(DEVICE_HOST_ID, nowIso)
+
+  const routeRes = deps.resolveLlmRoute(current.modelSelection)
+  const budgets = computeContextBudgets(routeRes.ok ? routeRes.route.contextWindow : undefined)
+  const actor = buildMemoryActor({
+    ...(deps.botContext !== undefined ? { botContext: deps.botContext } : {}),
+    listManagedProjects: deps.listManagedProjects,
+  })
+  const memoryProjection = buildActorLayer0MemoryProjection(deps.memoryStore, actor)
+  const digests = deps.store.readArchiveDigests(DEVICE_HOST_ID)
+  const resetCompression: HostAgentCompressionStats = {
+    estimatedTokens: 0,
+    softBudgetTokens: budgets.softBudgetTokens,
+    hardBudgetTokens: budgets.hardBudgetTokens,
+    compressedSpans: 0,
+    prunedToolResults: 0,
+    archiveDigestCount: digests.length,
+    memoryBytes: Buffer.byteLength(memoryProjection, 'utf8'),
+  }
+
+  const updated = deps.store.updateMeta(DEVICE_HOST_SCOPE, nowIso, cur => ({
+    ...cur,
+    contextStartSeq,
+    compression: resetCompression,
+  }))
+  const board = await (deps.buildStateBoard
+    ? deps.buildStateBoard(DEVICE_HOST_SCOPE)
+    : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE))
+  const summary = await deps.buildSummary(updated, board)
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, {
+    type: 'context_cleared',
+    contextStartSeq,
+    summary,
+  })
+  deps.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'summary_updated', summary })
+  return { hostId: DEVICE_HOST_ID, contextStartSeq, summary }
 }
 
 /**

@@ -316,6 +316,8 @@ export const hostAgentSummarySchema = z
     compression: hostAgentCompressionStatsSchema,
     cacheDiagnostics: hostAgentCacheDiagnosticsSummarySchema.optional(),
     lastSeq: z.number().int().nonnegative(),
+    /** 会话上下文软截断起始水位（clear 后置为当时的 lastSeq，前台与 Prompt 仅加载 seq > contextStartSeq）。 */
+    contextStartSeq: z.number().int().nonnegative().optional(),
     previewText: z.string().max(240).optional(),
     updatedAt: timestampSchema,
   })
@@ -545,6 +547,14 @@ export const hostAgentStreamEventSchema = z.discriminatedUnion('type', [
       type: z.literal('ideas_changed'),
       ideas: z.array(botIdeaItemSchema).max(BOT_IDEAS_MAX_ITEMS),
       updatedAt: z.number().int().nonnegative(),
+    })
+    .strict(),
+  /** 会话上下文已清空广播（多端在线实时同步清屏并更新 contextStartSeq 水位）。 */
+  z
+    .object({
+      type: z.literal('context_cleared'),
+      contextStartSeq: z.number().int().nonnegative(),
+      summary: hostAgentSummarySchema,
     })
     .strict(),
 ])

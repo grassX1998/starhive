@@ -31,6 +31,7 @@ import { MOD, newClientMessageId } from '../chat/composerUtils'
 import { ContextRing } from '../chat/ContextRing'
 import { formatTokenCount } from '../chat/formatTokens'
 import { useAutoResizeTextarea } from '../chat/useAutoResizeTextarea'
+import { isClearCommand } from './ClearContextConfirmModal'
 import styles from './HostAgentView.module.css'
 
 export interface HostAgentComposerProps {
@@ -73,6 +74,8 @@ export interface HostAgentComposerProps {
   onAbort: () => void
   onSelectModel: (selection: HostAgentModelSelection) => void
   onCompress: () => void
+  clearing?: boolean
+  onClear?: () => void
 }
 
 function modelLabelOf(
@@ -128,7 +131,14 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
   const canSendRunning =
     !props.actionDisabled && props.isRunning && queueSupported && !props.uploadingImages && hasContent
 
+  const isSlashClear =
+    props.onClear !== undefined && props.readyImageCount === 0 && isClearCommand(props.draftText)
+
   const submitWithDelivery = async (delivery?: HostAgentDelivery): Promise<void> => {
+    if (isSlashClear && !offline && props.clearing !== true) {
+      props.onClear?.()
+      return
+    }
     if (delivery === undefined ? !canSendIdle : !canSendRunning) return
     let clientMessageId: string | undefined
     if (delivery !== undefined) {
@@ -229,6 +239,10 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
+      if (isSlashClear && !offline && props.clearing !== true) {
+        props.onClear?.()
+        return
+      }
       if (!props.isRunning) {
         if (canSendIdle) void submitWithDelivery()
         return
@@ -511,6 +525,10 @@ export function HostAgentComposer(props: HostAgentComposerProps): ReactNode {
               canCompact
               compactDisabled={props.actionDisabled || props.isRunning}
               onCompact={props.onCompress}
+              canClear={props.onClear !== undefined}
+              clearing={props.clearing === true}
+              clearDisabled={offline || props.clearing === true}
+              {...(props.onClear !== undefined ? { onClear: props.onClear } : {})}
             />
           ) : null}
 

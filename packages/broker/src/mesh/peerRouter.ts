@@ -39,6 +39,7 @@ export function defaultTimeoutForMeshOp(op: BrokerReqOp, base = DEFAULT_LOCAL_RE
     case 'task.create':
     case 'subtask.create':
     case 'hostAgent.compress':
+    case 'hostAgent.clear':
     case 'hostAgent.cron.runNow':
     case 'hostAgent.remote.taskCreate':
     case 'hostAgent.remote.deviceTaskCreate':

@@ -444,6 +444,16 @@ export class HostAgentQueueOrchestrator {
     return drained
   }
 
+  /** 清空指定作用域的排队 / 插话队列并向在线订阅端广播空快照（clearContext 用）。 */
+  clearScope(scope: HostAgentScope): void {
+    const rt = this.hosts.get(hostIdForScope(scope))
+    if (rt === undefined) return
+    rt.queue.clear()
+    rt.queue.setPaused(false)
+    rt.accepted.clear()
+    this.emitQueue(rt)
+  }
+
   /** `hostAgent.stop` 时清空全部队列。 */
   clearAll(): void {
     for (const rt of this.hosts.values()) {

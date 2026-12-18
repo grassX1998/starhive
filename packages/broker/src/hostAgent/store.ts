@@ -34,6 +34,7 @@ import {
   readTranscriptRangeFromFile,
   readTranscriptSinceSeqFromFile,
   readTranscriptTailPage,
+  resetHostCacheDiagnosticsConsecutiveZero,
   resolveAdaptiveSoftBudgetTokens,
   updateHostCacheDiagnostics,
   type ArchiveDigestRecord,
@@ -362,19 +363,20 @@ export class HostAgentStore {
 
   readTranscriptPage(
     hostId: string,
-    options: { beforeSeq?: number; afterSeq?: number; aroundSeq?: number; limit?: number } = {},
+    options: { beforeSeq?: number; afterSeq?: number; aroundSeq?: number; minAfterSeq?: number; limit?: number } = {},
   ): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
     const rawLimit = options.limit ?? 100
     const safeLimit = Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 100
     const limit = Math.max(1, Math.min(safeLimit, 500))
+    const minAfterSeq = Math.max(0, Math.floor(options.minAfterSeq ?? 0))
     const file = this.transcriptPath(hostId)
     if (options.aroundSeq !== undefined) {
-      return readTranscriptAroundSeqFromFile(file, options.aroundSeq, limit)
+      return readTranscriptAroundSeqFromFile(file, options.aroundSeq, limit, undefined, minAfterSeq)
     }
     if (options.afterSeq !== undefined) {
-      return readTranscriptSinceSeqFromFile(file, options.afterSeq, limit)
+      return readTranscriptSinceSeqFromFile(file, Math.max(options.afterSeq, minAfterSeq), limit)
     }
-    return readTranscriptTailPage(file, limit, options.beforeSeq)
+    return readTranscriptTailPage(file, limit, options.beforeSeq, undefined, minAfterSeq)
   }
 
   /** 只读扫描迁移前遗留的旧项目 Host Agent transcript，供 search_history 跨历史召回。 */
@@ -521,5 +523,13 @@ export class HostAgentStore {
     this.ensureDir(hostId)
     atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
     return next
+  }
+
+  /** 清空上下文时重置连续 0 命中计数，避免旧会话的降级水位误伤新会话。 */
+  resetCacheDiagnosticsZeroStreak(hostId: string, at: string): void {
+    const next = resetHostCacheDiagnosticsConsecutiveZero(this.readCacheDiagnostics(hostId), at)
+    if (next === null) return
+    this.ensureDir(hostId)
+    atomicWriteJsonSync(this.cacheDiagnosticsPath(hostId), next)
   }
 }
