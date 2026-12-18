@@ -1,6 +1,6 @@
 import {
   isHiddenSystemWorkspacePath,
-  isTargetInBotScope, type BotDefinition, type BotTagsRecord, type ChatEngine, type ChatSummary,
+  type BotDefinition, type ChatEngine, type ChatSummary,
   type CronJobUpsertInput, type DeviceSummary, type HostAgentAutoArchivedTask, type HostAgentReplyContext, type HostAgentScope,
   type HostAgentTaskDigest, type Project, type ScenarioFlow, type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
@@ -38,7 +38,6 @@ const BOT_DEVICE_SCOPE: HostAgentScope = { kind: 'device' }
 export interface BotWorkspaceProps {
   bot: BotDefinition
   allBots: readonly BotDefinition[]
-  tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   enabledEnginesByDevice?: Record<string, ReadonlySet<ChatEngine>>
@@ -148,19 +147,8 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
     [session.board, bot, props.allBots],
   )
 
-  const scopedProjects = useMemo(
-    () =>
-      projects.filter(p =>
-        isTargetInBotScope(bot, { deviceId: p.deviceId, projectPath: p.path }, props.tags),
-      ),
-    [bot, projects, props.tags],
-  )
-  const scopedDeviceCount = useMemo(() => {
-    if (bot.scope.mode === 'cluster') return devices.length
-    const ids = new Set<string>(bot.scope.deviceIds ?? [])
-    for (const p of scopedProjects) ids.add(p.deviceId)
-    return ids.size
-  }, [bot.scope, devices.length, scopedProjects])
+  const scopedProjects = projects
+  const scopedDeviceCount = devices.length
 
   const findProjectKey = useCallback(
     (projectPath: string, targetDeviceId?: string): string | undefined => {
@@ -527,7 +515,6 @@ export function BotWorkspace(props: BotWorkspaceProps): ReactNode {
             <BotWorkspaceRightPane
               bot={bot}
               allBots={props.allBots}
-              tags={props.tags}
               devices={devices}
               projects={projects}
               hostOffline={hostOffline}

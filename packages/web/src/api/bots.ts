@@ -1,7 +1,6 @@
 import {
   botArchiveResponseSchema,
   botListResponseSchema,
-  botTagsPutResponseSchema,
   botUpsertResponseSchema,
   discoverNodeProjectsResultSchema,
   incubateScenarioBotsResultSchema,
@@ -10,8 +9,6 @@ import {
   sshCredentialTicketResponseSchema,
   type BotArchiveResponse,
   type BotListResponse,
-  type BotTagsPutRequest,
-  type BotTagsPutResponse,
   type BotUpsertInput,
   type BotUpsertResponse,
   type DiscoverNodeProjectsRequest,
@@ -42,10 +39,6 @@ export class BotsApi {
 
   archiveBot(botId: string): Promise<BotArchiveResponse> {
     return this.request('DELETE', `/api/bots/${encodeURIComponent(botId)}`, botArchiveResponseSchema)
-  }
-
-  putBotTags(input: BotTagsPutRequest): Promise<BotTagsPutResponse> {
-    return this.request('PUT', '/api/bots/tags', botTagsPutResponseSchema, input)
   }
 
   submitSshCredential(input: SshCredentialSubmitInput): Promise<SshCredentialTicketResponse> {

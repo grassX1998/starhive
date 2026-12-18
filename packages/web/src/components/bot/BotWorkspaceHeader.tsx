@@ -80,9 +80,7 @@ export function BotWorkspaceHeader(props: BotWorkspaceHeaderProps): ReactNode {
                 宿主: {hostLabel} · {hostOffline ? '离线' : '在线'}
               </span>
               <span className="hq-pill neutral">
-                {bot.scope.mode === 'cluster'
-                  ? `全集群 · ${totalDeviceCount} 台设备`
-                  : `${scopedDeviceCount} 台设备 / ${scopedProjectCount} 项目`}
+                {`全集群 · ${totalDeviceCount} 台设备 / ${scopedProjectCount} 项目`}
               </span>
             </div>
             {bot.description ? (

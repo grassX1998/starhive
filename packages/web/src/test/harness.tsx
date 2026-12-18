@@ -319,11 +319,9 @@ export function createFakeApi(options: FakeApiOptions = {}) {
     bots: {
       listBots: vi.fn(async (): Promise<BotListResponse> => ({
         bots: [],
-        tags: { version: 1, deviceTags: {}, projectTags: {} },
       })),
       upsertBot: vi.fn(),
       archiveBot: vi.fn(),
-      putBotTags: vi.fn(),
     },
     setUnauthorizedHandler: vi.fn(),
   }

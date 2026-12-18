@@ -4,9 +4,7 @@ import {
   botDefinitionSchema,
   botIdSchema,
   botRpcActionSchema,
-  botTagsRecordSchema,
   type BotDefinition,
-  type BotTagsRecord,
 } from '../../bot.js'
 import { emptyObjectSchema, nonEmptyStringSchema } from '../../common.js'
 import {
@@ -42,7 +40,6 @@ export const uiBotEventBodySchema = z
 export const uiBotsChangedBodySchema = z
   .object({
     bots: z.array(botDefinitionSchema),
-    tags: botTagsRecordSchema,
   })
   .strict()
 
@@ -59,7 +56,6 @@ export interface UiBotEventBody {
 
 export interface UiBotsChangedBody {
   bots: BotDefinition[]
-  tags: BotTagsRecord
 }
 
 export interface UiBotReqDef<Body, Res> {

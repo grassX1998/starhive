@@ -2,7 +2,6 @@ import {
   ENGINE_NAMES,
   type AgentConfigSkillSourceSyncResponse,
   type BotKind,
-  type BotScope,
   type CronJob,
   type CronRunRecord,
   type EngineName,
@@ -93,8 +92,6 @@ export interface BotCollaborationListItem {
   hostDeviceId: string
   hostOnline: boolean
   isSelf: boolean
-  scope: BotScope
-  enforceScope: boolean
 }
 
 export interface BotDelegationInput {

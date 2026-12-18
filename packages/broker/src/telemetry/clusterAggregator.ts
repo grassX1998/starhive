@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import {
   telemetryPullClustersResponseSchema,
   type BotDefinition,
-  type BotTagsRecord,
   type SourceTrust,
   type HostAgentScope,
   type TelemetryClusterReport,
@@ -51,7 +50,6 @@ export interface TelemetryClusterAggregatorDeps {
   getPeerRole: (deviceId: string) => PeerEffectiveRole
   getPeerPool: () => HostRemotePeerPool | null
   listBots: () => BotDefinition[]
-  getTags: () => BotTagsRecord
   resolveLocalBotTarget: (botId: string) => TelemetryLocalBotTarget | null
   inboxStore: TelemetryFindingInboxStore
   dedupeStore: FindingDedupeStore
@@ -331,7 +329,6 @@ export class TelemetryClusterAggregator {
     const decision = routeTelemetryCluster(cluster, {
       selfDeviceId: this.deps.selfDeviceId,
       bots: this.deps.listBots(),
-      tags: this.deps.getTags(),
     })
 
     if (decision.disposition !== 'local_host') {

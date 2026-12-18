@@ -164,7 +164,6 @@ describe('TaskTrigger RPC routing, scope isolation, broadcasts and state board c
       name: '运维值守 Bot',
       description: '场景机器人',
       personaPrompt: '',
-      scope: { mode: 'host', hostDeviceId: 'dev-1' },
       hostDeviceId: 'dev-1',
       attentionPolicy: { ...hostBot.attentionPolicy },
       createdAt: 1_000,

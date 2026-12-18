@@ -133,7 +133,6 @@ describe('Scenario Bot task callback routing', () => {
       kind: 'scenario',
       name: 'Ops Bot',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'cluster' },
     })
 
     const chat = makeFakeChat(rootDir, projectPath)
@@ -251,7 +250,6 @@ describe('Scenario Bot task callback routing', () => {
       kind: 'scenario',
       name: 'Gone',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'cluster' },
     })
     await registry.archiveBot('bot:scn_gone')
 
@@ -320,7 +318,6 @@ describe('Scenario Bot task callback routing', () => {
       kind: 'scenario',
       name: 'Remote Ops',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'cluster' },
     })
 
     const listeners = new Set<PeerPoolEventListener>()
@@ -638,7 +635,6 @@ describe('Scenario Bot task callback routing', () => {
       kind: 'scenario',
       name: 'Release Bot',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'cluster' },
     })
 
     const chat = makeFakeChat(rootDir, projectPath)

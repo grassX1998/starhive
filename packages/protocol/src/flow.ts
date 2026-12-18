@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { botIdSchema, botTagSchema, type BotNotifySeverity } from './bot.js'
+import { botIdSchema, type BotNotifySeverity } from './bot.js'
 import {
   filePathSchema,
   nonEmptyStringSchema,
@@ -150,14 +150,16 @@ export const flowTriggerSchema = z.discriminatedUnion('kind', [
 export type FlowTrigger = z.infer<typeof flowTriggerSchema>
 
 export const flowPreflightTargetSchema = z.union([
-  z.literal('all_scoped_devices'),
-  z.literal('any_scoped_device'),
+  z.literal('all_devices'),
+  z.literal('any_device'),
+  z.literal('all_scoped_devices').transform(() => 'all_devices' as const),
+  z.literal('any_scoped_device').transform(() => 'any_device' as const),
   z.object({ deviceId: nonEmptyStringSchema.max(128) }).strict(),
 ])
 export type FlowPreflightTarget = z.infer<typeof flowPreflightTargetSchema>
 
 export const flowPreflightGateSchema = z.object({
-  target: flowPreflightTargetSchema.default('any_scoped_device'),
+  target: flowPreflightTargetSchema.default('any_device'),
   requireGitChangesSinceLastRun: z.boolean().optional(),
   requireDirChangesSinceLastRun: z.boolean().optional(),
   command: nonEmptyStringSchema.max(1024).optional(),
@@ -240,7 +242,11 @@ export const flowApprovalPolicySchema = z
   .strict()
 export type FlowApprovalPolicy = z.infer<typeof flowApprovalPolicySchema>
 
-export const flowTargetDeviceOrTagSchema = z.union([
+export const flowTargetSelectorSchema = z.union([
+  z.literal('all_devices'),
+  z.literal('any_device'),
+  z.literal('all_scoped_devices').transform(() => 'all_devices' as const),
+  z.literal('any_scoped_device').transform(() => 'any_device' as const),
   z
     .object({
       deviceId: nonEmptyStringSchema.max(128),
@@ -248,18 +254,17 @@ export const flowTargetDeviceOrTagSchema = z.union([
     })
     .strict(),
   z
-    .object({
-      tag: botTagSchema,
-    })
-    .strict(),
+    .object({ tag: nonEmptyStringSchema.max(64) })
+    .strict()
+    .transform(() => 'all_devices' as const),
 ])
-export type FlowTargetSelector = z.infer<typeof flowTargetDeviceOrTagSchema>
+export type FlowTargetSelector = z.infer<typeof flowTargetSelectorSchema>
 
 export const flowStepDispatchTaskSchema = z
   .object({
     id: nonEmptyStringSchema.max(64),
     kind: z.literal('dispatch_task'),
-    target: flowTargetDeviceOrTagSchema,
+    target: flowTargetSelectorSchema,
     mode: z.enum(['readonly_scout', 'worktree_task']).default('readonly_scout'),
     taskIntent: taskIntentSchema.optional(),
     engine: engineNameSchema,
@@ -276,8 +281,11 @@ export const flowStepRemoteCheckSchema = z
     id: nonEmptyStringSchema.max(64),
     kind: z.literal('remote_check'),
     target: z.union([
-      z.object({ deviceId: nonEmptyStringSchema.max(128) }).strict(),
-      z.object({ tag: botTagSchema }).strict(),
+      flowPreflightTargetSchema,
+      z
+        .object({ tag: nonEmptyStringSchema.max(64) })
+        .strict()
+        .transform(() => 'all_devices' as const),
     ]),
     command: nonEmptyStringSchema.max(1024),
     timeoutMs: z.number().int().min(1_000).max(300_000).optional(),

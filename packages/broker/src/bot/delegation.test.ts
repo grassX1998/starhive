@@ -67,7 +67,7 @@ function makeFakeChat(rootDir: string): ChatManager {
 }
 
 describe('Scenario Bot full permissions & cross-bot delegation', () => {
-  it('grants full control-plane tools by default and enforces scope only when enforceScope=true', async () => {
+  it('grants full control-plane tools to all Scenario Bots without scope restrictions', async () => {
     const rootDir = makeTempDir('sh-bot-perm-')
     const ws = WorkspaceRuntime.initRoot({
       root: rootDir,
@@ -91,62 +91,38 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       kind: 'scenario',
       name: 'Open Ops Bot',
       hostDeviceId: 'dev-root',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'dev-root', projectPath: '/srv/a' }],
-      },
-    })
-    const strictBot = await registry.upsertBot({
-      id: 'bot:scn_strict',
-      kind: 'scenario',
-      name: 'Strict Ops Bot',
-      hostDeviceId: 'dev-root',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'dev-root', projectPath: '/srv/a' }],
-        enforceScope: true,
-      },
     })
 
     const fakeWsConfig = { canWrite: () => true } as never
-    const makeMgr = (bot: typeof openBot) =>
-      new HostAgentManager({
-        brokerRoot: rootDir,
-        stateDir: join(rootDir, 'state', 'bots', bot.id.replace(/[^a-z0-9]/gi, '_')),
-        hostname: 'Root-Mac',
-        botContext: {
-          id: bot.id,
-          kind: bot.kind,
-          name: bot.name,
-          description: bot.description,
-          personaPrompt: bot.personaPrompt,
-          hostDeviceId: bot.hostDeviceId,
-          scope: bot.scope,
-          getBotTags: () => registry.readTagsRecord(),
-        },
-        getChat: () => chat,
-        listManagedProjects: () => ['/srv/a', '/srv/b'],
-        getWorkspaceAgentConfig: () => fakeWsConfig,
-        listLlmModels: () => [],
-        resolveLlmRoute: () => ({ ok: false, reason: 'test' }),
-        publishEvent: () => false,
-        remote: { selfDeviceId: 'dev-root' },
-      })
-
-    const openMgr = makeMgr(openBot)
-    const strictMgr = makeMgr(strictBot)
+    const openMgr = new HostAgentManager({
+      brokerRoot: rootDir,
+      stateDir: join(rootDir, 'state', 'bots', openBot.id.replace(/[^a-z0-9]/gi, '_')),
+      hostname: 'Root-Mac',
+      botContext: {
+        id: openBot.id,
+        kind: openBot.kind,
+        name: openBot.name,
+        description: openBot.description,
+        personaPrompt: openBot.personaPrompt,
+        hostDeviceId: openBot.hostDeviceId,
+      },
+      getChat: () => chat,
+      listManagedProjects: () => ['/srv/a', '/srv/b'],
+      getWorkspaceAgentConfig: () => fakeWsConfig,
+      listLlmModels: () => [],
+      resolveLlmRoute: () => ({ ok: false, reason: 'test' }),
+      publishEvent: () => false,
+      remote: { selfDeviceId: 'dev-root' },
+    })
     try {
       const openBackend = (openMgr as unknown as { buildToolsBackend: () => ReturnType<HostAgentManager['buildToolsBackend']> }).buildToolsBackend()
-      const strictBackend = (strictMgr as unknown as { buildToolsBackend: () => ReturnType<HostAgentManager['buildToolsBackend']> }).buildToolsBackend()
 
-      // 1. 默认放开 skill_sources 与全部控制面工具；enforceScope=true 时才收紧
+      // 1. 全量放开 skill_sources 与全部控制面工具
       const openToolNames = buildHostControlTools(DEVICE_HOST_SCOPE, openMgr.store, openBackend).map(t => t.name)
-      const strictToolNames = buildHostControlTools(DEVICE_HOST_SCOPE, strictMgr.store, strictBackend).map(t => t.name)
       expect(openToolNames).toContain('list_skill_sources')
       expect(openToolNames).toContain('create_device_task')
-      expect(strictToolNames).not.toContain('list_skill_sources')
 
-      // 2. 默认 Scenario Bot 可操作非绑定项目 /srv/b 及 create_device_task
+      // 2. Scenario Bot 可自由操作集群项目 /srv/b 及 create_device_task
       const createdUnbound = await openBackend.createTask({
         projectPath: '/srv/b',
         title: 'Cross project task',
@@ -159,22 +135,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       })
       expect(createdDev.chatId).toMatch(/^chat-/)
 
-      // 3. enforceScope=true 的 Scenario Bot 拒绝操作领地外项目 /srv/b，允许领地内 /srv/a
-      await expect(
-        strictBackend.createTask({
-          projectPath: '/srv/b',
-          title: 'Out of scope',
-          prompt: 'should fail',
-        }),
-      ).rejects.toThrow(/受限领地/)
-      const createdInScope = await strictBackend.createTask({
-        projectPath: '/srv/a',
-        title: 'In scope',
-        prompt: 'should pass',
-      })
-      expect(createdInScope.chatId).toMatch(/^chat-/)
-
-      // 4. 系统提示词正确区分默认全权聚焦模式与显式受限模式
+      // 3. Layer 0 系统提示词不含领地/权限边界段，保留身份、职责与跨 Bot 协作准则
       const openPrompt = buildLayer0SystemPrefix({
         scope: DEVICE_HOST_SCOPE,
         memory: '',
@@ -184,29 +145,14 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
           name: openBot.name,
           description: '负责 A 领域',
           personaPrompt: '',
-          scope: openBot.scope,
         },
       })
-      expect(openPrompt).toContain('默认拥有完整的控制面操作权限')
+      expect(openPrompt).not.toContain('## 权限边界')
+      expect(openPrompt).toContain('负责 A 领域')
       expect(openPrompt).toContain('list_bots + delegate_to_bot')
       expect(openPrompt).toContain('携带上下文转发协同')
-
-      const strictPrompt = buildLayer0SystemPrefix({
-        scope: DEVICE_HOST_SCOPE,
-        memory: '',
-        botContext: {
-          id: strictBot.id,
-          kind: strictBot.kind,
-          name: strictBot.name,
-          description: '受限 Bot',
-          personaPrompt: '',
-          scope: strictBot.scope,
-        },
-      })
-      expect(strictPrompt).toContain('enforceScope=true')
     } finally {
       openMgr.stop()
-      strictMgr.stop()
     }
   })
 
@@ -235,7 +181,6 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       name: '前端管家',
       description: '负责 Web UI 与交互研发',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'dev-root', projectPath: '/srv/web' }] },
     })
     await registry.upsertBot({
       id: 'bot:scn_ops',
@@ -243,7 +188,6 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       name: '运维管家',
       description: '负责服务器与网络排障',
       hostDeviceId: 'dev-root',
-      scope: { mode: 'scoped', deviceIds: ['dev-root'] },
     })
     await registry.upsertBot({
       id: 'bot:scn_remote',
@@ -251,7 +195,6 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       name: '远端 NAS 管家',
       description: '宿主在远端 NAS',
       hostDeviceId: 'nas-box',
-      scope: { mode: 'scoped', deviceIds: ['nas-box'] },
     })
 
     const receivedPrompts = new Map<string, string[]>()
@@ -297,8 +240,6 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
             description: bot.description,
             personaPrompt: bot.personaPrompt,
             hostDeviceId: bot.hostDeviceId,
-            scope: bot.scope,
-            getBotTags: () => registry.readTagsRecord(),
           },
           getBotCollaboration: () => botManagerRef?.getCollaborationBridge() ?? null,
           getChat: () => chat,
@@ -376,7 +317,7 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       )
       expect(listed.bots.find(b => b.id === 'bot:scn_frontend')?.isSelf).toBe(true)
       expect(listed.bots.find(b => b.id === 'bot:scn_remote')?.hostOnline).toBe(true)
-      expect(listed.bots.find(b => b.id === 'bot:scn_ops')?.enforceScope).toBe(false)
+      expect('enforceScope' in (listed.bots.find(b => b.id === 'bot:scn_ops') ?? {})).toBe(false)
 
       // 2. 禁止自委托
       const selfRes = await delegateTool.execute(
@@ -479,14 +420,12 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
       kind: 'scenario',
       name: 'Edge Bot',
       hostDeviceId: 'edge-untrusted',
-      scope: { mode: 'cluster' },
     })
     await registry.upsertBot({
       id: 'bot:scn_peer_trusted',
       kind: 'scenario',
       name: 'Trusted Peer Bot',
       hostDeviceId: 'peer-trusted',
-      scope: { mode: 'cluster' },
     })
 
     const receivedPrompts: string[] = []
@@ -523,8 +462,6 @@ describe('Scenario Bot full permissions & cross-bot delegation', () => {
             description: bot.description,
             personaPrompt: bot.personaPrompt,
             hostDeviceId: bot.hostDeviceId,
-            scope: bot.scope,
-            getBotTags: () => registry.readTagsRecord(),
           },
           getChat: () => chat,
           listManagedProjects: () => ['/srv/web'],

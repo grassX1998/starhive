@@ -4,20 +4,16 @@ import {
   SCENARIO_BOT_ID_PREFIX,
   STARHIVE_BOT_ID,
   WORKSPACE_BOTS_REGISTRY_KEY,
-  WORKSPACE_BOTS_TAGS_KEY,
   botMemoryBundleV2Schema,
   botMemoryNs2Key,
   botMemorySnapshotSchema,
-  botProjectTagKey,
   botRegistryRecordSchema,
-  botTagsRecordSchema,
   botUpsertInputSchema,
   createGenesisStarhiveBot,
   type BotDefinition,
   type BotMemoryBundleV2,
   type BotMemorySnapshot,
   type BotRegistryRecord,
-  type BotTagsRecord,
   type BotUpsertInput,
 } from '@starhive/protocol'
 
@@ -34,9 +30,9 @@ function generateScenarioBotId(): string {
 }
 
 /**
- * Workspace NS2 Bot 注册表与标签同步服务：
- * - 权威存储：`bots.registry`、`bots.tags`、`bots.memory.<botId>`；
- * - 写入门禁：仅 `root` / `trusted` 管理节点可写并自动 Eager Push 至全网；`untrusted` 节点只读；
+ * Workspace NS2 Bot 注册表同步服务：
+ * - 权威存储：`bots.registry`、`bots.memory.<botId>`；
+ * - 写入门禁：活跃入域成员可写并自动 Eager Push 至全网；
  * - 自动创世：Root 节点上按需幂等补齐 `bot:starhive`（全局唯一，不可删除或迁出 Root）。
  */
 export class WorkspaceBotRegistryService {
@@ -61,7 +57,7 @@ export class WorkspaceBotRegistryService {
     if (!this.workspace.canWrite) {
       throw new BrokerRequestError(
         'UNAUTHORIZED',
-        '当前节点不是活跃入域成员，无权修改 Bot 注册表与标签',
+        '当前节点不是活跃入域成员，无权修改 Bot 注册表',
       )
     }
   }
@@ -71,13 +67,6 @@ export class WorkspaceBotRegistryService {
     if (raw === undefined) return { version: 1, bots: {} }
     const parsed = botRegistryRecordSchema.safeParse(raw)
     return parsed.success ? parsed.data : { version: 1, bots: {} }
-  }
-
-  readTagsRecord(): BotTagsRecord {
-    const raw = this.workspace.getConfig<unknown>(WORKSPACE_BOTS_TAGS_KEY)
-    if (raw === undefined) return { version: 1, deviceTags: {}, projectTags: {} }
-    const parsed = botTagsRecordSchema.safeParse(raw)
-    return parsed.success ? parsed.data : { version: 1, deviceTags: {}, projectTags: {} }
   }
 
   /** 若当前节点为 Root 且 NS2 尚未写入 `bot:starhive`，自动幂等初始化创世 Meta-Bot。 */
@@ -163,7 +152,6 @@ export class WorkspaceBotRegistryService {
           : {}),
       description: input.description ?? prev?.description ?? '',
       personaPrompt: input.personaPrompt ?? prev?.personaPrompt ?? '',
-      scope: input.scope,
       hostDeviceId: input.hostDeviceId,
       ...(nextModel !== undefined ? { modelSelection: nextModel } : {}),
       attentionPolicy: input.attentionPolicy ?? prev?.attentionPolicy ?? {
@@ -222,45 +210,6 @@ export class WorkspaceBotRegistryService {
       },
     } satisfies BotRegistryRecord)
     return archived
-  }
-
-  async setDeviceTags(deviceId: string, tags: string[]): Promise<BotTagsRecord> {
-    this.assertCanWrite()
-    const record = this.readTagsRecord()
-    const cleaned = [...new Set(tags.map(t => t.trim()).filter(Boolean))]
-    const nextDeviceTags = { ...record.deviceTags }
-    if (cleaned.length === 0) {
-      delete nextDeviceTags[deviceId]
-    } else {
-      nextDeviceTags[deviceId] = cleaned
-    }
-    const next: BotTagsRecord = {
-      version: 1,
-      deviceTags: nextDeviceTags,
-      projectTags: record.projectTags,
-    }
-    await this.workspace.putConfig(WORKSPACE_BOTS_TAGS_KEY, next)
-    return next
-  }
-
-  async setProjectTags(deviceId: string, projectPath: string, tags: string[]): Promise<BotTagsRecord> {
-    this.assertCanWrite()
-    const record = this.readTagsRecord()
-    const key = botProjectTagKey(deviceId, projectPath)
-    const cleaned = [...new Set(tags.map(t => t.trim()).filter(Boolean))]
-    const nextProjectTags = { ...record.projectTags }
-    if (cleaned.length === 0) {
-      delete nextProjectTags[key]
-    } else {
-      nextProjectTags[key] = cleaned
-    }
-    const next: BotTagsRecord = {
-      version: 1,
-      deviceTags: record.deviceTags,
-      projectTags: nextProjectTags,
-    }
-    await this.workspace.putConfig(WORKSPACE_BOTS_TAGS_KEY, next)
-    return next
   }
 
   readMemorySnapshot(botId: string): BotMemorySnapshot | undefined {

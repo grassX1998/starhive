@@ -5,7 +5,6 @@ import {
   STARHIVE_BOT_ID,
   summarizeBotBoardCounts,
   type BotDefinition,
-  type BotTagsRecord,
   type HostAgentStateBoard,
   type HostAgentSummary,
   type HostAgentTranscriptEntry,
@@ -31,7 +30,6 @@ function makeScenarioBot(overrides: Partial<BotDefinition> = {}): BotDefinition 
     avatar: '🧭',
     description: '跨境代理与证书巡检',
     personaPrompt: '',
-    scope: { mode: 'scoped', deviceIds: ['hk-gw'], tags: ['domain:proxy'] },
     hostDeviceId: 'hk-gw',
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1000,
@@ -41,9 +39,7 @@ function makeScenarioBot(overrides: Partial<BotDefinition> = {}): BotDefinition 
 }
 
 describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', () => {
-  const emptyTags: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
-
-  it('BotEditorModal 支持选择宿主、检测领地重叠并展示宿主迁移提示', async () => {
+  it('BotEditorModal 支持选择宿主并展示宿主迁移提示', async () => {
     const dRoot = makeDevice({ deviceId: 'root-node', hostname: 'root-box', status: 'online' })
     const dWsl = makeDevice({ deviceId: 'ivo-wsl', hostname: 'ivo-wsl', status: 'online' })
     const dNas = makeDevice({ deviceId: 'nas', hostname: 'nas-box', status: 'online' })
@@ -51,13 +47,11 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       id: 'bot:scn_nas',
       name: 'NAS 管家',
       hostDeviceId: 'nas',
-      scope: { mode: 'scoped', deviceIds: ['nas'] },
     })
     const editingProxy = makeScenarioBot({
       id: 'bot:scn_proxy',
       name: 'Proxy Ops',
       hostDeviceId: 'ivo-wsl',
-      scope: { mode: 'scoped', deviceIds: ['ivo-wsl'] },
     })
     const onSubmit = vi.fn(async () => undefined)
     const onClose = vi.fn()
@@ -66,17 +60,12 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       <BotEditorModal
         editing={editingProxy}
         allBots={[existingNas, editingProxy]}
-        tags={emptyTags}
         devices={[dRoot, dWsl, dNas]}
         projects={[]}
         onSubmit={onSubmit}
         onClose={onClose}
       />,
     )
-
-    expect(screen.queryByTestId('bot-editor-overlap-warning')).toBeNull()
-    fireEvent.click(screen.getByTestId('bot-editor-device-nas'))
-    expect(screen.getByTestId('bot-editor-overlap-warning')).toHaveTextContent('NAS 管家')
 
     expect(screen.queryByTestId('bot-editor-migration-hint')).toBeNull()
     fireEvent.change(screen.getByTestId('bot-editor-host-select'), {
@@ -90,7 +79,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       expect.objectContaining({
         id: 'bot:scn_proxy',
         hostDeviceId: 'root-node',
-        scope: expect.objectContaining({ deviceIds: ['ivo-wsl', 'nas'] }),
       }),
     )
   })
@@ -200,7 +188,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       id: STARHIVE_BOT_ID,
       kind: 'starhive',
       name: 'Starhive',
-      scope: { mode: 'cluster' },
       hostDeviceId: 'hk-gw',
     })
     const proxyBot = makeScenarioBot({ id: 'bot:scn_proxy', name: 'Proxy Ops', hostDeviceId: 'hk-gw' })
@@ -250,7 +237,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       id: 'bot:scn_nas',
       name: 'NAS 管家',
       hostDeviceId: 'hk-gw',
-      scope: { mode: 'scoped', deviceIds: ['hk-gw'] },
     })
     const proj: Project = {
       deviceId: 'hk-gw',
@@ -267,7 +253,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       <BotWorkspaceRightPane
         bot={proxyBot}
         allBots={[proxyBot, nasBot]}
-        tags={emptyTags}
         devices={[dGw]}
         projects={[proj]}
         hostOffline={false}
@@ -353,7 +338,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
     fireEvent.click(screen.getByTestId('bot-governance-toggle'))
     expect(screen.getByTestId('bot-governance-toggle')).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('bot-governance-drawer')).toBeInTheDocument()
-    expect(screen.getByTestId('bot-overlap-hint')).toHaveTextContent('NAS 管家')
+    expect(screen.queryByTestId('bot-overlap-hint')).toBeNull()
     expect(screen.getByTestId('bot-compress-context-btn')).toBeInTheDocument()
 
     // 点击任务行跳转进入项目工作区
@@ -381,7 +366,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       <BotWorkspaceRightPane
         bot={proxyBot}
         allBots={[proxyBot, nasBot]}
-        tags={emptyTags}
         devices={[dGw]}
         projects={[proj]}
         hostOffline={false}
@@ -413,7 +397,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       id: 'bot:scn_ops',
       name: '运维值守',
       hostDeviceId: 'hk-gw',
-      scope: { mode: 'scoped', projects: [{ deviceId: 'hk-gw', projectPath: '/srv/caddy' }] },
     })
     const onToggleCron = vi.fn(async () => true)
     const onRunCronNow = vi.fn(async () => true)
@@ -435,7 +418,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       <BotWorkspaceRightPane
         bot={scenarioBot}
         allBots={[scenarioBot]}
-        tags={emptyTags}
         devices={[dev]}
         projects={[proj]}
         hostOffline={false}
@@ -479,7 +461,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       name: 'Starhive',
       avatar: '✦',
       hostDeviceId: 'root-node',
-      scope: { mode: 'cluster' },
     })
 
     const listeners = new Set<(ev: ConnectionEvent) => void>()
@@ -579,7 +560,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       <BotWorkspace
         bot={starhiveBot}
         allBots={[starhiveBot]}
-        tags={emptyTags}
         devices={[rootDevice]}
         projects={[]}
         connection={connection}
@@ -652,7 +632,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       id: 'bot:scn_proxy',
       name: 'Proxy Ops',
       hostDeviceId: 'root-node',
-      scope: { mode: 'scoped', deviceIds: ['root-node'] },
     })
     const proj: Project = { deviceId: 'root-node', path: '/srv/caddy', addedAt: '2026-12-09T00:00:00Z' }
 
@@ -825,8 +804,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         <BotWorkspace
           bot={proxyBot}
           allBots={[proxyBot]}
-          tags={emptyTags}
-          devices={[rootDevice]}
+            devices={[rootDevice]}
           projects={[proj]}
           connection={connection}
           connectionOpen
@@ -908,7 +886,6 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
       id: 'bot:scn_proxy',
       name: 'Proxy Ops',
       hostDeviceId: 'root-node',
-      scope: { mode: 'scoped', deviceIds: ['root-node'] },
     })
     const origWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
@@ -917,8 +894,7 @@ describe('Scenario Bot UI 组件（BotEditorModal & BotWorkspaceRightPane）', (
         <BotWorkspace
           bot={proxyBot}
           allBots={[proxyBot]}
-          tags={emptyTags}
-          devices={[rootDevice]}
+            devices={[rootDevice]}
           projects={[]}
           connection={null}
           connectionOpen={false}

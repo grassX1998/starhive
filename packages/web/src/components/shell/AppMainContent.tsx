@@ -1,7 +1,6 @@
 import {
   isHiddenSystemWorkspacePath,
   type BotDefinition,
-  type BotTagsRecord,
   type ChatEngine,
   type ChatSummary,
   type DeviceSummary,
@@ -132,7 +131,6 @@ export interface AppMainContentProps {
   onRunExec: (cmd: string) => void
   onKillExec: (run: ExecRun) => void
   bots?: readonly BotDefinition[]
-  botTags?: BotTagsRecord
   returnToBot?: BotReturnTarget | null
   onActivateBot?: (botId: string) => void
   onCreateBot?: () => void
@@ -330,7 +328,6 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
               key={activeBotTarget.id}
               bot={activeBotTarget}
               allBots={props.bots ?? []}
-              tags={props.botTags ?? { version: 1, deviceTags: {}, projectTags: {} }}
               devices={ws.devices}
               projects={ws.projects}
               {...(props.enabledEnginesByDevice !== undefined

@@ -1,4 +1,4 @@
-import type { BotDefinition, BotTagsRecord } from '@starhive/protocol'
+import type { BotDefinition } from '@starhive/protocol'
 
 import { listChatMetas } from '../chat/log.js'
 import { materializeFindingToPlanTask } from '../flow/findingDispatch.js'
@@ -38,7 +38,6 @@ export interface TelemetryLocalBotTarget {
 export interface TelemetryPhase2RoutingContext {
   selfDeviceId: string
   listBots: () => BotDefinition[]
-  getTags: () => BotTagsRecord
   resolveLocalBotTarget: (botId: string) => TelemetryLocalBotTarget | null
   inboxStore?: TelemetryFindingInboxStore
 }
@@ -137,7 +136,6 @@ export async function runTelemetryPhase2Cycle(
     const decision = routeTelemetryCluster(cluster, {
       selfDeviceId: routing.selfDeviceId,
       bots: routing.listBots(),
-      tags: routing.getTags(),
     })
     routeCache.set(cluster.fingerprint, decision)
     return decision

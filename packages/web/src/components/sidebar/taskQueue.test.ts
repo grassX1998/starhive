@@ -731,7 +731,6 @@ describe('selectSidebarTaskQueue', () => {
           description: '发布流程管家',
           personaPrompt: '',
           hostDeviceId: 'dev-1',
-          scope: { mode: 'cluster' },
           attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
           createdAt: 1000,
           updatedAt: 2000,

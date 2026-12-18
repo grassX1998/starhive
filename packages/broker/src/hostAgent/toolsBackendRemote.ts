@@ -22,35 +22,21 @@ export interface RemoteBackendHelperDeps {
   store: HostAgentStore
   confirmations: TaskConfirmationStore
   now: () => Date
-  botContext?: { id: string; name: string; enforceScope?: boolean }
-  assertBotTargetAllowed: (targetDeviceId: string, projectPath?: string) => void
+  botContext?: { id: string; name: string }
   onTaskArchived?: (chatId: string) => void
   onTaskCreated?: (task: DelegatedCreatedTask) => void
   onRemoteTracked?: () => void
 }
 
-async function resolveAndAssertRemoteTaskScope(
+function resolveTrackedRemoteTask(
   deps: RemoteBackendHelperDeps,
   deviceId: string,
   chatId: string,
-): Promise<{ projectPath?: string; title?: string }> {
+): { projectPath?: string; title?: string } {
   const tracked = deps.remote.resolveTrackedTaskRef(chatId, deviceId)
-  let projectPath = tracked?.projectPath
-  let title = tracked?.title
-  if (deps.botContext?.enforceScope === true && projectPath === undefined) {
-    deps.assertBotTargetAllowed(deviceId)
-    const detail = await deps.remote.cluster.getRemoteTaskDetail(deviceId, chatId)
-    if (typeof detail.projectPath === 'string' && detail.projectPath.length > 0) {
-      projectPath = detail.projectPath
-    }
-    if (typeof detail.title === 'string' && detail.title.length > 0) {
-      title = detail.title
-    }
-  }
-  deps.assertBotTargetAllowed(deviceId, projectPath)
   return {
-    ...(projectPath !== undefined ? { projectPath } : {}),
-    ...(title !== undefined ? { title } : {}),
+    ...(tracked?.projectPath !== undefined ? { projectPath: tracked.projectPath } : {}),
+    ...(tracked?.title !== undefined ? { title: tracked.title } : {}),
   }
 }
 
@@ -64,7 +50,7 @@ export async function mergeRemoteTaskLocalBackend(
     origin?: 'user' | 'event'
   },
 ): Promise<Record<string, unknown>> {
-  const { projectPath } = await resolveAndAssertRemoteTaskScope(deps, deviceId, input.chatId)
+  const { projectPath } = resolveTrackedRemoteTask(deps, deviceId, input.chatId)
   const res = await deps.remote.cluster.mergeRemoteTaskLocal(deviceId, {
     chatId: input.chatId,
     ...(input.strategy !== undefined ? { strategy: input.strategy } : {}),
@@ -100,7 +86,7 @@ export async function applyRemoteTaskCopyBackend(
     origin?: 'user' | 'event'
   },
 ): Promise<TaskApplyCopyResponse> {
-  const { projectPath } = await resolveAndAssertRemoteTaskScope(deps, deviceId, input.chatId)
+  const { projectPath } = resolveTrackedRemoteTask(deps, deviceId, input.chatId)
   const res = await deps.remote.cluster.applyRemoteTaskCopy(deviceId, {
     chatId: input.chatId,
     ...(input.overwriteConflicts !== undefined ? { overwriteConflicts: input.overwriteConflicts } : {}),
@@ -131,7 +117,6 @@ export async function getRemoteTaskDiffBackend(
   deviceId: string,
   input: { chatId: string; baseRef?: string; maxChars?: number },
 ): Promise<TaskDiffResponse> {
-  await resolveAndAssertRemoteTaskScope(deps, deviceId, input.chatId)
   return deps.remote.cluster.getRemoteTaskDiff(deviceId, {
     chatId: input.chatId,
     ...(input.baseRef !== undefined ? { baseRef: input.baseRef } : {}),
@@ -145,7 +130,6 @@ export async function rollbackRemoteTaskChangesBackend(
   deviceId: string,
   input: { chatId: string; paths?: string[]; origin?: 'user' | 'event' },
 ): Promise<TaskRollbackResponse | { ok: false; reason: 'policy_denied'; message: string }> {
-  await resolveAndAssertRemoteTaskScope(deps, deviceId, input.chatId)
   return deps.remote.cluster.rollbackRemoteTaskChanges(deviceId, {
     chatId: input.chatId,
     ...(input.paths !== undefined ? { paths: input.paths } : {}),
@@ -165,7 +149,7 @@ export async function reopenRemoteTaskBackend(
   alreadyActive?: boolean
   reason?: string
 }> {
-  const scopeInfo = await resolveAndAssertRemoteTaskScope(deps, deviceId, input.chatId)
+  const scopeInfo = resolveTrackedRemoteTask(deps, deviceId, input.chatId)
   const res = await deps.remote.cluster.reopenRemoteTask(deviceId, {
     chatId: input.chatId,
     ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
@@ -220,7 +204,6 @@ export async function createRemoteDeviceTaskBackend(
   projectPath: string
   workspaceMode?: string
 }> {
-  deps.assertBotTargetAllowed(deviceId)
   const res = await deps.remote.cluster.createRemoteDeviceTask(deviceId, {
     title: input.title,
     prompt: input.prompt,
@@ -263,7 +246,6 @@ export async function registerRemoteProjectBackend(
   deviceId: string,
   input: RegisterProjectInput,
 ): Promise<RegisterProjectResult & { deviceId: string; deviceHostname: string }> {
-  deps.assertBotTargetAllowed(deviceId, input.projectPath)
   const res = await deps.remote.cluster.registerRemoteProject(deviceId, {
     projectPath: input.projectPath,
     ...(input.name !== undefined ? { name: input.name } : {}),

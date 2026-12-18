@@ -1,7 +1,5 @@
 import type {
   BotKind,
-  BotScope,
-  BotTagsRecord,
   CronJob,
   HostAgentScope,
   HostAgentStreamEvent,
@@ -80,8 +78,6 @@ export function buildDeviceToolsBackend(
       kind?: BotKind
       name: string
       hostDeviceId?: string
-      scope?: BotScope
-      getBotTags?: () => BotTagsRecord
     }
     getBotCollaboration?: () => HostBotCollaborationBridge | null
     getMissionService?: () => MissionService | null

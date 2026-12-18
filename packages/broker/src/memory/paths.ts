@@ -3,10 +3,7 @@ import { join, resolve } from 'node:path'
 
 import {
   MEMORY_SLUG_PATTERN,
-  isTargetAllowedForBot,
   type BotKind,
-  type BotScope,
-  type BotTagsRecord,
   type MemoryScopeKind,
 } from '@starhive/protocol'
 
@@ -19,8 +16,6 @@ export interface MemoryActor {
   kind: 'device_host' | BotKind
   botId?: string
   hostDeviceId?: string
-  botScope?: BotScope
-  getBotTags?: () => BotTagsRecord
   listManagedProjects: () => readonly string[]
 }
 
@@ -163,8 +158,8 @@ function isManagedProjectForActor(actor: MemoryActor, projectPath: string): bool
 /**
  * 跨作用域读写权限矩阵校验：
  * - Device HostAgent：global 读写、本机托管 project 读写、禁止 bot；
- * - Meta-Bot (`starhive`) / Host-Bot (`host`)：global 读写、本机托管 project 读写、自身 bot 读写；
- * - Scenario-Bot (`scenario`)：global **仅只读**、project 依 `enforceScope` 校验（且须为本机托管）、自身 bot 读写。
+ * - Meta-Bot (`starhive`)：global 读写、本机托管 project 读写、自身 bot 读写；
+ * - Scenario-Bot (`scenario`)：global **仅只读**、本机托管 project 自由读写、自身 bot 读写。
  */
 export function assertMemoryAccess(
   actor: MemoryActor,
@@ -193,16 +188,6 @@ export function assertMemoryAccess(
   if (!isManagedProjectForActor(actor, norm)) {
     throw new Error(`项目路径 "${scope.projectPath}" 不在当前设备已托管项目白名单中`)
   }
-  if (actor.kind === 'scenario' && actor.botScope !== undefined) {
-    const allowed = isTargetAllowedForBot(
-      { hostDeviceId: actor.hostDeviceId ?? 'local', scope: actor.botScope },
-      { deviceId: actor.hostDeviceId ?? 'local', projectPath: norm },
-      actor.getBotTags?.(),
-    )
-    if (!allowed) {
-      throw new Error(`项目 "${norm}" 超出当前 Scenario Bot 的领地范围（enforceScope=true）`)
-    }
-  }
 }
 
 export function listAccessibleManagedProjects(actor: MemoryActor): string[] {
@@ -212,14 +197,6 @@ export function listAccessibleManagedProjects(actor: MemoryActor): string[] {
     const norm = normalizeMemoryProjectPath(raw)
     if (seen.has(norm)) continue
     seen.add(norm)
-    if (actor.kind === 'scenario' && actor.botScope !== undefined) {
-      const allowed = isTargetAllowedForBot(
-        { hostDeviceId: actor.hostDeviceId ?? 'local', scope: actor.botScope },
-        { deviceId: actor.hostDeviceId ?? 'local', projectPath: norm },
-        actor.getBotTags?.(),
-      )
-      if (!allowed) continue
-    }
     out.push(norm)
   }
   return out.sort((a, b) => a.localeCompare(b))

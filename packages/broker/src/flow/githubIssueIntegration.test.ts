@@ -162,7 +162,6 @@ function makeBot(id = 'bot:scenario:triage'): BotDefinition {
     name: 'Issue Triage Bot',
     description: 'GitHub Issue 自动化分诊',
     hostDeviceId: 'dev-1',
-    scope: { mode: 'scoped', deviceIds: ['dev-1'] },
     attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
     personaPrompt: '',
     createdAt: Date.now(),
@@ -254,7 +253,6 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       store: flowStore,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: 0 }),
       listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/repo/app'],
       dispatchTask: async input => {
@@ -372,7 +370,6 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       store: flowStore,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: 0 }),
       listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/repo/app'],
       dispatchTask: async input => {
@@ -507,7 +504,6 @@ describe('PR 4: GitHub Issue ETag 轮询触发源与 Staging Draft 写回闭环'
       store: flowStore,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: 0 }),
       listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/repo/app'],
       dispatchTask: async () => ({ chatId: 'chat_t0_scout' }),

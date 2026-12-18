@@ -1,7 +1,6 @@
 import {
   CHAT_IMAGE_MIME_TYPES,
   type BotDefinition,
-  type BotTagsRecord,
   type DeviceSummary,
   type HostAgentScope,
   type HostAgentSummary,
@@ -37,7 +36,6 @@ export interface MobileBotWorkspaceProps {
   allBots: readonly BotDefinition[]
   botSummaries: Readonly<Record<string, HostAgentSummary>>
   offlineBotIds: ReadonlySet<string>
-  tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   connection: UiConnection | null
@@ -547,7 +545,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         <MobileBotDisplayPane
           bot={bot}
           allBots={allBots}
-          tags={props.tags}
           devices={props.devices}
           projects={props.projects}
           connection={connection}

@@ -2,11 +2,9 @@ import {
   cronJobToScenarioFlow,
   filterBotOwnedSubtasks,
   inferBotKindFromId,
-  isTargetInBotScope,
   listActiveScenarioBotIdsFromBots,
   type BotDefinition,
   type BotScopedSubtasks,
-  type BotTagsRecord,
   type BotUiPageDefinition,
   type CronJob,
   type CronJobUpsertInput,
@@ -61,7 +59,6 @@ export function filterBotDispatchedSubtasks(
 export interface BotWorkspaceRightPaneProps {
   bot: BotDefinition
   allBots: readonly BotDefinition[]
-  tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   hostOffline: boolean
@@ -134,7 +131,7 @@ export interface BotWorkspaceRightPaneProps {
  * Scenario Bot / Starhive Bot 右侧展示区（共享 Top-Tab 展示壳 + 默认状态概览页 + 自举页插槽）。
  */
 export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactNode {
-  const { bot, allBots, tags, devices, projects, hostOffline, subtasks } = props
+  const { bot, allBots, devices, projects, hostOffline, subtasks } = props
   const [localTabId, setLocalTabId] = useState<BotDisplayTabId>('overview')
   const activeTabId = props.activeTabId ?? localTabId
   const handleSelectTab = props.onSelectTab ?? setLocalTabId
@@ -143,32 +140,12 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
     () => new Map(devices.map(d => [d.deviceId, d.hostname])),
     [devices],
   )
-  const scopedProjects = useMemo(
-    () =>
-      projects.filter(p =>
-        isTargetInBotScope(bot, { deviceId: p.deviceId, projectPath: p.path }, tags),
-      ),
-    [bot, projects, tags],
-  )
+  const scopedProjects = projects
   const hostManagedProjects = useMemo(
     () => scopedProjects.filter(p => p.deviceId === bot.hostDeviceId).map(p => p.path),
     [bot.hostDeviceId, scopedProjects],
   )
-  const overlappingBots = useMemo(() => {
-    if (bot.kind !== 'scenario') return []
-    const out: BotDefinition[] = []
-    for (const other of allBots) {
-      if (other.id === bot.id || other.archived === true || other.kind !== 'scenario') continue
-      const sharesProject = scopedProjects.some(p =>
-        isTargetInBotScope(other, { deviceId: p.deviceId, projectPath: p.path }, tags),
-      )
-      const sharesDevice = (bot.scope.deviceIds ?? []).some(id =>
-        isTargetInBotScope(other, { deviceId: id }, tags),
-      )
-      if (sharesProject || sharesDevice) out.push(other)
-    }
-    return out
-  }, [allBots, bot, scopedProjects, tags])
+  const overlappingBots: BotDefinition[] = []
 
   const unifiedFlows = useMemo<readonly ScenarioFlow[]>(() => {
     if (props.flows !== undefined) return props.flows
@@ -224,7 +201,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
       confirmations: subtasks.confirmations,
       flows: unifiedFlows,
       triggers,
-      scope: bot.scope,
       devices: devices.map(d => ({
         deviceId: d.deviceId,
         hostname: d.hostname,
@@ -236,7 +212,6 @@ export function BotWorkspaceRightPane(props: BotWorkspaceRightPaneProps): ReactN
       memorySummary: props.memorySummary ?? '',
     }),
     [
-      bot.scope,
       devices,
       props.memorySummary,
       scopedProjects,

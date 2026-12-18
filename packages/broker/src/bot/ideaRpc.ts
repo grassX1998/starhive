@@ -151,7 +151,7 @@ export function buildPromoteIdeaPrompt(
       }、\`ideaId: "${idea.id}"\`、清晰标题与自包含的只读调研 prompt（不要修改业务代码，聚焦现状核查、可行性与方案建议）。${imageInstruction}`,
     )
   } else {
-    lines.push(`- **目标项目**：未指定（请结合当前领地/托管项目列表自动匹配最相关项目）`)
+    lines.push(`- **目标项目**：未指定（请结合当前托管项目列表自动匹配最相关项目）`)
     lines.push(
       `请先结合标题与备注从你的托管项目列表中自动匹配最相关项目，并直接调用 \`create_task\`（务必传入 \`taskIntent: "explore"\` 与 \`ideaId: "${idea.id}"\`）；若确实存在多个候选项目难以判断，请直接在对话中向我追问确认项目，并在我确认后仍携带 \`ideaId: "${idea.id}"\` 调用 \`create_task\` 完成回填。${imageInstruction}`,
     )

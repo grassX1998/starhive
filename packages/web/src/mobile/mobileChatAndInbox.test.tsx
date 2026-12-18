@@ -521,7 +521,6 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
       personaPrompt: '',
       attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
       hostDeviceId: 'dev-1',
-      scope: { mode: 'cluster' },
       createdAt: 1000,
       updatedAt: 2000,
     }

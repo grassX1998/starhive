@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 
 import {
-  isTargetInBotScope,
   type BotDefinition,
   type FlowEventTrigger,
   type FlowStepResult,
@@ -33,6 +32,7 @@ import {
 } from './findingDispatch.js'
 import {
   defaultSynthesizeFlow,
+  doesFlowMatchContext,
   runFlowPreflight,
   runFlowStep,
   type FlowStepFinding,
@@ -87,7 +87,6 @@ export class ScenarioFlowEngine {
     const d = this.deps
     return {
       selfDeviceId: d.selfDeviceId,
-      getTags: d.getTags,
       listKnownDeviceIds: d.listKnownDeviceIds,
       ...(d.listDeviceProjects !== undefined ? { listDeviceProjects: d.listDeviceProjects } : {}),
       dispatchTask: d.dispatchTask,
@@ -215,16 +214,15 @@ export class ScenarioFlowEngine {
     eventType: FlowEventTrigger,
     context?: { deviceId?: string; projectPath?: string },
   ): Promise<ScenarioFlowRunRecord[]> {
-    const tags = this.deps.getTags()
     const targets: Array<{ botId: string; flowId: string }> = []
     for (const bot of this.deps.listHostedBots()) {
-      const targetScope =
-        context?.deviceId !== undefined
-          ? { deviceId: context.deviceId, ...(context.projectPath !== undefined ? { projectPath: context.projectPath } : {}) }
-          : undefined
-      if (targetScope !== undefined && !isTargetInBotScope(bot, targetScope, tags)) continue
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (flow.enabled && flow.trigger.kind === 'event' && flow.trigger.on === eventType) {
+        if (
+          flow.enabled &&
+          flow.trigger.kind === 'event' &&
+          flow.trigger.on === eventType &&
+          doesFlowMatchContext(flow, context)
+        ) {
           targets.push({ botId: bot.id, flowId: flow.id })
         }
       }
@@ -238,13 +236,18 @@ export class ScenarioFlowEngine {
     value: number,
   ): Promise<ScenarioFlowRunRecord[]> {
     const nowMs = this.now()
-    const tags = this.deps.getTags()
     this.pruneMetricStates()
     const targets: Array<{ botId: string; flowId: string }> = []
     for (const bot of this.deps.listHostedBots()) {
-      if (!isTargetInBotScope(bot, { deviceId }, tags)) continue
       for (const flow of this.deps.store.listFlows(bot.id)) {
-        if (!flow.enabled || flow.trigger.kind !== 'metric_threshold' || flow.trigger.metric !== metric) continue
+        if (
+          !flow.enabled ||
+          flow.trigger.kind !== 'metric_threshold' ||
+          flow.trigger.metric !== metric ||
+          !doesFlowMatchContext(flow, { deviceId })
+        ) {
+          continue
+        }
         const t = flow.trigger
         const hit = t.op === '>' ? value > t.value : value >= t.value
         const key = `${bot.id}::${flow.id}::${deviceId}`

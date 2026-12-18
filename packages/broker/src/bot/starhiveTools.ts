@@ -330,10 +330,6 @@ export class StarhiveOnboardingService {
           avatar: hasOps ? '🧭' : '🚀',
           description: `就近宿主于 ${label}，统一管理该节点发现的 ${projects.length} 个项目与日常巡检`,
           personaPrompt: `你是「${label}」场景控制面代理，优先关注服务健康、代码变更与最小打扰原则。`,
-          scope: {
-            mode: 'scoped',
-            projects: projects.map(p => ({ deviceId: req.deviceId, projectPath: p.path })),
-          },
           hostDeviceId: req.deviceId,
         },
         initialFlows: [

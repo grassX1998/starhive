@@ -36,7 +36,6 @@ function makeBot(): BotDefinition {
     description: '负责触发器联动与发布追踪',
     personaPrompt: '',
     hostDeviceId: 'dev-1',
-    scope: { mode: 'cluster' },
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1700000000000,
     updatedAt: 1700000000000,
@@ -104,7 +103,6 @@ describe('TaskTrigger 工作区与对话流挂载', () => {
     const baseProps = {
       bot: makeBot(),
       allBots: [makeBot()],
-      tags: { version: 1 as const, deviceTags: {}, projectTags: {} },
       devices: [],
       projects: [],
       hostOffline: false,

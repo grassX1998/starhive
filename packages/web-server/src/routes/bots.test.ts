@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   createGenesisStarhiveBot,
   type BotDefinition,
-  type BotTagsRecord,
   type HostAgentSummary,
 } from '@starhive/protocol'
 
@@ -29,7 +28,6 @@ function makeUntrustedBot(hostDeviceId = 'ivo-wsl'): BotDefinition {
     avatar: '🧭',
     description: '开发场景代理',
     personaPrompt: '',
-    scope: { mode: 'scoped', deviceIds: [hostDeviceId] },
     hostDeviceId,
     attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
     createdAt: 1000,
@@ -175,12 +173,11 @@ describe('web-server Phase 2: /api/bots 路由与跨宿主 bot.* 透明路由', 
 
   it('REST /api/bots 支持 GET 列表、POST 创建与广播 botsChanged', async () => {
     const starhive = createGenesisStarhiveBot('root-node', 1000)
-    const tags: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
     const botsChanged = vi.fn()
     const createdBot = makeUntrustedBot('ivo-wsl')
 
     const controller = {
-      listBots: vi.fn(() => ({ bots: [starhive, createdBot], tags })),
+      listBots: vi.fn(() => ({ bots: [starhive, createdBot] })),
       upsertBot: vi.fn(async () => createdBot),
     } as never
 

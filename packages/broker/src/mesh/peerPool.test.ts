@@ -658,7 +658,6 @@ describe('MtlsPeerPool onPeerInfoRefreshed contract', () => {
       getPeerRole: () => 'member',
       getPeerPool: () => pool,
       listBots: () => [],
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {} }),
       resolveLocalBotTarget: () => null,
       inboxStore: new TelemetryFindingInboxStore(join(dir, 'agg')),
       dedupeStore: new FindingDedupeStore(join(dir, 'agg')),

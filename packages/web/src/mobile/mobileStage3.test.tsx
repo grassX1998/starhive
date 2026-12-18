@@ -42,7 +42,6 @@ const BOT_ALPHA: BotDefinition = {
   description: '产品调研助手',
   personaPrompt: '',
   attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
-  scope: { mode: 'cluster' },
   createdAt: Date.parse('2026-12-18T08:00:00.000Z'),
   updatedAt: Date.parse('2026-12-18T08:00:00.000Z'),
 }

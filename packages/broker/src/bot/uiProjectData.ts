@@ -8,11 +8,8 @@ import {
   BOT_UI_MAX_PROJECT_FILE_BYTES,
   BOT_UI_PROJECT_DATA_RATE_LIMIT_PER_MIN,
   areProjectPathsEqual,
-  isBotScopeEnforced,
   isHiddenSystemWorkspacePath,
-  isTargetAllowedForBot,
   type BotDefinition,
-  type BotTagsRecord,
   type BotUiListProjectFilesPayload,
   type BotUiListProjectFilesResponse,
   type BotUiProjectFileEntry,
@@ -73,7 +70,6 @@ export interface BotUiProjectDataServiceDeps {
   brokerRoot: string
   selfDeviceId: string
   localProjects: LocalProjectsStore | null
-  getTags?: () => BotTagsRecord | undefined
   homeDir?: string
   deniedRoots?: readonly string[]
   rateLimitPerMin?: number
@@ -82,8 +78,7 @@ export interface BotUiProjectDataServiceDeps {
 
 /**
  * L2b 受控已纳管项目只读文件服务（六重强校验）：
- * 1. `projectPath` 精确命中宿主 `localProjects.list()`，严禁未纳管目录与 `<brokerRoot>/state/device-workspace`，
- *    `scenario` Bot 若 `enforceScope=true` 须命中 `bot.scope`；
+ * 1. `projectPath` 精确命中宿主 `localProjects.list()`，严禁未纳管目录与 `<brokerRoot>/state/device-workspace`；
  * 2. 词法 + `resolveWithNearestExistingRealpath` 严格落在 `projectPath` 内防符号链接逃逸；
  * 3. `assertPathAllowed` 封锁所有 `defaultSensitiveRoots` 与 `<brokerRoot>/state`；
  * 4. 内置密钥文件黑名单；
@@ -126,7 +121,7 @@ export class BotUiProjectDataService {
     this.rateBuckets.set(botId, active)
   }
 
-  private resolveManagedProjectRoot(bot: BotDefinition, rawProjectPath: string): string {
+  private resolveManagedProjectRoot(rawProjectPath: string): string {
     if (rawProjectPath.includes('\0')) {
       throw new BrokerRequestError('BAD_REQUEST', '非法 projectPath')
     }
@@ -138,20 +133,6 @@ export class BotUiProjectDataService {
     const matched = managedList.find(item => areProjectPathsEqual(item.path, normalizedInput))
     if (matched === undefined) {
       throw new BrokerRequestError('UNAUTHORIZED', `项目 "${rawProjectPath}" 未在宿主节点纳管`)
-    }
-    if (bot.kind === 'scenario' && isBotScopeEnforced(bot)) {
-      const tags = this.deps.getTags?.()
-      const allowed = isTargetAllowedForBot(
-        bot,
-        { deviceId: this.deps.selfDeviceId, projectPath: matched.path },
-        tags,
-      )
-      if (!allowed) {
-        throw new BrokerRequestError(
-          'UNAUTHORIZED',
-          `项目 "${matched.path}" 不在 Bot "${bot.name}" (${bot.id}) 领地范围内`,
-        )
-      }
     }
     return resolve(matched.path)
   }
@@ -203,7 +184,7 @@ export class BotUiProjectDataService {
     input: BotUiListProjectFilesPayload,
   ): Promise<BotUiListProjectFilesResponse> {
     this.consumeRateLimit(bot.id)
-    const projectRoot = this.resolveManagedProjectRoot(bot, input.projectPath)
+    const projectRoot = this.resolveManagedProjectRoot(input.projectPath)
     const { absPath: dirPath, relPosix } = await this.resolveSafeProjectSubpath(
       projectRoot,
       input.dir ?? '',
@@ -275,7 +256,7 @@ export class BotUiProjectDataService {
     input: BotUiReadProjectFilePayload,
   ): Promise<BotUiReadProjectFileResponse> {
     this.consumeRateLimit(bot.id)
-    const projectRoot = this.resolveManagedProjectRoot(bot, input.projectPath)
+    const projectRoot = this.resolveManagedProjectRoot(input.projectPath)
     const { absPath, relPosix } = await this.resolveSafeProjectSubpath(
       projectRoot,
       input.filePath,

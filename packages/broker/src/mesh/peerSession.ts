@@ -48,7 +48,6 @@ import { join } from 'node:path'
 
 import {
   assertPeerRequestAuthorized,
-  createBotProjectFilter,
   createLocalChatMetaResolver,
   createLocalChatProjectPathResolver,
 } from './peerAuthz.js'
@@ -213,7 +212,7 @@ export class PeerSession {
 
     const ws = this.runtime.deps.workspace ?? null
     const brokerRoot = this.runtime.deps.brokerRoot ?? ws?.root ?? null
-    const authorizedBot = assertPeerRequestAuthorized({
+    assertPeerRequestAuthorized({
       frame,
       peerDeviceId: this.peerDeviceId,
       selfDeviceId: this.runtime.deps.deviceId,
@@ -225,14 +224,6 @@ export class PeerSession {
           }
         : {}),
     })
-    const isProjectAllowed =
-      authorizedBot !== undefined && ws !== null
-        ? createBotProjectFilter({
-            bot: authorizedBot,
-            selfDeviceId: this.runtime.deps.deviceId,
-            workspace: ws,
-          })
-        : undefined
 
     // mesh.v1 专属 RPC：本地项目、本地用量查询、本地 Web 开关、Tailnet 能力化策略管理、受控 sudo。
     if (isMeshRpcOp(frame.op, true)) {
@@ -249,7 +240,6 @@ export class PeerSession {
         tailnetPolicy: this.runtime.deps.tailnetPolicy ?? null,
         workspace: ws,
         workspaceAgentConfig: this.runtime.deps.workspaceAgentConfig ?? null,
-        ...(isProjectAllowed !== undefined ? { isProjectAllowed } : {}),
         updater: this.runtime.deps.updater,
         sudoService: this.runtime.deps.sudoService ?? null,
         brokerRoot,
@@ -288,7 +278,6 @@ export class PeerSession {
         logger: this.runtime.deps.logger,
         negotiated: this.negotiated,
         peer: { deviceId: this.peerDeviceId, role: peerRole, isLocal: this.isLocal },
-        ...(isProjectAllowed !== undefined ? { isProjectAllowed } : {}),
         chatCapable: this.chatCapable,
         exec: this.exec,
         tmux: this.runtime.deps.tmux,

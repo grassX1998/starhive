@@ -68,10 +68,6 @@ export function buildMemoryActor(input: {
     ...(input.botContext.hostDeviceId !== undefined
       ? { hostDeviceId: input.botContext.hostDeviceId }
       : {}),
-    ...(input.botContext.scope !== undefined ? { botScope: input.botContext.scope } : {}),
-    ...(input.botContext.getBotTags !== undefined
-      ? { getBotTags: input.botContext.getBotTags }
-      : {}),
     listManagedProjects: input.listManagedProjects,
   }
 }

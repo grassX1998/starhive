@@ -1,6 +1,5 @@
 import {
   type BotDefinition,
-  type BotTagsRecord,
   type BotUiPageBundle,
   type BotUiPageDefinition,
   type DeviceSummary,
@@ -324,13 +323,11 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
       avatar: '🧭',
       description: '远端节点运维',
       personaPrompt: '',
-      scope: { mode: 'scoped', deviceIds: ['remote-hk'] },
       hostDeviceId: 'remote-hk',
       attentionPolicy: { notifyMinSeverity: 'high', autoHandleRoutine: true },
       createdAt: 1000,
       updatedAt: 2000,
     }
-    const emptyTags: BotTagsRecord = { version: 1, deviceTags: {}, projectTags: {} }
     const projects: Project[] = [
       { deviceId: 'remote-hk', path: '/srv/app', addedAt: '2026-12-16T00:00:00.000Z' },
     ]
@@ -355,7 +352,6 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
       <BotWorkspace
         bot={remoteBot}
         allBots={[remoteBot]}
-        tags={emptyTags}
         devices={[remoteDevice]}
         projects={projects}
         connection={harness.connection}

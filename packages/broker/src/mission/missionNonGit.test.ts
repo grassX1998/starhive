@@ -506,7 +506,6 @@ describe('Phase 3: 非 Git Mission / TaskTrigger / Flow 编排打通', () => {
       await runFlowStep(
         {
           selfDeviceId: 'dev-1',
-          getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: '2026-12-17T10:00:00.000Z' }),
           listKnownDeviceIds: () => ['dev-1'],
           inspectProjectVcsKind: async () => vcsKind,
           dispatchTask: async input => {

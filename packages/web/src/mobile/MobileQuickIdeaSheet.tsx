@@ -1,11 +1,9 @@
 import {
   BOT_IDEA_MAX_IMAGES,
   CHAT_IMAGE_MIME_TYPES,
-  isTargetInBotScope,
   type BotDefinition,
   type BotIdeaItem,
   type BotIdeaPriority,
-  type BotTagsRecord,
   type DeviceSummary,
   type Project,
 } from '@starhive/protocol'
@@ -30,7 +28,6 @@ export interface MobileQuickIdeaSheetProps {
   defaultBotId?: string
   bots: readonly BotDefinition[]
   offlineBotIds: ReadonlySet<string>
-  tags: BotTagsRecord
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   connection: UiConnection | null
@@ -81,13 +78,7 @@ export function MobileQuickIdeaSheet(props: MobileQuickIdeaSheetProps): ReactNod
     }
   }, [availableBots, props.defaultBotId, props.open, selectedBotId])
 
-  const projectOptions = useMemo(() => {
-    if (activeBot === undefined) return props.projects
-    const scoped = props.projects.filter(p =>
-      isTargetInBotScope(activeBot, { deviceId: p.deviceId, projectPath: p.path }, props.tags),
-    )
-    return scoped.length > 0 ? scoped : props.projects
-  }, [activeBot, props.projects, props.tags])
+  const projectOptions = props.projects
 
   const imageBridge = useMemo(
     () =>

@@ -75,7 +75,6 @@ function makeBot(): BotDefinition {
     description: 'CI auto-repair guard test bot',
     kind: 'scenario',
     hostDeviceId: 'dev-1',
-    scope: { mode: 'scoped', deviceIds: ['dev-1'] },
     attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
     personaPrompt: '',
     createdAt: 1_700_000_000_000,
@@ -211,7 +210,6 @@ describe('Auto-repair circuit breaker, signature cooldown & single-repo concurre
       store,
       listHostedBots: () => [bot],
       getBot: id => (id === bot.id ? bot : undefined),
-      getTags: () => ({ version: 1, deviceTags: {}, projectTags: {}, updatedAt: nowMs }),
       listKnownDeviceIds: () => ['dev-1'],
       dispatchTask: async () => ({ chatId: `scout_${String(Math.random()).slice(2, 8)}` }),
       waitForTaskCompletion: async () => ({

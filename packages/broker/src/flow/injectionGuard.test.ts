@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import type { BotDefinition, BotTagsRecord, FlowStagingDraft } from '@starhive/protocol'
+import type { BotDefinition, FlowStagingDraft } from '@starhive/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -41,17 +41,10 @@ const TEST_BOT: BotDefinition = {
   name: 'Security Guard Bot',
   description: '反注入安全防线测试',
   personaPrompt: '',
-  scope: { mode: 'scoped', deviceIds: ['dev-1'] },
   hostDeviceId: 'dev-1',
   attentionPolicy: { notifyMinSeverity: 'medium', autoHandleRoutine: true },
   createdAt: 1_000,
   updatedAt: 1_000,
-}
-
-const TEST_TAGS: BotTagsRecord = {
-  version: 1,
-  deviceTags: { 'dev-1': ['role:sec'] },
-  projectTags: {},
 }
 
 describe('L1 trustGuard: binary SourceTrust, monotonic taint propagation & high-risk downgrade', () => {
@@ -317,7 +310,6 @@ describe('End-to-end ScenarioFlowEngine anti-injection defense & botFlowTools ta
       store,
       listHostedBots: () => [TEST_BOT],
       getBot: id => (id === TEST_BOT.id ? TEST_BOT : undefined),
-      getTags: () => TEST_TAGS,
       listKnownDeviceIds: () => ['dev-1'],
       listDeviceProjects: () => ['/srv/app'],
       dispatchTask,

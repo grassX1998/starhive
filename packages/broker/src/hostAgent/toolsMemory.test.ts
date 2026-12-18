@@ -160,11 +160,6 @@ describe('Memory Explore tools & Prompt Cache byte stability', () => {
       description: '负责 starhive 研发',
       personaPrompt: '',
       hostDeviceId: 'dev-1',
-      scope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'dev-1', projectPath: '/workspace/starhive' }],
-        enforceScope: true,
-      },
     }
     const { byName } = buildToolsFor(root, memoryStore, managed, scenarioCtx)
     const normalCtx = {
@@ -210,11 +205,12 @@ describe('Memory Explore tools & Prompt Cache byte stability', () => {
     expect(memoryStore.readTopic({ kind: 'project', projectPath: '/workspace/starhive' }, 'shared-arch')).toBeNull()
     expect(memoryStore.readIndex({ kind: 'project', projectPath: '/workspace/starhive' })).toBe('')
 
-    // 5. Bridge 直接校验非领地项目拒绝
+    // 5. Bridge 允许 Scenario Bot 自由访问任意已托管项目记忆，仍拒绝未托管目录
     const bridge = createHostMemoryToolsBridge({
       memoryStore,
       actor: buildMemoryActor({ botContext: scenarioCtx, listManagedProjects: () => managed }),
     })
-    expect(() => bridge.read('project:/workspace/private/secret')).toThrow(/enforceScope/)
+    expect(() => bridge.read('project:/workspace/private/secret')).not.toThrow()
+    expect(() => bridge.read('project:/unmanaged/dir/secret')).toThrow(/白名单/)
   })
 })

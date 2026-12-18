@@ -85,16 +85,7 @@ describe('Memory paths, slug & permission matrix', () => {
       kind: 'scenario',
       botId: 'bot:scn_1',
       hostDeviceId: 'dev-1',
-      botScope: { mode: 'scoped', projects: [{ deviceId: 'dev-1', projectPath: '/workspace/starhive' }] },
       listManagedProjects: () => managed,
-    }
-    const scenarioStrict: MemoryActor = {
-      ...scenarioOpen,
-      botScope: {
-        mode: 'scoped',
-        projects: [{ deviceId: 'dev-1', projectPath: '/workspace/starhive' }],
-        enforceScope: true,
-      },
     }
 
     // global: Device & Meta可读写，Scenario 仅只读
@@ -108,10 +99,9 @@ describe('Memory paths, slug & permission matrix', () => {
     expect(() => assertMemoryAccess(scenarioOpen, { kind: 'bot', botId: 'bot:scn_1' }, 'write')).not.toThrow()
     expect(() => assertMemoryAccess(scenarioOpen, { kind: 'bot', botId: 'bot:scn_2' }, 'read')).toThrow(/跨 Bot/)
 
-    // project: 托管项目共享 + enforceScope 硬拦截
+    // project: 托管项目自由读写，未托管路径拒绝
     expect(() => assertMemoryAccess(scenarioOpen, { kind: 'project', projectPath: '/workspace/other' }, 'write')).not.toThrow()
-    expect(() => assertMemoryAccess(scenarioStrict, { kind: 'project', projectPath: '/workspace/starhive' }, 'write')).not.toThrow()
-    expect(() => assertMemoryAccess(scenarioStrict, { kind: 'project', projectPath: '/workspace/other' }, 'read')).toThrow(/enforceScope/)
+    expect(() => assertMemoryAccess(scenarioOpen, { kind: 'project', projectPath: '/workspace/starhive' }, 'write')).not.toThrow()
     expect(() => assertMemoryAccess(deviceHost, { kind: 'project', projectPath: '/not/managed' }, 'read')).toThrow(/白名单/)
   })
 })
