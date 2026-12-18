@@ -309,7 +309,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
         await chat.dispatch('chat.send', {
           chatId: res.chatId,
           clientMessageId: `mission-msg-${randomUUID().slice(0, 12)}`,
-          text: initialText,
+          input: { kind: 'prompt', text: initialText },
           clientProto: 3,
         })
       }
@@ -364,7 +364,7 @@ export function createBrokerMissionRunner(input: CreateBrokerMissionRunnerInput)
           await chat.dispatch('chat.send', {
             chatId: planChatId,
             clientMessageId: `mission-notice-${randomUUID().slice(0, 12)}`,
-            text,
+            input: { kind: 'prompt', text },
             delivery: 'queue',
             clientProto: 3,
           })
