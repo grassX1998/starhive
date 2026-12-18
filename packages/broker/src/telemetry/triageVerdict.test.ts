@@ -485,13 +485,17 @@ describe('materializeFindingToPlanTask({ deferConfirmation: true })', () => {
       seq: 2,
       event: { type: 'turn_state', state: 'idle' },
     })
-    await new Promise(r => setTimeout(r, 50))
+    await vi.waitFor(
+      () => {
+        expect(archiveTask).toHaveBeenCalledTimes(1)
+        expect(invalidateStateBoardCache).toHaveBeenCalledTimes(2)
+        expect(published).toEqual([realId])
+        expect(confirmations.getByChatId(realId)?.category).toBe('plan_approval')
+      },
+      { timeout: 3000, interval: 10 },
+    )
 
-    expect(archiveTask).toHaveBeenCalledTimes(1)
-    expect(published).toEqual([realId])
     expect(confirmations.getByChatId(fpId)).toBeNull()
-    expect(confirmations.getByChatId(realId)?.category).toBe('plan_approval')
     expect(broadcastDeviceState).toHaveBeenCalled()
-    expect(invalidateStateBoardCache).toHaveBeenCalled()
   })
 })
