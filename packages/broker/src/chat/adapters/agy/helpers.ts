@@ -107,9 +107,15 @@ export interface ToolState {
 export interface ActiveTurn {
   turnId: string
   text: string
+  /** 当前轮发给 `session/prompt` 的原始载荷块（冷启动零输出失败时原样重发，绝不用续跑词）。 */
+  promptBlocks: unknown[]
+  /** 本轮是否已出现任何工具调用（用于界定零副作用启动阶段）。 */
+  hasToolActivity: boolean
+  /** 本轮是否已向上游/用户输出过实质助手消息（用于界定零副作用启动阶段）。 */
+  hasEmittedAssistantMessage?: boolean
   /** 当前负责本轮收尾的最新 session/prompt 世代号；每次 steer 或自动续跑接管递增。 */
   promptGen: number
-  /** 本轮已触发的上游瞬时错误自动续跑次数（单轮最多 AGY_TURN_RETRY_DELAYS_MS.length 次）。 */
+  /** 本轮已触发的自动重试/续跑次数。 */
   autoRetryCount: number
   /** 自动续跑退避等待中的取消控制器；interrupt / steer / close 时立即中止。 */
   retryAbort?: AbortController

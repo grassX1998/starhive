@@ -6,7 +6,6 @@ import {
   type ChatToolDetail,
 } from '@starhive/protocol'
 
-import { abortableSleep } from '../../../shared/retry.js'
 import type {
   AdapterCatalog,
   AdapterEvent,
@@ -42,11 +41,15 @@ import {
 } from './protocol.js'
 import {
   AGY_AUTO_CONTINUE_PROMPT,
+  AGY_COLD_START_RETRY_DELAYS_MS,
   AGY_TURN_RETRY_DELAYS_MS,
+  formatAgyColdStartRetryNotice,
   formatAgyRetryNotice,
   formatAgyTurnRetryNotice,
+  isAgyColdStartModelWarning,
   isAgyTransientTurnWarning,
   requestAgyWithRetry,
+  runAgyDelayedRetry,
 } from './retry.js'
 import type { AgyToolTracker } from './tools.js'
 
@@ -66,6 +69,10 @@ export interface AgySessionOpsHost {
   getCurrentModel(): string | undefined
   setCurrentModelValue(model: string): void
   updateCurrentModel(model: string, publish?: boolean): void
+  isModelReady(): boolean
+  setModelReady(ready: boolean): void
+  getRequestedModel(): string | undefined
+  setRequestedModel(model: string | undefined): void
   getCommands(): ChatCatalogCommand[]
   setCommands(commands: ChatCatalogCommand[]): void
   isReady(): boolean
@@ -85,8 +92,10 @@ export interface AgySessionOpsHost {
   getRetryDelaysMs?(): readonly number[] | undefined
   /** 测试注入：单轮中途上游瞬时错误自动续跑退避（缺省 2s → 5s）。 */
   getTurnRetryDelaysMs?(): readonly number[] | undefined
+  /** 测试注入：冷启动模型未就绪重试退避（缺省 2s → 5s → 10s → 15s → 20s → 20s）。 */
+  getColdStartRetryDelaysMs?(): readonly number[] | undefined
   startTurn(payload: SendPayload): Promise<void>
-  continueActiveTurn(turn: ActiveTurn, promptGen: number, text: string): Promise<void>
+  continueActiveTurn(turn: ActiveTurn, promptGen: number, prompt: unknown[]): Promise<void>
   steerActiveTurn(payload: SendPayload): Promise<void>
   drainNextQueued(): Promise<void>
   emitResultUsage(result: unknown): void
@@ -175,9 +184,21 @@ export async function initializeAgySession(
   }
   host.setSessionId(sessionId)
   host.tools.seedExistingSubagents(sessionId)
+  host.setRequestedModel(options.model)
   const parsedModels = parseAgySessionModels(result)
   host.setModels(parsedModels.models)
   if (parsedModels.currentModel !== undefined) host.setCurrentModelValue(parsedModels.currentModel)
+  const emptyModelCatalog =
+    parsedModels.models.length === 0 && parsedModels.currentModel === undefined
+  if (emptyModelCatalog) {
+    host.emitEvent({
+      type: 'notice',
+      level: 'warn',
+      code: 'agy_model_catalog_empty',
+      message:
+        'Antigravity 握手返回空模型目录且无当前模型（可能处于冷启动刷新期），不覆盖本机默认模型；若首轮报模型未就绪将自动重试',
+    })
+  }
   host.emitEvent({ type: 'engine_session', resumeId: sessionId })
 
   const engineMode = modeOf(result) ?? 'default'
@@ -209,14 +230,22 @@ export async function initializeAgySession(
       await setAgyModelWithRetry(host, targetModel)
       host.updateCurrentModel(targetModel, false)
     } catch (error) {
+      const fallbackModel = host.getCurrentModel()
+      const suffix =
+        fallbackModel !== undefined
+          ? `，已降级使用当前模型 ${fallbackModel}`
+          : '，当前无有效模型（首轮若报模型未就绪将自动重试）'
       host.emitEvent({
         type: 'notice',
         level: 'warn',
         code: 'agy_model_restore_failed',
-        message: host.redact(`恢复模型 ${targetModel} 失败：${(error as Error).message}`).slice(0, 2000),
+        message: host
+          .redact(`恢复模型 ${targetModel} 失败：${(error as Error).message}${suffix}`)
+          .slice(0, 2000),
       })
     }
   }
+  host.setModelReady(host.getCurrentModel() !== undefined)
   host.setReady(true)
   host.emitEvent({ type: 'catalog', catalog: host.catalogSnapshot() })
 }
@@ -342,7 +371,9 @@ export function handleAgyNotification(
       return
     }
     case 'tool_call':
-    case 'tool_call_update':
+    case 'tool_call_update': {
+      const active = host.getActiveTurn()
+      if (active !== null) active.hasToolActivity = true
       host.tools.handleUpdate(update, {
         sessionId,
         redact: text => host.redact(text),
@@ -353,6 +384,7 @@ export function handleAgyNotification(
         emit: event => host.emitEvent(event),
       })
       return
+    }
     case 'usage_update': {
       const used = nonNegativeInt(update.used)
       if (used === undefined) return
@@ -438,14 +470,26 @@ export function finishAgyTurn(
     !host.getInterruptingForSend()
   ) {
     const trailing = extractTrailingAgyWarning(turn.text, usage !== undefined)
-    const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
-    if (
-      trailing !== null &&
-      isAgyTransientTurnWarning(trailing.warning) &&
-      turn.autoRetryCount < delaysMs.length
-    ) {
-      scheduleAgyTurnAutoRetry(host, turn, trailing, usage, delaysMs)
-      return
+    if (trailing !== null) {
+      const coldStartDelaysMs = host.getColdStartRetryDelaysMs?.() ?? AGY_COLD_START_RETRY_DELAYS_MS
+      const isZeroSideEffectStartup =
+        trailing.prefix.length === 0 &&
+        !turn.hasToolActivity &&
+        turn.hasEmittedAssistantMessage !== true &&
+        usage === undefined
+      if (
+        isZeroSideEffectStartup &&
+        isAgyColdStartModelWarning(trailing.warning) &&
+        turn.autoRetryCount < coldStartDelaysMs.length
+      ) {
+        scheduleAgyColdStartModelRetry(host, turn, trailing.warning, coldStartDelaysMs)
+        return
+      }
+      const delaysMs = host.getTurnRetryDelaysMs?.() ?? AGY_TURN_RETRY_DELAYS_MS
+      if (isAgyTransientTurnWarning(trailing.warning) && turn.autoRetryCount < delaysMs.length) {
+        scheduleAgyTurnAutoRetry(host, turn, trailing, usage, delaysMs)
+        return
+      }
     }
   }
 
@@ -500,7 +544,51 @@ export function finishAgyTurn(
   }
 }
 
-/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动续跑（可被 interrupt/steer/close 立即取消）。 */
+/** 在同一 sessionId 上执行有界退避重试（支持中途续跑与冷启动原始 prompt 重发，可被 interrupt/steer/close 立即取消）。 */
+function scheduleAgyRetryPrompt(
+  host: AgySessionOpsHost,
+  turn: ActiveTurn,
+  options: {
+    delaysMs: readonly number[]
+    noticeCode: 'agy_turn_retry' | 'agy_cold_start_model_retry'
+    formatNotice: (info: { attempt: number; maxRetries: number; delayMs: number }) => string
+    prompt: unknown[]
+    beforeSend?: (isStale: () => boolean) => Promise<void>
+  },
+): void {
+  turn.text = ''
+  const delayMs = Math.max(0, options.delaysMs[turn.autoRetryCount] ?? 0)
+  const attempt = turn.autoRetryCount + 1
+  turn.autoRetryCount = attempt
+  const retryGen = ++turn.promptGen
+  const retryAbort = new AbortController()
+  turn.retryAbort = retryAbort
+  host.emitEvent({
+    type: 'notice',
+    level: 'warn',
+    code: options.noticeCode,
+    message: host
+      .redact(options.formatNotice({ attempt, maxRetries: options.delaysMs.length, delayMs }))
+      .slice(0, 2000),
+  })
+  const isStale = (): boolean =>
+    retryAbort.signal.aborted ||
+    host.isClosed() ||
+    host.isExitEmitted() ||
+    host.getActiveTurn() !== turn ||
+    turn.promptGen !== retryGen
+  runAgyDelayedRetry({
+    delayMs,
+    signal: retryAbort.signal,
+    isStale,
+    ...(options.beforeSend !== undefined ? { beforeSend: () => options.beforeSend!(isStale) } : {}),
+    onBeforeDispatch: () => { if (turn.retryAbort === retryAbort) delete turn.retryAbort },
+    dispatch: () => host.continueActiveTurn(turn, retryGen, options.prompt),
+    onError: error => finishAgyTurn(host, turn, retryGen, undefined, error),
+  })
+}
+
+/** 在同一 sessionId 上对上游瞬时传输错误执行有界退避自动续跑。 */
 function scheduleAgyTurnAutoRetry(
   host: AgySessionOpsHost,
   turn: ActiveTurn,
@@ -512,52 +600,46 @@ function scheduleAgyTurnAutoRetry(
   host.interactions.cancelPermissions()
   if (usage !== undefined) {
     const currentModel = host.getCurrentModel()
-    host.emitEvent({
-      type: 'usage',
-      ...usage,
-      ...(currentModel !== undefined ? { model: currentModel } : {}),
-    })
+    host.emitEvent({ type: 'usage', ...usage, ...(currentModel !== undefined ? { model: currentModel } : {}) })
   }
   if (trailing.prefix.length > 0) {
     host.emitEvent({ type: 'assistant_message', text: trailing.prefix })
+    turn.hasEmittedAssistantMessage = true
   }
-  turn.text = ''
-  const delayMs = Math.max(0, delaysMs[turn.autoRetryCount] ?? 0)
-  const attempt = turn.autoRetryCount + 1
-  turn.autoRetryCount = attempt
-  const retryGen = ++turn.promptGen
-  const retryAbort = new AbortController()
-  turn.retryAbort = retryAbort
-  host.emitEvent({
-    type: 'notice',
-    level: 'warn',
-    code: 'agy_turn_retry',
-    message: host
-      .redact(formatAgyTurnRetryNotice(trailing.warning, { attempt, maxRetries: delaysMs.length, delayMs }))
-      .slice(0, 2000),
+  scheduleAgyRetryPrompt(host, turn, {
+    delaysMs,
+    noticeCode: 'agy_turn_retry',
+    formatNotice: info => formatAgyTurnRetryNotice(trailing.warning, info),
+    prompt: [{ type: 'text', text: AGY_AUTO_CONTINUE_PROMPT }],
   })
-  void (async () => {
-    await abortableSleep(delayMs, retryAbort.signal)
-    if (
-      retryAbort.signal.aborted ||
-      host.isClosed() ||
-      host.isExitEmitted() ||
-      host.getActiveTurn() !== turn ||
-      turn.promptGen !== retryGen
-    ) {
-      return
-    }
-    if (turn.retryAbort === retryAbort) delete turn.retryAbort
-    try {
-      await host.continueActiveTurn(turn, retryGen, AGY_AUTO_CONTINUE_PROMPT)
-    } catch (error) {
-      finishAgyTurn(
-        host,
-        turn,
-        retryGen,
-        undefined,
-        error instanceof Error ? error : new Error(String(error)),
-      )
-    }
-  })()
+}
+
+/**
+ * 零副作用启动期命中 `plan model not specified` 时，有界退避并原样重发原始用户 prompt；
+ * 仅当显式指定了 `options.model` 且尚未生效时同步尝试恢复模型，绝不覆盖用户本机默认模型。
+ */
+function scheduleAgyColdStartModelRetry(
+  host: AgySessionOpsHost,
+  turn: ActiveTurn,
+  warning: string,
+  delaysMs: readonly number[],
+): void {
+  host.flushReasoning()
+  host.interactions.cancelPermissions()
+  scheduleAgyRetryPrompt(host, turn, {
+    delaysMs,
+    noticeCode: 'agy_cold_start_model_retry',
+    formatNotice: info => formatAgyColdStartRetryNotice(warning, info),
+    prompt: turn.promptBlocks,
+    beforeSend: async isStale => {
+      const requestedModel = host.getRequestedModel()
+      if (requestedModel === undefined || requestedModel === host.getCurrentModel()) return
+      try {
+        await host.request('session/set_model', { sessionId: host.getSessionId(), modelId: requestedModel })
+        if (!isStale()) host.updateCurrentModel(requestedModel, true)
+      } catch {
+        // 模型目录可能仍在后台刷新，由后续 prompt 或下一轮退避继续判定
+      }
+    },
+  })
 }
