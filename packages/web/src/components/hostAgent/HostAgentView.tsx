@@ -18,6 +18,7 @@ import { MAX_PREVIEW_IMAGE_BYTES } from '../../lib/filePreviewUtils'
 import { readChatDraft, writeChatDraft } from '../../state/persistence'
 import { loadChatImagePreview, useChatImages } from '../chat/chatImages'
 import { UnifiedChatSurface } from '../chatSurface'
+import { ClearContextConfirmModal, isClearCommand } from './ClearContextConfirmModal'
 import { DecisionDeck } from './DecisionDeck'
 import { HostAgentComposer } from './HostAgentComposer'
 import { HostAgentExtrasModal, type HostAgentExtrasKind } from './HostAgentExtrasModal'
@@ -91,6 +92,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   const [menuOpen, setMenuOpen] = useState(false)
   const [deckCollapsed, setDeckCollapsed] = useState(false)
   const [extrasModal, setExtrasModal] = useState<HostAgentExtrasKind | null>(null)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -136,7 +138,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
   })
 
   useEffect(() => {
-    setMenuOpen(false); setDeckCollapsed(false); setExtrasModal(null); images.clear()
+    setMenuOpen(false); setDeckCollapsed(false); setExtrasModal(null); setClearConfirmOpen(false); images.clear()
   }, [viewKey])
 
   useEffect(() => {
@@ -368,33 +370,28 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
     if (!conn) return
     void state.runAction(async isStillCurrent => {
       const res = await conn.hostAgent.compress(props.deviceId, props.scope)
-      if (isStillCurrent()) {
-        state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev))
-        props.onToast(`已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`)
-      }
+      if (isStillCurrent()) { state.setSummary(prev => (prev ? { ...prev, compression: res.compression } : prev)); props.onToast(`已压缩上下文，当前约 ${formatCompactTokens(res.compression.estimatedTokens)} tokens`) }
     })
   }
-
+  const hasContextToClear = state.entries.length > 0 || isRunning || state.queue.length > 0 || state.streamingText.length > 0
+  const handleRequestClear = (): void => {
+    if (!ready || state.unsupported || state.clearing) return
+    if (!hasContextToClear) { if (isClearCommand(draftText)) setDraftText(''); props.onToast('当前上下文已为空'); return }
+    setClearConfirmOpen(true)
+  }
+  const handleConfirmClear = async (): Promise<void> => {
+    const ok = await state.clearContext()
+    setClearConfirmOpen(false)
+    if (!ok) return
+    if (isClearCommand(draftText)) setDraftText('')
+    reply.clearReply(); images.clear(); props.onToast('已清空会话上下文')
+  }
   const handleAnswerApproval = (chatId: string, requestId: string, decision: ChatApprovalDecision, message?: string, targetDeviceId?: string): Promise<boolean> =>
-    state.runAction(async isStillCurrent => {
-      if (!conn) return
-      await conn.approveChat(targetDeviceId ?? props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined)
-      if (isStillCurrent()) await state.reloadAll()
-    })
-
+    state.runAction(async isStillCurrent => { if (!conn) return; await conn.approveChat(targetDeviceId ?? props.deviceId, chatId, requestId, decision, message !== undefined ? { message } : undefined); if (isStillCurrent()) await state.reloadAll() })
   const handleAnswerQuestion = (chatId: string, requestId: string, answers: Record<string, string[]>, targetDeviceId?: string): Promise<boolean> =>
-    state.runAction(async isStillCurrent => {
-      if (!conn) return
-      await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers })
-      if (isStillCurrent()) await state.reloadAll()
-    })
-
+    state.runAction(async isStillCurrent => { if (!conn) return; await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { answers }); if (isStillCurrent()) await state.reloadAll() })
   const handleCancelQuestion = (chatId: string, requestId: string, targetDeviceId?: string): Promise<boolean> =>
-    state.runAction(async isStillCurrent => {
-      if (!conn) return
-      await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true })
-      if (isStillCurrent()) await state.reloadAll()
-    })
+    state.runAction(async isStillCurrent => { if (!conn) return; await conn.chatAnswer(targetDeviceId ?? props.deviceId, chatId, requestId, { cancel: true }); if (isStillCurrent()) await state.reloadAll() })
 
   const baseDir =
     props.scope.kind === 'project'
@@ -602,6 +599,8 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
           onAbort={() => void state.abortTurn()}
           onSelectModel={handleSelectModel}
           onCompress={handleCompress}
+          clearing={state.clearing}
+          onClear={handleRequestClear}
         />
       }
       overlays={
@@ -635,6 +634,7 @@ export function HostAgentView(props: HostAgentViewProps): ReactNode {
               onToast={props.onToast}
             />
           ) : null}
+          <ClearContextConfirmModal open={clearConfirmOpen} isRunning={isRunning} clearing={state.clearing} onConfirm={() => void handleConfirmClear()} onCancel={() => setClearConfirmOpen(false)} />
         </>
       }
     />

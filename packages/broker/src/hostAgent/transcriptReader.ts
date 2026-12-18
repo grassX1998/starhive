@@ -89,12 +89,14 @@ export function readTranscriptTailPage(
   limit: number,
   beforeSeq?: number,
   chunkBytes = TRANSCRIPT_TAIL_CHUNK_BYTES,
+  minAfterSeq = 0,
 ): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
   const collectedRev: HostAgentTranscriptEntry[] = []
   let hasMore = false
   scanTranscriptReverse(
     filePath,
     entry => {
+      if (entry.seq <= minAfterSeq) return true
       if (beforeSeq !== undefined && entry.seq >= beforeSeq) return false
       if (collectedRev.length < limit) {
         collectedRev.push(entry)
@@ -181,6 +183,7 @@ export function readTranscriptAroundSeqFromFile(
   aroundSeq: number,
   limit: number,
   chunkBytes = TRANSCRIPT_TAIL_CHUNK_BYTES,
+  minAfterSeq = 0,
 ): { entries: HostAgentTranscriptEntry[]; hasMore: boolean } {
   const half = Math.floor(limit / 2)
   const afterOrAtRev: HostAgentTranscriptEntry[] = []
@@ -190,6 +193,7 @@ export function readTranscriptAroundSeqFromFile(
   scanTranscriptReverse(
     filePath,
     entry => {
+      if (entry.seq <= minAfterSeq) return true
       if (entry.seq >= aroundSeq) {
         afterOrAtRev.push(entry)
         return false
@@ -228,16 +232,20 @@ export function readTranscriptAroundSeqFromFile(
   }
 }
 
-/** 计算从 seq=1 起已被压缩段连续覆盖的最大 endSeq，供热路径跳过已压缩的历史原始行。 */
+/** 计算从 `minSeq + 1` 起已被压缩段连续覆盖的最大 endSeq，供热路径跳过已压缩或已清空的历史原始行。 */
 export function computeContiguousCompressedEndSeq(
   spans: ReadonlyArray<{ startSeq: number; endSeq: number }>,
+  minSeq = 0,
 ): number {
-  if (spans.length === 0) return 0
-  const sorted = [...spans].sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
-  if (sorted[0]!.startSeq > 1) return 0
-  let coveredEnd = sorted[0]!.endSeq
-  for (let i = 1; i < sorted.length; i += 1) {
-    const span = sorted[i]!
+  const floor = Math.max(0, Math.floor(minSeq))
+  const relevant = spans
+    .filter(s => s.endSeq > floor)
+    .sort((a, b) => a.startSeq - b.startSeq || a.endSeq - b.endSeq)
+  if (relevant.length === 0) return floor
+  if (relevant[0]!.startSeq > floor + 1) return floor
+  let coveredEnd = Math.max(floor, relevant[0]!.endSeq)
+  for (let i = 1; i < relevant.length; i += 1) {
+    const span = relevant[i]!
     if (span.startSeq <= coveredEnd + 1) {
       coveredEnd = Math.max(coveredEnd, span.endSeq)
     } else {

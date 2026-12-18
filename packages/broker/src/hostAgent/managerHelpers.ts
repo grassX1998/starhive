@@ -1,5 +1,5 @@
 import {
-  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
+  summarizeBotBoardCounts, type BrokerEvtBody, type ChatAttachment, type ChatSummaryChangeTracker, type CronJob, type HostAgentClearResponse, type HostAgentCompressResponse, type HostAgentConfigureResponse, type HostAgentModelSelection, type HostAgentReplyContext, type HostAgentScope, type HostAgentStateBoard, type HostAgentStreamEvent, type HostAgentSummary, type HostAgentTurnState, type TaskRemoteStatus,
 } from '@starhive/protocol'
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
@@ -25,7 +25,7 @@ import {
   summarizeHostCacheDiagnostics,
 } from './storeHelpers.js'
 import type { HostTaskBridge } from './taskBridge.js'
-import { compressDeviceHostContextImpl } from './turnCompression.js'
+import { clearDeviceHostContextImpl, compressDeviceHostContextImpl } from './turnCompression.js'
 import type {
   HostSteerDrainResult,
   HostSteerSegment,
@@ -78,7 +78,8 @@ export async function buildDeviceHostSummary(
       ? deps.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)
       : deps.taskBridge.buildStateBoard(DEVICE_HOST_SCOPE, projectFilter)))
   const routeRes = deps.resolveLlmRoute(meta.modelSelection)
-  const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1 }).entries[0]
+  const contextStartSeq = meta.contextStartSeq ?? 0
+  const tailEntry = deps.store.readTranscriptPage(meta.hostId, { limit: 1, minAfterSeq: contextStartSeq }).entries[0]
   const previewText = buildHostPreviewText(board, tailEntry)
   const cacheDiagnostics = summarizeHostCacheDiagnostics(
     deps.store.readCacheDiagnostics(meta.hostId),
@@ -103,6 +104,7 @@ export async function buildDeviceHostSummary(
     compression: meta.compression,
     ...(cacheDiagnostics !== undefined ? { cacheDiagnostics } : {}),
     lastSeq: meta.lastSeq,
+    ...(contextStartSeq > 0 ? { contextStartSeq } : {}),
     ...(previewText !== undefined ? { previewText } : {}),
     updatedAt: meta.updatedAt,
   }
@@ -160,6 +162,12 @@ export function compressDeviceHostContext(
   deps: ManagerHelperDeps,
 ): Promise<HostAgentCompressResponse> {
   return compressDeviceHostContextImpl(deps)
+}
+
+export function clearDeviceHostContext(
+  deps: ManagerHelperDeps,
+): Promise<HostAgentClearResponse> {
+  return clearDeviceHostContextImpl(deps)
 }
 
 export async function processDeviceEventBatch(

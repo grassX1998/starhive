@@ -21,6 +21,8 @@ import {
   hostAgentRetryResponseSchema,
   hostAgentCompressBodySchema,
   hostAgentCompressResponseSchema,
+  hostAgentClearBodySchema,
+  hostAgentClearResponseSchema,
   hostAgentConfigureBodySchema,
   hostAgentConfigureResponseSchema,
   hostAgentConfirmationDismissBodySchema,
@@ -54,6 +56,7 @@ import {
   hostAgentUnsubscribeBodySchema,
   validateHostAgentSendBody,
   type HostAgentCompressResponse,
+  type HostAgentClearResponse,
   type HostAgentConfigureResponse,
   type HostAgentConfirmationDismissResponse,
   type HostAgentCronListResponse,
@@ -86,6 +89,7 @@ export const uiHostAgentQueueEditBodySchema = withDeviceId(hostAgentQueueEditBod
 export const uiHostAgentAbortBodySchema = withDeviceId(hostAgentAbortBodySchema)
 export const uiHostAgentRetryBodySchema = withDeviceId(hostAgentRetryBodySchema)
 export const uiHostAgentCompressBodySchema = withDeviceId(hostAgentCompressBodySchema)
+export const uiHostAgentClearBodySchema = withDeviceId(hostAgentClearBodySchema)
 export const uiHostAgentConfirmationDismissBodySchema = withDeviceId(
   hostAgentConfirmationDismissBodySchema,
 )
@@ -148,6 +152,10 @@ export interface UiHostAgentOps {
   readonly 'hostAgent.compress': UiReqDef<
     z.infer<typeof uiHostAgentCompressBodySchema>,
     HostAgentCompressResponse
+  >
+  readonly 'hostAgent.clear': UiReqDef<
+    z.infer<typeof uiHostAgentClearBodySchema>,
+    HostAgentClearResponse
   >
   readonly 'hostAgent.confirmations.dismiss': UiReqDef<
     z.infer<typeof uiHostAgentConfirmationDismissBodySchema>,
@@ -262,6 +270,12 @@ export const uiHostAgentOps: UiHostAgentOps = {
     direction: 'browser->gateway',
     body: uiHostAgentCompressBodySchema,
     response: hostAgentCompressResponseSchema,
+  },
+  'hostAgent.clear': {
+    kind: 'req',
+    direction: 'browser->gateway',
+    body: uiHostAgentClearBodySchema,
+    response: hostAgentClearResponseSchema,
   },
   'hostAgent.confirmations.dismiss': {
     kind: 'req',

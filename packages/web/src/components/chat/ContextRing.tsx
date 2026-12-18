@@ -33,6 +33,11 @@ export interface ContextRingProps {
   /** 当 usedTokens 为 0 时是否仍显示环（Host Agent 统一入口用）。 */
   showWhenZero?: boolean
   onCompact?: () => void
+  /** Host Agent / Bot Agent：是否支持清空会话上下文。 */
+  canClear?: boolean
+  clearing?: boolean
+  clearDisabled?: boolean
+  onClear?: () => void
 }
 
 function toneFor(percent: number | undefined): 'warn' | 'err' | '' {
@@ -52,6 +57,10 @@ export function ContextRing({
   compactDisabled,
   showWhenZero,
   onCompact,
+  canClear,
+  clearing,
+  clearDisabled,
+  onClear,
 }: ContextRingProps): ReactNode {
   const [anchor, setAnchor] = useState<FloatingRectAnchor | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -213,19 +222,34 @@ export function ContextRing({
           ) : null}
         </dl>
         <div className="ctx-foot">{CHAT_UI.contextCostNote}</div>
-        {canCompact === true && onCompact !== undefined ? (
-          <div className="ccard-acts" style={{ padding: '4px 6px 2px' }}>
-            <Button
-              size="sm"
-              disabled={compacting === true || compactDisabled === true}
-              data-testid="context-ring-compact-btn"
-              onClick={() => {
-                setAnchor(null)
-                onCompact()
-              }}
-            >
-              {compacting === true ? CHAT_UI.contextCompactRunning : CHAT_UI.contextCompact}
-            </Button>
+        {(canCompact === true && onCompact !== undefined) || (canClear === true && onClear !== undefined) ? (
+          <div className="ccard-acts" style={{ padding: '4px 6px 2px', display: 'flex', gap: 6 }}>
+            {canCompact === true && onCompact !== undefined ? (
+              <Button
+                size="sm"
+                disabled={compacting === true || compactDisabled === true}
+                data-testid="context-ring-compact-btn"
+                onClick={() => {
+                  setAnchor(null)
+                  onCompact()
+                }}
+              >
+                {compacting === true ? CHAT_UI.contextCompactRunning : CHAT_UI.contextCompact}
+              </Button>
+            ) : null}
+            {canClear === true && onClear !== undefined ? (
+              <Button
+                size="sm"
+                disabled={clearing === true || clearDisabled === true}
+                data-testid="context-ring-clear-btn"
+                onClick={() => {
+                  setAnchor(null)
+                  onClear()
+                }}
+              >
+                {clearing === true ? '清空中…' : '清空上下文'}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </FloatingMenu>

@@ -376,6 +376,20 @@ export class HostCheckpointStore {
     rmSync(this.recoveryPath(hostId), { force: true })
   }
 
+  /** 清空会话上下文时仅清理 interruptedTurn 与 pendingTurns，严格保留未消费的业务 pendingEvents。 */
+  clearConversationTurns(hostId: string, nowIso: string): void {
+    const existing = this.read(hostId)
+    if (existing === null) return
+    this.write({
+      version: 1,
+      hostId: existing.hostId,
+      scope: existing.scope,
+      updatedAt: nowIso,
+      pendingTurns: [],
+      pendingEvents: existing.pendingEvents,
+    })
+  }
+
   setInterruptedTurn(checkpoint: HostTurnCheckpoint, nowIso: string): void {
     const existing = this.read(checkpoint.hostId)
     const pendingTurns = (existing?.pendingTurns ?? []).filter(

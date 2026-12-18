@@ -408,6 +408,7 @@ export const BOT_RPC_ACTIONS = [
   'abort',
   'retry',
   'compress',
+  'clear',
   'confirmations.dismiss',
   'cron.list',
   'cron.upsert',

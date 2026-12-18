@@ -231,7 +231,7 @@ export class BotManager {
     const stateDir = this.store.dirFor(bot.id)
     const runtime = this.deps.createBotHostAgent(bot, stateDir, event => {
       const normalized =
-        event.type === 'summary_updated'
+        event.type === 'summary_updated' || event.type === 'context_cleared'
           ? { ...event, summary: { ...event.summary, hostId: bot.id, title: bot.name } }
           : event
       return this.deps.publishBotEvent?.(bot.id, normalized) ?? false

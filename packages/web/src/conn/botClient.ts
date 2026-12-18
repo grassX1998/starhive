@@ -21,6 +21,7 @@ import type {
   BotUiRollbackResponse,
   ChatAttachment,
   CronJobUpsertInput,
+  HostAgentClearResponse,
   HostAgentCompressResponse,
   HostAgentConfigureResponse,
   HostAgentConfirmationDismissResponse,
@@ -236,6 +237,10 @@ export class BotRpcClient {
 
   compress(botId: string): Promise<HostAgentCompressResponse> {
     return this.rpc<HostAgentCompressResponse>(botId, 'compress')
+  }
+
+  clear(botId: string): Promise<HostAgentClearResponse> {
+    return this.rpc<HostAgentClearResponse>(botId, 'clear')
   }
 
   dismissConfirmation(

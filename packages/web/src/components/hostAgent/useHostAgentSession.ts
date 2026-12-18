@@ -67,6 +67,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const [loading, setLoading] = useState(false)
   const [busyAction, setBusyAction] = useState(false)
   const [aborting, setAborting] = useState(false)
+  const [clearing, setClearing] = useState(false)
   const [retryingFailedTurn, setRetryingFailedTurn] = useState(false)
   const [retryFailedTurnError, setRetryFailedTurnError] = useState<string | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -86,13 +87,28 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
   const entriesRef = useRef<readonly HostAgentTranscriptEntry[]>(entries)
   const loadingOlderRef = useRef(false)
   const abortingRef = useRef(false)
+  const clearingRef = useRef(false)
   const retryingFailedRef = useRef(false)
+  const contextStartSeqRef = useRef(0)
 
   activeKeyRef.current = scopeKey
   hostIdRef.current = summary?.hostId ?? null
   turnStateRef.current = summary?.turnState
   scopeRef.current = scope
   entriesRef.current = entries
+  contextStartSeqRef.current = summary?.contextStartSeq ?? 0
+
+  const resetStreamUi = useCallback(() => {
+    setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
+  }, [])
+
+  const applyClearedSnapshot = useCallback((contextStartSeq: number, nextSummary: HostAgentSummary) => {
+    contextStartSeqRef.current = contextStartSeq
+    turnStateRef.current = nextSummary.turnState
+    abortingRef.current = false; setAborting(false)
+    setSummary(nextSummary); setEntries([]); setHasMore(false); setQueue([])
+    resetStreamUi(); setErrorMsg(null); setRetryFailedTurnError(null)
+  }, [resetStreamUi])
 
   // 切换设备或项目作用域时：优先命中 SWR 缓存秒开，未命中则清空上一作用域现场防止串台闪烁
   useEffect(() => {
@@ -115,6 +131,8 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     setStreamingText(''); setStreamingReasoning(''); setRetryStatus(null); setLiveTools([])
     queueEventSeqRef.current = 0; setQueue(cached?.queue ?? []); setQueueSupported(cached?.queueSupported ?? false)
     abortingRef.current = false; setAborting(false)
+    clearingRef.current = false; setClearing(false)
+    contextStartSeqRef.current = cached?.summary?.contextStartSeq ?? 0
     retryingFailedRef.current = false; setRetryingFailedTurn(false); setRetryFailedTurnError(null)
     setErrorMsg(null); setUnsupported(false)
   }, [connection, scopeKey])
@@ -194,10 +212,19 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           metaLoadedKeyRef.current = reqKey
         }
         initializedKeyRef.current = reqKey
-        if (isInitial) {
+        const prevStartSeq = contextStartSeqRef.current
+        const serverStartSeq = subRes.summary.contextStartSeq ?? 0
+        contextStartSeqRef.current = serverStartSeq
+        const epochAdvanced = serverStartSeq > prevStartSeq
+        if (isInitial || epochAdvanced) {
           setHasMore(subRes.hasMore === true)
         }
-        setEntries(prev => mergeEntriesBySeq(prev, subRes.entries))
+        setEntries(prev => {
+          const validIncoming = subRes.entries.filter(item => item.seq > serverStartSeq)
+          if (epochAdvanced) return validIncoming
+          const validPrev = prev.filter(item => item.seq > serverStartSeq)
+          return mergeEntriesBySeq(validPrev, validIncoming)
+        })
         setCrons(cronRes.jobs)
         setRecentRuns(cronRes.recentRuns)
         if (triggerRes !== null && Array.isArray(triggerRes.triggers)) {
@@ -206,12 +233,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setTriggerTaskMeta(triggerRes.taskMeta ?? {})
           setTriggersLoaded(true)
         }
-        if (opts.clearStream || subRes.summary.turnState !== 'running') {
-          setStreamingText('')
-          setStreamingReasoning('')
-          setRetryStatus(null)
-          setLiveTools([])
-        }
+        if (opts.clearStream || subRes.summary.turnState !== 'running') resetStreamUi()
       } catch (err) {
         if (loadSeqRef.current !== reqSeq || activeKeyRef.current !== reqKey) return
         if (isHostAgentUnsupportedError(err)) {
@@ -234,7 +256,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
       return
     }
     const earliestSeq = entriesRef.current[0]?.seq
-    if (earliestSeq === undefined || earliestSeq <= 1) {
+    if (earliestSeq === undefined || earliestSeq <= contextStartSeqRef.current + 1) {
       setHasMore(false)
       return
     }
@@ -286,11 +308,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
         case 'turn_start':
           turnStateRef.current = 'running'
           setSummary(prev => (prev ? { ...prev, turnState: 'running' } : prev))
-          setErrorMsg(null)
-          setStreamingText('')
-          setStreamingReasoning('')
-          setRetryStatus(null)
-          setLiveTools([])
+          setErrorMsg(null); resetStreamUi()
           break
         case 'text_delta':
           setStreamingText(prev => prev + payload.delta)
@@ -333,13 +351,13 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           )
           break
         case 'entry_appended':
-          setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
-          if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') {
-            setStreamingText('')
-            setStreamingReasoning('')
-            setRetryStatus(null)
-            setLiveTools([])
+          if (payload.entry.seq > contextStartSeqRef.current) {
+            setEntries(prev => mergeEntriesBySeq(prev, [payload.entry]))
           }
+          if (payload.entry.kind === 'assistant' || payload.entry.kind === 'error') resetStreamUi()
+          break
+        case 'context_cleared':
+          applyClearedSnapshot(payload.contextStartSeq, payload.summary)
           break
         case 'state_board':
           setBoard(payload.board)
@@ -369,14 +387,9 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
           setQueue(payload.items)
           break
         case 'turn_end':
-          turnStateRef.current = 'idle'
-          abortingRef.current = false
-          setAborting(false)
+          turnStateRef.current = 'idle'; abortingRef.current = false; setAborting(false)
           setSummary(prev => (prev ? { ...prev, turnState: 'idle' } : prev))
-          setStreamingText('')
-          setStreamingReasoning('')
-          setRetryStatus(null)
-          setLiveTools([])
+          resetStreamUi()
           break
         case 'error':
           setErrorMsg(payload.message)
@@ -494,6 +507,26 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     }
   }, [connection, deviceId, onToast, reloadAll])
 
+  const clearContext = useCallback(async (): Promise<boolean> => {
+    if (!connection?.hostAgent?.clear || !deviceId || clearingRef.current) return false
+    const originKey = activeKeyRef.current
+    clearingRef.current = true; setClearing(true); setErrorMsg(null)
+    try {
+      const res = await connection.hostAgent.clear(deviceId, scopeRef.current)
+      if (activeKeyRef.current !== originKey) return false
+      applyClearedSnapshot(res.contextStartSeq, res.summary)
+      return true
+    } catch (err) {
+      if (activeKeyRef.current === originKey) {
+        const msg = err instanceof Error ? err.message : String(err)
+        setErrorMsg(msg); onToast(`清空上下文失败：${msg}`)
+      }
+      return false
+    } finally {
+      if (activeKeyRef.current === originKey) { clearingRef.current = false; setClearing(false) }
+    }
+  }, [applyClearedSnapshot, connection, deviceId, onToast])
+
   const retryFailedTurn = useCallback(async (): Promise<void> => {
     if (!connection?.hostAgent || !deviceId || retryingFailedRef.current) return
     const originKey = activeKeyRef.current
@@ -608,7 +641,7 @@ export function useHostAgentSession(options: UseHostAgentSessionOptions) {
     projectMemories, setProjectMemoryDraft, dismissConfirmation,
     streamingText, streamingReasoning, retryStatus, liveTools,
     queue, setQueue, queueSupported, queueEdit, loading, busyAction,
-    aborting, abortTurn, retryingFailedTurn, retryFailedTurnError, retryFailedTurn,
+    aborting, abortTurn, clearing, clearContext, retryingFailedTurn, retryFailedTurnError, retryFailedTurn,
     errorMsg, clearError: useCallback(() => setErrorMsg(null), []),
     unsupported, reloadAll, runAction,
   }

@@ -17,11 +17,13 @@ import type { PendingBotForward } from '../components/chat/BotForwardContext'
 import { useChatImages } from '../components/chat/chatImages'
 import { MarkdownView } from '../components/chat/MarkdownView'
 import { buildConfirmationReplyContext } from '../components/hostAgent/HostAgentConfirmationActions'
+import { isClearCommand } from '../components/hostAgent/ClearContextConfirmModal'
 import { useHostAgentSession } from '../components/hostAgent/useHostAgentSession'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge } from '../lib/clientBridge'
 import { botDraftKey, mergeForwardDraft, readChatDraft, writeChatDraft } from '../state/persistence'
 import { Button, StatusDot } from '../ui'
+import { MobileBotActionSheets } from './MobileBotActionSheets'
 import { MobileBotDisplayPane } from './MobileBotDisplayPane'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { classifyHostAttentionBatchAction } from './MobileInboxView'
@@ -71,6 +73,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const bridge = useMemo(() => getClientBridge(), [])
   const [pane, setPane] = useState<'chat' | 'display'>('chat')
   const [switcherOpen, setSwitcherOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [sending, setSending] = useState(false)
   const [confirmBusy, setConfirmBusy] = useState(false)
   const [flows, setFlows] = useState<ScenarioFlow[]>([])
@@ -119,6 +123,8 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
       prevDraftKeyRef.current = draftKey
       setDraft(readChatDraft(draftKey))
       setPane('chat')
+      setMenuOpen(false)
+      setClearConfirmOpen(false)
       images.clear()
       return
     }
@@ -180,8 +186,43 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
   const pendingConfirmCount =
     confirmBatch.explicit.length + confirmBatch.prefill.length + confirmBatch.blockedCount
 
+  const isRunning = online && session.summary?.turnState === 'running'
+  const hasContextToClear =
+    session.entries.length > 0 || isRunning || session.queue.length > 0 || session.streamingText.length > 0
+
+  const handleRequestClear = useCallback((): void => {
+    setMenuOpen(false)
+    if (!online || !props.canWrite || session.clearing) return
+    if (!hasContextToClear) {
+      if (isClearCommand(draft)) {
+        setDraft('')
+        writeChatDraft(draftKey, '')
+      }
+      onToast('当前上下文已为空')
+      return
+    }
+    setClearConfirmOpen(true)
+  }, [draft, draftKey, hasContextToClear, onToast, online, props.canWrite, session.clearing])
+
+  const handleConfirmClear = async (): Promise<void> => {
+    const ok = await session.clearContext()
+    setClearConfirmOpen(false)
+    if (!ok) return
+    if (isClearCommand(draft)) {
+      setDraft('')
+      writeChatDraft(draftKey, '')
+    }
+    images.clear()
+    bridge.haptic('light')
+    onToast('已清空会话上下文')
+  }
+
   const handleSend = async (): Promise<void> => {
     const text = draft.trim()
+    if (images.attachments.length === 0 && isClearCommand(text)) {
+      handleRequestClear()
+      return
+    }
     if ((!text && images.attachments.length === 0) || !online || adaptedConn === null || sending) {
       return
     }
@@ -254,7 +295,6 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
     [allBots],
   )
 
-  const isRunning = online && session.summary?.turnState === 'running'
   const hostName = hostDevice?.hostname ?? (hostDeviceId || '未知节点')
 
   return (
@@ -289,6 +329,16 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
         <div style={{ flex: 1 }} />
         <StatusDot tone={offline ? 'off' : isRunning ? 'warn' : 'ok'} />
         <span className="muted small">{offline ? '离线' : isRunning ? '运行中' : '在线'}</span>
+        <button
+          type="button"
+          className="m-icon-btn"
+          aria-label="更多操作"
+          data-testid="mobile-bot-menu-btn"
+          disabled={!online || !props.canWrite}
+          onClick={() => setMenuOpen(true)}
+        >
+          ⋯
+        </button>
       </header>
 
       <div className="m-segmented m-segmented-2" role="tablist" aria-label="Bot 工作区视图">
@@ -458,6 +508,13 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
               placeholder={offline ? '宿主离线，可先编写草稿…' : `向 ${bot?.name ?? botId} 发送指令…`}
               value={draft}
               onChange={e => setDraft(e.target.value)}
+              onKeyDown={e => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Enter' && !e.shiftKey && images.attachments.length === 0 && isClearCommand(draft)) {
+                  e.preventDefault()
+                  handleRequestClear()
+                }
+              }}
             />
             {isRunning ? (
               <Button
@@ -517,6 +574,17 @@ export function MobileBotWorkspace(props: MobileBotWorkspaceProps): ReactNode {
           </div>
         </div>
       )}
+
+      <MobileBotActionSheets
+        menuOpen={menuOpen}
+        clearConfirmOpen={clearConfirmOpen}
+        isRunning={isRunning}
+        clearing={session.clearing}
+        onCloseMenu={() => setMenuOpen(false)}
+        onRequestClear={handleRequestClear}
+        onCloseClearConfirm={() => setClearConfirmOpen(false)}
+        onConfirmClear={() => void handleConfirmClear()}
+      />
 
       <MobileBottomSheet
         open={switcherOpen}

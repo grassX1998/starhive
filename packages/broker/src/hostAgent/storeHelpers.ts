@@ -74,6 +74,8 @@ export interface HostAgentMetaRecord {
   title: string
   modelSelection: HostAgentModelSelection
   lastSeq: number
+  /** 会话上下文软截断起始水位（clear 后置为当时的 lastSeq，仅加载 seq > contextStartSeq）。 */
+  contextStartSeq?: number
   compression: HostAgentCompressionStats
   createdAt: string
   updatedAt: string
@@ -178,12 +180,19 @@ export function parseHostAgentMetaRecord(value: unknown): HostAgentMetaRecord | 
   const modelSelection = hostAgentModelSelectionSchema.safeParse(value.modelSelection)
   const compression = hostAgentCompressionStatsSchema.safeParse(value.compression)
   if (!scope.success || !modelSelection.success || !compression.success) return null
+  const contextStartSeq =
+    typeof value.contextStartSeq === 'number' &&
+    Number.isInteger(value.contextStartSeq) &&
+    value.contextStartSeq >= 0
+      ? value.contextStartSeq
+      : undefined
   return {
     hostId: value.hostId,
     scope: scope.data,
     title: value.title,
     modelSelection: modelSelection.data,
     lastSeq: value.lastSeq,
+    ...(contextStartSeq !== undefined ? { contextStartSeq } : {}),
     compression: compression.data,
     createdAt: value.createdAt,
     updatedAt: value.updatedAt,
@@ -338,6 +347,20 @@ export function resolveAdaptiveSoftBudgetTokens(
   const extraTurns = Math.max(0, diagnostics.consecutiveZeroCacheTurns - minTurns)
   const target = Math.max(tightMin, tightMax - extraTurns * 4_000)
   return Math.min(baseSoftBudgetTokens, target, Math.max(1_200, hardBudgetTokens - 256))
+}
+
+/** 清空会话上下文时重置连续 0 命中计数与降级保护态，保留累计诊断统计。 */
+export function resetHostCacheDiagnosticsConsecutiveZero(
+  prev: HostCacheDiagnostics | null,
+  at: string,
+): HostCacheDiagnostics | null {
+  if (prev === null) return null
+  return {
+    ...prev,
+    consecutiveZeroCacheTurns: 0,
+    consecutiveZeroCacheInputTokens: 0,
+    updatedAt: at,
+  }
 }
 
 /** 判断当前是否处于连续 0-Cache 命中降级保护态（与自适应软水位收紧阈值保持一致）。 */
