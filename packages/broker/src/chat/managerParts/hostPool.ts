@@ -45,11 +45,13 @@ import {
   recycleHostOnProxyConfigChange,
   recycleStaleHost,
   reportHostUsageEvent,
+  restartChatHostEngine,
   sendHostRuntime,
   type HostRuntimeDeliveryDeps,
   type StaleHostRecycleDeps,
 } from './hostRuntimeDelivery.js'
 import { createChatRuntime } from './replay.js'
+import { observeChatActivityEvent, resetChatActivity } from './stallWatchdog.js'
 import type { CachedListSummary, ChatManagerOptions, ChatRuntime } from './types.js'
 
 const CHAT_EVENT_RING_LIMIT = 10_000
@@ -80,6 +82,7 @@ export interface ChatHostPool {
   recoverAfterHostDeath(runtime: ChatRuntime): Promise<void>
   ensureHost(chatId: string): Promise<ChatMeta>
   recycleIfStale(runtime: ChatRuntime): Promise<void>
+  restartHostEngine(runtime: ChatRuntime): Promise<boolean>
   requestHost(runtime: ChatRuntime, op: ChatHostOp, body: unknown, timeoutMs?: number): Promise<unknown>
   emit(chatId: string, seq: number, event: ChatStreamEvent, subscriptionId?: string): void
   handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void
@@ -387,14 +390,13 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
   function handleLiveEvent(runtime: ChatRuntime, seq: number, event: ChatStreamEvent): void {
     emit(runtime.chatId, seq, event)
     if (event.type === 'usage' && event.turn !== undefined && options.onUsage !== undefined) {
-      void reportHostUsageEvent(deliveryDeps, runtime.chatId, seq, event, runtime.runtime).catch(
-        error => {
-          logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`)
-        },
-      )
+      void reportHostUsageEvent(deliveryDeps, runtime.chatId, seq, event, runtime.runtime).catch(error => {
+        logger.warn(`failed to report usage for ${runtime.chatId}: ${(error as Error).message}`)
+      })
     }
     if (event.type === 'turn_state') knownTurnStates.set(runtime.chatId, event.state)
-    if (summaryTracker.observe(runtime.chatId, event)) {
+    const activityDirty = observeChatActivityEvent(runtime, seq, event, now().getTime()).summaryDirty
+    if (summaryTracker.observe(runtime.chatId, event) || activityDirty) {
       listSummaryCache.delete(runtime.chatId)
       notifyChatsChanged()
     }
@@ -412,6 +414,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     runtime.socket = null
     runtime.connected = false
     summaryTracker.clearKey(runtime.chatId)
+    resetChatActivity(runtime)
     knownTurnStates.delete(runtime.chatId)
     listSummaryCache.delete(runtime.chatId)
     for (const [id, pending] of runtime.pendingOps) {
@@ -483,13 +486,9 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     }
   }
 
-  function recycleIfStale(runtime: ChatRuntime): Promise<void> {
-    return recycleStaleHost(makeRecycleDeps(), runtime)
-  }
-
-  function recycleIfProxyConfigChanged(runtime: ChatRuntime): Promise<void> {
-    return recycleHostOnProxyConfigChange(deliveryDeps, makeRecycleDeps(), runtime)
-  }
+  function recycleIfStale(runtime: ChatRuntime): Promise<void> { return recycleStaleHost(makeRecycleDeps(), runtime) }
+  function recycleIfProxyConfigChanged(runtime: ChatRuntime): Promise<void> { return recycleHostOnProxyConfigChange(deliveryDeps, makeRecycleDeps(), runtime) }
+  function restartHostEngine(runtime: ChatRuntime): Promise<boolean> { return restartChatHostEngine(deliveryDeps, makeRecycleDeps(), runtime) }
 
   async function requestHost(
     runtime: ChatRuntime,
@@ -637,6 +636,7 @@ export function createChatHostPool(deps: HostPoolDeps): ChatHostPool {
     recoverAfterHostDeath,
     ensureHost,
     recycleIfStale,
+    restartHostEngine,
     requestHost,
     emit,
     handleLiveEvent,

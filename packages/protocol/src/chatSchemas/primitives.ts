@@ -516,6 +516,12 @@ export const linkedSubtaskRefSchema = z
 
 export type LinkedSubtaskRef = z.infer<typeof linkedSubtaskRefSchema>
 
+export const CHAT_STALL_LEVELS = ['none', 'warn', 'critical'] as const
+
+export const chatStallLevelSchema = z.enum(CHAT_STALL_LEVELS)
+
+export type ChatStallLevel = z.infer<typeof chatStallLevelSchema>
+
 const chatSummaryObjectSchema = z
   .object({
     chatId: chatIdSchema,
@@ -524,6 +530,18 @@ const chatSummaryObjectSchema = z
     mode: chatModeSchema,
     title: z.string().max(200).optional(),
     turnState: chatTurnStateSchema,
+    /** 当前轮次进入 running 的时间（ISO8601，仅内存态追踪，不落盘）。 */
+    runningSince: timestampSchema.optional(),
+    /** 最近一次实质性流式事件时间（ISO8601，仅内存态追踪）。 */
+    lastActivityAt: timestampSchema.optional(),
+    /** 卡死探测等级（none | warn | critical）。 */
+    stallLevel: chatStallLevelSchema.optional(),
+    /** 首次进入 warn/critical 卡死态的时间（ISO8601）。 */
+    stalledSince: timestampSchema.optional(),
+    /** 当前挂起工具名/摘要（截断 ≤ 200 字符）。 */
+    activeToolSummary: z.string().max(200).optional(),
+    /** 已静音的当前轮次 ID（本轮不再重复触发卡死告警）。 */
+    stallMutedTurnId: z.string().max(128).optional(),
     /** 当前待审批请求数；界面用于提示，不替代事件流。 */
     pendingApprovals: z.number().int().nonnegative(),
     /** 当前运行中的子 Agent 数（主回合空闲等待子代理时仍 > 0）；0 时省略。 */

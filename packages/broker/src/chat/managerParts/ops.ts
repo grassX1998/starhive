@@ -45,6 +45,7 @@ import {
   type ChatSetModeInput,
 } from '../wire.js'
 import { createChatLifecycleOps } from './chatLifecycleOps.js'
+import { handleMuteStallOp, handleRestartEngineOp } from './hostRuntimeDelivery.js'
 import { createSubtaskOpHandlers, type SubtaskOpHandlers } from './subtasks.js'
 import { archiveTaskInternal } from './taskArchive.js'
 import { createTaskOpHandlers } from './tasks.js'
@@ -574,6 +575,8 @@ export function createChatOpDispatcher(
     'chat.send': handleSend,
     'chat.interrupt': handleInterrupt,
     'chat.stopTask': handleStopTask,
+    'chat.muteStall': body => handleMuteStallOp(ctx, body),
+    'chat.restartEngine': body => handleRestartEngineOp(ctx, body, assertNotReadOnlySubtask),
     'chat.approve': handleApprove,
     'chat.approvalBatchGet': handleApprovalBatchGet,
     'chat.approveBatch': handleApproveBatch,

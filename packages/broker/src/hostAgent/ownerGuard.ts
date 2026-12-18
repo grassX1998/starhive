@@ -9,6 +9,7 @@ const BLOCKING_EVENT_SOURCES = new Set<HostControlEvent['source']>([
   'task.decision_needed',
   'task.error',
   'task.delivery_paused',
+  'task.stalled',
 ])
 
 export interface OwnerGuardDeps {

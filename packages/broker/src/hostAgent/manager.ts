@@ -6,7 +6,7 @@ import {
 
 import type { ResolvedHostLlmRoute } from '../agentConfig/hostLlmRoute.js'
 import type { WorkspaceAgentConfigService } from '../agentConfig/workspaceSync.js'
-import type { ChatManager } from '../chat/manager.js'
+import type { ChatManager } from '../chat/manager.js'; import type { TaskStalledNotice } from '../chat/managerParts/types.js'
 import type { GitManager } from '../git/runner.js'
 import type { DeliveryAutopilot } from '../scm/deliveryAutopilot.js'; import type { ScmManager } from '../scm/manager.js'
 import { silentLogger, type Logger } from '../log.js'
@@ -20,7 +20,7 @@ import { TaskConfirmationStore } from './confirmationStore.js'
 import { matchesAutoRecycleOwner, TaskAutoRecycler } from './taskAutoRecycle.js'
 import { cancelDeviceWorkspaceWarmup, deviceWorkspacePathFor, waitForDeviceWorkspaceWarmup } from './deviceWorkspace.js'
 import { createHostEventAutonomyBridge, EventAutonomyBudgetTracker } from './eventAutonomy.js'
-import { HostEventBus, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
+import { HostEventBus, buildTaskStalledControlEvent, formatEventBatchSummary, type HostControlEvent, type HostEventBatch } from './eventBus.js'
 import { HostIdleCompressor, type HostIdleCompressionOptions } from './idleCompression.js'
 import type { HostLlmFetch } from './llmClient.js'
 import {
@@ -466,6 +466,7 @@ export class HostAgentManager {
     }, chatId, status)
   }
   onTaskArchived(chatId: string): void { if (this.stopped) return; this.taskRecycler.cancel(chatId); this.taskBridge.invalidateStateBoardCache(); notifyTriggerArchived(this.triggers, chatId); this.idleCompressor.notifySilentDreamActivity('task_terminal') }
+  onTaskStalled(notice: TaskStalledNotice): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); this.publishControlEvent(buildTaskStalledControlEvent(notice)); void this.broadcastDeviceState().catch(() => undefined) }
   onTaskCopyApplied(chatId: string): void { if (this.stopped) return; this.taskBridge.invalidateStateBoardCache(); notifyTriggerCopyApplied(this.triggers, chatId) }
   broadcastCronsChanged(_scope: HostAgentScope, jobs: CronJob[]): void { this.taskBridge.invalidateStateBoardCache(); this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'crons_changed', jobs }) }
   broadcastFlowsChanged(flows: ScenarioFlow[]): void { this.emit(DEVICE_HOST_ID, DEVICE_HOST_SCOPE, { type: 'flows_changed', flows }) }

@@ -20,9 +20,8 @@ import { readTaskDeliveryState } from '../scm/deliveryStore.js'
 import { readTaskRemoteStatus } from '../scm/remoteStatusStore.js'
 import { dedupeTaskDetailDelivery, extractLatestAssistantText, formatTaskDetailAssistantText, type TaskDetailTextOptions } from '../shared/textSlice.js'
 import { canAccessHostTask, isBotUiWorkspaceTask, isOwnedBotUiTask, matchSafeBotUiWorkspacePath } from './botUiWorkspaceAuth.js'
-import type { TaskConfirmationStore } from './confirmationStore.js'
-import { deviceWorkspacePathFor } from './deviceWorkspace.js'
-import type { HostControlEvent } from './eventBus.js'
+import type { TaskConfirmationStore } from './confirmationStore.js'; import { deviceWorkspacePathFor } from './deviceWorkspace.js'
+import { pickTaskActivityFields, type HostControlEvent } from './eventBus.js'
 import { DEVICE_HOST_ID, DEVICE_HOST_SCOPE, normalizeProjectPath, safeSliceChars, type ArchiveDigestRecord } from './storeHelpers.js'
 import { SharedStateBoardCache } from './stateBoardCache.js'
 import { buildRecentAutoArchivedTasks, isRecycleStalledTaskMeta } from './taskAutoRecycle.js'
@@ -239,6 +238,7 @@ export class HostTaskBridge {
         engine: meta.engine,
         projectPath: proj,
         turnState: state?.turnState ?? 'idle',
+        ...(state?.turnState === 'running' ? pickTaskActivityFields(chatMgr, meta.chatId, false) : {}),
         ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
         ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
         ...(meta.worktree?.branch !== undefined ? { branch: meta.worktree.branch } : {}),
@@ -363,6 +363,7 @@ export class HostTaskBridge {
       ...(state !== null ? { lastSeq: state.lastSeq } : {}),
       ...(changedFiles !== undefined ? { changedFiles } : {}),
       turnState: state?.turnState ?? 'idle',
+      ...(state?.turnState === 'running' ? pickTaskActivityFields(chatMgr, meta.chatId, true) : {}),
       ...(bgCounts.runningSubagents > 0 ? { runningSubagents: bgCounts.runningSubagents } : {}),
       ...(bgCounts.runningBgTasks > 0 ? { runningBgTasks: bgCounts.runningBgTasks } : {}),
       lastAssistantText: assistantText.text, lastAssistantTextMeta: assistantText.meta, plan: state?.plan,

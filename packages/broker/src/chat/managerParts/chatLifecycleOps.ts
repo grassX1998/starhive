@@ -186,12 +186,14 @@ export function createChatLifecycleOps(ctx: ChatManagerOpsContext): ChatLifecycl
         }
         listSummaryCache.set(meta.chatId, cached)
       }
-      const hostAlive = runtimes.get(meta.chatId)?.connected ?? false
+      const runtime = runtimes.get(meta.chatId)
+      const hostAlive = runtime?.connected ?? false
       const autoRecycleAt = ctx.getTaskAutoRecycleAt?.(meta.chatId)
       entries.push(
         buildSummaryFromCached(meta, cached, hostAlive, {
           ...(autoRecycleAt !== undefined ? { autoRecycleAt } : {}),
           nowMs: ctx.now().getTime(),
+          ...(runtime !== undefined ? { runtime } : {}),
         }),
       )
     }

@@ -3,7 +3,12 @@ import { z } from 'zod'
 import { modelProtocolSchema } from './agentConfigSchemas/model.js'
 import { botIdeaItemSchema, BOT_IDEAS_MAX_ITEMS } from './botIdeas.js'
 import { chatQuestionSchema } from './chatSchemas/events.js'
-import { chatApprovalChoicesSchema, chatAttachmentSchema, chatInteractionRequestKindSchema } from './chatSchemas/primitives.js'
+import {
+  chatApprovalChoicesSchema,
+  chatAttachmentSchema,
+  chatInteractionRequestKindSchema,
+  chatStallLevelSchema,
+} from './chatSchemas/primitives.js'
 import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, timestampSchema } from './common.js'
 import { MAX_CHAT_IMAGES_PER_MESSAGE } from './constants.js'
 import { cronJobSchema } from './cron.js'
@@ -75,6 +80,18 @@ export const hostAgentTaskDigestSchema = z
     engine: engineNameSchema,
     projectPath: filePathSchema,
     turnState: z.string().max(32),
+    /** 当前轮次进入 running 的时间（ISO8601）。 */
+    runningSince: timestampSchema.optional(),
+    /** 最近一次实质性流式事件时间（ISO8601）。 */
+    lastActivityAt: timestampSchema.optional(),
+    /** 卡死探测等级（none | warn | critical）。 */
+    stallLevel: chatStallLevelSchema.optional(),
+    /** 首次进入 warn/critical 卡死态的时间（ISO8601）。 */
+    stalledSince: timestampSchema.optional(),
+    /** 当前挂起工具名/摘要（截断 ≤ 200 字符）。 */
+    activeToolSummary: z.string().max(200).optional(),
+    /** 已静音的当前轮次 ID。 */
+    stallMutedTurnId: z.string().max(128).optional(),
     /** 当前运行中的子 Agent 数量（hostAgent.v2，未协商旧端按需剥离）。 */
     runningSubagents: z.number().int().nonnegative().optional(),
     /** 当前运行中的后台任务数量（hostAgent.v2，未协商旧端按需剥离）。 */

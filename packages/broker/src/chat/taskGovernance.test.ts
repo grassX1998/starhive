@@ -18,6 +18,7 @@ import {
 import { silentLogger } from '../log.js'
 import { MissionService } from '../mission/missionService.js'
 import { FindingDedupeStore, scopeKeyForProjectPath } from '../telemetry/findingDedupeStore.js'
+import { createChatRuntime } from './managerParts/replay.js'
 import { readChatMeta, writeChatMeta, type ChatMeta } from './log.js'
 import { archiveTaskInternal } from './managerParts/taskArchive.js'
 import {
@@ -72,30 +73,7 @@ function makeFakeCtx(root: string, overrides: Partial<ChatManagerOpsContext> = {
     runtimes: new Map(),
     listSummaryCache,
     withCwdLock: async (_cwd, action) => action(),
-    runtimeFor: chatId => ({
-      chatId,
-      server: null,
-      serverPromise: null,
-      socket: null,
-      connected: false,
-      unoperable: false,
-      stopping: false,
-      runtime: null,
-      runtimeSending: null,
-      starting: null,
-      attaching: null,
-      pendingOps: new Map(),
-      opCounter: 0,
-      connectWaiters: [],
-      liveBuffer: [],
-      replayDepth: 0,
-      maxReplayTo: 0,
-      hostCaps: [],
-      hostVersion: undefined,
-      recycling: null,
-      recycleAttempted: false,
-      configRecyclePending: false,
-    }),
+    runtimeFor: chatId => createChatRuntime(chatId),
     resolveChatCwd: async cwd => cwd,
     allocateChatId: async () => 'newchat00001',
     requireMeta: async chatId => {

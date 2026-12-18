@@ -2,9 +2,13 @@ import { readFile } from 'node:fs/promises'
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
 
-import { HOST_PROTO, isSystemEngine, type ChatStreamEvent, type ChatSummary } from '@starhive/protocol'
+import {
+  HOST_PROTO, chatMuteStallBodySchema, chatRestartEngineBodySchema, isSystemEngine,
+  type ChatMuteStallResponse, type ChatRestartEngineResponse, type ChatStreamEvent, type ChatSummary,
+} from '@starhive/protocol'
 
 import type { Logger } from '../../log.js'
+import { ChatOpError } from '../errors.js'
 import { planRecoveryExpirations } from '../approvals.js'
 import { isDirectoryExisting } from '../host/helpers.js'
 import { isHostLockAlive } from '../host/snapshotAndLog.js'
@@ -20,8 +24,9 @@ import {
 import type { ChatHostPlannedExitReason } from '../storage/paths.js'
 import type { BrokerToHostMessage, ChatHostOp } from '../wire.js'
 import { enrichRuntimeWithSubtaskIpc } from './subtasks.js'
+import { resetChatActivity } from './stallWatchdog.js'
 import { applyTaskRuntimePatch } from './tasks.js'
-import type { ChatManagerOptions, ChatRuntime } from './types.js'
+import type { ChatManagerOpsContext, ChatManagerOptions, ChatRuntime } from './types.js'
 
 export interface HostRuntimeDeliveryDeps {
   options: ChatManagerOptions
@@ -575,4 +580,61 @@ export async function recycleHostOnProxyConfigChange(
   } finally {
     if (runtime.recycling === run) runtime.recycling = null
   }
+}
+
+/** 安全中断并回收重启当前对话的 agent-host 进程（仅按 host.lock 确认 PID 信号，严禁 pkill -f）。 */
+export async function restartChatHostEngine(
+  deliveryDeps: HostRuntimeDeliveryDeps,
+  recycleDeps: StaleHostRecycleDeps,
+  runtime: ChatRuntime,
+): Promise<boolean> {
+  if (recycleDeps.isStopping()) return false
+  const { options, logger } = recycleDeps
+  const meta = await readChatMeta(options.root, runtime.chatId)
+  if (meta === null || meta.closedAt !== undefined || meta.archived === true) return false
+  if (runtime.recycling !== null) await runtime.recycling.catch(() => undefined)
+  runtime.stopping = true
+  try {
+    if (runtime.connected) await recycleDeps.requestHost(runtime, 'interrupt', { chatId: runtime.chatId }, 4_000).catch(() => undefined)
+    await options.launcher.stop(runtime.chatId).catch(error => logger.warn(`restartEngine stop host failed (${runtime.chatId}): ${(error as Error).message}`))
+    runtime.socket?.destroy(); runtime.socket = null; runtime.connected = false; runtime.runtime = null; runtime.hostVersion = undefined
+    resetChatActivity(runtime)
+    if (!(await waitForHostLockCleared(options.root, runtime.chatId))) { logger.warn(`restartEngine lock still held for ${runtime.chatId}`); return false }
+    await recoverAfterHostDeathInternal(deliveryDeps, runtime).catch(() => undefined)
+    const latestMeta = await readChatMeta(options.root, runtime.chatId)
+    if (latestMeta === null || latestMeta.closedAt !== undefined) return false
+    await markHostInstancesEnded(options.root, latestMeta, deliveryDeps.now, { exitReason: 'manual_restart' })
+  } finally {
+    if (!recycleDeps.isStopping()) runtime.stopping = false
+  }
+  if (!(await isDirectoryExisting(meta.cwd))) { recycleDeps.notifyChatsChanged(); return false }
+  await recycleDeps.ensureHost(runtime.chatId)
+  recycleDeps.notifyChatsChanged()
+  return true
+}
+
+export async function handleMuteStallOp(ctx: ChatManagerOpsContext, body: unknown): Promise<ChatMuteStallResponse> {
+  const parsed = chatMuteStallBodySchema.safeParse(body)
+  if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.muteStall body')
+  await ctx.requireMeta(parsed.data.chatId)
+  const runtime = ctx.runtimeFor(parsed.data.chatId)
+  const turnId = parsed.data.turnId ?? runtime.currentTurnId ?? undefined
+  if (turnId === undefined) return { muted: false }
+  runtime.stallMutedTurnId = turnId; ctx.listSummaryCache.delete(parsed.data.chatId); ctx.notifyChatsChanged()
+  return { muted: true, turnId }
+}
+
+export async function handleRestartEngineOp(
+  ctx: ChatManagerOpsContext,
+  body: unknown,
+  assertNotReadOnlySubtask: (meta: ChatMeta) => void,
+): Promise<ChatRestartEngineResponse> {
+  const parsed = chatRestartEngineBodySchema.safeParse(body)
+  if (!parsed.success) throw new ChatOpError('BAD_REQUEST', 'invalid chat.restartEngine body')
+  const meta = await ctx.requireMeta(parsed.data.chatId)
+  assertNotReadOnlySubtask(meta)
+  if (meta.closedAt !== undefined || meta.archived === true) return { restarted: false }
+  const restarted = (await ctx.restartHostEngine?.(ctx.runtimeFor(meta.chatId))) ?? false
+  if (restarted) { ctx.listSummaryCache.delete(meta.chatId); ctx.notifyChatsChanged() }
+  return { restarted }
 }

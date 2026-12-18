@@ -80,6 +80,8 @@ export const CHAT_V3_ONLY_OPS = [
   'chat.childHistory',
   'chat.history',
   'chat.stopTask',
+  'chat.muteStall',
+  'chat.restartEngine',
   'chat.approvalBatchGet',
   'chat.approveBatch',
   'chat.approvalPolicyGet',

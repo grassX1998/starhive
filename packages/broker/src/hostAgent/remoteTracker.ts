@@ -12,7 +12,7 @@ import {
 
 import { silentLogger, type Logger } from '../log.js'
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
-import type { HostControlEvent } from './eventBus.js'
+import { buildRemoteStalledControlEvent, type HostControlEvent } from './eventBus.js'
 import type { HostRemoteCluster, HostRemotePeerPool } from './remoteCluster.js'
 
 const MAX_TRACKED_REMOTE_TASKS = 200
@@ -71,6 +71,7 @@ export class RemoteTaskTracker {
   private readonly keepAliveReason: string
   private readonly tracked = new Map<string, TrackedRemoteTask>()
   private readonly overlayFailedAt = new Map<string, number>()
+  private readonly lastStalledSig = new Map<string, string>()
   private readonly overlayRpcTimeoutMs: number
   private readonly overlayFailureCooldownMs: number
   private readonly now: () => Date
@@ -247,13 +248,8 @@ export class RemoteTaskTracker {
     return existed
   }
 
-  list(): TrackedRemoteTask[] {
-    return [...this.tracked.values()]
-  }
-
-  isOwner(deviceId: string, chatId: string): boolean {
-    return this.tracked.get(trackKey(deviceId, chatId))?.relation === 'owner'
-  }
+  list(): TrackedRemoteTask[] { return [...this.tracked.values()] }
+  isOwner(deviceId: string, chatId: string): boolean { return this.tracked.get(trackKey(deviceId, chatId))?.relation === 'owner' }
 
   private handleRemoteChatEvent(deviceId: string, body: BrokerEvtBody<'chat.event'>): void {
     if (this.stopped || body.subscriptionId !== undefined) return
@@ -402,6 +398,7 @@ export class RemoteTaskTracker {
         if (remoteDigest.projectPath) entry.projectPath = remoteDigest.projectPath
         entry.deviceHostname = hostLabel
         entry.updatedAt = remoteDigest.updatedAt
+        this.maybeEmitRemoteStall(deviceId, hostLabel, entry, remoteDigest, nowIso)
         const sig = `${remoteDigest.prState ?? 'none'}|${remoteDigest.ciState ?? 'none'}|${remoteDigest.deliveryPhase ?? 'none'}`
         if (remoteDigest.prState === 'merged' && entry.lastRemoteSignature !== sig) {
           entry.lastRemoteSignature = sig
@@ -470,6 +467,15 @@ export class RemoteTaskTracker {
     } catch (error) {
       this.logger.debug(`reconcile remote tasks for ${deviceId} failed: ${String(error)}`)
     }
+  }
+
+  private maybeEmitRemoteStall(deviceId: string, hostname: string, entry: TrackedRemoteTask, task: HostAgentTaskDigest, nowIso: string): void {
+    const key = trackKey(deviceId, entry.chatId)
+    if (task.stallLevel !== 'critical' || task.turnState !== 'running' || task.blockedKind !== undefined) { this.lastStalledSig.delete(key); return }
+    const sig = task.stalledSince ?? task.runningSince ?? task.updatedAt
+    if (this.lastStalledSig.get(key) === sig) return
+    this.lastStalledSig.set(key, sig)
+    this.deps.onControlEvent(buildRemoteStalledControlEvent({ deviceId, hostname, projectPath: entry.projectPath, task, nowIso }))
   }
 
   private notifyRemoteArchived(entry: TrackedRemoteTask): void {
@@ -573,6 +579,7 @@ export class RemoteTaskTracker {
               entry.deviceHostname = hostname
               entry.engine = task.engine
               entry.updatedAt = task.updatedAt
+              this.maybeEmitRemoteStall(deviceId, hostname, entry, task, this.now().toISOString())
               if (
                 entry.relation === 'owner' &&
                 entry.lastTurnState === 'running' &&
@@ -636,8 +643,5 @@ export class RemoteTaskTracker {
     return { activeTasks, pendingDecisions }
   }
 
-  stop(): void {
-    this.stopped = true
-    this.detachFromPool()
-  }
+  stop(): void { this.stopped = true; this.detachFromPool() }
 }
