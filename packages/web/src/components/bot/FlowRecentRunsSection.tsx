@@ -358,7 +358,7 @@ export function FlowRecentRunsSection({
                   >
                     <div>
                       runId: {run.runId} · source: {run.triggerSource}
-                      {run.trustTier ? ` · tier: ${run.trustTier}` : ''}
+                      {run.sourceTrust ? ` · trust: ${run.sourceTrust}` : ''}
                       {run.attentionOutcome ? ` · attention: ${run.attentionOutcome}` : ''}
                     </div>
                     {run.autoDispatchedTaskIds && run.autoDispatchedTaskIds.length > 0 ? (

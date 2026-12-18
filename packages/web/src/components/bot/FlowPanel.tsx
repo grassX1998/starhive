@@ -52,9 +52,12 @@ function triggerLabel(flow: ScenarioFlow): string {
 
 function securityBadge(flow: ScenarioFlow): { label: string; tone: 'ok' | 'warn' | 'neutral' } {
   const mode = flow.approvalPolicy?.mode ?? 'manual'
+  if (flow.sourceTrust === 'untrusted') {
+    return { label: '不可信 · 仅分诊', tone: 'warn' }
+  }
   if (flow.trigger.kind === 'github_issue') {
-    if (flow.inputGuard?.minAuthorTier === 'maintainer_only' && mode === 'auto_if_trusted') {
-      return { label: 'T0 自动', tone: 'ok' }
+    if (mode === 'auto_if_trusted') {
+      return { label: '可信自动', tone: 'ok' }
     }
     return { label: '外部仅分诊', tone: 'warn' }
   }
@@ -65,11 +68,11 @@ function securityBadge(flow: ScenarioFlow): { label: string; tone: 'ok' | 'warn'
         tone: 'warn',
       }
     }
-    if (mode === 'auto_if_trusted') return { label: 'T0 自动修复', tone: 'ok' }
+    if (mode === 'auto_if_trusted') return { label: '可信自动修复', tone: 'ok' }
     if (mode === 'report_only') return { label: '仅分诊汇报', tone: 'neutral' }
     return { label: '人工审批', tone: 'neutral' }
   }
-  if (mode === 'auto_if_trusted') return { label: 'T0 自动', tone: 'ok' }
+  if (mode === 'auto_if_trusted') return { label: '可信自动', tone: 'ok' }
   if (mode === 'report_only') return { label: '仅汇报', tone: 'neutral' }
   return { label: '人工审批', tone: 'neutral' }
 }
@@ -350,8 +353,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                         ) : null}
                         <div>
                           轮询周期：{flow.trigger.pollIntervalSec ?? 120}s ·
-                          {flow.trigger.requireMaintainerLabel ? ' 仅认可维护者标签' : ' 全部标签'} ·
-                          作者门槛：{flow.inputGuard?.minAuthorTier ?? 'any_with_taint'}
+                          来源信任：{flow.sourceTrust}
                         </div>
                       </>
                     ) : null}
@@ -411,7 +413,7 @@ export function FlowPanel(props: FlowPanelProps): ReactNode {
                         {flowRuns.map(run => (
                           <div key={run.runId} style={{ opacity: 0.84, marginTop: 2 }}>
                             {run.status} · {run.triggerSource}
-                            {run.trustTier ? ` · ${run.trustTier}` : ''}
+                            {run.sourceTrust ? ` · ${run.sourceTrust}` : ''}
                             {run.guardBlocks && run.guardBlocks.length > 0
                               ? ` · 拦截 ${run.guardBlocks.length}`
                               : ''}

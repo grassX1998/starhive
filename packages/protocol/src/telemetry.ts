@@ -1,8 +1,7 @@
 import { z } from 'zod'
 
 import { botIdSchema, telemetryDomainSchema } from './bot.js'
-import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
-import { flowTrustTierSchema } from './flow.js'
+import { filePathSchema, nonEmptyStringSchema, sourceTrustSchema, timestampSchema } from './common.js'
 import { taskFindingSeveritySchema } from './taskWorkspacePrimitives.js'
 
 /**
@@ -106,7 +105,7 @@ export const telemetryFindingInboxItemSchema = z
     projectPaths: z.array(nonEmptyStringSchema.max(300)).max(20),
     details: z.array(nonEmptyStringSchema.max(240)).max(6),
     snippets: z.array(nonEmptyStringSchema.max(800)).max(6),
-    trustTier: flowTrustTierSchema,
+    sourceTrust: sourceTrustSchema,
     taintSources: z.array(nonEmptyStringSchema.max(160)).max(20).optional(),
     firstSeenAt: timestampSchema,
     lastSeenAt: timestampSchema,

@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -14,7 +13,6 @@ import { silentLogger, type Logger } from '../log.js'
 import {
   listGitHubIssueComments,
   listGitHubIssues,
-  verifyGitHubLabelActor,
   type GitHubIssueComment,
   type GitHubIssueItem,
   type GitHubIssueTarget,
@@ -359,7 +357,7 @@ export class GitHubIssuePoller {
     }
 
     const triggeredRuns: ScenarioFlowRunRecord[] = []
-    let blockedCount = 0
+    const blockedCount = 0
     let dedupedCount = 0
     let maxUpdatedAt = cursor.lastSince
 
@@ -393,70 +391,22 @@ export class GitHubIssuePoller {
         continue
       }
 
-      const labelActor =
-        trigger.requireMaintainerLabel === true
-          ? await verifyGitHubLabelActor(target, issue.number, trigger.labelFilter, this.httpClient)
-          : null
-
-      const trustEval = evaluateExternalInputTrust(
-        {
-          issueNumber: issue.number,
-          author: issue.author,
-          ...(issue.authorAssociation !== undefined
-            ? { authorAssociation: issue.authorAssociation }
-            : {}),
-          comments: comments.map(c => ({
-            id: c.id,
-            author: c.author,
-            ...(c.authorAssociation !== undefined ? { authorAssociation: c.authorAssociation } : {}),
-          })),
-          ...(labelActor !== null
-            ? {
-                labelActor: {
-                  login: labelActor.login,
-                  ...(labelActor.authorAssociation !== undefined
-                    ? { authorAssociation: labelActor.authorAssociation }
-                    : {}),
-                },
-              }
-            : {}),
-          ...(trigger.requireMaintainerLabel === true ? { requireMaintainerLabel: true } : {}),
-          rawTextsForSignals: [issue.title, issue.body, ...comments.map(c => c.body)],
-        },
-        flow.inputGuard,
-      )
+      const trustEval = evaluateExternalInputTrust({
+        flowSourceTrust: flow.sourceTrust ?? 'trusted',
+        issueNumber: issue.number,
+        author: issue.author,
+        ...(issue.authorAssociation !== undefined
+          ? { authorAssociation: issue.authorAssociation }
+          : {}),
+        comments: comments.map(c => ({
+          id: c.id,
+          author: c.author,
+          ...(c.authorAssociation !== undefined ? { authorAssociation: c.authorAssociation } : {}),
+        })),
+        rawTextsForSignals: [issue.title, issue.body, ...comments.map(c => c.body)],
+      })
 
       pushBoundedFingerprint(cursor, fp)
-
-      if (!trustEval.triggerAllowed) {
-        blockedCount += 1
-        const skippedAt = new Date(this.now()).toISOString()
-        const skippedRecord: ScenarioFlowRunRecord = {
-          runId: `run_${randomBytes(6).toString('hex')}`,
-          flowId: flow.id,
-          botId,
-          triggerSource: 'github_issue',
-          status: 'skipped',
-          startedAt: skippedAt,
-          finishedAt: skippedAt,
-          durationMs: 0,
-          preflightReason: trustEval.blockReason ?? '外部输入信任校验未通过，已拦截触发',
-          stepResults: [],
-          attentionOutcome: 'silent',
-          summary: trustEval.blockReason ?? '外部输入信任校验未通过，已拦截触发',
-          trustTier: trustEval.effectiveTier,
-          ...(trustEval.taintSources.length > 0 ? { taintSources: trustEval.taintSources } : {}),
-          ...(trustEval.triggerContext.guardBlocks !== undefined &&
-          trustEval.triggerContext.guardBlocks.length > 0
-            ? { guardBlocks: trustEval.triggerContext.guardBlocks }
-            : {}),
-          ...(trustEval.downgradedReason !== undefined
-            ? { downgradedReason: trustEval.downgradedReason }
-            : {}),
-        }
-        this.deps.store.appendRun(botId, skippedRecord)
-        continue
-      }
 
       const fenced = fenceExternalIssueContent({
         number: issue.number,

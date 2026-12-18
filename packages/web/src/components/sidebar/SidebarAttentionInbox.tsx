@@ -490,8 +490,8 @@ export function SidebarAttentionInbox({
           {findingMeta !== undefined && findingMeta.occurrenceCount > 1 ? (
             <span>×{findingMeta.occurrenceCount}</span>
           ) : null}
-          {item.chat.trustTier === 'T2' || (item.chat.taintSources?.length ?? 0) > 0 ? (
-            <span className="ainbox-pill warn">T2 外部</span>
+          {item.chat.sourceTrust === 'untrusted' || (item.chat.taintSources?.length ?? 0) > 0 ? (
+            <span className="ainbox-pill warn">不可信来源</span>
           ) : null}
           {stagedCount > 0 ? <span>{stagedCount} 条草稿</span> : null}
         </div>

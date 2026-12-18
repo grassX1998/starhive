@@ -23,6 +23,7 @@ describe('Phase 3 & Phase 4 Bot UI components', () => {
     const draft: ScenarioFlowUpsertInput = {
       name: '每日证书巡检',
       enabled: true,
+      sourceTrust: 'trusted',
       trigger: { kind: 'schedule', expr: '0 3 * * *' },
       steps: [
         { id: 'c1', kind: 'remote_check', target: { deviceId: 'hk-gw' }, command: 'echo ok' },

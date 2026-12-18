@@ -18,6 +18,7 @@ import {
   type ScenarioFlow,
   type ScenarioFlowRunRecord,
   type ScenarioFlowUpsertInput,
+  type SourceTrust,
 } from '@starhive/protocol'
 
 import { atomicWriteJsonSync } from '../shared/atomicFs.js'
@@ -205,7 +206,10 @@ export class ScenarioFlowStore {
     return this.listFlows(botId).find(f => f.id === flowId)
   }
 
-  async upsertFlow(botId: string, rawInput: ScenarioFlowUpsertInput): Promise<ScenarioFlow> {
+  async upsertFlow(
+    botId: string,
+    rawInput: Omit<ScenarioFlowUpsertInput, 'sourceTrust'> & { sourceTrust?: SourceTrust },
+  ): Promise<ScenarioFlow> {
     const input = scenarioFlowUpsertInputSchema.parse(rawInput)
     const existingList = this.readRawDefinitions(botId)
     const id = input.id ?? generateFlowId()
@@ -218,6 +222,7 @@ export class ScenarioFlowStore {
       name: input.name,
       description: input.description ?? prev?.description ?? '',
       enabled: input.enabled,
+      sourceTrust: input.sourceTrust,
       trigger: input.trigger,
       ...(input.preflight !== undefined ? { preflight: input.preflight } : {}),
       ...(input.inputGuard !== undefined ? { inputGuard: input.inputGuard } : {}),

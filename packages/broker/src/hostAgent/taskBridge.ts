@@ -436,7 +436,7 @@ export class HostTaskBridge {
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
       taskIntent: resolved.taskIntent, ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
-      ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}), ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
+      ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}), ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
       ...(input.taintSources !== undefined && input.taintSources.length > 0 ? { taintSources: input.taintSources } : {}),
       ...(input.stagingDrafts !== undefined && input.stagingDrafts.length > 0 ? { stagingDrafts: input.stagingDrafts } : {}),
       clientProto: 3 as const,

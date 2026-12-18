@@ -1,7 +1,7 @@
 import {
   taskExecuteStagingDraftsBodySchema,
-  type FlowTrustTier,
   type InplaceBranchHealth,
+  type SourceTrust,
   type TaskCreateBody,
   type TaskCreateWorkspaceMode,
   type TaskExecuteStagingDraftsResponse,
@@ -23,20 +23,20 @@ import { isRecord } from '../wire.js'
 import type { ChatManagerOpsContext } from './types.js'
 
 export interface TaintCheckTarget {
-  trustTier?: FlowTrustTier
+  sourceTrust?: SourceTrust
   taintSources?: readonly string[]
 }
 
-/** 判定输入或任务是否携带外部不可信污点（T1 / T2 或非空 taintSources）。 */
+/** 判定输入或任务是否携带外部不可信污点（sourceTrust === 'untrusted' 或非空 taintSources）。 */
 export function isTaintedTaskSource(target: TaintCheckTarget | null | undefined): boolean {
   if (target === null || target === undefined) return false
-  if (target.trustTier === 'T1' || target.trustTier === 'T2') return true
+  if (target.sourceTrust === 'untrusted') return true
   return (target.taintSources?.length ?? 0) > 0
 }
 
 /**
  * 解析 `task.create` 的外部污点锁定与治理元数据：
- * - 带 Taint（T1/T2 或非空 taintSources）强制锁定 `taskIntent: 'plan'` + `readonly: true` + `workspaceMode: 'inplace'`，
+ * - 带 Taint（sourceTrust === 'untrusted' 或非空 taintSources）强制锁定 `taskIntent: 'plan'` + `readonly: true` + `workspaceMode: 'inplace'`，
  *   忽略任何 `worktree`/`autoMergeLocal` 请求，并强制标记 `triggerOrigin: 'external'`。
  */
 export function resolveTaskCreateGovernance(input: TaskCreateBody): {
@@ -46,7 +46,7 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
   requestedMode: TaskCreateWorkspaceMode
   triggerOrigin: TaskTriggerOrigin | undefined
   allowAutoMergeLocal: boolean
-  governanceMeta: Pick<ChatMeta, 'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts'>
+  governanceMeta: Pick<ChatMeta, 'findingMeta' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'>
 } {
   const isTainted = isTaintedTaskSource(input)
   const effectiveIntent: TaskIntent = isTainted ? 'plan' : (input.taskIntent ?? 'execute')
@@ -59,9 +59,9 @@ export function resolveTaskCreateGovernance(input: TaskCreateBody): {
   const triggerOrigin: TaskTriggerOrigin | undefined = isTainted
     ? 'external'
     : input.triggerOrigin
-  const governanceMeta: Pick<ChatMeta, 'findingMeta' | 'trustTier' | 'taintSources' | 'stagingDrafts'> = {
+  const governanceMeta: Pick<ChatMeta, 'findingMeta' | 'sourceTrust' | 'taintSources' | 'stagingDrafts'> = {
     ...(input.findingMeta !== undefined ? { findingMeta: input.findingMeta } : {}),
-    ...(input.trustTier !== undefined ? { trustTier: input.trustTier } : {}),
+    ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
     ...(input.taintSources !== undefined && input.taintSources.length > 0
       ? { taintSources: input.taintSources }
       : {}),
@@ -94,7 +94,7 @@ export function assertTaintedTaskHumanConfirmed(
   if (options.fromEventTurn === true || options.humanConfirmed === false) {
     throw new ChatOpError(
       'UNAUTHORIZED',
-      `任务 ${meta.chatId} 携带外部不可信来源污点（${meta.trustTier ?? 'tainted'}），禁止在后台事件轮次或未经人工确认时执行 ${actionLabel}`,
+      `任务 ${meta.chatId} 携带外部不可信来源污点（${meta.sourceTrust ?? 'untrusted'}），禁止在后台事件轮次或未经人工确认时执行 ${actionLabel}`,
     )
   }
 }

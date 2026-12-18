@@ -508,6 +508,7 @@ export class GitHubWorkflowRunPoller {
       })
 
       const trustEval = evaluateWorkflowRunTrust({
+        flowSourceTrust: flow.sourceTrust ?? 'trusted',
         ownerRepo: target.ownerRepo,
         runId: run.id,
         runAttempt: run.runAttempt,

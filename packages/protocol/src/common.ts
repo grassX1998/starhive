@@ -33,6 +33,18 @@ export {
 /** 非空字符串。 */
 export const nonEmptyStringSchema = z.string().min(1)
 
+/** 全链路唯一来源信任模型：二元可信（trusted）与不可信（untrusted）。 */
+export const SOURCE_TRUST_LEVELS = ['trusted', 'untrusted'] as const
+export type SourceTrust = (typeof SOURCE_TRUST_LEVELS)[number]
+export const sourceTrustSchema = z.enum(SOURCE_TRUST_LEVELS)
+
+/** 3 天兼容窗口：将旧版 `T0`/`T1`/`T2` 或合法 `SourceTrust` 归一化为二元 `SourceTrust`。 */
+export function parseLegacySourceTrust(value: unknown): SourceTrust | undefined {
+  if (value === 'trusted' || value === 'T0') return 'trusted'
+  if (value === 'untrusted' || value === 'T1' || value === 'T2') return 'untrusted'
+  return undefined
+}
+
 /**
  * 判断路径是否为设备级隐藏系统工作区（`<brokerRoot>/state/device-workspace` 及其子路径）。
  * 用于前后端统一拦截与过滤，避免隐藏工作区混入常规托管项目列表。

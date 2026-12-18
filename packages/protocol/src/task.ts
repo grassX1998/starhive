@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema } from './common.js'
+import { filePathSchema, nonEmptyStringSchema, opaqueIdSchema, sourceTrustSchema } from './common.js'
 import { MAX_CHAT_TEXT_CHARS } from './constants.js'
 import { GIT_TASKS_V1_OPS } from './git.js'
 import {
@@ -15,7 +15,6 @@ import {
 import { chatMentionSchema } from './chatSchemas/rpcV3.js'
 import {
   flowStagingDraftSchema,
-  flowTrustTierSchema,
   stagingDraftEditSchema,
 } from './flow.js'
 import { missionBudgetInputSchema, taskKindSchema } from './mission.js'
@@ -174,8 +173,8 @@ export const taskCreateBodyObjectSchema = z
     recyclePolicy: taskRecyclePolicySchema.optional(),
     /** 巡检/遥测 Finding 治理元数据（指纹去重、频次与证据追踪）。 */
     findingMeta: taskFindingMetaSchema.optional(),
-    /** 外部输入信任分级（T0 / T1 / T2）；T1/T2 或携带 taintSources 时强制锁定只读 Plan。 */
-    trustTier: flowTrustTierSchema.optional(),
+    /** 来源信任级别（trusted / untrusted）；untrusted 或携带 taintSources 时强制锁定只读 Plan。 */
+    sourceTrust: sourceTrustSchema.optional(),
     /** 外部污点来源列表（非空时强制锁定只读 Plan）。 */
     taintSources: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
     /** 外部公开写回草稿列表（需经人工 task.executeStagingDrafts 确认后外发）。 */

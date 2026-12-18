@@ -54,6 +54,7 @@ function makeScheduleFlowInput(
   return {
     name: '定时巡检',
     enabled: true,
+    sourceTrust: 'trusted',
     trigger: { kind: 'schedule', expr, timezone: 'UTC' },
     steps: [
       {
@@ -324,7 +325,7 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       name: '自动分诊',
       enabled: true,
       trigger: { kind: 'event', on: 'ci_failed' },
-      inputGuard: { minAuthorTier: 'any_with_taint', allowAutoWriteOnUntrusted: false },
+      inputGuard: { allowAutoWriteOnUntrusted: false },
       approvalPolicy: {
         mode: 'auto_if_trusted',
         maxAutoDispatchesPerDay: 1,
@@ -345,19 +346,19 @@ describe('Unified Flow preflight, awaitCompletion -> Proposal, approvalPolicy & 
       ],
     })
 
-    // 1. 外部不可信来源（T2 + taintSources）：生成只读 Plan Task，确定性降级人工审批，绝不自动派发
+    // 1. 外部不可信来源（untrusted + taintSources）：生成只读 Plan Task，确定性降级人工审批，绝不自动派发
     const taintedRun = await engine.executeFlow(TEST_BOT.id, flow.id, 'github_issue', {
-      trustTier: 'T2',
+      sourceTrust: 'untrusted',
       taintSources: ['issue:#99:@stranger'],
     })
     expect(onFindingToPlanTask).toHaveBeenCalledTimes(2)
     expect(taintedRun.createdPlanTaskIds).toEqual(['plan_1', 'plan_2'])
     expect(onAutoDispatchFinding).not.toHaveBeenCalled()
-    expect(taintedRun.downgradedReason).toContain('Taint')
+    expect(taintedRun.downgradedReason).toContain('untrusted')
 
-    // 2. T0 受信任来源：受 maxAutoDispatchesPerDay=1 限制，仅自动派发第 1 条，第 2 条降级只读 Plan Task
+    // 2. trusted 受信任来源：受 maxAutoDispatchesPerDay=1 限制，仅自动派发第 1 条，第 2 条降级只读 Plan Task
     const trustedRun = await engine.executeFlow(TEST_BOT.id, flow.id, 'github_issue', {
-      trustTier: 'T0',
+      sourceTrust: 'trusted',
     })
     expect(onAutoDispatchFinding).toHaveBeenCalledTimes(1)
     expect(trustedRun.autoDispatchedTaskIds).toEqual(['worktree_chat_1'])

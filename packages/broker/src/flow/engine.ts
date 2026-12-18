@@ -39,7 +39,7 @@ import {
   type FlowStepRunnerDeps,
   type FlowSynthesizeResult,
 } from './stepRunner.js'
-import { isExternalTriggerSource } from './trustGuard.js'
+import { isExternalTriggerSource, isUntrustedFlowContext } from './trustGuard.js'
 
 export { FlowEngineStoppedError } from './findingDispatch.js'
 export type {
@@ -388,6 +388,10 @@ export class ScenarioFlowEngine {
   ): Promise<ScenarioFlowRunRecord> {
     const { id: botId } = bot
     const { id: flowId } = flow
+    const effectiveTriggerContext: FlowRunTriggerContext = {
+      ...(triggerContext ?? {}),
+      sourceTrust: flow.sourceTrust === 'untrusted' || isUntrustedFlowContext(triggerContext) ? 'untrusted' : 'trusted',
+    }
     const forceNotify = options?.forceNotify === true
     const abortCtrl = new AbortController()
     this.activeControllers.add(abortCtrl)
@@ -403,7 +407,7 @@ export class ScenarioFlowEngine {
         const preflightRes = await runFlowPreflight(runnerDeps, bot, flow, abortCtrl.signal)
         preflightHeadSha = preflightRes.headSha
         if (!preflightRes.pass) {
-          const skipped = buildSkippedFlowRunRecord({ runId, flowId, botId, triggerSource, startedMs, finishedMs: this.now(), reason: preflightRes.reason, stepResults: [], ...(triggerContext !== undefined ? { triggerContext } : {}) })
+          const skipped = buildSkippedFlowRunRecord({ runId, flowId, botId, triggerSource, startedMs, finishedMs: this.now(), reason: preflightRes.reason, stepResults: [], triggerContext: effectiveTriggerContext })
           this.deps.store.recordRunStats(botId, flowId, { status: 'skipped', summary: preflightRes.reason, ...(preflightHeadSha !== undefined ? { headSha: preflightHeadSha } : {}), failed: false, silent: true })
           this.deps.store.appendRun(botId, skipped)
           return skipped
@@ -413,16 +417,16 @@ export class ScenarioFlowEngine {
       const prevById = new Map<string, FlowStepResult>()
       const stepFindings: FlowStepFinding[] = []
       const findingParseFailures: FlowFindingParseFailure[] = []
-      const collectedGuardBlocks = new Set<string>(triggerContext?.guardBlocks ?? [])
-      let downgradedReason = triggerContext?.downgradedReason
+      const collectedGuardBlocks = new Set<string>(effectiveTriggerContext.guardBlocks ?? [])
+      let downgradedReason = effectiveTriggerContext.downgradedReason
       let synthesized: FlowSynthesizeResult | undefined
       let anyFailed = false
 
-      const stepTriggerOrigin = isExternalTriggerSource(triggerSource, triggerContext) ? ('external' as const) : undefined
+      const stepTriggerOrigin = isExternalTriggerSource(triggerSource, effectiveTriggerContext) ? ('external' as const) : undefined
       for (const step of flow.steps) {
         if (abortCtrl.signal.aborted) {
           if (isGracefulDrainAbort(abortCtrl.signal, timedOut)) {
-            return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, triggerContext)
+            return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, effectiveTriggerContext)
           }
           throw new Error(timedOut ? `flow timed out after ${flow.guardrails.timeoutMs}ms` : 'flow aborted by engine stop')
         }
@@ -433,9 +437,9 @@ export class ScenarioFlowEngine {
           findingParseFailures: stepParseFailures,
           guardBlocks: stepBlocks,
           downgradedReason: stepDowngraded,
-        } = await runFlowStep(runnerDeps, bot, flow, step, runId, prevById, stepResults, abortCtrl.signal, triggerContext, stepTriggerOrigin)
+        } = await runFlowStep(runnerDeps, bot, flow, step, runId, prevById, stepResults, abortCtrl.signal, effectiveTriggerContext, stepTriggerOrigin)
         if (isGracefulDrainAbort(abortCtrl.signal, timedOut)) {
-          return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, triggerContext)
+          return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, effectiveTriggerContext)
         }
         if (timedOut) throw new Error(`flow timed out after ${flow.guardrails.timeoutMs}ms`)
         stepResults.push(result)
@@ -455,7 +459,7 @@ export class ScenarioFlowEngine {
         stepFindings,
         finalSynth: baseSynth,
         policy,
-        ...(triggerContext !== undefined ? { triggerContext } : {}),
+        triggerContext: effectiveTriggerContext,
         nowIso: new Date(this.now()).toISOString(),
       })
       const allFindings = guardedFindingsRes.findings
@@ -497,9 +501,9 @@ export class ScenarioFlowEngine {
         fingerprint: gateDecision.fingerprint,
         attentionOutcome: gateDecision.outcome,
         summary: finalSynth.summary,
-        ...(triggerContext?.trustTier !== undefined ? { trustTier: triggerContext.trustTier } : {}),
-        ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
-          ? { taintSources: triggerContext.taintSources }
+        sourceTrust: effectiveTriggerContext.sourceTrust,
+        ...(effectiveTriggerContext.taintSources !== undefined && effectiveTriggerContext.taintSources.length > 0
+          ? { taintSources: effectiveTriggerContext.taintSources }
           : {}),
         ...(collectedGuardBlocks.size > 0
           ? { guardBlocks: [...collectedGuardBlocks].slice(0, 50) }
@@ -516,7 +520,7 @@ export class ScenarioFlowEngine {
           ...(this.deps.findActiveAutoRepairTasks !== undefined ? { findActiveAutoRepairTasks: this.deps.findActiveAutoRepairTasks } : {}),
           logger: this.logger,
         },
-        { bot, flow, record, allFindings: nonDismissedFindings, policy, triggerSource, ...(triggerContext !== undefined ? { triggerContext } : {}), collectedGuardBlocks, finishedMs },
+        { bot, flow, record, allFindings: nonDismissedFindings, policy, triggerSource, triggerContext: effectiveTriggerContext, collectedGuardBlocks, finishedMs },
       )
 
       if (gateDecision.shouldNotify && this.deps.onNotify !== undefined) {
@@ -543,7 +547,7 @@ export class ScenarioFlowEngine {
       return record
     } catch (error) {
       if (isGracefulDrainAbort(abortCtrl.signal, timedOut)) {
-        return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, triggerContext)
+        return this.finalizeDrainAbortedRun(botId, flow, runId, triggerSource, startedMs, stepResults, effectiveTriggerContext)
       }
       const finishedMs = this.now()
       const errMsg = error instanceof Error ? error.message : String(error)

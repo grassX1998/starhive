@@ -286,7 +286,11 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         resolvedScope.kind === 'project'
           ? resolvedScope.projectPath
           : await ensureDeviceWorkspace(input.root, input.git)
-      const isExternal = isExternalTriggerSource(run.triggerSource, triggerContext ?? run)
+      const effectiveTrustContext = triggerContext ?? {
+        sourceTrust: run.sourceTrust ?? flow.sourceTrust ?? 'trusted',
+        ...(run.taintSources !== undefined ? { taintSources: run.taintSources } : {}),
+      }
+      const isExternal = isExternalTriggerSource(run.triggerSource, effectiveTrustContext)
       const res = await materializeFindingToPlanTask({
         brokerRoot: input.root,
         projectPath: targetProjectPath,
@@ -297,7 +301,7 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         sourceFlowId: flow.id,
         ...(finding.sourceChatId !== undefined ? { sourceScoutChatId: finding.sourceChatId } : {}),
         sourceLabel: `Flow「${flow.name}」`,
-        ...(run.trustTier !== undefined ? { trustTier: run.trustTier } : {}),
+        sourceTrust: effectiveTrustContext.sourceTrust,
         ...(run.taintSources !== undefined && run.taintSources.length > 0
           ? { taintSources: run.taintSources }
           : {}),
@@ -338,7 +342,12 @@ export function createBrokerBotBundle(input: CreateBrokerBotBundleInput): Broker
         notifyOn: 'terminal',
         findingMeta: buildAutoDispatchFindingMeta(finding, flow.id),
         ...(deliveryOverride !== undefined ? { deliveryOverride } : {}),
-        ...(isExternalTriggerSource(run.triggerSource, run) ? { triggerOrigin: 'external' as const } : {}),
+        ...(isExternalTriggerSource(run.triggerSource, {
+          sourceTrust: run.sourceTrust ?? flow.sourceTrust ?? 'trusted',
+          ...(run.taintSources !== undefined ? { taintSources: run.taintSources } : {}),
+        })
+          ? { triggerOrigin: 'external' as const }
+          : {}),
       })
       return { taskChatId: created.chatId }
     },

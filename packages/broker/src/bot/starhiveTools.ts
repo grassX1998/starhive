@@ -342,6 +342,7 @@ export class StarhiveOnboardingService {
             name: `${label} 每日健康巡检`,
             description: '每日凌晨检查磁盘与服务状态，正常静默、异常再提醒',
             enabled: true,
+            sourceTrust: 'trusted',
             trigger: { kind: 'schedule', expr: '0 3 * * *' },
             steps: [
               {

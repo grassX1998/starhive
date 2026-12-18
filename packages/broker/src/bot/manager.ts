@@ -61,6 +61,8 @@ export interface BotDispatchTaskInput {
   flowRunId?: string
   deliveryOverride?: import('@starhive/protocol').TaskDeliveryOverride
   triggerOrigin?: TaskTriggerOrigin
+  sourceTrust?: import('@starhive/protocol').SourceTrust
+  taintSources?: string[]
   /** 巡检类 Flow 任务完成后交由 TaskAutoRecycler 自动安全回收。 */
   autoRecycleWorktree?: boolean; cronActionMode?: 'plan' | 'report_only' | 'task'; taskIntent?: TaskIntent; recyclePolicy?: TaskRecyclePolicy
 }
@@ -567,6 +569,8 @@ export class BotManager {
       ...(input.workspaceMode !== undefined ? { workspaceMode: input.workspaceMode } : {}), ...(input.allowSharedInplace === true ? { allowSharedInplace: true } : {}),
       ...(input.deliveryOverride !== undefined ? { deliveryOverride: input.deliveryOverride } : {}),
       ...(input.triggerOrigin !== undefined ? { triggerOrigin: input.triggerOrigin } : {}),
+      ...(input.sourceTrust !== undefined ? { sourceTrust: input.sourceTrust } : {}),
+      ...(input.taintSources !== undefined && input.taintSources.length > 0 ? { taintSources: input.taintSources } : {}),
       ...(input.taskIntent !== undefined ? { taskIntent: input.taskIntent } : {}), ...(input.recyclePolicy !== undefined ? { recyclePolicy: input.recyclePolicy } : {}),
     }
     if (input.targetDeviceId === this.deps.selfDeviceId) {

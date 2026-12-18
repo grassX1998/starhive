@@ -1,7 +1,13 @@
 import { z } from 'zod'
 
 import { botIdSchema, botTagSchema, type BotNotifySeverity } from './bot.js'
-import { filePathSchema, nonEmptyStringSchema, timestampSchema } from './common.js'
+import {
+  filePathSchema,
+  nonEmptyStringSchema,
+  parseLegacySourceTrust,
+  sourceTrustSchema,
+  timestampSchema,
+} from './common.js'
 import type { CronJob } from './cron.js'
 import { engineNameSchema } from './engines.js'
 import { taskDeliveryOverrideSchema } from './scmStatus.js'
@@ -160,22 +166,8 @@ export const flowPreflightGateSchema = z.object({
 })
 export type FlowPreflightGate = z.infer<typeof flowPreflightGateSchema>
 
-export const FLOW_MIN_AUTHOR_TIERS = [
-  'maintainer_only',
-  'contributor_or_above',
-  'any_with_taint',
-] as const
-export type FlowMinAuthorTier = (typeof FLOW_MIN_AUTHOR_TIERS)[number]
-export const flowMinAuthorTierSchema = z.enum(FLOW_MIN_AUTHOR_TIERS)
-
-export const FLOW_TRUST_TIERS = ['T0', 'T1', 'T2'] as const
-export type FlowTrustTier = (typeof FLOW_TRUST_TIERS)[number]
-export const flowTrustTierSchema = z.enum(FLOW_TRUST_TIERS)
-
 export const flowInputGuardSchema = z
   .object({
-    minAuthorTier: flowMinAuthorTierSchema.default('maintainer_only'),
-    trustedAuthors: z.array(nonEmptyStringSchema.max(64)).max(100).optional(),
     maxInputChars: z.number().int().min(500).max(64_000).optional(),
     /** 硬性防绕过：禁止对外部不可信内容自动写入或自动批准。 */
     allowAutoWriteOnUntrusted: z.literal(false).optional(),
@@ -361,6 +353,7 @@ export const scenarioFlowSchema = z
     name: nonEmptyStringSchema.max(120),
     description: z.string().max(1000).default(''),
     enabled: z.boolean(),
+    sourceTrust: sourceTrustSchema.default('trusted'),
     trigger: flowTriggerSchema,
     preflight: flowPreflightGateSchema.optional(),
     inputGuard: flowInputGuardSchema.optional(),
@@ -390,6 +383,7 @@ export const scenarioFlowUpsertInputSchema = z
     name: nonEmptyStringSchema.max(120),
     description: z.string().max(1000).optional(),
     enabled: z.boolean().default(true),
+    sourceTrust: sourceTrustSchema.default('trusted'),
     trigger: flowTriggerSchema,
     preflight: flowPreflightGateSchema.optional(),
     inputGuard: flowInputGuardSchema.optional(),
@@ -447,7 +441,7 @@ export const FLOW_ATTENTION_OUTCOMES = [
 ] as const
 export type FlowAttentionOutcome = (typeof FLOW_ATTENTION_OUTCOMES)[number]
 
-export const scenarioFlowRunRecordSchema = z
+const scenarioFlowRunRecordObjectSchema = z
   .object({
     runId: nonEmptyStringSchema.max(64),
     flowId: nonEmptyStringSchema.max(64),
@@ -465,7 +459,7 @@ export const scenarioFlowRunRecordSchema = z
     attentionOutcome: z.enum(FLOW_ATTENTION_OUTCOMES).optional(),
     createdPlanTaskIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
     autoDispatchedTaskIds: z.array(nonEmptyStringSchema.max(64)).max(50).optional(),
-    trustTier: flowTrustTierSchema.optional(),
+    sourceTrust: sourceTrustSchema.optional(),
     taintSources: z.array(nonEmptyStringSchema.max(128)).max(50).optional(),
     guardBlocks: z.array(nonEmptyStringSchema.max(256)).max(50).optional(),
     downgradedReason: z.string().max(500).optional(),
@@ -473,6 +467,16 @@ export const scenarioFlowRunRecordSchema = z
     error: z.string().max(2000).optional(),
   })
   .strict()
+
+export const scenarioFlowRunRecordSchema = z.preprocess(raw => {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return raw
+  const record = raw as Record<string, unknown>
+  if (!('trustTier' in record)) return raw
+  const { trustTier, ...rest } = record
+  if (rest['sourceTrust'] !== undefined) return rest
+  const migrated = parseLegacySourceTrust(trustTier)
+  return migrated !== undefined ? { ...rest, sourceTrust: migrated } : raw
+}, scenarioFlowRunRecordObjectSchema)
 export type ScenarioFlowRunRecord = z.infer<typeof scenarioFlowRunRecordSchema>
 export type UnifiedFlowRunRecord = ScenarioFlowRunRecord
 
@@ -599,6 +603,7 @@ export function cronJobToScenarioFlow(
     name: job.name,
     description: job.description ?? '',
     enabled: job.enabled,
+    sourceTrust: 'trusted',
     trigger,
     ...(preflight !== undefined ? { preflight } : {}),
     steps: [step],

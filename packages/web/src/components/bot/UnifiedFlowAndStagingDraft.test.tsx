@@ -22,6 +22,7 @@ function makeScheduleFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
     name: '每日代码巡检',
     description: '只读巡检代码质量',
     enabled: true,
+    sourceTrust: 'trusted',
     trigger: { kind: 'schedule', expr: '0 3 * * *' },
     steps: [
       {
@@ -61,7 +62,6 @@ function makeIssueFlow(overrides: Partial<ScenarioFlow> = {}): ScenarioFlow {
       pollIntervalSec: 120,
     },
     inputGuard: {
-      minAuthorTier: 'any_with_taint',
       allowAutoWriteOnUntrusted: false,
     },
     approvalPolicy: {
@@ -113,7 +113,7 @@ function makeIssuePlanTask(overrides: Partial<ChatSummary> = {}): ChatSummary {
       affectedFiles: ['packages/broker/src/config.ts'],
       evidenceRefs: ['github:octocat/starhive#42'],
     },
-    trustTier: 'T2',
+    sourceTrust: 'untrusted',
     taintSources: ['issue_body:@external-user', 'issue_comment:@stranger'],
     stagingDrafts: [
       {
@@ -154,7 +154,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         status: 'notified',
         startedAt: '2026-12-15T00:00:00.000Z',
         stepResults: [],
-        trustTier: 'T2',
+        sourceTrust: 'untrusted',
         guardBlocks: ['blocked_auto_write'],
         downgradedReason: '外部不可信输入强制降级只读分诊',
         summary: '已生成 1 条待审提案',
@@ -234,7 +234,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
             labelFilter: ['bug', 'ai-triage'],
             requireMaintainerLabel: true,
           }),
-          inputGuard: { minAuthorTier: 'any_with_taint', allowAutoWriteOnUntrusted: false },
+          inputGuard: { allowAutoWriteOnUntrusted: false },
           approvalPolicy: { mode: 'manual', publicWriteMode: 'draft_for_approval' },
         }),
       )
@@ -265,7 +265,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
     expect(screen.getByTestId('task-finding-meta')).toHaveTextContent('巡检发现 · 高危')
     expect(screen.getByTestId('task-finding-meta')).toHaveTextContent('累计发现 ×2')
     expect(screen.getByTestId('task-trust-badge-plan_issue_42')).toHaveTextContent(
-      'T2 外部贡献者 · 已降级人工审批',
+      '外部不可信 (untrusted) · 已降级人工审批',
     )
     expect(screen.getByTestId('task-issue-link-plan_issue_42')).toHaveAttribute(
       'href',
@@ -483,6 +483,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         flow={{
           name: ciFlow.name,
           enabled: true,
+          sourceTrust: 'trusted',
           trigger: ciFlow.trigger,
           steps: ciFlow.steps,
         }}
@@ -499,6 +500,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         flow={{
           name: '只读 CI 监控',
           enabled: true,
+          sourceTrust: 'trusted',
           trigger: {
             kind: 'github_workflow_run',
             source: { projectPath: '/srv/app' },
@@ -524,6 +526,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         flow={{
           name: '主分支 CI 0 确认自迭代',
           enabled: true,
+          sourceTrust: 'trusted',
           trigger: ciFlow.trigger,
           steps: ciFlow.steps,
           approvalPolicy: {
@@ -586,7 +589,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
       />,
     )
 
-    expect(screen.getByTestId('flow-security-badge-flow_ci_auto')).toHaveTextContent('T0 自动修复')
+    expect(screen.getByTestId('flow-security-badge-flow_ci_auto')).toHaveTextContent('可信自动修复')
     fireEvent.click(screen.getByTestId('flow-detail-flow_ci_auto'))
     expect(screen.getByTestId('flow-detail-guardrails-flow_ci_auto')).toHaveTextContent(
       '文件不限 / ≤500 行 · 连续熔断 3 次 · 冷却 48h · 每日上限 6',
@@ -655,7 +658,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         status: 'notified',
         startedAt: '2026-12-17T07:00:00.000Z',
         stepResults: [],
-        trustTier: 'T0',
+        sourceTrust: 'trusted',
         guardBlocks: ['circuit_breaker:consecutive_auto_repairs'],
         downgradedReason: '连续 2 次自动修复合入后主分支仍触发 CI 红灯',
         summary: '已触发自迭代熔断器',
@@ -668,7 +671,7 @@ describe('PR 5: Unified Flow 统一面板与 Magpie Staging Draft 确认 UI', ()
         status: 'notified',
         startedAt: '2026-12-17T06:30:00.000Z',
         stepResults: [],
-        trustTier: 'T0',
+        sourceTrust: 'trusted',
         autoDispatchedTaskIds: ['task_fix_1', 'task_fix_2'],
         guardBlocks: ['downgraded:high_risk_path_draft_pr', 'downgraded:diff_budget_draft_pr'],
         summary: '自动派发 2 个修复任务并按红线降级 Draft',

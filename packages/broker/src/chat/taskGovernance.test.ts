@@ -18,6 +18,7 @@ import {
 import { silentLogger } from '../log.js'
 import { MissionService } from '../mission/missionService.js'
 import { FindingDedupeStore, scopeKeyForProjectPath } from '../telemetry/findingDedupeStore.js'
+import { parseTaskGovernanceMetaFields } from './storage/paths.js'
 import { createChatRuntime } from './managerParts/replay.js'
 import { readChatMeta, writeChatMeta, type ChatMeta } from './log.js'
 import { archiveTaskInternal } from './managerParts/taskArchive.js'
@@ -111,7 +112,7 @@ function makeTaintedPlanMeta(projectPath: string, overrides: Partial<ChatMeta> =
       vcsKind: 'git-remote',
       readonly: true,
     },
-    trustTier: 'T2',
+    sourceTrust: 'untrusted',
     taintSources: ['issue:#42:@ext[NONE]'],
     triggerOrigin: 'external',
     findingMeta: {
@@ -151,7 +152,7 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
       readonly: false,
       workspaceMode: 'worktree',
       autoMergeLocal: true,
-      trustTier: 'T2',
+      sourceTrust: 'untrusted',
       taintSources: ['issue:#42:@ext[NONE]'],
     })
     expect(gov.isTainted).toBe(true)
@@ -160,6 +161,15 @@ describe('Task governance: Taint gates, archive dismiss & executeStagingDrafts',
     expect(gov.requestedMode).toBe('inplace')
     expect(gov.allowAutoMergeLocal).toBe(false)
     expect(gov.triggerOrigin).toBe('external')
+  })
+
+  it.each([
+    { legacy: 'T0', expected: 'trusted' },
+    { legacy: 'T1', expected: 'untrusted' },
+    { legacy: 'T2', expected: 'untrusted' },
+  ])('3-day compat: parses legacy meta.json trustTier=$legacy as sourceTrust=$expected', ({ legacy, expected }) => {
+    const parsed = parseTaskGovernanceMetaFields({ trustTier: legacy })
+    expect(parsed.sourceTrust).toBe(expected)
   })
 
   it('Gate 2 & 4: blocks non-human setIntent/promoteWorkspace on tainted task, preserves external triggerOrigin and sets adoptedAt on human promotion', async () => {

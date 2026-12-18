@@ -40,13 +40,6 @@ export interface GitHubIssueItem {
   commentsCount: number
 }
 
-export interface GitHubLabelActor {
-  login: string
-  authorAssociation?: string
-  label: string
-  createdAt?: string
-}
-
 export interface GitHubIssuesListResult {
   notModified: boolean
   etag?: string
@@ -303,79 +296,6 @@ export async function listGitHubIssueComments(
     if (comments.length >= maxComments) break
   }
   return comments
-}
-
-async function resolveCollaboratorAssociation(
-  target: GitHubIssueTarget,
-  login: string,
-  httpClient: ScmHttpClient,
-): Promise<string | undefined> {
-  try {
-    const res = await requestGitHub(httpClient, target, {
-      method: 'GET',
-      path: `/repos/${encodeOwnerRepo(target.ownerRepo)}/collaborators/${encodeURIComponent(login)}/permission`,
-    })
-    if (res.status < 200 || res.status >= 300) return undefined
-    const obj = asRecord(res.json)
-    const perm = strOrEmpty(obj?.permission).toLowerCase()
-    if (perm === 'admin' || perm === 'maintain' || perm === 'write') return 'COLLABORATOR'
-    return 'NONE'
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * 通过 Timeline API 确定性核验触发标签的贴标者（用于 `requireMaintainerLabel: true`）。
- * 返回匹配 `labelNames`（若为空则匹配任意标签）的最新 `labeled` 事件操作者。
- */
-export async function verifyGitHubLabelActor(
-  target: GitHubIssueTarget,
-  issueNumber: number,
-  labelNames?: readonly string[],
-  httpClient: ScmHttpClient = scmHttpRequest,
-): Promise<GitHubLabelActor | null> {
-  const res = await requestGitHub(httpClient, target, {
-    method: 'GET',
-    path: `/repos/${encodeOwnerRepo(target.ownerRepo)}/issues/${String(issueNumber)}/timeline?per_page=100`,
-  })
-  if (res.status < 200 || res.status >= 300) {
-    throw mapScmHttpError('GitHub', 'Issue', res, target.token, '拉取 GitHub Issue 列表失败')
-  }
-  const events = Array.isArray(res.json) ? res.json : []
-  const wanted =
-    labelNames !== undefined && labelNames.length > 0
-      ? new Set(labelNames.map(l => l.trim().toLowerCase()).filter(l => l.length > 0))
-      : null
-
-  let matched: { login: string; authorAssociation?: string; label: string; createdAt?: string } | null = null
-  for (const raw of events) {
-    const ev = asRecord(raw)
-    if (ev === null || ev.event !== 'labeled') continue
-    const labelObj = asRecord(ev.label)
-    const labelName = strOrEmpty(labelObj?.name).trim()
-    if (labelName.length === 0) continue
-    if (wanted !== null && !wanted.has(labelName.toLowerCase())) continue
-    const actorObj = asRecord(ev.actor)
-    const login = strOrEmpty(actorObj?.login).trim()
-    if (login.length === 0) continue
-    const directAssoc =
-      strOrEmpty(ev.author_association).trim() || strOrEmpty(actorObj?.author_association).trim()
-    const createdAt = normalizeIsoUtcTimestamp(ev.created_at)
-    matched = {
-      login,
-      ...(directAssoc.length > 0 ? { authorAssociation: directAssoc } : {}),
-      label: labelName,
-      ...(createdAt !== undefined ? { createdAt } : {}),
-    }
-  }
-
-  if (matched === null) return null
-  if (matched.authorAssociation === undefined) {
-    const inferred = await resolveCollaboratorAssociation(target, matched.login, httpClient)
-    if (inferred !== undefined) matched.authorAssociation = inferred
-  }
-  return matched
 }
 
 /** 解析 Staging Draft 的 `targetRef`（支持 `owner/repo#123` 或 `#123`）。 */

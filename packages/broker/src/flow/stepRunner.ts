@@ -5,7 +5,7 @@ import {
   isTargetAllowedForBot, isTargetInBotScope,
   type BotDefinition, type BotTagsRecord, type EngineName, type FlowRemoteCheckResponse,
   type FlowSeverity, type FlowStep, type FlowStepResult, type ProjectVcsKind, type ScenarioFlow,
-  type TaskIntent, type TaskRecyclePolicy, type TaskTriggerOrigin,
+  type SourceTrust, type TaskIntent, type TaskRecyclePolicy, type TaskTriggerOrigin,
 } from '@starhive/protocol'
 
 import { computeDirFingerprint as defaultComputeDirFingerprint } from '../chat/storage/nonGitSnapshot.js'
@@ -33,6 +33,8 @@ export interface FlowDispatchTaskInput {
   workspaceMode?: 'auto' | 'worktree' | 'inplace' | 'copy'
   flowRunId?: string
   triggerOrigin?: TaskTriggerOrigin
+  sourceTrust?: SourceTrust
+  taintSources?: string[]
   autoRecycleWorktree?: boolean
   cronActionMode?: 'plan' | 'report_only' | 'task'
   taskIntent?: TaskIntent
@@ -480,6 +482,10 @@ export async function runFlowStep(
           workspaceMode,
           flowRunId: runId,
           ...(triggerOrigin !== undefined ? { triggerOrigin } : {}),
+          ...(triggerContext?.sourceTrust !== undefined ? { sourceTrust: triggerContext.sourceTrust } : {}),
+          ...(triggerContext?.taintSources !== undefined && triggerContext.taintSources.length > 0
+            ? { taintSources: triggerContext.taintSources }
+            : {}),
           ...(shouldAutoRecycle ? { autoRecycleWorktree: true, cronActionMode } : {}),
           taskIntent: effectiveTaskIntent,
           ...(recyclePolicy !== undefined ? { recyclePolicy } : {}),

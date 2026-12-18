@@ -14,11 +14,11 @@ import { DEVICE_HOST_SCOPE, normalizeProjectPath } from './storeHelpers.js'
 
 const MAX_REMOTE_SIGNATURE_ENTRIES = 1_000
 
-/** 从任务元数据提取外部不可信污点来源（T1/T2 或非空 taintSources）。 */
-function extractMetaTaintSources(meta: Pick<ChatMeta, 'trustTier' | 'taintSources'>): string[] {
+/** 从任务元数据提取外部不可信污点来源（sourceTrust === 'untrusted' 或非空 taintSources）。 */
+function extractMetaTaintSources(meta: Pick<ChatMeta, 'sourceTrust' | 'taintSources'>): string[] {
   const out: string[] = []
-  if (meta.trustTier === 'T1' || meta.trustTier === 'T2') {
-    out.push(`trust:${meta.trustTier}`)
+  if (meta.sourceTrust === 'untrusted') {
+    out.push('source:untrusted')
   }
   if (meta.taintSources !== undefined) {
     for (const src of meta.taintSources) {

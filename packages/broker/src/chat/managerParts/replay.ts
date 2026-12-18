@@ -127,7 +127,7 @@ export function buildSummaryFromCached(
   if (meta.managedMissionId !== undefined) summary.managedMissionId = meta.managedMissionId
   if (meta.missionId !== undefined) summary.missionId = meta.missionId
   if (meta.findingMeta !== undefined) summary.findingMeta = meta.findingMeta
-  if (meta.trustTier !== undefined) summary.trustTier = meta.trustTier
+  if (meta.sourceTrust !== undefined) summary.sourceTrust = meta.sourceTrust
   if (meta.taintSources !== undefined && meta.taintSources.length > 0) summary.taintSources = meta.taintSources
   if (meta.stagingDrafts !== undefined && meta.stagingDrafts.length > 0) summary.stagingDrafts = meta.stagingDrafts
   if (hostAlive && meta.closedAt === undefined) {

@@ -35,7 +35,7 @@ function makeItem(
     projectPaths: ['/srv/app'],
     details: ['codex 适配器连续重试超时'],
     snippets: ['[untrusted] retry count=4'],
-    trustTier: untrusted ? 'T2' : 'T1',
+    sourceTrust: untrusted ? 'untrusted' : 'trusted',
     ...(untrusted ? { taintSources: ['telemetry:untrusted_peer:dev-edge-1'] } : {}),
     firstSeenAt: '2026-12-17T09:00:00Z',
     lastSeenAt: '2026-12-17T10:00:00Z',
@@ -83,7 +83,7 @@ describe('BotTelemetryObservationsCard & useBotTelemetry', () => {
     expect(screen.getByTestId('telemetry-item-severity')).toHaveTextContent('中危 (medium)')
     expect(screen.getByTestId('telemetry-item-category')).toHaveTextContent('引擎适配 · 平台与引擎')
     expect(screen.getByTestId('telemetry-item-count')).toHaveTextContent('累计 3 次')
-    expect(screen.getByTestId('telemetry-item-t2-badge')).toHaveTextContent('T2 / untrusted')
+    expect(screen.getByTestId('telemetry-item-t2-badge')).toHaveTextContent('untrusted')
     expect(screen.getByTestId('telemetry-item-devices')).toHaveTextContent('edge-node')
     expect(screen.getByTestId('telemetry-item-devices')).toHaveTextContent('root-box')
     expect(screen.getByTestId('telemetry-item-evidence')).toHaveTextContent('codex 适配器连续重试超时')
