@@ -383,9 +383,19 @@ describe('M4 ClientOnboarding, Workspace QR/client badge & Android Mobile UI', (
       expect(screen.queryByRole('dialog', { name: '新建任务 / 对话' })).toBeNull()
     })
 
-    // Switch to Projects tab -> Android back returns to Inbox tab
-    fireEvent.click(screen.getByRole('button', { name: '项目' }))
-    expect(screen.getByTestId('mobile-projects-view')).toBeTruthy()
+    // Switch through new 4-Tab bar (助手 / 任务 / 节点) & full-screen 设置 route -> Android back pops route then returns to Inbox
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))
+    expect(screen.getByTestId('mobile-settings-view')).toBeTruthy()
+    expect(registeredBack!()).toBe(true)
+    await waitFor(() => {
+      expect(screen.getByTestId('mobile-bots-view')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByTestId('mobile-tab-tasks'))
+    expect(screen.getByTestId('mobile-tasks-view')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
+    expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
     expect(registeredBack!()).toBe(true)
     await waitFor(() => {
       expect(screen.getByTestId('mobile-inbox-view')).toBeTruthy()

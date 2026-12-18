@@ -1,4 +1,12 @@
-import type { ChatSummary, DeviceSummary, WorkspaceStatusResponse } from '@starhive/protocol'
+import {
+  DEFAULT_BOT_ATTENTION_POLICY,
+  type BotDefinition,
+  type ChatSummary,
+  type DeviceSummary,
+  type HostAgentSummary,
+  type HostAgentTaskConfirmation,
+  type WorkspaceStatusResponse,
+} from '@starhive/protocol'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -8,7 +16,12 @@ import { SettingsWorkspacePane } from '../components/settings/SettingsWorkspaceP
 import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import type { UiConnection } from '../conn/UiConnection'
 import { MobileChatPage } from './MobileChatPage'
-import { MobileInboxView } from './MobileInboxView'
+import {
+  MobileInboxView,
+  classifyHostAttentionBatchAction,
+  type HostAttentionExplicitItem,
+} from './MobileInboxView'
+import { MobileShell } from './MobileShell'
 
 afterEach(() => {
   cleanup()
@@ -337,5 +350,247 @@ describe('Batch 6: QR SAS 自动切换、阻塞态折叠与移动端 Markdown / 
 
     fireEvent.click(screen.getByTestId('mobile-inline-approve-chat-c-urgent'))
     await waitFor(() => expect(onQuickApproveChat).toHaveBeenCalledWith('dev-1', urgentChat, 'once'))
+  })
+
+  it('MobileInboxView host_attention 卡片可点击且严格遵守 tainted/高危 Fail-Closed 门禁', async () => {
+    const baseConfirm = (
+      id: string,
+      overrides: Partial<HostAgentTaskConfirmation>,
+    ): HostAgentTaskConfirmation => ({
+      id,
+      taskRef: { deviceId: 'dev-1', projectPath: '/repo', chatId: `c-${id}`, title: `任务 ${id}` },
+      category: 'plan_approval',
+      summary: `摘要 ${id}`,
+      state: 'pending',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+      reportSeq: 12,
+      ...overrides,
+    })
+
+    const explicitOk = baseConfirm('ok', {
+      recommendedAction: { label: '按推荐执行', prompt: '按推荐方案执行' },
+    })
+    const taintedItem = baseConfirm('tainted', {
+      tainted: true,
+      recommendedAction: { label: '污点直发', prompt: '不应发送' },
+    })
+    const highRiskPlan = baseConfirm('high', {
+      severity: 'high',
+      recommendedAction: { label: '高危直发', prompt: '不应发送' },
+    })
+    const nonRecommendable = baseConfirm('ci', {
+      category: 'ci_or_error',
+      recommendedAction: { label: 'CI直发', prompt: '不应发送' },
+    })
+    const plainPlanPrefill = baseConfirm('prefill', {})
+
+    const batch = classifyHostAttentionBatchAction([
+      explicitOk,
+      taintedItem,
+      highRiskPlan,
+      nonRecommendable,
+      plainPlanPrefill,
+    ])
+    expect(batch.explicit.map(x => x.item.id)).toEqual(['ok'])
+    expect(batch.prefill.map(x => x.item.id)).toEqual(['prefill'])
+    expect(batch.blockedCount).toBe(3)
+
+    const onOpenBot = vi.fn()
+    const onConfirmHostRecommended = vi.fn(
+      async (_attention: unknown, _items: readonly HostAttentionExplicitItem[]) => undefined,
+    )
+    const attentionItems: UnifiedAttentionItem[] = [
+      {
+        kind: 'host_attention',
+        id: 'bot:bot-safe',
+        priority: 1,
+        updatedAtMs: 2000,
+        attention: {
+          id: 'bot:bot-safe',
+          sourceKind: 'bot',
+          targetId: 'bot-safe',
+          hostDeviceId: 'dev-1',
+          label: '安全助手',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 2000,
+        },
+      },
+      {
+        kind: 'host_attention',
+        id: 'bot:bot-tainted',
+        priority: 1,
+        updatedAtMs: 1500,
+        attention: {
+          id: 'bot:bot-tainted',
+          sourceKind: 'bot',
+          targetId: 'bot-tainted',
+          hostDeviceId: 'dev-1',
+          label: '污点助手',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 1500,
+        },
+      },
+      {
+        kind: 'host_attention',
+        id: 'bot:bot-prefill',
+        priority: 2,
+        updatedAtMs: 1000,
+        attention: {
+          id: 'bot:bot-prefill',
+          sourceKind: 'bot',
+          targetId: 'bot-prefill',
+          hostDeviceId: 'dev-1',
+          label: '预填助手',
+          pendingDecisionsCount: 1,
+          unconfirmedTasksCount: 0,
+          updatedAtMs: 1000,
+        },
+      },
+    ]
+
+    render(
+      <MobileInboxView
+        devices={[DEV]}
+        projects={[]}
+        chatsByDevice={{}}
+        attentionItems={attentionItems}
+        confirmationsByAttentionId={{
+          'bot:bot-safe': [explicitOk, taintedItem],
+          'bot:bot-tainted': [taintedItem, highRiskPlan],
+          'bot:bot-prefill': [plainPlanPrefill],
+        }}
+        canWrite
+        now={Date.now()}
+        connectionPhase="open"
+        onOpenChat={vi.fn()}
+        onOpenBot={onOpenBot}
+        onConfirmHostRecommended={onConfirmHostRecommended}
+        onCreateChat={vi.fn(async () => undefined)}
+      />,
+    )
+
+    // 1. 显式推荐项可原地直发，且仅发送通过 Fail-Closed 的条目（排除 taintedItem）
+    fireEvent.click(screen.getByTestId('mobile-inline-confirm-recommended-bot:bot-safe'))
+    await waitFor(() => expect(onConfirmHostRecommended).toHaveBeenCalledTimes(1))
+    const sentItems = onConfirmHostRecommended.mock.calls[0]?.[1]
+    expect(sentItems?.map(x => x.item.id)).toEqual(['ok'])
+
+    // 2. 污点/高危卡片严禁渲染直发按钮，点击卡片可正常跳转 Bot 详情
+    expect(screen.queryByTestId('mobile-inline-confirm-recommended-bot:bot-tainted')).toBeNull()
+    expect(screen.getByTestId('mobile-attention-blocked-bot:bot-tainted')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mobile-attention-host-bot:bot-tainted'))
+    expect(onOpenBot).toHaveBeenCalledWith('bot-tainted', undefined)
+
+    // 3. 普通无 recommendedAction 的 plan_approval 仅预填不直发
+    expect(screen.queryByTestId('mobile-inline-confirm-recommended-bot:bot-prefill')).toBeNull()
+    fireEvent.click(screen.getByTestId('mobile-inline-prefill-confirm-bot:bot-prefill'))
+    expect(onOpenBot).toHaveBeenCalledWith('bot-prefill', expect.stringContaining('全部按推荐确认'))
+  })
+
+  it('MobileSettingsView 展示 Tailnet 诊断卡并调用 probeTailnet / openTailscaleApp，MobileShell 透传 Bot 数据', async () => {
+    const probeTailnet = vi.fn(async () => ({
+      checked: true,
+      reachable: true,
+      tailnetIp: '100.64.0.9',
+      activeNodeLabel: 'home-mac',
+      latencyMs: 18,
+    }))
+    const openTailscaleApp = vi.fn(async () => true)
+    window.__STARHIVE_ANDROID__ = {
+      platform: 'android',
+      getBackendInfo: async () => ({ version: '0.150.0', wsBaseUrl: null, mode: 'paired' }),
+      scanQrCode: async () => null,
+      probeTailnet,
+      openTailscaleApp,
+      openExternal: async () => true,
+      checkForUpdates: async () => ({ status: 'idle' }),
+      installUpdate: async () => undefined,
+    }
+
+    const api = {
+      getWorkspaceStatus: vi.fn().mockRejectedValue(new Error('skip')),
+    } as unknown as ApiClient
+    const bot: BotDefinition = {
+      id: 'bot-ops',
+      name: '运维巡检助手',
+      kind: 'scenario',
+      description: '',
+      personaPrompt: '',
+      attentionPolicy: DEFAULT_BOT_ATTENTION_POLICY,
+      hostDeviceId: 'dev-1',
+      scope: { mode: 'cluster' },
+      createdAt: 1000,
+      updatedAt: 2000,
+    }
+    const botSummary = {
+      hostId: 'bot:bot-ops',
+      scope: { kind: 'device' as const },
+      title: '运维巡检助手',
+      turnState: 'idle' as const,
+      modelSelection: {},
+      activeTasksCount: 0,
+      pendingDecisionsCount: 2,
+      unconfirmedTasksCount: 0,
+      enabledCronsCount: 1,
+      compression: {
+        estimatedTokens: 0,
+        softBudgetTokens: 100_000,
+        hardBudgetTokens: 160_000,
+        compressedSpans: 0,
+        prunedToolResults: 0,
+        archiveDigestCount: 0,
+        memoryBytes: 0,
+      },
+      lastSeq: 5,
+      previewText: '2 项巡检待确认',
+      updatedAt: '2026-12-10T00:00:00Z',
+    } satisfies HostAgentSummary
+
+    render(
+      <MobileShell
+        api={api}
+        connection={null}
+        connectionPhase="open"
+        gatewayInfo={undefined}
+        devices={[DEV]}
+        projects={[]}
+        chatsByDevice={{}}
+        sessionsByDevice={{}}
+        bots={[bot]}
+        botSummaries={{ 'bot-ops': botSummary }}
+        offlineBotIds={new Set()}
+        canWrite
+        now={Date.now()}
+        onCreateShell={vi.fn()}
+        onRefreshChats={vi.fn()}
+        onToast={vi.fn()}
+        onLogout={vi.fn()}
+      />,
+    )
+
+    // 切到「助手」Tab 并点击进入 Bot 基础入口页
+    fireEvent.click(screen.getByTestId('mobile-tab-bots'))
+    expect(screen.getByTestId('mobile-bot-card-bot-ops')).toHaveTextContent('运维巡检助手')
+    fireEvent.click(screen.getByTestId('mobile-bot-card-bot-ops'))
+    expect(screen.getByTestId('mobile-bot-entry-page')).toHaveTextContent('运维巡检助手')
+    fireEvent.click(screen.getByTestId('mobile-bot-entry-back'))
+
+    // 打开全屏设置页，验证 Tailnet 诊断卡
+    fireEvent.click(screen.getByTestId('mobile-open-settings-btn'))
+    await waitFor(() =>
+      expect(screen.getByTestId('mobile-tailnet-status')).toHaveTextContent('已连通 Tailnet'),
+    )
+    expect(screen.getByTestId('mobile-tailnet-card')).toHaveTextContent('100.64.0.9')
+    expect(screen.getByTestId('mobile-tailnet-card')).toHaveTextContent('18ms')
+
+    fireEvent.click(screen.getByTestId('mobile-tailnet-probe-btn'))
+    await waitFor(() => expect(probeTailnet).toHaveBeenCalledTimes(2))
+    fireEvent.click(screen.getByTestId('mobile-open-tailscale-btn'))
+    await waitFor(() => expect(openTailscaleApp).toHaveBeenCalledTimes(1))
+
+    delete window.__STARHIVE_ANDROID__
   })
 })

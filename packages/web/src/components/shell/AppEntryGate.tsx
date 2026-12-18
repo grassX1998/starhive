@@ -1,4 +1,12 @@
-import type { ChatSummary, DeviceSummary, Project, SessionInfo } from '@starhive/protocol'
+import type {
+  BotDefinition,
+  BotTagsRecord,
+  ChatSummary,
+  DeviceSummary,
+  HostAgentSummary,
+  Project,
+  SessionInfo,
+} from '@starhive/protocol'
 import { Suspense, type ReactNode } from 'react'
 
 import type { ApiClient } from '../../api/client'
@@ -32,6 +40,11 @@ export interface AppEntryGateProps {
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
   sessionsByDevice: Record<string, readonly SessionInfo[]>
+  bots?: readonly BotDefinition[]
+  botSummaries?: Readonly<Record<string, HostAgentSummary>>
+  botTags?: BotTagsRecord
+  offlineBotIds?: ReadonlySet<string>
+  hostAgentsByDevice?: Readonly<Record<string, readonly HostAgentSummary[]>>
   unifiedAttention?: readonly UnifiedAttentionItem[]
   canWrite: boolean
   clock: number
@@ -99,6 +112,11 @@ export function renderAppEntryGate(props: AppEntryGateProps): ReactNode | null {
             projects={props.projects}
             chatsByDevice={props.chatsByDevice}
             sessionsByDevice={props.sessionsByDevice}
+            {...(props.bots !== undefined ? { bots: props.bots } : {})}
+            {...(props.botSummaries !== undefined ? { botSummaries: props.botSummaries } : {})}
+            {...(props.botTags !== undefined ? { botTags: props.botTags } : {})}
+            {...(props.offlineBotIds !== undefined ? { offlineBotIds: props.offlineBotIds } : {})}
+            {...(props.hostAgentsByDevice !== undefined ? { hostAgentsByDevice: props.hostAgentsByDevice } : {})}
             {...(props.unifiedAttention !== undefined ? { unifiedAttention: props.unifiedAttention } : {})}
             canWrite={props.canWrite}
             now={props.clock}

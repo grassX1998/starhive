@@ -1,13 +1,64 @@
-import { DEFAULT_ENGINE, type ChatEngine, type ChatSummary, type DeviceSummary, type Project } from '@starhive/protocol'
+import type {
+  ChatEngine,
+  ChatSummary,
+  DeviceSummary,
+  HostAgentTaskConfirmation,
+  Project,
+} from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
-import type { UnifiedAttentionItem } from '../components/sidebar/taskQueue'
+import {
+  classifyConfirmationQuickAction,
+  type ConfirmationQuickAction,
+} from '../components/hostAgent/HostAgentConfirmationActions'
+import type { InboxHostAttentionItem, UnifiedAttentionItem } from '../components/sidebar/taskQueue'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
-import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileNewChatSheet } from './MobileNewChatSheet'
 
 function chatDisplayTitle(chat: ChatSummary): string {
   return chat.title?.trim() || `${chat.engine} 对话`
+}
+
+export interface HostAttentionExplicitItem {
+  item: HostAgentTaskConfirmation
+  action: Extract<ConfirmationQuickAction, { kind: 'explicit' }>
+}
+
+export interface HostAttentionPrefillItem {
+  item: HostAgentTaskConfirmation
+  action: Extract<ConfirmationQuickAction, { kind: 'plan_prefill_fallback' }>
+}
+
+export interface HostAttentionBatchClassification {
+  explicit: HostAttentionExplicitItem[]
+  prefill: HostAttentionPrefillItem[]
+  blockedCount: number
+}
+
+/**
+ * 严格复用 `classifyConfirmationQuickAction` 的 Fail-Closed 批量分类：
+ * - `tainted === true`、不可推荐分类、`high/critical` 级别 `plan_approval` 一律归入 `blockedCount`，绝不暴露直发；
+ * - 无显式 `recommendedAction` 的普通 `plan_approval` 仅归入 `prefill`，绝不盲发。
+ */
+export function classifyHostAttentionBatchAction(
+  confirmations: readonly HostAgentTaskConfirmation[] | undefined,
+): HostAttentionBatchClassification {
+  const explicit: HostAttentionExplicitItem[] = []
+  const prefill: HostAttentionPrefillItem[] = []
+  let blockedCount = 0
+  for (const item of confirmations ?? []) {
+    if (item.state !== 'pending') continue
+    const action = classifyConfirmationQuickAction(item)
+    if (action.kind === 'explicit') {
+      explicit.push({ item, action })
+    } else if (action.kind === 'plan_prefill_fallback') {
+      prefill.push({ item, action })
+    } else {
+      blockedCount += 1
+    }
+  }
+  return { explicit, prefill, blockedCount }
 }
 
 export interface MobileInboxEntry {
@@ -19,16 +70,34 @@ export interface MobileInboxViewProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
-  /** 统一待处理收件箱（Host 待确认、入域审批、巡检 Plan Task 等）。 */
+  /** 统一待处理收件箱（Host/Bot 待确认、入域审批、巡检 Plan Task 等）。 */
   attentionItems?: readonly UnifiedAttentionItem[]
+  /** 按 `host_attention.id` 索引的待确认明细，用于 Fail-Closed 判定原地推荐确认。 */
+  confirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
   canWrite?: boolean
   now: number
   connectionPhase: string
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
-  onCreateChat: (deviceId: string, cwd: string, engine: ChatEngine, firstMessage: string) => Promise<void>
+  onOpenBot?: (botId: string, prefillPrompt?: string) => void
+  onOpenHost?: (deviceId: string, projectKey?: string) => void
+  onConfirmHostRecommended?: (
+    attention: InboxHostAttentionItem,
+    items: readonly HostAttentionExplicitItem[],
+  ) => Promise<void>
+  onCreateChat: (
+    deviceId: string,
+    cwd: string,
+    engine: ChatEngine,
+    firstMessage: string,
+  ) => Promise<void>
   onApproveJoinRequest?: (requestId: string, hostname: string) => Promise<void>
   onRejectJoinRequest?: (requestId: string, hostname: string) => Promise<void>
-  onQuickApproveChat?: (deviceId: string, chat: ChatSummary, decision: 'once' | 'reject') => Promise<void>
+  onQuickApproveChat?: (
+    deviceId: string,
+    chat: ChatSummary,
+    decision: 'once' | 'reject',
+  ) => Promise<void>
+  onOpenSettings?: () => void
 }
 
 type InboxFilter = 'all' | 'pending' | 'running' | 'done'
@@ -42,24 +111,22 @@ function isRunningChat(chat: ChatSummary): boolean {
 }
 
 /**
- * Tab 1：任务 / 动态聚合首页（Android 手机端默认首屏）：
- * - 待审批/待回答卡片自动置顶并高亮 `--warn`；
- * - 支持横向筛选胶囊（全部 / 待处理 / 运行中 / 已完成）；
- * - 右下角 56dp FAB 一键弹出「新建任务/对话」Bottom Sheet。
+ * Tab 1：待办聚合首页（Android 手机端默认首屏）：
+ * - 聚合 Bot/Host 待确认（支持点击直达与 Fail-Closed「✓ 全部按推荐确认」）、入域审批、Plan 待审与待审批任务；
+ * - 右上角统一提供 `⚙️ 设置` 图标按钮，右下角 56dp FAB 快速新建对话。
  */
 export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
   const [filter, setFilter] = useState<InboxFilter>('all')
   const [newSheetOpen, setNewSheetOpen] = useState(false)
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('')
-  const [selectedCwd, setSelectedCwd] = useState<string>('')
-  const [selectedEngine, setSelectedEngine] = useState<ChatEngine>(DEFAULT_ENGINE)
-  const [firstPrompt, setFirstPrompt] = useState('')
-  const [creating, setCreating] = useState(false)
   const [busyActionId, setBusyActionId] = useState<string | null>(null)
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
   const canWrite = props.canWrite !== false
 
-  const runInlineAction = async (key: string, fn: () => Promise<void>, hideId?: string): Promise<void> => {
+  const runInlineAction = async (
+    key: string,
+    fn: () => Promise<void>,
+    hideId?: string,
+  ): Promise<void> => {
     if (busyActionId !== null) return
     setBusyActionId(key)
     try {
@@ -94,7 +161,10 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
   }, [props.chatsByDevice, props.devices])
 
   const extraAttention = useMemo(
-    () => (props.attentionItems ?? []).filter(item => item.kind !== 'chat' && !dismissedIds.has(item.id)),
+    () =>
+      (props.attentionItems ?? []).filter(
+        item => item.kind !== 'chat' && !dismissedIds.has(item.id),
+      ),
     [dismissedIds, props.attentionItems],
   )
 
@@ -108,49 +178,51 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
     return true
   })
   const showExtraAttention = (filter === 'all' || filter === 'pending') && extraAttention.length > 0
-
   const onlineDevices = props.devices.filter(d => d.status === 'online')
-  const activeDevId = onlineDevices.some(d => d.deviceId === selectedDeviceId)
-    ? selectedDeviceId
-    : (onlineDevices[0]?.deviceId ?? '')
-  const activeDevice = onlineDevices.find(d => d.deviceId === activeDevId)
-  const deviceProjects = props.projects.filter(p => p.deviceId === activeDevId)
-  const activeCwd = selectedCwd || deviceProjects[0]?.path || activeDevice?.home || '~'
 
-  const handleSubmitNew = async (): Promise<void> => {
-    if (!activeDevId || creating) return
-    setCreating(true)
-    try {
-      await props.onCreateChat(activeDevId, activeCwd, selectedEngine, firstPrompt.trim())
-      setFirstPrompt('')
-      setNewSheetOpen(false)
-    } catch {
-      // 错误已由上层 Toast 提示，保持弹窗开启便于重试。
-    } finally {
-      setCreating(false)
+  const openHostAttention = (attention: InboxHostAttentionItem, prefillPrompt?: string): void => {
+    if (attention.sourceKind === 'bot') {
+      props.onOpenBot?.(attention.targetId, prefillPrompt)
+      return
     }
+    props.onOpenHost?.(attention.targetId, attention.projectKey)
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="mobile-inbox-view">
+    <div
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
+      data-testid="mobile-inbox-view"
+    >
       <header className="m-appbar">
         <div className="m-appbar-title">
-          <strong>任务与动态</strong>
+          <strong>待办</strong>
           <small>
-            {onlineDevices.length} 台在线节点 · {pendingCount > 0 ? `${pendingCount} 项待处理` : '无阻塞审批'}
+            {onlineDevices.length} 台在线节点 ·{' '}
+            {pendingCount > 0 ? `${pendingCount} 项待处理` : '无阻塞审批'}
           </small>
         </div>
         <StatusDot tone={props.connectionPhase === 'open' ? 'ok' : 'warn'} />
+        {props.onOpenSettings !== undefined ? (
+          <button
+            type="button"
+            className="m-icon-btn"
+            aria-label="设置"
+            data-testid="mobile-open-settings-btn"
+            onClick={props.onOpenSettings}
+          >
+            ⚙️
+          </button>
+        ) : null}
       </header>
 
       <div className="m-scroll">
-        <div className="m-chips" role="tablist" aria-label="任务状态筛选">
+        <div className="m-chips" role="tablist" aria-label="待办状态筛选">
           <button
             type="button"
             className={`m-chip${filter === 'all' ? ' active' : ''}`}
             onClick={() => setFilter('all')}
           >
-            全部 ({entries.length})
+            全部 ({entries.length + extraAttention.length})
           </button>
           <button
             type="button"
@@ -179,30 +251,111 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
           <div data-testid="mobile-unified-attention">
             {extraAttention.map(entry => {
               if (entry.kind === 'host_attention') {
-                const total =
-                  entry.attention.pendingDecisionsCount + entry.attention.unconfirmedTasksCount
+                const { attention } = entry
+                const total = attention.pendingDecisionsCount + attention.unconfirmedTasksCount
+                const batch = classifyHostAttentionBatchAction(
+                  props.confirmationsByAttentionId?.[attention.id],
+                )
+                const canDirectConfirm =
+                  canWrite &&
+                  batch.explicit.length > 0 &&
+                  props.onConfirmHostRecommended !== undefined
+                const canPrefillOnly =
+                  !canDirectConfirm &&
+                  batch.prefill.length > 0 &&
+                  attention.sourceKind === 'bot' &&
+                  props.onOpenBot !== undefined
+                const clickable =
+                  (attention.sourceKind === 'bot' && props.onOpenBot !== undefined) ||
+                  (attention.sourceKind === 'host' && props.onOpenHost !== undefined)
+
                 return (
                   <div
                     key={entry.id}
+                    role={clickable ? 'button' : undefined}
+                    tabIndex={clickable ? 0 : undefined}
                     className="m-card urgent"
-                    data-testid={`mobile-attention-host-${entry.attention.id}`}
+                    data-testid={`mobile-attention-host-${attention.id}`}
+                    onClick={clickable ? () => openHostAttention(attention) : undefined}
+                    onKeyDown={
+                      clickable
+                        ? e => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              openHostAttention(attention)
+                            }
+                          }
+                        : undefined
+                    }
                   >
                     <div className="m-card-row">
                       <StatusDot tone="warn" />
-                      <span className="m-card-title">{entry.attention.label}</span>
+                      <span className="m-card-title">{attention.label}</span>
                       <span className="m-badge">{total}</span>
                     </div>
                     <div className="m-card-meta">
-                      <span>{entry.attention.sourceKind === 'bot' ? '场景助手' : 'Host Agent'}</span>
+                      <span>{attention.sourceKind === 'bot' ? '场景助手' : 'Host Agent'}</span>
                       <span>·</span>
-                      <span>{entry.attention.pendingDecisionsCount} 项待拍板</span>
-                      {entry.attention.unconfirmedTasksCount > 0 ? (
+                      <span>{attention.pendingDecisionsCount} 项待拍板</span>
+                      {attention.unconfirmedTasksCount > 0 ? (
                         <>
                           <span>·</span>
-                          <span>{entry.attention.unconfirmedTasksCount} 项待确认</span>
+                          <span>{attention.unconfirmedTasksCount} 项待确认</span>
+                        </>
+                      ) : null}
+                      {clickable ? (
+                        <>
+                          <span>·</span>
+                          <span>点击进入处理</span>
                         </>
                       ) : null}
                     </div>
+                    {batch.blockedCount > 0 && !canDirectConfirm ? (
+                      <div className="muted small" data-testid={`mobile-attention-blocked-${attention.id}`}>
+                        含高危或污点待确认项，禁止盲发，请点击进详情审阅
+                      </div>
+                    ) : null}
+                    {canDirectConfirm || canPrefillOnly ? (
+                      <div
+                        className="m-inline-actions"
+                        onClick={e => e.stopPropagation()}
+                        onKeyDown={e => e.stopPropagation()}
+                      >
+                        {canDirectConfirm ? (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            data-testid={`mobile-inline-confirm-recommended-${attention.id}`}
+                            loading={busyActionId === `host:confirm:${attention.id}`}
+                            disabled={busyActionId !== null}
+                            onClick={() =>
+                              void runInlineAction(
+                                `host:confirm:${attention.id}`,
+                                () => props.onConfirmHostRecommended!(attention, batch.explicit),
+                                batch.blockedCount === 0 && batch.prefill.length === 0
+                                  ? entry.id
+                                  : undefined,
+                              )
+                            }
+                          >
+                            ✓ 全部按推荐确认
+                            {batch.explicit.length > 1 ? ` (${batch.explicit.length})` : ''}
+                          </Button>
+                        ) : null}
+                        {canPrefillOnly ? (
+                          <Button
+                            size="sm"
+                            data-testid={`mobile-inline-prefill-confirm-${attention.id}`}
+                            disabled={busyActionId !== null}
+                            onClick={() =>
+                              openHostAttention(attention, batch.prefill[0]?.action.prompt)
+                            }
+                          >
+                            预填：全部按推荐确认
+                          </Button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
                 )
               }
@@ -226,7 +379,9 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                       <span>·</span>
                       <span>核对 6 位确认码后可原地审批</span>
                     </div>
-                    {canWrite && (props.onApproveJoinRequest !== undefined || props.onRejectJoinRequest !== undefined) ? (
+                    {canWrite &&
+                    (props.onApproveJoinRequest !== undefined ||
+                      props.onRejectJoinRequest !== undefined) ? (
                       <div className="m-inline-actions">
                         {props.onApproveJoinRequest !== undefined ? (
                           <Button
@@ -314,14 +469,17 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
 
         {filtered.length === 0 && !showExtraAttention ? (
           <div className="muted small" style={{ textAlign: 'center', marginTop: 40 }}>
-            当前筛选下暂无任务，点击右下角「+」快速发起新对话。
+            当前筛选下暂无待办，点击右下角「+」快速发起新对话。
           </div>
         ) : (
           filtered.map(({ device, chat }) => {
             const urgent = isPendingChat(chat)
             const running = isRunningChat(chat)
             const canInlineChatApprove =
-              urgent && canWrite && props.onQuickApproveChat !== undefined && device.status === 'online'
+              urgent &&
+              canWrite &&
+              props.onQuickApproveChat !== undefined &&
+              device.status === 'online'
             return (
               <div
                 key={`${device.deviceId}:${chat.chatId}`}
@@ -352,7 +510,8 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
                 </div>
                 {urgent ? (
                   <div className="m-urgent-banner">
-                    等待审批 ({chat.pendingApprovals}) · {canInlineChatApprove ? '可原地快审或点击查看详情' : '点击立即处理'}
+                    等待审批 ({chat.pendingApprovals}) ·{' '}
+                    {canInlineChatApprove ? '可原地快审或点击查看详情' : '点击立即处理'}
                   </div>
                 ) : null}
                 {canInlineChatApprove ? (
@@ -406,104 +565,13 @@ export function MobileInboxView(props: MobileInboxViewProps): ReactNode {
         +
       </button>
 
-      <MobileBottomSheet
+      <MobileNewChatSheet
         open={newSheetOpen}
-        title="新建任务 / 对话"
+        devices={props.devices}
+        projects={props.projects}
         onClose={() => setNewSheetOpen(false)}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <label>
-            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-              目标计算节点
-            </span>
-            <select
-              aria-label="选择设备"
-              value={activeDevId}
-              onChange={e => {
-                setSelectedDeviceId(e.target.value)
-                setSelectedCwd('')
-              }}
-              style={{ width: '100%', minHeight: 40 }}
-            >
-              {onlineDevices.map(d => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.hostname} ({d.os}/{d.arch})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label>
-            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-              项目路径
-            </span>
-            {deviceProjects.length > 0 ? (
-              <select
-                aria-label="选择项目"
-                value={activeCwd}
-                onChange={e => setSelectedCwd(e.target.value)}
-                style={{ width: '100%', minHeight: 40 }}
-              >
-                {deviceProjects.map(p => (
-                  <option key={p.path} value={p.path}>
-                    {p.path}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                aria-label="工作目录"
-                type="text"
-                value={activeCwd}
-                onChange={e => setSelectedCwd(e.target.value)}
-                style={{ width: '100%', minHeight: 40 }}
-              />
-            )}
-          </label>
-
-          <label>
-            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-              Agent 引擎
-            </span>
-            <select
-              aria-label="选择引擎"
-              value={selectedEngine}
-              onChange={e => setSelectedEngine(e.target.value as ChatEngine)}
-              style={{ width: '100%', minHeight: 40 }}
-            >
-              <option value="agy">Antigravity (AGY)</option>
-              <option value="claude">Claude Code</option>
-              <option value="codex">Codex</option>
-              <option value="opencode">OpenCode</option>
-              <option value="dsh">DeepSeek Harness (DSH)</option>
-            </select>
-          </label>
-
-          <label>
-            <span className="small muted" style={{ display: 'block', marginBottom: 4 }}>
-              首条指令（可选）
-            </span>
-            <textarea
-              aria-label="首条指令"
-              rows={3}
-              value={firstPrompt}
-              onChange={e => setFirstPrompt(e.target.value)}
-              placeholder="描述要执行的任务…"
-              style={{ width: '100%' }}
-            />
-          </label>
-
-          <Button
-            variant="primary"
-            style={{ minHeight: 44 }}
-            loading={creating}
-            disabled={!activeDevId}
-            onClick={() => void handleSubmitNew()}
-          >
-            创建并进入对话
-          </Button>
-        </div>
-      </MobileBottomSheet>
+        onCreateChat={props.onCreateChat}
+      />
     </div>
   )
 }
