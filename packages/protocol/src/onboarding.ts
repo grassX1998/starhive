@@ -13,11 +13,69 @@ import { scenarioFlowSchema, scenarioFlowUpsertInputSchema } from './flow.js'
  *   `credentialTicketId`，由 Root Broker 进程内 `EphemeralSshCredentialStore` + `SSH_ASKPASS` 消费即毁。
  */
 
+const SSH_USERNAME_RE = /^[a-zA-Z0-9._][a-zA-Z0-9._-]*$/
+const HOSTNAME_LABEL_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/
+const IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/
+const IPV6_GROUP_RE = /^[0-9a-fA-F]{1,4}$/
+
+function isValidIpv4(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  return parts.every(part => IPV4_OCTET_RE.test(part) && Number(part) <= 255)
+}
+
+function isValidBareIpv6(host: string): boolean {
+  if (!host.includes(':') || !/^[0-9a-fA-F:.]+$/.test(host)) return false
+  const doubleColonParts = host.split('::')
+  if (doubleColonParts.length > 2) return false
+
+  const parseGroups = (side: string, allowIpv4Tail: boolean): number | null => {
+    if (side === '') return 0
+    const raw = side.split(':')
+    let count = 0
+    for (let i = 0; i < raw.length; i += 1) {
+      const part = raw[i]!
+      if (part === '') return null
+      if (allowIpv4Tail && i === raw.length - 1 && part.includes('.')) {
+        if (!isValidIpv4(part)) return null
+        count += 2
+      } else {
+        if (!IPV6_GROUP_RE.test(part)) return null
+        count += 1
+      }
+    }
+    return count
+  }
+
+  if (doubleColonParts.length === 1) {
+    return parseGroups(doubleColonParts[0]!, true) === 8
+  }
+  const leftCount = parseGroups(doubleColonParts[0]!, false)
+  const rightCount = parseGroups(doubleColonParts[1]!, true)
+  return leftCount !== null && rightCount !== null && leftCount + rightCount < 8
+}
+
+function isValidHostname(host: string): boolean {
+  if (/^[0-9.]+$/.test(host)) return false
+  const labels = host.split('.')
+  return labels.every(label => HOSTNAME_LABEL_RE.test(label))
+}
+
+function isValidSshHost(host: string): boolean {
+  if (host.length === 0 || host.length > 255 || host.startsWith('-')) return false
+  return isValidIpv4(host) || isValidBareIpv6(host) || isValidHostname(host)
+}
+
 export const sshTargetInputSchema = z
   .object({
-    host: nonEmptyStringSchema.max(255),
+    host: nonEmptyStringSchema
+      .max(255)
+      .refine(isValidSshHost, 'host must be a valid hostname, IPv4, or bare IPv6 address (without brackets or leading -)'),
     port: z.number().int().min(1).max(65535).default(22),
-    username: nonEmptyStringSchema.max(64).default('root'),
+    username: nonEmptyStringSchema
+      .max(64)
+      .regex(SSH_USERNAME_RE, 'username must start with [a-zA-Z0-9._] and contain only [a-zA-Z0-9._-]')
+      .default('root'),
     /** 可选的内存态一次性凭据票据 ID（绝不含明文密码/私钥）。 */
     credentialTicketId: nonEmptyStringSchema.max(128).optional(),
   })
