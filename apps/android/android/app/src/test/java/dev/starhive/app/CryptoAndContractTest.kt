@@ -277,6 +277,12 @@ class CryptoAndContractTest {
         assertNotNull(parsedBadTarget)
         assertNull(parsedBadTarget?.targetJson)
 
+        val parsedRemovedHostTarget = LocalNotificationHelper.parsePayload(
+            """{"id":"att-host","title":"提醒","body":"desc","target":{"kind":"host","deviceId":"dev-1"}}""",
+        )
+        assertNotNull(parsedRemovedHostTarget)
+        assertNull(parsedRemovedHostTarget?.targetJson)
+
         assertNull(LocalNotificationHelper.parsePayload("""{"id":"att-3","title":"   "}"""))
         assertNull(LocalNotificationHelper.parsePayload("not-json"))
         assertTrue(LocalNotificationHelper.notificationIdFor("att-1") > 0)

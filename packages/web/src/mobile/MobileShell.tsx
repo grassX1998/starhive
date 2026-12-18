@@ -25,7 +25,6 @@ import { MobileBotsView } from './MobileBotsView'
 import { MobileBotWorkspace } from './MobileBotWorkspace'
 import { MobileChatPage } from './MobileChatPage'
 import { MobileDevicesView } from './MobileDevicesView'
-import { MobileHostAgentPage } from './MobileHostAgentPage'
 import { MobileInboxView } from './MobileInboxView'
 import { MobileProjectDetail } from './MobileProjectDetail'
 import { MobileQuickIdeaSheet } from './MobileQuickIdeaSheet'
@@ -47,7 +46,6 @@ type MobileRoute =
   | { kind: 'tabs' }
   | { kind: 'settings' }
   | { kind: 'bot-detail'; botId: string; prefillPrompt?: string }
-  | { kind: 'host-agent'; deviceId: string }
   | { kind: 'project'; project: Project }
   | { kind: 'chat'; deviceId: string; chat: ChatSummary }
   | { kind: 'terminal'; deviceId: string; sessionName?: string }
@@ -65,7 +63,6 @@ export interface MobileShellProps {
   botSummaries?: Readonly<Record<string, HostAgentSummary>>
   botTags?: BotTagsRecord
   offlineBotIds?: ReadonlySet<string>
-  hostAgentsByDevice?: Readonly<Record<string, readonly HostAgentSummary[]>>
   unifiedAttention?: readonly UnifiedAttentionItem[]
   /** 可选：测试或上层预注入的待确认明细映射。 */
   initialConfirmationsByAttentionId?: Readonly<Record<string, readonly HostAgentTaskConfirmation[]>>
@@ -221,17 +218,13 @@ export function MobileShell(props: MobileShellProps): ReactNode {
   )
 
   const handleOpenHost = useCallback(
-    (deviceId: string, projectKey?: string): void => {
+    (_deviceId: string, projectKey?: string): void => {
       if (projectKey !== undefined) {
         const matched = props.projects.find(p => keyForProject(p) === projectKey)
         if (matched !== undefined) {
           pushRoute({ kind: 'project', project: matched })
           return
         }
-      }
-      if (deviceId) {
-        pushRoute({ kind: 'host-agent', deviceId })
-        return
       }
       setTab('nodes')
     },
@@ -261,7 +254,7 @@ export function MobileShell(props: MobileShellProps): ReactNode {
     [props, pushRoute],
   )
 
-  // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / Host Agent / 设置
+  // 响应 Android / 桌面本地通知点击路由到对应 Bot / Task / 设置
   useEffect(() => {
     return bridge.onNotificationClick(target => {
       if (target === undefined) return
@@ -269,13 +262,11 @@ export function MobileShell(props: MobileShellProps): ReactNode {
         handleOpenBot(target.botId)
       } else if (target.kind === 'chat') {
         handleOpenTaskById(target.chatId)
-      } else if (target.kind === 'host') {
-        handleOpenHost(target.deviceId, target.projectKey)
       } else if (target.kind === 'workspace-settings') {
         handleOpenSettings()
       }
     })
-  }, [bridge, handleOpenBot, handleOpenHost, handleOpenSettings, handleOpenTaskById])
+  }, [bridge, handleOpenBot, handleOpenSettings, handleOpenTaskById])
 
   const handleApproveJoinRequest = async (requestId: string, hostname: string): Promise<void> => {
     try {
@@ -405,23 +396,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 />
               )
             })()
-          ) : currentRoute.kind === 'host-agent' ? (
-            <MobileHostAgentPage
-              key={`host-agent:${currentRoute.deviceId}`}
-              deviceId={currentRoute.deviceId}
-              device={devMap.get(currentRoute.deviceId)}
-              connection={props.connection}
-              connectionOpen={props.connectionPhase === 'open'}
-              canWrite={props.canWrite}
-              fallbackConfirmations={
-                confirmationsByAttentionId[`host:device:${currentRoute.deviceId}`] ?? []
-              }
-              onBack={popRoute}
-              onOpenTerminal={() =>
-                pushRoute({ kind: 'terminal', deviceId: currentRoute.deviceId })
-              }
-              onToast={props.onToast}
-            />
           ) : currentRoute.kind === 'chat' ? (
           <MobileChatPage
             key={`chat:${currentRoute.deviceId}:${currentRoute.chat.chatId}`}
@@ -561,7 +535,6 @@ export function MobileShell(props: MobileShellProps): ReactNode {
                 devices={props.devices}
                 projects={props.projects}
                 sessionsByDevice={props.sessionsByDevice}
-                onOpenHostAgent={deviceId => pushRoute({ kind: 'host-agent', deviceId })}
                 onOpenTerminal={deviceId => pushRoute({ kind: 'terminal', deviceId })}
                 onCreateShell={deviceId => props.onCreateShell(deviceId, defaultCwdFor(deviceId))}
                 onOpenProject={project => pushRoute({ kind: 'project', project })}

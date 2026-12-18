@@ -3,7 +3,6 @@ import {
   type BotDefinition,
   type ChatSummary,
   type DeviceSummary,
-  type HostAgentTaskConfirmation,
   type MissionGetResponse,
   type Project,
 } from '@starhive/protocol'
@@ -13,9 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '../api/client'
 import type { UiConnection } from '../conn/UiConnection'
 import { getClientBridge, type DesktopNotificationTarget } from '../lib/clientBridge'
-import { botDraftKey, readChatDraft, writeChatDraft } from '../state/persistence'
 import { MobileChatPage } from './MobileChatPage'
-import { deviceHostDraftKey } from './MobileHostAgentPage'
 import { MobileShell } from './MobileShell'
 import { MobileTasksView } from './MobileTasksView'
 
@@ -230,7 +227,7 @@ afterEach(() => {
   delete window.__STARHIVE_ANDROID__
 })
 
-describe('Stage 3: Mission 纵向图、Task 解卡管理、节点 Host 入口与 Android 本地通知桥接', () => {
+describe('Stage 3: Mission 纵向图、Task 解卡管理、纯设备节点面板与 Android 本地通知桥接', () => {
   it('MobileTasksView 渲染 Mission 纵向推进图、阶段依赖与一键进入子任务，并支持状态筛选与疑似卡死高亮', () => {
     const onOpenChat = vi.fn()
     const onOpenStageTask = vi.fn()
@@ -318,24 +315,9 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、节点 Host 入口与
     })
   })
 
-  it('MobileDevicesView 直出 Host Agent 与终端按钮，进入全屏 Host Agent 路由保持草稿隔离与 Fail-Closed 确认条', async () => {
+  it('MobileDevicesView 保持纯设备管理面板定位（无 Host Agent 聊天入口），直出终端与托管项目快捷入口', async () => {
     const conn = makeMockConnection()
-    writeChatDraft(botDraftKey('bot-alpha'), 'Bot 专属草稿')
-    writeChatDraft(deviceHostDraftKey('dev-1'), 'Host 专属草稿')
-
-    const taintedConfirm: HostAgentTaskConfirmation = {
-      id: 'conf-tainted',
-      taskRef: { deviceId: 'dev-1', projectPath: '/home/dev/starhive', chatId: 'c-1', title: '高危任务' },
-      summary: '外部触发的高危变更',
-      state: 'pending',
-      category: 'plan_approval',
-      severity: 'high',
-      tainted: true,
-      recommendedAction: { label: '批准', prompt: '批准执行' },
-      createdAt: '2026-12-18T10:00:00.000Z',
-      updatedAt: '2026-12-18T10:00:00.000Z',
-      reportSeq: 1,
-    }
+    const onCreateShell = vi.fn()
 
     render(
       <MobileShell
@@ -348,10 +330,9 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、节点 Host 入口与
         chatsByDevice={{ 'dev-1': [STALLED_CHAT] }}
         sessionsByDevice={{ 'dev-1': [] }}
         bots={[BOT_ALPHA]}
-        initialConfirmationsByAttentionId={{ 'host:device:dev-1': [taintedConfirm] }}
         canWrite
         now={NOW_MS}
-        onCreateShell={vi.fn()}
+        onCreateShell={onCreateShell}
         onRefreshChats={vi.fn()}
         onToast={vi.fn()}
         onLogout={vi.fn()}
@@ -359,20 +340,15 @@ describe('Stage 3: Mission 纵向图、Task 解卡管理、节点 Host 入口与
     )
 
     fireEvent.click(screen.getByTestId('mobile-tab-nodes'))
-    expect(screen.getByTestId('mobile-device-host-agent-dev-1')).toBeTruthy()
+    expect(screen.getByTestId('mobile-devices-view')).toBeTruthy()
+    expect(screen.queryByTestId('mobile-device-host-agent-dev-1')).toBeNull()
     expect(screen.getByTestId('mobile-device-terminal-dev-1')).toBeTruthy()
+    expect(screen.getByTestId('mobile-device-project-dev-1-starhive')).toBeTruthy()
 
-    fireEvent.click(screen.getByTestId('mobile-device-host-agent-dev-1'))
-    expect(await screen.findByTestId('mobile-host-agent-page')).toBeTruthy()
-    expect(
-      (screen.getByTestId('mobile-host-composer-input') as HTMLTextAreaElement).value,
-    ).toBe('Host 专属草稿')
-    // Bot 草稿未被串线覆盖
-    expect(readChatDraft(botDraftKey('bot-alpha'))).toBe('Bot 专属草稿')
-
-    // 污点高危项 Fail-Closed：不展示一键直发按钮，展示阻断提示
-    expect(screen.getByTestId('mobile-host-confirm-blocked')).toBeTruthy()
-    expect(screen.queryByTestId('mobile-host-confirm-all-btn')).toBeNull()
+    // 点击节点卡片打开底部操作抽屉：无 Host Agent 入口，保留自由终端/新建 Shell/托管项目
+    fireEvent.click(screen.getByTestId('mobile-device-card-dev-1'))
+    expect(screen.queryByTestId('mobile-device-sheet-host-agent')).toBeNull()
+    expect(screen.getByTestId('mobile-device-sheet-terminal')).toBeTruthy()
   })
 
   it('clientBridge Android 分支打通 notifyAttention 与 onNotificationClick 并由 MobileShell 路由到对应 Bot/Task', async () => {

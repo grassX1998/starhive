@@ -8,7 +8,6 @@ export interface MobileDevicesViewProps {
   devices: readonly DeviceSummary[]
   projects?: readonly Project[]
   sessionsByDevice: Record<string, readonly SessionInfo[]>
-  onOpenHostAgent?: (deviceId: string) => void
   onOpenTerminal: (deviceId: string) => void
   onCreateShell: (deviceId: string) => void
   onOpenProject?: (project: Project) => void
@@ -23,8 +22,8 @@ function osBadge(os: string): string {
 }
 
 /**
- * Tab 4：节点列表页：
- * - 单列计算节点卡片直出「🤖 Host Agent」与「⌨️ 终端」双操作按钮；
+ * Tab 4：纯设备/节点管理面板：
+ * - 单列计算节点卡片展示在线状态、平台/版本、托管项目与终端会话数，直出「⌨️ 终端」操作；
  * - 保留节点托管项目快捷入口（4A 收敛）与底部节点操作抽屉。
  */
 export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
@@ -103,17 +102,8 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
                   onClick={e => e.stopPropagation()}
                   onKeyDown={e => e.stopPropagation()}
                 >
-                  {props.onOpenHostAgent !== undefined ? (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      data-testid={`mobile-device-host-agent-${dev.deviceId}`}
-                      onClick={() => props.onOpenHostAgent!(dev.deviceId)}
-                    >
-                      🤖 Host Agent
-                    </Button>
-                  ) : null}
                   <Button
+                    variant="primary"
                     size="sm"
                     data-testid={`mobile-device-terminal-${dev.deviceId}`}
                     disabled={dev.status !== 'online'}
@@ -161,23 +151,10 @@ export function MobileDevicesView(props: MobileDevicesViewProps): ReactNode {
               ID：{selected.deviceId} · 平台：{osBadge(selected.os)} ({selected.arch}) · 版本 v
               {selected.version}
             </div>
-            {props.onOpenHostAgent !== undefined ? (
-              <Button
-                variant="primary"
-                style={{ minHeight: 44 }}
-                data-testid="mobile-device-sheet-host-agent"
-                onClick={() => {
-                  const id = selected.deviceId
-                  setSelected(null)
-                  props.onOpenHostAgent!(id)
-                }}
-              >
-                🤖 打开 Host Agent
-              </Button>
-            ) : null}
             <Button
-              variant={props.onOpenHostAgent === undefined ? 'primary' : 'default'}
+              variant="primary"
               style={{ minHeight: 44 }}
+              data-testid="mobile-device-sheet-terminal"
               disabled={selected.status !== 'online'}
               onClick={() => {
                 const id = selected.deviceId

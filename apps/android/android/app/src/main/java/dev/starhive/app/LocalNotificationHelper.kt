@@ -23,7 +23,7 @@ object LocalNotificationHelper {
     const val CHANNEL_NAME = "Starhive 待办提醒"
     const val EXTRA_NOTIFICATION_TARGET_JSON = "dev.starhive.app.EXTRA_NOTIFICATION_TARGET_JSON"
 
-    private val ALLOWED_TARGET_KINDS = setOf("chat", "host", "bot", "workspace-settings")
+    private val ALLOWED_TARGET_KINDS = setOf("chat", "bot", "workspace-settings")
 
     internal data class AttentionPayload(
         val id: String,
@@ -62,13 +62,6 @@ object LocalNotificationHelper {
                     val chatId = rawTarget.optString("chatId").trim()
                     if (chatId.isEmpty()) return null
                     put("chatId", chatId)
-                    val projectKey = rawTarget.optString("projectKey").trim()
-                    if (projectKey.isNotEmpty()) put("projectKey", projectKey)
-                }
-                "host" -> {
-                    val deviceId = rawTarget.optString("deviceId").trim()
-                    if (deviceId.isEmpty()) return null
-                    put("deviceId", deviceId)
                     val projectKey = rawTarget.optString("projectKey").trim()
                     if (projectKey.isNotEmpty()) put("projectKey", projectKey)
                 }
