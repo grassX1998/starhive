@@ -431,6 +431,19 @@ export class UiRpcFacade {
   ): Promise<UiResBody<'chat.stopTask'>> {
     return this.chatClient.stopChatTask(deviceId, chatId, toolId, childRef)
   }
+  muteChatStall(
+    deviceId: string,
+    chatId: string,
+    turnId?: string,
+  ): Promise<UiResBody<'chat.muteStall'>> {
+    return this.chatClient.muteChatStall(deviceId, chatId, turnId)
+  }
+  restartChatEngine(
+    deviceId: string,
+    chatId: string,
+  ): Promise<UiResBody<'chat.restartEngine'>> {
+    return this.chatClient.restartChatEngine(deviceId, chatId)
+  }
   chatMcp(
     deviceId: string,
     chatId: string,

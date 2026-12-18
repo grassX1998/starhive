@@ -5,6 +5,8 @@ import type {
   TaskWorkspaceMode,
 } from '@starhive/protocol'
 
+import { isStallWarning } from '../chat/stallFormat'
+
 export type HostTaskPrimaryStatus =
   | 'blocked'
   | 'running'
@@ -208,6 +210,11 @@ export function isTaskPrClosedUnmerged(t: HostAgentTaskDigest): boolean {
 /** 是否为可自动回收类任务熔断滞留超过 24 小时。 */
 export function isTaskRecycleStalled(t: HostAgentTaskDigest): boolean {
   return t.recycleStalled === true
+}
+
+/** 是否为运行中任务长时间无活跃输出（疑似卡死 warn / critical）。 */
+export function isTaskRunningStalled(t: HostAgentTaskDigest): boolean {
+  return isStallWarning(t)
 }
 
 /**

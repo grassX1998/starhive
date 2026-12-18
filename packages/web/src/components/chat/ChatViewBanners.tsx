@@ -4,6 +4,8 @@ import type { ReactNode } from 'react'
 import { CHAT_UI } from '../../copy'
 import { Icon } from '../../icons'
 import type { ChatState } from '../../state/chat/types'
+import { StallAlertBanner, type ChatStallControl } from './StallAlertBanner'
+export type { ChatStallControl }
 
 /** chat.v3 协商结果：只有 ready 时才显示 v3 专属 UI。 */
 export type ChatCatalogStatus =
@@ -45,6 +47,7 @@ export interface ChatViewBannersProps {
   onDismissError?: () => void
   onCloseChildSession?: () => void
   onRevertClear?: () => void
+  stallControl?: ChatStallControl
 }
 
 /** 对话视图顶部状态横幅：断线/重连、旧宿主提示、子会话返回条、回退暂存条与错误提示。 */
@@ -63,6 +66,7 @@ export function ChatViewBanners({
   onDismissError,
   onCloseChildSession,
   onRevertClear,
+  stallControl,
 }: ChatViewBannersProps): ReactNode {
   return (
     <>
@@ -116,6 +120,9 @@ export function ChatViewBanners({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {!inChildView && stallControl !== undefined ? (
+        <StallAlertBanner control={stallControl} offline={offline} />
       ) : null}
       {error === undefined ? null : (
         <div className="cerror" role="alert" title={error.message}>

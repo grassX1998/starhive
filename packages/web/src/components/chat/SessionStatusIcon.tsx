@@ -2,12 +2,23 @@ import type { ChatSummary, TaskRemoteStatus } from '@starhive/protocol'
 import type { ReactNode } from 'react'
 
 import { Icon } from '../../icons'
+import { formatStallTooltip, isStallWarning } from './stallFormat'
 
-export type SessionWorkStatus = 'waiting' | 'running' | 'subrunning' | 'automerge' | 'done' | 'ready'
+export type SessionWorkStatus = 'waiting' | 'stalled' | 'running' | 'subrunning' | 'automerge' | 'done' | 'ready'
 
 export type SessionStatusInput = Pick<
   ChatSummary,
-  'turnState' | 'pendingApprovals' | 'runningSubagents' | 'runningBgTasks' | 'remoteStatus' | 'worktree'
+  | 'turnState'
+  | 'pendingApprovals'
+  | 'runningSubagents'
+  | 'runningBgTasks'
+  | 'remoteStatus'
+  | 'worktree'
+  | 'stallLevel'
+  | 'runningSince'
+  | 'lastActivityAt'
+  | 'stalledSince'
+  | 'activeToolSummary'
 >
 
 /** 判定 Task 是否已真正合并入目标主分支。 */
@@ -35,7 +46,7 @@ export function isAutoMergeWaitingCi(remoteStatus?: TaskRemoteStatus): boolean {
  */
 export function sessionStatusOf(chat: SessionStatusInput): SessionWorkStatus {
   if (chat.pendingApprovals > 0) return 'waiting'
-  if (chat.turnState === 'running') return 'running'
+  if (chat.turnState === 'running') return isStallWarning(chat) ? 'stalled' : 'running'
   if ((chat.runningSubagents ?? 0) > 0 || (chat.runningBgTasks ?? 0) > 0) return 'subrunning'
   if (chat.worktree?.cleanedAt === undefined && isAutoMergeWaitingCi(chat.remoteStatus)) {
     return 'automerge'
@@ -46,6 +57,7 @@ export function sessionStatusOf(chat: SessionStatusInput): SessionWorkStatus {
 
 export const SESSION_STATUS_LABEL: Record<SessionWorkStatus, string> = {
   waiting: '等待确认或回答问题',
+  stalled: '疑似卡死 · 长时间无活跃输出',
   running: '主 Agent 正在工作',
   subrunning: '子 Agent / 后台任务运行中',
   automerge: '托管自动合并 · 等待 CI',
@@ -55,6 +67,9 @@ export const SESSION_STATUS_LABEL: Record<SessionWorkStatus, string> = {
 
 export function sessionStatusDetail(chat: SessionStatusInput): string {
   const status = sessionStatusOf(chat)
+  if (status === 'stalled') {
+    return formatStallTooltip(chat)
+  }
   if (status === 'automerge') {
     const ci = chat.remoteStatus?.ci
     if (ci?.state === 'running' && ci.total > 0) {
@@ -88,6 +103,14 @@ export function SessionStatusIcon({
     return (
       <span className="sst wait" title={label} aria-label={label}>
         <Icon name="alert" />
+      </span>
+    )
+  }
+  if (status === 'stalled') {
+    const cls = chat.stallLevel === 'critical' ? 'sst stalled critical' : 'sst stalled'
+    return (
+      <span className={cls} data-stall-level={chat.stallLevel} title={label} aria-label={label}>
+        <Icon name="clock" />
       </span>
     )
   }

@@ -330,7 +330,22 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
     undefined,
   )
   const [stoppingToolIds, setStoppingToolIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [locallyMutedTurnKey, setLocallyMutedTurnKey] = useState<string | null>(null)
   const v3Ready = catalogStatus === 'ready'
+
+  const stallTurnKey = `${props.deviceId}:${props.chatId}:${props.summary.runningSince ?? props.summary.stalledSince ?? ''}`
+  const stallLocallyMuted =
+    locallyMutedTurnKey !== null &&
+    props.summary.turnState === 'running' &&
+    locallyMutedTurnKey === stallTurnKey
+  const handleMuteStall = useCallback((): void => {
+    void actions.muteStall().then(muted => {
+      if (muted) setLocallyMutedTurnKey(stallTurnKey)
+    })
+  }, [actions, stallTurnKey])
+  const handleRestartEngine = useCallback((): void => {
+    void actions.restartEngine()
+  }, [actions])
 
   const handleStopTask = useCallback(
     (toolId: string, childRef?: string): void => {
@@ -495,6 +510,15 @@ export const ChatSession = forwardRef<ChatSessionHandle, ChatSessionProps>(funct
       loadingOlderHistory={loadingOlderHistory}
       onLoadOlderHistory={loadOlderHistory}
       expectedRunningSubagents={runtimeSnapshot.runningSubagents}
+      stallControl={{
+        summary: { ...props.summary, turnState: state.turnState },
+        locallyMuted: stallLocallyMuted,
+        muting: actions.mutingStall,
+        restarting: actions.restartingEngine,
+        onMute: handleMuteStall,
+        onStop: actions.interrupt,
+        onRestartEngine: handleRestartEngine,
+      }}
       {...(props.subtaskReadOnly === undefined ? {} : { subtaskReadOnly: props.subtaskReadOnly })}
     />
   )

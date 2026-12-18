@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { basename, KIND_LABEL } from '../../copy'
 import { CopyTaskIdButton } from '../CopyTaskIdButton'
 import { formatMissionBadge } from '../chat/MissionBoard'
+import { formatStallBadgeLabel, formatStallTooltip } from '../chat/stallFormat'
 import type { BatchArchiveProgress } from './batchArchiveMerged'
 import { decisionKeyOf } from './DecisionDeck'
 import { HostBatchPauseBar } from './HostBatchPauseBar'
@@ -23,7 +24,7 @@ import { RecentAutoArchivedSection } from './RecentAutoArchivedSection'
 import {
   compareTaskUrgency, countHostTasks, groupMissionTasks, hasActivePrCiFailure, hasOpenPr,
   isAwaitingReviewTask, isTaskCompletedForArchive, isTaskCopyApplied, isTaskDeliveryActive, isTaskMerged,
-  isTaskPrClosedUnmerged, isTaskRecycleStalled, matchesTaskFilter, partitionHostTasks,
+  isTaskPrClosedUnmerged, isTaskRecycleStalled, isTaskRunningStalled, matchesTaskFilter, partitionHostTasks,
   primaryBadgeLabel, secondaryCiBadgeOf, secondaryConfirmationBadgeOf, taskBackgroundCount,
   taskBackgroundDetail, taskPrimaryStatus, workspaceModeBadgeLabel, type HostTaskFilter, type HostTaskGroupKey,
   type HostTaskPrimaryStatus, type SecondaryCiTone,
@@ -345,9 +346,10 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                 const projName = isBotUiTask ? 'Bot UI' : basename(task.projectPath)
                 const prClosedUnmerged = isTaskPrClosedUnmerged(task)
                 const recycleStalled = isTaskRecycleStalled(task)
+                const runningStalled = isTaskRunningStalled(task)
                 const awaitingReview = isAwaitingReviewTask(task, hasPendingConf)
                 const canArchive = isTaskCompletedForArchive(task, status) || prClosedUnmerged || recycleStalled || awaitingReview
-                const isRowUrgent = status === 'blocked' || status === 'unconfirmed' || hasPendingConf || prClosedUnmerged || recycleStalled
+                const isRowUrgent = status === 'blocked' || status === 'unconfirmed' || hasPendingConf || prClosedUnmerged || recycleStalled || runningStalled
                 return (
                   <div key={task.chatId}>
                     <div
@@ -461,6 +463,9 @@ export function HostControlPanel(props: HostControlPanelProps): ReactNode {
                       ) : null}
                       {prClosedUnmerged ? (
                         <span data-testid={`host-control-task-pr-closed-${task.chatId}`} className={`${styles.pill} ${styles.pillWarn}`}>PR已关闭 · 待确认回收</span>
+                      ) : null}
+                      {runningStalled ? (
+                        <span data-testid={`host-control-task-running-stalled-${task.chatId}`} className={`${styles.pill} ${task.stallLevel === 'critical' ? styles.pillErr : styles.pillWarn}`} title={formatStallTooltip(task)}>{formatStallBadgeLabel(task)}</span>
                       ) : null}
                       {recycleStalled ? (
                         <span data-testid={`host-control-task-stalled-${task.chatId}`} className={`${styles.pill} ${styles.pillWarn}`} title={task.recycleBlockedReason ?? '因安全边界被熔断跳过回收超过 24 小时'}>已滞留 &gt;24h · 需手动处理/归档</span>

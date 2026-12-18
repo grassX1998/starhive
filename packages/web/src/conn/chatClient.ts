@@ -405,6 +405,28 @@ export class ChatRpcClient {
     })
   }
 
+  async muteChatStall(
+    deviceId: string,
+    chatId: string,
+    turnId?: string,
+  ): Promise<UiResBody<'chat.muteStall'>> {
+    return this.host.request('chat.muteStall', {
+      deviceId,
+      chatId,
+      ...(turnId === undefined ? {} : { turnId }),
+    })
+  }
+
+  async restartChatEngine(
+    deviceId: string,
+    chatId: string,
+  ): Promise<UiResBody<'chat.restartEngine'>> {
+    return this.host.request('chat.restartEngine', {
+      deviceId,
+      chatId,
+    })
+  }
+
   async chatMcp(
     deviceId: string,
     chatId: string,

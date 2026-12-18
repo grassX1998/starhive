@@ -66,6 +66,8 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
   const [submittingProposal, setSubmittingProposal] = useState<string | null>(null)
   const [submittingPlan, setSubmittingPlan] = useState<string | null>(null)
   const [compacting, setCompacting] = useState(false)
+  const [mutingStall, setMutingStall] = useState(false)
+  const [restartingEngine, setRestartingEngine] = useState(false)
   const [rewindFailedFiles, setRewindFailedFiles] = useState<string[]>([])
 
   const send = (text: string): void => {
@@ -447,6 +449,40 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
       .catch(() => onNotice(CHAT_UI.interruptFailed))
   }
 
+  const muteStall = async (): Promise<boolean> => {
+    if (connection === null || mutingStall) return false
+    setMutingStall(true)
+    try {
+      const res = await connection.muteChatStall(deviceId, chatId)
+      if (res.muted) onNotice('已静音本轮卡死提醒，将继续等待执行')
+      return res.muted
+    } catch {
+      onNotice('静音本轮卡死提醒失败，请稍后重试')
+      return false
+    } finally {
+      setMutingStall(false)
+    }
+  }
+
+  const restartEngine = async (): Promise<boolean> => {
+    if (connection === null || restartingEngine) return false
+    setRestartingEngine(true)
+    try {
+      const res = await connection.restartChatEngine(deviceId, chatId)
+      if (res.restarted) {
+        onNotice('引擎已重启，可继续发送消息续跑')
+      } else {
+        onNotice('当前会话未在运行或无法重启引擎')
+      }
+      return res.restarted
+    } catch {
+      onNotice('重启引擎失败，请稍后重试')
+      return false
+    } finally {
+      setRestartingEngine(false)
+    }
+  }
+
   const decide = (requestId: string, decision: ChatApprovalDecision): void => {
     if (connection === null) return
     setSubmittingApproval(requestId)
@@ -483,6 +519,8 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
     submittingProposal,
     submittingPlan,
     compacting,
+    mutingStall,
+    restartingEngine,
     rewindFailedFiles,
     dismissRewindFiles: () => setRewindFailedFiles([]),
     send,
@@ -500,6 +538,8 @@ export function useChatSessionActions(opts: UseChatSessionActionsOptions) {
     setModel,
     queueEdit,
     interrupt,
+    muteStall,
+    restartEngine,
     decide,
     setMode,
   }
