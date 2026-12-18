@@ -1,23 +1,44 @@
-import type { ChatEngine, ChatSummary, DeviceSummary, Project } from '@starhive/protocol'
+import type {
+  ChatEngine,
+  ChatSummary,
+  DeviceSummary,
+  MissionGetResponse,
+  Project,
+} from '@starhive/protocol'
 import { useMemo, useState, type ReactNode } from 'react'
 
+import {
+  formatStallBadgeLabel,
+  formatStallTooltip,
+  isStallWarning,
+} from '../components/chat/stallFormat'
+import type { UiConnection } from '../conn/UiConnection'
 import { relativeTime } from '../copy'
 import { Button, StatusDot } from '../ui'
+import { MobileMissionTimeline, type MobileMissionEntry } from './MobileMissionTimeline'
 import { MobileNewChatSheet } from './MobileNewChatSheet'
 
 function chatDisplayTitle(chat: ChatSummary): string {
   return chat.title?.trim() || `${chat.engine} 对话`
 }
 
-type TaskFilter = 'all' | 'pending' | 'running' | 'done'
+function isMissionSummary(chat: ChatSummary): boolean {
+  return chat.taskKind === 'orchestrator' || chat.missionProgress !== undefined
+}
+
+type TaskFilter = 'all' | 'active' | 'done'
 
 export interface MobileTasksViewProps {
   devices: readonly DeviceSummary[]
   projects: readonly Project[]
   chatsByDevice: Record<string, readonly ChatSummary[]>
+  connection?: UiConnection | null
+  connectionOpen?: boolean
+  initialMissionDataByChatId?: Readonly<Record<string, MissionGetResponse>>
   canWrite?: boolean
   now: number
   onOpenChat: (deviceId: string, chat: ChatSummary) => void
+  onOpenStageTask?: (chatId: string, projectPath?: string, deviceId?: string) => void
   onCreateChat: (
     deviceId: string,
     cwd: string,
@@ -33,7 +54,9 @@ export interface MobileTasksViewProps {
 }
 
 /**
- * Tab 3：任务列表视图（Stage 1 承接全部任务/对话筛选与快审，Stage 3 顶部接入 Mission 纵向推进图）。
+ * Tab 3：任务与 Mission 聚合视图：
+ * - 顶部：托管 Mission 纵向阶段依赖推进时间轴（`MobileMissionTimeline`）；
+ * - 下方：任务列表支持状态筛选（全部 / 活跃 / 已完成），自动高亮待审批与疑似卡死任务。
  */
 export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
   const [filter, setFilter] = useState<TaskFilter>('all')
@@ -53,22 +76,35 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
       }
     }
     return list.sort((a, b) => {
-      const pa = (a.chat.pendingApprovals ?? 0) > 0 ? 2 : a.chat.turnState === 'running' ? 1 : 0
-      const pb = (b.chat.pendingApprovals ?? 0) > 0 ? 2 : b.chat.turnState === 'running' ? 1 : 0
-      if (pa !== pb) return pb - pa
+      const rank = (c: ChatSummary): number => {
+        if ((c.pendingApprovals ?? 0) > 0) return 3
+        if (isStallWarning(c)) return 2
+        if (c.turnState === 'running') return 1
+        return 0
+      }
+      const ra = rank(a.chat)
+      const rb = rank(b.chat)
+      if (ra !== rb) return rb - ra
       return Date.parse(b.chat.updatedAt) - Date.parse(a.chat.updatedAt)
     })
   }, [props.chatsByDevice, props.devices])
 
+  const missions = useMemo<MobileMissionEntry[]>(
+    () => entries.filter(e => isMissionSummary(e.chat)),
+    [entries],
+  )
+
   const pendingCount = entries.filter(e => (e.chat.pendingApprovals ?? 0) > 0).length
-  const runningCount = entries.filter(e => e.chat.turnState === 'running').length
+  const stalledCount = entries.filter(e => isStallWarning(e.chat)).length
+  const activeCount = entries.filter(
+    e => (e.chat.pendingApprovals ?? 0) > 0 || e.chat.turnState === 'running',
+  ).length
+  const doneCount = entries.length - activeCount
 
   const filtered = entries.filter(e => {
-    const isPending = (e.chat.pendingApprovals ?? 0) > 0
-    const isRunning = e.chat.turnState === 'running'
-    if (filter === 'pending') return isPending
-    if (filter === 'running') return isRunning
-    if (filter === 'done') return !isPending && !isRunning
+    const isActive = (e.chat.pendingApprovals ?? 0) > 0 || e.chat.turnState === 'running'
+    if (filter === 'active') return isActive
+    if (filter === 'done') return !isActive
     return true
   })
 
@@ -93,8 +129,9 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
         <div className="m-appbar-title">
           <strong>任务</strong>
           <small>
-            共 {entries.length} 项 · {runningCount} 运行中
+            共 {entries.length} 项 · {activeCount} 活跃
             {pendingCount > 0 ? ` · ${pendingCount} 待审批` : ''}
+            {stalledCount > 0 ? ` · ${stalledCount} 疑似卡死` : ''}
           </small>
         </div>
         {props.onOpenSettings !== undefined ? (
@@ -111,34 +148,54 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
       </header>
 
       <div className="m-scroll">
+        {missions.length > 0 ? (
+          <MobileMissionTimeline
+            missions={missions}
+            connection={props.connection ?? null}
+            connectionOpen={props.connectionOpen === true}
+            now={props.now}
+            {...(props.initialMissionDataByChatId !== undefined
+              ? { initialMissionDataByChatId: props.initialMissionDataByChatId }
+              : {})}
+            onOpenMissionChat={props.onOpenChat}
+            onOpenStageTask={(chatId, projectPath, deviceId) => {
+              if (props.onOpenStageTask !== undefined) {
+                props.onOpenStageTask(chatId, projectPath, deviceId)
+                return
+              }
+              const hit = entries.find(e => e.chat.chatId === chatId)
+              if (hit !== undefined) {
+                props.onOpenChat(hit.device.deviceId, hit.chat)
+              }
+            }}
+          />
+        ) : null}
+
         <div className="m-chips" role="tablist" aria-label="任务状态筛选">
           <button
             type="button"
             className={`m-chip${filter === 'all' ? ' active' : ''}`}
+            data-testid="mobile-tasks-filter-all"
             onClick={() => setFilter('all')}
           >
             全部 ({entries.length})
           </button>
           <button
             type="button"
-            className={`m-chip${filter === 'pending' ? ' active' : ''}`}
-            onClick={() => setFilter('pending')}
+            className={`m-chip${filter === 'active' ? ' active' : ''}`}
+            data-testid="mobile-tasks-filter-active"
+            onClick={() => setFilter('active')}
           >
-            待审批 {pendingCount > 0 ? <span className="m-badge">{pendingCount}</span> : null}
-          </button>
-          <button
-            type="button"
-            className={`m-chip${filter === 'running' ? ' active' : ''}`}
-            onClick={() => setFilter('running')}
-          >
-            运行中 ({runningCount})
+            活跃 ({activeCount})
+            {pendingCount > 0 ? <span className="m-badge">{pendingCount}</span> : null}
           </button>
           <button
             type="button"
             className={`m-chip${filter === 'done' ? ' active' : ''}`}
+            data-testid="mobile-tasks-filter-done"
             onClick={() => setFilter('done')}
           >
-            已完成
+            已完成 ({doneCount})
           </button>
         </div>
 
@@ -149,15 +206,18 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
         ) : (
           filtered.map(({ device, chat }) => {
             const urgent = (chat.pendingApprovals ?? 0) > 0
+            const stalled = !urgent && isStallWarning(chat)
             const running = chat.turnState === 'running'
             const canInlineApprove =
               urgent && canWrite && props.onQuickApproveChat !== undefined && device.status === 'online'
+            const cardClass = `m-card${urgent ? ' urgent' : stalled ? ' stalled' : ''}`
             return (
               <div
                 key={`${device.deviceId}:${chat.chatId}`}
                 role="button"
                 tabIndex={0}
-                className={`m-card${urgent ? ' urgent' : ''}`}
+                className={cardClass}
+                data-testid={`mobile-task-card-${chat.chatId}`}
                 onClick={() => props.onOpenChat(device.deviceId, chat)}
                 onKeyDown={e => {
                   if (e.key === 'Enter' || e.key === ' ') {
@@ -167,8 +227,21 @@ export function MobileTasksView(props: MobileTasksViewProps): ReactNode {
                 }}
               >
                 <div className="m-card-row">
-                  <StatusDot tone={urgent ? 'warn' : running ? 'ok' : 'off'} />
+                  <StatusDot tone={urgent || stalled ? 'warn' : running ? 'ok' : 'off'} />
                   <span className="m-card-title">{chatDisplayTitle(chat)}</span>
+                  {urgent ? (
+                    <span className="m-badge" data-testid={`mobile-task-pending-badge-${chat.chatId}`}>
+                      待审批 {chat.pendingApprovals}
+                    </span>
+                  ) : stalled ? (
+                    <span
+                      className="m-stall-badge"
+                      title={formatStallTooltip(chat, props.now)}
+                      data-testid={`mobile-task-stall-badge-${chat.chatId}`}
+                    >
+                      ⚡ {formatStallBadgeLabel(chat, props.now)}
+                    </span>
+                  ) : null}
                   <span className="muted" style={{ fontSize: 11 }}>
                     {relativeTime(chat.updatedAt, props.now)}
                   </span>

@@ -257,4 +257,34 @@ class CryptoAndContractTest {
         assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("image/png")))
         assertEquals("image/*", MainActivity.resolveAcceptedImageMime(arrayOf("*/*")))
     }
+
+    @Test
+    fun localNotificationHelperValidatesPayloadsAndSanitizesTargets() {
+        val parsedBot = LocalNotificationHelper.parsePayload(
+            """{"id":"att-1","title":"待确认","body":"Bot A 需要确认","target":{"kind":"bot","botId":"bot-alpha","extra":"ignored"}}""",
+        )
+        assertNotNull(parsedBot)
+        assertEquals("att-1", parsedBot?.id)
+        assertEquals("待确认", parsedBot?.title)
+        val targetObj = JSONObject(parsedBot?.targetJson!!)
+        assertEquals("bot", targetObj.getString("kind"))
+        assertEquals("bot-alpha", targetObj.getString("botId"))
+        assertFalse(targetObj.has("extra"))
+
+        val parsedBadTarget = LocalNotificationHelper.parsePayload(
+            """{"id":"att-2","title":"提醒","body":"desc","target":{"kind":"javascript","url":"evil"}}""",
+        )
+        assertNotNull(parsedBadTarget)
+        assertNull(parsedBadTarget?.targetJson)
+
+        val parsedRemovedHostTarget = LocalNotificationHelper.parsePayload(
+            """{"id":"att-host","title":"提醒","body":"desc","target":{"kind":"host","deviceId":"dev-1"}}""",
+        )
+        assertNotNull(parsedRemovedHostTarget)
+        assertNull(parsedRemovedHostTarget?.targetJson)
+
+        assertNull(LocalNotificationHelper.parsePayload("""{"id":"att-3","title":"   "}"""))
+        assertNull(LocalNotificationHelper.parsePayload("not-json"))
+        assertTrue(LocalNotificationHelper.notificationIdFor("att-1") > 0)
+    }
 }
