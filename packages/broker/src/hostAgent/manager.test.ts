@@ -147,7 +147,14 @@ describe('HostAgentManager integration (Round 3)', () => {
       at: '2026-12-02T03:00:02.000Z',
     })
 
-    await new Promise(resolve => setTimeout(resolve, 120))
+    await vi.waitFor(
+      async () => {
+        expect(batchCount).toBe(1)
+        const hist = await manager.getHistory(scope)
+        expect(hist.entries.some(e => e.kind === 'assistant' && e.origin === 'event')).toBe(true)
+      },
+      { timeout: 3000, interval: 10 },
+    )
     expect(batchCount).toBe(1)
     // 为稳住 Prompt Cache，event Turn 工具列表与 user Turn 保持字节一致（写操作由执行层门禁拦截）
     expect(eventTurnTools[0]).toContain('get_state_snapshot')
@@ -562,10 +569,14 @@ describe('HostAgentManager integration (Round 3)', () => {
     // 后端已空闲时再次调用 hostAgent.abort，仍会补发 turn_end + summary_updated 帮助失步前端自愈
     const evtCountBeforeReconcile = events.length
     await manager.dispatch('hostAgent.abort', { scope: deviceScope })
-    await new Promise(resolve => setTimeout(resolve, 30))
-    const reconcileEvents = events.slice(evtCountBeforeReconcile)
-    expect(reconcileEvents.some(e => e.event.type === 'turn_end')).toBe(true)
-    expect(reconcileEvents.some(e => e.event.type === 'summary_updated')).toBe(true)
+    await vi.waitFor(
+      () => {
+        const reconcileEvents = events.slice(evtCountBeforeReconcile)
+        expect(reconcileEvents.some(e => e.event.type === 'turn_end')).toBe(true)
+        expect(reconcileEvents.some(e => e.event.type === 'summary_updated')).toBe(true)
+      },
+      { timeout: 3000, interval: 10 },
+    )
 
     // 下一条用户消息仍能自然附着期间缓冲的后台动态
     const nextRes = await manager.sendUserMessageAndWait(deviceScope, '继续处理吧')
