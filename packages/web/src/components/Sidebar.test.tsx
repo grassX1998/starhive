@@ -66,8 +66,8 @@ function makeProps(device: DeviceSummary, overrides: Partial<SidebarProps> = {})
   }
 }
 
-describe('Sidebar：Scenario | Host 导航', () => {
-  it('默认展示 Scenario Tab（隐藏旧任务 Tab），支持 Scenario | Host 互斥切换、持久化、键盘导航与双面板常驻', () => {
+describe('Sidebar：Scenario | 设备 / 节点导航', () => {
+  it('默认展示 Scenario Tab（隐藏旧任务 Tab），支持 Scenario | 设备 / 节点互斥切换、持久化、键盘导航与双面板常驻', () => {
     window.localStorage.clear()
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'root-node', caps: ['fs', 'git', 'chat'] })
     const d2 = makeDevice({ deviceId: 'd-2', hostname: 'ivo-wsl', status: 'offline', caps: ['fs', 'git', 'chat'] })
@@ -162,7 +162,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(Boolean(attentionInbox.compareDocumentPosition(sfoot) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
 
     const scenarioTab = screen.getByRole('tab', { name: /Scenario/ })
-    const hostTab = screen.getByRole('tab', { name: /Host/ })
+    const hostTab = screen.getByRole('tab', { name: /设备 \/ 节点/ })
     expect(screen.queryByRole('tab', { name: /任务/ })).toBeNull()
     expect(scenarioTab).toHaveAttribute('aria-selected', 'true')
     expect(hostTab).toHaveAttribute('aria-selected', 'false')
@@ -260,12 +260,18 @@ describe('Sidebar：Scenario | Host 导航', () => {
     })
     render(<Sidebar {...props} />)
 
-    const alphaCard = screen.getByTestId('host-queue-item-d-1')
-    const offlineCard = screen.getByTestId('host-queue-item-d-2')
+    const alphaCard = screen.getByTestId('device-list-item-d-1')
+    const offlineCard = screen.getByTestId('device-list-item-d-2')
     expect(alphaCard).toHaveClass('sel')
     expect(within(alphaCard).getByText(/2 个项目/)).toBeInTheDocument()
-    expect(alphaCard).toHaveAttribute('title', expect.stringContaining('2 项目'))
+    expect(alphaCard).toHaveAttribute('title', expect.stringContaining('2 个托管项目'))
     expect(offlineCard).toHaveClass('dis')
+
+    // 该设备下的托管项目直接展示并可点击进入
+    expect(screen.getByTestId(`device-project-item-${keyFirst}`)).toHaveTextContent('starhive')
+    expect(screen.getByTestId(`device-project-item-${keySecond}`)).toHaveTextContent('web')
+    fireEvent.click(screen.getByTestId(`device-project-item-${keyFirst}`))
+    expect(props.onActivateProject).toHaveBeenCalledWith(keyFirst)
 
     fireEvent.click(alphaCard)
     expect(onActivateDevice).toHaveBeenCalledWith('d-1')
@@ -317,7 +323,7 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(onDeviceUpdate).toHaveBeenCalledWith('d-2', '0.2.0')
   })
 
-  it('Host 设备卡片按设备类型与连接状态展示线性设备图标及角标', () => {
+  it('设备 / 节点卡片按设备类型与连接状态展示线性设备图标及角标', () => {
     const mac = makeDevice({ deviceId: 'd-mac', hostname: 'dev-macbook-air.local', os: 'darwin', status: 'online' })
     const server = makeDevice({ deviceId: 'd-srv', hostname: 'hub-node', os: 'linux', status: 'offline' })
     const devBox = makeDevice({ deviceId: 'd-dev', hostname: 'dev-workstation', os: 'linux', status: 'online' })
@@ -327,116 +333,67 @@ describe('Sidebar：Scenario | Host 导航', () => {
     })
     const { rerender } = render(<Sidebar {...props} />)
 
-    expect(screen.getByTestId('host-queue-item-d-mac').querySelector('[data-device-icon="laptop"][data-device-status="online"]')).not.toBeNull()
-    expect(screen.getByTestId('host-queue-item-d-srv').querySelector('[data-device-icon="server"][data-device-status="offline"]')).not.toBeNull()
-    expect(screen.getByTestId('host-queue-item-d-dev').querySelector('[data-device-icon="monitor"][data-device-status="online"]')).not.toBeNull()
+    expect(screen.getByTestId('device-list-item-d-mac').querySelector('[data-device-icon="laptop"][data-device-status="online"]')).not.toBeNull()
+    expect(screen.getByTestId('device-list-item-d-srv').querySelector('[data-device-icon="server"][data-device-status="offline"]')).not.toBeNull()
+    expect(screen.getByTestId('device-list-item-d-dev').querySelector('[data-device-icon="monitor"][data-device-status="online"]')).not.toBeNull()
 
     rerender(<Sidebar {...props} connection="reconnecting" />)
-    expect(screen.getByTestId('host-queue-item-d-mac').querySelector('[data-device-icon="laptop"][data-device-status="idle"]')).not.toBeNull()
+    expect(screen.getByTestId('device-list-item-d-mac').querySelector('[data-device-icon="laptop"][data-device-status="idle"]')).not.toBeNull()
   })
 
-  it('Host Tab 按最后交互时间倒序展示全部设备，并支持一键进入总控', () => {
+  it('设备 / 节点 Tab 按在线状态与主机名稳定排序，不展示 Host Agent 未读红点或聊天摘要', () => {
     window.localStorage.clear()
-    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'alpha-box', caps: ['fs', 'git', 'chat'] })
-    const d2 = makeDevice({ deviceId: 'd-2', hostname: 'idle-box', caps: ['fs', 'git', 'chat'] })
-    const projA = makeProject('d-1', '/work/starhive')
-    const projB = makeProject('d-1', '/work/docs')
-    const keyA = projectKey('d-1', projA.path)
-    const keyB = projectKey('d-1', projB.path)
+    const d1 = makeDevice({ deviceId: 'd-1', hostname: 'beta-box', status: 'online', os: 'linux', arch: 'x64', version: '0.50.0', caps: ['fs', 'git', 'chat'] })
+    const d2 = makeDevice({ deviceId: 'd-2', hostname: 'alpha-box', status: 'online', os: 'darwin', arch: 'arm64', version: '0.50.0', caps: ['fs', 'git', 'chat'] })
+    const d3 = makeDevice({ deviceId: 'd-3', hostname: 'aaa-offline', status: 'offline', os: 'linux', arch: 'x64', version: '0.49.0' })
+    const projA = makeProject('d-2', '/work/starhive')
+    const projB = makeProject('d-2', '/work/docs')
+    const keyA = projectKey('d-2', projA.path)
+    const keyB = projectKey('d-2', projB.path)
     const onActivateDevice = vi.fn()
-
-    const baseCompression = {
-      estimatedTokens: 0,
-      softBudgetTokens: 80000,
-      hardBudgetTokens: 120000,
-      compressedSpans: 0,
-      prunedToolResults: 0,
-      archiveDigestCount: 0,
-      memoryBytes: 0,
-    }
-    const hostAgentsByDevice = {
-      'd-1': [
-        {
-          hostId: 'device:self',
-          scope: { kind: 'device' as const },
-          singleHostMode: true,
-          title: 'alpha-box Host Agent',
-          turnState: 'idle' as const,
-          modelSelection: {},
-          lastSeq: 12,
-          pendingDecisionsCount: 2,
-          unconfirmedTasksCount: 1,
-          activeTasksCount: 1,
-          enabledCronsCount: 0,
-          compression: baseCompression,
-          previewText: '等待你审批「部署变更」与提案「清理过期索引」',
-          updatedAt: '2026-12-03T10:00:00.000Z',
-        },
-      ],
-      'd-2': [
-        {
-          hostId: 'device:self',
-          scope: { kind: 'device' as const },
-          singleHostMode: true,
-          title: 'idle-box Host Agent',
-          turnState: 'idle' as const,
-          modelSelection: {},
-          lastSeq: 3,
-          pendingDecisionsCount: 0,
-          activeTasksCount: 0,
-          enabledCronsCount: 0,
-          compression: baseCompression,
-          previewText: '刚完成状态同步',
-          updatedAt: '2026-12-03T11:00:00.000Z',
-        },
-      ],
-    }
 
     render(
       <Sidebar
         {...makeProps(d1, {
-          devices: [d1, d2],
+          devices: [d1, d2, d3],
           groups: [
-            makeGroups(d1, {
+            makeGroups(d1),
+            makeGroups(d2, {
               groups: [
                 { key: keyA, path: projA.path, project: projA, sessions: [] },
                 { key: keyB, path: projB.path, project: projB, sessions: [] },
               ],
             }),
-            makeGroups(d2),
+            makeGroups(d3),
           ],
-          hostAgentsByDevice,
           onActivateDevice,
           active: { type: 'project', key: keyA },
         })}
       />,
     )
 
-    const hostTab = screen.getByRole('tab', { name: /^Host/ })
-    expect(hostTab).toHaveAttribute('aria-selected', 'true')
-    expect(hostTab).toHaveTextContent('1')
+    const devicesTab = screen.getByRole('tab', { name: /^设备 \/ 节点$/ })
+    expect(devicesTab).toHaveAttribute('aria-selected', 'true')
+    expect(devicesTab.querySelector('.tq-badge')).toBeNull()
 
-    const queue = screen.getByRole('region', { name: 'Host 与设备列表' })
-    const cards = within(queue).getAllByRole('listitem')
-    for (const card of cards) {
-      expect(card.querySelector('.hq-pills')).toBeNull()
-      expect(card.querySelector('.hq-top')).not.toBeNull()
-      expect(card.querySelector('.hq-snip-row')).not.toBeNull()
-    }
-    const alphaCard = screen.getByTestId('host-queue-item-d-1')
-    expect(within(alphaCard).getByLabelText('2 待拍板 · 1 待确认')).toHaveTextContent('3')
-    expect(alphaCard).toHaveAttribute('title', expect.stringContaining('2 项目'))
-
-    expect(cards.map(c => c.getAttribute('data-testid'))).toEqual([
-      'host-queue-item-d-2',
-      'host-queue-item-d-1',
+    const listRegion = screen.getByRole('region', { name: '设备与节点列表' })
+    const deviceCards = Array.from(listRegion.querySelectorAll('[data-testid^="device-list-item-"]'))
+    expect(deviceCards.map(c => c.getAttribute('data-testid'))).toEqual([
+      'device-list-item-d-2',
+      'device-list-item-d-1',
+      'device-list-item-d-3',
     ])
 
-    fireEvent.click(within(queue).getByText('alpha-box'))
-    expect(onActivateDevice).toHaveBeenCalledWith('d-1')
+    const alphaCard = screen.getByTestId('device-list-item-d-2')
+    expect(alphaCard).toHaveTextContent('在线 · macOS/arm64 · v0.50.0 · 2 个项目')
+    expect(alphaCard.querySelector('.hq-dot.unread')).toBeNull()
+    expect(alphaCard.querySelector('.hq-badge')).toBeNull()
+
+    fireEvent.click(within(listRegion).getByText('alpha-box'))
+    expect(onActivateDevice).toHaveBeenCalledWith('d-2')
   })
 
-  it('Bot 与 Host 卡片在运行中与异常态下使用头像角标与尾部轻量化指示器，不渲染第三行胶囊', () => {
+  it('Bot 卡片在运行中与异常态下使用头像角标与尾部轻量化指示器，不渲染第三行胶囊', () => {
     window.localStorage.clear()
     const d1 = makeDevice({ deviceId: 'd-1', hostname: 'alpha-box', caps: ['fs', 'git', 'chat'] })
     const runningBot: BotDefinition = {
@@ -504,25 +461,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
         previewText: '模型调用超时',
       },
     }
-    const hostAgentsByDevice = {
-      'd-1': [
-        {
-          hostId: 'device:self',
-          scope: { kind: 'device' as const },
-          singleHostMode: true,
-          title: 'alpha-box Host Agent',
-          turnState: 'running' as const,
-          modelSelection: {},
-          lastSeq: 5,
-          pendingDecisionsCount: 0,
-          activeTasksCount: 1,
-          enabledCronsCount: 0,
-          compression: baseComp,
-          updatedAt: '2026-12-09T09:00:00.000Z',
-          previewText: '正在调度任务…',
-        },
-      ],
-    }
 
     render(
       <Sidebar
@@ -530,7 +468,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
           sidebarTab: 'scenarios',
           bots: [runningBot, errBot],
           botSummaries,
-          hostAgentsByDevice,
         })}
       />,
     )
@@ -544,11 +481,6 @@ describe('Sidebar：Scenario | Host 导航', () => {
     expect(errCard.querySelector('.hq-pills')).toBeNull()
     expect(errCard).toHaveClass('err')
     expect(within(errCard).getByLabelText('异常')).toBeInTheDocument()
-
-    const hostCard = screen.getByTestId('host-queue-item-d-1')
-    expect(hostCard.querySelector('.hq-pills')).toBeNull()
-    expect(hostCard.querySelector('.hq-av-dot.running')).not.toBeNull()
-    expect(within(hostCard).getByLabelText('思考中')).toBeInTheDocument()
   })
 
   it('Bot 列表卡片按归属展示托管中任务数、运行态呼吸灯与待拍板叠加提示，0 任务或离线时不冗余展示', () => {

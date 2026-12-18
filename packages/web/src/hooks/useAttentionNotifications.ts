@@ -175,7 +175,7 @@ export interface UseAttentionNotificationsOptions {
   activeAttentionId?: string | null
   onOpenProjectChat: (projectKey: string, chatId: string) => void
   onOpenProject: (projectKey: string) => void
-  onOpenDeviceHost: (deviceId: string) => void
+  onOpenDevice?: (deviceId: string) => void
   onOpenBot?: (botId: string) => void
   onOpenWorkspaceSettings: () => void
   onToast: (message: string) => void
@@ -195,7 +195,7 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
     activeAttentionId = null,
     onOpenProjectChat,
     onOpenProject,
-    onOpenDeviceHost,
+    onOpenDevice,
     onOpenBot,
     onOpenWorkspaceSettings,
     onToast,
@@ -220,12 +220,12 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
         onOpenBot?.(target.botId)
       } else if (target.kind === 'host') {
         if (target.projectKey !== undefined) onOpenProject(target.projectKey)
-        else onOpenDeviceHost(target.deviceId)
+        else onOpenDevice?.(target.deviceId)
       } else if (target.kind === 'workspace-settings') {
         onOpenWorkspaceSettings()
       }
     },
-    [onOpenBot, onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
+    [onOpenBot, onOpenDevice, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
   )
 
   const navigateItem = useCallback(
@@ -239,14 +239,14 @@ export function useAttentionNotifications(options: UseAttentionNotificationsOpti
       } else if (entry.kind === 'host_attention') {
         if (entry.attention.sourceKind === 'bot') onOpenBot?.(entry.attention.targetId)
         else if (entry.attention.projectKey !== undefined) onOpenProject(entry.attention.projectKey)
-        else onOpenDeviceHost(entry.attention.targetId)
+        else onOpenDevice?.(entry.attention.targetId)
       } else if (entry.kind === 'join_request') {
         onOpenWorkspaceSettings()
       } else {
         onOpenProjectChat(entry.item.projectKey, entry.item.chat.chatId)
       }
     },
-    [onOpenBot, onOpenDeviceHost, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
+    [onOpenBot, onOpenDevice, onOpenProject, onOpenProjectChat, onOpenWorkspaceSettings],
   )
 
   // 同步 Web document.title 与桌面端 Dock/Tray 角标（低危巡检提案不计入红点与 Dock 角标）

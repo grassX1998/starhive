@@ -24,7 +24,7 @@ import type { BotReturnTarget } from '../bot/useBotShellController'
 import type { EditorGuard } from '../editor/EditorWorkspace'
 import { EmptyState } from '../EmptyState'
 import { ErrorBoundary } from '../ErrorBoundary'
-import { DeviceHostWorkspace } from '../hostAgent/DeviceHostWorkspace'
+import { DeviceOverviewWorkspace } from '../hostAgent/DeviceOverviewWorkspace'
 import type { HostDeviceOperations } from '../hostAgent/hostDeviceTypes'
 import { ProjectWorkspace, type ProjectWorkspaceHandle } from '../project/ProjectWorkspace'
 import type { ProjectMark } from '../ProjectStatusDot'
@@ -104,7 +104,6 @@ export interface AppMainContentProps {
   onArchiveChat?: (key: string, chat: ChatSummary) => void
   onTasksArchived?: (entries: readonly ArchivedChatEntry[]) => void
   onOpenProjectChat?: (key: string, chatId: string) => void
-  onOpenDeviceHost?: (deviceId: string, focusProjectPath?: string) => void
   onOpenProjectFile?: (projectKey: string, filePath: string, line?: number) => void
   onActivateProject?: (key: string) => void
   onChatListChanged?: (deviceId: string) => void
@@ -234,9 +233,6 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
         onOpenEngineSettings={() => props.onOpenEngineSettings('engines')}
         {...(props.onOpenProjectSettings !== undefined
           ? { onOpenProjectSettings: () => props.onOpenProjectSettings?.(key) }
-          : {})}
-        {...(props.onOpenDeviceHost !== undefined
-          ? { onOpenDeviceHost: () => props.onOpenDeviceHost?.(ref.deviceId, path) }
           : {})}
         {...(props.onReportChatTasks === undefined
           ? {}
@@ -379,53 +375,42 @@ export function AppMainContent(props: AppMainContentProps): ReactNode {
           </ErrorBoundary>
         ) : null}
         {ws.active?.type === 'device' && activeDeviceTarget !== undefined ? (
-          <ErrorBoundary variant="panel" resetKey={`device-host:${activeDeviceTarget.deviceId}`}>
-            <Suspense fallback={null}>
-              <DeviceHostWorkspace
-                key={activeDeviceTarget.deviceId}
-                device={activeDeviceTarget}
-                projects={ws.projects}
-                {...(props.chatsByDevice?.[activeDeviceTarget.deviceId] !== undefined
-                  ? { deviceChats: props.chatsByDevice[activeDeviceTarget.deviceId]! }
-                  : {})}
-                initialFocusProjectPath={ws.active.focusProjectPath ?? null}
-                connection={props.connection}
-                connectionOpen={state.connection === 'open'}
-                sidebarVisible={state.sidebar}
-                onShowSidebar={props.onShowSidebar}
-                onOpenUpdates={props.onOpenUpdates}
-                {...(props.onOpenProjectChat !== undefined
-                  ? { onOpenProjectChat: props.onOpenProjectChat }
-                  : {})}
-                {...(props.onOpenProjectFile !== undefined
-                  ? { onOpenProjectFile: props.onOpenProjectFile }
-                  : {})}
-                {...(props.onArchiveChat !== undefined
-                  ? { onArchiveProjectChat: props.onArchiveChat }
-                  : {})}
-                {...(props.onTasksArchived !== undefined
-                  ? { onTasksArchived: props.onTasksArchived }
-                  : {})}
-                {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
-                onOpenProject={(projectPath, nodeId) => {
-                  if (isHiddenSystemWorkspacePath(projectPath)) {
-                    props.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
-                    return
-                  }
-                  const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
-                  const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
-                  if (
-                    props.onActivateProject !== undefined &&
-                    ws.projects.some(item => keyForProject(item) === targetKey)
-                  ) {
-                    props.onActivateProject(targetKey)
-                  } else {
-                    props.onAddProject(targetDeviceId, projectPath)
-                  }
-                }}
-                onToast={message => props.onToast(message)}
-              />
-            </Suspense>
+          <ErrorBoundary variant="panel" resetKey={`device-overview:${activeDeviceTarget.deviceId}`}>
+            <DeviceOverviewWorkspace
+              key={activeDeviceTarget.deviceId}
+              device={activeDeviceTarget}
+              projects={ws.projects}
+              {...(props.chatsByDevice?.[activeDeviceTarget.deviceId] !== undefined
+                ? { deviceChats: props.chatsByDevice[activeDeviceTarget.deviceId]! }
+                : {})}
+              initialFocusProjectPath={ws.active.focusProjectPath ?? null}
+              sidebarVisible={state.sidebar}
+              onShowSidebar={props.onShowSidebar}
+              {...(props.onOpenProjectChat !== undefined
+                ? { onOpenProjectChat: props.onOpenProjectChat }
+                : {})}
+              {...(props.onArchiveChat !== undefined
+                ? { onArchiveProjectChat: props.onArchiveChat }
+                : {})}
+              {...(activeDeviceOps !== undefined ? { deviceOps: activeDeviceOps } : {})}
+              onOpenProject={(projectPath, nodeId) => {
+                if (isHiddenSystemWorkspacePath(projectPath)) {
+                  props.onToast('设备级隐藏系统工作区不支持作为常规项目打开，请在任务详情中查看')
+                  return
+                }
+                const targetDeviceId = nodeId ?? activeDeviceTarget.deviceId
+                const targetKey = keyForProject({ deviceId: targetDeviceId, path: projectPath })
+                if (
+                  props.onActivateProject !== undefined &&
+                  ws.projects.some(item => keyForProject(item) === targetKey)
+                ) {
+                  props.onActivateProject(targetKey)
+                } else {
+                  props.onAddProject(targetDeviceId, projectPath)
+                }
+              }}
+              onToast={message => props.onToast(message)}
+            />
           </ErrorBoundary>
         ) : null}
         {ws.active?.type === 'loose' && props.looseSession !== undefined ? (

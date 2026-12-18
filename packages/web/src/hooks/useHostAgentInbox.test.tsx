@@ -78,7 +78,6 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
       getWorkspaceStatus: vi.fn(async () => ({ canWrite: true, isRoot: true, pendingRequests: [] })),
     } as unknown as ApiClient
     const devices = [DEVICE]
-    const hostAgentsByDevice = { 'dev-1': [SUMMARY] }
     const waitingChat = {
       chatId: 'chat-wait-1',
       engine: 'claude' as const,
@@ -100,7 +99,6 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
         connection,
         connectionOpen: true,
         devices,
-        hostAgentsByDevice,
         chatsByDevice,
         onRefreshDeviceChats,
         onToast,
@@ -188,7 +186,6 @@ describe('useHostAgentInbox 侧栏待审批摘要与快捷审批', () => {
         connection,
         connectionOpen: true,
         devices: [DEVICE],
-        hostAgentsByDevice: { 'dev-1': [SUMMARY] },
         chatsByDevice: { 'dev-1': [] },
         onRefreshDeviceChats,
         onOpenProjectChat,

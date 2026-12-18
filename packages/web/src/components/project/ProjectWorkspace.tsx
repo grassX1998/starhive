@@ -105,7 +105,6 @@ export interface ProjectWorkspaceProps {
   onOpenUpdates: () => void
   onOpenEngineSettings: () => void
   onOpenProjectSettings?: () => void
-  onOpenDeviceHost?: () => void
   onReportChatTasks?: (
     deviceId: string,
     chatId: string,
@@ -436,9 +435,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
               })
               if (narrow) setMobile('files')
             }}
-            {...(props.onOpenDeviceHost === undefined
-              ? {}
-              : { onOpenDeviceHost: props.onOpenDeviceHost })}
             onOpenChildSession={info => {
               editorRefs.current.get(effectiveRoot)?.openChildSession(info)
               if (narrow) setMobile('files')
@@ -509,40 +505,6 @@ export const ProjectWorkspace = forwardRef<ProjectWorkspaceHandle, ProjectWorksp
                 <span className="ws-scope-path mono" title={effectiveRoot}>
                   {effectiveRoot}
                 </span>
-                {props.onOpenDeviceHost !== undefined ? (
-                  <button
-                    type="button"
-                    className="btn sm ghost"
-                    style={{ marginLeft: 'auto', flexShrink: 0 }}
-                    data-testid="project-open-device-host-btn"
-                    title="前往本机 Host Agent（聚焦本项目）"
-                    onClick={props.onOpenDeviceHost}
-                  >
-                    <Icon name="agent" />
-                    <span>本机 Host ↗</span>
-                  </button>
-                ) : null}
-              </div>
-            ) : !isTaskScope && props.onOpenDeviceHost !== undefined ? (
-              <div className="ws-scope-bar" role="status" aria-label="项目快捷栏">
-                <span className="ws-scope-badge">
-                  <Icon name="project" />
-                  {props.name}
-                </span>
-                <span className="ws-scope-path mono" title={effectiveRoot}>
-                  {effectiveRoot}
-                </span>
-                <button
-                  type="button"
-                  className="btn sm ghost"
-                  style={{ marginLeft: 'auto', flexShrink: 0 }}
-                  data-testid="project-open-device-host-btn"
-                  title="前往本机 Host Agent（聚焦本项目）"
-                  onClick={props.onOpenDeviceHost}
-                >
-                  <Icon name="agent" />
-                  <span>前往本机 Host（聚焦本项目）↗</span>
-                </button>
               </div>
             ) : null}
             <div className="ws-upper">

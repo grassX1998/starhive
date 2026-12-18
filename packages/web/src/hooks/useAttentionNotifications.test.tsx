@@ -43,7 +43,7 @@ describe('useAttentionNotifications', () => {
 
     const onOpenProjectChat = vi.fn()
     const onOpenProject = vi.fn()
-    const onOpenDeviceHost = vi.fn()
+    const onOpenDevice = vi.fn()
     const onOpenBot = vi.fn()
     const onOpenWorkspaceSettings = vi.fn()
     const onToast = vi.fn()
@@ -54,7 +54,7 @@ describe('useAttentionNotifications', () => {
           items,
           onOpenProjectChat,
           onOpenProject,
-          onOpenDeviceHost,
+          onOpenDevice,
           onOpenBot,
           onOpenWorkspaceSettings,
           onToast,
@@ -134,7 +134,7 @@ describe('useAttentionNotifications', () => {
       clickListener?.(sent?.target)
     })
     expect(onOpenBot).toHaveBeenCalledWith('scn-1')
-    expect(onOpenDeviceHost).not.toHaveBeenCalled()
+    expect(onOpenDevice).not.toHaveBeenCalled()
   })
 
   it('桌面通知区分「待审批」与「Mission 待决策/异常」，复合条目指向 boundMission', () => {

@@ -36,7 +36,6 @@ import { useAppHotkeysAndMenus } from './hooks/useAppHotkeysAndMenus'
 import { useAppShellActions } from './hooks/useAppShellActions'
 import { useAttentionNotifications } from './hooks/useAttentionNotifications'
 import { useDeviceChats } from './hooks/useDeviceChats'
-import { useDeviceHostAgents } from './hooks/useDeviceHostAgents'
 import { useDesktopClientUpdate } from './hooks/useDesktopClientUpdate'
 import { useDeviceOperations } from './hooks/useDeviceOperations'
 import { useEnabledEngines } from './hooks/useEnabledEngines'
@@ -270,11 +269,6 @@ export function App(props: AppProps): ReactNode {
       devices: ws.devices,
       projects: ws.projects,
     })
-  const { hostAgentsByDevice } = useDeviceHostAgents({
-    connection,
-    connectionOpen: state.connection === 'open',
-    devices: ws.devices,
-  })
   const worktreePathsByDevice = useMemo(() => {
     const map: Record<string, string[]> = {}
     for (const [deviceId, chats] of Object.entries(chatsByDevice)) {
@@ -303,7 +297,7 @@ export function App(props: AppProps): ReactNode {
   })
   const inbox = useHostAgentInbox({
     api, auth: state.auth, connection, connectionOpen: state.connection === 'open',
-    devices: ws.devices, hostAgentsByDevice, chatsByDevice,
+    devices: ws.devices, chatsByDevice,
     onRefreshDeviceChats: refreshDeviceChats,
     onOpenProjectChat: chatActions.openProjectChat,
     onToast: showToast,
@@ -327,10 +321,10 @@ export function App(props: AppProps): ReactNode {
   const pendingHostAttention = useMemo(
     () =>
       collectPendingHostAttention({
-        devices: ws.devices, projects: ws.projects, hostAgentsByDevice,
+        projects: ws.projects,
         bots: botShell.bots, botSummaries: botShell.summaries, botTags: botShell.tags, offlineBotIds: botShell.offlineBotIds,
       }),
-    [botShell.bots, botShell.offlineBotIds, botShell.summaries, botShell.tags, hostAgentsByDevice, ws.devices, ws.projects],
+    [botShell.bots, botShell.offlineBotIds, botShell.summaries, botShell.tags, ws.projects],
   )
   const {
     showAgentConfig, showNetworkPolicy, activePath, activeDeviceId, looseSession, looseDevice,
@@ -344,7 +338,7 @@ export function App(props: AppProps): ReactNode {
   const openWorkspaceSettings = useCallback((): void => openSettings('workspace'), [openSettings])
   const { jumpToNextAttention } = useAttentionNotifications({
     items: unifiedAttention, activeAttentionId, onOpenProjectChat: chatActions.openProjectChat,
-    onOpenProject: openProject, onOpenDeviceHost: handleActivateDevice,
+    onOpenProject: openProject, onOpenDevice: handleActivateDevice,
     onOpenBot: botShell.activateBot,
     onOpenWorkspaceSettings: openWorkspaceSettings, onToast: showToast,
   })
@@ -370,7 +364,7 @@ export function App(props: AppProps): ReactNode {
     onLogin: login, api, connection, connectionPhase, gatewayInfo: state.gatewayInfo,
     devices: ws.devices, projects: ws.projects, chatsByDevice, sessionsByDevice: sessionsMap,
     bots: botShell.bots, botSummaries: botShell.summaries, botTags: botShell.tags,
-    offlineBotIds: botShell.offlineBotIds, hostAgentsByDevice,
+    offlineBotIds: botShell.offlineBotIds,
     unifiedAttention, canWrite, clock: fixedClock ?? now(), toasts: state.toasts,
     onDismissToast: id => dispatch({ type: 'dismiss-toast', id }),
     onRefreshGatewayInfo: refreshGatewayInfo,
@@ -402,9 +396,9 @@ export function App(props: AppProps): ReactNode {
           {...(fixedClock !== undefined ? { now: fixedClock } : {})}
           canWrite={canWrite}
           active={ws.active}
+          projectMarks={projectMarksByKey}
           projectChats={projectChatsByKey}
           deviceChats={chatsByDevice}
-          hostAgentsByDevice={hostAgentsByDevice}
           bots={botShell.bots}
           botSummaries={botShell.summaries}
           offlineBotIds={botShell.offlineBotIds}
@@ -424,6 +418,7 @@ export function App(props: AppProps): ReactNode {
           }))}
           onActivateDevice={handleActivateDevice}
           onActivateProject={openProject}
+          onProjectMenu={projectMenu}
           onActivateProjectChat={chatActions.openProjectChat}
           onArchiveProjectChat={chatActions.handleArchiveProjectChat}
           onOpenFolder={openFolderDialog}
@@ -494,7 +489,6 @@ export function App(props: AppProps): ReactNode {
           onArchiveChat={chatActions.handleArchiveProjectChat}
           onTasksArchived={chatActions.syncArchivedChats}
           onOpenProjectChat={chatActions.openProjectChat}
-          onOpenDeviceHost={handleActivateDevice}
           onOpenProjectFile={(projectKey, filePath) => {
             activateProject(projectKey, { keepActiveChat: true })
             patchProject(projectKey, { activeFile: filePath })
@@ -566,7 +560,7 @@ export function App(props: AppProps): ReactNode {
               {...(ws.active?.type === 'project' ? { activeProjectKey: ws.active.key } : {})}
               onClose={() => dispatch({ type: 'palette', open: false })}
               onActivateProject={activateProject} onOpenProjectChat={chatActions.openProjectChat}
-              onOpenDeviceHost={handleActivateDevice} onOpenBot={botShell.activateBot}
+              onOpenDevice={handleActivateDevice} onOpenBot={botShell.activateBot}
               onCreateTask={chatActions.handleStartTaskDraft} onNextAttention={jumpToNextAttention}
               onOpenSession={ops.openSessionAnywhere} onQuickCreate={ops.quickCreate}
               onOpenFolder={openFolderDialog} onRunPanel={togglePanel} onAddDevice={openAddDevice}

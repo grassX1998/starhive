@@ -59,7 +59,7 @@ export interface CommandPaletteProps {
   onClose: () => void
   onActivateProject?: (key: string) => void
   onOpenProjectChat?: (projectKey: string, chatId: string) => void
-  onOpenDeviceHost?: (deviceId: string) => void
+  onOpenDevice?: (deviceId: string) => void
   onOpenBot?: (botId: string) => void
   onCreateTask?: (projectKey: string) => void
   onNextAttention?: () => void
@@ -153,11 +153,11 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         group: '待处理决策',
         icon: 'agent',
         title: `待确认 · ${hostAtt.label}`,
-        meta: `${hostAtt.sourceKind === 'bot' ? '场景助手' : 'Host Agent'} · ${summaryParts.join(' · ')}`,
+        meta: `${hostAtt.sourceKind === 'bot' ? '场景助手' : '节点'} · ${summaryParts.join(' · ')}`,
         run: () => {
           if (hostAtt.sourceKind === 'bot') props.onOpenBot?.(hostAtt.targetId)
           else if (hostAtt.projectKey !== undefined) props.onActivateProject?.(hostAtt.projectKey)
-          else props.onOpenDeviceHost?.(hostAtt.targetId)
+          else props.onOpenDevice?.(hostAtt.targetId)
         },
       })
     }
@@ -188,18 +188,6 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
           title: bot.avatar ? `${bot.avatar} ${bot.name}` : bot.name,
           meta: `${bot.kind === 'starhive' ? '全局总控' : 'Scenario Bot'} · ${hostLabel}${offline ? '（离线）' : ''}`,
           run: () => props.onOpenBot?.(bot.id),
-        })
-      }
-    }
-
-    if (props.onOpenDeviceHost !== undefined) {
-      for (const device of props.devices) {
-        result.push({
-          group: 'Device Host',
-          icon: 'server',
-          title: `${device.hostname} · Device Host`,
-          meta: `设备总控 · ${device.status === 'online' ? '在线' : '离线'}`,
-          run: () => props.onOpenDeviceHost?.(device.deviceId),
         })
       }
     }
@@ -328,6 +316,15 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
       { group: '操作', icon: 'out', title: '退出登录', run: props.onLogout },
     )
     for (const device of props.devices) {
+      if (props.onOpenDevice !== undefined) {
+        result.push({
+          group: '设备',
+          icon: 'server',
+          title: `${device.hostname} · 设备概览`,
+          meta: device.status === 'online' ? '在线' : '离线',
+          run: () => props.onOpenDevice?.(device.deviceId),
+        })
+      }
       result.push({
         group: '设备',
         icon: 'server',
@@ -377,7 +374,7 @@ export function CommandPalette(props: CommandPaletteProps): ReactNode {
         <input
           ref={inputRef}
           value={query}
-          placeholder="搜索场景、Host、任务、提案、项目、设备，或输入命令…"
+          placeholder="搜索场景、任务、提案、项目、设备，或输入命令…"
           aria-label="搜索"
           onChange={event => {
             setQuery(event.target.value)

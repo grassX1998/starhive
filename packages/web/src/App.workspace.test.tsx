@@ -81,13 +81,13 @@ describe('项目布局持久化', () => {
       }
     })
 
-    // 初始位于项目本身时展示新建任务草稿与前往本机 Host 入口；点击设备进入设备总控，再点 starhive 项目卡片的「+ 任务」直接进入新建草稿页，切换为 Session 并发送创建。
+    // 初始位于项目本身时展示新建任务草稿且不再展示旧 Device Host 跳转入口；点击设备进入纯设备概览，再点 starhive 项目卡片的「+ 任务」直接进入新建草稿页，切换为 Session 并发送创建。
     expect(screen.queryByTestId('project-host-agent-view')).toBeNull()
-    expect(screen.getByTestId('chat-column-open-device-host')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-column-open-device-host')).toBeNull()
     const sidebar = screen.getByRole('complementary', { name: '设备与会话' })
-    fireEvent.click(within(sidebar).getByRole('tab', { name: /^Host/ }))
-    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
-    const overview = await screen.findByTestId('host-canvas-overview')
+    fireEvent.click(within(sidebar).getByRole('tab', { name: /设备 \/ 节点/ }))
+    fireEvent.click(within(sidebar).getByTestId('device-list-item-d-1'))
+    const overview = await screen.findByTestId('device-overview-workspace')
     fireEvent.click(
       within(within(overview).getByTestId('host-project-card-starhive')).getByRole('button', {
         name: '+ 任务',
@@ -123,8 +123,9 @@ describe('项目布局持久化', () => {
     const stored = JSON.parse(window.localStorage.getItem(workspaceStorageKey(key)) ?? '{}')
     expect(stored.activeChatId).toBe(newChatId)
 
-    // 点击侧栏 Host 设备卡片可随时切回单机 Device Host Agent 工作区。
-    fireEvent.click(within(sidebar).getByTestId('host-queue-item-d-1'))
-    await waitFor(() => expect(screen.getByTestId('device-host-agent-view')).toBeInTheDocument())
+    // 点击侧栏设备卡片可随时切回纯设备 / 节点管理面板（不挂载 Host Agent 对话视图）。
+    fireEvent.click(within(sidebar).getByTestId('device-list-item-d-1'))
+    await waitFor(() => expect(screen.getByTestId('device-overview-workspace')).toBeInTheDocument())
+    expect(screen.queryByTestId('device-host-agent-view')).toBeNull()
   })
 })

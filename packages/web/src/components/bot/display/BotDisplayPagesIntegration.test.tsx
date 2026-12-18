@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionEvent } from '../../../conn/types'
 import type { UiConnection } from '../../../conn/UiConnection'
 import { makeDevice } from '../../../test/fixtures'
-import { DeviceHostWorkspace } from '../../hostAgent/DeviceHostWorkspace'
+import { DeviceOverviewWorkspace } from '../../hostAgent/DeviceOverviewWorkspace'
 import { BotWorkspace } from '../BotWorkspace'
 
 function makeBundle(page: BotUiPageDefinition, rev = 'rev-1'): BotUiPageBundle {
@@ -505,7 +505,7 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
     expect(screen.getByTestId('bot-display-tab-overview')).toHaveAttribute('aria-selected', 'true')
   })
 
-  it('DeviceHostWorkspace 彻底解耦：不挂载 BotDisplayShell / 自举页 Tab / Idea List，且不调用 ui.listPages', async () => {
+  it('DeviceOverviewWorkspace 彻底解耦：纯设备概览不挂载 BotDisplayShell / HostAgentView / 自举页 Tab，且不调用 ui.listPages', async () => {
     const onlineDevice: DeviceSummary = makeDevice({
       deviceId: 'dev-edge',
       hostname: 'edge-box',
@@ -527,48 +527,41 @@ describe('双工作区多页自举全链路集成（BotWorkspace & DeviceHostWor
     })
 
     const onShowSidebar = vi.fn()
-    const onOpenUpdates = vi.fn()
     const onToast = vi.fn()
 
     const { rerender } = render(
-      <DeviceHostWorkspace
+      <DeviceOverviewWorkspace
         device={onlineDevice}
         projects={projects}
-        connection={harness.connection}
-        connectionOpen
         sidebarVisible
         onShowSidebar={onShowSidebar}
-        onOpenUpdates={onOpenUpdates}
         onToast={onToast}
       />,
     )
 
-    await waitFor(() => expect(screen.getByTestId('host-canvas-overview')).toBeInTheDocument())
+    expect(screen.getByTestId('device-overview-workspace')).toBeInTheDocument()
     expect(harness.ui.listPages).not.toHaveBeenCalled()
     expect(screen.queryByTestId('bot-display-tab-bar')).toBeNull()
     expect(screen.queryByTestId('bot-display-tab-monitor')).toBeNull()
     expect(screen.queryByTestId('bot-display-new-page-btn')).toBeNull()
-    expect(screen.queryByTestId('device-overview-ideas-col')).toBeNull()
-    expect(screen.getByTestId('device-display-top-bar')).toBeInTheDocument()
+    expect(screen.queryByTestId('device-chat-pane')).toBeNull()
+    expect(screen.getByTestId('device-overview-top-bar')).toBeInTheDocument()
     expect(screen.getByTestId('device-overview-primary-col')).toBeInTheDocument()
     expect(screen.getByTestId('device-overview-secondary-col')).toBeInTheDocument()
 
-    // 宿主离线降级：展示离线提示条，仍保持独立设备展示壳
+    // 宿主离线降级：展示离线提示条，仍保持纯设备概览面板
     const offlineDevice: DeviceSummary = { ...onlineDevice, status: 'offline' }
     rerender(
-      <DeviceHostWorkspace
+      <DeviceOverviewWorkspace
         device={offlineDevice}
         projects={projects}
-        connection={harness.connection}
-        connectionOpen
         sidebarVisible
         onShowSidebar={onShowSidebar}
-        onOpenUpdates={onOpenUpdates}
         onToast={onToast}
       />,
     )
 
-    expect(screen.getByTestId('host-overview-offline-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('device-overview-offline-notice')).toBeInTheDocument()
     expect(screen.queryByTestId('bot-display-offline-readonly')).toBeNull()
   })
 })
